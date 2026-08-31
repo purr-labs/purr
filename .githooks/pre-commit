@@ -1,0 +1,25 @@
+#!/bin/sh
+# Pre-commit gate: type-check (node + web) and lint (type-aware).
+set -e
+
+# GUI git clients often launch with a minimal PATH; fail with a clear message
+# rather than a cryptic "pnpm: not found". The gate stays fail-closed.
+if ! command -v pnpm >/dev/null 2>&1; then
+  echo "pre-commit: pnpm not found on PATH; commit from a shell with pnpm available" >&2
+  exit 1
+fi
+
+# Note: checks the working tree, not the index. Tests are deliberately not run
+# here (git-fixture tests are slow); run `pnpm test` before pushing.
+
+echo "pre-commit: tsc (node)"
+pnpm exec tsc --noEmit
+
+echo "pre-commit: tsc (web)"
+pnpm exec tsc -p web --noEmit
+
+echo "pre-commit: oxlint (type-aware)"
+pnpm exec oxlint --type-aware
+
+echo "pre-commit: oxfmt (format check)"
+pnpm exec oxfmt --check

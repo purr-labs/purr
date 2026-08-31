@@ -1,0 +1,170 @@
+// Wire types shared between purr's local HTTP server (src/server.ts) and the
+// browser UI (web/app.ts). Types only — nothing here is a runtime value, so
+// this package must never be imported except via `import type`.
+
+/** Which side of a diff a comment or draft anchors to. */
+export type Side = "LEFT" | "RIGHT";
+
+/** How a file changed relative to its previous revision. */
+export type FileStatus = "added" | "modified" | "removed" | "renamed" | "copied";
+
+/**
+ * A pending review comment, not yet submitted to GitHub. `side` is only ever
+ * written as a validated `Side` (see the server's request validation), so the
+ * wire shape — and this type — treats it as one.
+ */
+export interface Draft {
+  id: string;
+  path: string;
+  line: number;
+  side?: Side;
+  body: string;
+}
+
+/** Fields of a draft supplied by the caller; `id` is assigned server-side. */
+export type DraftInput = Omit<Draft, "id">;
+
+/** One file within a commit or the head diff, carrying its blob and review status. */
+export interface FileView {
+  status: FileStatus;
+  oldPath: string;
+  path: string;
+  blob: string;
+  reviewed: boolean;
+}
+
+/** One commit's metadata plus its files, each annotated with review status. */
+export interface CommitView {
+  oid: string;
+  short: string;
+  author: string;
+  date: string;
+  subject: string;
+  files: FileView[];
+  reviewedCount: number;
+}
+
+/** Aggregate review progress across the head diff. */
+export interface ReviewSummary {
+  total: number;
+  reviewed: number;
+  remaining: number;
+}
+
+/** One line of a parsed diff hunk. */
+export type DiffLineType = "add" | "del" | "context" | "meta";
+
+export interface DiffLine {
+  type: DiffLineType;
+  oldNumber: number | null;
+  newNumber: number | null;
+  text: string;
+}
+
+/** A contiguous run of diff lines sharing one `@@` header. */
+export interface DiffHunk {
+  header: string;
+  oldStart: number;
+  newStart: number;
+  lines: DiffLine[];
+}
+
+/** One file's worth of parsed diff, with resolved line numbers — the GET /api/diff response. */
+export interface DiffFile {
+  oldPath: string | null;
+  path: string | null;
+  status: FileStatus;
+  binary: boolean;
+  hunks: DiffHunk[];
+  displayPath: string | null;
+  additions: number;
+  deletions: number;
+}
+
+/** The subset of PR metadata the client reads, as sent within `SessionPayload`. */
+export interface PrInfo {
+  number: number;
+  title: string;
+  body: string;
+  url: string;
+  author?: string;
+  baseRefName: string;
+  headRefName: string;
+  isDraft: boolean;
+  state: string;
+  reviewDecision: string | null;
+  additions: number;
+  deletions: number;
+}
+
+/** The GET /api/session (and POST /api/refresh) response. */
+export interface SessionPayload {
+  repo: string;
+  base: string;
+  head: string;
+  pr: PrInfo;
+  commits: CommitView[];
+  headFiles: FileView[];
+  summary: ReviewSummary;
+  drafts: Draft[];
+  reviewBody: string;
+}
+
+/** An existing (already-submitted) review comment thread, as returned by GET /api/comments. */
+export interface ReviewComment {
+  id: number;
+  path: string;
+  line: number | null;
+  side: Side;
+  body: string;
+  author?: string;
+  createdAt: string;
+  inReplyTo: number | null;
+  url: string;
+}
+
+/** A top-level PR conversation comment, as returned by GET /api/comments. */
+export interface IssueComment {
+  id: number;
+  body: string;
+  author?: string;
+  createdAt: string;
+}
+
+/** The GET /api/comments response. */
+export interface CommentsPayload {
+  review: ReviewComment[];
+  issue: IssueComment[];
+}
+
+/** The three review verdicts GitHub accepts for a submitted review. */
+export type SubmitEvent = "COMMENT" | "APPROVE" | "REQUEST_CHANGES";
+
+/** Result of toggling or setting a single file's reviewed state. */
+export interface FileReviewResult {
+  path: string;
+  blob: string;
+  reviewed: boolean;
+}
+
+/** The POST /api/reviewed response: a file's new verdict plus the refreshed summary. */
+export type ReviewedResult = FileReviewResult & { summary: ReviewSummary };
+
+/** The POST /api/drafts and POST /api/drafts/delete response. */
+export interface DraftsResult {
+  id?: string;
+  drafts: Draft[];
+}
+
+/** The POST /api/sync response: how many files' Viewed state was pushed to GitHub. */
+export interface SyncViewedResult {
+  pushed: number;
+  total: number;
+}
+
+/** The POST /api/submit response. */
+export interface SubmitResult {
+  url?: string;
+  state?: string;
+  ok?: boolean;
+}

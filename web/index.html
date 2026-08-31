@@ -7,15 +7,14 @@
     <link rel="stylesheet" href="/styles.css" />
     <link
       rel="stylesheet"
-      href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css"
+      href="/vendor/styles/github-dark.min.css"
       media="(prefers-color-scheme: dark)"
     />
     <link
       rel="stylesheet"
-      href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css"
+      href="/vendor/styles/github.min.css"
       media="(prefers-color-scheme: light)"
     />
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
   </head>
   <body>
     <header class="topbar">
@@ -32,7 +31,9 @@
           <span class="progress-label" id="progress-label">0 / 0</span>
         </div>
         <button id="btn-refresh" class="btn" title="Re-fetch the PR (R)">Refresh</button>
-        <button id="btn-sync" class="btn" title="Push viewed state to GitHub (S)">Sync viewed</button>
+        <button id="btn-sync" class="btn" title="Push viewed state to GitHub (S)">
+          Sync viewed
+        </button>
         <button id="btn-submit" class="btn btn-primary" title="Submit review (⌘↵)">
           Submit review<span id="draft-count" class="pill hidden">0</span>
         </button>
@@ -79,16 +80,26 @@
     <div class="help hidden" id="help">
       <h3>Keyboard</h3>
       <dl>
-        <dt>j / k</dt><dd>next / previous file</dd>
-        <dt>] / [</dt><dd>next / previous commit</dd>
-        <dt>r</dt><dd>toggle reviewed</dd>
-        <dt>a</dt><dd>mark every file in this commit reviewed</dd>
-        <dt>v</dt><dd>unified / split</dd>
-        <dt>/</dt><dd>filter files</dd>
-        <dt>s</dt><dd>sync viewed state</dd>
-        <dt>c</dt><dd>comment on the focused line</dd>
-        <dt>⌘↵</dt><dd>open submit drawer</dd>
-        <dt>?</dt><dd>this help</dd>
+        <dt>j / k</dt>
+        <dd>next / previous file</dd>
+        <dt>] / [</dt>
+        <dd>next / previous commit</dd>
+        <dt>r</dt>
+        <dd>toggle reviewed</dd>
+        <dt>a</dt>
+        <dd>mark every file in this commit reviewed</dd>
+        <dt>v</dt>
+        <dd>unified / split</dd>
+        <dt>/</dt>
+        <dd>filter files</dd>
+        <dt>s</dt>
+        <dd>sync viewed state</dd>
+        <dt>c</dt>
+        <dd>comment on the focused line</dd>
+        <dt>⌘↵</dt>
+        <dd>open submit drawer</dd>
+        <dt>?</dt>
+        <dd>this help</dd>
       </dl>
     </div>
 

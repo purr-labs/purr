@@ -1,0 +1,350 @@
+// Full-screen TUI: commit rail on the left, files of the selected scope on the
+// right. The diff itself is handed to whichever external viewer is configured,
+// which is what makes delta / difftastic / bat interchangeable here.
+
+import { emitKeypressEvents } from "node:readline";
+
+import * as review from "./review.ts";
+import * as git from "./git.ts";
+import type { CommitView, FileStatus, FileView } from "@purr/api-types";
+import { VIEWERS, resolveViewer, availableViewers } from "./viewers.ts";
+import type { Viewer } from "./viewers.ts";
+
+const ESC = "\x1b[";
+const ALT_ON = `${ESC}?1049h`;
+const ALT_OFF = `${ESC}?1049l`;
+const HIDE_CURSOR = `${ESC}?25l`;
+const SHOW_CURSOR = `${ESC}?25h`;
+
+const style = {
+  reset: "\x1b[0m",
+  dim: "\x1b[2m",
+  bold: "\x1b[1m",
+  inverse: "\x1b[7m",
+  green: "\x1b[32m",
+  red: "\x1b[31m",
+  yellow: "\x1b[33m",
+  blue: "\x1b[34m",
+  cyan: "\x1b[36m",
+};
+
+const STATUS_COLOR: Record<FileStatus, string> = {
+  added: style.green,
+  removed: style.red,
+  renamed: style.yellow,
+  modified: style.blue,
+  copied: style.cyan,
+};
+
+const STATUS_LETTER: Record<FileStatus, string> = {
+  added: "A",
+  removed: "D",
+  renamed: "R",
+  modified: "M",
+  copied: "C",
+};
+
+// oxlint-disable-next-line no-control-regex -- matches ANSI escape sequences (ESC) to measure visible width
+const visibleWidth = (text: string): number => text.replace(/\x1b\[[0-9;]*m/g, "").length;
+
+const pad = (text: string, width: number): string => {
+  const overflow = visibleWidth(text) - width;
+  if (overflow <= 0) return text + " ".repeat(-overflow);
+  // oxlint-disable-next-line no-control-regex -- matches ANSI escape sequences (ESC) to strip color codes before truncating
+  return `${text.replace(/\x1b\[[0-9;]*m/g, "").slice(0, Math.max(width - 1, 0))}…`;
+};
+
+const truncateLeft = (text: string, width: number): string =>
+  text.length <= width ? text : `…${text.slice(text.length - width + 1)}`;
+
+/** Looks up a configured viewer by name, throwing if the name isn't one of `VIEWERS`. */
+const requireViewer = (name: string): Viewer => {
+  const found = VIEWERS[name];
+  if (!found) throw new Error(`unknown viewer: ${name}`);
+  return found;
+};
+
+/** A pseudo-scope representing the cumulative diff, alongside the per-commit scopes. */
+interface AllChangesScope {
+  oid: null;
+  label: string;
+}
+
+type Scope = AllChangesScope | CommitView;
+
+type Pane = "files" | "commits";
+
+/** Options for launching the full-screen TUI. */
+export interface RunTuiOptions {
+  target?: string;
+  viewer?: string;
+}
+
+/** Minimal shape of the readline 'keypress' event's key argument that this file relies on. */
+interface KeypressKey {
+  name?: string;
+  ctrl?: boolean;
+  meta?: boolean;
+  shift?: boolean;
+}
+
+export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions): Promise<void> => {
+  const session = review.openSession(target);
+  const commits = review.commitViews(session);
+  let viewer = resolveViewer(requestedViewer);
+
+  const scopes: Scope[] = [{ oid: null, label: "All changes (cumulative)" }, ...commits];
+  let scopeIndex = 0;
+  let fileIndex = 0;
+  let pane: Pane = "files";
+  let message = `viewer: ${viewer} — press ? for keys`;
+
+  const scope = (): Scope => {
+    const current = scopes[scopeIndex];
+    if (!current) throw new Error(`scope index ${scopeIndex} out of range`);
+    return current;
+  };
+  const files = (): FileView[] => {
+    const current = scope();
+    return current.oid ? current.files : review.headView(session);
+  };
+  let fileCache: FileView[] = files();
+
+  const refreshFiles = (): void => {
+    fileCache = files();
+    fileIndex = Math.min(fileIndex, Math.max(fileCache.length - 1, 0));
+  };
+
+  const draw = (): void => {
+    // Some terminals (and pty wrappers) report no size until the first resize.
+    const rows = process.stdout.rows || 24;
+    const columns = process.stdout.columns || 80;
+    const left = Math.min(42, Math.floor(columns * 0.42));
+    const right = columns - left - 1;
+    const bodyRows = rows - 4;
+    const out = [`${ESC}H${ESC}2J`];
+
+    const summary = review.summary(session);
+    const title = ` ${session.repo}#${session.pr.number} ${session.pr.title}`;
+    out.push(style.inverse + pad(title, columns) + style.reset + "\n");
+    out.push(
+      style.dim +
+        pad(
+          ` ${summary.reviewed}/${summary.total} files reviewed at head · ${session.pr.headRefName} → ${session.pr.baseRefName}`,
+          columns,
+        ) +
+        style.reset +
+        "\n",
+    );
+
+    const commitLines = scopes.map((entry, index) => {
+      const selected = index === scopeIndex;
+      const badge =
+        entry.oid !== null
+          ? `${entry.reviewedCount}/${entry.files.length}`
+          : `${summary.reviewed}/${summary.total}`;
+      const done =
+        entry.oid !== null
+          ? entry.reviewedCount === entry.files.length && entry.files.length > 0
+          : summary.reviewed === summary.total && summary.total > 0;
+      const label = entry.oid !== null ? `${entry.short} ${entry.subject}` : entry.label;
+      const body =
+        pad(` ${label}`, Math.max(left - badge.length - 3, 1)) +
+        " " +
+        (done ? style.green : style.dim) +
+        badge +
+        style.reset;
+      return selected
+        ? (pane === "commits" ? style.inverse : style.bold) + pad(body, left) + style.reset
+        : body;
+    });
+
+    const fileLines = fileCache.map((file, index) => {
+      const selected = index === fileIndex;
+      const mark = file.reviewed ? `${style.green}✓${style.reset}` : " ";
+      const letter = `${STATUS_COLOR[file.status] ?? ""}${STATUS_LETTER[file.status] ?? "M"}${style.reset}`;
+      const name = truncateLeft(file.path, Math.max(right - 6, 10));
+      const body = ` ${mark} ${letter} ${file.reviewed ? style.dim : ""}${name}${style.reset}`;
+      return selected
+        ? (pane === "files" ? style.inverse : style.bold) + pad(body, right) + style.reset
+        : body;
+    });
+
+    const commitScroll = Math.max(0, scopeIndex - bodyRows + 2);
+    const fileScroll = Math.max(0, fileIndex - bodyRows + 2);
+    for (let row = 0; row < bodyRows; row += 1) {
+      const leftCell = pad(commitLines[row + commitScroll] ?? "", left);
+      const rightCell = pad(fileLines[row + fileScroll] ?? "", right);
+      out.push(`${leftCell}${style.dim}│${style.reset}${rightCell}\n`);
+    }
+
+    out.push(style.dim + pad(` ${message}`, columns) + style.reset);
+    process.stdout.write(out.join(""));
+  };
+
+  const openDiff = (): void => {
+    const file = fileCache[fileIndex];
+    if (!file) return;
+    const commit = scope().oid;
+    const range = commit ? [`${commit}^`, commit] : [session.base, session.head];
+    const diff = git.rawDiff({
+      base: session.base,
+      head: session.head,
+      commit: commit ?? undefined,
+      path: file.path,
+    });
+    if (!diff.trim()) {
+      message = "no textual diff (binary or empty)";
+      return;
+    }
+    process.stdout.write(ALT_OFF + SHOW_CURSOR);
+    process.stdin.setRawMode(false);
+    requireViewer(viewer).run(diff, { range, path: file.path });
+    process.stdin.setRawMode(true);
+    process.stdout.write(ALT_ON + HIDE_CURSOR);
+    message = `viewed ${file.path} in ${viewer}`;
+  };
+
+  const toggleReviewed = (): void => {
+    const file = fileCache[fileIndex];
+    if (!file) return;
+    const result = review.setFileReviewed(session, {
+      path: file.path,
+      commit: scope().oid ?? undefined,
+      reviewed: !file.reviewed,
+    });
+    file.reviewed = result.reviewed;
+    for (const entry of commits) {
+      for (const candidate of entry.files) {
+        if (candidate.path === file.path && candidate.blob === result.blob) {
+          candidate.reviewed = result.reviewed;
+        }
+      }
+      entry.reviewedCount = entry.files.filter((candidate) => candidate.reviewed).length;
+    }
+    if (!scope().oid) refreshFiles();
+    if (result.reviewed && fileIndex < fileCache.length - 1) fileIndex += 1;
+  };
+
+  const markAll = (): void => {
+    for (const file of fileCache) {
+      review.setFileReviewed(session, {
+        path: file.path,
+        commit: scope().oid ?? undefined,
+        reviewed: true,
+      });
+      file.reviewed = true;
+    }
+    for (const entry of commits) entry.reviewedCount = entry.files.filter((f) => f.reviewed).length;
+    message = `marked ${fileCache.length} file(s) reviewed`;
+  };
+
+  const cycleViewer = (): void => {
+    const available = availableViewers();
+    viewer = available[(available.indexOf(viewer) + 1) % available.length] ?? viewer;
+    message = `viewer: ${viewer} (${requireViewer(viewer).label})`;
+  };
+
+  const quit = (): void => {
+    process.stdout.write(ALT_OFF + SHOW_CURSOR);
+    process.stdin.setRawMode(false);
+    process.stdin.pause();
+    const summary = review.summary(session);
+    console.log(`${summary.reviewed}/${summary.total} files reviewed at head.`);
+    console.log(`Run "purr sync ${session.pr.number}" to push viewed state to GitHub.`);
+  };
+
+  const HELP = [
+    "j/k move · tab switch pane · ]/[ commit · enter open diff",
+    "r toggle reviewed · a mark all · V cycle viewer · s sync · q quit",
+  ].join("   ");
+
+  const onKey = (_char: string, key: KeypressKey): void => {
+    const name = key?.name;
+    if (key?.ctrl && name === "c") {
+      quit();
+      process.exit(0);
+    }
+    switch (name) {
+      case "q":
+        quit();
+        process.exit(0);
+        break;
+      case "j":
+      case "down":
+        if (pane === "files") fileIndex = Math.min(fileIndex + 1, fileCache.length - 1);
+        else {
+          scopeIndex = Math.min(scopeIndex + 1, scopes.length - 1);
+          fileIndex = 0;
+          refreshFiles();
+        }
+        break;
+      case "k":
+      case "up":
+        if (pane === "files") fileIndex = Math.max(fileIndex - 1, 0);
+        else {
+          scopeIndex = Math.max(scopeIndex - 1, 0);
+          fileIndex = 0;
+          refreshFiles();
+        }
+        break;
+      case "tab":
+        pane = pane === "files" ? "commits" : "files";
+        break;
+      case "right":
+        pane = "files";
+        break;
+      case "left":
+        pane = "commits";
+        break;
+      case "return":
+      case "space":
+        openDiff();
+        break;
+      case "r":
+        toggleReviewed();
+        break;
+      case "a":
+        markAll();
+        break;
+      case "s":
+        message = "syncing…";
+        draw();
+        message = (() => {
+          const result = review.syncViewed(session);
+          return `synced ${result.pushed} change(s) of ${result.total} files`;
+        })();
+        break;
+      case "V":
+        cycleViewer();
+        break;
+      case "?":
+        message = HELP;
+        break;
+      default:
+        if (key?.shift && name === "v") cycleViewer();
+        else if (_char === "]") {
+          scopeIndex = Math.min(scopeIndex + 1, scopes.length - 1);
+          fileIndex = 0;
+          refreshFiles();
+        } else if (_char === "[") {
+          scopeIndex = Math.max(scopeIndex - 1, 0);
+          fileIndex = 0;
+          refreshFiles();
+        } else if (_char === "?") {
+          message = HELP;
+        }
+    }
+    draw();
+  };
+
+  emitKeypressEvents(process.stdin);
+  if (!process.stdin.isTTY) throw new Error("the TUI needs an interactive terminal");
+  process.stdin.setRawMode(true);
+  process.stdin.resume();
+  process.stdout.write(ALT_ON + HIDE_CURSOR);
+  process.stdin.on("keypress", onKey);
+  process.stdout.on("resize", draw);
+  process.on("exit", () => process.stdout.write(ALT_OFF + SHOW_CURSOR));
+  draw();
+};

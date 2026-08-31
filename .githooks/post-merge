@@ -1,0 +1,15 @@
+#!/bin/sh
+# Post-merge hook: rebuild the web UI after `git pull`.
+#
+# `prepare` (which runs `build:web`) only fires when `pnpm install` actually
+# does work, so pulling in web/app.ts changes without touching package.json
+# leaves web/app.js stale. Re-running the build here keeps it in sync.
+#
+# A pull must never fail because of this, so if pnpm isn't on PATH we just
+# note it and exit 0 rather than blocking the merge.
+if ! command -v pnpm >/dev/null 2>&1; then
+  echo "post-merge: pnpm not found on PATH; run 'pnpm build:web' manually to refresh the web UI" >&2
+  exit 0
+fi
+
+pnpm run build:web

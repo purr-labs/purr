@@ -14,6 +14,37 @@ purr list          # open PRs, and saved review sessions
 Run it from inside a clone of the repo, with `gh` authenticated. `pr` is a number,
 URL, or `owner/repo#N`; omit it while on a PR branch.
 
+## Running from a fresh clone
+
+Prerequisites: Node >= 22.18, pnpm (`corepack enable` is the easiest way — the
+repo pins the version via `packageManager`), and an authenticated `gh` CLI.
+
+```
+git clone https://github.com/purr-labs/purr && cd purr
+pnpm install
+ln -s "$(pwd)/bin/purr.ts" ~/.local/bin/purr   # optional: puts `purr` on your PATH
+```
+
+`pnpm install` does everything: it runs `prepare`, which wires up the
+pre-commit hooks and builds the browser UI (bundling `web/app.ts` and
+highlight.js into `web/app.js` with esbuild, and copying the highlight.js CSS
+themes into `web/vendor/`). There is no separate build or transpile step for
+the CLI — Node runs the TypeScript directly via type stripping.
+
+After the initial clone, `git pull` triggers a web rebuild automatically via
+the post-merge hook; if hooks aren't set up yet (the hook path is wired up by
+`prepare`), just run `pnpm build:web` (or `pnpm install`) after pulling.
+
+Then, from inside a clone of whatever repo you're reviewing:
+
+```
+purr 1358               # with the symlink, or:
+/path/to/purr/bin/purr.ts 1358
+```
+
+`pnpm test` runs the suite; `pnpm typecheck`, `pnpm lint`, and `pnpm fmt:check`
+are the same gates the pre-commit hook enforces.
+
 ## The reviewed-state rule
 
 A file counts as reviewed when you have approved the exact **blob** it has at PR
@@ -79,17 +110,18 @@ restart", which is exactly what review progress is — so `state`, not `data`.
 
 ## Layout
 
-| Path | What |
-| --- | --- |
-| `src/state.mjs` | blob-keyed store, see [State](#state) |
-| `src/git.mjs` | git plumbing and the unified-diff parser |
-| `src/github.mjs` | `gh` wrappers: PR data, viewed state, reviews, replies |
-| `src/review.mjs` | the shared model both UIs drive |
-| `src/server.mjs` | local HTTP API + static files |
-| `src/tui.mjs`, `src/viewers.mjs` | terminal UI and diff-viewer plugins |
-| `web/` | the browser UI (no build step, no framework) |
+| Path                           | What                                                                                                             |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| `src/state.ts`                 | blob-keyed store, see [State](#state)                                                                            |
+| `src/git.ts`                   | git plumbing and the unified-diff parser                                                                         |
+| `src/github.ts`                | `gh` wrappers: PR data, viewed state, reviews, replies                                                           |
+| `src/review.ts`                | the shared model both UIs drive                                                                                  |
+| `src/server.ts`                | local HTTP API + static files                                                                                    |
+| `src/tui.ts`, `src/viewers.ts` | terminal UI and diff-viewer plugins                                                                              |
+| `web/`                         | the browser UI (no framework; `pnpm install` or `pnpm build:web` bundles `app.ts` and highlight.js with esbuild) |
+| `packages/api-types`           | shared wire types between `src/server.ts` and `web/app.ts` (types only, `import type` only)                      |
 
-`npm test` runs the suite, including an end-to-end check of the reviewed-state
+`pnpm test` runs the suite, including an end-to-end check of the reviewed-state
 rule against a throwaway git repo.
 
 ## Known gaps
