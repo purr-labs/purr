@@ -6,7 +6,17 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 import { parseDiff, filesInCommit, filesInRange, blobsAt, rawDiff } from '../src/git.mjs';
-import { approve, isApproved, toggle, unapprove, ABSENT_BLOB } from '../src/state.mjs';
+import {
+  approve,
+  isApproved,
+  toggle,
+  unapprove,
+  stateDir,
+  save,
+  load,
+  listSessions,
+  ABSENT_BLOB,
+} from '../src/state.mjs';
 
 /* ------------------------------------------------------------ diff parsing */
 
@@ -89,6 +99,49 @@ test('approval is keyed by blob, so a later rewrite clears it', () => {
   unapprove(state, 'a.ts', 'blob-v2');
   assert.equal(isApproved(state, 'a.ts', 'blob-v2'), false);
   assert.equal(toggle(state, 'a.ts', 'blob-v2'), true);
+});
+
+/* ----------------------------------------------------- state dir resolution */
+
+const withEnv = (t, values) => {
+  const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, values);
+  for (const [key, value] of Object.entries(values)) {
+    if (value === undefined) delete process.env[key];
+  }
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+};
+
+test('the state dir follows XDG_STATE_HOME, defaulting to ~/.local/state', (t) => {
+  withEnv(t, { XDG_STATE_HOME: undefined, PURR_STATE_DIR: undefined });
+  assert.equal(stateDir(), join(process.env.HOME, '.local', 'state', 'purr'));
+
+  withEnv(t, { XDG_STATE_HOME: '/tmp/xdg-state' });
+  assert.equal(stateDir(), join('/tmp/xdg-state', 'purr'));
+});
+
+test('PURR_STATE_DIR overrides XDG_STATE_HOME outright', (t) => {
+  withEnv(t, { XDG_STATE_HOME: '/tmp/xdg-state', PURR_STATE_DIR: '/tmp/explicit' });
+  assert.equal(stateDir(), '/tmp/explicit');
+});
+
+test('sessions round-trip through the resolved state dir', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'purr-state-'));
+  withEnv(t, { PURR_STATE_DIR: dir });
+
+  assert.deepEqual(listSessions(), [], 'a fresh dir has no sessions');
+
+  const state = { approved: {}, drafts: [], reviewBody: '', collapsed: [] };
+  approve(state, 'src/a.ts', 'blob-v1');
+  save('owner/repo', 42, state);
+
+  assert.deepEqual(listSessions(), [{ repo: 'owner/repo', pr: 42 }]);
+  assert.equal(isApproved(load('owner/repo', 42), 'src/a.ts', 'blob-v1'), true);
 });
 
 /* ------------------------------------------- the spec, against a real repo */

@@ -66,11 +66,22 @@ through `GIT_EXTERNAL_DIFF` so you get its structural diff rather than a patch.
 Keys: `j`/`k` move, `tab` switch pane, `enter` open the diff, `r` reviewed,
 `a` mark all, `V` viewer, `s` sync, `q` quit.
 
+## State
+
+Review progress lives in `$XDG_STATE_HOME/purr/`, defaulting to
+`~/.local/state/purr/` — one JSON file per PR. `PURR_STATE_DIR` overrides that
+outright. `purr list` prints the resolved path.
+
+XDG applies on macOS too, rather than `~/Library/Application Support`: that is
+where `gh` keeps its own state, and purr shells out to `gh`. The XDG spec calls
+this bucket the "current state of the application that can be reused on a
+restart", which is exactly what review progress is — so `state`, not `data`.
+
 ## Layout
 
 | Path | What |
 | --- | --- |
-| `src/state.mjs` | blob-keyed store in `~/.local/state/purr/` |
+| `src/state.mjs` | blob-keyed store, see [State](#state) |
 | `src/git.mjs` | git plumbing and the unified-diff parser |
 | `src/github.mjs` | `gh` wrappers: PR data, viewed state, reviews, replies |
 | `src/review.mjs` | the shared model both UIs drive |

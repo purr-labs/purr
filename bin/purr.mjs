@@ -7,7 +7,7 @@ import { insideRepo } from '../src/git.mjs';
 import { startServer } from '../src/server.mjs';
 import { runTui } from '../src/tui.mjs';
 import { availableViewers } from '../src/viewers.mjs';
-import { listSessions } from '../src/state.mjs';
+import { listSessions, stateDir } from '../src/state.mjs';
 
 const USAGE = `purr — commit-by-commit PR review with blob-keyed reviewed state
 
@@ -62,10 +62,9 @@ const main = async () => {
       );
     }
     const sessions = listSessions();
-    if (sessions.length) {
-      console.log('\nsaved sessions:');
-      for (const entry of sessions) console.log(`  ${entry.repo}#${entry.pr}`);
-    }
+    console.log(`\nsaved sessions (${stateDir()}):`);
+    for (const entry of sessions) console.log(`  ${entry.repo}#${entry.pr}`);
+    if (sessions.length === 0) console.log('  none yet');
     return;
   }
 

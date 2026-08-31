@@ -11,9 +11,17 @@ import { join } from 'node:path';
 
 export const ABSENT_BLOB = 'absent';
 
-const STATE_DIR = join(homedir(), '.local', 'state', 'purr');
+/**
+ * Review progress is XDG "state": per the spec, the "current state of the
+ * application that can be reused on a restart". XDG applies on macOS too here —
+ * that is where `gh`, which purr shells out to, keeps its own state.
+ * Resolved per call so the environment can change it (tests, `PURR_STATE_DIR`).
+ */
+export const stateDir = () =>
+  process.env.PURR_STATE_DIR ||
+  join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'purr');
 
-const fileFor = (repo, pr) => join(STATE_DIR, `${repo.replace('/', '__')}__${pr}.json`);
+const fileFor = (repo, pr) => join(stateDir(), `${repo.replace('/', '__')}__${pr}.json`);
 
 const EMPTY = { approved: {}, drafts: [], reviewBody: '', collapsed: [] };
 
@@ -24,13 +32,13 @@ export const load = (repo, pr) => {
 };
 
 export const save = (repo, pr, state) => {
-  mkdirSync(STATE_DIR, { recursive: true });
+  mkdirSync(stateDir(), { recursive: true });
   writeFileSync(fileFor(repo, pr), JSON.stringify(state, null, 2));
 };
 
 export const listSessions = () => {
-  if (!existsSync(STATE_DIR)) return [];
-  return readdirSync(STATE_DIR)
+  if (!existsSync(stateDir())) return [];
+  return readdirSync(stateDir())
     .filter((name) => name.endsWith('.json'))
     .map((name) => {
       const [owner, repo, pr] = name.replace(/\.json$/, '').split('__');
