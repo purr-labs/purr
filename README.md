@@ -1,0 +1,91 @@
+# purr
+
+A code review UI for GitHub PRs that reviews **commit by commit**, with per-file
+reviewed state that survives later commits only when the file itself is untouched.
+
+```
+purr 1358          # browser UI
+purr tui 1358      # terminal UI
+purr status 1358   # what is reviewed at head
+purr sync 1358     # push it to GitHub's native Viewed checkboxes
+purr list          # open PRs, and saved review sessions
+```
+
+Run it from inside a clone of the repo, with `gh` authenticated. `pr` is a number,
+URL, or `owner/repo#N`; omit it while on a PR branch.
+
+## The reviewed-state rule
+
+A file counts as reviewed when you have approved the exact **blob** it has at PR
+head. Everything else follows from that one rule:
+
+- approve a file while walking commit 3, and a later commit that rewrites it
+  produces a new blob, so it is unreviewed again;
+- a file no later commit touches keeps the blob you approved, so it stays reviewed;
+- a file reviewed through every commit that touched it is reviewed on the final
+  cumulative diff;
+- renames are free, because the blob is the key, not the path.
+
+GitHub cannot express this natively. `markFileAsViewed(pullRequestId, path)` has
+no commit dimension, and GitHub clears Viewed only on a **new push**, never on
+commits already in the PR. `purr sync` bridges the gap: it computes the
+head-blob verdict locally and pushes the result onto the real checkboxes, so the
+GitHub web UI ends up showing the right state.
+
+## Browser UI
+
+Three panes, in the shape of a desktop client: a commit rail on the left (plus
+`Conversation` and `All changes`), the files of whatever is selected under it,
+and the diff on the right.
+
+- Unified or split diff, syntax highlighted, with expandable context (3 lines /
+  12 lines / whole file).
+- Per-file reviewed checkboxes, a progress bar, and "hide reviewed".
+- Existing review threads render inline on their lines; long ones collapse. Reply
+  to a thread inline (replies post immediately — GitHub has no draft state for them).
+- Click any line to draft a comment. Drafts are stored locally and submitted as
+  one review: Comment, Approve, or Request changes.
+- Deep links: the URL hash carries the file, commit, and view, so a particular
+  spot is bookmarkable.
+
+Keys: `j`/`k` files, `[`/`]` commits, `r` reviewed, `a` mark all in scope, `v`
+split/unified, `x` context, `c` comment, `/` filter, `s` sync, `⌘↵` submit, `?` help.
+
+## Terminal UI
+
+`purr tui` gives the same commit rail and file list full screen, and hands the
+diff to whichever external viewer you prefer:
+
+```
+purr tui --viewer delta      # also: difftastic, diff-so-fancy, bat, builtin
+```
+
+Only installed viewers are offered; `V` cycles them at runtime. difftastic runs
+through `GIT_EXTERNAL_DIFF` so you get its structural diff rather than a patch.
+
+Keys: `j`/`k` move, `tab` switch pane, `enter` open the diff, `r` reviewed,
+`a` mark all, `V` viewer, `s` sync, `q` quit.
+
+## Layout
+
+| Path | What |
+| --- | --- |
+| `src/state.mjs` | blob-keyed store in `~/.local/state/purr/` |
+| `src/git.mjs` | git plumbing and the unified-diff parser |
+| `src/github.mjs` | `gh` wrappers: PR data, viewed state, reviews, replies |
+| `src/review.mjs` | the shared model both UIs drive |
+| `src/server.mjs` | local HTTP API + static files |
+| `src/tui.mjs`, `src/viewers.mjs` | terminal UI and diff-viewer plugins |
+| `web/` | the browser UI (no build step, no framework) |
+
+`npm test` runs the suite, including an end-to-end check of the reviewed-state
+rule against a throwaway git repo.
+
+## Known gaps
+
+- Commits come from the GitHub API, so a force-push mid-review changes them under
+  you; approved blobs still carry over correctly.
+- Comment drafts anchor to head line numbers, so submit before the author pushes
+  again, or re-place them.
+- Suggested changes, review threads on outdated diffs, and CI details are not
+  rendered — use the GitHub tab for those.

@@ -1,0 +1,179 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+
+import { parseDiff, filesInCommit, filesInRange, blobsAt, rawDiff } from '../src/git.mjs';
+import { approve, isApproved, toggle, unapprove, ABSENT_BLOB } from '../src/state.mjs';
+
+/* ------------------------------------------------------------ diff parsing */
+
+const SAMPLE = `diff --git a/src/a.ts b/src/a.ts
+index 1111111..2222222 100644
+--- a/src/a.ts
++++ b/src/a.ts
+@@ -1,4 +1,5 @@ export const thing = (
+ const untouched = 1;
+-const removed = 2;
++const added = 2;
++const alsoAdded = 3;
+ const trailing = 4;
+`;
+
+test('parseDiff resolves both line numbers and the churn counts', () => {
+  const [file] = parseDiff(SAMPLE);
+  assert.equal(file.displayPath, 'src/a.ts');
+  assert.equal(file.status, 'modified');
+  assert.equal(file.additions, 2);
+  assert.equal(file.deletions, 1);
+
+  const [context, removed, added] = file.hunks[0].lines;
+  assert.deepEqual(
+    { type: context.type, old: context.oldNumber, new: context.newNumber },
+    { type: 'context', old: 1, new: 1 },
+  );
+  assert.deepEqual(
+    { type: removed.type, old: removed.oldNumber, new: removed.newNumber },
+    { type: 'del', old: 2, new: null },
+  );
+  assert.deepEqual(
+    { type: added.type, old: added.oldNumber, new: added.newNumber },
+    { type: 'add', old: null, new: 2 },
+  );
+  assert.equal(file.hunks[0].header, 'export const thing = (');
+});
+
+test('parseDiff reads added, deleted, and renamed files', () => {
+  const files = parseDiff(`diff --git a/new.ts b/new.ts
+new file mode 100644
+--- /dev/null
++++ b/new.ts
+@@ -0,0 +1 @@
++hello
+diff --git a/gone.ts b/gone.ts
+deleted file mode 100644
+--- a/gone.ts
++++ /dev/null
+@@ -1 +0,0 @@
+-bye
+diff --git a/old.ts b/moved.ts
+similarity index 90%
+rename from old.ts
+rename to moved.ts
+`);
+  assert.deepEqual(
+    files.map((file) => [file.status, file.displayPath]),
+    [
+      ['added', 'new.ts'],
+      ['removed', 'gone.ts'],
+      ['renamed', 'moved.ts'],
+    ],
+  );
+});
+
+/* ------------------------------------------------------- blob-keyed verdict */
+
+test('approval is keyed by blob, so a later rewrite clears it', () => {
+  const state = { approved: {}, drafts: [] };
+  approve(state, 'a.ts', 'blob-v1');
+
+  assert.equal(isApproved(state, 'a.ts', 'blob-v1'), true);
+  assert.equal(isApproved(state, 'a.ts', 'blob-v2'), false, 'a rewritten file is unreviewed again');
+
+  approve(state, 'a.ts', 'blob-v2');
+  assert.equal(isApproved(state, 'a.ts', 'blob-v1'), true, 'the old revision stays approved');
+  assert.equal(isApproved(state, 'a.ts', 'blob-v2'), true);
+
+  unapprove(state, 'a.ts', 'blob-v2');
+  assert.equal(isApproved(state, 'a.ts', 'blob-v2'), false);
+  assert.equal(toggle(state, 'a.ts', 'blob-v2'), true);
+});
+
+/* ------------------------------------------- the spec, against a real repo */
+
+const shell = (cwd, command) => execFileSync('/bin/sh', ['-c', command], { cwd, encoding: 'utf8' });
+
+const buildFixture = () => {
+  const root = mkdtempSync(join(tmpdir(), 'purr-'));
+  mkdirSync(join(root, 'src'));
+  const commit = (message) =>
+    shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
+
+  shell(root, 'git init -q -b main');
+  writeFileSync(join(root, 'src/stable.ts'), 'export const stable = 1;\n');
+  writeFileSync(join(root, 'src/churn.ts'), 'export const churn = 1;\n');
+  commit('base');
+  const base = shell(root, 'git rev-parse HEAD').trim();
+
+  writeFileSync(join(root, 'src/stable.ts'), 'export const stable = 2;\n');
+  writeFileSync(join(root, 'src/churn.ts'), 'export const churn = 2;\n');
+  commit('first');
+  const first = shell(root, 'git rev-parse HEAD').trim();
+
+  writeFileSync(join(root, 'src/churn.ts'), 'export const churn = 3;\n');
+  commit('second');
+  const head = shell(root, 'git rev-parse HEAD').trim();
+
+  return { root, base, first, head };
+};
+
+test('a file reviewed at an earlier commit stays reviewed only if untouched later', (t) => {
+  const { root, base, first, head } = buildFixture();
+  const cwd = process.cwd();
+  process.chdir(root);
+  t.after(() => process.chdir(cwd));
+
+  assert.deepEqual(
+    filesInCommit(first).map((file) => file.path).sort(),
+    ['src/churn.ts', 'src/stable.ts'],
+  );
+
+  const state = { approved: {}, drafts: [] };
+  const atFirst = blobsAt(first, ['src/stable.ts', 'src/churn.ts']);
+  approve(state, 'src/stable.ts', atFirst['src/stable.ts']);
+  approve(state, 'src/churn.ts', atFirst['src/churn.ts']);
+
+  const atHead = blobsAt(head, ['src/stable.ts', 'src/churn.ts']);
+  assert.equal(
+    isApproved(state, 'src/stable.ts', atHead['src/stable.ts']),
+    true,
+    'untouched by the later commit, so it stays reviewed at head',
+  );
+  assert.equal(
+    isApproved(state, 'src/churn.ts', atHead['src/churn.ts']),
+    false,
+    'rewritten by the later commit, so it reverts to unreviewed',
+  );
+
+  approve(state, 'src/churn.ts', atHead['src/churn.ts']);
+  const cumulative = filesInRange(base, head);
+  assert.equal(
+    cumulative.every((file) => isApproved(state, file.path, atHead[file.path])),
+    true,
+    'reviewing every touching commit leaves the cumulative diff fully reviewed',
+  );
+});
+
+test('blobsAt reports missing paths rather than throwing', (t) => {
+  const { root, head } = buildFixture();
+  const cwd = process.cwd();
+  process.chdir(root);
+  t.after(() => process.chdir(cwd));
+
+  assert.equal(blobsAt(head, ['src/nope.ts'])['src/nope.ts'], ABSENT_BLOB);
+});
+
+test('rawDiff scopes to a single commit', (t) => {
+  const { root, base, head, first } = buildFixture();
+  const cwd = process.cwd();
+  process.chdir(root);
+  t.after(() => process.chdir(cwd));
+
+  const single = parseDiff(rawDiff({ base, head, commit: first }));
+  assert.deepEqual(single.map((file) => file.displayPath).sort(), ['src/churn.ts', 'src/stable.ts']);
+
+  const scoped = parseDiff(rawDiff({ base, head, commit: first, path: 'src/churn.ts' }));
+  assert.deepEqual(scoped.map((file) => file.displayPath), ['src/churn.ts']);
+});

@@ -1,0 +1,10 @@
+{
+  "name": "purr",
+  "version": "0.2.0",
+  "description": "Commit-by-commit GitHub PR review with blob-keyed reviewed state",
+  "type": "module",
+  "bin": { "purr": "./bin/purr.mjs" },
+  "scripts": { "test": "node --test test/*.test.mjs" },
+  "engines": { "node": ">=22" },
+  "private": true
+}
