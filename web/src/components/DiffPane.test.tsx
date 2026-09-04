@@ -1619,3 +1619,182 @@ describe("DiffPane offline local comments", () => {
     expect(reply.querySelector(".reactions")).toBeNull();
   });
 });
+
+/**
+ * A run of consecutive RIGHT-side lines, so a range can be dragged or
+ * shift-clicked across lines 2–4 in both unified and split view.
+ */
+const RANGE_DIFF = {
+  whitespaceOnly: false,
+  files: [
+    {
+      oldPath: "src/widget.ts",
+      path: "src/widget.ts",
+      displayPath: "src/widget.ts",
+      status: "modified",
+      binary: false,
+      additions: 3,
+      deletions: 0,
+      hunks: [
+        {
+          header: "",
+          oldStart: 1,
+          newStart: 1,
+          lines: [
+            { type: "context", oldNumber: 1, newNumber: 1, text: "one" },
+            { type: "add", oldNumber: null, newNumber: 2, text: "two" },
+            { type: "add", oldNumber: null, newNumber: 3, text: "three" },
+            { type: "add", oldNumber: null, newNumber: 4, text: "four" },
+            { type: "context", oldNumber: 2, newNumber: 5, text: "five" },
+          ],
+        },
+      ],
+    },
+  ],
+};
+
+/** The gutter cell for one RIGHT-side line. */
+const gutterCell = (line: number): HTMLElement =>
+  document.querySelector<HTMLElement>(`td.num[data-line-key="RIGHT:${line}"]`)!;
+
+/**
+ * That line's hover action strip (the "+"/"L" buttons): the one in the code
+ * cell that FOLLOWS its gutter cell, so split view picks the strip belonging to
+ * this line's own side rather than the row's first (left-hand) one.
+ */
+const actionStrip = (line: number): HTMLElement => {
+  let cell: Element | null = gutterCell(line);
+  while (cell && !cell.matches("td.code")) cell = cell.nextElementSibling;
+  return cell!.querySelector<HTMLElement>(".line-actions")!;
+};
+
+/**
+ * What a REAL pointer aimed at that line's gutter NUMBER actually lands on:
+ * `.line-actions` is absolutely positioned out of the code cell and translated
+ * back over the line numbers, so the topmost element over the digits is the
+ * hover-revealed "+" button — which lives in a different `<td>` than the
+ * gutter cell, so a press there never reached the cell's own handlers. jsdom
+ * does no layout, so the overlap itself can't be asserted geometrically here;
+ * what these tests pin is that the gesture works when it STARTS on this
+ * element, which is what a browser hands a real press. That is exactly the
+ * path the pure-`lineSelection` and store-action tests never touch — they call
+ * `beginLineSelection`/`dragLineSelection` directly (or dispatch on `td.num`),
+ * so they stayed green while every real mouse gesture did nothing.
+ */
+const overlappingAction = (line: number): HTMLElement =>
+  actionStrip(line).querySelector<HTMLElement>('button[aria-label="Comment on this line"]')!;
+
+/**
+ * The highlighted gutter keys, deduplicated: a unified CONTEXT row has two
+ * gutter cells that both anchor `RIGHT:newNumber` (see `UnifiedRow`), so one
+ * selected context line legitimately shows up twice.
+ */
+const selectedLines = (): string[] => [
+  ...new Set(
+    Array.from(document.querySelectorAll("td.num.range-selected")).map((td) =>
+      td.getAttribute("data-line-key")!,
+    ),
+  ),
+];
+
+const composerHeading = (): string | null =>
+  document.querySelector("tr.composer header span")?.textContent ?? null;
+
+describe.each(["unified", "split"] as const)(
+  "multi-line gutter range gesture (%s view)",
+  (view) => {
+    beforeEach(() =>
+      resetUi({
+        scope: "head",
+        path: "src/widget.ts",
+        booted: true,
+        hideWhitespace: true,
+        view,
+        wrap: true,
+      }),
+    );
+
+    it("drags a range when the press lands on the action strip covering the numbers", () => {
+      renderDiffPane(RANGE_DIFF);
+      fireEvent.mouseDown(overlappingAction(2), { button: 0, buttons: 1 });
+      expect(selectedLines()).toEqual(["RIGHT:2"]);
+      fireEvent.mouseEnter(actionStrip(3), { buttons: 1 });
+      fireEvent.mouseEnter(actionStrip(4), { buttons: 1 });
+      expect(selectedLines()).toEqual(["RIGHT:2", "RIGHT:3", "RIGHT:4"]);
+      fireEvent.mouseUp(overlappingAction(4), { button: 0, buttons: 0 });
+      // …and the composer opened over that range is a MULTI-line comment.
+      fireEvent.click(overlappingAction(4));
+      expect(composerHeading()).toBe("New comment on lines 2–4");
+    });
+
+    it("shift-clicking the action strip extends the range from the first click", () => {
+      renderDiffPane(RANGE_DIFF);
+      fireEvent.mouseDown(overlappingAction(2), { button: 0, buttons: 1 });
+      fireEvent.mouseUp(overlappingAction(2), { button: 0, buttons: 0 });
+      expect(selectedLines()).toEqual(["RIGHT:2"]);
+      fireEvent.mouseDown(overlappingAction(4), { button: 0, buttons: 1, shiftKey: true });
+      expect(selectedLines()).toEqual(["RIGHT:2", "RIGHT:3", "RIGHT:4"]);
+      fireEvent.click(overlappingAction(4), { shiftKey: true });
+      expect(composerHeading()).toBe("New comment on lines 2–4");
+    });
+
+    it("pressing '+' inside a dragged range keeps the range instead of collapsing it", () => {
+      // The whole point of the gesture: drag 2–4, then press the "+" that sits
+      // on line 4's number to turn it into a comment. Because that press now
+      // also starts gutter gestures, it must NOT restart the selection at 4 —
+      // otherwise the range silently becomes a single-line comment.
+      renderDiffPane(RANGE_DIFF);
+      fireEvent.mouseDown(gutterCell(2), { button: 0, buttons: 1 });
+      fireEvent.mouseEnter(gutterCell(3), { buttons: 1 });
+      fireEvent.mouseEnter(gutterCell(4), { buttons: 1 });
+      fireEvent.mouseDown(overlappingAction(4), { button: 0, buttons: 1 });
+      expect(selectedLines()).toEqual(["RIGHT:2", "RIGHT:3", "RIGHT:4"]);
+      fireEvent.mouseUp(overlappingAction(4), { button: 0, buttons: 0 });
+      fireEvent.click(overlappingAction(4));
+      expect(composerHeading()).toBe("New comment on lines 2–4");
+    });
+
+    it("pressing '+' outside the current range starts a fresh single-line selection", () => {
+      renderDiffPane(RANGE_DIFF);
+      fireEvent.mouseDown(gutterCell(2), { button: 0, buttons: 1 });
+      fireEvent.mouseEnter(gutterCell(3), { buttons: 1 });
+      fireEvent.mouseDown(overlappingAction(5), { button: 0, buttons: 1 });
+      expect(selectedLines()).toEqual(["RIGHT:5"]);
+      fireEvent.click(overlappingAction(5));
+      expect(composerHeading()).toBe("New comment on line 5");
+    });
+
+    it("a plain click on the action strip still opens a single-line composer", () => {
+      renderDiffPane(RANGE_DIFF);
+      fireEvent.mouseDown(overlappingAction(3), { button: 0, buttons: 1 });
+      fireEvent.mouseUp(overlappingAction(3), { button: 0, buttons: 0 });
+      fireEvent.click(overlappingAction(3));
+      expect(composerHeading()).toBe("New comment on line 3");
+    });
+
+    it("still drags a range from the bare line-number cell", () => {
+      renderDiffPane(RANGE_DIFF);
+      fireEvent.mouseDown(gutterCell(2), { button: 0, buttons: 1 });
+      fireEvent.mouseEnter(gutterCell(3), { buttons: 1 });
+      fireEvent.mouseEnter(gutterCell(4), { buttons: 1 });
+      expect(selectedLines()).toEqual(["RIGHT:2", "RIGHT:3", "RIGHT:4"]);
+      fireEvent.click(overlappingAction(4));
+      expect(composerHeading()).toBe("New comment on lines 2–4");
+    });
+
+    it("shift-clicking the bare line-number cell extends the range", () => {
+      renderDiffPane(RANGE_DIFF);
+      fireEvent.mouseDown(gutterCell(4), { button: 0, buttons: 1 });
+      fireEvent.mouseDown(gutterCell(2), { button: 0, buttons: 1, shiftKey: true });
+      expect(selectedLines()).toEqual(["RIGHT:2", "RIGHT:3", "RIGHT:4"]);
+      fireEvent.click(overlappingAction(2));
+      expect(composerHeading()).toBe("New comment on lines 2–4");
+    });
+
+    it("ignores a right-click on the gutter, which is not a range gesture", () => {
+      renderDiffPane(RANGE_DIFF);
+      fireEvent.mouseDown(gutterCell(2), { button: 2, buttons: 2 });
+      expect(selectedLines()).toEqual([]);
+    });
+  },
+);

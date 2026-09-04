@@ -14,6 +14,7 @@ const KEYS: Array<[string, string]> = [
   ["x", "cycle diff context (3 / 12 / all lines)"],
   ["/", "filter files"],
   ["c", "comment on the focused line or selected range"],
+  ["drag / ⇧click line numbers", "select a range of lines for a multi-line comment"],
   [
     "⌘↵ in a comment box",
     "start a review (or add to the pending one) — Add single comment posts immediately",

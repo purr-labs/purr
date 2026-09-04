@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   type ComponentPropsWithoutRef,
+  type MouseEventHandler,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
@@ -968,6 +969,61 @@ const LabelFormRow = ({
 };
 
 /**
+ * The gutter range gesture: mousedown starts a selection (shift extends it),
+ * and entering another line with the button still held drags the range over
+ * it.
+ *
+ * This lives in a helper rather than inline on the line-number cell because
+ * the cell is NOT the only thing a real pointer can land on over the gutter:
+ * `.line-actions` (the hover-revealed "+"/"L" strip) is absolutely positioned
+ * out of the code cell and translated back over the line numbers, so a press
+ * aimed at the digits hit-tests to those buttons — which live in a DIFFERENT
+ * `<td>`, so the press never reached the gutter cell at all and no selection
+ * ever started (drag AND shift-click both silently did nothing; live-verified
+ * with real mouse input, where mousedown's target was `button.comment-button`
+ * rather than `td.num`). The strip cannot simply be moved: two 18px buttons
+ * plus their gap do not fit beside a line number in the gutter's width, and
+ * `pointer-events: none` would break the buttons themselves. So the strip
+ * carries the SAME gesture as the cell underneath it: pressing it begins the
+ * selection, dragging off it extends, and a release without movement still
+ * fires the button's own click (mousedown `preventDefault` blocks focus and
+ * text selection, not the click) — so a plain "+" click opens the same
+ * single-line composer as before, while shift-clicking it now extends the
+ * range the way pressing the bare number is supposed to.
+ *
+ * `keepCoveringSelection` is what makes that safe on the strip: pressing "+"
+ * to turn a range you just dragged INTO a comment must not first collapse
+ * that range onto the line you pressed (which would silently post a
+ * single-line comment instead — caught in live verification). So on the strip,
+ * an unshifted press on a line the current selection already covers leaves the
+ * selection alone; a drag started there still extends it via `onMouseEnter`,
+ * and a press anywhere outside the range starts a fresh one as usual. The bare
+ * line-number cell keeps the plain "press restarts" behavior.
+ */
+const gutterGestureProps = (
+  path: string,
+  side: Side,
+  line: number,
+  { keepCoveringSelection = false }: { keepCoveringSelection?: boolean } = {},
+): { onMouseDown: MouseEventHandler; onMouseEnter: MouseEventHandler } => ({
+  onMouseDown: (event) => {
+    if (event.button !== 0) return; // right/middle click is not a range gesture
+    event.preventDefault(); // no text selection while dragging the gutter
+    if (
+      keepCoveringSelection &&
+      !event.shiftKey &&
+      inSelection(useUi.getState().lineSelection, path, side, line)
+    ) {
+      return;
+    }
+    beginLineSelection(path, side, line, event.shiftKey);
+  },
+  onMouseEnter: (event) => {
+    if (event.buttons === 1) dragLineSelection(path, side, line);
+  },
+});
+
+/**
  * A gutter line-number cell. Mousedown starts a range selection (shift
  * extends), dragging across cells with the button held grows it, and the
  * highlight class shows the in-progress range.
@@ -999,13 +1055,7 @@ const GutterCell = ({
       // target's side+line — both unified's two per-row cells and split's
       // one-per-side cell expose the same key, so one selector covers both.
       data-line-key={`${side}:${line}`}
-      onMouseDown={(event) => {
-        event.preventDefault(); // no text selection while dragging the gutter
-        beginLineSelection(path, side, line, event.shiftKey);
-      }}
-      onMouseEnter={(event) => {
-        if (event.buttons === 1) dragLineSelection(path, side, line);
-      }}
+      {...gutterGestureProps(path, side, line)}
     >
       {display}
     </td>
@@ -1132,7 +1182,12 @@ const UnifiedRow = memo(function UnifiedRow({
         <GutterCell path={path} side="RIGHT" line={line.newNumber} />
         <td className="code">
           {number !== null && (
-            <span className="line-actions">
+            // The strip sits ON TOP of this row's line numbers, so it carries
+            // the gutter range gesture too — see `gutterGestureProps`.
+            <span
+              className="line-actions"
+              {...gutterGestureProps(path, side, number, { keepCoveringSelection: true })}
+            >
               <CommentButton side={side} line={number} />
               <LabelAddButton side={side} line={number} />
             </span>
@@ -1357,7 +1412,12 @@ const SplitCell = ({
       <GutterCell path={path} side={side} line={number} tone={tone} />
       <td className={`code ${tone}`}>
         {number !== null && (
-          <span className="line-actions">
+          // Covers this side's line numbers, so it carries the same gutter
+          // range gesture — see `gutterGestureProps`.
+          <span
+            className="line-actions"
+            {...gutterGestureProps(path, side, number, { keepCoveringSelection: true })}
+          >
             <CommentButton side={side} line={number} />
             <LabelAddButton side={side} line={number} />
           </span>
