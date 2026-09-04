@@ -1,5 +1,4 @@
 import { type ReactNode } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   PrActivityPayload,
   PrChecksPayload,
@@ -10,14 +9,9 @@ import type {
 
 import type { LastSeenMark } from "../lib/activity.ts";
 import { buildTabCard, truncateBranchHead } from "../lib/tabCard.ts";
+import { useCachedQuery } from "../lib/useCachedQuery.ts";
 import { checksKey, reviewKey, sessionKey } from "../queries.ts";
 import { prTabKey, useUi } from "../store.ts";
-
-/** A never-fetching sentinel for the three cache-only queries below — same
- * rejection `useOpenTabCourtVerdicts` (queries.ts) already uses for its own
- * `enabled: false` reads. */
-const neverFetch = (): Promise<never> =>
-  Promise.reject(new Error("never fetched — cache read only"));
 
 export interface TabCardProps {
   tab: PrRefPayload;
@@ -37,52 +31,36 @@ export interface TabCardProps {
  * dropping any slot the model left `undefined`.
  */
 export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardProps): ReactNode => {
-  const queryClient = useQueryClient();
   // The tab's persisted identity snapshot — the one source that exists for a
   // RESTORED tab with no session and no live activity, and the reason this card
   // never has to say "open to load details" any more. A store read, not a
   // query: it was restored synchronously at boot (design §4.3).
   const identity = useUi((state) => state.identities[prTabKey(tab)]);
-  // Cache-only: `enabled: false` means none of these three ever fires a
-  // request on its own — they only read whatever `useSession`/`useReview`/
-  // `useChecks` already put in the cache while this tab was actually
-  // active (the `useOpenTabCourtVerdicts` pattern). The `Tooltip` primitive
-  // mounts `content` only while open, so they only exist while the card is
-  // actually on screen; there is no fetch here of any kind, not even the
-  // cheap non-`gh` `checks` route (§2.3: a hover must never be what starts
-  // a clone).
-  const sessionQuery = useQuery<SessionPayload>({
-    queryKey: sessionKey(tab),
-    enabled: false,
-    queryFn: neverFetch,
-  });
-  const session = sessionQuery.data;
-  const review = useQuery<ReviewPayload>({
-    queryKey: reviewKey(tab),
-    enabled: false,
-    queryFn: neverFetch,
-  }).data;
-  const checks = useQuery<PrChecksPayload>({
-    queryKey: checksKey(tab),
-    enabled: false,
-    queryFn: neverFetch,
-  }).data;
-  const sessionAt = queryClient.getQueryState(sessionKey(tab))?.dataUpdatedAt;
-  const reviewAt = queryClient.getQueryState(reviewKey(tab))?.dataUpdatedAt;
-  const checksAt = queryClient.getQueryState(checksKey(tab))?.dataUpdatedAt;
+  // Cache-only through `useCachedQuery`: none of these three registers an
+  // observer, so none can fire a request OR capture the shared query's
+  // `queryFn` (see `lib/useCachedQuery.ts`'s header — the `enabled: false`
+  // form this replaces did the latter, on every re-render of the card's own
+  // parent). They read whatever `useSession`/`useReview`/`useChecks` already
+  // put in the cache while this tab was actually active. The `Tooltip`
+  // primitive mounts `content` only while open, so these only run while the
+  // card is on screen; there is no fetch here of any kind, not even the cheap
+  // non-`gh` `checks` route (a hover must never be what starts a clone).
+  const sessionRead = useCachedQuery<SessionPayload>(sessionKey(tab));
+  const reviewRead = useCachedQuery<ReviewPayload>(reviewKey(tab));
+  const checksRead = useCachedQuery<PrChecksPayload>(checksKey(tab));
 
   const model = buildTabCard({
     ref: tab,
     activity,
     mark,
     identity,
-    session,
-    sessionAt,
-    sessionErrored: sessionQuery.isError,
-    review,
-    reviewAt,
-    checks,
-    checksAt,
+    session: sessionRead.data,
+    sessionAt: sessionRead.dataUpdatedAt,
+    sessionErrored: sessionRead.isError,
+    review: reviewRead.data,
+    reviewAt: reviewRead.dataUpdatedAt,
+    checks: checksRead.data,
+    checksAt: checksRead.dataUpdatedAt,
     viewerLogin,
     active,
     now: Date.now(),

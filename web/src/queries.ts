@@ -1,6 +1,7 @@
 import {
   useQueries,
   useQuery,
+  useQueryClient,
   keepPreviousData,
   type Query,
   type UseQueryResult,
@@ -39,6 +40,7 @@ import { deriveCourt, type CourtVerdict } from "./lib/court.ts";
 import { buildParticipantKinds, resolveMentionUrl } from "./lib/mentionLinks.ts";
 import { parsePrRefKey, prRefKey } from "./lib/prRef.ts";
 import { identityFromSession } from "./lib/tabIdentity.ts";
+import { useCachedQueries, useCachedQuery } from "./lib/useCachedQuery.ts";
 import type { BlobRef, LineMapLookup } from "./lib/threadPlacement.ts";
 import { queryClient } from "./queryClient.ts";
 import { effectiveContext, upsertTabIdentity, useUi } from "./store.ts";
@@ -233,9 +235,60 @@ export const useActivity = (
  */
 const attemptedIdentities = new Set<string>();
 
-/** Test-only: forget which tabs have been asked about, so each test starts from
- * a real first boot (called by `resetUi` in test/fixtures.tsx). */
-export const resetTabIdentityAttempts = (): void => attemptedIdentities.clear();
+/**
+ * The keys whose last attempt did NOT come back `ok` — an offline/rate-limited/
+ * budget-refused/errored answer, or a transport failure. They stay in
+ * `attemptedIdentities` (so a third tab opening while GitHub is down cannot
+ * re-ask for the first two, which is how an offline strip storms), and this is
+ * what the ONE reconnect retry re-arms. Deliberately not "tabs with no
+ * identity": an offline answer can still carry a saved TITLE, and a
+ * title-only snapshot is exactly the thing that most deserves the retry.
+ */
+const unresolvedIdentities = new Set<string>();
+
+/**
+ * How long after a failed attempt the next connectivity edge may re-ask, by
+ * consecutive-failure count. One retry per PAGE SESSION was the first version of
+ * this rule and it was wrong in the way that matters most: two consecutive
+ * non-`ok` answers (a slow GitHub, a token that needed refreshing) left a tab at
+ * tier 0 — a bare `purr#7` — for the rest of the page session even after GitHub
+ * came back, which is the user's original complaint in miniature.
+ *
+ * So: one retry per FAILURE, gated by a backoff, which is what keeps a flapping
+ * link from storming. A success clears it. The last entry is the cap, so an
+ * hour-long outage costs one request every ten minutes at worst, and only when
+ * the connection actually transitions.
+ */
+const IDENTITY_RETRY_BACKOFF_MS = [30_000, 120_000, 600_000];
+
+/** Consecutive non-`ok` outcomes; indexes `IDENTITY_RETRY_BACKOFF_MS`. */
+let identityFailures = 0;
+/** Wall-clock ms before which a connectivity edge must NOT re-ask. */
+let identityRetryNotBefore = 0;
+/** Read through a variable so a test can pin it — see `resetTabIdentityAttempts`. */
+let identityClock: () => number = Date.now;
+
+/** Test-only: forget which tabs have been asked about (and the retry backoff),
+ * so each test starts from a real first boot — called by `resetUi` in
+ * test/fixtures.tsx. `clock` pins the backoff's own clock for a test that needs
+ * to step over it without waiting; omitted, it is `Date.now`. */
+export const resetTabIdentityAttempts = (clock?: () => number): void => {
+  attemptedIdentities.clear();
+  unresolvedIdentities.clear();
+  identityFailures = 0;
+  identityRetryNotBefore = 0;
+  identityClock = clock ?? Date.now;
+};
+
+/**
+ * The most keys ONE identity request may name — the server's own `MAX_PR_KEYS`
+ * cap, mirrored here so a strip larger than that is CHUNKED rather than
+ * silently truncated by the route (which drops the overflow, and the client
+ * would then mark every key attempted and never ask about the dropped ones
+ * again). Chunks are sequential, not parallel: the in-flight pin below is what
+ * sequences them, so the budget still sees one reservation at a time.
+ */
+export const MAX_IDENTITY_KEYS_PER_REQUEST = 64;
 
 /** Keyed by the `?prs=` string the request would carry — sorted, so the key is
  * stable regardless of strip order. Exported so a test can seed or inspect the
@@ -245,15 +298,13 @@ export const identityQueryKey = (requested: string) => ["pr-identity", requested
 /** The `?prs=` value for a set of tab keys: sorted and comma-joined. */
 export const identityRequestParam = (keys: readonly string[]): string => keys.toSorted().join(",");
 
-/** A never-fetching sentinel for the cache-only connectivity read below. */
-const neverFetch = (): Promise<never> =>
-  Promise.reject(new Error("never fetched — cache read only"));
-
 /**
  * The tab strip's boot batch (design §5): ONE `GET /api/prs/identity` for every
  * open tab that has not been asked about yet this page session, at most once per
- * tab — plus exactly one more attempt for the tabs still without an identity
- * when GitHub comes back.
+ * tab — plus, for the tabs whose answer was not `ok`, one retry per failure when
+ * GitHub comes back, rate-limited by `IDENTITY_RETRY_BACKOFF_MS`. A strip larger
+ * than the route's `MAX_PR_KEYS` cap is chunked (sequentially) rather than
+ * silently truncated.
  *
  * Why every restored tab is "wanted" at the first render even when it HAS a
  * snapshot: that snapshot is from the last launch, hours old, and one call
@@ -269,14 +320,14 @@ const neverFetch = (): Promise<never> =>
  * override.
  */
 export const useTabIdentities = (tabs: readonly PrRefPayload[]): void => {
-  // Cache-only (`enabled: false`): the offline indicator's own `useConnectivity`
-  // keeps this key fresh, and this hook must not add a request of its own just
-  // to learn whether it may make one.
-  const online = useQuery<ConnectivityPayload>({
-    queryKey: connectivityKey,
-    enabled: false,
-    queryFn: neverFetch,
-  }).data?.online;
+  const client = useQueryClient();
+  // Cache-only through `useCachedQuery`, which registers NO observer: the
+  // offline indicator's own `useConnectivity` keeps this key fresh, this hook
+  // must not add a request of its own just to learn whether it may make one,
+  // and — the part that cost a real bug — a cache-only OBSERVER would install
+  // its own `queryFn` onto the shared connectivity query on every re-render of
+  // the strip. See `lib/useCachedQuery.ts`'s header.
+  const online = useCachedQuery<ConnectivityPayload>(connectivityKey).data?.online;
   const [, recompute] = useState(0);
 
   /**
@@ -288,7 +339,11 @@ export const useTabIdentities = (tabs: readonly PrRefPayload[]): void => {
    */
   const inFlight = useRef<string | null>(null);
   const wantedKeys = tabs.map(prKey).filter((key) => !attemptedIdentities.has(key));
-  const requested = inFlight.current ?? identityRequestParam(wantedKeys);
+  // Chunked at the route's own cap: past it the server DROPS the overflow, and
+  // the tabs it dropped would be marked attempted having never been asked. The
+  // remainder is picked up by the render after this request settles.
+  const chunk = wantedKeys.slice(0, MAX_IDENTITY_KEYS_PER_REQUEST);
+  const requested = inFlight.current ?? identityRequestParam(chunk);
   const query = useQuery({
     queryKey: identityQueryKey(requested),
     enabled: requested !== "",
@@ -303,14 +358,36 @@ export const useTabIdentities = (tabs: readonly PrRefPayload[]): void => {
   }, [fetching, requested]);
 
   // On SETTLE — success or failure alike — every key in the request is marked
-  // attempted, and whatever came back is merged in with the server's own `asOf`
-  // (`upsertTabIdentity` keeps a fresher session's fields; §2.1).
+  // attempted (an unbounded re-ask is how an offline strip storms), and whatever
+  // came back is merged in with the server's own `asOf` (`upsertTabIdentity`
+  // keeps a fresher session's fields; §2.1). A non-`ok` outcome ALSO records
+  // those keys as unresolved, which is what the one reconnect retry re-arms —
+  // being asked about and being answered are different facts.
   const settled = query.isSuccess || query.isError;
   const identities = query.data?.identities;
+  // `remote?.` and not `remote.`: the type says the field is always there, but
+  // this is a WIRE payload — a truncated body, an older server, or a test stub
+  // answering `{}` must not throw out of a render (it did, before this round).
+  const remoteStatus: string | undefined = query.data?.remote?.status;
   useEffect(() => {
     if (!settled) return;
+    const answered = remoteStatus === "ok";
     for (const key of requested.split(",")) {
-      if (key) attemptedIdentities.add(key);
+      if (!key) continue;
+      attemptedIdentities.add(key);
+      if (answered) unresolvedIdentities.delete(key);
+      else unresolvedIdentities.add(key);
+    }
+    if (answered) {
+      // A real answer clears the backoff outright: the NEXT failure, whenever it
+      // comes, gets the full 30s-first ladder rather than inheriting a penalty
+      // from an outage that is over.
+      identityFailures = 0;
+      identityRetryNotBefore = 0;
+    } else {
+      const step = Math.min(identityFailures, IDENTITY_RETRY_BACKOFF_MS.length - 1);
+      identityFailures += 1;
+      identityRetryNotBefore = identityClock() + (IDENTITY_RETRY_BACKOFF_MS[step] ?? 0);
     }
     for (const [key, identity] of Object.entries(identities ?? {})) {
       const ref = parsePrRefKey(key);
@@ -318,31 +395,39 @@ export const useTabIdentities = (tabs: readonly PrRefPayload[]): void => {
     }
     if (inFlight.current === null) return;
     inFlight.current = null;
-    // Neither latch is React state, so this is what lets the render after a
-    // settle notice both of them (a newcomer tab's own follow-up call).
+    // None of these latches is React state, so this is what lets the render
+    // after a settle notice them (the next chunk, or a newcomer tab).
     recompute((count) => count + 1);
-  }, [settled, requested, identities]);
+  }, [settled, requested, identities, remoteStatus]);
 
-  // GitHub coming back is the ONE second chance: the tabs whose only attempt
-  // failed are wanted again, and only those — a tab that has an identity by now
-  // (a snapshot, or a session that landed meanwhile) is not re-asked.
+  // GitHub coming back re-asks the tabs whose last answer was not `ok` — once
+  // per failure, and never sooner than the backoff allows, so a flapping link
+  // costs one request per backoff window rather than one per flap.
   const wasOnline = useRef<boolean | undefined>(undefined);
   useEffect(() => {
     const before = wasOnline.current;
     wasOnline.current = online;
     if (before !== false || online !== true) return;
-    const { identities: known } = useUi.getState();
+    if (identityClock() < identityRetryNotBefore) return;
     let forgotten = false;
     for (const tab of tabs) {
       const key = prKey(tab);
-      if (known[key] || !attemptedIdentities.has(key)) continue;
+      if (!unresolvedIdentities.has(key)) continue;
       attemptedIdentities.delete(key);
+      unresolvedIdentities.delete(key);
       forgotten = true;
     }
-    // `attemptedIdentities` is module state, so nothing re-renders off it —
-    // this is what makes the newly-wanted set reach the query above.
-    if (forgotten) recompute((count) => count + 1);
-  }, [online, tabs]);
+    if (!forgotten) return;
+    // Drop the cached ANSWERS too, or the retry is a no-op: a 200 carrying
+    // `remote.status: "offline"` is a cache HIT under the same key set, and
+    // `staleTime: Infinity` means the re-armed request would never leave. Every
+    // entry under this prefix is stale by definition the moment we decide to
+    // retry, and nothing else reads them.
+    client.removeQueries({ queryKey: ["pr-identity"] });
+    // The latches are module state, so nothing re-renders off them — this is
+    // what makes the newly-wanted set reach the query above.
+    recompute((count) => count + 1);
+  }, [online, tabs, client]);
 };
 
 /** A stable-ARITY signature of a `useQueries` result array's `data`, safe to
@@ -361,19 +446,14 @@ const dataSignature = (results: readonly { dataUpdatedAt: number }[]): string =>
 /**
  * Every open tab whose session is ALREADY in the cache writes its own identity
  * snapshot (design §5's "a session lands or refreshes" row) — the richest
- * source purr has, and free: `enabled: false` throughout, so this never fetches
- * anything, it only reads what `useSession` already put there while that tab
- * was active. The merge is newest-wins and no-ops by reference, so a tab whose
- * snapshot already says the same thing costs nothing.
+ * source purr has, and free: `useCachedQueries` reads the cache without
+ * observing it, so this never fetches anything and never touches another
+ * observer's options; it only reads what `useSession` already put there while
+ * that tab was active. The merge is newest-wins and no-ops by reference, so a
+ * tab whose snapshot already says the same thing costs nothing.
  */
 export const useSessionIdentities = (tabs: readonly PrRefPayload[]): void => {
-  const results = useQueries({
-    queries: tabs.map((ref) => ({
-      queryKey: sessionKey(ref),
-      enabled: false,
-      queryFn: (): Promise<SessionPayload> => neverFetch(),
-    })),
-  });
+  const results = useCachedQueries<SessionPayload>(tabs.map(sessionKey));
   const signature = dataSignature(results);
   useEffect(() => {
     tabs.forEach((ref, index) => {
@@ -392,8 +472,8 @@ export const useSessionIdentities = (tabs: readonly PrRefPayload[]): void => {
  * The tab strip's shared `viewerLogin` (tab-tooltip-card layer): the
  * active tab's own session if it has one, else the first cached session
  * (in strip order) that does, else null. Cache-only over EVERY open tab
- * (`enabled: false`, the `useOpenTabCourtVerdicts` pattern) — never a
- * fetch of its own. Exists because the tab card's viewer-relative wording
+ * (`useCachedQueries` — no observer, so no fetch of its own AND no chance of
+ * capturing the shared session query's `queryFn`). Exists because the tab card's viewer-relative wording
  * (the review pill's "you", the court's "your court") needs a login for
  * an INACTIVE tab too, and `session.viewerLogin` is the same login for
  * every PR the same `gh` session covers — reading only the active tab's
@@ -404,18 +484,12 @@ export const useStripViewerLogin = (
   tabs: readonly PrRefPayload[],
   activeKey: string | null,
 ): string | null => {
-  const results = useQueries({
-    queries: tabs.map((ref) => ({
-      queryKey: sessionKey(ref),
-      enabled: false,
-      queryFn: () => Promise.reject(new Error("never fetched — cache read only")),
-    })),
-  });
+  const results = useCachedQueries<SessionPayload>(tabs.map(sessionKey));
   return useMemo(() => {
     let firstLogin: string | null = null;
     let activeLogin: string | null = null;
     tabs.forEach((ref, index) => {
-      const login = (results[index]?.data as SessionPayload | undefined)?.viewerLogin ?? null;
+      const login = results[index]?.data?.viewerLogin ?? null;
       if (login === null) return;
       if (firstLogin === null) firstLogin = login;
       if (activeKey !== null && prKey(ref) === activeKey) activeLogin = login;
@@ -577,35 +651,25 @@ export const useLineMaps = (requests: readonly { from: BlobRef; to: BlobRef }[])
  * this cache already has them for removes the disagreement outright,
  * rather than just documenting it as another gap.
  *
- * `enabled: false` on every query here is deliberate: this NEVER fetches on
- * its own (that would defeat the "cost stays inside the tab's own budget"
- * design) — it only reads whatever `useSession`/`useReview` already put in
- * the cache while that tab was actually open, reactively (a cache update
- * while the dashboard is visible re-renders this too).
+ * Reading through `useCachedQueries` is deliberate: this NEVER fetches on its
+ * own (that would defeat the "cost stays inside the tab's own budget" design)
+ * — it only reads whatever `useSession`/`useReview` already put in the cache
+ * while that tab was actually open, reactively (a cache update while the
+ * dashboard is visible re-renders this too) — and, unlike the
+ * `useQuery({ enabled: false })` form it replaces, it registers no observer, so
+ * it cannot capture the shared session/review `queryFn`.
  */
 export const useOpenTabCourtVerdicts = (
   refs: readonly PrRefPayload[],
   viewerLogin: string | null,
 ): ReadonlyMap<string, CourtVerdict> => {
-  const sessions = useQueries({
-    queries: refs.map((ref) => ({
-      queryKey: sessionKey(ref),
-      enabled: false,
-      queryFn: () => Promise.reject(new Error("never fetched — cache read only")),
-    })),
-  });
-  const reviews = useQueries({
-    queries: refs.map((ref) => ({
-      queryKey: reviewKey(ref),
-      enabled: false,
-      queryFn: () => Promise.reject(new Error("never fetched — cache read only")),
-    })),
-  });
+  const sessions = useCachedQueries<SessionPayload>(refs.map(sessionKey));
+  const reviews = useCachedQueries<ReviewPayload>(refs.map(reviewKey));
   return useMemo(() => {
     const verdicts = new Map<string, CourtVerdict>();
     refs.forEach((ref, index) => {
-      const session = sessions[index]?.data as SessionPayload | undefined;
-      const review = reviews[index]?.data as ReviewPayload | undefined;
+      const session = sessions[index]?.data;
+      const review = reviews[index]?.data;
       if (!session || !review) return;
       verdicts.set(
         prRefKey(ref),

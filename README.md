@@ -599,6 +599,7 @@ disables the at-start deferred sweep (the on-demand paths still work).
 | `web/src/lib/mergeCopy.ts`               | GitHub's merge-box strings, transcribed, as pure functions of the server's copy keys                  |
 | `web/src/lib/tabCard.ts`                 | the tab-hover card's pure model, cache-only — no fetch on hover                                       |
 | `web/src/lib/tabIdentity.ts`             | a tab's identity snapshot: the adapters per source, and the newest-wins field merge                   |
+| `web/src/lib/useCachedQuery.ts`          | reads react-query's cache WITHOUT observing it — the only safe cache-only read (see its header)       |
 | `web/src/lib/threadPlacement.ts`         | thread-to-row placement by content, and the context-expansion splice                                  |
 | `web/src/components/MergeBox.tsx`        | the Conversation pane's sticky merge-box footer                                                       |
 | `web/src/components/TabCard.tsx`         | the PR tab's at-a-glance hover card                                                                   |

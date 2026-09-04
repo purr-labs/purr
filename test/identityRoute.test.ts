@@ -20,6 +20,7 @@ import { join } from "node:path";
 
 import type { PrIdentitiesPayload } from "@purr/api-types";
 
+import * as connectivity from "../src/connectivity.ts";
 import { ghBudget } from "../src/ghBudget.ts";
 import { startServer } from "../src/server.ts";
 import { installFakeGh, type RecordedCall } from "./helpers/fakeGh.ts";
@@ -323,6 +324,113 @@ void test("a rate limit answers 'rate-limited', closes the bucket, and the next 
     identityCalls(gh.recorded()).length,
     1,
     "the second request must be refused by the gate, not by GitHub again",
+  );
+});
+
+/* ------------------ review round: a rate limit that still carries `data` */
+
+void test("a RATE_LIMITED body that still carries `data` is a failure, not a partial success", async (t) => {
+  useTempStateDir(t);
+  ghBudget.record("graphql", HEALTHY);
+  t.after(() => ghBudget.record("graphql", HEALTHY));
+  const gh = installFakeGh(t, { defaultDeny: true });
+  // GitHub can terminate a query PARTWAY through the limit: HTTP 200, one alias
+  // resolved, an `errors[]` entry of type RATE_LIMITED, and `rateLimit` in
+  // `data`. Read as "partial data" (some aliases resolved, so surely an
+  // answer), it would report the whole batch `ok`, never close the bucket, and
+  // leave the client marking every tab answered for the rest of the page
+  // session. The one resolved identity is deliberately dropped with it: a
+  // reported failure the client will retry beats one good tab and five silently
+  // abandoned ones.
+  // A real reopening time, computed rather than hard-coded: the budget EXPIRES
+  // an exhaustion whose `resetAt` has already passed, so a fixed literal would
+  // make this pass or fail depending on the date the suite runs.
+  const resetAt = new Date(Date.now() + 60 * 60_000).toISOString();
+  gh.respondWhen(
+    "PrIdentityFields",
+    `!partial:${JSON.stringify({
+      data: {
+        p0: identityNode("Answered before the limit hit"),
+        p1: null,
+        rateLimit: { cost: 0, remaining: 0, resetAt },
+      },
+      errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }],
+    })}`,
+  );
+
+  const base = await startTestServer(t);
+  const payload = await json<PrIdentitiesPayload>(
+    await fetch(url(base, ["octo/purr#7", "octo/widgets#3"])),
+  );
+  assert.equal(payload.remote.status, "rate-limited");
+  assert.deepEqual(payload.identities, {});
+  const snapshot = ghBudget.snapshot("graphql");
+  assert.notEqual(snapshot.exhaustedUntil, null, "the bucket must close for every other surface");
+  assert.equal(
+    snapshot.resetAt,
+    resetAt,
+    "the response's OWN resetAt is what the bucket waits for — no `gh api rate_limit` lookup",
+  );
+});
+
+void test("a body whose every alias failed is a failure, even with no RATE_LIMITED type", async (t) => {
+  useTempStateDir(t);
+  withHealthyBudget(t);
+  const gh = installFakeGh(t, { defaultDeny: true });
+  gh.respondWhen(
+    "PrIdentityFields",
+    `!partial:${JSON.stringify({
+      data: { p0: null, p1: { pullRequest: null }, rateLimit: { cost: 1, remaining: 4900 } },
+      errors: [{ type: "FORBIDDEN", message: "Resource not accessible by integration" }],
+    })}`,
+  );
+
+  const base = await startTestServer(t);
+  const payload = await json<PrIdentitiesPayload>(
+    await fetch(url(base, ["octo/purr#7", "octo/widgets#3"])),
+  );
+  assert.equal(
+    payload.remote.status,
+    "error",
+    "nothing was answered — reporting `ok` would mark every tab done",
+  );
+  assert.match(payload.remote.message ?? "", /not accessible/);
+});
+
+/* -------- review round: a recovered partial body proves GitHub is reachable */
+
+void test("recovering a partial body reports GitHub as REACHABLE again", async (t) => {
+  useTempStateDir(t);
+  withHealthyBudget(t);
+  // Start from a genuinely offline verdict, the way a failed call leaves it…
+  connectivity.reportGhFailure(
+    Object.assign(new Error("dial tcp: lookup api.github.com: no such host"), {
+      stderr: "dial tcp: lookup api.github.com: no such host",
+    }),
+  );
+  assert.equal(connectivity.isOnline(), false, "precondition: purr believes it is offline");
+  const gh = installFakeGh(t, { defaultDeny: true });
+  gh.respondWhen(
+    "PrIdentityFields",
+    `!partial:${JSON.stringify({
+      data: {
+        p0: identityNode("Add widgets to the settings modal"),
+        p1: { pullRequest: null },
+        rateLimit: { cost: 1, remaining: 4996, resetAt: "2026-09-03T01:00:00Z" },
+      },
+      errors: [{ type: "NOT_FOUND", path: ["p1", "pullRequest"], message: "Could not resolve" }],
+    })}`,
+  );
+
+  const base = await startTestServer(t);
+  const payload = await json<PrIdentitiesPayload>(
+    await fetch(url(base, ["octo/purr#7", "octo/widgets#3"])),
+  );
+  assert.equal(payload.remote.status, "ok");
+  assert.equal(
+    connectivity.isOnline(),
+    true,
+    "gh exited non-zero, but GitHub ANSWERED — the offline verdict must be corrected, or the whole UI stays in offline mode because one tab points at a deleted PR",
   );
 });
 

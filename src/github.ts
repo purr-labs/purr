@@ -866,6 +866,117 @@ const searchNodeToRow = (node: WireSearchNode | null): BrowsePrRow | null => {
 /** Search caps out at 100 per page (GitHub's own limit), 1000 total. */
 const MAX_SEARCH_PAGE = 100;
 
+/* ------------------------------------------------- one graphql call, metered
+ *
+ * Both stdin-bodied GraphQL callers here (the PR search behind the finder and
+ * the dashboard, and the tab strip's batched identities) need the SAME four
+ * things, and getting any of them wrong is a silent degradation rather than a
+ * crash: spawn `gh api graphql --input -`; recover the response body when gh
+ * exits non-zero but GitHub actually answered; record the in-band `rateLimit`;
+ * and classify a real failure into the shared budget, throwing
+ * `RateLimitedError` so callers back off instead of retrying.
+ *
+ * The recovery half is the one that had to be learned from live GitHub rather
+ * than from the docs: a per-alias `NOT_FOUND` (a deleted PR, a repo the viewer
+ * cannot see) comes back HTTP 200, with COMPLETE data for every other alias and
+ * an `errors[]` entry — and `gh` exits NON-ZERO for it, printing the body on
+ * stdout. A caller that only reads stdout on success throws away every good
+ * alias because of one bad one. Doing it here means that is a property of
+ * "purr's graphql calls", not a thing each caller has to remember.
+ */
+
+/** The shape every response here shares: `errors[]` and (maybe) `data`. */
+interface WireGraphqlBody {
+  errors?: { message?: string; type?: string; path?: (string | number)[] }[];
+}
+
+/** A failed child process's captured stdout, when it has one — gh prints the
+ * response body there even when it exits non-zero (see above). */
+const stdoutOf = (reason: unknown): string | null => {
+  if (typeof reason !== "object" || reason === null || !("stdout" in reason)) return null;
+  return typeof reason.stdout === "string" && reason.stdout.trim() ? reason.stdout : null;
+};
+
+/** gh's own output, parsed, or null when it is not JSON at all (a crash, a
+ * proxy's HTML error page). The `unknown` return is narrowed by the caller's
+ * own `usable` predicate, which is the one place that knows the shape. */
+const parseGraphqlBody = (stdout: string): unknown => {
+  try {
+    return JSON.parse(stdout);
+  } catch {
+    return null;
+  }
+};
+
+/** Turns a not-an-answer into the caller's error, having first told the budget
+ * about it (with the response's OWN `resetAt` when it carried one, so a rate
+ * limit closes the bucket until the real reopening time). */
+const failGraphql = async (message: string, resetAt: string | undefined): Promise<never> => {
+  const verdict = await ghBudget.noteFailure("graphql", message, resetAt);
+  if (verdict) {
+    throw new RateLimitedError(message, {
+      resetAt: ghBudget.snapshot("graphql").resetAt ?? undefined,
+      secondary: verdict.secondary,
+    });
+  }
+  throw new Error(message);
+};
+
+/**
+ * One metered `gh api graphql --input -` call. `usable` is the ONE thing the
+ * callers differ on — whether a given body counts as an answer at all (a
+ * search needs its `search` field; identities need at least one alias
+ * resolved). Everything `usable` rejects is classified as a failure, so a
+ * `RATE_LIMITED` response that happens to carry a `data` object can never be
+ * mistaken for a partial success.
+ */
+const runGhGraphql = async <T extends WireGraphqlBody>(
+  body: string,
+  usable: (parsed: T) => boolean,
+  emptyMessage: string,
+): Promise<{ parsed: T; rateLimit: RateLimitReport | undefined }> => {
+  const pending = execFileAsync("gh", ["api", "graphql", "--input", "-"], {
+    maxBuffer: MAX_BUFFER,
+  });
+  pending.child.stdin?.end(body);
+  // One trust boundary for the body's shape, same convention as `ghJson`'s:
+  // asserted here, and every field read through it is individually optional, so
+  // a response that doesn't match degrades instead of throwing.
+  const asBody = (payload: unknown): T | null =>
+    typeof payload === "object" && payload !== null
+      ? // oxlint-disable-next-line no-unsafe-type-assertion -- see above
+        (payload as T)
+      : null;
+  let parsed: T | null;
+  try {
+    parsed = asBody(parseGraphqlBody((await tracked(pending)).stdout));
+  } catch (error) {
+    const recovered = stdoutOf(error);
+    const partial = recovered === null ? null : asBody(parseGraphqlBody(recovered));
+    if (partial && usable(partial)) {
+      // GitHub answered; the non-zero exit was one alias's own failure.
+      // `tracked` has already reported this as a gh failure, so correct the
+      // record — otherwise a strip with one deleted PR in it can leave purr
+      // reading as offline when it is not.
+      reportGhSuccess();
+      parsed = partial;
+    } else {
+      const rate = partial === null ? undefined : readRateLimit(partial);
+      if (rate) ghBudget.record("graphql", rate);
+      return failGraphql(failureMessage(error), rate?.resetAt);
+    }
+  }
+  const rateLimit = readRateLimit(parsed);
+  if (rateLimit) ghBudget.record("graphql", rateLimit);
+  if (!parsed || !usable(parsed)) {
+    // A GraphQL-level error that still answered HTTP 200 — `RATE_LIMITED` is
+    // exactly this shape, which is why it never reaches the catch above.
+    const message = (parsed?.errors ?? []).map((error) => error.message ?? "").join("; ");
+    return failGraphql(message || emptyMessage, rateLimit?.resetAt);
+  }
+  return { parsed, rateLimit };
+};
+
 /**
  * Runs ONE GraphQL PR search. The request body (query + variables) goes over
  * stdin via `--input -` rather than gh's flat `-f`/`-F` flags: the query TEXT
@@ -888,46 +999,15 @@ const runSearch = async (request: PrSearchRequest): Promise<PrSearchResult> => {
       ...(request.after === undefined ? {} : { after: request.after }),
     },
   });
-  const pending = execFileAsync("gh", ["api", "graphql", "--input", "-"], {
-    maxBuffer: MAX_BUFFER,
-  });
-  pending.child.stdin?.end(body);
-  let stdout: string;
-  try {
-    ({ stdout } = await tracked(pending));
-  } catch (error) {
-    const message = failureMessage(error);
-    const verdict = await ghBudget.noteFailure("graphql", message);
-    if (verdict) {
-      throw new RateLimitedError(message, {
-        resetAt: ghBudget.snapshot("graphql").resetAt ?? undefined,
-        secondary: verdict.secondary,
-      });
-    }
-    throw error;
-  }
-  // oxlint-disable-next-line no-unsafe-type-assertion -- same trust boundary as `ghJson`: gh's own output
-  const parsed = JSON.parse(stdout) as WireSearchResponse;
-  const rate = parsed.data?.rateLimit;
-  const rateLimit =
-    typeof rate?.remaining === "number" && typeof rate.resetAt === "string"
-      ? { remaining: rate.remaining, resetAt: rate.resetAt }
-      : undefined;
-  if (rateLimit) ghBudget.record("graphql", rateLimit);
+  const { parsed, rateLimit } = await runGhGraphql<WireSearchResponse>(
+    body,
+    (response) => Boolean(response.data?.search),
+    "gh api graphql returned no search results",
+  );
+  // `usable` above is what guarantees this: a body with no `search` (a
+  // GraphQL-level error, `RATE_LIMITED` included) never gets here.
   const search = parsed.data?.search;
-  if (!search) {
-    // A GraphQL-level error (including RATE_LIMITED, which answers HTTP 200
-    // and so never reaches the catch above) has no `search` payload at all.
-    const message = (parsed.errors ?? []).map((error) => error.message ?? "").join("; ");
-    const verdict = await ghBudget.noteFailure("graphql", message, rateLimit?.resetAt);
-    if (verdict) {
-      throw new RateLimitedError(message, {
-        resetAt: ghBudget.snapshot("graphql").resetAt ?? undefined,
-        secondary: verdict.secondary,
-      });
-    }
-    throw new Error(message || "gh api graphql returned no search results");
-  }
+  if (!search) throw new Error("gh api graphql returned no search results");
   const pageInfo = search.pageInfo;
   return {
     rows: (search.nodes ?? []).flatMap((node) => searchNodeToRow(node) ?? []),
@@ -1160,17 +1240,25 @@ interface WireRateLimited {
 }
 
 /**
- * Records the `rateLimit` a response carried, if any. `--slurp` pagination
+ * The in-band `rateLimit` a response carried, if any. `--slurp` pagination
  * answers with an ARRAY of pages; the last one holds the most recent numbers.
+ * Split out from `reportRateLimit` because a FAILING response's `resetAt` is
+ * exactly what `ghBudget.noteFailure` wants (it closes the bucket until then
+ * instead of spending a free `gh api rate_limit` lookup to find out).
  */
-const reportRateLimit = (payload: unknown): void => {
+const readRateLimit = (payload: unknown): RateLimitReport | undefined => {
   const page = Array.isArray(payload) ? payload.at(-1) : payload;
-  if (typeof page !== "object" || page === null) return;
+  if (typeof page !== "object" || page === null) return undefined;
   // oxlint-disable-next-line no-unsafe-type-assertion -- same trust boundary as `ghJson`
   const rate = (page as WireRateLimited).data?.rateLimit;
-  if (typeof rate?.remaining === "number" && typeof rate.resetAt === "string") {
-    ghBudget.record("graphql", { remaining: rate.remaining, resetAt: rate.resetAt });
-  }
+  if (typeof rate?.remaining !== "number" || typeof rate.resetAt !== "string") return undefined;
+  return { remaining: rate.remaining, resetAt: rate.resetAt };
+};
+
+/** Records the `rateLimit` a response carried, if any. */
+const reportRateLimit = (payload: unknown): void => {
+  const report = readRateLimit(payload);
+  if (report) ghBudget.record("graphql", report);
 };
 
 /**
@@ -1381,44 +1469,44 @@ const identityFromAlias = (value: unknown, asOf: string): PrIdentity | null => {
   };
 };
 
-/** A failed child process's captured stdout, when it has one. `gh` exits
- * NON-ZERO for any GraphQL response carrying `errors[]` — including one whose
- * `data` is complete for every alias but the failing one (verified live, see
- * `pullRequestIdentities`) — but it still prints that body. */
-const stdoutOf = (reason: unknown): string | null => {
-  if (typeof reason !== "object" || reason === null || !("stdout" in reason)) return null;
-  return typeof reason.stdout === "string" && reason.stdout.trim() ? reason.stdout : null;
-};
+/** Whether one alias actually resolved a pull request — the difference between
+ * "GitHub answered, some tabs are gone" and "GitHub refused the whole query". */
+const aliasResolved = (value: unknown): boolean => identityFromAlias(value, "") !== null;
 
-const parseIdentityBody = (stdout: string): WireIdentityResponse | null => {
-  try {
-    // oxlint-disable-next-line no-unsafe-type-assertion -- same trust boundary as `ghJson`: gh's own output
-    return JSON.parse(stdout) as WireIdentityResponse;
-  } catch {
-    return null;
-  }
+/**
+ * Whether an identity response counts as an ANSWER (`runGhGraphql`'s `usable`).
+ *
+ * The subtle case, and the reason this is not just `Boolean(parsed.data)`: a
+ * `RATE_LIMITED` response can carry a `data` object (with `rateLimit` in it and
+ * every alias null). Accepting that as a partial success would report the whole
+ * batch as `ok`, never close the budget's bucket, and leave the client marking
+ * every tab answered — a rate limit silently costing every tab its identity for
+ * the rest of the page session. So: no `data` at all is not an answer; an
+ * explicit `RATE_LIMITED` is never an answer; and once `errors[]` is non-empty,
+ * at least ONE alias must have resolved.
+ */
+const identityBodyIsUsable = (parsed: WireIdentityResponse): boolean => {
+  if (!parsed.data) return false;
+  const errors = parsed.errors ?? [];
+  if (errors.some((error) => (error.type ?? "").toUpperCase() === "RATE_LIMITED")) return false;
+  if (errors.length === 0) return true;
+  return Object.entries(parsed.data).some(
+    ([alias, value]) => alias !== "rateLimit" && aliasResolved(value),
+  );
 };
 
 /**
  * The identity of every ref in `refs`, from ONE `gh api graphql` call, keyed by
  * `owner/repo#number`. A ref GitHub could not answer is simply ABSENT from the
- * result (per-alias failure is per-alias); only a response with no `data` at
- * all is a whole-call failure, and a rate limit throws `RateLimitedError` so
- * the caller backs off instead of retrying (`src/prIdentity.ts`).
- *
- * The request is spawned HERE rather than through `ghGraphqlStdinAsync`
- * because of what a live read-only probe of the 50-alias document actually
- * found: GitHub answers a per-alias `NOT_FOUND` with HTTP 200, complete `data`
- * for every other alias, AND an `errors[]` entry — and `gh` turns that into a
- * NON-ZERO exit, printing the body on stdout and the first error message on
- * stderr. The shared helper only reads stdout on success, so it would have
- * discarded 49 good identities because one tab pointed at a deleted PR. The
- * metering the helper does (`reportRateLimit`, the budget's failure
- * classification) is applied by hand below instead.
+ * result (per-alias failure is per-alias); a response that is not an answer at
+ * all (see `identityBodyIsUsable`) is a whole-call failure, and a rate limit
+ * throws `RateLimitedError` so the caller backs off instead of retrying
+ * (`src/prIdentity.ts`).
  *
  * Never chunks: `refs` is capped by the route (`MAX_PR_KEYS`) and by the
- * client's own `MAX_RESTORED_TABS`; anything past `MAX_IDENTITY_ALIASES`
- * rejects loudly here rather than sending an unmeasured document.
+ * client, which chunks at the same number; anything past
+ * `MAX_IDENTITY_ALIASES` rejects loudly here rather than sending a document
+ * nobody has measured.
  */
 export const pullRequestIdentities = async (
   refs: readonly PrRefPayload[],
@@ -1429,49 +1517,12 @@ export const pullRequestIdentities = async (
       `too many PR identities for one call: ${refs.length} > ${MAX_IDENTITY_ALIASES}`,
     );
   }
-  const pending = execFileAsync("gh", ["api", "graphql", "--input", "-"], {
-    maxBuffer: MAX_BUFFER,
-  });
-  pending.child.stdin?.end(JSON.stringify({ query: prIdentitiesQuery(refs), variables: {} }));
-  let parsed: WireIdentityResponse | null;
-  try {
-    parsed = parseIdentityBody((await tracked(pending)).stdout);
-  } catch (error) {
-    const recovered = stdoutOf(error);
-    const partial = recovered === null ? null : parseIdentityBody(recovered);
-    if (partial?.data) {
-      // GitHub answered — this "failure" is one alias's own NOT_FOUND (above).
-      // `tracked` already reported it as a gh failure; correct the record, or
-      // a strip with one deleted PR in it would read as GitHub being down.
-      reportGhSuccess();
-      parsed = partial;
-    } else {
-      const message = failureMessage(error);
-      const verdict = await ghBudget.noteFailure("graphql", message);
-      if (verdict) {
-        throw new RateLimitedError(message, {
-          resetAt: ghBudget.snapshot("graphql").resetAt ?? undefined,
-          secondary: verdict.secondary,
-        });
-      }
-      throw error;
-    }
-  }
-  reportRateLimit(parsed);
-  if (!parsed?.data) {
-    // A GraphQL-level error with no `data` at all — RATE_LIMITED included,
-    // which answers HTTP 200 (so it can reach here rather than the catch).
-    const message = (parsed?.errors ?? []).map((error) => error.message ?? "").join("; ");
-    const verdict = await ghBudget.noteFailure("graphql", message);
-    if (verdict) {
-      throw new RateLimitedError(message, {
-        resetAt: ghBudget.snapshot("graphql").resetAt ?? undefined,
-        secondary: verdict.secondary,
-      });
-    }
-    throw new Error(message || "gh api graphql returned no PR identities");
-  }
-  const data = parsed.data;
+  const { parsed } = await runGhGraphql<WireIdentityResponse>(
+    JSON.stringify({ query: prIdentitiesQuery(refs), variables: {} }),
+    identityBodyIsUsable,
+    "gh api graphql returned no PR identities",
+  );
+  const data = parsed.data ?? {};
   const asOf = new Date().toISOString();
   const identities: Record<string, PrIdentity> = {};
   refs.forEach((ref, index) => {

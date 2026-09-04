@@ -23,6 +23,8 @@ import {
   connectivityKey,
   identityQueryKey,
   identityRequestParam,
+  MAX_IDENTITY_KEYS_PER_REQUEST,
+  resetTabIdentityAttempts,
   reviewKey,
   sessionKey,
 } from "../queries.ts";
@@ -908,71 +910,98 @@ describe("PrTabs — the batched identity call", () => {
     );
   });
 
-  it("a failed call is not retried on rerender, and reconnecting re-asks only the tabs still without an identity", async () => {
-    const fetchMock = vi.fn((url: string) =>
-      url.startsWith("/api/prs/identity")
+  it("a failed call is not retried on rerender; reconnecting re-asks the UNANSWERED tabs only", async () => {
+    // Two separate attempts with two different outcomes, which is the only way
+    // "answered" and "unanswered" can differ (the outcome is per CALL): tab A
+    // is answered `ok`, then tab B joins and its own call fails. The one
+    // reconnect retry must name B and nothing else.
+    const answers = new Map<string, string>([
+      [
+        "octo/purr#7",
+        JSON.stringify({
+          // Stamped NOW, as the server stamps its own answer: the active tab
+          // also has a cached session, and the newest source wins.
+          identities: {
+            "octo/purr#7": identity("Answered fine", { asOf: new Date().toISOString() }),
+          },
+          remote: { status: "ok" },
+        }),
+      ],
+    ]);
+    const fetchMock = vi.fn((url: string) => {
+      if (!url.startsWith("/api/prs/identity")) {
+        return Promise.reject(new Error(`unexpected fetch: ${url}`));
+      }
+      const asked = decodeURIComponent(url.split("prs=")[1] ?? "");
+      const answer = answers.get(asked);
+      return answer === undefined
         ? Promise.reject(new Error("offline"))
-        : Promise.reject(new Error(`unexpected fetch: ${url}`)),
-    );
+        : Promise.resolve(new Response(answer));
+    });
     vi.stubGlobal("fetch", fetchMock);
+
+    resetUi({ pr: prA, tabs: [prA] });
+    // The retry is gated by a backoff (30s for a first failure), so a test that
+    // exercises it drives that clock rather than waiting on the real one.
+    let clock = Date.parse("2026-09-03T12:00:00Z");
+    resetTabIdentityAttempts(() => clock);
     const { client, rerender } = renderTabs(
-      [prA, prB],
+      [prA],
       { "octo/purr#7": emptyPayload() },
       null,
-      undefined,
+      // Re-date the active tab's cached session into the past, so "the batch
+      // answered AFTER this session was cached" is a fact of the fixture and not
+      // a race between two `Date.now()`s a millisecond apart.
+      (seeded) =>
+        seeded.setQueryData(sessionKey(prA), makeSession(), { updatedAt: Date.now() - 60_000 }),
       { seedIdentityQuery: false },
     );
-    // Let the rejection actually SETTLE, not just leave: the reconnect rule
-    // re-arms the tabs whose attempt has failed, and an attempt still in flight
-    // has not failed yet.
     await waitFor(() =>
-      expect(
-        client.getQueryState(identityQueryKey(identityRequestParam([prA, prB].map(prTabKey))))
-          ?.status,
-      ).toBe("error"),
+      expect(useUi.getState().identities["octo/purr#7"]?.title).toBe("Answered fine"),
     );
-    expect(identityRequests(fetchMock)).toHaveLength(1);
 
+    // Tab B joins; its own call fails.
+    await act(async () => {
+      openTabBackground(prB);
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(identityRequests(fetchMock)).toHaveLength(2));
+    expect(identityRequests(fetchMock)[1]).toBe(
+      `/api/prs/identity?prs=${encodeURIComponent("octo/widgets#3")}`,
+    );
+    // Wait for the FAILURE to settle, not a fixed delay: the reconnect rule
+    // re-arms the tabs whose attempt has failed, and an attempt still in flight
+    // has not failed yet (a fixed sleep made this flake under load).
+    await waitFor(() =>
+      expect(client.getQueryState(identityQueryKey("octo/widgets#3"))?.status).toBe("error"),
+    );
+
+    // A rerender is not a retry.
     rerender(<PrTabs />);
     await act(async () => {
       await Promise.resolve();
     });
-    expect(identityRequests(fetchMock)).toHaveLength(1);
-
-    // One tab got an identity in the meantime (a session landed, say) — it must
-    // NOT be re-asked; the other must.
-    await act(async () => {
-      useUi.setState((state) => ({
-        identities: { ...state.identities, "octo/purr#7": identity("From a session") },
-      }));
-      await Promise.resolve();
-    });
+    expect(identityRequests(fetchMock)).toHaveLength(2);
 
     // GitHub comes back: the offline→online EDGE is what re-arms the attempt,
     // so the offline render has to COMMIT (its effect is what records "we were
     // offline") before the online one — hence a real macrotask between them,
     // not a microtask that React can batch away.
-    await act(async () => {
-      client.setQueryData(connectivityKey, {
-        online: false,
-        since: "2026-09-02T11:00:00Z",
-        outboxCount: 0,
-        lastSync: null,
+    clock += 31_000; // past the first backoff step
+    for (const online of [false, true]) {
+      await act(async () => {
+        client.setQueryData(connectivityKey, {
+          online,
+          since: "2026-09-02T11:00:00Z",
+          outboxCount: 0,
+          lastSync: null,
+        });
+        await new Promise((resolve) => setTimeout(resolve, 0));
       });
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-    await act(async () => {
-      client.setQueryData(connectivityKey, {
-        online: true,
-        since: "2026-09-02T11:05:00Z",
-        outboxCount: 0,
-        lastSync: null,
-      });
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
+    }
 
-    await waitFor(() => expect(identityRequests(fetchMock)).toHaveLength(2));
-    expect(identityRequests(fetchMock)[1]).toBe(
+    await waitFor(() => expect(identityRequests(fetchMock)).toHaveLength(3));
+    expect(identityRequests(fetchMock)[2]).toBe(
       `/api/prs/identity?prs=${encodeURIComponent("octo/widgets#3")}`,
     );
   });
@@ -1161,5 +1190,277 @@ describe("PrTabs — the tab label", () => {
     expect(patches.filter((patch) => patch.path === "/api/ui-state/session")).toHaveLength(
       persisted,
     );
+  });
+});
+
+/* ================================= review round: bounds, chunking, precedence */
+
+describe("PrTabs — the identity call's bounds", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetUi({ pr: prA, tabs: [prA, prB] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    setUiStateTransport(null);
+  });
+
+  /** A fetch mock that answers every identity request with `identities` for the
+   * keys it named, so a chunked strip can be checked key by key. */
+  const answeringFetch = (remote: { status: string } = { status: "ok" }) =>
+    vi.fn((url: string) => {
+      if (!url.startsWith("/api/prs/identity")) {
+        return Promise.reject(new Error(`unexpected fetch: ${url}`));
+      }
+      const asked = decodeURIComponent(url.split("prs=")[1] ?? "")
+        .split(",")
+        .filter(Boolean);
+      const identities = Object.fromEntries(
+        asked.map((key) => [key, identity(`Title for ${key}`, { asOf: new Date().toISOString() })]),
+      );
+      return Promise.resolve(new Response(JSON.stringify({ identities, remote })));
+    });
+
+  it("retries once per FAILURE, gated by a backoff — not once per page session, and not once per flap", async () => {
+    // The narrowed version of the user's original complaint: two consecutive
+    // non-`ok` answers used to leave a tab showing a bare `purr#7` for the rest
+    // of the page session, even after GitHub came back. Each failure now earns
+    // its own retry; the backoff is what keeps a flapping link from storming.
+    let clock = Date.parse("2026-09-03T12:00:00Z");
+    resetUi({ pr: prA, tabs: [prA] });
+    resetTabIdentityAttempts(() => clock);
+
+    let answerOk = false;
+    const fetchMock = vi.fn((url: string) => {
+      if (!url.startsWith("/api/prs/identity")) {
+        return Promise.reject(new Error(`unexpected fetch: ${url}`));
+      }
+      return answerOk
+        ? Promise.resolve(
+            new Response(
+              JSON.stringify({
+                identities: {
+                  "octo/purr#7": identity("Answered at last", {
+                    asOf: new Date().toISOString(),
+                  }),
+                },
+                remote: { status: "ok" },
+              }),
+            ),
+          )
+        : Promise.resolve(
+            new Response(JSON.stringify({ identities: {}, remote: { status: "offline" } })),
+          );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const { client } = renderTabs(
+      [prA],
+      { "octo/purr#7": emptyPayload() },
+      null,
+      (seeded) =>
+        seeded.setQueryData(sessionKey(prA), makeSession(), { updatedAt: Date.now() - 60_000 }),
+      { seedIdentityQuery: false },
+    );
+    await waitFor(() => expect(identityRequests(fetchMock)).toHaveLength(1));
+
+    /** One offline→online transition, committed. */
+    const flap = async (): Promise<void> => {
+      for (const online of [false, true]) {
+        await act(async () => {
+          client.setQueryData(connectivityKey, {
+            online,
+            since: new Date(clock).toISOString(),
+            outboxCount: 0,
+            lastSync: null,
+          });
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+      }
+    };
+
+    // Inside the backoff window: an edge changes nothing.
+    await flap();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(identityRequests(fetchMock)).toHaveLength(1);
+
+    // Past the first backoff step (30s): the second attempt goes out, and fails.
+    clock += 31_000;
+    await flap();
+    await waitFor(() => expect(identityRequests(fetchMock)).toHaveLength(2));
+
+    // A second failure backs off further (2m), so 31s is no longer enough…
+    clock += 31_000;
+    await flap();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(identityRequests(fetchMock)).toHaveLength(2);
+
+    // …but past THAT window a third attempt goes out, and this time GitHub is up.
+    answerOk = true;
+    clock += 121_000;
+    await flap();
+    await waitFor(() => expect(identityRequests(fetchMock)).toHaveLength(3));
+    await waitFor(() =>
+      expect(useUi.getState().identities["octo/purr#7"]?.title).toBe("Answered at last"),
+    );
+
+    // Nothing is left to re-ask, so the next edge costs nothing at all — the
+    // retry is per FAILURE, not per edge.
+    clock += 1_000;
+    await flap();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(identityRequests(fetchMock)).toHaveLength(3);
+
+    // And the success RESET the ladder: a brand-new failure (a second tab
+    // joining while GitHub goes down again) is a FIRST failure, so 31s is enough
+    // for its retry. Without the reset it would have inherited the 2-minute step
+    // from the outage that is already over.
+    answerOk = false;
+    await act(async () => {
+      openTabBackground(prB);
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(identityRequests(fetchMock)).toHaveLength(4));
+    await waitFor(() =>
+      expect(client.getQueryState(identityQueryKey("octo/widgets#3"))?.status).toBe("success"),
+    );
+    clock += 31_000;
+    await flap();
+    await waitFor(() => expect(identityRequests(fetchMock)).toHaveLength(5));
+  });
+
+  it("retries a tab whose answer was a saved-title FALLBACK, not only a tab with nothing", async () => {
+    // An offline answer can still carry a title from the state file. The tab
+    // then HAS an identity — and is exactly the one worth re-asking, because
+    // that identity has no author, no state and no branches.
+    const offlineOnce = vi.fn((url: string) => {
+      if (!url.startsWith("/api/prs/identity")) {
+        return Promise.reject(new Error(`unexpected fetch: ${url}`));
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            identities: {
+              "octo/widgets#3": { title: "From the state file", asOf: new Date().toISOString() },
+            },
+            remote: { status: "offline" },
+          }),
+        ),
+      );
+    });
+    vi.stubGlobal("fetch", offlineOnce);
+    let clock = Date.parse("2026-09-03T12:00:00Z");
+    resetTabIdentityAttempts(() => clock);
+    const { client } = renderTabs([prA, prB], { "octo/purr#7": emptyPayload() }, null, undefined, {
+      seedIdentityQuery: false,
+    });
+    await waitFor(() =>
+      expect(useUi.getState().identities["octo/widgets#3"]?.title).toBe("From the state file"),
+    );
+    expect(identityRequests(offlineOnce)).toHaveLength(1);
+
+    clock += 31_000; // past the first backoff step
+    for (const online of [false, true]) {
+      await act(async () => {
+        client.setQueryData(connectivityKey, {
+          online,
+          since: "2026-09-02T11:00:00Z",
+          outboxCount: 0,
+          lastSync: null,
+        });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    }
+    await waitFor(() => expect(identityRequests(offlineOnce)).toHaveLength(2));
+  });
+
+  it("chunks a strip larger than the route's cap, so no tab is silently skipped", async () => {
+    const many = Array.from({ length: 70 }, (_, index) => ({
+      owner: "octo",
+      repo: "purr",
+      number: index + 1,
+    }));
+    resetUi({ pr: many[0], tabs: many });
+    const fetchMock = answeringFetch();
+    vi.stubGlobal("fetch", fetchMock);
+    renderTabs(many, {}, null, undefined, { seedIdentityQuery: false });
+
+    await waitFor(() => expect(identityRequests(fetchMock)).toHaveLength(2));
+    const asked = identityRequests(fetchMock).map(
+      (url) => decodeURIComponent(url.split("prs=")[1] ?? "").split(",").length,
+    );
+    expect(asked).toEqual([MAX_IDENTITY_KEYS_PER_REQUEST, 70 - MAX_IDENTITY_KEYS_PER_REQUEST]);
+    // Every tab answered — the point of chunking rather than letting the route
+    // drop the overflow while the client marks it done.
+    await waitFor(() => expect(Object.keys(useUi.getState().identities)).toHaveLength(70));
+    expect(useUi.getState().identities["octo/purr#70"]?.title).toBe("Title for octo/purr#70");
+  });
+
+  it("a STALE batch answer landing after a fresher session-derived identity cannot regress the label", async () => {
+    // Newest-wins, end to end: the boot batch is in flight while the active
+    // tab's session lands. The batch's `asOf` is older, so its title must lose.
+    const stale = vi.fn((url: string) =>
+      url.startsWith("/api/prs/identity")
+        ? Promise.resolve(
+            new Response(
+              JSON.stringify({
+                identities: {
+                  "octo/purr#7": identity("STALE from the batch", {
+                    asOf: new Date(Date.now() - 60 * 60_000).toISOString(),
+                  }),
+                },
+                remote: { status: "ok" },
+              }),
+            ),
+          )
+        : Promise.reject(new Error(`unexpected fetch: ${url}`)),
+    );
+    vi.stubGlobal("fetch", stale);
+    renderTabs(
+      [prA, prB],
+      { "octo/purr#7": emptyPayload() },
+      null,
+      (client) => client.setQueryData(sessionKey(prA), titled("FRESH from the session")),
+      { seedIdentityQuery: false },
+    );
+    await waitFor(() => expect(identityRequests(stale)).toHaveLength(1));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(useUi.getState().identities["octo/purr#7"]?.title).toBe("FRESH from the session");
+    expect(tabOf("purr#7").querySelector(".pr-tab-title")?.textContent).toBe(
+      "FRESH from the session",
+    );
+  });
+
+  it("the label reads the SNAPSHOT, never the cached session directly", async () => {
+    // The design's no-swap rule: a session landing must not move the label
+    // unless the title actually changed upstream. Pinned by making the two
+    // disagree — a cached session titled one thing, a NEWER snapshot titled
+    // another. A label that read the session would show the wrong one.
+    resetUi({
+      pr: prA,
+      tabs: [prA, prB],
+      identities: {
+        "octo/purr#7": identity("SNAPSHOT wins", { asOf: new Date().toISOString() }),
+      },
+    });
+    renderTabs([prA, prB], { "octo/purr#7": emptyPayload() }, null, (client) =>
+      client.setQueryData(sessionKey(prA), titled("SESSION loses"), {
+        updatedAt: Date.now() - 60 * 60_000,
+      }),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(tabOf("purr#7").querySelector(".pr-tab-title")?.textContent).toBe("SNAPSHOT wins");
+    expect(tabOf("purr#7").getAttribute("aria-label")).toBe("octo/purr#7 — SNAPSHOT wins");
   });
 });

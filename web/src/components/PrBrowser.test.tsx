@@ -8,6 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { ReactElement } from "react";
 import type { BrowsePayload, BrowsePrRow } from "@purr/api-types";
 
 import {
@@ -101,6 +102,13 @@ const renderBrowser = (
     </QueryClientProvider>,
   );
   return { client, container };
+};
+
+/** What `App.tsx` does with the dashboard: it is on screen only while no PR is
+ * open, so a plain row click UNMOUNTS it in the same commit. */
+const AppLike = (): ReactElement | null => {
+  const pr = useUi((state) => state.pr);
+  return pr ? null : <PrBrowser />;
 };
 
 describe("PrBrowser", () => {
@@ -219,6 +227,34 @@ describe("PrBrowser", () => {
     // The row's own facts ride along as the new tab's identity snapshot
     // (tab-identity design §5) — free, and the only thing a BACKGROUND tab
     // (no session, possibly ever) has to name itself with.
+    expect(useUi.getState().identities["octo/purr#1"]).toMatchObject({ title: "Fix the bug" });
+  });
+
+  it("a PLAIN click seeds the identity even when the dashboard unmounts immediately", async () => {
+    // Isolates the CLICK path from the rows→identity effect, which otherwise
+    // covers for it: in the real app a plain click activates the tab and
+    // `App.tsx` replaces the dashboard, so that effect never gets a commit in
+    // which the row is an open tab. This wrapper reproduces exactly that —
+    // unmount the moment `pr` is set — so the only thing that can have written
+    // the snapshot is `onRowClick` itself.
+    stubBrowseFetch(() => okPayload([row()]));
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(["boot"], { initialPr: null, currentRepo: null, viewer: "octo" });
+    client.setQueryData(["recent-prs"], { prs: [] });
+    render(
+      <QueryClientProvider client={client}>
+        <AppLike />
+      </QueryClientProvider>,
+    );
+    const title = await screen.findByText("Fix the bug");
+    const tr = title.closest("tr");
+    fireEvent.click(tr!);
+
+    expect(useUi.getState().pr).toEqual({ owner: "octo", repo: "purr", number: 1 });
+    // The dashboard is gone, so no row-render effect can be responsible.
+    expect(screen.queryByText("Fix the bug")).toBeNull();
     expect(useUi.getState().identities["octo/purr#1"]).toMatchObject({ title: "Fix the bug" });
   });
 
