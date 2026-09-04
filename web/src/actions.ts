@@ -4,6 +4,7 @@
 // the zustand store, so these are plain functions rather than hooks.
 
 import type {
+  AttachmentPayload,
   CommentMode,
   FileView,
   LabelPayload,
@@ -25,6 +26,7 @@ import type {
 } from "@purr/api-types";
 
 import { api, isOfflineError, post, send } from "./api.ts";
+import { encodeBase64 } from "./lib/attachments.ts";
 import { CONTEXT_STEPS, nextContext } from "./lib/diff.ts";
 import { directoryOf, filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
 import { filesUnderDir, underDir } from "./lib/folderView.ts";
@@ -99,8 +101,27 @@ export const SAVED_OFFLINE_TOAST = "Saved locally — will sync when back online
  * consistent "you're offline" line (comment-ish mutations never hit this —
  * they're outboxed server-side); anything else keeps the labelled error.
  */
-const failureToast = (prefix: string, error: unknown): void => {
+export const failureToast = (prefix: string, error: unknown): void => {
   toast(isOfflineError(error) ? OFFLINE_TOAST : `${prefix}: ${message(error)}`);
+};
+
+/**
+ * Uploads one pasted/dropped attachment, returning its hosted URL. Scoped to
+ * the open PR's repo, which GitHub requires for a user-attachment upload.
+ * Throws — the caller (useAttachmentPaste) owns the placeholder cleanup and
+ * the toast, since it must undo its own text edit.
+ */
+export const uploadAttachment = async (file: File): Promise<string> => {
+  const pr = useUi.getState().pr;
+  if (!pr) throw new Error("no pull request is open");
+  const data = encodeBase64(await file.arrayBuffer());
+  const payload = await post<AttachmentPayload>("/api/attachments", {
+    repo: `${pr.owner}/${pr.repo}`,
+    name: file.name,
+    contentType: file.type,
+    data,
+  });
+  return payload.url;
 };
 
 const getSessionFor = (ref: PrRefPayload): SessionWithRanges | undefined =>

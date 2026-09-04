@@ -81,6 +81,20 @@ export const markdown = (text: string | null | undefined): string => {
     .replace(/(^|\W)_([^_\n]+)_(?=\W|$)/g, "$1<em>$2</em>")
     .replace(/^\s*[-*] (.*)$/gm, "<li>$1</li>")
     .replace(/(<li>[\s\S]*?<\/li>)(?!\s*<li>)/g, "<ul>$1</ul>")
+    // Images BEFORE links: `![alt](url)` shares the link shape, so the link
+    // rule would claim it first and leave a stray literal `!`. Comment
+    // attachments (see src/attachments.ts) are exactly this syntax, and so are
+    // images GitHub users have always been able to post — both rendered as
+    // `!<a>…</a>` before this rule existed.
+    //
+    // Safety rests on the same two invariants as the link rule below: the URL
+    // is anchored to a literal `https?:` scheme, so `javascript:` can never
+    // reach `src`; and the whole string was `escapeHtml`'d up front, so a
+    // quote in the alt text or URL cannot close the attribute it sits in.
+    .replace(
+      /!\[([^\]]*)\]\((https?:[^)\s]+)\)/g,
+      '<img src="$2" alt="$1" class="comment-image" loading="lazy">',
+    )
     .replace(
       /\[([^\]]+)\]\((https?:[^)\s]+)\)/g,
       '<a href="$2" target="_blank" rel="noreferrer">$1</a>',

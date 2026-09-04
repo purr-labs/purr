@@ -29,6 +29,7 @@ import {
   useState,
   type ChangeEvent as ReactChangeEvent,
   type ClipboardEvent as ReactClipboardEvent,
+  type DragEvent as ReactDragEvent,
   type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
@@ -118,6 +119,15 @@ export interface MarkdownEditorProps {
   onKeyDown?: (event: ReactKeyboardEvent<HTMLTextAreaElement>) => void;
   onBlur?: (event: ReactFocusEvent<HTMLTextAreaElement>) => void;
   onPaste?: (event: ReactClipboardEvent<HTMLTextAreaElement>) => void;
+  /**
+   * Forwarded to the textarea alongside `onPaste` — together these three are
+   * the attachment hook's surface (`useAttachmentPaste`), which needs the drop
+   * pair as well as the paste to catch dragged-in images. `onDragOver` must
+   * reach the real textarea for the drop to fire at all, which is why these
+   * are plumbed through rather than attached to a wrapper.
+   */
+  onDrop?: (event: ReactDragEvent<HTMLTextAreaElement>) => void;
+  onDragOver?: (event: ReactDragEvent<HTMLTextAreaElement>) => void;
   "aria-label"?: string;
 }
 
@@ -138,6 +148,8 @@ export const MarkdownEditor = ({
   onKeyDown,
   onBlur,
   onPaste,
+  onDrop,
+  onDragOver,
   "aria-label": ariaLabel,
 }: MarkdownEditorProps): ReactNode => {
   const [tab, setTab] = useState<Tab>("write");
@@ -235,6 +247,8 @@ export const MarkdownEditor = ({
           onKeyDown={handleKeyDown}
           onBlur={onBlur}
           onPaste={onPaste}
+          onDrop={onDrop}
+          onDragOver={onDragOver}
         />
         {tab === "preview" &&
           (text.trim() ? (

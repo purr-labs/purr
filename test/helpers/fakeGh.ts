@@ -22,7 +22,7 @@ import { delimiter, join } from "node:path";
 
 export interface RecordedCall {
   args: string[];
-  /** The stdin body, captured only for `--input` calls (JSON GraphQL bodies). */
+  /** The stdin body, captured only for `--input -` calls (JSON GraphQL bodies). */
   stdin?: string;
 }
 
@@ -67,9 +67,11 @@ const fs = require("node:fs");
 const path = require("node:path");
 const dir = ${JSON.stringify(dir)};
 const args = process.argv.slice(2);
-// Only --input calls have a body on stdin; reading otherwise would block
-// forever on the parent's never-closed pipe.
-const stdin = args.includes("--input") ? fs.readFileSync(0, "utf8") : undefined;
+// Only \`--input -\` calls have a body on stdin; reading otherwise would block
+// forever on the parent's never-closed pipe. \`--input <path>\` (the attachment
+// upload) reads a FILE, so its stdin must be left alone.
+const inputAt = args.indexOf("--input");
+const stdin = inputAt >= 0 && args[inputAt + 1] === "-" ? fs.readFileSync(0, "utf8") : undefined;
 
 // Atomically claims a slot: an exclusive create is either the process's own
 // (success) or already someone else's (EEXIST) — never ambiguous, so no

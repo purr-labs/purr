@@ -42,6 +42,7 @@ import { FolderDiff } from "./FolderDiff.tsx";
 import { useMentionHovercards, UserHoverTrigger, type MentionHovercards } from "./Hovercard.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
+import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { markdown } from "../markdown.ts";
@@ -385,6 +386,7 @@ export const CommentEditor = ({
   busy?: boolean;
 }): ReactNode => {
   const mention = useMentionAutocomplete();
+  const attach = useAttachmentPaste(mention.textareaRef);
   // The draft lives in this uncontrolled textarea; while the editor is open,
   // its file is registered so the folder view never unmounts (and so never
   // discards) it — the same protection the composer gets via the active pin.
@@ -401,6 +403,7 @@ export const CommentEditor = ({
         autoFocus
         mentionRef={mention.ref}
         after={mention.popup}
+        {...attach.handlers}
       />
       <div className="row">
         <button className="btn" onClick={onCancel} disabled={busy}>
@@ -503,6 +506,7 @@ export const ThreadComment = ({
 
 const ReplyBox = ({ threadId }: { threadId: string }): ReactNode => {
   const mention = useMentionAutocomplete();
+  const attach = useAttachmentPaste(mention.textareaRef);
   const send = (): void => {
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) {
@@ -518,6 +522,7 @@ const ReplyBox = ({ threadId }: { threadId: string }): ReactNode => {
         autoFocus
         mentionRef={mention.ref}
         after={mention.popup}
+        {...attach.handlers}
       />
       <div className="row">
         <button className="btn" onClick={closeReply}>
@@ -652,6 +657,7 @@ const ComposerRow = ({
   columns: number;
 }): ReactNode => {
   const mention = useMentionAutocomplete();
+  const attach = useAttachmentPaste(mention.textareaRef);
   const hasPendingReview = useReview().data?.pending != null;
   // Single-flight per composer instance: a slow post plus an impatient
   // double-click must never fire the mutation twice. `submittingRef` guards
@@ -697,6 +703,7 @@ const ComposerRow = ({
             autoFocus
             mentionRef={mention.ref}
             after={mention.popup}
+            {...attach.handlers}
             onKeyDown={(event) => {
               if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) void save("review");
               if (event.key === "Escape") closeComposer();
@@ -1616,6 +1623,7 @@ const ConversationComment = ({ comment }: { comment: ConversationCommentPayload 
 
 const ConversationReply = (): ReactNode => {
   const mention = useMentionAutocomplete();
+  const attach = useAttachmentPaste(mention.textareaRef);
   const send = (): void => {
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (body) void addConversationComment(body);
@@ -1627,6 +1635,7 @@ const ConversationReply = (): ReactNode => {
         placeholder="Leave a comment on the conversation…"
         mentionRef={mention.ref}
         after={mention.popup}
+        {...attach.handlers}
       />
       <div className="row">
         <button className="btn btn-primary" onClick={send}>

@@ -19,6 +19,7 @@ import { toast, useUi } from "../store.ts";
 import { CommentEditor, DeleteButton } from "./DiffPane.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
+import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -138,6 +139,11 @@ export const ReviewBar = (): ReactNode => {
   const [submitting, setSubmitting] = useState<SubmitEvent | null>(null);
   const [discarding, setDiscarding] = useState(false);
   const mention = useMentionAutocomplete();
+  // This composer persists on blur, so an upload that lands after the user has
+  // moved on must push the swapped markdown through the same save path.
+  const attach = useAttachmentPaste(mention.textareaRef, {
+    onSettled: (value) => void setReviewBody(value),
+  });
   if (!open) return null;
 
   // Review data failed to load: pending state is UNKNOWN. Submitting here
@@ -226,7 +232,11 @@ export const ReviewBar = (): ReactNode => {
         defaultValue={review.pending?.body ?? ""}
         mentionRef={mention.ref}
         after={mention.popup}
+        {...attach.handlers}
         onBlur={(blurEvent) => {
+          // Never persist an in-flight `![Uploading …]()` placeholder — the
+          // upload's own settle callback saves once it resolves.
+          if (attach.uploading) return;
           // `change`-event semantics: only post when the value actually changed.
           if (blurEvent.target.value !== (review.pending?.body ?? "")) {
             void setReviewBody(blurEvent.target.value);

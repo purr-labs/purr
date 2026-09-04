@@ -454,6 +454,25 @@ export interface LabelsPayload {
 }
 
 /**
+ * The POST /api/attachments request: one pasted/dropped file, base64-encoded.
+ * Base64-in-JSON rather than multipart so the upload rides the same `api()`
+ * client helper (and the same 503-offline error shape) as every other route.
+ */
+export interface AttachmentRequest {
+  /** `owner/name` — the repo the attachment is scoped to (GitHub requires it). */
+  repo: string;
+  name: string;
+  contentType: string;
+  /** The file bytes, base64 (no data: prefix). */
+  data: string;
+}
+
+/** The POST /api/attachments response: the hosted asset URL to link in markdown. */
+export interface AttachmentPayload {
+  url: string;
+}
+
+/**
  * One @-mentionable user: a PR participant (author, commenter, reviewer) or a
  * repo-wide mentionable collaborator. `name` and `avatarUrl` are best-effort —
  * gh's `mentionableUsers` connection always has them, but participants

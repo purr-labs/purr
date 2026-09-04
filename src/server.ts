@@ -8,6 +8,7 @@ import type { Session } from "./review.ts";
 import { parseRangeScope, resolveRange, type CommitRange } from "./range.ts";
 import * as github from "./github.ts";
 import * as connectivity from "./connectivity.ts";
+import * as attachments from "./attachments.ts";
 import * as outbox from "./outbox.ts";
 import { createMentionableProvider } from "./mentions.ts";
 import { createUserProfileProvider, isValidLogin } from "./userProfile.ts";
@@ -27,6 +28,8 @@ import { createPrSearcher, createRecentsProvider, searchedToResult } from "./sea
 import * as diffSearch from "./diffSearch.ts";
 import { createPoller, type PrStatus } from "./poller.ts";
 import type {
+  AttachmentPayload,
+  AttachmentRequest,
   BootPayload,
   CommentMode,
   ConnectivityPayload,
@@ -90,9 +93,23 @@ const requireOnline = (): void => {
   if (!connectivity.isOnline()) throw new OfflineError();
 };
 
+/**
+ * The hard ceiling on a request body. Sized for the largest legitimate one —
+ * a 10MB attachment base64-encodes to ~13.4MB — so a runaway or hostile
+ * payload can't grow the buffer unbounded. Attachment size itself is checked
+ * on the DECODED bytes in src/attachments.ts.
+ */
+const MAX_BODY_BYTES = 20 * 1024 * 1024;
+
 const readBody = async (req: IncomingMessage): Promise<unknown> => {
   const chunks: Buffer[] = [];
-  for await (const chunk of req) chunks.push(chunk);
+  let total = 0;
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    total += buffer.byteLength;
+    if (total > MAX_BODY_BYTES) throw new BadRequest("request body is too large");
+    chunks.push(buffer);
+  }
   if (!chunks.length) return {};
   try {
     return JSON.parse(Buffer.concat(chunks).toString("utf8"));
@@ -747,6 +764,32 @@ const asOpenBody = (body: unknown): OpenBody => {
 };
 
 /**
+ * Validates a POST /api/attachments body. The repo is validated with the same
+ * segment rules PR paths use — it reaches gh argv, so `..` and leading-`-`
+ * segments must never get through. Exported for direct unit-testing.
+ */
+export const asAttachmentBody = (body: unknown): AttachmentRequest => {
+  if (!isRecord(body)) throw new BadRequest("expected an object body");
+  const repo = requireString(body.repo, "repo");
+  const [owner, name, ...rest] = repo.split("/");
+  if (
+    !owner ||
+    !name ||
+    rest.length > 0 ||
+    !isValidRepoSegment(owner) ||
+    !isValidRepoSegment(name)
+  ) {
+    throw new BadRequest("repo must be owner/name");
+  }
+  return {
+    repo,
+    name: requireString(body.name, "name"),
+    contentType: requireString(body.contentType, "contentType"),
+    data: requireString(body.data, "data"),
+  };
+};
+
+/**
  * Saved purr sessions plus the cwd repo's open PRs, scoped by gh's base-repo
  * resolution (upstream over origin), so fork clones list the base repo's PRs.
  * gh being unauthenticated or offline degrades to saved sessions only. The
@@ -1287,6 +1330,20 @@ export const startServer = async ({
 
     "GET /api/prs/search": (url) => searchPrs(url.searchParams.get("q") ?? ""),
 
+    /**
+     * Uploads one pasted/dropped attachment and returns its hosted URL for
+     * the composer to link. Not outboxable while offline (see
+     * src/attachments.ts) — `requireOnline` fails it fast with the standard
+     * 503 instead of pretending to queue a blob.
+     */
+    "POST /api/attachments": async (_url, body): Promise<AttachmentPayload> => {
+      const request = asAttachmentBody(body);
+      requireOnline();
+      const validated = attachments.validateAttachment(request);
+      const url = await github.uploadUserAttachmentAsync({ repo: request.repo, ...validated });
+      return { url };
+    },
+
     "POST /api/pr/open": async (url, body): Promise<OpenPrResult> => {
       const { ref: text } = asOpenBody(body);
       // Bare numbers scope to gh's resolved base repo (upstream in a fork).
@@ -1351,7 +1408,11 @@ export const startServer = async ({
       // Validation failures FIRST: a BadRequest whose message happens to echo
       // a network-looking string (e.g. user input quoting gh stderr) is still
       // the client's 400, never an offline 503.
-      if (error instanceof BadRequest || error instanceof diffSearch.SearchQueryError) {
+      if (
+        error instanceof BadRequest ||
+        error instanceof diffSearch.SearchQueryError ||
+        error instanceof attachments.AttachmentError
+      ) {
         return sendJson(res, 400, { error: message, detail });
       }
       // Network-shaped failures — a guarded route's fast OfflineError, or a

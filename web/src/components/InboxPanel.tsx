@@ -34,6 +34,7 @@ import { setInboxCursor, setInboxFilter, useUi } from "../store.ts";
 import { ThreadComment } from "./DiffPane.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
+import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -114,6 +115,7 @@ const InboxReplyBox = ({
   onClose: () => void;
 }): ReactNode => {
   const mention = useMentionAutocomplete();
+  const attach = useAttachmentPaste(mention.textareaRef);
   const send = async (resolve: boolean): Promise<void> => {
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) {
@@ -131,6 +133,7 @@ const InboxReplyBox = ({
         autoFocus
         mentionRef={mention.ref}
         after={mention.popup}
+        {...attach.handlers}
         onKeyDown={(event) => {
           // Escape closes just the reply box (like the diff composer), not
           // the whole panel — stop it before the global close-everything.

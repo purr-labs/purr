@@ -1,0 +1,219 @@
+// Comment attachments (src/attachments.ts + `github.uploadUserAttachmentAsync`):
+// the request validator's size/type/base64 caps, and the gh transport's argv.
+//
+// The transport is the undocumented-but-first-party `user-attachments` upload
+// endpoint that `gh --attach` itself uses; see the research note at the top of
+// src/attachments.ts. These tests pin the argv we send it (and the fact that
+// the byte payload rides a temp FILE, not stdin — the endpoint rejects a
+// chunked request with "Bad Content-Length").
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+import {
+  ALLOWED_CONTENT_TYPES,
+  AttachmentError,
+  MAX_ATTACHMENT_BYTES,
+  sanitizeAttachmentName,
+  validateAttachment,
+} from "../src/attachments.ts";
+import { asAttachmentBody, OFFLINE_MESSAGE, startServer } from "../src/server.ts";
+import {
+  isOnline,
+  reportGhFailure,
+  resetForTests as resetConnectivity,
+} from "../src/connectivity.ts";
+import { uploadUserAttachmentAsync } from "../src/github.ts";
+import { installFakeGh } from "./helpers/fakeGh.ts";
+
+const PNG = Buffer.from(
+  "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6300010000050001",
+  "hex",
+);
+
+void test("validateAttachment accepts an allowed image and decodes its bytes", () => {
+  const result = validateAttachment({
+    name: "shot.png",
+    contentType: "image/png",
+    data: PNG.toString("base64"),
+  });
+  assert.equal(result.contentType, "image/png");
+  assert.equal(result.name, "shot.png");
+  assert.deepEqual(result.bytes, PNG);
+});
+
+void test("validateAttachment normalizes content-type case and whitespace", () => {
+  const result = validateAttachment({
+    name: "a.png",
+    contentType: " IMAGE/PNG ",
+    data: PNG.toString("base64"),
+  });
+  assert.equal(result.contentType, "image/png");
+});
+
+void test("validateAttachment rejects a disallowed type", () => {
+  assert.throws(
+    () =>
+      validateAttachment({
+        name: "evil.html",
+        contentType: "text/html",
+        data: PNG.toString("base64"),
+      }),
+    (error: unknown) =>
+      error instanceof AttachmentError && /unsupported attachment type/.test(error.message),
+  );
+});
+
+void test("validateAttachment rejects non-base64 data", () => {
+  assert.throws(
+    () => validateAttachment({ name: "a.png", contentType: "image/png", data: "not base64!!" }),
+    (error: unknown) => error instanceof AttachmentError && /must be base64/.test(error.message),
+  );
+});
+
+void test("validateAttachment rejects an empty attachment", () => {
+  assert.throws(
+    () => validateAttachment({ name: "a.png", contentType: "image/png", data: "" }),
+    (error: unknown) => error instanceof AttachmentError && /empty/.test(error.message),
+  );
+});
+
+// The cap is enforced on DECODED bytes: base64 inflates by 4/3, so a
+// payload-length check would let ~13MB of encoded data through.
+void test("validateAttachment enforces the 10MB cap on decoded bytes", () => {
+  const tooBig = Buffer.alloc(MAX_ATTACHMENT_BYTES + 1, 0x41).toString("base64");
+  assert.throws(
+    () => validateAttachment({ name: "big.png", contentType: "image/png", data: tooBig }),
+    (error: unknown) => error instanceof AttachmentError && /too large/.test(error.message),
+  );
+  const atCap = Buffer.alloc(MAX_ATTACHMENT_BYTES, 0x41).toString("base64");
+  assert.equal(
+    validateAttachment({ name: "big.png", contentType: "image/png", data: atCap }).bytes.byteLength,
+    MAX_ATTACHMENT_BYTES,
+  );
+});
+
+void test("sanitizeAttachmentName defuses paths, dashes and control characters", () => {
+  assert.equal(sanitizeAttachmentName("../../etc/passwd"), "etc_passwd");
+  assert.equal(sanitizeAttachmentName("-rf.png"), "rf.png");
+  assert.equal(sanitizeAttachmentName("a b\tc.png"), "a_b_c.png");
+  assert.equal(sanitizeAttachmentName("..."), "attachment");
+  assert.equal(sanitizeAttachmentName(""), "attachment");
+  assert.equal(sanitizeAttachmentName("x".repeat(400)).length, 128);
+});
+
+void test("the allowlist covers the inline-rendering image types", () => {
+  for (const type of ["image/png", "image/jpeg", "image/gif", "image/webp"]) {
+    assert.ok(ALLOWED_CONTENT_TYPES.includes(type), type);
+  }
+  assert.ok(!ALLOWED_CONTENT_TYPES.includes("text/html"));
+  assert.ok(!ALLOWED_CONTENT_TYPES.includes("application/x-sh"));
+});
+
+void test("asAttachmentBody requires every field and an owner/name repo", () => {
+  const good = { repo: "octo/widgets", name: "a.png", contentType: "image/png", data: "AAA=" };
+  assert.deepEqual(asAttachmentBody(good), good);
+  assert.throws(() => asAttachmentBody("nope"), /expected an object body/);
+  assert.throws(() => asAttachmentBody({ ...good, repo: 7 }), /repo must be a string/);
+  assert.throws(() => asAttachmentBody({ ...good, repo: "widgets" }), /repo must be owner\/name/);
+  assert.throws(() => asAttachmentBody({ ...good, repo: "a/b/c" }), /repo must be owner\/name/);
+  // Segment rules match PR paths: `..` and leading-`-` must never reach gh argv.
+  assert.throws(() => asAttachmentBody({ ...good, repo: "../x" }), /repo must be owner\/name/);
+  assert.throws(() => asAttachmentBody({ ...good, repo: "octo/-rf" }), /repo must be owner\/name/);
+  assert.throws(() => asAttachmentBody({ ...good, name: 1 }), /name must be a string/);
+  assert.throws(() => asAttachmentBody({ ...good, contentType: null }), /contentType must be/);
+  assert.throws(() => asAttachmentBody({ ...good, data: undefined }), /data must be a string/);
+});
+
+void test("uploadUserAttachmentAsync posts the bytes as a file and returns the asset URL", async (t) => {
+  const gh = installFakeGh(t);
+  // Sequential calls (repo-id lookup, then the upload), so FIFO is deterministic.
+  gh.respond(
+    JSON.stringify({ id: 4242 }),
+    JSON.stringify({ url: "https://example.test/assets/u-1" }),
+  );
+
+  const url = await uploadUserAttachmentAsync({
+    repo: "octo/widgets",
+    name: "shot.png",
+    contentType: "image/png",
+    bytes: PNG,
+  });
+  assert.equal(url, "https://example.test/assets/u-1");
+
+  const upload = gh.calls().find((args) => args.some((a) => a.includes("user-attachments")));
+  assert.ok(upload, "expected a user-attachments upload call");
+  assert.deepEqual(upload.slice(0, 3), ["api", "--method", "POST"]);
+  const target = new URL(upload[3] ?? "");
+  assert.equal(target.host, "uploads.github.com");
+  assert.equal(target.pathname, "/user-attachments/assets");
+  assert.equal(target.searchParams.get("name"), "shot.png");
+  assert.equal(target.searchParams.get("content_type"), "image/png");
+  // The repo id comes from the preceding `gh api repos/...` lookup.
+  assert.equal(target.searchParams.get("repository_id"), "4242");
+  assert.ok(upload.includes("Content-Type: application/octet-stream"));
+
+  // `--input <path>`, never `--input -`: the endpoint needs a Content-Length,
+  // which gh cannot declare for a stream.
+  const inputAt = upload.indexOf("--input");
+  assert.ok(inputAt > 0, "expected an --input flag");
+  const inputPath = upload[inputAt + 1];
+  assert.ok(inputPath && inputPath !== "-", `expected a file path, got ${String(inputPath)}`);
+});
+
+// Attachments are deliberately NOT outboxed: an upload is a blob transfer with
+// no local-replay story (the markdown must reference a URL only the server can
+// mint), so the route fails fast with the standard offline 503 and never
+// touches gh. See the note at the top of src/attachments.ts.
+void test("the attachments route refuses to upload while offline, before calling gh", async (t) => {
+  const gh = installFakeGh(t);
+  t.after(resetConnectivity);
+  resetConnectivity();
+  reportGhFailure({ stderr: "dial tcp: lookup api.github.com: no such host" });
+  assert.equal(isOnline(), false);
+
+  const server = await startServer({ port: 0, open: false });
+  t.after(() => void server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const callsBefore = gh.calls().length;
+
+  const response = await fetch(`http://127.0.0.1:${String(address.port)}/api/attachments`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      repo: "octo/widgets",
+      name: "shot.png",
+      contentType: "image/png",
+      data: PNG.toString("base64"),
+    }),
+  });
+  assert.equal(response.status, 503);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
+  const body = (await response.json()) as { offline?: boolean; error?: string };
+  assert.equal(body.offline, true);
+  assert.equal(body.error, OFFLINE_MESSAGE);
+  assert.equal(gh.calls().length, callsBefore, "no gh call should have been attempted");
+});
+
+void test("uploadUserAttachmentAsync removes its temp file, and errors when no URL comes back", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(JSON.stringify({ id: 1 }), JSON.stringify({}));
+
+  await assert.rejects(
+    uploadUserAttachmentAsync({
+      repo: "octo/widgets",
+      name: "shot.png",
+      contentType: "image/png",
+      bytes: PNG,
+    }),
+    /no asset URL/,
+  );
+
+  // The spooled temp file is cleaned up even on the failure path.
+  const upload = gh.calls().find((args) => args.some((a) => a.includes("user-attachments")));
+  const inputPath = upload?.[(upload?.indexOf("--input") ?? -1) + 1];
+  assert.ok(inputPath);
+  assert.throws(() => readFileSync(inputPath), /ENOENT/);
+});

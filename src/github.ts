@@ -1,4 +1,7 @@
 import { execFile, execFileSync } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { promisify } from "node:util";
 
 import { reportGhFailure, reportGhSuccess } from "./connectivity.ts";
@@ -1177,4 +1180,66 @@ export const getUserProfile = async (login: string): Promise<UserProfilePayload 
     location: node.location ?? undefined,
     avatarUrl: node.avatarUrl,
   };
+};
+
+/**
+ * The `user-attachments` upload host path. See src/attachments.ts for the
+ * research behind using this endpoint: it is undocumented in the REST docs but
+ * is the transport behind `gh`'s GA `--attach` flags, and takes an ordinary
+ * OAuth token. Driving it through `gh api` keeps auth/host resolution in gh.
+ */
+const USER_ASSET_UPLOAD_URL = "https://uploads.github.com/user-attachments/assets";
+
+/** `repository_id` is required by the upload endpoint, and is the numeric id. */
+const repositoryIdAsync = async (repo: string): Promise<number> => {
+  const { owner, name } = splitRepo(repo);
+  const info = await ghJsonAsync<{ id: number }>("api", `repos/${owner}/${name}`);
+  return info.id;
+};
+
+export interface UserAttachmentUpload {
+  /** `owner/name`. */
+  repo: string;
+  /** Already sanitized by src/attachments.ts. */
+  name: string;
+  contentType: string;
+  bytes: Buffer;
+}
+
+/**
+ * Uploads one attachment and returns its hosted
+ * `https://github.com/user-attachments/assets/<uuid>` URL — the same URL
+ * GitHub's own composer inserts.
+ *
+ * The bytes go via a temp file rather than stdin: the endpoint rejects a
+ * chunked request with "Bad Content-Length", and `gh api --input -` cannot
+ * declare a length for a stream. The temp dir is always removed.
+ */
+export const uploadUserAttachmentAsync = async (upload: UserAttachmentUpload): Promise<string> => {
+  const repositoryId = await repositoryIdAsync(upload.repo);
+  const target = new URL(USER_ASSET_UPLOAD_URL);
+  target.searchParams.set("name", upload.name);
+  target.searchParams.set("content_type", upload.contentType);
+  target.searchParams.set("repository_id", String(repositoryId));
+  const dir = await mkdtemp(join(tmpdir(), "purr-attach-"));
+  try {
+    const file = join(dir, upload.name);
+    await writeFile(file, upload.bytes);
+    const asset = await ghJsonAsync<{ url?: string }>(
+      "api",
+      "--method",
+      "POST",
+      target.toString(),
+      "-H",
+      "Content-Type: application/octet-stream",
+      "-H",
+      "Accept: application/vnd.github+json",
+      "--input",
+      file,
+    );
+    if (!asset.url) throw new Error("attachment upload returned no asset URL");
+    return asset.url;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 };

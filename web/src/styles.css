@@ -1409,6 +1409,17 @@ td.num {
   margin: 14px 0 6px;
 }
 
+/* Attachment images: never let a full-resolution screenshot blow out the
+   comment column or the diff table's width. */
+.comment-image {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 6px 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
 .comment-body ul {
   margin: 6px 0;
   padding-left: 22px;

@@ -102,4 +102,59 @@ describe("markdown", () => {
         '<a href="https://github.com/bob" class="mention-link" target="_blank" rel="noreferrer">@bob</a>',
     );
   });
+
+  // Comment attachments (src/attachments.ts) post exactly this syntax, as do
+  // images GitHub users have always been able to attach — before image support
+  // these all rendered as a stray `!` followed by a link.
+  describe("images", () => {
+    it("renders an image, not a link with a leading bang", () => {
+      expect(markdown("![shot.png](https://x.test/a.png)")).toBe(
+        '<img src="https://x.test/a.png" alt="shot.png" class="comment-image" loading="lazy">',
+      );
+    });
+
+    it("accepts an empty alt", () => {
+      expect(markdown("![](https://x.test/a.png)")).toBe(
+        '<img src="https://x.test/a.png" alt="" class="comment-image" loading="lazy">',
+      );
+    });
+
+    it("still renders a plain link as a link", () => {
+      expect(markdown("[docs](https://x.test/d)")).toBe(
+        '<a href="https://x.test/d" target="_blank" rel="noreferrer">docs</a>',
+      );
+    });
+
+    it("handles an image and a link in one comment", () => {
+      expect(markdown("![a](https://x.test/a.png) see [docs](https://x.test/d)")).toBe(
+        '<img src="https://x.test/a.png" alt="a" class="comment-image" loading="lazy"> see ' +
+          '<a href="https://x.test/d" target="_blank" rel="noreferrer">docs</a>',
+      );
+    });
+
+    // The scheme is anchored to https?:, so no script-ish URL reaches `src`.
+    it("refuses a javascript: URL, leaving it as inert text", () => {
+      const rendered = markdown("![x](javascript:alert(1))");
+      expect(rendered).not.toContain("<img");
+      expect(rendered).not.toContain('javascript:alert(1)"');
+    });
+
+    it("refuses a data: URL", () => {
+      expect(markdown("![x](data:text/html;base64,PHNjcmlwdD4=)")).not.toContain("<img");
+    });
+
+    // escapeHtml runs first, so a quote in the alt text cannot close the
+    // attribute and inject a new one (e.g. onerror=).
+    it("cannot break out of the alt attribute", () => {
+      const rendered = markdown('![" onerror="alert(1)](https://x.test/a.png)');
+      expect(rendered).not.toContain('onerror="alert(1)"');
+      expect(rendered).toContain("&quot;");
+    });
+
+    it("leaves an image inside a code span as literal text", () => {
+      expect(markdown("`![a](https://x.test/a.png)`")).toBe(
+        "<code>![a](https://x.test/a.png)</code>",
+      );
+    });
+  });
 });
