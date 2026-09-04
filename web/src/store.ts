@@ -190,6 +190,8 @@ export interface UiState extends PrSnapshot {
    * dialog; on the landing the inline selector consumes it as a focus request.
    */
   selectorOpen: boolean;
+  /** The Settings modal (⌘, / header cogwheel) — global like the PR selector, not per-tab UI state. */
+  settingsOpen: boolean;
   /** The Labels panel — global like the PR selector, not per-tab UI state. */
   labelsPanelOpen: boolean;
   /** The diff-search panel — global like the Labels panel, not per-tab UI state. */
@@ -309,6 +311,7 @@ export const useUi = create<UiState>(() => ({
   view: initialView(),
   helpOpen: false,
   selectorOpen: false,
+  settingsOpen: false,
   labelsPanelOpen: false,
   searchPanelOpen: false,
   searchMode: initialSearchMode(),

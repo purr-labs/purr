@@ -1,12 +1,26 @@
 import type { ReactNode } from "react";
 
-import { ThemeToggle } from "./ThemeToggle.tsx";
+import { useUi } from "../store.ts";
+import { GearIcon } from "./icons.tsx";
+import { Tooltip } from "./Tooltip.tsx";
 
 /**
- * The header's top-right slot (row 1, flush with the title): today it's
- * just the theme switcher. A settings cogwheel is landing in a sibling
- * change that will REPLACE this slot's contents wholesale — swapping it is
- * meant to be a one-line edit inside THIS file (what `Header.tsx` renders
- * stays `<HeaderSettingsSlot />` either way), not a `Header.tsx` change.
+ * The header's top-right slot (row 1, flush with the title). It holds the
+ * settings cogwheel: theme and color-vision live in the Settings modal
+ * (`SettingsModal.tsx`, ⌘,) rather than inline, because they are settings,
+ * not PR actions, and the header's real estate is scarce. Whatever this slot
+ * renders, `Header.tsx` keeps rendering `<HeaderSettingsSlot />` — swapping
+ * its contents is a change to THIS file only.
  */
-export const HeaderSettingsSlot = (): ReactNode => <ThemeToggle />;
+export const HeaderSettingsSlot = (): ReactNode => (
+  <Tooltip content="Settings — theme, color vision (⌘,)">
+    <button
+      type="button"
+      className="btn btn-icon-btn settings-gear-btn"
+      aria-label="Settings"
+      onClick={() => useUi.setState({ settingsOpen: true })}
+    >
+      <GearIcon />
+    </button>
+  </Tooltip>
+);

@@ -126,6 +126,23 @@ describe("selector shortcut", () => {
   });
 });
 
+describe("settings shortcut", () => {
+  beforeEach(() => resetUi({ pr: fixtureRef, booted: false, settingsOpen: false }));
+
+  it("toggles Settings on plain ⌘, but leaves extra-modifier combos to the browser", async () => {
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
+    fireEvent.keyDown(document.body, { key: ",", metaKey: true, shiftKey: true });
+    expect(useUi.getState().settingsOpen).toBe(false);
+    fireEvent.keyDown(document.body, { key: ",", ctrlKey: true, altKey: true });
+    expect(useUi.getState().settingsOpen).toBe(false);
+    fireEvent.keyDown(document.body, { key: ",", metaKey: true });
+    expect(useUi.getState().settingsOpen).toBe(true);
+    fireEvent.keyDown(document.body, { key: ",", metaKey: true });
+    expect(useUi.getState().settingsOpen).toBe(false);
+  });
+});
+
 describe("single-key hotkeys ignore modifiers", () => {
   beforeEach(() => resetUi({ pr: fixtureRef, booted: false, focusLine: null }));
 

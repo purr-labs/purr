@@ -28,6 +28,7 @@ import { PrDock } from "./components/PrDock.tsx";
 import { PrSelector } from "./components/PrSelector.tsx";
 import { PrTabs } from "./components/PrTabs.tsx";
 import { SearchPanel } from "./components/SearchPanel.tsx";
+import { SettingsModal } from "./components/SettingsModal.tsx";
 import { Toast } from "./components/Toast.tsx";
 import { buildHash, parseHash, samePrRef } from "./lib/hash.ts";
 import { filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
@@ -283,6 +284,20 @@ const useKeyboard = (ready: boolean): void => {
         useUi.setState({ drawerOpen: true });
         return;
       }
+      // ⌘,/Ctrl+, opens Settings — unclaimed in this keymap (unlike ⌘K/⌘↵,
+      // it's a plain toggle with no in-context use, so it's gated by
+      // `ready` like the single-key bindings below rather than living
+      // above the `ready` check next to ⌘K/Escape).
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.shiftKey &&
+        !event.altKey &&
+        event.key === ","
+      ) {
+        event.preventDefault();
+        useUi.setState((state) => ({ settingsOpen: !state.settingsOpen }));
+        return;
+      }
       if (typing) return;
       // The single-key bindings below (j/k/r/a/v/w/x/l/f/c/[]/// and ?) must
       // leave modified keystrokes to the browser/OS — ⌘C (copy), Ctrl+C,
@@ -479,6 +494,7 @@ export const App = (): ReactNode => {
       <SearchPanel />
       <InboxPanel />
       <BlamePanel />
+      <SettingsModal />
       {selectorOpen && <PrSelector variant="dialog" />}
     </>
   );

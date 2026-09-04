@@ -437,11 +437,17 @@ describe("Header row 1 — title ellipsis + the settings slot", () => {
     expect(tooltipTextOf(link)).toBe("Add widgets");
   });
 
-  it("renders the theme switcher in the row-1 settings slot, beside the title", () => {
+  it("renders the settings cogwheel in the row-1 settings slot, beside the title", () => {
+    // The theme switcher moved INTO the Settings modal (with color vision);
+    // the slot itself now holds the gear that opens it.
     const { container } = renderWithData(<Header />);
     const row1 = container.querySelector(".topbar-identity");
     expect(row1).toBeTruthy();
-    expect(row1?.querySelector(".theme-toggle")).toBeTruthy();
+    expect(row1?.querySelector(".theme-toggle")).toBeNull();
+    const gear = row1?.querySelector('button[aria-label="Settings"]');
+    expect(gear).toBeTruthy();
+    fireEvent.click(gear!);
+    expect(useUi.getState().settingsOpen).toBe(true);
   });
 });
 
@@ -482,5 +488,17 @@ describe("Header's icon buttons — Inbox / Labels / Search / Refresh", () => {
     expect(inbox.querySelector(".pill")?.textContent).toBe("1");
     const refreshButton = screen.getByRole("button", { name: "Refresh" });
     expect(refreshButton.querySelector(".refresh-dot")).toBeTruthy();
+  });
+
+  // The cogwheel replaces the old inline ThemeToggle in this exact header
+  // slot — theme + color vision now live in the Settings modal it opens
+  // (see SettingsModal.tsx), not inline in the header.
+  it("has a Settings cogwheel (replacing the old inline theme switcher) that opens the Settings modal", () => {
+    resetUi({ settingsOpen: false });
+    renderWithData(<Header />);
+    expect(screen.queryByLabelText("Light")).toBeNull();
+    const gear = screen.getByRole("button", { name: "Settings" });
+    fireEvent.click(gear);
+    expect(useUi.getState().settingsOpen).toBe(true);
   });
 });

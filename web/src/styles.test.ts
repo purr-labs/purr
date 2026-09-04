@@ -27,6 +27,12 @@ const ruleBody = (selector: string): string => {
   return match[1] ?? "";
 };
 
+/** Reads another source file (relative to this test file) as raw text — used
+ * by the source-scan tests below, which pin that a glyph/text cue still
+ * accompanies a --green/--red consumer (not this stylesheet's business, but
+ * colocated with the color-vision CSS tests they complement). */
+const read = (relPath: string): string => readFileSync(join(dirname(__filename), relPath), "utf-8");
+
 const rootBlock = ruleBody(":root");
 const darkBlock = ruleBody(':root[data-theme="dark"]');
 
@@ -82,6 +88,126 @@ describe("header-v2 layout", () => {
     expect(path).toMatch(/white-space:\s*nowrap/);
     expect(path).toMatch(/min-width:\s*0/);
     expect(ruleBody(".content-actions")).toMatch(/flex:\s*none/);
+  });
+});
+
+/** Hex -> hue in degrees (0-360), the only HSL component that matters here:
+ * red and green sit close in LIGHTNESS in this palette (that's exactly why
+ * deuteranopes/protanopes struggle with them), so lightness/saturation
+ * can't tell "recolored" from "not" — hue is the thing that has to move. */
+const hue = (hex: string): number => {
+  const n = Number.parseInt(hex.replace("#", ""), 16);
+  const r = ((n >> 16) & 0xff) / 255;
+  const g = ((n >> 8) & 0xff) / 255;
+  const b = (n & 0xff) / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const delta = max - min;
+  if (delta === 0) return 0;
+  let h: number;
+  if (max === r) h = ((g - b) / delta) % 6;
+  else if (max === g) h = (b - r) / delta + 2;
+  else h = (r - g) / delta + 4;
+  h *= 60;
+  return h < 0 ? h + 360 : h;
+};
+
+const hueDistance = (a: number, b: number): number => {
+  const diff = Math.abs(a - b) % 360;
+  return Math.min(diff, 360 - diff);
+};
+
+const readVar = (block: string, name: string): string => {
+  const match = new RegExp(`${name}:\\s*([^;]+);`).exec(block);
+  if (!match?.[1]) throw new Error(`no ${name} in block`);
+  return match[1].trim();
+};
+
+const colorVisionBlock = ruleBody(':root[data-color-vision="colorblind"]');
+const colorVisionDarkBlock = ruleBody(':root[data-theme="dark"][data-color-vision="colorblind"]');
+
+describe("color-vision (colorblind palette) overrides", () => {
+  it("defines the diff + sign tokens in both the light and dark colorblind blocks", () => {
+    for (const block of [colorVisionBlock, colorVisionDarkBlock]) {
+      for (const token of [
+        "--add-bg",
+        "--add-gutter",
+        "--add-emph",
+        "--del-bg",
+        "--del-gutter",
+        "--del-emph",
+        "--green",
+        "--red",
+      ]) {
+        expect(block).toContain(`${token}:`);
+      }
+    }
+  });
+
+  it("recolors --green/--red away from red-vs-green, in both themes (an actual hue swap, not a lightness tweak)", () => {
+    for (const [defaultBlock, cbBlock] of [
+      [rootBlock, colorVisionBlock],
+      [darkBlock, colorVisionDarkBlock],
+    ] as const) {
+      const defaultGreenHue = hue(readVar(defaultBlock, "--green"));
+      const defaultRedHue = hue(readVar(defaultBlock, "--red"));
+      const cbGreenHue = hue(readVar(cbBlock, "--green"));
+      const cbRedHue = hue(readVar(cbBlock, "--red"));
+      // Both hues must have genuinely moved (not a copy-paste / lightness-only
+      // tweak) — green (~130°) shifts all the way to blue (~210°), a big
+      // jump; red sits near the 0°/360° seam already, so orange (~30°) is a
+      // smaller-looking wraparound distance even though it's a real, deliberate
+      // hue change (red and orange were never the confusable pair — red and
+      // GREEN are).
+      expect(hueDistance(cbGreenHue, defaultGreenHue)).toBeGreaterThan(60);
+      expect(hueDistance(cbRedHue, defaultRedHue)).toBeGreaterThan(20);
+      // What actually matters for deuteranopia/protanopia: the colorblind
+      // green (blue) and red (orange) must land far apart from EACH OTHER,
+      // not just both drift to the same new hue.
+      expect(hueDistance(cbGreenHue, cbRedHue)).toBeGreaterThan(90);
+    }
+  });
+
+  it("keeps the add/del diff backgrounds distinguishable by hue, not just lightness, in colorblind mode", () => {
+    for (const block of [colorVisionBlock, colorVisionDarkBlock]) {
+      const addHue = hue(readVar(block, "--add-bg"));
+      const delHue = hue(readVar(block, "--del-bg"));
+      expect(hueDistance(addHue, delHue)).toBeGreaterThan(60);
+    }
+  });
+});
+
+// Every consumer of --green/--red carries a non-color cue too (a sign
+// character, a checkmark/x glyph, or a text label) alongside the hue — so
+// switching the hue (colorblind mode, above) never leaves a control
+// distinguishable ONLY by color. Pinned here as a straight source scan: a
+// future edit that strips one of these glyphs in favor of "the color says
+// it" would silently regress accessibility for exactly the users this
+// feature is for.
+describe("red/green consumers keep a non-color (glyph/text) cue", () => {
+  it("diff lines keep their leading +/− sign character (DiffPane.tsx)", () => {
+    const diffPane = read("components/DiffPane.tsx");
+    expect(diffPane).toMatch(/"\+"\s*:\s*line\.type === "del"\s*\?\s*"−"/);
+  });
+
+  it("the churn widget renders literal +/− text, not just colored numbers", () => {
+    const churn = read("components/ChurnIndicator.tsx");
+    expect(churn).toMatch(/[+＋]/);
+  });
+
+  it("the checks chip and reviewer glyphs use ✓/✗, not color alone", () => {
+    expect(read("components/ChecksIndicator.tsx")).toContain("✓");
+    expect(read("components/ChecksIndicator.tsx")).toContain("✗");
+    expect(read("components/ReviewerStrip.tsx")).toContain("✓");
+    expect(read("components/ReviewerStrip.tsx")).toContain("✗");
+  });
+
+  it("the PR status chip and file-status dot carry a text label/letter, not color alone", () => {
+    const header = read("components/Header.tsx");
+    expect(header).toMatch(/label:\s*"open"/);
+    expect(header).toMatch(/label:\s*"closed"/);
+    const filePane = read("components/FilePane.tsx");
+    expect(filePane).toMatch(/statusLetter/);
   });
 });
 

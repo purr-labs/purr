@@ -19,6 +19,18 @@
           // localStorage/matchMedia unavailable — default (light) CSS applies.
         }
       })();
+      // Same no-flash treatment for the color-vision pref. colorVision.ts
+      // mirrors this exact resolution and takes over from here. Keep in
+      // sync with lib/colorVision.ts.
+      (function () {
+        try {
+          var pref = localStorage.getItem("purr.colorVision");
+          var effective = pref === "colorblind" ? "colorblind" : "default";
+          document.documentElement.setAttribute("data-color-vision", effective);
+        } catch (err) {
+          // localStorage unavailable — default (red/green) CSS applies.
+        }
+      })();
     </script>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>purr</title>

@@ -53,6 +53,44 @@
   --purple: #ab7df8;
 }
 
+/*
+ * Color-vision pref, applied the same way theme is (see the block comment
+ * above): `data-color-vision` is always "default" or "colorblind", set
+ * before first paint by the inline snippet in index.html and re-derived by
+ * colorVision.ts. `--green`/`--red` and the `--add-*`/`--del-*` diff tokens
+ * are the only hues in this file that ever stand ALONE for a red-vs-green
+ * distinction (add/del backgrounds+gutters+intraline emphasis, the churn
+ * +/- text, the PR status/checks/review chips, the reviewer glyphs, the
+ * progress bar, file-status letters) — every consumer reads these two
+ * custom properties, so overriding them here, once, per theme, recolors
+ * every one of those at once. GitHub's own "Colorblind" themes use the same
+ * convention: blue for additions/success, orange for deletions/failure —
+ * a hue pair deuteranopes/protanopes (~8% of men) can actually tell apart,
+ * unlike red/green. Every value below was checked against its real
+ * background(s) for WCAG AA (>= 4.5:1); see the PR description for the
+ * computed ratios.
+ */
+:root[data-color-vision="colorblind"] {
+  --add-bg: #dbeafe;
+  --add-gutter: #bfdbfe;
+  --add-emph: #93c5fd;
+  --del-bg: #ffedd5;
+  --del-gutter: #fed7aa;
+  --del-emph: #fdba74;
+  --green: #0550ae;
+  --red: #9a5510;
+}
+:root[data-theme="dark"][data-color-vision="colorblind"] {
+  --add-bg: #0d2344;
+  --add-gutter: #163b6e;
+  --add-emph: #1f4f8f;
+  --del-bg: #3a2410;
+  --del-gutter: #6b4319;
+  --del-emph: #85511f;
+  --green: #58a6ff;
+  --red: #ffa657;
+}
+
 * {
   box-sizing: border-box;
 }
@@ -2947,6 +2985,75 @@ tr.label-flash td {
   border-radius: 10px;
   box-shadow: 0 16px 48px rgba(0, 0, 0, 0.35);
   padding: 12px;
+}
+
+/* The Settings modal (cogwheel / ⌘,) — same overlay/backdrop/dialog
+   structure as the ⌘K selector above, just narrower and vertically
+   centered (a form, not a scrolling result list). */
+.settings-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+.settings-backdrop {
+  position: absolute;
+  inset: 0;
+  border: none;
+  padding: 0;
+  background: rgba(0, 0, 0, 0.35);
+  cursor: default;
+}
+.settings-dialog {
+  position: relative;
+  width: 420px;
+  max-width: calc(100vw - 48px);
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.35);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.settings-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.settings-dialog-header h2 {
+  margin: 0;
+  font-size: 15px;
+}
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.settings-section h3 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+.settings-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* The header cogwheel that opens the Settings modal — replaces the old
+   inline ThemeToggle in that same header slot (see Header.tsx). */
+.settings-gear-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 8px;
 }
 
 /* ---------- PR tabs (repo level) ---------- */
