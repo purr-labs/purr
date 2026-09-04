@@ -65,6 +65,38 @@ export const applyLink = (value: string, start: number, end: number): EditResult
 };
 
 /**
+ * The Code toolbar button: a single-line (or empty) selection wraps in
+ * inline backticks via `wrapSelection`, same as bold/italic. A MULTI-line
+ * selection instead becomes a fenced block (```…```) — GitHub's own
+ * behavior, and the only way this app's own `markdown()` pipeline (its
+ * inline-code regex is `` `([^`\n]+)` `` — deliberately excludes newlines,
+ * so a code SPAN can never accidentally swallow a whole fenced block)
+ * would actually render the result as code at all. Wrapping multi-line text
+ * in single backticks would silently fall through as plain text with two
+ * literal backtick characters in it, breaking the toolbar's byte-for-byte
+ * preview promise for exactly the selections most likely to use it (a
+ * pasted snippet, a multi-line diff).
+ *
+ * Bold/italic get no equivalent multi-line special-case, and that's a
+ * deliberate choice, not an oversight: `markdown()`'s `\*\*([^*\n]+)\*\*`
+ * and `_([^_\n]+)_` exclude newlines the exact same way, so a multi-line
+ * bold/italic selection already won't render as bold/italic in Preview
+ * either way — but that limitation is the RENDERER's, identical for
+ * hand-typed `**text**` spanning lines, not something this toolbar
+ * introduces or could fix by picking a different wrapper (unlike code,
+ * there's no single-line-independent "fenced bold" syntax to fall back to,
+ * and GitHub's own toolbar doesn't reformat multi-line bold/italic
+ * selections either — it just wraps the raw selection, same as here).
+ */
+export const wrapCode = (value: string, start: number, end: number): EditResult => {
+  const selected = value.slice(start, end);
+  if (!selected.includes("\n")) return wrapSelection(value, start, end, "`", "`", "code");
+  const newValue = `${value.slice(0, start)}\`\`\`\n${selected}\n\`\`\`${value.slice(end)}`;
+  const selectionStart = start + 4; // "```\n"
+  return { value: newValue, selectionStart, selectionEnd: selectionStart + selected.length };
+};
+
+/**
  * Prefixes every line touched by the selection with `prefix` (quote's `"> "`,
  * bullet list's `"- "`) — GitHub's own line-wise behavior for these two,
  * unlike bold/italic/code/link which wrap just the selected characters. The

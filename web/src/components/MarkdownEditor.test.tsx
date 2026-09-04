@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, screen } from "@testing-library/react";
 
@@ -16,12 +16,15 @@ const CANDIDATES = {
  * to observe a ⌘↵-style submit. */
 const Harness = ({
   onSubmit,
+  onCancel,
   defaultValue,
   suggestion,
   onPaste,
   onDrop,
 }: {
   onSubmit?: (value: string) => void;
+  /** Mirrors every real composer's Escape-cancel wiring. */
+  onCancel?: () => void;
   defaultValue?: string;
   suggestion?: readonly string[];
   onPaste?: () => void;
@@ -40,6 +43,7 @@ const Harness = ({
         if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
           onSubmit?.(mention.textareaRef.current?.value ?? "");
         }
+        if (event.key === "Escape") onCancel?.();
       }}
     />
   );
@@ -50,6 +54,19 @@ const getTextarea = (): HTMLTextAreaElement =>
 
 const writeTab = (): HTMLElement => screen.getByRole("button", { name: "Write" });
 const previewTab = (): HTMLElement => screen.getByRole("button", { name: "Preview" });
+
+/** Wraps the harness in a sibling whose OWN state has nothing to do with the
+ * editor — for proving Preview reflects a live re-render triggered by
+ * something else entirely, not just its own tab-click. */
+const RerenderWrapper = (): ReactNode => {
+  const [tick, setTick] = useState(0);
+  return (
+    <div>
+      <button onClick={() => setTick((t) => t + 1)}>bump {tick}</button>
+      <Harness />
+    </div>
+  );
+};
 
 describe("MarkdownEditor", () => {
   it("Write is active by default and Preview is not", () => {
@@ -150,6 +167,72 @@ describe("MarkdownEditor", () => {
     fireEvent.change(textarea, { target: { value: "ship it" } });
     fireEvent.keyDown(textarea, { key: "Enter", metaKey: true });
     expect(onSubmit).toHaveBeenCalledWith("ship it");
+  });
+
+  // SHOULD-FIX 7: clicking Preview moves focus onto that tab button (the
+  // textarea itself is `display: none` and thus unfocusable there), so a
+  // keydown handler scoped to the textarea alone never sees "preview, then
+  // ship it" — ⌘↵/Escape must keep working with the SAME focus the browser
+  // actually leaves them in after that click, not just while the textarea
+  // still happens to have it.
+  it("⌘↵ still submits while Preview is showing (focus is on the Preview tab button, not the textarea)", () => {
+    resetUi();
+    const onSubmit = vi.fn();
+    renderWithData(<Harness onSubmit={onSubmit} />, { mentionable: CANDIDATES });
+    const textarea = getTextarea();
+    fireEvent.change(textarea, { target: { value: "ship it" } });
+    fireEvent.click(previewTab());
+    // The textarea is `display: none` (unfocusable) while Preview is
+    // showing, so a real browser leaves focus on the Preview button itself
+    // — firing the keydown there (rather than on the now-hidden textarea)
+    // is what makes this test actually exercise the fix.
+    fireEvent.keyDown(previewTab(), { key: "Enter", metaKey: true });
+    expect(onSubmit).toHaveBeenCalledWith("ship it");
+  });
+
+  it("Escape still cancels while Preview is showing", () => {
+    resetUi();
+    const onCancel = vi.fn();
+    renderWithData(<Harness onCancel={onCancel} />, { mentionable: CANDIDATES });
+    fireEvent.click(previewTab());
+    fireEvent.keyDown(previewTab(), { key: "Escape" });
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("⌘↵ in Write mode fires the submit callback exactly once (no double-dispatch from the container handler)", () => {
+    resetUi();
+    const onSubmit = vi.fn();
+    renderWithData(<Harness onSubmit={onSubmit} />, { mentionable: CANDIDATES });
+    const textarea = getTextarea();
+    fireEvent.change(textarea, { target: { value: "ship it" } });
+    fireEvent.keyDown(textarea, { key: "Enter", metaKey: true });
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  // SHOULD-FIX 14: the textarea is uncontrolled, and more than one thing
+  // (the mention hook's `accept`, an attachment upload settling) mutates
+  // `node.value` directly with no React event at all. Preview must read the
+  // textarea's LIVE value on every render, not a copy that was only ever
+  // refreshed by specific event callbacks (the old "resync on the Preview
+  // button's onClick" special case): here, Preview is already open, the
+  // value changes underneath it with no event, and the only thing that
+  // fires afterwards is a re-render from state that has nothing to do with
+  // this editor — the old mirror would never see the update; reading the
+  // node directly always does.
+  it("a re-render from unrelated state, while Preview is already open, still shows a direct node.value mutation", () => {
+    resetUi();
+    renderWithData(<RerenderWrapper />, { mentionable: CANDIDATES });
+    const textarea = getTextarea();
+    fireEvent.change(textarea, { target: { value: "before" } });
+    fireEvent.click(previewTab());
+    expect(document.querySelector(".md-editor-preview")?.textContent).toContain("before");
+    // Mutate directly, with no dispatched event — the same shape as the
+    // mention hook's `accept` or the attachment hook's upload-settled swap.
+    textarea.value = "after";
+    // A re-render triggered by state that has nothing to do with this editor
+    // — Preview stays on the whole time, never re-clicked.
+    fireEvent.click(screen.getByText(/^bump/));
+    expect(document.querySelector(".md-editor-preview")?.textContent).toContain("after");
   });
 
   it("mention autocomplete still functions inside the editor", () => {

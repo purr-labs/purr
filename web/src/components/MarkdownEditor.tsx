@@ -27,7 +27,6 @@
 import {
   useRef,
   useState,
-  type ChangeEvent as ReactChangeEvent,
   type ClipboardEvent as ReactClipboardEvent,
   type DragEvent as ReactDragEvent,
   type FocusEvent as ReactFocusEvent,
@@ -37,7 +36,7 @@ import {
 } from "react";
 
 import { markdown } from "../markdown.ts";
-import { applyLink, prefixLines, wrapSelection } from "../lib/markdownEditing.ts";
+import { applyLink, prefixLines, wrapCode, wrapSelection } from "../lib/markdownEditing.ts";
 import { hasSuggestion, insertSuggestion } from "../lib/suggestions.ts";
 import { SuggestionBody } from "./SuggestionDiff.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -61,9 +60,9 @@ const composeRefs =
 interface ToolbarAction {
   label: string;
   title: string;
-  /** ⌘/Ctrl + this key also fires the action, scoped to this textarea's own
+  /** ⌘/Ctrl + this key also fires the action, scoped to this editor's own
    * keydown handler (never a document-level listener) — pressing it anywhere
-   * else in the app does nothing. */
+   * else in the app does nothing, and it's only live in Write mode. */
   shortcutKey?: string;
   apply: (
     value: string,
@@ -88,7 +87,10 @@ const TOOLBAR_ACTIONS: ToolbarAction[] = [
   {
     label: "</>",
     title: "Code",
-    apply: (value, start, end) => wrapSelection(value, start, end, "`", "`", "code"),
+    // A multi-line selection becomes a fence, not inline backticks — see
+    // `wrapCode`'s doc for why (and why bold/italic deliberately don't get
+    // the same treatment).
+    apply: (value, start, end) => wrapCode(value, start, end),
   },
   {
     label: "🔗",
@@ -126,8 +128,16 @@ export interface MarkdownEditorProps {
   mentionRef?: (node: HTMLTextAreaElement | null) => void;
   /** Rendered right after the textarea, e.g. the mention hook's `popup` (fixed-positioned, so placement here doesn't matter). */
   after?: ReactNode;
-  /** Forwarded to the textarea; called after this editor's own shortcut handling, so a caller's Escape/⌘↵ keeps working untouched. */
-  onKeyDown?: (event: ReactKeyboardEvent<HTMLTextAreaElement>) => void;
+  /**
+   * Attached to the whole editor (tabs + toolbar + textarea/preview), not
+   * just the textarea: clicking Preview moves focus onto that tab button, so
+   * a handler scoped to the textarea alone would go dead the moment Preview
+   * opens — every composer's ⌘↵-submit and Escape-cancel needs to keep
+   * working whichever tab is showing. Called after this editor's own
+   * shortcut handling (⌘B/⌘I/⌘K, write mode only), so a caller's Escape/⌘↵
+   * still fires exactly as before.
+   */
+  onKeyDown?: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
   onBlur?: (event: ReactFocusEvent<HTMLTextAreaElement>) => void;
   onPaste?: (event: ReactClipboardEvent<HTMLTextAreaElement>) => void;
   /**
@@ -173,17 +183,23 @@ export const MarkdownEditor = ({
   "aria-label": ariaLabel,
 }: MarkdownEditorProps): ReactNode => {
   const [tab, setTab] = useState<Tab>("write");
-  // Mirrors the (uncontrolled) textarea's value, kept in sync via `onChange`
-  // — needed only to render Preview and to gate its "nothing to preview"
-  // placeholder; the textarea itself is never a controlled input (its
-  // `value` prop is never set), so typing performance and caret/undo
-  // behavior stay exactly what they were before this component existed.
-  const [text, setText] = useState(defaultValue);
+  // A plain counter, not a value mirror: bumping it just forces a re-render,
+  // so Preview always reads `nodeRef.current.value` FRESH at render time
+  // rather than trusting a cached copy that could go stale. The textarea is
+  // uncontrolled and several things mutate `node.value` directly without any
+  // React event at all (the mention hook's `accept`, the attachment hook's
+  // upload-settled swap) — a one-way mirror kept in sync only at specific
+  // event callbacks (`onChange`, a "resync on Preview click" special case)
+  // is exactly the kind of thing that keeps re-going stale as more direct-
+  // mutation paths get added later; reading the node itself has no such
+  // second source of truth to drift from.
+  const [, bumpRevision] = useState(0);
   const nodeRef = useRef<HTMLTextAreaElement | null>(null);
   const actions =
     suggestion && suggestion.length > 0
       ? [...TOOLBAR_ACTIONS, suggestAction(suggestion)]
       : TOOLBAR_ACTIONS;
+  const liveText = nodeRef.current?.value ?? defaultValue;
 
   const applyToolbar = (action: ToolbarAction): void => {
     const node = nodeRef.current;
@@ -195,11 +211,22 @@ export const MarkdownEditor = ({
     node.selectionStart = result.selectionStart;
     node.selectionEnd = result.selectionEnd;
     node.focus();
-    setText(result.value);
+    bumpRevision((tick) => tick + 1);
   };
 
-  const handleKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
-    if (event.metaKey || event.ctrlKey) {
+  // Attached to the OUTER container, not the textarea: Preview moves focus
+  // onto the Preview tab button, and the textarea itself is unfocusable
+  // (`display: none`) while it's showing — a handler scoped to the textarea
+  // alone would never see a keydown fired from there, silently dropping
+  // every composer's ⌘↵-submit and Escape-cancel the instant Preview opens.
+  // Attaching here instead means it fires no matter which descendant
+  // (textarea, a toolbar button, a tab button) currently has focus, via
+  // ordinary DOM bubbling — the mention popup's own native listener (see
+  // `MentionAutocomplete.tsx`) still pre-empts it exactly as before, since
+  // that listener sits on the textarea node itself and calls
+  // `stopPropagation` before the event ever bubbles this far up.
+  const handleContainerKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    if (tab === "write" && (event.metaKey || event.ctrlKey)) {
       const action = TOOLBAR_ACTIONS.find(
         (candidate) => candidate.shortcutKey === event.key.toLowerCase(),
       );
@@ -213,7 +240,7 @@ export const MarkdownEditor = ({
   };
 
   return (
-    <div className="md-editor">
+    <div className="md-editor" onKeyDown={handleContainerKeyDown}>
       <div className="md-editor-tabs" role="group" aria-label="Write or preview">
         <button
           type="button"
@@ -227,16 +254,7 @@ export const MarkdownEditor = ({
           type="button"
           className="btn btn-toggle md-editor-tab"
           aria-pressed={tab === "preview"}
-          onClick={() => {
-            // Re-syncs from the textarea's live value rather than trusting
-            // the mirrored `text` state alone: the mention hook's `accept`
-            // (picking a suggestion) writes `node.value` directly without
-            // dispatching an `input`/`change` event, so `text` can lag one
-            // pick behind right up until the next real keystroke — this
-            // catches it the moment Preview is actually opened.
-            if (nodeRef.current) setText(nodeRef.current.value);
-            setTab("preview");
-          }}
+          onClick={() => setTab("preview")}
         >
           Preview
         </button>
@@ -267,23 +285,22 @@ export const MarkdownEditor = ({
           ref={composeRefs(mentionRef, (node) => {
             nodeRef.current = node;
           })}
-          onChange={(event: ReactChangeEvent<HTMLTextAreaElement>) => setText(event.target.value)}
-          onKeyDown={handleKeyDown}
+          onChange={() => bumpRevision((tick) => tick + 1)}
           onBlur={onBlur}
           onPaste={onPaste}
           onDrop={onDrop}
           onDragOver={onDragOver}
         />
         {tab === "preview" &&
-          (text.trim() ? (
-            hasSuggestion(text) ? (
+          (liveText.trim() ? (
+            hasSuggestion(liveText) ? (
               // A draft containing a ```suggestion fence previews as the same
               // mini diff the posted comment will render (`SuggestionBody` runs
               // the prose through the very same `markdown()`), so "what you see
               // is what you get" holds for suggestions too. No `url`: there is
               // nothing to apply on github.com until it's posted.
               <SuggestionBody
-                text={text}
+                text={liveText}
                 removed={suggestion ?? []}
                 className="md-editor-preview comment-body"
               />
@@ -292,7 +309,7 @@ export const MarkdownEditor = ({
                 className="md-editor-preview comment-body"
                 // See the module doc above: `markdown()` is the same pipeline
                 // every posted comment renders through — no new sink.
-                dangerouslySetInnerHTML={{ __html: markdown(text) }}
+                dangerouslySetInnerHTML={{ __html: markdown(liveText) }}
               />
             )
           ) : (
