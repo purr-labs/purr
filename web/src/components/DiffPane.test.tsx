@@ -50,6 +50,9 @@ const renderDiffPane = (
   review: ReviewPayload = emptyReview,
   labels: LabelsPayload = emptyLabels,
   session: SessionPayload = makeSession(),
+  /** The ACTIVE panel's path (must match `resetUi({ path })`) — defaults to
+   * every existing caller's fixture path. */
+  path = "src/widget.ts",
 ): RenderResult => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
@@ -57,7 +60,7 @@ const renderDiffPane = (
   client.setQueryData(sessionKey(fixtureRef), session);
   client.setQueryData(reviewKey(fixtureRef), review);
   client.setQueryData(labelsKey(fixtureRef), labels);
-  client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diffData);
+  client.setQueryData(["diff", prKey, "head", path, 3, true], diffData);
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
@@ -255,6 +258,33 @@ describe("DiffPane unified view anchoring", () => {
   });
 });
 
+/** A renamed file: old.ts -> new.ts, with a del (pre-image) and add (post-image) line. */
+const DIFF_RENAMED = {
+  whitespaceOnly: false,
+  files: [
+    {
+      oldPath: "old.ts",
+      path: "new.ts",
+      displayPath: "new.ts",
+      status: "renamed",
+      binary: false,
+      additions: 1,
+      deletions: 1,
+      hunks: [
+        {
+          header: "",
+          oldStart: 1,
+          newStart: 1,
+          lines: [
+            { type: "del", oldNumber: 1, newNumber: null, text: "old content" },
+            { type: "add", oldNumber: null, newNumber: 1, text: "new content" },
+          ],
+        },
+      ],
+    },
+  ],
+};
+
 describe("DiffPane blame gutter affordance", () => {
   beforeEach(() =>
     resetUi({
@@ -289,6 +319,24 @@ describe("DiffPane blame gutter affordance", () => {
       side: "LEFT",
       line: 4,
     });
+  });
+
+  // SHOULD-FIX 4's regression: a LEFT (pre-image) line only exists at the
+  // scope's BASE rev — for a renamed file that's under the OLD path, which
+  // doesn't exist yet at the base rev under the NEW path. The gutter button
+  // used to pass the file's current (post-image) path for BOTH sides,
+  // which `requireKnownPath` admits (it matches on path OR oldPath without
+  // knowing which applies at which rev) but always 400s once it reaches
+  // `git blame <base-rev> -- <new-path>`.
+  it("on a renamed file, a LEFT blame targets the OLD path and a RIGHT blame targets the NEW path", () => {
+    resetUi({ scope: "head", path: "new.ts", hideWhitespace: true, booted: true, view: "unified" });
+    renderDiffPane(DIFF_RENAMED, emptyReview, emptyLabels, makeSession(), "new.ts");
+    const buttons = screen.getAllByRole("button", { name: "Blame this line" });
+    // del (LEFT:1) renders before add (RIGHT:1) in this unified fixture.
+    fireEvent.click(buttons[0]!);
+    expect(useUi.getState().blameTarget).toEqual({ path: "old.ts", side: "LEFT", line: 1 });
+    fireEvent.click(buttons[1]!);
+    expect(useUi.getState().blameTarget).toEqual({ path: "new.ts", side: "RIGHT", line: 1 });
   });
 });
 

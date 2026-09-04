@@ -104,6 +104,15 @@ export const rangeFilesOf = (session: SessionWithRanges, scope: string): FileVie
  * blame a LEFT (pre-image) vs RIGHT (post-image) line at — the server's
  * `requireKnownRev` accepts the `<oid>^` form for any commit of this PR, so
  * `base` here is always something the route will validate successfully.
+ *
+ * TOTAL over every scope string, including ones that aren't real diff
+ * scopes at all (`"overview"`, most obviously — the Blame panel is mounted
+ * unconditionally and its header button stays enabled there). The
+ * single-commit branch only fires for a scope that's actually one of this
+ * PR's commit oids; anything else (overview, a stale/removed commit, plain
+ * garbage) falls back to the head span rather than fabricating a bogus
+ * `<scope>^` rev — "blame at head" is the sensible reading of "history with
+ * no diff scope selected".
  */
 export const scopeRevs = (
   session: SessionWithRanges,
@@ -114,7 +123,9 @@ export const scopeRevs = (
   if (since !== null) return { base: since, head: session.head };
   const range = parseRangeScope(scope);
   if (range) return { base: `${range.from}^`, head: range.to };
-  return { base: `${scope}^`, head: scope };
+  const isKnownCommit = session.commits.some((commit) => commit.oid === scope);
+  if (isKnownCommit) return { base: `${scope}^`, head: scope };
+  return { base: session.base, head: session.head };
 };
 
 /**

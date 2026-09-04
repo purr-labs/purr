@@ -985,9 +985,23 @@ export const jumpToLabel = (label: LabelPayload, options: { split?: boolean } = 
 
 /* ---------------------------------------------------------------- blame */
 
+/**
+ * Every OTHER fixed overlay panel (Labels/Search/Inbox all share the same
+ * top-right position, and nothing today closes one when another opens —
+ * see NIT (d) on the Blame layer's review). Opening Blame from the gutter
+ * is the first of these that's reachable from deep inside the diff itself
+ * while any of the others might already be up, so it's the one that closes
+ * its siblings rather than stacking on top of them; the pre-existing
+ * Labels/Search/Inbox mutual collision is untouched.
+ */
+const closeOtherPanels = (): void => {
+  useUi.setState({ labelsPanelOpen: false, searchPanelOpen: false, inboxOpen: false });
+};
+
 /** Opens the Blame panel on a specific gutter line — the third line-actions
  * affordance beside Comment and Label. */
 export const openBlame = (path: string, side: Side, line: number): void => {
+  closeOtherPanels();
   useUi.setState({ blamePanelOpen: true, blameTarget: { path, side, line } });
 };
 
@@ -995,10 +1009,19 @@ export const openBlame = (path: string, side: Side, line: number): void => {
  * button) — no specific line, so the panel's blame section stays empty
  * until a gutter line is clicked. */
 export const openFileHistory = (path: string): void => {
+  closeOtherPanels();
   useUi.setState({ blamePanelOpen: true, blameTarget: { path, side: null, line: null } });
 };
 
 export const closeBlame = (): void => useUi.setState({ blamePanelOpen: false });
+
+/** The header History button: toggles closed if the panel is already open
+ * (matching Labels/Search's own toggle buttons — a plain "always open" click
+ * handler made a second click on an already-open panel look like a no-op). */
+export const toggleFileHistory = (path: string): void => {
+  if (useUi.getState().blamePanelOpen) closeBlame();
+  else openFileHistory(path);
+};
 
 /**
  * Clicking a commit in the Blame panel (the blamed line's own commit, or a

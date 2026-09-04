@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 
-import { openFileHistory, refresh } from "../actions.ts";
+import { refresh, toggleFileHistory } from "../actions.ts";
 import { inboxProgress } from "../lib/inbox.ts";
 import { pendingCommentCount } from "../lib/threads.ts";
 import { useChecks, useLabels, useReview, useSession, useStatus } from "../queries.ts";
@@ -131,7 +131,7 @@ export const Header = (): ReactNode => {
             className="btn btn-toggle"
             aria-pressed={blamePanelOpen}
             disabled={!activePath}
-            onClick={() => activePath && openFileHistory(activePath)}
+            onClick={() => activePath && toggleFileHistory(activePath)}
           >
             History
           </button>

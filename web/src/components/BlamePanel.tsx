@@ -173,11 +173,23 @@ const HistorySection = ({
   const commits = query.data?.commits ?? [];
   if (commits.length === 0) return <div className="empty">No history for this file.</div>;
   return (
-    <ul className="blame-history-list">
-      {commits.map((entry) => (
-        <HistoryRow key={entry.oid} entry={entry} repo={repo} prCommitOids={prCommitOids} />
-      ))}
-    </ul>
+    <>
+      <ul className="blame-history-list">
+        {commits.map((entry) => (
+          <HistoryRow key={entry.oid} entry={entry} repo={repo} prCommitOids={prCommitOids} />
+        ))}
+      </ul>
+      {query.data?.truncated && (
+        <a
+          className="blame-history-more"
+          href={`https://github.com/${repo}/commits/${query.data.commits[0]?.oid ?? "HEAD"}/${path}`}
+          target="_blank"
+          rel="noreferrer"
+        >
+          See the full history on GitHub →
+        </a>
+      )}
+    </>
   );
 };
 

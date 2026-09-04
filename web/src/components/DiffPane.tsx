@@ -1023,13 +1023,22 @@ const LabelAddButton = ({ side, line }: { side: Side; line: number }): ReactNode
  * keyboard binding claimed (every free single key is already spoken for —
  * see the design doc); this is gutter/header-only, like the Label button
  * for a while before `l` was free.
+ *
+ * `path` is the file's CURRENT (post-image) path; `oldPath` is its
+ * pre-image path (same as `path` for anything that isn't a rename). A LEFT
+ * line's content only exists at the scope's BASE rev — for a renamed file
+ * that's under `oldPath`, not `path` — so blaming a LEFT line under `path`
+ * would 400 (that path doesn't exist yet at the base rev). RIGHT/context
+ * lines always blame under the current `path`.
  */
 const BlameButton = ({
   path,
+  oldPath,
   side,
   line,
 }: {
   path: string;
+  oldPath: string;
   side: Side;
   line: number;
 }): ReactNode => (
@@ -1039,7 +1048,7 @@ const BlameButton = ({
       aria-label="Blame this line"
       onClick={(event) => {
         event.stopPropagation();
-        openBlame(path, side, line);
+        openBlame(side === "LEFT" ? oldPath : path, side, line);
       }}
     >
       B
@@ -1347,6 +1356,7 @@ const HunkHead = ({
  */
 const UnifiedRow = memo(function UnifiedRow({
   path,
+  oldPath,
   line,
   partner,
   language,
@@ -1355,6 +1365,8 @@ const UnifiedRow = memo(function UnifiedRow({
   labelGroups,
 }: {
   path: string;
+  /** The file's pre-image path (see `BlameButton`'s doc) — same as `path` unless renamed. */
+  oldPath: string;
   line: DiffLine;
   /** The line's intraline pair on the other side, when it has exactly one. */
   partner: DiffLine | undefined;
@@ -1448,7 +1460,7 @@ const UnifiedRow = memo(function UnifiedRow({
             >
               <CommentButton side={side} line={number} />
               <LabelAddButton side={side} line={number} />
-              <BlameButton path={path} side={side} line={number} />
+              <BlameButton path={path} oldPath={oldPath} side={side} line={number} />
             </span>
           )}
           {/* Nowrap's horizontal scrollbox lives on THIS inner wrapper, not
@@ -1566,6 +1578,7 @@ const UnifiedRows = ({
   active: boolean;
 }): ReactNode => {
   const path = file.displayPath ?? "";
+  const oldPath = file.oldPath ?? path;
   const groups = useThreadGroups(path);
   const labelGroups = useLabelGroups(path);
   // Intraline marks apply only to a del/add line that has exactly one
@@ -1597,6 +1610,7 @@ const UnifiedRows = ({
     <UnifiedRow
       key={key}
       path={path}
+      oldPath={oldPath}
       line={line}
       partner={partnersByHunk?.[hunkIndex]?.get(line)}
       language={language}
@@ -1638,6 +1652,7 @@ const UnifiedRows = ({
 
 const SplitCell = ({
   path,
+  oldPath,
   line,
   language,
   side,
@@ -1645,6 +1660,8 @@ const SplitCell = ({
   html,
 }: {
   path: string;
+  /** The file's pre-image path (see `BlameButton`'s doc) — same as `path` unless renamed. */
+  oldPath: string;
   line: DiffLine | null;
   language: string | null;
   side: Side;
@@ -1679,7 +1696,7 @@ const SplitCell = ({
           >
             <CommentButton side={side} line={number} />
             <LabelAddButton side={side} line={number} />
-            <BlameButton path={path} side={side} line={number} />
+            <BlameButton path={path} oldPath={oldPath} side={side} line={number} />
           </span>
         )}
         {/* See UnifiedRows' comment: nowrap scrolls this wrapper, not the cell. */}
@@ -1727,6 +1744,7 @@ const labelFormInPair = (
  */
 const SplitRow = memo(function SplitRow({
   path,
+  oldPath,
   left,
   right,
   plain,
@@ -1736,6 +1754,8 @@ const SplitRow = memo(function SplitRow({
   labelGroups,
 }: {
   path: string;
+  /** The file's pre-image path (see `BlameButton`'s doc) — same as `path` unless renamed. */
+  oldPath: string;
   left: DiffLine | null;
   right: DiffLine | null;
   /** Skip intraline pairing entirely (huge diffs render plain — see lib/largeDiff). */
@@ -1796,6 +1816,7 @@ const SplitRow = memo(function SplitRow({
       >
         <SplitCell
           path={path}
+          oldPath={oldPath}
           line={left}
           language={language}
           side="LEFT"
@@ -1804,6 +1825,7 @@ const SplitRow = memo(function SplitRow({
         />
         <SplitCell
           path={path}
+          oldPath={oldPath}
           line={right}
           language={language}
           side="RIGHT"
@@ -1834,6 +1856,7 @@ const SplitRows = ({
   active: boolean;
 }): ReactNode => {
   const path = file.displayPath ?? "";
+  const oldPath = file.oldPath ?? path;
   const groups = useThreadGroups(path);
   const labelGroups = useLabelGroups(path);
   // Memoized per file so re-renders hand every row its previous left/right
@@ -1859,6 +1882,7 @@ const SplitRows = ({
     <SplitRow
       key={key}
       path={path}
+      oldPath={oldPath}
       left={left}
       right={right}
       plain={plain}

@@ -544,13 +544,38 @@ export interface BlameResult {
 }
 
 /**
+ * Inserts `key`/`value`, evicting the LEAST recently inserted entry first
+ * once `map` would exceed `max` — bounds a per-session cache Map's size
+ * against a session that never rebuilds for a long time (no refresh, no PR
+ * update) while the user keeps clicking Blame on new lines: without this,
+ * `blameCache`/`historyCache` below would grow one entry per distinct
+ * (path, rev, range) forever, since the only other eviction is the whole
+ * session (and so the whole Map) becoming unreachable on rebuild. `Map`
+ * preserves insertion order, so the first key from `.keys()` is always the
+ * oldest.
+ */
+const capInsert = <K, V>(map: Map<K, V>, key: K, value: V, max: number): void => {
+  if (map.size >= max) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+};
+
+/** The most (path, rev, range) blame results kept per session — see `capInsert`. */
+const MAX_CACHED_BLAMES = 500;
+
+/**
  * Per-session cache of blame results, keyed by (path, rev, range) — the
  * gutter affordance re-requests the same line's blame every time its panel
  * re-opens (a re-render, a re-mount after scrolling away and back), and
  * re-running `git blame` for that is pure waste. Same WeakMap-per-Session
  * pattern as `headShapeCache`: a session is rebuilt wholesale on refresh
  * (never mutated in place), so a stale entry can never survive past its
- * session's own garbage collection — no explicit invalidation needed.
+ * session's own garbage collection — no explicit invalidation needed. Bounded
+ * to `MAX_CACHED_BLAMES` on top of that (see `capInsert`): a long-lived
+ * session with no rebuild could otherwise accumulate one entry per line the
+ * user has ever clicked Blame on.
  */
 const blameCache = new WeakMap<Session, Map<string, BlameResult>>();
 
@@ -565,7 +590,7 @@ export const blameFor = (session: Session, options: BlameOptions): BlameResult =
   if (cached) return cached;
   const lines = git.blameLines(options.rev, options.path, options.from, options.to, session.dir);
   const result: BlameResult = { ...options, lines };
-  cache.set(key, result);
+  capInsert(cache, key, result, MAX_CACHED_BLAMES);
   return result;
 };
 
@@ -573,7 +598,16 @@ export const blameFor = (session: Session, options: BlameOptions): BlameResult =
 export interface HistoryResult {
   path: string;
   commits: git.HistoryEntry[];
+  /** True when the real history is longer than `git.MAX_HISTORY_COMMITS`
+   * (`commits` is capped there) — the panel points at GitHub's own commits
+   * view instead of rendering an unbounded list. */
+  truncated: boolean;
 }
+
+/** The most (path, rev) histories kept per session — much smaller than
+ * `MAX_CACHED_BLAMES` since the cardinality is naturally lower (one entry
+ * per distinct file opened, not per line clicked); see `capInsert`. */
+const MAX_CACHED_HISTORIES = 100;
 
 /** Per-session cache of file history, keyed by (path, rev) — same rationale
  * and lifetime as `blameCache`: the history panel re-fetches on every open. */
@@ -585,9 +619,9 @@ export const historyFor = (session: Session, path: string, rev: string): History
   const key = `${rev}\x1f${path}`;
   const cached = cache.get(key);
   if (cached) return cached;
-  const commits = git.fileHistory(rev, path, session.dir);
-  const result: HistoryResult = { path, commits };
-  cache.set(key, result);
+  const { commits, truncated } = git.fileHistory(rev, path, session.dir);
+  const result: HistoryResult = { path, commits, truncated };
+  capInsert(cache, key, result, MAX_CACHED_HISTORIES);
   return result;
 };
 

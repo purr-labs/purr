@@ -15,6 +15,7 @@ import {
   blameLines,
   fileHistory,
   HistoryError,
+  MAX_HISTORY_COMMITS,
   parseBlamePorcelain,
 } from "../src/git.ts";
 import { blameFor, historyFor, isKnownPath } from "../src/review.ts";
@@ -136,6 +137,28 @@ void test("blameLines: a requested line range matches real `git blame` output", 
   assert.equal(lines[1]!.summary, "edit after rename");
 });
 
+/**
+ * SHOULD-FIX 4 (server-side half): a LEFT-side blame on a renamed file
+ * resolves to the file's OLD path at the scope's parent rev
+ * (`web/src/lib/scope.ts#scopeRevs`'s base, `<commit>^`) — this pins that
+ * `git.blameLines` itself handles that combination correctly (the actual
+ * defect was the WEB client sending the wrong path; the server route was
+ * always correct once given the right path — this test is the "given the
+ * right path" half of that story).
+ */
+void test("blameLines: blaming a renamed file's OLD path at the rename commit's parent rev works", (t) => {
+  const { root, head } = buildFixture();
+  t.after(() => {});
+  // `head` = "edit after rename" (captured before `buildFixture` adds the
+  // trailing binary commit, so `HEAD` itself has since moved past it — the
+  // parent chain must be walked from `head`, not from the current `HEAD`).
+  // head^ = "rename"; head^^ = "second commit" (old.ts untouched there,
+  // still under its pre-rename name and content).
+  const lines = blameLines(`${head}^^`, "old.ts", 1, 1, root);
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0]!.summary, "root");
+});
+
 void test("blameLines: -L bounds the spawn to the requested range, not the whole file", (t) => {
   const { root, head } = buildFixture();
   t.after(() => {});
@@ -166,7 +189,8 @@ void test("blameLines: a binary file still blames its owning commit (git itself 
 void test("fileHistory: rename-aware, oldest-first is not assumed — just check membership + previousPath", (t) => {
   const { root, head } = buildFixture();
   t.after(() => {});
-  const entries = fileHistory(head, "new.ts", root);
+  const { commits: entries, truncated } = fileHistory(head, "new.ts", root);
+  assert.equal(truncated, false);
   const subjects = entries.map((e) => e.subject);
   // "second commit" only touched a.ts, never old.ts/new.ts — new.ts's own
   // history is just its root add, the rename, and the edit after it.
@@ -183,7 +207,7 @@ void test("fileHistory: rename-aware, oldest-first is not assumed — just check
 void test("fileHistory: a file added mid-PR has history starting at its add commit", (t) => {
   const { root, head } = buildFixture();
   t.after(() => {});
-  const entries = fileHistory(head, "a.ts", root);
+  const { commits: entries } = fileHistory(head, "a.ts", root);
   assert.deepEqual(
     entries.map((e) => e.subject),
     ["second commit", "root"],
@@ -194,6 +218,79 @@ void test("fileHistory: a bad rev throws HistoryError", (t) => {
   const { root } = buildFixture();
   t.after(() => {});
   assert.throws(() => fileHistory("not-a-rev", "a.ts", root), HistoryError);
+});
+
+/**
+ * SHOULD-FIX 2 regression: a commit subject carrying the OLD delimiter bytes
+ * (\x01 record separator, \x1f field separator) used to split the parser's
+ * record stream mid-subject, throwing a plain `Error` that escaped the
+ * server's `HistoryError` catch as an uncaught 500 — fully attacker-
+ * controlled on a fork PR (`git commit -m` accepts both bytes; verified
+ * live). The NUL-only format (`HISTORY_META_FORMAT`) is immune by
+ * construction: git itself refuses a NUL byte in a commit message
+ * ("error: a NUL byte in commit log message not allowed", verified live),
+ * so no field can ever contain the delimiter.
+ */
+void test("fileHistory: a commit subject containing the old \\x01/\\x1f delimiter bytes doesn't corrupt the parse", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "purr-blame-hostile-"));
+  shell(root, "git init -q -b main");
+  shell(root, "git config user.email t@t");
+  shell(root, "git config user.name t");
+  writeFileSync(join(root, "f.txt"), "hi\n");
+  shell(root, "git add f.txt");
+  writeFileSync(join(root, "msg.txt"), "subj \x01 with soh \x1f us\n");
+  execFileSync("git", ["-C", root, "commit", "-q", "-F", join(root, "msg.txt")]);
+  const head = shell(root, "git rev-parse HEAD").trim();
+  t.after(() => {});
+
+  const { commits, truncated } = fileHistory(head, "f.txt", root);
+  assert.equal(truncated, false);
+  assert.equal(commits.length, 1);
+  assert.equal(commits[0]!.subject, "subj \x01 with soh \x1f us");
+});
+
+void test("fileHistory: well under MAX_HISTORY_COMMITS reports truncated: false", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "purr-blame-few-"));
+  shell(root, "git init -q -b main");
+  shell(root, "git config user.email t@t");
+  shell(root, "git config user.name t");
+  writeFileSync(join(root, "f.txt"), "0\n");
+  shell(root, "git add f.txt");
+  shell(root, "git commit -qm commit0");
+  for (let i = 1; i <= 5; i++) {
+    writeFileSync(join(root, "f.txt"), `${i}\n`);
+    shell(root, `git commit -aqm commit${i}`);
+  }
+  const head = shell(root, "git rev-parse HEAD").trim();
+  t.after(() => {});
+
+  const { commits, truncated } = fileHistory(head, "f.txt", root);
+  assert.equal(truncated, false);
+  assert.equal(commits.length, 6);
+});
+
+void test("fileHistory: more than MAX_HISTORY_COMMITS caps the list and reports truncated: true", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "purr-blame-many-"));
+  shell(root, "git init -q -b main");
+  shell(root, "git config user.email t@t");
+  shell(root, "git config user.name t");
+  writeFileSync(join(root, "f.txt"), "0\n");
+  shell(root, "git add f.txt");
+  shell(root, "git commit -qm commit0");
+  const extra = 5;
+  for (let i = 1; i <= MAX_HISTORY_COMMITS + extra; i++) {
+    writeFileSync(join(root, "f.txt"), `${i}\n`);
+    shell(root, `git commit -aqm commit${i}`);
+  }
+  const head = shell(root, "git rev-parse HEAD").trim();
+  t.after(() => {});
+
+  const { commits, truncated } = fileHistory(head, "f.txt", root);
+  assert.equal(truncated, true);
+  assert.equal(commits.length, MAX_HISTORY_COMMITS);
+  // The cap keeps the NEWEST commits (git log is newest-first) — dropping
+  // the oldest tail, not the most recently viewed history.
+  assert.equal(commits[0]!.subject, `commit${MAX_HISTORY_COMMITS + extra}`);
 });
 
 /* --------------------------------------------------- review.ts session cache */

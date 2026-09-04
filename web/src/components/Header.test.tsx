@@ -281,3 +281,48 @@ describe("headMoved toast", () => {
     });
   });
 });
+
+describe("Header's History button (NIT (a))", () => {
+  beforeEach(() => resetUi());
+
+  it("is disabled with no active file", () => {
+    resetUi({ path: null });
+    renderWithData(<Header />);
+    const button = screen.getByRole("button", { name: "History" });
+    expect(button.hasAttribute("disabled")).toBe(true);
+  });
+
+  it("toggles the Blame panel closed on a second click, rather than staying stuck open", () => {
+    resetUi({ path: "src/widget.ts" });
+    renderWithData(<Header />);
+    const button = screen.getByRole("button", { name: "History" });
+
+    fireEvent.click(button);
+    expect(useUi.getState().blamePanelOpen).toBe(true);
+    expect(useUi.getState().blameTarget).toEqual({
+      path: "src/widget.ts",
+      side: null,
+      line: null,
+    });
+
+    // The bug: an onClick that only ever opens makes a second click on an
+    // already-open panel look like a no-op — Labels/Search both toggle.
+    fireEvent.click(button);
+    expect(useUi.getState().blamePanelOpen).toBe(false);
+  });
+
+  it("opening History closes the other overlay panels (NIT (d))", () => {
+    resetUi({
+      path: "src/widget.ts",
+      labelsPanelOpen: true,
+      searchPanelOpen: true,
+      inboxOpen: true,
+    });
+    renderWithData(<Header />);
+    fireEvent.click(screen.getByRole("button", { name: "History" }));
+    expect(useUi.getState().blamePanelOpen).toBe(true);
+    expect(useUi.getState().labelsPanelOpen).toBe(false);
+    expect(useUi.getState().searchPanelOpen).toBe(false);
+    expect(useUi.getState().inboxOpen).toBe(false);
+  });
+});

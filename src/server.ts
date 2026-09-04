@@ -301,6 +301,21 @@ export const parseCommitParam = (
  * shouldn't be able to spawn `git blame` over an unbounded range. */
 const MAX_BLAME_LINES = 2000;
 
+/**
+ * A line number sane enough to ever spawn `git blame -L` with — well past
+ * any real file's line count, but far short of `Number.MAX_SAFE_INTEGER`.
+ * `requirePositiveInteger` alone doesn't reject something like `"1e21"`:
+ * `Number.isInteger(1e21)` is true (large round doubles have no fractional
+ * part even once they've lost integer precision), and with `from === to`
+ * the span check below never fires either — so an unbounded huge value used
+ * to sail through validation and land in `git`'s own argv, where the CLI's
+ * usage-message text (not purr's own clean 400) became the error body.
+ * Rejecting anything past this bound here, close to the git spawn, is
+ * narrower than tightening the shared `requirePositiveInteger` for every
+ * other caller of it.
+ */
+const MAX_LINE_NUMBER = 10_000_000;
+
 /** The `from`/`to` query params on GET .../blame: an ordered, bounded, 1-based inclusive range. */
 export const requireLineRange = (
   fromRaw: string | null,
@@ -309,6 +324,9 @@ export const requireLineRange = (
   if (fromRaw === null || toRaw === null) throw new BadRequest("from and to are required");
   const from = requirePositiveInteger(Number(fromRaw), "from");
   const to = requirePositiveInteger(Number(toRaw), "to");
+  if (from > MAX_LINE_NUMBER || to > MAX_LINE_NUMBER) {
+    throw new BadRequest(`from and to must be ${MAX_LINE_NUMBER} or less`);
+  }
   if (from > to) throw new BadRequest("from must be less than or equal to to");
   if (to - from + 1 > MAX_BLAME_LINES) {
     throw new BadRequest(`from..to must span ${MAX_BLAME_LINES} lines or fewer`);

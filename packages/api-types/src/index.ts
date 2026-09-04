@@ -341,10 +341,14 @@ export interface HistoryEntry {
   previousPath?: string;
 }
 
-/** The GET .../history response: `path`'s commit history up to the session's head. */
+/** The GET .../history response: `path`'s commit history up to the session's
+ * head. `truncated` is true when the real history is longer than the
+ * server's cap (`commits` is capped there) — the panel offers a
+ * "see full history on GitHub" link instead of rendering an unbounded list. */
 export interface HistoryPayload {
   path: string;
   commits: HistoryEntry[];
+  truncated: boolean;
 }
 
 /** The GET /api/session (and POST /api/refresh) response. */

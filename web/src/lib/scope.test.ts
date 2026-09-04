@@ -116,7 +116,7 @@ describe("rangeViewOf / rangeFilesOf", () => {
 });
 
 describe("scopeRevs (which revs Blame resolves a line at)", () => {
-  const session = makeSession();
+  const session = makeSession({ commits: COMMITS });
 
   it("spans the whole PR for the head scope", () => {
     expect(scopeRevs(session, "head")).toEqual({ base: "base-sha", head: "head-sha" });
@@ -134,6 +134,23 @@ describe("scopeRevs (which revs Blame resolves a line at)", () => {
   // whose anchor is the PR's first commit.
   it("spans anchor..head for a since scope, with no caret", () => {
     expect(scopeRevs(session, "since:bbbb22")).toEqual({ base: "bbbb22", head: "head-sha" });
+  });
+
+  // TOTAL over every scope string — the Blame panel is mounted
+  // unconditionally and the header's History button stays enabled in
+  // overview, so `scopeRevs("overview")` must be a real answer, not a
+  // fabricated `overview^` rev (the bug: it used to fall through the
+  // single-commit branch for ANY unrecognized string).
+  it("falls back to the head span for overview — no diff scope selected", () => {
+    expect(scopeRevs(session, "overview")).toEqual({ base: "base-sha", head: "head-sha" });
+  });
+
+  it("falls back to the head span for a scope that isn't one of this PR's commits", () => {
+    expect(scopeRevs(session, "not-a-real-oid")).toEqual({ base: "base-sha", head: "head-sha" });
+    // Confirms the fallback checks membership, not merely "looks like an
+    // oid" — a stale/removed commit oid (hex-shaped, but not in `COMMITS`)
+    // must fall back too, not resolve to a bogus `<oid>^`.
+    expect(scopeRevs(session, "eeee55")).toEqual({ base: "base-sha", head: "head-sha" });
   });
 });
 

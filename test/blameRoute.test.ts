@@ -30,6 +30,16 @@ void test("requireLineRange: rejects missing/reversed/oversized ranges, accepts 
   assert.deepEqual(requireLineRange("7", "7"), { from: 7, to: 7 });
 });
 
+// NIT (c) regression: `Number.isInteger(1e21)` is true (a large round
+// double with no fractional part, despite having lost integer precision),
+// and with from === to the span check never fires — so this used to sail
+// through validation and reach git's own argv as `-L 1e+21,1e+21`, with
+// git's usage-message text leaking through as the "clean" 400 body.
+void test("requireLineRange: rejects exponential-notation garbage before it reaches git's argv", () => {
+  assert.throws(() => requireLineRange("1e21", "1e21"), /10000000 or less/);
+  assert.throws(() => requireLineRange("1", "1e21"), /10000000 or less/);
+});
+
 void test("requireKnownRev: head/base/PR-commit oids pass; anything else rejects", () => {
   const session: Session = {
     repo: "o/r",

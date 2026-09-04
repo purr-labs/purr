@@ -2194,6 +2194,12 @@ tr.label-flash td {
   color: var(--text-muted);
 }
 
+.blame-history-more {
+  display: block;
+  margin-top: 8px;
+  font-size: 12px;
+}
+
 .search-panel {
   position: fixed;
   top: 60px;

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
-import type { BlamePayload, HistoryPayload } from "@purr/api-types";
+import type { BlamePayload, HistoryPayload, Side } from "@purr/api-types";
 
 import { sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
@@ -72,32 +72,51 @@ const historyPayload = (overrides: Partial<HistoryPayload> = {}): HistoryPayload
       path: "src/widget.ts",
     },
   ],
+  truncated: false,
   ...overrides,
 });
 
-/** Routes fetches by URL: /blame vs /history get their own payload. */
+/**
+ * Routes fetches by URL AND records every request made — SHOULD-FIX 6's
+ * whole point: the previous version of this mock answered success for
+ * anything matching `/blame` or `/history` and never inspected the request
+ * itself, so it couldn't tell a correct `rev`/`from`/`to` apart from
+ * `scopeRevs` returning garbage (findings 3 and 4 both would have sailed
+ * through it). `requests` lets each test assert the exact query string the
+ * panel actually sent.
+ */
+/** Sentinel: this fetch mock rejects (models a network/route failure) instead of answering. */
+const FAIL = "FAIL" as const;
+
 const routedFetch = (
-  blame: BlamePayload = blamePayload(),
-  history: HistoryPayload = historyPayload(),
+  requests: string[],
+  blame: BlamePayload | typeof FAIL = blamePayload(),
+  history: HistoryPayload | typeof FAIL = historyPayload(),
 ) =>
-  vi.fn((url: string) =>
-    Promise.resolve({
-      ok: true,
-      json: () => Promise.resolve(url.includes("/blame") ? blame : history),
-    }),
-  );
+  vi.fn((url: string) => {
+    requests.push(url);
+    if (url.includes("/blame")) {
+      if (blame === FAIL) return Promise.reject(new Error("blame fetch failed"));
+      return Promise.resolve({ ok: true, json: () => Promise.resolve(blame) });
+    }
+    if (history === FAIL) return Promise.reject(new Error("history fetch failed"));
+    return Promise.resolve({ ok: true, json: () => Promise.resolve(history) });
+  });
+
+/** Pulls out one query param from a recorded request URL. */
+const paramOf = (url: string, key: string): string | null =>
+  new URL(url, "http://x").searchParams.get(key);
 
 afterEach(() => {
   vi.unstubAllGlobals();
   queryClient.clear();
 });
 
-const open = (target: {
-  path: string;
-  side: "LEFT" | "RIGHT" | null;
-  line: number | null;
-}): void => {
-  resetUi({ blamePanelOpen: true, blameTarget: target });
+const open = (
+  target: { path: string; side: Side | null; line: number | null },
+  extra: Parameters<typeof resetUi>[0] = {},
+): void => {
+  resetUi({ blamePanelOpen: true, blameTarget: target, ...extra });
   queryClient.setQueryData(sessionKey(fixtureRef), session);
 };
 
@@ -130,14 +149,15 @@ describe("BlamePanel", () => {
 
   it("shows a prompt instead of blame data when opened with no line (header History button)", () => {
     open({ path: "src/widget.ts", side: null, line: null });
-    vi.stubGlobal("fetch", routedFetch());
+    vi.stubGlobal("fetch", routedFetch([]));
     renderWithData(<BlamePanel />, { session });
     expect(screen.getByText(/click a line's/i)).toBeTruthy();
   });
 
   it("fetches and renders the blamed commit for a specific line, plus the file history", async () => {
     open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
-    vi.stubGlobal("fetch", routedFetch());
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", routedFetch(requests));
     renderWithData(<BlamePanel />, { session });
 
     await waitFor(() => expect(screen.getByText("add widget core")).toBeTruthy());
@@ -146,9 +166,108 @@ describe("BlamePanel", () => {
     await waitFor(() => expect(screen.getByText("original scaffold")).toBeTruthy());
   });
 
+  describe("rev selection per scope and side (findings 3 and 4)", () => {
+    it("head scope + RIGHT: blames at the session head", async () => {
+      open({ path: "src/widget.ts", side: "RIGHT", line: 4 }, { scope: "head" });
+      const requests: string[] = [];
+      vi.stubGlobal("fetch", routedFetch(requests));
+      renderWithData(<BlamePanel />, { session });
+
+      await waitFor(() => expect(requests.some((u) => u.includes("/blame"))).toBe(true));
+      const blameReq = requests.find((u) => u.includes("/blame"))!;
+      expect(paramOf(blameReq, "path")).toBe("src/widget.ts");
+      expect(paramOf(blameReq, "rev")).toBe("head-sha");
+      expect(paramOf(blameReq, "from")).toBe("4");
+      expect(paramOf(blameReq, "to")).toBe("4");
+    });
+
+    it("head scope + LEFT: blames at the session base, not the head", async () => {
+      open({ path: "src/widget.ts", side: "LEFT", line: 2 }, { scope: "head" });
+      const requests: string[] = [];
+      vi.stubGlobal("fetch", routedFetch(requests));
+      renderWithData(<BlamePanel />, { session });
+
+      await waitFor(() => expect(requests.some((u) => u.includes("/blame"))).toBe(true));
+      const blameReq = requests.find((u) => u.includes("/blame"))!;
+      expect(paramOf(blameReq, "rev")).toBe("base-sha");
+      expect(paramOf(blameReq, "from")).toBe("2");
+    });
+
+    it("single-commit scope + RIGHT: blames at the commit itself", async () => {
+      open({ path: "src/widget.ts", side: "RIGHT", line: 4 }, { scope: "c1oid" });
+      const requests: string[] = [];
+      vi.stubGlobal("fetch", routedFetch(requests));
+      renderWithData(<BlamePanel />, { session });
+
+      await waitFor(() => expect(requests.some((u) => u.includes("/blame"))).toBe(true));
+      expect(
+        paramOf(
+          requests.find((u) => u.includes("/blame"))!,
+          "rev",
+        ),
+      ).toBe("c1oid");
+    });
+
+    it("single-commit scope + LEFT: blames at the commit's parent (<oid>^)", async () => {
+      open({ path: "src/widget.ts", side: "LEFT", line: 2 }, { scope: "c1oid" });
+      const requests: string[] = [];
+      vi.stubGlobal("fetch", routedFetch(requests));
+      renderWithData(<BlamePanel />, { session });
+
+      await waitFor(() => expect(requests.some((u) => u.includes("/blame"))).toBe(true));
+      expect(
+        paramOf(
+          requests.find((u) => u.includes("/blame"))!,
+          "rev",
+        ),
+      ).toBe("c1oid^");
+    });
+
+    // SHOULD-FIX 3's regression: `scopeRevs` used to treat "overview" (and
+    // any other unrecognized scope) as a literal commit oid, requesting
+    // `rev=overview^`/`rev=overview` — a guaranteed 400. Blaming at head is
+    // the correct fallback since overview has no diff scope of its own.
+    it("overview scope: falls back to the head span rather than rev=overview^", async () => {
+      open({ path: "src/widget.ts", side: "RIGHT", line: 4 }, { scope: "overview" });
+      const requests: string[] = [];
+      vi.stubGlobal("fetch", routedFetch(requests));
+      renderWithData(<BlamePanel />, { session });
+
+      await waitFor(() => expect(requests.some((u) => u.includes("/blame"))).toBe(true));
+      const blameReq = requests.find((u) => u.includes("/blame"))!;
+      expect(paramOf(blameReq, "rev")).toBe("head-sha");
+      expect(paramOf(blameReq, "rev")).not.toContain("overview");
+      const historyReq = requests.find((u) => u.includes("/history"))!;
+      expect(paramOf(historyReq, "rev")).toBe("head-sha");
+    });
+  });
+
+  describe("error branches", () => {
+    it("shows a load error for a failed blame fetch", async () => {
+      open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+      vi.stubGlobal("fetch", routedFetch([], FAIL));
+      renderWithData(<BlamePanel />, { session });
+      await waitFor(() => expect(screen.getByText(/Couldn't load blame/)).toBeTruthy());
+    });
+
+    it("shows a load error for a failed history fetch", async () => {
+      open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+      vi.stubGlobal("fetch", routedFetch([], blamePayload(), FAIL));
+      renderWithData(<BlamePanel />, { session });
+      await waitFor(() => expect(screen.getByText(/Couldn't load file history/)).toBeTruthy());
+    });
+  });
+
+  it("a truncated history offers a link to see the rest on GitHub", async () => {
+    open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+    vi.stubGlobal("fetch", routedFetch([], blamePayload(), historyPayload({ truncated: true })));
+    renderWithData(<BlamePanel />, { session });
+    await waitFor(() => expect(screen.getByText(/See the full history on GitHub/)).toBeTruthy());
+  });
+
   it("clicking an in-PR commit selects its scope in the rail", async () => {
     open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
-    vi.stubGlobal("fetch", routedFetch());
+    vi.stubGlobal("fetch", routedFetch([]));
     renderWithData(<BlamePanel />, { session });
 
     await waitFor(() => expect(screen.getByText("add widget core")).toBeTruthy());
@@ -161,7 +280,7 @@ describe("BlamePanel", () => {
 
   it("Escape closes the panel (blameTarget survives, so reopening remembers it)", () => {
     open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
-    vi.stubGlobal("fetch", routedFetch());
+    vi.stubGlobal("fetch", routedFetch([]));
     const { container } = renderWithData(<BlamePanel />, { session });
     expect(container.querySelector(".blame-panel")).toBeTruthy();
 
@@ -181,7 +300,7 @@ describe("BlamePanel", () => {
 
   it("a commit outside the PR renders as a GitHub link, not a scope-selecting button", async () => {
     open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
-    vi.stubGlobal("fetch", routedFetch());
+    vi.stubGlobal("fetch", routedFetch([]));
     renderWithData(<BlamePanel />, { session });
 
     await waitFor(() => expect(screen.getByText("original scaffold")).toBeTruthy());

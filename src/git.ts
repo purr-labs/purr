@@ -409,7 +409,10 @@ export interface BlameLine {
  */
 export class BlameError extends Error {}
 
-const BLAME_HEADER = /^([0-9a-f]{40}) (\d+) (\d+)(?: \d+)?$/;
+// 40 hex chars for a SHA-1 repo, 64 for a SHA-256 one (`git init
+// --object-format=sha256`) — both are real, supported oid lengths; hardcoding
+// 40 would throw "malformed" on every single line of a SHA-256 repo's blame.
+const BLAME_HEADER = /^([0-9a-f]{40}|[0-9a-f]{64}) (\d+) (\d+)(?: \d+)?$/;
 
 /**
  * Parses `git blame --line-porcelain`'s output. Every metadata field
@@ -436,7 +439,11 @@ export const parseBlamePorcelain = (raw: string, requestedPath: string): BlameLi
     }
     const header = BLAME_HEADER.exec(headerLine);
     if (!header || !header[1] || !header[3]) {
-      throw new Error(`malformed git blame porcelain header: ${headerLine}`);
+      // A BlameError (not a plain Error) so this maps to a clean 400 rather
+      // than an uncaught 500 — any residual parse failure here is caller
+      // input (an odd rev, an unsupported oid length), never a purr bug the
+      // client should see as an internal error.
+      throw new BlameError(`malformed git blame porcelain header: ${headerLine}`);
     }
     const oid = header[1];
     const finalLine = Number(header[3]);
@@ -461,7 +468,7 @@ export const parseBlamePorcelain = (raw: string, requestedPath: string): BlameLi
       // consumer today.
     }
     if (authorTimeEpoch === null || Number.isNaN(authorTimeEpoch)) {
-      throw new Error(`malformed git blame porcelain record for ${oid}: missing author-time`);
+      throw new BlameError(`malformed git blame porcelain record for ${oid}: missing author-time`);
     }
     result.push({
       line: finalLine,
@@ -515,80 +522,185 @@ export interface HistoryEntry {
   previousPath?: string;
 }
 
-/** Thrown when `git log --follow` itself fails (bad rev); mapped to a 400. */
+/** Thrown when `git log --follow` itself fails (bad rev), or its output
+ * can't be parsed; mapped to a 400 — always caller input, never purr's bug. */
 export class HistoryError extends Error {}
 
-// Fields are \x1f-joined (same rationale as COMMIT_META_FORMAT above — %s
-// never embeds a raw newline, but joining on one would still be fragile if
-// that ever changed); each record is prefixed with \x01, a byte that can't
-// appear in any of these fields, so records split unambiguously even though
-// `--name-status -z`'s NUL-terminated file line for that commit is glued on
-// after the header with no delimiter of its own beyond that leading \x01.
-const HISTORY_FORMAT = "\x01%H\x1f%h\x1f%an\x1f%aI\x1f%s";
+/**
+ * The most commits `fileHistory` ever returns — the History section is one
+ * unvirtualized list in `BlamePanel`, and `--follow` has no server-side
+ * concept of "this file's diff is huge" the way blame's `-L` range does to
+ * bound itself. `HistoryResult.truncated` tells the caller when the real
+ * history is longer, so the panel can point at GitHub's own commits view
+ * instead of rendering thousands of rows.
+ */
+export const MAX_HISTORY_COMMITS = 200;
+
+/** `fileHistory`'s result: the (possibly capped) commit list, plus whether
+ * the real history is longer than `MAX_HISTORY_COMMITS`. */
+export interface HistoryResult {
+  commits: HistoryEntry[];
+  truncated: boolean;
+}
+
+// A NUL-only, no-`--name-status` format: every field is its own %x00-terminated
+// token, with NOTHING else combined into this call. This is what makes it
+// immune to the vulnerability an earlier version of this parser had — that
+// version delimited records with \x01 and fields with \x1f, both ordinary
+// bytes a commit's `%an`/`%s` can legitimately contain (verified live:
+// `git commit -F` accepts a message containing raw \x01 and \x1f bytes,
+// which silently corrupted that record's parse). NUL is the one delimiter
+// git itself refuses to let through: "error: a NUL byte in commit log
+// message not allowed" (verified live), and the same holds for every other
+// metadata field — a NUL byte can't even survive into argv (execve
+// truncates a C string at the first NUL), so no attacker-controlled commit
+// content can ever forge one of these tokens. `-z` (rather than relying on
+// the format string's own trailing newline) is required for this: without
+// it, git still appends a bare `\n` after each entry regardless of the
+// format string, which would reintroduce exactly the kind of stray
+// separator this format is designed to avoid (verified live).
+const HISTORY_META_FORMAT = "%H%x00%h%x00%an%x00%aI%x00%s%x00";
+
+/** One metadata record, parsed off `HISTORY_META_FORMAT`'s output. */
+type HistoryMeta = Pick<HistoryEntry, "oid" | "short" | "author" | "date" | "subject">;
 
 /**
- * Parses `git log --follow -z --name-status --format=HISTORY_FORMAT`'s
- * output: `-z` NUL-terminates the format line's own end (right before the
- * name-status data) as well as every name-status token, but does NOT insert
- * a NUL between one commit's name-status data and the next commit's leading
- * `\x01` — so records are split on `\x01` first, and each chunk's header is
- * everything up to its own first NUL (the name-status half, after a stray
- * `\n` git still emits there, reuses `parseNameStatus`).
+ * Parses `git log --follow -z --format=HISTORY_META_FORMAT`'s output: with
+ * `-z` and no `--name-status`, git terminates each entry with its OWN extra
+ * NUL on top of the format string's trailing `%x00` (verified live) — so
+ * every record is exactly 6 NUL-terminated tokens (5 real fields + that
+ * spacer), not 5, and splitting the whole stream on NUL then walking it in
+ * fixed strides of 6 needs no record-boundary marker at all: NUL can never
+ * appear inside a field (see `HISTORY_META_FORMAT`'s doc), so this can't be
+ * broken by content, only by a `git log` version whose entry-terminator
+ * behavior differs from what was verified.
  */
-const parseFollowLog = (raw: string, requestedPath: string): HistoryEntry[] => {
-  const chunks = raw.split("\x01").filter((chunk) => chunk.length > 0);
-  const entries: HistoryEntry[] = [];
-  for (const chunk of chunks) {
-    const nulIndex = chunk.indexOf("\0");
-    const header = nulIndex === -1 ? chunk : chunk.slice(0, nulIndex);
-    const afterHeader = nulIndex === -1 ? "" : chunk.slice(nulIndex + 1);
-    const nameStatusRaw = afterHeader.startsWith("\n") ? afterHeader.slice(1) : afterHeader;
-    const [oid, short, author, date, subject] = header.split("\x1f");
+const parseHistoryMeta = (raw: string): HistoryMeta[] => {
+  const tokens = raw.split("\x00");
+  const metas: HistoryMeta[] = [];
+  for (let index = 0; index + 5 <= tokens.length; index += 6) {
+    const oid = tokens[index];
+    const short = tokens[index + 1];
+    const author = tokens[index + 2];
+    const date = tokens[index + 3];
+    const subject = tokens[index + 4];
     if (oid === undefined || short === undefined || author === undefined || date === undefined) {
-      throw new Error("malformed git log --follow output");
+      throw new HistoryError("malformed git log --follow metadata output");
     }
-    const [file] = parseNameStatus(nameStatusRaw);
-    const entry: HistoryEntry = {
-      oid,
-      short,
-      author,
-      date,
-      subject: subject ?? "",
-      path: file?.path ?? requestedPath,
-    };
-    if (file && file.status === "renamed" && file.oldPath !== file.path) {
-      entry.previousPath = file.oldPath;
-    }
-    entries.push(entry);
+    metas.push({ oid, short, author, date, subject: subject ?? "" });
   }
-  return entries;
+  return metas;
+};
+
+/** A full-length oid, SHA-1 or SHA-256 (see `BLAME_HEADER`'s doc). */
+const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/**
+ * Parses `git log --follow -z --name-status --format=%H%x00`'s output into
+ * a path/previousPath per commit oid. The header here is JUST the oid — a
+ * value git itself guarantees is always a fixed-length hex string, never
+ * influenced by commit content — so record boundaries are found by matching
+ * that shape rather than by a delimiter byte, and this call carries no
+ * attacker-controlled text at all (no author, no subject) for a delimiter
+ * confusion to exploit in the first place. The one residual assumption: a
+ * file whose OWN NAME happens to be a bare 40/64-hex string could be
+ * misread as a commit boundary instead of a rename's old/new path — an
+ * exceedingly narrow, self-inflicted edge case, not the attacker-controlled
+ * vulnerability this two-call split exists to close.
+ */
+const parseHistoryPaths = (
+  raw: string,
+  requestedPath: string,
+): Map<string, { path: string; previousPath?: string }> => {
+  const tokens = raw.split("\x00").filter((token) => token !== "");
+  const byOid = new Map<string, { path: string; previousPath?: string }>();
+  let index = 0;
+  while (index < tokens.length) {
+    const oid = tokens[index];
+    if (oid === undefined || !OID.test(oid)) {
+      index++;
+      continue;
+    }
+    index++;
+    const nameStatusTokens: string[] = [];
+    while (index < tokens.length) {
+      const next = tokens[index];
+      if (next !== undefined && OID.test(next)) break;
+      if (next !== undefined) {
+        // The first name-status token of each commit carries a stray
+        // leading `\n` (git's own entry terminator, same shape verified for
+        // the metadata call above).
+        nameStatusTokens.push(nameStatusTokens.length === 0 ? next.replace(/^\n/, "") : next);
+      }
+      index++;
+    }
+    const [file] = parseNameStatus(nameStatusTokens.join("\0"));
+    const info: { path: string; previousPath?: string } = { path: file?.path ?? requestedPath };
+    if (file && file.status === "renamed" && file.oldPath !== file.path) {
+      info.previousPath = file.oldPath;
+    }
+    byOid.set(oid, info);
+  }
+  return byOid;
 };
 
 /**
  * `path`'s rename-aware commit history up to `rev` (`git log --follow`),
- * oldest renames included via `previousPath` on the commit that performed
- * them. Works against a bare clone: `rev` is always passed explicitly.
+ * capped at `MAX_HISTORY_COMMITS` (`truncated` reports whether the real
+ * history is longer). Works against a bare clone: `rev` is always passed
+ * explicitly. Two separate `git log --follow` spawns — one NUL-only format
+ * for the metadata (immune to attacker-controlled commit content by
+ * construction), one carrying just oids + `--name-status` for rename
+ * tracking (carries no attacker-controlled text at all) — joined by oid;
+ * see `HISTORY_META_FORMAT`'s and `parseHistoryPaths`'s docs for why this
+ * split exists instead of one combined call.
  */
-export const fileHistory = (rev: string, path: string, dir?: string): HistoryEntry[] => {
-  const result = spawnSync(
+export const fileHistory = (rev: string, path: string, dir?: string): HistoryResult => {
+  const limit = `-n${MAX_HISTORY_COMMITS + 1}`;
+  const metaResult = spawnSync(
     "git",
     inDir(dir, [
       "log",
       "--follow",
       "-z",
-      "--name-status",
-      `--format=${HISTORY_FORMAT}`,
+      limit,
+      `--format=${HISTORY_META_FORMAT}`,
       rev,
       "--",
       path,
     ]),
     { encoding: "utf8", maxBuffer: MAX_BUFFER },
   );
-  if (result.status !== 0) {
-    const detail = (result.stderr || "").trim();
+  if (metaResult.status !== 0) {
+    const detail = (metaResult.stderr || "").trim();
     throw new HistoryError(detail || `git log --follow failed for ${path} at ${rev}`);
   }
-  return parseFollowLog(result.stdout ?? "", path);
+  const pathResult = spawnSync(
+    "git",
+    inDir(dir, [
+      "log",
+      "--follow",
+      "-z",
+      limit,
+      "--name-status",
+      "--format=%H%x00",
+      rev,
+      "--",
+      path,
+    ]),
+    { encoding: "utf8", maxBuffer: MAX_BUFFER },
+  );
+  if (pathResult.status !== 0) {
+    const detail = (pathResult.stderr || "").trim();
+    throw new HistoryError(
+      detail || `git log --follow (rename tracking) failed for ${path} at ${rev}`,
+    );
+  }
+  const metas = parseHistoryMeta(metaResult.stdout ?? "");
+  const paths = parseHistoryPaths(pathResult.stdout ?? "", path);
+  const commits = metas.map((meta) => ({ ...meta, ...(paths.get(meta.oid) ?? { path }) }));
+  const truncated = commits.length > MAX_HISTORY_COMMITS;
+  return { commits: truncated ? commits.slice(0, MAX_HISTORY_COMMITS) : commits, truncated };
 };
 
 const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
