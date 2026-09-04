@@ -5,6 +5,7 @@ import { deleteLabel, jumpToLabel, renameLabel } from "../actions.ts";
 import { isMiddleClick, isSplitClick } from "../lib/clicks.ts";
 import { useLabels } from "../queries.ts";
 import { useUi } from "../store.ts";
+import { Tooltip } from "./Tooltip.tsx";
 
 /** One label's editable name/note, toggled by an Edit button. */
 const LabelEditor = ({ label, onDone }: { label: LabelPayload; onDone: () => void }): ReactNode => {
@@ -43,21 +44,24 @@ const LabelRow = ({ label }: { label: LabelPayload }): ReactNode => {
   return (
     <div className={`label-row ${stale ? "stale" : ""}`}>
       <div className="label-row-main">
-        <button
-          className="label-jump"
-          disabled={stale}
-          title={
+        <Tooltip
+          content={
             stale
               ? "This label's line no longer exists in any known commit"
               : "Jump to line (ctrl/⌘-click or middle-click to open in a new split)"
           }
-          onClick={(event) => jumpToLabel(label, { split: isSplitClick(event) })}
-          onAuxClick={(event) => {
-            if (isMiddleClick(event)) jumpToLabel(label, { split: true });
-          }}
         >
-          🏷 {label.name}
-        </button>
+          <button
+            className="label-jump"
+            disabled={stale}
+            onClick={(event) => jumpToLabel(label, { split: isSplitClick(event) })}
+            onAuxClick={(event) => {
+              if (isMiddleClick(event)) jumpToLabel(label, { split: true });
+            }}
+          >
+            🏷 {label.name}
+          </button>
+        </Tooltip>
         {stale && <span className="chip outdated-chip">stale</span>}
       </div>
       {label.note && <div className="label-row-note">{label.note}</div>}

@@ -13,6 +13,7 @@ import { useDebouncedValue } from "../lib/useDebounced.ts";
 import { isSearchResultOpenable } from "../lib/search.ts";
 import { useSearch, useSession } from "../queries.ts";
 import { SEARCH_MAX_CTX, setSearchCtx, setSearchMode, useUi } from "../store.ts";
+import { Tooltip } from "./Tooltip.tsx";
 
 /** How long after the last keystroke a search actually fires. */
 const SEARCH_DEBOUNCE_MS = 300;
@@ -121,16 +122,32 @@ export const SearchPanel = (): ReactNode => {
           ×
         </button>
       </header>
-      <input
-        className="search-input"
-        type="search"
-        placeholder="Search…"
-        title="Case-insensitive substring by default. Wrap in /regex/ for a regex — Repo mode runs it through git grep's POSIX ERE, not JS regex (e.g. \d/\w/\s are translated for you; lookaheads and other JS-only syntax aren't supported there)."
-        autoFocus
-        value={query}
-        onChange={(event) => setQuery(event.target.value)}
-        onKeyDown={onQueryKeyDown}
-      />
+      <div className="search-input-row">
+        <input
+          className="search-input"
+          type="search"
+          placeholder="Search…"
+          autoFocus
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={onQueryKeyDown}
+        />
+        {/* NOT the input itself: `autoFocus` + focus-opens-instantly would
+            pop this up the moment the panel opens and never let go — its own
+            capture-phase Escape (dismissing the tooltip) would eat the FIRST
+            Escape that was supposed to close the whole panel, so closing it
+            took two presses. A separate "?" affordance keeps the hint one
+            hover/focus away without hijacking the input's own focus state. */}
+        <Tooltip content="Case-insensitive substring by default. Wrap in /regex/ for a regex — Repo mode runs it through git grep's POSIX ERE, not JS regex (e.g. \d/\w/\s are translated for you; lookaheads and other JS-only syntax aren't supported there).">
+          <button
+            type="button"
+            className="btn btn-ghost search-help"
+            aria-label="Search syntax help"
+          >
+            ?
+          </button>
+        </Tooltip>
+      </div>
       <div className="search-mode" role="radiogroup" aria-label="Search scope">
         {MODES.map((value) => (
           <label key={value} className="search-mode-option">
@@ -170,25 +187,30 @@ export const SearchPanel = (): ReactNode => {
               const index = indexOfResult.get(result) ?? 0;
               const openable = session ? isSearchResultOpenable(session.headFiles, result) : true;
               return (
-                <button
+                <Tooltip
                   key={index}
-                  type="button"
-                  className={`search-result ${index === activeIndex ? "active" : ""} ${
-                    openable ? "" : "unopenable"
-                  }`}
-                  disabled={!openable}
-                  title={
+                  content={
                     openable
                       ? "Jump to this line"
                       : "Not part of the PR diff — nothing to open here"
                   }
-                  onClick={(event) => openResult(result, { split: event.metaKey || event.ctrlKey })}
                 >
-                  <span className="search-result-line">{result.line}</span>
-                  <span className="search-result-text">
-                    {highlighted(result.text, result.matchStart, result.matchEnd)}
-                  </span>
-                </button>
+                  <button
+                    type="button"
+                    className={`search-result ${index === activeIndex ? "active" : ""} ${
+                      openable ? "" : "unopenable"
+                    }`}
+                    disabled={!openable}
+                    onClick={(event) =>
+                      openResult(result, { split: event.metaKey || event.ctrlKey })
+                    }
+                  >
+                    <span className="search-result-line">{result.line}</span>
+                    <span className="search-result-text">
+                      {highlighted(result.text, result.matchStart, result.matchEnd)}
+                    </span>
+                  </button>
+                </Tooltip>
               );
             })}
           </div>

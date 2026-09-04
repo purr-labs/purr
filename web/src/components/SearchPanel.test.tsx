@@ -49,6 +49,19 @@ const settle = (): void => {
   });
 };
 
+/** Mirrors App.tsx's own global keymap closely enough for the two tests
+ * below: a bubble-phase `document` Escape listener that closes the panel. */
+const closePanelOnEscape = (event: KeyboardEvent): void => {
+  if (event.key === "Escape") useUi.setState({ searchPanelOpen: false });
+};
+
+/** Installs `closePanelOnEscape` for the duration of a test; returns the
+ * matching teardown. */
+const installEscapeClosesPanel = (): (() => void) => {
+  document.addEventListener("keydown", closePanelOnEscape);
+  return () => document.removeEventListener("keydown", closePanelOnEscape);
+};
+
 describe("SearchPanel", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -253,5 +266,49 @@ describe("SearchPanel", () => {
     expect(buttons[1]?.className).toContain("active");
     fireEvent.keyDown(input(), { key: "Enter" });
     expect(useUi.getState().path).toBe("b.ts");
+  });
+
+  describe("the search-syntax hint is a separate '?' affordance, not a tooltip on the input itself", () => {
+    it("does not open any tooltip just from the panel (and its autoFocus'd input) mounting", () => {
+      renderPanel();
+      expect(screen.queryByRole("tooltip")).toBeNull();
+    });
+
+    it("lets Escape close the panel in a single press — nothing else is capturing it first", () => {
+      renderPanel();
+      // The bug this guards against: the OLD input tooltip combined
+      // `autoFocus` with focus-opens-instantly, so it was ALWAYS open the
+      // moment the panel mounted, and its own CAPTURE-phase Escape listener
+      // consumed the very first Escape (closing the tooltip) before the
+      // bubble-phase global keymap ever saw it — closing the panel took two
+      // presses.
+      const uninstall = installEscapeClosesPanel();
+      try {
+        fireEvent.keyDown(document, { key: "Escape" });
+        expect(useUi.getState().searchPanelOpen).toBe(false);
+      } finally {
+        uninstall();
+      }
+    });
+
+    it("still offers the syntax hint, via the '?' button, and Escape dismisses ONLY that when it's open", () => {
+      renderPanel();
+      const help = screen.getByRole("button", { name: "Search syntax help" });
+      fireEvent.focus(help);
+      expect(screen.getByRole("tooltip").textContent).toContain("Case-insensitive");
+
+      const uninstall = installEscapeClosesPanel();
+      try {
+        fireEvent.keyDown(document, { key: "Escape" });
+        // The tooltip (topmost) closes first; the panel itself does not.
+        expect(screen.queryByRole("tooltip")).toBeNull();
+        expect(useUi.getState().searchPanelOpen).toBe(true);
+
+        fireEvent.keyDown(document, { key: "Escape" });
+        expect(useUi.getState().searchPanelOpen).toBe(false);
+      } finally {
+        uninstall();
+      }
+    });
   });
 });

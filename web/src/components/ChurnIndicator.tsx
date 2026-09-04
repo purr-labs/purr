@@ -7,6 +7,11 @@ import {
   compact,
   useChurnTooltip,
 } from "./ChurnWidget.tsx";
+import {
+  TOOLTIP_TRIGGER_ATTR,
+  TooltipAncestorsContext,
+  useTooltipNesting,
+} from "../lib/tooltipNesting.ts";
 
 /**
  * The header's +/- churn indicator. The always-visible number is the
@@ -19,7 +24,9 @@ import {
  * rather than duplicated here.
  */
 export const ChurnIndicator = ({ churn }: { churn: ChurnPayload }): ReactNode => {
-  const { open, id, position, triggerRef, tooltipRef, triggerProps } = useChurnTooltip();
+  const { open, id, position, triggerRef, tooltipRef, triggerProps, close } = useChurnTooltip();
+  // Topmost-trigger-wins, same as `ChurnWidget` — see `lib/tooltipNesting.ts`.
+  const descendantAncestors = useTooltipNesting(open, close);
   const { handwritten, generated } = churn;
   const hasGenerated = generated.totalFiles > 0;
   // The combined churn note mixes +/- under one number, so it drops the sign
@@ -27,23 +34,26 @@ export const ChurnIndicator = ({ churn }: { churn: ChurnPayload }): ReactNode =>
   const genTotal = generated.additions + generated.deletions;
 
   return (
-    <span
-      ref={triggerRef}
-      className="churn"
-      {...triggerProps}
-      // The gap to the trigger is bridged with padding (not margin) on the
-      // tooltip below, so the pointer's path from the trigger text down into
-      // the tooltip never crosses a dead strip that would otherwise fire
-      // `mouseleave` before the pointer arrives.
-    >
-      <span className="plus">+{handwritten.additions}</span>{" "}
-      <span className="minus">−{handwritten.deletions}</span>
-      {hasGenerated && <span className="churn-gen"> ({compact(genTotal)} gen)</span>}
-      {open && (
-        <span {...churnTooltipProps(id, position, tooltipRef)}>
-          <ChurnBreakdownContent breakdown={churn} />
-        </span>
-      )}
-    </span>
+    <TooltipAncestorsContext.Provider value={descendantAncestors}>
+      <span
+        ref={triggerRef}
+        className="churn"
+        {...{ [TOOLTIP_TRIGGER_ATTR]: "" }}
+        {...triggerProps}
+        // The gap to the trigger is bridged with padding (not margin) on the
+        // tooltip below, so the pointer's path from the trigger text down into
+        // the tooltip never crosses a dead strip that would otherwise fire
+        // `mouseleave` before the pointer arrives.
+      >
+        <span className="plus">+{handwritten.additions}</span>{" "}
+        <span className="minus">−{handwritten.deletions}</span>
+        {hasGenerated && <span className="churn-gen"> ({compact(genTotal)} gen)</span>}
+        {open && (
+          <span {...churnTooltipProps(id, position, tooltipRef)}>
+            <ChurnBreakdownContent breakdown={churn} />
+          </span>
+        )}
+      </span>
+    </TooltipAncestorsContext.Provider>
   );
 };

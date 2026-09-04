@@ -5,7 +5,8 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { UserProfilePayload } from "@purr/api-types";
 
 import { userProfileKey } from "../queries.ts";
-import { UserHoverTrigger, useMentionHovercards } from "./Hovercard.tsx";
+import { HOVER_OPEN_DELAY_MS, UserHoverTrigger, useMentionHovercards } from "./Hovercard.tsx";
+import { Tooltip } from "./Tooltip.tsx";
 
 const OCTOCAT: UserProfilePayload = {
   login: "octocat",
@@ -201,6 +202,45 @@ describe("useMentionHovercards", () => {
     act(() => {
       vi.advanceTimersByTime(200);
     });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+});
+
+describe("Escape dismissal shares one stack with other popovers (lib/dismissStack.ts)", () => {
+  it("a tooltip open over an open hovercard needs two Escapes, not one — topmost first", () => {
+    const client = clientWith();
+    render(
+      <QueryClientProvider client={client}>
+        <UserHoverTrigger login="octocat">octocat</UserHoverTrigger>
+        <Tooltip content="A tooltip">
+          <button>Trigger</button>
+        </Tooltip>
+      </QueryClientProvider>,
+    );
+
+    // Opens the hovercard first...
+    fireEvent.mouseEnter(screen.getByText("octocat"));
+    act(() => {
+      vi.advanceTimersByTime(HOVER_OPEN_DELAY_MS);
+    });
+    expect(screen.getAllByRole("tooltip")).toHaveLength(1);
+
+    // ...then the tooltip, stacked on top of it.
+    fireEvent.mouseEnter(screen.getByText("Trigger"));
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(screen.getAllByRole("tooltip")).toHaveLength(2);
+
+    // One Escape closes only the topmost (the tooltip, opened last) — the
+    // hovercard, opened first, is still there underneath.
+    fireEvent.keyDown(document, { key: "Escape" });
+    const remaining = screen.getAllByRole("tooltip");
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]?.className).toContain("hovercard");
+
+    // A second Escape closes the hovercard too.
+    fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
 });

@@ -1,0 +1,230 @@
+import {
+  cloneElement,
+  isValidElement,
+  type ReactElement,
+  type ReactNode,
+  type Ref,
+  type RefCallback,
+  type SyntheticEvent,
+} from "react";
+import { createPortal } from "react-dom";
+
+import { useTooltip } from "../lib/useTooltip.ts";
+import {
+  TooltipAncestorsContext,
+  TOOLTIP_TRIGGER_ATTR,
+  useTooltipNesting,
+} from "../lib/tooltipNesting.ts";
+
+/**
+ * The subset of a trigger's own props this cares about — every intrinsic
+ * element (button, span, input, a, div…) already supports all of these, so
+ * any real trigger element structurally satisfies this without a cast.
+ */
+interface TriggerHandlerProps {
+  "aria-describedby"?: string;
+  onMouseEnter?: (event: SyntheticEvent) => void;
+  onMouseLeave?: (event: SyntheticEvent) => void;
+  onFocus?: (event: SyntheticEvent) => void;
+  onBlur?: (event: SyntheticEvent) => void;
+  ref?: Ref<HTMLElement>;
+  disabled?: boolean;
+  tabIndex?: number;
+}
+
+export interface TooltipProps {
+  /** Plain string for the common case (styled the same as a native `title`,
+   * just richer); a `ReactNode` for the rare tooltip that needs structure
+   * (multiple lines, emphasis). */
+  content: ReactNode;
+  /** The trigger — must be a single element so its DOM node can carry the
+   * hover/focus handlers and `aria-describedby`. */
+  children: ReactElement<TriggerHandlerProps>;
+}
+
+/** Tags the browser treats as focusable by default (an `<a>` needs `href`
+ * too, but every real trigger here that uses `<a>` has one). An element
+ * with an explicit numeric `tabIndex` counts too — some other mechanism
+ * already opted it into the tab order. */
+const NATIVELY_FOCUSABLE_TAGS = new Set(["a", "button", "input", "select", "textarea"]);
+
+const isNativelyFocusable = (element: ReactElement<TriggerHandlerProps>): boolean => {
+  if (typeof element.type === "string" && NATIVELY_FOCUSABLE_TAGS.has(element.type)) return true;
+  return typeof element.props.tabIndex === "number";
+};
+
+/** True when a bubbled mouse/focus event's REAL target belongs to a more
+ * deeply nested `<Tooltip>`/churn-widget trigger than the one whose handler
+ * is currently running — see the "topmost trigger wins" doc above. */
+const isNestedTriggerEvent = (event: SyntheticEvent): boolean => {
+  const target = event.target;
+  if (!(target instanceof Element)) return false;
+  const nearestTrigger = target.closest(`[${TOOLTIP_TRIGGER_ATTR}]`);
+  return nearestTrigger !== null && nearestTrigger !== event.currentTarget;
+};
+
+/** Composes an arbitrary number of refs (the child's own — if any — plus
+ * this primitive's own `triggerRef`) into one callback ref, so wrapping an
+ * element in `<Tooltip>` never silently drops a ref the caller already
+ * attached to it. */
+const composeRefs =
+  <T,>(...refs: ReadonlyArray<Ref<T> | undefined>): RefCallback<T> =>
+  (node) => {
+    for (const ref of refs) {
+      if (!ref) continue;
+      if (typeof ref === "function") ref(node);
+      else ref.current = node;
+    }
+  };
+
+/** Combines whatever `aria-describedby` the child already carries with this
+ * tooltip's own id while open, rather than overwriting it — a trigger that
+ * already references another description (rare, but not this primitive's
+ * business to clobber) keeps both. */
+const mergeDescribedBy = (
+  existing: string | undefined,
+  ownId: string | undefined,
+): string | undefined => [existing, ownId].filter(Boolean).join(" ") || undefined;
+
+/**
+ * The one rich-tooltip primitive for the app: hover-intent (with the same
+ * ~400ms delay as a native browser `title`) or focus opens a small styled
+ * popup positioned off the trigger, flipping above it and clamping into the
+ * viewport when there isn't room — the exact mechanics the churn widgets'
+ * tooltip already used (`useChurnTooltip`, now generalized as `useTooltip`
+ * in `lib/useTooltip.ts`), just without their instant-open behavior.
+ *
+ * Wrap any single trigger element in `<Tooltip content="...">{trigger}</Tooltip>`
+ * — the trigger's own `title` attribute should be removed wherever this is
+ * used; a second, native tooltip stacked on top would double up. Because the
+ * trigger's node is what actually carries `aria-describedby` and the
+ * hover/focus handlers, callers whose trigger's ONLY accessible name used to
+ * come from `title` need to add an explicit `aria-label` on that same
+ * element — removing `title` alone would leave it unnamed.
+ *
+ * The popup itself is portaled to `document.body` rather than rendered as a
+ * plain DOM sibling of the trigger: `position: fixed` is only fixed
+ * relative to the VIEWPORT when every ancestor is untransformed — a
+ * `transform` (or `will-change`/`filter`) on ANY ancestor establishes its
+ * own containing block for fixed descendants, per spec, silently shrinking
+ * the tooltip into that ancestor's own box instead (this actually happened:
+ * the diff gutter's hover-revealed `.line-actions` uses `transform` to
+ * position itself, which squashed an un-portaled tooltip down to ~70px).
+ * The churn tooltip (`ChurnWidget.tsx`) gets away without a portal only
+ * because none of ITS callers happen to sit under a transformed ancestor —
+ * not because sibling rendering is actually safe in general.
+ *
+ * Two deliberate tradeoffs, both documented rather than silently applied:
+ *
+ * - `tabIndex` is opt-in, not forced onto every trigger. A trigger that's
+ *   ALREADY natively focusable (a button, a link, an input — an actual
+ *   interactive affordance) keeps its own focus/blur wiring, so it stays
+ *   hoverable-on-focus per WCAG 1.4.13. A trigger that ISN'T (a file row's
+ *   `<li>`, a `<span>` pill, a plain path label — decorative info, not an
+ *   affordance) gets hover-only: no `tabIndex`, no focus/blur handlers at
+ *   all. Forcing `tabIndex={0}` onto every one of these unconditionally
+ *   used to add a real tab stop to EVERY file row, EVERY pill, EVERY
+ *   resize handle — bloating the tab order far more than the WCAG point it
+ *   bought was worth for content that was never interactive to begin with.
+ * - Disabled triggers (`disabled` on the child) can't fire hover/focus
+ *   events themselves in most browsers, so the trigger handlers instead go
+ *   on a wrapping `<span>` — the standard pattern for "tooltip on a
+ *   disabled control" — with the (untouched, still inert) child rendered
+ *   inside it.
+ *
+ * Nested `<Tooltip>`s (a comment-count badge inside a file row, a PR tab's
+ * own close button, a pending-count pill inside the Review button) suppress
+ * their ancestors the moment they open — "topmost trigger wins" — via
+ * `useTooltipNesting` (`lib/tooltipNesting.ts`), plus an explicit check here
+ * that ignores a bubbled mouse/focus event whose REAL target belongs to a
+ * more deeply nested trigger than this one (`isNestedTriggerEvent`) — React
+ * implements `onFocus` over the (bubbling) native `focusin`, so focusing a
+ * nested trigger fires the outer one's `onFocus` too, in the very same
+ * synchronous dispatch, with no intent delay to race against.
+ */
+export const Tooltip = ({ content, children }: TooltipProps): ReactNode => {
+  const { open, id, position, triggerRef, tooltipRef, triggerProps, close } = useTooltip();
+  const descendantAncestors = useTooltipNesting(open, close);
+
+  if (!isValidElement(children)) return children;
+
+  const childProps = children.props;
+  const disabled = childProps.disabled === true;
+  const focusable = !disabled && isNativelyFocusable(children);
+
+  const onMouseEnter = (event: SyntheticEvent): void => {
+    if (isNestedTriggerEvent(event)) return;
+    triggerProps.onMouseEnter();
+  };
+  const onMouseLeave = (event: SyntheticEvent): void => {
+    if (isNestedTriggerEvent(event)) return;
+    triggerProps.onMouseLeave();
+  };
+  const onFocus = (event: SyntheticEvent): void => {
+    if (isNestedTriggerEvent(event)) return;
+    triggerProps.onFocus();
+  };
+  const onBlur = (event: SyntheticEvent): void => {
+    if (isNestedTriggerEvent(event)) return;
+    triggerProps.onBlur();
+  };
+
+  const describedBy = mergeDescribedBy(childProps["aria-describedby"], open ? id : undefined);
+
+  const tooltipNode =
+    open &&
+    createPortal(
+      <span
+        id={id}
+        ref={tooltipRef}
+        role="tooltip"
+        className={`tooltip${position?.above ? " tooltip-above" : ""}`}
+        style={{
+          position: "fixed",
+          top: position?.top ?? 0,
+          left: position?.left ?? 0,
+          visibility: position ? "visible" : "hidden",
+        }}
+      >
+        {content}
+      </span>,
+      document.body,
+    );
+
+  if (disabled) {
+    return (
+      <TooltipAncestorsContext.Provider value={descendantAncestors}>
+        <span
+          ref={triggerRef}
+          {...{ [TOOLTIP_TRIGGER_ATTR]: "" }}
+          tabIndex={0}
+          className="tooltip-disabled-wrap"
+          aria-describedby={describedBy}
+          onMouseEnter={onMouseEnter}
+          onMouseLeave={onMouseLeave}
+          onFocus={onFocus}
+          onBlur={onBlur}
+        >
+          {children}
+        </span>
+        {tooltipNode}
+      </TooltipAncestorsContext.Provider>
+    );
+  }
+
+  const trigger = cloneElement(children, {
+    ref: composeRefs(childProps.ref, triggerRef),
+    [TOOLTIP_TRIGGER_ATTR]: "",
+    "aria-describedby": describedBy,
+    onMouseEnter,
+    onMouseLeave,
+    ...(focusable ? { onFocus, onBlur, tabIndex: childProps.tabIndex ?? 0 } : {}),
+  } as Partial<TriggerHandlerProps>);
+
+  return (
+    <TooltipAncestorsContext.Provider value={descendantAncestors}>
+      {trigger}
+      {tooltipNode}
+    </TooltipAncestorsContext.Provider>
+  );
+};

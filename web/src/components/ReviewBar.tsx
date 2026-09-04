@@ -10,6 +10,7 @@ import { commentSnippet, pendingComments } from "../lib/threads.ts";
 import { useReview } from "../queries.ts";
 import { toast, useUi } from "../store.ts";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
+import { Tooltip } from "./Tooltip.tsx";
 
 const EVENTS: Array<{ value: SubmitEvent; label: string }> = [
   { value: "APPROVE", label: "Approve" },
@@ -91,9 +92,9 @@ export const ReviewBar = (): ReactNode => {
         <strong>
           Submit review
           {pendingCount > 0 && (
-            <span className="pill" title="Unsubmitted review comments">
-              {pendingCount}
-            </span>
+            <Tooltip content="Unsubmitted review comments">
+              <span className="pill">{pendingCount}</span>
+            </Tooltip>
           )}
         </strong>
         <button className="btn btn-ghost" onClick={close}>

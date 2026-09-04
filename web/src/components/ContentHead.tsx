@@ -16,6 +16,7 @@ import { rangeScopeLabel, rangeViewOf } from "../lib/scope.ts";
 import { useSession } from "../queries.ts";
 import { useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
+import { Tooltip } from "./Tooltip.tsx";
 
 export const ContentHead = (): ReactNode => {
   const session = useSession().data;
@@ -71,58 +72,61 @@ export const ContentHead = (): ReactNode => {
         )}
       </div>
       <div className="content-actions">
-        <button
-          type="button"
-          className="btn btn-toggle"
-          title={
+        <Tooltip
+          content={
             dir !== null
               ? "Back to one file at a time (f)"
               : "View this file's folder as one document (f)"
           }
-          aria-pressed={dir !== null}
-          onClick={toggleFolderView}
         >
-          Folder view
-        </button>
-        {path && (
           <button
-            className="btn"
-            title="Open this file in a new split panel (ctrl/⌘-click a file for the same)"
-            onClick={() => openInSplit(path)}
+            type="button"
+            className="btn btn-toggle"
+            aria-pressed={dir !== null}
+            onClick={toggleFolderView}
           >
-            Split panel
+            Folder view
           </button>
+        </Tooltip>
+        {path && (
+          <Tooltip content="Open this file in a new split panel (ctrl/⌘-click a file for the same)">
+            <button className="btn" onClick={() => openInSplit(path)}>
+              Split panel
+            </button>
+          </Tooltip>
         )}
-        <button className="btn" title="Cycle diff context (x)" onClick={cycleContext}>
-          Context: {contextLabel(context)}
-        </button>
-        <button
-          type="button"
-          className="btn btn-toggle"
-          title={view === "unified" ? "Show side-by-side diff (v)" : "Show unified diff (v)"}
-          aria-pressed={view === "split"}
-          onClick={toggleView}
+        <Tooltip content="Cycle diff context (x)">
+          <button className="btn" onClick={cycleContext}>
+            Context: {contextLabel(context)}
+          </button>
+        </Tooltip>
+        <Tooltip
+          content={view === "unified" ? "Show side-by-side diff (v)" : "Show unified diff (v)"}
         >
-          Split view
-        </button>
-        <button
-          type="button"
-          className="btn btn-toggle"
-          title="Wrap long lines (off: each side scrolls horizontally)"
-          aria-pressed={wrap}
-          onClick={toggleWrap}
-        >
-          Wrap
-        </button>
-        <button
-          type="button"
-          className="btn btn-toggle"
-          title="Hide whitespace-only changes (w)"
-          aria-pressed={hideWhitespace}
-          onClick={toggleWhitespace}
-        >
-          Whitespace
-        </button>
+          <button
+            type="button"
+            className="btn btn-toggle"
+            aria-pressed={view === "split"}
+            onClick={toggleView}
+          >
+            Split view
+          </button>
+        </Tooltip>
+        <Tooltip content="Wrap long lines (off: each side scrolls horizontally)">
+          <button type="button" className="btn btn-toggle" aria-pressed={wrap} onClick={toggleWrap}>
+            Wrap
+          </button>
+        </Tooltip>
+        <Tooltip content="Hide whitespace-only changes (w)">
+          <button
+            type="button"
+            className="btn btn-toggle"
+            aria-pressed={hideWhitespace}
+            onClick={toggleWhitespace}
+          >
+            Whitespace
+          </button>
+        </Tooltip>
         {path && dir === null && (
           <label className="toggle-hide">
             <input

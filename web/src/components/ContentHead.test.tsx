@@ -23,7 +23,7 @@ describe("ContentHead whitespace toggle", () => {
 
   it("is off by default and flips on click, persisting the choice", () => {
     renderWithData(<ContentHead />);
-    const button = screen.getByTitle("Hide whitespace-only changes (w)");
+    const button = screen.getByRole("button", { name: "Whitespace" });
     expect(button.getAttribute("aria-pressed")).toBe("false");
 
     fireEvent.click(button);
@@ -45,7 +45,7 @@ describe("ContentHead wrap toggle", () => {
 
   it("is on by default and flips off on click, persisting the choice", () => {
     renderWithData(<ContentHead />);
-    const button = screen.getByTitle("Wrap long lines (off: each side scrolls horizontally)");
+    const button = screen.getByRole("button", { name: "Wrap" });
     expect(button.getAttribute("aria-pressed")).toBe("true");
 
     fireEvent.click(button);

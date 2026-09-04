@@ -23,6 +23,7 @@ import { useReview, useSession } from "../queries.ts";
 import { useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 import { FileDiffBody } from "./DiffPane.tsx";
+import { Tooltip } from "./Tooltip.tsx";
 
 /** Which sections to mount before any IntersectionObserver has fired: the
  * estimated first viewport-plus-overscan of the document. */
@@ -58,22 +59,23 @@ const SectionHeader = ({
       {collapsed ? "▸" : "▾"}
     </button>
     <span className={`status-dot status-${file.status}`}>{statusLetter[file.status] ?? "M"}</span>
-    <span
-      className="file-section-path"
-      title={`${file.path} (ctrl/⌘-click or middle-click to open as its own split panel)`}
-      // A plain click just falls through to the section's own mousedown
-      // (below) — that already activates this section in place. ctrl/⌘ or
-      // middle-click instead opens the file as its own single-file split,
-      // leaving this document (and its active section) untouched.
-      onClick={(event) => {
-        if (isSplitClick(event)) openInSplit(file.path);
-      }}
-      onAuxClick={(event) => {
-        if (isMiddleClick(event)) openInSplit(file.path);
-      }}
-    >
-      {file.path}
-    </span>
+    <Tooltip content={`${file.path} (ctrl/⌘-click or middle-click to open as its own split panel)`}>
+      <span
+        className="file-section-path"
+        // A plain click just falls through to the section's own mousedown
+        // (below) — that already activates this section in place. ctrl/⌘ or
+        // middle-click instead opens the file as its own single-file split,
+        // leaving this document (and its active section) untouched.
+        onClick={(event) => {
+          if (isSplitClick(event)) openInSplit(file.path);
+        }}
+        onAuxClick={(event) => {
+          if (isMiddleClick(event)) openInSplit(file.path);
+        }}
+      >
+        {file.path}
+      </span>
+    </Tooltip>
     <ChurnWidget additions={file.additions} deletions={file.deletions} generated={file.generated} />
     <label className="toggle-hide">
       <input

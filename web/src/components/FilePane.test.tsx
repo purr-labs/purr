@@ -48,9 +48,9 @@ const jsonBulkBody = (init: RequestInit | undefined): BulkReviewedRequest => {
   return parsed;
 };
 
-/** The folder-viewed checkbox on the directory row whose name button has this title. */
-const checkboxFor = (dirTitle: string): HTMLInputElement => {
-  const nameButton = screen.getByTitle(dirTitle);
+/** The folder-viewed checkbox on the directory row whose name button shows this label. */
+const checkboxFor = (dirLabel: string): HTMLInputElement => {
+  const nameButton = screen.getByRole("button", { name: dirLabel });
   const row = nameButton.closest("li")!;
   return row.querySelector<HTMLInputElement>(".dir-check")!;
 };
@@ -163,12 +163,10 @@ describe("FilePane", () => {
 
   it("clicking the Tree button switches to tree mode and persists it", () => {
     renderWithData(<FilePane />);
-    fireEvent.click(screen.getByTitle("Collapsible directory tree"));
+    fireEvent.click(screen.getByRole("button", { name: "Tree" }));
     expect(useUi.getState().treeView).toBe(true);
     expect(localStorage.getItem("purr.filetree")).toBe("1");
-    expect(screen.getByTitle("Collapsible directory tree").getAttribute("aria-pressed")).toBe(
-      "true",
-    );
+    expect(screen.getByRole("button", { name: "Tree" }).getAttribute("aria-pressed")).toBe("true");
   });
 
   describe("tree mode", () => {
@@ -215,7 +213,7 @@ describe("FilePane", () => {
       // query-client singleton, so it needs seeding alongside the render's.
       queryClient.setQueryData(sessionKey(fixtureRef), session);
       renderWithData(<FilePane />, { session });
-      fireEvent.click(screen.getByTitle("src"));
+      fireEvent.click(screen.getByRole("button", { name: "src" }));
       expect(useUi.getState().dir).toBe("src");
       // First unreviewed file under the folder becomes the active section.
       expect(useUi.getState().path).toBe("src/b.ts");
@@ -366,8 +364,8 @@ describe("FilePane header layout", () => {
     const searchRow = document.querySelector(".file-filter-search")!;
     const controlsRow = document.querySelector(".file-filter-controls")!;
     expect(searchRow.querySelector("#file-filter")).toBeTruthy();
-    expect(controlsRow.contains(screen.getByTitle("Flat file list"))).toBe(true);
-    expect(controlsRow.contains(screen.getByTitle("Collapsible directory tree"))).toBe(true);
+    expect(controlsRow.contains(screen.getByRole("button", { name: "Flat" }))).toBe(true);
+    expect(controlsRow.contains(screen.getByRole("button", { name: "Tree" }))).toBe(true);
     expect(controlsRow.contains(screen.getByText("Hide reviewed"))).toBe(true);
     expect(controlsRow.contains(screen.getByText("View all"))).toBe(true);
     // Not on the search row.
@@ -447,7 +445,7 @@ describe("FilePane view-all affordance", () => {
   it("opens the whole scope as a folder-view document", () => {
     queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
     renderWithData(<FilePane />);
-    fireEvent.click(screen.getByTitle("View every file in this scope as one document"));
+    fireEvent.click(screen.getByRole("button", { name: "View all" }));
     expect(useUi.getState().dir).toBe("");
     expect(useUi.getState().path).toBe("src/widget.ts");
   });

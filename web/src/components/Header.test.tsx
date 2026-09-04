@@ -19,6 +19,16 @@ import { reviewKey, sessionKey, statusKey } from "../queries.ts";
 import { useUi } from "../store.ts";
 import { Header } from "./Header.tsx";
 
+/** Focus opens the shared tooltip primitive instantly (no hover-intent
+ * delay), so this reads a trigger's tooltip content without needing fake
+ * timers — the rich-tooltip equivalent of the old `element.title` check. */
+const tooltipTextOf = (trigger: HTMLElement): string | null => {
+  fireEvent.focus(trigger);
+  const text = screen.getByRole("tooltip").textContent;
+  fireEvent.blur(trigger);
+  return text;
+};
+
 describe("Header", () => {
   beforeEach(() => resetUi());
 
@@ -61,11 +71,11 @@ describe("Header", () => {
 
   // "Open PR" read like "create a new PR" — it actually opens the ⌘K PR selector to
   // switch to a different one already on GitHub.
-  it("labels the PR-selector button 'Switch PR', keeping the ⌘K hint in its title", () => {
+  it("labels the PR-selector button 'Switch PR', keeping the ⌘K hint in its tooltip", () => {
     renderWithData(<Header />);
     expect(screen.queryByRole("button", { name: "Open PR" })).toBeNull();
     const button = screen.getByRole("button", { name: "Switch PR" });
-    expect(button.title).toContain("⌘K");
+    expect(tooltipTextOf(button)).toContain("⌘K");
     fireEvent.click(button);
     expect(useUi.getState().selectorOpen).toBe(true);
   });
@@ -84,7 +94,7 @@ describe("Header", () => {
     renderWithData(<Header />, { status: makeStatus({ changed: false }) });
     const refreshButton = screen.getByRole("button", { name: "Refresh" });
     expect(refreshButton.querySelector(".refresh-dot")).toBeNull();
-    expect(refreshButton.title).toBe("Re-fetch the PR (R)");
+    expect(tooltipTextOf(refreshButton)).toBe("Re-fetch the PR (R)");
   });
 
   it("shows the refresh badge, with a head-move tooltip, once new commits are detected", () => {
@@ -93,7 +103,7 @@ describe("Header", () => {
     });
     const refreshButton = screen.getByRole("button", { name: "Refresh" });
     expect(refreshButton.querySelector(".refresh-dot")).toBeTruthy();
-    expect(refreshButton.title).toBe("New commits upstream — click to refresh (R)");
+    expect(tooltipTextOf(refreshButton)).toBe("New commits upstream — click to refresh (R)");
   });
 
   it("shows the refresh badge, with a different tooltip, for a non-head-move change", () => {
@@ -102,7 +112,7 @@ describe("Header", () => {
     });
     const refreshButton = screen.getByRole("button", { name: "Refresh" });
     expect(refreshButton.querySelector(".refresh-dot")).toBeTruthy();
-    expect(refreshButton.title).toBe("PR updated upstream — click to refresh (R)");
+    expect(tooltipTextOf(refreshButton)).toBe("PR updated upstream — click to refresh (R)");
   });
 });
 
@@ -172,9 +182,19 @@ describe("headMoved toast", () => {
     act(() => {
       client.setQueryData(statusKey(fixtureRef), unchangedStatus);
     });
+    // Waits on a plain DOM check (no side-effecting fireEvent inside the
+    // polling callback — firing focus/blur repeatedly while react-query's
+    // cache update is still landing fights the very state this is waiting
+    // to settle). Only once it's settled does a single focus/blur pair read
+    // the tooltip content, same as the synchronous checks above.
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Refresh" }).title).toBe("Re-fetch the PR (R)");
+      expect(
+        screen.getByRole("button", { name: "Refresh" }).querySelector(".refresh-dot"),
+      ).toBeNull();
     });
+    expect(tooltipTextOf(screen.getByRole("button", { name: "Refresh" }))).toBe(
+      "Re-fetch the PR (R)",
+    );
     expect(useUi.getState().toast).toBeNull();
 
     // More commits land upstream — a genuinely new `updatedAt` — and get

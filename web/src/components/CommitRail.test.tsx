@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { fireEvent, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, screen } from "@testing-library/react";
 
 import {
   emptyChurn,
@@ -153,7 +153,7 @@ describe("CommitRail", () => {
     expect(useUi.getState().scope).toBe("c1");
   });
 
-  it("puts the full message in the subject's title attribute", () => {
+  it("puts the full message in the subject's rich tooltip", () => {
     const session = makeSession({
       commits: [
         {
@@ -170,9 +170,24 @@ describe("CommitRail", () => {
       ],
     });
     renderWithData(<CommitRail />, { session });
-    expect(screen.getByText("add widget core").getAttribute("title")).toBe(
-      "add widget core\n\nSome detail about why.",
-    );
+    const subject = screen.getByText("add widget core");
+    expect(subject.getAttribute("title")).toBeNull();
+    // The subject span isn't a native focus target (it's decorative info,
+    // not an interactive affordance — see Tooltip.tsx's opt-in `tabIndex`),
+    // so its tooltip is hover-only: mouseenter, then the ~400ms intent
+    // delay, rather than an instant `fireEvent.focus`.
+    vi.useFakeTimers();
+    try {
+      fireEvent.mouseEnter(subject);
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+      expect(screen.getByRole("tooltip").textContent).toBe(
+        "add widget core\n\nSome detail about why.",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows the commit's own churn totals, with a hand-written/generated breakdown on hover", () => {

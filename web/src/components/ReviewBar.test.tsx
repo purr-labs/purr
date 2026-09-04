@@ -37,7 +37,7 @@ describe("ReviewBar", () => {
 
   it("with a pending review: shows the count, body, and enabled actions", () => {
     renderWithData(<ReviewBar />, { review: pendingReview() });
-    expect(screen.getByTitle("Unsubmitted review comments").textContent).toBe("2");
+    expect(document.querySelector(".pill")!.textContent).toBe("2");
     expect(screen.getByPlaceholderText("Overall comment…")).toHaveProperty(
       "value",
       "so far so good",
@@ -92,7 +92,7 @@ describe("ReviewBar", () => {
     });
     renderWithData(<ReviewBar />, { review });
     // Counted in the header pill, matching pendingCommentCount.
-    expect(screen.getByTitle("Unsubmitted review comments").textContent).toBe("1");
+    expect(document.querySelector(".pill")!.textContent).toBe("1");
     const list = screen.getByLabelText("Pending comments");
     expect(list.querySelectorAll("li")).toHaveLength(1);
     expect(list.textContent).toContain("README.md (no line anchor)");

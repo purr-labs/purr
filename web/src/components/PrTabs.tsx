@@ -10,6 +10,7 @@ import type { PrRefPayload } from "@purr/api-types";
 import { openPr } from "../actions.ts";
 import { samePrRef } from "../lib/hash.ts";
 import { closeTab, useUi } from "../store.ts";
+import { Tooltip } from "./Tooltip.tsx";
 
 const label = ({ repo, number }: PrRefPayload): string => `${repo}#${number}`;
 
@@ -22,39 +23,43 @@ export const PrTabs = (): ReactNode => {
   return (
     <nav className="pr-tabs" aria-label="Open pull requests">
       {tabs.map((tab) => (
-        <div
-          key={title(tab)}
-          role="tab"
-          aria-selected={samePrRef(tab, pr)}
-          className={`pr-tab${samePrRef(tab, pr) ? " active" : ""}`}
-          title={title(tab)}
-          onClick={() => openPr(tab)}
-          onAuxClick={(event) => {
-            if (event.button === 1) closeTab(tab);
-          }}
-        >
-          <span className="pr-tab-label">{label(tab)}</span>
-          <button
-            type="button"
-            className="pr-tab-close"
-            title={`Close ${title(tab)}`}
-            onClick={(event) => {
-              event.stopPropagation();
-              closeTab(tab);
+        <Tooltip key={title(tab)} content={title(tab)}>
+          <div
+            role="tab"
+            aria-selected={samePrRef(tab, pr)}
+            className={`pr-tab${samePrRef(tab, pr) ? " active" : ""}`}
+            onClick={() => openPr(tab)}
+            onAuxClick={(event) => {
+              if (event.button === 1) closeTab(tab);
             }}
           >
-            ×
-          </button>
-        </div>
+            <span className="pr-tab-label">{label(tab)}</span>
+            <Tooltip content={`Close ${title(tab)}`}>
+              <button
+                type="button"
+                className="pr-tab-close"
+                aria-label={`Close ${title(tab)}`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  closeTab(tab);
+                }}
+              >
+                ×
+              </button>
+            </Tooltip>
+          </div>
+        </Tooltip>
       ))}
-      <button
-        type="button"
-        className="pr-tab-add"
-        title="Open another PR (⌘K)"
-        onClick={() => useUi.setState({ selectorOpen: true })}
-      >
-        +
-      </button>
+      <Tooltip content="Open another PR (⌘K)">
+        <button
+          type="button"
+          className="pr-tab-add"
+          aria-label="Open another PR"
+          onClick={() => useUi.setState({ selectorOpen: true })}
+        >
+          +
+        </button>
+      </Tooltip>
     </nav>
   );
 };

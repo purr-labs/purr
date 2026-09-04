@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 
 import type { ThemePref } from "../lib/theme.ts";
 import { setThemePref, useTheme } from "../theme.ts";
+import { Tooltip } from "./Tooltip.tsx";
 
 const OPTIONS: Array<{ pref: ThemePref; label: string; title: string; ariaLabel: string }> = [
   { pref: "light", label: "☀", title: "Light theme", ariaLabel: "Light" },
@@ -15,17 +16,17 @@ export const ThemeToggle = (): ReactNode => {
   return (
     <div className="theme-toggle" role="group" aria-label="Theme">
       {OPTIONS.map((option) => (
-        <button
-          key={option.pref}
-          type="button"
-          className="theme-toggle-btn btn-toggle"
-          title={option.title}
-          aria-label={option.ariaLabel}
-          aria-pressed={pref === option.pref}
-          onClick={() => setThemePref(option.pref)}
-        >
-          {option.label}
-        </button>
+        <Tooltip key={option.pref} content={option.title}>
+          <button
+            type="button"
+            className="theme-toggle-btn btn-toggle"
+            aria-label={option.ariaLabel}
+            aria-pressed={pref === option.pref}
+            onClick={() => setThemePref(option.pref)}
+          >
+            {option.label}
+          </button>
+        </Tooltip>
       ))}
     </div>
   );

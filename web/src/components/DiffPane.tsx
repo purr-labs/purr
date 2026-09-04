@@ -39,8 +39,10 @@ import { highlight, languageFor } from "../highlight.ts";
 import { FolderDiff } from "./FolderDiff.tsx";
 import { useMentionHovercards, UserHoverTrigger, type MentionHovercards } from "./Hovercard.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
+import { Tooltip } from "./Tooltip.tsx";
 import { markdown } from "../markdown.ts";
 import { pairedLines, splitPairs } from "../lib/diff.ts";
+import { pushDismissible } from "../lib/dismissStack.ts";
 import { filesInScope } from "../lib/files.ts";
 import { renderPairHtml } from "../lib/pairHighlight.ts";
 import { inSelection, selectionAnchor } from "../lib/lineSelection.ts";
@@ -160,13 +162,15 @@ const CommentTime = ({
   const exact = exactTime(createdAt);
   if (!relative) return null;
   return url && !pending ? (
-    <a className="comment-time" href={url} target="_blank" rel="noreferrer" title={exact}>
-      {relative}
-    </a>
+    <Tooltip content={exact}>
+      <a className="comment-time" href={url} target="_blank" rel="noreferrer">
+        {relative}
+      </a>
+    </Tooltip>
   ) : (
-    <span className="comment-time" title={exact}>
-      {relative}
-    </span>
+    <Tooltip content={exact}>
+      <span className="comment-time">{relative}</span>
+    </Tooltip>
   );
 };
 
@@ -188,36 +192,37 @@ const Reactions = ({
   return (
     <div className="reactions">
       {visible.map((group) => (
-        <button
-          key={group.content}
-          className={`reaction-chip ${group.viewerHasReacted ? "mine" : ""}`}
-          title={group.content.toLowerCase()}
-          onClick={() => void toggleReaction(subjectId, group.content)}
-        >
-          {REACTION_EMOJI[group.content]} {group.count}
-        </button>
+        <Tooltip key={group.content} content={group.content.toLowerCase()}>
+          <button
+            className={`reaction-chip ${group.viewerHasReacted ? "mine" : ""}`}
+            onClick={() => void toggleReaction(subjectId, group.content)}
+          >
+            {REACTION_EMOJI[group.content]} {group.count}
+          </button>
+        </Tooltip>
       ))}
-      <button
-        className="reaction-chip reaction-add"
-        title="Add reaction"
-        onClick={() => setPickerOpen((open) => !open)}
-      >
-        {pickerOpen ? "×" : "☺+"}
-      </button>
+      <Tooltip content="Add reaction">
+        <button
+          className="reaction-chip reaction-add"
+          onClick={() => setPickerOpen((open) => !open)}
+        >
+          {pickerOpen ? "×" : "☺+"}
+        </button>
+      </Tooltip>
       {pickerOpen && (
         <span className="reaction-picker">
           {REACTION_CONTENTS.map((content) => (
-            <button
-              key={content}
-              className="reaction-chip"
-              title={content.toLowerCase()}
-              onClick={() => {
-                setPickerOpen(false);
-                void toggleReaction(subjectId, content);
-              }}
-            >
-              {REACTION_EMOJI[content]}
-            </button>
+            <Tooltip key={content} content={content.toLowerCase()}>
+              <button
+                className="reaction-chip"
+                onClick={() => {
+                  setPickerOpen(false);
+                  void toggleReaction(subjectId, content);
+                }}
+              >
+                {REACTION_EMOJI[content]}
+              </button>
+            </Tooltip>
           ))}
         </span>
       )}
@@ -236,17 +241,15 @@ const DeleteButton = ({ onDelete }: { onDelete: () => void }): ReactNode => {
   const [confirming, setConfirming] = useState(false);
   useEffect(() => {
     if (!confirming) return undefined;
-    // Capture phase + stopPropagation: Escape disarms only the confirm,
-    // never also the drawer/panels behind it (the global keymap is a
-    // bubble-phase document listener and would otherwise see it too).
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      setConfirming(false);
-    };
-    document.addEventListener("keydown", onKeyDown, true);
-    return () => document.removeEventListener("keydown", onKeyDown, true);
+    // Registers with the shared dismiss stack (`lib/dismissStack.ts`)
+    // rather than its own independent capture listener: N independent
+    // `document` capture listeners for Escape all fire on a single
+    // keypress regardless of any one of them calling `stopPropagation`
+    // (that only stops propagation to OTHER nodes/phases, not sibling
+    // listeners already on this same node/phase) — an armed delete-confirm
+    // under an open tooltip used to disarm BOTH on one Escape instead of
+    // peeling off the topmost only.
+    return pushDismissible(() => setConfirming(false));
   }, [confirming]);
   if (!confirming) {
     return (
@@ -488,12 +491,9 @@ const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
   const badges = (
     <>
       {thread.isOutdated && (
-        <span
-          className="chip outdated-chip"
-          title="This comment refers to an earlier version of this line."
-        >
-          Outdated
-        </span>
+        <Tooltip content="This comment refers to an earlier version of this line.">
+          <span className="chip outdated-chip">Outdated</span>
+        </Tooltip>
       )}
       {thread.startLine !== null && thread.startLine !== thread.line && (
         <span className="chip">{threadRange(thread)}</span>
@@ -620,29 +620,33 @@ export const openComposer = (side: Side, line: number): void => {
 };
 
 const CommentButton = ({ side, line }: { side: Side; line: number }): ReactNode => (
-  <button
-    className="comment-button"
-    title="Comment on this line (c)"
-    onClick={(event) => {
-      event.stopPropagation();
-      openComposer(side, line);
-    }}
-  >
-    +
-  </button>
+  <Tooltip content="Comment on this line (c)">
+    <button
+      className="comment-button"
+      aria-label="Comment on this line"
+      onClick={(event) => {
+        event.stopPropagation();
+        openComposer(side, line);
+      }}
+    >
+      +
+    </button>
+  </Tooltip>
 );
 
 const LabelAddButton = ({ side, line }: { side: Side; line: number }): ReactNode => (
-  <button
-    className="comment-button label-add-button"
-    title="Label this line (l)"
-    onClick={(event) => {
-      event.stopPropagation();
-      openLabelForm(side, line);
-    }}
-  >
-    L
-  </button>
+  <Tooltip content="Label this line (l)">
+    <button
+      className="comment-button label-add-button"
+      aria-label="Label this line"
+      onClick={(event) => {
+        event.stopPropagation();
+        openLabelForm(side, line);
+      }}
+    >
+      L
+    </button>
+  </Tooltip>
 );
 
 /* ---------------------------------------------------------------- labels */
@@ -720,16 +724,17 @@ const LabelChip = ({ label }: { label: LabelPayload }): ReactNode => {
   };
   return (
     <span className="label-chip-wrap" ref={wrap}>
-      <button
-        className="chip label-chip"
-        title={label.note ? `${label.name} — ${label.note}` : label.name}
-        onClick={(event) => {
-          event.stopPropagation();
-          setOpen((value) => !value);
-        }}
-      >
-        🏷 {label.name}
-      </button>
+      <Tooltip content={label.note ? `${label.name} — ${label.note}` : label.name}>
+        <button
+          className="chip label-chip"
+          onClick={(event) => {
+            event.stopPropagation();
+            setOpen((value) => !value);
+          }}
+        >
+          🏷 {label.name}
+        </button>
+      </Tooltip>
       {open && (
         <span className="label-popover" onClick={(event) => event.stopPropagation()}>
           <input ref={name} defaultValue={label.name} maxLength={50} placeholder="Name" />
@@ -1338,13 +1343,15 @@ const SplitResizeHandle = ({
   };
   const left = `calc(${GUTTER_WIDTH}px + (100% - ${2 * GUTTER_WIDTH}px) * ${ratio / 100})`;
   return (
-    <div
-      className="split-resize-handle"
-      style={{ left }}
-      title="Drag to resize the split (double-click to reset to 50/50)"
-      onPointerDown={onPointerDown}
-      onDoubleClick={onReset}
-    />
+    <Tooltip content="Drag to resize the split (double-click to reset to 50/50)">
+      <div
+        className="split-resize-handle"
+        style={{ left }}
+        aria-label="Drag to resize the split"
+        onPointerDown={onPointerDown}
+        onDoubleClick={onReset}
+      />
+    </Tooltip>
   );
 };
 

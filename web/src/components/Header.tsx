@@ -7,6 +7,7 @@ import { prTabKey, toast, useUi } from "../store.ts";
 import { ChurnIndicator } from "./ChurnIndicator.tsx";
 import { UserHoverTrigger } from "./Hovercard.tsx";
 import { ThemeToggle } from "./ThemeToggle.tsx";
+import { Tooltip } from "./Tooltip.tsx";
 
 /** The Refresh button's title, differentiating new commits from other PR activity. */
 const refreshTitle = (status: { changed: boolean; headMoved: boolean } | undefined): string => {
@@ -76,55 +77,57 @@ export const Header = (): ReactNode => {
         </div>
       </div>
       <div className="topbar-side">
-        <div className="progress" title="Files reviewed at head">
-          <div className="progress-bar">
-            <span style={{ width: `${percent}%` }} />
-          </div>
-          <span className="progress-label">
-            {summary ? `${summary.reviewed} / ${summary.total}` : "0 / 0"}
-          </span>
-        </div>
-        <ThemeToggle />
-        <button
-          className="btn btn-toggle"
-          title="Labels"
-          aria-pressed={labelsPanelOpen}
-          onClick={() => useUi.setState((state) => ({ labelsPanelOpen: !state.labelsPanelOpen }))}
-        >
-          Labels
-          {labelCount > 0 && <span className="pill">{labelCount}</span>}
-        </button>
-        <button
-          className="btn btn-toggle"
-          title="Search the PR diff or repo (s)"
-          aria-pressed={searchPanelOpen}
-          onClick={() => useUi.setState((state) => ({ searchPanelOpen: !state.searchPanelOpen }))}
-        >
-          Search
-        </button>
-        <button
-          className="btn"
-          title="Switch to another PR (⌘K)"
-          onClick={() => useUi.setState({ selectorOpen: true })}
-        >
-          Switch PR
-        </button>
-        <button className="btn" title={refreshTitle(status)} onClick={() => void refresh()}>
-          Refresh
-          {status?.changed && <span className="refresh-dot" aria-hidden="true" />}
-        </button>
-        <button
-          className="btn btn-primary"
-          title="Submit review (⌘↵)"
-          onClick={() => useUi.setState({ drawerOpen: true })}
-        >
-          Review
-          {pendingCount > 0 && (
-            <span className="pill" title="Unsubmitted pending comments">
-              {pendingCount}
+        <Tooltip content="Files reviewed at head">
+          <div className="progress">
+            <div className="progress-bar">
+              <span style={{ width: `${percent}%` }} />
+            </div>
+            <span className="progress-label">
+              {summary ? `${summary.reviewed} / ${summary.total}` : "0 / 0"}
             </span>
-          )}
-        </button>
+          </div>
+        </Tooltip>
+        <ThemeToggle />
+        <Tooltip content="Labels">
+          <button
+            className="btn btn-toggle"
+            aria-pressed={labelsPanelOpen}
+            onClick={() => useUi.setState((state) => ({ labelsPanelOpen: !state.labelsPanelOpen }))}
+          >
+            Labels
+            {labelCount > 0 && <span className="pill">{labelCount}</span>}
+          </button>
+        </Tooltip>
+        <Tooltip content="Search the PR diff or repo (s)">
+          <button
+            className="btn btn-toggle"
+            aria-pressed={searchPanelOpen}
+            onClick={() => useUi.setState((state) => ({ searchPanelOpen: !state.searchPanelOpen }))}
+          >
+            Search
+          </button>
+        </Tooltip>
+        <Tooltip content="Switch to another PR (⌘K)">
+          <button className="btn" onClick={() => useUi.setState({ selectorOpen: true })}>
+            Switch PR
+          </button>
+        </Tooltip>
+        <Tooltip content={refreshTitle(status)}>
+          <button className="btn" onClick={() => void refresh()}>
+            Refresh
+            {status?.changed && <span className="refresh-dot" aria-hidden="true" />}
+          </button>
+        </Tooltip>
+        <Tooltip content="Submit review (⌘↵)">
+          <button className="btn btn-primary" onClick={() => useUi.setState({ drawerOpen: true })}>
+            Review
+            {pendingCount > 0 && (
+              <Tooltip content="Unsubmitted pending comments">
+                <span className="pill">{pendingCount}</span>
+              </Tooltip>
+            )}
+          </button>
+        </Tooltip>
       </div>
     </header>
   );

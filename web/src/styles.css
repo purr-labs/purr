@@ -634,6 +634,38 @@ body {
   }
 }
 
+/* The shared rich-tooltip primitive (components/Tooltip.tsx) — every
+   `title=` in the app that carries user-facing information (not just
+   dockview-internal chrome) renders through this instead, so hover/focus
+   tooltips look and behave the same everywhere: bg-raised card, subtle
+   border, soft shadow, 12px text. Positioned the same way as
+   `.churn-tooltip` below (fixed, off the trigger's own rect, flipped above
+   when there's no room below) via the shared `useTooltip` hook. */
+.tooltip {
+  z-index: 30;
+  padding: 6px 10px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text);
+  max-width: 320px;
+  white-space: normal;
+}
+
+/* Wraps a DISABLED trigger (a `Tooltip` child with `disabled`) so its hover/
+   focus handlers have somewhere to live: a disabled control fires no
+   mouse/focus events itself in most browsers, so this always-enabled span
+   carries them instead, with the (untouched, still visually disabled)
+   control rendered inside it. `inline-block` rather than `contents` — an
+   element with no box of its own can't be hit-tested for hover in the first
+   place, which would defeat the whole point. */
+.tooltip-disabled-wrap {
+  display: inline-block;
+}
+
 .churn-tooltip {
   /* `top`/`left` come from an inline style (position: fixed, computed off
      the trigger's own getBoundingClientRect — see placeTooltip in
@@ -1636,7 +1668,15 @@ tr.label-flash td {
   margin: 0;
 }
 
+.search-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
 .search-input {
+  flex: 1;
   width: 100%;
   font: inherit;
   background: var(--bg);
@@ -1644,7 +1684,22 @@ tr.label-flash td {
   border: 1px solid var(--border-muted);
   border-radius: 6px;
   padding: 6px 8px;
-  margin-bottom: 8px;
+}
+
+/* The syntax-help "?" affordance next to the search input — a small,
+   circular icon button rather than a tooltip on the input itself (see
+   SearchPanel.tsx: an autoFocus'd input opening its own tooltip the instant
+   the panel appears, with no way to dismiss it but Escape, ate the panel's
+   own close keystroke). */
+.search-help {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
 }
 
 .search-mode {

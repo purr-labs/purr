@@ -1,0 +1,445 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
+
+import { Tooltip } from "./Tooltip.tsx";
+
+/** A full DOMRect for the parts a test doesn't care about, overridden by `rect`. */
+const domRect = (rect: Partial<DOMRect>): DOMRect => ({
+  top: 0,
+  left: 0,
+  right: 0,
+  bottom: 0,
+  width: 0,
+  height: 0,
+  x: 0,
+  y: 0,
+  toJSON: () => ({}),
+  ...rect,
+});
+
+const mockRects = (rects: Record<string, Partial<DOMRect>>): void => {
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: HTMLElement) {
+      for (const [selector, rect] of Object.entries(rects)) {
+        if (this.matches(selector)) return domRect(rect);
+      }
+      return domRect({});
+    },
+  );
+};
+
+const setViewport = (width: number, height: number): void => {
+  Object.defineProperty(window, "innerWidth", { value: width, configurable: true });
+  Object.defineProperty(window, "innerHeight", { value: height, configurable: true });
+};
+
+// Mirrors FilePane.tsx's file row: an outer Tooltip on the row's own <li>
+// (hover-only — an <li> isn't natively focusable) wrapping a second, inner
+// Tooltip on a nested <span> (the comment-count badge).
+const NestedHoverCase = (): ReactNode => (
+  <Tooltip content="Row path">
+    <li>
+      Row
+      <Tooltip content="Badge hint">
+        <span>Badge</span>
+      </Tooltip>
+    </li>
+  </Tooltip>
+);
+
+describe("Tooltip", () => {
+  it("does not render until hovered or focused", () => {
+    render(
+      <Tooltip content="Hint">
+        <button>Trigger</button>
+      </Tooltip>,
+    );
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("removes the native title attribute path — the trigger never carries `title` itself", () => {
+    render(
+      <Tooltip content="Hint">
+        <button>Trigger</button>
+      </Tooltip>,
+    );
+    expect(screen.getByRole("button").hasAttribute("title")).toBe(false);
+  });
+
+  describe("hover-intent delay", () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    it("does not open immediately on hover — waits out the intent delay first", () => {
+      render(
+        <Tooltip content="Hint">
+          <button>Trigger</button>
+        </Tooltip>,
+      );
+      fireEvent.mouseEnter(screen.getByRole("button"));
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(399);
+      });
+      expect(screen.queryByRole("tooltip")).toBeNull();
+    });
+
+    it("opens once the ~400ms intent delay elapses", () => {
+      render(
+        <Tooltip content="Hint">
+          <button>Trigger</button>
+        </Tooltip>,
+      );
+      fireEvent.mouseEnter(screen.getByRole("button"));
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+      expect(screen.getByRole("tooltip").textContent).toBe("Hint");
+    });
+
+    it("cancels the pending open if the pointer leaves before the delay elapses", () => {
+      render(
+        <Tooltip content="Hint">
+          <button>Trigger</button>
+        </Tooltip>,
+      );
+      const button = screen.getByRole("button");
+      fireEvent.mouseEnter(button);
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+      fireEvent.mouseLeave(button);
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+      expect(screen.queryByRole("tooltip")).toBeNull();
+    });
+  });
+
+  it("focus opens instantly, no intent delay", () => {
+    render(
+      <Tooltip content="Hint">
+        <button>Trigger</button>
+      </Tooltip>,
+    );
+    fireEvent.focus(screen.getByRole("button"));
+    expect(screen.getByRole("tooltip").textContent).toBe("Hint");
+  });
+
+  it("blur closes it", () => {
+    render(
+      <Tooltip content="Hint">
+        <button>Trigger</button>
+      </Tooltip>,
+    );
+    const button = screen.getByRole("button");
+    fireEvent.focus(button);
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    fireEvent.blur(button);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("associates the trigger with the tooltip via aria-describedby while open", () => {
+    render(
+      <Tooltip content="Hint">
+        <button>Trigger</button>
+      </Tooltip>,
+    );
+    const button = screen.getByRole("button");
+    expect(button.getAttribute("aria-describedby")).toBeNull();
+    fireEvent.focus(button);
+    const tooltip = screen.getByRole("tooltip");
+    expect(button.getAttribute("aria-describedby")).toBe(tooltip.id);
+  });
+
+  it("dismisses on Escape, one layer only", () => {
+    render(
+      <Tooltip content="Hint">
+        <button>Trigger</button>
+      </Tooltip>,
+    );
+    fireEvent.focus(screen.getByRole("button"));
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("preserves the trigger's own handlers alongside the tooltip's own", () => {
+    const onClick = vi.fn();
+    render(
+      <Tooltip content="Hint">
+        <button onClick={onClick}>Trigger</button>
+      </Tooltip>,
+    );
+    fireEvent.click(screen.getByRole("button"));
+    expect(onClick).toHaveBeenCalledOnce();
+  });
+
+  it("accepts a ReactNode for structured content, not just a plain string", () => {
+    render(
+      <Tooltip
+        content={
+          <>
+            <strong>Bold</strong> hint
+          </>
+        }
+      >
+        <button>Trigger</button>
+      </Tooltip>,
+    );
+    fireEvent.focus(screen.getByRole("button"));
+    const tooltip = screen.getByRole("tooltip");
+    expect(tooltip.querySelector("strong")?.textContent).toBe("Bold");
+    expect(tooltip.textContent).toBe("Bold hint");
+  });
+
+  describe("nested tooltips — topmost trigger wins", () => {
+    it("hovering from the row into a nested trigger closes the row's own tooltip, not both at once", () => {
+      vi.useFakeTimers();
+      try {
+        render(<NestedHoverCase />);
+        const row = screen.getByText("Row");
+        const badge = screen.getByText("Badge");
+
+        fireEvent.mouseEnter(row);
+        act(() => {
+          vi.advanceTimersByTime(400);
+        });
+        expect(screen.getByRole("tooltip").textContent).toBe("Row path");
+
+        // The pointer never left the row's own bounds (the badge is nested
+        // inside it) — no mouseleave fires on the row — so without the
+        // ancestor-closing mechanic this would just add a second tooltip.
+        fireEvent.mouseEnter(badge);
+        act(() => {
+          vi.advanceTimersByTime(400);
+        });
+        const tooltips = screen.getAllByRole("tooltip");
+        expect(tooltips).toHaveLength(1);
+        expect(tooltips[0]?.textContent).toBe("Badge hint");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("ignores a bubbled focus event whose real target is a more deeply nested trigger", () => {
+      // Both explicitly opted into the tab order (an ordinary <div>/<span>
+      // wouldn't be) so this exercises the ACTUAL focus-bubbling race: React
+      // implements `onFocus` over the bubbling native `focusin`, so
+      // focusing the inner trigger fires the outer's `onFocus` too, in the
+      // same synchronous dispatch, with no intent delay to race against.
+      render(
+        <Tooltip content="Outer hint">
+          <div tabIndex={0}>
+            Outer
+            <Tooltip content="Inner hint">
+              <span tabIndex={0}>Inner</span>
+            </Tooltip>
+          </div>
+        </Tooltip>,
+      );
+      fireEvent.focus(screen.getByText("Inner"), { bubbles: true });
+      const tooltips = screen.getAllByRole("tooltip");
+      expect(tooltips).toHaveLength(1);
+      expect(tooltips[0]?.textContent).toBe("Inner hint");
+    });
+
+    it("the outer tooltip still opens normally on its own hover/focus, unaffected by the nesting machinery", () => {
+      vi.useFakeTimers();
+      try {
+        render(<NestedHoverCase />);
+        fireEvent.mouseEnter(screen.getByText("Row"));
+        act(() => {
+          vi.advanceTimersByTime(400);
+        });
+        expect(screen.getByRole("tooltip").textContent).toBe("Row path");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  describe("disabled triggers", () => {
+    it("wraps a disabled child in a span so its tooltip is still reachable — disabled elements fire no events of their own", () => {
+      vi.useFakeTimers();
+      try {
+        render(
+          <Tooltip content="Why disabled">
+            <button disabled>Can't click</button>
+          </Tooltip>,
+        );
+        const wrap = document.querySelector(".tooltip-disabled-wrap");
+        expect(wrap).toBeTruthy();
+        expect(screen.getByRole("button", { name: "Can't click" }).hasAttribute("disabled")).toBe(
+          true,
+        );
+        fireEvent.mouseEnter(wrap!);
+        act(() => {
+          vi.advanceTimersByTime(400);
+        });
+        expect(screen.getByRole("tooltip").textContent).toBe("Why disabled");
+        fireEvent.mouseLeave(wrap!);
+        expect(screen.queryByRole("tooltip")).toBeNull();
+        // Focus opens it instantly too, same as any other trigger.
+        fireEvent.focus(wrap!);
+        expect(screen.getByRole("tooltip").textContent).toBe("Why disabled");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  describe("tabIndex is opt-in, not forced onto every trigger", () => {
+    it("does not add tabIndex or focus wiring to a non-natively-focusable child (e.g. a <span> or <li>)", () => {
+      vi.useFakeTimers();
+      try {
+        render(
+          <Tooltip content="Hint">
+            <span>Decorative</span>
+          </Tooltip>,
+        );
+        const span = screen.getByText("Decorative");
+        expect(span.hasAttribute("tabindex")).toBe(false);
+        fireEvent.focus(span);
+        expect(screen.queryByRole("tooltip")).toBeNull();
+        // Hover still works — only focus/tabIndex are skipped.
+        fireEvent.mouseEnter(span);
+        act(() => {
+          vi.advanceTimersByTime(400);
+        });
+        expect(screen.getByRole("tooltip").textContent).toBe("Hint");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("leaves a natively focusable child's own tabIndex/focus wiring intact", () => {
+      render(
+        <Tooltip content="Hint">
+          <button>Trigger</button>
+        </Tooltip>,
+      );
+      const button = screen.getByRole("button");
+      expect(button.tabIndex).toBe(0);
+      fireEvent.focus(button);
+      expect(screen.getByRole("tooltip")).toBeTruthy();
+    });
+
+    it("respects an explicit tabIndex already on the child rather than overwriting it", () => {
+      render(
+        <Tooltip content="Hint">
+          <div tabIndex={-1}>Custom</div>
+        </Tooltip>,
+      );
+      expect(screen.getByText("Custom").tabIndex).toBe(-1);
+    });
+  });
+
+  describe("ref composition and aria-describedby merging", () => {
+    it("calls the child's own ref callback in addition to wiring the trigger", () => {
+      const calls: Array<HTMLElement | null> = [];
+      render(
+        <Tooltip content="Hint">
+          <button
+            ref={(node) => {
+              calls.push(node);
+            }}
+          >
+            Trigger
+          </button>
+        </Tooltip>,
+      );
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toBe(screen.getByRole("button"));
+    });
+
+    it("merges an existing aria-describedby with the tooltip's own id instead of replacing it", () => {
+      render(
+        <Tooltip content="Hint">
+          <button aria-describedby="existing-desc">Trigger</button>
+        </Tooltip>,
+      );
+      const button = screen.getByRole("button");
+      expect(button.getAttribute("aria-describedby")).toBe("existing-desc");
+      fireEvent.focus(button);
+      const tooltip = screen.getByRole("tooltip");
+      expect(button.getAttribute("aria-describedby")).toBe(`existing-desc ${tooltip.id}`);
+      fireEvent.blur(button);
+      expect(button.getAttribute("aria-describedby")).toBe("existing-desc");
+    });
+  });
+
+  describe("fixed positioning (shared with the churn tooltip's mechanics)", () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it("positions the tooltip fixed, below the trigger when there's room", () => {
+      setViewport(1200, 800);
+      mockRects({
+        button: { top: 100, left: 50, bottom: 120, right: 150, width: 100, height: 20 },
+        ".tooltip": { width: 220, height: 80 },
+      });
+      render(
+        <Tooltip content="Hint">
+          <button>Trigger</button>
+        </Tooltip>,
+      );
+      fireEvent.focus(screen.getByRole("button"));
+      const tooltip = screen.getByRole("tooltip");
+      expect(tooltip.style.position).toBe("fixed");
+      expect(tooltip.style.top).toBe("120px");
+      expect(tooltip.style.left).toBe("50px");
+      expect(tooltip.className).not.toContain("tooltip-above");
+    });
+
+    it("flips above the trigger when there's no room below", () => {
+      setViewport(1200, 200);
+      mockRects({
+        button: { top: 150, left: 50, bottom: 170, right: 150, width: 100, height: 20 },
+        ".tooltip": { width: 220, height: 80 },
+      });
+      render(
+        <Tooltip content="Hint">
+          <button>Trigger</button>
+        </Tooltip>,
+      );
+      fireEvent.focus(screen.getByRole("button"));
+      const tooltip = screen.getByRole("tooltip");
+      expect(tooltip.style.top).toBe("70px");
+      expect(tooltip.className).toContain("tooltip-above");
+    });
+
+    it("clamps left/right into the viewport with a margin", () => {
+      setViewport(300, 800);
+      mockRects({
+        button: { top: 100, left: 250, bottom: 120, right: 350, width: 100, height: 20 },
+        ".tooltip": { width: 220, height: 80 },
+      });
+      render(
+        <Tooltip content="Hint">
+          <button>Trigger</button>
+        </Tooltip>,
+      );
+      fireEvent.focus(screen.getByRole("button"));
+      const tooltip = screen.getByRole("tooltip");
+      expect(tooltip.style.left).toBe("72px");
+    });
+
+    it("dismisses on scroll and resize, same as the churn tooltip", () => {
+      render(
+        <Tooltip content="Hint">
+          <button>Trigger</button>
+        </Tooltip>,
+      );
+      fireEvent.focus(screen.getByRole("button"));
+      expect(screen.getByRole("tooltip")).toBeTruthy();
+      fireEvent.scroll(window);
+      expect(screen.queryByRole("tooltip")).toBeNull();
+
+      fireEvent.focus(screen.getByRole("button"));
+      expect(screen.getByRole("tooltip")).toBeTruthy();
+      fireEvent.resize(window);
+      expect(screen.queryByRole("tooltip")).toBeNull();
+    });
+  });
+});

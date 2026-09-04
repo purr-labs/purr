@@ -558,7 +558,9 @@ describe("DiffPane comment affordances", () => {
     const link = screen.getByText(/ago$/).closest("a");
     expect(link?.getAttribute("href")).toBe("https://github.com/octo/purr/pull/7#discussion_r1");
     expect(link?.getAttribute("target")).toBe("_blank");
-    expect(link?.getAttribute("title")).toMatch(/GMT/);
+    expect(link?.getAttribute("title")).toBeNull();
+    fireEvent.focus(link!);
+    expect(screen.getByRole("tooltip").textContent).toMatch(/GMT/);
   });
 
   it("renders an outdated thread's chip as 'Outdated' with an explanatory tooltip", () => {
@@ -568,9 +570,23 @@ describe("DiffPane comment affordances", () => {
     renderDiffPane(DIFF_WITH_CONTEXT, review);
     const chip = screen.getByText("Outdated");
     expect(chip.className).toContain("outdated-chip");
-    expect(chip.getAttribute("title")).toBe(
-      "This comment refers to an earlier version of this line.",
-    );
+    expect(chip.getAttribute("title")).toBeNull();
+    // The chip span isn't a native focus target (decorative info, not an
+    // interactive affordance — see Tooltip.tsx's opt-in `tabIndex`), so its
+    // tooltip is hover-only: mouseenter, then the ~400ms intent delay,
+    // rather than an instant `fireEvent.focus`.
+    vi.useFakeTimers();
+    try {
+      fireEvent.mouseEnter(chip);
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+      expect(screen.getByRole("tooltip").textContent).toBe(
+        "This comment refers to an earlier version of this line.",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

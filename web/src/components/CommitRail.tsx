@@ -5,6 +5,7 @@ import { rangeIndexSpan } from "../lib/scope.ts";
 import { useReview, useSession } from "../queries.ts";
 import { useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
+import { Tooltip } from "./Tooltip.tsx";
 
 export const CommitRail = (): ReactNode => {
   const session = useSession().data;
@@ -69,20 +70,21 @@ export const CommitRail = (): ReactNode => {
             onClick={(event) => selectCommit(commit.oid, event.shiftKey)}
           >
             <span className="commit-subject-row">
-              <span className="commit-subject" title={fullMessage}>
-                {commit.subject}
-              </span>
+              <Tooltip content={fullMessage}>
+                <span className="commit-subject">{commit.subject}</span>
+              </Tooltip>
               {hasBody && (
-                <button
-                  type="button"
-                  className="commit-expand"
-                  aria-expanded={isExpanded}
-                  aria-label={isExpanded ? "Collapse commit message" : "Expand commit message"}
-                  title={isExpanded ? "Collapse commit message" : "Expand commit message"}
-                  onClick={(event) => toggleExpanded(commit.oid, event)}
-                >
-                  {"…"}
-                </button>
+                <Tooltip content={isExpanded ? "Collapse commit message" : "Expand commit message"}>
+                  <button
+                    type="button"
+                    className="commit-expand"
+                    aria-expanded={isExpanded}
+                    aria-label={isExpanded ? "Collapse commit message" : "Expand commit message"}
+                    onClick={(event) => toggleExpanded(commit.oid, event)}
+                  >
+                    {"…"}
+                  </button>
+                </Tooltip>
               )}
             </span>
             {/* Grouped so the grid's second (`auto`) column still holds one

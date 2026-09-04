@@ -28,6 +28,7 @@ import {
 } from "react";
 
 import { useUserProfile } from "../queries.ts";
+import { pushDismissible } from "../lib/dismissStack.ts";
 
 /** Delay before a hover opens the card — long enough that a pointer merely
  * passing over a name doesn't pop one up. */
@@ -121,20 +122,15 @@ export const useHoverIntent = (): HoverIntent => {
 
   useEffect(() => {
     if (!state.open) return undefined;
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== "Escape") return;
-      // Only consume Escape while a card is actually open — otherwise it
-      // falls through to the app's global keymap (closing the review
-      // drawer/panels). The listener runs in the CAPTURE phase: the global
-      // keymap is a bubble-phase document listener registered earlier, so a
-      // bubble-phase stopPropagation here would run after it — capture is
-      // the only way one Escape closes one layer.
-      event.preventDefault();
-      event.stopPropagation();
-      closeNow();
-    };
-    document.addEventListener("keydown", onKeyDown, true);
-    return () => document.removeEventListener("keydown", onKeyDown, true);
+    // Registers with the shared dismiss stack (`lib/dismissStack.ts`)
+    // rather than its own independent capture listener: N independent
+    // `document` capture listeners for Escape all fire on a single
+    // keypress regardless of any one of them calling `stopPropagation`
+    // (that only stops propagation to OTHER nodes/phases, not sibling
+    // listeners already on this same node/phase) — so a tooltip open over
+    // an open hovercard used to close BOTH on one Escape instead of
+    // peeling off the topmost only.
+    return pushDismissible(closeNow);
   }, [state.open, closeNow]);
 
   // Timers must never fire past unmount (a trigger removed mid-hover, e.g. a
