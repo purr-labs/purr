@@ -7,12 +7,13 @@
 import {
   Fragment,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
-import type { ReviewThreadPayload } from "@purr/api-types";
+import type { DiffFile, ReviewThreadPayload } from "@purr/api-types";
 
 import {
   jumpToThread,
@@ -26,13 +27,22 @@ import {
   inboxProgress,
   stepCursor,
   INBOX_FILTERS,
+  type Excerpt,
   type InboxFilter,
 } from "../lib/inbox.ts";
 import { replyKey, resolveKey, useInflight } from "../lib/inflight.ts";
-import { commentSnippet, isLocalThread, threadAnchorLine } from "../lib/threads.ts";
+import { parseDiffHunk } from "../lib/lineMap.ts";
+import {
+  commentSnippet,
+  isLocalThread,
+  threadAnchorLine,
+  threadLocationLine,
+  threadLocationStart,
+} from "../lib/threads.ts";
+import type { Placement } from "../lib/threadPlacement.ts";
 import { useExcerptDiff, useReview } from "../queries.ts";
 import { setInboxCursor, setInboxFilter, useUi } from "../store.ts";
-import { ThreadComment, threadAnchor } from "./DiffPane.tsx";
+import { ThreadComment, threadAnchor, useThreadPlacements } from "./DiffPane.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
@@ -50,49 +60,114 @@ const FILTER_LABELS: Record<InboxFilter, string> = {
 
 const close = (): void => useUi.setState({ inboxOpen: false });
 
-/** A thread's one-line location: `line 4` / `lines 2–4` / `(file)` / nothing. */
+/**
+ * A thread's one-line location: `line 4` / `lines 2–4` / `(file)` / nothing.
+ * The head line for a live thread, the ORIGINAL line for an outdated one
+ * (the number github.com labels it with) — a label only, never where
+ * anything is drawn (see lib/threads.ts `threadLocationLine`).
+ */
 const locationLabel = (thread: ReviewThreadPayload): string => {
   if (thread.subjectType === "FILE") return "(file)";
-  const line = threadAnchorLine(thread);
+  const line = threadLocationLine(thread);
   if (line === null) return "no line anchor";
-  return thread.startLine !== null && thread.startLine !== line
-    ? `lines ${thread.startLine}–${line}`
-    : `line ${line}`;
+  const start = threadLocationStart(thread);
+  return start !== null ? `lines ${start}–${line}` : `line ${line}`;
+};
+
+/**
+ * The diff excerpt for a thread the head diff does NOT place — an outdated
+ * one, typically: GitHub's own `diffHunk` (the hunk at the commit the comment
+ * was written against, cut off at the commented line), sliced like a live
+ * excerpt and highlighted at the ORIGINAL range. Null when GitHub has no
+ * snippet either.
+ */
+const originalExcerpt = (thread: ReviewThreadPayload): Excerpt | null => {
+  const lines = parseDiffHunk(thread.diffHunk);
+  const last = lines.at(-1);
+  if (!last) return null;
+  // The snippet ends AT the commented line, so its last row is the anchor
+  // whatever GitHub reports as `originalLine` — but only a row numbered on
+  // the thread's side can be marked on that side.
+  const anchor = (thread.side === "RIGHT" ? last.newNumber : last.oldNumber) ?? null;
+  if (anchor === null) return null;
+  const file: DiffFile = {
+    oldPath: thread.path,
+    path: thread.path,
+    status: "modified",
+    binary: false,
+    hunks: [{ header: "", oldStart: 0, newStart: 0, lines }],
+    displayPath: thread.path,
+    additions: 0,
+    deletions: 0,
+  };
+  return excerptAround(file, thread.side, anchor, threadLocationStart(thread));
 };
 
 /**
  * The compact read-only diff excerpt above the cursor thread's comments: ~7
- * lines of the head diff around the anchor, the anchored range highlighted.
+ * lines of the head diff around the thread's PLACED line (the same placement
+ * rule the diff panes use — lib/threadPlacement.ts — so the two agree), the
+ * anchored range highlighted. A thread the head diff does not place (an
+ * outdated one, or one written against a commit a force-push removed) shows
+ * GitHub's own snippet of the original diff instead, labelled as such —
+ * never head's same-numbered line, which is not the commented content.
  * A purpose-built table rather than DiffPane's row machinery — see the spec
  * for why (`UnifiedRow` is entangled with per-tab store state and hosts the
  * thread cards itself).
  */
-const ExcerptView = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
-  // A file-level thread has no diff slice to show — say so plainly, and
-  // skip the excerpt fetch entirely (nothing would use it). This is
-  // distinct from a LINE thread whose anchor is merely gone (outdated,
-  // handled below by the `!excerpt` branch): `subjectType`, not `line`, is
-  // what tells the two apart (see lib/threads.ts `threadAnchorLine`).
-  const query = useExcerptDiff(thread.path, thread.subjectType !== "FILE");
+const ExcerptView = ({
+  thread,
+  file,
+  placement,
+  loading,
+  error,
+}: {
+  thread: ReviewThreadPayload;
+  /** The file's head diff at full context, once loaded. */
+  file: DiffFile | null;
+  /** The thread's position in `file` — null when it has none, undefined while resolving. */
+  placement: Placement | null | undefined;
+  loading: boolean;
+  error: boolean;
+}): ReactNode => {
+  // A file-level thread has no diff slice to show — say so plainly (the
+  // caller skips the excerpt fetch entirely for one). `subjectType`, not
+  // `line`, is what tells it apart from a LINE thread (see lib/threads.ts).
   if (thread.subjectType === "FILE") {
     return <div className="inbox-excerpt-missing">File-level comment — no diff slice to show.</div>;
   }
-  const line = threadAnchorLine(thread);
-  if (line === null) {
-    return <div className="inbox-excerpt-missing">No line anchor.</div>;
-  }
-  if (query.isError) {
+  if (error) {
     return <div className="inbox-excerpt-missing">Couldn't load the diff excerpt.</div>;
   }
-  if (!query.data) return <div className="inbox-excerpt-missing">Loading excerpt…</div>;
-  const file = query.data.files.find((entry) => entry.path === thread.path) ?? null;
-  const excerpt = file ? excerptAround(file, thread.side, line, thread.startLine) : null;
-  if (!excerpt) {
-    // The usual reason: an outdated thread whose anchor line is gone at head.
+  if (loading || placement === undefined) {
+    return <div className="inbox-excerpt-missing">Loading excerpt…</div>;
+  }
+  const live =
+    placement && file
+      ? excerptAround(file, placement.side, placement.line, placement.startLine)
+      : null;
+  if (live) return <ExcerptTable excerpt={live} />;
+  const original = originalExcerpt(thread);
+  if (!original) {
     return (
-      <div className="inbox-excerpt-missing">This line is no longer part of the current diff.</div>
+      <div className="inbox-excerpt-missing">
+        This line is no longer part of the current diff, and GitHub has no snippet of the original.
+      </div>
     );
   }
+  return (
+    <>
+      <div className="inbox-excerpt-missing">
+        {thread.isOutdated ? "Outdated — " : ""}this line is no longer part of the current diff.
+        Showing GitHub's snippet of the diff it was written against
+        {thread.originalCommit ? ` (${thread.originalCommit.slice(0, 7)})` : ""}.
+      </div>
+      <ExcerptTable excerpt={original} />
+    </>
+  );
+};
+
+const ExcerptTable = ({ excerpt }: { excerpt: Excerpt }): ReactNode => {
   return (
     <table className="inbox-excerpt">
       <tbody>
@@ -215,14 +290,30 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
   // excerpt to render — fetching the diff for one would be a wasted request
   // on every file-comment the cursor lands on.
   const excerpt = useExcerptDiff(thread.path, thread.subjectType !== "FILE");
-  const anchor = threadAnchor(
-    excerpt.data?.files.find((entry) => entry.path === thread.path) ?? null,
-    thread,
+  // `displayPath`, not `path`: a deleted file's diff has `path: null` and
+  // lives under its old path — which is the path GitHub gives its threads.
+  const file = excerpt.data?.files.find((entry) => entry.displayPath === thread.path) ?? null;
+  // The head-scope placement — the SAME rule the diff panes apply (see
+  // `useThreadPlacements`), so the excerpt's row is the row the head diff
+  // shows the thread under. A file with no head diff still needs a file
+  // shape for the hook; its threads are then simply unplaced.
+  const bareFile = useMemo(
+    () => ({ path: thread.path, oldPath: thread.path, displayPath: thread.path }),
+    [thread.path],
   );
+  const placements = useThreadPlacements(file ?? bareFile, "head");
+  const placement = placements.pending ? undefined : (placements.byId.get(thread.id) ?? null);
+  const anchor = threadAnchor(file, thread, placement);
   return (
     <SuggestionAnchorProvider value={anchor}>
       <div className="inbox-detail">
-        <ExcerptView thread={thread} />
+        <ExcerptView
+          thread={thread}
+          file={file}
+          placement={placement}
+          loading={thread.subjectType !== "FILE" && !excerpt.data}
+          error={excerpt.isError}
+        />
         {root && <ThreadComment comment={root} isReply={false} />}
         {replies.map((comment) => (
           <ThreadComment key={comment.id} comment={comment} isReply />
@@ -283,13 +374,19 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
               </button>
             )}
             {/* A FILE-level thread has no line to anchor to, but its file
-              still opens — so it gets the jump action too, worded for a file. */}
-            {(threadAnchorLine(thread) !== null || thread.subjectType === "FILE") && (
+              still opens — so it gets the jump action too, worded for a file.
+              Same for an OUTDATED thread: no head line to flash (see
+              `jumpToThread`), but the file's "not in this view" block lists it. */}
+            {(threadAnchorLine(thread) !== null ||
+              thread.subjectType === "FILE" ||
+              thread.isOutdated) && (
               <Tooltip
                 content={
                   thread.subjectType === "FILE"
                     ? "Open this file in the diff (o) — ⌘-click splits"
-                    : "Open this line in the diff (o) — ⌘-click splits"
+                    : thread.isOutdated
+                      ? "Open this file in the diff (o) — the thread is listed under “not in this view”"
+                      : "Open this line in the diff (o) — ⌘-click splits"
                 }
               >
                 <button

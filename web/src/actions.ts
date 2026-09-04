@@ -1425,11 +1425,20 @@ export const jumpToThread = (
 ): void => {
   const line = threadAnchorLine(thread);
   // A file-level thread has no line to flash, but the file itself is still a
-  // valid jump target — GitHub opens the file header, not nothing. Only a
-  // truly anchor-less (outdated, line gone) LINE thread has nowhere to go.
+  // valid jump target — GitHub opens the file header, not nothing. An
+  // OUTDATED thread has no head line either (`threadAnchorLine` is null for
+  // it — its content is at `originalCommit:originalLine`, a different blob;
+  // flashing head's same-numbered row would light up an unrelated line), but
+  // the file is still worth opening: the head diff lists it in its "not in
+  // this view" block. Only a LINE thread with neither goes nowhere.
   if (line === null && thread.subjectType !== "FILE") {
-    toast("This thread has no line anchor — nothing to jump to");
-    return;
+    if (!thread.isOutdated) {
+      toast("This thread has no line anchor — nothing to jump to");
+      return;
+    }
+    toast(
+      "Outdated thread — its line is not in the current diff; see the file's “not in this view” block",
+    );
   }
   if (useUi.getState().scope !== "head") {
     useUi.setState({ scope: "head", composer: null, lineSelection: null });

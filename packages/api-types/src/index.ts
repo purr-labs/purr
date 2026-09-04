@@ -121,6 +121,34 @@ export interface DiffResponse {
 }
 
 /**
+ * One changed region between two blobs, straight from a `git diff -U0` hunk
+ * header `@@ -fromStart,fromCount +toStart,toCount @@`. Lines outside every
+ * hunk are unchanged and map 1:1 (shifted by the hunks before them); lines
+ * inside a hunk's `from` range have no counterpart in `to`.
+ */
+export interface LineMapHunk {
+  fromStart: number;
+  fromCount: number;
+  toStart: number;
+  toCount: number;
+}
+
+/**
+ * The GET /api/pr/.../linemap response: how line numbers of one blob
+ * (`from` rev + path) correspond to another's (`to` rev + path). `same` means
+ * the two blobs are identical (every line maps to itself); `absent` means one
+ * side has no such file (nothing maps); `mapped` means apply `hunks` (see
+ * web/src/lib/lineMap.ts `mapLine`). The client uses this to place a review
+ * thread — anchored to a line of a specific blob — onto a diff whose sides
+ * are different blobs, without ever landing it on a line whose content isn't
+ * the commented one.
+ */
+export interface LineMapPayload {
+  status: "same" | "absent" | "mapped";
+  hunks: LineMapHunk[];
+}
+
+/**
  * One CI check (GitHub Checks API) or legacy commit status, normalized onto
  * one shape regardless of which API produced it — see `computeChecksRollup`
  * in `src/checks.ts` for the normalization. `status` is GitHub's own Checks-
@@ -436,8 +464,33 @@ export interface ReviewThreadPayload {
    * startLine !== line` means an actual range.
    */
   startLine: number | null;
-  /** The line the thread anchored to when written, for outdated threads. */
+  /**
+   * The line the thread was written against, numbered in the file AS OF
+   * `originalCommit` (RIGHT) — the one anchor that never moves. For a
+   * non-outdated thread `line` is GitHub's mapping of this same content onto
+   * the current head; for an outdated one `line` is unreliable (observed
+   * live: non-null `line`s that differ from `originalLine` on outdated
+   * threads with an empty `diffHunk`), so `originalCommit:originalLine` is
+   * the only trustworthy position. See web/src/lib/threadPlacement.ts.
+   */
   originalLine: number | null;
+  /** `originalLine`'s range start, in the same coordinates. */
+  originalStartLine: number | null;
+  /**
+   * The PR head commit the thread was written against — the rev in which
+   * `originalLine` is exact. Null only for a synthetic (outbox) thread.
+   */
+  originalCommit: string | null;
+  /**
+   * GitHub's own unified-diff snippet for the root comment: the hunk at
+   * `originalCommit`, cut off at the commented line — exactly what github.com
+   * renders in the Conversation tab. Empty when GitHub has none (a
+   * synthetic outbox thread, or the odd outdated thread GitHub itself lost
+   * the hunk for). The inbox shows this for a thread whose anchor is not in
+   * the current diff, so an outdated comment is never drawn on a guessed
+   * line.
+   */
+  diffHunk: string;
   side: Side;
   startSide: Side | null;
   isResolved: boolean;

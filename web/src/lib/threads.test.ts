@@ -5,42 +5,52 @@ import {
   commentCountFor,
   commentSnippet,
   fileThreadsFor,
-  groupThreads,
   pendingComments,
   pendingCommentCount,
   threadAnchorLine,
-  threadsAt,
+  threadLocationLine,
+  threadLocationStart,
 } from "./threads.ts";
 
-describe("thread grouping", () => {
-  it("groups a file's threads by side and anchor line", () => {
-    const threads = [
-      makeThread({ id: "T1", path: "a.ts", line: 3, side: "RIGHT" }),
-      makeThread({ id: "T2", path: "a.ts", line: 3, side: "RIGHT" }),
-      makeThread({ id: "T3", path: "a.ts", line: 3, side: "LEFT" }),
-      makeThread({ id: "T4", path: "b.ts", line: 3, side: "RIGHT" }),
-    ];
-    const groups = groupThreads(threads, "a.ts");
-    expect(threadsAt(groups, "RIGHT", 3).map((thread) => thread.id)).toEqual(["T1", "T2"]);
-    expect(threadsAt(groups, "LEFT", 3).map((thread) => thread.id)).toEqual(["T3"]);
-    expect(threadsAt(groups, "RIGHT", 4)).toEqual([]);
+describe("thread anchor and location lines", () => {
+  it("a live thread's anchor is GitHub's head `line` — the END of a multi-line range", () => {
+    expect(threadAnchorLine(makeThread({ line: 9, startLine: 4 }))).toBe(9);
+    expect(threadLocationLine(makeThread({ line: 9, startLine: 4 }))).toBe(9);
+    expect(threadLocationStart(makeThread({ line: 9, startLine: 4 }))).toBe(4);
+    // GitHub reports startLine as null or as `line` itself for single lines.
+    expect(threadLocationStart(makeThread({ line: 9, startLine: 9 }))).toBeNull();
+    expect(threadLocationStart(makeThread({ line: 9, startLine: null }))).toBeNull();
   });
 
-  it("anchors a multi-line thread at its END line", () => {
-    const range = makeThread({ id: "T1", line: 9, startLine: 4 });
-    const groups = groupThreads([range], "src/widget.ts");
-    expect(threadsAt(groups, "RIGHT", 9)).toHaveLength(1);
-    expect(threadsAt(groups, "RIGHT", 4)).toHaveLength(0);
-  });
-
-  it("falls back to originalLine for outdated threads, dropping unplaceable ones", () => {
-    const outdated = makeThread({ id: "T1", line: null, originalLine: 6, isOutdated: true });
-    expect(threadAnchorLine(outdated)).toBe(6);
-    const groups = groupThreads([outdated], "src/widget.ts");
-    expect(threadsAt(groups, "RIGHT", 6).map((thread) => thread.id)).toEqual(["T1"]);
-
-    const unplaceable = makeThread({ id: "T2", line: null, originalLine: null });
-    expect(groupThreads([unplaceable], "src/widget.ts").size).toBe(0);
+  it("an OUTDATED thread has NO head anchor, even when GitHub still reports a `line`", () => {
+    // Observed live (cli/cli#14278): outdated threads with a non-null `line`
+    // that differs from `originalLine` and an empty diffHunk — that number is
+    // not where the commented content is, so nothing may render there.
+    const outdated = makeThread({
+      line: 158,
+      startLine: 155,
+      originalLine: 165,
+      originalStartLine: 155,
+      isOutdated: true,
+    });
+    expect(threadAnchorLine(outdated)).toBeNull();
+    // Its LABEL is still the head line GitHub reports when it has one…
+    expect(threadLocationLine(outdated)).toBe(158);
+    expect(threadLocationStart(outdated)).toBe(155);
+    // …and the original line when it doesn't.
+    const gone = makeThread({
+      line: null,
+      startLine: null,
+      originalLine: 6,
+      originalStartLine: 2,
+      isOutdated: true,
+    });
+    expect(threadAnchorLine(gone)).toBeNull();
+    expect(threadLocationLine(gone)).toBe(6);
+    expect(threadLocationStart(gone)).toBe(2);
+    const unlabelled = makeThread({ line: null, originalLine: null, isOutdated: true });
+    expect(threadLocationLine(unlabelled)).toBeNull();
+    expect(threadLocationStart(unlabelled)).toBeNull();
   });
 
   it("counts pending comments across all threads", () => {
@@ -65,16 +75,16 @@ describe("thread grouping", () => {
     expect(commentCountFor(threads, "c.ts")).toBe(0);
   });
 
-  it("a file-level thread has no resolvable anchor line — never grouped into the diff", () => {
+  it("a file-level thread has no anchor or location line at all", () => {
     const fileThread = makeFileThread({ path: "a.ts" });
     expect(threadAnchorLine(fileThread)).toBeNull();
-    expect(groupThreads([fileThread], "a.ts").size).toBe(0);
+    expect(threadLocationLine(fileThread)).toBeNull();
   });
 
   it("a FILE thread is anchor-less even when GitHub's `line` is non-null (verified live: GitHub returned line:1 on a real file-level thread)", () => {
     const fileThread = makeFileThread({ path: "a.ts", line: 1, originalLine: 1 });
     expect(threadAnchorLine(fileThread)).toBeNull();
-    expect(groupThreads([fileThread], "a.ts").size).toBe(0);
+    expect(threadLocationLine(fileThread)).toBeNull();
   });
 
   it("fileThreadsFor isolates a file's FILE-subjectType threads by path", () => {

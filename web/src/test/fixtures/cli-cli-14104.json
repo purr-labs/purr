@@ -1,0 +1,2369 @@
+{
+  "source": "cli/cli#14104 (public), fetched 2026-09-02 via gh api graphql + local git diff",
+  "session": {
+    "base": "9b323de8005a9988f398ce547697bf43b944e505",
+    "head": "2352e082282e9365739bf096810d988e9e6df0a3",
+    "commits": [
+      {
+        "oid": "27e9ddf687bb72e84c06ca639b312fff5789356a"
+      },
+      {
+        "oid": "f68e20c877d766f9ec549031b8a283738c74d244"
+      },
+      {
+        "oid": "ad84cd45dd9c6a6464bf0afa57b718f1123f3075"
+      },
+      {
+        "oid": "64cdbff22e26b5204fd83ce62b03b9e9b49cc81a"
+      },
+      {
+        "oid": "aa0538ecaa4a47f79f53264309837dc1a9be6341"
+      },
+      {
+        "oid": "652bd7317a175ca7b1275163dcd20840e7f175bd"
+      },
+      {
+        "oid": "ac77342270d1b1f6df1f2ad3842ae9a72948eed1"
+      },
+      {
+        "oid": "a074d0ebd8f2c6df8332937582444b313c378b60"
+      },
+      {
+        "oid": "17969886fdd1ac5c3378ed2ee6cefad91826f7eb"
+      },
+      {
+        "oid": "fd7bad4415f9162482dc874a8bde286bd01f71e8"
+      },
+      {
+        "oid": "d80bf671a555559133218604f150ba56a6ba49b6"
+      },
+      {
+        "oid": "e8b2e74e007e52866ae4cfcf234ff72f473fa4f5"
+      },
+      {
+        "oid": "a9d97d5833623ef31f1262af1af788cc4e587b28"
+      },
+      {
+        "oid": "c185d76969e738cd37ed4df0aa06c601663960a8"
+      },
+      {
+        "oid": "fc78b56db294138aac79bf8899305f9c0095c6a0"
+      },
+      {
+        "oid": "cd1b077acef5709522f133a8188568603ea29b27"
+      },
+      {
+        "oid": "dc00eb26ac5f308345c74d9f88fcf4a5ebc7825e"
+      },
+      {
+        "oid": "1a2bec66290a739a0dcad5b7fbc1ea23e8933dbd"
+      },
+      {
+        "oid": "6c98c8009792ff34c403ef8a8aa3b1cd5a4f398e"
+      },
+      {
+        "oid": "99f4726527a00e4978e50953a2ca82adf56710a6"
+      },
+      {
+        "oid": "b466bd29c9bcae108ae02a672708776d2b3aaa9a"
+      },
+      {
+        "oid": "73402c459efa435b8cc9715e710c95a5b1fd340c"
+      },
+      {
+        "oid": "1f2bf0ae132d32f98e259edc81957535bfe75611"
+      },
+      {
+        "oid": "a79ed61c817f776dfcef8250147dc59222956e5c"
+      },
+      {
+        "oid": "5c8876a8253499870b07d969dbff7ac4cd664757"
+      },
+      {
+        "oid": "e962171eeadffc4bbbadccb4ccb6a9764b591dde"
+      },
+      {
+        "oid": "7b235df2e25be4a7167735c7a0546b5e8a7f108b"
+      },
+      {
+        "oid": "ecd6795fec49c56e86e0d545d2dd9505e601272d"
+      },
+      {
+        "oid": "2352e082282e9365739bf096810d988e9e6df0a3"
+      }
+    ],
+    "headFiles": [
+      {
+        "path": "internal/config/auth_config_test.go",
+        "oldPath": "internal/config/auth_config_test.go"
+      },
+      {
+        "path": "internal/config/config.go",
+        "oldPath": "internal/config/config.go"
+      }
+    ]
+  },
+  "threads": [
+    {
+      "id": "PRRT_kwDODKw3uc6X3Vny",
+      "path": "internal/config/config.go",
+      "subjectType": "LINE",
+      "line": null,
+      "startLine": null,
+      "originalLine": 361,
+      "originalStartLine": null,
+      "originalCommit": "9869df6e5acdab29cecbaae887f57afb51d7c3cf",
+      "diffHunk": "@@ -327,6 +329,47 @@ func (c *AuthConfig) Hosts() []string {\n \treturn ghauth.KnownHosts()\n }\n \n+// APIHostForHost returns the api_host configured for host, reporting false when\n+// the host has no api_host set. It is the inverse of HostForAPIHost.\n+func (c *AuthConfig) APIHostForHost(host string) (string, bool) {\n+\tif host == \"\" || c.cfg == nil {\n+\t\treturn \"\", false\n+\t}\n+\tconfigured, err := c.cfg.Get([]string{hostsKey, host, apiHostKey})\n+\tif err != nil || configured == \"\" {\n+\t\treturn \"\", false\n+\t}\n+\treturn configured, true\n+}\n+\n+// HostForAPIHost returns the configured host whose api_host points at apiHost,\n+// reporting false when no host claims it.\n+//\n+// go-gh sends API requests for a host to that host's api_host, which is a\n+// hostname gh is not otherwise logged in to. Callers that resolve credentials\n+// from a request URL need this to get back to the host the request is really\n+// for. It answers only the mapping question; deciding whether a given lookup\n+// should honour api_host at all is the caller's business, since api_host covers\n+// API traffic and not, say, git operations.\n+//\n+// A misconfiguration where several hosts share one api_host resolves to the\n+// first match in Hosts order.\n+func (c *AuthConfig) HostForAPIHost(apiHost string) (string, bool) {\n+\tif apiHost == \"\" {\n+\t\treturn \"\", false\n+\t}\n+\tfor _, host := range c.Hosts() {",
+      "side": "RIGHT",
+      "startSide": null,
+      "isResolved": true,
+      "isOutdated": true,
+      "viewerCanResolve": false,
+      "viewerCanUnresolve": false,
+      "comments": [
+        {
+          "id": "PRRC_kwDODKw3uc7fe2Ul",
+          "databaseId": 3749405989,
+          "author": "babakks",
+          "body": "As I'm checking the internals of `c.Hosts()`, there's no guaranteed ordering for the elements (it's just a simple `stringSet.ToSlice` call result). In practice, we should only have one match (as already stated in the godoc above this method), but when there's a misconfiguration, it'll be a surprising/unstable behaviour.\n\nMy suggestion is to first clone the slice returned by `c.Hosts()` (otherwise it'll mutate the underlying slice in the struct), and sort it:\n\n\n```suggestion\n\thosts := c.Hosts()\n\tslices.Sort(hosts)\n\tfor _, host := range hosts {\n```",
+          "createdAt": "2026-08-10T12:21:28Z",
+          "pending": false,
+          "viewerCanUpdate": false,
+          "viewerCanDelete": false,
+          "url": "https://github.com/cli/cli/pull/14104#discussion_r3749405989",
+          "reactions": [
+            {
+              "content": "THUMBS_UP",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "THUMBS_DOWN",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "LAUGH",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "HOORAY",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "CONFUSED",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "HEART",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "ROCKET",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "EYES",
+              "count": 0,
+              "viewerHasReacted": false
+            }
+          ]
+        },
+        {
+          "id": "PRRC_kwDODKw3uc7mwQMc",
+          "databaseId": 3871408924,
+          "author": "babakks",
+          "body": "Fixed in 21c3f02b2",
+          "createdAt": "2026-08-27T11:49:32Z",
+          "pending": false,
+          "viewerCanUpdate": false,
+          "viewerCanDelete": false,
+          "url": "https://github.com/cli/cli/pull/14104#discussion_r3871408924",
+          "reactions": [
+            {
+              "content": "THUMBS_UP",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "THUMBS_DOWN",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "LAUGH",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "HOORAY",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "CONFUSED",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "HEART",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "ROCKET",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "EYES",
+              "count": 0,
+              "viewerHasReacted": false
+            }
+          ]
+        }
+      ],
+      "commentsTruncated": false
+    },
+    {
+      "id": "PRRT_kwDODKw3uc6X3bCc",
+      "path": "internal/config/auth_config_test.go",
+      "subjectType": "LINE",
+      "line": 1025,
+      "startLine": 1019,
+      "originalLine": 996,
+      "originalStartLine": 990,
+      "originalCommit": "9869df6e5acdab29cecbaae887f57afb51d7c3cf",
+      "diffHunk": "@@ -947,3 +947,85 @@ func preMigrationLogin(c *AuthConfig, hostname, username, token, gitProtocol str\n \t}\n \treturn insecureStorageUsed, ghConfig.Write(c.cfg)\n }\n+\n+func TestHostForAPIHost(t *testing.T) {\n+\ttests := []struct {\n+\t\tname      string\n+\t\tapiHosts  map[string]string\n+\t\tlookup    string\n+\t\twantHost  string\n+\t\twantFound bool\n+\t}{\n+\t\t{\n+\t\t\tname:      \"no hosts configure an api_host\",\n+\t\t\tlookup:    \"api.example.com\",\n+\t\t\twantFound: false,\n+\t\t},\n+\t\t{\n+\t\t\tname:      \"a host configures the api_host\",\n+\t\t\tapiHosts:  map[string]string{\"github.com\": \"api.example.com\"},\n+\t\t\tlookup:    \"api.example.com\",\n+\t\t\twantHost:  \"github.com\",\n+\t\t\twantFound: true,\n+\t\t},\n+\t\t{\n+\t\t\tname:      \"matching is case insensitive\",\n+\t\t\tapiHosts:  map[string]string{\"github.com\": \"API.example.com\"},\n+\t\t\tlookup:    \"api.example.com\",\n+\t\t\twantHost:  \"github.com\",\n+\t\t\twantFound: true,\n+\t\t},\n+\t\t{\n+\t\t\tname:      \"an unrelated api_host does not match\",\n+\t\t\tapiHosts:  map[string]string{\"github.com\": \"api.example.com\"},\n+\t\t\tlookup:    \"api.other.com\",\n+\t\t\twantFound: false,\n+\t\t},\n+\t\t{\n+\t\t\tname:      \"an empty lookup matches nothing\",\n+\t\t\tapiHosts:  map[string]string{\"github.com\": \"api.example.com\"},\n+\t\t\tlookup:    \"\",\n+\t\t\twantFound: false,\n+\t\t},\n+\t\t{\n+\t\t\tname:      \"the right host is chosen when several configure an api_host\",\n+\t\t\tapiHosts:  map[string]string{\"github.com\": \"api.example.com\", \"ghe.io\": \"api.ghe.io\"},\n+\t\t\tlookup:    \"api.ghe.io\",\n+\t\t\twantHost:  \"ghe.io\",\n+\t\t\twantFound: true,\n+\t\t},",
+      "side": "RIGHT",
+      "startSide": "RIGHT",
+      "isResolved": true,
+      "isOutdated": false,
+      "viewerCanResolve": false,
+      "viewerCanUnresolve": false,
+      "comments": [
+        {
+          "id": "PRRC_kwDODKw3uc7fe9jE",
+          "databaseId": 3749435588,
+          "author": "babakks",
+          "body": "We need one more test case to verify only the first match is returned if there's more.\n\n\n```suggestion\n\t\t{\n\t\t\tname:      \"the right host is chosen when several configure an api_host\",\n\t\t\tapiHosts:  map[string]string{\"github.com\": \"api.example.com\", \"ghe.io\": \"api.ghe.io\"},\n\t\t\tlookup:    \"api.ghe.io\",\n\t\t\twantHost:  \"ghe.io\",\n\t\t\twantFound: true,\n\t\t},\n\t\t{\n\t\t\tname:      \"the first lexical match is returned when several matches found\",\n\t\t\tapiHosts:  map[string]string{\"A.github.com\": \"api.example.com\", \"a.github.com\": \"api.example.com\"},\n\t\t\tlookup:    \"api.example.com\",\n\t\t\twantHost:  \"A.github.com\",\n\t\t\twantFound: true,\n\t\t},\n```",
+          "createdAt": "2026-08-10T12:25:34Z",
+          "pending": false,
+          "viewerCanUpdate": false,
+          "viewerCanDelete": false,
+          "url": "https://github.com/cli/cli/pull/14104#discussion_r3749435588",
+          "reactions": [
+            {
+              "content": "THUMBS_UP",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "THUMBS_DOWN",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "LAUGH",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "HOORAY",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "CONFUSED",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "HEART",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "ROCKET",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "EYES",
+              "count": 0,
+              "viewerHasReacted": false
+            }
+          ]
+        },
+        {
+          "id": "PRRC_kwDODKw3uc7mwQKQ",
+          "databaseId": 3871408784,
+          "author": "babakks",
+          "body": "Fixed in ee6a031fe",
+          "createdAt": "2026-08-27T11:49:30Z",
+          "pending": false,
+          "viewerCanUpdate": false,
+          "viewerCanDelete": false,
+          "url": "https://github.com/cli/cli/pull/14104#discussion_r3871408784",
+          "reactions": [
+            {
+              "content": "THUMBS_UP",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "THUMBS_DOWN",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "LAUGH",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "HOORAY",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "CONFUSED",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "HEART",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "ROCKET",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "EYES",
+              "count": 0,
+              "viewerHasReacted": false
+            }
+          ]
+        }
+      ],
+      "commentsTruncated": false
+    },
+    {
+      "id": "PRRT_kwDODKw3uc6Y81WA",
+      "path": "internal/config/config.go",
+      "subjectType": "LINE",
+      "line": 346,
+      "startLine": 346,
+      "originalLine": 334,
+      "originalStartLine": null,
+      "originalCommit": "9869df6e5acdab29cecbaae887f57afb51d7c3cf",
+      "diffHunk": "@@ -327,6 +329,47 @@ func (c *AuthConfig) Hosts() []string {\n \treturn ghauth.KnownHosts()\n }\n \n+// APIHostForHost returns the api_host configured for host, reporting false when\n+// the host has no api_host set. It is the inverse of HostForAPIHost.\n+func (c *AuthConfig) APIHostForHost(host string) (string, bool) {",
+      "side": "RIGHT",
+      "startSide": null,
+      "isResolved": true,
+      "isOutdated": false,
+      "viewerCanResolve": false,
+      "viewerCanUnresolve": false,
+      "comments": [
+        {
+          "id": "PRRC_kwDODKw3uc7hDp9i",
+          "databaseId": 3775831906,
+          "author": "babakks",
+          "body": "We need test for this.",
+          "createdAt": "2026-08-13T13:38:54Z",
+          "pending": false,
+          "viewerCanUpdate": false,
+          "viewerCanDelete": false,
+          "url": "https://github.com/cli/cli/pull/14104#discussion_r3775831906",
+          "reactions": [
+            {
+              "content": "THUMBS_UP",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "THUMBS_DOWN",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "LAUGH",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "HOORAY",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "CONFUSED",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "HEART",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "ROCKET",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "EYES",
+              "count": 0,
+              "viewerHasReacted": false
+            }
+          ]
+        },
+        {
+          "id": "PRRC_kwDODKw3uc7mwP1U",
+          "databaseId": 3871407444,
+          "author": "babakks",
+          "body": "Fixed in 18c300306",
+          "createdAt": "2026-08-27T11:49:19Z",
+          "pending": false,
+          "viewerCanUpdate": false,
+          "viewerCanDelete": false,
+          "url": "https://github.com/cli/cli/pull/14104#discussion_r3871407444",
+          "reactions": [
+            {
+              "content": "THUMBS_UP",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "THUMBS_DOWN",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "LAUGH",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "HOORAY",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "CONFUSED",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "HEART",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "ROCKET",
+              "count": 0,
+              "viewerHasReacted": false
+            },
+            {
+              "content": "EYES",
+              "count": 0,
+              "viewerHasReacted": false
+            }
+          ]
+        }
+      ],
+      "commentsTruncated": false
+    }
+  ],
+  "diffs": {
+    "head:internal/config/auth_config_test.go": {
+      "oldPath": "internal/config/auth_config_test.go",
+      "path": "internal/config/auth_config_test.go",
+      "status": "modified",
+      "binary": false,
+      "hunks": [
+        {
+          "header": "func TestActiveTokenType(t *testing.T) {",
+          "oldStart": 976,
+          "newStart": 976,
+          "lines": [
+            {
+              "type": "context",
+              "oldNumber": 976,
+              "newNumber": 976,
+              "text": "\t\t})"
+            },
+            {
+              "type": "context",
+              "oldNumber": 977,
+              "newNumber": 977,
+              "text": "\t}"
+            },
+            {
+              "type": "context",
+              "oldNumber": 978,
+              "newNumber": 978,
+              "text": "}"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 979,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 980,
+              "text": "func TestHostForAPIHost(t *testing.T) {"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 981,
+              "text": "\ttests := []struct {"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 982,
+              "text": "\t\tname      string"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 983,
+              "text": "\t\tapiHosts  map[string]string"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 984,
+              "text": "\t\tlookup    string"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 985,
+              "text": "\t\twantHost  string"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 986,
+              "text": "\t\twantFound bool"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 987,
+              "text": "\t}{"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 988,
+              "text": "\t\t{"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 989,
+              "text": "\t\t\tname:      \"no hosts configure an api_host\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 990,
+              "text": "\t\t\tlookup:    \"api.example.com\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 991,
+              "text": "\t\t\twantFound: false,"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 992,
+              "text": "\t\t},"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 993,
+              "text": "\t\t{"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 994,
+              "text": "\t\t\tname:      \"a host configures the api_host\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 995,
+              "text": "\t\t\tapiHosts:  map[string]string{\"github.com\": \"api.example.com\"},"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 996,
+              "text": "\t\t\tlookup:    \"api.example.com\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 997,
+              "text": "\t\t\twantHost:  \"github.com\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 998,
+              "text": "\t\t\twantFound: true,"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 999,
+              "text": "\t\t},"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1000,
+              "text": "\t\t{"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1001,
+              "text": "\t\t\tname:      \"matching is case insensitive\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1002,
+              "text": "\t\t\tapiHosts:  map[string]string{\"github.com\": \"API.example.com\"},"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1003,
+              "text": "\t\t\tlookup:    \"api.example.com\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1004,
+              "text": "\t\t\twantHost:  \"github.com\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1005,
+              "text": "\t\t\twantFound: true,"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1006,
+              "text": "\t\t},"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1007,
+              "text": "\t\t{"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1008,
+              "text": "\t\t\tname:      \"an unrelated api_host does not match\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1009,
+              "text": "\t\t\tapiHosts:  map[string]string{\"github.com\": \"api.example.com\"},"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1010,
+              "text": "\t\t\tlookup:    \"api.other.com\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1011,
+              "text": "\t\t\twantFound: false,"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1012,
+              "text": "\t\t},"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1013,
+              "text": "\t\t{"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1014,
+              "text": "\t\t\tname:      \"an empty lookup matches nothing\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1015,
+              "text": "\t\t\tapiHosts:  map[string]string{\"github.com\": \"api.example.com\"},"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1016,
+              "text": "\t\t\tlookup:    \"\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1017,
+              "text": "\t\t\twantFound: false,"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1018,
+              "text": "\t\t},"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1019,
+              "text": "\t\t{"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1020,
+              "text": "\t\t\tname:      \"the right host is chosen when several configure an api_host\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1021,
+              "text": "\t\t\tapiHosts:  map[string]string{\"github.com\": \"api.example.com\", \"ghe.io\": \"api.ghe.io\"},"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1022,
+              "text": "\t\t\tlookup:    \"api.ghe.io\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1023,
+              "text": "\t\t\twantHost:  \"ghe.io\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1024,
+              "text": "\t\t\twantFound: true,"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1025,
+              "text": "\t\t},"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1026,
+              "text": "\t\t{"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1027,
+              "text": "\t\t\t// Best effort: map iteration order is randomized, so this case"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1028,
+              "text": "\t\t\t// only hopes to catch an ordering regression rather than"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1029,
+              "text": "\t\t\t// guaranteeing it on every run."
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1030,
+              "text": "\t\t\tname:      \"the first lexical match is returned when several matches found\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1031,
+              "text": "\t\t\tapiHosts:  map[string]string{\"A.github.com\": \"api.example.com\", \"a.github.com\": \"api.example.com\"},"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1032,
+              "text": "\t\t\tlookup:    \"api.example.com\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1033,
+              "text": "\t\t\twantHost:  \"A.github.com\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1034,
+              "text": "\t\t\twantFound: true,"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1035,
+              "text": "\t\t},"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1036,
+              "text": "\t}"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1037,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1038,
+              "text": "\tfor _, tt := range tests {"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1039,
+              "text": "\t\tt.Run(tt.name, func(t *testing.T) {"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1040,
+              "text": "\t\t\tauthCfg := newTestAuthConfig(t)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1041,
+              "text": "\t\t\thosts := make([]string, 0, len(tt.apiHosts))"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1042,
+              "text": "\t\t\tfor host, apiHost := range tt.apiHosts {"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1043,
+              "text": "\t\t\t\t_, err := authCfg.Login(host, \"test-user\", \"test-token\", \"https\", false)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1044,
+              "text": "\t\t\t\trequire.NoError(t, err)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1045,
+              "text": "\t\t\t\tauthCfg.cfg.Set([]string{hostsKey, host, apiHostKey}, apiHost)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1046,
+              "text": "\t\t\t\thosts = append(hosts, host)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1047,
+              "text": "\t\t\t}"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1048,
+              "text": "\t\t\tauthCfg.SetHosts(hosts)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1049,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1050,
+              "text": "\t\t\thost, found := authCfg.HostForAPIHost(tt.lookup)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1051,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1052,
+              "text": "\t\t\trequire.Equal(t, tt.wantFound, found)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1053,
+              "text": "\t\t\trequire.Equal(t, tt.wantHost, host)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1054,
+              "text": "\t\t})"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1055,
+              "text": "\t}"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1056,
+              "text": "}"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1057,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1058,
+              "text": "func TestHostForAPIHostIgnoresHostsWithoutAnAPIHost(t *testing.T) {"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1059,
+              "text": "\t// Given a host that is logged in but sets no api_host"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1060,
+              "text": "\tauthCfg := newTestAuthConfig(t)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1061,
+              "text": "\t_, err := authCfg.Login(\"github.com\", \"test-user\", \"test-token\", \"https\", false)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1062,
+              "text": "\trequire.NoError(t, err)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1063,
+              "text": "\tauthCfg.SetHosts([]string{\"github.com\"})"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1064,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1065,
+              "text": "\t// When we look up the empty api_host it configures"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1066,
+              "text": "\t_, found := authCfg.HostForAPIHost(\"\")"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1067,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1068,
+              "text": "\t// Then it does not match, rather than matching every host"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1069,
+              "text": "\trequire.False(t, found)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1070,
+              "text": "}"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1071,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1072,
+              "text": "func TestAPIHostForHost(t *testing.T) {"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1073,
+              "text": "\ttests := []struct {"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1074,
+              "text": "\t\tname        string"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1075,
+              "text": "\t\tapiHost     string"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1076,
+              "text": "\t\tlookup      string"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1077,
+              "text": "\t\twantAPIHost string"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1078,
+              "text": "\t\twantFound   bool"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1079,
+              "text": "\t}{"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1080,
+              "text": "\t\t{"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1081,
+              "text": "\t\t\tname:      \"the host has no api_host set\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1082,
+              "text": "\t\t\tlookup:    \"github.com\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1083,
+              "text": "\t\t\twantFound: false,"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1084,
+              "text": "\t\t},"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1085,
+              "text": "\t\t{"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1086,
+              "text": "\t\t\tname:        \"the host configures an api_host\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1087,
+              "text": "\t\t\tapiHost:     \"api.example.com\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1088,
+              "text": "\t\t\tlookup:      \"github.com\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1089,
+              "text": "\t\t\twantAPIHost: \"api.example.com\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1090,
+              "text": "\t\t\twantFound:   true,"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1091,
+              "text": "\t\t},"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1092,
+              "text": "\t\t{"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1093,
+              "text": "\t\t\tname:      \"an empty host matches nothing\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1094,
+              "text": "\t\t\tapiHost:   \"api.example.com\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1095,
+              "text": "\t\t\tlookup:    \"\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1096,
+              "text": "\t\t\twantFound: false,"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1097,
+              "text": "\t\t},"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1098,
+              "text": "\t\t{"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1099,
+              "text": "\t\t\tname:      \"an unknown host matches nothing\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1100,
+              "text": "\t\t\tapiHost:   \"api.example.com\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1101,
+              "text": "\t\t\tlookup:    \"ghe.io\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1102,
+              "text": "\t\t\twantFound: false,"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1103,
+              "text": "\t\t},"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1104,
+              "text": "\t}"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1105,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1106,
+              "text": "\tfor _, tt := range tests {"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1107,
+              "text": "\t\tt.Run(tt.name, func(t *testing.T) {"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1108,
+              "text": "\t\t\tauthCfg := newTestAuthConfig(t)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1109,
+              "text": "\t\t\t_, err := authCfg.Login(\"github.com\", \"test-user\", \"test-token\", \"https\", false)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1110,
+              "text": "\t\t\trequire.NoError(t, err)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1111,
+              "text": "\t\t\tif tt.apiHost != \"\" {"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1112,
+              "text": "\t\t\t\tauthCfg.cfg.Set([]string{hostsKey, \"github.com\", apiHostKey}, tt.apiHost)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1113,
+              "text": "\t\t\t}"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1114,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1115,
+              "text": "\t\t\tapiHost, found := authCfg.APIHostForHost(tt.lookup)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1116,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1117,
+              "text": "\t\t\trequire.Equal(t, tt.wantFound, found)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1118,
+              "text": "\t\t\trequire.Equal(t, tt.wantAPIHost, apiHost)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1119,
+              "text": "\t\t})"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1120,
+              "text": "\t}"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1121,
+              "text": "}"
+            }
+          ]
+        }
+      ],
+      "displayPath": "internal/config/auth_config_test.go",
+      "additions": 143,
+      "deletions": 0
+    },
+    "aa0538ecaa4a47f79f53264309837dc1a9be6341:internal/config/auth_config_test.go": {
+      "oldPath": "internal/config/auth_config_test.go",
+      "path": "internal/config/auth_config_test.go",
+      "status": "modified",
+      "binary": false,
+      "hunks": [
+        {
+          "header": "func preMigrationLogin(c *AuthConfig, hostname, username, token, gitProtocol str",
+          "oldStart": 949,
+          "newStart": 949,
+          "lines": [
+            {
+              "type": "context",
+              "oldNumber": 949,
+              "newNumber": 949,
+              "text": "\treturn insecureStorageUsed, ghConfig.Write(c.cfg)"
+            },
+            {
+              "type": "context",
+              "oldNumber": 950,
+              "newNumber": 950,
+              "text": "}"
+            },
+            {
+              "type": "context",
+              "oldNumber": 951,
+              "newNumber": 951,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 952,
+              "text": "<<<<<<< HEAD"
+            },
+            {
+              "type": "context",
+              "oldNumber": 952,
+              "newNumber": 953,
+              "text": "func TestActiveTokenType(t *testing.T) {"
+            },
+            {
+              "type": "context",
+              "oldNumber": 953,
+              "newNumber": 954,
+              "text": "\ttests := []struct {"
+            },
+            {
+              "type": "context",
+              "oldNumber": 954,
+              "newNumber": 955,
+              "text": "\t\tname  string"
+            }
+          ]
+        },
+        {
+          "header": "func TestActiveTokenType(t *testing.T) {",
+          "oldStart": 976,
+          "newStart": 977,
+          "lines": [
+            {
+              "type": "context",
+              "oldNumber": 976,
+              "newNumber": 977,
+              "text": "\t\t})"
+            },
+            {
+              "type": "context",
+              "oldNumber": 977,
+              "newNumber": 978,
+              "text": "\t}"
+            },
+            {
+              "type": "context",
+              "oldNumber": 978,
+              "newNumber": 979,
+              "text": "}"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 980,
+              "text": "======="
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 981,
+              "text": "func TestHostForAPIHost(t *testing.T) {"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 982,
+              "text": "\ttests := []struct {"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 983,
+              "text": "\t\tname      string"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 984,
+              "text": "\t\tapiHosts  map[string]string"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 985,
+              "text": "\t\tlookup    string"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 986,
+              "text": "\t\twantHost  string"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 987,
+              "text": "\t\twantFound bool"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 988,
+              "text": "\t}{"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 989,
+              "text": "\t\t{"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 990,
+              "text": "\t\t\tname:      \"no hosts configure an api_host\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 991,
+              "text": "\t\t\tlookup:    \"api.example.com\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 992,
+              "text": "\t\t\twantFound: false,"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 993,
+              "text": "\t\t},"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 994,
+              "text": "\t\t{"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 995,
+              "text": "\t\t\tname:      \"a host configures the api_host\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 996,
+              "text": "\t\t\tapiHosts:  map[string]string{\"github.com\": \"api.example.com\"},"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 997,
+              "text": "\t\t\tlookup:    \"api.example.com\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 998,
+              "text": "\t\t\twantHost:  \"github.com\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 999,
+              "text": "\t\t\twantFound: true,"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1000,
+              "text": "\t\t},"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1001,
+              "text": "\t\t{"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1002,
+              "text": "\t\t\tname:      \"matching is case insensitive\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1003,
+              "text": "\t\t\tapiHosts:  map[string]string{\"github.com\": \"API.example.com\"},"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1004,
+              "text": "\t\t\tlookup:    \"api.example.com\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1005,
+              "text": "\t\t\twantHost:  \"github.com\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1006,
+              "text": "\t\t\twantFound: true,"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1007,
+              "text": "\t\t},"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1008,
+              "text": "\t\t{"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1009,
+              "text": "\t\t\tname:      \"an unrelated api_host does not match\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1010,
+              "text": "\t\t\tapiHosts:  map[string]string{\"github.com\": \"api.example.com\"},"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1011,
+              "text": "\t\t\tlookup:    \"api.other.com\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1012,
+              "text": "\t\t\twantFound: false,"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1013,
+              "text": "\t\t},"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1014,
+              "text": "\t\t{"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1015,
+              "text": "\t\t\tname:      \"an empty lookup matches nothing\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1016,
+              "text": "\t\t\tapiHosts:  map[string]string{\"github.com\": \"api.example.com\"},"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1017,
+              "text": "\t\t\tlookup:    \"\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1018,
+              "text": "\t\t\twantFound: false,"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1019,
+              "text": "\t\t},"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1020,
+              "text": "\t\t{"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1021,
+              "text": "\t\t\tname:      \"the right host is chosen when several configure an api_host\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1022,
+              "text": "\t\t\tapiHosts:  map[string]string{\"github.com\": \"api.example.com\", \"ghe.io\": \"api.ghe.io\"},"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1023,
+              "text": "\t\t\tlookup:    \"api.ghe.io\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1024,
+              "text": "\t\t\twantHost:  \"ghe.io\","
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1025,
+              "text": "\t\t\twantFound: true,"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1026,
+              "text": "\t\t},"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1027,
+              "text": "\t}"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1028,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1029,
+              "text": "\tfor _, tt := range tests {"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1030,
+              "text": "\t\tt.Run(tt.name, func(t *testing.T) {"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1031,
+              "text": "\t\t\tauthCfg := newTestAuthConfig(t)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1032,
+              "text": "\t\t\thosts := make([]string, 0, len(tt.apiHosts))"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1033,
+              "text": "\t\t\tfor host, apiHost := range tt.apiHosts {"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1034,
+              "text": "\t\t\t\t_, err := authCfg.Login(host, \"test-user\", \"test-token\", \"https\", false)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1035,
+              "text": "\t\t\t\trequire.NoError(t, err)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1036,
+              "text": "\t\t\t\tauthCfg.cfg.Set([]string{hostsKey, host, apiHostKey}, apiHost)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1037,
+              "text": "\t\t\t\thosts = append(hosts, host)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1038,
+              "text": "\t\t\t}"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1039,
+              "text": "\t\t\tauthCfg.SetHosts(hosts)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1040,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1041,
+              "text": "\t\t\thost, found := authCfg.HostForAPIHost(tt.lookup)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1042,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1043,
+              "text": "\t\t\trequire.Equal(t, tt.wantFound, found)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1044,
+              "text": "\t\t\trequire.Equal(t, tt.wantHost, host)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1045,
+              "text": "\t\t})"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1046,
+              "text": "\t}"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1047,
+              "text": "}"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1048,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1049,
+              "text": "func TestHostForAPIHostIgnoresHostsWithoutAnAPIHost(t *testing.T) {"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1050,
+              "text": "\t// Given a host that is logged in but sets no api_host"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1051,
+              "text": "\tauthCfg := newTestAuthConfig(t)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1052,
+              "text": "\t_, err := authCfg.Login(\"github.com\", \"test-user\", \"test-token\", \"https\", false)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1053,
+              "text": "\trequire.NoError(t, err)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1054,
+              "text": "\tauthCfg.SetHosts([]string{\"github.com\"})"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1055,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1056,
+              "text": "\t// When we look up the empty api_host it configures"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1057,
+              "text": "\t_, found := authCfg.HostForAPIHost(\"\")"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1058,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1059,
+              "text": "\t// Then it does not match, rather than matching every host"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1060,
+              "text": "\trequire.False(t, found)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1061,
+              "text": "}"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 1062,
+              "text": ">>>>>>> ec71021f0 (Send a host's token to its configured api_host)"
+            }
+          ]
+        }
+      ],
+      "displayPath": "internal/config/auth_config_test.go",
+      "additions": 84,
+      "deletions": 0
+    },
+    "head:internal/config/config.go": {
+      "oldPath": "internal/config/config.go",
+      "path": "internal/config/config.go",
+      "status": "modified",
+      "binary": false,
+      "hunks": [
+        {
+          "header": "const (",
+          "oldStart": 23,
+          "newStart": 23,
+          "lines": [
+            {
+              "type": "context",
+              "oldNumber": 23,
+              "newNumber": 23,
+              "text": "\taliasesKey            = \"aliases\""
+            },
+            {
+              "type": "context",
+              "oldNumber": 24,
+              "newNumber": 24,
+              "text": "\tbrowserKey            = \"browser\" // used by cli/go-gh to open URLs in web browsers"
+            },
+            {
+              "type": "context",
+              "oldNumber": 25,
+              "newNumber": 25,
+              "text": "\tcolorLabelsKey        = \"color_labels\""
+            },
+            {
+              "type": "del",
+              "oldNumber": 26,
+              "newNumber": null,
+              "text": "\teditorKey             = \"editor\" // used by cli/go-gh to open interactive text editor"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 26,
+              "text": "\tapiHostKey            = \"api_host\" // used by cli/go-gh to redirect API requests for a host"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 27,
+              "text": "\teditorKey             = \"editor\"   // used by cli/go-gh to open interactive text editor"
+            },
+            {
+              "type": "context",
+              "oldNumber": 27,
+              "newNumber": 28,
+              "text": "\tgitProtocolKey        = \"git_protocol\""
+            },
+            {
+              "type": "context",
+              "oldNumber": 28,
+              "newNumber": 29,
+              "text": "\thostsKey              = \"hosts\" // used by cli/go-gh to locate authenticated host tokens"
+            },
+            {
+              "type": "context",
+              "oldNumber": 29,
+              "newNumber": 30,
+              "text": "\thttpUnixSocketKey     = \"http_unix_socket\""
+            }
+          ]
+        },
+        {
+          "header": "func (c *AuthConfig) Hosts() []string {",
+          "oldStart": 340,
+          "newStart": 341,
+          "lines": [
+            {
+              "type": "context",
+              "oldNumber": 340,
+              "newNumber": 341,
+              "text": "\treturn ghauth.KnownHosts()"
+            },
+            {
+              "type": "context",
+              "oldNumber": 341,
+              "newNumber": 342,
+              "text": "}"
+            },
+            {
+              "type": "context",
+              "oldNumber": 342,
+              "newNumber": 343,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 344,
+              "text": "// APIHostForHost returns the api_host configured for host, reporting false when"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 345,
+              "text": "// the host has no api_host set. It is the inverse of HostForAPIHost."
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 346,
+              "text": "func (c *AuthConfig) APIHostForHost(host string) (string, bool) {"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 347,
+              "text": "\tif host == \"\" || c.cfg == nil {"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 348,
+              "text": "\t\treturn \"\", false"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 349,
+              "text": "\t}"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 350,
+              "text": "\tconfigured, err := c.cfg.Get([]string{hostsKey, host, apiHostKey})"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 351,
+              "text": "\tif err != nil || configured == \"\" {"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 352,
+              "text": "\t\treturn \"\", false"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 353,
+              "text": "\t}"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 354,
+              "text": "\treturn configured, true"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 355,
+              "text": "}"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 356,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 357,
+              "text": "// HostForAPIHost returns the configured host whose api_host points at apiHost,"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 358,
+              "text": "// reporting false when no host claims it."
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 359,
+              "text": "//"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 360,
+              "text": "// go-gh sends API requests for a host to that host's api_host, which is a"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 361,
+              "text": "// hostname gh is not otherwise logged in to. Callers that resolve credentials"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 362,
+              "text": "// from a request URL need this to get back to the host the request is really"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 363,
+              "text": "// for. It answers only the mapping question; deciding whether a given lookup"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 364,
+              "text": "// should honour api_host at all is the caller's business, since api_host covers"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 365,
+              "text": "// API traffic and not, say, git operations."
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 366,
+              "text": "//"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 367,
+              "text": "// A misconfiguration where several hosts share one api_host resolves to the"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 368,
+              "text": "// first match in lexical Hosts order."
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 369,
+              "text": "func (c *AuthConfig) HostForAPIHost(apiHost string) (string, bool) {"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 370,
+              "text": "\tif apiHost == \"\" {"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 371,
+              "text": "\t\treturn \"\", false"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 372,
+              "text": "\t}"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 373,
+              "text": "\thosts := slices.Clone(c.Hosts())"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 374,
+              "text": "\tslices.Sort(hosts)"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 375,
+              "text": "\tfor _, host := range hosts {"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 376,
+              "text": "\t\tconfigured, err := c.cfg.Get([]string{hostsKey, host, apiHostKey})"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 377,
+              "text": "\t\tif err != nil || configured == \"\" {"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 378,
+              "text": "\t\t\tcontinue"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 379,
+              "text": "\t\t}"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 380,
+              "text": "\t\tif strings.EqualFold(configured, apiHost) {"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 381,
+              "text": "\t\t\treturn host, true"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 382,
+              "text": "\t\t}"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 383,
+              "text": "\t}"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 384,
+              "text": "\treturn \"\", false"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 385,
+              "text": "}"
+            },
+            {
+              "type": "add",
+              "oldNumber": null,
+              "newNumber": 386,
+              "text": ""
+            },
+            {
+              "type": "context",
+              "oldNumber": 343,
+              "newNumber": 387,
+              "text": "// SetHosts will override any hosts resolution and return the given"
+            },
+            {
+              "type": "context",
+              "oldNumber": 344,
+              "newNumber": 388,
+              "text": "// hosts for all calls to Hosts. Use for testing purposes only."
+            },
+            {
+              "type": "context",
+              "oldNumber": 345,
+              "newNumber": 389,
+              "text": "func (c *AuthConfig) SetHosts(hosts []string) {"
+            }
+          ]
+        }
+      ],
+      "displayPath": "internal/config/config.go",
+      "additions": 45,
+      "deletions": 1
+    }
+  },
+  "lineMaps": {
+    "2352e082282e9365739bf096810d988e9e6df0a3:internal/config/auth_config_test.go->aa0538ecaa4a47f79f53264309837dc1a9be6341:internal/config/auth_config_test.go": {
+      "status": "mapped",
+      "hunks": [
+        {
+          "fromStart": 951,
+          "fromCount": 0,
+          "toStart": 952,
+          "toCount": 1
+        },
+        {
+          "fromStart": 979,
+          "fromCount": 1,
+          "toStart": 980,
+          "toCount": 1
+        },
+        {
+          "fromStart": 1026,
+          "fromCount": 10,
+          "toStart": 1026,
+          "toCount": 0
+        },
+        {
+          "fromStart": 1071,
+          "fromCount": 51,
+          "toStart": 1062,
+          "toCount": 1
+        }
+      ]
+    }
+  }
+}

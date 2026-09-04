@@ -5,7 +5,7 @@
 
 import type { DiffFile, DiffLine, ReviewThreadPayload, Side } from "@purr/api-types";
 
-import { threadAnchorLine } from "./threads.ts";
+import { threadLocationLine } from "./threads.ts";
 
 /**
  * The inbox's single-select filter chips. "pending" means threads holding at
@@ -34,8 +34,10 @@ export const matchesFilter = (thread: ReviewThreadPayload, filter: InboxFilter):
   FILTER_PREDICATES[filter](thread);
 
 /**
- * Queue order: file path, then anchor line (anchor-less threads sink to the
- * bottom of their file), matching "work through the diff top to bottom" —
+ * Queue order: file path, then location line — the head line, or an outdated
+ * thread's original line (`threadLocationLine`; a label, never a render
+ * position) — with line-less threads sinking to the bottom of their file,
+ * matching "work through the diff top to bottom" —
  * and stable across refetches, unlike chronological order, which interleaves
  * files. Ties (several threads on one line, or two anchor-less threads in
  * one file — where naive line arithmetic would yield NaN) break on thread id:
@@ -45,8 +47,8 @@ export const matchesFilter = (thread: ReviewThreadPayload, filter: InboxFilter):
 const compareThreads = (a: ReviewThreadPayload, b: ReviewThreadPayload): number => {
   const byPath = a.path.localeCompare(b.path);
   if (byPath !== 0) return byPath;
-  const lineA = threadAnchorLine(a);
-  const lineB = threadAnchorLine(b);
+  const lineA = threadLocationLine(a);
+  const lineB = threadLocationLine(b);
   if (lineA !== lineB) {
     if (lineA === null) return 1;
     if (lineB === null) return -1;
@@ -130,10 +132,13 @@ const EXCERPT_RADIUS = 3;
 /**
  * Slices ~7 lines around a thread's anchor out of a full-context `DiffFile`
  * (the dedicated excerpt query — never the tab's scoped diff; see the spec).
- * `line` is the range END (GitHub's anchor); a multi-line thread highlights
- * every row in `startLine..line` that falls inside the window. Null when the
- * anchor doesn't exist on `side` anywhere in the file — an outdated thread
- * whose line is gone renders a note instead.
+ * `side`/`line`/`startLine` are the thread's PLACEMENT in `file` (see
+ * lib/threadPlacement.ts — for the head excerpt that is GitHub's own
+ * `line`/`side` of a live thread; an outdated thread is never placed here and
+ * shows GitHub's `diffHunk` instead), so this never slices around a number
+ * that isn't the commented line. `line` is the range END; a multi-line thread
+ * highlights every row in `startLine..line` that falls inside the window.
+ * Null when the line doesn't exist on `side` anywhere in the file.
  */
 export const excerptAround = (
   file: DiffFile,

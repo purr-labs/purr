@@ -92,13 +92,22 @@ import { REACTION_CONTENTS, REACTION_EMOJI } from "../lib/reactions.ts";
 import { hasSuggestion, rangeText } from "../lib/suggestions.ts";
 import {
   fileThreadsFor,
-  groupThreads,
   isLocalThread,
-  threadAnchorLine,
-  threadsAt,
+  threadLocationLine,
+  threadLocationStart,
 } from "../lib/threads.ts";
+import {
+  diffSides,
+  lineMapRequests,
+  NO_PLACEMENTS,
+  placeThreads,
+  presentRows,
+  threadsAt,
+  type Placement,
+  type ThreadPlacements,
+} from "../lib/threadPlacement.ts";
 import { exactTime, relativeTimeLong } from "../lib/time.ts";
-import { useDiff, useLabels, useReview, useSession } from "../queries.ts";
+import { useDiff, useLabels, useLineMaps, useReview, useSession } from "../queries.ts";
 import {
   beginLineSelection,
   closeFileComposer,
@@ -481,7 +490,8 @@ const DiffFileContext = createContext<DiffFile | null>(null);
  */
 const useThreadAnchor = (thread: ReviewThreadPayload): SuggestionAnchor | null => {
   const file = useContext(DiffFileContext);
-  return useMemo(() => threadAnchor(file, thread), [file, thread]);
+  const placement = useContext(PlacementsContext).byId.get(thread.id);
+  return useMemo(() => threadAnchor(file, thread, placement), [file, thread, placement]);
 };
 
 /**
@@ -494,25 +504,30 @@ const useThreadAnchor = (thread: ReviewThreadPayload): SuggestionAnchor | null =
  * shows there (it shows a plain code block). A line-anchored thread always gets
  * an anchor object, even when purr cannot resolve the range's text; `lines` is
  * then empty and the mini diff shows the proposal alone. Two ways that happens:
- *  - the thread is OUTDATED — its anchor is a line of an older revision, and
- *    showing head's text at that number as "what this removes" would be a lie;
+ *  - the thread is NOT PLACED in this diff (`placement` null/undefined) —
+ *    outdated, mapped away by a later commit, or simply not among the rows
+ *    on screen (see lib/threadPlacement.ts) — so there is no current text
+ *    of "what this removes" to show without lying;
  *  - coverage is PARTIAL — the range spans a gap the loaded diff doesn't hold
  *    (see `RangeText`), so the rows we have are a sample, not the range.
+ *
+ * `placement` is the thread's position IN `file`'s own coordinates (a commit
+ * scope's numbering differs from head's) — never `thread.line` directly.
  */
 export const threadAnchor = (
   file: DiffFile | null,
   thread: ReviewThreadPayload,
+  placement: Placement | null | undefined,
 ): SuggestionAnchor | null => {
-  // `threadAnchorLine` is what distinguishes a file-level thread from a
+  // `subjectType`, not `line`, distinguishes a file-level thread from a
   // line-anchored one (GitHub reports a non-null `line` for some file-level
   // threads — see lib/threads.ts).
-  if (threadAnchorLine(thread) === null) return null;
+  if (thread.subjectType === "FILE") return null;
   const unresolved: SuggestionAnchor = { lines: [], firstLine: null };
-  if (thread.isOutdated || thread.line === null) return unresolved;
-  const line = thread.line;
-  const { lines, complete } = rangeText(file, thread.side, line, thread.startLine);
+  if (!placement) return unresolved;
+  const { lines, complete } = rangeText(file, placement.side, placement.line, placement.startLine);
   if (!complete) return unresolved;
-  return { lines, firstLine: Math.min(thread.startLine ?? line, line) };
+  return { lines, firstLine: placement.startLine ?? placement.line };
 };
 
 /** The inline comment editor: textarea prefilled with the body, save/cancel.
@@ -771,11 +786,10 @@ const ReplyBox = ({ threadId }: { threadId: string }): ReactNode => {
 
 /** A thread's location label, e.g. `lines 4–9` for a multi-line range. */
 const threadRange = (thread: ReviewThreadPayload): string => {
-  const line = thread.line ?? thread.originalLine;
+  const line = threadLocationLine(thread);
   if (line === null) return "";
-  return thread.startLine !== null && thread.startLine !== line
-    ? `lines ${thread.startLine}–${line}`
-    : `line ${line}`;
+  const start = threadLocationStart(thread);
+  return start !== null ? `lines ${start}–${line}` : `line ${line}`;
 };
 
 /**
@@ -850,7 +864,7 @@ const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
           <span className="chip outdated-chip">Outdated</span>
         </Tooltip>
       )}
-      {thread.startLine !== null && thread.startLine !== thread.line && (
+      {(thread.isOutdated || threadLocationStart(thread) !== null) && (
         <span className="chip">{threadRange(thread)}</span>
       )}
     </>
@@ -869,7 +883,7 @@ const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
   }
   return (
     <div className="thread">
-      {(thread.isOutdated || (thread.startLine !== null && thread.startLine !== thread.line)) && (
+      {(thread.isOutdated || threadLocationStart(thread) !== null) && (
         <div className="thread-head">{badges}</div>
       )}
       {body}
@@ -1153,11 +1167,96 @@ export const FileThreadsBlock = ({ path }: { path: string }): ReactNode => {
   );
 };
 
-/** The threads of one file, grouped by their `side:line` anchor. */
-const useThreadGroups = (path: string): Map<string, ReviewThreadPayload[]> => {
+/**
+ * Where each of `file`'s LINE threads sits in THIS diff — the rendered
+ * `DiffFile` of `scope` — per lib/threadPlacement.ts: exact when the
+ * scope's side is the thread's own blob, via the server's blob-to-blob line
+ * map otherwise, and in `unplaced` when its line is simply not a row here.
+ * Shared by the diff panes (every view, every scope) and the inbox's excerpt
+ * (`scope: "head"`), so the two can never disagree about a thread's row.
+ */
+export const useThreadPlacements = (
+  file: Pick<DiffFile, "path" | "oldPath" | "displayPath"> & Partial<Pick<DiffFile, "hunks">>,
+  scope: string,
+): ThreadPlacements => {
   const review = useReview().data;
-  const threads = review?.threads;
-  return useMemo(() => groupThreads(threads ?? [], path), [threads, path]);
+  const session = useSession().data;
+  const path = file.displayPath ?? "";
+  const present = useMemo(() => presentRows(file.hunks ?? []), [file.hunks]);
+  const threads = useMemo(
+    () =>
+      (review?.threads ?? []).filter(
+        (thread) => thread.path === path && thread.subjectType === "LINE",
+      ),
+    [review, path],
+  );
+  const sides = useMemo(
+    () => (session ? diffSides(session, scope, file) : null),
+    [session, scope, file],
+  );
+  const requests = useMemo(
+    () => (session && sides ? lineMapRequests(threads, session, sides) : []),
+    [threads, session, sides],
+  );
+  const lookup = useLineMaps(requests);
+  return useMemo(
+    () =>
+      session && sides ? placeThreads(threads, session, sides, lookup, present) : NO_PLACEMENTS,
+    [threads, session, sides, lookup, present],
+  );
+};
+
+/** The active file's placements, for the thread cards' suggestion anchors (see `useThreadAnchor`). */
+const PlacementsContext = createContext<ThreadPlacements>(NO_PLACEMENTS);
+
+/**
+ * Computes `file`'s thread placements for the tab's scope, provides them to
+ * the rows (and thread cards) below, and renders the unplaced block above
+ * them. One provider per `FileDiffBody`, so the folder view's many sections
+ * each place their own file's threads.
+ */
+const PlacementsProvider = ({
+  file,
+  children,
+}: {
+  file: Pick<DiffFile, "path" | "oldPath" | "displayPath"> & Partial<Pick<DiffFile, "hunks">>;
+  children: ReactNode;
+}): ReactNode => {
+  const scope = useUi((state) => state.scope);
+  const placements = useThreadPlacements(file, scope);
+  return (
+    <PlacementsContext.Provider value={placements}>
+      <UnplacedThreadsBlock placements={placements} />
+      {children}
+    </PlacementsContext.Provider>
+  );
+};
+
+/**
+ * The file's LINE threads that have no row in this diff: outdated, moved by
+ * a later commit, on a line the context or whitespace setting hides, or
+ * written against a commit a force-push removed. Rendered as a collapsed
+ * block above the hunks, each card labelled with its head/original line —
+ * never drawn on a same-numbered row whose content isn't the commented one.
+ */
+const UnplacedThreadsBlock = ({ placements }: { placements: ThreadPlacements }): ReactNode => {
+  const count = placements.unplaced.length;
+  if (count === 0) return null;
+  return (
+    <details className="unplaced-threads">
+      <summary>
+        {count} comment thread{count === 1 ? "" : "s"} on lines not in this view
+      </summary>
+      <p className="unplaced-threads-note">
+        The commented lines are not rows of this diff — outdated, changed by a later commit, or
+        hidden by the context or whitespace setting. Line numbers here are GitHub's (head, or the
+        original commit for outdated threads); nothing is placed on a guessed row.
+      </p>
+      {placements.unplaced.map((thread) => (
+        <ThreadCard key={thread.id} thread={thread} />
+      ))}
+    </details>
+  );
 };
 
 /**
@@ -1580,7 +1679,7 @@ const UnifiedRow = memo(function UnifiedRow({
   partner,
   language,
   active,
-  groups,
+  placements,
   labelGroups,
 }: {
   path: string;
@@ -1591,7 +1690,7 @@ const UnifiedRow = memo(function UnifiedRow({
   partner: DiffLine | undefined;
   language: string | null;
   active: boolean;
-  groups: Map<string, ReviewThreadPayload[]>;
+  placements: ThreadPlacements;
   labelGroups: Map<string, LabelPayload[]>;
 }): ReactNode {
   const side: Side = line.type === "del" ? "LEFT" : "RIGHT";
@@ -1639,9 +1738,13 @@ const UnifiedRow = memo(function UnifiedRow({
       state.labelForm.line === number,
   );
   const threads = [
-    ...(leftAnchor === null ? [] : threadsAt(groups, "LEFT", leftAnchor)),
-    ...(rightAnchor === null ? [] : threadsAt(groups, "RIGHT", rightAnchor)),
+    ...(leftAnchor === null ? [] : threadsAt(placements.groups, "LEFT", leftAnchor)),
+    ...(rightAnchor === null ? [] : threadsAt(placements.groups, "RIGHT", rightAnchor)),
   ];
+  // Inside a placed multi-line thread's range (GitHub shades every line of it).
+  const inRange =
+    (leftKey !== null && placements.ranges.has(leftKey)) ||
+    (rightKey !== null && placements.ranges.has(rightKey));
   const lineLabels = [
     ...(leftAnchor === null ? [] : labelsAt(labelGroups, "LEFT", leftAnchor)),
     ...(rightAnchor === null ? [] : labelsAt(labelGroups, "RIGHT", rightAnchor)),
@@ -1655,7 +1758,7 @@ const UnifiedRow = memo(function UnifiedRow({
   return (
     <>
       <tr
-        className={`${line.type} ${focused ? "focus" : ""} ${flashed ? "label-flash" : ""}`}
+        className={`${line.type} ${focused ? "focus" : ""} ${flashed ? "label-flash" : ""} ${inRange ? "thread-range" : ""}`}
         data-left-key={leftKey ?? undefined}
         data-right-key={rightKey ?? undefined}
         onClick={() => {
@@ -1798,7 +1901,7 @@ const UnifiedRows = ({
 }): ReactNode => {
   const path = file.displayPath ?? "";
   const oldPath = file.oldPath ?? path;
-  const groups = useThreadGroups(path);
+  const placements = useContext(PlacementsContext);
   const labelGroups = useLabelGroups(path);
   // Intraline marks apply only to a del/add line that has exactly one
   // paired partner on the other side — same pairing `splitPairs` (and thus
@@ -1834,7 +1937,7 @@ const UnifiedRows = ({
       partner={partnersByHunk?.[hunkIndex]?.get(line)}
       language={language}
       active={active}
-      groups={groups}
+      placements={placements}
       labelGroups={labelGroups}
     />
   );
@@ -1969,7 +2072,7 @@ const SplitRow = memo(function SplitRow({
   plain,
   language,
   active,
-  groups,
+  placements,
   labelGroups,
 }: {
   path: string;
@@ -1981,7 +2084,7 @@ const SplitRow = memo(function SplitRow({
   plain: boolean;
   language: string | null;
   active: boolean;
-  groups: Map<string, ReviewThreadPayload[]>;
+  placements: ThreadPlacements;
   labelGroups: Map<string, LabelPayload[]>;
 }): ReactNode {
   // No add/del class on the ROW: `tr.add td.code` (unified's coloring)
@@ -2004,9 +2107,13 @@ const SplitRow = memo(function SplitRow({
     active ? labelFormInPair(state.labelForm, left, right) : null,
   );
   const threads = [
-    ...(leftAnchor === null ? [] : threadsAt(groups, "LEFT", leftAnchor)),
-    ...(anchor === null ? [] : threadsAt(groups, "RIGHT", anchor)),
+    ...(leftAnchor === null ? [] : threadsAt(placements.groups, "LEFT", leftAnchor)),
+    ...(anchor === null ? [] : threadsAt(placements.groups, "RIGHT", anchor)),
   ];
+  // Inside a placed multi-line thread's range (GitHub shades every line of it).
+  const inRange =
+    (leftAnchor !== null && placements.ranges.has(`LEFT:${leftAnchor}`)) ||
+    (anchor !== null && placements.ranges.has(`RIGHT:${anchor}`));
   // Both sides of the pair are already in hand here — no lookup needed
   // (unified view's `pairedLines` map exists because it renders each
   // side on its own row and has to find the partner itself). Calling
@@ -2026,7 +2133,7 @@ const SplitRow = memo(function SplitRow({
   return (
     <>
       <tr
-        className={`${focused ? "focus" : ""} ${flashed ? "label-flash" : ""}`}
+        className={`${focused ? "focus" : ""} ${flashed ? "label-flash" : ""} ${inRange ? "thread-range" : ""}`}
         data-left-key={leftAnchor === null ? undefined : `LEFT:${leftAnchor}`}
         data-right-key={anchor === null ? undefined : `RIGHT:${anchor}`}
         onClick={() => {
@@ -2076,7 +2183,7 @@ const SplitRows = ({
 }): ReactNode => {
   const path = file.displayPath ?? "";
   const oldPath = file.oldPath ?? path;
-  const groups = useThreadGroups(path);
+  const placements = useContext(PlacementsContext);
   const labelGroups = useLabelGroups(path);
   // Memoized per file so re-renders hand every row its previous left/right
   // references (the rows' memo props must stay stable).
@@ -2107,7 +2214,7 @@ const SplitRows = ({
       plain={plain}
       language={language}
       active={active}
-      groups={groups}
+      placements={placements}
       labelGroups={labelGroups}
     />
   );
@@ -2913,24 +3020,28 @@ export const FileDiffBody = ({
   // Same guard as `file`: a stale placeholder's flag belongs to the previous
   // file, not this one.
   const whitespaceOnly = !diff.isPlaceholderData && (diff.data?.whitespaceOnly ?? false);
+  // A file with no rows at all (no textual diff, whitespace-only hidden,
+  // binary) still lists its LINE threads as unplaced — the placement hook
+  // needs a file shape for that, and a stable one (it keys memos on it).
+  const bareFile = useMemo(() => ({ path, oldPath: path, displayPath: path }), [path]);
   if (gate.collapsed && gate.reason) return <LargeDiffGate path={path} reason={gate.reason} />;
   if (diff.isPending || (diff.isPlaceholderData && !file)) return loading;
   if (!file) {
     return (
-      <>
+      <PlacementsProvider file={bareFile}>
         <FileThreadsBlock path={path} />
         <div className="empty">
           {whitespaceOnly ? "Only whitespace changes (hidden)" : "No textual diff for this file"}
         </div>
-      </>
+      </PlacementsProvider>
     );
   }
   if (file.binary) {
     return (
-      <>
+      <PlacementsProvider file={file}>
         <FileThreadsBlock path={path} />
         <div className="empty">Binary file</div>
-      </>
+      </PlacementsProvider>
     );
   }
   // Past the plain-render threshold, hljs and intraline marks are pure
@@ -2943,45 +3054,47 @@ export const FileDiffBody = ({
   return (
     <FilePathContext.Provider value={path}>
       <DiffFileContext.Provider value={file}>
-        <FileThreadsBlock path={path} />
-        <div className="diff-table-wrap" ref={wrapRef}>
-          {plain && (
-            <div className="plain-render-note">
-              Syntax highlighting disabled for this large diff
-            </div>
-          )}
-          <table className={`diff-table${wrap ? "" : " nowrap"}`}>
-            {view === "split" ? (
-              <SplitColgroup ratio={splitRatio} tableWidthPx={tableWidthPx} />
-            ) : (
-              <UnifiedColgroup />
+        <PlacementsProvider file={file}>
+          <FileThreadsBlock path={path} />
+          <div className="diff-table-wrap" ref={wrapRef}>
+            {plain && (
+              <div className="plain-render-note">
+                Syntax highlighting disabled for this large diff
+              </div>
             )}
-            {view === "split" ? (
-              <SplitRows
-                file={file}
-                language={language}
-                plain={plain}
-                windowed={plain}
-                active={active}
-              />
-            ) : (
-              <UnifiedRows
-                file={file}
-                language={language}
-                plain={plain}
-                windowed={plain}
-                active={active}
+            <table className={`diff-table${wrap ? "" : " nowrap"}`}>
+              {view === "split" ? (
+                <SplitColgroup ratio={splitRatio} tableWidthPx={tableWidthPx} />
+              ) : (
+                <UnifiedColgroup />
+              )}
+              {view === "split" ? (
+                <SplitRows
+                  file={file}
+                  language={language}
+                  plain={plain}
+                  windowed={plain}
+                  active={active}
+                />
+              ) : (
+                <UnifiedRows
+                  file={file}
+                  language={language}
+                  plain={plain}
+                  windowed={plain}
+                  active={active}
+                />
+              )}
+            </table>
+            {view === "split" && (
+              <SplitResizeHandle
+                ratio={splitRatio}
+                onChange={setSplitRatio}
+                onReset={() => setSplitRatio(50)}
               />
             )}
-          </table>
-          {view === "split" && (
-            <SplitResizeHandle
-              ratio={splitRatio}
-              onChange={setSplitRatio}
-              onReset={() => setSplitRatio(50)}
-            />
-          )}
-        </div>
+          </div>
+        </PlacementsProvider>
       </DiffFileContext.Provider>
     </FilePathContext.Provider>
   );

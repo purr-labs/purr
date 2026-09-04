@@ -20,6 +20,7 @@ import type {
   LabelPayload,
   LastReviewAnchor,
   LastReviewPayload,
+  LineMapPayload,
   RangeViewPayload,
   ReviewSummary,
   SyncViewedResult,
@@ -616,6 +617,43 @@ export const blameFor = (session: Session, options: BlameOptions): BlameResult =
   const lines = git.blameLines(options.rev, options.path, options.from, options.to, session.dir);
   const result: BlameResult = { ...options, lines };
   capInsert(cache, key, result, MAX_CACHED_BLAMES);
+  return result;
+};
+
+/** Options for `lineMapFor`: the two (rev, path) blobs to relate. */
+export interface LineMapOptions {
+  fromRev: string;
+  fromPath: string;
+  toRev: string;
+  toPath: string;
+}
+
+/** The most line maps kept per session — one per (blob, blob) pair a
+ * thread placement ever asked for; bounded like `blameCache`. */
+const MAX_CACHED_LINE_MAPS = 500;
+
+/** Per-session cache of `git.lineMap` results. Blobs are immutable, so a
+ * (rev, path, rev, path) key never goes stale within a session. */
+const lineMapCache = new WeakMap<Session, Map<string, LineMapPayload>>();
+
+const lineMapKey = ({ fromRev, fromPath, toRev, toPath }: LineMapOptions): string =>
+  `${fromRev}\x1f${fromPath}\x1f${toRev}\x1f${toPath}`;
+
+/** The GET .../linemap route: see `git.lineMap`. */
+export const lineMapFor = (session: Session, options: LineMapOptions): LineMapPayload => {
+  const cache = lineMapCache.get(session) ?? new Map<string, LineMapPayload>();
+  lineMapCache.set(session, cache);
+  const key = lineMapKey(options);
+  const cached = cache.get(key);
+  if (cached) return cached;
+  const result = git.lineMap(
+    options.fromRev,
+    options.fromPath,
+    options.toRev,
+    options.toPath,
+    session.dir,
+  );
+  capInsert(cache, key, result, MAX_CACHED_LINE_MAPS);
   return result;
 };
 

@@ -115,7 +115,7 @@ export const rangeFilesOf = (session: SessionWithRanges, scope: string): FileVie
  * no diff scope selected".
  */
 export const scopeRevs = (
-  session: SessionWithRanges,
+  session: Pick<SessionPayload, "base" | "head"> & { commits: readonly { oid: string }[] },
   scope: string,
 ): { base: string; head: string } => {
   if (scope === "head") return { base: session.base, head: session.head };

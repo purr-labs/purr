@@ -50,6 +50,7 @@ import type {
   ConnectivityPayload,
   HistoryPayload,
   LabelsPayload,
+  LineMapPayload,
   MentionablePayload,
   MentionableUser,
   OpenPrResult,
@@ -1308,6 +1309,21 @@ export const startServer = async ({
         throw error;
       }
     },
+
+    // How one blob's line numbers map onto another's — what the client uses
+    // to place a review thread (anchored to a line of a specific blob) onto a
+    // diff whose sides are OTHER blobs (a commit scope, a range, a since
+    // scope, or head for an outdated thread). Both revs are validated like
+    // blame's: a thread's `originalCommit` that a force-push removed from the
+    // PR is rejected here, and the client treats that thread as unplaceable
+    // rather than guessing.
+    "GET linemap": (entry, ref, url): LineMapPayload =>
+      review.lineMapFor(entry.session, {
+        fromRev: requireKnownRev(entry.session, url.searchParams.get("from")),
+        fromPath: requireKnownPath(entry, url.searchParams.get("fromPath")),
+        toRev: requireKnownRev(entry.session, url.searchParams.get("to")),
+        toPath: requireKnownPath(entry, url.searchParams.get("toPath")),
+      }),
 
     "GET history": (entry, ref, url): HistoryPayload => {
       const path = requireKnownPath(entry, url.searchParams.get("path"));

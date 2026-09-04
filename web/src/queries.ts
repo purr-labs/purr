@@ -1,4 +1,4 @@
-import { useQuery, keepPreviousData, type UseQueryResult } from "@tanstack/react-query";
+import { useQueries, useQuery, keepPreviousData, type UseQueryResult } from "@tanstack/react-query";
 import type {
   BlamePayload,
   BootPayload,
@@ -6,6 +6,7 @@ import type {
   DiffResponse,
   HistoryPayload,
   LabelsPayload,
+  LineMapPayload,
   MentionablePayload,
   PrChecksPayload,
   PrRefPayload,
@@ -19,7 +20,10 @@ import type {
   UserProfilePayload,
 } from "@purr/api-types";
 
+import { useMemo } from "react";
+
 import { api } from "./api.ts";
+import type { BlobRef, LineMapLookup } from "./lib/threadPlacement.ts";
 import { useUi } from "./store.ts";
 
 /** The path prefix every PR-scoped API route lives under. */
@@ -179,6 +183,49 @@ export const useExcerptDiff = (
       return api<DiffResponse>(`${prPath(pr!)}/diff?${params}`);
     },
   });
+};
+
+export const lineMapKey = (ref: PrRefPayload, from: BlobRef, to: BlobRef) =>
+  ["linemap", prKey(ref), from.rev, from.path, to.rev, to.path] as const;
+
+/**
+ * The blob-to-blob line maps a diff pane needs to place its threads (see
+ * lib/threadPlacement.ts `lineMapRequests`): one query per distinct (from,
+ * to) pair, returned as the lookup `placeThreads` consumes — undefined for a
+ * pair still loading (or failed: a 400 for a force-pushed-away original
+ * commit leaves that thread unplaced, which is the honest answer), so the
+ * caller renders nothing for those threads rather than a guess. Blobs are
+ * immutable, so a loaded map never goes stale.
+ */
+export const useLineMaps = (requests: readonly { from: BlobRef; to: BlobRef }[]): LineMapLookup => {
+  const pr = useUi((state) => state.pr);
+  const results = useQueries({
+    queries: requests.map(({ from, to }) => ({
+      queryKey: pr ? lineMapKey(pr, from, to) : ["linemap", "none", from.rev, to.rev],
+      enabled: pr !== null,
+      staleTime: Infinity,
+      retry: false,
+      queryFn: () => {
+        const params = new URLSearchParams({
+          from: from.rev,
+          fromPath: from.path,
+          to: to.rev,
+          toPath: to.path,
+        });
+        return api<LineMapPayload>(`${prPath(pr!)}/linemap?${params}`);
+      },
+    })),
+  });
+  return useMemo(() => {
+    const loaded = new Map<string, LineMapPayload>();
+    requests.forEach(({ from, to }, index) => {
+      const data = results[index]?.data;
+      if (data) loaded.set(`${from.rev}\0${from.path}\0${to.rev}\0${to.path}`, data);
+    });
+    return (from, to) => loaded.get(`${from.rev}\0${from.path}\0${to.rev}\0${to.path}`);
+    // `results` is a fresh array every render; its data references are what matter.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [requests, ...results.map((result) => result.data)]);
 };
 
 export const blameKey = (ref: PrRefPayload, path: string, rev: string, from: number, to: number) =>

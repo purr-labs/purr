@@ -4,15 +4,18 @@
 import type { ReviewThreadPayload, Side } from "@purr/api-types";
 
 /**
- * The diff line a thread renders under, or null for a thread with nothing to
- * anchor to. GitHub anchors LINE threads at the END line of their range; an
- * outdated one has `line: null` and falls back to the line it was written
- * against, so it still shows up somewhere sensible. Known limitation (shared
- * by the diff pane and the review inbox's excerpt): the fallback is a line
- * NUMBER, not content — when the current diff happens to still have that
- * number, the thread anchors to whatever line lives there now, which may be
- * unrelated; "the line is gone" is only detected when the number itself no
- * longer exists on that side.
+ * The HEAD-diff line a thread renders under — GitHub's `line` (the END of a
+ * multi-line range), numbered on `side` of the PR's base..head diff — or null
+ * when the thread has no such line: a FILE thread, or an OUTDATED one.
+ *
+ * Outdated threads deliberately get null here even when GitHub reports a
+ * `line` (it does, sometimes, on outdated threads — observed live alongside
+ * an empty `diffHunk` — and that number is not where the commented content
+ * is). Their only trustworthy position is `originalCommit:originalLine`,
+ * which is a line of a DIFFERENT blob than head's; placing them is
+ * lib/threadPlacement.ts's job, never a numeric fallback onto head. This is
+ * what jumps use (a jump switches to the head scope), so an outdated thread
+ * is unjumpable rather than jumped to the wrong line.
  *
  * A FILE thread is ALWAYS anchor-less here, regardless of `line` — verified
  * live that GitHub's `line` on a `subjectType: FILE` thread is NOT
@@ -21,38 +24,24 @@ import type { ReviewThreadPayload, Side } from "@purr/api-types";
  * signal (see `ReviewThreadPayload.subjectType`'s doc comment).
  */
 export const threadAnchorLine = (thread: ReviewThreadPayload): number | null =>
-  thread.subjectType === "FILE" ? null : (thread.line ?? thread.originalLine);
-
-const anchorKey = (side: Side, line: number): string => `${side}:${line}`;
+  thread.subjectType === "FILE" || thread.isOutdated ? null : thread.line;
 
 /**
- * Groups one file's threads by their anchor (`side:line`), preserving order.
- * Threads with no resolvable anchor at all are dropped — nothing in the diff
- * can host them.
+ * The line number a thread is LABELLED and SORTED by — the head line for a
+ * live thread, the original line for an outdated one (the number github.com
+ * shows on its "Outdated" snippet). A location, not an anchor: nothing must
+ * ever be RENDERED at this number (see `threadAnchorLine`).
  */
-export const groupThreads = (
-  threads: ReviewThreadPayload[],
-  path: string,
-): Map<string, ReviewThreadPayload[]> => {
-  const groups = new Map<string, ReviewThreadPayload[]>();
-  for (const thread of threads) {
-    if (thread.path !== path) continue;
-    const line = threadAnchorLine(thread);
-    if (line === null) continue;
-    const key = anchorKey(thread.side, line);
-    const bucket = groups.get(key);
-    if (bucket) bucket.push(thread);
-    else groups.set(key, [thread]);
-  }
-  return groups;
-};
+export const threadLocationLine = (thread: ReviewThreadPayload): number | null =>
+  thread.subjectType === "FILE" ? null : (thread.line ?? thread.originalLine);
 
-/** The threads anchored to one side+line, given a `groupThreads` result. */
-export const threadsAt = (
-  groups: Map<string, ReviewThreadPayload[]>,
-  side: Side,
-  line: number,
-): ReviewThreadPayload[] => groups.get(anchorKey(side, line)) ?? [];
+/** `threadLocationLine`'s range start, when the thread spans one on the same side. */
+export const threadLocationStart = (thread: ReviewThreadPayload): number | null => {
+  const line = threadLocationLine(thread);
+  if (line === null) return null;
+  const start = thread.isOutdated ? thread.originalStartLine : thread.startLine;
+  return start !== null && start !== line ? start : null;
+};
 
 /** How many comments across all threads sit in the viewer's pending review. */
 export const pendingCommentCount = (threads: ReviewThreadPayload[]): number =>

@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 
 import { ABSENT_BLOB } from "./state.ts";
-import type { DiffFile, DiffHunk, FileStatus } from "@purr/api-types";
+import type { DiffFile, DiffHunk, FileStatus, LineMapHunk, LineMapPayload } from "@purr/api-types";
 
 const MAX_BUFFER = 64 * 1024 * 1024;
 
@@ -307,6 +307,54 @@ export const rawDiff = ({
   args.push(...span);
   if (path) args.push("--", path);
   return gitOrNull(...inDir(dir, args)) ?? "";
+};
+
+/** `@@ -a[,b] +c[,d] @@` — a unified-diff hunk header; counts default to 1. */
+const HUNK_RANGE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+
+/**
+ * The changed regions of a unified diff, from its hunk headers alone. With
+ * `-U0` every hunk is exactly one changed region and everything between
+ * hunks is unchanged — which is all a line map needs. Pure; exported for
+ * direct unit-testing.
+ */
+export const parseHunkRanges = (text: string): LineMapHunk[] => {
+  const hunks: LineMapHunk[] = [];
+  for (const line of text.split("\n")) {
+    const match = HUNK_RANGE.exec(line);
+    if (!match?.[1] || !match[3]) continue;
+    hunks.push({
+      fromStart: Number(match[1]),
+      fromCount: match[2] === undefined ? 1 : Number(match[2]),
+      toStart: Number(match[3]),
+      toCount: match[4] === undefined ? 1 : Number(match[4]),
+    });
+  }
+  return hunks;
+};
+
+/**
+ * How the lines of `fromRev:fromPath` correspond to those of `toRev:toPath`:
+ * identical blobs (`same`), a side with no such file (`absent`), or the
+ * `-U0` changed regions between the two blobs (`mapped`). Diffing the two
+ * BLOBS directly (not the revs) keeps this independent of every other file
+ * and rename-proof: a renamed file's two paths are just two blob lookups.
+ * Unchanged lines are, by construction, byte-identical on both sides, which
+ * is what makes a mapped line safe to hang a review thread on.
+ */
+export const lineMap = (
+  fromRev: string,
+  fromPath: string,
+  toRev: string,
+  toPath: string,
+  dir?: string,
+): LineMapPayload => {
+  const fromBlob = blobAt(fromRev, fromPath, dir);
+  const toBlob = blobAt(toRev, toPath, dir);
+  if (fromBlob === ABSENT_BLOB || toBlob === ABSENT_BLOB) return { status: "absent", hunks: [] };
+  if (fromBlob === toBlob) return { status: "same", hunks: [] };
+  const text = gitOrNull(...inDir(dir, ["diff", "-U0", "--no-color", fromBlob, toBlob])) ?? "";
+  return { status: "mapped", hunks: parseHunkRanges(text) };
 };
 
 export const fileContentAt = (rev: string, path: string, dir?: string): string =>

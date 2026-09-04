@@ -576,6 +576,9 @@ interface WireReviewComment {
   viewerCanDelete: boolean;
   author: WireActor | null;
   reactionGroups: WireReactionGroup[];
+  /** The head commit the comment was written against; null for a pending comment on some API paths. */
+  originalCommit: { oid: string } | null;
+  diffHunk: string;
 }
 
 interface WirePageInfo {
@@ -598,6 +601,7 @@ interface WireReviewThread {
   line: number | null;
   startLine: number | null;
   originalLine: number | null;
+  originalStartLine: number | null;
   diffSide: Side;
   startDiffSide: Side | null;
   viewerCanResolve: boolean;
@@ -653,7 +657,7 @@ const REACTION_FIELDS = "reactionGroups{content viewerHasReacted reactors{totalC
  * per-thread drain queries below — a single spelling so the two can't drift.
  */
 const REVIEW_COMMENT_FIELDS = `id databaseId body createdAt url state viewerCanUpdate viewerCanDelete
-            author{login} ${REACTION_FIELDS}`;
+            author{login} originalCommit{oid} diffHunk ${REACTION_FIELDS}`;
 
 // The `reviewThreads` pageInfo MUST stay selected before `nodes`: gh's
 // --paginate takes the first complete pageInfo in the response document
@@ -666,7 +670,7 @@ const THREADS_QUERY = `query($owner:String!,$name:String!,$number:Int!,$endCurso
       reviewThreads(first:50,after:$endCursor){
         pageInfo{hasNextPage endCursor}
         nodes{
-          id isResolved isOutdated path subjectType line startLine originalLine
+          id isResolved isOutdated path subjectType line startLine originalLine originalStartLine
           diffSide startDiffSide viewerCanResolve viewerCanUnresolve
           comments(first:100){nodes{
             ${REVIEW_COMMENT_FIELDS}
@@ -783,6 +787,10 @@ export const listReviewThreads = async (
   // time is the politest way to drain the odd 100+-comment monster.
   for (const thread of threads) {
     const drained = await drainThreadComments(thread);
+    // The ROOT comment carries the thread's own anchor provenance: the commit
+    // it was written against and GitHub's snippet of that diff. Replies share
+    // the anchor, so the first comment is the thread's.
+    const root = drained.comments[0];
     payloads.push({
       id: thread.id,
       path: thread.path,
@@ -790,6 +798,9 @@ export const listReviewThreads = async (
       line: thread.line,
       startLine: thread.startLine,
       originalLine: thread.originalLine,
+      originalStartLine: thread.originalStartLine ?? null,
+      originalCommit: root?.originalCommit?.oid ?? null,
+      diffHunk: root?.diffHunk ?? "",
       side: thread.diffSide,
       startSide: thread.startDiffSide,
       isResolved: thread.isResolved,

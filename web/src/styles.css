@@ -1541,6 +1541,33 @@ tr:hover .line-actions {
   border-bottom: 1px solid var(--border);
 }
 
+/* Threads whose commented line is not a row of THIS diff (outdated, moved by a
+   later commit, hidden by context/whitespace) — listed, collapsed, above the
+   hunks rather than drawn on a same-numbered row. See lib/threadPlacement.ts. */
+.unplaced-threads {
+  padding: 8px 12px;
+  background: var(--bg-sunken);
+  border-bottom: 1px solid var(--border);
+}
+
+.unplaced-threads > summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.unplaced-threads-note {
+  margin: 6px 0 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+/* Every row inside a placed multi-line thread's range — GitHub shades the
+   whole span, not just the end line the thread card hangs under. */
+tr.thread-range td.code {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
 .comment-row td {
   padding: 8px 12px;
   background: var(--bg-sunken);

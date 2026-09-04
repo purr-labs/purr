@@ -409,6 +409,7 @@ const THREAD_NODE = {
   line: 14,
   startLine: 10,
   originalLine: 14,
+  originalStartLine: 10,
   diffSide: "RIGHT",
   startDiffSide: "RIGHT",
   viewerCanResolve: true,
@@ -425,6 +426,8 @@ const THREAD_NODE = {
         viewerCanUpdate: true,
         viewerCanDelete: true,
         author: { login: "octocat" },
+        originalCommit: { oid: "9869df6000000000000000000000000000000000" },
+        diffHunk: "@@ -10,3 +10,5 @@ ctx\n one\n+two\n+three",
         reactionGroups: [
           { content: "ROCKET", viewerHasReacted: true, reactors: { totalCount: 2 } },
         ],
@@ -482,6 +485,10 @@ void test("listReviewThreads paginates and maps GitHub's wire shape to the paylo
       line: 14,
       startLine: 10,
       originalLine: 14,
+      originalStartLine: 10,
+      // The thread's anchor provenance comes from its ROOT comment.
+      originalCommit: "9869df6000000000000000000000000000000000",
+      diffHunk: "@@ -10,3 +10,5 @@ ctx\n one\n+two\n+three",
       side: "RIGHT",
       startSide: "RIGHT",
       isResolved: false,
@@ -509,6 +516,11 @@ void test("listReviewThreads paginates and maps GitHub's wire shape to the paylo
   assert.deepEqual(call.slice(0, 4), ["api", "graphql", "--paginate", "--slurp"]);
   assert.match(call[5]!, /reviewThreads\(first:50,after:\$endCursor\)/);
   assert.match(call[5]!, /pageInfo\{hasNextPage endCursor\}/);
+  // The placement rule (web/src/lib/threadPlacement.ts) needs the original
+  // range and, per comment, the commit it was written against plus GitHub's
+  // own snippet of that diff.
+  assert.match(call[5]!, /originalLine originalStartLine/);
+  assert.match(call[5]!, /originalCommit\{oid\} diffHunk/);
   // The nested comments connection carries its own pageInfo (the overflow
   // signal for the per-thread drain) — AFTER the outer connection's, which
   // gh's --paginate must keep finding first.
