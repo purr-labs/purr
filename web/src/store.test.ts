@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrRefPayload } from "@purr/api-types";
 
 import { resetUi } from "./test/fixtures.tsx";
@@ -348,55 +348,60 @@ describe("setFileSort", () => {
 });
 
 describe("the tab indicator's watermark (lastSeen/markSeen)", () => {
-  beforeEach(() => {
-    localStorage.clear();
-    resetUi({ pr: prA, tabs: [prA, prB] });
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-  });
+  beforeEach(() => resetUi({ pr: prA, tabs: [prA, prB] }));
 
   it("starts with no entry for a tab that was never marked seen", () => {
     expect(useUi.getState().lastSeen[prTabKey(prA)]).toBeUndefined();
   });
 
-  it("markSeen records seenAt (now) plus the caller-supplied updatedAt/headOid", () => {
-    vi.setSystemTime(new Date("2026-09-02T12:00:00Z"));
-    markSeen(prTabKey(prA), { updatedAt: "2026-09-02T11:00:00Z", headOid: "abc123" });
+  it("markSeen advances the in-memory map to exactly the caller-supplied mark", () => {
+    // Unlike the old localStorage mirror, markSeen no longer stamps `seenAt`
+    // itself — the caller (PrTabs.tsx, refreshPr) supplies it, from the
+    // payload it actually displayed, never wall-clock "now".
+    markSeen(prTabKey(prA), {
+      seenAt: "2026-09-02T12:00:00Z",
+      updatedAt: "2026-09-02T11:00:00Z",
+      headOid: "abc123",
+    });
     expect(useUi.getState().lastSeen[prTabKey(prA)]).toEqual({
-      seenAt: "2026-09-02T12:00:00.000Z",
+      seenAt: "2026-09-02T12:00:00Z",
       updatedAt: "2026-09-02T11:00:00Z",
       headOid: "abc123",
     });
   });
 
   it("marking one tab seen never touches another tab's watermark", () => {
-    markSeen(prTabKey(prA), { updatedAt: "t1", headOid: "aaa" });
+    markSeen(prTabKey(prA), { seenAt: "t0", updatedAt: "t1", headOid: "aaa" });
     expect(useUi.getState().lastSeen[prTabKey(prB)]).toBeUndefined();
   });
 
   it("a later markSeen call for the same tab overwrites (advances) its mark", () => {
-    markSeen(prTabKey(prA), { updatedAt: "t1", headOid: "aaa" });
-    markSeen(prTabKey(prA), { updatedAt: "t2", headOid: "bbb" });
+    markSeen(prTabKey(prA), { seenAt: "t0", updatedAt: "t1", headOid: "aaa" });
+    markSeen(prTabKey(prA), { seenAt: "t0b", updatedAt: "t2", headOid: "bbb" });
     expect(useUi.getState().lastSeen[prTabKey(prA)]).toMatchObject({
       updatedAt: "t2",
       headOid: "bbb",
     });
   });
 
-  it("mirrors every markSeen call to localStorage under purr.lastSeen", () => {
-    markSeen(prTabKey(prA), { updatedAt: "t1", headOid: "aaa" });
-    const raw = localStorage.getItem("purr.lastSeen");
-    expect(raw).not.toBeNull();
-    const parsed = JSON.parse(raw!);
-    expect(parsed[prTabKey(prA)]).toMatchObject({ updatedAt: "t1", headOid: "aaa" });
+  it("persists every markSeen call via lib/uiState.ts's persistPr (PrUiState.lastSeen), not localStorage", () => {
+    markSeen(prTabKey(prA), { seenAt: "t0", updatedAt: "t1", headOid: "aaa" });
+    expect(readPr(prTabKey(prA)).lastSeen).toEqual({
+      seenAt: "t0",
+      updatedAt: "t1",
+      headOid: "aaa",
+    });
+    expect(localStorage.getItem("purr.lastSeen")).toBeNull();
   });
 
-  it("round-trips the mirror: a fresh module load restores marks written by a previous one", async () => {
-    markSeen(prTabKey(prA), { updatedAt: "t1", headOid: "aaa" });
-    markSeen(prTabKey(prB), { updatedAt: "t2", headOid: "bbb" });
+  it("round-trips through lib/uiState.ts: a fresh module load restores marks a previous one persisted", async () => {
     vi.resetModules();
+    const uiState = await import("./lib/uiState.ts");
+    // `initialTabs` (store.ts) only seeds `lastSeen` for tabs it knows about
+    // at boot, so the restored tab strip has to include both.
+    uiState.persistGlobal({ tabs: [prA, prB] });
+    uiState.persistPr(prA, { lastSeen: { seenAt: "s0", updatedAt: "t1", headOid: "aaa" } });
+    uiState.persistPr(prB, { lastSeen: { seenAt: "s0", updatedAt: "t2", headOid: "bbb" } });
     const fresh = await import("./store.ts");
     expect(fresh.useUi.getState().lastSeen[prTabKey(prA)]).toMatchObject({
       updatedAt: "t1",
@@ -408,22 +413,12 @@ describe("the tab indicator's watermark (lastSeen/markSeen)", () => {
     });
   });
 
-  it("a malformed purr.lastSeen entry is dropped rather than thrown on", async () => {
-    localStorage.setItem(
-      "purr.lastSeen",
-      JSON.stringify({ [prTabKey(prA)]: { seenAt: "t0" /* missing updatedAt/headOid */ } }),
-    );
+  it("a tab that was open but has no persisted mark boots with none, not a thrown error", async () => {
     vi.resetModules();
+    const uiState = await import("./lib/uiState.ts");
+    uiState.persistGlobal({ tabs: [prA] }); // never persisted a lastSeen for prA
     const fresh = await import("./store.ts");
     expect(fresh.useUi.getState().lastSeen[prTabKey(prA)]).toBeUndefined();
-  });
-
-  it("a completely malformed purr.lastSeen value (not JSON) falls back to empty, not a thrown error", async () => {
-    localStorage.setItem("purr.lastSeen", "{not json");
-    vi.resetModules();
-    await expect(import("./store.ts")).resolves.toBeDefined();
-    const fresh = await import("./store.ts");
-    expect(fresh.useUi.getState().lastSeen).toEqual({});
   });
 });
 

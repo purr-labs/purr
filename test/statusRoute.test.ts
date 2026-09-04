@@ -85,18 +85,20 @@ void test("POST refresh's re-track with the rebuilt session resets the baseline"
 });
 
 /**
- * A session whose `pr.assignees` is entirely ABSENT — not `[]`, missing —
- * simulating a `gh` response (or a stale test fixture, or a future field a
- * not-yet-landed layer adds the same way) that omits a field the wire type
- * declares non-optional. `statusBaseline`, `prInfo`, and the poller's own
- * `fetchStatus`/`acknowledgeOwnUpdate` wiring in server.ts all map over
- * `assignees` — this fixture is exactly what exposed a real 500 (`Cannot
- * read properties of undefined (reading 'map')`) when the reviewers/
- * assignees layer landed ahead of a test fixture that predated it. Kept
- * general (any missing array-shaped PR field, not just `assignees`) as the
- * regression this guards: the NEXT layer to land (review-state) adds more
- * such fields, and a stale fixture — or a real `gh` response missing a
- * field for any reason — must degrade, never 500.
+ * A session whose `pr.assignees` is entirely ABSENT — not `[]`, missing.
+ * This is narrowly about `statusBaseline` (and `prInfo`/the poller's
+ * `fetchStatus`/`acknowledgeOwnUpdate` wiring in server.ts, all of which map
+ * over `assignees` too): a `Session` built directly, as this test double
+ * does, bypasses `src/github.ts`'s `pullRequestFor`/`pullRequestStatusFor` —
+ * the ONE place a real `gh` response is normalized (every array-shaped field
+ * defaulted to `[]` if absent; see `normalizePullRequest`/
+ * `normalizePullRequestStatus` and their own dedicated, per-field coverage
+ * in `test/github.test.ts`). This fixture is exactly what exposed a real
+ * 500 (`Cannot read properties of undefined (reading 'map')`) when the
+ * reviewers/assignees layer landed ahead of a test fixture that predated
+ * it — kept here as a defense-in-depth backstop for a `Session` double built
+ * the same way, NOT a claim that every array-shaped field is exercised (only
+ * `assignees` is; the github.ts boundary is what actually covers the rest).
  */
 const fakeSessionMissingAssignees = (headRefOid: string, updatedAt: string): Session =>
   // oxlint-disable-next-line no-unsafe-type-assertion -- test double, deliberately omitting `assignees`

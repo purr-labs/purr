@@ -34,7 +34,7 @@ import {
 import { isViewMode, parseHash, type ViewMode } from "./lib/hash.ts";
 import type { InboxFilter } from "./lib/inbox.ts";
 import { panelLayoutOf } from "./lib/layoutStorage.ts";
-import { prRefKey } from "./lib/prRef.ts";
+import { parsePrRefKey, prRefKey } from "./lib/prRef.ts";
 import {
   isSearchMode,
   persistGlobal,
@@ -303,12 +303,15 @@ export interface UiState extends PrSnapshot {
   /**
    * The tab indicator's per-tab watermark, keyed by `prTabKey` — see
    * `markSeen` for the advance rules and `lib/activity.ts` for what a tab's
-   * dot/tooltip derive from it. Mirrored to localStorage (`purr.lastSeen`)
-   * as an INTERIM persistence: TODO(uiState) — once `web/src/lib/uiState.ts`
-   * (the server-side UI-state persistence layer, a sibling in progress)
-   * lands, register this slice there in one call and drop
-   * `initialLastSeen`/`persistLastSeen` below; the value's shape
-   * (`Record<prTabKey, LastSeenMark>`) needs no migration to make that move.
+   * dot/tooltip derive from it. A TOP-LEVEL map across every open tab (not
+   * part of the flattened per-tab `PrSnapshot` above), because the tab strip
+   * needs every OPEN tab's mark simultaneously — an INACTIVE tab's dot
+   * depends on it too, not just the active tab's. Persisted per-PR via
+   * `lib/uiState.ts`'s `PrUiState.lastSeen` (`persistPr`, called directly by
+   * `markSeen` below, the same pattern `setView`/`setFileSort` use for
+   * global fields — the generic per-tab subscription at the bottom of this
+   * file only ever watches the ACTIVE tab's flattened `PrSnapshot` fields,
+   * which this isn't one of).
    */
   lastSeen: Readonly<Record<string, LastSeenMark>>;
 }
@@ -349,46 +352,6 @@ export const SEARCH_MAX_CTX = 50;
 
 const initialSearchMode = (): SearchMode =>
   saved.searchMode && isSearchMode(saved.searchMode) ? saved.searchMode : "diff";
-
-/** The `purr.lastSeen` mirror's storage key (see `UiState.lastSeen`'s doc). */
-const LAST_SEEN_STORAGE_KEY = "purr.lastSeen";
-
-const isLastSeenMark = (value: unknown): value is LastSeenMark =>
-  typeof value === "object" &&
-  value !== null &&
-  "seenAt" in value &&
-  typeof value.seenAt === "string" &&
-  "updatedAt" in value &&
-  typeof value.updatedAt === "string" &&
-  "headOid" in value &&
-  typeof value.headOid === "string";
-
-/** Malformed or missing entries are dropped rather than thrown on — the
- * watermark is advisory (worst case, a stale dot lingers or clears once),
- * never worth failing boot over. */
-const initialLastSeen = (): Readonly<Record<string, LastSeenMark>> => {
-  try {
-    const raw = localStorage.getItem(LAST_SEEN_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== "object" || parsed === null) return {};
-    const result: Record<string, LastSeenMark> = {};
-    for (const [key, value] of Object.entries(parsed)) {
-      if (isLastSeenMark(value)) result[key] = value;
-    }
-    return result;
-  } catch {
-    return {};
-  }
-};
-
-const persistLastSeen = (lastSeen: Readonly<Record<string, LastSeenMark>>): void => {
-  try {
-    localStorage.setItem(LAST_SEEN_STORAGE_KEY, JSON.stringify(lastSeen));
-  } catch {
-    // Quota/serialization failures just lose the mirror, nothing else.
-  }
-};
 
 const initialSearchCtx = (): number => {
   const ctx = saved.searchCtx;
@@ -465,6 +428,23 @@ export const restoredActiveTab: boolean = linkedPr === null && savedActive !== n
 const initialSnapshot: PrSnapshot = initialPr
   ? snapshotForNewTab(prTabKey(initialPr))
   : freshSnapshot();
+
+/**
+ * Every restored tab's watermark, read straight off `lib/uiState.ts`'s
+ * already-fetched per-PR cache (`readPr`) — synchronous and available for
+ * every tab, not just the active one, exactly like the tab strip itself
+ * needs (see `UiState.lastSeen`'s doc). A tab with no persisted mark is
+ * simply absent here — "never seen", not a default entry.
+ */
+const initialLastSeen = (): Readonly<Record<string, LastSeenMark>> => {
+  const result: Record<string, LastSeenMark> = {};
+  for (const tab of initialTabs) {
+    const key = prTabKey(tab);
+    const mark = readPr(key).lastSeen;
+    if (mark) result[key] = mark;
+  }
+  return result;
+};
 
 export const useUi = create<UiState>(() => ({
   pr: initialPr,
@@ -559,23 +539,25 @@ export const showLanding = (): void => {
 };
 
 /**
- * Advances a tab's watermark: `seenAt` is always "now"; `updatedAt`/
- * `headOid` come from whatever activity snapshot the caller already has in
- * hand (the `useActivity` payload, almost always — see `PrTabs.tsx`'s
- * activation/poll effects and `refreshPr` in `actions.ts`). Called on tab
- * activation, on Refresh, and on a poll response while the tab is active
- * and past the focus grace (design §4.3) — never on scroll position and
- * never as a standalone "mark as seen" affordance.
+ * Advances a tab's watermark to exactly `mark` — the CALLER stamps `seenAt`
+ * (from the payload it actually displayed, never wall-clock "now"; see
+ * `PrTabs.tsx`'s `markSeenFromPayload` and `refreshPr` in `actions.ts`) and
+ * supplies `updatedAt`/`headOid` off whatever activity snapshot it has in
+ * hand. Called on tab activation, on Refresh, and on a poll response while
+ * the tab is active and past the focus grace (design §4.3) — never on
+ * scroll position and never as a standalone "mark as seen" affordance.
+ * Persists directly via `persistPr` (same pattern `setView`/`setFileSort`
+ * use for global fields) rather than through the generic per-tab
+ * subscription at the bottom of this file, which only ever watches the
+ * ACTIVE tab's flattened `PrSnapshot` — `lastSeen` is neither flattened nor
+ * active-tab-only. A malformed `key` (should never happen — every caller
+ * derives it from `prTabKey`) just skips the persist; the in-memory
+ * `lastSeen` map still updates either way.
  */
-export const markSeen = (key: string, mark: { updatedAt: string; headOid: string }): void => {
-  useUi.setState((state) => {
-    const lastSeen = {
-      ...state.lastSeen,
-      [key]: { seenAt: new Date().toISOString(), updatedAt: mark.updatedAt, headOid: mark.headOid },
-    };
-    persistLastSeen(lastSeen);
-    return { lastSeen };
-  });
+export const markSeen = (key: string, mark: LastSeenMark): void => {
+  useUi.setState((state) => ({ lastSeen: { ...state.lastSeen, [key]: mark } }));
+  const ref = parsePrRefKey(key);
+  if (ref) persistPr(ref, { lastSeen: mark });
 };
 
 /* ------------------------------------------------------------ panels */

@@ -163,6 +163,31 @@ describe("validated reads", () => {
   it("an unknown PR key reads as empty, not as an error", () => {
     expect(readPr("nobody/nothing#1")).toEqual({});
   });
+
+  it("a lastSeen mark round-trips whole, and drops entirely if any field is missing or the wrong type", async () => {
+    served = {
+      global: {},
+      prs: {
+        "octo/purr#7": {
+          lastSeen: {
+            seenAt: "2026-09-02T12:00:00Z",
+            updatedAt: "2026-09-02T11:00:00Z",
+            headOid: "abc123",
+          },
+        },
+        "octo/purr#8": { lastSeen: { seenAt: "t0" /* missing updatedAt/headOid */ } },
+        "octo/purr#9": { lastSeen: { seenAt: 123, updatedAt: "t1", headOid: "aaa" } }, // wrong type
+      },
+    };
+    await loadUiState();
+    expect(readPr("octo/purr#7").lastSeen).toEqual({
+      seenAt: "2026-09-02T12:00:00Z",
+      updatedAt: "2026-09-02T11:00:00Z",
+      headOid: "abc123",
+    });
+    expect(readPr("octo/purr#8").lastSeen).toBeUndefined();
+    expect(readPr("octo/purr#9").lastSeen).toBeUndefined();
+  });
 });
 
 describe("debounce and coalescing", () => {

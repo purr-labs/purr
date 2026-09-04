@@ -38,6 +38,7 @@
 
 import type { PrRefPayload, SearchMode, UiStatePayload } from "@purr/api-types";
 
+import type { LastSeenMark } from "./activity.ts";
 import { isFileSortMode, isSortDirection, type FileSortMode, type SortDirection } from "./files.ts";
 import { isViewMode, type ViewMode } from "./hash.ts";
 import { INBOX_FILTERS, type InboxFilter } from "./inbox.ts";
@@ -93,8 +94,8 @@ export interface GlobalUiState {
 /**
  * Per-PR persisted state, keyed by `prRefKey`. Extensible by design: a new key
  * is declared here and needs no server change (see the header). Work in flight
- * that will land here — `lastSeen` watermarks — should add its own key rather
- * than widening an existing one.
+ * that will land here should add its own key rather than widening an
+ * existing one (that is how `locations` and `lastSeen` arrived).
  */
 export interface PrUiState {
   /** 'head', a commit oid, or a range (lib/scope.ts). */
@@ -118,6 +119,12 @@ export interface PrUiState {
    * no longer has are pruned on adopt (`store.ts`'s `snapshotForNewTab`).
    */
   locations: Readonly<Record<string, ScopeLocation>>;
+  /** The tab indicator's watermark for this PR's tab (`store.ts`'s
+   * `markSeen`/`lastSeen`) — when it was last looked at, and what the
+   * activity feed showed at that moment. Per-PR because the tab strip needs
+   * every OPEN tab's mark simultaneously (an inactive tab's dot depends on
+   * it), not just the active one. */
+  lastSeen?: LastSeenMark;
 }
 
 /** Sanity bound on the restored tab strip — a relaunch shouldn't open 500 PRs. */
@@ -241,6 +248,18 @@ export const readGlobal = (): Partial<GlobalUiState> => {
 };
 
 /** The validated state for one PR, keyed by `prRefKey`. */
+/** All three fields are plain strings on a real `LastSeenMark`; an entry
+ * missing (or mistyping) any of them is simply absent — the tab's dot then
+ * reads as "never seen", not a thrown error. */
+const asLastSeenMark = (value: unknown): LastSeenMark | undefined => {
+  if (!isRecord(value)) return undefined;
+  const { seenAt, updatedAt, headOid } = value;
+  if (typeof seenAt !== "string" || typeof updatedAt !== "string" || typeof headOid !== "string") {
+    return undefined;
+  }
+  return { seenAt, updatedAt, headOid };
+};
+
 export const readPr = (key: string): Partial<PrUiState> => {
   const raw = cache.prs[key] ?? {};
   const out: Partial<PrUiState> = {};
@@ -253,6 +272,7 @@ export const readPr = (key: string): Partial<PrUiState> => {
   set(out, "layout", parseSavedLayout(raw.layout) ?? undefined);
   set(out, "conversationOpen", asBoolean(raw.conversationOpen));
   set(out, "locations", parseLocations(raw.locations));
+  set(out, "lastSeen", asLastSeenMark(raw.lastSeen));
   return out;
 };
 

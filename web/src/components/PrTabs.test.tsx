@@ -28,7 +28,7 @@ const renderTabs = (
   tabs: readonly PrRefPayload[],
   activity: Record<string, PrActivityPayload>,
   viewerLogin: string | null = null,
-): ReturnType<typeof render> => {
+) => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
@@ -38,7 +38,7 @@ const renderTabs = (
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
-  return render(<PrTabs />, { wrapper });
+  return { ...render(<PrTabs />, { wrapper }), client };
 };
 
 const dotOf = (tabLabel: string): Element | null => {
@@ -58,7 +58,11 @@ describe("PrTabs — tab indicator", () => {
   });
 
   it("shows a dot on an INACTIVE tab that has unseen events since it was last seen", () => {
-    markSeen("octo/widgets#3", { updatedAt: "2026-09-01T00:00:00Z", headOid: "aaa" });
+    markSeen("octo/widgets#3", {
+      seenAt: new Date().toISOString(),
+      updatedAt: "2026-09-01T00:00:00Z",
+      headOid: "aaa",
+    });
     // The mark above set seenAt to "now" (real time) — push a later event.
     const future = new Date(Date.now() + 60_000).toISOString();
     renderTabs(
@@ -87,7 +91,11 @@ describe("PrTabs — tab indicator", () => {
   });
 
   it("the tab's aria-label gains a '· N new' suffix while its dot is lit", () => {
-    markSeen("octo/widgets#3", { updatedAt: "2026-09-01T00:00:00Z", headOid: "aaa" });
+    markSeen("octo/widgets#3", {
+      seenAt: new Date().toISOString(),
+      updatedAt: "2026-09-01T00:00:00Z",
+      headOid: "aaa",
+    });
     const future = new Date(Date.now() + 60_000).toISOString();
     renderTabs([prA, prB], {
       "octo/purr#7": emptyPayload(),
@@ -103,7 +111,11 @@ describe("PrTabs — tab indicator", () => {
   it("clicking an inactive tab with unseen events clears its dot", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-09-02T12:00:00Z"));
-    markSeen("octo/widgets#3", { updatedAt: "2026-09-01T00:00:00Z", headOid: "aaa" });
+    markSeen("octo/widgets#3", {
+      seenAt: new Date().toISOString(),
+      updatedAt: "2026-09-01T00:00:00Z",
+      headOid: "aaa",
+    });
     // The event happened AFTER that old mark but BEFORE "now" (below, moved
     // forward before the click) — the dot should be lit going in, and clear
     // once activation re-marks it at the later time.
@@ -129,14 +141,18 @@ describe("PrTabs — tab indicator", () => {
     expect(dotOf("widgets#3")).toBeNull();
   });
 
-  it("an active tab's dot clears only after the focus grace elapses", () => {
+  it("an active tab's dot clears only after the focus grace elapses", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-09-02T12:00:00Z"));
     vi.spyOn(document, "hasFocus").mockReturnValue(false); // just regained focus
-    markSeen("octo/purr#7", { updatedAt: "2026-09-01T00:00:00Z", headOid: "aaa" });
+    markSeen("octo/purr#7", {
+      seenAt: new Date().toISOString(),
+      updatedAt: "2026-09-01T00:00:00Z",
+      headOid: "aaa",
+    });
     // Shortly after the old mark, well before the grace elapses below.
     const eventAt = "2026-09-02T12:00:01Z";
-    renderTabs([prA, prB], {
+    const { client } = renderTabs([prA, prB], {
       "octo/purr#7": emptyPayload({
         events: [{ type: "commits", at: eventAt, from: "aaa", to: "bbb" }],
         updatedAt: eventAt,
@@ -158,15 +174,41 @@ describe("PrTabs — tab indicator", () => {
     act(() => {
       vi.advanceTimersByTime(1);
     });
-    // Past the grace: the poll-driven advance effect marks the tab seen
-    // (its markSeen call uses the now-advanced fake clock, well after eventAt).
+    // Past the grace, but no FRESH poll has landed yet: the dot must stay lit
+    // — advancing the mark off the STALE cached payload's fetch time (which
+    // predates `eventAt`) would mark an event seen that was never actually
+    // (re-)displayed. This is finding 5's fix: `seenAt` is stamped from the
+    // payload's own fetch time, not wall-clock "now" at grace-elapse.
+    expect(dotOf("purr#7")).not.toBeNull();
+
+    // A genuinely fresh poll response now lands — settled and past
+    // `eventAt`: NOW the advance effect has real fresh data to mark seen,
+    // and the dot clears.
+    await act(async () => {
+      client.setQueryData(activityKey([prA, prB]), {
+        "octo/purr#7": emptyPayload({
+          events: [{ type: "commits", at: eventAt, from: "aaa", to: "ccc" }],
+          updatedAt: eventAt,
+          headOid: "ccc",
+        }),
+        "octo/widgets#3": emptyPayload(),
+      });
+      // Under fake timers, react-query's own change notification needs an
+      // actual timer tick to flush through React's effect scheduling.
+      vi.advanceTimersByTime(1);
+      await Promise.resolve();
+    });
     expect(dotOf("purr#7")).toBeNull();
   });
 
   it("the tooltip lists unseen events for an inactive tab", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-09-02T12:00:00Z"));
-    markSeen("octo/widgets#3", { updatedAt: "2026-09-01T00:00:00Z", headOid: "aaa" });
+    markSeen("octo/widgets#3", {
+      seenAt: new Date().toISOString(),
+      updatedAt: "2026-09-01T00:00:00Z",
+      headOid: "aaa",
+    });
     const eventAt = "2026-09-02T12:01:00Z";
     vi.setSystemTime(new Date("2026-09-02T12:02:00Z"));
     renderTabs([prA, prB], {

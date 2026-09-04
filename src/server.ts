@@ -987,6 +987,11 @@ const USER_PATH = /^\/api\/user\/([^/]+)$/;
 /** `/api/pr/:owner/:repo/:number/<tail>` — the PR-scoped route shape. */
 const PR_PATH = /^\/api\/pr\/([\w.-]+)\/([\w.-]+)\/(\d+)\/(.+)$/;
 
+/** The most distinct keys `GET /api/activity`'s `?prs=` will serve in one
+ * request — see the route's own doc for why a hand-edited (or buggy) query
+ * string shouldn't be trusted to self-limit. */
+export const MAX_ACTIVITY_KEYS = 64;
+
 /**
  * `PUT /api/ui-state/pr/:owner/:repo/:number` — durable UI state for one PR.
  * Matched on its own rather than through `PR_PATH`/`parsePrPath`, because
@@ -1168,6 +1173,13 @@ export const startServer = async ({
    * badge for a beat — it must never fail the mutation's own response.
    */
   const acknowledgeOwnUpdate = async (ref: PrRef): Promise<void> => {
+    // Serializes this refetch against the independent `setInterval` poll
+    // tick (see `Poller.beginOwnMutation`'s doc, and the race it closes in
+    // `pollOnce`): every mutation route calls this IMMEDIATELY after its own
+    // `gh` mutation succeeds, so the flag is up for the refetch below (the
+    // dominant width of the window — a whole extra `gh` round-trip) and
+    // paired in a `finally` so a failed refetch still releases it.
+    poller.beginOwnMutation(ref);
     try {
       const status = await github.pullRequestStatusFor(`${ref.owner}/${ref.repo}`, ref.number);
       // The same refetch already carries fresh checks/reviewer fields (see
@@ -1184,6 +1196,8 @@ export const startServer = async ({
       });
     } catch {
       // best-effort; see the comment above.
+    } finally {
+      poller.endOwnMutation(ref);
     }
   };
   /**
@@ -1852,14 +1866,22 @@ export const startServer = async ({
      * well-formed key the poller has simply never observed answers with the
      * same empty snapshot an untracked ref gets from `checks()`, not an
      * error: the tab's own session queries are what actually start tracking.
+     * Capped and deduplicated at `MAX_ACTIVITY_KEYS`: the tab strip is user-
+     * driven, but nothing stops a hand-edited `?prs=` (or a client bug) from
+     * repeating a key or asking for far more than any real tab strip would
+     * ever hold — the cap keeps one request bounded, and deduping means a
+     * repeated key costs one `poller.activity()` call, not N.
      */
     "GET /api/activity": (url): Record<string, PrActivityPayload> => {
       const raw = url.searchParams.get("prs");
       if (!raw) return {};
       const result: Record<string, PrActivityPayload> = {};
+      const seen = new Set<string>();
       for (const rawKey of raw.split(",")) {
         const key = rawKey.trim();
-        if (!key) continue;
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        if (seen.size > MAX_ACTIVITY_KEYS) break;
         const ref = parsePrRef(key);
         if (!ref) throw new BadRequest(`invalid PR key: ${key}`);
         result[key] = poller.activity(ref);

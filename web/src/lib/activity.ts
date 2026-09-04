@@ -187,3 +187,70 @@ export const tabTooltip = (
   const shown = events.slice(0, MAX_TOOLTIP_EVENTS);
   return { lines: shown.map((event) => eventLine(event, now)), more: events.length - shown.length };
 };
+
+/** The tab indicator's WHOLE derived state — dot color, tooltip content, and
+ * the unseen count the aria-label suffix reads — from ONE decision, so the
+ * dot and its tooltip can never disagree (see `tabActivity`'s own doc). */
+export interface TabActivity {
+  showDot: boolean;
+  /** Null iff `showDot` is false — never a lit dot with no color. */
+  kind: DotKind | null;
+  tooltipLines: string[];
+  tooltipMore: number;
+  /** How many LOGGED events are unseen — what the "· N new" aria-label
+   * suffix counts; 0 in the fallback case (below), where there's nothing to
+   * count but the dot is still honestly lit. */
+  unseenCount: number;
+}
+
+const NO_ACTIVITY: TabActivity = {
+  showDot: false,
+  kind: null,
+  tooltipLines: [],
+  tooltipMore: 0,
+  unseenCount: 0,
+};
+
+/**
+ * The tab indicator's dot color and its tooltip, derived from the SAME
+ * unseen-events decision — `dotKind` used to fall back to the whole ring
+ * when `unseenEvents` came back empty (the `updatedAt`/`headOid` fallback in
+ * `hasUnseenActivity`, e.g. after a server restart wiped the ring), while
+ * the tooltip kept calling `unseenEvents` fresh and got nothing: a lit,
+ * colored dot with an EMPTY tooltip. Here both branches share one
+ * `unseen`/`showDot` computation: real unseen events color the dot AND fill
+ * the tooltip; the fallback (showDot true, no logged events to show) still
+ * lights the dot — generically, as `activity` — with an honest tooltip line
+ * rather than a blank popover or a borrowed color/list that doesn't match.
+ */
+export const tabActivity = (
+  payload: PrActivityPayload | undefined,
+  mark: LastSeenMark | undefined,
+  viewerLogin: string | null = null,
+  now: number = Date.now(),
+): TabActivity => {
+  if (!payload) return NO_ACTIVITY;
+  const unseen = unseenEvents(payload, mark);
+  if (!hasUnseenActivity(payload, mark)) return NO_ACTIVITY;
+  if (unseen.length > 0) {
+    const shown = unseen.slice(0, MAX_TOOLTIP_EVENTS);
+    return {
+      showDot: true,
+      kind: dotKind(unseen, viewerLogin) ?? "activity",
+      tooltipLines: shown.map((event) => eventLine(event, now)),
+      tooltipMore: unseen.length - shown.length,
+      unseenCount: unseen.length,
+    };
+  }
+  // The fallback path: `updatedAt`/`headOid` drifted past the mark (a
+  // restarted server, or a ring evicted/expired past the 24h TTL) but the
+  // event ring itself has nothing left to show for it. Still honest: light
+  // the dot, but don't invent events or borrow the whole ring's color.
+  return {
+    showDot: true,
+    kind: "activity",
+    tooltipLines: ["updated since you last looked"],
+    tooltipMore: 0,
+    unseenCount: 0,
+  };
+};

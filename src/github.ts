@@ -260,14 +260,52 @@ const PR_FIELDS = [
 const PR_STATUS_FIELDS =
   "headRefOid,updatedAt,statusCheckRollup,reviewRequests,latestReviews,state,isDraft,assignees";
 
+/**
+ * Every array-shaped field a `gh pr view` JSON blob is expected to carry —
+ * `gh` normally always includes them (even empty), but a `--json` field list
+ * that omits one, an older/differently-configured `gh`, or (in tests) a
+ * fixture built before a field existed all produce the SAME shape: the key
+ * is simply absent from the parsed JSON, not `[]`. Every consumer downstream
+ * (checks.ts's `computeChecksRollup`/`computeReviewers`, server.ts's
+ * assignees mapping) maps/flatMaps/iterates one of these unguarded, so a
+ * missing one used to throw all the way out to a 500 (verified live: a
+ * fixture missing `assignees` alone). Normalized ONCE, right here — the one
+ * place raw `gh` JSON becomes `PullRequest`/`PullRequestStatus` — rather than
+ * scattered `?? []` guards at every call site downstream.
+ */
+/** `value` if it's already an array, else `[]` — the one guard every field below applies. */
+const orEmptyArray = <T>(value: T[] | undefined): T[] => (Array.isArray(value) ? value : []);
+
+const normalizePullRequest = (raw: PullRequest): PullRequest => ({
+  ...raw,
+  commits: orEmptyArray(raw.commits),
+  files: orEmptyArray(raw.files),
+  statusCheckRollup: orEmptyArray(raw.statusCheckRollup),
+  reviewRequests: orEmptyArray(raw.reviewRequests),
+  latestReviews: orEmptyArray(raw.latestReviews),
+  assignees: orEmptyArray(raw.assignees),
+});
+
+const normalizePullRequestStatus = (raw: PullRequestStatus): PullRequestStatus => ({
+  ...raw,
+  statusCheckRollup: orEmptyArray(raw.statusCheckRollup),
+  reviewRequests: orEmptyArray(raw.reviewRequests),
+  latestReviews: orEmptyArray(raw.latestReviews),
+  assignees: orEmptyArray(raw.assignees),
+});
+
 export const pullRequest = (target?: string): PullRequest =>
-  target
-    ? ghJson<PullRequest>("pr", "view", target, "--json", PR_FIELDS)
-    : ghJson<PullRequest>("pr", "view", "--json", PR_FIELDS);
+  normalizePullRequest(
+    target
+      ? ghJson<PullRequest>("pr", "view", target, "--json", PR_FIELDS)
+      : ghJson<PullRequest>("pr", "view", "--json", PR_FIELDS),
+  );
 
 /** A PR by explicit repo and number — works from any cwd, unlike `pullRequest`. */
 export const pullRequestFor = (repo: string, number: number): PullRequest =>
-  ghJson<PullRequest>("pr", "view", String(number), "--repo", repo, "--json", PR_FIELDS);
+  normalizePullRequest(
+    ghJson<PullRequest>("pr", "view", String(number), "--repo", repo, "--json", PR_FIELDS),
+  );
 
 /**
  * The refresh-indicator poller's `gh` call: the two fields it compares
@@ -276,15 +314,20 @@ export const pullRequestFor = (repo: string, number: number): PullRequest =>
  * never needs a second loop (see `PullRequestStatus`). Async so a slow/
  * offline `gh` never blocks the request path that schedules it.
  */
-export const pullRequestStatusFor = (repo: string, number: number): Promise<PullRequestStatus> =>
-  ghJsonAsync<PullRequestStatus>(
-    "pr",
-    "view",
-    String(number),
-    "--repo",
-    repo,
-    "--json",
-    PR_STATUS_FIELDS,
+export const pullRequestStatusFor = async (
+  repo: string,
+  number: number,
+): Promise<PullRequestStatus> =>
+  normalizePullRequestStatus(
+    await ghJsonAsync<PullRequestStatus>(
+      "pr",
+      "view",
+      String(number),
+      "--repo",
+      repo,
+      "--json",
+      PR_STATUS_FIELDS,
+    ),
   );
 
 /**

@@ -845,3 +845,172 @@ void test("a failed poll never appends an event", async (t) => {
   assert.deepEqual(poller.activity(REF).events, []);
   poller.stop();
 });
+
+/* ------------------------------------------------- re-approval at a new head */
+
+void test("diffStatus: a re-approval at a new head after a force-push fires a review event even though state never changed", () => {
+  const prev: PrStatus = {
+    ...BASE,
+    reviewers: [{ login: "alice", state: "APPROVED", reviewedCommitOid: "aaa", stale: true }],
+  };
+  const next: PrStatus = {
+    ...BASE,
+    reviewers: [{ login: "alice", state: "APPROVED", reviewedCommitOid: "bbb", stale: false }],
+  };
+  assert.deepEqual(diffStatus(prev, next, AT), [
+    { type: "review", at: AT, login: "alice", state: "APPROVED" },
+  ]);
+});
+
+void test("diffStatus: staleness flipping ALONE (same reviewedCommitOid) never fires a review event on its own", () => {
+  // `stale` is a pure function of `reviewedCommitOid` vs. the CURRENT head; it
+  // can only flip independently of `reviewedCommitOid` when the head itself
+  // moves, which the `commits` event already reports — a `review` event here
+  // would duplicate that, not describe an actual new review action.
+  const prev: PrStatus = {
+    ...BASE,
+    headOid: "aaa",
+    reviewers: [{ login: "alice", state: "APPROVED", reviewedCommitOid: "aaa", stale: false }],
+  };
+  const next: PrStatus = {
+    ...BASE,
+    headOid: "bbb",
+    reviewers: [{ login: "alice", state: "APPROVED", reviewedCommitOid: "aaa", stale: true }],
+  };
+  assert.deepEqual(diffStatus(prev, next, AT), [
+    { type: "commits", at: AT, from: "aaa", to: "bbb" },
+  ]);
+});
+
+/* -------------------------------------------- TTL prune on read, not just write */
+
+void test("activity() prunes events past the 24h TTL on READ too, not just on append", async (t) => {
+  enableTimers(t);
+  const { fetchStatus, push } = queuedFetch();
+  const poller = createPoller({ fetchStatus, intervalMs: 1000, idleMs: 2000, log: () => {} });
+  poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
+
+  push({ headOid: "bbb", updatedAt: "t1" });
+  t.mock.timers.tick(1000);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(poller.activity(REF).events.length, 1, "the push was logged");
+
+  // Go idle (no further track/touch/activity call) and let just past 24h
+  // pass — idleMs is small, so every later tick is a cheap no-op; nothing
+  // ever appends again, so only a READ of activity() can be what notices
+  // the TTL (exactly 24h is still within it, per pruneEvents' own `<=`).
+  t.mock.timers.tick(24 * 60 * 60 * 1000 + 1000);
+  await Promise.resolve();
+
+  assert.deepEqual(
+    poller.activity(REF).events,
+    [],
+    "activity() must prune the now-24h-old event on read, even with nothing new appended",
+  );
+  poller.stop();
+});
+
+/* --------------------------------------- own-mutation vs. independent poll tick */
+
+void test("a scheduled poll tick during an own-mutation window is folded into a silent reseed, never diffed", async (t) => {
+  enableTimers(t);
+  const { fetchStatus, push } = queuedFetch();
+  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  poller.track(REF, { headOid: "aaa", updatedAt: "t0", reviewers: [] });
+
+  // The user submits a review; server.ts's acknowledgeOwnUpdate wraps exactly
+  // this window around its own refetch.
+  poller.beginOwnMutation(REF);
+
+  // A scheduled tick fires DURING that window and happens to observe the
+  // exact review the user just submitted — indistinguishable, from gh's
+  // response alone, from independent upstream activity.
+  push({
+    headOid: "aaa",
+    updatedAt: "t1",
+    reviewers: [{ login: "alice", state: "APPROVED", reviewedCommitOid: "aaa", stale: false }],
+  });
+  t.mock.timers.tick(1000);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  // No event: this tick's observation was folded into `latest` as a silent
+  // reseed, not diffed — and `latest` itself IS updated (a real fetch still
+  // happened; only the diff/append step was skipped).
+  assert.deepEqual(poller.activity(REF).events, []);
+  assert.equal(poller.activity(REF).updatedAt, "t1", "latest still reflects what THIS tick saw");
+
+  // acknowledgeOwnUpdate itself now runs (its own refetch resolved with the
+  // same picture) and the window ends.
+  poller.acknowledgeOwnUpdate(REF, "t1", {
+    reviewers: [{ login: "alice", state: "APPROVED", reviewedCommitOid: "aaa", stale: false }],
+  });
+  poller.endOwnMutation(REF);
+  assert.deepEqual(
+    poller.activity(REF).events,
+    [],
+    "still nothing logged for the user's own review",
+  );
+
+  // A LATER, genuinely independent poll tick (mutation window closed) DOES
+  // diff normally.
+  push({
+    headOid: "aaa",
+    updatedAt: "t2",
+    reviewers: [
+      { login: "alice", state: "APPROVED", reviewedCommitOid: "aaa", stale: false },
+      { login: "bob", state: "CHANGES_REQUESTED", reviewedCommitOid: "aaa", stale: false },
+    ],
+  });
+  t.mock.timers.tick(1000);
+  await Promise.resolve();
+  await Promise.resolve();
+  const events = poller.activity(REF).events;
+  assert.equal(events.length, 1);
+  assert.deepEqual(events[0], {
+    type: "review",
+    at: events[0]!.at,
+    login: "bob",
+    state: "CHANGES_REQUESTED",
+  });
+  poller.stop();
+});
+
+void test("beginOwnMutation/endOwnMutation are counters: two overlapping mutations both must end before diffing resumes", async (t) => {
+  enableTimers(t);
+  const { fetchStatus, push } = queuedFetch();
+  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
+
+  poller.beginOwnMutation(REF);
+  poller.beginOwnMutation(REF);
+  poller.endOwnMutation(REF); // one of the two mutations finishes...
+
+  // ...but the other is still in flight — a concurrent tick must still be
+  // silently reseeded, not diffed.
+  push({ headOid: "bbb", updatedAt: "t1" });
+  t.mock.timers.tick(1000);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(poller.activity(REF).events, []);
+
+  poller.endOwnMutation(REF); // now both have ended
+
+  push({ headOid: "ccc", updatedAt: "t2" });
+  t.mock.timers.tick(1000);
+  await Promise.resolve();
+  await Promise.resolve();
+  const events = poller.activity(REF).events;
+  assert.equal(events.length, 1);
+  assert.equal(events[0]!.type, "commits");
+  poller.stop();
+});
+
+void test("beginOwnMutation/endOwnMutation are no-ops for an untracked ref", () => {
+  const { fetchStatus } = queuedFetch();
+  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  assert.doesNotThrow(() => poller.beginOwnMutation(REF));
+  assert.doesNotThrow(() => poller.endOwnMutation(REF));
+  poller.stop();
+});

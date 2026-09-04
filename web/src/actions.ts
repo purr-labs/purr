@@ -2095,7 +2095,16 @@ const refreshPr = async (pr: PrRefPayload): Promise<void> => {
       `/api/activity?prs=${encodeURIComponent(key)}`,
     );
     const entry = activity[key];
-    if (entry) markSeen(key, { updatedAt: entry.updatedAt, headOid: entry.headOid });
+    // Wall-clock "now" is correct here (unlike PrTabs.tsx's cached-query
+    // case): `entry` was JUST fetched by the dedicated call above, so there
+    // is no staleness gap between what's shown and `seenAt`.
+    if (entry) {
+      markSeen(key, {
+        seenAt: new Date().toISOString(),
+        updatedAt: entry.updatedAt,
+        headOid: entry.headOid,
+      });
+    }
   } catch {
     // best-effort; see above.
   }

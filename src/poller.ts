@@ -69,7 +69,15 @@ const SUBMITTED_REVIEW_STATES: ReadonlySet<ReviewerState> = new Set([
  *   two are indistinguishable from this data alone; both read as one event).
  * - `review`: a login's state moved TO one of `SUBMITTED_REVIEW_STATES` from
  *   something else (absent, `REQUESTED`, or a different submitted state —
- *   e.g. a re-review changing COMMENTED to APPROVED counts).
+ *   e.g. a re-review changing COMMENTED to APPROVED counts), OR the state
+ *   stayed the same submitted state but `reviewedCommitOid` moved — a
+ *   re-approval at a NEW head after a force-push (approve at A, force-push
+ *   makes it `stale`, re-approve at B — `state` never stops being APPROVED,
+ *   but `reviewedCommitOid` A→B is unmistakably a fresh review action, and
+ *   `stale` flipping back to false is exactly its effect, never an
+ *   independent signal on its own — see `stale`'s own doc in
+ *   `computeReviewers`, which only ever changes as a function of headOid and
+ *   `reviewedCommitOid`.
  * - `review_requested`: a login's state moved TO `REQUESTED` from something
  *   else (absent, or a prior submitted state re-asked).
  * - `checks`: the rollup's overall state flipped (missing reads as `none`,
@@ -94,7 +102,11 @@ export const diffStatus = (prev: PrStatus, next: PrStatus, at: string): PrActivi
   for (const reviewer of next.reviewers ?? []) {
     const before = prevByLogin.get(reviewer.login);
     if (SUBMITTED_REVIEW_STATES.has(reviewer.state)) {
-      if (!before || before.state !== reviewer.state) {
+      const isNewReview =
+        !before ||
+        before.state !== reviewer.state ||
+        before.reviewedCommitOid !== reviewer.reviewedCommitOid;
+      if (isNewReview) {
         events.push({ type: "review", at, login: reviewer.login, state: reviewer.state });
       }
     } else if (reviewer.state === "REQUESTED" && (!before || before.state !== "REQUESTED")) {
@@ -185,6 +197,21 @@ export interface Poller {
    */
   touch: (ref: PrRef, baseline: PrStatus) => void;
   /**
+   * Marks a purr-caused mutation as in flight for `ref`: from just before
+   * the mutating `gh` call that changes the PR on GitHub, through
+   * `acknowledgeOwnUpdate` reconciling the result. While at least one is in
+   * flight, a scheduled poll tick that resolves in that window folds its
+   * observation into `latest` as a silent reseed instead of diffing it —
+   * see `pollOnce`'s own doc for the race this closes. A counter (paired
+   * `endOwnMutation` calls), so two overlapping mutations on the same PR
+   * don't let the first one finishing re-arm diffing while the second is
+   * still in flight. A no-op for an untracked ref — nothing to protect yet.
+   */
+  beginOwnMutation: (ref: PrRef) => void;
+  /** Ends one `beginOwnMutation` — always pair them (a `finally`), even when
+   * the mutation itself failed: the window it protects closes either way. */
+  endOwnMutation: (ref: PrRef) => void;
+  /**
    * Called after one of purr's own mutations that bumps the PR's
    * `updatedAt` without moving `headRefOid` (a published reply, resolve/
    * unresolve, a conversation comment, a submitted review). Advances BOTH
@@ -266,6 +293,21 @@ interface TrackedPr {
    * log alongside the drift badge is the same acknowledgment, not a second one.
    */
   events: PrActivityEvent[];
+  /**
+   * A counter of purr's OWN mutations currently in flight for this PR (a
+   * reply, resolve, submit, assignee change, … — see `beginOwnMutation`'s
+   * doc). While positive, a scheduled `pollOnce` tick that resolves DURING
+   * the window between the mutation landing on GitHub and
+   * `acknowledgeOwnUpdate` reconciling it is silently folded into `latest`
+   * as a reseed rather than diffed — otherwise that independent tick can
+   * observe the user's own `updatedAt` bump (or the reviewer-state change a
+   * submitted review just made) FIRST and log it as upstream drift, which
+   * then toasts the user for their own action (only `activity` events are
+   * excluded from the active-PR toast). A counter, not a boolean: two
+   * concurrent mutations on the same PR must not let the first one's
+   * `endOwnMutation` re-arm diffing while the second is still in flight.
+   */
+  mutating: number;
 }
 
 export const createPoller = (deps: PollerDeps): Poller => {
@@ -289,9 +331,21 @@ export const createPoller = (deps: PollerDeps): Poller => {
     if (Date.now() - state.lastAccess >= idleMs) return; // idle: no `gh` call
     try {
       const previous = state.latest;
-      state.latest = await deps.fetchStatus(ref);
+      const fetched = await deps.fetchStatus(ref);
       state.latestAt = Date.now();
       state.errored = false;
+      if (state.mutating > 0) {
+        // One of purr's OWN mutations is in flight for this PR (see
+        // `beginOwnMutation`'s doc) — this tick's observation folds straight
+        // into `latest`, exactly like a fresh `track()` baseline: a reseed,
+        // never diffed. Otherwise this independent tick could see the user's
+        // own `updatedAt`/reviewer-state change FIRST (a race against
+        // `acknowledgeOwnUpdate`'s own fetch) and log it as upstream drift —
+        // toasting the user for their own action.
+        state.latest = fetched;
+        return;
+      }
+      state.latest = fetched;
       const at = new Date(state.latestAt).toISOString();
       const events = diffStatus(previous, state.latest, at);
       if (events.length > 0) {
@@ -327,6 +381,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
       timer,
       errored: false,
       events: [],
+      mutating: 0,
     });
   };
 
@@ -353,6 +408,16 @@ export const createPoller = (deps: PollerDeps): Poller => {
         return;
       }
       seed(ref, key, baseline, undefined);
+    },
+
+    beginOwnMutation: (ref) => {
+      const state = tracked.get(refKey(ref));
+      if (state) state.mutating += 1;
+    },
+
+    endOwnMutation: (ref) => {
+      const state = tracked.get(refKey(ref));
+      if (state && state.mutating > 0) state.mutating -= 1;
     },
 
     acknowledgeOwnUpdate: (ref, updatedAt, extra) => {
@@ -421,6 +486,14 @@ export const createPoller = (deps: PollerDeps): Poller => {
         return { updatedAt: "", headOid: "", checksOverall: "none", events: [] };
       }
       state.lastAccess = Date.now();
+      // The 24h TTL is only ever APPLIED on a successful poll's append
+      // (`pollOnce`, below) — an idle-but-still-tracked PR (hot enough not to
+      // be evicted, quiet enough that nothing new ever arrives to trigger
+      // that prune) would otherwise keep events past their TTL indefinitely.
+      // Re-pruning here, on every read, closes that gap without needing a
+      // timer of its own; written back so the cost is paid once per stale
+      // read, not every read after.
+      state.events = pruneEvents(state.events, Date.now());
       return {
         updatedAt: state.latest.updatedAt,
         headOid: state.latest.headOid,

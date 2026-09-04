@@ -14,14 +14,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 import type { PrRefPayload } from "@purr/api-types";
 
 import { openPr } from "../actions.ts";
-import {
-  dotKind,
-  eventLine,
-  hasUnseenActivity,
-  tabTooltip,
-  unseenEvents,
-  type DotKind,
-} from "../lib/activity.ts";
+import { eventLine, tabActivity, type DotKind } from "../lib/activity.ts";
 import { samePrRef } from "../lib/hash.ts";
 import { useFocusGrace } from "../lib/useFocusGrace.ts";
 import { useActivity, useSession } from "../queries.ts";
@@ -71,10 +64,37 @@ export const PrTabs = (): ReactNode => {
   const tabs = useUi((state) => state.tabs);
   const pr = useUi((state) => state.pr);
   const lastSeen = useUi((state) => state.lastSeen);
-  const activity = useActivity(tabs).data;
+  const activityQuery = useActivity(tabs);
+  const activity = activityQuery.data;
+  // The fetch time of the CURRENTLY DISPLAYED `activity` (react-query's own
+  // bookkeeping) — ms epoch, 0 until the first successful fetch lands.
+  const activityFetchedAt = activityQuery.dataUpdatedAt;
   const session = useSession().data;
   const settled = useFocusGrace(FOCUS_GRACE_MS);
   const activeKey = pr ? prTabKey(pr) : null;
+
+  /**
+   * Advances a tab's watermark with `seenAt` stamped from the payload the
+   * client actually DISPLAYED (its fetch time), never wall-clock "now":
+   * `activity` can be up to 30s stale (`useActivity`'s poll interval), so
+   * stamping at click/poll-observation time would mark events that landed
+   * between the last successful fetch and this moment as seen even though
+   * they were never rendered — then the fallback (`hasUnseenActivity`'s
+   * updatedAt/headOid check) re-lights the dot for them anyway, but now with
+   * no tooltip content, since they're not "unseen" by the `seenAt` compare.
+   * Stamping from the fetch time instead means `seenAt` can never be newer
+   * than what was actually on screen.
+   */
+  const markSeenFromPayload = (
+    key: string,
+    payload: { updatedAt: string; headOid: string },
+  ): void => {
+    markSeen(key, {
+      seenAt: new Date(activityFetchedAt).toISOString(),
+      updatedAt: payload.updatedAt,
+      headOid: payload.headOid,
+    });
+  };
 
   // Tab activation (click, ⌘K open, hash route all funnel through
   // `openTab`, which is what actually moves `pr`) advances the newly-active
@@ -85,7 +105,7 @@ export const PrTabs = (): ReactNode => {
   useEffect(() => {
     if (!activeKey) return;
     const payload = activity?.[activeKey];
-    if (payload) markSeen(activeKey, { updatedAt: payload.updatedAt, headOid: payload.headOid });
+    if (payload) markSeenFromPayload(activeKey, payload);
   }, [activeKey]);
 
   // While the active tab is focused past the grace, every fresh activity
@@ -94,29 +114,39 @@ export const PrTabs = (): ReactNode => {
   useEffect(() => {
     if (!activeKey || !activity || !settled) return;
     const payload = activity[activeKey];
-    if (payload) markSeen(activeKey, { updatedAt: payload.updatedAt, headOid: payload.headOid });
-  }, [activeKey, activity, settled]);
+    if (payload) markSeenFromPayload(activeKey, payload);
+    // `activityFetchedAt` is its own dependency, not just `activity`: a poll
+    // response that happens to be structurally identical to the last one
+    // (react-query's structural sharing then keeps the SAME `data`
+    // reference) still bumps `dataUpdatedAt` — and that's a real poll this
+    // effect must still advance the mark for, even though `activity` itself
+    // didn't change identity.
+  }, [activeKey, activity, settled, activityFetchedAt]);
 
   // Typed events on the ACTIVE PR additionally toast once each — a dot on
   // the tab you're already looking at is easy to miss (extends the
   // `notifiedDrift` idea in Header.tsx: dedupe by an id derived from the
-  // event, never repeat). The FIRST payload seen for a given key only seeds
-  // the cursor — it must never dump that PR's whole history as toasts.
+  // event, never repeat). The cursor is seeded with THIS payload's newest
+  // event `at` — or, when the ring is empty (a fresh reseed after Refresh,
+  // or a just-opened tab), the fetch time itself — rather than left
+  // unseeded: leaving it unseeded until the ring holds something meant the
+  // very FIRST toast-worthy event after an empty ring hit this same
+  // "seed, don't toast" branch again and was silently swallowed.
   const toastCursor = useRef<Map<string, string>>(new Map());
   useEffect(() => {
     if (!activeKey || !activity) return;
     const payload = activity[activeKey];
     if (!payload) return;
     const cursor = toastCursor.current.get(activeKey);
-    const newest = payload.events[0]?.at;
+    const newest = payload.events[0]?.at ?? new Date(activityFetchedAt).toISOString();
     if (cursor === undefined) {
-      if (newest) toastCursor.current.set(activeKey, newest);
+      toastCursor.current.set(activeKey, newest);
       return;
     }
     const fresh = payload.events.filter((event) => event.at > cursor && event.type !== "activity");
     for (const event of fresh.toReversed()) toast(eventLine(event));
-    if (newest) toastCursor.current.set(activeKey, newest);
-  }, [activeKey, activity]);
+    toastCursor.current.set(activeKey, newest);
+  }, [activeKey, activity, activityFetchedAt]);
 
   if (tabs.length === 0) return null;
   return (
@@ -127,30 +157,25 @@ export const PrTabs = (): ReactNode => {
         const mark = lastSeen[key];
         const active = samePrRef(tab, pr);
         const viewerLogin = active ? (session?.viewerLogin ?? null) : null;
-        const unseen = payload ? unseenEvents(payload, mark) : [];
-        const showDot = payload ? hasUnseenActivity(payload, mark) : false;
-        // Prefer the strictly-unseen events for the dot's color; a
-        // fallback-triggered dot (a restarted server whose ring is empty, or
-        // whose unseen slice is otherwise empty despite the drift check
-        // firing) still needs SOME color, so it degrades to the whole
-        // ring, and finally to the generic "activity" bucket if even that
-        // is empty — never a lit dot with no color at all.
-        const kind =
-          showDot && payload
-            ? (dotKind(unseen.length > 0 ? unseen : payload.events, viewerLogin) ?? "activity")
-            : null;
-        const { lines, more } = payload ? tabTooltip(payload, mark) : { lines: [], more: 0 };
+        // ONE decision drives the dot's color AND its tooltip — see
+        // `tabActivity`'s own doc for the "dot lit, tooltip empty"
+        // inconsistency this replaces.
+        const { showDot, kind, tooltipLines, tooltipMore, unseenCount } = tabActivity(
+          payload,
+          mark,
+          viewerLogin,
+        );
         const ariaLabel = !showDot
           ? title(tab)
-          : unseen.length > 0
-            ? `${title(tab)} · ${unseen.length} new`
+          : unseenCount > 0
+            ? `${title(tab)} · ${unseenCount} new`
             : `${title(tab)} · new`;
         return (
           <Tooltip
             key={key}
             content={
-              lines.length > 0 ? (
-                <TabTooltipContent tab={tab} lines={lines} more={more} />
+              tooltipLines.length > 0 ? (
+                <TabTooltipContent tab={tab} lines={tooltipLines} more={tooltipMore} />
               ) : (
                 title(tab)
               )

@@ -189,3 +189,108 @@ void test("GET /api/activity rejects a cross-origin request", async (t) => {
     assert.equal(activity.status, 403);
   });
 });
+
+void test("GET /api/activity handles 50 distinct (never-tracked) keys in one request", async (t) => {
+  await withServer(t, async (base) => {
+    const keys = Array.from({ length: 50 }, (_, i) => `octo/smoke#${i + 100}`);
+    const activity = await fetch(`${base}/api/activity?prs=${encodeURIComponent(keys.join(","))}`);
+    assert.equal(activity.status, 200);
+    const body = await json<Record<string, PrActivityPayload>>(activity);
+    assert.equal(Object.keys(body).length, 50);
+    for (const key of keys) {
+      assert.deepEqual(body[key], {
+        updatedAt: "",
+        headOid: "",
+        checksOverall: "none",
+        events: [],
+      });
+    }
+  });
+});
+
+void test("GET /api/activity caps at 64 distinct keys, silently dropping the rest", async (t) => {
+  await withServer(t, async (base) => {
+    const keys = Array.from({ length: 70 }, (_, i) => `octo/smoke#${i + 200}`);
+    const activity = await fetch(`${base}/api/activity?prs=${encodeURIComponent(keys.join(","))}`);
+    assert.equal(activity.status, 200);
+    const body = await json<Record<string, PrActivityPayload>>(activity);
+    assert.equal(Object.keys(body).length, 64, "70 requested keys, capped to 64");
+  });
+});
+
+void test("GET /api/activity dedupes a repeated key — one entry, and it counts once toward the cap", async (t) => {
+  await withServer(t, async (base, gh, headOids) => {
+    const queueNext = makeQueueNext(gh);
+    queueNext(prJson(1, headOids[1]!, "2026-01-01T00:00:00Z"));
+    assert.equal((await fetch(`${base}/api/pr/octo/smoke/1/session`)).status, 200);
+
+    const repeated = Array.from({ length: 5 }, () => "octo/smoke#1").join(",");
+    const activity = await fetch(`${base}/api/activity?prs=${encodeURIComponent(repeated)}`);
+    assert.equal(activity.status, 200);
+    const body = await json<Record<string, PrActivityPayload>>(activity);
+    assert.deepEqual(Object.keys(body), ["octo/smoke#1"]);
+  });
+});
+
+void test("GET /api/activity's touch reaches the SAME live poller a scheduled tick uses, end-to-end through HTTP", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "purr-activity-hot-"));
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  const previousInterval = process.env.PURR_POLL_INTERVAL_MS;
+  process.env.PURR_STATE_DIR = stateDir;
+  // Fast enough for a short REAL sleep to observe several ticks — this test
+  // uses real timers throughout (mixing node:test's fake timers with a live
+  // HTTP server proved unreliable: the server's own background timers can
+  // outlive the mock and hang the process). The precise 5-minute idle
+  // boundary itself is already covered deterministically at the poller unit
+  // level (poller.test.ts's "activity() for an already-tracked ref keeps it
+  // hot"); this test's job is narrower and HTTP-specific: prove the ROUTE
+  // actually reaches the SAME live poller a scheduled tick uses, and that
+  // GET /api/activity alone (no other PR-scoped route ever touches this PR
+  // again) doesn't disconnect it from that ticking.
+  process.env.PURR_POLL_INTERVAL_MS = "80";
+  resetConnectivity();
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previousStateDir;
+    process.env.PURR_POLL_INTERVAL_MS = previousInterval;
+    resetConnectivity();
+  });
+  const { cloneDir, headOids } = makeScratchRepo(root);
+  writeFileSync(
+    join(stateDir, "octo__smoke__1.json"),
+    JSON.stringify({ approved: {}, collapsed: [], labels: [], repoPath: cloneDir }),
+  );
+
+  const gh = installFakeGh(t);
+  const queueNext = makeQueueNext(gh);
+  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`;
+
+  queueNext(prJson(1, headOids[1]!, "2026-01-01T00:00:00Z"));
+  assert.equal((await fetch(`${base}/api/pr/octo/smoke/1/session`)).status, 200);
+
+  // A run of canned responses all reporting a NEW head, so a landed tick is
+  // individually observable via GET /api/activity's own headOid.
+  const NEW_HEAD = "f".repeat(40);
+  gh.respond(...Array.from({ length: 30 }, () => prJson(1, NEW_HEAD, "2026-01-01T00:05:00Z")));
+
+  let sawNewHead = false;
+  for (let i = 0; i < 25 && !sawNewHead; i++) {
+    const activity = await fetch(`${base}/api/activity?prs=${encodeURIComponent("octo/smoke#1")}`);
+    assert.equal(activity.status, 200);
+    const body = await json<Record<string, PrActivityPayload>>(activity);
+    if (body["octo/smoke#1"]?.headOid === NEW_HEAD) {
+      sawNewHead = true;
+    } else {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+  }
+  assert.ok(
+    sawNewHead,
+    "a scheduled poll tick landed a new head while GET /api/activity was the only thing ever touching this PR — the route's touch keeps the SAME live poller ticking, end to end",
+  );
+});
