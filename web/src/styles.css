@@ -3758,15 +3758,6 @@ tr.label-flash td {
   margin: 15vh auto 0;
   padding: 0 24px;
 }
-.landing-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-}
-.landing h1 {
-  margin: 0 0 4px;
-}
 
 /* ---------------------------------------------------------- PR selector */
 
@@ -4538,18 +4529,41 @@ tr.label-flash td {
 .landing-browse {
   max-width: none;
   width: min(1400px, calc(100vw - 64px));
-}
-
-.landing-subtitle {
-  color: var(--text-muted);
-  margin: 0 0 4px;
+  /* The 15vh `.landing` default was right for a single centered search box;
+     the dashboard wants to start near the top like every other view. */
+  margin-top: 24px;
 }
 
 .pr-browser {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  margin-top: 12px;
+}
+
+/* The toolbar row: the one scope chip + involvement filters on the left,
+   the finder/settings/refresh icon buttons on the right — same
+   two-wrapping-groups shape as `.topbar-row2`, so a narrow window reflows
+   one side without disturbing the other. */
+.pr-browser-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+}
+.pr-browser-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pr-browser-toolbar-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 
 .pr-browser-searchbar {

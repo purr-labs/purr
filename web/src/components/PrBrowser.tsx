@@ -60,6 +60,9 @@ import type {
 
 import { openPr, openPrBackground } from "../actions.ts";
 import { api } from "../api.ts";
+import { HeaderSettingsSlot } from "./HeaderSettingsSlot.tsx";
+import { SearchIcon, SyncIcon } from "./icons.tsx";
+import { OfflineIndicator } from "./OfflineIndicator.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { deriveCourtForRow, effectiveReviewDecision } from "../lib/browseCourt.ts";
 import type { CourtVerdict } from "../lib/court.ts";
@@ -814,42 +817,84 @@ export const PrBrowser = (): ReactNode => {
 
   return (
     <div className="pr-browser" ref={containerRef} tabIndex={-1} onKeyDown={onKeyDown}>
-      <div className="pr-browser-searchbar">
-        {scopeLabelText !== null && (
-          <span className="pr-scope-chip">
+      {/* The toolbar (design §3, consistent with the PR header's row 2): the
+          ONE scope chip and the involvement filter group on the left — the
+          chip is `landingScope`'s, the same store a `PrSelector` dialog
+          opened from here would read if it chose to (it keeps its own local
+          scope by design, see that file's own doc) — the search icon, the
+          settings cogwheel, and the fetch/refresh state on the right. */}
+      <div className="pr-browser-toolbar">
+        <div className="pr-browser-toolbar-left">
+          {scopeLabelText !== null && (
+            <span className="pr-scope-chip">
+              <button
+                type="button"
+                className="pr-scope-chip-name"
+                aria-label={`Scope: ${scopeLabelText}. Change scope`}
+                aria-expanded={menuOpen}
+                onClick={() => setMenuOpen(!menuOpen)}
+              >
+                {scopeLabelText}
+              </button>
+              <button
+                type="button"
+                className="pr-scope-chip-widen"
+                aria-label={`Widen scope from ${scopeLabelText}`}
+                onClick={() => chooseScope(widen(scope))}
+              >
+                ×
+              </button>
+            </span>
+          )}
+          <div className="pr-browser-filters" role="group" aria-label="Involvement">
+            {INVOLVEMENT_BUTTONS.map((button) => (
+              <button
+                key={button.id}
+                type="button"
+                className="btn btn-toggle"
+                aria-pressed={prefs.filter === button.id}
+                onClick={() => setFilter(button.id)}
+              >
+                {button.label}
+              </button>
+            ))}
+          </div>
+          <OfflineIndicator variant="landing" />
+        </div>
+        <div className="pr-browser-toolbar-right">
+          {/* The one way to open the finder from here: same `dialog` variant
+              ⌘K and the tab strip's "+" open, never embedded inline — see
+              `Landing.tsx`'s own doc. */}
+          <Tooltip content="Open a pull request (⌘K)">
             <button
               type="button"
-              className="pr-scope-chip-name"
-              aria-label={`Scope: ${scopeLabelText}. Change scope`}
-              aria-expanded={menuOpen}
-              onClick={() => setMenuOpen(!menuOpen)}
+              className="btn btn-icon-btn"
+              aria-label="Open a pull request"
+              onClick={() => useUi.setState({ selectorOpen: true })}
             >
-              {scopeLabelText}
+              <SearchIcon />
             </button>
-            <button
-              type="button"
-              className="pr-scope-chip-widen"
-              aria-label={`Widen scope from ${scopeLabelText}`}
-              onClick={() => chooseScope(widen(scope))}
-            >
-              ×
-            </button>
-          </span>
-        )}
-        <input
-          ref={inputRef}
-          type="text"
-          aria-label="Filter visible pull requests"
-          placeholder="Filter…"
-          value={searchText}
-          onChange={(event) => setSearchText(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Backspace" && !searchText && scope.kind !== "global") {
-              event.preventDefault();
-              chooseScope(widen(scope));
+          </Tooltip>
+          <HeaderSettingsSlot />
+          <Tooltip
+            content={
+              degraded
+                ? "GitHub is unreachable or rate-limited — refresh is paused"
+                : "Refresh the pull request list"
             }
-          }}
-        />
+          >
+            <button
+              type="button"
+              className="btn btn-icon-btn"
+              disabled={degraded || browse.isFetching}
+              aria-busy={browse.isFetching || undefined}
+              aria-label={browse.isFetching ? "Refreshing…" : "Refresh"}
+              onClick={() => void browse.refetch()}
+            >
+              <SyncIcon />
+            </button>
+          </Tooltip>
+        </div>
       </div>
       {menuOpen && (
         <ul className="pr-scope-menu" aria-label="Choose a scope">
@@ -874,18 +919,21 @@ export const PrBrowser = (): ReactNode => {
         </ul>
       )}
 
-      <div className="pr-browser-filters" role="group" aria-label="Involvement">
-        {INVOLVEMENT_BUTTONS.map((button) => (
-          <button
-            key={button.id}
-            type="button"
-            className="btn btn-toggle"
-            aria-pressed={prefs.filter === button.id}
-            onClick={() => setFilter(button.id)}
-          >
-            {button.label}
-          </button>
-        ))}
+      {/* The dashboard's OWN local text filter — a plain fuzzy filter over
+          rows already fetched (see the file's header doc, deviation #1), not
+          a second finder; labelled and placed as one. No Backspace-widens-the-
+          scope coupling here (the finder's own convention) — the chip lives in
+          the toolbar now, not beside this box, so tying the two together
+          would move state the user can no longer see change right next to it. */}
+      <div className="pr-browser-searchbar">
+        <input
+          ref={inputRef}
+          type="text"
+          aria-label="Filter visible pull requests"
+          placeholder="Filter…"
+          value={searchText}
+          onChange={(event) => setSearchText(event.target.value)}
+        />
       </div>
 
       <div className="pr-browser-refine" role="group" aria-label="Refine">

@@ -12,8 +12,14 @@
 // BELOW them, and selection is keyed so nothing reshuffles under the cursor.
 // A pasted PR URL/ref renders an immediate "Open …" row on top.
 //
-// `inline` is the landing page's main UI; `dialog` overlays a PR view (⌘K / the
-// tab strip's +).
+// `dialog` is the only variant the live app ever mounts — via ⌘K, the tab
+// strip's "+", or the landing dashboard's own toolbar search button — overlaying
+// whichever surface is active, a PR or the landing (design §3, feedback #18).
+// `inline` renders the bare combobox with no overlay/backdrop; nothing in the
+// app wires it up anymore, but it stays a real, supported variant because
+// `Help.test.tsx`/`PrSelector.test.tsx` drive the finder's own keyboard
+// bindings (⌫, ⇥) against it directly, in isolation from the dialog's
+// mount/backdrop machinery.
 
 import {
   useEffect,
@@ -206,8 +212,12 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   // until the user says otherwise, so late-arriving data still lands.
   //
   // `inline` shares its chip LIVE with the PR dashboard (`PrBrowser.tsx`) —
-  // one chip, per the design, via `lib/landingScope.ts`'s store; `dialog`
-  // (⌘K) is a different surface with a different intent and keeps its own.
+  // one chip, per the design, via `lib/landingScope.ts`'s store (see that
+  // module's own doc for why this variant is the only OTHER consumer, even
+  // though nothing mounts it in the app itself anymore). `dialog` (⌘K, the
+  // tab strip's +, or the landing toolbar's search button) is a different
+  // surface with a different intent — "jump into a PR", not "browse" — and
+  // keeps its own local scope regardless of which surface it overlays.
   const [localChosenScope, setLocalChosenScope] = useState<FinderScope | null>(null);
   const sharedChosenScope = useLandingScope();
   const chosenScope = variant === "inline" ? sharedChosenScope : localChosenScope;

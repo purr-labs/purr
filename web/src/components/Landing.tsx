@@ -1,32 +1,22 @@
-// The sessionless state — now the PR DASHBOARD (design §3, feedback #18).
-// The inline `PrSelector` stays the quick-open box above the table ("the
-// finder is the dashboard with the table collapsed"); `PrBrowser` is
-// everything below it — filter buttons, refinements, sort, the table
-// itself. ⌘K (`variant="dialog"`, mounted elsewhere) remains the compact
-// quick-open unaffected by any of this.
+// The sessionless state — the PR DASHBOARD (design §3, feedback #18). The
+// dashboard IS the landing now: no wordmark, no "No pull request open" line,
+// no finder embedded inline above the table — those predate the dashboard,
+// from when this page was a single search box with nothing behind it.
+//
+// The finder itself is never rendered here. It opens as the same `dialog`
+// variant used inside a PR — via ⌘K, the tab strip's "+", or the search icon
+// in `PrBrowser`'s own toolbar — mounted by `App.tsx` right alongside the
+// landing, exactly like it is alongside a PR. `PrBrowser.tsx` is the whole
+// body: its toolbar row carries the one shared scope chip (`landingScope.ts`)
+// and the involvement filter group; its own local text box (a plain filter
+// over rows already fetched) is not a second finder.
 
 import type { ReactNode } from "react";
 
-import { OfflineIndicator } from "./OfflineIndicator.tsx";
 import { PrBrowser } from "./PrBrowser.tsx";
-import { PrSelector } from "./PrSelector.tsx";
-import { ThemeToggle } from "./ThemeToggle.tsx";
 
 export const Landing = (): ReactNode => (
   <main className="landing landing-browse">
-    <div className="landing-head">
-      <h1>purr</h1>
-      {/* The dashboard's table and search box are the surfaces most likely to be
-          showing stale offline results, and had nothing that said so. */}
-      <OfflineIndicator variant="landing" />
-      <ThemeToggle />
-    </div>
-    {/* Kept as a screen-reader-visible status line rather than dropped: it's
-        the one-sentence answer to "why am I here" the dashboard's own filter
-        groups don't restate, and several existing tests use it as their
-        landing-vs-PR-view probe. */}
-    <p className="landing-subtitle">No pull request open.</p>
-    <PrSelector variant="inline" />
     <PrBrowser />
   </main>
 );

@@ -1,12 +1,15 @@
-// The landing's shared scope chip — the PR design's own model: ONE chip
-// between the inline finder (`PrSelector` variant="inline") and the PR
-// dashboard (`PrBrowser.tsx`), not two independently-stateful ones. Both
-// components read/write this store, so an explicit scope change in either
-// is visible in the other on the SAME render, not just after a reload.
+// The landing's shared scope chip — the PR design's own model: ONE chip,
+// not a per-surface one. `PrBrowser.tsx` is its only consumer in the live
+// app (the landing no longer embeds a `PrSelector` at all — see
+// `Landing.tsx`'s own doc); `PrSelector`'s `inline` variant reads/writes the
+// SAME store, kept for the finder's own keyboard-binding tests
+// (`Help.test.tsx`, `PrSelector.test.tsx`) that render it directly, in
+// isolation, rather than through the dashboard.
 //
-// The ⌘K dialog variant is a different surface with a different intent
-// ("jump into a PR" vs "browse") and keeps its own local `useState` — this
-// store is deliberately `inline`-only.
+// The `dialog` variant (⌘K, the tab strip's +, or the landing toolbar's
+// search button) is a different surface with a different intent ("jump into
+// a PR" vs "browse") and keeps its own local `useState` — this store is
+// deliberately `inline`-only.
 //
 // Persistence (surviving a relaunch) still goes through the existing
 // `finderScope.inline` slot in `lib/uiState.ts`'s `GlobalUiState` —

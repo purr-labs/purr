@@ -733,12 +733,16 @@ export const App = (): ReactNode => {
   useKeyboard(pr !== null && session.data !== undefined);
   useConversationFocus(conversationRef);
   if (pr === null) {
-    // The landing embeds the selector inline, so no dialog stacks on top.
+    // The landing is the dashboard now; the finder is never embedded in it —
+    // ⌘K, the tab strip's "+", and the dashboard toolbar's own search button
+    // all just set `selectorOpen`, mounting the exact same dialog a PR view
+    // does.
     return settled ? (
       <>
         <PrTabs />
         <Landing />
         <Toast />
+        {selectorOpen && <PrSelector variant="dialog" />}
       </>
     ) : null;
   }

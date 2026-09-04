@@ -36,6 +36,15 @@ const stubSidebarRect = (): void => {
 /** A second PR (with its own seeded session) for multi-tab scenarios. */
 const otherRef: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
 
+/**
+ * The landing/dashboard's own probe, replacing the old static "No pull
+ * request open" line (removed along with the wordmark — both predated the
+ * dashboard, see `Landing.tsx`'s doc). The involvement filter group renders
+ * unconditionally, before the table's own loading/data state settles, so
+ * this is reliable even against an unseeded or hanging `pr-browse` fetch.
+ */
+const onLanding = (): HTMLElement => screen.getByRole("group", { name: "Involvement" });
+
 const renderApp = (
   boot: Omit<BootPayload, "currentRepo" | "viewer"> & Partial<BootPayload>,
   /** The fixture PR's review — a case that needs threads (the inbox) passes its own. */
@@ -94,7 +103,7 @@ describe("App routing", () => {
 
   it("shows the landing when the server pre-opened nothing", async () => {
     renderApp({ initialPr: null });
-    await waitFor(() => expect(screen.getByText(/No pull request open/)).toBeDefined());
+    await waitFor(() => expect(onLanding()).toBeDefined());
     expect(useUi.getState().pr).toBeNull();
   });
 
@@ -112,7 +121,7 @@ describe("App routing", () => {
     await waitFor(() => expect(screen.getByText("Add widgets")).toBeDefined());
 
     act(() => closeTab(fixtureRef));
-    await waitFor(() => expect(screen.getByText(/No pull request open/)).toBeDefined());
+    await waitFor(() => expect(onLanding()).toBeDefined());
     // Give a wrongly re-enabled boot query a beat to (not) reopen the PR.
     await act(() => new Promise((resolve) => setTimeout(resolve, 30)));
     expect(useUi.getState().pr).toBeNull();
@@ -129,10 +138,12 @@ describe("non-blocking open", () => {
     vi.stubGlobal("fetch", fetchMock);
     try {
       renderApp({ initialPr: null });
-      await waitFor(() => expect(screen.getByText(/No pull request open/)).toBeDefined());
-      // Paste a PR URL into the landing selector; Enter takes the Open row.
-      // Named, not the bare role query: the dashboard's own sort <select>s
-      // are ALSO `combobox`-role in testing-library's aria mapping.
+      await waitFor(() => expect(onLanding()).toBeDefined());
+      // The finder is a modal now — open it (⌘K), then paste a PR URL and
+      // let Enter take the Open row. Named, not the bare role query: the
+      // dashboard's own sort <select>s are ALSO `combobox`-role in
+      // testing-library's aria mapping.
+      fireEvent.keyDown(document.body, { key: "k", metaKey: true });
       const combo = screen.getByRole("combobox", { name: "Open a pull request" });
       fireEvent.change(combo, { target: { value: "https://github.com/slow/repo/pull/1" } });
       fireEvent.keyDown(combo, { key: "Enter" });
@@ -164,7 +175,9 @@ describe("selector shortcut", () => {
   beforeEach(() => resetUi({ pr: null, booted: false, selectorOpen: false }));
 
   it("toggles on plain ⌘K but leaves extra-modifier combos to the browser", async () => {
-    // Inside a PR view — on the landing the inline selector consumes the flag.
+    // Inside a PR view — ⌘K behaves identically from the landing now that the
+    // finder is dialog-only (see the case below), so there is nothing surface-
+    // specific left to call out here.
     renderApp({ initialPr: fixtureRef });
     await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
     fireEvent.keyDown(document.body, { key: "k", metaKey: true, shiftKey: true });
@@ -173,6 +186,32 @@ describe("selector shortcut", () => {
     expect(useUi.getState().selectorOpen).toBe(false);
     fireEvent.keyDown(document.body, { key: "K", metaKey: true });
     expect(useUi.getState().selectorOpen).toBe(true);
+  });
+
+  /**
+   * The behavioral ask this whole change is about: the finder used to be
+   * embedded inline at the top of the landing, and ⌘K there was consumed as a
+   * "focus the box" request rather than opening anything (see the removed
+   * `PrSelector.tsx` inline-focus effect's old call site in `Landing.tsx`).
+   * Now the landing has no embedded finder at all — ⌘K opens the exact same
+   * `dialog` overlay a PR view gets.
+   */
+  it("opens the dialog finder from the landing on ⌘K — never an inline box", async () => {
+    renderApp({ initialPr: null });
+    await waitFor(() => expect(onLanding()).toBeDefined());
+    expect(document.querySelector(".pr-selector-overlay")).toBeNull();
+    fireEvent.keyDown(document.body, { key: "k", metaKey: true });
+    expect(useUi.getState().selectorOpen).toBe(true);
+    expect(document.querySelector(".pr-selector-overlay")).not.toBeNull();
+    expect(screen.getByRole("combobox", { name: "Open a pull request" })).toBeDefined();
+  });
+
+  it("opens the same dialog from the dashboard toolbar's search button", async () => {
+    renderApp({ initialPr: null });
+    await waitFor(() => expect(onLanding()).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: "Open a pull request" }));
+    expect(useUi.getState().selectorOpen).toBe(true);
+    expect(document.querySelector(".pr-selector-overlay")).not.toBeNull();
   });
 });
 
@@ -260,7 +299,7 @@ describe("hash navigation", () => {
 
   it("re-routes into a PR and back to the landing on hashchange", async () => {
     renderApp({ initialPr: null });
-    await waitFor(() => expect(screen.getByText(/No pull request open/)).toBeDefined());
+    await waitFor(() => expect(onLanding()).toBeDefined());
 
     changeHash("#pr=octo/purr/7");
     await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
@@ -268,7 +307,7 @@ describe("hash navigation", () => {
 
     changeHash("");
     await waitFor(() => expect(useUi.getState().pr).toBeNull());
-    expect(screen.getByText(/No pull request open/)).toBeDefined();
+    expect(onLanding()).toBeDefined();
   });
 
   it("keeps the hash on the active tab and the active panel's file", async () => {
@@ -354,7 +393,7 @@ describe("hash navigation", () => {
       expect(screen.getByText(/Could not open bad\/repo#1/).textContent).toContain(
         "no such pull request",
       );
-      expect(screen.getByText(/No pull request open/)).toBeDefined();
+      expect(onLanding()).toBeDefined();
     } finally {
       vi.unstubAllGlobals();
     }
