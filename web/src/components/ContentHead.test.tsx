@@ -98,6 +98,7 @@ describe("ContentHead commit-range scope", () => {
         churn: {
           handwritten: { additions: 5, deletions: 2 },
           generated: { additions: 3, deletions: 1, totalFiles: 1, files: [] },
+          suffixes: [],
         },
       },
     },

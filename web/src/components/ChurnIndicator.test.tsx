@@ -7,6 +7,7 @@ import { ChurnIndicator } from "./ChurnIndicator.tsx";
 const baseChurn: ChurnPayload = {
   handwritten: { additions: 120, deletions: 45 },
   generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
+  suffixes: [],
 };
 
 /** The indicator span itself (not its text), for hover/focus events. */
@@ -77,6 +78,7 @@ describe("ChurnIndicator", () => {
           { path: "dist/bundle.js", additions: 100, deletions: 50 },
         ],
       },
+      suffixes: [],
     };
     const { container } = render(<ChurnIndicator churn={churn} />);
     // The note sums additions+deletions under one number, so it drops the
@@ -99,6 +101,7 @@ describe("ChurnIndicator", () => {
     const churn: ChurnPayload = {
       handwritten: { additions: 0, deletions: 0 },
       generated: { additions: 14, deletions: 0, totalFiles: 14, files },
+      suffixes: [],
     };
     const { container } = render(<ChurnIndicator churn={churn} />);
     fireEvent.mouseEnter(findIndicator(container));
@@ -117,6 +120,7 @@ describe("ChurnIndicator", () => {
     const churn: ChurnPayload = {
       handwritten: { additions: 0, deletions: 0 },
       generated: { additions: 200, deletions: 0, totalFiles: 200, files },
+      suffixes: [],
     };
     const { container } = render(<ChurnIndicator churn={churn} />);
     fireEvent.mouseEnter(findIndicator(container));

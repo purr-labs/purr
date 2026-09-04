@@ -125,6 +125,7 @@ describe("selectScope with a folder view open", () => {
             churn: {
               handwritten: { additions: 0, deletions: 0 },
               generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
+              suffixes: [],
             },
           },
           {
@@ -139,6 +140,7 @@ describe("selectScope with a folder view open", () => {
             churn: {
               handwritten: { additions: 0, deletions: 0 },
               generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
+              suffixes: [],
             },
           },
         ],

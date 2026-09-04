@@ -9,6 +9,7 @@ import {
   type DirNode,
   type TreeNode,
 } from "./tree.ts";
+import { aggregateSuffixes } from "./suffix.ts";
 
 const file = (path: string, reviewed = false, overrides: Partial<FileView> = {}): FileView => ({
   status: "modified",
@@ -100,6 +101,51 @@ describe("buildTree", () => {
     const lib = asDir(src.children[0]!);
     expect(lib.churn.handwritten).toEqual({ additions: 3, deletions: 1 });
     expect(lib.churn.generated.totalFiles).toBe(1);
+  });
+
+  it("aggregates a subtree's suffix breakdown from its files, matching a direct aggregateSuffixes call", () => {
+    // Same fixture table (path/additions/deletions) as
+    // test/review.test.ts's "churnBreakdown splits hand-written from
+    // generated files" — mirrored here to cross-check the folder
+    // aggregation against a direct `aggregateSuffixes` call over the same
+    // flat file list, not just against the server's own computation.
+    const files = [
+      file("src/app.ts", false, { additions: 1, deletions: 0 }),
+      file("src/pnpm-lock.yaml", false, { additions: 2, deletions: 0, generated: true }),
+      file("src/override.ts", false, { additions: 1, deletions: 0, generated: true }),
+    ];
+    const tree = buildTree(files);
+    const src = asDir(tree[0]!);
+    const expected = aggregateSuffixes(
+      files.map((f) => ({ path: f.path, additions: f.additions, deletions: f.deletions })),
+    );
+    expect(src.churn.suffixes.toSorted((a, b) => a.ext.localeCompare(b.ext))).toEqual(
+      expected.toSorted((a, b) => a.ext.localeCompare(b.ext)),
+    );
+    expect(src.churn.suffixes.toSorted((a, b) => a.ext.localeCompare(b.ext))).toEqual([
+      { ext: ".ts", files: 2, additions: 2, deletions: 0 },
+      { ext: ".yaml", files: 1, additions: 2, deletions: 0 },
+    ]);
+  });
+
+  it("recurses the suffix breakdown into subdirectories too", () => {
+    const files = [
+      file("src/lib/a.ts", false, { additions: 3, deletions: 1 }),
+      file("src/lib/README.md", false, { additions: 2, deletions: 0 }),
+      file("src/c.ts", false, { additions: 5, deletions: 0 }),
+    ];
+    const tree = buildTree(files);
+    const src = asDir(tree[0]!);
+    const lib = asDir(src.children[0]!);
+    expect(lib.churn.suffixes.toSorted((a, b) => a.ext.localeCompare(b.ext))).toEqual([
+      { ext: ".md", files: 1, additions: 2, deletions: 0 },
+      { ext: ".ts", files: 1, additions: 3, deletions: 1 },
+    ]);
+    // The parent's own breakdown includes src/c.ts too, so ".ts" sums both.
+    expect(src.churn.suffixes.toSorted((a, b) => a.ext.localeCompare(b.ext))).toEqual([
+      { ext: ".md", files: 1, additions: 2, deletions: 0 },
+      { ext: ".ts", files: 2, additions: 8, deletions: 1 },
+    ]);
   });
 
   it("orders a folder's generated files by descending churn, across subdirectories", () => {

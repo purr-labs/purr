@@ -4,6 +4,7 @@
 import * as git from "./git.ts";
 import * as github from "./github.ts";
 import { isGeneratedFile } from "./generated.ts";
+import { aggregateSuffixes } from "./suffix.ts";
 import type { PullRequest } from "./github.ts";
 import * as store from "./state.ts";
 import type { ReviewState } from "./state.ts";
@@ -132,10 +133,12 @@ const MAX_CHURN_FILES = 50;
 
 /**
  * Splits `numstats` (already resolved against `churnInfo`'s generated flags)
- * into a `ChurnPayload`: hand-written totals, and generated totals + a
+ * into a `ChurnPayload`: hand-written totals, generated totals + a
  * descending-churn-ordered, capped file list (`totalFiles` stays uncapped so
- * the client's "+N more" is accurate past the cap). Shared by the head
- * diff's breakdown and each commit's own.
+ * the client's "+N more" is accurate past the cap), and a suffix breakdown
+ * (`suffixes`) over the *combined* hand-written + generated files — see
+ * `aggregateSuffixes` in `src/suffix.ts`. Shared by the head diff's
+ * breakdown, each commit's own, and each commit range's.
  */
 const buildChurnPayload = (
   numstats: git.FileNumstat[],
@@ -170,6 +173,7 @@ const buildChurnPayload = (
       totalFiles: generatedFiles.length,
       files: generatedFiles.slice(0, MAX_CHURN_FILES),
     },
+    suffixes: aggregateSuffixes(numstats),
   };
 };
 

@@ -168,6 +168,9 @@ void test("range churn is the span's combined diff, collapsing intermediate rewr
   // Overall: b.ts (1/1) + c.ts added (1/0), all hand-written.
   assert.deepEqual(view.churn.handwritten, { additions: 2, deletions: 1 });
   assert.equal(view.churn.generated.totalFiles, 0);
+  // Both files are .ts — the range payload carries a suffix breakdown too,
+  // same as the head diff's and each commit's own.
+  assert.deepEqual(view.churn.suffixes, [{ ext: ".ts", files: 2, additions: 2, deletions: 1 }]);
 });
 
 void test("diffFor with a range produces the combined from^..to diff", (t) => {

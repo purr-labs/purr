@@ -64,16 +64,22 @@ export const useChurnTooltip = (): {
 };
 
 /**
- * The hand-written-vs-generated breakdown's content, shared by every churn
- * widget's rich hover (header, file, folder, commit) — a row for the
- * hand-written total, and (when there's any generated churn) a row for the
- * generated total plus up to `MAX_LISTED` of its files, "+N more" beyond
- * that (using the server's uncapped `totalFiles`, not `files.length`, which
- * the server itself already caps at 50).
+ * The breakdown content's three sections, shared by every churn widget's
+ * rich hover (header, file, folder, commit):
+ *
+ * 1. Hand-written vs generated totals (a row each; the generated row only
+ *    when there's any generated churn).
+ * 2. "By file type" — one row per suffix (`ext · N files · +a −d`), shown
+ *    only with 2+ distinct suffixes; a single-suffix breakdown would just
+ *    repeat the totals above, so it's noise rather than signal.
+ * 3. The generated-files list, up to `MAX_LISTED` of them, "+N more" beyond
+ *    that (using the server's uncapped `totalFiles`, not `files.length`,
+ *    which the server itself already caps at 50).
  */
 export const ChurnBreakdownContent = ({ breakdown }: { breakdown: ChurnPayload }): ReactNode => {
-  const { handwritten, generated } = breakdown;
+  const { handwritten, generated, suffixes } = breakdown;
   const hasGenerated = generated.totalFiles > 0;
+  const showSuffixes = suffixes.length >= 2;
   const shown = generated.files.slice(0, MAX_LISTED);
   const extra = generated.totalFiles - shown.length;
   return (
@@ -86,14 +92,35 @@ export const ChurnBreakdownContent = ({ breakdown }: { breakdown: ChurnPayload }
         </span>
       </div>
       {hasGenerated && (
+        <div className="churn-tooltip-row">
+          <span>Generated</span>
+          <span>
+            <span className="plus">+{generated.additions}</span>{" "}
+            <span className="minus">−{generated.deletions}</span>
+          </span>
+        </div>
+      )}
+      {showSuffixes && (
         <>
-          <div className="churn-tooltip-row">
-            <span>Generated</span>
-            <span>
-              <span className="plus">+{generated.additions}</span>{" "}
-              <span className="minus">−{generated.deletions}</span>
-            </span>
-          </div>
+          <div className="churn-tooltip-heading">By file type</div>
+          <ul className="churn-tooltip-suffixes">
+            {suffixes.map((suffix) => (
+              <li key={suffix.ext}>
+                <span className="churn-tooltip-path">
+                  {suffix.ext} · {suffix.files} file{suffix.files === 1 ? "" : "s"}
+                </span>
+                <span>
+                  <span className="plus">+{suffix.additions}</span>{" "}
+                  <span className="minus">−{suffix.deletions}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {hasGenerated && (
+        <>
+          <div className="churn-tooltip-heading">Generated files</div>
           <ul className="churn-tooltip-files">
             {shown.map((file) => (
               <li key={file.path}>

@@ -135,6 +135,21 @@ export interface ChurnFileEntry {
 }
 
 /**
+ * One file-extension bucket's churn, for the breakdown tooltip's "By file
+ * type" section. `ext` is the lowercase final suffix (e.g. ".ts"), the
+ * literal `"(no extension)"` bucket for files without one, or the literal
+ * `"other"` rollup entry past the aggregation cap — see `aggregateSuffixes`
+ * in `src/suffix.ts` (mirrored in `web/src/lib/suffix.ts` for client-side
+ * folder aggregation in `web/src/lib/tree.ts`).
+ */
+export interface ChurnSuffixEntry {
+  ext: string;
+  files: number;
+  additions: number;
+  deletions: number;
+}
+
+/**
  * The head diff's churn, split into hand-written and generated files.
  * `generated.files` lists generated files with their own +/-, in descending
  * total-churn order, capped server-side (`MAX_CHURN_FILES` in
@@ -142,10 +157,17 @@ export interface ChurnFileEntry {
  * the payload; `totalFiles` is the *un*capped count, so the client's
  * "+N more" stays accurate even past that cap. The totals (`handwritten`,
  * `generated`) are always the full split, independent of the cap.
+ *
+ * `suffixes` breaks the *combined* (hand-written + generated) churn down by
+ * file extension, in descending total-churn order, capped at
+ * `DEFAULT_SUFFIX_CAP` entries (`src/suffix.ts`) plus one rolled-up
+ * `"other"` entry for the remainder — bounded regardless of how many
+ * distinct extensions this scope touches.
  */
 export interface ChurnPayload {
   handwritten: { additions: number; deletions: number };
   generated: { additions: number; deletions: number; totalFiles: number; files: ChurnFileEntry[] };
+  suffixes: ChurnSuffixEntry[];
 }
 
 /**

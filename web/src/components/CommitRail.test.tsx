@@ -195,6 +195,7 @@ describe("CommitRail", () => {
               totalFiles: 1,
               files: [{ path: "pnpm-lock.yaml", additions: 50, deletions: 1 }],
             },
+            suffixes: [],
           },
         },
       ],

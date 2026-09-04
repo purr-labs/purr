@@ -36,6 +36,7 @@ export const makeFile = (path: string, overrides: Partial<FileView> = {}): FileV
 export const emptyChurn: ChurnPayload = {
   handwritten: { additions: 0, deletions: 0 },
   generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
+  suffixes: [],
 };
 
 export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPayload => ({
@@ -74,6 +75,7 @@ export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPay
   churn: {
     handwritten: { additions: 12, deletions: 4 },
     generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
+    suffixes: [],
   },
   ...overrides,
 });

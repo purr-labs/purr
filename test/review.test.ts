@@ -209,6 +209,13 @@ void test("churnBreakdown splits hand-written from generated files", (t) => {
   assert.equal(churn.generated.totalFiles, 2);
   const paths = churn.generated.files.map((file) => file.path).toSorted();
   assert.deepEqual(paths, ["override.ts", "pnpm-lock.yaml"]);
+  // suffixes span both hand-written and generated files: app.ts + override.ts
+  // under ".ts", pnpm-lock.yaml alone under ".yaml".
+  const suffixes = churn.suffixes.toSorted((a, b) => a.ext.localeCompare(b.ext));
+  assert.deepEqual(suffixes, [
+    { ext: ".ts", files: 2, additions: 2, deletions: 0 },
+    { ext: ".yaml", files: 1, additions: 2, deletions: 0 },
+  ]);
 });
 
 void test("churnBreakdown: a linguist-generated=false override wins over a built-in match", (t) => {
@@ -314,6 +321,16 @@ void test("commitViews splits each commit's OWN churn hand-written vs generated"
     ["pnpm-lock.yaml"],
   );
   assert.equal(secondView.churn.generated.additions, 1);
+  // Each commit's own payload gets its own suffix breakdown too, not just
+  // the head diff's.
+  assert.deepEqual(firstView.churn.suffixes, [
+    { ext: ".ts", files: 1, additions: 1, deletions: 0 },
+  ]);
+  const secondSuffixes = secondView.churn.suffixes.toSorted((a, b) => a.ext.localeCompare(b.ext));
+  assert.deepEqual(secondSuffixes, [
+    { ext: ".ts", files: 1, additions: 1, deletions: 0 },
+    { ext: ".yaml", files: 1, additions: 1, deletions: 0 },
+  ]);
 });
 
 void test("commitViews' per-file churn matches each commit's own diff, not the cumulative range", (t) => {

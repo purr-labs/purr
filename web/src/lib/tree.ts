@@ -6,6 +6,8 @@
 
 import type { ChurnFileEntry, ChurnPayload, FileView } from "@purr/api-types";
 
+import { aggregateSuffixes } from "./suffix.ts";
+
 export interface DirNode {
   kind: "dir";
   /** The full path this node represents, e.g. "src/lib" once chains are compressed. */
@@ -70,7 +72,10 @@ const aggregate = (children: TreeNode[]): { fileCount: number; reviewedCount: nu
   );
 
 /** One file's own churn, in the same hand-written-vs-generated shape as a
- * folder's or the header's — the atom `aggregateChurn` sums up from. */
+ * folder's or the header's — the atom `aggregateChurn` sums up from.
+ * `suffixes` is left empty here: `aggregateChurn` recomputes the suffix
+ * breakdown fresh from the subtree's flat file list (`collectFiles`) rather
+ * than merging per-file entries, so this field is never read. */
 const churnOfFile = (file: FileView): ChurnPayload => {
   const entry: ChurnFileEntry = {
     path: file.path,
@@ -86,19 +91,30 @@ const churnOfFile = (file: FileView): ChurnPayload => {
           totalFiles: 1,
           files: [entry],
         },
+        suffixes: [],
       }
     : {
         handwritten: { additions: file.additions, deletions: file.deletions },
         generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
+        suffixes: [],
       };
 };
+
+/** Every file reachable under `nodes`, recursing into subdirectories — the
+ * flat list `aggregateChurn` derives a subtree's suffix breakdown from. */
+const collectFiles = (nodes: TreeNode[]): FileView[] =>
+  nodes.flatMap((node) => (node.kind === "file" ? [node.file] : collectFiles(node.children)));
 
 /**
  * Sums a directory's children's churn — hand-written and generated totals
  * both add straightforwardly; the generated file list concatenates and is
  * re-sorted by descending churn (same order the server uses for the header),
  * so the folder tooltip's "+N more" cap always drops the least-churned files
- * first, no matter which subdirectory they came from.
+ * first, no matter which subdirectory they came from. `suffixes` is
+ * recomputed fresh from the subtree's flat file list (`collectFiles`) via
+ * the same `aggregateSuffixes` helper the server uses on its numstats —
+ * simpler and more accurate than merging each child's already-capped
+ * suffix list (which would risk conflating distinct "other" rollups).
  */
 const aggregateChurn = (children: TreeNode[]): ChurnPayload => {
   const churns = children.map((child) =>
@@ -125,7 +141,14 @@ const aggregateChurn = (children: TreeNode[]): ChurnPayload => {
       (a, b) =>
         b.additions + b.deletions - (a.additions + a.deletions) || a.path.localeCompare(b.path),
     );
-  return { handwritten, generated: { ...generatedTotals, files } };
+  const suffixes = aggregateSuffixes(
+    collectFiles(children).map((file) => ({
+      path: file.path,
+      additions: file.additions,
+      deletions: file.deletions,
+    })),
+  );
+  return { handwritten, generated: { ...generatedTotals, files }, suffixes };
 };
 
 /**
