@@ -294,7 +294,7 @@ body {
 }
 
 .sidebar {
-  width: 320px;
+  width: var(--sidebar-width, 320px);
   flex: none;
   display: flex;
   flex-direction: column;
@@ -303,11 +303,43 @@ body {
   min-height: 0;
 }
 
+/* The sidebar-width drag handle: a thin flex item sitting between `.sidebar`
+   and `.content` (see App.tsx) — not absolutely positioned, so it needs no
+   z-index coordination with Dockview's own internal splitters, which live
+   entirely inside `.content`. */
+.sidebar-resize-handle {
+  flex: none;
+  width: 6px;
+  cursor: col-resize;
+  background: transparent;
+}
+
+.sidebar-resize-handle:hover,
+.sidebar-resize-handle:active {
+  background: var(--accent);
+  opacity: 0.4;
+}
+
 .commit-rail {
-  max-height: 40%;
+  max-height: var(--rail-height, 40%);
   overflow-y: auto;
   border-bottom: 1px solid var(--border);
   padding: 6px;
+}
+
+/* The commit-rail/file-pane split handle: a thin flex item between them in
+   the sidebar's own column flow (see App.tsx). */
+.rail-resize-handle {
+  flex: none;
+  height: 6px;
+  cursor: row-resize;
+  background: transparent;
+}
+
+.rail-resize-handle:hover,
+.rail-resize-handle:active {
+  background: var(--accent);
+  opacity: 0.4;
 }
 
 .commit {

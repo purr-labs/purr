@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { BootPayload, PrRefPayload } from "@purr/api-types";
 
 import { openInSplit, openPr } from "./actions.ts";
@@ -9,6 +9,17 @@ import { parseHash } from "./lib/hash.ts";
 import { reviewKey, sessionKey } from "./queries.ts";
 import { closeTab, setActivePanel, useUi } from "./store.ts";
 import { App } from "./App.tsx";
+
+const sidebarWidthVar = (): string =>
+  document.querySelector<HTMLElement>(".sidebar")!.style.getPropertyValue("--sidebar-width");
+const railHeightVar = (): string =>
+  document.querySelector<HTMLElement>(".sidebar")!.style.getPropertyValue("--rail-height");
+
+/** `.sidebar.getBoundingClientRect()` is unmocked-zero in jsdom; stub a fixed layout. */
+const stubSidebarRect = (): void => {
+  const sidebar = document.querySelector<HTMLElement>(".sidebar")!;
+  vi.spyOn(sidebar, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 320, 600));
+};
 
 /** A second PR (with its own seeded session) for multi-tab scenarios. */
 const otherRef: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
@@ -232,5 +243,103 @@ describe("hash navigation", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("sidebar resize handles", () => {
+  beforeEach(() => {
+    localStorage.removeItem("purr.sidebarWidth");
+    localStorage.removeItem("purr.railHeight");
+    resetUi({ pr: fixtureRef, booted: true });
+  });
+  afterEach(() => {
+    localStorage.removeItem("purr.sidebarWidth");
+    localStorage.removeItem("purr.railHeight");
+  });
+
+  it("dragging the sidebar-resize-handle updates --sidebar-width and persists it", async () => {
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() => expect(screen.getByText("Add widgets")).toBeDefined());
+    stubSidebarRect();
+    expect(sidebarWidthVar()).toBe("320px");
+
+    const handle = document.querySelector(".sidebar-resize-handle")!;
+    fireEvent.pointerDown(handle, { clientX: 320, pointerId: 1 });
+    fireEvent(document, new PointerEvent("pointermove", { pointerId: 1, clientX: 420 }));
+    fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
+
+    expect(sidebarWidthVar()).toBe("420px");
+    expect(localStorage.getItem("purr.sidebarWidth")).toBe("420");
+  });
+
+  it("double-clicking the sidebar-resize-handle resets it to the 320px default", async () => {
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() => expect(screen.getByText("Add widgets")).toBeDefined());
+    stubSidebarRect();
+
+    const handle = document.querySelector(".sidebar-resize-handle")!;
+    fireEvent.pointerDown(handle, { clientX: 320, pointerId: 1 });
+    fireEvent(document, new PointerEvent("pointermove", { pointerId: 1, clientX: 500 }));
+    fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
+    expect(sidebarWidthVar()).toBe("500px");
+
+    fireEvent.dblClick(handle);
+    expect(sidebarWidthVar()).toBe("320px");
+    expect(localStorage.getItem("purr.sidebarWidth")).toBe("320");
+  });
+
+  it("dragging the rail-resize-handle updates --rail-height and persists it", async () => {
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() => expect(screen.getByText("Add widgets")).toBeDefined());
+    stubSidebarRect();
+    expect(railHeightVar()).toBe("40%");
+
+    const handle = document.querySelector(".rail-resize-handle")!;
+    fireEvent.pointerDown(handle, { clientX: 0, clientY: 100, pointerId: 1 });
+    // rect top 0, height 600 -> 300/600 = 50%.
+    fireEvent(
+      document,
+      new PointerEvent("pointermove", { pointerId: 1, clientX: 0, clientY: 300 }),
+    );
+    fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
+
+    expect(railHeightVar()).toBe("50%");
+    expect(localStorage.getItem("purr.railHeight")).toBe("50");
+  });
+
+  it("keyboard arrows resize the handles without a pointer", async () => {
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() => expect(screen.getByText("Add widgets")).toBeDefined());
+
+    const widthHandle = document.querySelector(".sidebar-resize-handle")!;
+    fireEvent.keyDown(widthHandle, { key: "ArrowRight" });
+    expect(sidebarWidthVar()).toBe("336px"); // default 320 + 16px step
+
+    const railHandle = document.querySelector(".rail-resize-handle")!;
+    fireEvent.keyDown(railHandle, { key: "ArrowDown" });
+    expect(railHeightVar()).toBe("44%"); // default 40 + 4pp step
+  });
+
+  it("restores both persisted values on a fresh mount", async () => {
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() => expect(screen.getByText("Add widgets")).toBeDefined());
+    stubSidebarRect();
+
+    fireEvent.pointerDown(document.querySelector(".sidebar-resize-handle")!, {
+      clientX: 320,
+      pointerId: 1,
+    });
+    fireEvent(document, new PointerEvent("pointermove", { pointerId: 1, clientX: 450 }));
+    fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
+    expect(localStorage.getItem("purr.sidebarWidth")).toBe("450");
+
+    // Remount, as a fresh app boot would (a real reload, or reopening the
+    // tab): the width the last drag left it at should still be in effect,
+    // not the 320px default.
+    cleanup();
+    resetUi({ pr: fixtureRef, booted: true });
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() => expect(screen.getByText("Add widgets")).toBeDefined());
+    expect(sidebarWidthVar()).toBe("450px");
   });
 });

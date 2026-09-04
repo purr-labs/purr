@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, type CSSProperties, type ReactNode, type RefObject } from "react";
 
 import {
   cycleContext,
@@ -30,6 +30,7 @@ import { Toast } from "./components/Toast.tsx";
 import { buildHash, parseHash, samePrRef } from "./lib/hash.ts";
 import { filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
 import { filesUnderDir, underDir } from "./lib/folderView.ts";
+import { usePaneResize, type UsePaneResizeResult } from "./lib/usePaneResize.ts";
 import { parseRangeScope, rangeViewOf } from "./lib/scope.ts";
 import { useBoot as useBootQuery, useReview, useSession } from "./queries.ts";
 import {
@@ -322,10 +323,68 @@ const useKeyboard = (): void => {
   }, []);
 };
 
+const SIDEBAR_WIDTH_DEFAULT = 320;
+const SIDEBAR_WIDTH_MIN = 200;
+const SIDEBAR_WIDTH_MAX = 600;
+
+const RAIL_HEIGHT_DEFAULT = 40;
+const RAIL_HEIGHT_MIN = 15;
+const RAIL_HEIGHT_MAX = 70;
+/** A percentage-height divider's arrow-key step: 16 (the pixel-pane default
+ * in `usePaneResize`) would be far too coarse on a 15–70 percentage-point
+ * range — a handful of presses would blow past either clamp. */
+const RAIL_HEIGHT_STEP = 4;
+
+/** `CSSProperties` plus the two custom properties the sidebar's inline
+ * `style` sets — a typed alternative to an `as CSSProperties` assertion,
+ * which would silently widen away any real typo in the rest of the object. */
+type SidebarStyle = CSSProperties & { "--sidebar-width": string; "--rail-height": string };
+
+/**
+ * The sidebar's own drag handles: its width (right edge, dragged
+ * horizontally) and the commit-rail/file-pane split (dragged vertically) —
+ * see `lib/usePaneResize.ts`. Both measure against the same `sidebarRef`
+ * (the `<aside>`), and both persist as global display prefs, same
+ * convention as theme/wrap.
+ */
+const useSidebarResize = (
+  sidebarRef: RefObject<HTMLElement | null>,
+): { style: SidebarStyle; widthHandle: UsePaneResizeResult; railHandle: UsePaneResizeResult } => {
+  const width = usePaneResize({
+    axis: "column",
+    storageKey: "purr.sidebarWidth",
+    defaultValue: SIDEBAR_WIDTH_DEFAULT,
+    min: SIDEBAR_WIDTH_MIN,
+    max: SIDEBAR_WIDTH_MAX,
+    targetRef: sidebarRef,
+    fromPointer: (clientX, rect) => clientX - rect.left,
+  });
+  const rail = usePaneResize({
+    axis: "row",
+    storageKey: "purr.railHeight",
+    defaultValue: RAIL_HEIGHT_DEFAULT,
+    min: RAIL_HEIGHT_MIN,
+    max: RAIL_HEIGHT_MAX,
+    targetRef: sidebarRef,
+    fromPointer: (clientY, rect) => ((clientY - rect.top) / rect.height) * 100,
+    step: RAIL_HEIGHT_STEP,
+  });
+  return {
+    style: {
+      "--sidebar-width": `${width.value}px`,
+      "--rail-height": `${rail.value}%`,
+    },
+    widthHandle: width,
+    railHandle: rail,
+  };
+};
+
 export const App = (): ReactNode => {
   const pr = useUi((state) => state.pr);
   const selectorOpen = useUi((state) => state.selectorOpen);
   const settled = usePrRoute();
+  const sidebarRef = useRef<HTMLElement | null>(null);
+  const { style: sidebarStyle, widthHandle, railHandle } = useSidebarResize(sidebarRef);
   useHashRoute();
   useSessionErrorEscape();
   useRangeScope();
@@ -347,10 +406,22 @@ export const App = (): ReactNode => {
       <PrTabs />
       <Header />
       <main className="layout">
-        <aside className="sidebar">
+        <aside className="sidebar" ref={sidebarRef} style={sidebarStyle}>
           <CommitRail />
+          <div
+            className="rail-resize-handle"
+            aria-label="Resize the commit list"
+            title="Drag to resize (double-click to reset)"
+            {...railHandle.handleProps}
+          />
           <FilePane />
         </aside>
+        <div
+          className="sidebar-resize-handle"
+          aria-label="Resize the sidebar"
+          title="Drag to resize (double-click to reset)"
+          {...widthHandle.handleProps}
+        />
         <section className="content">
           <ContentHead />
           {/* Keyed per PR: each tab gets its own Dockview instance, restored
