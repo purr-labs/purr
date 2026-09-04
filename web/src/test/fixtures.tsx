@@ -13,6 +13,8 @@ import type {
   ReviewCommentPayload,
   ReviewPayload,
   ReviewThreadPayload,
+  SearchResponse,
+  SearchResult,
   SessionPayload,
 } from "@purr/api-types";
 
@@ -149,6 +151,22 @@ export const emptyLabels: LabelsPayload = { labels: [] };
 
 export const makeLabels = (labels: LabelPayload[]): LabelsPayload => ({ labels });
 
+export const makeSearchResult = (overrides: Partial<SearchResult> = {}): SearchResult => ({
+  path: "src/widget.ts",
+  line: 3,
+  side: "RIGHT",
+  text: "const widget = 1;",
+  matchStart: 6,
+  matchEnd: 12,
+  kind: "add",
+  ...overrides,
+});
+
+export const makeSearchResponse = (
+  results: SearchResult[],
+  overrides: Partial<SearchResponse> = {},
+): SearchResponse => ({ results, truncated: false, ...overrides });
+
 export const unchangedStatus: PrStatusPayload = {
   changed: false,
   headMoved: false,
@@ -185,6 +203,9 @@ const initialUi = (): Partial<UiState> => ({
   helpOpen: false,
   selectorOpen: false,
   labelsPanelOpen: false,
+  searchPanelOpen: false,
+  searchMode: "diff",
+  searchCtx: 3,
   toast: null,
   booted: true,
   hideWhitespace: false,

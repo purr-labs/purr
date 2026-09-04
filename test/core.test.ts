@@ -13,6 +13,8 @@ import {
   blobsAt,
   rawDiff,
   commitMeta,
+  grepAtRev,
+  GrepSpawnError,
 } from "../src/git.ts";
 import {
   approve,
@@ -316,6 +318,50 @@ void test("rawDiff scopes to a single commit", (t) => {
     scoped.map((file) => file.displayPath),
     ["src/churn.ts"],
   );
+});
+
+/* ------------------------------------------------------------------ grepAtRev */
+
+void test("grepAtRev finds a fixed-string match at a rev", () => {
+  const { root, head } = buildFixture();
+  const result = grepAtRev(head, "churn", { dir: root });
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /churn\.ts/);
+});
+
+void test("grepAtRev reports a clean no-match as status 1, with empty output — not an error", () => {
+  const { root, head } = buildFixture();
+  const result = grepAtRev(head, "zzz_definitely_absent_zzz", { dir: root });
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
+});
+
+void test("grepAtRev supports -E regex mode", () => {
+  const { root, head } = buildFixture();
+  const result = grepAtRev(head, "chur[nm]", { regex: true, dir: root });
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /churn\.ts/);
+});
+
+/**
+ * `grepAtRev`'s defensive handling of a spawn-level failure (`result.error`,
+ * e.g. a missing `git` binary) or a signal kill (`result.signal`, most likely
+ * `SIGTERM` from exceeding `maxBuffer`) can't be exercised with a mock here:
+ * `node:child_process`'s ESM named exports are non-writable AND
+ * non-configurable (confirmed directly — both a plain property assignment
+ * and `t.mock.method` throw "Cannot redefine/assign to read only property"),
+ * and `git.ts` deliberately has no injectable spawn seam for one defensive
+ * branch. The exit-code paths above (0, 1, and a real nonzero exit via `-E`
+ * elsewhere in `test/diffSearch.test.ts`'s invalid-ERE case) are exercised
+ * for real; the `error`/`signal` branches are reviewed by inspection against
+ * Node's documented `SpawnSyncReturns` shape: `error` is set exactly when the
+ * process never ran, and `signal` is non-null exactly when it was killed
+ * (both leave `status` null, which is the one case `grepAtRev` must not
+ * default to 1 — see the comment on `grepAtRev` itself).
+ */
+void test("grepAtRev's spawn-failure handling: GrepSpawnError is exported for callers to catch", () => {
+  assert.equal(typeof GrepSpawnError, "function");
+  assert.ok(new GrepSpawnError("x") instanceof Error);
 });
 
 /* ------------------------------------------------------ whitespace toggle */

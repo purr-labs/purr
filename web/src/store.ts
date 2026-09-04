@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { PrRefPayload, Side } from "@purr/api-types";
+import type { PrRefPayload, SearchMode, Side } from "@purr/api-types";
 
 import { isViewMode, parseHash, type ViewMode } from "./lib/hash.ts";
 import { loadPanelLayout } from "./lib/layoutStorage.ts";
@@ -133,6 +133,12 @@ export interface UiState extends PrSnapshot {
   selectorOpen: boolean;
   /** The Labels panel — global like the PR selector, not per-tab UI state. */
   labelsPanelOpen: boolean;
+  /** The diff-search panel — global like the Labels panel, not per-tab UI state. */
+  searchPanelOpen: boolean;
+  /** The search panel's scope; persisted (see `setSearchMode`), query itself is not. */
+  searchMode: SearchMode;
+  /** The `context` mode's adjacent-lines count; persisted (see `setSearchCtx`). */
+  searchCtx: number;
   toast: string | null;
   /** Hides whitespace-only diff changes (server-side `git diff -w`); persisted, applies globally. */
   hideWhitespace: boolean;
@@ -159,6 +165,25 @@ const initialView = (): ViewMode => {
 const initialHideWhitespace = (): boolean => localStorage.getItem("purr.whitespace") === "1";
 
 const initialTreeView = (): boolean => localStorage.getItem("purr.filetree") === "1";
+
+/** Mirrors the server's own default/cap (`src/diffSearch.ts`) for the `ctx` param. */
+const SEARCH_DEFAULT_CTX = 3;
+export const SEARCH_MAX_CTX = 50;
+
+const isSearchMode = (value: string): value is SearchMode =>
+  value === "diff" || value === "context" || value === "repo";
+
+const initialSearchMode = (): SearchMode => {
+  const saved = localStorage.getItem("purr.searchMode");
+  return saved && isSearchMode(saved) ? saved : "diff";
+};
+
+const initialSearchCtx = (): number => {
+  const saved = Number(localStorage.getItem("purr.searchCtx"));
+  return Number.isInteger(saved) && saved >= 0 && saved <= SEARCH_MAX_CTX
+    ? saved
+    : SEARCH_DEFAULT_CTX;
+};
 
 /**
  * The starting state for a tab with no stashed state: fresh, except the panel
@@ -191,6 +216,9 @@ export const useUi = create<UiState>(() => ({
   helpOpen: false,
   selectorOpen: false,
   labelsPanelOpen: false,
+  searchPanelOpen: false,
+  searchMode: initialSearchMode(),
+  searchCtx: initialSearchCtx(),
   toast: null,
   hideWhitespace: initialHideWhitespace(),
   treeView: initialTreeView(),
@@ -462,6 +490,16 @@ export const setHideWhitespace = (hideWhitespace: boolean): void => {
 export const setTreeView = (treeView: boolean): void => {
   useUi.setState({ treeView });
   localStorage.setItem("purr.filetree", treeView ? "1" : "0");
+};
+
+export const setSearchMode = (searchMode: SearchMode): void => {
+  useUi.setState({ searchMode });
+  localStorage.setItem("purr.searchMode", searchMode);
+};
+
+export const setSearchCtx = (searchCtx: number): void => {
+  useUi.setState({ searchCtx });
+  localStorage.setItem("purr.searchCtx", String(searchCtx));
 };
 
 /** Toggles one directory's collapsed state in tree mode. */

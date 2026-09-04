@@ -475,3 +475,35 @@ export interface PrStatusPayload {
   headMoved: boolean;
   updatedAt: string;
 }
+
+/**
+ * The three search scopes GET /api/pr/.../search accepts: the head diff's
+ * changed lines only, the same plus nearby context lines, or the whole repo
+ * at head — independent of whatever commit/range scope the diff view is on.
+ */
+export type SearchMode = "diff" | "context" | "repo";
+
+/** What kind of line a search match landed on. `repo` matches aren't diff-scoped. */
+export type SearchResultKind = "add" | "del" | "context" | "repo";
+
+/**
+ * One matched line from GET /api/pr/.../search. `line` is the new-side line
+ * number, except for `del` matches, which only ever exist on the old side.
+ * `side` is only set for diff-scoped matches (`diff`/`context` mode); a
+ * `repo` match isn't anchored to either side of a diff, so it has none.
+ */
+export interface SearchResult {
+  path: string;
+  line: number;
+  side?: Side;
+  text: string;
+  matchStart?: number;
+  matchEnd?: number;
+  kind: SearchResultKind;
+}
+
+/** The GET /api/pr/.../search response, capped server-side at a few hundred results. */
+export interface SearchResponse {
+  results: SearchResult[];
+  truncated: boolean;
+}

@@ -6,6 +6,7 @@ import {
   addComment,
   ensureRangeView,
   expandAncestors,
+  jumpToSearchResult,
   markAllInScope,
   moveCommit,
   moveFile,
@@ -14,6 +15,7 @@ import {
   selectScope,
   setReviewed,
 } from "./actions.ts";
+import { CONTEXT_STEPS } from "./lib/diff.ts";
 import { reviewKey, sessionKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import {
@@ -21,11 +23,14 @@ import {
   emptyReview,
   fixtureRef,
   makeFile,
+  makeSearchResult,
   makeSession,
   resetUi,
 } from "./test/fixtures.tsx";
 import type { SessionWithRanges } from "./lib/scope.ts";
 import { openTab, useUi } from "./store.ts";
+
+const FULL_FILE_CONTEXT = CONTEXT_STEPS[CONTEXT_STEPS.length - 1]!;
 
 describe("moveFile in tree mode", () => {
   beforeEach(() => {
@@ -628,5 +633,59 @@ describe("commit-range scope", () => {
     ensureRangeView(fixtureRef, RANGE);
     await vi.waitFor(() => expect(useUi.getState().scope).toBe("head"));
     expect(useUi.getState().toast).toMatch(/Could not load commit range/);
+  });
+});
+
+describe("jumpToSearchResult", () => {
+  beforeEach(() => {
+    resetUi({ scope: "head", path: null, context: 3, booted: true });
+    queryClient.setQueryData(
+      sessionKey(fixtureRef),
+      makeSession({ headFiles: [makeFile("src/widget.ts")] }),
+    );
+  });
+
+  it("widens the diff context to the full file for a context-kind result", () => {
+    jumpToSearchResult(
+      makeSearchResult({ path: "src/widget.ts", line: 9, side: "RIGHT", kind: "context" }),
+    );
+    expect(useUi.getState().context).toBe(FULL_FILE_CONTEXT);
+    expect(useUi.getState().path).toBe("src/widget.ts");
+    expect(useUi.getState().focusLine).toBe("RIGHT:9");
+  });
+
+  it("widens the diff context for a repo-kind result whose file IS in the head diff", () => {
+    jumpToSearchResult(
+      makeSearchResult({ path: "src/widget.ts", line: 12, side: undefined, kind: "repo" }),
+    );
+    expect(useUi.getState().context).toBe(FULL_FILE_CONTEXT);
+  });
+
+  it("leaves the diff context untouched for an add/del-kind result — always rendered regardless", () => {
+    jumpToSearchResult(
+      makeSearchResult({ path: "src/widget.ts", line: 4, side: "RIGHT", kind: "add" }),
+    );
+    expect(useUi.getState().context).toBe(3);
+    jumpToSearchResult(
+      makeSearchResult({ path: "src/widget.ts", line: 4, side: "LEFT", kind: "del" }),
+    );
+    expect(useUi.getState().context).toBe(3);
+  });
+
+  it("doesn't re-widen (or otherwise touch) context once it's already full", () => {
+    resetUi({ scope: "head", path: null, context: FULL_FILE_CONTEXT, booted: true });
+    jumpToSearchResult(
+      makeSearchResult({ path: "src/widget.ts", line: 9, side: "RIGHT", kind: "context" }),
+    );
+    expect(useUi.getState().context).toBe(FULL_FILE_CONTEXT);
+  });
+
+  it("a repo-kind result outside the head diff toasts instead of jumping, and touches nothing", () => {
+    jumpToSearchResult(
+      makeSearchResult({ path: "docs/README.md", line: 1, side: undefined, kind: "repo" }),
+    );
+    expect(useUi.getState().toast).toMatch(/not part of the pr diff/i);
+    expect(useUi.getState().path).toBeNull();
+    expect(useUi.getState().context).toBe(3);
   });
 });

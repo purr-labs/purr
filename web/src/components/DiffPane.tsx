@@ -1314,10 +1314,13 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     if (saved && saved.path === viewedKey) container.current.scrollTop = saved.top;
   }, [hasContent, viewedKey, memoryKey]);
 
-  // A jump (`jumpToLabel`, `jumpToPendingComment`) sets `flashLine` after
-  // switching to this line's file/scope; once that line's row has actually
-  // rendered, scroll it into view. Only the active panel reacts — an
-  // inactive split showing the same file must not steal the scroll.
+  // Any "jump to a line" action (`jumpToLabel`, `jumpToPendingComment`,
+  // `jumpToSearchResult`) sets `flashLine` after switching to this line's
+  // file/scope; once that line's row has actually rendered, scroll it into
+  // view. Only the active panel reacts — an inactive split showing the same
+  // file must not steal the scroll. A search jump to a `context`/`repo`
+  // result also widens the diff context first (see `jumpToSearchResult`) so
+  // the row exists at all — an add/del row always does, regardless of context.
   const flashLine = useUi((state) => (active ? state.flashLine : null));
   useEffect(() => {
     if (!flashLine || !active || !file || !container.current) return;

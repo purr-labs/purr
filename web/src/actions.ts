@@ -14,6 +14,7 @@ import type {
   ReviewPayload,
   ReviewedBulkResult,
   ReviewedResult,
+  SearchResult,
   SessionPayload,
   Side,
   SubmitEvent,
@@ -22,10 +23,11 @@ import type {
 } from "@purr/api-types";
 
 import { api, post, send } from "./api.ts";
-import { nextContext } from "./lib/diff.ts";
+import { CONTEXT_STEPS, nextContext } from "./lib/diff.ts";
 import { directoryOf, filesInScope, visibleFiles } from "./lib/files.ts";
 import { filesUnderDir, underDir } from "./lib/folderView.ts";
 import { toggleReactionInPayload, viewerHasReaction } from "./lib/reactions.ts";
+import { isSearchResultOpenable } from "./lib/search.ts";
 import {
   extendScopeTo,
   parseRangeScope,
@@ -697,7 +699,12 @@ export const deleteLabel = async (id: string): Promise<void> => {
 /** How long a jump's target-line highlight stays visible. */
 const JUMP_FLASH_MS = 1500;
 
-/** Focuses `side:line` and briefly flashes it — shared by every jump-to-line action. */
+/**
+ * Focuses a gutter line and briefly flashes it — the shared tail of every
+ * "jump to a line" action (labels, pending comments, search results). Callers
+ * are responsible for getting the right file/scope open FIRST; this only
+ * handles the focus+flash, which `DiffPane`'s scroll-into-view effect reacts to.
+ */
 const focusAndFlash = (side: Side, line: number): void => {
   focusOn(side, line);
   const key = `${side}:${line}`;
@@ -763,6 +770,50 @@ export const jumpToPendingComment = (path: string, side: Side, line: number): vo
   setActivePanelPath(path);
   expandAncestors(path);
   focusAndFlash(side, line);
+};
+
+/** The widest step `x` (cycleContext) cycles to — guarantees every line in a file is rendered. */
+const FULL_FILE_CONTEXT = CONTEXT_STEPS[CONTEXT_STEPS.length - 1] ?? 100000;
+
+/**
+ * Jumps to a search result from the search panel: search always runs against
+ * the head diff (base..head), so the jump always lands in the "All changes"
+ * (head) scope — unlike labels, there's no blob to match against a
+ * possibly-different current scope. A `repo`-mode result whose file isn't
+ * part of the head diff (see `isSearchResultOpenable`) has nowhere to jump —
+ * callers must check that before calling this; it's a no-op assertion here.
+ * `split` (⌘/ctrl-click) opens the file in a new split panel instead of the
+ * active one.
+ *
+ * An add/del row is always part of the rendered diff no matter the context
+ * setting, but a `context`/`repo` result might sit further from any change
+ * than the diff view's CURRENT render context (`state.context` — separate
+ * from the search's own `ctx` param, which only controls matching) — so it
+ * widens to the full file first. Without this, ctx-mode's whole point (nearby
+ * unchanged lines are real, reachable results) would routinely dead-end in
+ * "Target line not visible".
+ */
+export const jumpToSearchResult = (result: SearchResult, { split = false } = {}): void => {
+  const session = getSession();
+  if (result.kind === "repo" && session && !isSearchResultOpenable(session.headFiles, result)) {
+    toast("Not part of the PR diff — nowhere to jump to");
+    return;
+  }
+  // A `repo` match's line number is the file's line at head — numerically the
+  // same as the RIGHT (new) side's line number a diff view would show.
+  const side: Side = result.side ?? "RIGHT";
+  useUi.setState({ searchPanelOpen: false });
+  if (useUi.getState().scope !== "head") {
+    useUi.setState({ scope: "head", composer: null, lineSelection: null });
+  }
+  if (result.kind !== "add" && result.kind !== "del") {
+    useUi.setState((state) =>
+      state.context === FULL_FILE_CONTEXT ? state : { context: FULL_FILE_CONTEXT },
+    );
+  }
+  if (split) openInSplit(result.path);
+  else selectFile(result.path);
+  focusAndFlash(side, result.line);
 };
 
 /* ------------------------------------------------------------ whole-PR ops */

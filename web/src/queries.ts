@@ -8,7 +8,9 @@ import type {
   PrStatusPayload,
   RecentPrsPayload,
   ReviewPayload,
+  SearchMode,
   SearchPrsPayload,
+  SearchResponse,
   SessionPayload,
   UserProfilePayload,
 } from "@purr/api-types";
@@ -103,6 +105,34 @@ export const useDiff = (path: string | null): UseQueryResult<DiffResponse> => {
       if (scope !== "head") params.set("commit", scope);
       if (hideWhitespace) params.set("ws", "hide");
       return api<DiffResponse>(`${prPath(pr!)}/diff?${params}`);
+    },
+  });
+};
+
+/** `ctx` only affects `context`-mode results, so it's dropped from the other modes' keys. */
+export const searchKey = (ref: PrRefPayload, q: string, mode: SearchMode, ctx: number) =>
+  ["search", prKey(ref), q, mode, mode === "context" ? ctx : null] as const;
+
+/**
+ * The diff-search panel's query, already debounced by the caller. `enabled`
+ * additionally gates on the panel being open — closed, there's no reason to
+ * keep polling a stale query on reopen.
+ */
+export const useSearch = (
+  q: string,
+  mode: SearchMode,
+  ctx: number,
+  enabled: boolean,
+): UseQueryResult<SearchResponse> => {
+  const pr = useUi((state) => state.pr);
+  return useQuery({
+    queryKey: pr ? searchKey(pr, q, mode, ctx) : ["search", "none"],
+    enabled: enabled && pr !== null && q.length > 0,
+    placeholderData: keepPreviousData,
+    queryFn: () => {
+      const params = new URLSearchParams({ q, mode });
+      if (mode === "context") params.set("ctx", String(ctx));
+      return api<SearchResponse>(`${prPath(pr!)}/search?${params}`);
     },
   });
 };

@@ -93,6 +93,13 @@ export const Header = (): ReactNode => {
         </button>
         <button
           className="btn"
+          title="Search the PR diff or repo (s)"
+          onClick={() => useUi.setState((state) => ({ searchPanelOpen: !state.searchPanelOpen }))}
+        >
+          Search
+        </button>
+        <button
+          className="btn"
           title="Open another PR (⌘K)"
           onClick={() => useUi.setState({ selectorOpen: true })}
         >

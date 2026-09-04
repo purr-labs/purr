@@ -25,6 +25,7 @@ import { LabelsPanel } from "./components/LabelsPanel.tsx";
 import { PrDock } from "./components/PrDock.tsx";
 import { PrSelector } from "./components/PrSelector.tsx";
 import { PrTabs } from "./components/PrTabs.tsx";
+import { SearchPanel } from "./components/SearchPanel.tsx";
 import { Toast } from "./components/Toast.tsx";
 import { buildHash, parseHash, samePrRef } from "./lib/hash.ts";
 import { filesInScope, visibleFiles } from "./lib/files.ts";
@@ -241,6 +242,7 @@ const useKeyboard = (): void => {
           lineSelection: null,
           labelForm: null,
           labelsPanelOpen: false,
+          searchPanelOpen: false,
         });
         if (typing) target?.blur();
         return;
@@ -272,6 +274,7 @@ const useKeyboard = (): void => {
         w: toggleWhitespace,
         x: cycleContext,
         "/": () => document.getElementById("file-filter")?.focus(),
+        s: () => useUi.setState((state) => ({ searchPanelOpen: !state.searchPanelOpen })),
         "?": () => useUi.setState((state) => ({ helpOpen: !state.helpOpen })),
         c: () => {
           const { focusLine, lineSelection } = useUi.getState();
@@ -349,6 +352,7 @@ export const App = (): ReactNode => {
       <Toast />
       <Help />
       <LabelsPanel />
+      <SearchPanel />
       {selectorOpen && <PrSelector variant="dialog" />}
     </>
   );

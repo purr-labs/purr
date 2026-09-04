@@ -15,6 +15,7 @@ const KEYS: Array<[string, string]> = [
   ["/", "filter files"],
   ["c", "comment on the focused line or selected range"],
   ["l", "label the focused line"],
+  ["s", "search the PR diff or the repo"],
   ["⌘↵", "open the review bar"],
   ["⌘K", "open another pull request"],
   ["?", "this help"],

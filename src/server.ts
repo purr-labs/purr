@@ -22,6 +22,7 @@ import {
   type SessionEntry,
 } from "./sessions.ts";
 import { createPrSearcher, createRecentsProvider, searchedToResult } from "./search.ts";
+import * as diffSearch from "./diffSearch.ts";
 import { createPoller, type PrStatus } from "./poller.ts";
 import type {
   BootPayload,
@@ -37,6 +38,7 @@ import type {
   ReviewPayload,
   ReviewedBulkResult,
   ReviewedResult,
+  SearchResponse,
   SessionPayload,
   Side,
   SubmitEvent,
@@ -813,6 +815,16 @@ export const startServer = async ({
         requireRange(session.pr.commits, url.searchParams.get("from"), url.searchParams.get("to")),
       ),
 
+    "GET search": ({ session }, ref, url): SearchResponse =>
+      diffSearch.runSearch(
+        { base: session.base, head: session.head, dir: session.dir },
+        {
+          q: url.searchParams.get("q"),
+          mode: url.searchParams.get("mode"),
+          ctx: url.searchParams.get("ctx"),
+        },
+      ),
+
     "POST reviewed": (entry, ref, url, body): ReviewedResult => {
       const result = review.setFileReviewed(entry.session, asReviewedBody(body));
       sessions.invalidateViews(ref);
@@ -1097,7 +1109,8 @@ export const startServer = async ({
       const message = error instanceof Error ? error.message : String(error);
       const detail =
         isRecord(error) && "stderr" in error ? stringifyStderr(error.stderr) : undefined;
-      const status = error instanceof BadRequest ? 400 : 500;
+      const status =
+        error instanceof BadRequest || error instanceof diffSearch.SearchQueryError ? 400 : 500;
       sendJson(res, status, { error: message, detail });
     }
   });

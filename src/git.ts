@@ -296,6 +296,62 @@ export const rawDiff = ({
 export const fileContentAt = (rev: string, path: string, dir?: string): string =>
   gitOrNull(...inDir(dir, ["show", `${rev}:${path}`])) ?? "";
 
+/** The raw result of a `grepAtRev` call — the caller decides how to read the exit code. */
+export interface GrepResult {
+  status: number;
+  stdout: string;
+  stderr: string;
+}
+
+/** Thrown when `git grep` itself couldn't be run or was killed — never for "no matches". */
+export class GrepSpawnError extends Error {}
+
+/**
+ * `git grep` at a rev — works against a bare clone too, since a rev-scoped
+ * grep reads tree objects rather than the working tree. `-z --null` makes
+ * every record `<rev>:<path>\0<line>\0<text>`, so the caller can split on the
+ * rev-prefixed colon without any ambiguity from colons inside a path.
+ * Exit 1 means "no matches" (not failure); the caller distinguishes that from
+ * a genuine error (e.g. an invalid `-E` pattern, exit 128).
+ *
+ * `spawnSync` reports two OTHER failure shapes that are neither: `error` set
+ * (the process never ran at all — missing binary, EACCES) and `signal` set
+ * with `status` null (killed — most likely `SIGTERM` from exceeding
+ * `maxBuffer`, i.e. an enormous match set). Naively defaulting a null status
+ * to 1 would silently report these as "no matches", which is worse than
+ * throwing — a search that quietly finds nothing is indistinguishable from a
+ * search that's actually broken. Both throw `GrepSpawnError` instead.
+ */
+export const grepAtRev = (
+  rev: string,
+  pattern: string,
+  { regex = false, dir }: { regex?: boolean; dir?: string } = {},
+): GrepResult => {
+  const args = inDir(dir, [
+    "grep",
+    "-n",
+    "-i",
+    "-z",
+    "--null",
+    regex ? "-E" : "-F",
+    "-e",
+    pattern,
+    rev,
+  ]);
+  const result = spawnSync("git", args, { encoding: "utf8", maxBuffer: MAX_BUFFER });
+  if (result.error) {
+    throw new GrepSpawnError(`git grep failed to run: ${result.error.message}`);
+  }
+  if (result.signal !== null) {
+    throw new GrepSpawnError(
+      `git grep was killed by signal ${result.signal} (its output may have exceeded the ${MAX_BUFFER}-byte cap)`,
+    );
+  }
+  // Defensive only: with `error` and `signal` both ruled out above, `status`
+  // should always be a real exit code here.
+  return { status: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+};
+
 const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
 
 /**
