@@ -104,13 +104,55 @@ export interface SetFileReviewedOptions {
   reviewed: boolean;
 }
 
+/**
+ * How long a session build waits for its clone's fetch lane ONCE that wait has
+ * become unbounded — i.e. once the clone's deepen job is in its finishing
+ * `--unshallow` (`laneBusyWhen` below). Never a bound on waiting for a deepen
+ * STEP: a step ends, and the queue admits a foreground caller the moment it
+ * does (`src/fetchQueue.ts`, priority), so design §3.4.3's "waits for exactly
+ * that one step, never the job" needs no clock.
+ *
+ * Bounding every foreground fetch by this instead answered `clone_busy` to the
+ * second PR of a repo — and to a refresh — whenever a step ran longer than
+ * this, which the adaptive controller grows steps to do (10–60 s) on purpose.
+ */
+const LANE_WAIT_MS = 5_000;
+
 const buildSession = async (
   repo: string,
   pr: github.PullRequest,
   dir: string,
   managed: boolean,
+  laneBusyWhen?: () => boolean,
 ): Promise<Session> => {
-  const { head, base, history } = await git.fetchPullRequest(pr, dir);
+  // GitHub's merge base, resolved BEFORE the fetch takes the clone's git lock
+  // — and only when it will actually be used, so a full clone (which computes
+  // its own) never pays for the call. `git merge-base` cannot answer on a
+  // depth-limited clone whatever it fetches, and the field that looked like
+  // the answer (`baseRefOid`) is the base branch's TIP, which on a PR whose
+  // base has moved is not even an ancestor of head.
+  const needsRemoteMergeBase = managed && git.depthLimited(dir);
+  const mergeBase = needsRemoteMergeBase
+    ? await github.mergeBaseFor(repo, pr.baseRefName, pr.headRefOid)
+    : null;
+  const { head, base, history } = await git.fetchPullRequest(pr, {
+    dir,
+    managed,
+    mergeBase,
+    // Bounded ONLY while the clone's deepen job is in its finishing
+    // `--unshallow` — one fetch of all the remaining history — so a refresh or
+    // a second PR queued behind THAT reports what is happening instead of
+    // spinning silently for however long it takes. Waiting for an ordinary
+    // deepen step stays unbounded by the clock: the queue lets this caller in
+    // the moment that step ends, however long the step was.
+    //
+    // No predicate (no `Deepener` on this server, or the cwd's own clone) means
+    // no bound at all: the only thing that can be ahead is another foreground
+    // fetch, which is exactly what FIFO is for.
+    ...(laneBusyWhen === undefined
+      ? {}
+      : { laneTimeoutMs: LANE_WAIT_MS, laneBusyWhen: laneBusyWhen }),
+  });
   const state = store.load(repo, pr.number);
   const session: Session = { repo, pr, head, base, state, dir, clone: { managed, history } };
   // Record the clone path (so a later `purr` from anywhere can reuse it) and
@@ -163,6 +205,13 @@ export interface OpenSessionForOptions {
    * explicit path it found some other way.
    */
   managed?: boolean;
+  /**
+   * Whether waiting for this clone's fetch lane is currently unbounded — the
+   * deepen job's finishing `--unshallow`. Passed down from whoever owns the
+   * `Deepener` (`sessions.ts#createOpenFn`); absent means "nothing here runs
+   * multi-minute fetches", and the wait is then never cut short.
+   */
+  laneBusyWhen?: () => boolean;
 }
 
 /** Opens a PR by explicit `owner/repo` + number against a known clone. */
@@ -171,8 +220,9 @@ export const openSessionFor = ({
   number,
   dir,
   managed = false,
+  laneBusyWhen,
 }: OpenSessionForOptions): Promise<Session> =>
-  buildSession(repo, github.pullRequestFor(repo, number), dir, managed);
+  buildSession(repo, github.pullRequestFor(repo, number), dir, managed, laneBusyWhen);
 
 /**
  * Persists a session's state AND stamps `lastInteractionAt` — the explicit
@@ -703,30 +753,45 @@ const capInsert = <K, V>(map: Map<K, V>, key: K, value: V, max: number): void =>
 const MAX_CACHED_BLAMES = 500;
 
 /**
- * Per-session cache of blame results, keyed by (path, rev, range) — the
- * gutter affordance re-requests the same line's blame every time its panel
- * re-opens (a re-render, a re-mount after scrolling away and back), and
- * re-running `git blame` for that is pure waste. Same WeakMap-per-Session
+ * Per-session cache of blame results, keyed by (clone history, path, rev,
+ * range) — the gutter affordance re-requests the same line's blame every time
+ * its panel re-opens (a re-render, a re-mount after scrolling away and back),
+ * and re-running `git blame` for that is pure waste. Same WeakMap-per-Session
  * pattern as `headShapeCache`: a session is rebuilt wholesale on refresh
  * (never mutated in place), so a stale entry can never survive past its
- * session's own garbage collection — no explicit invalidation needed. Bounded
- * to `MAX_CACHED_BLAMES` on top of that (see `capInsert`): a long-lived
- * session with no rebuild could otherwise accumulate one entry per line the
- * user has ever clicked Blame on.
+ * session's own garbage collection. Bounded to `MAX_CACHED_BLAMES` on top of
+ * that (see `capInsert`): a long-lived session with no rebuild could otherwise
+ * accumulate one entry per line the user has ever clicked Blame on.
+ *
+ * The clone's history state is part of the KEY, not merely part of the answer,
+ * and that is the invalidation. A line attributed to a shallow boundary
+ * (`≤ 2451e34`) and the exact commit a complete clone reports are two different
+ * answers to the same question, and the download that turns one into the other
+ * finishes in the BACKGROUND, mid-session: the client correctly re-requests on
+ * the `full` transition (`HistoryIndicator`), and used to be answered with the
+ * shallow result it was trying to replace — a wrong attribution presented as
+ * current until the next refresh built a new session. Keying on the state makes
+ * every stale entry simply miss, including when the clone was completed by
+ * something purr cannot hook: another purr process deepening the same cache
+ * clone, or the user's own `git fetch --unshallow`.
  */
 const blameCache = new WeakMap<Session, Map<string, BlameResult>>();
 
-const blameKey = ({ path, rev, from, to }: BlameOptions): string =>
-  `${rev}\x1f${path}\x1f${from}-${to}`;
+const blameKey = ({ path, rev, from, to }: BlameOptions, history: git.CloneHistory): string =>
+  `${history}\x1f${rev}\x1f${path}\x1f${from}-${to}`;
 
 export const blameFor = (session: Session, options: BlameOptions): BlameResult => {
   const cache = blameCache.get(session) ?? new Map<string, BlameResult>();
   blameCache.set(session, cache);
-  const key = blameKey(options);
+  // Read BEFORE the lookup: it is what decides whether an entry is still an
+  // answer to this question. One `rev-parse --is-shallow-repository` — no object
+  // access — against the `git blame` a miss costs.
+  const history = git.cloneHistoryOf(session.dir);
+  const key = blameKey(options, history);
   const cached = cache.get(key);
   if (cached) return cached;
   const lines = git.blameLines(options.rev, options.path, options.from, options.to, session.dir);
-  const result: BlameResult = { ...options, lines, history: git.cloneHistoryOf(session.dir) };
+  const result: BlameResult = { ...options, lines, history };
   capInsert(cache, key, result, MAX_CACHED_BLAMES);
   return result;
 };
@@ -828,14 +893,19 @@ export interface HistoryResult {
  * per distinct file opened, not per line clicked); see `capInsert`. */
 const MAX_CACHED_HISTORIES = 100;
 
-/** Per-session cache of file history, keyed by (path, rev) — same rationale
- * and lifetime as `blameCache`: the history panel re-fetches on every open. */
+/** Per-session cache of file history, keyed by (clone history, path, rev) —
+ * same rationale, lifetime and invalidation-by-key as `blameCache`: the panel
+ * re-fetches on every open, and a history that ended at a shallow boundary is a
+ * different answer than the complete one the same request gets once the download
+ * has finished. Note this key's history is the CLONE's, not the per-file
+ * `HistoryResult.history` (which says whether THIS list ends at a root, and is
+ * `full` for plenty of files on a shallow clone). */
 const historyCache = new WeakMap<Session, Map<string, HistoryResult>>();
 
 export const historyFor = (session: Session, path: string, rev: string): HistoryResult => {
   const cache = historyCache.get(session) ?? new Map<string, HistoryResult>();
   historyCache.set(session, cache);
-  const key = `${rev}\x1f${path}`;
+  const key = `${git.cloneHistoryOf(session.dir)}\x1f${rev}\x1f${path}`;
   const cached = cache.get(key);
   if (cached) return cached;
   const { commits, truncated, history } = git.fileHistory(rev, path, session.dir);

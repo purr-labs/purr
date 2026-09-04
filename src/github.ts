@@ -111,16 +111,6 @@ export interface PullRequest {
   /** Null for a deleted/ghost account — verified live: `gh pr view --json author` returns `{"author":null}` for one. */
   author: GhUser | null;
   baseRefName: string;
-  /**
-   * GitHub's own merge base for the PR — NOT the base branch's tip
-   * (verified: for a fork PR 49 commits behind, this matched the REST
-   * compare endpoint's `merge_base_commit`, not `trunk`). Rides the
-   * `gh pr view` call purr already makes, and is the ONLY correct base a
-   * depth-limited clone can use (`git merge-base` cannot compute one there).
-   * Optional: a `gh` too old to emit the field omits it, which falls back to
-   * `fetchPullRequest`'s approximate `<firstCommit>^` base.
-   */
-  baseRefOid?: string;
   headRefName: string;
   headRefOid: string;
   isDraft: boolean;
@@ -340,9 +330,6 @@ const PR_FIELDS = [
   "url",
   "author",
   "baseRefName",
-  // GitHub's merge base for the PR — free on this call, and the shallow
-  // clone path's only correct base (see `PullRequest.baseRefOid`).
-  "baseRefOid",
   "headRefName",
   "headRefOid",
   "isDraft",
@@ -1336,6 +1323,7 @@ const splitRepo = (repo: string): { owner: string; name: string } => {
 
 const DEFAULT_BRANCH_COMMITS_QUERY = `query($owner:String!,$name:String!){
   repository(owner:$owner,name:$name){
+    diskUsage
     defaultBranchRef{ target{ ... on Commit { history(first:0){ totalCount } } } }
   }
 }`;
@@ -1353,16 +1341,88 @@ const DEFAULT_BRANCH_COMMITS_QUERY = `query($owner:String!,$name:String!){
  * counts commits across all branches, which is why the percentage is clamped
  * at 99 rather than allowed to reach 100 (`full` is the completion signal).
  */
-export const defaultBranchCommitCount = async (repo: string): Promise<number | null> => {
+/** What one GraphQL call tells the deepen job about a repo before it starts. */
+export interface RepositoryScale {
+  /** Commits on the default branch — the progress denominator. */
+  commits: number | null;
+  /** GitHub's own `diskUsage`, in BYTES (the field is KB) — the consent gate's number. */
+  bytes: number | null;
+}
+
+/**
+ * The size and shape of a repository, in one call, before the deepen job
+ * commits to downloading it. `diskUsage` rides the commit-count query that was
+ * already being made, so the consent gate costs nothing extra.
+ *
+ * Both halves are null on failure: the job then runs with an indeterminate
+ * percentage and no size gate, which is the same behaviour it had before the
+ * gate existed — a failed metadata call must not stop a download the user
+ * asked for.
+ */
+export const repositoryScale = async (repo: string): Promise<RepositoryScale> => {
   const { owner, name } = splitRepo(repo);
   try {
     const page = await ghGraphqlAsync<{
       data?: {
-        repository?: { defaultBranchRef?: { target?: { history?: { totalCount?: number } } } };
+        repository?: {
+          diskUsage?: number;
+          defaultBranchRef?: { target?: { history?: { totalCount?: number } } };
+        };
       };
     }>(DEFAULT_BRANCH_COMMITS_QUERY, { owner, name });
-    const total = page.data?.repository?.defaultBranchRef?.target?.history?.totalCount;
-    return typeof total === "number" && total > 0 ? total : null;
+    const repository = page.data?.repository;
+    const total = repository?.defaultBranchRef?.target?.history?.totalCount;
+    const kb = repository?.diskUsage;
+    return {
+      commits: typeof total === "number" && total > 0 ? total : null,
+      // `diskUsage` is kilobytes, and GitHub's own docs call it approximate.
+      bytes: typeof kb === "number" && kb > 0 ? kb * 1024 : null,
+    };
+  } catch {
+    return { commits: null, bytes: null };
+  }
+};
+
+export const defaultBranchCommitCount = async (repo: string): Promise<number | null> =>
+  (await repositoryScale(repo)).commits;
+
+/**
+ * GitHub's own merge base for `baseRef...headSha` — the commit a depth-limited
+ * clone must diff from, since it cannot compute one locally whatever it
+ * fetches.
+ *
+ * NOT `gh pr view --json baseRefOid`, which this used to trust. `baseRefOid`
+ * is the base BRANCH'S TIP as of GitHub's last mergeability recompute, and on
+ * a PR whose base moved on it is neither the merge base nor even an ancestor
+ * of head. Measured on `cli/cli#14320` (6 commits, 53 behind): `baseRefOid`
+ * gave a 166-file diff where the true merge base gives 158 — 8 phantom files
+ * of other people's work attributed to the PR. The design's own check had
+ * happened to land on a PR where the two coincided.
+ *
+ * `?per_page=1&page=2` is what keeps this cheap: `merge_base_commit` sits in
+ * the response envelope, so asking for the SECOND page of a one-per-page file
+ * list returns the envelope with `files: []` — 12 KB instead of the full
+ * patch set (measured: page 2 of `cli/cli#14320` carried 0 files). It also
+ * works for a fork PR, because the head is named by sha rather than by ref.
+ *
+ * Null on any failure: the caller then falls back to `<firstCommit>^` rather
+ * than refusing to open the PR.
+ */
+export const mergeBaseFor = async (
+  repo: string,
+  baseRef: string,
+  headSha: string,
+): Promise<string | null> => {
+  const { owner, name } = splitRepo(repo);
+  try {
+    // The envelope, not `--jq`: `gh api --jq` prints a bare unquoted string
+    // for a scalar, which is not JSON and would throw in `ghJsonAsync`.
+    const page = await ghJsonAsync<{ merge_base_commit?: { sha?: string } }>(
+      "api",
+      `repos/${owner}/${name}/compare/${encodeURIComponent(baseRef)}...${headSha}?per_page=1&page=2`,
+    );
+    const sha = page.merge_base_commit?.sha;
+    return typeof sha === "string" && /^[0-9a-f]{40}$/.test(sha) ? sha : null;
   } catch {
     return null;
   }

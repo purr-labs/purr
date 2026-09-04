@@ -8,7 +8,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "node:http";
 import type { TestContext } from "node:test";
@@ -18,7 +19,7 @@ import { initShallowClone, makeScratchRemote } from "./helpers/scratchRemote.ts"
 import { tmpDir } from "./helpers/tmp.ts";
 import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
-import { cloneCachePath } from "../src/sessions.ts";
+import { cloneCachePath, isManagedCloneDir } from "../src/sessions.ts";
 import type { SessionManager } from "../src/sessions.ts";
 import { createDeepener } from "../src/deepen.ts";
 import type { Deepener } from "../src/deepen.ts";
@@ -33,7 +34,7 @@ import {
   scanCache,
 } from "../src/storage.ts";
 import { fetchPullRequest } from "../src/git.ts";
-import type { ClonePayload, StoragePolicy } from "@purr/api-types";
+import type { ClonePayload, StoragePayload, StoragePolicy } from "@purr/api-types";
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
 const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
@@ -132,9 +133,8 @@ void test("GET /api/storage/clone reports a real shallow clone, and POST starts 
       number: fixture.number,
       baseRefName: "main",
       commits: fixture.prCommits.map((oid) => ({ oid })),
-      baseRefOid: fixture.mergeBase,
     },
-    dir,
+    { dir, managed: true, mergeBase: fixture.mergeBase },
   );
 
   const deepen = createDeepener({ commitsTotal: () => Promise.resolve(21) });
@@ -166,6 +166,62 @@ void test("GET /api/storage/clone reports a real shallow clone, and POST starts 
   assert.deepEqual(gh.calls(), [], "the whole exchange needed no gh call");
 });
 
+/**
+ * C3: the Settings row is a view of a state machine, and it was served out of a
+ * 60 s cache that only `setPolicy` and a real gc invalidated. So a `Download now`
+ * left the row saying `shallow` — with its Download button, and no 2 s poll armed
+ * to correct it, since that poll only arms for a `deepening` row — for up to a
+ * minute; a completion left it saying `downloading · N%` for another.
+ *
+ * The inventory (a tree walk) stays cached. Every row's history state is read
+ * from the `Deepener` on the way out.
+ */
+void test("GET /api/storage reflects a download the instant it starts, whatever the inventory cache says", async (t) => {
+  const { root } = useTempEnv(t);
+  installFakeGh(t, { defaultDeny: true });
+  const fixture = makeScratchRemote(join(root, "remote"), { baseCommits: 8, prCommits: 2 });
+  const dir = cloneCachePath({ owner: fixture.owner, repo: fixture.repo });
+  mkdirSync(join(dir, ".."), { recursive: true });
+  initShallowClone(fixture, dir);
+  await fetchPullRequest(
+    {
+      number: fixture.number,
+      baseRefName: "main",
+      commits: fixture.prCommits.map((oid) => ({ oid })),
+    },
+    { dir, managed: true, mergeBase: fixture.mergeBase },
+  );
+
+  // A step that never settles, so the job stays `deepening` for the whole test.
+  const deepen = createDeepener({
+    commitsTotal: () => Promise.resolve(9),
+    spawn: () => ({ done: new Promise(() => {}), kill: () => {} }),
+  });
+  t.after(() => deepen.stopAll());
+  const storage = createStorageJanitor();
+  storage.attachDeepen(() => deepen.activeDirs());
+  storage.attachCloneState((cloneDir, repo) => deepen.state(cloneDir, repo));
+  const base = await startTestServer(t, { deepen, storage });
+  const repo = `${fixture.owner}/${fixture.repo}`;
+  const rowOf = async (): Promise<{ history: string } | undefined> =>
+    (await json<StoragePayload>(await fetch(`${base}/api/storage`))).repos.find(
+      (entry) => entry.repo === repo,
+    );
+
+  // The read that FILLS the cache, a full TTL before anything happens.
+  assert.equal((await rowOf())?.history, "shallow");
+
+  const started = await fetch(`${base}/api/storage/clone/${repo}/deepen`, { method: "POST" });
+  assert.equal(started.status, 200, await started.text());
+  // Immediately after — well inside the inventory's 60 s TTL.
+  assert.equal((await rowOf())?.history, "deepening", "the row must not lag the job");
+
+  // And the same on the way back: a Stop is visible at once too.
+  const stopped = await fetch(`${base}/api/storage/clone/${repo}/cancel`, { method: "POST" });
+  assert.equal(stopped.status, 200, await stopped.text());
+  assert.equal((await rowOf())?.history, "shallow");
+});
+
 /* ----------------------------------------------------------------- test 24 */
 
 void test("a dir with a job in flight is protected from eviction, however idle it looks", async (t) => {
@@ -181,9 +237,8 @@ void test("a dir with a job in flight is protected from eviction, however idle i
       number: fixture.number,
       baseRefName: "main",
       commits: fixture.prCommits.map((oid) => ({ oid })),
-      baseRefOid: fixture.mergeBase,
     },
-    dir,
+    { dir, managed: true, mergeBase: fixture.mergeBase },
   );
   // Idle by every clock: a FETCH_HEAD aged well past any TTL and grace floor.
   const fetchHead = join(dir, "FETCH_HEAD");
@@ -313,4 +368,138 @@ void test("storage.json: history round-trips, a pre-feature file reads as after-
   assert.equal(bad.status, 400);
   assert.equal(loadPolicy().history, "eager");
   assert.equal(DEFAULT_POLICY.history, "after-open");
+});
+
+/* ------------- C5: a cache SLOT that is not purr's clone is never touched */
+
+void test("a symlinked cache slot is refused by both clone verbs — purr never fetches inside the user's own repo", async (t) => {
+  const { root } = useTempEnv(t);
+  const gh = installFakeGh(t, { defaultDeny: true });
+  const fixture = makeScratchRemote(join(root, "remote"), { baseCommits: 10, prCommits: 2 });
+  // The user's own clone, and a cache slot symlinked at it — a supported layout
+  // the janitor explicitly refuses to delete for exactly this reason. The clone
+  // routes gated on `existsSync` alone, so `POST …/deepen` would have run a
+  // fetch job inside a working repository purr does not own.
+  const own = join(root, "their-clone");
+  initShallowClone(fixture, own);
+  const slot = cloneCachePath({ owner: fixture.owner, repo: fixture.repo });
+  mkdirSync(join(slot, ".."), { recursive: true });
+  symlinkSync(own, slot);
+
+  const deepen = createDeepener({ commitsTotal: () => Promise.resolve(11) });
+  const base = await startTestServer(t, { deepen });
+  const path = `${base}/api/storage/clone/${fixture.owner}/${fixture.repo}`;
+
+  for (const [label, response] of [
+    ["read", await fetch(path)],
+    ["deepen", await fetch(`${path}/deepen`, { method: "POST" })],
+    ["cancel", await fetch(`${path}/cancel`, { method: "POST" })],
+  ] as const) {
+    assert.equal(response.status, 409, label);
+    assert.equal((await json<{ code: string }>(response)).code, "clone_unmanaged", label);
+  }
+  assert.deepEqual(deepen.activeDirs(), new Set(), "nothing may have started");
+  assert.deepEqual(gh.calls(), []);
+});
+
+void test("a cache slot that is a git WORKTREE of the user's repo is refused too", async (t) => {
+  // The symlink above is one way for a cache slot to point at somebody's own
+  // repository; `git worktree add` is the other, and it does not look like a
+  // link at all. `realpath` lands INSIDE the cache, so the containment test
+  // alone said "purr's own" — while every git command run there reads and writes
+  // the user's object store through a `.git` FILE (`gitdir: …/worktrees/x`). A
+  // deepen would have fetched the whole history into their repo, and `purr gc`
+  // would have deleted their worktree.
+  const { root } = useTempEnv(t);
+  const gh = installFakeGh(t, { defaultDeny: true });
+  const owner = "octo";
+  const repo = "worktreed";
+  // A real (non-bare) repo of the user's, with one commit so a worktree can be
+  // added from it.
+  const theirs = join(root, "their-repo");
+  mkdirSync(theirs, { recursive: true });
+  execFileSync("git", ["init", "-q", "-b", "main", theirs]);
+  const gitIn = (...args: string[]): void => {
+    execFileSync("git", ["-C", theirs, ...args], {
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "scratch",
+        GIT_AUTHOR_EMAIL: "s@s",
+        GIT_COMMITTER_NAME: "scratch",
+        GIT_COMMITTER_EMAIL: "s@s",
+      },
+    });
+  };
+  writeFileSync(join(theirs, "f.txt"), "one\n");
+  gitIn("add", "-A");
+  gitIn("commit", "-qm", "one");
+  const slot = cloneCachePath({ owner, repo });
+  mkdirSync(join(slot, ".."), { recursive: true });
+  gitIn("worktree", "add", "-q", slot, "-b", "purr-slot");
+  assert.equal(
+    lstatSync(join(slot, ".git")).isDirectory(),
+    false,
+    "a worktree's `.git` is a FILE — the thing the check looks at",
+  );
+  assert.equal(isManagedCloneDir(slot), false, "purr must not claim to own a worktree");
+
+  const deepen = createDeepener({ commitsTotal: () => Promise.resolve(2) });
+  const base = await startTestServer(t, { deepen });
+  const path = `${base}/api/storage/clone/${owner}/${repo}`;
+  for (const [label, response] of [
+    ["read", await fetch(path)],
+    ["deepen", await fetch(`${path}/deepen`, { method: "POST" })],
+  ] as const) {
+    assert.equal(response.status, 409, label);
+    assert.equal((await json<{ code: string }>(response)).code, "clone_unmanaged", label);
+  }
+  assert.deepEqual(deepen.activeDirs(), new Set(), "nothing may have started");
+  assert.deepEqual(gh.calls(), []);
+  // Their worktree is intact, and still theirs.
+  assert.equal(existsSync(join(slot, "f.txt")), true);
+});
+
+void test("POST …/cancel stops a running download and leaves it resumable", async (t) => {
+  const { root } = useTempEnv(t);
+  installFakeGh(t, { defaultDeny: true });
+  const fixture = makeScratchRemote(join(root, "remote"), { baseCommits: 20, prCommits: 3 });
+  const dir = cloneCachePath({ owner: fixture.owner, repo: fixture.repo });
+  mkdirSync(join(dir, ".."), { recursive: true });
+  initShallowClone(fixture, dir);
+  await fetchPullRequest(
+    {
+      number: fixture.number,
+      baseRefName: "main",
+      commits: fixture.prCommits.map((oid) => ({ oid })),
+    },
+    { dir, managed: true, mergeBase: fixture.mergeBase },
+  );
+
+  // A step that never settles on its own, so the cancel is what ends it.
+  const deepen = createDeepener({
+    commitsTotal: () => Promise.resolve(21),
+    spawn: () => {
+      let settle: ((result: { status: null; signal: string; stderr: string }) => void) | null =
+        null;
+      return {
+        done: new Promise((resolve) => {
+          settle = resolve;
+        }),
+        kill: (signal) => settle?.({ status: null, signal, stderr: "" }),
+      };
+    },
+  });
+  t.after(() => deepen.stopAll());
+  const base = await startTestServer(t, { deepen });
+  const path = `${base}/api/storage/clone/${fixture.owner}/${fixture.repo}`;
+
+  const started = await json<ClonePayload>(await fetch(`${path}/deepen`, { method: "POST" }));
+  assert.equal(started.state, "deepening");
+  const cancelled = await json<ClonePayload>(await fetch(`${path}/cancel`, { method: "POST" }));
+  assert.equal(cancelled.state, "shallow", "cancelled, not failed — finished steps stay committed");
+  assert.equal(cancelled.progress, null);
+  assert.deepEqual(deepen.activeDirs(), new Set());
+  // Resumable: the same request starts it again.
+  const again = await json<ClonePayload>(await fetch(`${path}/deepen`, { method: "POST" }));
+  assert.equal(again.state, "deepening");
 });

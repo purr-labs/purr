@@ -22,7 +22,7 @@ import {
   toggleView,
   toggleWhitespace,
 } from "./actions.ts";
-import { isTransientError } from "./api.ts";
+import { isCloneBusyError, isTransientError } from "./api.ts";
 import { BlamePanel } from "./components/BlamePanel.tsx";
 import { CommitRail } from "./components/CommitRail.tsx";
 import { ContentHead } from "./components/ContentHead.tsx";
@@ -47,7 +47,7 @@ import { filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
 import { filesUnderDir, underDir } from "./lib/folderView.ts";
 import { usePaneResize, type UsePaneResizeResult } from "./lib/usePaneResize.ts";
 import { isFetchedScope, rangeViewOf, sinceScopeOf } from "./lib/scope.ts";
-import { useBoot as useBootQuery, useReview, useSession } from "./queries.ts";
+import { useBoot as useBootQuery, useClone, useReview, useSession } from "./queries.ts";
 import { persistGlobal, readGlobal } from "./lib/uiState.ts";
 import {
   closeTab,
@@ -94,6 +94,37 @@ const useHashRoute = (): void => {
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
+};
+
+/**
+ * The one session failure that fixes itself: `clone_busy` means the repo's
+ * history download is in its final fetch and holds the clone, so nothing was
+ * attempted and the very same build works once that fetch ends. Poll the clone
+ * route (which is cheap, in-memory, and answers while the fetch runs) and retry
+ * the build ONCE per PR when it reports the finisher done.
+ *
+ * Once, not "until it works": a second `clone_busy` means something else has the
+ * lane, and the view below already offers Try again. The retry set is keyed per
+ * PR, so a different tab hitting the same download still gets its own.
+ */
+const useCloneBusyRetry = (): void => {
+  const pr = useUi((state) => state.pr);
+  const session = useSession();
+  const busy = session.data === undefined && isCloneBusyError(session.error);
+  const clone = useClone(pr ? `${pr.owner}/${pr.repo}` : null, busy);
+  const done =
+    clone.data !== undefined && !(clone.data.state === "deepening" && clone.data.finishing);
+  const retried = useRef(new Set<string>());
+  useEffect(() => {
+    if (!busy || !pr || !done) return;
+    const key = prTabKey(pr);
+    if (retried.current.has(key)) return;
+    retried.current.add(key);
+    void session.refetch();
+    // `session` is deliberately not a dependency — its identity changes on every
+    // render, and the retry-once set (not the dependency list) is what makes
+    // this fire exactly once. Same shape as `useSessionErrorEscape` below.
+  }, [busy, done, pr]);
 };
 
 /**
@@ -845,16 +876,22 @@ export const SessionLoadingView = ({
   // "cloning the repo" is the honest thing to say. Under every other policy it
   // is a fetch of just this PR's commits — usually a second or two even on a
   // large repo — with the rest arriving afterwards.
-  const eager = useBootQuery(true).data?.historyPolicy === "eager";
+  //
+  // `undefined` is its own case, not "not eager": a server from before this
+  // feature (or one with no background downloads wired in) reports no policy at
+  // all, and it really does clone the whole repository here — promising it
+  // "fetches only this PR's commits" would be describing a different program.
+  const policy = useBootQuery(true).data?.historyPolicy;
+  const shallowFirst = policy !== undefined && policy !== "eager";
   return (
     <main className="pr-loading" aria-busy="true">
       <LoadingLine text={`Opening ${pr.owner}/${pr.repo}#${pr.number}…`} size="md" />
       <p className="pr-loading-hint">
-        {eager
-          ? pastDelay
+        {shallowFirst
+          ? "Fetching this PR's commits — the repo's full history downloads afterwards."
+          : pastDelay
             ? "Cloning the repo — first open of a repo can take a minute."
-            : "First open of a repo may clone it in the background."
-          : "Fetching this PR's commits — the repo's full history downloads afterwards."}
+            : "First open of a repo may clone it in the background."}
       </p>
     </main>
   );
@@ -901,6 +938,7 @@ export const App = (): ReactNode => {
     direction: "reverse",
   });
   useHashRoute();
+  useCloneBusyRetry();
   useSessionErrorEscape();
   useRangeScope();
   useLegacyConversationLink();
@@ -942,9 +980,15 @@ export const App = (): ReactNode => {
           Could not open {pr.owner}/{pr.repo}#{pr.number}
         </p>
         <p className="pr-loading-hint">
-          {isTransientError(session.error)
-            ? "GitHub is unreachable. Your open tabs are safe — retry once you are back online."
-            : (session.error?.message ?? "unknown error")}
+          {isCloneBusyError(session.error)
+            ? // Not a failure and not an offline: this repo's history download is
+              // in its final fetch and holds the clone. `useCloneBusyRetry`
+              // above is already watching for that to end, so this line explains
+              // a wait rather than asking for anything.
+              "This repo's history download is finishing and is using the clone — this PR will open as soon as it does. You can stop the download in Settings → Storage."
+            : isTransientError(session.error)
+              ? "GitHub is unreachable. Your open tabs are safe — retry once you are back online."
+              : (session.error?.message ?? "unknown error")}
         </p>
         <button type="button" className="btn" onClick={() => void session.refetch()}>
           Try again

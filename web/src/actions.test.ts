@@ -13,6 +13,7 @@ import {
   addComment,
   addConversationComment,
   addReviewer,
+  CLONE_BUSY_REFRESH_TOAST,
   cycleContext,
   bulkSetReviewed,
   deleteHeadBranch,
@@ -426,6 +427,107 @@ describe("refresh in tree mode", () => {
       const session = queryClient.getQueryData<SessionWithRanges>(sessionKey(fixtureRef));
       expect(session?.ranges?.["since:c1oid"]).toBeUndefined();
     } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+/** The server's `clone_busy` refusal of a refresh: nothing was attempted. */
+const cloneBusyResponse = (): { ok: boolean; json: () => Promise<unknown> } => ({
+  ok: false,
+  json: () =>
+    Promise.resolve({
+      error: "This repo's history download is finishing and is using the clone right now",
+      code: "clone_busy",
+    }),
+});
+
+/** `GET /api/storage/clone/:owner/:repo`, mid-finisher or done. */
+const cloneStatePayload = (finishing: boolean): unknown => ({
+  repo: `${fixtureRef.owner}/${fixtureRef.repo}`,
+  state: finishing ? "deepening" : "full",
+  progress: null,
+  error: null,
+  failure: null,
+  bytes: 1024,
+  remoteBytes: null,
+  finishing,
+  updatedAt: null,
+});
+
+/**
+ * P-c: a refresh that arrives while this repo's history download is in its
+ * closing `--unshallow` is not a failure — nothing was attempted, and the very
+ * same request works the moment that fetch ends. "Refresh failed: …" was wrong
+ * on both counts.
+ */
+describe("a refresh blocked by the repo's own history download", () => {
+  it("says what is happening and runs itself once the finisher is done", async () => {
+    resetUi({ scope: "head", path: "src/widget.ts" });
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    const refreshedSession = makeSession({ headFiles: [makeFile("src/widget.ts")] });
+    let finishing = true;
+    let refreshAttempts = 0;
+    const toasts: string[] = [];
+    const unsubscribe = useUi.subscribe((state) => {
+      if (state.toast) toasts.push(state.toast);
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        if (url.includes("/api/storage/clone")) {
+          const payload = cloneStatePayload(finishing);
+          // The next read reports it done — one poll's worth of waiting.
+          finishing = false;
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(payload) });
+        }
+        if (url.includes("/refresh")) {
+          refreshAttempts += 1;
+          if (refreshAttempts === 1) return Promise.resolve(cloneBusyResponse());
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(refreshedSession) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) });
+      }),
+    );
+    try {
+      await refresh();
+      // Two attempts: the blocked one, then the retry nobody had to click.
+      expect(refreshAttempts).toBe(2);
+      expect(toasts.some((text) => text === CLONE_BUSY_REFRESH_TOAST)).toBe(true);
+      expect(toasts.some((text) => text.startsWith("Refresh failed"))).toBe(false);
+      // And the rebuilt session really landed.
+      expect(queryClient.getQueryData(sessionKey(fixtureRef))).toEqual(refreshedSession);
+    } finally {
+      unsubscribe();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("still reports an ordinary refresh failure as one", async () => {
+    resetUi({ scope: "head", path: "src/widget.ts" });
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    const toasts: string[] = [];
+    const unsubscribe = useUi.subscribe((state) => {
+      if (state.toast) toasts.push(state.toast);
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        if (url.includes("/refresh")) {
+          return Promise.resolve({
+            ok: false,
+            json: () => Promise.resolve({ error: "gh: Bad credentials (HTTP 401)" }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) });
+      }),
+    );
+    try {
+      await refresh();
+      expect(toasts.some((text) => text.startsWith("Refresh failed"))).toBe(true);
+      expect(toasts.some((text) => text === CLONE_BUSY_REFRESH_TOAST)).toBe(false);
+    } finally {
+      unsubscribe();
       vi.unstubAllGlobals();
     }
   });

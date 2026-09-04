@@ -273,9 +273,19 @@ const statMtimeMsSafe = (path: string): number | null => {
  * that clone, and following the link would double-count or read outside the
  * cache entirely.
  */
+/**
+ * Partial pack/index files a KILLED fetch left behind. They are not cache
+ * usage in any meaningful sense — the deepen job deletes them at the start of
+ * its next step (`deepen.ts#reapTempPacks`) and git's own prune would after
+ * two weeks — but counting them made a SIGKILLed download look like permanent
+ * disk consumption, which then drove the size cap to evict OTHER repos.
+ */
+const TEMP_PACK_PATTERN = /^tmp_(?:pack|idx)_/;
+
 export const sizeOfDir = (dir: string): number => {
   let total = 0;
   for (const entry of readdirSafe(dir)) {
+    if (TEMP_PACK_PATTERN.test(entry.name)) continue;
     const path = join(dir, entry.name);
     let stat;
     try {
@@ -931,7 +941,13 @@ const restrictToConfirmed = (plan: Plan, repos: string[] | undefined): Plan => {
  * `SessionManager` at all (§6, "cannot see a running server's open sessions").
  *
  * `payload()` is a 60s single-flight cache so a Settings-modal open and a
- * poll tick a moment later don't each re-`scanCache` the whole tree.
+ * poll tick a moment later don't each re-`scanCache` the whole tree — of the
+ * INVENTORY, which is what costs a tree walk. Every row's `history`/
+ * `deepenPercent` is read from the `Deepener` on the way out instead (see
+ * `withCloneState`): those change on a step boundary, a Download now, a Stop and
+ * a completion, and serving them out of a time-based cache meant the Settings
+ * row kept its `shallow` + Download button (and never armed its 2 s poll) for up
+ * to a minute after the user clicked it.
  */
 export interface StorageJanitor {
   /** Called once by `startServer`, right after it builds its own `SessionManager`. */
@@ -948,6 +964,13 @@ export interface StorageJanitor {
   /** A per-repo clone state for the inventory rows — set by whoever owns the `Deepener`. */
   attachCloneState: (state: (dir: string, repo: string) => ClonePayload) => void;
   payload: () => Promise<StoragePayload>;
+  /**
+   * Drops the cached inventory, so the next `payload()` re-walks the tree. The
+   * `Deepener`'s `onTransition` hook: a completed download has just landed
+   * hundreds of megabytes that `scanCache` measured before they existed, and a
+   * started one has changed what its row's buttons should say.
+   */
+  invalidatePayload: () => void;
   setPolicy: (policy: StoragePolicy) => StoragePolicy;
   gc: (options?: GcOptions) => Promise<GcResult>;
   /** Fired by `resolveRepoDir`'s clone branch (design §3) — cap-only, fire-and-forget from the caller's perspective. */
@@ -962,10 +985,20 @@ export interface StorageJanitorOptions {
   payloadTtlMs?: number;
 }
 
+/**
+ * The cached part of `StorageJanitor.payload()`: everything that needs a tree
+ * walk or a file read. Rows carry their `dir` so the live pass
+ * (`withCloneState`) can ask the `Deepener` about them on every read.
+ */
+interface CachedPayload {
+  base: Omit<StoragePayload, "repos">;
+  rows: { dir: string; row: StorageRepoStatus }[];
+}
+
 export const createStorageJanitor = (options: StorageJanitorOptions = {}): StorageJanitor => {
   const now = options.now ?? Date.now;
   const ttlMs = options.payloadTtlMs ?? 60_000;
-  let cached: { at: number; promise: Promise<StoragePayload> } | null = null;
+  let cached: { at: number; promise: Promise<CachedPayload> } | null = null;
   let sessions: SessionManager | null = null;
   let activeDeepenDirs: (() => ReadonlySet<string>) | null = null;
   let cloneState: ((dir: string, repo: string) => ClonePayload) | null = null;
@@ -973,51 +1006,77 @@ export const createStorageJanitor = (options: StorageJanitorOptions = {}): Stora
   const getProtectedDirs = (): ReadonlySet<string> =>
     sessions ? protectedCacheDirs(sessions, activeDeepenDirs?.() ?? new Set()) : new Set();
 
-  const buildPayload = (): StoragePayload => {
+  const buildPayload = (): CachedPayload => {
     const inventory = scanCache();
     const policy = loadPolicy();
     const protectedDirs = getProtectedDirs();
     const plan = planEviction(inventory, policy, protectedDirs, now());
     const evictReason = new Map(plan.evict.map((item) => [item.dir, item.reason]));
     const keepReason = new Map(plan.keep.map((item) => [item.dir, item.reason]));
-    const repos: StorageRepoStatus[] = inventory.repos.map((entry) => {
-      const repo = `${entry.owner}/${entry.repo}`;
-      // `null` when no `Deepener` was wired in: the routes that could report a
-      // clone's history state are 503 in that case anyway, so the rows say
-      // what is verifiable without one.
-      const clone = cloneState?.(entry.dir, repo) ?? null;
-      return {
-        repo,
+    const rows: CachedPayload["rows"] = inventory.repos.map((entry) => ({
+      dir: entry.dir,
+      row: {
+        repo: `${entry.owner}/${entry.repo}`,
         bytes: entry.bytes,
         lastUsedAt: new Date(entry.lastUsedAt).toISOString(),
         protected: keepReason.get(entry.dir) === "protected",
         evictable: evictReason.get(entry.dir) ?? "no",
-        history: clone?.state ?? "full",
-        deepenPercent: clone?.progress?.percent ?? null,
-      };
-    });
+        // Placeholders: `withCloneState` fills both in per read, never from
+        // this cache. `full` and `null` are also the right answers when no
+        // `Deepener` is wired in (the routes that would report otherwise are
+        // 503 on such a server anyway).
+        history: "full",
+        deepenPercent: null,
+      },
+    }));
     return {
-      cacheDir: cacheDir(),
-      stateDir: stateDir(),
-      repos,
-      totalBytes: inventory.totalBytes,
-      state: scanState(),
-      policy,
-      lastRun: loadLastRun(),
-      lastSweepAt: loadLastSweepAt(),
+      base: {
+        cacheDir: cacheDir(),
+        stateDir: stateDir(),
+        totalBytes: inventory.totalBytes,
+        state: scanState(),
+        policy,
+        lastRun: loadLastRun(),
+        lastSweepAt: loadLastSweepAt(),
+      },
+      rows,
     };
   };
+
+  /**
+   * The live pass: the one part of this payload that a 60 s cache must not
+   * flatten. Reading it here — rather than invalidating the cache from the job —
+   * keeps the expensive `scanCache` cached while making every transition
+   * (`ensure`, a step boundary, `cancel`, `finish`, `large`, a failure) visible
+   * on the very next request, with no wiring between the two objects.
+   *
+   * Not free, but bounded: each row's answer comes from the `Deepener`'s own
+   * short-lived (2 s) read cache — the same one that makes the clone route's 1 Hz
+   * poll cheap — so a burst of reads costs one `is-shallow-repository` per clone,
+   * not one per request. The tree walk stays on the cached side.
+   */
+  const withCloneState = ({ base, rows }: CachedPayload): StoragePayload => ({
+    ...base,
+    repos: rows.map(({ dir, row }) => {
+      const clone = cloneState?.(dir, row.repo) ?? null;
+      return {
+        ...row,
+        history: clone?.state ?? row.history,
+        deepenPercent: clone?.progress?.percent ?? null,
+      };
+    }),
+  });
 
   const invalidate = (): void => {
     cached = null;
   };
 
   const payload = (): Promise<StoragePayload> => {
-    if (cached && now() - cached.at < ttlMs) return cached.promise;
+    if (cached && now() - cached.at < ttlMs) return cached.promise.then(withCloneState);
     const entry = { at: now(), promise: Promise.resolve().then(buildPayload) };
     cached = entry;
     entry.promise.catch(invalidate);
-    return entry.promise;
+    return entry.promise.then(withCloneState);
   };
 
   /**
@@ -1091,6 +1150,7 @@ export const createStorageJanitor = (options: StorageJanitorOptions = {}): Stora
       cloneState = state;
     },
     payload,
+    invalidatePayload: invalidate,
     setPolicy: (policy) => {
       savePolicy(policy);
       invalidate();

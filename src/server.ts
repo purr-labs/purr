@@ -33,6 +33,7 @@ import {
   cloneCachePath,
   createOpenFn,
   createSessionManager,
+  isManagedCloneDir,
   isValidRepoSegment,
   mergeRecentPrs,
   parsePrRef,
@@ -54,6 +55,7 @@ import {
   loadPolicy,
 } from "./storage.ts";
 import type { Deepener } from "./deepen.ts";
+import { LaneBusyError } from "./fetchQueue.ts";
 import type {
   AttachmentPayload,
   AttachmentRequest,
@@ -1603,7 +1605,14 @@ class DeepenDisabledError extends Error {
  * NOT PR-scoped: this is what the UI polls once a second while a download
  * runs, and a poll must never be able to open a session or start a clone.
  */
-const CLONE_PATH = /^\/api\/storage\/clone\/([\w.-]+)\/([\w.-]+)(\/deepen)?$/;
+const CLONE_PATH = /^\/api\/storage\/clone\/([\w.-]+)\/([\w.-]+)(\/deepen|\/cancel)?$/;
+
+/** The action a clone path's tail names, or null for the plain read. */
+const cloneAction = (tail: string | undefined): "deepen" | "cancel" | null => {
+  if (tail === "/deepen") return "deepen";
+  if (tail === "/cancel") return "cancel";
+  return null;
+};
 
 /**
  * Validates a POST /api/attachments body. The repo is validated with the same
@@ -3094,9 +3103,11 @@ export const startServer = async ({
         if (!isValidRepoSegment(owner) || !isValidRepoSegment(name)) {
           throw new BadRequest(`invalid repo: ${owner}/${name}`);
         }
-        // `GET` reads, `POST …/deepen` acts — anything else is not a route.
-        const wantsDeepen = deepenTail !== undefined;
-        if ((req.method === "POST") !== wantsDeepen) return await serveStatic(res, url.pathname);
+        // `GET` reads, `POST …/deepen` and `POST …/cancel` act.
+        const action = cloneAction(deepenTail);
+        if ((req.method === "POST") !== (action !== null)) {
+          return await serveStatic(res, url.pathname);
+        }
         if (!deepen) throw new DeepenDisabledError();
         const ref = { owner: owner.toLowerCase(), repo: name.toLowerCase(), number: 0 };
         const dir = cloneCachePath(ref);
@@ -3109,7 +3120,26 @@ export const startServer = async ({
             code: "clone_missing",
           });
         }
-        return sendJson(res, 200, wantsDeepen ? deepen.ensure(dir, repo) : deepen.state(dir, repo));
+        // `existsSync` was not enough. A cache SLOT can be a symlink to the
+        // user's own clone — a supported layout the janitor explicitly refuses
+        // to delete for exactly this reason — and `POST …/deepen` on one would
+        // have run a fetch job inside somebody's working repository. Both verbs
+        // are gated: purr never reports on, and never touches, a directory it
+        // did not create.
+        if (!isManagedCloneDir(dir)) {
+          return sendJson(res, 409, {
+            error: `${repo}'s cache slot is not a clone purr created — purr never downloads history into a directory it does not own`,
+            code: "clone_unmanaged",
+          });
+        }
+        if (action === "cancel") return sendJson(res, 200, deepen.cancel(dir, repo));
+        return sendJson(
+          res,
+          200,
+          action === "deepen"
+            ? deepen.ensure(dir, repo, { consented: true })
+            : deepen.state(dir, repo),
+        );
       }
       const uiStatePrMatch = req.method === "PUT" ? UI_STATE_PR_PATH.exec(url.pathname) : null;
       if (uiStatePrMatch?.[1] && uiStatePrMatch[2] && uiStatePrMatch[3]) {
@@ -3236,6 +3266,25 @@ export const startServer = async ({
       if (error instanceof OfflineError || connectivity.isNetworkError(error)) {
         return sendJson(res, 503, { error: OFFLINE_MESSAGE, offline: true });
       }
+      // Nothing was attempted: a foreground fetch gave up waiting for the
+      // clone's lane, which — since that wait is only bounded at all while the
+      // job is in its finishing fetch — means exactly that: one negotiation for
+      // everything left, which can take a long time. 503 with its own code so
+      // the client can say so rather than spin, and `Retry-After`-shaped advice
+      // in the message: this WILL work once the download finishes, or
+      // immediately if it is stopped.
+      //
+      // Deliberately verb-NEUTRAL: the same rejection answers an open, a
+      // refresh and a second PR of the same repo, and only the client knows
+      // which of those the user is looking at (`web/src/api.ts` keeps the
+      // `code` for exactly that).
+      if (error instanceof LaneBusyError) {
+        return sendJson(res, 503, {
+          error:
+            "This repo's history download is finishing and is using the clone right now — it will be available as soon as that finishes, or stop the download in Settings → Storage.",
+          code: "clone_busy",
+        });
+      }
       // Distinct from the above: this server was started with no storage
       // janitor at all (`StartServerOptions.storage` omitted — every test
       // server, by default). NOT `offline: true` — a client retry after
@@ -3276,7 +3325,11 @@ export const startServer = async ({
   // (tests close and discard many servers over a run).
   server.on("close", poller.stop);
   // Never leave a git child writing into a cache dir the NEXT purr instance's
-  // at-start sweep might rename out from under it (design §3.4.6).
+  // at-start sweep might rename out from under it (design §3.4.6). NOT the whole
+  // story on its own: `close` does not fire while any request is still in
+  // flight, so `bin/purr.ts` calls `stopAll` on the signal itself, before this —
+  // see `installShutdownHandlers`. This hook still covers every OTHER way a
+  // server is stopped (a test's own close, an embedder's).
   if (deepen) server.on("close", () => deepen.stopAll());
   server.on("close", unsubscribeReplay);
   await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", () => resolve()));

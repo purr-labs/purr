@@ -32,7 +32,7 @@ import type {
   SyncStatusPayload,
 } from "@purr/api-types";
 
-import { api, isOfflineError, post, send } from "./api.ts";
+import { api, isCloneBusyError, isOfflineError, post, send } from "./api.ts";
 import { encodeBase64 } from "./lib/attachments.ts";
 import { CONTEXT_STEPS, nextContext } from "./lib/diff.ts";
 import { directoryOf, filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
@@ -93,6 +93,7 @@ import {
 import { ancestorDirKeys, buildTree, visibleFilesInTree } from "./lib/tree.ts";
 import {
   checksKey,
+  fetchCloneState,
   fetchLineMap,
   fetchReview,
   invalidatePlacementFetches,
@@ -2234,12 +2235,59 @@ export const replyToThreadFromInbox = (
 
 /* ------------------------------------------------------------ whole-PR ops */
 
-const refreshPr = async (pr: PrRefPayload): Promise<void> => {
+/**
+ * How long a refresh will wait out this repo's finishing history fetch, and how
+ * often it looks. The clone route is served from memory, so the poll is cheap;
+ * the ceiling exists because that fetch is one negotiation for a whole
+ * repository's history and the honest answer past it is "ask again".
+ */
+const FINISHER_POLL_MS = 1_000;
+const FINISHER_MAX_WAIT_MS = 10 * 60_000;
+
+/** What a refresh blocked by the closing `--unshallow` says. Exported for tests. */
+export const CLONE_BUSY_REFRESH_TOAST =
+  "This repo's history download is finishing — the refresh will run as soon as it's done";
+/** …and what it says if that fetch is still going when patience runs out. */
+export const CLONE_BUSY_GAVE_UP_TOAST =
+  "This repo's history download is still using the clone — refresh again in a moment, or stop the download in Settings → Storage";
+
+/**
+ * Waits for `repo`'s finishing fetch to end, answering whether the caller should
+ * go ahead. Every read lands in the shared clone cache, so the header chip and
+ * the Blame banner follow the same download this is waiting on.
+ *
+ * Anything that is not "still finishing" means go: `full` (it finished),
+ * `shallow` (it was stopped), a 404 for a clone evicted meanwhile, a 503 on a
+ * server with no downloads at all. The one false answer is the timeout.
+ */
+const waitOutFinisher = async (repo: string): Promise<boolean> => {
+  const deadline = Date.now() + FINISHER_MAX_WAIT_MS;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, FINISHER_POLL_MS));
+    const clone = await fetchCloneState(repo).catch(() => null);
+    if (!clone) return true;
+    if (!(clone.state === "deepening" && clone.finishing)) return true;
+  }
+  return false;
+};
+
+const refreshPr = async (pr: PrRefPayload, retryWhenBusy = true): Promise<void> => {
   toast("Refreshing…");
   let refreshed: SessionPayload;
   try {
     refreshed = await post<SessionPayload>(prUrl(pr, "/refresh"));
   } catch (error) {
+    // `clone_busy` is neither offline nor a failure: nothing was attempted,
+    // because this repo's history download is in its closing fetch and holds the
+    // clone. "Refresh failed" was wrong on both counts — nothing failed, and the
+    // very same request works the moment that fetch ends. So say what is
+    // happening, and run it then, once.
+    if (isCloneBusyError(error) && retryWhenBusy) {
+      toast(CLONE_BUSY_REFRESH_TOAST);
+      if (await waitOutFinisher(`${pr.owner}/${pr.repo}`)) return refreshPr(pr, false);
+      toast(CLONE_BUSY_GAVE_UP_TOAST);
+      return;
+    }
     // Offline (the server refuses to rebuild a session it can't fetch) or a
     // real failure — either way the current session stays usable as-is.
     failureToast("Refresh failed", error);

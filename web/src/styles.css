@@ -4500,6 +4500,26 @@ button.history-indicator:hover {
 .history-failed {
   color: var(--yellow, var(--text-muted));
 }
+.history-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+/* The Stop affordance beside a running download's progress. Deliberately quiet
+   until hovered: it sits in the header next to a number the user is watching,
+   and it must not read as the primary thing there. */
+.history-cancel {
+  background: none;
+  border: none;
+  padding: 0 2px;
+  cursor: pointer;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1;
+}
+.history-cancel:hover {
+  color: var(--text);
+}
 
 /* ---------- the Blame panel's clone banner + its `<= sha` rows ---------- */
 
@@ -4518,6 +4538,14 @@ button.history-indicator:hover {
 }
 .blame-clone-failed {
   color: var(--yellow, var(--text-muted));
+}
+/* The download's percentage, deliberately OUTSIDE the banner's live region
+   (`LoadingLine`) so a poll's new number is not a new announcement — see
+   `BlamePanel.tsx`'s `CloneBanner`. Tabular figures so it doesn't jitter as the
+   digits change. */
+.blame-clone-progress {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
 }
 .blame-shallow-sha {
   font-family: var(--mono);

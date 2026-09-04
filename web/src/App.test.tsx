@@ -925,6 +925,30 @@ const asPatch = (body: string): Record<string, unknown> => {
  * persistence subscription wrote the empty strip to durable storage and the saved
  * session was gone for good. Being offline is not a verdict on a PR.
  */
+/** The server's `clone_busy` 503 — a 5xx that is neither a failure nor an offline. */
+const cloneBusyResponse = (): Response =>
+  new Response(
+    JSON.stringify({
+      error:
+        "This repo's history download is finishing and is using the clone right now — it will be available as soon as that finishes, or stop the download in Settings → Storage.",
+      code: "clone_busy",
+    }),
+    { status: 503, headers: { "content-type": "application/json" } },
+  );
+
+/** `GET /api/storage/clone/:owner/:repo`, mid-finisher or done. */
+const clonePayloadFor = (finishing: boolean): unknown => ({
+  repo: "octo/purr",
+  state: finishing ? "deepening" : "full",
+  progress: null,
+  error: null,
+  failure: null,
+  bytes: 1024,
+  remoteBytes: null,
+  finishing,
+  updatedAt: null,
+});
+
 describe("an unreachable GitHub never destroys the tab strip", () => {
   it("keeps every restored tab open, and persists no empty strip", async () => {
     restoreUiStateTransport();
@@ -961,6 +985,48 @@ describe("an unreachable GitHub never destroys the tab strip", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  /**
+   * `clone_busy`: not offline, not a failure. The repo's history download is in
+   * its finishing fetch and holds the clone, so nothing was attempted — the same
+   * build works the moment that fetch ends. Two things have to be true: the copy
+   * has to name what is actually happening (it is a 5xx, so the offline sentence
+   * was what a user saw), and purr has to notice by itself that it is over.
+   */
+  describe("a session blocked by the repo's own history download", () => {
+    it("says so — never `GitHub is unreachable` — and retries itself when the finisher ends", async () => {
+      let finishing = true;
+      const fetchSpy = vi.fn((path: string) => {
+        if (path.includes("/api/storage/clone")) {
+          return Promise.resolve(new Response(JSON.stringify(clonePayloadFor(finishing))));
+        }
+        if (path.includes("/session")) {
+          return Promise.resolve(
+            finishing ? cloneBusyResponse() : new Response(JSON.stringify(makeSession())),
+          );
+        }
+        return Promise.resolve(new Response("{}"));
+      });
+      vi.stubGlobal("fetch", fetchSpy);
+      try {
+        resetUi({ pr: fixtureRef, tabs: [fixtureRef], booted: false });
+        renderAppNoSessions();
+        await waitFor(() => expect(screen.getByRole("alert")).toBeDefined());
+        // The tab survives (a 5xx is transient) and the hint names the download.
+        expect(useUi.getState().tabs).toEqual([fixtureRef]);
+        expect(screen.getByText(/history download is finishing/)).toBeDefined();
+        expect(screen.queryByText(/GitHub is unreachable/)).toBeNull();
+
+        // The clone route reports the finisher done; nobody clicks anything.
+        finishing = false;
+        // The clone route is polled once a second while the finisher runs, so
+        // this needs more than one interval's worth of patience.
+        await waitFor(() => expect(prTitle()).toBeDefined(), { timeout: 5_000 });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
   });
 
   it("offers a retry that recovers the tab once GitHub is back", async () => {

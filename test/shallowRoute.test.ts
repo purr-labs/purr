@@ -17,6 +17,7 @@ import type { TestContext } from "node:test";
 
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import {
+  addSecondPr,
   fullBareClone,
   initShallowClone,
   makeScratchRemote,
@@ -28,7 +29,7 @@ import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { cloneCachePath } from "../src/sessions.ts";
 import { createDeepener, spawnDeepenStep } from "../src/deepen.ts";
-import type { DeepenSpawn } from "../src/deepen.ts";
+import type { Deepener, DeepenSpawn, StepHandle } from "../src/deepen.ts";
 import { createStorageJanitor, savePolicy } from "../src/storage.ts";
 import { fetchPullRequest, isShallowRepository } from "../src/git.ts";
 import type {
@@ -44,6 +45,20 @@ const json = async <T>(response: Response): Promise<T> => (await response.json()
 
 const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 20));
 
+/** Spins on the CLOCK until `predicate` holds, or fails the test. */
+const waitUntil = async (
+  predicate: () => boolean,
+  what: string,
+  timeoutMs = 20_000,
+): Promise<void> => {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.fail(`timed out waiting for: ${what}`);
+};
+
 interface Harness {
   base: string;
   fixture: ScratchRemote;
@@ -52,6 +67,8 @@ interface Harness {
   clonePath: string;
   prPath: string;
   deepenSteps: string[][];
+  /** Absent only when the harness was built with `withDeepen: false`. */
+  deepen?: Deepener;
 }
 
 /**
@@ -67,6 +84,15 @@ const harness = async (
     withDeepen?: boolean;
     prCommits?: number;
     baseCommits?: number;
+    /** Commits pushed to the base branch AFTER the PR — see the fixture's own doc. */
+    advanceBaseAfter?: number;
+    mergesBase?: boolean;
+    /**
+     * Replaces the deepen job's `git fetch` entirely, so a test can hold a step
+     * (or the finishing fetch) open for as long as it needs to. `spawnDeepenStep`
+     * — the real thing, wrapped in the step spy — otherwise.
+     */
+    spawn?: DeepenSpawn;
   } = {},
 ): Promise<Harness> => {
   const root = tmpDir(t, "purr-shallow-route-");
@@ -97,6 +123,10 @@ const harness = async (
   const fixture = makeScratchRemote(join(root, "remote"), {
     baseCommits: options.baseCommits ?? 30,
     prCommits: options.prCommits ?? 3,
+    ...(options.mergesBase === undefined ? {} : { mergesBase: options.mergesBase }),
+    ...(options.advanceBaseAfter === undefined
+      ? {}
+      : { advanceBaseAfter: options.advanceBaseAfter }),
   });
   savePolicy({ idleDays: 30, maxBytes: 0, history: options.policy ?? "after-open" });
 
@@ -104,7 +134,7 @@ const harness = async (
   const deepenSteps: string[][] = [];
   const spy: DeepenSpawn = (args, onStderr) => {
     deepenSteps.push(args);
-    return spawnDeepenStep(args, onStderr);
+    return (options.spawn ?? spawnDeepenStep)(args, onStderr);
   };
   const deepen =
     options.withDeepen === false
@@ -131,6 +161,7 @@ const harness = async (
     base,
     fixture,
     gh,
+    ...(deepen ? { deepen } : {}),
     dir: cloneCachePath({ owner: fixture.owner, repo: fixture.repo }),
     clonePath: `${base}/api/storage/clone/${fixture.owner}/${fixture.repo}`,
     prPath: `${base}/api/pr/${fixture.owner}/${fixture.repo}/${fixture.number}`,
@@ -138,11 +169,29 @@ const harness = async (
   };
 };
 
+/**
+ * The two gh calls a session build makes on the shallow path: `pr view`, and
+ * the REST compare endpoint that answers with the MERGE BASE. Registered
+ * together because a build needs both, and `respondWhen` rules are consumed
+ * once each.
+ *
+ * `merge_base_commit.sha` is deliberately NOT the base branch's tip that
+ * `prJson` reports as `baseRefOid` — that separation is the point: purr must
+ * diff from this and never from that.
+ */
+const serveBuild = (h: Harness, overrides: Parameters<typeof prJson>[1] = {}): void => {
+  h.gh.respondWhen("pr view", prJson(h.fixture, overrides));
+  h.gh.respondWhen(
+    "compare/",
+    JSON.stringify({ merge_base_commit: { sha: h.fixture.mergeBase }, files: [] }),
+  );
+};
+
 const openSession = async (
   h: Harness,
   overrides: Parameters<typeof prJson>[1] = {},
 ): Promise<SessionPayload> => {
-  h.gh.respondWhen("pr view", prJson(h.fixture, overrides));
+  serveBuild(h, overrides);
   const response = await fetch(`${h.prPath}/session`);
   // Read the body ONCE: on failure it is the server's own error message, which
   // is the only useful thing to put in the assertion.
@@ -154,7 +203,7 @@ const openSession = async (
 
 /** `POST refresh`, with the `gh pr view` answer that rebuild needs. */
 const refresh = async (h: Harness): Promise<SessionPayload> => {
-  h.gh.respondWhen("pr view", prJson(h.fixture));
+  serveBuild(h);
   const response = await fetch(`${h.prPath}/refresh`, { method: "POST" });
   const body: unknown = await response.json();
   assert.equal(response.status, 200, JSON.stringify(body));
@@ -243,9 +292,14 @@ void test("on-demand: no job after the open, blame annotates and starts one, and
   assert.ok(armed.state === "deepening" || armed.state === "full", armed.state);
   await waitForState(h, "full");
 
-  // A rebuilt session (the panel's own queries are keyed on the PR, and the
-  // server caches blame per session) reports exact data with no annotation.
-  await refresh(h);
+  // N1: the SAME request, on the SAME session, with no refresh in between —
+  // which is exactly what the client sends when the chip sees `full` and
+  // invalidates the blame/history queries. The per-session caches used to answer
+  // it with the shallow result it was trying to replace (they were keyed by
+  // `rev\x1fpath` alone, and nothing cleared them when the clone completed), so
+  // a finished download left a wrong attribution on screen, presented as
+  // current, until something rebuilt the session. This test asked for a refresh
+  // first and therefore encoded the bug.
   const exactBlame = await json<BlamePayload>(await fetch(blameUrl));
   assert.equal(exactBlame.history, "full");
   assert.equal(exactBlame.lines[0]?.shallow, undefined);
@@ -255,7 +309,15 @@ void test("on-demand: no job after the open, blame annotates and starts one, and
   assert.notEqual(exactBlame.lines[0]?.oid, blame.lines[0]?.oid);
   const exactHistory = await json<HistoryPayload>(await fetch(historyUrl));
   assert.equal(exactHistory.history, "full");
-  assert.ok(exactHistory.commits.length > history.commits.length);
+  assert.ok(
+    exactHistory.commits.length > history.commits.length,
+    `the complete history must be longer: ${exactHistory.commits.length} vs ${history.commits.length}`,
+  );
+
+  // A refresh changes nothing, because there was nothing left to correct.
+  await refresh(h);
+  const afterRefresh = await json<BlamePayload>(await fetch(blameUrl));
+  assert.equal(afterRefresh.lines[0]?.oid, exactBlame.lines[0]?.oid);
 });
 
 /* ----------------------------------------------------------------- test 21 */
@@ -295,6 +357,7 @@ void test("eager: a policy change makes the NEXT new repo take the old `gh repo 
   // so the default-deny fake answers it — and records it.
   h.gh.respondWhen("repo clone", "");
   h.gh.respondWhen("pr view", prJson(h.fixture, { number: 2 }));
+  h.gh.respondWhen("compare/", JSON.stringify({ merge_base_commit: { sha: h.fixture.mergeBase } }));
   const response = await fetch(`${h.base}/api/pr/octo/eagerrepo/2/session`);
   const cloneCalls = h.gh.calls().filter((args) => args[0] === "repo" && args[1] === "clone");
   assert.equal(
@@ -343,6 +406,12 @@ void test("a session on a COMPLETE clone never receives a --depth fetch, whateve
   const session = await openSession(h);
   assert.deepEqual(session.clone, { managed: true, history: "full" });
   assert.equal(session.base, h.fixture.trueMergeBase, "computed locally, as it always was");
+  // And computed locally means NO network round trip for it: a complete clone
+  // has the whole graph, so asking GitHub would be a wasted call on every open.
+  assert.deepEqual(
+    h.gh.calls().filter((args) => args.some((arg) => arg.includes("/compare/"))),
+    [],
+  );
   assert.equal(isShallowRepository(h.dir), false, "still complete after the fetch");
   assert.deepEqual(h.deepenSteps, [], "nothing to deepen");
   await tick();
@@ -363,9 +432,8 @@ void test("a shallow clone purr did NOT create is annotated but never deepened",
       number: h.fixture.number,
       baseRefName: "main",
       commits: h.fixture.prCommits.map((oid) => ({ oid })),
-      baseRefOid: h.fixture.mergeBase,
     },
-    ownDir,
+    { dir: ownDir, managed: true, mergeBase: h.fixture.mergeBase },
   );
   assert.equal(isShallowRepository(ownDir), true);
   writeFileSync(
@@ -401,8 +469,20 @@ void test("a shallow clone purr did NOT create is annotated but never deepened",
 
 /* ------------------------- merge-base fallback order, through the server */
 
-void test("merge-base order: baseRefOid wins; <firstCommit>^ only when it is absent", async (t) => {
-  const withBase = await harness(t, { policy: "never" });
+void test("merge-base order: the compare endpoint wins; <firstCommit>^ only when it answers nothing", async (t) => {
+  // A fixture where the base branch's TIP and the merge base genuinely
+  // differ — the shape that made this a critical bug, and without which the
+  // assertions below would be vacuous.
+  // `mergesBase` AND `advanceBaseAfter` together make all three candidates
+  // distinct: the fork point (what `<firstCommit>^` gives), the merged-in base
+  // tip (the real merge base), and `main`'s current tip (what purr used to
+  // trust). Without that separation these assertions would be vacuous.
+  const withBase = await harness(t, {
+    policy: "never",
+    mergesBase: true,
+    advanceBaseAfter: 4,
+  });
+  assert.notEqual(withBase.fixture.mainTip, withBase.fixture.mergeBase);
   const session = await openSession(withBase);
   assert.equal(session.base, withBase.fixture.mergeBase);
   assert.notEqual(
@@ -410,12 +490,31 @@ void test("merge-base order: baseRefOid wins; <firstCommit>^ only when it is abs
     withBase.fixture.forkOid,
     "the fork point is what `<firstCommit>^` would have given",
   );
+  // And the base branch's TIP — the field purr used to trust — was reported on
+  // the same `pr view` call and deliberately ignored.
+  assert.notEqual(session.base, withBase.fixture.mainTip);
+  const compareCalls = withBase.gh
+    .calls()
+    .filter((args) => args.some((arg) => arg.includes("/compare/")));
+  assert.equal(compareCalls.length, 1, "one compare call per build, no more");
+  assert.ok(
+    compareCalls[0]?.some((arg) => arg.includes("per_page=1&page=2")),
+    `the cheap page: ${compareCalls[0]?.join(" ") ?? ""}`,
+  );
 
-  // The same fixture with a `gh` that emits no `baseRefOid` at all: the
-  // fallback, which is the FORK point — approximate for this base-merging PR,
-  // and exactly why `baseRefOid` is preferred whenever it exists.
-  const withoutBase = await harness(t, { policy: "never" });
-  const fallback = await openSession(withoutBase, { baseRefOid: null });
+  // A `gh` that cannot answer the compare call at all (offline, an old gh, a
+  // repo it cannot see): the documented fallback, which is the FORK point —
+  // approximate for a base-merging PR, and exactly why the compare endpoint is
+  // preferred whenever it answers.
+  const withoutBase = await harness(t, {
+    policy: "never",
+    mergesBase: true,
+    advanceBaseAfter: 4,
+  });
+  withoutBase.gh.respondWhen("pr view", prJson(withoutBase.fixture));
+  withoutBase.gh.respondWhen("compare/", "!error:gh: could not resolve to a Repository");
+  const fallbackResponse = await fetch(`${withoutBase.prPath}/session`);
+  const fallback = await json<SessionPayload>(fallbackResponse);
   assert.equal(fallback.base, withoutBase.fixture.forkOid);
   assert.notEqual(fallback.base, withoutBase.fixture.mergeBase);
 });
@@ -442,4 +541,151 @@ void test("under `never` the deepen job stays untouched across an open, a refres
   );
   assert.ok(existsSync(statePath));
   assert.match(readFileSync(statePath, "utf8"), /"repoPath"/);
+});
+
+/* ------- M7: `on-demand` must still respect who owns the clone ------- */
+
+void test("under on-demand, a blame on a clone purr did NOT create starts no download", async (t) => {
+  const h = await harness(t, { policy: "on-demand" });
+  // The user's own shallow clone, pointed at by the state file — the exact
+  // shape whose blame is annotated and whose history purr must never fetch.
+  const ownDir = join(h.fixture.workDir, "..", "user-own.git");
+  initShallowClone(h.fixture, ownDir);
+  await fetchPullRequest(
+    {
+      number: h.fixture.number,
+      baseRefName: "main",
+      commits: h.fixture.prCommits.map((oid) => ({ oid })),
+    },
+    { dir: ownDir, managed: true, mergeBase: h.fixture.mergeBase },
+  );
+  writeFileSync(
+    join(
+      process.env.PURR_STATE_DIR ?? "",
+      `${h.fixture.owner}__${h.fixture.repo}__${h.fixture.number}.json`,
+    ),
+    JSON.stringify({ approved: {}, collapsed: [], labels: [], repoPath: ownDir }),
+  );
+
+  const session = await openSession(h);
+  assert.deepEqual(session.clone, { managed: false, history: "shallow" });
+
+  // The on-demand trigger fires on exactly these two routes — and must decline
+  // here, because the clone is not purr's.
+  const blame = await json<BlamePayload>(await fetch(`${h.prPath}/blame?path=h.txt&from=1&to=1`));
+  assert.equal(blame.history, "shallow", "the answer is still served, annotated");
+  assert.equal(blame.lines[0]?.shallow, true);
+  await fetch(`${h.prPath}/history?path=h.txt`);
+  await tick();
+  await tick();
+  assert.deepEqual(h.deepenSteps, [], "purr must not fetch in a directory it does not own");
+  assert.equal(isShallowRepository(ownDir), true, "and their clone is untouched");
+});
+
+/* ------- C2: which wait is bounded, and which one is not ------- */
+
+/**
+ * A step handle whose fetch never finishes until the test says so — the shape
+ * both C2 tests need, since what they are about is what happens to a FOREGROUND
+ * fetch while the lane is held.
+ */
+const heldStep = (): { handle: StepHandle; release: () => void } => {
+  let release: (() => void) | null = null;
+  const done = new Promise<{ status: number | null; signal: string | null; stderr: string }>(
+    (resolve) => {
+      release = () => resolve({ status: 0, signal: null, stderr: "" });
+    },
+  );
+  return { handle: { done, kill: () => release?.() }, release: () => release?.() };
+};
+
+/**
+ * The bug this pins: `LANE_WAIT_MS` bounded EVERY foreground fetch, and the
+ * adaptive controller grows steps to 10–60 s on purpose — so opening a second PR
+ * of the same repo (or refreshing) during an ordinary step answered 503
+ * `clone_busy`, against a design (§3.4.3) that promises a wait of "exactly that
+ * one step, never the job".
+ *
+ * Deliberately slower than `LANE_WAIT_MS` (5 s) in wall-clock terms: a step that
+ * finishes inside the old bound would pass either way.
+ */
+void test("a second PR opened during a long deepen step waits for the step and succeeds", async (t) => {
+  const h = await harness(t, { policy: "never", spawn: () => held.handle });
+  const held = heldStep();
+  t.after(() => held.release());
+  await openSession(h);
+  const second = addSecondPr(h.fixture, 2, 2);
+
+  // Start the download and wait until its step really holds the clone's lane.
+  const started = await fetch(`${h.clonePath}/deepen`, { method: "POST" });
+  assert.equal(started.status, 200, await started.text());
+  await waitUntil(() => h.deepenSteps.length === 1, "the first step to take the lane");
+  assert.equal(h.deepen?.finishing(h.dir), false, "this is a STEP, not the finishing fetch");
+
+  // The second PR of the same repo, opened while that step holds the lane.
+  h.gh.respondWhen(
+    "pr view",
+    prJson(h.fixture, {
+      number: 2,
+      commits: second.prCommits.map((oid) => ({ oid })),
+      headRefOid: second.headOid,
+    }),
+  );
+  h.gh.respondWhen(
+    "compare/",
+    JSON.stringify({ merge_base_commit: { sha: second.baseRefOid }, files: [] }),
+  );
+  const openedAt = Date.now();
+  const pending = fetch(`${h.base}/api/pr/${h.fixture.owner}/${h.fixture.repo}/2/session`);
+
+  // Past the old five-second bound, with the step still running: the request is
+  // waiting, not refused.
+  await new Promise((resolve) => setTimeout(resolve, 5_500));
+  held.release();
+  const response = await pending;
+  const body = await json<SessionPayload & { code?: string }>(response);
+  assert.equal(response.status, 200, JSON.stringify(body));
+  assert.ok(Date.now() - openedAt > 5_000, "it really did wait out the step");
+  assert.equal(body.pr.number, 2);
+});
+
+/**
+ * The one wait that IS bounded: the finishing `--unshallow` is a single fetch of
+ * all the remaining history, with no next step to wait for, so a foreground
+ * fetch queued behind it is told rather than left spinning for minutes.
+ */
+void test("a refresh during the finishing fetch answers clone_busy, with copy that names it", async (t) => {
+  // Every `--deepen` succeeds while changing nothing, which is what makes the
+  // job escalate to `--unshallow` immediately (design §3.4.2); the finishing
+  // fetch then holds the lane until this test releases it.
+  const h = await harness(t, {
+    policy: "never",
+    spawn: (args) =>
+      args.includes("--unshallow")
+        ? held.handle
+        : { done: Promise.resolve({ status: 0, signal: null, stderr: "" }), kill: () => {} },
+  });
+  const held = heldStep();
+  t.after(() => held.release());
+  await openSession(h);
+
+  const started = await fetch(`${h.clonePath}/deepen`, { method: "POST" });
+  assert.equal(started.status, 200, await started.text());
+  await waitUntil(
+    () => h.deepen?.finishing(h.dir) === true,
+    "the finishing fetch to take the lane",
+  );
+
+  serveBuild(h);
+  const startedAt = Date.now();
+  const response = await fetch(`${h.prPath}/refresh`, { method: "POST" });
+  const elapsed = Date.now() - startedAt;
+  const body = await json<{ code: string; error: string }>(response);
+  assert.equal(response.status, 503, JSON.stringify(body));
+  assert.equal(body.code, "clone_busy");
+  // Verb-neutral: the client (which knows whether this was an open or a refresh)
+  // supplies that word, so this must not hard-code one.
+  assert.match(body.error, /history download is finishing/);
+  assert.doesNotMatch(body.error, /\brefresh\b/);
+  assert.ok(elapsed < 20_000, `it must give up promptly, took ${elapsed}ms`);
 });

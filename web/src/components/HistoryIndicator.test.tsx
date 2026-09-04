@@ -36,6 +36,8 @@ const clonePayload = (overrides: Partial<ClonePayload> = {}): ClonePayload => ({
   error: null,
   failure: null,
   bytes: 15 * 1024 * 1024,
+  remoteBytes: null,
+  finishing: false,
   updatedAt: "2026-09-03T00:00:00.000Z",
   ...overrides,
 });
@@ -178,7 +180,11 @@ describe("HistoryIndicator", () => {
     expect(screen.getByText("1,234 commits")).toBeTruthy();
   });
 
-  it("shows a bare ellipsis while git is still counting on the server", () => {
+  it("says `starting…` while git is still counting and no commit has been counted yet", () => {
+    // A count of 0 is not "this repo has no commits": the depth fetch that
+    // opened the PR writes only `FETCH_HEAD`, so until a step lands a ref
+    // `rev-list --all` has nothing to count. "0 commits" would be the one
+    // actively wrong thing this chip could say.
     mount(
       { managed: true, history: "shallow" },
       clonePayload({
@@ -192,6 +198,15 @@ describe("HistoryIndicator", () => {
           objectsTotal: 0,
         }),
       }),
+    );
+    expect(screen.getByText("starting…")).toBeTruthy();
+    expect(screen.queryByText("0 commits")).toBeNull();
+  });
+
+  it("still shows a bare ellipsis for the finishing fetch, which has no honest number", () => {
+    mount(
+      { managed: true, history: "shallow" },
+      clonePayload({ state: "deepening", finishing: true, progress: progress({ percent: null }) }),
     );
     expect(screen.getByText("…")).toBeTruthy();
   });
@@ -234,6 +249,26 @@ describe("HistoryIndicator", () => {
       makeSession({ repo: "octo/purr", clone: { managed: true, history: "shallow" } }),
     );
     await waitFor(() => expect(cloneReads()).toBeGreaterThan(before));
+  });
+
+  it("shows a download started elsewhere as soon as a session payload arrives", async () => {
+    // P-a, the other half: the job may have been started by another window, by
+    // Settings, or by this server's own `on-demand` trigger. A session payload is
+    // the one thing that always arrives afterwards, and it re-reads the clone —
+    // which must then arm the 1 Hz poll and show the progress, with nothing
+    // client-side having asked for the download.
+    const { client } = mount({ managed: true, history: "shallow" }, clonePayload());
+    await waitFor(() => expect(screen.getByText("shallow")).toBeTruthy());
+
+    // The server started one; the next session payload is what tells this client.
+    client.setQueryData(
+      cloneKey("octo/purr"),
+      clonePayload({ state: "deepening", progress: progress() }),
+    );
+    client.setQueryData(sessionKey(ref), () =>
+      makeSession({ repo: "octo/purr", clone: { managed: true, history: "shallow" } }),
+    );
+    await waitFor(() => expect(screen.getByText("43%")).toBeTruthy());
   });
 
   it("hides once the LIVE clone route says full, even though the session snapshot still says shallow", () => {
@@ -288,6 +323,47 @@ describe("HistoryIndicator", () => {
       expect(client.getQueryState(blame)?.isInvalidated).toBe(true);
       expect(client.getQueryState(history)?.isInvalidated).toBe(true);
     });
+  });
+
+  it("offers the download with its size when purr stopped short of one this big", async () => {
+    const { fetchSpy } = mount(
+      { managed: true, history: "shallow" },
+      clonePayload({
+        state: "large",
+        remoteBytes: 1_200 * 1024 * 1024,
+        error:
+          "Downloading the rest of this repo's history needs about 1.2 GB — more than purr downloads on its own.",
+      }),
+    );
+    // The size is in front of the user BEFORE they consent — the whole point of
+    // the state.
+    const button = await waitFor(() =>
+      screen.getByRole("button", { name: /Download the full history/ }),
+    );
+    expect(button.getAttribute("aria-label")).toContain("1.2 GB");
+    button.click();
+    await waitFor(() =>
+      expect(postsTo(fetchSpy, "/api/storage/clone/octo/purr/deepen").length).toBe(1),
+    );
+  });
+
+  it("drops the percentage once the download is finishing, and offers Stop throughout", async () => {
+    const { fetchSpy } = mount(
+      { managed: true, history: "shallow" },
+      clonePayload({
+        state: "deepening",
+        finishing: true,
+        // A stale percentage from the last step, which must NOT be shown: there
+        // are no more steps to measure against.
+        progress: progress({ percent: 99 }),
+      }),
+    );
+    expect(screen.queryByText("99%")).toBeNull();
+    expect(screen.getByText("…")).toBeTruthy();
+    screen.getByRole("button", { name: "Stop downloading the full history" }).click();
+    await waitFor(() =>
+      expect(postsTo(fetchSpy, "/api/storage/clone/octo/purr/cancel").length).toBe(1),
+    );
   });
 
   it("does not invalidate on the FIRST observation of a full clone (nothing changed)", async () => {

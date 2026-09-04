@@ -18,6 +18,7 @@ import type {
 } from "@purr/api-types";
 
 import { api, post, send } from "../api.ts";
+import { failureToast } from "../actions.ts";
 import { relativeTime } from "../lib/time.ts";
 import { formatBytes } from "../lib/storageFormat.ts";
 import { LoadingLine, Spinner } from "./Spinner.tsx";
@@ -88,15 +89,24 @@ const RepoRow = ({
   onChanged: () => Promise<unknown>;
 }): ReactNode => {
   const [busy, setBusy] = useState(false);
-  const download = async (): Promise<void> => {
+  const act = async (verb: "deepen" | "cancel"): Promise<void> => {
     setBusy(true);
     try {
-      await post(`/api/storage/clone/${repo.repo}/deepen`);
+      await post(`/api/storage/clone/${repo.repo}/${verb}`);
       await onChanged();
+    } catch (error) {
+      // Both verbs have real, reachable rejections — a cache slot that is not a
+      // clone purr created (409), a clone evicted since this row was rendered
+      // (404), a server with no downloads wired in (503). Unhandled, the button
+      // just stopped being busy and the row stayed exactly as it was, which
+      // reads as "the click did nothing".
+      failureToast(verb === "deepen" ? "Couldn't start the download" : "Couldn't stop it", error);
     } finally {
       setBusy(false);
     }
   };
+  const download = (): Promise<void> => act("deepen");
+  const cancel = (): Promise<void> => act("cancel");
   return (
     <li className="settings-storage-repo">
       <span className="settings-storage-repo-name">{repo.repo}</span>
@@ -110,19 +120,34 @@ const RepoRow = ({
           </>
         ) : repo.history === "failed" ? (
           <span className="settings-storage-repo-failed">⚠ download failed</span>
+        ) : repo.history === "large" ? (
+          // Not a failure: purr stopped before starting a download this big on
+          // its own, and this row is where the offer lives.
+          <span>history not downloaded</span>
         ) : (
           repo.history
         )}
       </span>
-      {(repo.history === "shallow" || repo.history === "failed") && (
+      {repo.history === "deepening" ? (
         <button
           type="button"
           className="btn btn-ghost"
           disabled={busy}
-          onClick={() => void download()}
+          onClick={() => void cancel()}
         >
-          {repo.history === "failed" ? "Retry" : "Download now"}
+          Stop
         </button>
+      ) : (
+        (repo.history === "shallow" || repo.history === "failed" || repo.history === "large") && (
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={busy}
+            onClick={() => void download()}
+          >
+            {repo.history === "failed" ? "Retry" : "Download now"}
+          </button>
+        )
       )}
     </li>
   );
@@ -250,26 +275,36 @@ export const SettingsStorage = (): ReactNode => {
         </div>
       </div>
 
-      <div className="settings-storage-row">
-        <span>Full history</span>
-        <div className="tree-toggle" role="group" aria-label="Full history">
-          {HISTORY_OPTIONS.map((option) => (
-            <button
-              key={option.value}
-              type="button"
-              className="tree-toggle-btn btn-toggle"
-              aria-pressed={data.policy.history === option.value}
-              onClick={() => void setPolicy({ ...data.policy, history: option.value })}
-            >
-              {option.label}
-            </button>
-          ))}
-        </div>
-      </div>
-      <p className="settings-hint">
-        Shallow first: opening a PR fetches only its commits; the rest of the repo's history (for
-        blame and file history) downloads afterwards.
-      </p>
+      {/* A server from before this feature answers a policy with no `history`
+          at all (the field is required in the wire type, absent on the wire) —
+          the toggle would then render with nothing pressed and the sentence
+          below it would promise behaviour that server does not have. A new UI
+          talking to an old purr is a real pairing: `pnpm build:web` output is
+          served by whatever binary is running. */}
+      {data.policy.history !== undefined && (
+        <>
+          <div className="settings-storage-row">
+            <span>Full history</span>
+            <div className="tree-toggle" role="group" aria-label="Full history">
+              {HISTORY_OPTIONS.map((option) => (
+                <button
+                  key={option.value}
+                  type="button"
+                  className="tree-toggle-btn btn-toggle"
+                  aria-pressed={data.policy.history === option.value}
+                  onClick={() => void setPolicy({ ...data.policy, history: option.value })}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <p className="settings-hint">
+            Shallow first: opening a PR fetches only its commits; the rest of the repo's history
+            (for blame and file history) downloads afterwards.
+          </p>
+        </>
+      )}
 
       {data.repos.length > 0 && (
         <ul className="settings-storage-repos">

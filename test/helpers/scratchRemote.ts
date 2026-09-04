@@ -47,6 +47,15 @@ export interface ScratchRemoteOptions {
    * Omitted: `mergeBase` is the true merge base and is inside the window.
    */
   mergeBaseDistance?: number;
+  /**
+   * Commits pushed to `main` AFTER the PR's last commit, which the PR does not
+   * merge. This is the shape that matters most: the base branch's TIP is then
+   * neither the merge base nor even an ancestor of head, so a fixture with
+   * `advanceBaseAfter > 0` distinguishes "GitHub's `baseRefOid`" (the tip, which
+   * purr used to trust) from the real merge base. Every real PR whose base
+   * branch moved on looks like this.
+   */
+  advanceBaseAfter?: number;
 }
 
 export interface ScratchRemote {
@@ -57,7 +66,11 @@ export interface ScratchRemote {
   owner: string;
   repo: string;
   number: number;
-  /** `refs/heads/main`'s tip on the origin. */
+  /**
+   * `refs/heads/main`'s tip on the origin — and what `gh pr view --json
+   * baseRefOid` reports. Equals `trueMergeBase` only when the base branch has
+   * not moved since the PR branched (or the PR merged it).
+   */
   mainTip: string;
   /** `refs/pull/<number>/head` — the PR's tip. */
   headOid: string;
@@ -65,7 +78,11 @@ export interface ScratchRemote {
   forkOid: string;
   /** The TRUE merge base: the advanced `main` the PR merged in, or `forkOid`. */
   trueMergeBase: string;
-  /** What `prJson` reports as `baseRefOid` — `trueMergeBase` unless `mergeBaseDistance` staled it. */
+  /**
+   * What the fixture's compare endpoint would report as the merge base —
+   * `trueMergeBase`, unless `mergeBaseDistance` deliberately staled it to place
+   * it outside the depth window.
+   */
   mergeBase: string;
   /** The PR's own commits, oldest first (the order `gh pr view --json commits` emits). */
   prCommits: string[];
@@ -129,6 +146,7 @@ export const makeScratchRemote = (
     owner = "octo",
     repo = "deepsmoke",
     mergeBaseDistance,
+    advanceBaseAfter = 0,
   } = options;
   if (prCommits < (mergesBase ? 2 : 1)) {
     throw new Error(`prCommits must be at least ${mergesBase ? 2 : 1} for this shape`);
@@ -192,6 +210,18 @@ export const makeScratchRemote = (
   }
   const headOid = scratchGit(workDir, "rev-parse", "HEAD");
   const trueMergeBase = mergesBase ? mainTip : forkOid;
+  // The base branch moves on AFTER the PR's last commit and the PR does not
+  // merge it: `main`'s tip stops being an ancestor of head at all.
+  let publishedMainTip = mainTip;
+  if (advanceBaseAfter > 0) {
+    scratchGit(workDir, "checkout", "-q", "main");
+    for (let index = 1; index <= advanceBaseAfter; index += 1) {
+      appendFileSync(join(workDir, "f.txt"), `main after the pr ${index}\n`);
+      commit(workDir, `main after the pr ${index}`);
+    }
+    publishedMainTip = scratchGit(workDir, "rev-parse", "HEAD");
+    scratchGit(workDir, "checkout", "-q", "pr");
+  }
   // A stale `baseRefOid`: the same number of steps further back along the
   // base chain that `mergeBaseDistance` asks for, measured from head.
   const trueDistance = mergesBase ? 1 : prCommits;
@@ -207,7 +237,7 @@ export const makeScratchRemote = (
     "push",
     "-q",
     "origin",
-    `${mainTip}:refs/heads/main`,
+    `${publishedMainTip}:refs/heads/main`,
     `${headOid}:refs/pull/${number}/head`,
   );
   // Leave the work clone on main so a later `pushPrCommits` can pick the
@@ -220,7 +250,7 @@ export const makeScratchRemote = (
     owner,
     repo,
     number,
-    mainTip,
+    mainTip: publishedMainTip,
     headOid,
     forkOid,
     trueMergeBase,
@@ -276,6 +306,36 @@ export const addSecondPr = (
   return { headOid, prCommits: oids, baseRefOid: fixture.forkOid };
 };
 
+/**
+ * A PR stacked ON the fixture's PR: its base branch is the PR branch, so its
+ * commits sit on top of `fixture.headOid`. This is the shape whose depth window
+ * ends exactly on another PR's head — the case that used to record that head as
+ * a shallow boundary and silently break the first PR's per-commit views.
+ */
+export const stackedPr = (
+  fixture: ScratchRemote,
+  number: number,
+  commits = 2,
+): { headOid: string; prCommits: string[] } => {
+  scratchGit(fixture.workDir, "checkout", "-q", "-B", `stacked${number}`, fixture.headOid);
+  const oids: string[] = [];
+  for (let index = 1; index <= commits; index += 1) {
+    appendFileSync(join(fixture.workDir, "stacked.txt"), `stacked ${index}\n`);
+    oids.push(commit(fixture.workDir, `stacked pr ${index}`));
+  }
+  const headOid = scratchGit(fixture.workDir, "rev-parse", "HEAD");
+  scratchGit(
+    fixture.workDir,
+    "push",
+    "-q",
+    "origin",
+    `${headOid}:refs/pull/${number}/head`,
+    `${fixture.headOid}:refs/heads/pr`,
+  );
+  scratchGit(fixture.workDir, "checkout", "-q", "pr");
+  return { headOid, prCommits: oids };
+};
+
 /** A complete (non-shallow) bare clone of the fixture's origin — the full-clone control. */
 export const fullBareClone = (fixture: ScratchRemote, dir: string): string => {
   execFileSync("git", ["clone", "-q", "--bare", fixture.originDir, dir], {
@@ -294,10 +354,15 @@ export const initShallowClone = (fixture: ScratchRemote, dir: string): string =>
 
 export interface PrJsonOverrides {
   commits?: { oid: string }[];
-  baseRefOid?: string | null;
   headRefOid?: string;
   number?: number;
   title?: string;
+  /**
+   * The base branch's tip, which is what `gh pr view --json baseRefOid`
+   * actually reports. Included so a test can prove purr does NOT use it as a
+   * merge base; defaults to the fixture's published `main`.
+   */
+  baseRefOid?: string | null;
 }
 
 /**
@@ -310,7 +375,7 @@ export const prJson = (fixture: ScratchRemote, overrides: PrJsonOverrides = {}):
   const number = overrides.number ?? fixture.number;
   const commits = overrides.commits ?? fixture.prCommits.map((oid) => ({ oid }));
   const headRefOid = overrides.headRefOid ?? fixture.headOid;
-  const baseRefOid = overrides.baseRefOid === undefined ? fixture.mergeBase : overrides.baseRefOid;
+  const baseRefOid = overrides.baseRefOid === undefined ? fixture.mainTip : overrides.baseRefOid;
   return JSON.stringify({
     id: `PR_scratch_${number}`,
     number,

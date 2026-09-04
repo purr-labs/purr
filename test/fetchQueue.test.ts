@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { createFetchQueue } from "../src/fetchQueue.ts";
+import { createFetchQueue, LaneBusyError } from "../src/fetchQueue.ts";
 import { fetchPullRequest } from "../src/git.ts";
 import { initShallowClone, makeScratchRemote, scratchGitResult } from "./helpers/scratchRemote.ts";
 import { tmpDir } from "./helpers/tmp.ts";
@@ -157,6 +157,62 @@ void test("a background caller yields to a waiting foreground one, and is never 
   ]);
 });
 
+/* ------------------- the timeout, and the gate that scopes it (C2) */
+
+/**
+ * `timeoutMs` alone made EVERY foreground fetch give up after five seconds,
+ * which turned an ordinary deepen step — the adaptive controller grows those to
+ * 10–60 s on purpose — into `clone_busy` for the second PR of the same repo and
+ * for every refresh. A step needs no clock: it ends, and the priority rule above
+ * admits the foreground caller the instant it does. Only the finishing
+ * `--unshallow` (nothing to wait for but the whole download) does.
+ *
+ * So the timeout is gated on `timeoutWhen`, re-checked each time it elapses.
+ */
+void test("a foreground caller's timeout only fires while `timeoutWhen` says so", async () => {
+  const queue = createFetchQueue();
+  const dir = "/clone/gated";
+  const held = gate();
+  // A background section holding the lane, exactly like a deepen step.
+  const step = queue.runExclusive(dir, { background: true }, () => held.promise);
+
+  let finishing = false;
+  const waiter = queue.runExclusive(
+    dir,
+    { timeoutMs: 20, timeoutWhen: () => finishing },
+    () => "ran",
+  );
+  // Many timeout intervals go by: the gate says false, so the caller keeps
+  // waiting rather than being refused.
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(queue.waiting(dir), 1, "the foreground caller is still queued");
+
+  // The step ends; the foreground caller runs, however long the step took.
+  held.open();
+  await step;
+  assert.equal(await waiter, "ran");
+
+  // Now the SAME wait, with the gate open — the finishing fetch.
+  const finisher = gate();
+  const unshallow = queue.runExclusive(dir, { background: true }, () => finisher.promise);
+  await tick();
+  finishing = true;
+  // The lane's own timer is `unref`'d — a wait nobody is watching must never
+  // hold the process open — so this test has to be the thing keeping the loop
+  // alive while it waits for it.
+  const keepAlive = setInterval(() => {}, 5);
+  try {
+    await assert.rejects(
+      queue.runExclusive(dir, { timeoutMs: 20, timeoutWhen: () => finishing }, () => "never"),
+      LaneBusyError,
+    );
+  } finally {
+    clearInterval(keepAlive);
+  }
+  finisher.open();
+  await unshallow;
+});
+
 /* ----------------------------------------------------------------- test 10 */
 
 void test("a rejecting section releases the lock and propagates its error", async () => {
@@ -197,9 +253,9 @@ void test("git's own shallow.lock makes a concurrent fetch FAIL, and the queue s
     number: fixture.number,
     baseRefName: "main",
     commits: fixture.prCommits.map((oid) => ({ oid })),
-    baseRefOid: fixture.mergeBase,
   };
-  await fetchPullRequest(pr, dir);
+  const options = { dir, managed: true, mergeBase: fixture.mergeBase };
+  await fetchPullRequest(pr, options);
 
   // Hold git's own lock and watch a deepen step lose.
   const lock = join(dir, "shallow.lock");
@@ -219,7 +275,7 @@ void test("git's own shallow.lock makes a concurrent fetch FAIL, and the queue s
   // the background step only starts once the foreground fetch has finished.
   const queue = createFetchQueue();
   const order: string[] = [];
-  const foreground = fetchPullRequest(pr, dir, undefined, queue).then(() => order.push("fetch"));
+  const foreground = fetchPullRequest(pr, { ...options, queue }).then(() => order.push("fetch"));
   const step = queue.runExclusive(dir, { background: true }, () => {
     order.push("deepen");
     return scratchGitResult(dir, "fetch", "--deepen=5", "origin", "+refs/heads/*:refs/heads/*");

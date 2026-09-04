@@ -23,12 +23,14 @@ import { useEffect, useRef, type ReactNode } from "react";
 import type { ClonePayload, SessionClonePayload } from "@purr/api-types";
 
 import {
+  cancelCloneDeepen,
   cloneKey,
   invalidateHistoryDependentQueries,
   startCloneDeepen,
   useClone,
   useSession,
 } from "../queries.ts";
+import { formatBytes } from "../lib/storageFormat.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { Spinner } from "./Spinner.tsx";
@@ -55,6 +57,11 @@ import { Tooltip } from "./Tooltip.tsx";
 export const deepenLabel = (clone: ClonePayload): string => {
   const progress = clone.progress;
   if (!progress) return "…";
+  // The finishing fetch is one negotiation for all the remaining history: there
+  // are no more steps to measure against, and the step's own object counters
+  // belong to a transfer whose size purr does not know in advance. A number
+  // here would be a guess, so there is none.
+  if (clone.finishing) return "…";
   if (progress.percent !== null) return `${progress.percent}%`;
   if (progress.objectsTotal > 0) {
     // Clamped at 99 for the same reason the whole-job estimate is: `full` is
@@ -63,19 +70,70 @@ export const deepenLabel = (clone: ClonePayload): string => {
     // another step after this one.
     return `${Math.min(99, Math.round((100 * progress.objectsDone) / progress.objectsTotal))}%`;
   }
-  return progress.commitsLocal > 0 ? `${progress.commitsLocal.toLocaleString()} commits` : "…";
+  // A count of 0 is not "no commits": it is the depth fetch that opened the PR
+  // having written only `FETCH_HEAD` (the server now counts that too, so this is
+  // the last line of defence rather than the usual case). "0 commits" was the
+  // one thing here that could be actively wrong.
+  return progress.commitsLocal > 0
+    ? `${progress.commitsLocal.toLocaleString()} commits`
+    : "starting…";
 };
 
 const HISTORY_TOOLTIP = "Downloading this repo's full history for blame and file history";
 
 const deepenTooltip = (clone: ClonePayload): string => {
   const progress = clone.progress;
+  if (clone.finishing) return `${HISTORY_TOOLTIP} — downloading the rest in one go`;
   if (!progress) return HISTORY_TOOLTIP;
   if (progress.percent !== null) return `${HISTORY_TOOLTIP} — ${progress.percent}%`;
   if (progress.objectsTotal > 0) {
     return `${HISTORY_TOOLTIP} — receiving ${progress.objectsDone.toLocaleString()} of ${progress.objectsTotal.toLocaleString()} objects`;
   }
   return HISTORY_TOOLTIP;
+};
+
+/**
+ * Everything a view of the open PR's clone needs: the session's own snapshot
+ * (what it was at build time), the live route's answer, and the two actions.
+ *
+ * One hook for both views — this chip and the Blame panel's banner — because the
+ * poll is per OBSERVER: two `useQuery` calls on one key each armed their own 1 Hz
+ * timer, so opening the Blame panel doubled the request rate for the same data.
+ * `poll` is true for exactly one caller (this chip, mounted whenever a PR is
+ * open); the banner rides its results out of the shared cache.
+ */
+export const useCloneHistory = (
+  poll: boolean,
+): {
+  clone: SessionClonePayload | undefined;
+  repo: string | null;
+  state: ClonePayload["state"];
+  data: ClonePayload | undefined;
+  updatedAt: number;
+  download: () => void;
+  cancel: () => void;
+} => {
+  const sessionQuery = useSession();
+  const session = sessionQuery.data;
+  const clone: SessionClonePayload | undefined = session?.clone;
+  const repo = session?.repo ?? null;
+  // Zero requests for a complete clone. An UNMANAGED shallow clone is not
+  // polled either: there is no job to watch and no route that would report one.
+  const query = useClone(repo, clone?.managed === true && clone.history === "shallow", poll);
+  return {
+    clone,
+    repo,
+    // The session's snapshot is from BUILD time; the clone route is live.
+    state: query.data?.state ?? clone?.history ?? "full",
+    data: query.data,
+    updatedAt: sessionQuery.dataUpdatedAt,
+    download: () => {
+      if (repo) void startCloneDeepen(repo);
+    },
+    cancel: () => {
+      if (repo) void cancelCloneDeepen(repo);
+    },
+  };
 };
 
 const shallowTooltip = (managed: boolean): string =>
@@ -85,14 +143,18 @@ const shallowTooltip = (managed: boolean): string =>
 
 export const HistoryIndicator = (): ReactNode => {
   const pr = useUi((state) => state.pr);
-  const sessionQuery = useSession();
-  const session = sessionQuery.data;
-  const clone: SessionClonePayload | undefined = session?.clone;
-  const repo = session?.repo ?? null;
-  // Zero requests for a complete clone. An UNMANAGED shallow clone is not
-  // polled either: there is no job to watch and no route that would report one.
-  const query = useClone(repo, clone?.managed === true && clone.history === "shallow");
-  const state = query.data?.state ?? clone?.history ?? "full";
+  // THE polling observer for the clone route (see `useCloneHistory`): this chip
+  // is mounted whenever a PR is open, which is also whenever any other view of
+  // the same data can be.
+  const {
+    clone,
+    repo,
+    state,
+    data,
+    updatedAt: sessionUpdatedAt,
+    download,
+    cancel,
+  } = useCloneHistory(true);
 
   // The clone query stops polling on any TERMINAL state (`full`, `failed`,
   // `shallow`) — correctly, there is nothing left to watch. But a SESSION
@@ -106,7 +168,6 @@ export const HistoryIndicator = (): ReactNode => {
   // triggers. This is also why the invalidation lives here rather than in the
   // refresh action — this query only exists for the ACTIVE PR's session, so
   // "a session payload arrived" is both necessary and sufficient.
-  const sessionUpdatedAt = sessionQuery.dataUpdatedAt;
   useEffect(() => {
     if (repo === null || clone?.managed !== true || clone.history !== "shallow") return;
     void queryClient.invalidateQueries({ queryKey: cloneKey(repo) });
@@ -127,24 +188,51 @@ export const HistoryIndicator = (): ReactNode => {
   // tab stayed open would keep offering to download history it already has,
   // until the next session rebuild.
   if (!clone || clone.history === "full" || state === "full") return null;
-  const download = (): void => {
-    if (repo) void startCloneDeepen(repo);
-  };
 
-  if (state === "deepening" && query.data) {
+  if (state === "deepening" && data) {
     return (
-      <Tooltip content={deepenTooltip(query.data)}>
-        <span className="history-indicator history-deepening">
-          <Spinner size="sm" />
-          <span>{deepenLabel(query.data)}</span>
-        </span>
+      <span className="history-indicator history-deepening">
+        <Tooltip content={deepenTooltip(data)}>
+          <span className="history-progress">
+            <Spinner size="sm" />
+            <span>{deepenLabel(data)}</span>
+          </span>
+        </Tooltip>
+        <Tooltip content="Stop downloading. Everything already downloaded is kept.">
+          <button
+            type="button"
+            className="history-cancel"
+            onClick={cancel}
+            aria-label="Stop downloading the full history"
+          >
+            <span aria-hidden="true">×</span>
+          </button>
+        </Tooltip>
+      </span>
+    );
+  }
+
+  // Stopped before a download nobody asked for: an offer, not a failure.
+  if (state === "large" && data) {
+    const size = data.remoteBytes === null ? "" : ` (~${formatBytes(data.remoteBytes)})`;
+    return (
+      <Tooltip content={`${data.error ?? ""} Click to download it${size}.`}>
+        <button
+          type="button"
+          className="history-indicator history-shallow"
+          onClick={download}
+          aria-label={`Download the full history${size}`}
+        >
+          <span aria-hidden="true">◌</span>
+          <span>history{size}</span>
+        </button>
       </Tooltip>
     );
   }
 
-  if (state === "failed" && query.data) {
+  if (state === "failed" && data) {
     return (
-      <Tooltip content={`${query.data.error ?? "The history download failed."} Click to retry.`}>
+      <Tooltip content={`${data.error ?? "The history download failed."} Click to retry.`}>
         <button
           type="button"
           className="history-indicator history-failed"

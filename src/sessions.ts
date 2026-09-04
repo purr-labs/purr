@@ -2,7 +2,7 @@
 // review from (cwd → saved session path → bare auto-clone cache), and caching
 // one open Session per `owner/repo#number`.
 
-import { existsSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
 
@@ -76,6 +76,15 @@ export const cacheDir = (): string =>
 export const cloneCachePath = ({ owner, repo }: Pick<PrRef, "owner" | "repo">): string =>
   join(cacheDir(), "repos", owner, repo);
 
+/** Whether `dir/.git` exists and is not a directory — a worktree or a gitfile link. */
+const hasGitFile = (dir: string): boolean => {
+  try {
+    return !lstatSync(join(dir, ".git")).isDirectory();
+  } catch {
+    return false; // no `.git` entry: a bare repo, which is what purr creates
+  }
+};
+
 /**
  * Whether `dir` is a clone purr itself created — i.e. it resolves to
  * something under `cacheDir()/repos`. The same containment test
@@ -89,7 +98,15 @@ export const isManagedCloneDir = (dir: string): boolean => {
     const real = realpathSync(dir);
     const root = realpathSync(join(cacheDir(), "repos"));
     const rel = relative(root, real);
-    return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+    if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return false;
+    // Containment is not ownership. `git worktree add <cache slot>` puts a
+    // directory INSIDE the cache whose `.git` is a FILE
+    // (`gitdir: /home/you/repo/.git/worktrees/x`) — every git command run there
+    // reads and writes the USER's object store, so a deepen would fetch
+    // gigabytes into their repository and `purr gc` would delete their
+    // worktree. purr's own cache clones are bare and have no `.git` entry at
+    // all, so anything that does is not one of ours.
+    return !hasGitFile(real);
   } catch {
     // Either doesn't exist yet — in which case nothing purr owns is there.
     return false;
@@ -228,7 +245,15 @@ export interface OpenFnOptions {
    * than `Deepener`) so this leaf never imports the job: `src/deepen.ts`
    * imports `src/storage.ts`, which imports this module.
    */
-  deepen?: { ensure: (dir: string, repo: string) => unknown };
+  deepen?: {
+    ensure: (dir: string, repo: string) => unknown;
+    /**
+     * Whether that clone's job is in its finishing `--unshallow` — the one wait
+     * a foreground fetch must not sit through unbounded (design §3.4.3, and
+     * `review.LANE_WAIT_MS`'s own doc).
+     */
+    finishing: (dir: string) => boolean;
+  };
   /**
    * Read at CALL time, once per open, so a policy change in Settings takes
    * effect on the very next open with nothing to invalidate.
@@ -280,6 +305,11 @@ export const createOpenFn =
       number: ref.number,
       dir,
       managed: isManagedCloneDir(dir),
+      // Read at WAIT time, inside the queue: a step that is running when this
+      // fetch arrives is waited out however long it takes, and only the
+      // finishing `--unshallow` — which has no next step to wait for — turns
+      // into `clone_busy`.
+      ...(deepen ? { laneBusyWhen: () => deepen.finishing(dir) } : {}),
     });
     // Drafts saved by a pre-native-reviews purr become a GitHub pending
     // review on first open; failure keeps them local and never fails the open.

@@ -1518,13 +1518,20 @@ export interface SearchResponse {
  */
 
 /**
- * How much history a CLONE has, as a state machine. `deepening` and `failed`
- * describe purr's own background download and therefore only ever apply to a
- * clone purr created (its own cache); a user's own clone is only ever `full`
- * or `shallow`, because purr never runs a fetch job in a directory it did not
- * create.
+ * How much history a CLONE has, as a state machine. `deepening`, `failed` and
+ * `large` describe purr's own background download and therefore only ever
+ * apply to a clone purr created (its own cache); a user's own clone is only
+ * ever `full` or `shallow`, because purr never runs a fetch job in a directory
+ * it did not create.
+ *
+ * `large` is a shallow clone whose remaining history is bigger than
+ * `PURR_HISTORY_AUTO_MAX` (500 MB by default): the automatic download stopped
+ * before starting a multi-gigabyte transfer nobody asked for, and the UI
+ * offers it with the size named. Everything a `large` clone shows is exactly
+ * what a `shallow` one shows — it is a statement about what purr will do
+ * unprompted, not about the clone's contents.
  */
-export type CloneHistoryState = "full" | "shallow" | "deepening" | "failed";
+export type CloneHistoryState = "full" | "shallow" | "deepening" | "failed" | "large";
 
 /**
  * The laziness setting. `eager` is purr's pre-feature behaviour — a full
@@ -1581,6 +1588,20 @@ export interface ClonePayload {
   /** Why it failed — the UI's copy and retry affordance key. */
   failure: DeepenFailure | null;
   bytes: number;
+  /**
+   * The repository's size on GitHub, in bytes, when purr has had reason to ask
+   * (GraphQL `diskUsage`, one call per job). Non-null for a `large` clone,
+   * where it is the number the UI puts in front of the user before they
+   * consent; otherwise usually null.
+   */
+  remoteBytes: number | null;
+  /**
+   * True once the download has stopped stepping and is fetching the whole
+   * remaining history in one negotiation. The whole-job percentage means
+   * nothing then — there are no more steps to measure against — so the UI
+   * drops the number rather than pinning it at 99.
+   */
+  finishing: boolean;
   /** When the job last finished a step or failed — the UI's "as of" for a stale card. */
   updatedAt: string | null;
 }

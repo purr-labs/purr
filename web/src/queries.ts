@@ -838,23 +838,85 @@ const CLONE_POLL_INTERVAL_MS = 1_000;
  * and only a clone with a job actually running is polled, once a second, for
  * a few hundred bytes served out of memory.
  */
-export const useClone = (repo: string | null, enabled: boolean): UseQueryResult<ClonePayload> => {
+export const useClone = (
+  repo: string | null,
+  enabled: boolean,
+  /**
+   * Whether THIS observer drives the 1 Hz poll. A refetch interval belongs to an
+   * observer, not to a query, so two components watching this key each ran their
+   * own timer and the server answered twice a second for one download. Exactly
+   * one caller polls (the header chip, mounted whenever a PR is open); every
+   * other view of the same key rides its results — same query, same cache entry,
+   * one request per second in total. See `useCloneHistory` in
+   * `components/HistoryIndicator.tsx`, which is the only place either is called.
+   */
+  poll = true,
+): UseQueryResult<ClonePayload> => {
   const ready = enabled && repo !== null && repo !== "";
   return useQuery({
     queryKey: ready ? cloneKey(repo) : ["clone", "none"],
     enabled: ready,
     queryFn: () => api<ClonePayload>(`/api/storage/clone/${repo!}`),
     refetchInterval: (query) =>
-      query.state.data?.state === "deepening" ? CLONE_POLL_INTERVAL_MS : false,
+      poll && query.state.data?.state === "deepening" ? CLONE_POLL_INTERVAL_MS : false,
     // A 404 (`clone_missing`) and a 503 (`deepen_disabled`) are both permanent
     // verdicts about this server, not transient failures worth retrying at 1 Hz.
     retry: false,
   });
 };
 
+/**
+ * Reads `repo`'s clone state once, straight into the shared cache — so every
+ * observer of `cloneKey(repo)` (the header chip, the Blame banner) sees the
+ * answer, and an imperative caller can await one.
+ */
+export const fetchCloneState = async (repo: string): Promise<ClonePayload> => {
+  const payload = await api<ClonePayload>(`/api/storage/clone/${repo}`);
+  queryClient.setQueryData(cloneKey(repo), payload);
+  return payload;
+};
+
+/**
+ * Arms the clone poll off a blame/history answer that says this clone is still
+ * shallow.
+ *
+ * The poll only starts once this client's OWN clone data says `deepening`, and
+ * that data is otherwise re-read only when a session payload arrives — so a
+ * download the SERVER started went unobserved: the `on-demand` trigger fires on
+ * the very blame/history request whose answer this is, and a second window's
+ * `Download now` (or a Settings-modal Retry) starts one at any time. The chip
+ * and the banner then sat on `◌ shallow`, offering to start a download that was
+ * already running.
+ *
+ * A shallow ANSWER is the trigger — not the panel opening — because by the time
+ * one exists the server has already run its trigger, so there is no race with
+ * the request that armed it. Once per answer (`dataUpdatedAt`), and only for a
+ * shallow one: a complete clone's blame never asks for anything.
+ */
+const useArmClonePoll = (shallow: boolean, updatedAt: number): void => {
+  const pr = useUi((state) => state.pr);
+  const repo = pr ? `${pr.owner}/${pr.repo}` : null;
+  const armed = useRef(0);
+  useEffect(() => {
+    if (!shallow || repo === null || updatedAt === 0 || armed.current === updatedAt) return;
+    armed.current = updatedAt;
+    void queryClient.invalidateQueries({ queryKey: cloneKey(repo) });
+  }, [shallow, repo, updatedAt]);
+};
+
 /** Starts (or retries) the background download of `repo`'s full history. */
 export const startCloneDeepen = async (repo: string): Promise<void> => {
   await post<ClonePayload>(`/api/storage/clone/${repo}/deepen`);
+  await queryClient.invalidateQueries({ queryKey: cloneKey(repo) });
+};
+
+/**
+ * Stops `repo`'s running download. The clone keeps every step already
+ * committed, so this is a pause rather than a discard — asking again resumes
+ * from where it stopped.
+ */
+export const cancelCloneDeepen = async (repo: string): Promise<void> => {
+  await post<ClonePayload>(`/api/storage/clone/${repo}/cancel`);
   await queryClient.invalidateQueries({ queryKey: cloneKey(repo) });
 };
 
@@ -890,7 +952,7 @@ export const useBlame = (
   const pr = useUi((state) => state.pr);
   const ready =
     enabled && pr !== null && path !== null && rev !== null && from !== null && to !== null;
-  return useQuery({
+  const query = useQuery({
     queryKey: ready ? blameKey(pr, path, rev, from, to) : ["blame", "none"],
     enabled: ready,
     queryFn: () => {
@@ -903,6 +965,9 @@ export const useBlame = (
       return api<BlamePayload>(`${prPath(pr!)}/blame?${params}`);
     },
   });
+  // A shallow answer is also news about the CLONE — see `useArmClonePoll`.
+  useArmClonePoll(query.data?.history === "shallow", query.dataUpdatedAt);
+  return query;
 };
 
 export const historyKey = (ref: PrRefPayload, path: string, rev: string) =>
@@ -916,7 +981,7 @@ export const useHistory = (
 ): UseQueryResult<HistoryPayload> => {
   const pr = useUi((state) => state.pr);
   const ready = enabled && pr !== null && path !== null && rev !== null;
-  return useQuery({
+  const query = useQuery({
     queryKey: ready ? historyKey(pr, path, rev) : ["history", "none"],
     enabled: ready,
     queryFn: () => {
@@ -924,6 +989,8 @@ export const useHistory = (
       return api<HistoryPayload>(`${prPath(pr!)}/history?${params}`);
     },
   });
+  useArmClonePoll(query.data?.history === "shallow", query.dataUpdatedAt);
+  return query;
 };
 
 /** `ctx` only affects `context`-mode results, so it's dropped from the other modes' keys. */

@@ -24,11 +24,29 @@ export class NetworkError extends Error {}
 export class ApiError extends Error {
   readonly status: number;
 
-  constructor(message: string, status: number) {
+  /**
+   * The server's own machine-readable `code` for this rejection, when it sent
+   * one (`clone_busy`, `clone_missing`, `deepen_disabled`, a merge gate…).
+   * Kept because the server's copy has to serve every caller — "it will be
+   * available as soon as that finishes" — while the UI knows whether the user
+   * is opening a PR or refreshing one, and can say so.
+   */
+  readonly code: string | undefined;
+
+  constructor(message: string, status: number, code?: string) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
+
+/**
+ * The one rejection that is neither a failure nor an offline: this repo's
+ * history download is in its final fetch and holds the clone, so nothing was
+ * attempted and the very same request works once it finishes (or is stopped).
+ */
+export const isCloneBusyError = (error: unknown): boolean =>
+  error instanceof ApiError && error.code === "clone_busy";
 
 /**
  * Whether a failure is transient — something upstream is unreachable or refusing
@@ -67,7 +85,11 @@ export const api = async <T = unknown>(path: string, options?: RequestInit): Pro
     if (response.status === 503 && payload.offline === true) {
       throw new OfflineError(payload.error || "You're offline");
     }
-    throw new ApiError(payload.detail || payload.error || "request failed", response.status);
+    throw new ApiError(
+      payload.detail || payload.error || "request failed",
+      response.status,
+      typeof payload.code === "string" ? payload.code : undefined,
+    );
   }
   return payload;
 };

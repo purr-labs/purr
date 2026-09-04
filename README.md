@@ -570,12 +570,25 @@ disables the at-start deferred sweep (the on-demand paths still work).
 
 Opening a PR does not clone the repository. purr creates an empty bare repo and
 runs one `git fetch --depth=<commits + 1> origin pull/N/head` — the PR's own
-commits, their parents, and nothing else. Measured against `cli/cli#14315`:
-**14.8 MB in 1.6 s**, where the full bare clone it replaces is **81 MB in
-5.3 s**. Everything the review shows is exact off that: the diff, the per-commit
-views, the file list, churn, thread placement, diff search. The base to diff
-against is GitHub's own merge base (`gh pr view --json baseRefOid`), because a
-depth-limited clone cannot compute one locally however much it fetches.
+commits, their parents, and nothing else. Measured against `cli/cli#14320`:
+**14.9 MB in 1.6 s**, where the full bare clone it replaces is **81 MB in
+5.8 s**. Everything the review shows is exact off that: the diff, the per-commit
+views, the file list, churn, thread placement, diff search.
+
+The base to diff against comes from GitHub, because a depth-limited clone cannot
+compute a merge base locally however much it fetches — specifically from the
+REST compare endpoint's `merge_base_commit`, which is bit-identical to what a
+full clone's `git merge-base` computes. Deliberately **not** `gh pr view --json
+baseRefOid`: that is the base BRANCH'S TIP as of GitHub's last mergeability
+recompute, and on a PR whose base has moved on it is not even an ancestor of
+head — on `cli/cli#14320` using it reported 166 changed files for a 158-file PR.
+purr validates GitHub's answer locally where the clone's graph can decide, and
+falls back to the first commit's parent (logging why) where it cannot.
+
+Only a clone purr CREATED is ever depth-limited. If you review from your own
+`--depth`-limited checkout, purr fetches into it plainly and never deepens it:
+`--depth=k` into an already-shallow repo shortens it to k rather than extending
+it, so a `--depth=50` checkout would otherwise come back the size of the PR.
 
 The two things that DO need more history are **blame** and **file history**, so
 the rest of the repo downloads in the background once the session has been
@@ -586,8 +599,14 @@ served. While it runs, both are still answered — annotated, not refused:
 - a file history that ends at the boundary says "Older history not downloaded
   yet";
 - the header shows a progress chip and the Blame panel a progress line, both of
-  which disappear — and both panels repaint exact data — the moment the
-  download finishes.
+  which disappear — and both panels repaint exact data, off the completed clone,
+  with no refresh — the moment the download finishes. purr's own blame/history
+  caches are keyed by how much history the clone had when they were filled, so
+  "the clone is complete now" is never answered from a shallow one — including
+  when it was completed by another purr, or by your own
+  `git fetch --unshallow`;
+- a download purr starts because you opened the Blame panel (`When needed`), or
+  one started in another window, shows up in the chip without being asked for.
 
 `Settings → Storage → Full history` chooses when that download happens, and
 `--history <mode>` / `PURR_HISTORY` override it for one run:
@@ -598,6 +617,26 @@ served. While it runs, both are still answered — annotated, not refused:
 | `after-open` / After opening | **Default.** Open off the PR's commits; download the rest right after the session is served.               |
 | `on-demand` / When needed    | Download the first time blame or file history is asked for.                                                |
 | `never` / Never              | Only when asked — the header chip, the Blame panel's button, or the per-repo **Download now** in Settings. |
+
+A download purr starts on its own also stops on its own if it turns out to be
+big: the last part of it is one fetch of all the remaining history, so above
+`PURR_HISTORY_AUTO_MAX` (500 MB by default, `0` to never finish automatically)
+purr stops and offers it with the size named instead — `Download full history
+(~1.2 GB)` — rather than pulling gigabytes nobody asked for. `eager` is exempt,
+since choosing it IS asking. Any running download has a **Stop** next to its
+progress, in the header, the Blame panel and Settings; stopping keeps every part
+already downloaded, so asking again resumes rather than restarts (and purr
+remembers that it stopped for size, so the next open does not re-discover it).
+
+Opening a second PR of the same repo, or refreshing one, while a download runs
+**waits for the current step and then goes ahead** — however long that step
+takes. Steps grow to tens of seconds on purpose, and a step ending is what lets
+the foreground fetch in, so there is no clock on that wait at all. The one
+exception is the closing `--unshallow`: that is a single fetch of everything left,
+with no next step to wait for, so a request that arrives during it is told
+(`This repo's history download is finishing and is using the clone right now`)
+rather than left spinning for minutes — and purr runs it by itself the moment
+that fetch is done, whether it was an open or a Refresh.
 
 The download is a sequence of `git fetch --deepen` steps, so each step's pack is
 committed as it lands: a killed server, a lost connection, or a refresh that
@@ -612,53 +651,63 @@ Settings → Storage lists every cached repo with its size and history state, an
 a **Download now** / **Retry** button on any that is shallow or failed. purr
 never runs a download in a clone it did not create: if you review from your own
 `--depth`-limited checkout, blame is annotated exactly the same way and left
-alone.
+alone — and a cache slot that is a symlink to, or a `git worktree` of, one of your
+repositories is refused outright by every route that would fetch into it.
+
+One bound worth knowing about: GitHub caps a PR's commit list at 250, so the
+opening fetch cannot always compute a depth that covers a very long PR. purr
+widens it in up to eight `--deepen=250` rounds — 2000 commits — and then stops
+widening rather than turning the open into a whole-history download. A PR longer
+than that opens with its oldest commits' per-commit views unavailable until the
+background download reaches them; the diff, the file list and the head view are
+unaffected.
 
 ## Layout
 
-| Path                                     | What                                                                                                  |
-| ---------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `src/state.ts`                           | blob-keyed store, see [State](#state)                                                                 |
-| `src/uiState.ts`                         | durable UI-state store + its routes, see [Durable UI state](#durable-ui-state)                        |
-| `src/git.ts`                             | git plumbing and the unified-diff parser                                                              |
-| `src/github.ts`                          | `gh` wrappers: PR data, viewed state, reviews, replies                                                |
-| `src/review.ts`                          | the shared model both UIs drive                                                                       |
-| `src/sessions.ts`                        | per-PR session manager and the bare auto-clone cache                                                  |
-| `src/deepen.ts`                          | the background history download, see [Large repos](#large-repos)                                      |
-| `src/fetchQueue.ts`                      | one mutex per clone, so a session fetch and a deepen step never collide                               |
-| `src/server.ts`                          | local HTTP API + static files                                                                         |
-| `src/viewedSync.ts`                      | implicit GitHub Viewed pushes (per-path ordering, retry)                                              |
-| `src/connectivity.ts`                    | GitHub-reachability tracking (network vs API gh failures)                                             |
-| `src/outbox.ts`                          | offline comment outbox: persistence, payload merge, replay                                            |
-| `src/poller.ts`                          | upstream-change poller behind the refresh indicator                                                   |
-| `src/generated.ts`                       | generated-file detection for the churn breakdown                                                      |
-| `src/checks.ts`                          | CI-checks rollup for the header and the commit rail                                                   |
-| `src/reviewState.ts`                     | derived review state (who approved / requested changes / is awaited), lifecycle                       |
-| `src/search.ts`, `src/browse.ts`         | the PR finder's scope-aware searcher and the dashboard's data source (one GraphQL call each)          |
-| `src/prIdentity.ts`                      | the tab strip's boot batch behind `GET /api/prs/identity` — one budgeted call for every open tab      |
-| `src/ghBudget.ts`                        | the shared rate-budget meter both of those spend against                                              |
-| `src/attachments.ts`                     | comment image uploads (decoded-size cap, name sanitizing)                                             |
-| `src/mentions.ts`                        | @-mention candidate merge/cache behind `GET .../mentionable`                                          |
-| `src/wellKnownBots.ts`                   | the always-offered `@copilot`/`@claude`/… list, see [Extra mentionable bots](#extra-mentionable-bots) |
-| `src/storage.ts`                         | cache inventory, eviction plan/apply, `purr gc`'s report, see [Storage lifecycle](#storage-lifecycle) |
-| `src/mergeBox.ts`                        | the pure merge-gate derivation, shared by the read route and the write route's fresh recheck          |
-| `src/mergeErrors.ts`                     | maps GitHub's merge refusal messages to purr's error codes                                            |
-| `src/tui.ts`, `src/viewers.ts`           | terminal UI and diff-viewer plugins                                                                   |
-| `web/`                                   | the browser UI (React + Vite; `pnpm install` or `pnpm build:web` builds it into `web/dist/`)          |
-| `web/src/lib/mergeBox.ts`                | the merge box's client view-model (states no opinion the server's own gate hasn't already stated)     |
-| `web/src/lib/mergeCopy.ts`               | GitHub's merge-box strings, transcribed, as pure functions of the server's copy keys                  |
-| `web/src/lib/tabCard.ts`                 | the tab-hover card's pure model, cache-only — no fetch on hover                                       |
-| `web/src/lib/tabIdentity.ts`             | a tab's identity snapshot: the adapters per source, and the newest-wins field merge                   |
-| `web/src/lib/useCachedQuery.ts`          | reads react-query's cache WITHOUT observing it — the only safe cache-only read (see its header)       |
-| `web/src/lib/threadPlacement.ts`         | thread-to-row placement by content, and the context-expansion splice                                  |
-| `web/src/components/MergeBox.tsx`        | the Conversation pane's sticky merge-box footer                                                       |
-| `web/src/components/TabCard.tsx`         | the PR tab's at-a-glance hover card                                                                   |
-| `web/src/components/ScopeMenu.tsx`       | the shared repo/owner/global scope-chip menu (finder and dashboard)                                   |
-| `web/src/components/PersonPicker.tsx`    | the reviewer/assignee popover's add-candidate picker                                                  |
-| `web/src/components/SettingsStorage.tsx` | Settings → Storage section                                                                            |
-| `web/src/components/Spinner.tsx`         | shared `Spinner`/`LoadingLine`/`ButtonProgress` loading primitives                                    |
-| `web/src/components/Avatar.tsx`          | the shared avatar-by-login component                                                                  |
-| `packages/api-types`                     | shared wire types between `src/server.ts` and `web/src/` (types only, `import type` only)             |
+| Path                                      | What                                                                                                  |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `src/state.ts`                            | blob-keyed store, see [State](#state)                                                                 |
+| `src/uiState.ts`                          | durable UI-state store + its routes, see [Durable UI state](#durable-ui-state)                        |
+| `src/git.ts`                              | git plumbing and the unified-diff parser                                                              |
+| `src/github.ts`                           | `gh` wrappers: PR data, viewed state, reviews, replies                                                |
+| `src/review.ts`                           | the shared model both UIs drive                                                                       |
+| `src/sessions.ts`                         | per-PR session manager and the bare auto-clone cache                                                  |
+| `src/deepen.ts`                           | the background history download, see [Large repos](#large-repos)                                      |
+| `src/fetchQueue.ts`                       | one mutex per clone, so a session fetch and a deepen step never collide                               |
+| `src/server.ts`                           | local HTTP API + static files                                                                         |
+| `src/viewedSync.ts`                       | implicit GitHub Viewed pushes (per-path ordering, retry)                                              |
+| `src/connectivity.ts`                     | GitHub-reachability tracking (network vs API gh failures)                                             |
+| `src/outbox.ts`                           | offline comment outbox: persistence, payload merge, replay                                            |
+| `src/poller.ts`                           | upstream-change poller behind the refresh indicator                                                   |
+| `src/generated.ts`                        | generated-file detection for the churn breakdown                                                      |
+| `src/checks.ts`                           | CI-checks rollup for the header and the commit rail                                                   |
+| `src/reviewState.ts`                      | derived review state (who approved / requested changes / is awaited), lifecycle                       |
+| `src/search.ts`, `src/browse.ts`          | the PR finder's scope-aware searcher and the dashboard's data source (one GraphQL call each)          |
+| `src/prIdentity.ts`                       | the tab strip's boot batch behind `GET /api/prs/identity` — one budgeted call for every open tab      |
+| `src/ghBudget.ts`                         | the shared rate-budget meter both of those spend against                                              |
+| `src/attachments.ts`                      | comment image uploads (decoded-size cap, name sanitizing)                                             |
+| `src/mentions.ts`                         | @-mention candidate merge/cache behind `GET .../mentionable`                                          |
+| `src/wellKnownBots.ts`                    | the always-offered `@copilot`/`@claude`/… list, see [Extra mentionable bots](#extra-mentionable-bots) |
+| `src/storage.ts`                          | cache inventory, eviction plan/apply, `purr gc`'s report, see [Storage lifecycle](#storage-lifecycle) |
+| `src/mergeBox.ts`                         | the pure merge-gate derivation, shared by the read route and the write route's fresh recheck          |
+| `src/mergeErrors.ts`                      | maps GitHub's merge refusal messages to purr's error codes                                            |
+| `src/tui.ts`, `src/viewers.ts`            | terminal UI and diff-viewer plugins                                                                   |
+| `web/`                                    | the browser UI (React + Vite; `pnpm install` or `pnpm build:web` builds it into `web/dist/`)          |
+| `web/src/lib/mergeBox.ts`                 | the merge box's client view-model (states no opinion the server's own gate hasn't already stated)     |
+| `web/src/lib/mergeCopy.ts`                | GitHub's merge-box strings, transcribed, as pure functions of the server's copy keys                  |
+| `web/src/lib/tabCard.ts`                  | the tab-hover card's pure model, cache-only — no fetch on hover                                       |
+| `web/src/lib/tabIdentity.ts`              | a tab's identity snapshot: the adapters per source, and the newest-wins field merge                   |
+| `web/src/lib/useCachedQuery.ts`           | reads react-query's cache WITHOUT observing it — the only safe cache-only read (see its header)       |
+| `web/src/lib/threadPlacement.ts`          | thread-to-row placement by content, and the context-expansion splice                                  |
+| `web/src/components/MergeBox.tsx`         | the Conversation pane's sticky merge-box footer                                                       |
+| `web/src/components/TabCard.tsx`          | the PR tab's at-a-glance hover card                                                                   |
+| `web/src/components/ScopeMenu.tsx`        | the shared repo/owner/global scope-chip menu (finder and dashboard)                                   |
+| `web/src/components/PersonPicker.tsx`     | the reviewer/assignee popover's add-candidate picker                                                  |
+| `web/src/components/SettingsStorage.tsx`  | Settings → Storage section                                                                            |
+| `web/src/components/HistoryIndicator.tsx` | the header's clone-history chip, and the one hook every view of a download's progress shares          |
+| `web/src/components/Spinner.tsx`          | shared `Spinner`/`LoadingLine`/`ButtonProgress` loading primitives                                    |
+| `web/src/components/Avatar.tsx`           | the shared avatar-by-login component                                                                  |
+| `packages/api-types`                      | shared wire types between `src/server.ts` and `web/src/` (types only, `import type` only)             |
 
 `pnpm test` runs the suite, including an end-to-end check of the reviewed-state
 rule against a throwaway git repo.
@@ -701,18 +750,19 @@ rule against a throwaway git repo.
   row means "this commit or an older one". Everything else in the review is
   exact. The same annotation appears, permanently, if you review from your own
   shallow checkout: purr never deepens a clone it did not create.
-- The base purr diffs against on a depth-limited clone is GitHub's
-  `baseRefOid` — GitHub's own merge base, as of GitHub's last recomputation,
-  rather than a locally proved one. It matched the REST compare endpoint on a
-  fork PR 49 commits behind; where the two could ever disagree, purr shows
-  GitHub's answer, which is what a reviewer compares against. Full clones keep
-  using the local `git merge-base`.
+- The base purr diffs against on a depth-limited clone is GitHub's own merge
+  base (the REST compare endpoint's `merge_base_commit`), as of GitHub's last
+  recomputation, rather than a locally proved one — the clone does not hold
+  enough of the graph to prove it. purr checks it against the graph it DOES
+  have and falls back to the first commit's parent when that check is decisive
+  and says no. Full clones keep using the local `git merge-base`.
 - The download's percentage is an estimate (commits fetched against the default
   branch's commit count, or the current step's object count), clamped at 99 —
-  the clone reporting `full` is the only signal that it finished. Stepped
-  fetches also leave one pack per step until git's own `gc --auto` repacks, so
-  a just-completed clone can be larger than a single `git clone` of the same
-  repo.
+  the clone reporting `full` is the only signal that it finished — and there is
+  no percentage at all for the final fetch, which has no steps left to measure
+  against. Stepped fetches also leave one pack per step until git's own
+  `gc --auto` repacks, so a just-completed clone can be larger than a single
+  `git clone` of the same repo.
 - Offline mode assumes the PR was already opened: building a session needs
   `gh pr view` and a git fetch, so opening a NEW PR (or restarting the server
   and reopening one) waits for GitHub to be reachable again. The comment

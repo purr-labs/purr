@@ -34,6 +34,44 @@ export interface RunExclusiveOptions {
    * waiting. Defaults to false — a foreground caller.
    */
   background?: boolean;
+  /**
+   * How long a FOREGROUND caller will wait for the lane before giving up with
+   * `LaneBusyError`. Omitted means forever, which is right when the thing
+   * ahead is one bounded deepen step.
+   *
+   * It is not right when the thing ahead is the finishing `--unshallow`: that
+   * is a single fetch of the whole remaining history, minutes to hours on a
+   * large repo, and a refresh queued behind it simply never answered — the
+   * button spun with nothing to explain it. A bounded wait turns that into a
+   * message the UI can show.
+   */
+  timeoutMs?: number;
+  /**
+   * Gates `timeoutMs`: re-checked every time the timer elapses, and the caller
+   * keeps waiting (with a fresh timer) whenever it answers false. Omitted means
+   * the timeout applies unconditionally.
+   *
+   * This is what makes the bound above apply to the ONE case it exists for.
+   * `timeoutMs` alone bounded every foreground fetch by wall clock, so a second
+   * PR of the same repo — or a refresh — was refused with `clone_busy` whenever
+   * an ORDINARY deepen step happened to run longer than the timeout, which the
+   * adaptive controller grows steps to do (10–60 s) by design. A step is bounded
+   * by being a step: the foreground caller is admitted the moment it ends
+   * (priority, above), so waiting for one needs no clock at all. Only the
+   * finishing `--unshallow` — no next step to wait for — does.
+   */
+  timeoutWhen?: () => boolean;
+}
+
+/**
+ * A foreground caller gave up waiting for a clone's lane (see `timeoutMs`).
+ * Distinct from any git failure: nothing was attempted, and retrying once the
+ * download finishes will work.
+ */
+export class LaneBusyError extends Error {
+  constructor(dir: string) {
+    super(`another fetch is using ${dir} — it will be available when that finishes`);
+  }
 }
 
 export interface FetchQueue {
@@ -91,8 +129,18 @@ export const createFetchQueue = (): FetchQueue => {
     runExclusive: <T>(dir: string, options: RunExclusiveOptions, fn: () => T | Promise<T>) =>
       new Promise<T>((resolve, reject) => {
         const lane = laneFor(dir);
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        let abandoned = false;
         const task: Task = {
           start: () => {
+            if (timer !== null) clearTimeout(timer);
+            // The caller stopped waiting. Release the lane immediately rather
+            // than running work nobody is listening for.
+            if (abandoned) {
+              lane.running = false;
+              pump(dir, lane);
+              return;
+            }
             const release = (): void => {
               lane.running = false;
               pump(dir, lane);
@@ -120,6 +168,24 @@ export const createFetchQueue = (): FetchQueue => {
           },
         };
         (options.background ? lane.background : lane.foreground).push(task);
+        // Armed BEFORE the pump: if the lane is free the task starts
+        // synchronously inside it and clears this on the way through.
+        if (options.timeoutMs !== undefined && !options.background) {
+          const timeoutMs = options.timeoutMs;
+          const gate = options.timeoutWhen;
+          const arm = (): void => {
+            timer = setTimeout(() => {
+              // Still waiting on something the queue itself bounds (a deepen
+              // step): keep waiting, and look again one interval later.
+              if (gate !== undefined && !gate()) return arm();
+              abandoned = true;
+              reject(new LaneBusyError(dir));
+            }, timeoutMs);
+            // Never hold the process open for a wait nobody is watching.
+            timer.unref();
+          };
+          arm();
+        }
         pump(dir, lane);
       }),
     waiting: (dir) => {

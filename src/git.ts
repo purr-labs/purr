@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 
 import { fetchQueue } from "./fetchQueue.ts";
@@ -14,15 +14,6 @@ export interface PullRequestRef {
   number: number;
   baseRefName: string;
   commits: { oid: string }[];
-  /**
-   * GitHub's own merge base for this PR (`gh pr view --json baseRefOid`) —
-   * NOT the base branch's tip. A depth-limited clone cannot compute a
-   * merge base locally whatever it fetches (design §2 B/C/D), so this is
-   * the only correct base for the shallow branch of `fetchPullRequest`.
-   * Optional because a `gh` too old to emit the field leaves it out, which
-   * falls back to the (approximate) `<firstCommit>^` base.
-   */
-  baseRefOid?: string;
 }
 
 /** How much of a clone's history is present locally. */
@@ -83,8 +74,52 @@ export interface RawDiffOptions {
 const inDir = (dir: string | undefined, args: string[]): string[] =>
   dir ? ["-C", dir, ...args] : args;
 
+/**
+ * The environment EVERY git spawn in purr runs with.
+ *
+ * The three variables all say the same thing in three dialects git and its
+ * credential helpers understand: never ask a human. Without them a fetch whose
+ * credential helper produces nothing — an expired `gh` token, a helper
+ * configured for a different host, a private repo the user lost access to —
+ * blocks on a terminal prompt instead of failing. Verified with a pty: a
+ * fetch with a silent helper sat on `Username for 'https://github.com':`
+ * indefinitely; with these three set it exits in well under a second and its
+ * stderr classifies as `auth`.
+ *
+ * That distinction matters twice over here. purr's own fetches are
+ * `execFileSync`, so a blocked one freezes the whole event loop — the server
+ * stops answering every OTHER PR's requests. And a blocked background deepen
+ * step holds its clone's fetch-queue lane forever, so every later fetch for
+ * that repo queues behind a child nobody will ever answer.
+ *
+ * `GIT_ASKPASS` is set to the EMPTY string rather than unset: unset, git falls
+ * back to `SSH_ASKPASS` and then to the tty, which is exactly the path being
+ * closed. `GCM_INTERACTIVE=never` covers Git Credential Manager, which has its
+ * own GUI prompt and ignores `GIT_TERMINAL_PROMPT`.
+ */
+export const gitEnv = (): NodeJS.ProcessEnv => ({
+  ...process.env,
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_ASKPASS: "",
+  GCM_INTERACTIVE: "never",
+});
+
+/**
+ * `execFileSync`/`spawnSync` options every git call in this module shares.
+ * A FUNCTION, not a frozen object: `process.env` is mutated at runtime — the
+ * test fleet puts its fake `gh` on `PATH` after this module loads, and
+ * `!gh auth git-credential` resolves `gh` from `PATH` at fetch time — so a
+ * snapshot taken at import would pin the wrong environment for the life of
+ * the process.
+ */
+const gitSpawnOptions = (): { encoding: "utf8"; maxBuffer: number; env: NodeJS.ProcessEnv } => ({
+  encoding: "utf8",
+  maxBuffer: MAX_BUFFER,
+  env: gitEnv(),
+});
+
 export const git = (...args: string[]): string =>
-  execFileSync("git", args, { encoding: "utf8", maxBuffer: MAX_BUFFER }).trim();
+  execFileSync("git", args, gitSpawnOptions()).trim();
 
 /**
  * Thrown by `gitOrNull` when git couldn't even START the operation because
@@ -106,7 +141,7 @@ export class RepoMissingError extends Error {}
 const REPO_MISSING_PATTERN = /fatal: cannot change to ['"][^'"]*['"]: No such file or directory/;
 
 export const gitOrNull = (...args: string[]): string | null => {
-  const result = spawnSync("git", args, { encoding: "utf8", maxBuffer: MAX_BUFFER });
+  const result = spawnSync("git", args, gitSpawnOptions());
   if (result.status === 0) return result.stdout;
   if (typeof result.stderr === "string" && REPO_MISSING_PATTERN.test(result.stderr)) {
     throw new RepoMissingError(result.stderr.trim());
@@ -176,6 +211,77 @@ export const shallowRoots = (dir?: string): Set<string> => {
   }
 };
 
+/** A commit's parent oids, read straight off the object. */
+const parentsOf = (oid: string, runner: GitRunner, dir: string | undefined): string[] | null => {
+  const body = runner.tryRun(inDir(dir, ["cat-file", "-p", oid]));
+  if (body === null) return null;
+  const parents: string[] = [];
+  for (const line of body.split("\n")) {
+    if (line.startsWith("parent ")) parents.push(line.slice("parent ".length).trim());
+    // The header ends at the first blank line; everything after is the message,
+    // which can contain anything including a line starting with "parent ".
+    else if (line === "") break;
+  }
+  return parents;
+};
+
+/**
+ * Removes from `<dir>/shallow` every root whose parents are ALL present
+ * locally — i.e. every entry that is not actually a boundary.
+ *
+ * git writes a root for each commit where the pack it just received stops,
+ * computed against that fetch's own depth window and nothing else. Fetch a
+ * stacked PR (whose base branch is another PR's branch) into a clone that
+ * already holds the first PR, and the second fetch's window ends ON the first
+ * PR's head — so that head is recorded as a root even though its parents are
+ * right there. The consequences are silent and severe: `A_HEAD^` stops
+ * resolving, and `git show A_HEAD` diffs against the empty tree, so the first
+ * PR's last commit suddenly "adds" every file in the repository. Reproduced
+ * with two scratch PRs; the first PR's per-commit view stayed broken until it
+ * was refreshed.
+ *
+ * Rewritten through `shallow.lock` — git's OWN lock for this file — so a
+ * concurrent fetch (in another purr, say) either waits or fails loudly rather
+ * than interleaving with a half-written file. Removing the file entirely when
+ * nothing is left is what makes the clone read as complete, which is correct:
+ * a repo with no boundaries has none.
+ */
+export const ungraftReachableRoots = (
+  dir: string | undefined,
+  runner: GitRunner = defaultGitRunner,
+): { removed: number; remaining: number } => {
+  const path = shallowFilePath(dir);
+  const roots = [...shallowRoots(dir)];
+  if (path === null || roots.length === 0) return { removed: 0, remaining: 0 };
+  const present = presentObjects(
+    roots.flatMap((oid) => parentsOf(oid, runner, dir) ?? []),
+    runner,
+    dir,
+  );
+  const keep = roots.filter((oid) => {
+    const parents = parentsOf(oid, runner, dir);
+    // A real root (no parents at all) stays; so does one whose parents purr
+    // genuinely does not have. Unreadable means leave it alone.
+    if (parents === null || parents.length === 0) return true;
+    return !parents.every((parent) => present.has(parent));
+  });
+  if (keep.length === roots.length) return { removed: 0, remaining: roots.length };
+  const lock = `${path}.lock`;
+  try {
+    writeFileSync(lock, keep.length > 0 ? `${keep.join("\n")}\n` : "", { flag: "wx" });
+  } catch {
+    // Somebody else holds git's lock — leave the file alone rather than
+    // racing it. The next fetch into this clone runs this again.
+    return { removed: 0, remaining: roots.length };
+  }
+  if (keep.length > 0) renameSync(lock, path);
+  else {
+    rmSync(lock, { force: true });
+    rmSync(path, { force: true });
+  }
+  return { removed: roots.length - keep.length, remaining: keep.length };
+};
+
 /**
  * Whether every fetch into `dir` must carry `--depth`. True for a shallow
  * clone, and ALSO for a freshly `git init`ed one, which is not shallow yet
@@ -183,6 +289,13 @@ export const shallowRoots = (dir?: string): Set<string> => {
  * the way to the root commit (design §2 E). False for a complete clone,
  * where a `--depth` fetch would make it shallow (§2 N) — the one direction
  * this predicate exists to prevent.
+ *
+ * NOT sufficient on its own to choose the depth-limited path. `--depth=k`
+ * into an ALREADY shallow repo does not extend it to k, it SHORTENS it to k:
+ * verified on a user's own `--depth=10` clone, where purr's `--depth=5` fetch
+ * for a 4-commit PR left their `main` with one commit and their own branch tip
+ * recorded as a shallow root. So `fetchPullRequest` requires `managed` too —
+ * only a clone purr created may be depth-limited by purr.
  */
 export const depthLimited = (dir?: string): boolean => {
   if (isShallowRepository(dir)) return true;
@@ -237,7 +350,7 @@ export const defaultGitRunner: GitRunner = {
   run: (args) => git(...args),
   tryRun: (args) => gitOrNull(...args),
   runWithInput: (args, input) =>
-    spawnSync("git", args, { encoding: "utf8", input, maxBuffer: MAX_BUFFER }).stdout ?? "",
+    spawnSync("git", args, { ...gitSpawnOptions(), input }).stdout ?? "",
 };
 
 /** A full-length oid `cat-file --batch-check` reported as a present commit or tag. */
@@ -280,59 +393,105 @@ const unusablePrCommits = (
 };
 
 /**
+ * How many `--deepen` rounds the presence check may take before giving up on
+ * a PR whose commit list GitHub truncated. Each round is `--deepen=250` — the
+ * cap itself — so eight rounds cover a 2000-commit PR, and a foreground fetch
+ * can never turn into an unbounded whole-history download while the user
+ * waits. (It used to escalate straight to `--unshallow` on the PR ref, which
+ * under `history: never` is precisely the download that policy exists to
+ * refuse.)
+ */
+const MAX_PRESENCE_ROUNDS = 8;
+const PRESENCE_ROUND_DEPTH = 250;
+
+/**
  * The depth-limited fetch (design §3.1). `--depth=<commits + 1>` is
  * provably enough for every PR commit AND every PR commit's parent — which
  * includes the fork point and, for a PR that merged its base branch in, the
- * merged-in base tip that IS the merge base: gh's `commits` is
- * `rev-list base..head`, so every PR commit is within `commits - 1` parent
- * steps of head and every parent within `commits`, and `--depth=k` includes
- * everything within `k - 1` steps along EVERY parent path.
+ * merged-in base tip: gh's `commits` is `rev-list base..head`, so every PR
+ * commit is within `commits - 1` parent steps of head and every parent within
+ * `commits`, and `--depth=k` includes everything within `k - 1` steps along
+ * EVERY parent path.
  *
  * It is also the only safe fetch shape here: a plain fetch of new commits
  * into a shallow clone walks to the root commit, because the protocol
  * excludes only what the client "has" and a shallow have is cut at its root
  * (§2 E).
+ *
+ * `mergeBase` is GitHub's answer for this PR, resolved by the caller BEFORE
+ * the queue lane is taken (it is a network call, and holding a clone's git
+ * lock across one would block every other fetch for that repo). It is
+ * validated here, once both commits are local: if it is not an ancestor of
+ * head, purr diffs from `<firstCommit>^` instead and says so, because a
+ * non-ancestor base silently attributes other people's commits to this PR.
  */
 const fetchPullRequestShallow = (
-  { number, commits, baseRefOid }: PullRequestRef,
+  { number, commits }: PullRequestRef,
   dir: string | undefined,
   runner: GitRunner,
+  mergeBase: string | null,
 ): PullRequestRange => {
   const [firstCommit] = commits;
   if (!firstCommit) throw new Error(`pull request #${number} has no commits`);
   const ref = `pull/${number}/head`;
   const depth = commits.length + 1;
   runner.run(inDir(dir, ["fetch", "--quiet", `--depth=${depth}`, "origin", ref]));
+  // Every depth fetch can record a boundary ON a commit whose parents this
+  // clone already holds (a stacked PR does exactly that); drop those before
+  // anything reads the graph. See `ungraftReachableRoots`.
+  ungraftReachableRoots(dir, runner);
   const head = runner.run(inDir(dir, ["rev-parse", "FETCH_HEAD"])).trim();
 
   const oids = commits.map((entry) => entry.oid);
-  // The one case that reaches the escalation below: GitHub caps `commits` at
-  // 250, so `depth` under-counts a longer PR. `--deepen` first (cheap, one
-  // more window), then the full history behind this one ref — slow but
-  // correct, and only ever for a PR that is slow everywhere.
-  if (unusablePrCommits(oids, runner, dir).length > 0) {
-    runner.tryRun(inDir(dir, ["fetch", "--quiet", `--deepen=${depth}`, "origin", ref]));
-    if (unusablePrCommits(oids, runner, dir).length > 0) {
-      runner.tryRun(inDir(dir, ["fetch", "--quiet", "--unshallow", "origin", ref]));
-    }
+  // GitHub caps `commits` at 250, so `depth` under-counts a longer PR. Widen
+  // in bounded rounds rather than reaching for the whole history.
+  for (let round = 0; round < MAX_PRESENCE_ROUNDS; round += 1) {
+    if (unusablePrCommits(oids, runner, dir).length === 0) break;
+    runner.tryRun(
+      inDir(dir, ["fetch", "--quiet", `--deepen=${PRESENCE_ROUND_DEPTH}`, "origin", ref]),
+    );
+    ungraftReachableRoots(dir, runner);
   }
 
-  // `baseRefOid` can lag a head push by a moment, and a stale one can sit
-  // outside the depth window — both are one fetch BY SHA away (§2 F/P2).
+  // GitHub's merge base can sit outside the depth window; it is one fetch BY
+  // SHA away (§2 F/P2).
   let base = "";
-  if (baseRefOid) {
-    if (!presentObjects([baseRefOid], runner, dir).has(baseRefOid)) {
-      runner.tryRun(inDir(dir, ["fetch", "--quiet", "--depth=1", "origin", baseRefOid]));
+  if (mergeBase) {
+    if (!presentObjects([mergeBase], runner, dir).has(mergeBase)) {
+      runner.tryRun(inDir(dir, ["fetch", "--quiet", "--depth=1", "origin", mergeBase]));
+      ungraftReachableRoots(dir, runner);
     }
-    if (presentObjects([baseRefOid], runner, dir).has(baseRefOid)) base = baseRefOid;
+    if (presentObjects([mergeBase], runner, dir).has(mergeBase)) {
+      // The belt that would have caught trusting the base branch's TIP: a base
+      // with commits of its own that head does not have is not a merge base,
+      // and diffing from it reports work nobody in this PR did.
+      //
+      // Asked as `merge-base <base> <head>` rather than `--is-ancestor`,
+      // because `--is-ancestor` cannot tell "no" from "cannot tell" and on a
+      // depth-limited clone the answer is usually the latter: a base fetched by
+      // sha at depth 1 is a shallow root with no path to head, so
+      // `--is-ancestor` fails for a perfectly correct base. A common ancestor
+      // that is NOT the base is decisive — the two are connected and the base
+      // genuinely has commits of its own — while no common ancestor at all
+      // means the graph is cut here and the only honest answer is to trust
+      // GitHub, which computed this on the whole graph.
+      const common = runner.tryRun(inDir(dir, ["merge-base", mergeBase, head]))?.trim();
+      if (common !== undefined && common !== "" && common !== mergeBase) {
+        console.error(
+          `purr: GitHub's merge base ${mergeBase.slice(0, 10)} is not an ancestor of ${head.slice(0, 10)} for #${number} (their common ancestor is ${common.slice(0, 10)}) — diffing from the first commit's parent instead`,
+        );
+      } else {
+        base = mergeBase;
+      }
+    }
   }
   return {
     head,
-    // Last resort, as today: approximate for a PR that merged its base in
-    // (it diffs from the fork point, so the base branch's own commits show
-    // up as the PR's changes — design §4.3).
+    // Last resort: approximate for a PR that merged its base in (it diffs
+    // from the fork point, so the base branch's own commits show up as the
+    // PR's changes — design §4.3).
     base: base || runner.run(inDir(dir, ["rev-parse", `${firstCommit.oid}^`])).trim(),
-    // `--unshallow` above can have completed the clone; report what IS.
+    // A widening round above can have completed the clone; report what IS.
     history: cloneHistoryOf(dir),
   };
 };
@@ -356,41 +515,107 @@ const fetchPullRequestFull = (
   return {
     head,
     base: mergeBase?.trim() || runner.run(inDir(dir, ["rev-parse", firstParent])),
-    history: "full",
+    // Read off the clone, not assumed: this branch also serves a clone the USER
+    // made shallow, which purr fetches plainly and never deepens — but whose
+    // blame and file history must still be annotated at the boundary.
+    history: cloneHistoryOf(dir),
   };
 };
 
+/** Everything `fetchPullRequest` needs beyond the PR itself. */
+export interface FetchPullRequestOptions {
+  /** The clone to fetch into; omit for the process cwd. */
+  dir?: string;
+  /**
+   * Whether `dir` is a clone purr CREATED (`sessions.isManagedCloneDir`).
+   * Required for the depth-limited path, and the whole reason it is a separate
+   * flag from `depthLimited`: `--depth=k` into an already-shallow repo
+   * SHORTENS it to k. A user who cloned with `--depth=50` and reviews from
+   * that checkout got their history cut to the size of the PR — so purr only
+   * ever depth-limits a directory it made itself. A user's own shallow clone
+   * takes the plain fetch below and its blame is annotated, exactly like any
+   * other shallow clone purr did not create.
+   */
+  managed?: boolean;
+  runner?: GitRunner;
+  queue?: FetchQueue;
+  /**
+   * How long to wait for the clone's lane before giving up with
+   * `LaneBusyError`. Set by the session build, because the thing ahead can be
+   * the deepen job's finishing `--unshallow` — one fetch of all the remaining
+   * history, minutes to hours on a large repo — and a refresh queued behind
+   * that never answered at all.
+   *
+   * Only ever applies while `laneBusyWhen` (below) says the wait is unbounded
+   * by nature; without that predicate this fetch waits forever, which is the
+   * right answer when the thing ahead is one deepen step or one other
+   * foreground fetch.
+   */
+  laneTimeoutMs?: number;
+  /**
+   * Whether the wait for the lane is the UNBOUNDED kind — in practice "this
+   * clone's deepen job is in its finishing `--unshallow`". Re-checked while
+   * waiting; only then does `laneTimeoutMs` end the wait with `LaneBusyError`.
+   *
+   * A predicate rather than a flag because the answer changes WHILE a caller
+   * waits, and a function rather than a `Deepener` because this module must
+   * not know the job exists.
+   */
+  laneBusyWhen?: () => boolean;
+  /**
+   * GitHub's merge base for this PR, resolved by the caller (see
+   * `github.mergeBaseFor`) — the depth-limited path cannot compute one
+   * locally. Only consulted on that path, and validated there before use.
+   */
+  mergeBase?: string | null;
+}
+
 /**
- * Fetches the PR head and its base branch, returning the shas to diff
- * between. Two branches, chosen by `depthLimited` on every call:
+ * Fetches the PR head and its base, returning the shas to diff between. Two
+ * branches, chosen per call:
  *
- * - a complete clone (the cwd, a saved path, a pre-feature cache clone)
- *   takes exactly the sequence it always did — a plain fetch, a plain base
- *   fetch, a local `merge-base`. A `--depth` here would turn it INTO a
- *   shallow clone, so this branch must never grow one.
- * - a shallow or freshly-init'ed clone takes the depth-limited path, with
- *   GitHub's `baseRefOid` as the merge base (`git merge-base` cannot
- *   compute one there, whatever is fetched — design §2 B/C/D).
+ * - **a clone purr did not create, or a complete one** takes exactly the
+ *   sequence it always did — a plain fetch, a plain base fetch, a local
+ *   `merge-base`. No `--depth` ever reaches it: into a complete clone that
+ *   would make it shallow, and into somebody's own shallow clone it would
+ *   truncate their history.
+ * - **purr's own cache clone, while depth-limited** takes the shallow path,
+ *   with GitHub's merge base (validated as an ancestor of head) as the base.
  *
  * Async, and holding the clone's queue lock across the fetch(es) AND the
  * `rev-parse FETCH_HEAD` that reads their result: a background deepen step
  * writes `FETCH_HEAD` too, and git makes two concurrent fetches in one repo
  * FAIL rather than wait (`shallow.lock`). See `src/fetchQueue.ts`. The
  * `depthLimited` probe stays outside the lock — it is a read, and the branch
- * it picks is re-derived from the clone's own state on every call, so it can
- * never be stale in a way that matters.
+ * it picks is re-derived from the clone's own state on every call.
  */
 export const fetchPullRequest = (
   pr: PullRequestRef,
-  dir?: string,
-  runner: GitRunner = defaultGitRunner,
-  queue: FetchQueue = fetchQueue,
-): Promise<PullRequestRange> =>
-  queue.runExclusive(dir ?? process.cwd(), {}, () =>
-    depthLimited(dir)
-      ? fetchPullRequestShallow(pr, dir, runner)
-      : fetchPullRequestFull(pr, dir, runner),
+  {
+    dir,
+    managed = false,
+    runner = defaultGitRunner,
+    queue = fetchQueue,
+    mergeBase = null,
+    laneTimeoutMs,
+    laneBusyWhen,
+  }: FetchPullRequestOptions = {},
+): Promise<PullRequestRange> => {
+  const shallow = managed && depthLimited(dir);
+  return queue.runExclusive(
+    dir ?? process.cwd(),
+    laneTimeoutMs === undefined
+      ? {}
+      : {
+          timeoutMs: laneTimeoutMs,
+          ...(laneBusyWhen === undefined ? {} : { timeoutWhen: laneBusyWhen }),
+        },
+    () =>
+      shallow
+        ? fetchPullRequestShallow(pr, dir, runner, mergeBase)
+        : fetchPullRequestFull(pr, dir, runner),
   );
+};
 
 /**
  * The best common ancestor of two revs, or null when either is unknown
@@ -415,9 +640,8 @@ export const blobAt = (rev: string, path: string, dir?: string): string =>
 export const blobsAt = (rev: string, paths: string[], dir?: string): BlobMap => {
   if (paths.length === 0) return {};
   const result = spawnSync("git", inDir(dir, ["cat-file", "--batch-check=%(objectname)"]), {
-    encoding: "utf8",
+    ...gitSpawnOptions(),
     input: `${paths.map((path) => `${rev}:${path}`).join("\n")}\n`,
-    maxBuffer: MAX_BUFFER,
   });
   const lines = (result.stdout ?? "").split("\n").filter(Boolean);
   return Object.fromEntries(
@@ -555,7 +779,7 @@ export const checkAttrGenerated = (
   const result = spawnSync(
     "git",
     inDir(dir, ["check-attr", "--stdin", "-z", "--source", rev, "linguist-generated"]),
-    { encoding: "utf8", input: paths.map((path) => `${path}\0`).join(""), maxBuffer: MAX_BUFFER },
+    { ...gitSpawnOptions(), input: paths.map((path) => `${path}\0`).join("") },
   );
   // Only the trailing empty token (from the final `\0`) is structural; an
   // interior empty token is a legitimate empty attribute *value* (`attr=`)
@@ -772,7 +996,7 @@ export const grepAtRev = (
     pattern,
     rev,
   ]);
-  const result = spawnSync("git", args, { encoding: "utf8", maxBuffer: MAX_BUFFER });
+  const result = spawnSync("git", args, gitSpawnOptions());
   if (result.error) {
     throw new GrepSpawnError(`git grep failed to run: ${result.error.message}`);
   }
@@ -935,7 +1159,7 @@ export const blameLines = (
   const result = spawnSync(
     "git",
     inDir(dir, ["blame", "--line-porcelain", "-L", `${from},${to}`, rev, "--", path]),
-    { encoding: "utf8", maxBuffer: MAX_BUFFER },
+    gitSpawnOptions(),
   );
   if (result.status !== 0) {
     const detail = (result.stderr || "").trim();
@@ -1112,7 +1336,7 @@ export const fileHistory = (rev: string, path: string, dir?: string): HistoryRes
       "--",
       path,
     ]),
-    { encoding: "utf8", maxBuffer: MAX_BUFFER },
+    gitSpawnOptions(),
   );
   if (metaResult.status !== 0) {
     const detail = (metaResult.stderr || "").trim();
@@ -1131,7 +1355,7 @@ export const fileHistory = (rev: string, path: string, dir?: string): HistoryRes
       "--",
       path,
     ]),
-    { encoding: "utf8", maxBuffer: MAX_BUFFER },
+    gitSpawnOptions(),
   );
   if (pathResult.status !== 0) {
     const detail = (pathResult.stderr || "").trim();

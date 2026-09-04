@@ -6,6 +6,7 @@ import * as github from "../src/github.ts";
 import { insideRepo } from "../src/git.ts";
 import { cacheDir, parsePrRef, type PrRef } from "../src/sessions.ts";
 import { startServer } from "../src/server.ts";
+import type { Server } from "node:http";
 import { runTui } from "../src/tui.ts";
 import { availableViewers } from "../src/viewers.ts";
 import { listSessions, stateDir } from "../src/state.ts";
@@ -13,6 +14,7 @@ import type { Session } from "../src/review.ts";
 import {
   HISTORY_POLICIES,
   createStorageJanitor,
+  effectiveHistoryPolicy,
   formatBytes,
   formatGcReport,
   isHistoryPolicy,
@@ -229,7 +231,18 @@ const main = async () => {
       // job's in-flight dirs in its protected set and its per-repo state for
       // the inventory rows. So the janitor is built first and told about the
       // deepener immediately after.
-      const deepen = createDeepener({ onCloneComplete: (dir) => storage.onCloneComplete(dir) });
+      const deepen = createDeepener({
+        onCloneComplete: (dir) => storage.onCloneComplete(dir),
+        // Settings → Storage must never show a row that is a minute behind the
+        // download it is describing: the inventory's own 60s cache is fine, the
+        // history state is not (see `StorageJanitor.payload`).
+        onTransition: () => storage.invalidatePayload(),
+        // `eager` means "clone the whole repo up front", which IS consent for
+        // the finishing fetch — so the size gate does not apply to it. Read per
+        // call, like every other policy read, so `Settings → Full history` takes
+        // effect on the next job with nothing to invalidate.
+        eager: () => effectiveHistoryPolicy() === "eager",
+      });
       storage.attachDeepen(() => deepen.activeDirs());
       storage.attachCloneState((dir, repo) => deepen.state(dir, repo));
       const server = await startServer({
@@ -247,8 +260,57 @@ const main = async () => {
       if (process.env.PURR_GC !== "0") {
         setTimeout(() => void storage.sweep(), 30_000).unref();
       }
+      installShutdownHandlers(server, () => deepen.stopAll());
       return server;
     }
+  }
+};
+
+/**
+ * Stops the deepen job's git children, then closes the server, on the signals a
+ * terminal actually sends.
+ *
+ * Without this, `Ctrl-C` or `kill <purr>` left the background `git fetch` — and
+ * its `git-remote-https`/`curl` children — running, still writing a pack into a
+ * cache directory the NEXT purr instance's at-start sweep may rename out from
+ * under it. That is exactly the cross-process race the storage design exists to
+ * avoid, and it was reachable by the most ordinary way to stop a program.
+ *
+ * `stopJobs` FIRST, synchronously, and again on the way out — not left to
+ * `server.on("close")`. `server.close()` only stops accepting new connections
+ * and fires `close` once the in-flight ones finish, so with ANY request still
+ * open (a `GET …/session` parked on the clone's fetch lane is exactly that, and
+ * a keep-alive socket does it too) `close` never fired inside the grace period
+ * and the 2 s backstop called `process.exit` with `stopAll` never having run.
+ * The children are `detached`, so the terminal's own SIGINT does not reach them
+ * either: they were re-parented to pid 1 and kept writing.
+ *
+ * `closeAllConnections()` for the same reason from the other side: it destroys
+ * those in-flight sockets so `close` fires promptly instead of at the timer.
+ * Stopping the git children is the point; waiting for a browser is not. `once`
+ * per signal, so a second Ctrl-C exits immediately through node's default
+ * handling.
+ */
+const SHUTDOWN_GRACE_MS = 2_000;
+
+const installShutdownHandlers = (server: Server, stopJobs: () => void): void => {
+  let closing = false;
+  const exitCleanly = (): never => {
+    // Idempotent, and deliberately repeated: a job could have been started by a
+    // request that was already in flight when the signal arrived.
+    stopJobs();
+    process.exit(0);
+  };
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    process.once(signal, () => {
+      if (closing) return;
+      closing = true;
+      stopJobs();
+      const timer = setTimeout(exitCleanly, SHUTDOWN_GRACE_MS);
+      timer.unref();
+      server.close(exitCleanly);
+      server.closeAllConnections();
+    });
   }
 };
 

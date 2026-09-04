@@ -327,6 +327,8 @@ const clonePayload = (overrides: Partial<ClonePayload> = {}): ClonePayload => ({
   error: null,
   failure: null,
   bytes: 15 * 1024 * 1024,
+  remoteBytes: null,
+  finishing: false,
   updatedAt: "2026-09-03T00:00:00.000Z",
   ...overrides,
 });
@@ -407,30 +409,111 @@ describe("BlamePanel on a shallow clone", () => {
     );
   });
 
+  const deepeningClone = (percent: number): ClonePayload =>
+    clonePayload({
+      state: "deepening",
+      progress: {
+        phase: "receiving",
+        percent,
+        commitsLocal: 12_041,
+        commitsTotal: 28_000,
+        objectsDone: 1,
+        objectsTotal: 2,
+        bytesReceived: 0,
+        step: 1,
+        startedAt: "2026-09-03T00:00:00.000Z",
+      },
+    });
+
   it("shows the download percentage in the banner while a job runs", async () => {
     open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+    vi.stubGlobal("fetch", routedFetchWithClone([], deepeningClone(43)));
+    renderWithData(<BlamePanel />, { session: shallowSession });
+    await waitFor(() => expect(screen.getByText("Downloading full history…")).toBeTruthy());
+    expect(screen.getByText("43%")).toBeTruthy();
+  });
+
+  it("keeps the percentage OUT of the banner's live region, so a poll is not an announcement", async () => {
+    // The banner's spinner line is `role=status aria-live=polite`. With the
+    // number inside it, every 1 Hz poll changed the live region's text and a
+    // screen reader announced a new sentence — for the length of a multi-minute
+    // download. Only the STATE belongs in there.
+    open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+    vi.stubGlobal("fetch", routedFetchWithClone([], deepeningClone(43)));
+    const { container } = renderWithData(<BlamePanel />, { session: shallowSession });
+    const live = await waitFor(() => {
+      const found = container.querySelector(".blame-clone-banner [role='status']");
+      expect(found).toBeTruthy();
+      return found!;
+    });
+    expect(live.textContent).toBe("Downloading full history…");
+    expect(live.textContent).not.toContain("43");
+    // Still on screen, just not in the region that announces.
+    const percent = container.querySelector(".blame-clone-progress");
+    expect(percent?.textContent).toBe("43%");
+    expect(percent?.getAttribute("aria-hidden")).toBe("true");
+  });
+
+  it("polls nothing of its own: the header chip owns the clone route's 1 Hz interval", async () => {
+    // Two observers on one query key each arm their OWN refetch interval, so the
+    // banner and the chip together asked the server twice a second for the same
+    // few hundred bytes. The banner rides the shared cache entry instead.
+    vi.useFakeTimers();
+    try {
+      open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+      const requests: string[] = [];
+      vi.stubGlobal("fetch", routedFetchWithClone(requests, deepeningClone(43)));
+      renderWithData(<BlamePanel />, { session: shallowSession });
+      const cloneReads = (): number =>
+        requests.filter((request) => request.includes("/api/storage/clone")).length;
+      await vi.waitFor(() => expect(cloneReads()).toBe(1));
+      // Well past several poll intervals.
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(cloneReads()).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("arms the poll off a shallow answer, so a download the SERVER started shows up", async () => {
+    // P-a: the `on-demand` trigger starts the download on the server, on the very
+    // blame/history request whose answer this is — and a second window's
+    // `Download now` can start one at any moment. The poll only arms once this
+    // client's own clone data says `deepening`, and nothing else re-reads it
+    // between session payloads, so both surfaces sat on `◌ shallow`, offering to
+    // start a download that was already running.
+    open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+    const requests: string[] = [];
+    // The clone was shallow when first read; the history request below is what
+    // makes the server start the job, so every later read says `deepening`.
+    let started = false;
     vi.stubGlobal(
       "fetch",
-      routedFetchWithClone(
-        [],
-        clonePayload({
-          state: "deepening",
-          progress: {
-            phase: "receiving",
-            percent: 43,
-            commitsLocal: 12_041,
-            commitsTotal: 28_000,
-            objectsDone: 1,
-            objectsTotal: 2,
-            bytesReceived: 0,
-            step: 1,
-            startedAt: "2026-09-03T00:00:00.000Z",
-          },
-        }),
-      ),
+      vi.fn((url: string) => {
+        requests.push(url);
+        if (url.includes("/api/storage/clone")) {
+          const payload = started ? deepeningClone(7) : clonePayload();
+          started = true;
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(payload) });
+        }
+        if (url.includes("/blame")) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve(blamePayload({ history: "shallow" })),
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve(historyPayload({ history: "shallow" })),
+        });
+      }),
     );
-    renderWithData(<BlamePanel />, { session: shallowSession });
-    await waitFor(() => expect(screen.getByText("Downloading full history… 43%")).toBeTruthy());
+    // The app-wide client, because the invalidation this test is about goes
+    // through the same singleton every query in the running app lives in.
+    renderWithData(<BlamePanel />, { session: shallowSession, client: queryClient });
+    // No click, no POST — the banner follows the server's own job.
+    await waitFor(() => expect(screen.getByText("Downloading full history…")).toBeTruthy());
+    expect(requests.some((request) => request.startsWith("POST"))).toBe(false);
   });
 
   it("offers Download full history on a managed shallow clone, and POSTs it once", async () => {
@@ -479,6 +562,66 @@ describe("BlamePanel on a shallow clone", () => {
     expect(screen.getByText(/Not enough disk space/)).toBeTruthy();
     fireEvent.click(retry);
     await waitFor(() => expect(requests).toContain("POST /api/storage/clone/octo/purr/deepen"));
+  });
+
+  it("offers the sized download when purr stopped short of one this big", async () => {
+    open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+    const requests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      routedFetchWithClone(
+        requests,
+        clonePayload({
+          state: "large",
+          remoteBytes: 1_200 * 1024 * 1024,
+          error:
+            "Downloading the rest of this repo's history needs about 1.2 GB — more than purr downloads on its own.",
+        }),
+      ),
+    );
+    renderWithData(<BlamePanel />, { session: shallowSession });
+    // Wait for the LARGE state specifically: the plain shallow banner renders
+    // first, before the clone query resolves, and it has a button too.
+    await waitFor(() =>
+      expect(screen.getByText(/more than purr downloads on its own/)).toBeTruthy(),
+    );
+    const button = screen.getByRole("button", { name: /Download full history/ });
+    expect(button.textContent).toContain("1.2 GB");
+    fireEvent.click(button);
+    await waitFor(() => expect(requests).toContain("POST /api/storage/clone/octo/purr/deepen"));
+  });
+
+  it("says the rest is coming without a number while finishing, and offers Stop", async () => {
+    open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+    const requests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      routedFetchWithClone(
+        requests,
+        clonePayload({
+          state: "deepening",
+          finishing: true,
+          progress: {
+            phase: "receiving",
+            percent: 99,
+            commitsLocal: 12_041,
+            commitsTotal: 28_000,
+            objectsDone: 1,
+            objectsTotal: 2,
+            bytesReceived: 0,
+            step: 9,
+            startedAt: "2026-09-03T00:00:00.000Z",
+          },
+        }),
+      ),
+    );
+    renderWithData(<BlamePanel />, { session: shallowSession });
+    await waitFor(() =>
+      expect(screen.getByText("Downloading the rest of the history…")).toBeTruthy(),
+    );
+    expect(screen.queryByText(/99%/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    await waitFor(() => expect(requests).toContain("POST /api/storage/clone/octo/purr/cancel"));
   });
 
   it("says so in the history footer when the list ends at a shallow root", async () => {

@@ -12,9 +12,10 @@ import type { HistoryEntry, Side } from "@purr/api-types";
 import { closeBlame, jumpToBlameCommit } from "../actions.ts";
 import { scopeRevs } from "../lib/scope.ts";
 import { exactTime, relativeTimeLong } from "../lib/time.ts";
-import { startCloneDeepen, useBlame, useClone, useHistory, useSession } from "../queries.ts";
+import { useBlame, useHistory, useSession } from "../queries.ts";
+import { formatBytes } from "../lib/storageFormat.ts";
 import { useUi } from "../store.ts";
-import { deepenLabel } from "./HistoryIndicator.tsx";
+import { deepenLabel, useCloneHistory } from "./HistoryIndicator.tsx";
 import { LoadingLine } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -30,32 +31,61 @@ import { Tooltip } from "./Tooltip.tsx";
  * affordance, and it is absent for a clone purr did not create.
  */
 const CloneBanner = (): ReactNode => {
-  const session = useSession().data;
-  const clone = session?.clone;
-  const repo = session?.repo ?? null;
-  const query = useClone(repo, clone?.managed === true && clone.history === "shallow");
-  const state = query.data?.state ?? clone?.history ?? "full";
+  // `poll: false` — the header chip owns the 1 Hz poll for this exact query key
+  // and this banner reads its results, so opening the panel adds no requests.
+  const { clone, state, data, download, cancel } = useCloneHistory(false);
   // Same rule as the header chip: the route is live where the session snapshot
   // is from build time, so a download that completed while the panel stayed
   // open takes the banner away rather than leaving a stale warning up.
   if (!clone || clone.history === "full" || state === "full") return null;
-  const download = (): void => {
-    if (repo) void startCloneDeepen(repo);
-  };
 
-  if (state === "deepening" && query.data) {
+  if (state === "deepening" && data) {
     return (
-      <LoadingLine
-        className="blame-clone-banner"
-        size="sm"
-        text={`Downloading full history… ${deepenLabel(query.data)}`}
-      />
+      <div className="blame-clone-banner">
+        {/* The live region says the STATE, and only the state: `LoadingLine` is
+            `role="status" aria-live="polite"`, so putting the percentage in its
+            text announced a new sentence to a screen reader on every poll —
+            once a second, for the length of a multi-minute download. The number
+            is outside it (and `aria-hidden`, since the sentence already carries
+            the meaning), which leaves exactly two announcements: the download
+            starting, and it entering its final fetch. Same rule the header chip
+            follows by having no live region at all. */}
+        <LoadingLine
+          size="sm"
+          text={
+            data.finishing ? "Downloading the rest of the history…" : "Downloading full history…"
+          }
+        />
+        {!data.finishing && (
+          <span className="blame-clone-progress" aria-hidden="true">
+            {deepenLabel(data)}
+          </span>
+        )}
+        <button type="button" className="btn btn-ghost" onClick={cancel}>
+          Stop
+        </button>
+      </div>
     );
   }
-  if (state === "failed" && query.data) {
+  // Stopped before a download nobody asked for — an offer with its size, not a
+  // failure.
+  if (state === "large" && data) {
+    return (
+      <div className="blame-clone-banner">
+        <span>{data.error}</span>
+        {clone.managed && (
+          <button type="button" className="btn btn-ghost" onClick={download}>
+            Download full history
+            {data.remoteBytes === null ? "" : ` (~${formatBytes(data.remoteBytes)})`}
+          </button>
+        )}
+      </div>
+    );
+  }
+  if (state === "failed" && data) {
     return (
       <div className="blame-clone-banner blame-clone-failed">
-        <span>{query.data.error}</span>
+        <span>{data.error}</span>
         <button type="button" className="btn btn-ghost" onClick={download}>
           Retry
         </button>

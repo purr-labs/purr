@@ -481,6 +481,59 @@ describe("SettingsModal", () => {
       );
     });
 
+    it("a rejected Download now is toasted, not swallowed", async () => {
+      // `POST …/deepen` has real rejections: a cache slot that is not a clone
+      // purr created (409), a clone evicted since the row was rendered (404), a
+      // server with no downloads wired in (503). With no catch, the button just
+      // stopped being busy and the row stayed as it was, which is
+      // indistinguishable from a click that did nothing.
+      serve(shallowPayload());
+      fetchSpy = vi.fn<FakeFetch>((url, init) => {
+        if (init?.method === "POST") {
+          return Promise.resolve({
+            ok: false,
+            json: () =>
+              Promise.resolve({
+                error: "acme/legacy's cache slot is not a clone purr made",
+                code: "clone_unmanaged",
+              }),
+          });
+        }
+        return Promise.resolve(jsonResponse(url.endsWith("/api/storage") ? shallowPayload() : {}));
+      });
+      vi.stubGlobal("fetch", fetchSpy);
+      useUi.setState({ activeModal: "settings" });
+      render(<SettingsModal />);
+      fireEvent.click(await screen.findByRole("button", { name: "Download now" }));
+      await waitFor(() =>
+        expect(useUi.getState().toast).toMatch(/Couldn't start the download: .*not a clone purr/),
+      );
+      // And the button is usable again, rather than stuck busy.
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Download now" }).hasAttribute("disabled")).toBe(
+          false,
+        ),
+      );
+    });
+
+    it("says nothing about shallow-first against a server that has no history policy", async () => {
+      // A new `web/dist` served by an OLD purr binary is a real pairing: that
+      // server's saved policy has no `history` field at all, it clones the whole
+      // repo up front, and both the toggle (nothing pressed) and the sentence
+      // under it would be describing a different program.
+      const oldServer = shallowPayload();
+      // oxlint-disable-next-line no-unsafe-type-assertion -- deliberately models an OLD server's payload, which the wire type cannot express
+      oldServer.policy = { idleDays: 30, maxBytes: 0 } as StoragePayload["policy"];
+      serve(oldServer);
+      useUi.setState({ activeModal: "settings" });
+      render(<SettingsModal />);
+      await screen.findByText("acme/legacy");
+      expect(screen.queryByRole("group", { name: "Full history" })).toBeNull();
+      expect(screen.queryByText(/Shallow first/)).toBeNull();
+      // The knobs that server DOES have are untouched.
+      expect(screen.getByRole("group", { name: "Keep the cache under" })).toBeTruthy();
+    });
+
     it("a complete row offers no download action at all", async () => {
       serve(shallowPayload({ history: "full" }));
       useUi.setState({ activeModal: "settings" });
