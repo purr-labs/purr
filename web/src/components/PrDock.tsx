@@ -79,7 +79,15 @@ export const PrDock = ({ prKey }: { prKey: string }): ReactNode => {
         for (const panel of layout.panels) {
           const existing = api.getPanel(panel.id);
           if (!existing) {
-            const reference = api.activePanel?.id;
+            // `api.activePanel` can still name a panel dockview is in the
+            // middle of removing — reconcile runs synchronously off
+            // `onDidRemovePanel` (below), inside that removal — so a stale
+            // id here would make `addPanel`'s `referencePanel` point at a
+            // panel dockview no longer has, which throws and aborts the
+            // reconcile before this panel (often the layout's only one) is
+            // ever added. Confirm the candidate still exists first.
+            const activeId = api.activePanel?.id;
+            const reference = activeId && api.getPanel(activeId) ? activeId : undefined;
             api.addPanel({
               id: panel.id,
               component: "diff",
