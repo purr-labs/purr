@@ -119,6 +119,20 @@ describe("filterMentionCandidates", () => {
     const many: MentionableUser[] = Array.from({ length: 20 }, (_, i) => ({ login: `om${i}` }));
     expect(filterMentionCandidates(many, "om").length).toBe(8);
   });
+
+  it("matches a bot candidate case-insensitively, same as any other login", () => {
+    const withBots: MentionableUser[] = [
+      { login: "copilot", name: "Copilot", kind: "bot" },
+      { login: "claude", name: "Claude", kind: "bot" },
+      { login: "carol" },
+    ];
+    expect(filterMentionCandidates(withBots, "COP").map((u) => u.login)).toEqual(["copilot"]);
+    expect(filterMentionCandidates(withBots, "Cla").map((u) => u.login)).toEqual(["claude"]);
+    // `kind` rides along unchanged — filtering never strips or alters it.
+    expect(filterMentionCandidates(withBots, "cop")).toEqual([
+      { login: "copilot", name: "Copilot", kind: "bot" },
+    ]);
+  });
 });
 
 describe("dedupeMentionCandidates", () => {

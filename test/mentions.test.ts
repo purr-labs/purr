@@ -35,6 +35,28 @@ void test("dedupeMentionable prefers the first login's casing and backfills miss
   ]);
 });
 
+void test('dedupeMentionable backfills kind: "bot" from either side — a real participant hit must not lose the badge', () => {
+  // The well-known-bots entry (no avatarUrl, `kind: "bot"`) lands SECOND here,
+  // mirroring `createMentionableProvider`'s merge order (participants, then
+  // remote, then `alwaysAvailable()` last) — the plain participant entry for
+  // a bot that already commented on THIS pr must still end up badged.
+  const users: MentionableUser[] = [
+    { login: "copilot-pull-request-reviewer" },
+    { login: "copilot-pull-request-reviewer", name: "Copilot", kind: "bot" },
+  ];
+  assert.deepEqual(dedupeMentionable(users), [
+    { login: "copilot-pull-request-reviewer", name: "Copilot", kind: "bot" },
+  ]);
+});
+
+void test("dedupeMentionable never demotes a bot back to a plain user", () => {
+  const users: MentionableUser[] = [
+    { login: "claude", kind: "bot" },
+    { login: "Claude", name: "Claude" },
+  ];
+  assert.deepEqual(dedupeMentionable(users), [{ login: "claude", name: "Claude", kind: "bot" }]);
+});
+
 /* ------------------------------------------------------- createMentionableProvider */
 
 void test("merges and dedupes participants with the remote lookup", async () => {
@@ -142,6 +164,63 @@ void test("participants are cached per PR only — independent of the query frag
 
   await provider(ctx("octo/purr#2"), "o");
   assert.equal(participantCalls, 2, "a different PR context gets its own participants fetch");
+});
+
+/* --------------------------------------------------------- alwaysAvailable */
+
+void test("alwaysAvailable candidates are merged into every response, regardless of query", async () => {
+  const provider = createMentionableProvider<FakeContext>({
+    key: (c) => c.key,
+    participants: async () => [{ login: "author" }],
+    remote: async () => [],
+    alwaysAvailable: () => [{ login: "copilot", name: "Copilot", kind: "bot" }],
+  });
+  const forEmptyQuery = await provider(ctx(), "");
+  assert.deepEqual(forEmptyQuery.users, [
+    { login: "author" },
+    { login: "copilot", name: "Copilot", kind: "bot" },
+  ]);
+  // The provider itself never narrows by query — that's the CLIENT's job
+  // (`filterMentionCandidates`), so a distinct query fragment still gets the
+  // same always-available candidates merged in.
+  const forOtherQuery = await provider(ctx(), "anything");
+  assert.deepEqual(forOtherQuery.users, [
+    { login: "author" },
+    { login: "copilot", name: "Copilot", kind: "bot" },
+  ]);
+});
+
+void test("alwaysAvailable is called synchronously — no extra gh call, and it still runs when the remote lookup fails", async () => {
+  let alwaysAvailableCalls = 0;
+  const provider = createMentionableProvider<FakeContext>({
+    key: (c) => c.key,
+    participants: async () => [],
+    remote: async () => {
+      throw new Error("offline");
+    },
+    alwaysAvailable: () => {
+      alwaysAvailableCalls++;
+      return [{ login: "claude", kind: "bot" }];
+    },
+  });
+  const payload = await provider(ctx(), "q");
+  assert.equal(payload.error, "offline");
+  assert.deepEqual(payload.users, [{ login: "claude", kind: "bot" }]);
+  assert.equal(alwaysAvailableCalls, 1);
+});
+
+void test("a real participant for a well-known bot's login is deduped with (and keeps) the alwaysAvailable badge", async () => {
+  const provider = createMentionableProvider<FakeContext>({
+    key: (c) => c.key,
+    // The bot already commented on THIS pr, so it also shows up as a plain
+    // (unbadged) participant — the merge must still end up with one badged
+    // entry, not two rows for the same login.
+    participants: async () => [{ login: "copilot-pull-request-reviewer" }],
+    remote: async () => [],
+    alwaysAvailable: () => [{ login: "copilot-pull-request-reviewer", kind: "bot" }],
+  });
+  const payload = await provider(ctx(), "");
+  assert.deepEqual(payload.users, [{ login: "copilot-pull-request-reviewer", kind: "bot" }]);
 });
 
 void test("concurrent identical requests share one in-flight remote call", async () => {

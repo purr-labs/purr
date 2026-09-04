@@ -38,7 +38,14 @@ const respondReviewPayload = (
   {
     threadAuthors = [] as string[],
     conversationAuthors = [] as string[],
-  }: { threadAuthors?: string[]; conversationAuthors?: string[] } = {},
+    reviewAuthors = [] as string[],
+  }: {
+    threadAuthors?: string[];
+    conversationAuthors?: string[];
+    /** Submitted (non-PENDING) top-level reviews, `timelineItems`-shaped — a
+     * summary-only review (no inline comments) never appears in `threadAuthors`. */
+    reviewAuthors?: string[];
+  } = {},
 ): void => {
   gh.respondWhen(
     "reviews(states:[PENDING]",
@@ -94,7 +101,20 @@ const respondReviewPayload = (
       {
         data: {
           repository: {
-            pullRequest: { timelineItems: { nodes: [] } },
+            pullRequest: {
+              timelineItems: {
+                nodes: reviewAuthors.map((login, i) => ({
+                  __typename: "PullRequestReview",
+                  id: `PRR${i}`,
+                  state: "COMMENTED",
+                  body: "looks good",
+                  url: null,
+                  submittedAt: "2026-01-01T00:00:00Z",
+                  author: { login },
+                  comments: { totalCount: 0 },
+                })),
+              },
+            },
           },
         },
       },
@@ -141,6 +161,27 @@ void test("mentionParticipants adds thread and conversation commenters, deduped 
   });
   const users = await mentionParticipants(fakeSession());
   assert.deepEqual(users, [{ login: "pr-author" }, { login: "alice" }, { login: "bob" }]);
+});
+
+void test("mentionParticipants adds a timeline review's author even with no inline comments", async (t) => {
+  const gh = installFakeGh(t);
+  // Copilot's PR-review bot commonly submits a summary-only review with zero
+  // inline comments — it would never appear in `threadAuthors`, so without
+  // scanning the timeline it wouldn't be offered as a mention candidate at
+  // all, despite having visibly reviewed the PR.
+  respondReviewPayload(gh, { reviewAuthors: ["copilot-pull-request-reviewer"] });
+  const users = await mentionParticipants(fakeSession());
+  assert.deepEqual(users, [{ login: "pr-author" }, { login: "copilot-pull-request-reviewer" }]);
+});
+
+void test("mentionParticipants dedupes a reviewer who ALSO left inline comments — one row, not two", async (t) => {
+  const gh = installFakeGh(t);
+  respondReviewPayload(gh, {
+    threadAuthors: ["alice"],
+    reviewAuthors: ["alice"],
+  });
+  const users = await mentionParticipants(fakeSession());
+  assert.deepEqual(users, [{ login: "pr-author" }, { login: "alice" }]);
 });
 
 void test("mentionParticipants degrades to just the author when the review payload fetch fails", async (t) => {

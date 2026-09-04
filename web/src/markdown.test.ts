@@ -68,6 +68,36 @@ describe("markdown", () => {
     );
   });
 
+  it("links well-known bot logins the same as a human's — no [bot] suffix to special-case", () => {
+    // Verified live: GitHub's GraphQL `login` field on a `Bot` actor never
+    // carries the REST API's `[bot]` suffix (that's a REST-only artifact —
+    // `dependabot[bot]` in `gh api search/issues`, but plain `dependabot` from
+    // `gh api graphql`'s `author{login}`). purr's comment-body pipeline is
+    // GraphQL-only, so these plain logins are exactly what it ever sees.
+    for (const login of ["copilot", "claude", "dependabot", "github-actions"]) {
+      expect(markdown(`cc @${login}`)).toBe(
+        `cc <a href="https://github.com/${login}" class="mention-link" target="_blank" rel="noreferrer">@${login}</a>`,
+      );
+    }
+  });
+
+  it("links a hyphenated bot login (Copilot's PR-review bot)", () => {
+    expect(markdown("cc @copilot-pull-request-reviewer")).toBe(
+      'cc <a href="https://github.com/copilot-pull-request-reviewer" class="mention-link" target="_blank" rel="noreferrer">@copilot-pull-request-reviewer</a>',
+    );
+  });
+
+  it("would NOT linkify a literal [bot] suffix, were one ever to reach this renderer", () => {
+    // Defensive documentation, not a live code path today (see the test
+    // above): the login charset is `[A-Za-z0-9-]+`, which stops at `[` — a
+    // REST-sourced `dependabot[bot]` string would linkify only the
+    // `dependabot` part and leave `[bot]` as trailing plain text, rather than
+    // 404ing on a mangled href or throwing.
+    expect(markdown("cc @dependabot[bot]")).toBe(
+      'cc <a href="https://github.com/dependabot" class="mention-link" target="_blank" rel="noreferrer">@dependabot</a>[bot]',
+    );
+  });
+
   it("does not linkify an email-like mid-word @", () => {
     expect(markdown("contact foo@bar.com")).toBe("contact foo@bar.com");
   });

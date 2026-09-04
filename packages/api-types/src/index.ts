@@ -1146,15 +1146,20 @@ export interface AttachmentPayload {
 }
 
 /**
- * One @-mentionable user: a PR participant (author, commenter, reviewer) or a
- * repo-wide mentionable collaborator. `name` and `avatarUrl` are best-effort —
- * gh's `mentionableUsers` connection always has them, but participants
- * synthesized from review/conversation authors only ever carry `login`.
+ * One @-mentionable user: a PR participant (author, commenter, reviewer), a
+ * repo-wide mentionable collaborator, or a well-known GitHub App/bot offered
+ * regardless of PR activity (see `src/wellKnownBots.ts`). `name` and
+ * `avatarUrl` are best-effort — gh's `mentionableUsers` connection always has
+ * them, but participants synthesized from review/conversation authors only
+ * ever carry `login`. `kind: "bot"` drives the autocomplete popup's "bot"
+ * badge; absent means an ordinary `User` (the common case, so it's not
+ * spelled out as `"user"`).
  */
 export interface MentionableUser {
   login: string;
   name?: string;
   avatarUrl?: string;
+  kind?: "bot";
 }
 
 /**

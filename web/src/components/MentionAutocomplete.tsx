@@ -89,6 +89,7 @@ const MentionPopup = ({
         >
           <span className="mention-login">@{user.login}</span>
           {user.name && <span className="mention-name">{user.name}</span>}
+          {user.kind === "bot" && <span className="mention-badge">bot</span>}
         </li>
       ))}
     </ul>

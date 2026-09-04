@@ -390,32 +390,50 @@ continuity: the file-pane filter text, collapsed directories, expanded
 large-diff files, open overlays (help, drawer, inbox, blame, labels, search), the
 inbox cursor, in-progress composers and line selections.
 
+### Extra mentionable bots
+
+The @-mention popup always offers a small built-in list of well-known GitHub
+Apps (`@copilot`, `@claude`, `@dependabot`, `@github-actions`, `@codecov`) —
+see `src/wellKnownBots.ts`. GitHub's own repo-wide `mentionableUsers` lookup
+never returns them (it resolves `User` nodes only, never a `Bot`), and purr's
+own PR-participant scan only sees a bot that has _already_ commented or
+reviewed on that specific PR — neither helps the first "@claude, please…" on
+a PR Claude hasn't touched yet.
+
+To offer more apps than the built-in list, add one login per line to
+`mentionable-bots.txt` in the state dir (`purr list` prints the resolved
+path — same directory as review progress, above). Blank lines and lines
+starting with `#` are ignored. This file only ever _adds_ to the built-in
+list; it can't remove or override an entry, so a typo can't make Copilot or
+Claude un-mentionable.
+
 ## Layout
 
-| Path                             | What                                                                                         |
-| -------------------------------- | -------------------------------------------------------------------------------------------- |
-| `src/state.ts`                   | blob-keyed store, see [State](#state)                                                        |
-| `src/uiState.ts`                 | durable UI-state store + its routes, see [Durable UI state](#durable-ui-state)               |
-| `src/git.ts`                     | git plumbing and the unified-diff parser                                                     |
-| `src/github.ts`                  | `gh` wrappers: PR data, viewed state, reviews, replies                                       |
-| `src/review.ts`                  | the shared model both UIs drive                                                              |
-| `src/sessions.ts`                | per-PR session manager and the bare auto-clone cache                                         |
-| `src/server.ts`                  | local HTTP API + static files                                                                |
-| `src/viewedSync.ts`              | implicit GitHub Viewed pushes (per-path ordering, retry)                                     |
-| `src/connectivity.ts`            | GitHub-reachability tracking (network vs API gh failures)                                    |
-| `src/outbox.ts`                  | offline comment outbox: persistence, payload merge, replay                                   |
-| `src/poller.ts`                  | upstream-change poller behind the refresh indicator                                          |
-| `src/generated.ts`               | generated-file detection for the churn breakdown                                             |
-| `src/checks.ts`                  | CI-checks rollup for the header and the commit rail                                          |
-| `src/reviewState.ts`             | derived review state (who approved / requested changes / is awaited), lifecycle              |
-| `src/search.ts`, `src/browse.ts` | the PR finder's scope-aware searcher and the dashboard's data source (one GraphQL call each) |
-| `src/ghBudget.ts`                | the shared rate-budget meter both of those spend against                                     |
-| `src/uiState.ts`                 | server-side durable UI state (`ui/ui-state.json`), see [State](#state)                       |
-| `src/attachments.ts`             | comment image uploads (decoded-size cap, name sanitizing)                                    |
-| `src/mentions.ts`                | @-mention candidate merge/cache behind `GET .../mentionable`                                 |
-| `src/tui.ts`, `src/viewers.ts`   | terminal UI and diff-viewer plugins                                                          |
-| `web/`                           | the browser UI (React + Vite; `pnpm install` or `pnpm build:web` builds it into `web/dist/`) |
-| `packages/api-types`             | shared wire types between `src/server.ts` and `web/src/` (types only, `import type` only)    |
+| Path                             | What                                                                                                  |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `src/state.ts`                   | blob-keyed store, see [State](#state)                                                                 |
+| `src/uiState.ts`                 | durable UI-state store + its routes, see [Durable UI state](#durable-ui-state)                        |
+| `src/git.ts`                     | git plumbing and the unified-diff parser                                                              |
+| `src/github.ts`                  | `gh` wrappers: PR data, viewed state, reviews, replies                                                |
+| `src/review.ts`                  | the shared model both UIs drive                                                                       |
+| `src/sessions.ts`                | per-PR session manager and the bare auto-clone cache                                                  |
+| `src/server.ts`                  | local HTTP API + static files                                                                         |
+| `src/viewedSync.ts`              | implicit GitHub Viewed pushes (per-path ordering, retry)                                              |
+| `src/connectivity.ts`            | GitHub-reachability tracking (network vs API gh failures)                                             |
+| `src/outbox.ts`                  | offline comment outbox: persistence, payload merge, replay                                            |
+| `src/poller.ts`                  | upstream-change poller behind the refresh indicator                                                   |
+| `src/generated.ts`               | generated-file detection for the churn breakdown                                                      |
+| `src/checks.ts`                  | CI-checks rollup for the header and the commit rail                                                   |
+| `src/reviewState.ts`             | derived review state (who approved / requested changes / is awaited), lifecycle                       |
+| `src/search.ts`, `src/browse.ts` | the PR finder's scope-aware searcher and the dashboard's data source (one GraphQL call each)          |
+| `src/ghBudget.ts`                | the shared rate-budget meter both of those spend against                                              |
+| `src/uiState.ts`                 | server-side durable UI state (`ui/ui-state.json`), see [State](#state)                                |
+| `src/attachments.ts`             | comment image uploads (decoded-size cap, name sanitizing)                                             |
+| `src/mentions.ts`                | @-mention candidate merge/cache behind `GET .../mentionable`                                          |
+| `src/wellKnownBots.ts`           | the always-offered `@copilot`/`@claude`/… list, see [Extra mentionable bots](#extra-mentionable-bots) |
+| `src/tui.ts`, `src/viewers.ts`   | terminal UI and diff-viewer plugins                                                                   |
+| `web/`                           | the browser UI (React + Vite; `pnpm install` or `pnpm build:web` builds it into `web/dist/`)          |
+| `packages/api-types`             | shared wire types between `src/server.ts` and `web/src/` (types only, `import type` only)             |
 
 `pnpm test` runs the suite, including an end-to-end check of the reviewed-state
 rule against a throwaway git repo.

@@ -20,6 +20,7 @@ import * as connectivity from "./connectivity.ts";
 import * as attachments from "./attachments.ts";
 import * as outbox from "./outbox.ts";
 import { createMentionableProvider } from "./mentions.ts";
+import { loadWellKnownBots } from "./wellKnownBots.ts";
 import { createUserProfileProvider, isValidLogin } from "./userProfile.ts";
 import * as store from "./state.ts";
 import * as uiStateStore from "./uiState.ts";
@@ -1021,10 +1022,16 @@ const reviewPayload = async (session: Session, reconcile = false): Promise<Revie
 
 /**
  * PR-local mention candidates: the author plus every thread/conversation
- * comment's author — cheaply derived from the same data the review payload
- * already fetches, rather than a separate gh round-trip. Never rejects (the
- * `MentionableDeps.participants` contract): a failed review fetch degrades to
- * just the author.
+ * comment's author and every submitted review's author — cheaply derived
+ * from the same data the review payload already fetches, rather than a
+ * separate gh round-trip. Never rejects (the `MentionableDeps.participants`
+ * contract): a failed review fetch degrades to just the author.
+ *
+ * The timeline scan (`payload.timeline`, `type: "review"`) matters
+ * specifically for bot reviewers like Copilot's PR-review bot: a
+ * summary-only review with no inline comments never appears in `threads`,
+ * so without this it wouldn't be offered as a mention candidate even though
+ * it visibly participated in the PR.
  */
 export const mentionParticipants = async (session: Session): Promise<MentionableUser[]> => {
   const author: MentionableUser[] = [{ login: session.pr.author.login }];
@@ -1035,6 +1042,9 @@ export const mentionParticipants = async (session: Session): Promise<Mentionable
       for (const comment of thread.comments) if (comment.author) commenters.add(comment.author);
     }
     for (const comment of payload.conversation) if (comment.author) commenters.add(comment.author);
+    for (const event of payload.timeline) {
+      if (event.type === "review" && event.actor) commenters.add(event.actor);
+    }
     commenters.delete(session.pr.author.login);
     return [...author, ...[...commenters].map((login) => ({ login }))];
   } catch {
@@ -1452,6 +1462,12 @@ export const startServer = async ({
     key: (session) => `${session.repo}#${session.pr.number}`,
     participants: mentionParticipants,
     remote: (session, query) => github.listMentionableUsers(session.repo, query),
+    // Well-known GitHub Apps (`@copilot`, `@claude`, `@dependabot`…) — always
+    // offered, since neither `mentionParticipants` (only sees bots that have
+    // ALREADY acted on this PR) nor `listMentionableUsers` (GitHub's own
+    // `mentionableUsers` connection resolves `User` nodes only, never `Bot`)
+    // can ever surface one that hasn't. See `src/wellKnownBots.ts`.
+    alwaysAvailable: loadWellKnownBots,
   });
   // Pre-opening before listen keeps today's behavior: a broken PR ref fails
   // the launch rather than a later request.

@@ -2528,6 +2528,13 @@ const MENTIONABLE_QUERY = `query($owner:String!,$name:String!,$q:String){
  * repo, org members — GitHub's own mention-suggestion set), optionally
  * narrowed by `query`. Callers merge this with PR-local participants (author,
  * thread/conversation commenters) for the full @-autocomplete candidate set.
+ *
+ * NEVER returns a GitHub App/bot (`@copilot`, `@claude`, `@dependabot`…),
+ * even a well-known one that's a legitimate mention target: verified live
+ * via `gh api graphql` introspection, `Repository.mentionableUsers` resolves
+ * to a `UserConnection` — its `nodes` are `User` objects only, and a `Bot`
+ * actor can never be one. `src/wellKnownBots.ts`'s `alwaysAvailable` list is
+ * what actually makes those apps mentionable; this lookup structurally can't.
  */
 export const listMentionableUsers = async (
   repo: string,

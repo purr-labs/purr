@@ -647,6 +647,18 @@ void test("addConversationComment posts to the PR node", async (t) => {
   assert.deepEqual(call.slice(4), ["-f", "subjectId=PR_node", "-f", "body=top-level note"]);
 });
 
+void test("addConversationComment passes a body containing an @mention through verbatim — no escaping to mangle", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond("{}");
+  const body = "@claude please take a look, cc @copilot";
+  await github.addConversationComment("PR_node", body);
+  const call = onlyCall(gh);
+  // `-f body=…` is a separate argv entry, not text spliced into the query
+  // string — gh (and the GraphQL variable it becomes) never sees `@claude`
+  // as anything but ordinary body text, so nothing here could mangle it.
+  assert.deepEqual(call.slice(4), ["-f", "subjectId=PR_node", `-f`, `body=${body}`]);
+});
+
 const THREAD_NODE = {
   id: "PRRT_9",
   isResolved: false,

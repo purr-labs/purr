@@ -4369,6 +4369,17 @@ tr.label-flash td {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.mention-badge {
+  flex-shrink: 0;
+  margin-left: auto;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  font-size: 9px;
+  letter-spacing: 0.02em;
+}
 
 /* User hovercards (GitHub-style): the header author, a comment author, or an
    @mention link inside rendered markdown. Positioned `fixed` off the

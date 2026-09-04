@@ -84,6 +84,34 @@ describe("useMentionAutocomplete", () => {
     expect(optionLogins()).toEqual(["alice", "bob", "octocat", "carol", "dave"]);
   });
 
+  it('renders a bot badge for a kind: "bot" candidate, and none for an ordinary user', () => {
+    resetUi();
+    renderWithData(<Harness onEnter={vi.fn()} />, {
+      mentionable: {
+        users: [{ login: "copilot", name: "Copilot", kind: "bot" }, { login: "alice" }],
+      },
+    });
+    typeAt(getTextarea(), "hi @", 4);
+    const options = screen.getAllByRole("option");
+    const copilotOption = options.find((option) => loginOf(option) === "copilot")!;
+    const aliceOption = options.find((option) => loginOf(option) === "alice")!;
+    expect(copilotOption.querySelector(".mention-badge")?.textContent).toBe("bot");
+    expect(aliceOption.querySelector(".mention-badge")).toBeNull();
+  });
+
+  it("completes a bot candidate on Enter exactly like a human one", () => {
+    resetUi();
+    renderWithData(<Harness onEnter={vi.fn()} />, {
+      mentionable: { users: [{ login: "copilot", name: "Copilot", kind: "bot" }] },
+    });
+    const textarea = getTextarea();
+    typeAt(textarea, "hi @cop", 7);
+    expect(optionLogins()).toEqual(["copilot"]);
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(textarea.value).toBe("hi @copilot ");
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
   it("filters candidates as the fragment narrows", () => {
     resetUi();
     renderWithData(<Harness onEnter={vi.fn()} />, { mentionable: CANDIDATES });

@@ -36,6 +36,11 @@ export const dedupeMentionable = (users: MentionableUser[]): MentionableUser[] =
     if (existing.avatarUrl === undefined && user.avatarUrl !== undefined) {
       existing.avatarUrl = user.avatarUrl;
     }
+    // `kind: "bot"` wins regardless of which side sets it — a real PR
+    // participant entry (login only, no `kind`) for a login that's ALSO in
+    // the well-known-bots list must still end up badged, whichever of the
+    // two happened to be deduped first.
+    if (existing.kind === undefined && user.kind !== undefined) existing.kind = user.kind;
   }
   return [...byLogin.values()];
 };
@@ -52,6 +57,17 @@ export interface MentionableDeps<TContext> {
   participants: (context: TContext) => Promise<MentionableUser[]>;
   /** The repo-wide `mentionableUsers` GraphQL lookup, narrowed by `query`. May reject. */
   remote: (context: TContext, query: string) => Promise<MentionableUser[]>;
+  /**
+   * Candidates offered regardless of this PR's activity or the typed query
+   * — well-known GitHub Apps/bots (`@copilot`, `@claude`, `@dependabot`…).
+   * GitHub's own `mentionableUsers` connection resolves `User` nodes only
+   * (verified via GraphQL introspection: its field type is
+   * `UserConnection`), so a Bot/App that hasn't yet participated in THIS pr
+   * has no other way to reach the popup — see `src/wellKnownBots.ts`.
+   * Synchronous and static: never a gh call, so it costs nothing per
+   * keystroke and is merged on every response regardless of cache state.
+   */
+  alwaysAvailable?: () => MentionableUser[];
   ttlMs?: number;
   now?: () => number;
 }
@@ -116,6 +132,7 @@ export const createMentionableProvider = <TContext>({
   key,
   participants,
   remote,
+  alwaysAvailable,
   ttlMs = 5 * 60_000,
   now = Date.now,
 }: MentionableDeps<TContext>): MentionableProvider<TContext> => {
@@ -141,7 +158,11 @@ export const createMentionableProvider = <TContext>({
       // than `ttlMs` instead of caching the failure.
       (outcome) => outcome.error !== undefined,
     );
-    const users = dedupeMentionable([...participantList, ...remoteOutcome.users]);
+    const users = dedupeMentionable([
+      ...participantList,
+      ...remoteOutcome.users,
+      ...(alwaysAvailable ? alwaysAvailable() : []),
+    ]);
     return remoteOutcome.error === undefined ? { users } : { users, error: remoteOutcome.error };
   };
 };
