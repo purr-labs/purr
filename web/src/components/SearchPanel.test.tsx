@@ -5,6 +5,7 @@ import type { SessionPayload } from "@purr/api-types";
 
 import { searchKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
+import { readGlobal } from "../lib/uiState.ts";
 import {
   fixtureRef,
   makeFile,
@@ -95,7 +96,7 @@ describe("SearchPanel", () => {
     renderPanel();
     fireEvent.change(screen.getByLabelText("Context lines"), { target: { value: "7" } });
     expect(useUi.getState().searchCtx).toBe(7);
-    expect(localStorage.getItem("purr.searchCtx")).toBe("7");
+    expect(readGlobal().searchCtx).toBe(7);
   });
 
   it("debounces the query before searching", () => {

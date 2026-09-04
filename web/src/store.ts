@@ -1,3 +1,25 @@
+// The app's UI state.
+//
+// ---------------------------------------------------------------------------
+// PERSISTENCE CONVENTION
+//
+//   Any UI state that should survive a relaunch is declared in `lib/uiState.ts`'s
+//   schema and written through it (`persistGlobal` / `persistPr`). localStorage
+//   is only for the pre-paint theme mirror.
+//
+// `purr` binds a RANDOM port by default, and localStorage is keyed by origin —
+// so a relaunch can never see it. Persisted state therefore lives server-side in
+// the XDG state dir; `lib/uiState.ts` is the client half and holds the full
+// rationale, the schema, and the list of state that deliberately does NOT
+// persist. Everything else on this store is session state: it lives for as long
+// as the tab does, and a fresh launch is entitled to start it over.
+//
+// Nothing here reads or writes localStorage directly. New persisted state is a
+// key in that schema plus a read at initialisation — the writes are picked up by
+// the subscription at the bottom of this file, so an action that moves the user
+// does not have to remember to save.
+// ---------------------------------------------------------------------------
+
 import { create } from "zustand";
 import type { PrRefPayload, SearchMode, Side } from "@purr/api-types";
 
@@ -10,7 +32,16 @@ import {
 } from "./lib/files.ts";
 import { isViewMode, parseHash, type ViewMode } from "./lib/hash.ts";
 import type { InboxFilter } from "./lib/inbox.ts";
-import { loadPanelLayout } from "./lib/layoutStorage.ts";
+import { panelLayoutOf } from "./lib/layoutStorage.ts";
+import { prRefKey } from "./lib/prRef.ts";
+import {
+  isSearchMode,
+  persistGlobal,
+  persistPr,
+  readGlobal,
+  readPr,
+  type PrUiState,
+} from "./lib/uiState.ts";
 import { extendSelection, startSelection, type LineSelection } from "./lib/lineSelection.ts";
 import {
   activatePanel,
@@ -54,9 +85,12 @@ export interface BlameTarget {
   line: number | null;
 }
 
-/** The stable key one PR tab is stashed and deduplicated under. */
-export const prTabKey = ({ owner, repo, number }: PrRefPayload): string =>
-  `${owner}/${repo}#${number}`;
+/**
+ * The stable key one PR tab is stashed, deduplicated and PERSISTED under.
+ * Defined in lib/prRef.ts so `lib/uiState.ts` — which this module imports — can
+ * mint the same key without an import cycle.
+ */
+export const prTabKey = prRefKey;
 
 /**
  * The per-PR slice of UI state. The active tab's snapshot lives flattened on
@@ -235,79 +269,121 @@ export interface UiState extends PrSnapshot {
   editingPaths: ReadonlyMap<string, number>;
 }
 
-const initialView = (): ViewMode => {
-  const fromHash = parseHash(location.hash).view;
-  if (fromHash) return fromHash;
-  const saved = localStorage.getItem("purr.view");
-  return saved && isViewMode(saved) ? saved : "unified";
-};
+/* ------------------------------------------------------- persisted defaults
+ *
+ * `lib/uiState.ts` has already fetched the whole store by the time this module
+ * is evaluated (main.tsx awaits it before importing the app), so these reads are
+ * synchronous and the first paint is the RESTORED state — never defaults that
+ * snap a frame later.
+ */
 
-const initialHideWhitespace = (): boolean => localStorage.getItem("purr.whitespace") === "1";
+const saved = readGlobal();
+
+const hashLocation = parseHash(location.hash);
+
+const initialView = (): ViewMode =>
+  // A `view=` in the URL is the link's own choice and outranks the saved pref.
+  hashLocation.view ?? (saved.view && isViewMode(saved.view) ? saved.view : "unified");
 
 /** Default ON: unwrapped/scrolling code is the opt-in, not the default. */
-const initialWrap = (): boolean => localStorage.getItem("purr.wrap") !== "0";
+const initialWrap = (): boolean => saved.wrap ?? true;
 
-const initialTreeView = (): boolean => localStorage.getItem("purr.filetree") === "1";
-
-const initialFileSort = (): FileSortMode => {
-  const saved = localStorage.getItem("purr.filesort");
-  return saved && isFileSortMode(saved) ? saved : "path";
-};
+const initialFileSort = (): FileSortMode =>
+  saved.fileSort && isFileSortMode(saved.fileSort) ? saved.fileSort : "path";
 
 /** No pre-direction install ever ran a mode in anything but its default direction (path
- * ascending, size descending), so an absent/invalid "purr.filesortdir" migrates silently
+ * ascending, size descending), so an absent/invalid saved direction falls back
  * to that mode's default — the direction it was already behaving as. */
-const initialFileSortDirection = (fileSort: FileSortMode): SortDirection => {
-  const saved = localStorage.getItem("purr.filesortdir");
-  return saved && isSortDirection(saved) ? saved : defaultSortDirection(fileSort);
-};
+const initialFileSortDirection = (fileSort: FileSortMode): SortDirection =>
+  saved.fileSortDirection && isSortDirection(saved.fileSortDirection)
+    ? saved.fileSortDirection
+    : defaultSortDirection(fileSort);
 
 /** Mirrors the server's own default/cap (`src/diffSearch.ts`) for the `ctx` param. */
 const SEARCH_DEFAULT_CTX = 3;
 export const SEARCH_MAX_CTX = 50;
 
-const isSearchMode = (value: string): value is SearchMode =>
-  value === "diff" || value === "context" || value === "repo";
-
-const initialSearchMode = (): SearchMode => {
-  const saved = localStorage.getItem("purr.searchMode");
-  return saved && isSearchMode(saved) ? saved : "diff";
-};
+const initialSearchMode = (): SearchMode =>
+  saved.searchMode && isSearchMode(saved.searchMode) ? saved.searchMode : "diff";
 
 const initialSearchCtx = (): number => {
-  const saved = Number(localStorage.getItem("purr.searchCtx"));
-  return Number.isInteger(saved) && saved >= 0 && saved <= SEARCH_MAX_CTX
-    ? saved
+  const ctx = saved.searchCtx;
+  return ctx !== undefined && Number.isInteger(ctx) && ctx >= 0 && ctx <= SEARCH_MAX_CTX
+    ? ctx
     : SEARCH_DEFAULT_CTX;
 };
 
 /**
- * The starting state for a tab with no stashed state: fresh, except the panel
- * layout, which is restored from localStorage when this PR was open before —
- * reopening a PR brings its splits back. The boot pass re-validates the
- * active file against the loaded session.
+ * The starting state for a tab with no stashed state: the PR's persisted state
+ * where it has any (scope, file, folder view, split layout, hideReviewed, inbox
+ * filter, context), else fresh. This is the "pick up where I left off" path, and
+ * it runs for a restored tab, a deep link, and a PR reopened later in the same
+ * session alike. The boot pass (`useFileBoot`) re-validates the file against the
+ * loaded session, so a path that no longer exists in the PR falls back cleanly.
  */
 const snapshotForNewTab = (key: string): PrSnapshot => {
   const snapshot = freshSnapshot();
-  const savedPanels = loadPanelLayout(key);
-  if (!savedPanels) return snapshot;
+  const state = readPr(key);
+  const layout = state.layout ? panelLayoutOf(state.layout) : null;
   return {
     ...snapshot,
-    panels: savedPanels,
-    path: activePanelPath(savedPanels),
-    dir: activePanelDir(savedPanels),
+    ...(state.scope !== undefined ? { scope: state.scope } : {}),
+    ...(state.hideReviewed !== undefined ? { hideReviewed: state.hideReviewed } : {}),
+    ...(state.inboxFilter !== undefined ? { inboxFilter: state.inboxFilter } : {}),
+    ...(state.context !== undefined ? { context: state.context } : {}),
+    // The saved layout carries the active panel's own file and folder root, so
+    // it wins over the flat `path`/`dir` keys (which are what a tab persisted
+    // before its dock ever mounted has).
+    ...(layout
+      ? { panels: layout, path: activePanelPath(layout), dir: activePanelDir(layout) }
+      : { path: state.path ?? null, dir: state.dir ?? null }),
   };
 };
 
-const initialPr = parseHash(location.hash).pr;
+/* ------------------------------------------------------- the boot session
+ *
+ * The saved tab strip and the URL, reconciled. A deep-linked PR is always the
+ * active tab and is appended to the strip if it wasn't already in it; otherwise
+ * the saved active tab is restored. `purr <pr>`'s pre-opened PR is NOT known
+ * yet (it arrives from `GET /api/boot`) — see `restoredActiveTab` below.
+ */
+
+const linkedPr = hashLocation.pr;
+const savedTabs = saved.tabs ?? [];
+
+const initialTabs: readonly PrRefPayload[] =
+  linkedPr && !savedTabs.some((tab) => prTabKey(tab) === prTabKey(linkedPr))
+    ? [...savedTabs, linkedPr]
+    : savedTabs;
+
+/** The saved active tab, but only if it is still one of the restored tabs. */
+const savedActive =
+  initialTabs.find((tab) => saved.activeTab != null && prTabKey(tab) === saved.activeTab) ?? null;
+
+const initialPr: PrRefPayload | null = linkedPr ?? savedActive;
+
+/**
+ * True when the tab active at boot came from the RESTORED session rather than
+ * from a deep link. `usePrRoute` in App.tsx keys off this: an explicit `#pr=`
+ * is the user's own destination and settles the route outright, whereas a
+ * restored tab must still yield to `purr <pr>`'s pre-opened PR — which becomes
+ * active while every other restored tab stays open.
+ */
+export const restoredActiveTab: boolean = linkedPr === null && savedActive !== null;
+
+const initialSnapshot: PrSnapshot = initialPr
+  ? snapshotForNewTab(prTabKey(initialPr))
+  : freshSnapshot();
 
 export const useUi = create<UiState>(() => ({
   pr: initialPr,
-  tabs: initialPr ? [initialPr] : [],
+  tabs: initialTabs,
   stash: {},
-  // A deep link into a PR restores that PR's saved panel layout right away.
-  ...(initialPr ? snapshotForNewTab(prTabKey(initialPr)) : freshSnapshot()),
-  scope: parseHash(location.hash).commit ?? "head",
+  // A deep link or a restored tab brings that PR's saved scope, file, folder
+  // view and split layout back with it.
+  ...initialSnapshot,
+  // The hash's `commit=` is the link's own scope and outranks the saved one.
+  scope: hashLocation.commit ?? initialSnapshot.scope,
   view: initialView(),
   helpOpen: false,
   selectorOpen: false,
@@ -318,9 +394,9 @@ export const useUi = create<UiState>(() => ({
   searchCtx: initialSearchCtx(),
   toast: null,
   scopeErrors: new Set<string>(),
-  hideWhitespace: initialHideWhitespace(),
+  hideWhitespace: saved.hideWhitespace ?? false,
   wrap: initialWrap(),
-  treeView: initialTreeView(),
+  treeView: saved.treeView ?? false,
   fileSort: initialFileSort(),
   fileSortDirection: initialFileSortDirection(initialFileSort()),
   editingPaths: new Map(),
@@ -376,7 +452,10 @@ export const closeTab = (ref: PrRefPayload): void => {
     const key = prTabKey(next);
     const restored = stash[key];
     delete stash[key];
-    return { tabs, stash, pr: next, ...(restored ?? freshSnapshot()) };
+    // `snapshotForNewTab`, not `freshSnapshot`: the neighbour being activated
+    // may never have been open in THIS session (it was restored into the strip
+    // at boot), in which case its saved place is all there is to go on.
+    return { tabs, stash, pr: next, ...(restored ?? snapshotForNewTab(key)) };
   });
 };
 
@@ -616,22 +695,22 @@ export const toast = (message: string): void => {
 
 export const setView = (view: ViewMode): void => {
   useUi.setState({ view });
-  localStorage.setItem("purr.view", view);
+  persistGlobal({ view });
 };
 
 export const setHideWhitespace = (hideWhitespace: boolean): void => {
   useUi.setState({ hideWhitespace });
-  localStorage.setItem("purr.whitespace", hideWhitespace ? "1" : "0");
+  persistGlobal({ hideWhitespace });
 };
 
 export const setWrap = (wrap: boolean): void => {
   useUi.setState({ wrap });
-  localStorage.setItem("purr.wrap", wrap ? "1" : "0");
+  persistGlobal({ wrap });
 };
 
 export const setTreeView = (treeView: boolean): void => {
   useUi.setState({ treeView });
-  localStorage.setItem("purr.filetree", treeView ? "1" : "0");
+  persistGlobal({ treeView });
 };
 
 /**
@@ -649,18 +728,17 @@ export const setFileSort = (fileSort: FileSortMode): void => {
         : "asc"
       : defaultSortDirection(fileSort);
   useUi.setState({ fileSort, fileSortDirection });
-  localStorage.setItem("purr.filesort", fileSort);
-  localStorage.setItem("purr.filesortdir", fileSortDirection);
+  persistGlobal({ fileSort, fileSortDirection });
 };
 
 export const setSearchMode = (searchMode: SearchMode): void => {
   useUi.setState({ searchMode });
-  localStorage.setItem("purr.searchMode", searchMode);
+  persistGlobal({ searchMode });
 };
 
 export const setSearchCtx = (searchCtx: number): void => {
   useUi.setState({ searchCtx });
-  localStorage.setItem("purr.searchCtx", String(searchCtx));
+  persistGlobal({ searchCtx });
 };
 
 /** Toggles one directory's collapsed state in tree mode. */
@@ -672,3 +750,35 @@ export const toggleDir = (key: string): void => {
     return { collapsedDirs: next };
   });
 };
+
+/* -------------------------------------------------------- persistence wiring
+ *
+ * ONE subscription, rather than a `persistPr` call in every action that can move
+ * the user: scope, file and folder view change from actions.ts, the file pane,
+ * the commit rail, folder-section clicks, search and label jumps, and j/k — and
+ * every one of them has to be remembered. Watching the resulting state instead
+ * catches them all, and cannot drift as actions are added.
+ *
+ * Only the ACTIVE tab is watched, because only the active tab's snapshot is
+ * flattened onto the store; a stashed tab's state cannot change while stashed,
+ * and it was persisted while it was active. The split LAYOUT is persisted by
+ * PrDock instead — only Dockview knows its geometry.
+ */
+useUi.subscribe((state, previous) => {
+  if (state.tabs !== previous.tabs || state.pr !== previous.pr) {
+    persistGlobal({
+      tabs: state.tabs,
+      activeTab: state.pr ? prTabKey(state.pr) : null,
+    });
+  }
+  const { pr } = state;
+  if (!pr) return;
+  const patch: Partial<PrUiState> = {};
+  if (state.scope !== previous.scope) patch.scope = state.scope;
+  if (state.path !== previous.path) patch.path = state.path;
+  if (state.dir !== previous.dir) patch.dir = state.dir;
+  if (state.hideReviewed !== previous.hideReviewed) patch.hideReviewed = state.hideReviewed;
+  if (state.inboxFilter !== previous.inboxFilter) patch.inboxFilter = state.inboxFilter;
+  if (state.context !== previous.context) patch.context = state.context;
+  if (Object.keys(patch).length > 0) persistPr(pr, patch);
+});

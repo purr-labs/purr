@@ -9,16 +9,19 @@ import {
 } from "react";
 
 /**
- * Reads a persisted numeric pane-size preference from localStorage, clamped
- * to [min, max] — an invalid/absent/out-of-range stored value falls back to
- * `defaultValue` rather than propagating garbage (a corrupted value, or one
- * left over from a shrunk clamp range in a future release) into the layout.
+ * Clamps a persisted pane size to [min, max] — an absent/out-of-range stored
+ * value falls back to `defaultValue` rather than propagating garbage (a
+ * corrupted value, or one left over from a shrunk clamp range in a future
+ * release) into the layout.
  */
-const readStored = (key: string, defaultValue: number, min: number, max: number): number => {
-  const raw = localStorage.getItem(key);
-  const parsed = raw === null ? NaN : Number(raw);
-  if (!Number.isFinite(parsed)) return defaultValue;
-  return Math.min(max, Math.max(min, parsed));
+const clampStored = (
+  stored: number | undefined,
+  defaultValue: number,
+  min: number,
+  max: number,
+): number => {
+  if (stored === undefined || !Number.isFinite(stored)) return defaultValue;
+  return Math.min(max, Math.max(min, stored));
 };
 
 export interface UsePaneResizeOptions {
@@ -29,9 +32,16 @@ export interface UsePaneResizeOptions {
    * (row-resize cursor), resizing a HEIGHT.
    */
   axis: "column" | "row";
-  /** localStorage key persisting the value — a global display pref, same
-   * convention as `purr.theme`/`purr.wrap`. */
-  storageKey: string;
+  /**
+   * The persisted value, read from the durable ui-state store by the caller
+   * (App.tsx), or undefined when nothing is saved. Passed in rather than read
+   * here so this hook stays a pure drag mechanism — and so the two callers name
+   * their own schema keys, which is where the persistence convention says they
+   * belong (see lib/uiState.ts).
+   */
+  stored: number | undefined;
+  /** Persists a new value — a global display pref, same convention as the theme. */
+  persist: (value: number) => void;
   /** Value restored on double-click, and used when nothing (valid) is
    * stored yet. */
   defaultValue: number;
@@ -85,10 +95,10 @@ export interface UsePaneResizeResult {
  * keyboard arrows for accessibility (a `separator` SHOULD be operable
  * without a pointer — WAI-ARIA). Modeled on `DiffPane.tsx`'s
  * `SplitResizeHandle`: the pointer-capture drag, clamping, dblclick reset,
- * and cleanup are otherwise identical between a pixel-width divider and a
+ * and persistence are otherwise identical between a pixel-width divider and a
  * percentage-height divider, so only the "pointer position -> raw value"
- * math (`fromPointer`) is caller-specific — one hook covers both rather
- * than two near-duplicate drag implementations.
+ * math (`fromPointer`) and the persisted key are caller-specific — one hook
+ * covers both rather than two near-duplicate drag implementations.
  *
  * `aria-valuenow` is reported as a 0–100 PERCENTAGE of the [min, max]
  * range rather than the raw value — this keeps the accessible value
@@ -97,7 +107,8 @@ export interface UsePaneResizeResult {
  */
 export const usePaneResize = ({
   axis,
-  storageKey,
+  stored,
+  persist,
   defaultValue,
   min,
   max,
@@ -105,12 +116,8 @@ export const usePaneResize = ({
   fromPointer,
   step = 16,
 }: UsePaneResizeOptions): UsePaneResizeResult => {
-  const [value, setValue] = useState(() => readStored(storageKey, defaultValue, min, max));
+  const [value, setValue] = useState(() => clampStored(stored, defaultValue, min, max));
   const clamp = useCallback((raw: number) => Math.min(max, Math.max(min, raw)), [min, max]);
-  const persist = useCallback(
-    (next: number) => localStorage.setItem(storageKey, String(next)),
-    [storageKey],
-  );
 
   // The current drag's document-level listener teardown, if a drag is live
   // — also called on unmount, so unmounting mid-drag (e.g. closing the PR

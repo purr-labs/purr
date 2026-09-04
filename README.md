@@ -280,11 +280,46 @@ where `gh` keeps its own state, and purr shells out to `gh`. The XDG spec calls
 this bucket the "current state of the application that can be reused on a
 restart", which is exactly what review progress is — so `state`, not `data`.
 
+### Durable UI state
+
+The browser UI's own view state lives in the same directory, in one
+`ui-state.json`: the open PR tabs and which was active, and per PR the scope,
+the file, the folder view, and the split layout — plus the app-wide display
+prefs (theme, unified/split, wrap, whitespace, tree/flat, file sort, sidebar and
+rail sizes, search mode and context). Close purr, reopen it, and you are back
+where you were.
+
+**The convention.** Any UI state that should survive a relaunch is declared in
+`web/src/lib/uiState.ts`'s schema and written through it (`persistGlobal` /
+`persistPr`); localStorage is only for the pre-paint theme mirror.
+
+That is a rule rather than a preference because the obvious implementation is
+broken: purr binds a **random port** by default, and localStorage is keyed by
+origin — so a relaunch lands on a new origin and cannot see anything the last
+session stored. The store is therefore server-side: `GET /api/ui-state` once at
+boot (awaited before the store initialises, so the app never paints defaults and
+then snaps), and debounced `PUT /api/ui-state/global` /
+`PUT /api/ui-state/pr/:owner/:repo/:number` shallow patches, flushed on
+`pagehide`. The theme is the one exception, mirrored to localStorage as well,
+because `index.html`'s inline snippet has to paint `data-theme` before any fetch
+could resolve — the server value stays the truth and re-mirrors itself at boot.
+
+Adding a persisted key means declaring it in that schema and reading it where
+the state is initialised. Nothing on the server changes: it treats top-level keys
+as opaque, size-capped JSON. On the first boot with an empty store, any values
+still in localStorage are imported once.
+
+Deliberately NOT persisted, because restoring them would be noise rather than
+continuity: the file-pane filter text, collapsed directories, expanded
+large-diff files, open overlays (help, drawer, inbox, blame, labels, search), the
+inbox cursor, in-progress composers and line selections.
+
 ## Layout
 
 | Path                           | What                                                                                         |
 | ------------------------------ | -------------------------------------------------------------------------------------------- |
 | `src/state.ts`                 | blob-keyed store, see [State](#state)                                                        |
+| `src/uiState.ts`               | durable UI-state store + its routes, see [Durable UI state](#durable-ui-state)               |
 | `src/git.ts`                   | git plumbing and the unified-diff parser                                                     |
 | `src/github.ts`                | `gh` wrappers: PR data, viewed state, reviews, replies                                       |
 | `src/review.ts`                | the shared model both UIs drive                                                              |

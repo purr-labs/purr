@@ -6,6 +6,7 @@ import type { BootPayload, PrRefPayload } from "@purr/api-types";
 import { openInSplit, openPr } from "./actions.ts";
 import { emptyReview, fixtureRef, makeSession, resetUi } from "./test/fixtures.tsx";
 import { parseHash } from "./lib/hash.ts";
+import { readGlobal } from "./lib/uiState.ts";
 import { reviewKey, sessionKey } from "./queries.ts";
 import { closeTab, setActivePanel, useUi } from "./store.ts";
 import { App } from "./App.tsx";
@@ -297,15 +298,9 @@ describe("hash navigation", () => {
 });
 
 describe("sidebar resize handles", () => {
-  beforeEach(() => {
-    localStorage.removeItem("purr.sidebarWidth");
-    localStorage.removeItem("purr.railHeight");
-    resetUi({ pr: fixtureRef, booted: true });
-  });
-  afterEach(() => {
-    localStorage.removeItem("purr.sidebarWidth");
-    localStorage.removeItem("purr.railHeight");
-  });
+  // The sizes persist through the durable ui-state store, which the vitest
+  // setup already resets between cases (see src/test/setup.ts).
+  beforeEach(() => resetUi({ pr: fixtureRef, booted: true }));
 
   it("dragging the sidebar-resize-handle updates --sidebar-width and persists it", async () => {
     renderApp({ initialPr: fixtureRef });
@@ -319,7 +314,7 @@ describe("sidebar resize handles", () => {
     fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
 
     expect(sidebarWidthVar()).toBe("420px");
-    expect(localStorage.getItem("purr.sidebarWidth")).toBe("420");
+    expect(readGlobal().sidebarWidth).toBe(420);
   });
 
   it("double-clicking the sidebar-resize-handle resets it to the 320px default", async () => {
@@ -335,7 +330,7 @@ describe("sidebar resize handles", () => {
 
     fireEvent.dblClick(handle);
     expect(sidebarWidthVar()).toBe("320px");
-    expect(localStorage.getItem("purr.sidebarWidth")).toBe("320");
+    expect(readGlobal().sidebarWidth).toBe(320);
   });
 
   it("dragging the rail-resize-handle updates --rail-height and persists it", async () => {
@@ -354,7 +349,7 @@ describe("sidebar resize handles", () => {
     fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
 
     expect(railHeightVar()).toBe("50%");
-    expect(localStorage.getItem("purr.railHeight")).toBe("50");
+    expect(readGlobal().railHeight).toBe(50);
   });
 
   it("keyboard arrows resize the handles without a pointer", async () => {
@@ -381,7 +376,7 @@ describe("sidebar resize handles", () => {
     });
     fireEvent(document, new PointerEvent("pointermove", { pointerId: 1, clientX: 450 }));
     fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
-    expect(localStorage.getItem("purr.sidebarWidth")).toBe("450");
+    expect(readGlobal().sidebarWidth).toBe(450);
 
     // Remount, as a fresh app boot would (a real reload, or reopening the
     // tab): the width the last drag left it at should still be in effect,

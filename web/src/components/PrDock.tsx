@@ -9,8 +9,10 @@
 //   dock → store: user gestures on dockview chrome (clicking a tab, closing
 //     a panel) flow back through dockview events.
 //
-// Geometry plus the panel list are persisted per PR to localStorage on every
-// change, and restored when the PR is mounted again (tab switch or reload).
+// Geometry plus the panel list are persisted per PR on every change — through
+// the durable ui-state store (`lib/uiState.ts`, `layout` key), so they survive a
+// relaunch on a different port — and restored when the PR is mounted again (tab
+// switch, reload, or a later session).
 
 import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import {
@@ -23,8 +25,9 @@ import {
   type SerializedDockview,
 } from "dockview-react";
 
-import { loadLayout, saveLayout } from "../lib/layoutStorage.ts";
 import type { PanelLayout, PanelState } from "../lib/panels.ts";
+import { parsePrRefKey } from "../lib/prRef.ts";
+import { persistPr, readPr } from "../lib/uiState.ts";
 import { closePanelById, prTabKey, setActivePanel, useUi } from "../store.ts";
 import { DiffPane } from "./DiffPane.tsx";
 
@@ -261,11 +264,11 @@ export const PrDock = ({ prKey }: { prKey: string }): ReactNode => {
       const persist = (): void => {
         const layout = layoutToSave();
         if (!layout) return;
+        const ref = parsePrRefKey(prKey);
+        if (!ref) return;
         try {
-          saveLayout(prKey, {
-            dock: api.toJSON(),
-            panels: [...layout.panels],
-            active: layout.active,
+          persistPr(ref, {
+            layout: { dock: api.toJSON(), panels: [...layout.panels], active: layout.active },
           });
         } catch {
           // A disposed api (unmount race) just skips this save.
@@ -276,12 +279,12 @@ export const PrDock = ({ prKey }: { prKey: string }): ReactNode => {
         saveTimer = setTimeout(persist, SAVE_DEBOUNCE_MS);
       };
 
-      // The store already holds this PR's layout (stashed, restored from
-      // localStorage, or fresh — see openTab). Reuse the saved dockview
+      // The store already holds this PR's layout (stashed, restored from the
+      // ui-state store, or fresh — see openTab). Reuse the saved dockview
       // geometry when it describes the same panel set; otherwise lay the
       // panels out left-to-right.
       const layout = useUi.getState().panels;
-      const saved = loadLayout(prKey);
+      const saved = readPr(prKey).layout ?? null;
       let seeded = false;
       if (saved?.dock && sameIds(saved.panels, layout.panels)) {
         try {

@@ -12,6 +12,7 @@ import {
 import type { SessionWithRanges } from "../lib/scope.ts";
 import { sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
+import { readGlobal } from "../lib/uiState.ts";
 import { useUi } from "../store.ts";
 import { ContentHead } from "./ContentHead.tsx";
 
@@ -145,11 +146,11 @@ describe("ContentHead whitespace toggle", () => {
     fireEvent.click(button);
     expect(useUi.getState().hideWhitespace).toBe(true);
     expect(button.getAttribute("aria-pressed")).toBe("true");
-    expect(localStorage.getItem("purr.whitespace")).toBe("1");
+    expect(readGlobal().hideWhitespace).toBe(true);
 
     fireEvent.click(button);
     expect(useUi.getState().hideWhitespace).toBe(false);
-    expect(localStorage.getItem("purr.whitespace")).toBe("0");
+    expect(readGlobal().hideWhitespace).toBe(false);
   });
 });
 
@@ -167,11 +168,11 @@ describe("ContentHead wrap toggle", () => {
     fireEvent.click(button);
     expect(useUi.getState().wrap).toBe(false);
     expect(button.getAttribute("aria-pressed")).toBe("false");
-    expect(localStorage.getItem("purr.wrap")).toBe("0");
+    expect(readGlobal().wrap).toBe(false);
 
     fireEvent.click(button);
     expect(useUi.getState().wrap).toBe(true);
-    expect(localStorage.getItem("purr.wrap")).toBe("1");
+    expect(readGlobal().wrap).toBe(true);
   });
 });
 

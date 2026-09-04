@@ -21,6 +21,7 @@ import * as outbox from "./outbox.ts";
 import { createMentionableProvider } from "./mentions.ts";
 import { createUserProfileProvider, isValidLogin } from "./userProfile.ts";
 import * as store from "./state.ts";
+import * as uiStateStore from "./uiState.ts";
 import * as viewedSync from "./viewedSync.ts";
 import type { ViewedChange } from "./viewedSync.ts";
 import {
@@ -67,6 +68,9 @@ import type {
   SubmitEvent,
   SubmitResult,
   SyncStatusPayload,
+  UiStateGlobalResult,
+  UiStatePayload,
+  UiStatePrResult,
   UserProfilePayload,
 } from "@purr/api-types";
 
@@ -663,6 +667,17 @@ export const asLabelPatchBody = (body: unknown): LabelPatchBody => {
   };
 };
 
+/**
+ * A durable-UI-state patch body. Validation (shape, key names, size caps) lives
+ * in src/uiState.ts so it is testable without HTTP; this maps its refusal to the
+ * same 400 every other malformed body gets.
+ */
+const asUiStatePatch = (body: unknown): uiStateStore.UiBucket => {
+  const checked = uiStateStore.validatePatch(body);
+  if (!checked.ok) throw new BadRequest(checked.error);
+  return checked.patch;
+};
+
 /** `execFileSync` failures carry `stderr` as a string or Buffer; other shapes aren't stringified. */
 const stringifyStderr = (value: unknown): string | undefined => {
   if (typeof value === "string") return value;
@@ -952,6 +967,16 @@ const USER_PATH = /^\/api\/user\/([^/]+)$/;
 
 /** `/api/pr/:owner/:repo/:number/<tail>` — the PR-scoped route shape. */
 const PR_PATH = /^\/api\/pr\/([\w.-]+)\/([\w.-]+)\/(\d+)\/(.+)$/;
+
+/**
+ * `PUT /api/ui-state/pr/:owner/:repo/:number` — durable UI state for one PR.
+ * Matched on its own rather than through `PR_PATH`/`parsePrPath`, because
+ * every PR-SCOPED route opens a session first (a cold auto-clone: gh + a git
+ * fetch, tens of seconds, and impossible offline). Persisting where the user
+ * is must be instant and must work with GitHub unreachable, so this route
+ * never touches a session — it only writes a JSON bucket.
+ */
+const UI_STATE_PR_PATH = /^\/api\/ui-state\/pr\/([\w.-]+)\/([\w.-]+)\/(\d+)$/;
 
 export interface PrPathMatch {
   ref: PrRef;
@@ -1695,6 +1720,21 @@ export const startServer = async ({
       lastSync: outbox.lastSyncResult(),
     }),
 
+    /**
+     * Durable UI state, read ONCE at web-app boot (before the store
+     * initialises, so the app never paints defaults and then snaps) and
+     * patched by the two PUTs below. See src/uiState.ts.
+     */
+    "GET /api/ui-state": (): UiStatePayload => uiStateStore.buckets(uiStateStore.load()),
+
+    "PUT /api/ui-state/global": (_url, body): UiStateGlobalResult => {
+      const state = uiStateStore.load();
+      const result = uiStateStore.patchGlobal(state, asUiStatePatch(body));
+      if (!result.ok) throw new BadRequest(result.error);
+      uiStateStore.save(state);
+      return { global: result.bucket };
+    },
+
     "GET /api/prs/recent": async (): Promise<RecentPrsPayload> => ({ prs: await recentPrs() }),
 
     "GET /api/prs/search": (url) => searchPrs(url.searchParams.get("q") ?? ""),
@@ -1771,6 +1811,23 @@ export const startServer = async ({
           error: `no such user: ${login}`,
         };
         return sendJson(res, "error" in profile ? 404 : 200, profile);
+      }
+      const uiStatePrMatch = req.method === "PUT" ? UI_STATE_PR_PATH.exec(url.pathname) : null;
+      if (uiStatePrMatch?.[1] && uiStatePrMatch[2] && uiStatePrMatch[3]) {
+        const [, owner, repo, number] = uiStatePrMatch;
+        // `..` and leading-`-` segments must never become a bucket key (they
+        // never touch a path join here, but the key is user-visible in the
+        // state file and must stay a canonical PR ref).
+        if (!isValidRepoSegment(owner) || !isValidRepoSegment(repo)) {
+          throw new BadRequest(`invalid repo: ${owner}/${repo}`);
+        }
+        const state = uiStateStore.load();
+        const key = uiStateStore.prKey(owner, repo, Number(number));
+        const result = uiStateStore.patchPr(state, key, asUiStatePatch(body));
+        if (!result.ok) throw new BadRequest(result.error);
+        uiStateStore.save(state);
+        const payload: UiStatePrResult = { pr: result.bucket };
+        return sendJson(res, 200, payload);
       }
       const scoped = parsePrPath(url.pathname);
       // Every PR-scoped request opens (or reuses) its session, then reports

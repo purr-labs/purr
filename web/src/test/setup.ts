@@ -1,7 +1,9 @@
 // Without vitest globals, @testing-library/react cannot register its own
 // afterEach cleanup, so it is wired up here.
-import { afterEach } from "vitest";
+import { afterEach, beforeEach } from "vitest";
 import { cleanup } from "@testing-library/react";
+
+import { resetUiState } from "../lib/uiState.ts";
 
 // Pin the test runner's timezone before anything touches Date/Intl — several
 // tests (e.g. lib/time.test.ts's exactTime assertions) assert a literal GMT
@@ -9,6 +11,12 @@ import { cleanup } from "@testing-library/react";
 process.env.TZ = "UTC";
 
 afterEach(cleanup);
+
+// The durable UI-state cache (lib/uiState.ts) is module state that outlives a
+// single test, and its writes are debounced — so without this, one case's
+// persisted prefs would be readable in the next, and a pending flush could fire
+// its `fetch` in the middle of an unrelated test that mocks `fetch`.
+beforeEach(resetUiState);
 
 // jsdom has no ResizeObserver; Dockview requires one. A no-op stand-in is
 // enough — layout geometry is meaningless in jsdom anyway.

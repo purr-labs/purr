@@ -36,11 +36,13 @@ import { filesUnderDir, underDir } from "./lib/folderView.ts";
 import { usePaneResize, type UsePaneResizeResult } from "./lib/usePaneResize.ts";
 import { isFetchedScope, rangeViewOf, sinceScopeOf } from "./lib/scope.ts";
 import { useBoot as useBootQuery, useReview, useSession } from "./queries.ts";
+import { persistGlobal, readGlobal } from "./lib/uiState.ts";
 import {
   closeTab,
   isSide,
   openLabelForm,
   prTabKey,
+  restoredActiveTab,
   setActivePanelLocation,
   setActivePanelPath,
   showLanding,
@@ -96,6 +98,13 @@ const useSessionErrorEscape = (): void => {
  * which PR it pre-opened at launch (the no-arg fast path). Applied once, so
  * navigating back to the landing later never re-opens it. Returns true once
  * the route is settled (a PR is open, or the landing should show).
+ *
+ * A RESTORED active tab (see `restoredActiveTab`) does not settle this: `purr
+ * <pr>` naming a PR on the command line is a fresh, explicit instruction and
+ * outranks where the last session left off, so the boot query still runs and
+ * that PR still becomes active — with every other restored tab left open
+ * beside it. An explicit `#pr=` in the URL is different: that IS the user's
+ * destination, and it settles the route outright without a boot query.
  */
 const usePrRoute = (): boolean => {
   const pr = useUi((state) => state.pr);
@@ -103,25 +112,26 @@ const usePrRoute = (): boolean => {
   // The fast path is only for the initial route. Once a PR is (or has been)
   // open — a deep link, or any tab — the question is answered: closing the
   // last tab must land on the landing, not re-trigger the boot query and
-  // reopen the pre-opened PR.
-  if (pr !== null) applied.current = true;
-  const boot = useBootQuery(pr === null && !applied.current);
+  // reopen the pre-opened PR. A tab restored from the saved session is the one
+  // exception, until the boot answer arrives below.
+  if (pr !== null && !restoredActiveTab) applied.current = true;
+  const boot = useBootQuery(!applied.current);
   const initialPr = boot.data?.initialPr ?? null;
   useEffect(() => {
-    if (pr !== null || applied.current || boot.data === undefined) return;
+    if (applied.current || boot.data === undefined) return;
     applied.current = true;
     if (initialPr) openPr(initialPr);
-  }, [pr, boot.data, initialPr]);
-  // Settled once a PR is open, the route was answered before (a closed last
-  // tab lands here), the boot answer is in and named no PR, or the boot call
-  // failed and the landing is all there is to show. While the boot query is
-  // still deciding, nothing renders — so the landing never flashes before
-  // the fast path opens the pre-opened PR.
+  }, [boot.data, initialPr]);
+  // Settled once the route was answered (a deep link, the boot answer applied,
+  // or a closed last tab landing here), the boot answer is in and named no PR,
+  // or the boot call failed and whatever is restored is all there is to show.
+  // While the boot query is still deciding, nothing renders — so neither the
+  // landing nor a restored tab flashes before the fast path gets its say.
   return (
-    pr !== null ||
     applied.current ||
     boot.isError ||
-    (boot.data !== undefined && initialPr === null)
+    (boot.data !== undefined && initialPr === null) ||
+    pr !== null
   );
 };
 
@@ -151,8 +161,8 @@ const useRangeScope = (): void => {
 
 /**
  * Picks the file to open once the session has loaded, honoring the URL hash,
- * then a restored panel layout's file (a reopened PR keeps its place), then
- * the first unreviewed file.
+ * then the PR's restored file/folder (a reopened PR — or a relaunched purr —
+ * keeps its place; see `snapshotForNewTab`), then the first unreviewed file.
  */
 const useFileBoot = (): void => {
   const session = useSession().data;
@@ -382,14 +392,15 @@ type SidebarStyle = CSSProperties & { "--sidebar-width": string; "--rail-height"
  * horizontally) and the commit-rail/file-pane split (dragged vertically) —
  * see `lib/usePaneResize.ts`. Both measure against the same `sidebarRef`
  * (the `<aside>`), and both persist as global display prefs, same
- * convention as theme/wrap.
+ * convention as theme/wrap (see lib/uiState.ts).
  */
 const useSidebarResize = (
   sidebarRef: RefObject<HTMLElement | null>,
 ): { style: SidebarStyle; widthHandle: UsePaneResizeResult; railHandle: UsePaneResizeResult } => {
   const width = usePaneResize({
     axis: "column",
-    storageKey: "purr.sidebarWidth",
+    stored: readGlobal().sidebarWidth,
+    persist: (sidebarWidth) => persistGlobal({ sidebarWidth }),
     defaultValue: SIDEBAR_WIDTH_DEFAULT,
     min: SIDEBAR_WIDTH_MIN,
     max: SIDEBAR_WIDTH_MAX,
@@ -398,7 +409,8 @@ const useSidebarResize = (
   });
   const rail = usePaneResize({
     axis: "row",
-    storageKey: "purr.railHeight",
+    stored: readGlobal().railHeight,
+    persist: (railHeight) => persistGlobal({ railHeight }),
     defaultValue: RAIL_HEIGHT_DEFAULT,
     min: RAIL_HEIGHT_MIN,
     max: RAIL_HEIGHT_MAX,

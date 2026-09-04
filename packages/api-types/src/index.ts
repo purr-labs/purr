@@ -751,6 +751,30 @@ export interface OpenPrResult {
 }
 
 /**
+ * One bucket of durable UI state. Values are OPAQUE on the wire — the schema
+ * lives in `web/src/lib/uiState.ts` and the server passes top-level keys
+ * through size-capped, so a new persisted key needs no server or wire change.
+ * See src/uiState.ts for why this is server-side rather than localStorage.
+ */
+export type UiStateBucket = Record<string, unknown>;
+
+/** The GET /api/ui-state response: app-wide state, and per-PR state keyed `owner/repo#number`. */
+export interface UiStatePayload {
+  global: UiStateBucket;
+  prs: Record<string, UiStateBucket>;
+}
+
+/** The PUT /api/ui-state/global response: the bucket after the shallow merge. */
+export interface UiStateGlobalResult {
+  global: UiStateBucket;
+}
+
+/** The PUT /api/ui-state/pr/:owner/:repo/:number response: that PR's merged bucket. */
+export interface UiStatePrResult {
+  pr: UiStateBucket;
+}
+
+/**
  * Where a label currently resolves: a scope (`"head"` or a commit oid, same
  * vocabulary as the UI's scope selector) and the path that blob has there.
  * `null` means the label's blob matches no file purr currently knows about —

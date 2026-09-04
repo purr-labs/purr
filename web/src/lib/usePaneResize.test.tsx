@@ -5,6 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { usePaneResize, type UsePaneResizeOptions } from "./usePaneResize.ts";
 
 /**
+ * Every value the hook asked to persist, in order — this harness's stand-in for
+ * the durable ui-state store the real callers write to (see lib/uiState.ts).
+ */
+let persisted: number[] = [];
+
+/**
  * A minimal harness rendering the hook's target element and its divider —
  * the hook itself renders nothing, so a component is needed to exercise it
  * through real DOM events (pointer/keyboard), same as `DiffPane.test.tsx`'s
@@ -14,7 +20,8 @@ const Harness = (props: Partial<UsePaneResizeOptions>): ReactNode => {
   const targetRef = useRef<HTMLDivElement>(null);
   const { value, handleProps } = usePaneResize({
     axis: "column",
-    storageKey: "test.pane",
+    stored: undefined,
+    persist: (next) => persisted.push(next),
     defaultValue: 100,
     min: 0,
     max: 200,
@@ -41,11 +48,10 @@ const stubTargetRect = (rect: DOMRect): void => {
 const readValue = (): number =>
   Number(document.querySelector('[data-testid="value"]')!.textContent);
 
-beforeEach(() => localStorage.clear());
-afterEach(() => {
-  cleanup();
-  localStorage.clear();
+beforeEach(() => {
+  persisted = [];
 });
+afterEach(cleanup);
 
 describe("usePaneResize — pointer drag", () => {
   it("maps a pointer position to a value via fromPointer", () => {
@@ -94,21 +100,21 @@ describe("usePaneResize — pointer drag", () => {
     expect(readValue()).toBe(60);
   });
 
-  it("persists the last dragged value to localStorage on pointerup", () => {
-    render(<Harness storageKey="test.persist" />);
+  it("persists the last dragged value on pointerup, and not before", () => {
+    render(<Harness />);
     stubTargetRect(new DOMRect(0, 0, 400, 400));
     const handle = document.querySelector('[data-testid="handle"]')!;
 
     fireEvent.pointerDown(handle, { clientX: 100, pointerId: 1 });
     fireEvent(document, new PointerEvent("pointermove", { pointerId: 1, clientX: 137 }));
-    expect(localStorage.getItem("test.persist")).toBeNull(); // not yet, mid-drag
+    expect(persisted).toEqual([]); // not yet, mid-drag
 
     fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
-    expect(localStorage.getItem("test.persist")).toBe("137");
+    expect(persisted).toEqual([137]);
   });
 
   it("also persists on pointercancel (a stray OS/browser pointer reclaim)", () => {
-    render(<Harness storageKey="test.cancel" />);
+    render(<Harness />);
     stubTargetRect(new DOMRect(0, 0, 400, 400));
     const handle = document.querySelector('[data-testid="handle"]')!;
 
@@ -116,13 +122,13 @@ describe("usePaneResize — pointer drag", () => {
     fireEvent(document, new PointerEvent("pointermove", { pointerId: 1, clientX: 142 }));
     fireEvent(document, new PointerEvent("pointercancel", { pointerId: 1 }));
 
-    expect(localStorage.getItem("test.cancel")).toBe("142");
+    expect(persisted).toEqual([142]);
   });
 });
 
 describe("usePaneResize — double-click reset", () => {
   it("resets to defaultValue and persists it", () => {
-    render(<Harness storageKey="test.reset" defaultValue={77} />);
+    render(<Harness defaultValue={77} />);
     stubTargetRect(new DOMRect(0, 0, 400, 400));
     const handle = document.querySelector('[data-testid="handle"]')!;
 
@@ -133,18 +139,18 @@ describe("usePaneResize — double-click reset", () => {
 
     fireEvent.dblClick(handle);
     expect(readValue()).toBe(77);
-    expect(localStorage.getItem("test.reset")).toBe("77");
+    expect(persisted.at(-1)).toBe(77);
   });
 });
 
 describe("usePaneResize — keyboard", () => {
   it("ArrowRight/ArrowLeft adjust a column handle by step, clamped, and persist", () => {
-    render(<Harness storageKey="test.kbd" defaultValue={100} min={0} max={200} step={16} />);
+    render(<Harness defaultValue={100} min={0} max={200} step={16} />);
     const handle = document.querySelector('[data-testid="handle"]')!;
 
     fireEvent.keyDown(handle, { key: "ArrowRight" });
     expect(readValue()).toBe(116);
-    expect(localStorage.getItem("test.kbd")).toBe("116");
+    expect(persisted).toEqual([116]);
 
     fireEvent.keyDown(handle, { key: "ArrowLeft" });
     fireEvent.keyDown(handle, { key: "ArrowLeft" });
@@ -185,20 +191,22 @@ describe("usePaneResize — keyboard", () => {
 
 describe("usePaneResize — persistence", () => {
   it("restores a valid persisted value on mount", () => {
-    localStorage.setItem("test.restore", "163");
-    render(<Harness storageKey="test.restore" defaultValue={100} min={0} max={200} />);
+    render(<Harness stored={163} defaultValue={100} min={0} max={200} />);
     expect(readValue()).toBe(163);
   });
 
-  it("falls back to defaultValue for an invalid stored value", () => {
-    localStorage.setItem("test.invalid", "not-a-number");
-    render(<Harness storageKey="test.invalid" defaultValue={88} min={0} max={200} />);
+  it("falls back to defaultValue when nothing is stored", () => {
+    render(<Harness stored={undefined} defaultValue={88} min={0} max={200} />);
+    expect(readValue()).toBe(88);
+  });
+
+  it("falls back to defaultValue for a non-finite stored value", () => {
+    render(<Harness stored={Number.NaN} defaultValue={88} min={0} max={200} />);
     expect(readValue()).toBe(88);
   });
 
   it("clamps an out-of-range persisted value (e.g. from a shrunk clamp range)", () => {
-    localStorage.setItem("test.oor", "9999");
-    render(<Harness storageKey="test.oor" defaultValue={100} min={0} max={200} />);
+    render(<Harness stored={9999} defaultValue={100} min={0} max={200} />);
     expect(readValue()).toBe(200);
   });
 });

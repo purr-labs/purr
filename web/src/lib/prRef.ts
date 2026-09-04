@@ -41,3 +41,20 @@ export const parsePrText = (input: string, currentRepo?: string | null): PrRefPa
   }
   return null;
 };
+
+/**
+ * The stable key one PR is tabbed, stashed and PERSISTED under —
+ * `owner/repo#number`, lowercase like every parsed ref. Lives here rather than
+ * in the store so `uiState.ts` (which the store imports) can mint the same key
+ * without a cycle; `store.ts` re-exports it as `prTabKey`. Must stay in step
+ * with `prKey` in src/uiState.ts, which is the server's spelling of it.
+ */
+export const prRefKey = ({ owner, repo, number }: PrRefPayload): string =>
+  `${owner}/${repo}#${number}`;
+
+/** Inverse of `prRefKey`: turns a persisted bucket key back into a ref. */
+export const parsePrRefKey = (key: string): PrRefPayload | null => {
+  const match = /^([\w.-]+)\/([\w.-]+)#(\d+)$/.exec(key);
+  if (!match?.[1] || !match[2] || !match[3]) return null;
+  return makeRef(match[1], match[2], Number(match[3]));
+};

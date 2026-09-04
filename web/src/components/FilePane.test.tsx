@@ -5,6 +5,7 @@ import { selectFile } from "../actions.ts";
 import { fixtureRef, makeFile, makeSession, renderWithData, resetUi } from "../test/fixtures.tsx";
 import { sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
+import { readGlobal } from "../lib/uiState.ts";
 import { useUi } from "../store.ts";
 import { FilePane } from "./FilePane.tsx";
 
@@ -165,7 +166,7 @@ describe("FilePane", () => {
     renderWithData(<FilePane />);
     fireEvent.click(screen.getByRole("button", { name: "Tree" }));
     expect(useUi.getState().treeView).toBe(true);
-    expect(localStorage.getItem("purr.filetree")).toBe("1");
+    expect(readGlobal().treeView).toBe(true);
     expect(screen.getByRole("button", { name: "Tree" }).getAttribute("aria-pressed")).toBe("true");
   });
 
@@ -407,13 +408,13 @@ describe("FilePane sort direction", () => {
     expect(pathBtn.textContent).toContain("↓");
   });
 
-  it("persists the sort direction across the standard localStorage key", () => {
+  it("persists the sort mode and direction through the ui-state store", () => {
     renderWithData(<FilePane />);
     fireEvent.click(screen.getByRole("button", { name: "Diff size" }));
-    expect(localStorage.getItem("purr.filesort")).toBe("size");
-    expect(localStorage.getItem("purr.filesortdir")).toBe("desc");
+    expect(readGlobal().fileSort).toBe("size");
+    expect(readGlobal().fileSortDirection).toBe("desc");
     fireEvent.click(screen.getByRole("button", { name: "Diff size, descending" }));
-    expect(localStorage.getItem("purr.filesortdir")).toBe("asc");
+    expect(readGlobal().fileSortDirection).toBe("asc");
   });
 });
 

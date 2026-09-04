@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrRefPayload } from "@purr/api-types";
 
 import { resetUi } from "./test/fixtures.tsx";
+import { persistPr, readGlobal, type GlobalUiState } from "./lib/uiState.ts";
 import {
   beginLineSelection,
   closePanelById,
@@ -16,16 +17,29 @@ import {
   setFileSort,
   showLanding,
   useUi,
+  type UiState,
 } from "./store.ts";
 
 const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
 const prB: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
 
+/**
+ * Re-evaluates the store module with `patch` in the ui-state cache and returns
+ * its initial state — the only way to exercise the boot initialisers, which run
+ * once, at module evaluation. `vi.resetModules` yields a fresh `lib/uiState.ts`
+ * too, so the seed has to go through the fresh copy the fresh store will read.
+ */
+const bootWith = async (patch: Partial<GlobalUiState>): Promise<UiState> => {
+  vi.resetModules();
+  const uiState = await import("./lib/uiState.ts");
+  uiState.persistGlobal(patch);
+  const fresh = await import("./store.ts");
+  return fresh.useUi.getState();
+};
+
 describe("PR tabs", () => {
-  beforeEach(() => {
-    localStorage.clear();
-    resetUi({ pr: null, tabs: [], stash: {} });
-  });
+  // The ui-state cache these tests read and seed is reset by src/test/setup.ts.
+  beforeEach(() => resetUi({ pr: null, tabs: [], stash: {} }));
 
   it("opening a PR adds a tab; opening it again is deduplicated", () => {
     openTab(prA);
@@ -90,16 +104,55 @@ describe("PR tabs", () => {
     });
   });
 
-  it("closing a tab drops its state", () => {
+  it("closing a tab drops its live state but keeps its persisted place", () => {
     openTab(prA);
+    useUi.setState({ scope: "c1oid", filter: "widget" });
     setActivePanelPath("src/widget.ts");
     openTab(prB);
     closeTab(prA);
     expect(useUi.getState().tabs).toEqual([prB]);
     openTab(prA);
-    // Reopened fresh, not restored.
-    expect(useUi.getState().path).toBeNull();
-    expect(useUi.getState().scope).toBe("head");
+    // The stash entry is gone, so session-only state (the filter) is back to
+    // its default — but the persisted place (scope, file) comes back. That is
+    // the point of the durable store, and it is what reopening a PR already
+    // did for its split layout before the store existed.
+    expect(useUi.getState().filter).toBe("");
+    expect(useUi.getState().path).toBe("src/widget.ts");
+    expect(useUi.getState().scope).toBe("c1oid");
+  });
+
+  it("persists the tab strip and the active tab; closing the last tab clears both", () => {
+    openTab(prA);
+    openTab(prB);
+    expect(readGlobal().tabs).toEqual([prA, prB]);
+    expect(readGlobal().activeTab).toBe(prTabKey(prB));
+
+    closeTab(prB);
+    expect(readGlobal().tabs).toEqual([prA]);
+    expect(readGlobal().activeTab).toBe(prTabKey(prA));
+
+    closeTab(prA);
+    expect(readGlobal().tabs).toEqual([]);
+    expect(readGlobal().activeTab).toBeNull();
+  });
+
+  it("closing the active tab activates its neighbour at that neighbour's PERSISTED place", () => {
+    // prA has a saved place but was never opened in this session — exactly the
+    // state a tab restored into the strip at boot is in.
+    persistPr(prA, { scope: "c9oid", path: "src/saved.ts", dir: null });
+    useUi.setState({ tabs: [prA, prB] });
+    openTab(prB);
+    closeTab(prB);
+    expect(useUi.getState().pr).toEqual(prA);
+    expect(useUi.getState().path).toBe("src/saved.ts");
+    expect(useUi.getState().scope).toBe("c9oid");
+  });
+
+  it("navigating to the landing persists a null active tab, keeping the strip", () => {
+    openTab(prA);
+    showLanding();
+    expect(readGlobal().tabs).toEqual([prA]);
+    expect(readGlobal().activeTab).toBeNull();
   });
 
   it("closing the active tab activates its neighbor with its state intact", () => {
@@ -139,17 +192,16 @@ describe("PR tabs", () => {
   });
 
   it("restores a saved panel layout when reopening a PR", () => {
-    localStorage.setItem(
-      `purr.layout.${prTabKey(prA)}`,
-      JSON.stringify({
+    persistPr(prA, {
+      layout: {
         dock: null,
         panels: [
-          { id: "panel-1", path: "a.ts" },
-          { id: "panel-2", path: "b.ts" },
+          { id: "panel-1", path: "a.ts", dir: null },
+          { id: "panel-2", path: "b.ts", dir: null },
         ],
         active: "panel-2",
-      }),
-    );
+      },
+    });
     openTab(prA);
     const { panels, path } = useUi.getState();
     expect(panels.panels.map((panel) => panel.path)).toEqual(["a.ts", "b.ts"]);
@@ -157,8 +209,10 @@ describe("PR tabs", () => {
     expect(path).toBe("b.ts");
   });
 
-  it("ignores a corrupt saved layout", () => {
-    localStorage.setItem(`purr.layout.${prTabKey(prA)}`, "{not json");
+  it("ignores a saved layout that describes no panels", () => {
+    // Layout values are opaque JSON to the server, so a nonsense one (a
+    // hand-edited state file, or a future schema) has to be caught here.
+    persistPr(prA, { layout: { dock: null, panels: [], active: "panel-1" } });
     openTab(prA);
     expect(useUi.getState().panels.panels).toHaveLength(1);
     expect(useUi.getState().path).toBeNull();
@@ -249,18 +303,15 @@ describe("gutter line selection scoping", () => {
 });
 
 describe("setFileSort", () => {
-  beforeEach(() => {
-    localStorage.clear();
-    resetUi();
-  });
+  beforeEach(() => resetUi());
 
   it("switching to the other (inactive) mode picks that mode's default direction", () => {
     expect(useUi.getState().fileSort).toBe("path");
     setFileSort("size");
     expect(useUi.getState().fileSort).toBe("size");
     expect(useUi.getState().fileSortDirection).toBe("desc");
-    expect(localStorage.getItem("purr.filesort")).toBe("size");
-    expect(localStorage.getItem("purr.filesortdir")).toBe("desc");
+    expect(readGlobal().fileSort).toBe("size");
+    expect(readGlobal().fileSortDirection).toBe("desc");
   });
 
   it("clicking the already-active mode toggles its direction instead of switching mode", () => {
@@ -268,7 +319,7 @@ describe("setFileSort", () => {
     setFileSort("size"); // size is already active -> toggles to asc
     expect(useUi.getState().fileSort).toBe("size");
     expect(useUi.getState().fileSortDirection).toBe("asc");
-    expect(localStorage.getItem("purr.filesortdir")).toBe("asc");
+    expect(readGlobal().fileSortDirection).toBe("asc");
     setFileSort("size"); // toggles back to desc
     expect(useUi.getState().fileSortDirection).toBe("desc");
   });
@@ -281,20 +332,15 @@ describe("setFileSort", () => {
     expect(useUi.getState().fileSortDirection).toBe("asc");
   });
 
-  it("migrates a pre-direction 'purr.filesort' value: an absent/invalid direction key defaults to that mode's own default", async () => {
-    localStorage.setItem("purr.filesort", "size");
-    localStorage.removeItem("purr.filesortdir");
-    vi.resetModules();
-    const fresh = await import("./store.ts");
-    expect(fresh.useUi.getState().fileSort).toBe("size");
-    expect(fresh.useUi.getState().fileSortDirection).toBe("desc");
+  it("boots a saved mode with no saved direction in that mode's own default direction", async () => {
+    const state = await bootWith({ fileSort: "size" });
+    expect(state.fileSort).toBe("size");
+    expect(state.fileSortDirection).toBe("desc");
   });
 
-  it("an invalid persisted direction value also falls back to the mode's default", async () => {
-    localStorage.setItem("purr.filesort", "path");
-    localStorage.setItem("purr.filesortdir", "sideways");
-    vi.resetModules();
-    const fresh = await import("./store.ts");
-    expect(fresh.useUi.getState().fileSortDirection).toBe("asc");
+  it("boots a saved mode AND direction back exactly as they were left", async () => {
+    const state = await bootWith({ fileSort: "size", fileSortDirection: "asc" });
+    expect(state.fileSort).toBe("size");
+    expect(state.fileSortDirection).toBe("asc");
   });
 });

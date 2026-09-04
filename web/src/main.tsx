@@ -7,26 +7,48 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import "dockview/dist/styles/dockview.css";
 import "./styles.css";
 
-import { App } from "./App.tsx";
-import { initColorVision } from "./colorVision.ts";
+import { installUiStateFlush, loadUiState } from "./lib/uiState.ts";
 import { queryClient } from "./queryClient.ts";
-import { initTheme } from "./theme.ts";
-
-// Applies the persisted/system theme and injects the matching hljs
-// stylesheet before the app renders — see theme.ts and the no-flash inline
-// snippet in index.html, which sets `data-theme` even earlier.
-initTheme();
-// Same no-flash treatment for the color-vision pref — see colorVision.ts
-// and the same inline snippet, which sets `data-color-vision` even earlier.
-initColorVision();
 
 const container = document.getElementById("root");
 if (!container) throw new Error("missing element #root");
 
-createRoot(container).render(
-  <StrictMode>
-    <QueryClientProvider client={queryClient}>
-      <App />
-    </QueryClientProvider>
-  </StrictMode>,
-);
+/**
+ * Boot order matters, and it is the reason `App.tsx` and `theme.ts` are imported
+ * DYNAMICALLY here rather than at the top of this file:
+ *
+ *  1. `loadUiState()` fetches the durable UI state (open tabs, where you were,
+ *     display prefs — see lib/uiState.ts) and must FINISH first.
+ *  2. only then is the store module allowed to evaluate, because it reads those
+ *     values in its initialiser. A static import would evaluate it during this
+ *     module's own imports, painting defaults and snapping to the restored state
+ *     a frame later — the exact flicker this ordering exists to prevent.
+ *
+ * `index.html`'s inline snippet has already painted the right `data-theme` from
+ * the localStorage mirror, so nothing flashes while step 1 is in flight.
+ */
+const start = async (): Promise<void> => {
+  await loadUiState();
+  installUiStateFlush();
+  const [{ App }, { initTheme }, { initColorVision }] = await Promise.all([
+    import("./App.tsx"),
+    import("./theme.ts"),
+    import("./colorVision.ts"),
+  ]);
+  // Applies the persisted/system theme and injects the matching hljs
+  // stylesheet before the app renders — see theme.ts and the no-flash inline
+  // snippet in index.html, which sets `data-theme` even earlier.
+  initTheme();
+  // Same no-flash treatment for the color-vision pref — see colorVision.ts
+  // and the same inline snippet, which sets `data-color-vision` even earlier.
+  initColorVision();
+  createRoot(container).render(
+    <StrictMode>
+      <QueryClientProvider client={queryClient}>
+        <App />
+      </QueryClientProvider>
+    </StrictMode>,
+  );
+};
+
+void start();
