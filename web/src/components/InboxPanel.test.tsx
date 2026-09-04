@@ -286,3 +286,84 @@ describe("InboxPanel excerpt", () => {
     await screen.findByText(/no longer part of the current diff/i);
   });
 });
+
+/** The mini-diff table's code cells on one side. */
+const suggestionCode = (kind: string): string[] =>
+  [...document.querySelectorAll(`table.suggestion-diff tr.excerpt-${kind} .excerpt-code`)].map(
+    (node) => node.textContent ?? "",
+  );
+
+describe("InboxPanel suggestion blocks", () => {
+  /** The file the excerpt renders from doubles as the suggestion anchor's source. */
+  const suggestionDiff: DiffResponse = {
+    files: [
+      {
+        oldPath: "a.ts",
+        path: "a.ts",
+        status: "modified",
+        binary: false,
+        displayPath: "a.ts",
+        additions: 1,
+        deletions: 0,
+        hunks: [
+          {
+            header: "@@ -1,2 +1,2 @@",
+            oldStart: 1,
+            newStart: 1,
+            lines: [
+              { type: "add", oldNumber: null, newNumber: 1, text: "  const a = 1;" },
+              contextRow(1, 2, "after one"),
+            ],
+          },
+        ],
+      },
+    ],
+    whitespaceOnly: false,
+  };
+
+  const stubDiff = (): void => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve(suggestionDiff) }),
+    );
+  };
+
+  it("renders a thread comment's suggestion as a mini diff against the anchored line", async () => {
+    stubDiff();
+    openInbox({ inboxCursor: "T_a" }, [
+      makeThread({
+        id: "T_a",
+        path: "a.ts",
+        line: 1,
+        originalLine: 1,
+        comments: [makeComment({ id: "C_a", body: "nit:\n```suggestion\n  const a = 2;\n```" })],
+      }),
+    ]);
+    // Wait for the excerpt query (the anchor's source) to land, not just for
+    // the comment card — the block renders before the diff arrives.
+    await screen.findAllByText(/const a = 1;/);
+    await screen.findByText("Suggested change");
+    expect(suggestionCode("del")).toEqual(["  const a = 1;"]);
+    expect(suggestionCode("add")).toEqual(["  const a = 2;"]);
+    expect(screen.getByText("nit:")).toBeTruthy();
+  });
+
+  it("offers the suggest affordance in the inbox reply box, prefilled from the anchor", async () => {
+    stubDiff();
+    openInbox({ inboxCursor: "T_a" }, [
+      makeThread({
+        id: "T_a",
+        path: "a.ts",
+        line: 1,
+        originalLine: 1,
+        comments: [makeComment({ id: "C_a", body: "please fix" })],
+      }),
+    ]);
+    await screen.findByText(/const a = 1;/);
+    fireEvent.click(screen.getByText("Reply"));
+    const textarea = document.querySelector<HTMLTextAreaElement>(".reply-box textarea")!;
+    textarea.setSelectionRange(0, 0);
+    fireEvent.click(screen.getByRole("button", { name: "Suggest a change" }));
+    expect(textarea.value).toBe("```suggestion\n  const a = 1;\n```\n");
+  });
+});

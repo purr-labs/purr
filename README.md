@@ -111,6 +111,13 @@ and the diff on the right.
   PR's author/commenters plus the repo's mentionable users; arrow keys/Enter or
   Tab/click accept, Escape dismisses. Rendered `@mentions` link to the user's
   GitHub profile.
+- Suggested changes: a comment's ```suggestion block renders as a mini diff —
+  the commented line range as removed rows, the proposal as added rows — in the
+  diff view and in the review inbox alike, with the rest of the comment's
+  markdown around it. Every line-anchored composer (new comment, reply, edit)
+  has a "Suggest a change" button that inserts the fence prefilled with the
+  commented range's current text; Preview shows it as the same mini diff.
+  Committing a suggestion stays on github.com (see Known gaps).
 - Deep links: the URL hash carries the PR, file, commit, and view, so a
   particular spot is bookmarkable. A folder view adds `dir=` (with `dir=/` for
   the whole scope) alongside `file=`, which keeps naming the active section —
@@ -264,8 +271,10 @@ rule against a throwaway git repo.
 
 - Commits come from the GitHub API, so a force-push mid-review changes them under
   you; approved blobs still carry over correctly.
-- Suggested changes and CI details are not rendered — use the GitHub tab for
-  those.
+- Suggested changes render and can be authored, but purr cannot COMMIT one:
+  GitHub has no public API for applying a suggestion, so each block links the
+  comment on github.com, where the button lives. CI details are not rendered
+  either — use the GitHub tab for those.
 - Offline mode assumes the PR was already opened: building a session needs
   `gh pr view` and a git fetch, so opening a NEW PR (or restarting the server
   and reopening one) waits for GitHub to be reachable again. The comment

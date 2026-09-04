@@ -2190,7 +2190,8 @@ tr.label-flash td {
   gap: 8px;
 }
 
-.inbox-excerpt {
+.inbox-excerpt,
+.suggestion-diff {
   width: 100%;
   border-collapse: collapse;
   font-family: var(--mono);
@@ -2201,35 +2202,41 @@ tr.label-flash td {
   border-radius: 6px;
 }
 
-.inbox-excerpt td {
+.inbox-excerpt td,
+.suggestion-diff td {
   padding: 0 6px;
   white-space: pre;
 }
 
-.inbox-excerpt .excerpt-num {
+.inbox-excerpt .excerpt-num,
+.suggestion-diff .excerpt-num {
   color: var(--text-muted);
   text-align: right;
   user-select: none;
   min-width: 2.5em;
 }
 
-.inbox-excerpt .excerpt-sign {
+.inbox-excerpt .excerpt-sign,
+.suggestion-diff .excerpt-sign {
   user-select: none;
   width: 1em;
   padding: 0 2px;
 }
 
-.inbox-excerpt .excerpt-code {
+.inbox-excerpt .excerpt-code,
+.suggestion-diff .excerpt-code {
   width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.inbox-excerpt tr.excerpt-add {
+.inbox-excerpt tr.excerpt-add,
+.suggestion-diff tr.excerpt-add {
   background: color-mix(in srgb, var(--green) 12%, transparent);
 }
 
-.inbox-excerpt tr.excerpt-del {
+.inbox-excerpt tr.excerpt-del,
+.suggestion-diff tr.excerpt-del {
   background: color-mix(in srgb, var(--red) 12%, transparent);
 }
 
@@ -2244,6 +2251,36 @@ tr.label-flash td {
   border: 1px dashed var(--border-muted);
   border-radius: 6px;
   padding: 6px 8px;
+}
+
+/* ```suggestion blocks inside a comment body (see components/SuggestionDiff.tsx).
+   The table itself reuses the inbox excerpt's rules above — grouped selectors,
+   so the two stay in visual lockstep through one set of tokens. */
+.suggestion {
+  margin: 8px 0;
+}
+
+.suggestion-head {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding: 2px 0;
+}
+
+.suggestion-note {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 2px 0;
+}
+
+/* Prose segments between suggestion blocks: no outer margins of their own —
+   the blocks bring their own spacing. */
+.comment-prose > :first-child {
+  margin-top: 0;
+}
+
+.comment-prose > :last-child {
+  margin-bottom: 0;
 }
 
 .inbox-keys {

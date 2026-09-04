@@ -48,6 +48,12 @@ import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
+import {
+  SuggestionAnchorProvider,
+  SuggestionBody,
+  useSuggestionAnchor,
+  type SuggestionAnchor,
+} from "./SuggestionDiff.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { markdown } from "../markdown.ts";
 import { pairedLines, splitPairs } from "../lib/diff.ts";
@@ -67,6 +73,7 @@ import { OVERSCAN_PX, ROW_HEIGHT } from "../lib/sectionVirtualizer.ts";
 import { renderPairHtml } from "../lib/pairHighlight.ts";
 import { inSelection, selectionAnchor } from "../lib/lineSelection.ts";
 import { REACTION_CONTENTS, REACTION_EMOJI } from "../lib/reactions.ts";
+import { hasSuggestion, rangeText } from "../lib/suggestions.ts";
 import { groupThreads, isLocalThread, threadsAt } from "../lib/threads.ts";
 import { exactTime, relativeTimeLong } from "../lib/time.ts";
 import { useDiff, useLabels, useReview, useSession } from "../queries.ts";
@@ -117,8 +124,28 @@ const RenderedMarkdown = ({
  * those anchors are raw HTML, so they need one container-level listener
  * rather than a per-mention React handler).
  */
-const CommentBody = ({ text }: { text: string }): ReactNode => {
+const CommentBody = ({ text, url = null }: { text: string; url?: string | null }): ReactNode => {
   const { containerRef, hovercard } = useMentionHovercards();
+  const anchor = useSuggestionAnchor();
+  const suggested = useMemo(() => hasSuggestion(text), [text]);
+  if (suggested) {
+    // Suggestion-bearing bodies skip the LONG_COMMENT `<details>` collapse on
+    // purpose: its summary is the first 180 raw characters, which for these
+    // comments is the fence itself — collapsing the one thing the reader needs
+    // to SEE (the proposed diff) behind unrendered backticks.
+    return (
+      <>
+        <SuggestionBody
+          text={text}
+          removed={anchor?.lines ?? []}
+          firstLine={anchor?.firstLine ?? null}
+          url={url}
+          containerRef={containerRef}
+        />
+        {hovercard}
+      </>
+    );
+  }
   return text.length <= LONG_COMMENT ? (
     <>
       <RenderedMarkdown text={text} containerRef={containerRef} className="comment-body" />
@@ -366,6 +393,39 @@ const EditControls = ({
  */
 const FilePathContext = createContext<string | null>(null);
 
+/**
+ * The PARSED diff of that same file — how anything inside a diff body reads the
+ * current text of a line range (a thread's anchor, the composer's target) for
+ * suggestion blocks, without re-querying or threading the file through every
+ * row component. Null in the overview and in the inbox (whose own excerpt query
+ * supplies the file instead).
+ */
+const DiffFileContext = createContext<DiffFile | null>(null);
+
+/**
+ * The anchor a thread's suggestions replace: the CURRENT text of its line range
+ * in the file on screen. An OUTDATED thread resolves to no lines — its anchor
+ * is a line of an older revision, and showing head's text at that number as
+ * "what this suggestion removes" would be a plain lie.
+ */
+const useThreadAnchor = (thread: ReviewThreadPayload): SuggestionAnchor | null => {
+  const file = useContext(DiffFileContext);
+  return useMemo(() => threadAnchor(file, thread), [file, thread]);
+};
+
+/** `useThreadAnchor`'s pure core, shared with the inbox (which holds its own
+ * excerpt `DiffFile` rather than a `DiffFileContext`). */
+export const threadAnchor = (
+  file: DiffFile | null,
+  thread: ReviewThreadPayload,
+): SuggestionAnchor | null => {
+  if (thread.isOutdated || thread.line === null) return null;
+  const line = thread.line;
+  const lines = rangeText(file, thread.side, line, thread.startLine);
+  if (lines.length === 0) return null;
+  return { lines, firstLine: Math.min(thread.startLine ?? line, line) };
+};
+
 /** The inline comment editor: textarea prefilled with the body, save/cancel.
  * Exported for the review inbox drawer, which expands pending-comment rows
  * into the same editor rather than reimplementing it. */
@@ -391,6 +451,7 @@ export const CommentEditor = ({
 }): ReactNode => {
   const mention = useMentionAutocomplete();
   const attach = useAttachmentPaste(mention.textareaRef);
+  const anchor = useSuggestionAnchor();
   // The draft lives in this uncontrolled textarea; while the editor is open,
   // its file is registered so the folder view never unmounts (and so never
   // discards) it — the same protection the composer gets via the active pin.
@@ -408,6 +469,7 @@ export const CommentEditor = ({
         mentionRef={mention.ref}
         after={mention.popup}
         {...attach.handlers}
+        suggestion={anchor?.lines}
       />
       <div className="row">
         <button className="btn" onClick={onCancel} disabled={busy}>
@@ -495,7 +557,10 @@ export const ThreadComment = ({
         <CommentEditor initial={comment.body} onCancel={() => setEditing(false)} onSave={save} />
       ) : (
         <>
-          <CommentBody text={comment.body} />
+          {/* A pending comment's `url` resolves to nothing until the review is
+              submitted (see `CommentTime`), so no "apply on github.com" link
+              for it — and a local (outbox) comment has no URL at all. */}
+          <CommentBody text={comment.body} url={comment.pending ? null : comment.url} />
           {/* GitHub rejects reactions on pending comments, and a local
               (outbox) comment has no GitHub node id to react to — queued
               REPLIES synthesize pending: false, so both must be checked. */}
@@ -511,6 +576,7 @@ export const ThreadComment = ({
 const ReplyBox = ({ threadId }: { threadId: string }): ReactNode => {
   const mention = useMentionAutocomplete();
   const attach = useAttachmentPaste(mention.textareaRef);
+  const anchor = useSuggestionAnchor();
   const send = (): void => {
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) {
@@ -527,6 +593,7 @@ const ReplyBox = ({ threadId }: { threadId: string }): ReactNode => {
         mentionRef={mention.ref}
         after={mention.popup}
         {...attach.handlers}
+        suggestion={anchor?.lines}
       />
       <div className="row">
         <button className="btn" onClick={closeReply}>
@@ -556,8 +623,11 @@ const threadRange = (thread: ReviewThreadPayload): string => {
 const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
   const replyTo = useUi((state) => state.replyTo);
   const [root, ...replies] = thread.comments;
+  // Every comment, editor, and reply box below renders suggestion blocks
+  // against — and prefills them from — this thread's own anchored range.
+  const anchor = useThreadAnchor(thread);
   const body = (
-    <>
+    <SuggestionAnchorProvider value={anchor}>
       {root && <ThreadComment comment={root} isReply={false} />}
       {replies.map((comment) => (
         <ThreadComment key={comment.id} comment={comment} isReply />
@@ -598,7 +668,7 @@ const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
           )}
         </div>
       )}
-    </>
+    </SuggestionAnchorProvider>
   );
   const badges = (
     <>
@@ -695,6 +765,15 @@ const ComposerRow = ({
     target.startLine === undefined
       ? `line ${target.line}`
       : `lines ${target.startLine}–${target.line}`;
+  // The composer's own target range — for a multi-line selection that's every
+  // line in it, which is exactly what a suggestion has to replace.
+  const file = useContext(DiffFileContext);
+  const anchor = useMemo((): SuggestionAnchor | null => {
+    const lines = rangeText(file, target.side, target.line, target.startLine ?? null);
+    return lines.length === 0
+      ? null
+      : { lines, firstLine: Math.min(target.startLine ?? target.line, target.line) };
+  }, [file, target]);
   return (
     <tr className="comment-row composer">
       <td colSpan={columns}>
@@ -708,6 +787,7 @@ const ComposerRow = ({
             mentionRef={mention.ref}
             after={mention.popup}
             {...attach.handlers}
+            suggestion={anchor?.lines}
             onKeyDown={(event) => {
               if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) void save("review");
               if (event.key === "Escape") closeComposer();
@@ -1675,7 +1755,7 @@ const ConversationComment = ({ comment }: { comment: ConversationCommentPayload 
         <CommentEditor initial={comment.body} onCancel={() => setEditing(false)} onSave={save} />
       ) : (
         <>
-          <CommentBody text={comment.body} />
+          <CommentBody text={comment.body} url={comment.url} />
           {/* A local comment has no GitHub node id to react to yet. */}
           {!comment.local && <Reactions subjectId={comment.id} reactions={comment.reactions} />}
         </>
@@ -2340,42 +2420,46 @@ export const FileDiffBody = ({
   const language = plain ? null : languageFor(path);
   return (
     <FilePathContext.Provider value={path}>
-      <div className="diff-table-wrap">
-        {plain && (
-          <div className="plain-render-note">Syntax highlighting disabled for this large diff</div>
-        )}
-        <table ref={tableRef} className={`diff-table${wrap ? "" : " nowrap"}`}>
-          {view === "split" ? (
-            <SplitColgroup ratio={splitRatio} tableWidthPx={tableWidthPx} />
-          ) : (
-            <UnifiedColgroup />
+      <DiffFileContext.Provider value={file}>
+        <div className="diff-table-wrap">
+          {plain && (
+            <div className="plain-render-note">
+              Syntax highlighting disabled for this large diff
+            </div>
           )}
-          {view === "split" ? (
-            <SplitRows
-              file={file}
-              language={language}
-              plain={plain}
-              windowed={plain}
-              active={active}
-            />
-          ) : (
-            <UnifiedRows
-              file={file}
-              language={language}
-              plain={plain}
-              windowed={plain}
-              active={active}
+          <table ref={tableRef} className={`diff-table${wrap ? "" : " nowrap"}`}>
+            {view === "split" ? (
+              <SplitColgroup ratio={splitRatio} tableWidthPx={tableWidthPx} />
+            ) : (
+              <UnifiedColgroup />
+            )}
+            {view === "split" ? (
+              <SplitRows
+                file={file}
+                language={language}
+                plain={plain}
+                windowed={plain}
+                active={active}
+              />
+            ) : (
+              <UnifiedRows
+                file={file}
+                language={language}
+                plain={plain}
+                windowed={plain}
+                active={active}
+              />
+            )}
+          </table>
+          {view === "split" && (
+            <SplitResizeHandle
+              ratio={splitRatio}
+              onChange={setSplitRatio}
+              onReset={() => setSplitRatio(50)}
             />
           )}
-        </table>
-        {view === "split" && (
-          <SplitResizeHandle
-            ratio={splitRatio}
-            onChange={setSplitRatio}
-            onReset={() => setSplitRatio(50)}
-          />
-        )}
-      </div>
+        </div>
+      </DiffFileContext.Provider>
     </FilePathContext.Provider>
   );
 };

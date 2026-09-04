@@ -31,11 +31,12 @@ import {
 import { commentSnippet, isLocalThread, threadAnchorLine } from "../lib/threads.ts";
 import { useExcerptDiff, useReview } from "../queries.ts";
 import { setInboxCursor, setInboxFilter, useUi } from "../store.ts";
-import { ThreadComment } from "./DiffPane.tsx";
+import { ThreadComment, threadAnchor } from "./DiffPane.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
+import { SuggestionAnchorProvider, useSuggestionAnchor } from "./SuggestionDiff.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 const FILTER_LABELS: Record<InboxFilter, string> = {
@@ -116,6 +117,7 @@ const InboxReplyBox = ({
 }): ReactNode => {
   const mention = useMentionAutocomplete();
   const attach = useAttachmentPaste(mention.textareaRef);
+  const anchor = useSuggestionAnchor();
   const send = async (resolve: boolean): Promise<void> => {
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) {
@@ -134,6 +136,7 @@ const InboxReplyBox = ({
         mentionRef={mention.ref}
         after={mention.popup}
         {...attach.handlers}
+        suggestion={anchor?.lines}
         onKeyDown={(event) => {
           // Escape closes just the reply box (like the diff composer), not
           // the whole panel — stop it before the global close-everything.
@@ -166,70 +169,83 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
   const [replying, setReplying] = useState(false);
   const local = isLocalThread(thread);
   const [root, ...replies] = thread.comments;
+  // The excerpt query the view below already renders from doubles as the
+  // suggestion anchor's source (same query key — react-query serves one fetch
+  // to both): the inbox has no `DiffFileContext`, since it isn't inside a diff
+  // body, so it resolves the thread's anchored range from this file itself.
+  const excerpt = useExcerptDiff(thread.path, true);
+  const anchor = threadAnchor(
+    excerpt.data?.files.find((entry) => entry.path === thread.path) ?? null,
+    thread,
+  );
   return (
-    <div className="inbox-detail">
-      <ExcerptView thread={thread} />
-      {root && <ThreadComment comment={root} isReply={false} />}
-      {replies.map((comment) => (
-        <ThreadComment key={comment.id} comment={comment} isReply />
-      ))}
-      {thread.commentsTruncated && (
-        <div className="thread-truncated">
-          Some comments could not be loaded — see this thread on GitHub for the rest.
-        </div>
-      )}
-      {replying ? (
-        <InboxReplyBox thread={thread} onClose={() => setReplying(false)} />
-      ) : (
-        <div className="row thread-actions">
-          {/* A local (unsynced) thread has no GitHub node id yet — no
+    <SuggestionAnchorProvider value={anchor}>
+      <div className="inbox-detail">
+        <ExcerptView thread={thread} />
+        {root && <ThreadComment comment={root} isReply={false} />}
+        {replies.map((comment) => (
+          <ThreadComment key={comment.id} comment={comment} isReply />
+        ))}
+        {thread.commentsTruncated && (
+          <div className="thread-truncated">
+            Some comments could not be loaded — see this thread on GitHub for the rest.
+          </div>
+        )}
+        {replying ? (
+          <InboxReplyBox thread={thread} onClose={() => setReplying(false)} />
+        ) : (
+          <div className="row thread-actions">
+            {/* A local (unsynced) thread has no GitHub node id yet — no
               GitHub-side actions until it syncs, same as the diff view. */}
-          {!local && (
-            <button className="btn btn-ghost" onClick={() => setReplying(true)}>
-              Reply
-            </button>
-          )}
-          {!local && !thread.isResolved && thread.viewerCanResolve && (
-            <>
-              <Tooltip content={'Reply "Done" and resolve'}>
-                <button
-                  className="btn btn-ghost"
-                  onClick={() => void replyToThreadFromInbox(thread, "Done", { resolve: true })}
-                >
-                  Done
-                </button>
-              </Tooltip>
-              <Tooltip content="Resolve and go to the next unresolved thread (e)">
-                <button
-                  className="btn btn-ghost"
-                  onClick={() => void resolveThreadFromInbox(thread)}
-                >
-                  Resolve
-                </button>
-              </Tooltip>
-            </>
-          )}
-          {!local && thread.isResolved && thread.viewerCanUnresolve && (
-            <button
-              className="btn btn-ghost"
-              onClick={() => void setThreadResolved(thread.id, false)}
-            >
-              Unresolve
-            </button>
-          )}
-          {threadAnchorLine(thread) !== null && (
-            <Tooltip content="Open this line in the diff (o) — ⌘-click splits">
+            {!local && (
+              <button className="btn btn-ghost" onClick={() => setReplying(true)}>
+                Reply
+              </button>
+            )}
+            {!local && !thread.isResolved && thread.viewerCanResolve && (
+              <>
+                <Tooltip content={'Reply "Done" and resolve'}>
+                  <button
+                    className="btn btn-ghost"
+                    onClick={() => void replyToThreadFromInbox(thread, "Done", { resolve: true })}
+                  >
+                    Done
+                  </button>
+                </Tooltip>
+                <Tooltip content="Resolve and go to the next unresolved thread (e)">
+                  <button
+                    className="btn btn-ghost"
+                    onClick={() => void resolveThreadFromInbox(thread)}
+                  >
+                    Resolve
+                  </button>
+                </Tooltip>
+              </>
+            )}
+            {!local && thread.isResolved && thread.viewerCanUnresolve && (
               <button
                 className="btn btn-ghost"
-                onClick={(event) => jumpToThread(thread, { split: event.metaKey || event.ctrlKey })}
+                onClick={() => void setThreadResolved(thread.id, false)}
               >
-                Jump to diff
+                Unresolve
               </button>
-            </Tooltip>
-          )}
-        </div>
-      )}
-    </div>
+            )}
+            {threadAnchorLine(thread) !== null && (
+              <Tooltip content="Open this line in the diff (o) — ⌘-click splits">
+                <button
+                  className="btn btn-ghost"
+                  onClick={(event) =>
+                    jumpToThread(thread, { split: event.metaKey || event.ctrlKey })
+                  }
+                >
+                  Jump to diff
+                </button>
+              </Tooltip>
+            )}
+          </div>
+        )}
+      </div>
+    </SuggestionAnchorProvider>
   );
 };
 

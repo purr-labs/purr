@@ -38,6 +38,8 @@ import {
 
 import { markdown } from "../markdown.ts";
 import { applyLink, prefixLines, wrapSelection } from "../lib/markdownEditing.ts";
+import { hasSuggestion, insertSuggestion } from "../lib/suggestions.ts";
+import { SuggestionBody } from "./SuggestionDiff.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 type Tab = "write" | "preview";
@@ -106,6 +108,15 @@ const TOOLBAR_ACTIONS: ToolbarAction[] = [
   },
 ];
 
+/** The "Suggest a change" toolbar button, present only when the composer knows
+ * which line range it is commenting on (see `SuggestionAnchor` in
+ * `SuggestionDiff.tsx`) — GitHub offers it in exactly the same places. */
+const suggestAction = (lines: readonly string[]): ToolbarAction => ({
+  label: "±",
+  title: "Suggest a change",
+  apply: (value, start, end) => insertSuggestion(value, start, end, lines),
+});
+
 export interface MarkdownEditorProps {
   /** Uncontrolled initial content — same convention as the plain textareas this replaces. */
   defaultValue?: string;
@@ -128,6 +139,14 @@ export interface MarkdownEditorProps {
    */
   onDrop?: (event: ReactDragEvent<HTMLTextAreaElement>) => void;
   onDragOver?: (event: ReactDragEvent<HTMLTextAreaElement>) => void;
+  /**
+   * The CURRENT text of the line range this composer comments on. Given (and
+   * non-empty), the toolbar grows a "Suggest a change" button that inserts a
+   * ```suggestion fence prefilled with these exact lines, and Preview renders
+   * any suggestion block as the same mini diff a posted comment shows — with
+   * these lines as its removed side.
+   */
+  suggestion?: readonly string[];
   "aria-label"?: string;
 }
 
@@ -150,6 +169,7 @@ export const MarkdownEditor = ({
   onPaste,
   onDrop,
   onDragOver,
+  suggestion,
   "aria-label": ariaLabel,
 }: MarkdownEditorProps): ReactNode => {
   const [tab, setTab] = useState<Tab>("write");
@@ -160,6 +180,10 @@ export const MarkdownEditor = ({
   // behavior stay exactly what they were before this component existed.
   const [text, setText] = useState(defaultValue);
   const nodeRef = useRef<HTMLTextAreaElement | null>(null);
+  const actions =
+    suggestion && suggestion.length > 0
+      ? [...TOOLBAR_ACTIONS, suggestAction(suggestion)]
+      : TOOLBAR_ACTIONS;
 
   const applyToolbar = (action: ToolbarAction): void => {
     const node = nodeRef.current;
@@ -219,7 +243,7 @@ export const MarkdownEditor = ({
       </div>
       {tab === "write" && (
         <div className="md-editor-toolbar" role="toolbar" aria-label="Formatting">
-          {TOOLBAR_ACTIONS.map((action) => (
+          {actions.map((action) => (
             <Tooltip key={action.label} content={action.title}>
               <button
                 type="button"
@@ -252,12 +276,25 @@ export const MarkdownEditor = ({
         />
         {tab === "preview" &&
           (text.trim() ? (
-            <div
-              className="md-editor-preview comment-body"
-              // See the module doc above: `markdown()` is the same pipeline
-              // every posted comment renders through — no new sink.
-              dangerouslySetInnerHTML={{ __html: markdown(text) }}
-            />
+            hasSuggestion(text) ? (
+              // A draft containing a ```suggestion fence previews as the same
+              // mini diff the posted comment will render (`SuggestionBody` runs
+              // the prose through the very same `markdown()`), so "what you see
+              // is what you get" holds for suggestions too. No `url`: there is
+              // nothing to apply on github.com until it's posted.
+              <SuggestionBody
+                text={text}
+                removed={suggestion ?? []}
+                className="md-editor-preview comment-body"
+              />
+            ) : (
+              <div
+                className="md-editor-preview comment-body"
+                // See the module doc above: `markdown()` is the same pipeline
+                // every posted comment renders through — no new sink.
+                dangerouslySetInnerHTML={{ __html: markdown(text) }}
+              />
+            )
           ) : (
             <div className="md-editor-preview md-editor-preview-empty">Nothing to preview</div>
           ))}
