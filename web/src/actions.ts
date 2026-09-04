@@ -231,7 +231,12 @@ export const selectScope = (scope: string): void => {
   // `adoptRangeView` re-picks once the files are known (fetched by the
   // `ensureRangeView` effect in App.tsx, which watches the scope).
   if (parseRangeScope(scope) && !rangeViewOf(getSession(), scope)) return;
-  applyScopeSelection();
+  // Switching scopes preserves context: the file the user was on stays
+  // selected when it's still in view for the new scope (post filter and
+  // hide-reviewed), so flipping between "All changes" and a single commit
+  // doesn't yank the selection out from under them. A blob change is fine —
+  // path identity is what's preserved, not the exact content shown.
+  applyScopeSelection(true);
 };
 
 /**

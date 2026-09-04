@@ -250,6 +250,15 @@ const useKeyboard = (): void => {
         return;
       }
       if (typing) return;
+      // The single-key bindings below (j/k/r/a/v/w/x/l/f/c/[]/// and ?) must
+      // leave modified keystrokes to the browser/OS — ⌘C (copy), Ctrl+C,
+      // ⌥-prefixed combos, etc. Only a bare keypress (shiftKey allowed, since
+      // "?" is shift+/ and is matched on `event.key`, not the physical key)
+      // dispatches an action. AltGraph is exempt: on layouts where "[" or "]"
+      // are AltGr/Option combos, the produced character is the binding, and
+      // the reported ctrl/alt flags are an artifact of how the layout types it.
+      const altGraph = event.getModifierState?.("AltGraph") ?? false;
+      if (!altGraph && (event.metaKey || event.ctrlKey || event.altKey)) return;
 
       const actions: Record<string, () => void | Promise<void>> = {
         j: () => moveFile(1),

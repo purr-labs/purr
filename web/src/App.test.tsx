@@ -82,6 +82,65 @@ describe("selector shortcut", () => {
   });
 });
 
+describe("single-key hotkeys ignore modifiers", () => {
+  beforeEach(() => resetUi({ pr: fixtureRef, booted: false, focusLine: null }));
+
+  it("doesn't open the comment composer for ⌘C/Ctrl+C — those are copy, not the c binding", async () => {
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
+    act(() => useUi.setState({ focusLine: "LEFT:1" }));
+
+    fireEvent.keyDown(document.body, { key: "c", metaKey: true });
+    expect(useUi.getState().composer).toBeNull();
+    fireEvent.keyDown(document.body, { key: "c", ctrlKey: true });
+    expect(useUi.getState().composer).toBeNull();
+
+    // The plain keystroke still opens it.
+    fireEvent.keyDown(document.body, { key: "c" });
+    expect(useUi.getState().composer).not.toBeNull();
+  });
+
+  it("still opens help on a plain ?, which is shift+/ — shiftKey alone isn't blocked", async () => {
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
+    expect(useUi.getState().helpOpen).toBe(false);
+    fireEvent.keyDown(document.body, { key: "?", shiftKey: true });
+    expect(useUi.getState().helpOpen).toBe(true);
+  });
+
+  it("leaves other modified single-key combos (⌥V, Ctrl+X…) to the browser/OS", async () => {
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
+    expect(useUi.getState().view).toBe("unified");
+    fireEvent.keyDown(document.body, { key: "v", altKey: true });
+    expect(useUi.getState().view).toBe("unified");
+    const before = useUi.getState().context;
+    fireEvent.keyDown(document.body, { key: "x", ctrlKey: true });
+    expect(useUi.getState().context).toBe(before);
+    // Plain keystrokes still work.
+    fireEvent.keyDown(document.body, { key: "v" });
+    expect(useUi.getState().view).toBe("split");
+  });
+
+  it("still fires bindings typed via AltGr (layouts where [ or ] are AltGr combos)", async () => {
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
+    expect(useUi.getState().view).toBe("unified");
+    // AltGr on Windows reports ctrlKey+altKey plus the AltGraph modifier state
+    // (EventModifierInit's modifierAltGraph drives getModifierState in the DOM).
+    document.body.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "v",
+        ctrlKey: true,
+        altKey: true,
+        modifierAltGraph: true,
+        bubbles: true,
+      }),
+    );
+    expect(useUi.getState().view).toBe("split");
+  });
+});
+
 describe("hash navigation", () => {
   beforeEach(() => resetUi({ pr: null, booted: false }));
   afterEach(() => {

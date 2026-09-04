@@ -162,6 +162,70 @@ describe("selectScope with a folder view open", () => {
   });
 });
 
+describe("selectScope preserves the active file", () => {
+  beforeEach(() => {
+    queryClient.setQueryData(
+      sessionKey(fixtureRef),
+      makeSession({
+        headFiles: [makeFile("src/a.ts"), makeFile("src/b.ts"), makeFile("src/c.ts")],
+        commits: [
+          {
+            oid: "hasBC",
+            short: "hasbc0",
+            author: "octocat",
+            date: "2026-08-30",
+            subject: "touches b and c",
+            body: "",
+            files: [makeFile("src/b.ts"), makeFile("src/c.ts")],
+            reviewedCount: 0,
+            churn: emptyChurn,
+          },
+          {
+            oid: "onlyB",
+            short: "onlyb00",
+            author: "octocat",
+            date: "2026-08-30",
+            subject: "touches only b",
+            body: "",
+            files: [makeFile("src/b.ts")],
+            reviewedCount: 0,
+            churn: emptyChurn,
+          },
+        ],
+      }),
+    );
+  });
+
+  it("keeps the current path when it's present in the new scope", () => {
+    // Both src/b.ts and src/c.ts are unreviewed in "hasBC" — a first-unreviewed
+    // fallback would land on src/b.ts. The current file, src/c.ts, must win instead.
+    resetUi({ scope: "head", path: "src/c.ts" });
+    selectScope("hasBC");
+    expect(useUi.getState().path).toBe("src/c.ts");
+  });
+
+  it("falls back to the ordinary pick when the current path is absent from the new scope", () => {
+    resetUi({ scope: "head", path: "src/c.ts" });
+    selectScope("onlyB");
+    expect(useUi.getState().path).toBe("src/b.ts");
+  });
+
+  it("respects an active filter: a filtered-out current path doesn't win", () => {
+    // src/c.ts matches the scope's files but not the "b" filter, so it's not
+    // among the new scope's VISIBLE files and can't be kept.
+    resetUi({ scope: "head", path: "src/c.ts", filter: "b" });
+    selectScope("hasBC");
+    expect(useUi.getState().path).toBe("src/b.ts");
+  });
+
+  it("keeps the current path in folder view too, when it's still under the root", () => {
+    resetUi({ scope: "head", dir: "src", path: "src/c.ts" });
+    selectScope("hasBC");
+    expect(useUi.getState().dir).toBe("src");
+    expect(useUi.getState().path).toBe("src/c.ts");
+  });
+});
+
 describe("refresh in tree mode", () => {
   it("expands a collapsed ancestor when the stale path's replacement lands inside it", async () => {
     resetUi({ treeView: true, scope: "head", path: "gone.ts", collapsedDirs: new Set(["src"]) });
@@ -517,7 +581,19 @@ describe("commit-range scope", () => {
     expect(useUi.getState().path).toBe("src/b.ts");
   });
 
-  it("selecting an already-loaded range picks its first unreviewed file", () => {
+  it("selecting an already-loaded range keeps the current file when it's still there", () => {
+    // src/a.ts is reviewed in the loaded range but still visible (hideReviewed
+    // is off) — the current selection wins over the first-unreviewed pick.
+    queryClient.setQueryData(sessionKey(fixtureRef), {
+      ...rangeSession(),
+      ranges: { [RANGE]: loadedRange() },
+    });
+    selectScope(RANGE);
+    expect(useUi.getState().path).toBe("src/a.ts");
+  });
+
+  it("falls back to the first unreviewed file when the current one isn't in the loaded range", () => {
+    resetUi({ scope: "aaaa11", path: "gone.ts" });
     queryClient.setQueryData(sessionKey(fixtureRef), {
       ...rangeSession(),
       ranges: { [RANGE]: loadedRange() },
