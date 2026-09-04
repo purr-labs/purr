@@ -250,9 +250,20 @@ const Reactions = ({
  * Deleting a comment is irreversible, so the button asks twice: the first
  * click arms it ("Delete?"), the second fires. Escape (or the Cancel button)
  * disarms — same dismissal conventions as the label-chip popover.
+ *
+ * The confirming click is single-flight: a `busyRef` guard (checked and set
+ * synchronously, before any state update lands) rather than the `confirming`
+ * state alone, since a fast double-click can dispatch its second `click`
+ * before React's re-render has actually removed the button from the DOM —
+ * relying on that removal let a double-click fire `onDelete` twice (e.g. two
+ * DELETE requests in flight for one comment). While busy the button is
+ * disabled and relabeled "Deleting…", same convention as the review bar's
+ * own submit buttons.
  */
-const DeleteButton = ({ onDelete }: { onDelete: () => void }): ReactNode => {
+export const DeleteButton = ({ onDelete }: { onDelete: () => void | Promise<void> }): ReactNode => {
   const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   useEffect(() => {
     if (!confirming) return undefined;
     // Registers with the shared dismiss stack (`lib/dismissStack.ts`)
@@ -274,17 +285,29 @@ const DeleteButton = ({ onDelete }: { onDelete: () => void }): ReactNode => {
   }
   return (
     <>
-      <button className="btn btn-ghost" onClick={() => setConfirming(false)}>
+      <button className="btn btn-ghost" onClick={() => setConfirming(false)} disabled={busy}>
         Cancel
       </button>
       <button
         className="btn btn-ghost delete-confirm"
+        disabled={busy}
         onClick={() => {
-          setConfirming(false);
-          onDelete();
+          if (busyRef.current) return;
+          busyRef.current = true;
+          setBusy(true);
+          // `confirming` stays true while busy — flipping it off immediately
+          // would drop back to the plain "Delete" button mid-request instead
+          // of showing "Deleting…". If the request fails (the comment is
+          // still there), this resets to the unarmed state rather than
+          // leaving a stale "Deleting…" behind.
+          void Promise.resolve(onDelete()).finally(() => {
+            busyRef.current = false;
+            setBusy(false);
+            setConfirming(false);
+          });
         }}
       >
-        Delete?
+        {busy ? "Deleting…" : "Delete?"}
       </button>
     </>
   );
@@ -310,7 +333,7 @@ const EditControls = ({
   };
   editing: boolean;
   onEdit: () => void;
-  onDelete: () => void;
+  onDelete: () => void | Promise<void>;
 }): ReactNode => {
   const url = comment.url;
   return (
@@ -336,15 +359,28 @@ const EditControls = ({
  */
 const FilePathContext = createContext<string | null>(null);
 
-/** The inline comment editor: textarea prefilled with the body, save/cancel. */
-const CommentEditor = ({
+/** The inline comment editor: textarea prefilled with the body, save/cancel.
+ * Exported for the review inbox drawer, which expands pending-comment rows
+ * into the same editor rather than reimplementing it. */
+export const CommentEditor = ({
   initial,
   onCancel,
   onSave,
+  busy = false,
 }: {
   initial: string;
   onCancel: () => void;
   onSave: (body: string) => void;
+  /**
+   * Set by a caller that awaits `onSave`'s effect (e.g. the review bar drawer,
+   * whose Save issues a real PATCH) to disable both buttons and relabel Save
+   * "Saving…" for the duration — a plain click guard inside `onSave` isn't
+   * enough on its own, since without this the button stays enabled and a
+   * user can fire a second PATCH before the first one lands. Callers that
+   * don't await anything (the diff view's own Save, today) omit it and get
+   * the previous fire-and-forget behavior unchanged.
+   */
+  busy?: boolean;
 }): ReactNode => {
   const mention = useMentionAutocomplete();
   // The draft lives in this uncontrolled textarea; while the editor is open,
@@ -361,14 +397,15 @@ const CommentEditor = ({
       <textarea defaultValue={initial} autoFocus ref={mention.ref} />
       {mention.popup}
       <div className="row">
-        <button className="btn" onClick={onCancel}>
+        <button className="btn" onClick={onCancel} disabled={busy}>
           Cancel
         </button>
         <button
           className="btn btn-primary"
+          disabled={busy}
           onClick={() => onSave(mention.textareaRef.current?.value.trim() ?? "")}
         >
-          Save
+          {busy ? "Saving…" : "Save"}
         </button>
       </div>
     </>
@@ -438,7 +475,7 @@ export const ThreadComment = ({
           comment={comment}
           editing={editing}
           onEdit={() => setEditing(true)}
-          onDelete={() => void deleteComment(comment.id)}
+          onDelete={() => deleteComment(comment.id)}
         />
       </header>
       {editing ? (
@@ -1522,7 +1559,7 @@ const ConversationComment = ({ comment }: { comment: ConversationCommentPayload 
           comment={comment}
           editing={editing}
           onEdit={() => setEditing(true)}
-          onDelete={() => void deleteConversationComment(comment.id)}
+          onDelete={() => deleteConversationComment(comment.id)}
         />
       </header>
       {editing ? (

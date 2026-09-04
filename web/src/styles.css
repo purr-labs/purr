@@ -1548,6 +1548,18 @@ td.num {
   max-width: 100%;
 }
 
+.review-bar-pending-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 4px;
+  width: 100%;
+}
+
+.review-bar-pending-item textarea {
+  width: 100%;
+}
+
 .toast {
   position: fixed;
   bottom: 16px;

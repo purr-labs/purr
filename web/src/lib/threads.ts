@@ -72,6 +72,10 @@ export interface PendingComment {
   body: string;
   /** True for an offline-outbox comment awaiting sync (rendered with a chip). */
   local: boolean;
+  /** Mirrors the comment's own flags — see `ReviewCommentPayload` — so the
+   * drawer's Edit/Delete affordances match what the diff view would show. */
+  viewerCanUpdate: boolean;
+  viewerCanDelete: boolean;
 }
 
 /**
@@ -97,6 +101,8 @@ export const pendingComments = (threads: ReviewThreadPayload[]): PendingComment[
         line,
         body: comment.body,
         local: comment.local === true,
+        viewerCanUpdate: comment.viewerCanUpdate,
+        viewerCanDelete: comment.viewerCanDelete,
       });
     }
   }

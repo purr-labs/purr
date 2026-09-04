@@ -103,11 +103,44 @@ describe("thread grouping", () => {
         comments: [makeComment({ id: "c5", pending: true })],
       }),
     ];
+    const flags = { viewerCanUpdate: false, viewerCanDelete: false };
     expect(pendingComments(threads)).toEqual([
-      { id: "c4", path: "README.md", side: "RIGHT", line: 1, body: "a comment", local: false },
-      { id: "c5", path: "README.md", side: "RIGHT", line: null, body: "a comment", local: false },
-      { id: "c3", path: "src/widget.ts", side: "LEFT", line: 3, body: "a comment", local: false },
-      { id: "c1", path: "src/widget.ts", side: "RIGHT", line: 9, body: "a comment", local: false },
+      {
+        id: "c4",
+        path: "README.md",
+        side: "RIGHT",
+        line: 1,
+        body: "a comment",
+        local: false,
+        ...flags,
+      },
+      {
+        id: "c5",
+        path: "README.md",
+        side: "RIGHT",
+        line: null,
+        body: "a comment",
+        local: false,
+        ...flags,
+      },
+      {
+        id: "c3",
+        path: "src/widget.ts",
+        side: "LEFT",
+        line: 3,
+        body: "a comment",
+        local: false,
+        ...flags,
+      },
+      {
+        id: "c1",
+        path: "src/widget.ts",
+        side: "RIGHT",
+        line: 9,
+        body: "a comment",
+        local: false,
+        ...flags,
+      },
     ]);
     expect(pendingComments([])).toEqual([]);
   });

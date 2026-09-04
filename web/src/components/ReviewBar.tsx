@@ -2,13 +2,21 @@
 // comments, its overall body, and submission as Approve / Comment / Request
 // changes — plus discarding the whole pending review.
 
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import type { SubmitEvent } from "@purr/api-types";
 
-import { discardReview, jumpToPendingComment, setReviewBody, submitReview } from "../actions.ts";
-import { commentSnippet, pendingComments } from "../lib/threads.ts";
+import {
+  deleteComment,
+  discardReview,
+  jumpToPendingComment,
+  setReviewBody,
+  submitReview,
+  updateComment,
+} from "../actions.ts";
+import { commentSnippet, pendingComments, type PendingComment } from "../lib/threads.ts";
 import { useReview } from "../queries.ts";
 import { toast, useUi } from "../store.ts";
+import { CommentEditor, DeleteButton } from "./DiffPane.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -29,6 +37,97 @@ const LocalChip = (): ReactNode => (
     </span>
   </Tooltip>
 );
+
+/**
+ * One pending-comment row: path:line (or the anchor-less fallback) plus a
+ * snippet, click-to-jump like before, now with Edit/Delete reusing the same
+ * `CommentEditor`/`DeleteButton` the diff view's `ThreadComment` uses — same
+ * origin-PR-keyed `updateComment`/`deleteComment` actions, so a local
+ * (offline-outbox) comment's id routes through unchanged.
+ *
+ * Edit/Delete sit alongside the jump target rather than inside it (no
+ * button nests inside another), but the row itself still carries the jump
+ * `onClick` for a full-width click target — so both stop propagation, or a
+ * click on either would also fire the jump underneath it.
+ *
+ * Save is single-flight the same way `DeleteButton` is: a `busyRef` guard
+ * checked and set synchronously (a double-click can otherwise fire the PATCH
+ * twice before React's disabled-attribute update actually lands), and
+ * `CommentEditor`'s `busy` prop disables both editor buttons and relabels
+ * Save "Saving…" for the duration.
+ */
+const PendingCommentRow = ({ comment }: { comment: PendingComment }): ReactNode => {
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const { line } = comment;
+  const jump = (): void => {
+    if (line !== null) jumpToPendingComment(comment.path, comment.side, line);
+  };
+  const save = (body: string): void => {
+    if (savingRef.current) return;
+    if (!body || body === comment.body) {
+      setEditing(false);
+      return;
+    }
+    savingRef.current = true;
+    setSaving(true);
+    void updateComment(comment.id, body).finally(() => {
+      savingRef.current = false;
+      setSaving(false);
+      setEditing(false);
+    });
+  };
+  const hasActions = comment.viewerCanUpdate || comment.viewerCanDelete;
+  return (
+    <li>
+      <div
+        className={`review-bar-pending-item ${line === null ? "review-bar-pending-item-unanchored" : ""}`}
+        role={line === null || editing ? undefined : "button"}
+        tabIndex={line === null || editing ? undefined : 0}
+        onClick={line === null || editing ? undefined : jump}
+        onKeyDown={
+          line === null || editing
+            ? undefined
+            : (event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  jump();
+                }
+              }
+        }
+      >
+        <span className="review-bar-pending-loc">
+          {line === null ? `${comment.path} (no line anchor)` : `${comment.path}:${line}`}
+          {comment.local && <LocalChip />}
+        </span>
+        {editing ? (
+          <CommentEditor
+            initial={comment.body}
+            busy={saving}
+            onCancel={() => setEditing(false)}
+            onSave={save}
+          />
+        ) : (
+          <span className="review-bar-pending-snippet">{commentSnippet(comment.body)}</span>
+        )}
+        {!editing && hasActions && (
+          <span
+            className="row review-bar-pending-actions"
+            onClick={(event) => event.stopPropagation()}
+          >
+            {comment.viewerCanUpdate && (
+              <button type="button" className="btn btn-ghost" onClick={() => setEditing(true)}>
+                Edit
+              </button>
+            )}
+            {comment.viewerCanDelete && <DeleteButton onDelete={() => deleteComment(comment.id)} />}
+          </span>
+        )}
+      </div>
+    </li>
+  );
+};
 
 export const ReviewBar = (): ReactNode => {
   const open = useUi((state) => state.drawerOpen);
@@ -116,42 +215,9 @@ export const ReviewBar = (): ReactNode => {
       )}
       {pending.length > 0 && (
         <ul className="review-bar-pending" aria-label="Pending comments">
-          {pending.map((comment) => {
-            const { line } = comment;
-            if (line === null) {
-              // No resolvable anchor (see threadAnchorLine) — nothing to
-              // jump to, but still counted (and shown) so this list never
-              // silently disagrees with the header's pending count.
-              return (
-                <li key={comment.id}>
-                  <div className="review-bar-pending-item review-bar-pending-item-unanchored">
-                    <span className="review-bar-pending-loc">
-                      {comment.path} (no line anchor)
-                      {comment.local && <LocalChip />}
-                    </span>
-                    <span className="review-bar-pending-snippet">
-                      {commentSnippet(comment.body)}
-                    </span>
-                  </div>
-                </li>
-              );
-            }
-            return (
-              <li key={comment.id}>
-                <button
-                  type="button"
-                  className="review-bar-pending-item"
-                  onClick={() => jumpToPendingComment(comment.path, comment.side, line)}
-                >
-                  <span className="review-bar-pending-loc">
-                    {comment.path}:{line}
-                    {comment.local && <LocalChip />}
-                  </span>
-                  <span className="review-bar-pending-snippet">{commentSnippet(comment.body)}</span>
-                </button>
-              </li>
-            );
-          })}
+          {pending.map((comment) => (
+            <PendingCommentRow key={comment.id} comment={comment} />
+          ))}
         </ul>
       )}
       <textarea

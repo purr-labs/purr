@@ -2,8 +2,47 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
-import { makeComment, makeReview, makeThread, renderWithData, resetUi } from "../test/fixtures.tsx";
+import {
+  fixtureRef,
+  makeComment,
+  makeReview,
+  makeSession,
+  makeThread,
+  renderWithData,
+  resetUi,
+} from "../test/fixtures.tsx";
+import { queryClient } from "../queryClient.ts";
+import { reviewKey, sessionKey } from "../queries.ts";
+import { useUi } from "../store.ts";
 import { ReviewBar } from "./ReviewBar.tsx";
+
+/** A fetch stub answering any review mutation with an empty review payload —
+ * same convention as `DiffPane.test.tsx`'s helper of the same name. */
+const stubReviewFetch = (): ReturnType<typeof vi.fn> => {
+  const fetchSpy = vi.fn(() =>
+    Promise.resolve({ ok: true, json: () => Promise.resolve(makeReview()) }),
+  );
+  vi.stubGlobal("fetch", fetchSpy);
+  return fetchSpy;
+};
+
+/**
+ * Renders `ReviewBar` against the actions module's own singleton query
+ * client (rather than `renderWithData`'s disposable one) — `updateComment`/
+ * `deleteComment` write their refreshed review payload onto that singleton,
+ * so a test asserting the drawer reacts to its own edit/delete needs to be
+ * reading from the same client the action wrote to. Same pattern
+ * `DiffPane.test.tsx` uses for its own comment-editing tests.
+ */
+const renderOnSharedClient = (review = makeReview()): void => {
+  queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+  queryClient.setQueryData(reviewKey(fixtureRef), review);
+  render(
+    <QueryClientProvider client={queryClient}>
+      <ReviewBar />
+    </QueryClientProvider>,
+  );
+};
 
 const pendingReview = () =>
   makeReview({
@@ -17,7 +56,10 @@ const pendingReview = () =>
 
 describe("ReviewBar", () => {
   beforeEach(() => resetUi({ drawerOpen: true }));
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
 
   it("renders nothing while closed", () => {
     resetUi({ drawerOpen: false });
@@ -115,7 +157,6 @@ describe("ReviewBar", () => {
     });
     renderWithData(<ReviewBar />, { review });
     fireEvent.click(screen.getByRole("button", { name: /src\/widget\.ts:3/ }));
-    const { useUi } = await import("../store.ts");
     expect(useUi.getState().drawerOpen).toBe(false);
     expect(useUi.getState().path).toBe("src/widget.ts");
     expect(useUi.getState().flashLine).toBe("RIGHT:3");
@@ -141,7 +182,6 @@ describe("ReviewBar", () => {
     });
     renderWithData(<ReviewBar />, { review });
     fireEvent.click(screen.getByRole("button", { name: /src\/widget\.ts:3/ }));
-    const { useUi } = await import("../store.ts");
     expect(useUi.getState().dir).toBeNull();
     expect(useUi.getState().path).toBe("src/widget.ts");
     expect(useUi.getState().flashLine).toBe("RIGHT:3");
@@ -192,7 +232,6 @@ describe("ReviewBar", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Approve" }).hasAttribute("disabled")).toBe(false),
     );
-    const { useUi } = await import("../store.ts");
     expect(useUi.getState().toast).toMatch(/Submit failed: review already submitted/);
   });
 
@@ -226,5 +265,243 @@ describe("ReviewBar", () => {
     expect(localItem.querySelector(".local-chip")?.textContent).toContain("pending sync");
     const syncedItem = items.find((item) => item.textContent?.includes("src/widget.ts"))!;
     expect(syncedItem.querySelector(".local-chip")).toBeNull();
+  });
+
+  it("offers no Edit/Delete when the viewer isn't allowed to touch the comment", () => {
+    renderWithData(<ReviewBar />, { review: pendingReview() });
+    expect(screen.queryByText("Edit")).toBeNull();
+    expect(screen.queryByText("Delete")).toBeNull();
+  });
+
+  it("Edit expands the row into the full-body editor; Save PATCHes review/comments with the new body", async () => {
+    const fetchSpy = stubReviewFetch();
+    renderOnSharedClient(
+      makeReview({
+        threads: [
+          makeThread({
+            path: "src/widget.ts",
+            line: 3,
+            comments: [
+              makeComment({
+                id: "c1",
+                pending: true,
+                body: "look here",
+                viewerCanUpdate: true,
+              }),
+            ],
+          }),
+        ],
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    // The snippet view is gone; the editor shows the full body.
+    expect(document.querySelector(".review-bar-pending-snippet")).toBeNull();
+    const textarea = document.querySelector<HTMLTextAreaElement>(
+      ".review-bar-pending-item textarea",
+    );
+    expect(textarea?.value).toBe("look here");
+    fireEvent.change(textarea!, { target: { value: "sharper wording" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining("/review/comments"),
+        expect.objectContaining({
+          method: "PATCH",
+          body: JSON.stringify({ id: "c1", body: "sharper wording" }),
+        }),
+      ),
+    );
+    // The row collapses back to its snippet view once the save lands.
+    await waitFor(() => expect(screen.queryByText("Save")).toBeNull());
+  });
+
+  it("cancelling an edit restores the row without any request", () => {
+    const fetchSpy = stubReviewFetch();
+    renderWithData(<ReviewBar />, {
+      review: makeReview({
+        threads: [
+          makeThread({
+            comments: [
+              makeComment({ id: "c1", pending: true, body: "look here", viewerCanUpdate: true }),
+            ],
+          }),
+        ],
+      }),
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByText("look here")).toBeTruthy();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("Delete asks twice — the second (confirming) click DELETEs review/comments", async () => {
+    const fetchSpy = stubReviewFetch();
+    renderOnSharedClient(
+      makeReview({
+        threads: [
+          makeThread({
+            comments: [
+              makeComment({ id: "c1", pending: true, body: "look here", viewerCanDelete: true }),
+            ],
+          }),
+        ],
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Delete?" }));
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining("/review/comments"),
+        expect.objectContaining({ method: "DELETE", body: JSON.stringify({ id: "c1" }) }),
+      ),
+    );
+  });
+
+  it("deleting the last pending comment updates the count/empty state", async () => {
+    // `stubReviewFetch`'s response is the empty review — no pending comments.
+    stubReviewFetch();
+    renderOnSharedClient(
+      makeReview({
+        threads: [
+          makeThread({
+            comments: [
+              makeComment({ id: "c1", pending: true, body: "look here", viewerCanDelete: true }),
+            ],
+          }),
+        ],
+      }),
+    );
+    expect(document.querySelector(".pill")!.textContent).toBe("1");
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete?" }));
+    await waitFor(() => expect(screen.getByText(/No pending review/)).toBeTruthy());
+    expect(document.querySelector(".pill")).toBeNull();
+  });
+
+  it("a local (offline-outbox) pending comment edits/deletes through the same id-transparent actions", async () => {
+    const fetchSpy = stubReviewFetch();
+    renderOnSharedClient(
+      makeReview({
+        threads: [
+          makeThread({
+            id: "local:thread",
+            path: "src/offline.ts",
+            comments: [
+              makeComment({
+                id: "local:abc",
+                pending: true,
+                local: true,
+                body: "queued while offline",
+                viewerCanUpdate: true,
+                viewerCanDelete: true,
+              }),
+            ],
+          }),
+        ],
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const textarea = document.querySelector<HTMLTextAreaElement>(
+      ".review-bar-pending-item textarea",
+    );
+    fireEvent.change(textarea!, { target: { value: "amended offline" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining("/review/comments"),
+        expect.objectContaining({
+          method: "PATCH",
+          body: JSON.stringify({ id: "local:abc", body: "amended offline" }),
+        }),
+      ),
+    );
+    fetchSpy.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete?" }));
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining("/review/comments"),
+        expect.objectContaining({ method: "DELETE", body: JSON.stringify({ id: "local:abc" }) }),
+      ),
+    );
+  });
+
+  it("clicking Edit or an armed Delete does not also jump the row (stopPropagation)", () => {
+    const review = makeReview({
+      threads: [
+        makeThread({
+          path: "src/widget.ts",
+          line: 3,
+          side: "RIGHT",
+          comments: [
+            makeComment({
+              id: "c1",
+              pending: true,
+              body: "look here",
+              viewerCanUpdate: true,
+              viewerCanDelete: true,
+            }),
+          ],
+        }),
+      ],
+    });
+    renderWithData(<ReviewBar />, { review });
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect(useUi.getState().drawerOpen).toBe(true);
+    expect(useUi.getState().path).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(useUi.getState().drawerOpen).toBe(true);
+    expect(useUi.getState().path).toBeNull();
+  });
+
+  it("Save is single-flight: a fast double-click only sends one PATCH", async () => {
+    const fetchSpy = stubReviewFetch();
+    renderOnSharedClient(
+      makeReview({
+        threads: [
+          makeThread({
+            comments: [
+              makeComment({ id: "c1", pending: true, body: "look here", viewerCanUpdate: true }),
+            ],
+          }),
+        ],
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const textarea = document.querySelector<HTMLTextAreaElement>(
+      ".review-bar-pending-item textarea",
+    );
+    fireEvent.change(textarea!, { target: { value: "sharper wording" } });
+    const save = screen.getByRole("button", { name: "Save" });
+    fireEvent.click(save);
+    fireEvent.click(save);
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+    // Give any stray second call a chance to have fired before asserting it didn't.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("Delete confirm is single-flight: a fast double-click only sends one DELETE", async () => {
+    const fetchSpy = stubReviewFetch();
+    renderOnSharedClient(
+      makeReview({
+        threads: [
+          makeThread({
+            comments: [
+              makeComment({ id: "c1", pending: true, body: "look here", viewerCanDelete: true }),
+            ],
+          }),
+        ],
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    const confirm = screen.getByRole("button", { name: "Delete?" });
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 });
