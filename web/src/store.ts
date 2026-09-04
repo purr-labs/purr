@@ -570,6 +570,18 @@ export const openTab = (ref: PrRefPayload): void => {
 };
 
 /**
+ * Opens a PR tab in the BACKGROUND — the dashboard's ⌘/Ctrl-click and
+ * ⇧Enter row actions ("open it, but stay here"; design §3.4). Adds the tab
+ * to the strip if it isn't already open; never touches `pr` (the active
+ * tab) or anyone's stash, unlike `openTab`, which always activates.
+ */
+export const openTabBackground = (ref: PrRefPayload): void => {
+  useUi.setState((state) =>
+    state.tabs.some((tab) => sameKey(tab, ref)) ? state : { tabs: [...state.tabs, ref] },
+  );
+};
+
+/**
  * Closes a PR tab, dropping its UI state. Closing the active tab activates
  * its right neighbor (else the left one); closing the last tab shows the
  * landing.

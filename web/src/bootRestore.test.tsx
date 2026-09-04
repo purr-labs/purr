@@ -78,6 +78,7 @@ const bootApp = async (
   client.setQueryData(["boot"], {
     initialPr: options.initialPr ?? null,
     currentRepo: null,
+    viewer: null,
   } satisfies BootPayload);
   client.setQueryData(["recent-prs"], { prs: [] });
   for (const ref of [prA, prB, prC]) {

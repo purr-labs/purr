@@ -249,6 +249,9 @@ void test("searchPrs maps every field the two surfaces need from one response", 
       reviewDecision: "APPROVED",
       checks: "SUCCESS",
       mergeable: "MERGEABLE",
+      state: "OPEN",
+      closedAt: null,
+      mergedAt: null,
       commentsCount: 3,
       labels: [{ name: "ui", color: "ff0000" }],
       reviewRequests: [
@@ -312,6 +315,57 @@ void test("searchPrs tolerates a sparse node — missing nested connections are 
   assert.equal(row?.mergeable, "UNKNOWN", "an unknown mergeability is UNKNOWN, not a crash");
   assert.deepEqual(row?.latestReviews, []);
   assert.equal(row?.lastCommitAt, null);
+  assert.equal(row?.lastCommentBy, undefined, "no comments means no last-comment fields at all");
+  assert.equal(row?.lastCommentAt, undefined);
+});
+
+void test("searchPrs maps the last comment's author/time — courtOf's 'who spoke last' input", async (t) => {
+  const gh = installFakeGh(t, { defaultDeny: true });
+  gh.respondWhen(
+    "search(query:$q",
+    searchResponse([
+      prNode({
+        comments: {
+          totalCount: 4,
+          nodes: [{ author: { login: "reviewer" }, createdAt: "2026-08-30T12:00:00Z" }],
+        },
+      }),
+    ]),
+  );
+  const [row] = (await searchPrs({ scope: { kind: "global" } })).rows;
+  assert.equal(row?.commentsCount, 4, "totalCount survives even though the connection is last:1");
+  assert.equal(row?.lastCommentBy, "reviewer");
+  assert.equal(row?.lastCommentAt, "2026-08-30T12:00:00Z");
+});
+
+void test("searchPrs maps a merged PR's lifecycle — deriveCourt's cheap inputs", async (t) => {
+  const gh = installFakeGh(t, { defaultDeny: true });
+  gh.respondWhen(
+    "search(query:$q",
+    searchResponse([
+      prNode({
+        state: "MERGED",
+        closedAt: "2026-09-01T00:00:00Z",
+        mergedAt: "2026-09-01T00:00:00Z",
+        mergedBy: { login: "octocat" },
+      }),
+    ]),
+  );
+  const [row] = (await searchPrs({ scope: { kind: "global" } })).rows;
+  assert.equal(row?.state, "MERGED");
+  assert.equal(row?.closedAt, "2026-09-01T00:00:00Z");
+  assert.equal(row?.mergedAt, "2026-09-01T00:00:00Z");
+  assert.equal(row?.mergedByLogin, "octocat");
+});
+
+void test("searchPrs defaults state to OPEN and omits mergedByLogin when absent", async (t) => {
+  const gh = installFakeGh(t, { defaultDeny: true });
+  gh.respondWhen("search(query:$q", searchResponse([prNode()]));
+  const [row] = (await searchPrs({ scope: { kind: "global" } })).rows;
+  assert.equal(row?.state, "OPEN");
+  assert.equal(row?.closedAt, null);
+  assert.equal(row?.mergedAt, null);
+  assert.equal(row?.mergedByLogin, undefined);
 });
 
 void test("searchPrs rejects an unknown enum value rather than widening the union", async (t) => {
@@ -322,6 +376,7 @@ void test("searchPrs rejects an unknown enum value rather than widening the unio
       prNode({
         reviewDecision: "SOMETHING_NEW",
         mergeable: "SOMETHING_NEW",
+        state: "SOMETHING_NEW",
         commits: { nodes: [{ commit: { statusCheckRollup: { state: "SOMETHING_NEW" } } }] },
       }),
     ]),
@@ -330,6 +385,11 @@ void test("searchPrs rejects an unknown enum value rather than widening the unio
   assert.equal(row?.reviewDecision, null);
   assert.equal(row?.checks, null);
   assert.equal(row?.mergeable, "UNKNOWN");
+  assert.equal(
+    row?.state,
+    "OPEN",
+    "an unrecognized state degrades to the safe default, not a crash",
+  );
 });
 
 /* ------------------------------------------------------------ failure shapes */

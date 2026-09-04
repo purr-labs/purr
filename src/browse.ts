@@ -1,0 +1,261 @@
+// The GET /api/prs/browse backend — one filtered, sorted page of the PR
+// dashboard (design §3, feedback #18).
+//
+// Simpler than the finder's search.ts (createPrSearcher): the dashboard has
+// no local tiers to merge and no per-keystroke coalescing to worry about —
+// every fetch here is a deliberate user action (clicking an involvement
+// button, flipping the state toggle, hitting "load more"), never one per
+// typed character. So this module is just:
+//
+//  - a per-(scope, filter, state, sort, recentlyClosed, unresolvedThreads)
+//    60s single-flight cache for the FIRST page. "Load more" always spends
+//    a call: caching a cursor-keyed page would only save a double-click, and
+//    the client's own React Query cache already covers an accidental repeat
+//    of the exact same page.
+//  - the same `GhBudget` gate and failure classification the finder uses
+//    (rate limit vs offline vs error), so the two surfaces degrade
+//    identically and spend out of one shared budget.
+//
+// Text relevance never enters here — the dashboard's search box filters the
+// fetched rows locally (see web/src/lib/prFilters.ts); this module gathers
+// and rations exactly one remote page.
+
+import type { BrowsePrRow, FinderScope, PrInvolvement, RemoteSearchState } from "@purr/api-types";
+
+import { isNetworkError } from "./connectivity.ts";
+import { ghBudget, type GhBudget } from "./ghBudget.ts";
+import { RateLimitedError } from "./github.ts";
+import { formatScopeParam } from "./search.ts";
+
+/** The dashboard's six involvement buttons — the single-select filter group. */
+export const isPrInvolvement = (value: string): value is PrInvolvement =>
+  value === "author" ||
+  value === "assignee" ||
+  value === "review-requested" ||
+  value === "mentions" ||
+  value === "involves" ||
+  value === "reviewed-by";
+
+/** `filter=`, degrading to the design's default (the superset) rather than 400ing. */
+export const parseFilterParam = (raw: string | null): PrInvolvement =>
+  raw !== null && isPrInvolvement(raw) ? raw : "involves";
+
+/** `state=`; anything but literally `closed` is `open`. */
+export const parseStateParam = (raw: string | null): "open" | "closed" =>
+  raw === "closed" ? "closed" : "open";
+
+/** `sort=`; anything but literally `created-desc` is the default `updated-desc`. */
+export const parseSortParam = (raw: string | null): "updated-desc" | "created-desc" =>
+  raw === "created-desc" ? "created-desc" : "updated-desc";
+
+/**
+ * "Recently closed" reaches back this many days. A PR merged years ago is
+ * search-box territory, not a dashboard toggle — mirrors the design's own
+ * qualifier (`updated:<date`, inverted to `>=`).
+ */
+const RECENTLY_CLOSED_DAYS = 14;
+
+const isoDateDaysAgo = (days: number, now: () => number): string =>
+  new Date(now() - days * 86_400_000).toISOString().slice(0, 10);
+
+export interface PrBrowseRequest {
+  scope: FinderScope;
+  filter: PrInvolvement;
+  state: "open" | "closed";
+  sort: "updated-desc" | "created-desc";
+  /** `endCursor` of a previous page — its presence is what skips the cache. */
+  after?: string;
+  /** Only meaningful with `state: "closed"`. */
+  recentlyClosed?: boolean;
+  /** The opt-in unresolved-thread count — see github.ts's own doc for why. */
+  unresolvedThreads?: boolean;
+}
+
+export interface PrBrowseOutcome {
+  rows: BrowsePrRow[];
+  total: number;
+  cursor?: string;
+  remote: RemoteSearchState;
+}
+
+/** What `createPrBrowser` asks its `remote` dependency for — `github.searchPrs`'s
+ * own request shape, narrowed to what the dashboard ever varies. */
+export interface PrBrowseRemoteRequest {
+  scope: FinderScope;
+  involvement: PrInvolvement;
+  state: "open" | "closed";
+  sort: "updated-desc" | "created-desc";
+  after?: string;
+  extra?: string[];
+  withUnresolvedThreads?: boolean;
+  first: number;
+}
+
+export interface PrBrowseRemoteOutcome {
+  rows: BrowsePrRow[];
+  total: number;
+  cursor?: string;
+}
+
+export interface PrBrowserDeps {
+  /** The gh-backed search. Rejects; this module classifies. */
+  remote: (request: PrBrowseRemoteRequest) => Promise<PrBrowseRemoteOutcome>;
+  budget?: Pick<GhBudget, "reserveFor" | "markExhausted" | "snapshot">;
+  ttlMs?: number;
+  now?: () => number;
+}
+
+export type PrBrowser = (request: PrBrowseRequest) => Promise<PrBrowseOutcome>;
+
+/** Filter switches happen; runaway churn (many scopes in one session) should
+ * not grow this cache without bound. */
+const MAX_CACHE_ENTRIES = 50;
+
+/** A `repo` scope can hold its whole open set in one page (mirrors the
+ * finder's scope-prefetch cap); elsewhere the design's own `first: 50`. */
+const PAGE_SIZE = 50;
+const REPO_SCOPE_PAGE_SIZE = 100;
+
+/** Same grace period as the finder's text tier: not an instant retry, but
+ * not stuck for the full 60s cache TTL either. */
+const ERROR_TTL_MS = 10_000;
+
+const cacheKey = (request: PrBrowseRequest): string =>
+  [
+    formatScopeParam(request.scope),
+    request.filter,
+    request.state,
+    request.sort,
+    request.recentlyClosed === true ? "recent" : "-",
+    request.unresolvedThreads === true ? "unresolved" : "-",
+  ].join("|");
+
+interface CacheEntry {
+  expiresAt: number;
+  promise: Promise<PrBrowseOutcome>;
+}
+
+/**
+ * The browse backend. Every remote call passes the budget gate; a first
+ * page's outcome is cached per its own key, expiry rewritten once the
+ * outcome is known (a rate limit is cached until `resetAt`, same rule the
+ * finder relies on to kill a retry storm).
+ */
+export const createPrBrowser = ({
+  remote,
+  budget = ghBudget,
+  ttlMs = 60_000,
+  now = Date.now,
+}: PrBrowserDeps): PrBrowser => {
+  const cache = new Map<string, CacheEntry>();
+
+  const expiryFor = (outcome: PrBrowseOutcome): number => {
+    const { status, resetAt } = outcome.remote;
+    if (status === "rate-limited" || status === "budget") {
+      const at = resetAt === undefined ? NaN : Date.parse(resetAt);
+      return Number.isNaN(at) ? now() + ERROR_TTL_MS : at;
+    }
+    if (status === "offline" || status === "error") return now() + ERROR_TTL_MS;
+    return now() + ttlMs;
+  };
+
+  const sweep = (): void => {
+    for (const [key, entry] of cache) {
+      if (now() >= entry.expiresAt) cache.delete(key);
+    }
+    while (cache.size >= MAX_CACHE_ENTRIES) {
+      const oldest: string | undefined = cache.keys().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest);
+    }
+  };
+
+  /** The shared meter's last-known GraphQL headroom — rides on EVERY outcome
+   * (not just failures), so the client's refresh gate can honor the design's
+   * literal "pause under 500 points" rule (`lib/useBrowseRefresh.ts`)
+   * instead of approximating it through `status` alone. Null until the
+   * first search of the process has reported one; never a `gh api
+   * rate_limit` spend of its own. */
+  const remaining = (): number | null => budget.snapshot("graphql").remaining;
+
+  /** One budget-gated gh call, classified the same way the finder's `attempt` is. */
+  const run = async (request: PrBrowseRequest): Promise<PrBrowseOutcome> => {
+    const reservation = budget.reserveFor("graphql", 1);
+    if (!reservation.ok) {
+      return {
+        rows: [],
+        total: 0,
+        remote: {
+          status: reservation.reason,
+          ...(reservation.resetAt === undefined ? {} : { resetAt: reservation.resetAt }),
+          remaining: remaining(),
+        },
+      };
+    }
+    const extra =
+      request.state === "closed" && request.recentlyClosed === true
+        ? [`updated:>=${isoDateDaysAgo(RECENTLY_CLOSED_DAYS, now)}`]
+        : undefined;
+    try {
+      const { rows, total, cursor } = await remote({
+        scope: request.scope,
+        involvement: request.filter,
+        state: request.state,
+        sort: request.sort,
+        after: request.after,
+        extra,
+        withUnresolvedThreads: request.unresolvedThreads,
+        first: request.scope.kind === "repo" ? REPO_SCOPE_PAGE_SIZE : PAGE_SIZE,
+      });
+      return { rows, total, cursor, remote: { status: "ok", remaining: remaining() } };
+    } catch (error) {
+      if (error instanceof RateLimitedError) {
+        // Tell the gate, not just this cache entry: the NEXT filter click is a
+        // different cache key, and it must be refused without spawning too.
+        if (error.resetAt !== undefined) budget.markExhausted("graphql", error.resetAt);
+        return {
+          rows: [],
+          total: 0,
+          remote: {
+            status: "rate-limited",
+            ...(error.resetAt === undefined ? {} : { resetAt: error.resetAt }),
+            remaining: remaining(),
+          },
+        };
+      }
+      if (isNetworkError(error)) {
+        return { rows: [], total: 0, remote: { status: "offline", remaining: remaining() } };
+      }
+      return {
+        rows: [],
+        total: 0,
+        remote: {
+          status: "error",
+          message: error instanceof Error ? error.message : String(error),
+          remaining: remaining(),
+        },
+      };
+    }
+  };
+
+  return async (request) => {
+    if (request.after !== undefined) return run(request);
+
+    const key = cacheKey(request);
+    const hit = cache.get(key);
+    if (hit && now() < hit.expiresAt) return hit.promise;
+    sweep();
+    const entry: CacheEntry = { expiresAt: now() + ttlMs, promise: run(request) };
+    cache.set(key, entry);
+    void entry.promise.then(
+      (outcome) => {
+        if (cache.get(key) !== entry) return;
+        entry.expiresAt = expiryFor(outcome);
+      },
+      () => {
+        if (cache.get(key) === entry) cache.delete(key);
+      },
+    );
+    return entry.promise;
+  };
+};

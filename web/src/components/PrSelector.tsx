@@ -43,6 +43,7 @@ import {
   widen,
 } from "../lib/finderScope.ts";
 import { rankPrs } from "../lib/fuzzy.ts";
+import { setLandingScope, useLandingScope } from "../lib/landingScope.ts";
 import { parsePrText } from "../lib/prRef.ts";
 import { relativeTime } from "../lib/time.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
@@ -212,7 +213,14 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   const [menuOpen, setMenuOpen] = useState(false);
   // null means "not chosen yet" — the scope stays DERIVED from boot/recents
   // until the user says otherwise, so late-arriving data still lands.
-  const [chosenScope, setChosenScope] = useState<FinderScope | null>(null);
+  //
+  // `inline` shares its chip LIVE with the PR dashboard (`PrBrowser.tsx`) —
+  // one chip, per the design, via `lib/landingScope.ts`'s store; `dialog`
+  // (⌘K) is a different surface with a different intent and keeps its own.
+  const [localChosenScope, setLocalChosenScope] = useState<FinderScope | null>(null);
+  const sharedChosenScope = useLandingScope();
+  const chosenScope = variant === "inline" ? sharedChosenScope : localChosenScope;
+  const setChosenScope = variant === "inline" ? setLandingScope : setLocalChosenScope;
   const inputRef = useRef<HTMLInputElement>(null);
   const listId = useId();
 

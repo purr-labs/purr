@@ -3,6 +3,7 @@
 import { afterEach, beforeEach } from "vitest";
 import { cleanup } from "@testing-library/react";
 
+import { resetLandingScope } from "../lib/landingScope.ts";
 import { resetUiState, setUiStateTransport } from "../lib/uiState.ts";
 
 // Pin the test runner's timezone before anything touches Date/Intl — several
@@ -38,6 +39,12 @@ afterEach(cleanup);
 beforeEach(() => {
   resetUiState();
   setUiStateTransport(null);
+  // `lib/landingScope.ts`'s shared chip is module-level state, deliberately —
+  // that is what lets the finder's inline selector and the PR dashboard see
+  // the SAME live choice. Without a reset here, a scope chosen by one test's
+  // `PrSelector` render leaks into the next test entirely — this is not
+  // hypothetical, it is what the first version of this change did.
+  resetLandingScope();
 });
 
 // jsdom has no ResizeObserver; Dockview requires one. A no-op stand-in is

@@ -110,7 +110,7 @@ const makeCommit = (oid: string, subject: string): CommitView => ({
  * (that file doesn't export it) so this file has no coupling to it beyond
  * the shared builders in `test/fixtures.tsx`. */
 const renderApp = (
-  boot: Omit<BootPayload, "currentRepo"> & Partial<BootPayload>,
+  boot: Omit<BootPayload, "currentRepo" | "viewer"> & Partial<BootPayload>,
   session = makeSession({
     headFiles: [makeFile("a.ts"), makeFile("b.ts", { reviewed: true })],
   }),
@@ -118,7 +118,7 @@ const renderApp = (
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(["boot"], { currentRepo: null, ...boot } satisfies BootPayload);
+  client.setQueryData(["boot"], { currentRepo: null, viewer: null, ...boot } satisfies BootPayload);
   client.setQueryData(["recent-prs"], { prs: [] });
   client.setQueryData(sessionKey(fixtureRef), session);
   client.setQueryData(reviewKey(fixtureRef), emptyReview);

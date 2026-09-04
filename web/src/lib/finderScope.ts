@@ -131,9 +131,12 @@ export const initialScope = ({
 export type FinderVariant = "inline" | "dialog";
 
 /**
- * The remembered scope for a variant. The Cmd-K dialog and the landing's inline
- * selector are used for different things (jump into a PR vs browse), so they
- * remember separately.
+ * The remembered scope for a variant. The Cmd-K dialog is a different
+ * surface with a different intent (jump into a PR), so it remembers its own.
+ * `inline` is shared BETWEEN the landing's finder box and the PR dashboard
+ * (`PrBrowser.tsx`) — one chip, per the design, not two: `lib/landingScope.ts`
+ * holds the live React state both read/write, and this is where that shared
+ * choice is persisted across a relaunch.
  *
  * `global` is never a remembered choice, only the FALLBACK: storing it would
  * stop boot's repo and the last active repo from ever applying again.

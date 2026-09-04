@@ -105,6 +105,7 @@ import {
   markSeen,
   openSplitPanel,
   openTab,
+  openTabBackground,
   prTabKey,
   setActivePanelLocation,
   setActivePanelPath,
@@ -402,6 +403,15 @@ const currentCommit = (): string | undefined => {
  */
 export const openPr = (ref: PrRefPayload): void => {
   openTab(ref);
+};
+
+/**
+ * Opens a PR tab WITHOUT activating it or leaving the current view — the PR
+ * dashboard's ⌘/Ctrl-click and ⇧Enter row actions (design §3.4's "open in a
+ * background tab, stay on the dashboard").
+ */
+export const openPrBackground = (ref: PrRefPayload): void => {
+  openTabBackground(ref);
 };
 
 /**

@@ -2,6 +2,7 @@ import { useQueries, useQuery, keepPreviousData, type UseQueryResult } from "@ta
 import type {
   BlamePayload,
   BootPayload,
+  BrowsePayload,
   ConnectivityPayload,
   DiffResponse,
   HistoryPayload,
@@ -10,6 +11,7 @@ import type {
   MentionablePayload,
   PrActivityPayload,
   PrChecksPayload,
+  PrInvolvement,
   PrRefPayload,
   PrStatusPayload,
   RecentPrsPayload,
@@ -460,4 +462,69 @@ export const usePrSearch = (query: string, scope: string): UseQueryResult<Search
         `/api/prs/search?q=${encodeURIComponent(query)}&scope=${encodeURIComponent(scope)}`,
         { signal },
       ),
+  });
+
+/** What the PR dashboard's fetch varies on — a 1:1 mirror of `/api/prs/browse`'s
+ * own query params (see src/browse.ts). */
+export interface BrowseParams {
+  scope: string;
+  filter: PrInvolvement;
+  state: "open" | "closed";
+  sort: "updated-desc" | "created-desc";
+  /** Only meaningful with `state: "closed"`. */
+  recentlyClosed: boolean;
+  /** The opt-in unresolved-thread count — only meaningful for `filter: "author"`. */
+  unresolvedThreads: boolean;
+}
+
+export const browseKey = (params: BrowseParams) =>
+  [
+    "pr-browse",
+    params.scope,
+    params.filter,
+    params.state,
+    params.sort,
+    params.recentlyClosed,
+    params.unresolvedThreads,
+  ] as const;
+
+/**
+ * `/api/prs/browse`'s URL for one page. Exported (not just used inside
+ * `useBrowsePrs`) so "load more" — a plain imperative fetch, not another
+ * cached query — builds the exact same URL with `after` added; one place
+ * spells out the mapping from `BrowseParams` to query params.
+ */
+export const browseUrl = (params: BrowseParams, after?: string): string => {
+  const search = new URLSearchParams({
+    scope: params.scope,
+    filter: params.filter,
+    state: params.state,
+    sort: params.sort,
+  });
+  if (params.recentlyClosed) search.set("recentlyClosed", "1");
+  if (params.unresolvedThreads) search.set("unresolved", "1");
+  if (after !== undefined) search.set("after", after);
+  return `/api/prs/browse?${search.toString()}`;
+};
+
+/**
+ * The PR dashboard's data source (design §3.5). `refetchInterval` is a
+ * PARAMETER, not a constant, because the gating (visible + focused + budget
+ * headroom) lives in the component — see `PrBrowser.tsx`'s
+ * `useBrowseRefreshInterval`.
+ */
+export const useBrowsePrs = (
+  params: BrowseParams,
+  refetchInterval: number | false,
+): UseQueryResult<BrowsePayload> =>
+  useQuery({
+    queryKey: browseKey(params),
+    staleTime: 60_000,
+    refetchInterval,
+    // A filter click swaps the queryKey; without this the table would blank
+    // to a loading state on every click instead of holding the last rows
+    // until the new page lands — the same "degraded keeps rows" idea (§3.7)
+    // extended to an ordinary in-flight fetch, not just a failed one.
+    placeholderData: keepPreviousData,
+    queryFn: () => api<BrowsePayload>(browseUrl(params)),
   });

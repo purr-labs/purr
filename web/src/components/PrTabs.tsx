@@ -18,7 +18,7 @@ import { eventLine, tabActivity, type DotKind } from "../lib/activity.ts";
 import { samePrRef } from "../lib/hash.ts";
 import { useFocusGrace } from "../lib/useFocusGrace.ts";
 import { useActivity, useSession } from "../queries.ts";
-import { closeTab, markSeen, prTabKey, toast, useUi } from "../store.ts";
+import { closeTab, markSeen, prTabKey, showLanding, toast, useUi } from "../store.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
 const label = ({ repo, number }: PrRefPayload): string => `${repo}#${number}`;
@@ -218,6 +218,13 @@ export const PrTabs = (): ReactNode => {
           onClick={() => useUi.setState({ selectorOpen: true })}
         >
           +
+        </button>
+      </Tooltip>
+      {/* The dashboard is one click away without closing any tab — design
+          §3.1's "Browse" affordance, the existing landing hash (`#/`). */}
+      <Tooltip content="Browse pull requests">
+        <button type="button" className="pr-tab-browse" aria-label="Browse" onClick={showLanding}>
+          Browse
         </button>
       </Tooltip>
     </nav>

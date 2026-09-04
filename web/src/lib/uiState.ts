@@ -37,7 +37,7 @@
  * per-field notes below and `store.ts`'s own header.
  */
 
-import type { PrRefPayload, SearchMode, UiStatePayload } from "@purr/api-types";
+import type { PrInvolvement, PrRefPayload, SearchMode, UiStatePayload } from "@purr/api-types";
 
 import type { LastSeenMark } from "./activity.ts";
 import { isColorVisionPref, type ColorVisionPref } from "./colorVision.ts";
@@ -45,7 +45,10 @@ import { isFileSortMode, isSortDirection, type FileSortMode, type SortDirection 
 import { isViewMode, type ViewMode } from "./hash.ts";
 import { INBOX_FILTERS, type InboxFilter } from "./inbox.ts";
 import { parseSavedLayout, type SavedLayout } from "./layoutStorage.ts";
+import { isStaleDays, REFINEMENTS, type RefinementId, type StaleDays } from "./prFilters.ts";
+import { isPrInvolvement } from "./prInvolvement.ts";
 import { parsePrRefKey, prRefKey } from "./prRef.ts";
+import { isSortField, type SortField } from "./prSort.ts";
 import { parseLocations, type ScopeLocation } from "./scopeMemory.ts";
 import { isThemePref, type ThemePref } from "./theme.ts";
 
@@ -82,12 +85,33 @@ export interface GlobalUiState {
   /**
    * The PR finder's remembered scope chip, per selector variant (`inline` is
    * the landing's search box, `dialog` the Cmd-K palette — they are used for
-   * different things, so one shared memory would fight itself). Values are the
-   * `scope=` wire form (`repo:owner/name` | `user:owner`); `lib/finderScope.ts`
-   * re-parses them, so an unusable one simply does not apply. Only an EXPLICIT
-   * choice is stored — the derived initial scope is not a choice.
+   * different things, so one shared memory would fight itself). Values are
+   * the `scope=` wire form (`repo:owner/name` | `user:owner`);
+   * `lib/finderScope.ts` re-parses them, so an unusable one simply does not
+   * apply. Only an EXPLICIT choice is stored — the derived initial scope is
+   * not a choice.
+   *
+   * The PR dashboard (`PrBrowser.tsx`) shares THIS SAME chip with the
+   * landing's inline finder, live — see `lib/landingScope.ts` — rather than
+   * remembering its own under a third variant: the design's own model is one
+   * chip, and a change in either surface must be visible in the other
+   * without a reload.
    */
   finderScope: Partial<Record<"inline" | "dialog", string>>;
+  /**
+   * The PR dashboard's own filter/sort/refinement choices (design §3,
+   * `PrBrowser.tsx`) — everything the design calls out as persisted EXCEPT
+   * the scope chip (above, shared with the finder) and the search box's
+   * typed text (deliberately transient, like every other filter text in
+   * this schema).
+   */
+  browseFilter: PrInvolvement;
+  browseState: "open" | "closed";
+  browseSortField: SortField;
+  browseSortDirection: SortDirection;
+  browseGroupByRepo: boolean;
+  browseRefinements: readonly RefinementId[];
+  browseStaleDays: StaleDays;
 }
 
 /**
@@ -230,12 +254,29 @@ const asTabs = (value: unknown): readonly PrRefPayload[] | undefined => {
  */
 const asFinderScopes = (
   value: unknown,
-): Partial<Record<"inline" | "dialog", string>> | undefined => {
+): Partial<Record<"inline" | "dialog" | "dashboard", string>> | undefined => {
   if (!isRecord(value)) return undefined;
-  const out: Partial<Record<"inline" | "dialog", string>> = {};
+  const out: Partial<Record<"inline" | "dialog" | "dashboard", string>> = {};
   if (typeof value.inline === "string") out.inline = value.inline;
   if (typeof value.dialog === "string") out.dialog = value.dialog;
   return out;
+};
+
+const isBrowseState = (value: string): value is "open" | "closed" =>
+  value === "open" || value === "closed";
+
+const asStaleDays = (value: unknown): StaleDays | undefined => {
+  const num = asFiniteNumber(value);
+  return num !== undefined && isStaleDays(num) ? num : undefined;
+};
+
+/** Only the design's own known ids survive — an old/renamed id from a
+ * previous purr version is simply dropped, matching every other guarded
+ * field's "invalid = absent" rule. */
+const asRefinements = (value: unknown): readonly RefinementId[] | undefined => {
+  if (!Array.isArray(value)) return undefined;
+  const known: ReadonlySet<string> = new Set(REFINEMENTS.map((refinement) => refinement.id));
+  return value.filter((id): id is RefinementId => typeof id === "string" && known.has(id));
 };
 
 const set = <T, K extends keyof T>(target: Partial<T>, key: K, value: T[K] | undefined): void => {
@@ -261,6 +302,13 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   set(out, "conversationWidth", asFiniteNumber(raw.conversationWidth));
   set(out, "conversationDefault", asBoolean(raw.conversationDefault));
   set(out, "finderScope", asFinderScopes(raw.finderScope));
+  set(out, "browseFilter", asGuarded(raw.browseFilter, isPrInvolvement));
+  set(out, "browseState", asGuarded(raw.browseState, isBrowseState));
+  set(out, "browseSortField", asGuarded(raw.browseSortField, isSortField));
+  set(out, "browseSortDirection", asGuarded(raw.browseSortDirection, isSortDirection));
+  set(out, "browseGroupByRepo", asBoolean(raw.browseGroupByRepo));
+  set(out, "browseRefinements", asRefinements(raw.browseRefinements));
+  set(out, "browseStaleDays", asStaleDays(raw.browseStaleDays));
   return out;
 };
 

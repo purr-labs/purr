@@ -32,11 +32,13 @@ const stubSidebarRect = (): void => {
 /** A second PR (with its own seeded session) for multi-tab scenarios. */
 const otherRef: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
 
-const renderApp = (boot: Omit<BootPayload, "currentRepo"> & Partial<BootPayload>): void => {
+const renderApp = (
+  boot: Omit<BootPayload, "currentRepo" | "viewer"> & Partial<BootPayload>,
+): void => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(["boot"], { currentRepo: null, ...boot } satisfies BootPayload);
+  client.setQueryData(["boot"], { currentRepo: null, viewer: null, ...boot } satisfies BootPayload);
   client.setQueryData(["recent-prs"], { prs: [] });
   client.setQueryData(sessionKey(fixtureRef), makeSession());
   client.setQueryData(reviewKey(fixtureRef), emptyReview);
@@ -59,7 +61,11 @@ const renderAppNoSessions = (): void => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(["boot"], { initialPr: null, currentRepo: null } satisfies BootPayload);
+  client.setQueryData(["boot"], {
+    initialPr: null,
+    currentRepo: null,
+    viewer: null,
+  } satisfies BootPayload);
   client.setQueryData(["recent-prs"], { prs: [] });
   client.setQueryData(connectivityKey, onlineConnectivity);
   for (const ref of [fixtureRef, otherRef]) {
@@ -116,7 +122,9 @@ describe("non-blocking open", () => {
       renderApp({ initialPr: null });
       await waitFor(() => expect(screen.getByText(/No pull request open/)).toBeDefined());
       // Paste a PR URL into the landing selector; Enter takes the Open row.
-      const combo = screen.getByRole("combobox");
+      // Named, not the bare role query: the dashboard's own sort <select>s
+      // are ALSO `combobox`-role in testing-library's aria mapping.
+      const combo = screen.getByRole("combobox", { name: "Open a pull request" });
       fireEvent.change(combo, { target: { value: "https://github.com/slow/repo/pull/1" } });
       fireEvent.keyDown(combo, { key: "Enter" });
       // The selector is gone and the tab exists at once, in a loading state.

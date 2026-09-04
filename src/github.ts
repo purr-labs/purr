@@ -247,6 +247,27 @@ export const currentRepoOrNullAsync = async (): Promise<string | null> => {
   }
 };
 
+/**
+ * The authenticated viewer's login, for `BootPayload.viewer` and the
+ * dashboard's `courtOf` heuristic. Null on ANY failure (unauthenticated,
+ * offline, an unexpected shape) rather than throwing — a request path that
+ * needs `viewer` degrades to the "auth broken" empty state (§3.7 of the
+ * design doc) instead of 500ing. The caller (server.ts) is what memoizes
+ * this for the process's lifetime; this function itself is a plain
+ * unmetered-relative-to-search 1-point GraphQL call every time it runs.
+ */
+export const getViewerLogin = async (): Promise<string | null> => {
+  try {
+    const page = await ghGraphqlAsync<{ data?: { viewer?: { login?: string } } }>(
+      "query{viewer{login}}",
+      {},
+    );
+    return page.data?.viewer?.login ?? null;
+  } catch {
+    return null;
+  }
+};
+
 const PR_FIELDS = [
   "id",
   "number",
@@ -448,6 +469,21 @@ export interface PrSearchRequest {
   sort?: "updated-desc" | "created-desc";
   first?: number;
   after?: string;
+  /**
+   * Literal qualifier tokens ANDed in verbatim, distinct from `text` (which is
+   * always the USER's typed words). The dashboard's "recently closed" toggle
+   * is the one caller: `updated:>=<cutoff>` on top of `state: "closed"`, so a
+   * merged-years-ago PR doesn't show up next to last week's.
+   */
+  extra?: string[];
+  /**
+   * Opt-in second nested connection (`reviewThreads`) for the "Unresolved"
+   * refinement. NOT measured against a live budget in this implementation —
+   * the design's own documented fallback for that gap — so it is never
+   * fetched unless a caller explicitly asks (the dashboard's `Created`
+   * filter, behind its own toggle).
+   */
+  withUnresolvedThreads?: boolean;
 }
 
 export interface PrSearchResult {
@@ -507,11 +543,15 @@ const asLiteralText = (token: string): string =>
 
 /**
  * Composes the search query string. `is:pr` always (never issues — see the
- * spec's rejected list), then state, scope, involvement, sort field, then the
- * user's text as LITERAL terms. Order is stable so a `(scope, query)` cache key
- * and a test can both rely on it.
+ * spec's rejected list), then state, scope, involvement, sort field, `extra`
+ * (literal qualifiers a CALLER composed — trusted, never quoted — e.g. the
+ * closed-recency cutoff), then the user's typed text as LITERAL terms. Order
+ * is stable so a `(scope, query)` cache key and a test can both rely on it.
  *
- * Every qualifier here is one purr chose. Nothing the user types can add one.
+ * `extra` and `text` are opposite trust boundaries on purpose: `extra` is
+ * purr's own composed qualifier, so it stays a real qualifier; `text` is
+ * whatever the user typed, so every token in it is quoted into literal text
+ * (see `asLiteralText`) — nothing the user types can add a qualifier.
  */
 export const prSearchQueryString = ({
   scope,
@@ -519,22 +559,48 @@ export const prSearchQueryString = ({
   text,
   state = "open",
   sort = "updated-desc",
+  extra,
 }: PrSearchRequest): string => {
   const qualifiers = ["is:pr", `is:${state}`];
   const scoped = scopeQualifier(scope);
   if (scoped) qualifiers.push(scoped);
   if (involvement) qualifiers.push(INVOLVEMENT_QUALIFIER[involvement]);
   qualifiers.push(`sort:${sort}`);
+  if (extra?.length) qualifiers.push(...extra);
   const terms = (text ?? "").trim().split(/\s+/).filter(Boolean).map(asLiteralText);
   return [...qualifiers, ...terms].join(" ");
 };
 
 /**
- * The one query. `rateLimit` rides along for free (same request, no extra
- * call) so every search teaches the budget meter what it just spent — the
- * whole reason a 403 is no longer reachable by typing.
+ * The unresolved-thread refinement's extra nested connection. OPT-IN (see
+ * `PrSearchRequest.withUnresolvedThreads`), gated to the dashboard's Created
+ * filter: capped at 20 — the row maps `nodes.filter(!isResolved)` against
+ * that cap, so a PR with more than 20 unresolved threads under-counts (the
+ * UI shows "20+" rather than a wrong exact number).
+ *
+ * COST, measured (not estimated): this selection costs ZERO additional `gh`
+ * spawns — `test/browseRoute.test.ts`'s "only the Created filter's own
+ * opt-in requests reviewThreads" asserts exactly one `gh` call per browse
+ * fetch whether or not `withThreads` is set, because it only widens the
+ * SAME `search(query:$q…)` call `searchPrs` already makes for every fetch,
+ * never a second one. What is genuinely unmeasured is the GraphQL POINT
+ * cost (`rateLimit.cost`) the wider selection adds via the nested
+ * connection — the design doc's own estimate is up to ~25 extra points for
+ * a 25-row page (§3.5), but confirming that number means spending a real
+ * call against live GitHub, which this pass did not do (frugal-budget
+ * constraint). Opt-in stays opt-in until that number is known.
  */
-const PR_SEARCH_QUERY = `query($q:String!,$first:Int!,$after:String){
+const REVIEW_THREADS_SELECTION = "reviewThreads(first:20){nodes{isResolved}}";
+
+/**
+ * The one query, `rateLimit` riding along for free (same request, no extra
+ * call) so every search teaches the budget meter what it just spent — the
+ * whole reason a 403 is no longer reachable by typing. `withThreads` splices
+ * in `REVIEW_THREADS_SELECTION` — the only variation the query text ever has.
+ */
+const prSearchQuery = (
+  withThreads: boolean,
+): string => `query($q:String!,$first:Int!,$after:String){
   search(query:$q,type:ISSUE,first:$first,after:$after){
     issueCount
     pageInfo{hasNextPage endCursor}
@@ -542,13 +608,15 @@ const PR_SEARCH_QUERY = `query($q:String!,$first:Int!,$after:String){
       __typename
       ... on PullRequest {
         number title isDraft createdAt updatedAt headRefName reviewDecision mergeable
+        state closedAt mergedAt mergedBy{login}
         author{login avatarUrl}
         repository{nameWithOwner}
-        comments{totalCount}
+        comments(last:1){totalCount nodes{author{login} createdAt}}
         labels(first:5){nodes{name color}}
         reviewRequests(first:10){nodes{asCodeOwner requestedReviewer{__typename ... on User{login} ... on Team{slug}}}}
         latestReviews(first:10){nodes{state submittedAt author{login}}}
         commits(last:1){nodes{commit{committedDate statusCheckRollup{state}}}}
+        ${withThreads ? REVIEW_THREADS_SELECTION : ""}
       }
     }
   }
@@ -565,9 +633,21 @@ interface WireSearchNode {
   headRefName?: string;
   reviewDecision?: string | null;
   mergeable?: string | null;
+  /** `courtOf`'s lifecycle inputs — cheap scalars/single-relations, unlike
+   * the full merge-attribution `PrLifecyclePayload` normally carries (no
+   * `commitOid`/`into` here; the dashboard's adapter fills those in null). */
+  state?: string;
+  closedAt?: string | null;
+  mergedAt?: string | null;
+  mergedBy?: { login?: string } | null;
   author?: { login?: string; avatarUrl?: string } | null;
   repository?: { nameWithOwner?: string };
-  comments?: { totalCount?: number };
+  comments?: {
+    totalCount?: number;
+    /** `last:1` — just enough for `courtOf`'s "who spoke last" input, at
+     * no extra cost: it's the same connection `totalCount` already rides on. */
+    nodes?: ({ author?: { login?: string } | null; createdAt?: string } | null)[];
+  };
   labels?: { nodes?: ({ name?: string; color?: string } | null)[] };
   reviewRequests?: {
     nodes?: ({
@@ -587,6 +667,8 @@ interface WireSearchNode {
       commit?: { committedDate?: string; statusCheckRollup?: { state?: string } | null };
     } | null)[];
   };
+  /** Present only when the query was built with `withUnresolvedThreads`. */
+  reviewThreads?: { nodes?: ({ isResolved?: boolean } | null)[] };
 }
 
 interface WireSearchResponse {
@@ -604,6 +686,7 @@ interface WireSearchResponse {
 const REVIEW_DECISIONS = ["APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"] as const;
 const CHECK_STATES = ["SUCCESS", "FAILURE", "PENDING", "ERROR", "EXPECTED"] as const;
 const MERGEABLE_STATES = ["MERGEABLE", "CONFLICTING", "UNKNOWN"] as const;
+const PR_STATES = ["OPEN", "MERGED", "CLOSED"] as const;
 
 /**
  * Narrows a GraphQL enum to the union the wire type promises, or null. Matching
@@ -650,6 +733,13 @@ const searchNodeToRow = (node: WireSearchNode | null): BrowsePrRow | null => {
       headCommit?.statusCheckRollup?.state,
     ),
     mergeable: oneOf<BrowsePrRow["mergeable"]>(MERGEABLE_STATES, node.mergeable) ?? "UNKNOWN",
+    // Defaults to "OPEN" on an unrecognized/absent value — the safe
+    // assumption a state-filtered search's own qualifier almost always
+    // already guarantees, and the prior behavior before this field existed.
+    state: oneOf<BrowsePrRow["state"]>(PR_STATES, node.state) ?? "OPEN",
+    closedAt: node.closedAt ?? null,
+    mergedAt: node.mergedAt ?? null,
+    ...(node.mergedBy?.login ? { mergedByLogin: node.mergedBy.login } : {}),
     commentsCount: node.comments?.totalCount ?? 0,
     labels: (node.labels?.nodes ?? []).flatMap((label) =>
       label?.name ? [{ name: label.name, color: label.color ?? "" }] : [],
@@ -675,6 +765,19 @@ const searchNodeToRow = (node: WireSearchNode | null): BrowsePrRow | null => {
         : [],
     ),
     lastCommitAt: headCommit?.committedDate ?? null,
+    ...(node.reviewThreads
+      ? {
+          unresolvedThreads: (node.reviewThreads.nodes ?? []).filter(
+            (thread) => thread?.isResolved === false,
+          ).length,
+        }
+      : {}),
+    ...(node.comments?.nodes?.[0]?.author?.login
+      ? {
+          lastCommentBy: node.comments.nodes[0].author.login,
+          lastCommentAt: node.comments.nodes[0].createdAt ?? "",
+        }
+      : {}),
   };
 };
 
@@ -683,9 +786,10 @@ const MAX_SEARCH_PAGE = 100;
 
 /**
  * Runs ONE GraphQL PR search. The request body (query + variables) goes over
- * stdin via `--input -` rather than gh's flat `-f`/`-F` flags: the query text
- * is a constant, so the only thing that varies per call is the composed
- * qualifier string, and a JSON body is what a test can assert on directly.
+ * stdin via `--input -` rather than gh's flat `-f`/`-F` flags: the query TEXT
+ * is otherwise a constant (its only variation is `withUnresolvedThreads`),
+ * so the thing that varies per call is normally just the composed qualifier
+ * string, and a JSON body is what a test can assert on directly.
  *
  * Failure handling has two branches, because they mean opposite things:
  * a rate limit throws `RateLimitedError` after closing the bucket until
@@ -695,7 +799,7 @@ const MAX_SEARCH_PAGE = 100;
 export const searchPrs = async (request: PrSearchRequest): Promise<PrSearchResult> => {
   const first = Math.min(Math.max(request.first ?? 25, 1), MAX_SEARCH_PAGE);
   const body = JSON.stringify({
-    query: PR_SEARCH_QUERY,
+    query: prSearchQuery(request.withUnresolvedThreads === true),
     variables: {
       q: prSearchQueryString(request),
       first,

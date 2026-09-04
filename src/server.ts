@@ -35,6 +35,7 @@ import {
   type SessionEntry,
 } from "./sessions.ts";
 import { createPrSearcher, createRecentsProvider, parseScopeParam } from "./search.ts";
+import { createPrBrowser, parseFilterParam, parseSortParam, parseStateParam } from "./browse.ts";
 import * as diffSearch from "./diffSearch.ts";
 import { createPoller, type PrStatus } from "./poller.ts";
 import type {
@@ -42,6 +43,7 @@ import type {
   AttachmentRequest,
   BlamePayload,
   BootPayload,
+  BrowsePayload,
   CommentMode,
   ConnectivityPayload,
   HistoryPayload,
@@ -1287,9 +1289,46 @@ export const startServer = async ({
   // one review session.
   const userProfile = createUserProfileProvider({ fetch: github.getUserProfile });
 
+  // The authenticated login, resolved at most once per process: `courtOf`
+  // needs it, `BootPayload.viewer` hands it to the client for free. Cached
+  // only on a NON-null answer — an unauthenticated/offline `null` is not
+  // memoized, so re-authenticating (or reconnecting) mid-run is noticed by
+  // the next boot/browse request rather than wedged until a restart.
+  let viewerLoginPromise: Promise<string | null> | null = null;
+  // A synchronous snapshot for `createPrSearcher`'s `viewerKey` (search.ts),
+  // which is called PER REQUEST and cannot await — it reads whatever this
+  // holds at that moment, defaulting to search.ts's own "@me" until the
+  // eager resolution below lands, then tracking the real login (or reverting
+  // to "@me" if a later lookup comes back null, e.g. `gh auth logout`).
+  let viewerLoginSync: string | null = null;
+  const viewerLogin = (): Promise<string | null> => {
+    viewerLoginPromise ??= github.getViewerLogin().then((login) => {
+      viewerLoginSync = login;
+      if (login === null) viewerLoginPromise = null;
+      return login;
+    });
+    return viewerLoginPromise;
+  };
+  // Deliberately LAZY — resolved only when a request that actually needs it
+  // (`/api/boot`, `/api/prs/browse`) calls `viewerLogin()`, never kicked off
+  // here at construction time. An eager `void viewerLogin()` used to fire
+  // one unsolicited `gh` spawn per server start, racing every OTHER test's
+  // fixture against a call its own FIFO response queue never accounted for
+  // (`makeQueueNext`-style helpers pad based on calls made SO FAR; a
+  // background call landing at an arbitrary later moment steals a slot
+  // meant for something else, corrupting whatever gets parsed from the
+  // mismatched response — this is how a PR session's OWN `number` field
+  // came back `undefined` in session-building route tests that never touch
+  // the viewer at all). `viewerKey` below reads whatever `viewerLoginSync`
+  // holds AT THE MOMENT it's asked — "@me" until some request happens to
+  // resolve it, same as search.ts's own default.
+
   const searchPrs = createPrSearcher({
     // Recents ride a 30s single-flight cache: typing must not re-run gh.
     recents: createRecentsProvider(recentPrs),
+    // The `yours` tier's cache key gains this so a `gh auth switch` mid-run
+    // cannot serve one account's open PRs to another (search.ts's own doc).
+    viewerKey: () => viewerLoginSync ?? "@me",
     // ONE GraphQL call per remote tier, in the 5000/hr GraphQL bucket rather
     // than the 30/min REST search bucket the 403 came from. Failures are NOT
     // swallowed here: the searcher classifies them (rate limit vs offline vs
@@ -1298,6 +1337,13 @@ export const startServer = async ({
       const { rows, total } = await github.searchPrs(request);
       return { prs: rows, total };
     },
+  });
+
+  // The dashboard's own fetcher — same `github.searchPrs`, same budget, but
+  // no local tiers and no per-keystroke coalescing (every fetch here is a
+  // deliberate click, never a typed character). See src/browse.ts.
+  const browsePrs = createPrBrowser({
+    remote: (request) => github.searchPrs(request),
   });
 
   // Per-(PR,query) 5-minute cache: the @-autocomplete popup fires on every
@@ -1878,6 +1924,7 @@ export const startServer = async ({
     "GET /api/boot": async (): Promise<BootPayload> => ({
       initialPr: initial,
       currentRepo: await github.currentRepoOrNullAsync(),
+      viewer: await viewerLogin(),
     }),
 
     "GET /api/connectivity": (): ConnectivityPayload => ({
@@ -1927,6 +1974,39 @@ export const startServer = async ({
         scope: parseScopeParam(url.searchParams.get("scope")),
         signal,
       }),
+
+    /**
+     * The PR dashboard's data source: one filtered, sorted page. Every
+     * param degrades to a default rather than 400ing, same discipline as
+     * `scope=` above — a stale/mistyped query string should show SOMETHING,
+     * not break the page. `unresolved=1` only takes effect for the
+     * `Created` filter (author's own PRs — the only place "unresolved
+     * comments on MY PR" means anything); MEASURED (not estimated) to cost
+     * zero additional `gh` spawns — see `github.ts`'s `REVIEW_THREADS_SELECTION`
+     * doc — it is opt-in because the GraphQL POINT cost of the wider
+     * selection is still unmeasured against live GitHub.
+     *
+     * This handler ignores the dispatcher's `signal` (the shared
+     * `RouteHandler` type carries one for every route, but a handler
+     * declaring fewer parameters is still a valid implementation of it):
+     * unlike the finder's per-keystroke coalescing, `browsePrs`'s
+     * single-flight cache is harmless to let finish even if THIS caller
+     * navigated away — the next caller for the same key gets an
+     * already-warm answer instead of the request being wasted.
+     */
+    "GET /api/prs/browse": async (url): Promise<BrowsePayload> => {
+      const filter = parseFilterParam(url.searchParams.get("filter"));
+      const { rows, total, cursor, remote } = await browsePrs({
+        scope: parseScopeParam(url.searchParams.get("scope")),
+        filter,
+        state: parseStateParam(url.searchParams.get("state")),
+        sort: parseSortParam(url.searchParams.get("sort")),
+        after: url.searchParams.get("after") ?? undefined,
+        recentlyClosed: url.searchParams.get("recentlyClosed") === "1",
+        unresolvedThreads: filter === "author" && url.searchParams.get("unresolved") === "1",
+      });
+      return { rows, total, cursor, viewer: await viewerLogin(), remote };
+    },
 
     /**
      * The tab indicator's aggregated feed: one request for every open tab

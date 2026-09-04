@@ -3806,3 +3806,261 @@ tr.label-flash td {
 .md-editor-body textarea.md-editor-hidden {
   display: none;
 }
+
+/* --------------------------------------------------------- the PR browser
+   (design docs/superpowers/specs/2026-09-02-pr-browse-design.md §3). The
+   landing widens for it — `.landing`'s narrow 640px column was right for a
+   single search box, not a filter-and-table dashboard. */
+
+.landing-browse {
+  max-width: none;
+  width: min(1400px, calc(100vw - 64px));
+}
+
+.landing-subtitle {
+  color: var(--text-muted);
+  margin: 0 0 4px;
+}
+
+.pr-browser {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.pr-browser-searchbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+.pr-browser-searchbar:focus-within {
+  border-color: var(--accent);
+}
+.pr-browser-searchbar input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  padding: 4px 4px;
+  border: none;
+  background: none;
+  color: var(--text);
+}
+.pr-browser-searchbar input:focus {
+  outline: none;
+}
+
+.pr-browser-filters,
+.pr-browser-refine {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pr-browser-refine {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+/* The Open / Recently closed pair — a two-way toggle, not two independent
+   booleans, so it sits visually apart from the multi-select refinements. */
+.pr-browser-state {
+  display: flex;
+  gap: 6px;
+  padding-right: 8px;
+  border-right: 1px solid var(--border-muted);
+  margin-right: 2px;
+}
+.pr-browser-load-more {
+  border: none;
+  background: none;
+  color: var(--accent);
+  cursor: pointer;
+  font: inherit;
+  padding: 0;
+}
+.pr-browser-load-more:disabled {
+  color: var(--text-muted);
+  cursor: default;
+}
+.pr-browser-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.pr-browser-status {
+  color: var(--text-muted);
+  margin: 4px 0;
+}
+.pr-browser-clear-refinements {
+  border: none;
+  background: none;
+  color: var(--accent);
+  cursor: pointer;
+  font: inherit;
+  padding: 0;
+}
+
+.pr-browser-banner {
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.pr-browser-banner-warn {
+  color: var(--yellow);
+  background: color-mix(in srgb, var(--yellow) 12%, transparent);
+}
+.pr-browser-banner-error {
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 12%, transparent);
+}
+
+.pr-browser-footer {
+  color: var(--text-muted);
+  font-size: 12px;
+  margin: 4px 0 0;
+}
+
+.pr-browser-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.pr-browser-table th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--text-muted);
+  font-size: 11px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border-muted);
+}
+.pr-browser-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-muted);
+  vertical-align: middle;
+}
+.pr-browser-row {
+  cursor: pointer;
+}
+.pr-browser-row:hover {
+  background: var(--bg-sunken);
+}
+.pr-browser-row.active {
+  background: var(--bg-sunken);
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+.pr-browser-group-header td {
+  padding-top: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  border-bottom: none;
+}
+
+.pr-browser-court {
+  font-size: 10px;
+  color: var(--border-muted);
+}
+/* `deriveCourt`'s own three-way side, dimmed by default — filled/accented
+   only when it's also `verdict.yours` (the design's "whose move, and is it
+   mine" pairing). */
+.pr-browser-court-author,
+.pr-browser-court-reviewers {
+  color: var(--text-muted);
+}
+.pr-browser-court-nobody {
+  color: var(--border-muted);
+}
+.pr-browser-court-yours {
+  color: var(--accent);
+}
+
+.pr-browser-repo {
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.pr-browser-number {
+  font-family: var(--mono);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.pr-browser-title {
+  min-width: 0;
+}
+.pr-browser-open-tab-glyph {
+  color: var(--accent);
+  margin-right: 4px;
+}
+.pr-browser-author,
+.pr-browser-role {
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.pr-browser-rev {
+  text-align: center;
+}
+.pr-browser-checks-success {
+  color: var(--green);
+}
+.pr-browser-checks-failing {
+  color: var(--red);
+}
+.pr-browser-checks-pending {
+  color: var(--yellow);
+}
+.pr-browser-checks-unknown {
+  color: var(--border-muted);
+}
+.pr-browser-comments.unresolved {
+  font-weight: 700;
+}
+.pr-browser-created,
+.pr-browser-updated {
+  color: var(--text-muted);
+  white-space: nowrap;
+  font-size: 12px;
+}
+.pr-browser-row-actions {
+  display: flex;
+  gap: 4px;
+  white-space: nowrap;
+}
+.pr-browser-row-actions button {
+  border: 1px solid var(--border-muted);
+  background: var(--bg);
+  color: var(--text-muted);
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 1px 5px;
+  cursor: pointer;
+}
+.pr-browser-row-actions button:hover {
+  color: var(--text);
+  border-color: var(--text-muted);
+}
+
+/* The tab strip's "Browse" affordance (design §3.1) — same box as the "+"
+   button beside it. */
+.pr-tab-browse {
+  border: none;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 8px;
+  cursor: pointer;
+  border-radius: 4px;
+}
+.pr-tab-browse:hover {
+  background: var(--bg-sunken);
+  color: var(--text);
+}

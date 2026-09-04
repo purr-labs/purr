@@ -18,8 +18,17 @@ const renderLanding = (payload: RecentPrsPayload, scope = "all"): void => {
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
   client.setQueryData(["recent-prs"], payload);
-  client.setQueryData(["boot"], { initialPr: null, currentRepo: null });
+  client.setQueryData(["boot"], { initialPr: null, currentRepo: null, viewer: null });
   client.setQueryData(["pr-search", scope, ""], { prs: [], remote: { status: "skipped" } });
+  // The dashboard's own fetch, same default filter/sort the component starts
+  // with (uiState is reset before every test — see test/setup.ts) — unseeded
+  // it would sit in its "Loading…" state, which is harmless but noisy.
+  client.setQueryData(["pr-browse", scope, "involves", "open", "updated-desc", false, false], {
+    rows: [],
+    total: 0,
+    viewer: null,
+    remote: { status: "ok" },
+  });
   render(
     <QueryClientProvider client={client}>
       <Landing />
@@ -42,7 +51,10 @@ describe("Landing", () => {
       },
       "repo:o/r",
     );
-    expect(screen.getByRole("combobox")).toBeDefined();
+    // Named, not the bare role query: the dashboard's own sort <select>s are
+    // ALSO `combobox`-role in testing-library's aria mapping, and would
+    // otherwise make this ambiguous.
+    expect(screen.getByRole("combobox", { name: "Open a pull request" })).toBeDefined();
     const options = screen.getAllByRole("option");
     expect(options[0]?.textContent).toContain("first");
     fireEvent.mouseDown(options[1]!);
@@ -53,5 +65,40 @@ describe("Landing", () => {
   it("shows an empty-state hint when there is nothing recent", () => {
     renderLanding({ prs: [] });
     expect(screen.getByText(/No recent pull requests/)).toBeDefined();
+  });
+
+  it("shares ONE scope chip between the finder and the dashboard — a widen in either moves both", () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(["recent-prs"], {
+      prs: [{ owner: "o", repo: "r", number: 1, title: "first", source: "open" }],
+    });
+    client.setQueryData(["boot"], { initialPr: null, currentRepo: null, viewer: null });
+    // Both scopes the widen below will pass through must be seeded — the
+    // finder's own (scope, "") search AND the dashboard's browse fetch.
+    for (const scope of ["repo:o/r", "user:o"]) {
+      client.setQueryData(["pr-search", scope, ""], { prs: [], remote: { status: "skipped" } });
+      client.setQueryData(["pr-browse", scope, "involves", "open", "updated-desc", false, false], {
+        rows: [],
+        total: 0,
+        viewer: null,
+        remote: { status: "ok" },
+      });
+    }
+    render(
+      <QueryClientProvider client={client}>
+        <Landing />
+      </QueryClientProvider>,
+    );
+
+    // Both chips start on the same derived scope (the recent's own repo).
+    expect(screen.getAllByLabelText("Scope: o/r. Change scope")).toHaveLength(2);
+
+    // Widen through whichever chip renders first (the finder's) — the
+    // dashboard's OWN chip must reflect the SAME new scope immediately, no
+    // reload, because they are one piece of shared state.
+    fireEvent.click(screen.getAllByLabelText("Widen scope from o/r")[0]!);
+    expect(screen.getAllByLabelText("Scope: o. Change scope")).toHaveLength(2);
   });
 });

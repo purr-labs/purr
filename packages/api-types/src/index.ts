@@ -928,6 +928,16 @@ export interface RemoteSearchState {
   complete?: boolean;
   /** How many open PRs the scope holds, when known — for "all N open PRs in …". */
   scopeTotal?: number;
+  /**
+   * The shared `GhBudget`'s last-known `remaining` GraphQL points, riding
+   * along for free (the meter already tracks it from every search's in-band
+   * `rateLimit`). Null until the FIRST search of the process reports one —
+   * `gh api rate_limit` is never spent just to populate this. The PR
+   * dashboard's background-refresh gate (`lib/useBrowseRefresh.ts`) reads
+   * this to honor the design's literal "pause under 500 points" rule,
+   * rather than approximating it through `status` alone.
+   */
+  remaining?: number | null;
 }
 
 /**
@@ -957,6 +967,18 @@ export interface BrowsePrRow extends SearchResultPr {
   reviewDecision: "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null;
   checks: "SUCCESS" | "FAILURE" | "PENDING" | "ERROR" | "EXPECTED" | null;
   mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+  /**
+   * `deriveCourt`'s (lib/court.ts) lifecycle inputs, cheap to fetch (plain
+   * scalars / a single relation, not a nested connection) — `PrLifecyclePayload`'s
+   * fuller merge attribution (`commitOid`, `into`) is NOT included; the
+   * dashboard's adapter (lib/browseCourtAdapter.ts) fills those with nulls,
+   * which only affects display text `deriveCourt` builds for a merged row,
+   * never which side/verdict it derives.
+   */
+  state: PrGithubState;
+  closedAt: string | null;
+  mergedAt: string | null;
+  mergedByLogin?: string;
   commentsCount: number;
   labels: { name: string; color: string }[];
   /** Logins/teams currently asked to review; a team request has no login. */
@@ -965,6 +987,24 @@ export interface BrowsePrRow extends SearchResultPr {
   latestReviews: { author: string; state: string; submittedAt: string }[];
   /** The head commit's date — did the branch move after the last review? */
   lastCommitAt: string | null;
+  /**
+   * The most recent conversation comment's author/time — `courtOf`'s "who
+   * spoke last" input. Absent when the PR has no comments; free to fetch
+   * (the same `comments` connection `commentsCount` already rides on, just
+   * with `last:1` added — no second connection, unlike `unresolvedThreads`).
+   */
+  lastCommentBy?: string;
+  lastCommentAt?: string;
+  /**
+   * Unresolved review-thread count, capped at 20 (`"20+"`-worthy — the UI
+   * shows a `+` suffix when it hits the cap). OPT-IN: `reviewThreads` is a
+   * second nested connection the dashboard's `Created` filter alone asks
+   * for (`?unresolved=1`), because its per-row cost was never measured
+   * against a live budget during this implementation (the design's own
+   * fallback for that case — see docs/superpowers/specs/2026-09-02-pr-browse-design.md
+   * §3.5). Absent when not requested.
+   */
+  unresolvedThreads?: number;
 }
 
 /**
@@ -973,10 +1013,31 @@ export interface BrowsePrRow extends SearchResultPr {
  * clone) — what a bare PR number scopes to, so the selector can render
  * "Open owner/repo#N" for a typed `#42` (and render no such row when there
  * is no repo to scope it to, matching the server's own `parsePrRef`).
+ * `viewer` is the authenticated login (null when gh is unauthenticated or
+ * unreachable) — resolved once, process-cached, and handed to the client so
+ * `courtOf` (the "whose turn" heuristic) never needs its own round trip.
  */
 export interface BootPayload {
   initialPr: PrRefPayload | null;
   currentRepo: string | null;
+  viewer: string | null;
+}
+
+/**
+ * The GET /api/prs/browse response: one page of a filtered, sorted PR search
+ * — the dashboard's data source. `rows` mirrors `SearchPrsPayload.prs`'
+ * remote tier but is never merged with recents/tabs (the dashboard's table is
+ * its own surface, not the finder's); `total` is GitHub's full match count
+ * (`issueCount`), `cursor` is present only when another page exists, and
+ * `viewer` rides along so the client's `courtOf` never needs a separate
+ * lookup.
+ */
+export interface BrowsePayload {
+  rows: BrowsePrRow[];
+  total: number;
+  cursor?: string;
+  viewer: string | null;
+  remote: RemoteSearchState;
 }
 
 /**
