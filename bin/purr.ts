@@ -4,6 +4,7 @@ import { parseArgs } from "node:util";
 import * as review from "../src/review.ts";
 import * as github from "../src/github.ts";
 import { insideRepo } from "../src/git.ts";
+import { parsePrRef, type PrRef } from "../src/sessions.ts";
 import { startServer } from "../src/server.ts";
 import { runTui } from "../src/tui.ts";
 import { availableViewers } from "../src/viewers.ts";
@@ -13,7 +14,8 @@ import type { Session } from "../src/review.ts";
 const USAGE = `purr — commit-by-commit PR review with blob-keyed reviewed state
 
 usage:
-  purr [pr]            open the review UI in a browser (default)
+  purr [pr]            open the review UI in a browser (default);
+                       with no pr, opens the UI even outside a repo
   purr tui [pr]        full-screen terminal UI
   purr status [pr]     print what is reviewed at head
   purr sync [pr]       push viewed state to GitHub's Viewed checkboxes
@@ -54,6 +56,42 @@ const printStatus = (session: Session): void => {
   console.log(`\n${reviewed}/${total} files reviewed at head.`);
 };
 
+/** The repo the cwd's branch belongs to, split into a PR ref with `number`. */
+const refInCwdRepo = (number: number): PrRef => {
+  const repo = github.currentRepo();
+  const [owner, name] = repo.split("/");
+  if (!owner || !name) throw new Error(`unexpected repo name from gh: ${repo}`);
+  // Canonical lowercase, like every parsed ref — this feeds /api/boot and the URL hash.
+  return { owner: owner.toLowerCase(), repo: name.toLowerCase(), number };
+};
+
+/**
+ * An explicit `purr <pr>` argument: number, URL, owner/repo#N, or branch.
+ * URLs and owner/repo#N resolve anywhere. Everything else — bare numbers and
+ * branch names — goes through gh exactly as it always did, so a fork clone
+ * resolves against the upstream/base repo, not `origin`.
+ */
+const resolveTargetRef = (spec: string): PrRef => {
+  const parsed = parsePrRef(spec);
+  if (parsed) return parsed;
+  if (!insideRepo()) {
+    throw new Error(
+      `cannot resolve "${spec}" — pass a PR URL or owner/repo#N, or run inside a clone`,
+    );
+  }
+  return refInCwdRepo(github.pullRequest(spec).number);
+};
+
+/** The fast path: on a PR branch inside a clone, pre-open that PR. */
+const inferRef = (): PrRef | null => {
+  if (!insideRepo()) return null;
+  try {
+    return refInCwdRepo(github.pullRequest().number);
+  } catch {
+    return null; // no PR for this branch — launch sessionless
+  }
+};
+
 const main = async () => {
   if (options.help) return console.log(USAGE);
 
@@ -70,7 +108,10 @@ const main = async () => {
     return;
   }
 
-  if (!insideRepo()) throw new Error("run purr from inside a git clone of the repo");
+  // The web UI can launch from anywhere; the terminal commands still need a clone.
+  if (command !== "web" && !insideRepo()) {
+    throw new Error("run purr from inside a git clone of the repo");
+  }
 
   switch (command) {
     case "tui":
@@ -83,7 +124,7 @@ const main = async () => {
     }
     default:
       return startServer({
-        target,
+        initial: target !== undefined ? resolveTargetRef(target) : inferRef(),
         port: options.port ? Number(options.port) : 0,
         open: !options["no-open"],
       });

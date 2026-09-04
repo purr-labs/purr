@@ -22,12 +22,15 @@ export interface ReviewState {
   drafts: Draft[];
   reviewBody: string;
   collapsed: string[];
+  /** The local clone this PR was last reviewed from, so reopening can reuse it. */
+  repoPath?: string;
 }
 
 /** One saved session, as surfaced by `listSessions`. */
 export interface SessionSummary {
   repo: string;
   pr: number;
+  repoPath?: string;
 }
 
 /**
@@ -40,8 +43,10 @@ export const stateDir = (): string =>
   process.env.PURR_STATE_DIR ||
   join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "purr");
 
+// GitHub repo names are case-insensitive, so the filename is lowercased —
+// otherwise case-variant refs would split one PR's history across two files.
 const fileFor = (repo: string, pr: number): string =>
-  join(stateDir(), `${repo.replace("/", "__")}__${pr}.json`);
+  join(stateDir(), `${repo.toLowerCase().replace("/", "__")}__${pr}.json`);
 
 const EMPTY: ReviewState = { approved: {}, drafts: [], reviewBody: "", collapsed: [] };
 
@@ -62,7 +67,24 @@ export const listSessions = (): SessionSummary[] => {
     .filter((name) => name.endsWith(".json"))
     .map((name) => {
       const [owner, repo, pr] = name.replace(/\.json$/, "").split("__");
-      return { repo: `${owner}/${repo}`, pr: Number(pr) };
+      const summary: SessionSummary = {
+        repo: `${owner}/${repo}`.toLowerCase(),
+        pr: Number(pr),
+      };
+      try {
+        const parsed: unknown = JSON.parse(readFileSync(join(stateDir(), name), "utf8"));
+        if (
+          typeof parsed === "object" &&
+          parsed !== null &&
+          "repoPath" in parsed &&
+          typeof parsed.repoPath === "string"
+        ) {
+          summary.repoPath = parsed.repoPath;
+        }
+      } catch {
+        // An unreadable state file still lists as a session; the path is a hint only.
+      }
+      return summary;
     });
 };
 

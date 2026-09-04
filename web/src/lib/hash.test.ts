@@ -1,27 +1,34 @@
 import { describe, expect, it } from "vitest";
 
-import { buildHash, parseHash } from "./hash.ts";
+import { buildHash, parseHash, parsePrParam } from "./hash.ts";
+
+const PR = { owner: "faux-org", repo: "demo", number: 7 };
 
 describe("buildHash", () => {
   it("omits defaults entirely", () => {
-    expect(buildHash(null, "head", "unified")).toBe("");
+    expect(buildHash(null, null, "head", "unified")).toBe("");
   });
 
-  it("encodes file, commit, and view", () => {
-    expect(buildHash("src/a b.ts", "abc123", "split")).toBe(
-      "file=src%2Fa+b.ts&commit=abc123&view=split",
+  it("encodes pr, file, commit, and view", () => {
+    expect(buildHash(PR, "src/a b.ts", "abc123", "split")).toBe(
+      "pr=faux-org%2Fdemo%2F7&file=src%2Fa+b.ts&commit=abc123&view=split",
     );
   });
 
   it("omits the commit param for the head scope", () => {
-    expect(buildHash("x.ts", "head", "unified")).toBe("file=x.ts");
+    expect(buildHash(PR, "x.ts", "head", "unified")).toBe("pr=faux-org%2Fdemo%2F7&file=x.ts");
+  });
+
+  it("omits the pr param on the landing", () => {
+    expect(buildHash(null, null, "head", "split")).toBe("view=split");
   });
 });
 
 describe("parseHash", () => {
   it("round-trips what buildHash produces", () => {
-    const hash = buildHash("src/a b.ts", "abc123", "split");
+    const hash = buildHash(PR, "src/a b.ts", "abc123", "split");
     expect(parseHash(`#${hash}`)).toEqual({
+      pr: PR,
       file: "src/a b.ts",
       commit: "abc123",
       view: "split",
@@ -29,10 +36,32 @@ describe("parseHash", () => {
   });
 
   it("returns nulls for an empty hash", () => {
-    expect(parseHash("")).toEqual({ file: null, commit: null, view: null });
+    expect(parseHash("")).toEqual({ pr: null, file: null, commit: null, view: null });
   });
 
   it("rejects an invalid view value", () => {
     expect(parseHash("#view=bogus").view).toBeNull();
+  });
+
+  it("treats a URL without pr as the landing route", () => {
+    expect(parseHash("#file=x.ts").pr).toBeNull();
+  });
+});
+
+describe("parsePrParam", () => {
+  it("reads owner/repo/number", () => {
+    expect(parsePrParam("faux-org/demo/7")).toEqual(PR);
+  });
+
+  it("canonicalizes case, like GitHub", () => {
+    expect(parsePrParam("Faux-Org/Demo/7")).toEqual(PR);
+  });
+
+  it("rejects malformed values", () => {
+    expect(parsePrParam(null)).toBeNull();
+    expect(parsePrParam("")).toBeNull();
+    expect(parsePrParam("purr/7")).toBeNull();
+    expect(parsePrParam("o/r/x")).toBeNull();
+    expect(parsePrParam("o/r/7/extra")).toBeNull();
   });
 });

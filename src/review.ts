@@ -21,6 +21,8 @@ export interface Session {
   head: string;
   base: string;
   state: ReviewState;
+  /** The local clone (possibly bare) every git command for this session runs in. */
+  dir: string;
 }
 
 /** Options for producing a diff scoped to the session. */
@@ -49,25 +51,50 @@ export interface SubmitOptions {
   body?: string;
 }
 
+const buildSession = (repo: string, pr: github.PullRequest, dir: string): Session => {
+  const { head, base } = git.fetchPullRequest(pr, dir);
+  const state = store.load(repo, pr.number);
+  const session: Session = { repo, pr, head, base, state, dir };
+  // Record the clone path so a later `purr` from anywhere can reuse it.
+  if (state.repoPath !== dir) {
+    state.repoPath = dir;
+    persist(session);
+  }
+  return session;
+};
+
+/** Opens a PR resolved from the cwd's repo (the classic `purr [pr]` path). */
 export const openSession = (target?: string): Session => {
   const pr = github.pullRequest(target);
   const repo = github.currentRepo();
-  const { head, base } = git.fetchPullRequest(pr);
-  const state = store.load(repo, pr.number);
-  return { repo, pr, head, base, state };
+  // Record the clone's toplevel, not a possibly-transient subdirectory.
+  const dir = git.gitOrNull("rev-parse", "--show-toplevel")?.trim() || process.cwd();
+  return buildSession(repo, pr, dir);
 };
+
+/** Options for opening a PR against an explicit repo and clone directory. */
+export interface OpenSessionForOptions {
+  repo: string;
+  number: number;
+  dir: string;
+}
+
+/** Opens a PR by explicit `owner/repo` + number against a known clone. */
+export const openSessionFor = ({ repo, number, dir }: OpenSessionForOptions): Session =>
+  buildSession(repo, github.pullRequestFor(repo, number), dir);
 
 export const persist = (session: Session): void =>
   store.save(session.repo, session.pr.number, session.state);
 
 /** Per-commit file lists, each file carrying its blob at that commit. */
-export const commitViews = ({ pr, state }: Session): CommitView[] =>
+export const commitViews = ({ pr, state, dir }: Session): CommitView[] =>
   pr.commits.map((commit) => {
-    const meta = git.commitMeta(commit.oid);
-    const changed = git.filesInCommit(commit.oid);
+    const meta = git.commitMeta(commit.oid, dir);
+    const changed = git.filesInCommit(commit.oid, dir);
     const blobs = git.blobsAt(
       commit.oid,
       changed.map((file) => file.path),
+      dir,
     );
     const files: FileView[] = changed.map((file) => {
       const blob = blobs[file.path] ?? store.ABSENT_BLOB;
@@ -81,11 +108,12 @@ export const commitViews = ({ pr, state }: Session): CommitView[] =>
   });
 
 /** The cumulative diff's files, reviewed against the blob each has at head. */
-export const headView = ({ base, head, state }: Session): FileView[] => {
-  const changed = git.filesInRange(base, head);
+export const headView = ({ base, head, state, dir }: Session): FileView[] => {
+  const changed = git.filesInRange(base, head, dir);
   const blobs = git.blobsAt(
     head,
     changed.map((file) => file.path),
+    dir,
   );
   return changed.map((file) => {
     const blob = blobs[file.path] ?? store.ABSENT_BLOB;
@@ -100,14 +128,23 @@ export const summary = (session: Session): ReviewSummary => {
 };
 
 export const diffFor = (session: Session, { commit, path, context }: DiffForOptions) =>
-  git.parseDiff(git.rawDiff({ base: session.base, head: session.head, commit, path, context }));
+  git.parseDiff(
+    git.rawDiff({
+      base: session.base,
+      head: session.head,
+      commit,
+      path,
+      context,
+      dir: session.dir,
+    }),
+  );
 
 export const toggleFile = (
   session: Session,
   { path, commit }: ToggleFileOptions,
 ): FileReviewResult => {
   const rev = commit ?? session.head;
-  const blob = git.blobAt(rev, path);
+  const blob = git.blobAt(rev, path, session.dir);
   const reviewed = store.toggle(session.state, path, blob);
   persist(session);
   return { path, blob, reviewed };
@@ -118,7 +155,7 @@ export const setFileReviewed = (
   { path, commit, reviewed }: SetFileReviewedOptions,
 ): FileReviewResult => {
   const rev = commit ?? session.head;
-  const blob = git.blobAt(rev, path);
+  const blob = git.blobAt(rev, path, session.dir);
   if (reviewed) store.approve(session.state, path, blob);
   else store.unapprove(session.state, path, blob);
   persist(session);

@@ -1,7 +1,7 @@
 import type { ReactElement, ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, type RenderResult } from "@testing-library/react";
-import type { CommentsPayload, FileView, SessionPayload } from "@purr/api-types";
+import type { CommentsPayload, FileView, PrRefPayload, SessionPayload } from "@purr/api-types";
 
 import { commentsKey, sessionKey } from "../queries.ts";
 import { useUi, type UiState } from "../store.ts";
@@ -53,7 +53,11 @@ export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPay
 
 export const emptyComments: CommentsPayload = { review: [], issue: [] };
 
+/** The ref matching `makeSession()`'s repo and PR number. */
+export const fixtureRef: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
+
 const initialUi: Partial<UiState> = {
+  pr: fixtureRef,
   scope: "head",
   path: null,
   view: "unified",
@@ -84,8 +88,8 @@ export const renderWithData = (
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(sessionKey, session);
-  client.setQueryData(commentsKey, comments);
+  client.setQueryData(sessionKey(fixtureRef), session);
+  client.setQueryData(commentsKey(fixtureRef), comments);
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );

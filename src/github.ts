@@ -1,8 +1,11 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
 
 import type { IssueComment, ReviewComment, Side } from "@purr/api-types";
 
 const MAX_BUFFER = 64 * 1024 * 1024;
+
+const execFileAsync = promisify(execFile);
 
 export interface GhUser {
   login: string;
@@ -128,6 +131,19 @@ const ghJson = <T>(...args: string[]): T => JSON.parse(gh(...args)) as T;
 export const currentRepo = (): string =>
   ghJson<{ nameWithOwner: string }>("repo", "view", "--json", "nameWithOwner").nameWithOwner;
 
+/**
+ * Like `currentRepo`, but null outside a repo (or when gh cannot resolve one).
+ * This is gh's own base-repo resolution, which prefers `upstream` over
+ * `origin` — in a fork clone, bare PR numbers must scope to the base repo.
+ */
+export const currentRepoOrNull = (): string | null => {
+  try {
+    return currentRepo();
+  } catch {
+    return null;
+  }
+};
+
 const PR_FIELDS = [
   "id",
   "number",
@@ -153,6 +169,21 @@ export const pullRequest = (target?: string): PullRequest =>
   target
     ? ghJson<PullRequest>("pr", "view", target, "--json", PR_FIELDS)
     : ghJson<PullRequest>("pr", "view", "--json", PR_FIELDS);
+
+/** A PR by explicit repo and number — works from any cwd, unlike `pullRequest`. */
+export const pullRequestFor = (repo: string, number: number): PullRequest =>
+  ghJson<PullRequest>("pr", "view", String(number), "--repo", repo, "--json", PR_FIELDS);
+
+/**
+ * Bare-clones `owner/repo` via gh (so its auth applies) into `dir`.
+ * Async on purpose: a clone can take minutes, and the server must keep
+ * answering other requests while it runs.
+ */
+export const cloneBare = async (repo: string, dir: string): Promise<void> => {
+  await execFileAsync("gh", ["repo", "clone", repo, dir, "--", "--bare"], {
+    maxBuffer: MAX_BUFFER,
+  });
+};
 
 export const listPullRequests = (limit = 30): PullRequestListItem[] =>
   ghJson<PullRequestListItem[]>(

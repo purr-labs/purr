@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { Side } from "@purr/api-types";
+import type { PrRefPayload, Side } from "@purr/api-types";
 
 import { isViewMode, parseHash, type ViewMode } from "./lib/hash.ts";
 
@@ -11,6 +11,8 @@ export interface ComposerTarget {
 }
 
 export interface UiState {
+  /** The open PR — the app's top-level route key. Null shows the landing. */
+  pr: PrRefPayload | null;
   scope: string; // 'overview', 'head', or a commit oid
   path: string | null;
   view: ViewMode;
@@ -35,6 +37,7 @@ const initialView = (): ViewMode => {
 };
 
 export const useUi = create<UiState>(() => ({
+  pr: parseHash(location.hash).pr,
   scope: parseHash(location.hash).commit ?? "head",
   path: null,
   view: initialView(),

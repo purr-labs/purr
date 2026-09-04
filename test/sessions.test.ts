@@ -1,0 +1,325 @@
+import { test } from "node:test";
+import type { TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { join } from "node:path";
+
+import {
+  cacheDir,
+  cloneCachePath,
+  createSessionManager,
+  mergeRecentPrs,
+  parsePrRef,
+  refKey,
+  resolveRepoDir,
+  type PrRef,
+  type ResolveDeps,
+} from "../src/sessions.ts";
+import { parsePrPath } from "../src/server.ts";
+import type { Session } from "../src/review.ts";
+
+/* ---------------------------------------------------------- PR ref parsing */
+
+void test("parsePrRef reads owner/repo#N, URLs, and bare numbers", () => {
+  assert.deepEqual(parsePrRef("faux-org/demo#7"), { owner: "faux-org", repo: "demo", number: 7 });
+  assert.deepEqual(parsePrRef("https://github.com/faux-org/demo/pull/7"), {
+    owner: "faux-org",
+    repo: "purr",
+    number: 7,
+  });
+  assert.deepEqual(parsePrRef("https://github.com/o/r/pull/12/files#diff-x"), {
+    owner: "o",
+    repo: "r",
+    number: 12,
+  });
+  assert.deepEqual(parsePrRef(" 42 ", "faux-org/demo"), {
+    owner: "faux-org",
+    repo: "purr",
+    number: 42,
+  });
+  assert.deepEqual(parsePrRef("#42", "o/r"), { owner: "o", repo: "r", number: 42 });
+});
+
+void test("parsePrRef rejects what it cannot resolve", () => {
+  assert.equal(parsePrRef("42"), null, "a bare number needs a current repo");
+  assert.equal(parsePrRef("42", null), null);
+  assert.equal(parsePrRef("not a pr"), null);
+  assert.equal(parsePrRef("owner/repo"), null, "a repo without a number is not a PR");
+  assert.equal(parsePrRef("https://github.com/o/r/issues/3"), null);
+});
+
+void test("parsePrRef rejects traversal and flag-looking segments", () => {
+  assert.equal(parsePrRef("../..#1"), null, "dot-dot must never reach the cache path join");
+  assert.equal(parsePrRef("./.#1"), null);
+  assert.equal(parsePrRef("-x/-y#1"), null, "leading dashes must never reach gh argv");
+  assert.equal(parsePrRef("https://github.com/-x/r/pull/1"), null);
+  assert.equal(parsePrRef("1", "../.."), null, "a hostile currentRepo is rejected too");
+});
+
+void test("refKey canonicalizes to owner/repo#number", () => {
+  assert.equal(refKey({ owner: "o", repo: "r", number: 3 }), "o/r#3");
+});
+
+void test("refs canonicalize case: GitHub names are case-insensitive", () => {
+  assert.deepEqual(parsePrRef("Faux-Org/Demo#1"), { owner: "faux-org", repo: "demo", number: 1 });
+  assert.deepEqual(parsePrRef("https://github.com/Faux-Org/Demo/pull/2"), {
+    owner: "faux-org",
+    repo: "purr",
+    number: 2,
+  });
+  assert.deepEqual(parsePrRef("3", "Faux-Org/Demo"), {
+    owner: "faux-org",
+    repo: "purr",
+    number: 3,
+  });
+  assert.equal(refKey({ owner: "Faux-Org", repo: "Demo", number: 1 }), "faux-org/demo#1");
+});
+
+/* ------------------------------------------------------- clone cache paths */
+
+const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {
+  const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, values);
+  for (const [key, value] of Object.entries(values)) {
+    if (value === undefined) delete process.env[key];
+  }
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+};
+
+void test("the clone cache follows XDG_CACHE_HOME, defaulting to ~/.cache", (t) => {
+  withEnv(t, { XDG_CACHE_HOME: undefined, PURR_CACHE_DIR: undefined });
+  assert.equal(cacheDir(), join(process.env.HOME!, ".cache", "purr"));
+
+  withEnv(t, { XDG_CACHE_HOME: "/tmp/xdg-cache" });
+  assert.equal(cacheDir(), join("/tmp/xdg-cache", "purr"));
+
+  withEnv(t, { PURR_CACHE_DIR: "/tmp/explicit" });
+  assert.equal(cacheDir(), "/tmp/explicit");
+});
+
+void test("cloneCachePath nests bare clones by owner and repo", (t) => {
+  withEnv(t, { XDG_CACHE_HOME: "/tmp/xdg-cache", PURR_CACHE_DIR: undefined });
+  assert.equal(
+    cloneCachePath({ owner: "faux-org", repo: "demo" }),
+    join("/tmp/xdg-cache", "purr", "repos", "faux-org", "demo"),
+  );
+});
+
+/* --------------------------------------------------- repo path resolution */
+
+const REF: PrRef = { owner: "o", repo: "r", number: 1 };
+
+const makeDeps = (
+  overrides: Partial<ResolveDeps> = {},
+): ResolveDeps & { cloned: string[]; removed: string[] } => {
+  const cloned: string[] = [];
+  const removed: string[] = [];
+  return {
+    cwd: () => "/work/elsewhere",
+    remoteRepoOf: () => null,
+    savedSessions: () => [],
+    exists: () => false,
+    clone: (repo, dir) => {
+      cloned.push(`${repo} -> ${dir}`);
+    },
+    remove: (dir) => {
+      removed.push(dir);
+    },
+    cloned,
+    removed,
+    ...overrides,
+  };
+};
+
+void test("resolveRepoDir prefers the cwd when it is a clone of the repo", async (t) => {
+  withEnv(t, { PURR_CACHE_DIR: "/tmp/cache" });
+  const deps = makeDeps({
+    cwd: () => "/work/r",
+    remoteRepoOf: (dir) => (dir === "/work/r" ? "O/R" : null), // case-insensitive
+    savedSessions: () => [{ repo: "o/r", pr: 9, repoPath: "/saved/r" }],
+  });
+  assert.equal(await resolveRepoDir(REF, deps), "/work/r");
+  assert.deepEqual(deps.cloned, []);
+});
+
+void test("resolveRepoDir falls back to a saved session's recorded clone", async (t) => {
+  withEnv(t, { PURR_CACHE_DIR: "/tmp/cache" });
+  const deps = makeDeps({
+    remoteRepoOf: (dir) => (dir === "/saved/r" ? "o/r" : null),
+    savedSessions: () => [
+      { repo: "other/repo", pr: 2, repoPath: "/saved/other" },
+      { repo: "o/r", pr: 9 }, // no recorded path — skipped
+      { repo: "o/r", pr: 3, repoPath: "/saved/gone" }, // vanished — skipped
+      { repo: "o/r", pr: 4, repoPath: "/saved/r" },
+    ],
+    exists: (dir) => dir === "/saved/r",
+  });
+  assert.equal(await resolveRepoDir(REF, deps), "/saved/r");
+  assert.deepEqual(deps.cloned, []);
+});
+
+void test("resolveRepoDir auto-clones into the cache as a last resort", async (t) => {
+  withEnv(t, { PURR_CACHE_DIR: "/tmp/cache" });
+  const deps = makeDeps();
+  const expected = join("/tmp/cache", "repos", "o", "r");
+  assert.equal(await resolveRepoDir(REF, deps), expected);
+  assert.deepEqual(deps.cloned, [`o/r -> ${expected}`]);
+});
+
+void test("resolveRepoDir reuses a healthy cache clone without recloning", async (t) => {
+  withEnv(t, { PURR_CACHE_DIR: "/tmp/cache" });
+  const expected = join("/tmp/cache", "repos", "o", "r");
+  const deps = makeDeps({
+    exists: (dir) => dir === expected,
+    remoteRepoOf: (dir) => (dir === expected ? "o/r" : null),
+  });
+  assert.equal(await resolveRepoDir(REF, deps), expected);
+  assert.deepEqual(deps.cloned, []);
+  assert.deepEqual(deps.removed, []);
+});
+
+void test("resolveRepoDir removes and re-clones a poisoned cache entry", async (t) => {
+  withEnv(t, { PURR_CACHE_DIR: "/tmp/cache" });
+  const expected = join("/tmp/cache", "repos", "o", "r");
+  // The dir exists but is not a readable clone of o/r — e.g. an interrupted
+  // clone left an empty directory. It must self-heal, not fail forever.
+  const deps = makeDeps({ exists: (dir) => dir === expected });
+  assert.equal(await resolveRepoDir(REF, deps), expected);
+  assert.deepEqual(deps.removed, [expected]);
+  assert.deepEqual(deps.cloned, [`o/r -> ${expected}`]);
+});
+
+/* --------------------------------------------------------- session manager */
+
+const fakeSession = (ref: PrRef): Session => ({
+  repo: `${ref.owner}/${ref.repo}`,
+  // Only identity matters to the manager; the PR body is never read here.
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+  pr: { number: ref.number } as Session["pr"],
+  head: "head",
+  base: "base",
+  state: { approved: {}, drafts: [], reviewBody: "", collapsed: [] },
+  dir: "/tmp/fake",
+});
+
+void test("the session manager opens once per ref and reopens after invalidate", async () => {
+  let opens = 0;
+  const manager = createSessionManager((ref) => {
+    opens += 1;
+    return fakeSession(ref);
+  });
+
+  const a = await manager.open({ owner: "o", repo: "r", number: 1 });
+  const again = await manager.open({ owner: "o", repo: "r", number: 1 });
+  assert.equal(a, again, "same ref returns the cached entry");
+  assert.equal(opens, 1);
+
+  await manager.open({ owner: "o", repo: "r", number: 2 });
+  assert.equal(opens, 2, "a different number is a different session");
+
+  manager.invalidate({ owner: "o", repo: "r", number: 1 });
+  const reopened = await manager.open({ owner: "o", repo: "r", number: 1 });
+  assert.notEqual(reopened, a);
+  assert.equal(opens, 3);
+
+  assert.deepEqual(manager.openRefs().map(refKey), ["o/r#2", "o/r#1"]);
+});
+
+void test("case-variant refs share one session", async () => {
+  let opens = 0;
+  const manager = createSessionManager((ref) => {
+    opens += 1;
+    return fakeSession(ref);
+  });
+  const lower = await manager.open({ owner: "faux-org", repo: "demo", number: 1 });
+  const mixed = await manager.open({ owner: "Faux-Org", repo: "Demo", number: 1 });
+  assert.equal(lower, mixed);
+  assert.equal(opens, 1);
+});
+
+void test("concurrent opens of one ref single-flight through one build", async () => {
+  let opens = 0;
+  let release!: (session: Session) => void;
+  const manager = createSessionManager(() => {
+    opens += 1;
+    return new Promise<Session>((resolve) => {
+      release = resolve;
+    });
+  });
+
+  // Both requests arrive while the (slow) clone is still running.
+  const first = manager.open(REF);
+  const second = manager.open(REF);
+  await new Promise((resolve) => setImmediate(resolve)); // let the deferred openFn start
+  release(fakeSession(REF));
+  const [a, b] = await Promise.all([first, second]);
+  assert.equal(a, b, "one clone/fetch serves both requests");
+  assert.equal(opens, 1);
+});
+
+void test("a failed open is evicted, so the next open retries", async () => {
+  let opens = 0;
+  const manager = createSessionManager(() => {
+    opens += 1;
+    if (opens === 1) throw new Error("clone failed");
+    return fakeSession(REF);
+  });
+
+  await assert.rejects(manager.open(REF), /clone failed/);
+  assert.deepEqual(manager.openRefs(), [], "the failed record does not linger");
+  const entry = await manager.open(REF);
+  assert.equal(entry.session.repo, "o/r");
+  assert.equal(opens, 2);
+});
+
+/* ------------------------------------------------------------ recent merge */
+
+void test("mergeRecentPrs lists cwd open PRs first, then saved sessions, deduped", () => {
+  const merged = mergeRecentPrs(
+    [
+      { repo: "o/r", pr: 1, repoPath: "/x" }, // duplicate of an open PR
+      { repo: "other/repo", pr: 5 },
+    ],
+    "o/r",
+    [
+      { number: 1, title: "first", updatedAt: "2026-08-30" },
+      { number: 2, title: "second", updatedAt: "2026-08-29" },
+    ],
+  );
+  assert.deepEqual(merged, [
+    { owner: "o", repo: "r", number: 1, title: "first", updatedAt: "2026-08-30", source: "open" },
+    { owner: "o", repo: "r", number: 2, title: "second", updatedAt: "2026-08-29", source: "open" },
+    { owner: "other", repo: "repo", number: 5, source: "session" },
+  ]);
+});
+
+void test("mergeRecentPrs outside a repo is just the saved sessions", () => {
+  assert.deepEqual(mergeRecentPrs([{ repo: "o/r", pr: 7 }], null, []), [
+    { owner: "o", repo: "r", number: 7, source: "session" },
+  ]);
+});
+
+/* --------------------------------------------------------- pr route parsing */
+
+void test("parsePrPath extracts the ref and the scoped tail", () => {
+  assert.deepEqual(parsePrPath("/api/pr/o/r/7/session"), {
+    ref: { owner: "o", repo: "r", number: 7 },
+    tail: "session",
+  });
+  assert.deepEqual(parsePrPath("/api/pr/o/my-repo.js/7/reviewed/bulk")?.tail, "reviewed/bulk");
+  assert.deepEqual(
+    parsePrPath("/api/pr/Faux-Org/Demo/1/session")?.ref,
+    { owner: "faux-org", repo: "demo", number: 1 },
+    "case-variant URLs canonicalize to one ref",
+  );
+  assert.equal(parsePrPath("/api/pr/o/r/7"), null, "a ref without a tail is not a route");
+  assert.equal(parsePrPath("/api/pr/o/r/x/session"), null);
+  assert.equal(parsePrPath("/api/session"), null);
+  assert.equal(parsePrPath("/api/pr/../r/1/session"), null, "traversal segments are rejected");
+  assert.equal(parsePrPath("/api/pr/o/../1/session"), null);
+  assert.equal(parsePrPath("/api/pr/-x/-y/1/session"), null, "flag-looking segments are rejected");
+});

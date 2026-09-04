@@ -4,15 +4,21 @@ A code review UI for GitHub PRs that reviews **commit by commit**, with per-file
 reviewed state that survives later commits only when the file itself is untouched.
 
 ```
-purr 1358          # browser UI
+purr               # browser UI — no argument needed
+purr 1358          # browser UI, pre-opened on a PR
 purr tui 1358      # terminal UI
 purr status 1358   # what is reviewed at head
 purr sync 1358     # push it to GitHub's native Viewed checkboxes
 purr list          # open PRs, and saved review sessions
 ```
 
-Run it from inside a clone of the repo, with `gh` authenticated. `pr` is a number,
-URL, or `owner/repo#N`; omit it while on a PR branch.
+`pr` is a number, a URL, or `owner/repo#N` — the last two work from anywhere.
+With no argument, `purr` launches from anywhere too: on a PR branch inside a
+clone it pre-opens that PR; otherwise it opens on a landing page listing your
+saved sessions and the current repo's open PRs. Repos you have no local clone
+of are cloned bare into `$XDG_CACHE_HOME/purr/repos/` (default
+`~/.cache/purr/repos/`) automatically. The terminal commands (`tui`, `status`,
+`sync`, `list`) still run from inside a clone. `gh` must be authenticated.
 
 ## Running from a fresh clone
 

@@ -168,3 +168,33 @@ export interface SubmitResult {
   state?: string;
   ok?: boolean;
 }
+
+/** A fully-qualified PR reference, the scope key of every /api/pr route. */
+export interface PrRefPayload {
+  owner: string;
+  repo: string;
+  number: number;
+}
+
+/** One entry of GET /api/prs/recent: a saved session or an open PR of the cwd repo. */
+export interface RecentPr extends PrRefPayload {
+  title?: string;
+  updatedAt?: string;
+  source: "open" | "session";
+}
+
+/** The GET /api/prs/recent response. */
+export interface RecentPrsPayload {
+  prs: RecentPr[];
+}
+
+/** The GET /api/boot response: the PR the server pre-opened at launch, if any. */
+export interface BootPayload {
+  initialPr: PrRefPayload | null;
+}
+
+/** The POST /api/pr/open response: the canonical ref plus its session. */
+export interface OpenPrResult {
+  ref: PrRefPayload;
+  session: SessionPayload;
+}

@@ -7,10 +7,20 @@ import * as review from "./review.ts";
 import type { Session } from "./review.ts";
 import * as github from "./github.ts";
 import * as store from "./state.ts";
+import {
+  createSessionManager,
+  isValidRepoSegment,
+  mergeRecentPrs,
+  parsePrRef,
+  type PrRef,
+  type SessionEntry,
+} from "./sessions.ts";
 import type {
-  CommitView,
+  BootPayload,
   DraftInput,
+  OpenPrResult,
   PrInfo,
+  RecentPrsPayload,
   ReviewedResult,
   SessionPayload,
   Side,
@@ -244,22 +254,6 @@ const serveStatic = async (res: ServerResponse, pathname: string): Promise<void>
   }
 };
 
-interface CommitCache {
-  commits: (session: Session) => CommitView[];
-  invalidate: () => void;
-}
-
-/** Commit views are several git spawns each, so they are cached until refresh. */
-const makeCache = (): CommitCache => {
-  let commits: CommitView[] | null = null;
-  return {
-    commits: (session) => (commits ??= review.commitViews(session)),
-    invalidate: () => {
-      commits = null;
-    },
-  };
-};
-
 /** The subset of `Session.pr` the client reads. */
 const prInfo = (session: Session): PrInfo => ({
   number: session.pr.number,
@@ -276,100 +270,160 @@ const prInfo = (session: Session): PrInfo => ({
   deletions: session.pr.deletions,
 });
 
-const sessionPayload = (session: Session, cache: CommitCache): SessionPayload => ({
+const sessionPayload = ({ session, commitViews }: SessionEntry): SessionPayload => ({
   repo: session.repo,
   base: session.base,
   head: session.head,
   pr: prInfo(session),
-  commits: cache.commits(session),
+  commits: commitViews(),
   headFiles: review.headView(session),
   summary: review.summary(session),
   drafts: session.state.drafts,
   reviewBody: session.state.reviewBody,
 });
 
+/** `/api/pr/:owner/:repo/:number/<tail>` — the PR-scoped route shape. */
+const PR_PATH = /^\/api\/pr\/([\w.-]+)\/([\w.-]+)\/(\d+)\/(.+)$/;
+
+export interface PrPathMatch {
+  ref: PrRef;
+  tail: string;
+}
+
+export const parsePrPath = (pathname: string): PrPathMatch | null => {
+  const match = PR_PATH.exec(pathname);
+  if (!match?.[1] || !match[2] || !match[3] || !match[4]) return null;
+  // `..` and leading-`-` segments must never reach path joins or gh argv.
+  if (!isValidRepoSegment(match[1]) || !isValidRepoSegment(match[2])) return null;
+  return {
+    // GitHub names are case-insensitive; canonicalize so case-variant URLs
+    // hit the same session and the same state file.
+    ref: { owner: match[1].toLowerCase(), repo: match[2].toLowerCase(), number: Number(match[3]) },
+    tail: match[4],
+  };
+};
+
 export interface StartServerOptions {
-  target?: string;
+  /** The PR to pre-open at launch; omit to start sessionless. */
+  initial?: PrRef | null;
   port?: number;
   open?: boolean;
 }
 
 type RouteHandler = (url: URL, body: unknown) => unknown;
+type PrRouteHandler = (entry: SessionEntry, ref: PrRef, url: URL, body: unknown) => unknown;
+
+interface OpenBody {
+  ref: string;
+}
+
+const asOpenBody = (body: unknown): OpenBody => {
+  if (!isRecord(body)) throw new BadRequest("expected an object body");
+  return { ref: requireString(body.ref, "ref") };
+};
 
 export const startServer = async ({
-  target,
+  initial = null,
   port = 0,
   open = true,
 }: StartServerOptions): Promise<Server> => {
-  let session = review.openSession(target);
-  let cache = makeCache();
+  const sessions = createSessionManager();
+  // Pre-opening before listen keeps today's behavior: a broken PR ref fails
+  // the launch rather than a later request.
+  const initialEntry = initial ? await sessions.open(initial) : null;
 
-  const routes: Record<string, RouteHandler> = {
-    "GET /api/session": () => sessionPayload(session, cache),
+  const prRoutes: Record<string, PrRouteHandler> = {
+    "GET session": (entry) => sessionPayload(entry),
 
-    "GET /api/diff": (url) =>
+    "GET diff": ({ session }, ref, url) =>
       review.diffFor(session, {
         commit: url.searchParams.get("commit") || undefined,
         path: url.searchParams.get("path") || undefined,
         context: requireContext(url.searchParams.get("context")),
       }),
 
-    "GET /api/comments": () => ({
+    "GET comments": ({ session }) => ({
       review: github.reviewComments(session.repo, session.pr.number),
       issue: github.issueComments(session.repo, session.pr.number),
     }),
 
-    "POST /api/reviewed": (url, body): ReviewedResult => {
-      const result = review.setFileReviewed(session, asReviewedBody(body));
-      cache.invalidate();
-      return { ...result, summary: review.summary(session) };
+    "POST reviewed": (entry, ref, url, body): ReviewedResult => {
+      const result = review.setFileReviewed(entry.session, asReviewedBody(body));
+      sessions.invalidateViews(ref);
+      return { ...result, summary: review.summary(entry.session) };
     },
 
-    "POST /api/reviewed/bulk": (url, body) => {
+    "POST reviewed/bulk": (entry, ref, url, body) => {
       const { paths, commit, reviewed } = asReviewedBulkBody(body);
       for (const path of paths) {
-        review.setFileReviewed(session, { path, commit, reviewed });
+        review.setFileReviewed(entry.session, { path, commit, reviewed });
       }
-      cache.invalidate();
-      return { summary: review.summary(session) };
+      sessions.invalidateViews(ref);
+      return { summary: review.summary(entry.session) };
     },
 
-    "POST /api/drafts": (url, body) => {
+    "POST drafts": ({ session }, ref, url, body) => {
       const id = store.addDraft(session.state, asDraftInput(body));
       review.persist(session);
       return { id, drafts: session.state.drafts };
     },
 
-    "POST /api/drafts/delete": (url, body) => {
+    "POST drafts/delete": ({ session }, ref, url, body) => {
       store.removeDraft(session.state, asDraftDeleteBody(body).id);
       review.persist(session);
       return { drafts: session.state.drafts };
     },
 
-    "POST /api/review-body": (url, body) => {
+    "POST review-body": ({ session }, ref, url, body) => {
       session.state.reviewBody = asReviewBodyBody(body).body ?? "";
       review.persist(session);
       return { ok: true };
     },
 
-    "POST /api/reply": (url, body) => {
+    "POST reply": ({ session }, ref, url, body) => {
       const { commentId, body: replyBody } = asReplyBody(body);
       return github.replyToComment(session.repo, session.pr.number, commentId, replyBody);
     },
 
-    "POST /api/sync": () => review.syncViewed(session),
+    "POST sync": ({ session }) => review.syncViewed(session),
 
-    "POST /api/submit": (url, body) => {
+    "POST submit": ({ session }, ref, url, body) => {
       const response = review.submit(session, asSubmitBody(body));
       return isReviewResponse(response)
         ? { url: response.html_url, state: response.state }
         : { ok: true };
     },
 
-    "POST /api/refresh": () => {
-      session = review.openSession(target);
-      cache = makeCache();
-      return sessionPayload(session, cache);
+    "POST refresh": async (entry, ref) => {
+      sessions.invalidate(ref);
+      return sessionPayload(await sessions.open(ref));
+    },
+  };
+
+  const routes: Record<string, RouteHandler> = {
+    "GET /api/boot": (): BootPayload => ({ initialPr: initial }),
+
+    "GET /api/prs/recent": (): RecentPrsPayload => {
+      // gh's base-repo resolution (upstream over origin), so fork clones
+      // list the base repo's PRs — same scoping as `gh pr list` below.
+      const cwdRepo = github.currentRepoOrNull();
+      let openPrs: { number: number; title: string; updatedAt: string }[] = [];
+      if (cwdRepo) {
+        try {
+          openPrs = github.listPullRequests();
+        } catch {
+          // gh being unauthenticated or offline degrades recents to saved sessions.
+        }
+      }
+      return { prs: mergeRecentPrs(store.listSessions(), cwdRepo, openPrs) };
+    },
+
+    "POST /api/pr/open": async (url, body): Promise<OpenPrResult> => {
+      const { ref: text } = asOpenBody(body);
+      // Bare numbers scope to gh's resolved base repo (upstream in a fork).
+      const ref = parsePrRef(text, github.currentRepoOrNull());
+      if (!ref) throw new BadRequest(`cannot parse PR reference: ${text}`);
+      return { ref, session: sessionPayload(await sessions.open(ref)) };
     },
   };
 
@@ -378,11 +432,17 @@ export const startServer = async ({
       return sendJson(res, 403, { error: "cross-origin request rejected" });
     }
     const url = new URL(req.url ?? "/", "http://localhost");
-    const route = routes[`${req.method} ${url.pathname}`];
-    if (!route) return serveStatic(res, url.pathname);
     try {
       const body = req.method === "POST" ? await readBody(req) : null;
-      sendJson(res, 200, route(url, body) ?? { ok: true });
+      const route = routes[`${req.method} ${url.pathname}`];
+      if (route) return sendJson(res, 200, (await route(url, body)) ?? { ok: true });
+      const scoped = parsePrPath(url.pathname);
+      const prRoute = scoped && prRoutes[`${req.method} ${scoped.tail}`];
+      if (scoped && prRoute) {
+        const entry = await sessions.open(scoped.ref);
+        return sendJson(res, 200, (await prRoute(entry, scoped.ref, url, body)) ?? { ok: true });
+      }
+      return await serveStatic(res, url.pathname);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const detail =
@@ -398,7 +458,12 @@ export const startServer = async ({
     throw new Error("server.address() did not return an AddressInfo");
   }
   const address = `http://127.0.0.1:${serverAddress.port}`;
-  console.log(`purr — ${session.repo}#${session.pr.number}: ${session.pr.title}`);
+  if (initialEntry) {
+    const { session } = initialEntry;
+    console.log(`purr — ${session.repo}#${session.pr.number}: ${session.pr.title}`);
+  } else {
+    console.log("purr — no PR open; pick one in the UI");
+  }
   console.log(`  ${address}`);
   if (open) {
     const { spawn } = await import("node:child_process");

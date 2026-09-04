@@ -44,7 +44,16 @@ export interface RawDiffOptions {
   commit?: string;
   path?: string;
   context?: number;
+  dir?: string;
 }
+
+/**
+ * Every exported function takes an optional repo `dir` and runs `git -C dir`,
+ * so a session can point at any clone — the cwd, a saved path, or the bare
+ * auto-clone cache — without changing the process working directory.
+ */
+const inDir = (dir: string | undefined, args: string[]): string[] =>
+  dir ? ["-C", dir, ...args] : args;
 
 export const git = (...args: string[]): string =>
   execFileSync("git", args, { encoding: "utf8", maxBuffer: MAX_BUFFER }).trim();
@@ -56,33 +65,43 @@ export const gitOrNull = (...args: string[]): string | null => {
 
 export const insideRepo = (): boolean => gitOrNull("rev-parse", "--git-dir") !== null;
 
+/** The `owner/repo` a clone's `origin` points at, or null if unreadable. */
+export const remoteRepoOf = (dir: string): string | null => {
+  const url = gitOrNull(...inDir(dir, ["remote", "get-url", "origin"]))?.trim();
+  if (!url) return null;
+  const match = /github\.com[/:]([^/]+)\/([^/]+?)(?:\.git)?\/?$/.exec(url);
+  return match ? `${match[1]}/${match[2]}` : null;
+};
+
 /** Fetches the PR head and its base branch, returning the shas to diff between. */
-export const fetchPullRequest = ({
-  number,
-  baseRefName,
-  commits,
-}: PullRequestRef): PullRequestRange => {
-  git("fetch", "--quiet", "origin", `pull/${number}/head`);
-  const head = git("rev-parse", "FETCH_HEAD");
+export const fetchPullRequest = (
+  { number, baseRefName, commits }: PullRequestRef,
+  dir?: string,
+): PullRequestRange => {
+  git(...inDir(dir, ["fetch", "--quiet", "origin", `pull/${number}/head`]));
+  const head = git(...inDir(dir, ["rev-parse", "FETCH_HEAD"]));
   const [firstCommit] = commits;
   if (!firstCommit) throw new Error(`pull request #${number} has no commits`);
   const firstParent = `${firstCommit.oid}^`;
-  const baseFetched = gitOrNull("fetch", "--quiet", "origin", baseRefName) !== null;
-  const mergeBase = baseFetched ? gitOrNull("merge-base", "FETCH_HEAD", head) : null;
-  return { head, base: mergeBase?.trim() || git("rev-parse", firstParent) };
+  const baseFetched =
+    gitOrNull(...inDir(dir, ["fetch", "--quiet", "origin", baseRefName])) !== null;
+  const mergeBase = baseFetched
+    ? gitOrNull(...inDir(dir, ["merge-base", "FETCH_HEAD", head]))
+    : null;
+  return { head, base: mergeBase?.trim() || git(...inDir(dir, ["rev-parse", firstParent])) };
 };
 
-export const blobAt = (rev: string, path: string): string =>
-  gitOrNull("rev-parse", `${rev}:${path}`)?.trim() ?? ABSENT_BLOB;
+export const blobAt = (rev: string, path: string, dir?: string): string =>
+  gitOrNull(...inDir(dir, ["rev-parse", `${rev}:${path}`]))?.trim() ?? ABSENT_BLOB;
 
 /**
  * Blob shas for many paths at one revision. One `cat-file --batch-check` beats a
  * `rev-parse` per file — a 50-commit PR would otherwise spawn hundreds of gits.
  * Missing paths (deleted at this revision) come back as ABSENT_BLOB.
  */
-export const blobsAt = (rev: string, paths: string[]): BlobMap => {
+export const blobsAt = (rev: string, paths: string[], dir?: string): BlobMap => {
   if (paths.length === 0) return {};
-  const result = spawnSync("git", ["cat-file", "--batch-check=%(objectname)"], {
+  const result = spawnSync("git", inDir(dir, ["cat-file", "--batch-check=%(objectname)"]), {
     encoding: "utf8",
     input: `${paths.map((path) => `${rev}:${path}`).join("\n")}\n`,
     maxBuffer: MAX_BUFFER,
@@ -96,12 +115,9 @@ export const blobsAt = (rev: string, paths: string[]): BlobMap => {
   );
 };
 
-export const commitMeta = (sha: string): CommitMeta => {
+export const commitMeta = (sha: string, dir?: string): CommitMeta => {
   const [oid, short, author, date, subject] = git(
-    "show",
-    "--no-patch",
-    "--format=%H%n%h%n%an%n%aI%n%s",
-    sha,
+    ...inDir(dir, ["show", "--no-patch", "--format=%H%n%h%n%an%n%aI%n%s", sha]),
   ).split("\n");
   if (oid === undefined || short === undefined || author === undefined || date === undefined) {
     throw new Error(`malformed git show output for ${sha}`);
@@ -142,26 +158,26 @@ const parseNameStatus = (raw: string): FileChange[] => {
 };
 
 /** Files touched by a single commit, with rename tracking. */
-export const filesInCommit = (sha: string): FileChange[] =>
-  parseNameStatus(git("show", "--format=", "--name-status", "-z", "-M", sha));
+export const filesInCommit = (sha: string, dir?: string): FileChange[] =>
+  parseNameStatus(git(...inDir(dir, ["show", "--format=", "--name-status", "-z", "-M", sha])));
 
 /** Files in the cumulative base..head range. */
-export const filesInRange = (base: string, head: string): FileChange[] =>
-  parseNameStatus(git("diff", "--name-status", "-z", "-M", base, head));
+export const filesInRange = (base: string, head: string, dir?: string): FileChange[] =>
+  parseNameStatus(git(...inDir(dir, ["diff", "--name-status", "-z", "-M", base, head])));
 
 /**
  * Raw unified diff text. `commit` diffs a single commit against its parent;
  * omit it for the cumulative range.
  */
-export const rawDiff = ({ base, head, commit, path, context = 3 }: RawDiffOptions): string => {
+export const rawDiff = ({ base, head, commit, path, context = 3, dir }: RawDiffOptions): string => {
   const range = commit ? [`${commit}^`, commit] : [base, head];
   const args = ["diff", `--unified=${context}`, "-M", "--no-color", ...range];
   if (path) args.push("--", path);
-  return gitOrNull(...args) ?? "";
+  return gitOrNull(...inDir(dir, args)) ?? "";
 };
 
-export const fileContentAt = (rev: string, path: string): string =>
-  gitOrNull("show", `${rev}:${path}`) ?? "";
+export const fileContentAt = (rev: string, path: string, dir?: string): string =>
+  gitOrNull(...inDir(dir, ["show", `${rev}:${path}`])) ?? "";
 
 const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
 

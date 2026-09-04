@@ -7,6 +7,7 @@ import type {
   CommentsPayload,
   DraftsResult,
   FileView,
+  PrRefPayload,
   ReviewedResult,
   SessionPayload,
   Side,
@@ -18,18 +19,30 @@ import type {
 import { api, post } from "./api.ts";
 import { nextContext } from "./lib/diff.ts";
 import { filesInScope, visibleFiles } from "./lib/files.ts";
-import { commentsKey, fetchComments, sessionKey } from "./queries.ts";
+import { commentsKey, fetchComments, prPath, sessionKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import { setView, toast, useUi } from "./store.ts";
 
-const getSession = (): SessionPayload | undefined => queryClient.getQueryData(sessionKey);
+/** Every action here mutates the PR the store points at; none run without one. */
+const activePr = (): PrRefPayload => {
+  const pr = useUi.getState().pr;
+  if (!pr) throw new Error("no PR open");
+  return pr;
+};
+
+const prUrl = (tail: string): string => `${prPath(activePr())}${tail}`;
+
+const getSession = (): SessionPayload | undefined => {
+  const pr = useUi.getState().pr;
+  return pr ? queryClient.getQueryData(sessionKey(pr)) : undefined;
+};
 
 const setSession = (session: SessionPayload): void => {
-  queryClient.setQueryData(sessionKey, session);
+  queryClient.setQueryData(sessionKey(activePr()), session);
 };
 
 const setComments = (comments: CommentsPayload): void => {
-  queryClient.setQueryData(commentsKey, comments);
+  queryClient.setQueryData(commentsKey(activePr()), comments);
 };
 
 const scopeFiles = (): FileView[] => {
@@ -51,6 +64,21 @@ const currentCommit = (): string | undefined => {
 };
 
 /* ------------------------------------------------------------- selection */
+
+/** Navigates into a PR: the top-level route change, resetting per-PR UI state. */
+export const openPr = (ref: PrRefPayload): void => {
+  useUi.setState({
+    pr: ref,
+    scope: "head",
+    path: null,
+    filter: "",
+    focusLine: null,
+    composer: null,
+    replyTo: null,
+    drawerOpen: false,
+    booted: false,
+  });
+};
 
 export const selectFile = (path: string | null): void => {
   useUi.setState({ path, focusLine: null, composer: null });
@@ -90,7 +118,7 @@ export const setReviewed = async (
   { advance = false }: { advance?: boolean } = {},
 ): Promise<void> => {
   const before = currentVisible().map((file) => file.path);
-  const result = await post<ReviewedResult>("/api/reviewed", {
+  const result = await post<ReviewedResult>(prUrl("/reviewed"), {
     path,
     commit: currentCommit(),
     reviewed,
@@ -124,8 +152,8 @@ export const toggleReviewed = (): void => {
 
 export const markAllInScope = async (): Promise<void> => {
   const paths = scopeFiles().map((file) => file.path);
-  await post("/api/reviewed/bulk", { paths, commit: currentCommit(), reviewed: true });
-  setSession(await api<SessionPayload>("/api/session"));
+  await post(prUrl("/reviewed/bulk"), { paths, commit: currentCommit(), reviewed: true });
+  setSession(await api<SessionPayload>(prUrl("/session")));
   toast(`Marked ${paths.length} file(s) reviewed`);
 };
 
@@ -140,7 +168,7 @@ export const addDraft = async ({
   line: number;
   body: string;
 }): Promise<void> => {
-  const { drafts } = await post<DraftsResult>("/api/drafts", {
+  const { drafts } = await post<DraftsResult>(prUrl("/drafts"), {
     path: useUi.getState().path,
     side,
     line,
@@ -152,15 +180,15 @@ export const addDraft = async ({
 };
 
 export const deleteDraft = async (id: string): Promise<void> => {
-  const { drafts } = await post<DraftsResult>("/api/drafts/delete", { id });
+  const { drafts } = await post<DraftsResult>(prUrl("/drafts/delete"), { id });
   const session = getSession();
   if (session) setSession({ ...session, drafts });
 };
 
 export const reply = async (commentId: number, body: string): Promise<void> => {
   // Replies post immediately; GitHub has no draft state for them.
-  await post("/api/reply", { commentId, body });
-  setComments(await fetchComments());
+  await post(prUrl("/reply"), { commentId, body });
+  setComments(await fetchComments(activePr()));
   useUi.setState({ replyTo: null });
   toast("Reply posted");
 };
@@ -169,18 +197,18 @@ export const reply = async (commentId: number, body: string): Promise<void> => {
 
 export const syncViewed = async (): Promise<void> => {
   toast("Syncing…");
-  const result = await post<SyncViewedResult>("/api/sync");
+  const result = await post<SyncViewedResult>(prUrl("/sync"));
   toast(`Synced ${result.pushed} change(s) of ${result.total} files`);
 };
 
 export const refresh = async (): Promise<void> => {
   toast("Refreshing…");
-  setSession(await post<SessionPayload>("/api/refresh"));
+  setSession(await post<SessionPayload>(prUrl("/refresh")));
   // A comments failure keeps the previously loaded comments and is reported,
   // never silently swapped for an empty list.
   let commentsError: Error | null = null;
   try {
-    setComments(await fetchComments());
+    setComments(await fetchComments(activePr()));
   } catch (error) {
     commentsError = error instanceof Error ? error : new Error(String(error));
   }
@@ -193,18 +221,18 @@ export const refresh = async (): Promise<void> => {
 };
 
 export const setReviewBody = async (body: string): Promise<void> => {
-  await post("/api/review-body", { body });
+  await post(prUrl("/review-body"), { body });
   const session = getSession();
   if (session) setSession({ ...session, reviewBody: body });
 };
 
 export const submitReview = async (event: SubmitEvent, body: string): Promise<void> => {
   try {
-    const result = await post<SubmitResult>("/api/submit", { event, body });
+    const result = await post<SubmitResult>(prUrl("/submit"), { event, body });
     toast(`Review submitted (${result.state?.toLowerCase() ?? "ok"})`);
     useUi.setState({ drawerOpen: false });
-    setSession(await api<SessionPayload>("/api/session"));
-    setComments(await fetchComments());
+    setSession(await api<SessionPayload>(prUrl("/session")));
+    setComments(await fetchComments(activePr()));
   } catch (error) {
     toast(`Submit failed: ${error instanceof Error ? error.message : String(error)}`);
   }

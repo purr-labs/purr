@@ -159,6 +159,25 @@ void test("sessions round-trip through the resolved state dir", (t) => {
   assert.equal(isApproved(load("owner/repo", 42), "src/a.ts", "blob-v1"), true);
 });
 
+void test("case-variant repo names map to one state file", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "purr-state-"));
+  withEnv(t, { PURR_STATE_DIR: dir });
+
+  const state: ReviewState = { approved: {}, drafts: [], reviewBody: "", collapsed: [] };
+  approve(state, "src/a.ts", "blob-v1");
+  save("Faux-Org/Demo", 1, state);
+
+  assert.equal(
+    isApproved(load("faux-org/demo", 1), "src/a.ts", "blob-v1"),
+    true,
+    "GitHub names are case-insensitive, so both spellings read the same history",
+  );
+  assert.deepEqual(listSessions(), [{ repo: "faux-org/demo", pr: 1 }]);
+
+  save("faux-org/demo", 1, load("faux-org/demo", 1));
+  assert.equal(listSessions().length, 1, "re-saving under other case adds no second file");
+});
+
 /* ------------------------------------------- the spec, against a real repo */
 
 const shell = (cwd: string, command: string): string =>

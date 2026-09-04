@@ -1,10 +1,11 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 
 import {
   cycleContext,
   markAllInScope,
   moveCommit,
   moveFile,
+  openPr,
   syncViewed,
   toggleReviewed,
   toggleView,
@@ -16,14 +17,41 @@ import { Drawer } from "./components/Drawer.tsx";
 import { FilePane } from "./components/FilePane.tsx";
 import { Header } from "./components/Header.tsx";
 import { Help } from "./components/Help.tsx";
+import { Landing } from "./components/Landing.tsx";
 import { Toast } from "./components/Toast.tsx";
 import { buildHash, parseHash } from "./lib/hash.ts";
 import { filesInScope, visibleFiles } from "./lib/files.ts";
-import { useComments, useSession } from "./queries.ts";
+import { useBoot as useBootQuery, useComments, useSession } from "./queries.ts";
 import { isSide, toast, useUi } from "./store.ts";
 
+/**
+ * Resolves the top-level route when the URL carries no `pr`: asks the server
+ * which PR it pre-opened at launch (the no-arg fast path). Applied once, so
+ * navigating back to the landing later never re-opens it. Returns true once
+ * the route is settled (a PR is open, or the landing should show).
+ */
+const usePrRoute = (): boolean => {
+  const pr = useUi((state) => state.pr);
+  const applied = useRef(false);
+  const boot = useBootQuery(pr === null && !applied.current);
+  const initialPr = boot.data?.initialPr ?? null;
+  useEffect(() => {
+    if (pr !== null || applied.current || boot.data === undefined) return;
+    applied.current = true;
+    if (initialPr) openPr(initialPr);
+  }, [pr, boot.data, initialPr]);
+  // Settled once a PR is open, the boot answer is in (and applied, when it
+  // named a PR — so the landing never flashes before the fast path opens it),
+  // or the boot call failed and the landing is all there is to show.
+  return (
+    pr !== null ||
+    boot.isError ||
+    (boot.data !== undefined && (applied.current || initialPr === null))
+  );
+};
+
 /** Picks the file to open once the session has loaded, honoring the URL hash. */
-const useBoot = (): void => {
+const useFileBoot = (): void => {
   const session = useSession().data;
   const comments = useComments().data;
   const booted = useUi((state) => state.booted);
@@ -42,16 +70,18 @@ const useBoot = (): void => {
 };
 
 /** Keeps the location hash in step, so a view can be bookmarked or shared. */
-const useHashSync = (): void => {
+const useHashSync = (settled: boolean): void => {
+  const pr = useUi((state) => state.pr);
   const booted = useUi((state) => state.booted);
   const path = useUi((state) => state.path);
   const scope = useUi((state) => state.scope);
   const view = useUi((state) => state.view);
   useEffect(() => {
-    if (!booted) return;
-    const hash = buildHash(path, scope, view);
+    // Within a PR, wait for the initial file pick so the hash isn't clobbered.
+    if (!settled || (pr !== null && !booted)) return;
+    const hash = buildHash(pr, pr ? path : null, pr ? scope : "head", view);
     if (hash !== location.hash.slice(1)) history.replaceState(null, "", hash ? `#${hash}` : " ");
-  }, [booted, path, scope, view]);
+  }, [settled, pr, booted, path, scope, view]);
 };
 
 const useKeyboard = (): void => {
@@ -104,9 +134,12 @@ const useKeyboard = (): void => {
 };
 
 export const App = (): ReactNode => {
-  useBoot();
-  useHashSync();
+  const pr = useUi((state) => state.pr);
+  const settled = usePrRoute();
+  useFileBoot();
+  useHashSync(settled);
   useKeyboard();
+  if (pr === null) return settled ? <Landing /> : null;
   return (
     <>
       <Header />
