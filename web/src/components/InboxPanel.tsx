@@ -302,7 +302,11 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
     [thread.path],
   );
   const placements = useThreadPlacements(file ?? bareFile, "head");
-  const placement = placements.pending ? undefined : (placements.byId.get(thread.id) ?? null);
+  // Gated per THREAD: a slow map for some other thread of this file must not
+  // hold this excerpt back.
+  const placement = placements.pending.includes(thread.id)
+    ? undefined
+    : (placements.byId.get(thread.id) ?? null);
   const anchor = threadAnchor(file, thread, placement);
   return (
     <SuggestionAnchorProvider value={anchor}>

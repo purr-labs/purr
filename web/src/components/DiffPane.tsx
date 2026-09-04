@@ -27,7 +27,7 @@ import type {
 } from "@purr/api-types";
 
 import {
-  addComment,
+  addCommentAt,
   addConversationComment,
   addFileComment,
   createLabel,
@@ -90,16 +90,12 @@ import {
 import { inSelection, selectionAnchor } from "../lib/lineSelection.ts";
 import { REACTION_CONTENTS, REACTION_EMOJI } from "../lib/reactions.ts";
 import { hasSuggestion, rangeText } from "../lib/suggestions.ts";
-import {
-  fileThreadsFor,
-  isLocalThread,
-  threadLocationLine,
-  threadLocationStart,
-} from "../lib/threads.ts";
+import { isLocalThread, threadLocationLine, threadLocationStart } from "../lib/threads.ts";
 import {
   diffSides,
   lineMapRequests,
   NO_PLACEMENTS,
+  pathAtScope,
   placeThreads,
   presentRows,
   threadsAt,
@@ -935,6 +931,11 @@ const ComposerRow = ({
   // An in-flight image upload blocks submission too: the body still holds the
   // upload's `![Uploading …]()` placeholder until it settles.
   const busy = posting || attach.uploading;
+  // The diff this composer sits in: its rows are numbered in the SCOPE's
+  // blobs, and `addCommentAt` translates the target to the PR head's before
+  // posting (GitHub anchors every comment at head) — or refuses when the
+  // clicked line is not part of the PR's current diff.
+  const diffFile = useContext(DiffFileContext);
   const save = async (chosen: CommentMode): Promise<void> => {
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) {
@@ -947,13 +948,7 @@ const ComposerRow = ({
     if (anchorKey !== null && isInflight(anchorKey)) return;
     setMode(chosen);
     try {
-      await addComment({
-        side: target.side,
-        line: target.line,
-        ...(target.startLine === undefined ? {} : { startLine: target.startLine }),
-        body,
-        mode: chosen,
-      });
+      await addCommentAt(diffFile, target, body, chosen);
     } finally {
       setMode(null);
     }
@@ -1154,7 +1149,19 @@ const FileComposer = ({ path }: { path: string }): ReactNode => {
  */
 export const FileThreadsBlock = ({ path }: { path: string }): ReactNode => {
   const review = useReview().data;
-  const threads = useMemo(() => fileThreadsFor(review?.threads ?? [], path), [review, path]);
+  const session = useSession().data;
+  const scope = useUi((state) => state.scope);
+  // Same scope-aware path match as `useThreadPlacements`: a file-level thread
+  // on a later-renamed file belongs to the old-named section of an earlier scope.
+  const threads = useMemo(
+    () =>
+      (review?.threads ?? []).filter(
+        (thread) =>
+          thread.subjectType === "FILE" &&
+          (session ? pathAtScope(session, scope, thread.path) : thread.path) === path,
+      ),
+    [review, path, session, scope],
+  );
   const composerOpen = useUi((state) => state.fileComposerPath === path);
   if (threads.length === 0 && !composerOpen) return null;
   return (
@@ -1183,12 +1190,18 @@ export const useThreadPlacements = (
   const session = useSession().data;
   const path = file.displayPath ?? "";
   const present = useMemo(() => presentRows(file.hunks ?? []), [file.hunks]);
+  // Matched by the thread's path AS OF THIS SCOPE: GitHub names a thread by
+  // its HEAD path, and a file renamed in a later commit is on screen under
+  // its old name in an earlier scope (see `pathAtScope`) — matching the
+  // display path alone made such threads vanish there.
   const threads = useMemo(
     () =>
       (review?.threads ?? []).filter(
-        (thread) => thread.path === path && thread.subjectType === "LINE",
+        (thread) =>
+          thread.subjectType === "LINE" &&
+          (session ? pathAtScope(session, scope, thread.path) : thread.path) === path,
       ),
-    [review, path],
+    [review, path, session, scope],
   );
   const sides = useMemo(
     () => (session ? diffSides(session, scope, file) : null),
@@ -1239,18 +1252,33 @@ const PlacementsProvider = ({
  * block above the hunks, each card labelled with its head/original line —
  * never drawn on a same-numbered row whose content isn't the commented one.
  */
+const plural = (n: number): string => (n === 1 ? "" : "s");
+
 const UnplacedThreadsBlock = ({ placements }: { placements: ThreadPlacements }): ReactNode => {
   const count = placements.unplaced.length;
-  if (count === 0) return null;
+  const pending = placements.pending.length;
+  const failed = placements.failed.length;
+  if (count === 0 && pending === 0) return null;
+
   return (
     <details className="unplaced-threads">
       <summary>
-        {count} comment thread{count === 1 ? "" : "s"} on lines not in this view
+        {count > 0 && `${count} comment thread${plural(count)} on lines not in this view`}
+        {count > 0 && pending > 0 && " · "}
+        {pending > 0 && (
+          // A thread whose line map is still loading is in neither the rows
+          // nor this list yet — say so rather than let it look absent.
+          <span className="unplaced-threads-pending" aria-live="polite">
+            {pending} thread{plural(pending)} still locating…
+          </span>
+        )}
       </summary>
       <p className="unplaced-threads-note">
         The commented lines are not rows of this diff — outdated, changed by a later commit, or
         hidden by the context or whitespace setting. Line numbers here are GitHub's (head, or the
         original commit for outdated threads); nothing is placed on a guessed row.
+        {failed > 0 &&
+          ` ${failed} of these could not be located because the line map request failed — refresh to retry.`}
       </p>
       {placements.unplaced.map((thread) => (
         <ThreadCard key={thread.id} thread={thread} />

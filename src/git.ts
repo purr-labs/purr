@@ -334,6 +334,18 @@ export const parseHunkRanges = (text: string): LineMapHunk[] => {
 };
 
 /**
+ * The map two DIFFERENT blobs' `-U0` diff text yields. Fails CLOSED: git
+ * printing no hunks for blobs that differ means it did not diff them as text
+ * (an external diff driver's output, a "Binary files differ" line, …) — that
+ * is `absent`, never the identity map an empty hunk list would otherwise read
+ * as. Pure; exported for direct unit-testing.
+ */
+export const lineMapFromDiff = (text: string): LineMapPayload => {
+  const hunks = parseHunkRanges(text);
+  return hunks.length === 0 ? { status: "absent", hunks: [] } : { status: "mapped", hunks };
+};
+
+/**
  * How the lines of `fromRev:fromPath` correspond to those of `toRev:toPath`:
  * identical blobs (`same`), a side with no such file (`absent`), or the
  * `-U0` changed regions between the two blobs (`mapped`). Diffing the two
@@ -341,6 +353,15 @@ export const parseHunkRanges = (text: string): LineMapHunk[] => {
  * and rename-proof: a renamed file's two paths are just two blob lookups.
  * Unchanged lines are, by construction, byte-identical on both sides, which
  * is what makes a mapped line safe to hang a review thread on.
+ *
+ * The diff must be git's own line diff of the raw bytes, so every knob that
+ * could substitute something else is pinned off: `--no-ext-diff` (a
+ * `diff.external` in the user's gitconfig would print its own format, or
+ * nothing), `--no-textconv` (a textconv driver would number the CONVERTED
+ * text), and `--text` (a blob with a NUL byte is "binary" to git and prints
+ * no hunks, while the path-level diff the pane shows may honour a `diff`
+ * attribute and have real ones). `lineMapFromDiff` then fails closed on any
+ * remaining "no hunks" output rather than mapping every line to itself.
  */
 export const lineMap = (
   fromRev: string,
@@ -353,8 +374,20 @@ export const lineMap = (
   const toBlob = blobAt(toRev, toPath, dir);
   if (fromBlob === ABSENT_BLOB || toBlob === ABSENT_BLOB) return { status: "absent", hunks: [] };
   if (fromBlob === toBlob) return { status: "same", hunks: [] };
-  const text = gitOrNull(...inDir(dir, ["diff", "-U0", "--no-color", fromBlob, toBlob])) ?? "";
-  return { status: "mapped", hunks: parseHunkRanges(text) };
+  const text =
+    gitOrNull(
+      ...inDir(dir, [
+        "diff",
+        "-U0",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--text",
+        fromBlob,
+        toBlob,
+      ]),
+    ) ?? "";
+  return lineMapFromDiff(text);
 };
 
 export const fileContentAt = (rev: string, path: string, dir?: string): string =>

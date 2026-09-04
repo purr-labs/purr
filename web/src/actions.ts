@@ -6,6 +6,7 @@
 import type {
   AttachmentPayload,
   CommentMode,
+  DiffFile,
   FileView,
   LabelPayload,
   LabelsPayload,
@@ -56,7 +57,9 @@ import {
   runExclusive,
   submitKey,
 } from "./lib/inflight.ts";
+import { mapLine } from "./lib/lineMap.ts";
 import { threadAnchorLine } from "./lib/threads.ts";
+import { headPathOf, type BlobRef } from "./lib/threadPlacement.ts";
 import { toggleReactionInPayload, viewerHasReaction } from "./lib/reactions.ts";
 import { isSearchResultOpenable } from "./lib/search.ts";
 import {
@@ -66,14 +69,17 @@ import {
   parseRangeScope,
   parseSinceScope,
   rangeViewOf,
+  scopeRevs,
   sinceScopeOf,
   type SessionWithRanges,
 } from "./lib/scope.ts";
 import { ancestorDirKeys, buildTree, visibleFilesInTree } from "./lib/tree.ts";
 import {
   checksKey,
+  fetchLineMap,
   fetchReview,
   labelsKey,
+  lineMapKey,
   prPath,
   reviewKey,
   sessionKey,
@@ -827,6 +833,144 @@ export const addComment = (args: {
   return runExclusive(commentKey(pr, path ?? "", args.side, args.line), () =>
     addCommentTo(pr, path, args),
   );
+};
+
+/** A composer target translated to the PR head's coordinates — what GitHub anchors a comment at. */
+export interface HeadAnchor {
+  /** The file's HEAD path (a scope before a later rename shows it under its old name). */
+  path: string;
+  line: number;
+  startLine?: number;
+}
+
+/** The blob a composer row's line is numbered in, on the scope's diff. */
+const composerBlob = (
+  session: SessionPayload,
+  scope: string,
+  file: Pick<DiffFile, "path" | "oldPath">,
+  side: Side,
+): BlobRef | null => {
+  const revs = scopeRevs(session, scope);
+  if (side === "RIGHT") return file.path === null ? null : { rev: revs.head, path: file.path };
+  return file.oldPath === null ? null : { rev: revs.base, path: file.oldPath };
+};
+
+/**
+ * Where a row clicked in the ACTIVE scope's diff sits in the PR HEAD's diff
+ * — GitHub records every review comment against head (`commit_id` is the
+ * head oid; RIGHT lines are head-file lines, LEFT lines base-file lines), so
+ * a comment drafted on a commit scope's row must be posted at the row's HEAD
+ * number, not its scope-local one, or GitHub (and purr's own placement) will
+ * show it on a different line than the one clicked. Same blob-to-blob line
+ * map the placement rule reads (lib/threadPlacement.ts), in the other
+ * direction: scope blob → head blob for RIGHT, scope pre-image → base blob
+ * for LEFT. Null when the line (or any row of a range, or an insertion
+ * splitting the range) does not survive to head: the honest answer is "this
+ * line is not part of the PR's current diff", not a wrong anchor.
+ */
+export const resolveHeadAnchor = (
+  pr: PrRefPayload,
+  session: SessionPayload | undefined,
+  scope: string,
+  file: Pick<DiffFile, "path" | "oldPath" | "displayPath">,
+  target: { side: Side; line: number; startLine?: number },
+): HeadAnchor | null | Promise<HeadAnchor | null> => {
+  const scopePath = file.displayPath ?? "";
+  const asIs: HeadAnchor = {
+    path: scopePath,
+    line: target.line,
+    ...(target.startLine === undefined ? {} : { startLine: target.startLine }),
+  };
+  // Synchronous whenever no map is needed: the head scope's rows ARE head
+  // lines, so the POST can fire within the click's own tick (the composer's
+  // in-flight guard is keyed on the click, and the request must be observable
+  // right after it). Only a real translation returns a promise.
+  if (!session || scope === "head") return asIs;
+  const headPath = headPathOf(session, scope, scopePath);
+  const from = composerBlob(session, scope, file, target.side);
+  if (!from) return null;
+  const to: BlobRef =
+    target.side === "RIGHT"
+      ? { rev: session.head, path: headPath }
+      : {
+          rev: session.base,
+          path: session.headFiles.find((entry) => entry.path === headPath)?.oldPath ?? headPath,
+        };
+  const finish = (map: (n: number) => number | null): HeadAnchor | null => {
+    const line = map(target.line);
+    if (line === null) return null;
+    if (target.startLine === undefined) return { path: headPath, line };
+    const start = map(target.startLine);
+    // Every row of the range must survive, with nothing inserted between
+    // them at head: mapped rows are monotonic, so a preserved span is
+    // exactly as long as the source one.
+    if (start === null || line - start !== target.line - target.startLine) return null;
+    for (let n = target.startLine + 1; n < target.line; n++) if (map(n) === null) return null;
+    return { path: headPath, line, startLine: start };
+  };
+  if (from.rev === to.rev && from.path === to.path) return finish((n) => n);
+  return queryClient
+    .fetchQuery({
+      queryKey: lineMapKey(pr, from, to),
+      queryFn: () => fetchLineMap(pr, from, to),
+      staleTime: Infinity,
+    })
+    .then((map) =>
+      finish(
+        map.status === "absent"
+          ? () => null
+          : map.status === "same"
+            ? (n) => n
+            : (n) => mapLine(map.hunks, n),
+      ),
+    );
+};
+
+/** The refusal shown when a scope-local row has no line in the PR's current diff. */
+export const NOT_AT_HEAD_TOAST =
+  "This line isn't in the PR's current diff — comment on it from All changes";
+
+/**
+ * The diff composer's post: translates `target` (a row of `file` in the
+ * ACTIVE scope) to its head anchor (see `resolveHeadAnchor`) and posts there
+ * under the file's HEAD path — or refuses with `NOT_AT_HEAD_TOAST` when the
+ * line is not part of the PR's current diff, leaving the draft in place.
+ * Single-flight on the same key `ComposerRow` reads (the active panel's path
+ * and the scope-local anchor), so the translation's await is covered too.
+ */
+export const addCommentAt = (
+  file: Pick<DiffFile, "path" | "oldPath" | "displayPath"> | null,
+  target: { side: Side; line: number; startLine?: number },
+  body: string,
+  mode: CommentMode = "review",
+): Promise<void> => {
+  const pr = activePr();
+  const { path, scope } = useUi.getState();
+  return runExclusive(commentKey(pr, path ?? "", target.side, target.line), () => {
+    const session = queryClient.getQueryData<SessionPayload>(sessionKey(pr));
+    const resolved = resolveHeadAnchor(
+      pr,
+      session,
+      scope,
+      file ?? { path, oldPath: path, displayPath: path },
+      target,
+    );
+    const postAt = (anchor: HeadAnchor | null): Promise<void> => {
+      if (!anchor) {
+        toast(NOT_AT_HEAD_TOAST);
+        return Promise.resolve();
+      }
+      return addCommentTo(pr, anchor.path, {
+        side: target.side,
+        line: anchor.line,
+        ...(anchor.startLine === undefined ? {} : { startLine: anchor.startLine }),
+        body,
+        mode,
+      });
+    };
+    // No translation (the head scope) posts synchronously — see `resolveHeadAnchor`.
+    return resolved instanceof Promise ? resolved.then(postAt) : postAt(resolved);
+  });
 };
 
 const addFileCommentTo = async (

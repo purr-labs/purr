@@ -23,6 +23,11 @@
 // around them changed, so they render only where their original blob is the
 // one on screen (their original commit's own scope, typically), and the
 // inbox shows GitHub's own `diffHunk` for them otherwise.
+//
+// Paths: GitHub names a thread by the file's HEAD path. In a scope before a
+// later rename the same file is on screen under its OLD name, so threads are
+// matched to a diff by `pathAtScope` (the head path walked back through the
+// renames of the commits after the scope), never by the display path alone.
 
 import type {
   DiffFile,
@@ -52,10 +57,25 @@ export interface AnchorSource extends BlobRef {
   exactOnly: boolean;
 }
 
+/**
+ * A PR commit as the placement rule sees it: its oid and, when the session
+ * carries them, the files it touched — `path` after the commit, `oldPath`
+ * before it (equal unless renamed), and the blob the commit left at `path`.
+ * `SessionPayload.commits` (CommitView[]) satisfies this; a bare `{ oid }`
+ * list does too, and simply answers "unknown" to every blob/rename question.
+ */
+export interface AnchorCommit {
+  oid: string;
+  files?: readonly { path: string; oldPath: string; blob: string }[];
+}
+
 /** The session facts the anchor rule needs. */
 export type AnchorSession = Pick<SessionPayload, "base" | "head" | "headFiles"> & {
-  commits: readonly { oid: string }[];
+  commits: readonly AnchorCommit[];
 };
+
+const commitIndex = (session: AnchorSession, oid: string): number =>
+  session.commits.findIndex((commit) => commit.oid === oid);
 
 /**
  * Whether `rev` is one the server will map lines for (`requireKnownRev`): the
@@ -65,7 +85,73 @@ export type AnchorSession = Pick<SessionPayload, "base" | "head" | "headFiles"> 
  * than a request that 400s.
  */
 const isKnownRev = (session: AnchorSession, rev: string): boolean =>
-  rev === session.head || rev === session.base || session.commits.some((c) => c.oid === rev);
+  rev === session.head || rev === session.base || commitIndex(session, rev) !== -1;
+
+/**
+ * The blob of `path` at `rev`, when the session already knows it: head's
+ * from `headFiles`; a PR commit's (or a commit's parent's, the `<oid>^`
+ * form) from the last commit up to it that touched `path`. Undefined when
+ * the answer is not in hand — the file was untouched since the base (its
+ * blob there is not in the payload), or the rev is not a PR commit — so the
+ * caller asks the server instead. Never guesses.
+ */
+export const knownBlob = (
+  session: AnchorSession,
+  rev: string,
+  path: string,
+): string | undefined => {
+  if (rev === session.head) return session.headFiles.find((file) => file.path === path)?.blob;
+  const parent = rev.endsWith("^");
+  const index = commitIndex(session, parent ? rev.slice(0, -1) : rev);
+  if (index === -1) return undefined;
+  for (let i = parent ? index - 1 : index; i >= 0; i--) {
+    const files = session.commits[i]!.files;
+    if (!files) return undefined;
+    const touched = files.find((file) => file.path === path);
+    if (touched) return touched.blob;
+    // Renamed away from `path` here: `path` does not exist at this rev or
+    // later, but its blob is not a question with a useful answer — stop.
+    if (files.some((file) => file.oldPath === path && file.path !== path)) return undefined;
+  }
+  return undefined;
+};
+
+/**
+ * The path a HEAD file had at `scope`'s head-side rev: the head path, walked
+ * back through the renames of every commit AFTER that rev (in PR order). The
+ * head path itself for the head and since scopes, and for a rev the session
+ * does not know.
+ */
+export const pathAtScope = (session: AnchorSession, scope: string, headPath: string): string => {
+  const { head } = scopeRevs(session, scope);
+  if (head === session.head) return headPath;
+  const index = commitIndex(session, head);
+  if (index === -1) return headPath;
+  let path = headPath;
+  for (let i = session.commits.length - 1; i > index; i--) {
+    const renamed = session.commits[i]!.files?.find(
+      (file) => file.path === path && file.oldPath !== file.path,
+    );
+    if (renamed) path = renamed.oldPath;
+  }
+  return path;
+};
+
+/** The inverse of `pathAtScope`: a scope-local path's name at HEAD, through the renames after the scope. */
+export const headPathOf = (session: AnchorSession, scope: string, scopePath: string): string => {
+  const { head } = scopeRevs(session, scope);
+  if (head === session.head) return scopePath;
+  const index = commitIndex(session, head);
+  if (index === -1) return scopePath;
+  let path = scopePath;
+  for (let i = index + 1; i < session.commits.length; i++) {
+    const renamed = session.commits[i]!.files?.find(
+      (file) => file.oldPath === path && file.path !== file.oldPath,
+    );
+    if (renamed) path = renamed.path;
+  }
+  return path;
+};
 
 /**
  * The start of a real range on the SAME side as the anchor, else null. GitHub
@@ -86,7 +172,8 @@ const sameSideStart = (
 /**
  * A thread's anchor, or null when it has none a diff could host: a FILE
  * thread, an outdated LEFT thread (its base-at-the-time blob is not
- * knowable), or an outdated thread with no original commit (a synthetic one).
+ * knowable), an outdated thread with no original commit (a synthetic one),
+ * or one whose original commit a force-push removed from the PR.
  */
 export const anchorSource = (
   thread: ReviewThreadPayload,
@@ -125,7 +212,9 @@ export const anchorSource = (
   ) {
     return {
       rev: thread.originalCommit,
-      path: thread.path,
+      // The blob at the ORIGINAL commit lives under the file's name AS OF
+      // that commit — a later rename gives the thread its head path.
+      path: pathAtScope(session, thread.originalCommit, thread.path),
       side: "RIGHT",
       line: thread.originalLine,
       startLine: sameSideStart(
@@ -161,48 +250,118 @@ export const diffSides = (
 
 const sameBlob = (a: BlobRef, b: BlobRef): boolean => a.rev === b.rev && a.path === b.path;
 
+/**
+ * What the session alone can say about two blobs: `"same"`, `"differ"`, or
+ * undefined when either is not in hand (see `knownBlob`). Saves the server
+ * round-trip for the common cases — a file untouched between a thread's
+ * commit and the scope's, or an outdated thread whose original blob is
+ * demonstrably not the one on screen.
+ */
+const knownRelation = (
+  session: AnchorSession,
+  a: BlobRef,
+  b: BlobRef,
+): "same" | "differ" | undefined => {
+  const blobA = knownBlob(session, a.rev, a.path);
+  const blobB = knownBlob(session, b.rev, b.path);
+  if (blobA === undefined || blobB === undefined) return undefined;
+  return blobA === blobB ? "same" : "differ";
+};
+
 /** A thread's resolved position in the rendered diff's own coordinates. */
 export interface Placement {
   thread: ReviewThreadPayload;
   side: Side;
+  /** The row the thread card hangs under (the range END). */
   line: number;
+  /**
+   * The range start, ONLY when the whole `startLine..line` range survived
+   * into this blob contiguously — what a suggestion may treat as the text it
+   * replaces. Null for a single-line thread, and for a mapped range that
+   * lost rows or gained inserted ones (see `rangeLines`).
+   */
   startLine: number | null;
+  /**
+   * Every row of this blob that IS a line of the commented range, `line`
+   * included — the rows to shade. Mapped individually: an insertion inside
+   * the range on this side is not commented text and is not listed.
+   */
+  rangeLines: number[];
 }
 
 /**
- * Answers a line-map request, or undefined while it is still loading. Only
- * ever called for a (from, to) pair `lineMapRequests` listed.
+ * Answers a line-map request: the payload, undefined while it is still
+ * loading, or `"failed"` when its request errored. Only ever called for a
+ * (from, to) pair `lineMapRequests` listed.
  */
-export type LineMapLookup = (from: BlobRef, to: BlobRef) => LineMapPayload | undefined;
+export type LineMapLookup = (from: BlobRef, to: BlobRef) => LineMapPayload | "failed" | undefined;
+
+const consecutive = (from: number, to: number): number[] =>
+  Array.from({ length: to - from + 1 }, (_, i) => from + i);
 
 /**
- * Places one anchored thread on the diff: a `Placement`, null when its line is
- * not in this diff's blobs, or undefined while the needed line map is still
- * loading (the caller renders nothing for it yet — never a guess).
+ * Places one anchored thread on the diff: a `Placement`; null when its line
+ * is not in this diff's blobs; `"pending"` while the needed line map is still
+ * loading; `"failed"` when that map's request errored. The caller renders
+ * nothing on a row for the last two — never a guess.
  */
 export const placeAnchor = (
   thread: ReviewThreadPayload,
   source: AnchorSource,
   sides: DiffSides,
+  session: AnchorSession,
   lookup: LineMapLookup,
-): Placement | null | undefined => {
+): Placement | null | "pending" | "failed" => {
   const target = source.side === "RIGHT" ? sides.right : sides.left;
   if (!target) return null;
-  const identity = { thread, side: source.side, line: source.line, startLine: source.startLine };
-  if (sameBlob(source, target)) return identity;
+  const identity = (): Placement => ({
+    thread,
+    side: source.side,
+    line: source.line,
+    startLine: source.startLine,
+    rangeLines: consecutive(source.startLine ?? source.line, source.line),
+  });
+  if (sameBlob(source, target)) return identity();
+  const known = knownRelation(session, source, target);
+  if (known === "same") return identity();
+  // Exact-only (outdated) threads need nothing but blob equality: a known
+  // difference settles it without a request, and a map that isn't `same`
+  // is a no regardless of its hunks.
+  if (known === "differ" && source.exactOnly) return null;
   const map = lookup(source, target);
-  if (map === undefined) return undefined;
-  if (map.status === "same") return identity;
+  if (map === undefined) return "pending";
+  if (map === "failed") return "failed";
+  if (map.status === "same") return identity();
   if (map.status === "absent" || source.exactOnly) return null;
   const line = mapLine(map.hunks, source.line);
   if (line === null) return null;
-  // A range whose start did not survive shrinks to its (surviving) end line
-  // rather than sweeping rows whose content the comment never covered.
-  const start = source.startLine === null ? null : mapLine(map.hunks, source.startLine);
-  return { thread, side: source.side, line, startLine: start === null ? null : start };
+  const rangeLines: number[] = [];
+  for (let n = source.startLine ?? source.line; n <= source.line; n++) {
+    const mapped = mapLine(map.hunks, n);
+    if (mapped !== null) rangeLines.push(mapped);
+  }
+  // The range keeps a start only when every source row survived AND nothing
+  // was inserted between them here (mapped rows are then consecutive).
+  const sourceRows = source.line - (source.startLine ?? source.line) + 1;
+  const complete =
+    source.startLine !== null &&
+    rangeLines.length === sourceRows &&
+    rangeLines.every((row, i) => row === rangeLines[0]! + i);
+  return {
+    thread,
+    side: source.side,
+    line,
+    startLine: complete ? rangeLines[0]! : null,
+    rangeLines,
+  };
 };
 
-/** The distinct (from, to) blob pairs placing `threads` on `sides` will ask for. */
+/**
+ * The distinct (from, to) blob pairs placing `threads` on `sides` will ask
+ * the server for — none for a pair the session can already relate (see
+ * `knownRelation`), and none for an outdated thread whose original blob is
+ * known to differ from the one on screen.
+ */
 export const lineMapRequests = (
   threads: readonly ReviewThreadPayload[],
   session: AnchorSession,
@@ -215,6 +374,8 @@ export const lineMapRequests = (
     if (!source) continue;
     const target = source.side === "RIGHT" ? sides.right : sides.left;
     if (!target || sameBlob(source, target)) continue;
+    const known = knownRelation(session, source, target);
+    if (known === "same" || (known === "differ" && source.exactOnly)) continue;
     const key = `${source.rev}\0${source.path}\0${target.rev}\0${target.path}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -230,14 +391,20 @@ export const anchorKey = (side: Side, line: number): string => `${side}:${line}`
 export interface ThreadPlacements {
   /** Threads hosted by each `side:line` row, in payload order. */
   groups: Map<string, ReviewThreadPayload[]>;
-  /** Every `side:line` inside a placed multi-line range (end line included). */
+  /** Every `side:line` that is a commented row of a placed thread's range (see `Placement.rangeLines`). */
   ranges: Set<string>;
   /** Each placed thread's position, by thread id. */
   byId: Map<string, Placement>;
-  /** LINE threads of this file with no row in this diff (outdated, mapped away, hidden by context/whitespace, or unknown original commit). */
+  /**
+   * LINE threads of this file with no row in this diff: outdated, mapped
+   * away, hidden by context/whitespace, unknown original commit — and the
+   * ones in `failed`, whose map could not be fetched.
+   */
   unplaced: ReviewThreadPayload[];
-  /** True while at least one thread awaits its line map (it is in neither list yet). */
-  pending: boolean;
+  /** Ids of threads still awaiting their line map — in neither `groups` nor `unplaced` yet. */
+  pending: string[];
+  /** Ids of threads whose line-map request errored (also listed in `unplaced`). */
+  failed: string[];
 }
 
 /**
@@ -258,10 +425,10 @@ export const presentRows = (hunks: DiffFile["hunks"]): Set<string> => {
 };
 
 /**
- * Places `threads` (this file's LINE threads — the caller filters by path
- * and drops FILE threads, which have their own block) on the diff described
- * by `sides`, keeping only placements whose end line is one of `present`'s
- * rows (see `presentRows`).
+ * Places `threads` (this file's LINE threads — the caller matches them to
+ * the file by `pathAtScope` and drops FILE threads, which have their own
+ * block) on the diff described by `sides`, keeping only placements whose end
+ * line is one of `present`'s rows (see `presentRows`).
  */
 export const placeThreads = (
   threads: readonly ReviewThreadPayload[],
@@ -274,13 +441,19 @@ export const placeThreads = (
   const ranges = new Set<string>();
   const byId = new Map<string, Placement>();
   const unplaced: ReviewThreadPayload[] = [];
-  let pending = false;
+  const pending: string[] = [];
+  const failed: string[] = [];
   for (const thread of threads) {
     if (thread.subjectType === "FILE") continue;
     const source = anchorSource(thread, session);
-    const placed = source ? placeAnchor(thread, source, sides, lookup) : null;
-    if (placed === undefined) {
-      pending = true;
+    const placed = source ? placeAnchor(thread, source, sides, session, lookup) : null;
+    if (placed === "pending") {
+      pending.push(thread.id);
+      continue;
+    }
+    if (placed === "failed") {
+      failed.push(thread.id);
+      unplaced.push(thread);
       continue;
     }
     if (placed === null || !present.has(anchorKey(placed.side, placed.line))) {
@@ -292,11 +465,11 @@ export const placeThreads = (
     const bucket = groups.get(key);
     if (bucket) bucket.push(thread);
     else groups.set(key, [thread]);
-    if (placed.startLine !== null) {
-      for (let n = placed.startLine; n <= placed.line; n++) ranges.add(anchorKey(placed.side, n));
+    if (placed.rangeLines.length > 1) {
+      for (const row of placed.rangeLines) ranges.add(anchorKey(placed.side, row));
     }
   }
-  return { groups, ranges, byId, unplaced, pending };
+  return { groups, ranges, byId, unplaced, pending, failed };
 };
 
 /** The threads anchored to one side+line, given a `ThreadPlacements.groups`. */
@@ -312,5 +485,6 @@ export const NO_PLACEMENTS: ThreadPlacements = {
   ranges: new Set(),
   byId: new Map(),
   unplaced: [],
-  pending: false,
+  pending: [],
+  failed: [],
 };

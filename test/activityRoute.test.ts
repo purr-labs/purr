@@ -86,6 +86,7 @@ const prJson = (number: number, headOid: string, updatedAt: string): string =>
     statusCheckRollup: [],
     reviewRequests: [],
     latestReviews: [],
+    assignees: [],
     updatedAt,
   });
 

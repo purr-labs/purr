@@ -224,10 +224,9 @@ export const lineMapKey = (ref: PrRefPayload, from: BlobRef, to: BlobRef) =>
  * The blob-to-blob line maps a diff pane needs to place its threads (see
  * lib/threadPlacement.ts `lineMapRequests`): one query per distinct (from,
  * to) pair, returned as the lookup `placeThreads` consumes — undefined for a
- * pair still loading (or failed: a 400 for a force-pushed-away original
- * commit leaves that thread unplaced, which is the honest answer), so the
- * caller renders nothing for those threads rather than a guess. Blobs are
- * immutable, so a loaded map never goes stale.
+ * pair still loading, `"failed"` for one whose request errored (the thread
+ * is then listed as unplaceable with that reason, never guessed onto a row).
+ * Blobs are immutable, so a loaded map never goes stale.
  */
 export const useLineMaps = (requests: readonly { from: BlobRef; to: BlobRef }[]): LineMapLookup => {
   const pr = useUi((state) => state.pr);
@@ -237,27 +236,35 @@ export const useLineMaps = (requests: readonly { from: BlobRef; to: BlobRef }[])
       enabled: pr !== null,
       staleTime: Infinity,
       retry: false,
-      queryFn: () => {
-        const params = new URLSearchParams({
-          from: from.rev,
-          fromPath: from.path,
-          to: to.rev,
-          toPath: to.path,
-        });
-        return api<LineMapPayload>(`${prPath(pr!)}/linemap?${params}`);
-      },
+      queryFn: () => fetchLineMap(pr!, from, to),
     })),
   });
   return useMemo(() => {
-    const loaded = new Map<string, LineMapPayload>();
+    const loaded = new Map<string, LineMapPayload | "failed">();
     requests.forEach(({ from, to }, index) => {
-      const data = results[index]?.data;
-      if (data) loaded.set(`${from.rev}\0${from.path}\0${to.rev}\0${to.path}`, data);
+      const result = results[index];
+      const value = result?.data ?? (result?.isError ? "failed" : undefined);
+      if (value) loaded.set(`${from.rev}\0${from.path}\0${to.rev}\0${to.path}`, value);
     });
     return (from, to) => loaded.get(`${from.rev}\0${from.path}\0${to.rev}\0${to.path}`);
-    // `results` is a fresh array every render; its data references are what matter.
+    // `results` is a fresh array every render; its data/error states are what matter.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
-  }, [requests, ...results.map((result) => result.data)]);
+  }, [requests, ...results.map((result) => result.data ?? result.isError)]);
+};
+
+/** One line map, fetched directly — the composer's head-anchor translation uses this through `queryClient.fetchQuery`. */
+export const fetchLineMap = (
+  ref: PrRefPayload,
+  from: BlobRef,
+  to: BlobRef,
+): Promise<LineMapPayload> => {
+  const params = new URLSearchParams({
+    from: from.rev,
+    fromPath: from.path,
+    to: to.rev,
+    toPath: to.path,
+  });
+  return api<LineMapPayload>(`${prPath(ref)}/linemap?${params}`);
 };
 
 export const blameKey = (ref: PrRefPayload, path: string, rev: string, from: number, to: number) =>

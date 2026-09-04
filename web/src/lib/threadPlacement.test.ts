@@ -22,8 +22,8 @@ import {
 
 const HEAD = "head000000000000000000000000000000000000";
 const BASE = "base000000000000000000000000000000000000";
-const C1 = "c1000000000000000000000000000000000000000";
-const C2 = "c2000000000000000000000000000000000000000";
+const C1 = "c100000000000000000000000000000000000000";
+const C2 = "c200000000000000000000000000000000000000";
 
 const session = makeSession({
   base: BASE,
@@ -166,7 +166,7 @@ describe("H1 — head-relative line numbers are never applied to a commit scope'
     const result = place([thread], "head", headFile, NONE);
     expect(threadsAt(result.groups, "RIGHT", 10).map((t) => t.id)).toEqual(["T"]);
     expect(rowText(headFile, "RIGHT", 10)).toBe("ten — the commented line");
-    expect(result.pending).toBe(false);
+    expect(result.pending).toEqual([]);
     expect(lineMapRequests([thread], session, diffSides(session, "head", headFile))).toEqual([]);
   });
 
@@ -180,7 +180,7 @@ describe("H1 — head-relative line numbers are never applied to a commit scope'
       { from: { rev: HEAD, path: "src/widget.ts" }, to: { rev: C1, path: "src/widget.ts" } },
     ]);
     const waiting = place([thread], C1, c1File, NONE);
-    expect(waiting.pending).toBe(true);
+    expect(waiting.pending).toEqual(["T"]);
     expect(waiting.groups.size).toBe(0);
     expect(waiting.unplaced).toEqual([]);
 
@@ -341,14 +341,14 @@ describe("H3 — outdated threads: originalCommit:originalLine, exact-only; `lin
     expect(anchorSource(gone, session)).toBeNull();
     expect(lineMapRequests([gone], session, diffSides(session, "head", headFile))).toEqual([]);
     const result = place([gone], "head", headFile, NONE);
-    expect(result.pending).toBe(false);
+    expect(result.pending).toEqual([]);
     expect(result.groups.size).toBe(0);
     expect(result.unplaced.map((t) => t.id)).toEqual(["G"]);
   });
 
   it("while the original commit's map is loading the thread is pending, not misplaced", () => {
     const result = place([outdated], "head", headFile, NONE);
-    expect(result.pending).toBe(true);
+    expect(result.pending).toEqual(["O"]);
     expect(result.groups.size).toBe(0);
   });
 });
@@ -360,7 +360,13 @@ describe("H4 — multi-line ranges", () => {
     expect(threadsAt(result.groups, "RIGHT", 10).map((t) => t.id)).toEqual(["R"]);
     expect(threadsAt(result.groups, "RIGHT", 7)).toEqual([]);
     expect([...result.ranges].toSorted()).toEqual(["RIGHT:10", "RIGHT:7", "RIGHT:8", "RIGHT:9"]);
-    expect(result.byId.get("R")).toEqual({ thread: range, side: "RIGHT", line: 10, startLine: 7 });
+    expect(result.byId.get("R")).toEqual({
+      thread: range,
+      side: "RIGHT",
+      line: 10,
+      startLine: 7,
+      rangeLines: [7, 8, 9, 10],
+    });
   });
 
   it("maps the range into a commit scope's numbering (7..10 at head → 5..8 in C1)", () => {
@@ -375,16 +381,22 @@ describe("H4 — multi-line ranges", () => {
     expect([...result.ranges].toSorted()).toEqual(["RIGHT:5", "RIGHT:6", "RIGHT:7", "RIGHT:8"]);
   });
 
-  it("a range whose START did not survive shrinks to its end line rather than sweeping unrelated rows", () => {
-    const range = makeThread({ id: "R", line: 10, startLine: 5, startSide: "RIGHT" }); // 5 is head-only
+  it("a range whose START did not survive loses its start (no whole range to replace) but still shades the rows that ARE commented", () => {
+    const range = makeThread({ id: "R", line: 10, startLine: 5, startSide: "RIGHT" }); // 5-6 are head-only
     const result = place(
       [range],
       C1,
       c1File,
       lookupWith({ [`${HEAD}:src/widget.ts->${C1}:src/widget.ts`]: HEAD_TO_C1 }),
     );
-    expect(result.byId.get("R")).toMatchObject({ side: "RIGHT", line: 8, startLine: null });
-    expect([...result.ranges]).toEqual([]);
+    // Head 7..10 survive as C1's 5..8; head 5-6 have no row here.
+    expect(result.byId.get("R")).toMatchObject({
+      side: "RIGHT",
+      line: 8,
+      startLine: null,
+      rangeLines: [5, 6, 7, 8],
+    });
+    expect([...result.ranges].toSorted()).toEqual(["RIGHT:5", "RIGHT:6", "RIGHT:7", "RIGHT:8"]);
   });
 
   it("a range that starts on the OTHER side (startSide ≠ side) is its end line only", () => {
