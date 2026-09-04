@@ -13,8 +13,8 @@ process.env.TZ = "UTC";
 afterEach(cleanup);
 
 // The durable UI-state store (lib/uiState.ts) is a module-level BACKGROUND
-// WRITER: state changes queue a patch on a ~300ms debounce. Three things follow,
-// and all of them are handled here for every test in the suite.
+// WRITER: state changes queue a patch on a ~300ms debounce. Two things follow,
+// and both are handled here for every test in the suite.
 //
 //  - its cache outlives a single test, so one case's persisted prefs would
 //    otherwise be readable in the next one;
@@ -24,19 +24,19 @@ afterEach(cleanup);
 //    `tabs` array, the store's persistence subscription queues a patch, and any
 //    test body that ran longer than the debounce saw a stray
 //    `PUT /api/ui-state/global` as its first recorded request.)
-//  - the Conversation pane ships OPEN and renders the PR title, so with it open
-//    `getByText(prTitle)` matches the header AND the pane in every test that
-//    renders the whole app.
 //
-// So: seed the cache with the pane closed AND disable the write transport before
-// every test. The seed covers tabs opened mid-test, which read the persisted
-// default; `resetUi`'s own `conversationOpen: false` covers the active tab, and
-// `App.test.tsx` seeds the real default explicitly and asserts it. A test that is
-// actually about persistence re-enables the transport with
+// So: clear the cache AND disable the write transport before every test. A test
+// that is actually about persistence re-enables the transport with
 // `restoreUiStateTransport()` (or installs its own), and this `beforeEach`
 // disables it again for whatever runs next.
+//
+// Nothing about the Conversation pane needs seeding here: it ships OPEN, and
+// since it no longer repeats the PR title (the header names the PR), an open
+// pane makes no `getByText` ambiguous. `resetUi` still starts it closed so a
+// suite that isn't about the pane doesn't have to think about it, and
+// `App.test.tsx` covers the shipped default.
 beforeEach(() => {
-  resetUiState({ global: { conversationDefault: false }, prs: {} });
+  resetUiState();
   setUiStateTransport(null);
 });
 

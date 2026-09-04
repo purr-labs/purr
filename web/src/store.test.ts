@@ -253,7 +253,7 @@ describe("split panels", () => {
 
   it("resets line focus and composer when the panel selection changes", () => {
     const first = useUi.getState().panels.active;
-    useUi.setState({ focusLine: "RIGHT:3", composer: { side: "RIGHT", line: 3 } });
+    useUi.setState({ focusLine: "RIGHT:3", composer: { path: "a.ts", side: "RIGHT", line: 3 } });
     const second = openSplitPanel("b.ts");
     expect(useUi.getState().focusLine).toBeNull();
     expect(useUi.getState().composer).toBeNull();

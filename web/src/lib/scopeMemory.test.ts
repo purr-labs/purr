@@ -5,8 +5,10 @@ import type { FileView } from "@purr/api-types";
 
 import type { PanelLayout } from "./panels.ts";
 import {
+  MAX_REMEMBERED_SCOPES,
   parseLocations,
   prune,
+  record,
   remember,
   resolvePanels,
   worthRemembering,
@@ -75,6 +77,13 @@ describe("worthRemembering", () => {
         ]),
       ),
     ).toBe(false);
+  });
+
+  it("is true for a folder view with no visible section — `dir` is a place too", () => {
+    // Every file under the document filtered out: `path` is null, but reopening
+    // the scope in single-file view would silently lose the document.
+    expect(worthRemembering(layout([{ id: "p1", path: null, dir: "src" }]))).toBe(true);
+    expect(worthRemembering(layout([{ id: "p1", path: null, dir: "" }]))).toBe(true);
   });
 
   it("is true as soon as any panel holds a file", () => {
@@ -343,5 +352,67 @@ describe("parseLocations", () => {
 
   it("is an empty map for an empty one — nothing saved, not nothing valid", () => {
     expect(parseLocations({})).toEqual({});
+  });
+});
+
+// `locations` is PERSISTED, behind a 128KB per-value cap on the server that
+// rejects the whole coalesced per-PR patch when it trips — and every commit oid
+// is a legitimate scope, so nothing else bounds this map.
+/** One panel's location, for the recency cases below. */
+const at = (path: string): ScopeLocation => ({
+  active: "p1",
+  panels: { p1: { path, dir: null } },
+});
+
+/** A 40-char oid, for the size case. */
+const oid = (index: number): string => `${index}`.padStart(40, "0");
+
+describe("record: bounded, least-recently-left first", () => {
+  it("appends a new scope, and moves an existing one to the end", () => {
+    const one = record({}, "head", at("a.ts"));
+    const two = record(one, "c1", at("b.ts"));
+    expect(Object.keys(two)).toEqual(["head", "c1"]);
+    // Re-recording `head` makes it the most recent, not the oldest.
+    expect(Object.keys(record(two, "head", at("c.ts")))).toEqual(["c1", "head"]);
+  });
+
+  it("keeps the newest MAX_REMEMBERED_SCOPES and drops the oldest", () => {
+    let locations: Readonly<Record<string, ScopeLocation>> = {};
+    for (let index = 0; index < MAX_REMEMBERED_SCOPES + 5; index++) {
+      locations = record(locations, `scope-${index}`, at(`file-${index}.ts`));
+    }
+    const keys = Object.keys(locations);
+    expect(keys).toHaveLength(MAX_REMEMBERED_SCOPES);
+    // The five oldest fell off the front; the newest is last.
+    expect(keys[0]).toBe("scope-5");
+    expect(keys.at(-1)).toBe(`scope-${MAX_REMEMBERED_SCOPES + 4}`);
+  });
+
+  it("stays two orders of magnitude under the persisted-value size cap when full", () => {
+    // A full map of realistic worst-case entries: 40-char oids, four split
+    // panels each, long paths.
+    const panels = Object.fromEntries(
+      [1, 2, 3, 4].map((panel) => [
+        `panel-${panel}`,
+        { path: `web/src/components/some/deeply/nested/Component${panel}.test.tsx`, dir: null },
+      ]),
+    );
+    let locations: Readonly<Record<string, ScopeLocation>> = {};
+    for (let index = 0; index < MAX_REMEMBERED_SCOPES * 2; index++) {
+      locations = record(locations, oid(index), { active: "panel-1", panels });
+    }
+    expect(Object.keys(locations)).toHaveLength(MAX_REMEMBERED_SCOPES);
+    // MAX_VALUE_BYTES in src/uiState.ts is 128KB.
+    expect(JSON.stringify(locations).length).toBeLessThan(16 * 1024);
+  });
+
+  it("survives a JSON round trip with its recency order intact", () => {
+    let locations: Readonly<Record<string, ScopeLocation>> = {};
+    for (const scope of ["head", "c1", "c2"])
+      locations = record(locations, scope, at(`${scope}.ts`));
+    const parsed = parseLocations(JSON.parse(JSON.stringify(locations)));
+    expect(Object.keys(parsed!)).toEqual(["head", "c1", "c2"]);
+    // …and the next write still evicts from the front.
+    expect(Object.keys(record(parsed!, "c3", at("c3.ts")))).toEqual(["head", "c1", "c2", "c3"]);
   });
 });

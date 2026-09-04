@@ -68,6 +68,22 @@ export interface UsePaneResizeOptions {
    * the divider a visually comparable amount.
    */
   step?: number;
+  /**
+   * Which way the value grows as the separator moves along the axis.
+   *
+   * "forward" (the default) is a handle on the far edge of what it resizes —
+   * the sidebar's right edge, the commit rail's bottom edge: moving the
+   * separator right/down makes the pane BIGGER. "reverse" is a handle on the
+   * near edge, like the Conversation column's LEFT edge, where moving the
+   * separator right makes that pane SMALLER.
+   *
+   * Only the keyboard needs telling: `fromPointer` already encodes the
+   * geometry for the pointer, but WAI-ARIA's window-splitter keys are about
+   * where the SEPARATOR goes, so ArrowRight has to move it right either way —
+   * growing a forward pane and shrinking a reverse one. Home/End keep meaning
+   * the pane's own minimum/maximum size, as they do for a forward handle.
+   */
+  direction?: "forward" | "reverse";
 }
 
 export interface UsePaneResizeResult {
@@ -117,9 +133,34 @@ export const usePaneResize = ({
   targetRef,
   fromPointer,
   step = 16,
+  direction = "forward",
 }: UsePaneResizeOptions): UsePaneResizeResult => {
   const [value, setValue] = useState(() => clampStored(stored, defaultValue, min, max));
   const clamp = useCallback((raw: number) => Math.min(max, Math.max(min, raw)), [min, max]);
+
+  /**
+   * The size the user last ASKED for, which is not always the one on screen:
+   * `max` is a live budget (the caller shrinks it when the window narrows, or
+   * when the other side column takes space — see App.tsx), so a pane can be
+   * squeezed below what was requested and must spring back when the room
+   * returns rather than staying small forever. Persistence follows the
+   * request, so a relaunch on a wide screen restores the wide pane.
+   */
+  const desired = useRef(value);
+  const request = useCallback(
+    (raw: number): number => {
+      desired.current = raw;
+      const next = clamp(raw);
+      setValue(next);
+      return next;
+    },
+    [clamp],
+  );
+
+  // Re-fit whenever the budget moves: `max` shrinking squeezes the pane down,
+  // `max` growing again restores what was asked for. Idempotent, so a render
+  // that leaves the budget alone changes nothing.
+  useEffect(() => setValue(clamp(desired.current)), [clamp]);
 
   // The current drag's document-level listener teardown, if a drag is live
   // — also called on unmount, so unmounting mid-drag (e.g. closing the PR
@@ -145,8 +186,7 @@ export const usePaneResize = ({
       if (moveEvent.pointerId !== dragPointer) return;
       const rect = target.getBoundingClientRect();
       const pos = axis === "column" ? moveEvent.clientX : moveEvent.clientY;
-      latest = clamp(fromPointer(pos, rect));
-      setValue(latest);
+      latest = request(fromPointer(pos, rect));
     };
     const end = (endEvent?: PointerEvent): void => {
       // Called with no event by the unmount/stray-drag cleanup — that always
@@ -169,22 +209,25 @@ export const usePaneResize = ({
   };
 
   const onDoubleClick = (): void => {
-    setValue(defaultValue);
-    persist(defaultValue);
+    persist(request(defaultValue));
   };
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLElement>): void => {
-    const decreaseKey = axis === "column" ? "ArrowLeft" : "ArrowUp";
-    const increaseKey = axis === "column" ? "ArrowRight" : "ArrowDown";
+    // The keys name where the SEPARATOR moves; a reverse-anchored pane (its
+    // handle on its near edge) therefore shrinks as the separator moves
+    // right/down. See `direction`.
+    const towardsStart = axis === "column" ? "ArrowLeft" : "ArrowUp";
+    const towardsEnd = axis === "column" ? "ArrowRight" : "ArrowDown";
+    const grows = direction === "reverse" ? towardsStart : towardsEnd;
+    const shrinks = direction === "reverse" ? towardsEnd : towardsStart;
     let next: number | null = null;
-    if (event.key === decreaseKey) next = clamp(value - step);
-    else if (event.key === increaseKey) next = clamp(value + step);
+    if (event.key === shrinks) next = value - step;
+    else if (event.key === grows) next = value + step;
     else if (event.key === "Home") next = min;
     else if (event.key === "End") next = max;
     if (next === null) return;
     event.preventDefault();
-    setValue(next);
-    persist(next);
+    persist(request(next));
   };
 
   const percent = max === min ? 0 : Math.round(((value - min) / (max - min)) * 100);

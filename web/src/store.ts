@@ -63,6 +63,14 @@ import { prune, type ScopeLocation } from "./lib/scopeMemory.ts";
 export const isSide = (value: string): value is Side => value === "LEFT" || value === "RIGHT";
 
 export interface ComposerTarget {
+  /**
+   * The file the composer was opened on — the active panel's at that moment.
+   * Recorded rather than re-read from `path` later, because the active panel can
+   * move (a scope switch resolves it elsewhere, `j` walks on) while the composer
+   * is still open with unsent text, and both the draft key and "does this
+   * composer still have a draft?" have to name the file it BELONGS to.
+   */
+  path: string | null;
   side: Side;
   /** The anchor (END) line of the comment. */
   line: number;
@@ -134,6 +142,22 @@ export interface PrSnapshot {
   fileComposerPath: string | null;
   /** The review thread (node id) an open reply box belongs to. */
   replyTo: string | null;
+  /**
+   * Unsent composer text, keyed by `lineDraftKey`/`fileDraftKey` — the ONE piece
+   * of composer state that outlives its textarea.
+   *
+   * Comment bodies live in uncontrolled textareas, so anything that unmounts one
+   * (a scope switch, a jump from the inbox, a file change, stashing the tab)
+   * used to take the typed text with it silently. The composers write their text
+   * here on blur and on unmount, and read it back as the textarea's
+   * `defaultValue`, so "type, jump somewhere, come back" keeps the prose. Only
+   * an explicit dismissal — Escape, Cancel — or a successful post drops a draft.
+   *
+   * Session state, per PR: `lib/uiState.ts` deliberately persists no
+   * in-progress composer (a draft against a diff that moved under it is worse
+   * than no draft), and there is no size cap to worry about here.
+   */
+  drafts: Readonly<Record<string, string>>;
   /** An in-progress gutter line-range selection (multi-line comments). */
   lineSelection: LineSelection | null;
   /** The line an open "new label" inline form belongs to, if any. */
@@ -198,6 +222,7 @@ export const freshSnapshot = (): PrSnapshot => ({
   composer: null,
   fileComposerPath: null,
   replyTo: null,
+  drafts: {},
   lineSelection: null,
   labelForm: null,
   flashLine: null,
@@ -226,6 +251,7 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   composer: state.composer,
   fileComposerPath: state.fileComposerPath,
   replyTo: state.replyTo,
+  drafts: state.drafts,
   lineSelection: state.lineSelection,
   labelForm: state.labelForm,
   // Deliberately NOT `state.flashLine`: it's a one-shot animation cue, not
@@ -269,6 +295,18 @@ export interface UiState extends PrSnapshot {
   selectorOpen: boolean;
   /** The Settings modal (⌘, / header cogwheel) — global like the PR selector, not per-tab UI state. */
   settingsOpen: boolean;
+  /**
+   * Bumped every time an explicit gesture OPENS the Conversation pane (`d`, or
+   * the header toggle) — App.tsx moves the keyboard into the pane when it
+   * changes.
+   *
+   * A nonce, not the open flag itself: `conversationOpen` is per-PR and lives
+   * flattened on the store, so switching to a tab whose pane is open reads as
+   * "just opened" to anything watching the flag, and the diff the user was
+   * looking at in the OTHER tab would lose focus to a pane they never touched.
+   * Only a real toggle bumps this.
+   */
+  conversationFocusNonce: number;
   /** The Labels panel — global like the PR selector, not per-tab UI state. */
   labelsPanelOpen: boolean;
   /** The diff-search panel — global like the Labels panel, not per-tab UI state. */
@@ -474,12 +512,17 @@ export const useUi = create<UiState>(() => ({
   // A deep link or a restored tab brings that PR's saved scope, file, folder
   // view and split layout back with it.
   ...initialSnapshot,
-  // The hash's `commit=` is the link's own scope and outranks the saved one.
-  scope: hashLocation.commit ?? initialSnapshot.scope,
+  // The hash's `commit=` is the link's own scope and outranks the saved one. A
+  // LEGACY `commit=overview` link (from when the Conversation was a scope) is
+  // read as `commit: null` plus `conversation: true` — it still names a scope,
+  // the head one, so it has to outrank the saved scope too rather than falling
+  // through to it.
+  scope: hashLocation.commit ?? (hashLocation.conversation ? "head" : initialSnapshot.scope),
   view: initialView(),
   helpOpen: false,
   selectorOpen: false,
   settingsOpen: false,
+  conversationFocusNonce: 0,
   labelsPanelOpen: false,
   searchPanelOpen: false,
   searchMode: initialSearchMode(),
@@ -703,6 +746,43 @@ export const adoptPanelLayout = (panels: PanelLayout): void => {
 };
 
 /** Opens the whole-file comment composer for `path` (closing the line composer, if any). */
+/**
+ * The draft key for a line (or range) composer: its file plus its anchor, so two
+ * composers on different lines — or on the same line of different files — keep
+ * their own text, and reopening the same anchor finds it again.
+ */
+export const lineDraftKey = (
+  path: string | null,
+  side: Side,
+  line: number,
+  startLine?: number,
+): string => `line|${path ?? ""}|${side}:${startLine === undefined ? "" : `${startLine}-`}${line}`;
+
+/** The draft key for a whole-file comment composer. */
+export const fileDraftKey = (path: string): string => `file|${path}`;
+
+/** Records unsent composer text (blur, unmount); empty text clears the entry. */
+export const saveDraft = (key: string, text: string): void => {
+  useUi.setState((state) => {
+    const trimmed = text.trim();
+    if ((state.drafts[key] ?? "") === trimmed) return state;
+    const drafts = { ...state.drafts };
+    if (trimmed === "") delete drafts[key];
+    else drafts[key] = trimmed;
+    return { drafts };
+  });
+};
+
+/** Drops a draft — an explicit dismissal, or a body that has been posted. */
+export const clearDraft = (key: string): void => {
+  useUi.setState((state) => {
+    if (state.drafts[key] === undefined) return state;
+    const drafts = { ...state.drafts };
+    delete drafts[key];
+    return { drafts };
+  });
+};
+
 export const openFileComposer = (path: string): void => {
   useUi.setState({ fileComposerPath: path, composer: null });
 };
@@ -799,7 +879,14 @@ export const toggleConversation = (): void => {
     // the persistence subscription at the bottom of this file, like every other
     // per-PR key.
     persistGlobal({ conversationDefault: conversationOpen });
-    return { conversationOpen };
+    return {
+      conversationOpen,
+      // Opening is a request to go there; closing is not (and a tab switch that
+      // merely reveals an open pane is neither) — see `conversationFocusNonce`.
+      conversationFocusNonce: conversationOpen
+        ? state.conversationFocusNonce + 1
+        : state.conversationFocusNonce,
+    };
   });
 };
 

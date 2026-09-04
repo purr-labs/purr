@@ -387,13 +387,15 @@ const initialUi = (): Partial<UiState> => ({
   composer: null,
   fileComposerPath: null,
   replyTo: null,
+  drafts: {},
   lineSelection: null,
   labelForm: null,
   flashLine: null,
   drawerOpen: false,
-  // Closed unless a test asks: an open pane renders the PR title a second time
-  // (see test/setup.ts). Tabs opened mid-test read the localStorage default,
-  // which setup.ts pins to closed for the same reason.
+  // Closed by default here, so a suite that renders the whole app doesn't have
+  // to reason about the pane unless it is what the suite is about. The SHIPPED
+  // default (open) is exercised by App.test.tsx's own block and by
+  // bootRestore.test.tsx.
   conversationOpen: false,
   inboxOpen: false,
   inboxCursor: null,

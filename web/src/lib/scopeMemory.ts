@@ -44,6 +44,36 @@ export interface ScopeLocation {
  */
 export type ScopePreference = "remembered" | "current";
 
+/**
+ * How many scopes' locations are kept. A PR with hundreds of commits has
+ * hundreds of legitimate scopes, every one of which `prune` considers valid, so
+ * without a cap the map grows for as long as the reviewer keeps switching — and
+ * it is PERSISTED, behind a server-side 128KB per-value limit that rejects the
+ * whole coalesced per-PR patch (scope, path, layout and all) when it trips.
+ * Thirty-two is far more than the handful of scopes anyone moves between in one
+ * session, and two orders of magnitude under that limit.
+ */
+export const MAX_REMEMBERED_SCOPES = 32;
+
+/**
+ * Records `location` for `scope`, keeping the map bounded and in
+ * least-recently-left-first order: the scope just left goes to the END (an
+ * existing entry is moved there, not updated in place), so the oldest entries
+ * are the ones dropped when the cap is reached.
+ *
+ * Insertion order is the recency data — no timestamp field to persist, and JSON
+ * round-trips key order, so the ordering survives a relaunch.
+ */
+export const record = (
+  locations: Readonly<Record<string, ScopeLocation>>,
+  scope: string,
+  location: ScopeLocation,
+): Readonly<Record<string, ScopeLocation>> => {
+  const kept = Object.entries(locations).filter(([key]) => key !== scope);
+  const overflow = Math.max(0, kept.length + 1 - MAX_REMEMBERED_SCOPES);
+  return Object.fromEntries([...kept.slice(overflow), [scope, location]]);
+};
+
 /** Snapshots a layout as the location to come back to. */
 export const remember = (layout: PanelLayout): ScopeLocation => ({
   active: layout.active,
@@ -52,11 +82,18 @@ export const remember = (layout: PanelLayout): ScopeLocation => ({
   ),
 });
 
-/** Whether a layout holds anything worth remembering — a scope left with no
- * file open (a filter that matched nothing, a tab before its first pick) has
- * no location to restore, and saving it would only shadow an older, real one. */
+/**
+ * Whether a layout holds anything worth remembering — a scope left with no file
+ * AND no folder view open (a filter that matched nothing, a tab before its first
+ * pick) has no location to restore, and saving it would only shadow an older,
+ * real one.
+ *
+ * `dir` counts on its own: a folder view whose sections are all filtered out has
+ * `path: null` but is still a place to come back to, and dropping it would
+ * silently reopen the scope in single-file view.
+ */
 export const worthRemembering = (layout: PanelLayout): boolean =>
-  layout.panels.some((panel) => panel.path !== null);
+  layout.panels.some((panel) => panel.path !== null || panel.dir !== null);
 
 const firstPick = (files: readonly FileView[]): string | null =>
   files.find((file) => !file.reviewed)?.path ?? files[0]?.path ?? null;

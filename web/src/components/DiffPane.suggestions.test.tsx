@@ -305,7 +305,9 @@ describe("the composer's suggest affordance", () => {
 
   it("prefills every line of a multi-line selection", () => {
     renderPane();
-    act(() => useUi.setState({ composer: { side: "RIGHT", line: 8, startLine: 7 } }));
+    act(() =>
+      useUi.setState({ composer: { path: "src/widget.ts", side: "RIGHT", line: 8, startLine: 7 } }),
+    );
     const textarea = document.querySelector<HTMLTextAreaElement>(".comment-row.composer textarea")!;
     textarea.setSelectionRange(0, 0);
     fireEvent.click(suggestButton());
@@ -317,14 +319,22 @@ describe("the composer's suggest affordance", () => {
     // suggestion to the whole anchored range, so prefilling the ~4 lines purr
     // holds would propose deleting the 51 in between.
     renderPane(emptyReview, GAPPY_DIFF);
-    act(() => useUi.setState({ composer: { side: "RIGHT", line: 60, startLine: 8 } }));
+    act(() =>
+      useUi.setState({
+        composer: { path: "src/widget.ts", side: "RIGHT", line: 60, startLine: 8 },
+      }),
+    );
     expect(screen.queryByRole("button", { name: "Suggest a change" })).toBeNull();
     expect(screen.getByText(/can't offer a suggestion for it/)).toBeTruthy();
   });
 
   it("still offers it for a multi-line range that lies inside ONE hunk", () => {
     renderPane(emptyReview, GAPPY_DIFF);
-    act(() => useUi.setState({ composer: { side: "RIGHT", line: 61, startLine: 60 } }));
+    act(() =>
+      useUi.setState({
+        composer: { path: "src/widget.ts", side: "RIGHT", line: 61, startLine: 60 },
+      }),
+    );
     const textarea = document.querySelector<HTMLTextAreaElement>(".comment-row.composer textarea")!;
     textarea.setSelectionRange(0, 0);
     fireEvent.click(suggestButton());

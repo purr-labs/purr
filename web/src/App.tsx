@@ -1,4 +1,11 @@
-import { useEffect, useRef, type CSSProperties, type ReactNode, type RefObject } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+  type RefObject,
+} from "react";
 
 import {
   cycleContext,
@@ -8,6 +15,7 @@ import {
   moveCommit,
   moveFile,
   openPr,
+  pruneScopeMemory,
   switchScope,
   toggleFolderView,
   toggleReviewed,
@@ -67,11 +75,14 @@ const useHashRoute = (): void => {
       const next = parseHash(location.hash);
       if (samePrRef(next.pr, useUi.getState().pr)) return;
       if (next.pr) {
+        // `openPr` stashes the tab being left (see `stashActive`), which is what
+        // keeps ITS place; this scope goes to the tab being OPENED.
         openPr(next.pr);
-        // Through `switchScope` like every other scope change, so the tab this
-        // navigation left keeps its place. A just-opened tab isn't booted, so
-        // this only sets the scope and leaves the file pick to `useFileBoot`
-        // (which honours the same hash's `file=`/`dir=`).
+        // Through `switchScope` like every other scope change. A just-opened tab
+        // isn't booted, so this only sets the scope and leaves the file pick to
+        // `useFileBoot` (which honours the same hash's `file=`/`dir=`) — and
+        // there is nothing to record for the newly-opened tab's previous scope,
+        // which it never had.
         if (next.commit) switchScope(next.commit);
       } else {
         showLanding();
@@ -230,19 +241,22 @@ const useLegacyConversationLink = (): void => {
 };
 
 /**
- * Puts the keyboard in the Conversation pane when it opens, so it can be
- * scrolled without reaching for the mouse. Closing needs no counterpart: the
- * focused column unmounts, which returns focus to the document — where every
- * global binding lives anyway.
+ * Puts the keyboard in the Conversation pane when an explicit gesture opens it,
+ * so it can be scrolled without reaching for the mouse. Closing needs no
+ * counterpart: the focused column unmounts, which returns focus to the document
+ * — where every global binding lives anyway.
+ *
+ * Keyed on `conversationFocusNonce` rather than on `conversationOpen`: that flag
+ * is the ACTIVE TAB's, so switching to a PR whose pane is open would otherwise
+ * read as an open and yank focus out of the diff the user was reading.
  */
 const useConversationFocus = (paneRef: RefObject<HTMLElement | null>): void => {
-  const open = useUi((state) => state.conversationOpen);
-  const previous = useRef(open);
+  const nonce = useUi((state) => state.conversationFocusNonce);
   useEffect(() => {
-    const opened = open && !previous.current;
-    previous.current = open;
-    if (opened) paneRef.current?.focus();
-  }, [open, paneRef]);
+    // Zero is the initial value, not a gesture — a pane that boots open (the
+    // default) must not take the keyboard from the diff.
+    if (nonce > 0) paneRef.current?.focus();
+  }, [nonce, paneRef]);
 };
 
 /**
@@ -259,6 +273,11 @@ const useFileBoot = (): void => {
   const booted = useUi((state) => state.booted);
   useEffect(() => {
     if (booted || !session || !reviewSettled) return;
+    // Scope memory restored from the durable store was recorded against a
+    // session that may since have been force-pushed, and the restore itself can
+    // only check panel ids (nothing had loaded yet). This is the first moment a
+    // real commit list exists to check it against.
+    pruneScopeMemory(session);
     const {
       scope,
       filter,
@@ -475,6 +494,82 @@ const CONVERSATION_WIDTH_DEFAULT = 400;
 const CONVERSATION_WIDTH_MIN = 280;
 const CONVERSATION_WIDTH_MAX = 720;
 
+/**
+ * The width the dock (`.content`) always keeps, however wide the side columns
+ * are dragged. Both columns are `flex: none` and `.content` is `flex: 1` with a
+ * zero basis, so without this the two of them at their absolute maxima
+ * (600 + 720 = 1320) squeeze the diff to nothing and then overflow the page
+ * horizontally — measured at 1280x800 before this: `scrollWidth` 1332,
+ * `.content` width 0. `styles.css` also clips `.layout` on the x axis, so even
+ * a viewport too narrow for both minimums can't produce a page-level
+ * horizontal scrollbar.
+ */
+const DOCK_MIN_WIDTH = 320;
+
+/** Each resize handle is a 6px flex item — see `.sidebar-resize-handle`. */
+const RESIZE_HANDLE_WIDTH = 6;
+
+/**
+ * How wide a side column may be right now: its own absolute maximum, capped by
+ * the space actually available once the dock's minimum, the drag handles and
+ * `reserved` (whatever the OTHER side column needs) are accounted for. Never
+ * below `min` — a viewport with no room for the minimums is `.layout`'s clip to
+ * absorb, not something to express as a negative width.
+ *
+ * The sidebar is budgeted first and only reserves the Conversation pane's
+ * MINIMUM; the pane is then budgeted against the sidebar's real width. That
+ * ordering is what keeps the two from depending on each other circularly, while
+ * still letting the pane use every pixel the sidebar didn't take.
+ */
+export const columnBudget = ({
+  viewport,
+  absoluteMax,
+  min,
+  reserved,
+  handles,
+}: {
+  viewport: number;
+  absoluteMax: number;
+  min: number;
+  reserved: number;
+  handles: number;
+}): number => Math.max(min, Math.min(absoluteMax, viewport - DOCK_MIN_WIDTH - handles - reserved));
+
+/**
+ * The width the layout actually has, re-rendering on resize — the side columns'
+ * budgets are computed from it, so a window the user drags narrower has to
+ * shrink them (and one dragged wider gives back what they asked for).
+ *
+ * `documentElement.clientWidth`, not `window.innerWidth`: the latter counts the
+ * vertical scrollbar, which is ~15px the layout does not have — measured at
+ * 1024, that came straight out of the dock's guaranteed minimum. jsdom reports 0
+ * for `clientWidth` (it has no layout engine), so `innerWidth` is the fallback
+ * there and in any other zero-height context.
+ */
+const layoutWidth = (): number => document.documentElement.clientWidth || window.innerWidth;
+
+const useViewportWidth = (): number => {
+  const [width, setWidth] = useState(layoutWidth);
+  useEffect(() => {
+    const onResize = (): void => setWidth(layoutWidth());
+    window.addEventListener("resize", onResize);
+    // A resize between the first render and this effect (or a stored width from
+    // a wider window) still gets caught.
+    onResize();
+    // …and so is the layout width changing without a window resize: a vertical
+    // scrollbar appearing once the content is laid out takes ~15px off it, and
+    // fires no `resize` event. Measured at 1024 without this, the dock ended up
+    // 305px against a 320px minimum.
+    const observer = new ResizeObserver(onResize);
+    observer.observe(document.documentElement);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      observer.disconnect();
+    };
+  }, []);
+  return width;
+};
+
 /** `CSSProperties` plus the two custom properties the sidebar's inline
  * `style` sets — a typed alternative to an `as CSSProperties` assertion,
  * which would silently widen away any real typo in the rest of the object. */
@@ -489,6 +584,7 @@ type SidebarStyle = CSSProperties & { "--sidebar-width": string; "--rail-height"
  */
 const useSidebarResize = (
   sidebarRef: RefObject<HTMLElement | null>,
+  maxWidth: number,
 ): { style: SidebarStyle; widthHandle: UsePaneResizeResult; railHandle: UsePaneResizeResult } => {
   const width = usePaneResize({
     axis: "column",
@@ -496,7 +592,7 @@ const useSidebarResize = (
     persist: (sidebarWidth) => persistGlobal({ sidebarWidth }),
     defaultValue: SIDEBAR_WIDTH_DEFAULT,
     min: SIDEBAR_WIDTH_MIN,
-    max: SIDEBAR_WIDTH_MAX,
+    max: maxWidth,
     targetRef: sidebarRef,
     fromPointer: (clientX, rect) => clientX - rect.left,
   });
@@ -528,9 +624,21 @@ export const App = (): ReactNode => {
   const settled = usePrRoute();
   const session = useSession();
   const sidebarRef = useRef<HTMLElement | null>(null);
-  const { style: sidebarStyle, widthHandle, railHandle } = useSidebarResize(sidebarRef);
+  const viewport = useViewportWidth();
+  // Budgeted before the pane so the two can't chase each other: the sidebar
+  // reserves only the pane's minimum (and only while it is open), and the pane
+  // then gets whatever the sidebar actually left.
+  const sidebarMax = columnBudget({
+    viewport,
+    absoluteMax: SIDEBAR_WIDTH_MAX,
+    min: SIDEBAR_WIDTH_MIN,
+    reserved: conversationOpen ? CONVERSATION_WIDTH_MIN : 0,
+    handles: conversationOpen ? 2 * RESIZE_HANDLE_WIDTH : RESIZE_HANDLE_WIDTH,
+  });
+  const { style: sidebarStyle, widthHandle, railHandle } = useSidebarResize(sidebarRef, sidebarMax);
   // The Conversation column's own drag handle, on its LEFT edge — so the
-  // pointer's distance from the pane's right edge IS the width it asks for.
+  // pointer's distance from the pane's right edge IS the width it asks for,
+  // and (see `direction`) ArrowRight moves that edge right, narrowing it.
   const conversationRef = useRef<HTMLElement | null>(null);
   const conversationHandle = usePaneResize({
     axis: "column",
@@ -538,9 +646,16 @@ export const App = (): ReactNode => {
     persist: (conversationWidth) => persistGlobal({ conversationWidth }),
     defaultValue: CONVERSATION_WIDTH_DEFAULT,
     min: CONVERSATION_WIDTH_MIN,
-    max: CONVERSATION_WIDTH_MAX,
+    max: columnBudget({
+      viewport,
+      absoluteMax: CONVERSATION_WIDTH_MAX,
+      min: CONVERSATION_WIDTH_MIN,
+      reserved: widthHandle.value,
+      handles: 2 * RESIZE_HANDLE_WIDTH,
+    }),
     targetRef: conversationRef,
     fromPointer: (clientX, rect) => rect.right - clientX,
+    direction: "reverse",
   });
   useHashRoute();
   useSessionErrorEscape();

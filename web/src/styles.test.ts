@@ -376,3 +376,24 @@ describe("review-inbox queue scrolling", () => {
     expect(ruleBody(".inbox-file")).toMatch(/flex-shrink:\s*0/);
   });
 });
+
+// The side columns are fixed-width flex items either side of the dock, so the
+// row they live in is the last line of defence against a page-level horizontal
+// scrollbar (App.tsx's `columnBudget` is the first — it keeps the dock usable
+// at every viewport that can hold both minimums).
+describe("layout row clipping", () => {
+  const layout = ruleBody(".layout");
+
+  it("clips the layout row on the x axis", () => {
+    expect(layout).toMatch(/overflow-x:\s*clip/);
+  });
+
+  it("uses `clip`, not `hidden` — `hidden` on one axis forces the other to auto", () => {
+    expect(layout).not.toMatch(/overflow-x:\s*hidden/);
+    expect(layout).not.toMatch(/overflow:\s*hidden/);
+  });
+
+  it("keeps the dock able to shrink below its content", () => {
+    expect(ruleBody(".content")).toMatch(/min-width:\s*0/);
+  });
+});

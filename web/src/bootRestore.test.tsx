@@ -258,10 +258,7 @@ describe("what wins the active tab", () => {
     "with no `purr <pr>` argument, the restored tab stays active",
     async () => {
       const { useUi } = await bootApp(savedTwoTabs, { initialPr: null });
-      // `getAllByText`: this boot has no saved `conversationDefault`, so the
-      // Conversation pane opens with the PR view and renders the PR title beside
-      // the header's own copy of it.
-      await waitFor(() => expect(screen.getAllByText("Add widgets").length).toBeGreaterThan(0));
+      await waitFor(() => expect(screen.getByText("Add widgets")).toBeDefined());
       expect(useUi.getState().pr).toEqual(prB);
       expect(useUi.getState().tabs).toEqual([prA, prB]);
     },
@@ -486,5 +483,77 @@ describe("restoring the navigation model's state", () => {
     await bootStore({ global: { conversationWidth: 512 }, prs: {} });
     const uiState = await import("./lib/uiState.ts");
     expect(uiState.readGlobal().conversationWidth).toBe(512);
+  });
+});
+
+// Restored scope memory can only be pruned by panel id at restore time (no
+// session has loaded yet), so the first real commit list it meets has to finish
+// the job — otherwise a scope force-pushed away between two launches is kept
+// forever, and the map is persisted behind a size cap.
+describe("boot restore prunes scope memory against the loaded session", () => {
+  it("drops entries for scopes the session no longer has, keeping the rest", async () => {
+    const { useUi } = await bootApp(
+      {
+        global: { tabs: [prA], activeTab: key(prA) },
+        prs: {
+          [key(prA)]: {
+            layout: {
+              dock: null,
+              panels: [{ id: "panel-1", path: "src/widget.ts", dir: null }],
+              active: "panel-1",
+            },
+            locations: {
+              // `makeSession`'s own commit.
+              c1oid: {
+                active: "panel-1",
+                panels: { "panel-1": { path: "src/widget.ts", dir: null } },
+              },
+              // Force-pushed away since this was recorded.
+              deadoid: {
+                active: "panel-1",
+                panels: { "panel-1": { path: "README.md", dir: null } },
+              },
+            },
+          },
+        },
+      },
+      { initialPr: prA },
+    );
+    await waitFor(() => expect(useUi.getState().booted).toBe(true));
+    expect(Object.keys(useUi.getState().locations)).toEqual(["c1oid"]);
+  });
+});
+
+// A legacy `commit=overview` link (from when the Conversation was a scope) has
+// to beat the SAVED scope, not fall through to it: the link says "open this PR's
+// conversation", and the head scope is what that means now.
+describe("a legacy conversation-scope link at boot", () => {
+  const savedOnACommit = {
+    global: { tabs: [prA], activeTab: key(prA) },
+    prs: { [key(prA)]: { scope: "c1oid", path: "src/widget.ts", dir: null } },
+  };
+
+  it("outranks the saved scope, landing on head", async () => {
+    const { useUi } = await bootStore(savedOnACommit, "#pr=octo/purr/7&commit=overview");
+    expect(useUi.getState().scope).toBe("head");
+  });
+
+  it("still lets an ordinary link's own commit= win", async () => {
+    const { useUi } = await bootStore(savedOnACommit, "#pr=octo/purr/7&commit=c2oid");
+    expect(useUi.getState().scope).toBe("c2oid");
+  });
+
+  it("leaves the saved scope alone when the link names no scope at all", async () => {
+    const { useUi } = await bootStore(savedOnACommit, "#pr=octo/purr/7");
+    expect(useUi.getState().scope).toBe("c1oid");
+  });
+
+  it("opens the pane as well, once the app is mounted", async () => {
+    const { useUi } = await bootApp(savedOnACommit, {
+      hash: "#pr=octo/purr/7&commit=overview",
+      initialPr: null,
+    });
+    await waitFor(() => expect(useUi.getState().conversationOpen).toBe(true));
+    expect(useUi.getState().scope).toBe("head");
   });
 });

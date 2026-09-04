@@ -99,14 +99,18 @@ import { exactTime, relativeTimeLong } from "../lib/time.ts";
 import { useDiff, useLabels, useLineMaps, useReview, useSession } from "../queries.ts";
 import {
   beginLineSelection,
+  clearDraft,
   closeFileComposer,
   closeLabelForm,
   dragLineSelection,
+  fileDraftKey,
   focusOn,
+  lineDraftKey,
   loadLargeDiff,
   openLabelForm,
   prTabKey,
   registerEditing,
+  saveDraft,
   toast,
   unregisterEditing,
   useUi,
@@ -921,6 +925,48 @@ const ThreadsRow = ({
 
 /* -------------------------------------------------------------- composer */
 
+/**
+ * Keeps one composer's unsent text alive across the unmount of its textarea.
+ *
+ * The body is an uncontrolled textarea (that is what keeps typing cheap), so
+ * anything that stops rendering the composer — a scope switch, a jump out of the
+ * inbox, `j` to the next file, stashing the tab — silently discarded it. The text
+ * is written to the store on BLUR (so an action that follows a click already has
+ * it) and again on unmount, and handed back as `defaultValue`.
+ *
+ * `posted()` marks the body as sent, so a successful submit does not leave the
+ * text behind to reappear the next time that anchor is opened; an explicit
+ * dismissal calls `discard()` for the same reason.
+ */
+const useComposerDraft = (
+  key: string,
+  textareaRef: { current: HTMLTextAreaElement | null },
+): { initial: string; onBlur: () => void; posted: () => void; discard: () => void } => {
+  // Read once: this is the textarea's `defaultValue`, and re-reading it while
+  // the user types would fight the uncontrolled input.
+  const initialRef = useRef(useUi.getState().drafts[key] ?? "");
+  const sent = useRef(false);
+  const save = (): void => {
+    if (sent.current) return;
+    saveDraft(key, textareaRef.current?.value ?? "");
+  };
+  const saveRef = useRef(save);
+  saveRef.current = save;
+  useEffect(() => () => saveRef.current(), []);
+  return {
+    initial: initialRef.current,
+    onBlur: save,
+    posted: () => {
+      sent.current = true;
+      clearDraft(key);
+    },
+    discard: () => {
+      sent.current = true;
+      clearDraft(key);
+    },
+  };
+};
+
 const ComposerRow = ({
   target,
   columns,
@@ -951,9 +997,14 @@ const ComposerRow = ({
   // posting (GitHub anchors every comment at head) — or refuses when the
   // clicked line is not part of the PR's current diff.
   const diffFile = useContext(DiffFileContext);
+  const draft = useComposerDraft(
+    lineDraftKey(target.path, target.side, target.line, target.startLine),
+    mention.textareaRef,
+  );
   const save = async (chosen: CommentMode): Promise<void> => {
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) {
+      draft.discard();
       closeComposer();
       return;
     }
@@ -963,6 +1014,9 @@ const ComposerRow = ({
     if (anchorKey !== null && isInflight(anchorKey)) return;
     setMode(chosen);
     try {
+      // The body is on its way to GitHub, so the draft must not survive to
+      // reappear the next time this anchor is opened.
+      draft.posted();
       await addCommentAt(diffFile, target, body, chosen);
     } finally {
       setMode(null);
@@ -998,6 +1052,8 @@ const ComposerRow = ({
           <MarkdownEditor
             placeholder="Leave a comment…"
             autoFocus
+            defaultValue={draft.initial}
+            onBlur={draft.onBlur}
             mentionRef={mention.ref}
             after={mention.popup}
             {...attach.handlers}
@@ -1015,7 +1071,10 @@ const ComposerRow = ({
               } else if (event.key === "Escape") {
                 event.preventDefault();
                 event.stopPropagation();
-                if (!busy) closeComposer();
+                if (!busy) {
+                  draft.discard();
+                  closeComposer();
+                }
               }
             }}
           />
@@ -1083,9 +1142,11 @@ const FileComposer = ({ path }: { path: string }): ReactNode => {
   const [mode, setMode] = useState<CommentMode | null>(null);
   // An in-flight upload blocks submission: the body still holds its placeholder.
   const busy = posting || attach.uploading;
+  const draft = useComposerDraft(fileDraftKey(path), mention.textareaRef);
   const save = async (chosen: CommentMode): Promise<void> => {
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) {
+      draft.discard();
       closeFileComposer();
       return;
     }
@@ -1094,6 +1155,7 @@ const FileComposer = ({ path }: { path: string }): ReactNode => {
     if (composerKey !== null && isInflight(composerKey)) return;
     setMode(chosen);
     try {
+      draft.posted();
       if (await addFileComment(path, body, chosen)) closeFileComposer();
     } finally {
       setMode(null);
@@ -1107,6 +1169,8 @@ const FileComposer = ({ path }: { path: string }): ReactNode => {
       <MarkdownEditor
         placeholder="Leave a comment on the whole file…"
         autoFocus
+        defaultValue={draft.initial}
+        onBlur={draft.onBlur}
         mentionRef={mention.ref}
         after={mention.popup}
         {...attach.handlers}
@@ -1119,12 +1183,22 @@ const FileComposer = ({ path }: { path: string }): ReactNode => {
           } else if (event.key === "Escape") {
             event.preventDefault();
             event.stopPropagation();
-            if (!busy) closeFileComposer();
+            if (!busy) {
+              draft.discard();
+              closeFileComposer();
+            }
           }
         }}
       />
       <div className="row">
-        <button className="btn" onClick={closeFileComposer} disabled={busy}>
+        <button
+          className="btn"
+          onClick={() => {
+            draft.discard();
+            closeFileComposer();
+          }}
+          disabled={busy}
+        >
           Cancel
         </button>
         <button
@@ -1312,8 +1386,8 @@ export const openComposer = (side: Side, line: number): void => {
   const { lineSelection, path } = useUi.getState();
   const target: ComposerTarget =
     lineSelection && path !== null && inSelection(lineSelection, path, side, line)
-      ? { ...selectionAnchor(lineSelection) }
-      : { side, line };
+      ? { path, ...selectionAnchor(lineSelection) }
+      : { path, side, line };
   useUi.setState({ composer: target });
 };
 
@@ -2668,8 +2742,14 @@ export const FileDiffBody = ({
  * reader has not seen laid out that way.
  *
  * Plain module state: it must survive unmounts but never needs to trigger
- * renders. In-session only — line counts shift under a refetch, so a stored
- * offset would be a lie (see the design's accepted gaps).
+ * renders. Never persisted, so it cannot outlive the session.
+ *
+ * KNOWN GAP: `contentKey` does not include the head oid, so a Refresh that
+ * rewrites the diff under an unchanged (scope, file, context, view) restores the
+ * old offset onto new content — the reader lands near where they were rather
+ * than exactly there. Keying by head oid would fix it and throw away every
+ * position on every refresh, which is the worse trade for the common case (a
+ * refresh that changes nothing about the file being read).
  */
 const scrollMemory = new Map<string, number>();
 

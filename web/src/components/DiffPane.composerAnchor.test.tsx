@@ -217,7 +217,11 @@ describe("composer posts head line numbers from a commit scope", () => {
     expect(posted).toEqual([]);
     // The composer stays open with the draft, so nothing typed is lost.
     expect(screen.getByPlaceholderText("Leave a comment…")).toBe(textarea);
-    expect(useUi.getState().composer).toEqual({ side: "RIGHT", line: 6 });
+    expect(useUi.getState().composer).toEqual({
+      path: "src/widget.ts",
+      side: "RIGHT",
+      line: 6,
+    });
   });
 });
 

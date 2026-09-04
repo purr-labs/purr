@@ -12,6 +12,8 @@ import {
   scopeErrorKey,
   expandAncestors,
   jumpToBlameCommit,
+  jumpToLabel,
+  jumpToPendingComment,
   jumpToSearchResult,
   jumpToThread,
   markAllInScope,
@@ -41,6 +43,7 @@ import {
   makeChecksPayload,
   makeConversationComment,
   makeFile,
+  makeLabel,
   makeLastReview,
   makeReview,
   makeReviewState,
@@ -50,7 +53,15 @@ import {
   resetUi,
 } from "./test/fixtures.tsx";
 import type { SessionWithRanges } from "./lib/scope.ts";
-import { closePanelById, openSplitPanel, openTab, useUi } from "./store.ts";
+import {
+  closePanelById,
+  fileDraftKey,
+  lineDraftKey,
+  openSplitPanel,
+  openTab,
+  setActivePanel,
+  useUi,
+} from "./store.ts";
 
 const FULL_FILE_CONTEXT = CONTEXT_STEPS[CONTEXT_STEPS.length - 1]!;
 
@@ -706,20 +717,24 @@ describe("mid-flight tab switch", () => {
 
     const pending = addComment({ side: "RIGHT", line: 3, body: "hi" });
     openTab(otherRef);
-    useUi.setState({ composer: { side: "RIGHT", line: 9 } });
+    useUi.setState({ composer: { path: "src/widget.ts", side: "RIGHT", line: 9 } });
     release();
     await pending;
 
     // The refetched review payload landed on the originating PR's cache…
     expect(queryClient.getQueryData(reviewKey(fixtureRef))).toEqual(emptyReview);
     // …and the composer open in the NEW tab was left alone.
-    expect(useUi.getState().composer).toEqual({ side: "RIGHT", line: 9 });
+    expect(useUi.getState().composer).toEqual({
+      path: "src/widget.ts",
+      side: "RIGHT",
+      line: 9,
+    });
   });
 });
 
 describe("mutation failure surfacing", () => {
   beforeEach(() => {
-    resetUi({ path: "src/widget.ts", composer: { side: "RIGHT", line: 3 } });
+    resetUi({ path: "src/widget.ts", composer: { path: "src/widget.ts", side: "RIGHT", line: 3 } });
     queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
   });
 
@@ -736,9 +751,17 @@ describe("mutation failure surfacing", () => {
     await addComment({ side: "RIGHT", line: 3, body: "hello" });
     expect(useUi.getState().toast).toMatch(/Comment failed: .*path is invalid/);
     // The composer (and the user's text with it) survives the failure.
-    expect(useUi.getState().composer).toEqual({ side: "RIGHT", line: 3 });
+    expect(useUi.getState().composer).toEqual({
+      path: "src/widget.ts",
+      side: "RIGHT",
+      line: 3,
+    });
   });
 });
+
+/** The cached session's merged range views, for asserting a fetch landed. */
+const getSessionRanges = () =>
+  queryClient.getQueryData<SessionWithRanges>(sessionKey(fixtureRef))?.ranges;
 
 const loadedRange = () => ({
   from: "aaaa11",
@@ -1277,7 +1300,7 @@ describe("offline behavior", () => {
         json: () => Promise.resolve(offlineReview),
       }),
     );
-    useUi.setState({ composer: { side: "RIGHT", line: 3 } });
+    useUi.setState({ composer: { path: "src/widget.ts", side: "RIGHT", line: 3 } });
     await addComment({ side: "RIGHT", line: 3, body: "offline note" });
     expect(queryClient.getQueryData(reviewKey(fixtureRef))).toEqual(offlineReview);
     // The composer closed — the comment was accepted (into the outbox).
@@ -1513,21 +1536,42 @@ describe("switchScope location memory", () => {
 
   afterEach(() => queryClient.clear());
 
+  // Written to fail if the SAVE is removed, which the first version of this
+  // test did not: every scope here shows the same files, so "keep the current
+  // file" (precedence rule 3) answered identically unless the user moves in the
+  // other scope first. So this one moves — a different file AND a different
+  // active panel — before coming back.
   it("returns to the file a commit was left on, and to the panel that was active", () => {
     switchScope("aaaa11");
+    // Two panels: the first on four.ts, the second on two.ts, with the FIRST
+    // active when the scope is left.
+    const first = useUi.getState().panels.active;
     selectFile("src/four.ts");
     // `openSplitPanel` (the store action `openInSplit` wraps) hands back the
     // new panel's id, which this test needs to name it later.
-    const panel = openSplitPanel("src/two.ts");
-    expect(useUi.getState().path).toBe("src/two.ts");
+    const second = openSplitPanel("src/two.ts");
+    setActivePanel(first);
+    expect(useUi.getState().path).toBe("src/four.ts");
 
-    // Off to the conversation-free head scope and back.
+    // At head, move BOTH the active panel and its file somewhere else, so
+    // "keep current" and "restore what was remembered" give different answers.
     switchScope("head");
-    expect(useUi.getState().scope).toBe("head");
+    setActivePanel(second);
+    selectFile("src/one.ts");
+    // Head has its own memory (the beforeEach left it on one.ts with a single
+    // panel), so the first panel restores to one.ts too — both panels are now
+    // on a file that is NOT what the commit scope remembers.
+    expect(useUi.getState().panels.panels.map((entry) => entry.path)).toEqual([
+      "src/one.ts",
+      "src/one.ts",
+    ]);
+
     switchScope("aaaa11");
-    expect(useUi.getState().panels.active).toBe(panel);
-    expect(useUi.getState().path).toBe("src/two.ts");
-    // The panel that wasn't active kept its own file too.
+    // Remembered: the first panel active again (not `second`)…
+    expect(useUi.getState().panels.active).toBe(first);
+    // …on the file that scope was left on (not head's src/one.ts)…
+    expect(useUi.getState().path).toBe("src/four.ts");
+    // …and the split panel back on ITS file (not the one head left it on).
     expect(useUi.getState().panels.panels.map((entry) => entry.path)).toEqual([
       "src/four.ts",
       "src/two.ts",
@@ -1800,5 +1844,237 @@ describe("overlapping reviewer/assignee mutations never revert each other's cach
         ?.review.reviewers.map((r) => r.login)
         .toSorted(),
     ).toEqual(["alice", "bob"]);
+  });
+});
+
+// A fetched scope entered before its view loaded has NOT had its panels
+// resolved: they still hold the previous scope's files. Recording those on the
+// way back out would overwrite that scope's real memory with a file it never
+// showed — and since every Refresh drops the cached range views, entering a
+// range (or `since:`) through that deferred path is the ordinary way in.
+describe("switchScope memory across a deferred fetched scope", () => {
+  const RANGE = "aaaa11..cccc33";
+  const rangeSession = (): SessionPayload =>
+    makeSession({
+      commits: [
+        rangeCommit("aaaa11", "src/a.ts"),
+        rangeCommit("bbbb22", "src/b.ts"),
+        rangeCommit("cccc33", "src/c.ts"),
+      ],
+      headFiles: [makeFile("src/a.ts"), makeFile("src/b.ts"), makeFile("src/c.ts")],
+    });
+
+  const withRangeLoaded = (): SessionWithRanges => ({
+    ...rangeSession(),
+    ranges: { [RANGE]: loadedRange() },
+  });
+
+  beforeEach(() => {
+    resetUi({ scope: "head", path: "src/a.ts" });
+    queryClient.setQueryData(sessionKey(fixtureRef), withRangeLoaded());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  it("keeps the range's remembered file when the range is re-entered before its view loads", () => {
+    // In the range, reading src/b.ts…
+    switchScope(RANGE);
+    selectFile("src/b.ts");
+    // …and out of it, which records src/b.ts for the range.
+    switchScope("head");
+    expect(useUi.getState().locations[RANGE]?.panels[useUi.getState().panels.active]?.path).toBe(
+      "src/b.ts",
+    );
+
+    // A refresh drops every cached range view (the client-merged `ranges` go
+    // with the rebuilt session).
+    queryClient.setQueryData(sessionKey(fixtureRef), rangeSession());
+    // Move somewhere else at head, so the panels hold src/c.ts…
+    selectFile("src/c.ts");
+    // …then re-enter the range: no view, so this defers, and the panels still
+    // show head's file.
+    switchScope(RANGE);
+    expect(useUi.getState().path).toBe("src/c.ts");
+
+    // Leaving again must NOT record src/c.ts as the range's place.
+    switchScope("head");
+    expect(useUi.getState().locations[RANGE]?.panels[useUi.getState().panels.active]?.path).toBe(
+      "src/b.ts",
+    );
+
+    // Proof it still works: the view comes back, and the range restores src/b.ts.
+    queryClient.setQueryData(sessionKey(fixtureRef), withRangeLoaded());
+    switchScope(RANGE);
+    expect(useUi.getState().path).toBe("src/b.ts");
+  });
+
+  it("still records a scope whose deferred resolve DID run", () => {
+    // Same deferred entry, but this time the view arrives (via the fetch
+    // `ensureRangeView` does) before we leave — so the panels are the range's
+    // own, and leaving records them.
+    queryClient.setQueryData(sessionKey(fixtureRef), rangeSession());
+    switchScope(RANGE);
+    stubFetch({ "/range?from=aaaa11&to=cccc33": loadedRange() });
+    ensureRangeView(fixtureRef, RANGE);
+    // The deferred resolve runs on arrival; with nothing remembered for the
+    // range it keeps the current file (precedence rule 3).
+    return vi
+      .waitFor(() => {
+        expect(getSessionRanges()?.[RANGE]).toBeDefined();
+      })
+      .then(() => {
+        expect(useUi.getState().path).toBe("src/a.ts");
+        selectFile("src/c.ts");
+        switchScope("head");
+        expect(
+          useUi.getState().locations[RANGE]?.panels[useUi.getState().panels.active]?.path,
+        ).toBe("src/c.ts");
+      });
+  });
+
+  it("a failed range fetch leaves no pending switch behind, so a later refetch keeps the current file", async () => {
+    // Enter the range with no view; the fetch fails, which drops back to head.
+    queryClient.setQueryData(sessionKey(fixtureRef), rangeSession());
+    switchScope(RANGE);
+    stubFetch({});
+    ensureRangeView(fixtureRef, RANGE);
+    await vi.waitFor(() => expect(useUi.getState().scope).toBe("head"));
+    vi.unstubAllGlobals();
+
+    // Later: the range has a remembered place, the user is IN it with a
+    // different file open, and a refresh's refetch lands. That is a refetch,
+    // not a switch, so it must keep the file on screen.
+    useUi.setState({
+      locations: {
+        [RANGE]: {
+          active: useUi.getState().panels.active,
+          panels: { [useUi.getState().panels.active]: { path: "src/b.ts", dir: null } },
+        },
+      },
+    });
+    queryClient.setQueryData(sessionKey(fixtureRef), withRangeLoaded());
+    switchScope(RANGE);
+    selectFile("src/c.ts");
+    queryClient.setQueryData(sessionKey(fixtureRef), rangeSession());
+    stubFetch({ "/range?from=aaaa11&to=cccc33": loadedRange() });
+    ensureRangeView(fixtureRef, RANGE);
+    await vi.waitFor(() => expect(getSessionRanges()?.[RANGE]).toBeDefined());
+    expect(useUi.getState().path).toBe("src/c.ts");
+  });
+});
+
+// Every jump switches scope, and a scope switch used to close whatever composer
+// was open — silently discarding an uncontrolled textarea's contents. The text
+// itself lives in `drafts` (see DiffPane's `useComposerDraft`); this is the other
+// half: the BOX stays open so it comes back with the scope.
+/** The draft key for a composer on the fixture file's RIGHT side. */
+const draftKey = (line: number): string => lineDraftKey("src/widget.ts", "RIGHT", line);
+
+describe("switchScope and open composers", () => {
+  beforeEach(() => {
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    resetUi({ scope: "c1oid", path: "src/widget.ts" });
+  });
+  afterEach(() => queryClient.clear());
+
+  /** A composer open on RIGHT:7 of the active file, holding `text`. */
+  const openWithDraft = (text: string): void => {
+    useUi.setState({
+      composer: { path: "src/widget.ts", side: "RIGHT", line: 7 },
+      drafts: text === "" ? {} : { [draftKey(7)]: text },
+    });
+  };
+
+  it("keeps a composer that holds unsent text, and closes an empty one", () => {
+    openWithDraft("half-written thought");
+    switchScope("head");
+    expect(useUi.getState().composer).toEqual({
+      path: "src/widget.ts",
+      side: "RIGHT",
+      line: 7,
+    });
+    expect(useUi.getState().drafts[draftKey(7)]).toBe("half-written thought");
+
+    resetUi({ scope: "c1oid", path: "src/widget.ts" });
+    openWithDraft("");
+    switchScope("head");
+    expect(useUi.getState().composer).toBeNull();
+  });
+
+  // The two-hop case, which is what a rail click really does: the scope you
+  // land in resolves the panel to ITS file, so by the time you leave again the
+  // active path is no longer the composer's. Reading the draft key off the
+  // active path (rather than the composer's own) dropped the box here — proven
+  // in a real browser before the composer started carrying its file.
+  it("keeps the composer across a scope whose file is different", () => {
+    openWithDraft("half-written thought");
+    // Head remembers a different file, so landing there moves the panel — the
+    // way a scope switch does, without touching the composer (`selectFile` and
+    // friends close it on purpose: a composer belongs to its file).
+    const panel = useUi.getState().panels.active;
+    useUi.setState({
+      locations: {
+        head: { active: panel, panels: { [panel]: { path: "README.md", dir: null } } },
+      },
+    });
+    switchScope("head");
+    expect(useUi.getState().path).toBe("README.md");
+    expect(useUi.getState().composer).not.toBeNull();
+    // …and on out of THAT scope, where the active path is no longer the
+    // composer's.
+    switchScope("c1oid");
+    expect(useUi.getState().composer).toEqual({
+      path: "src/widget.ts",
+      side: "RIGHT",
+      line: 7,
+    });
+    expect(useUi.getState().drafts[draftKey(7)]).toBe("half-written thought");
+  });
+
+  it("keeps a whole-file composer's draft too", () => {
+    useUi.setState({
+      fileComposerPath: "src/widget.ts",
+      drafts: { [fileDraftKey("src/widget.ts")]: "about this whole file" },
+    });
+    switchScope("head");
+    expect(useUi.getState().fileComposerPath).toBe("src/widget.ts");
+  });
+
+  // A jump deliberately moves to another line (usually another file), so the
+  // BOX closing is right — a composer belongs to its anchor. What must not
+  // happen is the text going with it: reopening that anchor has to find the
+  // prose again, from whichever scope the jump left the user in.
+  it("keeps every jump's draft, even though the jump closes the box", () => {
+    const jumps: Array<[string, () => void]> = [
+      [
+        "inbox",
+        () => jumpToThread(makeThread({ path: "src/widget.ts", line: 8, originalLine: 8 })),
+      ],
+      ["search", () => jumpToSearchResult(makeSearchResult({ path: "src/widget.ts", line: 3 }))],
+      ["pending comment", () => jumpToPendingComment("src/widget.ts", "RIGHT", 3)],
+      ["label", () => jumpToLabel(makeLabel({ line: 3 }))],
+    ];
+    for (const [name, jump] of jumps) {
+      resetUi({ scope: "c1oid", path: "src/widget.ts" });
+      openWithDraft(`typed before the ${name} jump`);
+      jump();
+      expect(useUi.getState().drafts[draftKey(7)], name).toBe(`typed before the ${name} jump`);
+    }
+  });
+
+  it("still clears the line selection, focus and label form", () => {
+    openWithDraft("keep me");
+    useUi.setState({
+      focusLine: "RIGHT:7",
+      labelForm: { side: "RIGHT", line: 7 },
+      lineSelection: { path: "src/widget.ts", side: "RIGHT", anchor: 7, head: 9 },
+    });
+    switchScope("head");
+    expect(useUi.getState().focusLine).toBeNull();
+    expect(useUi.getState().labelForm).toBeNull();
+    expect(useUi.getState().lineSelection).toBeNull();
   });
 });

@@ -75,9 +75,10 @@ GitHub web UI ends up showing the right state.
 
 ## Browser UI
 
-Three panes, in the shape of a desktop client: a commit rail on the left (plus
-`Conversation` and `All changes`), the files of whatever is selected under it,
-and the diff on the right.
+Four panes, in the shape of a desktop client: a commit rail on the left (plus
+`All changes` and `Since my review`), the files of whatever is selected under
+it, the diff in the middle, and — on `d`, or the header's Conversation button —
+the PR's conversation as a column beside the diff rather than in place of it.
 
 - Unified or split diff, syntax highlighted, with expandable context (3 lines /
   12 lines / whole file). Changed lines carry GitHub-style intraline emphasis:
@@ -143,10 +144,16 @@ and the diff on the right.
   that the commit you reviewed was pushed away, or that your review predates a
   rebase so the diff is the whole PR. It never reports "no changes" for a
   branch that was rewritten.
-- The Conversation view interleaves review submissions, pushes, and
-  force-pushes with the comments, so the discussion reads in order. Commits a
-  later force-push removed link out to GitHub rather than opening a diff that
-  no longer exists.
+- The Conversation pane interleaves review submissions, pushes, and
+  force-pushes with the comments, so the discussion reads in order. It is a
+  column beside the diff, not a destination that replaces it: you can read the
+  description while looking at a file, and clicking a commit in the timeline
+  changes what the diff shows while the conversation stays put. Commits a later
+  force-push removed link out to GitHub rather than opening a diff that no
+  longer exists.
+- Each scope remembers where you left it: come back to a commit and it reopens
+  the file — and the place in it — you were reading, in the panel you were
+  reading it in.
 - Blame and history are local git, so they answer instantly and work offline:
   the gutter's `B` button blames that line (author, commit, when, subject) and
   the header's History button lists the file's commits, following renames. An

@@ -279,7 +279,7 @@ describe("windowed row chunks", () => {
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
     queryClient.setQueryData(labelsKey(fixtureRef), emptyLabels);
     render(<DiffPane />, { wrapper });
-    act(() => useUi.setState({ composer: { side: "RIGHT", line: 230 } }));
+    act(() => useUi.setState({ composer: { path: "src/widget.ts", side: "RIGHT", line: 230 } }));
     expect(screen.queryByText("line 230")).toBeTruthy();
     expect(document.querySelector(".comment-row.composer textarea")).toBeTruthy();
   }, 20000);

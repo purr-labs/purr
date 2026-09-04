@@ -11,11 +11,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
+import type { SessionPayload } from "@purr/api-types";
 
-import { fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
+import {
+  emptyChurn,
+  fixtureRef,
+  makeFile,
+  makeLastReview,
+  makeSession,
+  resetUi,
+} from "../test/fixtures.tsx";
 import { sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
-import { switchScope } from "../actions.ts";
+import { openFolderView, switchScope } from "../actions.ts";
 import {
   openSplitPanel,
   prTabKey,
@@ -208,11 +216,63 @@ describe("PrDock reconciliation after closing the last panel", () => {
 // path-less title.
 const titles = (api: FakeDockviewApi): string[] => api.panels.map((panel) => panel.title);
 
+/** A commit with a HEX oid: `parseSinceScope`/`parseRangeScope` recognise only
+ * those, and a scope they can't parse isn't a fetched scope at all. */
+const hexCommit = (oid: string, path: string) => ({
+  oid,
+  short: oid,
+  author: "octocat",
+  date: "2026-08-30",
+  subject: `commit ${oid}`,
+  body: "",
+  files: [makeFile(path)],
+  reviewedCount: 0,
+  checks: null,
+  churn: emptyChurn,
+});
+
+/**
+ * A session whose scopes hold DIFFERENT files, so a retitle is observable:
+ * head has three, the two commits one each, and the `since:` scope covers
+ * everything after the reviewed commit.
+ */
+const titleSession = (): SessionPayload =>
+  makeSession({
+    headFiles: [makeFile("src/widget.ts"), makeFile("src/other.ts"), makeFile("README.md")],
+    commits: [
+      {
+        oid: "c1oid",
+        short: "c1oid00",
+        author: "octocat",
+        date: "2026-08-30",
+        subject: "widget",
+        body: "",
+        files: [makeFile("src/widget.ts")],
+        reviewedCount: 0,
+        checks: null,
+        churn: emptyChurn,
+      },
+      {
+        oid: "c2oid",
+        short: "c2oid00",
+        author: "octocat",
+        date: "2026-08-30",
+        subject: "other",
+        body: "",
+        files: [makeFile("src/other.ts")],
+        reviewedCount: 0,
+        checks: null,
+        churn: emptyChurn,
+      },
+    ],
+    lastReview: makeLastReview({ reviewedOid: "c1oid", sinceOid: "c1oid" }),
+  });
+
 describe("PrDock panel titles across scope changes (bug #10)", () => {
   const ref = { owner: "octo", repo: "purr", number: 7 };
 
-  const mount = async (): Promise<FakeDockviewApi> => {
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+  const mount = async (session: SessionPayload = makeSession()): Promise<FakeDockviewApi> => {
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
     const layout = initialLayout("src/widget.ts");
     resetUi({ pr: ref, panels: layout, path: "src/widget.ts", booted: true });
     render(<PrDock prKey={prKey} />);
@@ -222,16 +282,78 @@ describe("PrDock panel titles across scope changes (bug #10)", () => {
 
   afterEach(() => queryClient.clear());
 
-  it("never titles a panel with the path-less fallback, whichever scope is selected", async () => {
-    const api = await mount();
+  it("retitles the tab to the file each scope actually resolves to", async () => {
+    const api = await mount(titleSession());
     expect(titles(api)).toEqual(["widget.ts"]);
-    for (const scope of ["c1oid", "head", "c1oid"]) {
-      act(() => switchScope(scope));
-      expect(useUi.getState().scope).toBe(scope);
-      expect(useUi.getState().path).not.toBeNull();
-      expect(titles(api)).toEqual(["widget.ts"]);
-      expect(titles(api)).not.toContain("Select a file");
-    }
+
+    // c2oid has only src/other.ts, so the panel (and its tab) must follow.
+    act(() => switchScope("c2oid"));
+    expect(useUi.getState().path).toBe("src/other.ts");
+    expect(titles(api)).toEqual(["other.ts"]);
+
+    // Back to head: the file it was left on.
+    act(() => switchScope("head"));
+    expect(titles(api)).toEqual(["widget.ts"]);
+
+    // c1oid holds only src/widget.ts.
+    act(() => switchScope("c1oid"));
+    expect(titles(api)).toEqual(["widget.ts"]);
+  });
+
+  it("titles the tab for a `since:` scope and a range, not the path-less fallback", async () => {
+    const api = await mount({
+      ...makeSession({
+        headFiles: [makeFile("src/widget.ts"), makeFile("src/other.ts"), makeFile("README.md")],
+        commits: [hexCommit("aaaa11", "src/widget.ts"), hexCommit("bbbb22", "src/other.ts")],
+        lastReview: makeLastReview({ reviewedOid: "aaaa11", sinceOid: "aaaa11" }),
+      }),
+      // Both fetched scopes' views, so their file lists resolve at once.
+      ranges: {
+        "since:aaaa11": {
+          from: "aaaa11",
+          to: "head",
+          files: [makeFile("src/other.ts")],
+          churn: emptyChurn,
+        },
+        "aaaa11..bbbb22": {
+          from: "aaaa11",
+          to: "bbbb22",
+          files: [makeFile("README.md")],
+          churn: emptyChurn,
+        },
+      },
+    } as SessionPayload);
+
+    act(() => switchScope("since:aaaa11"));
+    expect(titles(api)).toEqual(["other.ts"]);
+    act(() => switchScope("aaaa11..bbbb22"));
+    expect(titles(api)).toEqual(["README.md"]);
+  });
+
+  it("titles a folder-view panel with its folder, and the root with 'All files'", async () => {
+    const api = await mount(titleSession());
+    act(() => openFolderView("src"));
+    expect(titles(api)).toEqual(["src"]);
+    act(() => openFolderView(""));
+    expect(titles(api)).toEqual(["All files"]);
+  });
+
+  it("falls back to 'Select a file' only when the scope really shows none", async () => {
+    const api = await mount(titleSession());
+    // A filter nothing matches is the one honest way to a path-less panel.
+    act(() => {
+      useUi.setState({ filter: "no-such-file" });
+      switchScope("c2oid");
+    });
+    expect(useUi.getState().path).toBeNull();
+    expect(titles(api)).toEqual(["Select a file"]);
+
+    // …and it recovers the moment a file is visible again.
+    act(() => {
+      useUi.setState({ filter: "" });
+      switchScope("head");
+    });
+    expect(titles(api)).toEqual(["widget.ts"]);
   });
 
   it("toggling the Conversation pane leaves every tab title (and file) untouched", async () => {

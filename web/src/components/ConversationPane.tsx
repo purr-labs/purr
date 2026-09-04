@@ -571,7 +571,11 @@ const Overview = (): ReactNode => {
   if (!session) return null;
   return (
     <div className="overview">
-      <h2>{session.pr.title}</h2>
+      {/* No PR title here: the header names the PR permanently, one row above
+          this column, and the pane's own head says "Conversation" — a third
+          copy of the same string cost ~90px at the top of a 400px column, and
+          made the title ambiguous to anything (a test, a screen reader walking
+          headings) looking for it. */}
       <div
         className="comment-body"
         dangerouslySetInnerHTML={{ __html: markdown(session.pr.body ?? "") }}
@@ -656,6 +660,22 @@ export const ConversationPane = ({
 };
 
 /**
+ * The toggle's accessible name, with the comment count folded IN rather than
+ * left to a sighted-only pill — `aria-label` replaces the button's whole subtree
+ * for assistive tech, so a bare "Conversation" would hide the badge entirely.
+ * Same convention as the header's `inboxAriaLabel`/`labelsAriaLabel`.
+ *
+ * The count is spelled out because it is NOT the same kind of number as the
+ * Inbox's: this one counts comments on the PR itself, the Inbox's counts
+ * unresolved review threads, and two bare pills side by side invite reading
+ * them as the same measure.
+ */
+export const conversationAriaLabel = (commentCount: number): string =>
+  commentCount > 0
+    ? `Conversation, ${commentCount} comment${commentCount === 1 ? "" : "s"}`
+    : "Conversation";
+
+/**
  * The header's Conversation toggle, badged with the PR's comment count — the
  * badge the rail's old Conversation row carried. Self-contained (it reads its
  * own state and owns its own action) so it drops into the header's action
@@ -665,11 +685,17 @@ export const ConversationToggle = (): ReactNode => {
   const open = useUi((state) => state.conversationOpen);
   const count = useReview().data?.conversation.length ?? 0;
   return (
-    <Tooltip content="Conversation — the PR description, comments and timeline (d)">
+    <Tooltip
+      content={
+        count > 0
+          ? `Conversation — the PR description, ${count} comment${count === 1 ? "" : "s"} and the timeline (d)`
+          : "Conversation — the PR description, comments and timeline (d)"
+      }
+    >
       <button
         className="btn btn-icon-btn btn-toggle"
         aria-pressed={open}
-        aria-label="Conversation"
+        aria-label={conversationAriaLabel(count)}
         onClick={toggleConversation}
       >
         <CommentDiscussionIcon />

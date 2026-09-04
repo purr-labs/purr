@@ -33,7 +33,11 @@ import {
   resetUi,
 } from "../test/fixtures.tsx";
 import { useUi } from "../store.ts";
-import { ConversationPane } from "./ConversationPane.tsx";
+import {
+  ConversationPane,
+  ConversationToggle,
+  conversationAriaLabel,
+} from "./ConversationPane.tsx";
 
 const renderPane = (
   review: ReviewPayload = emptyReview,
@@ -594,13 +598,17 @@ describe("ConversationPane surface", () => {
 
   afterEach(() => queryClient.clear());
 
-  it("renders the PR title, its rendered description, the timeline and the reply box", () => {
+  it("renders the description, the timeline and the reply box — but not the PR title", () => {
     renderPane(makeReview({ timeline: [makeTimelineReview({ state: "APPROVED", body: "" })] }));
-    expect(screen.getByRole("heading", { name: "Add widgets" })).toBeTruthy();
     // The body is markdown-rendered, not printed raw.
     expect(document.querySelector(".overview .comment-body strong")?.textContent).toBe("widgets");
     expect(document.querySelector(".timeline-event")).toBeTruthy();
     expect(screen.getByPlaceholderText("Leave a comment on the conversation…")).toBeTruthy();
+    // The header names the PR one row above this column, and the pane's own head
+    // says "Conversation" — a third copy would just cost the description its
+    // space (and make the title ambiguous to anything looking for it).
+    expect(screen.queryByText("Add widgets")).toBeNull();
+    expect(document.querySelector(".conversation-head")?.textContent).toContain("Conversation");
   });
 
   it("is a labelled, focusable column with its own scroller and a hide button", () => {
@@ -638,7 +646,8 @@ describe("ConversationPane surface", () => {
     expect(useUi.getState().scope).toBe("c1oid");
     expect(useUi.getState().conversationOpen).toBe(true);
     expect(document.querySelector(".conversation-pane")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Add widgets" })).toBeTruthy();
+    // Still showing the conversation it was clicked in.
+    expect(document.querySelector(".overview .comment-body")).toBeTruthy();
   });
 
   it("takes its width from the handle's current value", () => {
@@ -664,5 +673,80 @@ describe("ConversationPane surface", () => {
     act(() => useUi.setState({ pr: { owner: "octo", repo: "widgets", number: 3 } }));
     renderPane();
     expect(document.querySelector<HTMLElement>(".conversation-pane")!.scrollTop).toBe(0);
+  });
+});
+
+// The header's toggle — the pane's only always-visible affordance, and the home
+// of the comment-count badge the rail's Conversation row used to carry.
+/** The header's toggle alone, with `review` behind it. */
+const renderToggle = (review = emptyReview): RenderResult => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+  });
+  client.setQueryData(sessionKey(fixtureRef), makeSession());
+  client.setQueryData(reviewKey(fixtureRef), review);
+  const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  return render(<ConversationToggle />, { wrapper });
+};
+
+describe("ConversationToggle", () => {
+  beforeEach(() => resetUi({ conversationOpen: false }));
+
+  it("renders an icon button whose pressed state follows the pane", () => {
+    renderToggle();
+    const button = screen.getByRole("button", { name: "Conversation" });
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+    expect(button.querySelector("svg")).toBeTruthy();
+
+    resetUi({ conversationOpen: true });
+    cleanup();
+    renderToggle();
+    expect(screen.getByRole("button", { name: "Conversation" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+  });
+
+  it("toggles the pane, and records the new global default", () => {
+    renderToggle();
+    fireEvent.click(screen.getByRole("button", { name: "Conversation" }));
+    expect(useUi.getState().conversationOpen).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: /^Conversation/ }));
+    expect(useUi.getState().conversationOpen).toBe(false);
+  });
+
+  it("folds the comment count into the accessible name, not just the pill", () => {
+    renderToggle(
+      makeReview({
+        conversation: [
+          makeConversationComment({ id: "IC_1" }),
+          makeConversationComment({ id: "IC_2" }),
+        ],
+      }),
+    );
+    // The pill is decoration; the name is what assistive tech reads.
+    expect(screen.getByRole("button", { name: "Conversation, 2 comments" })).toBeTruthy();
+    expect(document.querySelector(".pill")?.textContent).toBe("2");
+  });
+
+  it("says what its count MEANS in the tooltip — comments, not unresolved threads", () => {
+    renderToggle(makeReview({ conversation: [makeConversationComment({ id: "IC_1" })] }));
+    fireEvent.focus(screen.getByRole("button", { name: "Conversation, 1 comment" }));
+    expect(screen.getByRole("tooltip").textContent).toContain("1 comment");
+  });
+
+  it("shows no pill at all when the PR has no comments", () => {
+    renderToggle();
+    expect(document.querySelector(".pill")).toBeNull();
+    expect(screen.getByRole("button", { name: "Conversation" })).toBeTruthy();
+  });
+});
+
+describe("conversationAriaLabel", () => {
+  it("is the bare word with no comments, and carries the count when there are", () => {
+    expect(conversationAriaLabel(0)).toBe("Conversation");
+    expect(conversationAriaLabel(1)).toBe("Conversation, 1 comment");
+    expect(conversationAriaLabel(12)).toBe("Conversation, 12 comments");
   });
 });

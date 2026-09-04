@@ -16,7 +16,7 @@ import { parseHash } from "./lib/hash.ts";
 import { persistGlobal, readGlobal, resetUiState, restoreUiStateTransport } from "./lib/uiState.ts";
 import { connectivityKey, labelsKey, reviewKey, sessionKey, statusKey } from "./queries.ts";
 import { closeTab, setActivePanel, useUi } from "./store.ts";
-import { App } from "./App.tsx";
+import { App, columnBudget } from "./App.tsx";
 
 const sidebarWidthVar = (): string =>
   document.querySelector<HTMLElement>(".sidebar")!.style.getPropertyValue("--sidebar-width");
@@ -613,14 +613,28 @@ describe("sidebar resize handles", () => {
 /** The Conversation column, when it is up. */
 const conversationPane = (): HTMLElement | null => document.querySelector(".conversation-pane");
 
+/** Resizes the (jsdom) window, as a user dragging the window edge would. */
+const setViewportWidth = (width: number): void => {
+  act(() => {
+    Object.defineProperty(window, "innerWidth", {
+      value: width,
+      configurable: true,
+      writable: true,
+    });
+    window.dispatchEvent(new Event("resize"));
+  });
+};
+
+const sidebarWidthPx = (): number => Number.parseInt(sidebarWidthVar().replace("px", ""), 10);
+
+const conversationWidthPx = (): number =>
+  Number.parseInt(conversationPane()!.style.width.replace("px", ""), 10);
+
 describe("conversation pane", () => {
   beforeEach(() => {
     resetUi({ pr: fixtureRef, booted: true, conversationOpen: false });
-    // src/test/setup.ts seeds the pane CLOSED for every other suite (it renders
-    // the PR title, which would otherwise match twice); these cases own that
-    // pref, so they start from an EMPTY store and state it themselves. AFTER
-    // `resetUi`, which moves the active tab and so writes through the store's
-    // own persistence subscription.
+    // AFTER `resetUi`: moving the active tab writes through the store's own
+    // persistence subscription, and these cases own what is (and isn't) saved.
     resetUiState();
   });
 
@@ -704,6 +718,10 @@ describe("conversation pane", () => {
     resetUi({ pr: fixtureRef, booted: false, conversationOpen: false, scope: "head" });
     renderApp({ initialPr: null });
     await waitFor(() => expect(useUi.getState().conversationOpen).toBe(true));
+    // Which SCOPE such a link lands on is decided by the store's boot, before
+    // this render exists — `bootRestore.test.tsx` pins that (including against a
+    // saved scope, which this case cannot reach with the module already
+    // evaluated). Here: the pane opens, and a real file boots.
     expect(useUi.getState().scope).toBe("head");
     // And it boots a real file, rather than the path-less state the old
     // overview scope left behind (bug #10).
@@ -713,6 +731,9 @@ describe("conversation pane", () => {
   });
 
   it("dragging its handle resizes the column and persists the width", async () => {
+    // Wide enough that 500px (and the 720px maximum) fit beside the sidebar and
+    // the dock's own minimum — see the budget cases below.
+    setViewportWidth(1600);
     resetUi({ pr: fixtureRef, booted: true, conversationOpen: true });
     renderApp({ initialPr: fixtureRef });
     await waitFor(() => expect(conversationPane()).not.toBeNull());
@@ -736,5 +757,173 @@ describe("conversation pane", () => {
     expect(conversationPane()!.style.width).toBe("720px");
     fireEvent.dblClick(handle);
     expect(conversationPane()!.style.width).toBe("400px");
+  });
+});
+
+// Both side columns are `flex: none` and the dock is `flex: 1` with a zero
+// basis, so nothing but arithmetic stops them from squeezing the diff to zero
+// width and overflowing the page — measured at 1280x800 before the budget:
+// `documentElement.scrollWidth` 1332, `.content` width 0.
+describe("side-column budgets", () => {
+  const DOCK_MIN = 320;
+  const HANDLES = 12;
+
+  beforeEach(() => {
+    resetUi({ pr: fixtureRef, booted: true, conversationOpen: true });
+    resetUiState();
+  });
+  afterEach(() => setViewportWidth(1024));
+
+  it("computes a column's room from the space left after the dock, handles and its neighbour", () => {
+    // 1280 − 320 dock − 12 handles − 280 (the pane's minimum, reserved) = 668,
+    // itself over the sidebar's own 600 maximum.
+    expect(
+      columnBudget({ viewport: 1280, absoluteMax: 600, min: 200, reserved: 280, handles: 12 }),
+    ).toBe(600);
+    // 1024 leaves 412 — under that maximum, so the space wins.
+    expect(
+      columnBudget({ viewport: 1024, absoluteMax: 600, min: 200, reserved: 280, handles: 12 }),
+    ).toBe(412);
+    // Never negative, and never under the column's own minimum: a viewport with
+    // no room for the minimums is `.layout`'s clip to absorb.
+    expect(
+      columnBudget({ viewport: 500, absoluteMax: 600, min: 200, reserved: 280, handles: 12 }),
+    ).toBe(200);
+  });
+
+  for (const viewport of [1280, 1024]) {
+    it(`keeps the dock at least ${DOCK_MIN}px wide with both columns maximised at ${viewport}px`, async () => {
+      setViewportWidth(viewport);
+      renderApp({ initialPr: fixtureRef });
+      await waitFor(() => expect(conversationPane()).not.toBeNull());
+
+      // "End" asks each separator for the widest its own column may be.
+      fireEvent.keyDown(document.querySelector(".sidebar-resize-handle")!, { key: "End" });
+      fireEvent.keyDown(document.querySelector(".conversation-resize-handle")!, { key: "End" });
+
+      const used = sidebarWidthPx() + conversationWidthPx() + HANDLES;
+      expect(used).toBeLessThanOrEqual(viewport - DOCK_MIN);
+    });
+  }
+
+  it("shrinks the pane when the window narrows, and gives the width back when it widens", async () => {
+    setViewportWidth(1600);
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() => expect(conversationPane()).not.toBeNull());
+    fireEvent.keyDown(document.querySelector(".conversation-resize-handle")!, { key: "End" });
+    expect(conversationWidthPx()).toBe(720);
+
+    // 900 − 320 dock − 12 handles − 320 sidebar = 248, under the pane's own
+    // 280 minimum, so it lands there.
+    setViewportWidth(900);
+    expect(conversationWidthPx()).toBe(280);
+    // …and the width the user actually asked for comes back with the room.
+    setViewportWidth(1600);
+    expect(conversationWidthPx()).toBe(720);
+  });
+
+  it("opening the pane re-fits a sidebar that was using the pane's room", async () => {
+    setViewportWidth(1024);
+    resetUi({ pr: fixtureRef, booted: true, conversationOpen: false });
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() => expect(useUi.getState().booted).toBe(true));
+    // With no pane, the sidebar may take everything but the dock: 1024 − 320 − 6.
+    fireEvent.keyDown(document.querySelector(".sidebar-resize-handle")!, { key: "End" });
+    expect(sidebarWidthPx()).toBe(600);
+
+    fireEvent.keyDown(document.body, { key: "d" });
+    await waitFor(() => expect(conversationPane()).not.toBeNull());
+    // 1024 − 320 − 12 − 280 (the pane's minimum) = 412.
+    expect(sidebarWidthPx()).toBe(412);
+    expect(sidebarWidthPx() + conversationWidthPx() + 12).toBeLessThanOrEqual(1024 - 320);
+  });
+
+  it("budgets from the LAYOUT width, so a vertical scrollbar doesn't eat the dock", async () => {
+    // `window.innerWidth` counts the scrollbar; the layout does not have it.
+    // jsdom reports 0 for `clientWidth` (no layout engine), which is why the
+    // implementation falls back to `innerWidth` — so this case states one.
+    setViewportWidth(1024);
+    Object.defineProperty(document.documentElement, "clientWidth", {
+      value: 1009,
+      configurable: true,
+    });
+    try {
+      renderApp({ initialPr: fixtureRef });
+      await waitFor(() => expect(conversationPane()).not.toBeNull());
+      fireEvent.keyDown(document.querySelector(".sidebar-resize-handle")!, { key: "End" });
+      // 1009 − 320 dock − 12 handles − 280 pane minimum = 397, not 412.
+      expect(sidebarWidthPx()).toBe(397);
+      expect(sidebarWidthPx() + conversationWidthPx() + HANDLES).toBe(1009 - DOCK_MIN);
+    } finally {
+      Reflect.deleteProperty(document.documentElement, "clientWidth");
+    }
+  });
+
+  it("moves the pane's separator the way the arrow points, like the sidebar's", async () => {
+    setViewportWidth(1600);
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() => expect(conversationPane()).not.toBeNull());
+    const handle = document.querySelector(".conversation-resize-handle")!;
+    // The pane's handle is on its LEFT edge, so ArrowRight moves that edge
+    // right — narrowing it. (ArrowRight on the sidebar's right-edge handle
+    // widens the sidebar; both move the separator rightwards.)
+    fireEvent.keyDown(handle, { key: "ArrowRight" });
+    expect(conversationWidthPx()).toBe(384);
+    fireEvent.keyDown(handle, { key: "ArrowLeft" });
+    fireEvent.keyDown(handle, { key: "ArrowLeft" });
+    expect(conversationWidthPx()).toBe(416);
+  });
+});
+
+// The pane's shipped default, exercised where nothing has been persisted — the
+// state most first-time users are in, and the one `resetUi` deliberately does
+// not reproduce (it starts the pane closed so suites that aren't about the pane
+// don't have to think about it).
+describe("conversation pane, shipped default", () => {
+  beforeEach(() => {
+    resetUi({ pr: null, tabs: [], booted: false });
+    resetUiState();
+  });
+
+  it("opens with the PR when nothing is saved", async () => {
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
+    expect(useUi.getState().conversationOpen).toBe(true);
+    expect(conversationPane()).not.toBeNull();
+  });
+
+  it("does not take the keyboard when it merely boots open", async () => {
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() => expect(conversationPane()).not.toBeNull());
+    // Only an explicit toggle moves focus into the column (see
+    // `conversationFocusNonce`) — booting open must leave the diff focusable.
+    expect(document.activeElement).not.toBe(conversationPane());
+  });
+
+  it("leaves the PR title to the header alone, so it reads once on screen", async () => {
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() => expect(conversationPane()).not.toBeNull());
+    expect(screen.getAllByText("Add widgets")).toHaveLength(1);
+  });
+
+  it("keeps focus in the diff when switching to a tab whose pane is open", async () => {
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() => expect(conversationPane()).not.toBeNull());
+    // Explicitly opened in THIS tab, which does move focus…
+    fireEvent.keyDown(document.body, { key: "d" });
+    fireEvent.keyDown(document.body, { key: "d" });
+    expect(document.activeElement).toBe(conversationPane());
+
+    // …then a second tab, and back. The pane is open again, but the user never
+    // asked to go there this time.
+    act(() => openPr(otherRef));
+    await waitFor(() => expect(useUi.getState().pr).toEqual(otherRef));
+    // Focus is wherever the user left it in THIS tab — anywhere but the pane.
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement) focused.blur();
+    expect(document.activeElement).toBe(document.body);
+    act(() => openPr(fixtureRef));
+    await waitFor(() => expect(useUi.getState().conversationOpen).toBe(true));
+    expect(document.activeElement).toBe(document.body);
   });
 });

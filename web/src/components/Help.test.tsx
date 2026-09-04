@@ -213,8 +213,10 @@ describe("Global bindings", () => {
   it("d toggles the conversation pane", async () => {
     covers("d");
     await bootApp();
-    // The test environment seeds `conversationDefault: false` (see
-    // test/setup.ts), so the pane starts closed here and `d` opens it.
+    // The pane ships OPEN (nothing is persisted here), so the first `d` closes
+    // it and the second opens it again.
+    expect(useUi.getState().conversationOpen).toBe(true);
+    fireEvent.keyDown(document.body, { key: "d" });
     expect(useUi.getState().conversationOpen).toBe(false);
     fireEvent.keyDown(document.body, { key: "d" });
     expect(useUi.getState().conversationOpen).toBe(true);

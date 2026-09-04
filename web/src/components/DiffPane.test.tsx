@@ -328,7 +328,11 @@ describe("DiffPane unified view anchoring", () => {
     // The LEFT gutter of a context row anchors RIGHT:newNumber (GitHub's
     // unified normalization) — a composer at RIGHT:7 renders on that row.
     act(() => openComposer("RIGHT", 7));
-    expect(useUi.getState().composer).toEqual({ side: "RIGHT", line: 7 });
+    expect(useUi.getState().composer).toEqual({
+      path: "src/widget.ts",
+      side: "RIGHT",
+      line: 7,
+    });
     expect(screen.getByText("New comment on line 7")).toBeTruthy();
   });
 
@@ -2532,5 +2536,96 @@ describe("author chip (#15) — ThreadComment", () => {
     renderDiffPane(DIFF_WITH_CONTEXT, review, emptyLabels, sessionNoAuthor);
     const block = document.querySelector(".file-threads-block")!;
     expect(block.querySelector(".author-chip")).toBeNull();
+  });
+});
+
+/** The line composer's textarea, when one is open. */
+const composerTextarea = (): HTMLTextAreaElement => {
+  const node = screen.getByPlaceholderText("Leave a comment…");
+  if (!(node instanceof HTMLTextAreaElement)) throw new Error("expected a textarea");
+  return node;
+};
+
+// A comment body lives in an uncontrolled textarea, so anything that unmounts
+// the composer used to discard it with no warning and no undo — and the jumps
+// (inbox, search, label, pending comment) all switch scope, which closes it.
+describe("DiffPane composer drafts survive a scope switch", () => {
+  beforeEach(() => {
+    resetUi({ scope: "head", path: "src/widget.ts", booted: true, hideWhitespace: true });
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  const typeInComposer = (body: string): void => {
+    act(() => openComposer("RIGHT", 7));
+    const textarea = composerTextarea();
+    fireEvent.change(textarea, { target: { value: body } });
+    // Clicking anything outside blurs first; that is when the draft is recorded.
+    fireEvent.blur(textarea);
+  };
+
+  it("keeps the text (and the open composer) across a scope switch and back", () => {
+    renderDiffPane(DIFF_WITH_CONTEXT);
+    typeInComposer("an hour of careful prose");
+
+    act(() => switchScope("c1oid"));
+    // The composer stays open — its row just isn't rendered where the anchor
+    // doesn't exist — and the prose is safe in the store.
+    expect(useUi.getState().composer).not.toBeNull();
+    expect(Object.values(useUi.getState().drafts)).toEqual(["an hour of careful prose"]);
+
+    act(() => switchScope("head"));
+    expect(composerTextarea().value).toBe("an hour of careful prose");
+  });
+
+  it("closes an EMPTY composer on a scope switch, as before", () => {
+    renderDiffPane(DIFF_WITH_CONTEXT);
+    act(() => openComposer("RIGHT", 7));
+    fireEvent.blur(composerTextarea());
+    act(() => switchScope("c1oid"));
+    expect(useUi.getState().composer).toBeNull();
+    expect(useUi.getState().drafts).toEqual({});
+  });
+
+  it("Escape discards the draft — an explicit dismissal, unlike a jump", () => {
+    renderDiffPane(DIFF_WITH_CONTEXT);
+    typeInComposer("never mind");
+    fireEvent.keyDown(composerTextarea(), { key: "Escape" });
+    expect(useUi.getState().composer).toBeNull();
+    expect(useUi.getState().drafts).toEqual({});
+  });
+
+  it("a posted body leaves no draft behind for the next comment on that line", async () => {
+    const fetchSpy = vi.fn(() =>
+      Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) }),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+    renderDiffPane(DIFF_WITH_CONTEXT);
+    typeInComposer("ship it");
+    fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
+    await waitFor(() => expect(useUi.getState().composer).toBeNull());
+    expect(useUi.getState().drafts).toEqual({});
+
+    // Reopening the same anchor starts empty, not with the posted text.
+    act(() => openComposer("RIGHT", 7));
+    expect(composerTextarea().value).toBe("");
+  });
+
+  it("keeps two anchors' drafts apart", () => {
+    renderDiffPane(DIFF_WITH_CONTEXT);
+    typeInComposer("about line seven");
+    act(() => openComposer("RIGHT", 8));
+    const second = composerTextarea();
+    fireEvent.change(second, { target: { value: "about line eight" } });
+    fireEvent.blur(second);
+    expect(Object.values(useUi.getState().drafts).toSorted()).toEqual([
+      "about line eight",
+      "about line seven",
+    ]);
+    act(() => openComposer("RIGHT", 7));
+    expect(composerTextarea().value).toBe("about line seven");
   });
 });

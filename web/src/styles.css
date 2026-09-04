@@ -449,6 +449,14 @@ input[type="checkbox"]:disabled {
   display: flex;
   flex: 1;
   min-height: 0;
+  /* The two side columns are `flex: none`, so a viewport too narrow for even
+     their minimums would otherwise push a horizontal scrollbar onto the whole
+     PAGE (header and tab strip included). `clip` — not `hidden` — so this
+     doesn't become a scroll container: the fixed overlays and the portaled
+     tooltips are unaffected either way, but `hidden` on one axis would force
+     the other to `auto`. App.tsx's `columnBudget` is what keeps the dock
+     usable; this is the backstop under it. */
+  overflow-x: clip;
 }
 
 .sidebar {
@@ -2172,10 +2180,6 @@ td.num {
   max-width: 900px;
   padding: 18px 24px;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-}
-
-.overview h2 {
-  margin-top: 0;
 }
 
 .comment-body a,

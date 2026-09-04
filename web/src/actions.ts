@@ -75,6 +75,7 @@ import {
 } from "./lib/scope.ts";
 import {
   prune,
+  record,
   remember,
   resolvePanels,
   worthRemembering,
@@ -97,7 +98,9 @@ import { activePanelPath } from "./lib/panels.ts";
 import {
   adoptPanelLayout,
   closeLabelForm,
+  fileDraftKey,
   focusOn,
+  lineDraftKey,
   loadLargeDiff,
   markSeen,
   openSplitPanel,
@@ -112,6 +115,7 @@ import {
   setWrap,
   toast,
   useUi,
+  type UiState,
 } from "./store.ts";
 
 /**
@@ -278,6 +282,7 @@ export const resetActionLatches = (): void => {
   checksWrites.clear();
   rangeFetches.clear();
   staleToastedEpoch.clear();
+  pendingResolve = null;
 };
 
 const getReviewFor = (ref: PrRefPayload): ReviewPayload | undefined =>
@@ -301,6 +306,26 @@ const knownScopes = (session: SessionWithRanges): ReadonlySet<string> => {
     ...session.commits.map((commit) => commit.oid),
     ...Object.keys(session.ranges ?? {}),
   ]);
+};
+
+/**
+ * Drops scope memory this session cannot reach: entries for scopes it has no
+ * commit (or loaded range) for, and panel ids the layout no longer has.
+ *
+ * Called on a refresh — a rebuild can throw commits away, and always drops the
+ * cached range views — and once at boot, because a RESTORED map was recorded
+ * against a session that may since have been force-pushed, and the boot restore
+ * itself can only prune by panel id (no session has loaded yet).
+ */
+export const pruneScopeMemory = (session: SessionWithRanges): void => {
+  useUi.setState((state) => {
+    const locations = prune(
+      state.locations,
+      knownScopes(session),
+      new Set(state.panels.panels.map((panel) => panel.id)),
+    );
+    return locations === state.locations ? state : { locations };
+  });
 };
 
 const scopeFiles = (): FileView[] => {
@@ -437,23 +462,67 @@ const applyScopeMemory = (prefer: ScopePreference): void => {
  * diff being left. Matches what `setActivePanelPath` clears, which is how the
  * pre-memory scope switch happened to clear it.
  */
-const CLEARED_BY_SCOPE_SWITCH = {
-  composer: null,
-  lineSelection: null,
-  focusLine: null,
-  fileComposerPath: null,
-  labelForm: null,
-} as const;
+/**
+ * The per-line/per-file UI state a scope switch drops: all of it points into the
+ * diff being left. Matches what `setActivePanelPath` clears, which is how the
+ * pre-memory scope switch happened to clear it.
+ *
+ * With ONE exception: a composer holding unsent text is left OPEN. Its body
+ * lives in an uncontrolled textarea whose unmount used to discard it without a
+ * word (`lib/store.ts`'s `drafts` now keeps the text, and this keeps the box
+ * itself), and a composer whose anchor is not in the current diff simply renders
+ * no row — so it costs nothing to carry, and coming back to the scope brings it
+ * back where it was. An explicit dismissal (Escape, Cancel) or a successful post
+ * is what closes it and drops the draft.
+ */
+const clearedByScopeSwitch = (state: UiState): Partial<UiState> => {
+  const composer = state.composer;
+  const keepLine =
+    composer !== null &&
+    state.drafts[lineDraftKey(composer.path, composer.side, composer.line, composer.startLine)] !==
+      undefined;
+  const keepFile =
+    state.fileComposerPath !== null &&
+    state.drafts[fileDraftKey(state.fileComposerPath)] !== undefined;
+  return {
+    composer: keepLine ? composer : null,
+    fileComposerPath: keepFile ? state.fileComposerPath : null,
+    lineSelection: null,
+    focusLine: null,
+    labelForm: null,
+  };
+};
 
 /**
- * The resolution a deferred scope switch asked for, keyed `<prTabKey>|<scope>`:
- * a fetched scope (a range, "since my review") whose view isn't loaded yet
+ * The one deferred scope switch that may be outstanding, or null.
+ *
+ * A fetched scope (a range, "since my review") whose view isn't loaded yet
  * can't be resolved at switch time, so the preference the switch was made with
- * waits here for `adoptRangeView`. Absent means "not a deferred switch" — a
- * plain refetch of a scope the user is already in, which must keep the current
- * selection rather than yank it back to where the scope was last LEFT.
+ * waits here for `adoptRangeView`. Its ABSENCE means "not a deferred switch" —
+ * a plain refetch of a scope the user is already sitting in, which must keep
+ * the current selection rather than yank it back to where that scope was last
+ * LEFT.
+ *
+ * One slot, not a map: only the ACTIVE tab's scope can change, so only one
+ * switch can ever be waiting. That also bounds the thing — a slot left by a
+ * closed tab can never be consumed (the `prKey` is checked) and is replaced by
+ * the next deferred switch — and it is cleared explicitly the moment the fetch
+ * fails, so a later refetch of the same scope is never mistaken for a switch
+ * into it.
  */
-const pendingScopeResolve = new Map<string, ScopePreference>();
+let pendingResolve: { prKey: string; scope: string; prefer: ScopePreference } | null = null;
+
+/** True while `scope`'s deferred resolve is still waiting for its view. */
+const resolvePending = (prKey: string, scope: string): boolean =>
+  pendingResolve !== null && pendingResolve.prKey === prKey && pendingResolve.scope === scope;
+
+/** Takes the pending preference for `scope`, clearing the slot. */
+const takePendingResolve = (prKey: string, scope: string): ScopePreference | null => {
+  const waiting = pendingResolve;
+  if (waiting === null || waiting.prKey !== prKey || waiting.scope !== scope) return null;
+  pendingResolve = null;
+  return waiting.prefer;
+};
 
 /**
  * The one way the scope changes. Every caller — a rail click, `]`/`[`, a
@@ -487,18 +556,26 @@ export const switchScope = (
   // deep link's own `file=`/`dir=`, and re-resolving here would throw away the
   // restored panel layout it reads.
   if (!state.booted) {
-    useUi.setState({ scope, ...CLEARED_BY_SCOPE_SWITCH });
+    useUi.setState({ scope, ...clearedByScopeSwitch(state) });
     return;
   }
-  const locations = worthRemembering(state.panels)
-    ? { ...state.locations, [state.scope]: remember(state.panels) }
-    : state.locations;
-  useUi.setState({ scope, locations, ...CLEARED_BY_SCOPE_SWITCH });
+  const prKey = state.pr ? prTabKey(state.pr) : null;
+  // A scope we are leaving with its own resolve still pending never got its
+  // files: the panels still hold the PREVIOUS scope's, so recording them would
+  // overwrite that scope's real memory with a file it never showed. Every
+  // refresh drops the cached range views, so entering a range (or `since:`)
+  // through the deferred path is the ordinary way in, not a corner.
+  const stalePanels = prKey !== null && resolvePending(prKey, state.scope);
+  const locations =
+    !stalePanels && worthRemembering(state.panels)
+      ? record(state.locations, state.scope, remember(state.panels))
+      : state.locations;
+  useUi.setState({ scope, locations, ...clearedByScopeSwitch(state) });
   if (isFetchedScope(scope) && !rangeViewOf(getSession(), scope)) {
-    const pr = useUi.getState().pr;
-    if (pr) pendingScopeResolve.set(`${prTabKey(pr)}|${scope}`, prefer);
+    if (prKey !== null) pendingResolve = { prKey, scope, prefer };
     return;
   }
+  pendingResolve = null;
   applyScopeMemory(prefer);
 };
 
@@ -525,7 +602,7 @@ const rangeFetches = new Set<string>();
  * step 3 of a `switchScope` that had no file list to resolve against yet.
  *
  * Which preference that switch asked for is remembered in
- * `pendingScopeResolve`; its ABSENCE means this is a plain refetch of a scope
+ * `pendingResolve`; its ABSENCE means this is a plain refetch of a scope
  * the user is already sitting in (a session refresh drops the cached ranges),
  * where the current selection must survive rather than snap back to wherever
  * the scope was last left.
@@ -534,9 +611,7 @@ const adoptRangeView = (ref: PrRefPayload, scope: string, payload: RangeViewPayl
   const cached = getSessionFor(ref);
   if (!cached) return;
   setSessionFor(ref, { ...cached, ranges: { ...cached.ranges, [scope]: payload } });
-  const key = `${prTabKey(ref)}|${scope}`;
-  const pending = pendingScopeResolve.get(key);
-  pendingScopeResolve.delete(key);
+  const pending = takePendingResolve(prTabKey(ref), scope);
   if (isActive(ref) && useUi.getState().scope === scope && useUi.getState().booted) {
     applyScopeMemory(pending ?? "current");
   }
@@ -580,6 +655,11 @@ export const ensureRangeView = (ref: PrRefPayload, scope: string): void => {
   api<RangeViewPayload>(prUrl(ref, `/range?${query}`))
     .then((payload) => adoptRangeView(ref, scope, payload))
     .catch((error: unknown) => {
+      // The view will never arrive, so the switch that was waiting for it is
+      // over: a later refetch of this same scope must read as a plain refetch,
+      // not as a switch into it (which would yank the selection back to
+      // wherever the scope was last left).
+      takePendingResolve(prTabKey(ref), scope);
       if (isActive(ref) && useUi.getState().scope === scope) {
         toast(`Could not load commit range: ${message(error)}`);
         switchScope("head");
@@ -2079,14 +2159,7 @@ const refreshPr = async (pr: PrRefPayload): Promise<void> => {
     // that threw commits away (a force-push) — or that dropped the cached range
     // views, as every refresh does — must not leave entries no scope switch can
     // ever reach again.
-    useUi.setState((state) => {
-      const locations = prune(
-        state.locations,
-        knownScopes(refreshed),
-        new Set(state.panels.panels.map((panel) => panel.id)),
-      );
-      return locations === state.locations ? state : { locations };
-    });
+    pruneScopeMemory(refreshed);
   }
   // Both diff-shaped caches: the panes' scoped diffs AND the review inbox's
   // full-context excerpts (their dedicated ["excerpt", …] keys never refetch
