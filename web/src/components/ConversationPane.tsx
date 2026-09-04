@@ -594,7 +594,17 @@ const Overview = (): ReactNode => {
           this column, and the pane's own head says "Conversation" — a third
           copy of the same string cost ~90px at the top of a 400px column, and
           made the title ambiguous to anything (a test, a screen reader walking
-          headings) looking for it. */}
+          headings) looking for it. An author byline is different: unlike the
+          title, nothing else on screen shows who opened the PR, and every
+          other comment/timeline row below gets one — the description was
+          the one place a login (and its avatar) never appeared at all. */}
+      {session.pr.author && (
+        <div className="overview-description-header">
+          <UserHoverTrigger login={session.pr.author} className="comment-author">
+            {session.pr.author}
+          </UserHoverTrigger>
+        </div>
+      )}
       <div
         className="comment-body"
         dangerouslySetInnerHTML={{ __html: markdown(session.pr.body ?? "") }}

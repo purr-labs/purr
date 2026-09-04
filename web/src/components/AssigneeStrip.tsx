@@ -10,6 +10,7 @@ import {
 } from "../lib/tooltipNesting.ts";
 import { useTooltip } from "../lib/useTooltip.ts";
 import { useUi } from "../store.ts";
+import { Avatar } from "./Avatar.tsx";
 import { PersonPicker } from "./PersonPicker.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -45,7 +46,10 @@ const AssigneeRow = ({
   const pending = useInflight(pr ? assigneeKey(pr, assignee.login) : null);
   return (
     <li className="assignee-row">
-      <span className="assignee-row-login">{assignee.login}</span>
+      <span className="assignee-row-login">
+        <Avatar login={assignee.login} size={16} />
+        <span className="assignee-row-login-text">{assignee.login}</span>
+      </span>
       {!locked && (
         <Tooltip content="Unassign">
           <button

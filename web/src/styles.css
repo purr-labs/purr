@@ -1314,19 +1314,43 @@ input[type="checkbox"]:disabled {
   margin-left: 3px;
 }
 
-/* "Hide reviewed" is a binary toggle rendered as a .btn (see FilePane.tsx)
-   so it shares .btn-toggle's pressed-state fill instead of a native
-   checkbox, matching the other feature toggles. */
+/* Shared flex layout for the "reviewed" toggle, wherever it shows up —
+   THREE unrelated shapes/rows, not one: a `.btn` button in FilePane.tsx's
+   file-filter toolbar ("Hide reviewed", beside `.tree-toggle-btn`'s 12px
+   Flat/Tree and Path/Diff size groups), and a plain `<label>` wrapping a
+   native checkbox ("Reviewed") in both ContentHead.tsx's content-actions
+   bar (beside plain, unstyled `.btn`/`.btn-toggle` siblings — History,
+   Folder view, Split panel, Context, Split view, Wrap, Whitespace — all
+   13px, inherited) and FolderDiff.tsx's per-file section head (beside
+   `.file-section-path`, 12px). A single `font-size` on this bare class
+   previously matched only the FIRST of those three rows and silently
+   shrank ContentHead's "Reviewed" label 1px below its own siblings — the
+   mirror image of the bug it was fixing. Font size is deliberately left
+   unset HERE; each row below states its own match explicitly. */
 .toggle-hide {
   display: flex;
   gap: 6px;
   align-items: center;
-  /* `.btn` sets `font: inherit`, so without an explicit size here this
-     button inherits the body's 13px — visibly bigger than its immediate
-     neighbors in the same row (`.tree-toggle-btn`'s Flat/Tree and
-     Path/Diff size groups), which are 12px. Match them. */
+}
+
+/* FilePane's file-filter-controls row: matches `.tree-toggle-btn`'s 12px
+   (Flat/Tree, Path/Diff size) — see styles.test.ts's "'Hide reviewed'
+   font size" pin. */
+.file-filter-controls .toggle-hide {
   font-size: 12px;
 }
+
+/* FolderDiff's per-file section head: matches `.file-section-path`'s
+   12px, the row's own primary text. */
+.file-section-head .toggle-hide {
+  font-size: 12px;
+}
+
+/* ContentHead.tsx's content-actions row gets NO override: every sibling
+   there (History, Folder view, Split panel, Add file comment, Context,
+   Split view, Wrap, Whitespace) is a plain, unstyled `.btn`/`.btn-toggle`
+   — 13px, inherited from the body — so `.toggle-hide`'s "Reviewed" label
+   should inherit that same 13px too, not either OTHER row's 12px. */
 
 .file-list {
   list-style: none;
@@ -1793,6 +1817,12 @@ a.checks-popover-name:hover {
   color: var(--red);
 }
 .reviewer-row-login {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.reviewer-row-login-text {
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1954,7 +1984,13 @@ a.checks-popover-name:hover {
   font-size: 11px;
 }
 .assignee-row-login {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   flex: 1;
+  min-width: 0;
+}
+.assignee-row-login-text {
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2792,6 +2828,14 @@ td.num {
   max-width: 900px;
   padding: 18px 24px;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+/* The description's own byline — see `Overview`'s comment on why this
+   exists at all. */
+.overview-description-header {
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .comment-body a,
@@ -4396,9 +4440,14 @@ tr.label-flash td {
 
 /* User hovercards (GitHub-style): the header author, a comment author, or an
    @mention link inside rendered markdown. Positioned `fixed` off the
-   trigger's own bounding rect, same approach as `.mention-popup` above. */
+   trigger's own bounding rect, same approach as `.mention-popup` above.
+   `inline-flex` lays the trigger's own small `Avatar` (see `Avatar.tsx`)
+   next to its login text; the dotted underline now sits below the pair. */
 .pr-author,
 .comment-author {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   cursor: default;
   border-bottom: 1px dotted transparent;
 }
@@ -4407,6 +4456,26 @@ tr.label-flash td {
 .pr-author:focus-visible,
 .comment-author:focus-visible {
   border-bottom-color: var(--text-muted);
+}
+
+/* `Avatar.tsx`'s shared image/fallback shape — every call site sizes it via
+   the component's own `width`/`height`, so this is just the circle/cover/
+   centering that's identical everywhere. `.hovercard-avatar` layers on top
+   for the 40px popup case specifically. */
+.avatar {
+  flex: none;
+  border-radius: 50%;
+  object-fit: cover;
+  vertical-align: middle;
+}
+.avatar-fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-sunken);
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-weight: 600;
 }
 
 .hovercard {
@@ -4436,21 +4505,8 @@ tr.label-flash td {
 }
 
 .hovercard-avatar {
-  flex: none;
   width: 40px;
   height: 40px;
-  border-radius: 50%;
-  object-fit: cover;
-}
-
-.hovercard-avatar-fallback {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--bg-sunken);
-  color: var(--text-muted);
-  font-family: var(--mono);
-  font-weight: 600;
 }
 
 .hovercard-identity {

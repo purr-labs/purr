@@ -95,7 +95,10 @@ describe("UserHoverTrigger", () => {
     const avatar = card.querySelector("img.hovercard-avatar");
     expect(avatar).toBeTruthy();
     expect(avatar?.getAttribute("loading")).toBe("lazy");
-    expect(avatar?.getAttribute("src")).toBe(OCTOCAT.avatarUrl);
+    // The avatar comes from `github.com/<login>.png` (no `gh` call, no
+    // dependency on the profile fetch's own `avatarUrl` field) — see
+    // `Avatar.tsx`.
+    expect(avatar?.getAttribute("src")).toBe("https://github.com/octocat.png?size=40");
   });
 
   it("falls back to an initial when the avatar image fails to load", () => {
@@ -106,7 +109,7 @@ describe("UserHoverTrigger", () => {
     expect(avatar).toBeTruthy();
     fireEvent.error(avatar!);
     expect(card.querySelector("img.hovercard-avatar")).toBeNull();
-    expect(card.querySelector(".hovercard-avatar-fallback")?.textContent).toBe("O");
+    expect(card.querySelector(".avatar-fallback")?.textContent).toBe("O");
   });
 
   it("dismisses on Escape without requiring the pointer to move away", () => {

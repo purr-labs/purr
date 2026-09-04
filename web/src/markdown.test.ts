@@ -264,4 +264,156 @@ describe("markdown", () => {
       });
     });
   });
+
+  /**
+   * GitHub's web editor writes a resized pasted screenshot as raw HTML —
+   * `<img width="1133" height="1019" alt="image" src="https://…" />` — not
+   * `![alt](url)`. Every case here treats the ADVERSARIAL angle as primary:
+   * the previous image-rule bug (see the `IMAGE_RE`/alt-attribute-integrity
+   * comments above) came from generated markup reaching a place a later
+   * rule could parse, so each "should refuse" case below asserts on the
+   * PARSED DOM (no `<img>` element, no dangerous attribute), not a substring
+   * of the HTML string.
+   */
+  describe("raw HTML <img> tags", () => {
+    it("renders a pasted-screenshot tag with width/height/alt/src", () => {
+      const img = parse(
+        '<img width="1133" height="1019" alt="image" src="https://github.com/user-attachments/assets/ca159e7c" />',
+      ).querySelector("img");
+      expect(img).not.toBeNull();
+      expect(img?.getAttribute("src")).toBe("https://github.com/user-attachments/assets/ca159e7c");
+      expect(img?.getAttribute("alt")).toBe("image");
+      expect(img?.getAttribute("width")).toBe("1133");
+      expect(img?.getAttribute("height")).toBe("1019");
+      expect(img?.classList.contains("comment-image")).toBe(true);
+      expect(img?.getAttribute("loading")).toBe("lazy");
+    });
+
+    it("works without the self-closing slash too", () => {
+      const img = parse('<img src="https://x.test/a.png">').querySelector("img");
+      expect(img?.getAttribute("src")).toBe("https://x.test/a.png");
+    });
+
+    it("refuses an unquoted src with an onerror payload — stays literal text", () => {
+      const rendered = markdown("<img src=x onerror=alert(1)>");
+      expect(rendered).not.toContain("<img");
+      const host = document.createElement("div");
+      host.innerHTML = rendered;
+      expect(host.querySelector("img")).toBeNull();
+      expect(host.querySelector("[onerror]")).toBeNull();
+    });
+
+    it("refuses a javascript: src", () => {
+      const rendered = markdown('<img src="javascript:alert(1)">');
+      expect(rendered).not.toContain("<img");
+    });
+
+    it("refuses a data: src", () => {
+      const rendered = markdown('<img src="data:text/html;base64,PHNjcmlwdD4=">');
+      expect(rendered).not.toContain("<img");
+    });
+
+    it("refuses a protocol-relative src", () => {
+      const rendered = markdown('<img src="//evil.example/x.png">');
+      expect(rendered).not.toContain("<img");
+    });
+
+    it("drops an onload attribute but still renders the image from a valid src", () => {
+      const img = parse('<img src="https://x.test/a.png" onload="alert(1)">').querySelector("img");
+      expect(img).not.toBeNull();
+      expect(img?.getAttribute("src")).toBe("https://x.test/a.png");
+      expect(img?.hasAttribute("onload")).toBe(false);
+      expect(img?.getAttributeNames().toSorted()).toEqual(
+        ["alt", "class", "loading", "src"].toSorted(),
+      );
+    });
+
+    it("accepts a single-quoted src", () => {
+      const img = parse("<img src='https://x.test/a.png'>").querySelector("img");
+      expect(img?.getAttribute("src")).toBe("https://x.test/a.png");
+    });
+
+    it("is case-insensitive on the tag and attribute names", () => {
+      const img = parse('<IMG SRC="https://x.test/a.png" ALT="shot" WIDTH="10">').querySelector(
+        "img",
+      );
+      expect(img?.getAttribute("src")).toBe("https://x.test/a.png");
+      expect(img?.getAttribute("alt")).toBe("shot");
+      expect(img?.getAttribute("width")).toBe("10");
+    });
+
+    it("does not care about attribute order", () => {
+      const img = parse(
+        '<img height="20" alt="a" width="10" src="https://x.test/a.png">',
+      ).querySelector("img");
+      expect(img?.getAttribute("src")).toBe("https://x.test/a.png");
+      expect(img?.getAttribute("alt")).toBe("a");
+      expect(img?.getAttribute("width")).toBe("10");
+      expect(img?.getAttribute("height")).toBe("20");
+    });
+
+    it("keeps an alt containing a literal > intact, and still finds the real close", () => {
+      const img = parse('<img alt="a>b" src="https://x.test/a.png">').querySelector("img");
+      expect(img).not.toBeNull();
+      expect(img?.getAttribute("alt")).toBe("a>b");
+      expect(img?.getAttribute("src")).toBe("https://x.test/a.png");
+    });
+
+    it("keeps a > inside src intact, and still finds the real close", () => {
+      const img = parse('<img src="https://x.test/a>b.png">').querySelector("img");
+      expect(img).not.toBeNull();
+      expect(img?.getAttribute("src")).toBe("https://x.test/a>b.png");
+    });
+
+    it("leaves an unterminated <img as literal text", () => {
+      const rendered = markdown('before <img src="https://x.test/a.png" no closing bracket');
+      expect(rendered).not.toContain("<img");
+      expect(rendered).toContain("before");
+    });
+
+    it("leaves a raw <img inside a code span as literal text", () => {
+      expect(markdown('`<img src="https://x.test/a.png">`')).toBe(
+        "<code>&lt;img src=&quot;https://x.test/a.png&quot;&gt;</code>",
+      );
+    });
+
+    it("leaves a raw <img inside a fenced block as literal text", () => {
+      const host = parse('```\n<img src="https://x.test/a.png">\n```');
+      expect(host.querySelector("img")).toBeNull();
+      expect(host.querySelector("pre")?.textContent).toContain('<img src="https://x.test/a.png">');
+    });
+
+    it("renders a tag whose attributes are split across lines", () => {
+      const img = parse('<img\n  src="https://x.test/a.png"\n  alt="a"\n>').querySelector("img");
+      expect(img).not.toBeNull();
+      expect(img?.getAttribute("src")).toBe("https://x.test/a.png");
+      expect(img?.getAttribute("alt")).toBe("a");
+    });
+
+    it("renders every tag in a 10k-tag body without catastrophic backtracking", () => {
+      const body = Array.from(
+        { length: 10_000 },
+        (_unused, i) => `<img src="https://x.test/${i}.png" alt="${i}">`,
+      ).join(" ");
+      // Timed around `markdown()` itself, not the DOM parse below — jsdom
+      // constructing 10,000 real `<img>` elements (and their own load
+      // lifecycle) is a cost of the TEST HARNESS, not of this module's
+      // string transform, and would drown out a regression here.
+      const start = performance.now();
+      const rendered = markdown(body);
+      const elapsed = performance.now() - start;
+      const host = document.createElement("div");
+      host.innerHTML = rendered;
+      expect(host.querySelectorAll("img.comment-image")).toHaveLength(10_000);
+      // Generous ceiling: this is a single linear pass, so a healthy result
+      // is low milliseconds; anything near this ceiling would already say
+      // something regressed to quadratic-or-worse behavior.
+      expect(elapsed).toBeLessThan(500);
+    });
+
+    it("renders a mix of markdown images and raw HTML images in one body", () => {
+      const host = parse('![md](https://x.test/a.png) and <img src="https://x.test/b.png">');
+      expect(host.querySelectorAll("img.comment-image")).toHaveLength(2);
+    });
+  });
 });

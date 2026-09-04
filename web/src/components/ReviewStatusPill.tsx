@@ -13,6 +13,7 @@ import {
 } from "../lib/tooltipNesting.ts";
 import { useTooltip } from "../lib/useTooltip.ts";
 import { useUi } from "../store.ts";
+import { Avatar } from "./Avatar.tsx";
 import { PersonPicker } from "./PersonPicker.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -208,8 +209,11 @@ const ReviewerRow = ({
         {STATE_GLYPH[reviewer.state]}
       </span>
       <span className="reviewer-row-login">
-        {reviewer.login}
-        {sameLogin(reviewer.login, viewerLogin) ? " (you)" : ""}
+        <Avatar login={reviewer.login} size={16} />
+        <span className="reviewer-row-login-text">
+          {reviewer.login}
+          {sameLogin(reviewer.login, viewerLogin) ? " (you)" : ""}
+        </span>
       </span>
       <span className="reviewer-row-state">
         {STATE_LABEL[reviewer.state]}

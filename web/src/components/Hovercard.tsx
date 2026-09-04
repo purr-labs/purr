@@ -7,7 +7,10 @@
 // Two ways in:
 //  - `UserHoverTrigger` wraps a plain React element (author names, the PR
 //    header) and owns its own DOM node via a ref, exactly like the churn
-//    widgets' `useChurnTooltip`.
+//    widgets' `useChurnTooltip`. It also renders a small `Avatar` (see
+//    `Avatar.tsx`) right before its children, so every byline that uses it
+//    — the PR header's author, a comment's author, a timeline row's actor —
+//    shows a picture inline, not just inside the popup on hover/focus.
 //  - `useMentionHovercards` delegates hover/focus over a rendered-markdown
 //    container's `a.mention-link` anchors — those anchors live inside
 //    `dangerouslySetInnerHTML` and so can never carry a React handler
@@ -29,6 +32,7 @@ import {
 
 import { useUserProfile } from "../queries.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
+import { Avatar } from "./Avatar.tsx";
 
 /** Delay before a hover opens the card — long enough that a pointer merely
  * passing over a name doesn't pop one up. */
@@ -146,33 +150,6 @@ export const useHoverIntent = (): HoverIntent => {
   return { ...state, scheduleOpen, scheduleClose, cancelClose, closeNow };
 };
 
-/** The initial-letter fallback shown when a login has no avatar, or its avatar 404s. */
-const AvatarFallback = ({ login }: { login: string }): ReactNode => (
-  <span className="hovercard-avatar hovercard-avatar-fallback" aria-hidden="true">
-    {login.slice(0, 1).toUpperCase()}
-  </span>
-);
-
-const Avatar = ({
-  login,
-  avatarUrl,
-}: {
-  login: string;
-  avatarUrl: string | undefined;
-}): ReactNode => {
-  const [broken, setBroken] = useState(false);
-  if (!avatarUrl || broken) return <AvatarFallback login={login} />;
-  return (
-    <img
-      className="hovercard-avatar"
-      src={avatarUrl}
-      alt=""
-      loading="lazy"
-      onError={() => setBroken(true)}
-    />
-  );
-};
-
 /** The card's content: loading/error states, then avatar, name, login, bio-ish fields. */
 const HovercardBody = ({ login }: { login: string }): ReactNode => {
   const { data, isLoading, isError } = useUserProfile(login);
@@ -181,7 +158,11 @@ const HovercardBody = ({ login }: { login: string }): ReactNode => {
   return (
     <>
       <div className="hovercard-head">
-        <Avatar login={data.login} avatarUrl={data.avatarUrl} />
+        {/* `size=40` off `github.com/<login>.png` — see `Avatar.tsx`'s doc.
+            No longer reads the profile's own `avatarUrl` field: that would
+            leave the avatar blank until the (separate, `gh`-backed) profile
+            fetch resolves, for a picture this needs no fetch to show. */}
+        <Avatar login={data.login} size={40} className="hovercard-avatar" />
         <div className="hovercard-identity">
           {data.name && <div className="hovercard-name">{data.name}</div>}
           <a
@@ -285,6 +266,7 @@ export const UserHoverTrigger = ({
       onFocus={() => openHere(true)}
       onBlur={scheduleClose}
     >
+      <Avatar login={login} size={16} />
       {children}
       {open && openLogin && position && (
         <Hovercard

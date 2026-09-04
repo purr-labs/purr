@@ -86,6 +86,172 @@ const IMAGE_RE = new RegExp(`!\\[([^\\]<"${MARKS}]*)\\]\\((${URL_PATTERN})\\)`, 
 const LINK_RE = new RegExp(`\\[([^\\]]+)\\]\\((${URL_PATTERN})\\)`, "g");
 
 /**
+ * A raw HTML `<img …>` (or `<img … />`) tag, exactly as GitHub's web editor
+ * writes a resized pasted screenshot into a PR/comment body:
+ * `<img width="1133" height="1019" alt="image" src="https://…" />`. This
+ * runs AFTER `escapeHtml`, so by the time it sees the text every `<`, `>`,
+ * `"`, `'` in it is already an entity (`&lt;`, `&gt;`, `&quot;`, `&#39;`) —
+ * there is no live markup here to begin with, only text that LOOKS like a
+ * tag. The allowance below re-parses that escaped text and, if (and only
+ * if) it can find a valid `https?://` `src`, re-emits a narrow, sanitized
+ * `<img>` carrying just `src`/`alt`/`width`/`height` — every other
+ * attribute (`onerror`, `style`, `srcset`, `class`, …) is silently dropped,
+ * never inspected for anything but the four names above.
+ *
+ * Finding the tag's end by hand (`scanImgTag`), rather than with a single
+ * "stop at the first `&gt;`" regex, matters for two reasons:
+ *  - `>` (here `&gt;`) can legitimately appear INSIDE a quoted attribute
+ *    value (`alt="a>b"`, or a `src` containing one) — stopping at the first
+ *    `&gt;` truncates the tag right before its real close and mangles the
+ *    src/alt extracted from what's left.
+ *  - it's immune to regex backtracking blowups on adversarial input (a
+ *    10k-tag body, deeply unterminated `<img`s) by construction: it's a
+ *    single forward pass, one character at a time, no alternation to
+ *    backtrack into.
+ */
+const HTML_IMG_OPEN_RE = /&lt;img\b/gi;
+
+interface ScannedImgTag {
+  /** Index of this tag's `&gt;`, plus its length — where the caller resumes. */
+  end: number;
+  /** Everything between `<img` and `&gt;`, still in escaped-entity form. */
+  attrs: string;
+}
+
+/**
+ * From just after an `&lt;img` match, walks forward tracking whether we're
+ * inside a `&quot;…&quot;` or `&#39;…&#39;` span, and returns the tag's
+ * attributes once an UNQUOTED `&gt;` is found. Returns null if the text
+ * runs out first (an unterminated `<img` — left as literal text) — which
+ * also means there is no `&gt;` anywhere in the remainder of the string, so
+ * the caller can stop scanning for more tags entirely rather than re-walk
+ * the same tail on every subsequent (also-doomed) `&lt;img`.
+ */
+const scanImgTag = (text: string, start: number): ScannedImgTag | null => {
+  let i = start;
+  let quote: "&quot;" | "&#39;" | null = null;
+  while (i < text.length) {
+    if (quote) {
+      if (text.startsWith(quote, i)) {
+        i += quote.length;
+        quote = null;
+      } else {
+        i += 1;
+      }
+      continue;
+    }
+    if (text.startsWith("&quot;", i)) {
+      quote = "&quot;";
+      i += 6;
+      continue;
+    }
+    if (text.startsWith("&#39;", i)) {
+      quote = "&#39;";
+      i += 5;
+      continue;
+    }
+    if (text.startsWith("&gt;", i)) {
+      return { end: i + 4, attrs: text.slice(start, i) };
+    }
+    i += 1;
+  }
+  return null;
+};
+
+/**
+ * Looks up one named attribute's QUOTED value only — unquoted values (even
+ * `src=https://x`, spaces or not) are refused outright, which is what makes
+ * "unquoted-with-spaces" and plain `src=x` both dead ends by the same rule
+ * rather than two separately-reasoned-about cases. Real `<img>` markup
+ * (GitHub's own, and every attribute name this module recognises) is
+ * always quoted; this only ever costs us tags nobody legitimate writes.
+ * Case-insensitive, and anchored so a `data-src="…"` can never be mistaken
+ * for `src` (the name must start at the beginning of `attrs` or right after
+ * whitespace).
+ */
+const getQuotedAttr = (attrs: string, name: string): string | null => {
+  const dq = attrs.match(new RegExp(`(?:^|\\s)${name}\\s*=\\s*&quot;([\\s\\S]*?)&quot;`, "i"));
+  if (dq) return dq[1] ?? null;
+  const sq = attrs.match(new RegExp(`(?:^|\\s)${name}\\s*=\\s*&#39;([\\s\\S]*?)&#39;`, "i"));
+  return sq?.[1] ?? null;
+};
+
+/**
+ * `width`/`height`: digits only, quoted (`width="1133"`) or bare
+ * (`width=1133`) — there's no attribute-breakout risk in a digit string
+ * either way, so (unlike `src`) the unquoted form is fine to accept. Any
+ * non-digit content (`1133px`, `1133 ; …`) simply fails to match and the
+ * attribute is omitted, not guessed at.
+ */
+const getDigitAttr = (attrs: string, name: string): string | null => {
+  const m = attrs.match(
+    new RegExp(
+      `(?:^|\\s)${name}\\s*=\\s*(?:&quot;(\\d+)&quot;|&#39;(\\d+)&#39;|(\\d+)(?=\\s|$))`,
+      "i",
+    ),
+  );
+  if (!m) return null;
+  return m[1] ?? m[2] ?? m[3] ?? null;
+};
+
+/** Same anchoring as the markdown image rule's `URL_PATTERN`: a literal `https?://` scheme, nothing else — no `javascript:`, `data:`, or protocol-relative `//host/path`. */
+const HTML_IMG_SRC_RE = /^https?:\/\/\S+$/i;
+
+/**
+ * Builds the sanitized replacement tag from a scanned tag's raw attrs, or
+ * null if there's no valid `src` to anchor it on — the safe direction to
+ * fail, same as the markdown image rule's alt-charset refusal: no `src`
+ * means this stays literal escaped text rather than becoming a half-built
+ * `<img>`.
+ */
+const sanitizeImgAttrs = (attrs: string): string | null => {
+  const src = getQuotedAttr(attrs, "src");
+  if (!src || !HTML_IMG_SRC_RE.test(src)) return null;
+  const alt = getQuotedAttr(attrs, "alt") ?? "";
+  const width = getDigitAttr(attrs, "width");
+  const height = getDigitAttr(attrs, "height");
+  const widthAttr = width ? ` width="${width}"` : "";
+  const heightAttr = height ? ` height="${height}"` : "";
+  return `<img src="${src}" alt="${alt}"${widthAttr}${heightAttr} class="comment-image" loading="lazy">`;
+};
+
+/**
+ * Finds every raw `&lt;img…&gt;` occurrence, stashing a sanitized
+ * replacement (via the shared `tags`/`TAG_MARK` mechanism the markdown
+ * image rule above also uses) for each one that has a valid `src`, and
+ * leaving everything else — malformed tags, tags with no usable `src`,
+ * unterminated tags — untouched as literal escaped text.
+ */
+const stashHtmlImgTags = (text: string, tags: string[]): string => {
+  const openRe = new RegExp(HTML_IMG_OPEN_RE);
+  let out = "";
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = openRe.exec(text))) {
+    const tagStart = match.index;
+    const scanned = scanImgTag(text, openRe.lastIndex);
+    if (!scanned) {
+      // No `&gt;` anywhere in the rest of the text — nothing further can
+      // close, so stop looking for more `<img` tags entirely.
+      break;
+    }
+    const sanitized = sanitizeImgAttrs(scanned.attrs);
+    if (!sanitized) {
+      // No valid src: leave this occurrence as literal text and resume
+      // scanning right after it, rather than re-entering its own attrs.
+      openRe.lastIndex = scanned.end;
+      continue;
+    }
+    out += text.slice(cursor, tagStart);
+    tags.push(sanitized);
+    out += `${TAG_MARK}${tags.length - 1}${TAG_MARK}`;
+    cursor = scanned.end;
+    openRe.lastIndex = scanned.end;
+  }
+  return out + text.slice(cursor);
+};
+
+/**
  * Just enough markdown for PR bodies and comments. Input is escaped first, so
  * the replacements below can never introduce live markup.
  */
@@ -119,7 +285,10 @@ export const markdown = (text: string | null | undefined): string => {
     tags.push(`<img src="${url}" alt="${alt}" class="comment-image" loading="lazy">`);
     return `${TAG_MARK}${tags.length - 1}${TAG_MARK}`;
   });
-  const inline = linkifyMentions(withImages)
+  // Raw HTML `<img>` tags (GitHub's pasted-screenshot markup) get the same
+  // treatment, stashed into the same `tags` array — see `stashHtmlImgTags`.
+  const withHtmlImages = stashHtmlImgTags(withImages, tags);
+  const inline = linkifyMentions(withHtmlImages)
     .replace(/^###### (.*)$/gm, "<h6>$1</h6>")
     .replace(/^##### (.*)$/gm, "<h5>$1</h5>")
     .replace(/^#### (.*)$/gm, "<h4>$1</h4>")

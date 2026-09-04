@@ -867,18 +867,57 @@ describe("settings modal toggle groups don't stretch full width", () => {
 });
 
 // #5: "Hide reviewed" (`.toggle-hide`, a `.btn`) looked oversized next to
-// its row neighbors — `.btn` only sets `font: inherit`, so without its own
-// override it inherited the body's 13px while `.tree-toggle-btn` (Flat/Tree,
-// Path/Diff size, right beside it in the same `.file-filter-controls` row)
-// is pinned to 12px.
-describe("'Hide reviewed' font size matches its row neighbors (#5)", () => {
-  it("sizes .toggle-hide the same as .tree-toggle-btn, not the inherited body size", () => {
-    const toggleHide = ruleBody(".toggle-hide");
+// its row neighbors in FilePane.tsx's file-filter-controls row — `.btn`
+// only sets `font: inherit`, so without its own override it inherited the
+// body's 13px while `.tree-toggle-btn` (Flat/Tree, Path/Diff size, right
+// beside it there) is pinned to 12px.
+//
+// REGRESSION (caught in review): `.toggle-hide` is not unique to that one
+// row — it's also a plain `<label>` wrapping a native "Reviewed" checkbox
+// in ContentHead.tsx's content-actions bar and FolderDiff.tsx's per-file
+// section head. A blanket `.toggle-hide { font-size: 12px }` fixed the
+// FilePane row but shrank ContentHead's "Reviewed" label 1px BELOW its
+// own siblings there (plain, unstyled `.btn`/`.btn-toggle`, 13px) — the
+// mirror image of the original bug. The fix scopes the size to each row
+// that actually needs a 12px override (FilePane, FolderDiff) and leaves
+// ContentHead's usage unscoped so it inherits the same 13px as its own
+// neighbors. These pins cover all three rows, not just the one that was
+// originally reported.
+describe("'reviewed' toggle font size matches EACH row's own neighbors, not one blanket size (#5)", () => {
+  it("FilePane's file-filter-controls row: scopes .toggle-hide to 12px, matching .tree-toggle-btn", () => {
+    const scoped = ruleBody(".file-filter-controls .toggle-hide");
     const treeToggleBtn = ruleBody(".tree-toggle-btn");
-    const toggleHideSize = /font-size:\s*(\d+px)/.exec(toggleHide)?.[1];
+    const scopedSize = /font-size:\s*(\d+px)/.exec(scoped)?.[1];
     const treeToggleBtnSize = /font-size:\s*(\d+px)/.exec(treeToggleBtn)?.[1];
-    expect(toggleHideSize).toBeTruthy();
-    expect(toggleHideSize).toBe(treeToggleBtnSize);
+    expect(scopedSize).toBeTruthy();
+    expect(scopedSize).toBe(treeToggleBtnSize);
+  });
+
+  it("FolderDiff's per-file section head: scopes .toggle-hide to 12px, matching .file-section-path", () => {
+    const scoped = ruleBody(".file-section-head .toggle-hide");
+    const path = ruleBody(".file-section-path");
+    const scopedSize = /font-size:\s*(\d+px)/.exec(scoped)?.[1];
+    const pathSize = /font-size:\s*(\d+px)/.exec(path)?.[1];
+    expect(scopedSize).toBeTruthy();
+    expect(scopedSize).toBe(pathSize);
+  });
+
+  it("ContentHead's content-actions row: no scoped override, so 'Reviewed' inherits the same 13px as its plain .btn siblings", () => {
+    // The bare class carries only layout, never a size — each row that
+    // needs one states it explicitly (above); a row that doesn't (this
+    // one) must fall through to inheritance, not silently pick up either
+    // OTHER row's number.
+    const bare = ruleBody(".toggle-hide");
+    expect(bare).not.toMatch(/font-size/);
+    // Its content-actions siblings (History, Folder view, Split panel,
+    // Add file comment, Context, Split view, Wrap, Whitespace) are all
+    // plain `.btn`s with no font-size override either, so both sides
+    // land on the same inherited (body, 13px) value.
+    expect(ruleBody(".btn")).not.toMatch(/font-size/);
+    // And nothing anywhere scopes .toggle-hide to .content-actions (or
+    // any other ContentHead-specific selector) with its own size — that
+    // would be exactly the regression this test exists to catch.
+    expect(css).not.toMatch(/\.content-actions[^{]*\.toggle-hide\s*\{[^}]*font-size/);
   });
 });
 
