@@ -209,6 +209,69 @@ export interface ReviewerStatusPayload {
   state: ReviewerState;
   reviewedCommitOid: string | null;
   stale: boolean;
+  /** When their current review (if any) was submitted — null for a bare
+   * request that was never reviewed. From `latestReviews[].submittedAt`. */
+  submittedAt: string | null;
+  /** For a REQUESTED reviewer who reviewed before the fresh ask superseded
+   * it: what they said last time. Null otherwise (never reviewed, or not
+   * currently REQUESTED). */
+  previousState: ReviewerState | null;
+}
+
+/**
+ * Purr's own overall review verdict — the review pill's leading glyph.
+ * Derived by `deriveReviewState` (`src/reviewState.ts`) from `reviewers`
+ * (already REQUESTED-overridden): CHANGES_REQUESTED beats APPROVED beats
+ * COMMENTED beats REQUESTED beats nothing, regardless of staleness (see
+ * that module's doc for why staleness never softens the verdict).
+ */
+export type ReviewDecision = "none" | "requested" | "commented" | "approved" | "changes_requested";
+
+/** One reviewer's most recent SUBMITTED review among non-REQUESTED
+ * reviewers, newest `submittedAt` — the review pill popover's first line. */
+export interface LatestReviewPayload {
+  login: string;
+  state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED";
+  submittedAt: string;
+  stale: boolean;
+}
+
+/**
+ * The review-state derivation (`src/reviewState.ts`'s `deriveReviewState`) —
+ * purr's own verdict plus every reviewer's status, computed once server-side
+ * and shipped on both `PrInfo` and `PrChecksPayload` under this one field.
+ * The client never re-derives it, only phrases it (see
+ * `web/src/lib/reviewPill.ts`).
+ *
+ * `githubDecision`/`reviewRequired` carry GitHub's own `reviewDecision`,
+ * normalized (`""` → null) — consulted for exactly one thing purr cannot
+ * know on its own (whether branch protection still requires a review) plus
+ * the rare disagreement fallback where GitHub is opinionated and purr's own
+ * derivation has no names to show.
+ */
+export interface ReviewStatePayload {
+  decision: ReviewDecision;
+  githubDecision: "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null;
+  reviewRequired: boolean;
+  approvedBy: string[];
+  changesRequestedBy: string[];
+  commentedBy: string[];
+  dismissed: string[];
+  awaiting: string[];
+  latest: LatestReviewPayload | null;
+  reviewers: ReviewerStatusPayload[];
+}
+
+/**
+ * Who merged this PR, into what, and when (and/or when it closed) —
+ * `deriveLifecycle` (`src/reviewState.ts`) off `gh pr view --json
+ * mergedAt,mergedBy,mergeCommit,closedAt,baseRefName`. `merged` is null for
+ * an open or closed-without-merging PR; `closedAt` is set for CLOSED and
+ * MERGED alike (GitHub's own `closedAt` field covers both).
+ */
+export interface PrLifecyclePayload {
+  merged: { by: string | null; at: string; commitOid: string | null; into: string } | null;
+  closedAt: string | null;
 }
 
 /** One PR assignee — GitHub's Assignees, an independent concept from reviewers. */
@@ -236,11 +299,11 @@ export interface PrInfo {
   headRefName: string;
   isDraft: boolean;
   state: PrGithubState;
-  reviewDecision: string | null;
   additions: number;
   deletions: number;
   checks: ChecksRollupPayload;
-  reviewers: ReviewerStatusPayload[];
+  review: ReviewStatePayload;
+  lifecycle: PrLifecyclePayload;
   assignees: AssigneePayload[];
 }
 
@@ -635,6 +698,9 @@ export interface TimelineConvertToDraftEvent extends TimelineEventBase {
 export interface TimelineMergedEvent extends TimelineEventBase {
   type: "merged";
   mergeRefName: string;
+  /** The merge commit — null when GitHub's `MergedEvent.commit` came back
+   * empty (observed only for very old/edge-case merges). */
+  commit: TimelineCommitRef | null;
 }
 
 /** The PR closed without merging. */
@@ -1086,7 +1152,8 @@ export interface PrStatusPayload {
  */
 export interface PrChecksPayload {
   checks: ChecksRollupPayload;
-  reviewers: ReviewerStatusPayload[];
+  review: ReviewStatePayload;
+  lifecycle: PrLifecyclePayload;
   /**
    * The PR's own state (OPEN/MERGED/CLOSED) and draftness, as last observed
    * by the same poll tick that refreshed `checks`/`reviewers` — this is what

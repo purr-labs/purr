@@ -51,6 +51,7 @@ import {
 } from "./SuggestionDiff.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { markdown } from "../markdown.ts";
+import { isPrAuthor } from "../lib/author.ts";
 import { pairedLines, splitPairs } from "../lib/diff.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { filesInScope } from "../lib/files.ts";
@@ -671,6 +672,7 @@ export const ThreadComment = ({
   // what lets this instance disable/relabel correctly even when the OTHER
   // surface is the one with an in-flight PATCH.
   const saving = useInflight(editCommentKey(comment.id));
+  const prAuthor = useSession().data?.pr.author;
   const save = async (body: string): Promise<void> => {
     if (!body || body === comment.body) {
       setEditing(false);
@@ -693,6 +695,10 @@ export const ThreadComment = ({
           ) : (
             ""
           )}
+          {/* #15: the PR author's own comments carry an "Author" chip, right
+              after the login and before `pending` — the one badge that
+              changes how a comment reads (see `isPrAuthor`'s doc). */}
+          {isPrAuthor(comment.author, prAuthor) && <span className="chip author-chip">Author</span>}
           {comment.pending && !comment.local && <span className="chip pending-chip">pending</span>}
           <LocalCommentChip comment={comment} />
           <CommentTime createdAt={comment.createdAt} url={comment.url} pending={comment.pending} />

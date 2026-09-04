@@ -84,6 +84,11 @@ export interface GhLatestReview {
   commit: { oid: string } | null;
 }
 
+/** `gh pr view --json mergedBy`'s `null` for a merged commit's own commit. */
+export interface GhMergeCommit {
+  oid: string;
+}
+
 export interface PullRequest {
   id: string;
   number: number;
@@ -108,6 +113,12 @@ export interface PullRequest {
   /** Who's assigned (GitHub's Assignees, distinct from reviewers). */
   assignees: GhUser[];
   updatedAt: string;
+  /** Set only once merged; who did it, the merge commit, and when. */
+  mergedAt: string | null;
+  mergedBy: GhUser | null;
+  mergeCommit: GhMergeCommit | null;
+  /** Set for CLOSED and MERGED alike (GitHub's own field covers both). */
+  closedAt: string | null;
 }
 
 /**
@@ -130,6 +141,14 @@ export interface PullRequestStatus {
   /** Rides the same poll so an add/remove-assignee mutation's refetch (via
    * `acknowledgeOwnUpdate`) refreshes the assignees pill immediately too. */
   assignees: GhUser[];
+  /** GitHub's own review verdict — `deriveReviewState`'s `reviewRequired`/
+   * fallback input (see `src/reviewState.ts`). */
+  reviewDecision: string | null;
+  baseRefName: string;
+  mergedAt: string | null;
+  mergedBy: GhUser | null;
+  mergeCommit: GhMergeCommit | null;
+  closedAt: string | null;
 }
 
 export interface PullRequestListItem {
@@ -251,14 +270,21 @@ const PR_FIELDS = [
   "latestReviews",
   "assignees",
   "updatedAt",
+  "mergedAt",
+  "mergedBy",
+  "mergeCommit",
+  "closedAt",
 ].join(",");
 
-/** The status-poll's own narrower field list — the checks/reviewer fields
- * piggyback here (see `PullRequestStatus`) without pulling the PR's full
- * body/commits/files on every 60s tick. `assignees` rides along too, so an
- * assignee add/remove's `acknowledgeOwnUpdate` refetch refreshes the pill. */
+/** The status-poll's own narrower field list — the checks/reviewer/lifecycle
+ * fields piggyback here (see `PullRequestStatus`) without pulling the PR's
+ * full body/commits/files on every 60s tick. `assignees` rides along too, so
+ * an assignee add/remove's `acknowledgeOwnUpdate` refetch refreshes the pill;
+ * `reviewDecision` is added here too (the session list already has it) —
+ * `deriveReviewState`'s `reviewRequired`/fallback input needs it on every
+ * poll, not just at session-build time. */
 const PR_STATUS_FIELDS =
-  "headRefOid,updatedAt,statusCheckRollup,reviewRequests,latestReviews,state,isDraft,assignees";
+  "headRefOid,updatedAt,statusCheckRollup,reviewRequests,latestReviews,state,isDraft,assignees,reviewDecision,baseRefName,mergedAt,mergedBy,mergeCommit,closedAt";
 
 /**
  * Every array-shaped field a `gh pr view` JSON blob is expected to carry —
@@ -273,8 +299,19 @@ const PR_STATUS_FIELDS =
  * place raw `gh` JSON becomes `PullRequest`/`PullRequestStatus` — rather than
  * scattered `?? []` guards at every call site downstream.
  */
-/** `value` if it's already an array, else `[]` — the one guard every field below applies. */
+/** `value` if it's already an array, else `[]` — the one guard every array-shaped field below applies. */
 const orEmptyArray = <T>(value: T[] | undefined): T[] => (Array.isArray(value) ? value : []);
+
+/**
+ * Same normalization boundary, for the review-state layer's nullable
+ * scalar/object fields (`reviewDecision`, `mergedAt`, `mergedBy`,
+ * `mergeCommit`, `closedAt`) — each is typed `X | null`, but a `gh` response
+ * (or a fixture built before one of these fields existed) can omit the key
+ * entirely, which is `undefined`, not `null`, at the JSON boundary. Same
+ * "guard once here, not at every `deriveReviewState`/`deriveLifecycle` call
+ * site" reasoning as `orEmptyArray`.
+ */
+const orNull = <T>(value: T | null | undefined): T | null => value ?? null;
 
 const normalizePullRequest = (raw: PullRequest): PullRequest => ({
   ...raw,
@@ -284,6 +321,11 @@ const normalizePullRequest = (raw: PullRequest): PullRequest => ({
   reviewRequests: orEmptyArray(raw.reviewRequests),
   latestReviews: orEmptyArray(raw.latestReviews),
   assignees: orEmptyArray(raw.assignees),
+  reviewDecision: orNull(raw.reviewDecision),
+  mergedAt: orNull(raw.mergedAt),
+  mergedBy: orNull(raw.mergedBy),
+  mergeCommit: orNull(raw.mergeCommit),
+  closedAt: orNull(raw.closedAt),
 });
 
 const normalizePullRequestStatus = (raw: PullRequestStatus): PullRequestStatus => ({
@@ -292,6 +334,11 @@ const normalizePullRequestStatus = (raw: PullRequestStatus): PullRequestStatus =
   reviewRequests: orEmptyArray(raw.reviewRequests),
   latestReviews: orEmptyArray(raw.latestReviews),
   assignees: orEmptyArray(raw.assignees),
+  reviewDecision: orNull(raw.reviewDecision),
+  mergedAt: orNull(raw.mergedAt),
+  mergedBy: orNull(raw.mergedBy),
+  mergeCommit: orNull(raw.mergeCommit),
+  closedAt: orNull(raw.closedAt),
 });
 
 export const pullRequest = (target?: string): PullRequest =>
@@ -1227,8 +1274,11 @@ interface WireTimelineNode {
   // HeadRefForcePushedEvent
   beforeCommit?: WireCommitRef | null;
   afterCommit?: WireCommitRef | null;
-  // MergedEvent
+  // MergedEvent — `commit` is aliased `mergeCommit` in the query so it never
+  // collides with `PullRequestCommit`'s own `commit` field above (same key
+  // name, different shape: this one is oid/abbreviatedOid only).
   mergeRefName?: string;
+  mergeCommit?: WireCommitRef | null;
   // RenamedTitleEvent
   previousTitle?: string;
   currentTitle?: string;
@@ -1295,7 +1345,7 @@ const TIMELINE_QUERY = `query($owner:String!,$name:String!,$number:Int!,$endCurs
           }
           ... on ReadyForReviewEvent{ id createdAt actor{login} }
           ... on ConvertToDraftEvent{ id createdAt actor{login} }
-          ... on MergedEvent{ id createdAt actor{login} mergeRefName }
+          ... on MergedEvent{ id createdAt actor{login} mergeRefName mergeCommit: commit{oid abbreviatedOid} }
           ... on ClosedEvent{ id createdAt actor{login} }
           ... on ReopenedEvent{ id createdAt actor{login} }
           ... on RenamedTitleEvent{ id createdAt actor{login} previousTitle currentTitle }
@@ -1414,6 +1464,9 @@ const mapTimelineNode = (node: WireTimelineNode): TimelineEventPayload | undefin
         at: node.createdAt,
         actor: node.actor?.login,
         mergeRefName: node.mergeRefName ?? "",
+        commit: node.mergeCommit
+          ? { oid: node.mergeCommit.oid, short: node.mergeCommit.abbreviatedOid }
+          : null,
       };
     case "ClosedEvent":
       if (!node.createdAt) return undefined;
@@ -1995,7 +2048,7 @@ export const requestReview = async (pullRequestId: string, login: string): Promi
 
 /**
  * Removes one PENDING review request (never a submitted review — GitHub has
- * no API to un-submit one, see `ReviewerStrip.tsx`'s doc on the honest UI
+ * no API to un-submit one, see `ReviewStatusPill.tsx`'s doc on the honest UI
  * this implies). REST's `DELETE .../requested_reviewers`, not GraphQL's
  * `requestReviews(union:false)`: `union:false` REPLACES the entire
  * requested-reviewer set with exactly the login list given, which means

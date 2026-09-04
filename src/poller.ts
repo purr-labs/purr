@@ -18,23 +18,25 @@ import type {
   PrActivityPayload,
   PrChecksPayload,
   PrGithubState,
+  PrLifecyclePayload,
   PrStatusPayload,
   ReviewerState,
-  ReviewerStatusPayload,
+  ReviewStatePayload,
 } from "@purr/api-types";
 
 /**
  * The two fields a poll compares against the tracked baseline, plus the
- * CI-checks rollup and reviewer strip a tick can piggyback off the SAME
- * `gh` call (see `fetchStatus`'s doc below and `github.pullRequestStatusFor`)
- * — optional because a caller that only cares about drift (most callers)
- * needn't compute either.
+ * CI-checks rollup, review state and lifecycle a tick can piggyback off the
+ * SAME `gh` call (see `fetchStatus`'s doc below and
+ * `github.pullRequestStatusFor`) — optional because a caller that only cares
+ * about drift (most callers) needn't compute any of them.
  */
 export interface PrStatus {
   headOid: string;
   updatedAt: string;
   checks?: ChecksRollupPayload;
-  reviewers?: ReviewerStatusPayload[];
+  review?: ReviewStatePayload;
+  lifecycle?: PrLifecyclePayload;
   /** OPEN/MERGED/CLOSED + draftness, riding the same `gh` call — what lets
    * the header's status chip notice a merge/close without a session refresh. */
   prState?: PrGithubState;
@@ -57,6 +59,21 @@ const SUBMITTED_REVIEW_STATES: ReadonlySet<ReviewerState> = new Set([
   "COMMENTED",
   "DISMISSED",
 ]);
+
+const EMPTY_REVIEW: ReviewStatePayload = {
+  decision: "none",
+  githubDecision: null,
+  reviewRequired: false,
+  approvedBy: [],
+  changesRequestedBy: [],
+  commentedBy: [],
+  dismissed: [],
+  awaiting: [],
+  latest: null,
+  reviewers: [],
+};
+
+const EMPTY_LIFECYCLE: PrLifecyclePayload = { merged: null, closedAt: null };
 
 /**
  * Diffs two consecutive polls of the SAME PR into the typed events the tab
@@ -90,6 +107,27 @@ const SUBMITTED_REVIEW_STATES: ReadonlySet<ReviewerState> = new Set([
  *
  * Multiple events can fire from one diff (e.g. new commits alongside a
  * checks flip); `activity` only fires when NOTHING else already did.
+ *
+ * Composed with the tab-activity fixer's "re-approval with unchanged
+ * verdict never fires" fix: reviewer state now lives under `PrStatus.review`
+ * (`prev.review?.reviewers`/`next.review?.reviewers`, relocated here for the
+ * review-state layer), and the per-login loop below diffs BOTH primitives a
+ * `ReviewStatePayload` is actually built from — `state` (which bucket:
+ * `approvedBy`/`changesRequestedBy`/etc.) and `reviewedCommitOid` (which
+ * `stale` is a pure function of, together with `headOid` — see
+ * `computeReviewers`'s own doc). A decision-level diff of `approvedBy`/
+ * `changesRequestedBy` SETS was considered instead, but adds no case these
+ * two don't already cover: any change to those derived sets traces back to
+ * some reviewer's `state` moving between buckets (caught by the `state`
+ * comparison), and a same-bucket re-approval after a force-push changes
+ * `reviewedCommitOid` without changing set membership at all (caught by the
+ * `reviewedCommitOid` comparison, which is exactly what a bare set diff
+ * would miss) — so this per-login pair *is* the `ReviewStatePayload`-level
+ * diff, not a narrower stand-in for one. Likewise `stale` itself is never
+ * diffed directly: it's `reviewedCommitOid !== headOid`, so it can only flip
+ * independently of `reviewedCommitOid` when `headOid` moves, which the
+ * `commits` event above already reports (see the "staleness flipping ALONE"
+ * test in poller.test.ts).
  */
 export const diffStatus = (prev: PrStatus, next: PrStatus, at: string): PrActivityEvent[] => {
   const events: PrActivityEvent[] = [];
@@ -98,8 +136,8 @@ export const diffStatus = (prev: PrStatus, next: PrStatus, at: string): PrActivi
     events.push({ type: "commits", at, from: prev.headOid, to: next.headOid });
   }
 
-  const prevByLogin = new Map((prev.reviewers ?? []).map((r) => [r.login, r] as const));
-  for (const reviewer of next.reviewers ?? []) {
+  const prevByLogin = new Map((prev.review?.reviewers ?? []).map((r) => [r.login, r] as const));
+  for (const reviewer of next.review?.reviewers ?? []) {
     const before = prevByLogin.get(reviewer.login);
     if (SUBMITTED_REVIEW_STATES.has(reviewer.state)) {
       const isNewReview =
@@ -226,7 +264,8 @@ export interface Poller {
     updatedAt: string,
     extra?: {
       checks?: ChecksRollupPayload;
-      reviewers?: ReviewerStatusPayload[];
+      review?: ReviewStatePayload;
+      lifecycle?: PrLifecyclePayload;
       prState?: PrGithubState;
       isDraft?: boolean;
       assignees?: AssigneePayload[];
@@ -235,10 +274,11 @@ export interface Poller {
   /** The refresh-indicator payload: drift last observed vs. the tracked baseline. */
   status: (ref: PrRef) => PrStatusPayload;
   /**
-   * The header's CI-checks rollup and reviewer strip, last observed by this
-   * SAME poll loop (`fetchStatus`'s checks/reviewers, when the caller
-   * computes them) — an empty rollup and an empty reviewer list for an
-   * untracked ref, never a `gh` call of its own.
+   * The header's CI-checks rollup, review state and lifecycle, last observed
+   * by this SAME poll loop (`fetchStatus`'s checks/review/lifecycle, when the
+   * caller computes them) — an empty rollup, an empty (all-`none`) review
+   * state, and a null lifecycle for an untracked ref, never a `gh` call of
+   * its own.
    */
   checks: (ref: PrRef) => PrChecksPayload;
   /**
@@ -460,7 +500,8 @@ export const createPoller = (deps: PollerDeps): Poller => {
       const state = tracked.get(refKey(ref));
       return {
         checks: state?.latest.checks ?? EMPTY_CHECKS,
-        reviewers: state?.latest.reviewers ?? [],
+        review: state?.latest.review ?? EMPTY_REVIEW,
+        lifecycle: state?.latest.lifecycle ?? EMPTY_LIFECYCLE,
         // Absent (not defaulted) for an untracked ref — the client falls
         // back to its session's own `pr.state`/`pr.isDraft`/`pr.assignees` snapshot.
         ...(state?.latest.prState !== undefined && { prState: state.latest.prState }),

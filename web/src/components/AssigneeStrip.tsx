@@ -15,7 +15,7 @@ import { PersonPicker } from "./PersonPicker.tsx";
 /**
  * The single pill's text — `octocat`, `octocat + 2`, or `Assign` when
  * there are none yet (the pill always renders; adding the first assignee
- * has to be reachable from somewhere, same reasoning as `ReviewerStrip`'s
+ * has to be reachable from somewhere, same reasoning as `ReviewStatusPill`'s
  * `reviewerPillLabel`). Unlike reviewers, assignees carry no per-person
  * STATE (GitHub's Assignees is a plain set, not a request/response flow),
  * so there's no "viewer's own row" wording to special-case.
@@ -86,7 +86,7 @@ const AddAssigneeRow = ({ assignees }: { assignees: readonly AssigneePayload[] }
 };
 
 /**
- * The header's assignees pill (mirrors `ReviewerStrip`'s pattern exactly,
+ * The header's assignees pill (mirrors `ReviewStatusPill`'s pattern exactly,
  * simpler per-row shape): always exactly one chip, however many assignees —
  * everyone assignable/removable lives in its hover/focus popover. Assignee
  * management is a sanctioned mutation this layer adds, same standing as

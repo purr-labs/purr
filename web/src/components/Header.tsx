@@ -1,10 +1,12 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import type { PrGithubState } from "@purr/api-types";
+import type { PrGithubState, PrLifecyclePayload } from "@purr/api-types";
 
 import { refresh } from "../actions.ts";
+import { deriveCourt } from "../lib/court.ts";
 import { inboxProgress } from "../lib/inbox.ts";
 import { refreshKey, useInflight } from "../lib/inflight.ts";
 import { pendingCommentCount } from "../lib/threads.ts";
+import { exactTime, relativeTime } from "../lib/time.ts";
 import { useIsTruncated } from "../lib/useIsTruncated.ts";
 import { useChecks, useLabels, useReview, useSession, useStatus } from "../queries.ts";
 import { prTabKey, toast, toggleInbox, useUi } from "../store.ts";
@@ -12,11 +14,12 @@ import { AssigneeStrip } from "./AssigneeStrip.tsx";
 import { ChecksIndicator } from "./ChecksIndicator.tsx";
 import { ChurnIndicator } from "./ChurnIndicator.tsx";
 import { ConversationToggle } from "./ConversationPane.tsx";
+import { CourtIndicator } from "./CourtIndicator.tsx";
 import { HeaderSettingsSlot } from "./HeaderSettingsSlot.tsx";
 import { UserHoverTrigger } from "./Hovercard.tsx";
 import { InboxIcon, SearchIcon, SyncIcon, TagIcon } from "./icons.tsx";
 import { OfflineIndicator } from "./OfflineIndicator.tsx";
-import { ReviewerStrip } from "./ReviewerStrip.tsx";
+import { ReviewStatusPill } from "./ReviewStatusPill.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /** The Inbox button's accessible name: the bare word when there's nothing
@@ -53,6 +56,47 @@ const prStatusChip = (state: PrGithubState, isDraft: boolean): { label: string; 
   if (state === "CLOSED") return { label: "closed", kind: "closed" };
   if (isDraft) return { label: "draft", kind: "draft" };
   return { label: "open", kind: "open" };
+};
+
+/**
+ * The status chip's tooltip (#9 of the design spec, §5.1): who merged this
+ * PR, into what, and when (with the merge commit's short oid linked) for a
+ * merged PR; a bare "Closed · Nd ago" for one closed without merging;
+ * `null` for draft/open — the chip's own text already says everything there
+ * is to say. `repoUrl` is null when the session hasn't resolved a PR URL
+ * (never happens once `pr` exists, but keeps this pure and total).
+ */
+export const lifecycleTooltip = (
+  lifecycle: PrLifecyclePayload,
+  kind: string,
+  repoUrl: string | null,
+): ReactNode | null => {
+  if (kind === "merged" && lifecycle.merged) {
+    const { by, at, commitOid, into } = lifecycle.merged;
+    return (
+      <>
+        Merged by {by ?? "someone"} into <code>{into}</code> · {relativeTime(at)} ({exactTime(at)})
+        {commitOid &&
+          (repoUrl ? (
+            <>
+              {" · "}
+              <a href={`${repoUrl}/commit/${commitOid}`} target="_blank" rel="noreferrer">
+                <code>{commitOid.slice(0, 7)}</code>
+              </a>
+            </>
+          ) : (
+            <>
+              {" · "}
+              <code>{commitOid.slice(0, 7)}</code>
+            </>
+          ))}
+      </>
+    );
+  }
+  if (kind === "closed" && lifecycle.closedAt) {
+    return <>Closed · {relativeTime(lifecycle.closedAt)}</>;
+  }
+  return null;
 };
 
 export const Header = (): ReactNode => {
@@ -114,15 +158,29 @@ export const Header = (): ReactNode => {
   const refreshLabel = refreshing ? "Refreshing…" : "Refresh";
   // Gates the title tooltip to actually-truncated titles only (see the hook's doc).
   const [titleRef, titleTruncated] = useIsTruncated();
+  const repoUrl = pr?.url.replace(/\/pull\/\d+.*$/, "") ?? null;
+  const stateChipTooltip =
+    pr && stateChip
+      ? lifecycleTooltip(checks?.lifecycle ?? pr.lifecycle, stateChip.kind, repoUrl)
+      : null;
   return (
     <header className="topbar">
       {/* Row 1: status + title (ellipsis, shrinks) + the settings slot,
           always on one line — the title is the only thing here that
           shrinks; the chip and the slot are `flex: none`. */}
       <div className="topbar-identity">
-        {stateChip && (
-          <span className={`chip pr-state-chip pr-state-${stateChip.kind}`}>{stateChip.label}</span>
-        )}
+        {stateChip &&
+          (stateChipTooltip ? (
+            <Tooltip content={stateChipTooltip}>
+              <span className={`chip pr-state-chip pr-state-${stateChip.kind}`}>
+                {stateChip.label}
+              </span>
+            </Tooltip>
+          ) : (
+            <span className={`chip pr-state-chip pr-state-${stateChip.kind}`}>
+              {stateChip.label}
+            </span>
+          ))}
         {pr ? (
           titleTruncated ? (
             <Tooltip content={pr.title}>
@@ -163,13 +221,27 @@ export const Header = (): ReactNode => {
                 {pr.headRefName} → {pr.baseRefName}
               </span>
               {session?.churn && <ChurnIndicator churn={session.churn} />}
-              {pr.reviewDecision && <span className="chip">{pr.reviewDecision.toLowerCase()}</span>}
               <ChecksIndicator rollup={checks?.checks ?? pr.checks} />
-              <ReviewerStrip
-                reviewers={checks?.reviewers ?? pr.reviewers}
+              <ReviewStatusPill
+                review={checks?.review ?? pr.review}
                 viewerLogin={viewerLogin}
                 authorLogin={pr.author ?? null}
                 locked={reviewManagementLocked}
+              />
+              {/* Immediately after the pill (§3.5): "what reviewers said → so
+                  whose move". `deriveCourt` also wants the review-payload's
+                  unresolved threads, which only `useReview` (not the 60s
+                  poll) carries. */}
+              <CourtIndicator
+                verdict={deriveCourt({
+                  review: checks?.review ?? pr.review,
+                  prState: checks?.prState ?? pr.state,
+                  isDraft: checks?.isDraft ?? pr.isDraft,
+                  lifecycle: checks?.lifecycle ?? pr.lifecycle,
+                  threads: review?.threads ?? [],
+                  author: pr.author ?? "",
+                  viewerLogin,
+                })}
               />
               <AssigneeStrip
                 assignees={checks?.assignees ?? pr.assignees}

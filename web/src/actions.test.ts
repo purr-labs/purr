@@ -43,6 +43,7 @@ import {
   makeFile,
   makeLastReview,
   makeReview,
+  makeReviewState,
   makeSearchResult,
   makeSession,
   makeThread,
@@ -1168,7 +1169,7 @@ describe("review inbox actions", () => {
     expect(cached?.prState).toBe("MERGED");
     expect(cached?.isDraft).toBe(merged.pr.isDraft);
     expect(cached?.checks).toEqual(merged.pr.checks);
-    expect(cached?.reviewers).toEqual(merged.pr.reviewers);
+    expect(cached?.review).toEqual(merged.pr.review);
     // Still invalidated, per-PR keyed like statusKey: the poller's own next
     // observation takes over from this session-derived seed.
     expect(queryClient.getQueryState(checksKey(fixtureRef))?.isInvalidated).toBe(true);
@@ -1654,16 +1655,35 @@ const cachedChecks = (): PrChecksPayload | undefined =>
 describe("overlapping reviewer/assignee mutations never revert each other's cache write (checks cache)", () => {
   beforeEach(() => {
     resetUi({ pr: fixtureRef });
-    queryClient.setQueryData(checksKey(fixtureRef), makeChecksPayload({ reviewers: [] }));
+    queryClient.setQueryData(
+      checksKey(fixtureRef),
+      makeChecksPayload({ review: makeReviewState({ reviewers: [] }) }),
+    );
   });
 
   afterEach(() => vi.unstubAllGlobals());
 
   const bothRequested: PrChecksPayload = makeChecksPayload({
-    reviewers: [
-      { login: "alice", state: "REQUESTED", reviewedCommitOid: null, stale: false },
-      { login: "bob", state: "REQUESTED", reviewedCommitOid: null, stale: false },
-    ],
+    review: makeReviewState({
+      reviewers: [
+        {
+          login: "alice",
+          state: "REQUESTED",
+          reviewedCommitOid: null,
+          stale: false,
+          submittedAt: null,
+          previousState: null,
+        },
+        {
+          login: "bob",
+          state: "REQUESTED",
+          reviewedCommitOid: null,
+          stale: false,
+          submittedAt: null,
+          previousState: null,
+        },
+      ],
+    }),
   });
 
   it("a slow add(alice) response landing AFTER a fast add(bob) refetches the truth instead of reverting bob", async () => {
@@ -1675,7 +1695,18 @@ describe("overlapping reviewer/assignee mutations never revert each other's cach
     // computed the snapshot before bob's mutation landed — stale by the
     // time it actually arrives.
     const aliceOnlyStale: PrChecksPayload = makeChecksPayload({
-      reviewers: [{ login: "alice", state: "REQUESTED", reviewedCommitOid: null, stale: false }],
+      review: makeReviewState({
+        reviewers: [
+          {
+            login: "alice",
+            state: "REQUESTED",
+            reviewedCommitOid: null,
+            stale: false,
+            submittedAt: null,
+            previousState: null,
+          },
+        ],
+      }),
     });
     const spy = vi.fn((url: string, init?: RequestInit) => {
       const { login } = parsedBody(init);
@@ -1694,7 +1725,7 @@ describe("overlapping reviewer/assignee mutations never revert each other's cach
 
     const addingAlice = addReviewer("alice");
     await addReviewer("bob");
-    expect(cachedChecks()?.reviewers.map((r) => r.login)).toEqual(["alice", "bob"]);
+    expect(cachedChecks()?.review.reviewers.map((r) => r.login)).toEqual(["alice", "bob"]);
 
     unblockAlice();
     await addingAlice;
@@ -1703,7 +1734,7 @@ describe("overlapping reviewer/assignee mutations never revert each other's cach
     // landed last.
     expect(
       cachedChecks()
-        ?.reviewers.map((r) => r.login)
+        ?.review.reviewers.map((r) => r.login)
         .toSorted(),
     ).toEqual(["alice", "bob"]);
     // Exactly one reconciling GET .../checks — the conflict, not every call.
@@ -1712,12 +1743,23 @@ describe("overlapping reviewer/assignee mutations never revert each other's cach
 
   it("adopts the response directly when nothing else wrote in the meantime (the common case)", async () => {
     const payload = makeChecksPayload({
-      reviewers: [{ login: "alice", state: "REQUESTED", reviewedCommitOid: null, stale: false }],
+      review: makeReviewState({
+        reviewers: [
+          {
+            login: "alice",
+            state: "REQUESTED",
+            reviewedCommitOid: null,
+            stale: false,
+            submittedAt: null,
+            previousState: null,
+          },
+        ],
+      }),
     });
     const spy = vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve(payload) }));
     vi.stubGlobal("fetch", spy);
     await addReviewer("alice");
-    expect(cachedChecks()?.reviewers.map((r) => r.login)).toEqual(["alice"]);
+    expect(cachedChecks()?.review.reviewers.map((r) => r.login)).toEqual(["alice"]);
     // No reconciling GET needed — one POST is the whole story.
     expect(spy).toHaveBeenCalledTimes(1);
   });
@@ -1744,7 +1786,7 @@ describe("overlapping reviewer/assignee mutations never revert each other's cach
 
     const addingAlice = addReviewer("alice");
     await addReviewer("bob");
-    expect(cachedChecks()?.reviewers.map((r) => r.login)).toEqual(["alice", "bob"]);
+    expect(cachedChecks()?.review.reviewers.map((r) => r.login)).toEqual(["alice", "bob"]);
 
     unblockAlice();
     await addingAlice;
@@ -1755,7 +1797,7 @@ describe("overlapping reviewer/assignee mutations never revert each other's cach
     // erased bob too.
     expect(
       cachedChecks()
-        ?.reviewers.map((r) => r.login)
+        ?.review.reviewers.map((r) => r.login)
         .toSorted(),
     ).toEqual(["alice", "bob"]);
   });

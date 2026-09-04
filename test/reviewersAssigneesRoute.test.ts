@@ -180,8 +180,15 @@ void test("POST .../review/reviewers adds via requestReviews(union:true) and ref
   const res = await postJson(`${pr}/review/reviewers`, { login: "alice" });
   assert.equal(res.status, 200);
   const body = await json<PrChecksPayload>(res);
-  assert.deepEqual(body.reviewers, [
-    { login: "alice", state: "REQUESTED", reviewedCommitOid: null, stale: false },
+  assert.deepEqual(body.review.reviewers, [
+    {
+      login: "alice",
+      state: "REQUESTED",
+      reviewedCommitOid: null,
+      stale: false,
+      submittedAt: null,
+      previousState: null,
+    },
   ]);
   const [, mutate] = gh.recorded();
   assert.match(mutate!.stdin!, /requestReviews\(input:\$input\)/);
@@ -211,7 +218,7 @@ void test("DELETE .../review/reviewers removes via REST, never requestReviews(un
   const res = await postJson(`${pr}/review/reviewers`, { login: "alice" }, "DELETE");
   assert.equal(res.status, 200);
   const body = await json<PrChecksPayload>(res);
-  assert.deepEqual(body.reviewers, []);
+  assert.deepEqual(body.review.reviewers, []);
   const [remove] = gh.recorded();
   assert.deepEqual(remove!.args, [
     "api",

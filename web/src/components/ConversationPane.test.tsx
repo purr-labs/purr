@@ -28,6 +28,7 @@ import {
   makeSession,
   makeTimelineCommitsPushed,
   makeTimelineForcePush,
+  makeTimelineMerged,
   makeTimelineReview,
   resetUi,
 } from "../test/fixtures.tsx";
@@ -487,6 +488,69 @@ describe("ConversationPane timeline events", () => {
     renderPane(review);
     expect(screen.getByText("Approved")).toBeTruthy();
     expect(screen.getByText("reviewer1")).toBeTruthy();
+  });
+
+  // #9 of the design spec (§5.1): the merged row's commit oid links to the
+  // repo, derived from the same PR url every other GitHub link on this pane
+  // already uses (`makeSession`'s fixture PR lives at
+  // "https://github.com/octo/purr/pull/7").
+  it("links the merged row's commit oid to the repo (#9)", () => {
+    const review = makeReview({ timeline: [makeTimelineMerged()] });
+    renderPane(review);
+    const summary = document.querySelector(".timeline-event-summary")!;
+    expect(summary.textContent).toContain("merged");
+    expect(summary.textContent).toContain("into main");
+    const link = screen.getByRole("link", { name: "66fbcf3" });
+    expect(link.getAttribute("href")).toBe(
+      "https://github.com/octo/purr/commit/66fbcf378682285ca51c75a55563974792db53cf",
+    );
+  });
+
+  it("renders the merged row without a commit link when GitHub reports no merge commit", () => {
+    const review = makeReview({ timeline: [makeTimelineMerged({ commit: null })] });
+    renderPane(review);
+    const summary = document.querySelector(".timeline-event-summary")!;
+    expect(summary.textContent).toContain("merged");
+    expect(summary.textContent).toContain("into main");
+    expect(screen.queryByRole("link", { name: "66fbcf3" })).toBeNull();
+  });
+
+  // #15 of the design spec (§5.2): the "Author" chip on the PR author's own
+  // conversation comments and timeline reviews. `ThreadComment`'s identical
+  // chip (inline diff thread comments) is covered separately, in
+  // `DiffPane.test.tsx` — that component stayed put when this surface moved.
+  it("shows an Author chip on the PR author's own conversation comment, not on another's", () => {
+    const review = makeReview({
+      conversation: [
+        makeConversationComment({ id: "IC_mine", author: "octocat" }),
+        makeConversationComment({ id: "IC_theirs", author: "alice" }),
+      ],
+    });
+    renderPane(review);
+    const cards = [...document.querySelectorAll(".comment-card")];
+    expect(cards[0]!.querySelector(".author-chip")).toBeTruthy();
+    expect(cards[1]!.querySelector(".author-chip")).toBeNull();
+  });
+
+  it("shows an Author chip on a timeline review submitted by the PR author", () => {
+    // The self-review gap (§6): GitHub's own latestReviews/reviewDecision
+    // omit it, but the raw timeline still carries it — the one place this
+    // chip can appear on a review at all.
+    const review = makeReview({
+      timeline: [makeTimelineReview({ id: "PRR_self", actor: "octocat" })],
+    });
+    renderPane(review);
+    const row = document.querySelector(".timeline-event")!;
+    expect(row.querySelector(".author-chip")).toBeTruthy();
+  });
+
+  it("shows no Author chip on a timeline review from another reviewer", () => {
+    const review = makeReview({
+      timeline: [makeTimelineReview({ id: "PRR_other", actor: "reviewer1" })],
+    });
+    renderPane(review);
+    const row = document.querySelector(".timeline-event")!;
+    expect(row.querySelector(".author-chip")).toBeNull();
   });
 });
 

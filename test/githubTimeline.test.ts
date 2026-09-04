@@ -439,7 +439,38 @@ void test("listTimeline maps ReadyForReviewEvent and ConvertToDraftEvent", async
   ]);
 });
 
-void test("listTimeline maps MergedEvent, ClosedEvent, ReopenedEvent", async (t) => {
+void test("listTimeline maps MergedEvent (with its merge commit), ClosedEvent, ReopenedEvent", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(
+    timelinePages([
+      {
+        __typename: "MergedEvent",
+        id: "ME_1",
+        createdAt: "t1",
+        actor: { login: "a" },
+        mergeRefName: "main",
+        mergeCommit: { oid: "66fbcf378682285ca51c75a55563974792db53cf", abbreviatedOid: "66fbcf3" },
+      },
+      { __typename: "ClosedEvent", id: "CE_1", createdAt: "t2", actor: { login: "a" } },
+      { __typename: "ReopenedEvent", id: "ROE_1", createdAt: "t3", actor: { login: "a" } },
+    ]),
+  );
+  const events = await github.listTimeline("octo/widgets", 7);
+  assert.deepEqual(events, [
+    {
+      type: "merged",
+      id: "ME_1",
+      at: "t1",
+      actor: "a",
+      mergeRefName: "main",
+      commit: { oid: "66fbcf378682285ca51c75a55563974792db53cf", short: "66fbcf3" },
+    },
+    { type: "closed", id: "CE_1", at: "t2", actor: "a" },
+    { type: "reopened", id: "ROE_1", at: "t3", actor: "a" },
+  ]);
+});
+
+void test("listTimeline maps a MergedEvent with no commit (edge case) to commit: null", async (t) => {
   const gh = installFakeGh(t);
   gh.respond(
     timelinePages([
@@ -450,15 +481,11 @@ void test("listTimeline maps MergedEvent, ClosedEvent, ReopenedEvent", async (t)
         actor: { login: "a" },
         mergeRefName: "main",
       },
-      { __typename: "ClosedEvent", id: "CE_1", createdAt: "t2", actor: { login: "a" } },
-      { __typename: "ReopenedEvent", id: "ROE_1", createdAt: "t3", actor: { login: "a" } },
     ]),
   );
   const events = await github.listTimeline("octo/widgets", 7);
   assert.deepEqual(events, [
-    { type: "merged", id: "ME_1", at: "t1", actor: "a", mergeRefName: "main" },
-    { type: "closed", id: "CE_1", at: "t2", actor: "a" },
-    { type: "reopened", id: "ROE_1", at: "t3", actor: "a" },
+    { type: "merged", id: "ME_1", at: "t1", actor: "a", mergeRefName: "main", commit: null },
   ]);
 });
 

@@ -1280,7 +1280,7 @@ const requestReviewerOn = async (pr: PrRefPayload, login: string): Promise<void>
  *
  * Single-flighted through the registry like every other mutation here. It
  * previously kept its own module-level `Set` of in-flight `(PR, login)` pairs,
- * with `ReviewerStrip` tracking a parallel `useState` for the disabled chip —
+ * with `ReviewStatusPill` tracking a parallel `useState` for the disabled chip —
  * two guards for one mutation, which is exactly how the UI and the truth get to
  * disagree: unmounting the strip mid-request (a tab switch, a header re-key)
  * threw away the component's pending state, so the remounted chip rendered
@@ -1391,12 +1391,22 @@ const patchChecks = (
 const addReviewerOn = async (pr: PrRefPayload, login: string): Promise<void> => {
   const previous = patchChecks(pr, (current) => ({
     ...current,
-    reviewers: current.reviewers.some((reviewer) => reviewer.login === login)
-      ? current.reviewers
-      : [
-          ...current.reviewers,
-          { login, state: "REQUESTED", reviewedCommitOid: null, stale: false },
-        ],
+    review: {
+      ...current.review,
+      reviewers: current.review.reviewers.some((reviewer) => reviewer.login === login)
+        ? current.review.reviewers
+        : [
+            ...current.review.reviewers,
+            {
+              login,
+              state: "REQUESTED",
+              reviewedCommitOid: null,
+              stale: false,
+              submittedAt: null,
+              previousState: null,
+            },
+          ],
+    },
   }));
   // Captured AFTER the optimistic patch above (same reasoning as
   // `setThreadResolvedFor`'s `at`): that patch is this mutation's own
@@ -1427,7 +1437,10 @@ export const addReviewer = (login: string): Promise<void> => {
 const removeReviewerOn = async (pr: PrRefPayload, login: string): Promise<void> => {
   const previous = patchChecks(pr, (current) => ({
     ...current,
-    reviewers: current.reviewers.filter((reviewer) => reviewer.login !== login),
+    review: {
+      ...current.review,
+      reviewers: current.review.reviewers.filter((reviewer) => reviewer.login !== login),
+    },
   }));
   const at = checksWriteSeq(pr);
   try {
@@ -1446,7 +1459,7 @@ const removeReviewerOn = async (pr: PrRefPayload, login: string): Promise<void> 
  * Removes a still-PENDING review request — GitHub has no API to un-submit a
  * completed review (see `github.removeReviewRequest`'s doc), so the reviewer
  * popover only ever offers this "×" on a row whose state is still
- * `REQUESTED` (see `ReviewerStrip.tsx`).
+ * `REQUESTED` (see `ReviewStatusPill.tsx`).
  */
 export const removeReviewer = (login: string): Promise<void> => {
   const pr = activePr();
@@ -2035,7 +2048,8 @@ const refreshPr = async (pr: PrRefPayload): Promise<void> => {
   // poller's own next observation still takes over.
   const refreshedChecks: PrChecksPayload = {
     checks: refreshed.pr.checks,
-    reviewers: refreshed.pr.reviewers,
+    review: refreshed.pr.review,
+    lifecycle: refreshed.pr.lifecycle,
     prState: refreshed.pr.state,
     isDraft: refreshed.pr.isDraft,
   };

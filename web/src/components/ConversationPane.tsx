@@ -25,6 +25,7 @@ import {
   selectCommit,
   updateConversationComment,
 } from "../actions.ts";
+import { isPrAuthor } from "../lib/author.ts";
 import {
   CommentBody,
   CommentEditor,
@@ -47,6 +48,7 @@ import { prTabKey, toggleConversation, useUi } from "../store.ts";
 const ConversationComment = ({ comment }: { comment: ConversationCommentPayload }): ReactNode => {
   const [editing, setEditing] = useState(false);
   const saving = useInflight(editCommentKey(comment.id));
+  const prAuthor = useSession().data?.pr.author;
   const save = async (body: string): Promise<void> => {
     if (!body || body === comment.body) {
       setEditing(false);
@@ -68,6 +70,8 @@ const ConversationComment = ({ comment }: { comment: ConversationCommentPayload 
           ) : (
             ""
           )}
+          {/* #15: see `ThreadComment`'s identical chip. */}
+          {isPrAuthor(comment.author, prAuthor) && <span className="chip author-chip">Author</span>}
           <LocalCommentChip comment={comment} />
           <CommentTime createdAt={comment.createdAt} url={comment.url} />
         </span>
@@ -163,36 +167,43 @@ const TimelineReview = ({
   event,
 }: {
   event: TimelineEventPayload & { type: "review" };
-}): ReactNode => (
-  <TimelineRow
-    glyph={event.state === "APPROVED" ? "✓" : event.state === "CHANGES_REQUESTED" ? "✗" : "💬"}
-    summary={
-      <>
-        <TimelineActor actor={event.actor} /> {REVIEW_STATE_VERB[event.state]}
-        <span className={`chip review-chip ${REVIEW_STATE_CLASS[event.state]}`}>
-          {REVIEW_STATE_LABEL[event.state]}
-        </span>
-        <CommentTime createdAt={event.at} url={event.url} />
-      </>
-    }
-  >
-    {event.body && <CommentBody text={event.body} />}
-    {event.commentCount > 0 && (
-      <p className="timeline-event-detail">
-        {event.commentCount} inline comment{event.commentCount === 1 ? "" : "s"}
-        {event.url && (
-          <>
-            {" "}
-            —{" "}
-            <a href={event.url} target="_blank" rel="noreferrer">
-              view on GitHub
-            </a>
-          </>
-        )}
-      </p>
-    )}
-  </TimelineRow>
-);
+}): ReactNode => {
+  const prAuthor = useSession().data?.pr.author;
+  return (
+    <TimelineRow
+      glyph={event.state === "APPROVED" ? "✓" : event.state === "CHANGES_REQUESTED" ? "✗" : "💬"}
+      summary={
+        <>
+          <TimelineActor actor={event.actor} /> {/* #15: see `ThreadComment`'s identical chip. */}
+          {isPrAuthor(event.actor, prAuthor) && (
+            <span className="chip author-chip">Author</span>
+          )}{" "}
+          {REVIEW_STATE_VERB[event.state]}
+          <span className={`chip review-chip ${REVIEW_STATE_CLASS[event.state]}`}>
+            {REVIEW_STATE_LABEL[event.state]}
+          </span>
+          <CommentTime createdAt={event.at} url={event.url} />
+        </>
+      }
+    >
+      {event.body && <CommentBody text={event.body} />}
+      {event.commentCount > 0 && (
+        <p className="timeline-event-detail">
+          {event.commentCount} inline comment{event.commentCount === 1 ? "" : "s"}
+          {event.url && (
+            <>
+              {" "}
+              —{" "}
+              <a href={event.url} target="_blank" rel="noreferrer">
+                view on GitHub
+              </a>
+            </>
+          )}
+        </p>
+      )}
+    </TimelineRow>
+  );
+};
 
 const TimelineReviewDismissed = ({
   event,
@@ -360,6 +371,53 @@ const TimelineForcePushed = ({
   );
 };
 
+/**
+ * The PR merged (#9 of the design spec, §5.1): same "merged into {ref}" line
+ * every other timeline row uses, but with the merge commit's short oid
+ * linked to the real GitHub commit — `event.commit` is null only for the
+ * old/edge-case merges `TimelineMergedEvent`'s own doc calls out, in which
+ * case this falls back to the plain unlinked text rather than hiding the
+ * detail outright. Mirrors `lifecycleTooltip`'s own merge-commit link in
+ * `Header.tsx`, but this is the one place a reader without a repo URL to
+ * hand (`useSession` not yet resolved — never true once this timeline event
+ * itself exists, but kept total) degrades gracefully instead of omitting
+ * the row.
+ */
+const TimelineMerged = ({
+  event,
+}: {
+  event: TimelineEventPayload & { type: "merged" };
+}): ReactNode => {
+  const prUrl = useSession().data?.pr.url;
+  const repoUrl = prUrl ? prUrl.replace(/\/pull\/\d+.*$/, "") : null;
+  return (
+    <TimelineRow
+      glyph="⑂"
+      summary={
+        <>
+          <TimelineActor actor={event.actor} /> merged
+          {event.commit &&
+            (repoUrl ? (
+              <>
+                {" "}
+                <a href={`${repoUrl}/commit/${event.commit.oid}`} target="_blank" rel="noreferrer">
+                  <code>{event.commit.short}</code>
+                </a>
+              </>
+            ) : (
+              <>
+                {" "}
+                <code>{event.commit.short}</code>
+              </>
+            ))}{" "}
+          into {event.mergeRefName}
+          <CommentTime createdAt={event.at} url={null} />
+        </>
+      }
+    />
+  );
+};
+
 const TimelineSimple = ({
   glyph,
   verb,
@@ -399,9 +457,7 @@ const TimelineEvent = ({ event }: { event: TimelineEventPayload }): ReactNode =>
     case "convert_to_draft":
       return <TimelineSimple glyph="◐" verb="marked this as a draft" event={event} />;
     case "merged":
-      return (
-        <TimelineSimple glyph="⑂" verb={<>merged into {event.mergeRefName}</>} event={event} />
-      );
+      return <TimelineMerged event={event} />;
     case "closed":
       return <TimelineSimple glyph="⊗" verb="closed this pull request" event={event} />;
     case "reopened":

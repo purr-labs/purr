@@ -4,14 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render as rtlRender, waitFor, type RenderResult } from "@testing-library/react";
 import type { AssigneePayload, PrChecksPayload } from "@purr/api-types";
 
-import { fixtureRef, resetUi } from "../test/fixtures.tsx";
+import { emptyChecksPayload, fixtureRef, resetUi } from "../test/fixtures.tsx";
 import * as actions from "../actions.ts";
 import { checksKey, mentionableKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { AssigneeStrip } from "./AssigneeStrip.tsx";
 
-/** Same QueryClientProvider-wrapping shim as ReviewerStrip.test.tsx — `PersonPicker` reads react-query. */
+/** Same QueryClientProvider-wrapping shim as ReviewStatusPill.test.tsx — `PersonPicker` reads react-query. */
 const render = (ui: ReactElement): RenderResult =>
   rtlRender(ui, {
     wrapper: ({ children }) => (
@@ -100,11 +100,7 @@ describe("AssigneeStrip", () => {
       const held = new Promise<void>((resolve) => {
         unblock = resolve;
       });
-      const payload: PrChecksPayload = {
-        checks: { overall: "none", checks: [] },
-        reviewers: [],
-        assignees: [],
-      };
+      const payload: PrChecksPayload = { ...emptyChecksPayload, assignees: [] };
       const spy = vi.fn((url: string) =>
         url.endsWith("/review/assignees")
           ? held.then(() => ({ ok: true, json: () => Promise.resolve(payload) }))
@@ -122,11 +118,7 @@ describe("AssigneeStrip", () => {
     });
 
     it("writes the refreshed assignees into the checks cache and toasts on success", async () => {
-      const payload: PrChecksPayload = {
-        checks: { overall: "none", checks: [] },
-        reviewers: [],
-        assignees: [],
-      };
+      const payload: PrChecksPayload = { ...emptyChecksPayload, assignees: [] };
       vi.stubGlobal(
         "fetch",
         vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve(payload) })),

@@ -1,8 +1,10 @@
 import { useMemo, useState, type ReactNode } from "react";
-import type { ReviewerState, ReviewerStatusPayload } from "@purr/api-types";
+import type { ReviewerState, ReviewerStatusPayload, ReviewStatePayload } from "@purr/api-types";
 
 import { addReviewer, removeReviewer, requestReviewerAgain } from "../actions.ts";
 import { reviewerAddKey, reviewerKey, useInflight } from "../lib/inflight.ts";
+import { reviewPillLabel, reviewPillStale } from "../lib/reviewPill.ts";
+import { exactTime, relativeTime } from "../lib/time.ts";
 import {
   TOOLTIP_TRIGGER_ATTR,
   TooltipAncestorsContext,
@@ -30,6 +32,14 @@ const STATE_LABEL: Record<ReviewerState, string> = {
   DISMISSED: "review dismissed",
 };
 
+/** Newest-review verb for the popover's "Latest:" line — a slightly
+ * different vocabulary than `STATE_LABEL` (that one reads as a per-reviewer
+ * status; this one reads as a sentence: "carol requested changes"). */
+const LATEST_VERB: Record<ReviewerState, string> = {
+  ...STATE_LABEL,
+  DISMISSED: "reviewed (later dismissed)",
+};
+
 /** Only a reviewer who has actually submitted something (as opposed to a
  * bare, not-yet-answered request) is a candidate for the re-request action —
  * asking again before they've even looked once would be redundant with the
@@ -38,50 +48,89 @@ const hasCompletedReview = (reviewer: ReviewerStatusPayload): boolean =>
   reviewer.state !== "REQUESTED" && reviewer.state !== "PENDING";
 
 /**
- * The single pill's text: "Add reviewer" when there are none at all (the pill
- * still renders in that case — see `ReviewerStrip`'s doc — since adding the
- * first reviewer has to be reachable from somewhere), the viewer's own login
- * when they're the only reviewer, `login + n` when others are asked too, or a
- * bare count when the viewer isn't among them (or isn't known — a session
- * built offline never resolved `viewerLogin`, so the count wording is the
- * honest fallback).
- */
-export const reviewerPillLabel = (
-  reviewers: readonly ReviewerStatusPayload[],
-  viewerLogin: string | null,
-): string => {
-  if (reviewers.length === 0) return "Add reviewer";
-  const viewerIncluded =
-    viewerLogin !== null && reviewers.some((reviewer) => reviewer.login === viewerLogin);
-  if (viewerIncluded) {
-    const others = reviewers.length - 1;
-    return others === 0 ? viewerLogin : `${viewerLogin} + ${others}`;
-  }
-  return reviewers.length === 1 ? "1 reviewer" : `${reviewers.length} reviewers`;
-};
-
-/**
  * A reviewer whose request is still pending (not yet answered) is the ONLY
  * one purr can remove — GitHub's `DELETE .../requested_reviewers` withdraws
- * an ASK, it cannot un-submit a review that already landed (there is no
- * such API). A completed review's row therefore never gets a "×": the
- * honest options there are re-request (asking again) or nothing, never a
- * removal that would silently imply the review itself got undone.
+ * an ASK, it cannot un-submit a review that already landed (there is no such
+ * API). A completed review's row therefore never gets a "×": the honest
+ * options there are re-request (asking again) or nothing, never a removal
+ * that would silently imply the review itself got undone. Absorbed from
+ * `ReviewerStrip.tsx` (the reviewers/assignees layer), which this component
+ * replaces outright.
  */
 const isPendingRequest = (reviewer: ReviewerStatusPayload): boolean =>
   reviewer.state === "REQUESTED" || reviewer.state === "PENDING";
 
 /**
- * One popover row: the reviewer's state glyph + login + state label, plus
- * exactly one action depending on their state — re-request for a completed
- * review that isn't the viewer's own (you can't re-request your own
- * review), or remove ("×") for a still-pending request (see
- * `isPendingRequest`'s doc for why a completed review never gets this
- * button). The pending state comes from the shared in-flight registry, NOT
- * component state: the popover closes and unmounts on every mouse-out, and a
- * registry key is the only thing that survives to keep the button honestly
- * disabled on reopen (same lesson as the old per-chip button — see
- * `requestReviewerAgain`'s doc in actions.ts).
+ * The popover's first line (§2.4): the newest SUBMITTED review among
+ * non-REQUESTED reviewers — `review.latest`, already computed server-side
+ * (`deriveReviewState`'s own doc: "newest submittedAt among non-REQUESTED
+ * reviewers"). Deliberately omits the design doc's illustrative "at abc1234
+ * (N commits behind head)" detail: `LatestReviewPayload` carries no commit
+ * reference or behind-count (§1.3's actual shape), and inventing one here
+ * would be UI state with no server-side truth behind it — see this layer's
+ * reported spec deviation.
+ */
+const latestLine = (review: ReviewStatePayload): string | null => {
+  const { latest } = review;
+  if (!latest) return null;
+  const time = relativeTime(latest.submittedAt);
+  return `Latest: ${latest.login} ${LATEST_VERB[latest.state]}${time ? ` · ${time}` : ""}${
+    latest.stale ? " · stale" : ""
+  }`;
+};
+
+/**
+ * The popover's GitHub-disagreement line (§1.5/§2.4): only rendered when
+ * GitHub's own `reviewDecision` says something purr's derivation doesn't
+ * already say for itself — either branch protection still wants a review
+ * (`reviewRequired`) or GitHub is opinionated while purr has no names for it
+ * (the pill's own §1.5 fallback, `reviewPillLabel`'s `githubFallback`).
+ */
+const githubLine = (review: ReviewStatePayload): string | null => {
+  const fallbackActive =
+    review.decision === "none" &&
+    review.dismissed.length === 0 &&
+    (review.githubDecision === "APPROVED" || review.githubDecision === "CHANGES_REQUESTED");
+  if (fallbackActive) return "per GitHub; reviewer not listed";
+  if (!review.reviewRequired) return null;
+  // Purr has names (an "approved" verdict) but GitHub still wants more —
+  // not enough approvals, or a missing CODEOWNER; distinct from the
+  // "purr has nothing yet" REVIEW_REQUIRED case, which reads as a plain ask.
+  return review.decision === "approved"
+    ? "GitHub: review still required"
+    : "GitHub: review required";
+};
+
+/**
+ * The pill's visible text: `reviewPillLabel`'s verdict-driven text (§2.3)
+ * when there's a verdict to report, else a management-only fallback —
+ * absorbed from `ReviewerStrip.tsx`'s own `reviewerPillLabel`: reviewer
+ * management is a sanctioned mutation, so the pill still renders even with
+ * nothing to say, purely to keep add/remove reachable from somewhere.
+ * "Add reviewer" with zero reviewers; otherwise a bare count — reachable
+ * only for the `PENDING` fallback state (`computeReviewers` never actually
+ * emits it from real `gh` data — see its own doc — but a defensive test
+ * still exercises it, and the popover's remove/re-request rows must stay
+ * reachable even then).
+ */
+const pillText = (review: ReviewStatePayload, viewerLogin: string | null): string | null => {
+  const verdict = reviewPillLabel(review, viewerLogin);
+  if (verdict !== null) return verdict;
+  if (review.reviewers.length === 0) return "Add reviewer";
+  return review.reviewers.length === 1 ? "1 reviewer" : `${review.reviewers.length} reviewers`;
+};
+
+/**
+ * One popover row: the reviewer's state glyph + login + state label (with
+ * submitted time and staleness), plus exactly one action depending on their
+ * state — re-request for a completed review that isn't the viewer's own
+ * (you can't re-request your own review), or remove ("×") for a still-
+ * pending request (see `isPendingRequest`'s doc; absorbed from
+ * `ReviewerStrip.tsx`). The pending state comes from the shared in-flight
+ * registry, NOT component state: the popover closes and unmounts on every
+ * mouse-out, and a registry key is the only thing that survives to keep the
+ * button honestly disabled on reopen (same lesson as the old per-chip
+ * button — see `requestReviewerAgain`'s doc in actions.ts).
  */
 const ReviewerRow = ({
   reviewer,
@@ -93,9 +142,9 @@ const ReviewerRow = ({
   /** True on a MERGED/CLOSED PR, or while the viewer is unknown — GitHub
    * 422s a reviewer-request mutation on a PR that's no longer open, and an
    * unknown viewer can't safely be told apart from the reviewer they'd be
-   * acting on (see `ReviewerStrip`'s doc). Every action is withheld, not
+   * acting on (see `ReviewStatusPill`'s doc). Every action is withheld, not
    * just disabled-looking — same convention `requestable` already used for
-   * the unknown-viewer half of this. */
+   * the unknown-viewer half of this. Absorbed from `ReviewerStrip.tsx`. */
   locked: boolean;
 }): ReactNode => {
   const pr = useUi((state) => state.pr);
@@ -123,6 +172,20 @@ const ReviewerRow = ({
       </span>
       <span className="reviewer-row-state">
         {STATE_LABEL[reviewer.state]}
+        {/* A re-requested reviewer's own prior verdict — reviewRequests
+            carries no timestamp, so this line never shows one for them. */}
+        {reviewer.state === "REQUESTED" && reviewer.previousState && (
+          <> ({STATE_LABEL[reviewer.previousState].toLowerCase()} before)</>
+        )}
+        {reviewer.submittedAt && (
+          <>
+            {" "}
+            ·{" "}
+            <span title={exactTime(reviewer.submittedAt)}>
+              {relativeTime(reviewer.submittedAt)}
+            </span>
+          </>
+        )}
         {reviewer.stale ? " · stale" : ""}
       </span>
       {requestable && (
@@ -162,7 +225,7 @@ const ReviewerRow = ({
  * the PR's own author — GitHub rejects requesting a review from the author
  * server-side too, and without this exclusion a non-author viewer picking
  * the author from the list got nothing but a generic "Add reviewer failed"
- * toast, no clue why.
+ * toast, no clue why. Absorbed from `ReviewerStrip.tsx`.
  */
 const AddReviewerRow = ({
   reviewers,
@@ -198,34 +261,39 @@ const AddReviewerRow = ({
 };
 
 /**
- * The header's reviewer status pill (checks-status layer): always exactly ONE
- * chip — `octocat`, `octocat + 3`, `4 reviewers`, or `Add reviewer` when
- * there are none yet (see `reviewerPillLabel`) — the pill renders even then,
- * unlike before reviewers/assignees became sanctioned mutations, since
- * adding the FIRST reviewer has to be reachable from somewhere. Everything
- * per-reviewer lives in its hover/focus popover: each login with their state
- * (and staleness), one action per row depending on that state (re-request
- * for a completed review, remove for a still-pending one — see
- * `ReviewerRow`'s doc), and an "Add reviewer…" typeahead row at the bottom.
- * Reviewer management is a sanctioned mutation this layer adds (see the
- * design doc's v2.6 addendum and `github.requestReview`'s doc for why purr
- * otherwise stays away from mutating the PR itself).
+ * The header's review-status pill (§2 of the design spec): purr's own
+ * verdict over the reviewer set — REPLACES both the old bare `reviewDecision`
+ * chip and `ReviewerStrip`'s "octocat + 2" pill outright (§2.1's fold
+ * decision: the decision IS a property of the reviewer set, so two chips
+ * inevitably disagreed or repeated), AND ABSORBS `ReviewerStrip`'s reviewer
+ * management (the "Add reviewer…" typeahead row, per-row remove for a still-
+ * pending request, the "Add reviewer" zero-state) — that layer landed on
+ * `ReviewerStrip.tsx` first, so folding it into this replacement is this
+ * component's own job rather than a follow-up. `reviewPillLabel`
+ * (`lib/reviewPill.ts`) turns the server's already-derived `ReviewStatePayload`
+ * into the exact verdict text; `pillText` above falls back to "Add reviewer"
+ * when there's no verdict AND no reviewers at all.
  *
- * The popover is the `ChecksIndicator` pattern — a non-portaled child of the
- * trigger via `useTooltip`, NOT the shared `<Tooltip>` primitive: a portaled
- * popup closes the instant the pointer leaves the trigger (see
- * `lib/useTooltip.ts`'s doc), which would make its buttons and typeahead
- * input unreachable. As a `useTooltip` consumer it also registers with the
- * shared dismiss stack (Escape peels it off topmost-first) and the
- * tooltip-nesting chain, same as every other popover.
+ * The popover is the `ChecksIndicator`/old-`ReviewerStrip` pattern — a
+ * non-portaled child of the trigger via `useTooltip`, NOT the shared
+ * `<Tooltip>` primitive: it holds buttons and a typeahead input, which a
+ * portaled popup would close before they were reachable (see
+ * `lib/useTooltip.ts`'s doc). `ReviewerRow`/`AddReviewerRow` and the
+ * popover's row/list class names are unchanged from `ReviewerStrip` on
+ * purpose. `authorLogin`/`locked` are ALSO absorbed from `ReviewerStrip`'s
+ * own concurrent fix round (excluding the author from the typeahead,
+ * disabling add/remove while merged/closed or the viewer is unknown) —
+ * `PersonPicker`'s `pushDismissible` registration and the checks-cache's
+ * versioned writes live in `PersonPicker.tsx`/`actions.ts` respectively and
+ * needed no porting here.
  */
-export const ReviewerStrip = ({
-  reviewers,
+export const ReviewStatusPill = ({
+  review,
   viewerLogin = null,
   authorLogin = null,
   locked = false,
 }: {
-  reviewers: ReviewerStatusPayload[];
+  review: ReviewStatePayload;
   viewerLogin?: string | null;
   /** The PR author's login, excluded from the "Add reviewer…" typeahead —
    * see `AddReviewerRow`'s doc. */
@@ -240,13 +308,18 @@ export const ReviewerStrip = ({
     hoverDelayMs: 0,
   });
   const descendantAncestors = useTooltipNesting(open, close);
+  const label = pillText(review, viewerLogin);
+  if (label === null) return null;
 
-  const anyStale = reviewers.some((reviewer) => reviewer.stale);
+  const stale = reviewPillStale(review);
+  const latest = latestLine(review);
+  const github = githubLine(review);
+
   return (
     <TooltipAncestorsContext.Provider value={descendantAncestors}>
       <span
         ref={triggerRef}
-        className={`chip reviewer-pill${anyStale ? " reviewer-pill-stale" : ""}`}
+        className={`chip reviewer-pill${stale ? " reviewer-pill-stale" : ""}`}
         {...{ [TOOLTIP_TRIGGER_ATTR]: "" }}
         {...triggerProps}
         // NOT the tooltip contract the other useTooltip consumers use: this
@@ -254,14 +327,13 @@ export const ReviewerStrip = ({
         // flattens it to a description string — a screen reader would never
         // hear the actions. Disclosure semantics instead: the pill announces
         // expanded/collapsed and controls a labelled dialog. The pill's
-        // accessible name stays its VISIBLE text (label-in-name; no
-        // aria-label overriding "octouser + 2" with something else).
+        // accessible name stays its VISIBLE text (label-in-name; §2.3).
         aria-describedby={undefined}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? id : undefined}
       >
-        {reviewerPillLabel(reviewers, viewerLogin)}
+        {label}
         {open && (
           <span
             id={id}
@@ -276,8 +348,14 @@ export const ReviewerStrip = ({
               visibility: position ? "visible" : "hidden",
             }}
           >
+            {(latest || github) && (
+              <div className="reviewer-popover-summary">
+                {latest && <p>{latest}</p>}
+                {github && <p>{github}</p>}
+              </div>
+            )}
             <ul className="reviewer-popover-list">
-              {reviewers.map((reviewer) => (
+              {review.reviewers.map((reviewer) => (
                 <ReviewerRow
                   key={reviewer.login}
                   reviewer={reviewer}
@@ -287,7 +365,7 @@ export const ReviewerStrip = ({
               ))}
               {!locked && (
                 <AddReviewerRow
-                  reviewers={reviewers}
+                  reviewers={review.reviewers}
                   viewerLogin={viewerLogin}
                   authorLogin={authorLogin}
                 />

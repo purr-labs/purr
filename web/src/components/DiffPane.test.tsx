@@ -2444,3 +2444,93 @@ describe("DiffPane scroll memory keyed by content", () => {
     expect(scroller().scrollTop).toBe(0);
   });
 });
+
+// #15 of the design spec, §5.2: `ConversationComment`/`TimelineReview`'s
+// identical chip moved to `ConversationPane.test.tsx` along with the
+// components themselves — see that file's "author chip" tests.
+describe("author chip (#15) — ThreadComment", () => {
+  it("shows an Author chip on the PR author's own thread comment, not on another's", () => {
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+    const review = makeReview({
+      threads: [
+        makeFileThread({
+          id: "PRRT_mine",
+          comments: [makeComment({ id: "PRRC_mine", author: "octocat" })],
+        }),
+      ],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    const block = document.querySelector(".file-threads-block")!;
+    expect(block.querySelector(".author-chip")).toBeTruthy();
+  });
+
+  it("shows no Author chip on a thread comment from someone other than the PR author", () => {
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+    const review = makeReview({
+      threads: [
+        makeFileThread({
+          id: "PRRT_theirs",
+          comments: [makeComment({ id: "PRRC_theirs", author: "alice" })],
+        }),
+      ],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    const block = document.querySelector(".file-threads-block")!;
+    expect(block.querySelector(".author-chip")).toBeNull();
+  });
+
+  it("matches case-insensitively, since GitHub logins are", () => {
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+    const review = makeReview({
+      threads: [
+        makeFileThread({
+          id: "PRRT_case",
+          comments: [makeComment({ id: "PRRC_case", author: "OctoCat" })],
+        }),
+      ],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    const block = document.querySelector(".file-threads-block")!;
+    expect(block.querySelector(".author-chip")).toBeTruthy();
+  });
+
+  it("is absent for every comment when the session's pr.author never resolved", () => {
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+    const review = makeReview({
+      threads: [
+        makeFileThread({
+          id: "PRRT_unknown",
+          comments: [makeComment({ id: "PRRC_unknown", author: "octocat" })],
+        }),
+      ],
+    });
+    const sessionNoAuthor = makeSession({ pr: { ...makeSession().pr, author: undefined } });
+    renderDiffPane(DIFF_WITH_CONTEXT, review, emptyLabels, sessionNoAuthor);
+    const block = document.querySelector(".file-threads-block")!;
+    expect(block.querySelector(".author-chip")).toBeNull();
+  });
+});

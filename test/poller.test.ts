@@ -17,7 +17,44 @@ import {
 } from "../src/poller.ts";
 import type { PrStatus } from "../src/poller.ts";
 import type { PrRef } from "../src/sessions.ts";
-import type { PrActivityEvent } from "@purr/api-types";
+import type {
+  PrActivityEvent,
+  PrLifecyclePayload,
+  ReviewerStatusPayload,
+  ReviewStatePayload,
+} from "@purr/api-types";
+
+/** An empty, all-`none` review state — these tests only care about
+ * checks/review/lifecycle as OPAQUE payloads the poller passes through
+ * untouched, never re-derived, so a minimal placeholder is enough. */
+const emptyReview: ReviewStatePayload = {
+  decision: "none",
+  githubDecision: null,
+  reviewRequired: false,
+  approvedBy: [],
+  changesRequestedBy: [],
+  commentedBy: [],
+  dismissed: [],
+  awaiting: [],
+  latest: null,
+  reviewers: [],
+};
+
+const reviewWith = (reviewers: ReviewerStatusPayload[]): ReviewStatePayload => ({
+  ...emptyReview,
+  reviewers,
+});
+
+const emptyLifecycle: PrLifecyclePayload = { merged: null, closedAt: null };
+
+const requested = (login: string): ReviewerStatusPayload => ({
+  login,
+  state: "REQUESTED",
+  reviewedCommitOid: null,
+  stale: false,
+  submittedAt: null,
+  previousState: null,
+});
 
 const REF: PrRef = { owner: "o", repo: "r", number: 1 };
 
@@ -202,21 +239,23 @@ void test("touch() on an already-tracked ref NEVER resets, even when its baselin
   poller.stop();
 });
 
-void test("touch() preserves checks/reviewers acknowledgeOwnUpdate just advanced, unlike track()", () => {
+void test("touch() preserves checks/review acknowledgeOwnUpdate just advanced, unlike track()", () => {
   const { fetchStatus } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
   poller.track(REF, {
     headOid: "aaa",
     updatedAt: "t0",
     checks: { overall: "failure", checks: [] },
-    reviewers: [],
+    review: emptyReview,
+    lifecycle: emptyLifecycle,
   });
 
   // A re-request-review mutation's acknowledgeOwnUpdate: fresher checks and
   // a newer `updatedAt`, head unchanged.
   poller.acknowledgeOwnUpdate(REF, "t1-self", {
     checks: { overall: "none", checks: [] },
-    reviewers: [{ login: "alice", state: "REQUESTED", reviewedCommitOid: null, stale: false }],
+    review: reviewWith([requested("alice")]),
+    lifecycle: emptyLifecycle,
   });
 
   // The VERY NEXT request's `touch`, recomputing checks off the session's
@@ -225,11 +264,13 @@ void test("touch() preserves checks/reviewers acknowledgeOwnUpdate just advanced
     headOid: "aaa",
     updatedAt: "t0",
     checks: { overall: "failure", checks: [] },
-    reviewers: [],
+    review: emptyReview,
+    lifecycle: emptyLifecycle,
   });
   assert.deepEqual(poller.checks(REF), {
     checks: { overall: "none", checks: [] },
-    reviewers: [{ login: "alice", state: "REQUESTED", reviewedCommitOid: null, stale: false }],
+    review: reviewWith([requested("alice")]),
+    lifecycle: emptyLifecycle,
   });
   poller.stop();
 });
@@ -307,19 +348,30 @@ void test("acknowledgeOwnUpdate advances updatedAt but leaves pre-existing headM
 void test("checks() reports an empty rollup and no reviewers for an untracked ref", () => {
   const { fetchStatus } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
-  assert.deepEqual(poller.checks(REF), { checks: { overall: "none", checks: [] }, reviewers: [] });
+  assert.deepEqual(poller.checks(REF), {
+    checks: { overall: "none", checks: [] },
+    review: emptyReview,
+    lifecycle: emptyLifecycle,
+  });
   poller.stop();
 });
 
-void test("checks() reflects the checks/reviewers a fresh track() baseline seeds", () => {
+void test("checks() reflects the checks/review a fresh track() baseline seeds", () => {
   const { fetchStatus } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
   const checks = { overall: "success" as const, checks: [] };
-  const reviewers = [
-    { login: "alice", state: "APPROVED" as const, reviewedCommitOid: "a", stale: false },
-  ];
-  poller.track(REF, { headOid: "aaa", updatedAt: "t0", checks, reviewers });
-  assert.deepEqual(poller.checks(REF), { checks, reviewers });
+  const review = reviewWith([
+    {
+      login: "alice",
+      state: "APPROVED",
+      reviewedCommitOid: "a",
+      stale: false,
+      submittedAt: null,
+      previousState: null,
+    },
+  ]);
+  poller.track(REF, { headOid: "aaa", updatedAt: "t0", checks, review, lifecycle: emptyLifecycle });
+  assert.deepEqual(poller.checks(REF), { checks, review, lifecycle: emptyLifecycle });
   poller.stop();
 });
 
@@ -331,14 +383,16 @@ void test("checks() picks up a poll tick's fresher rollup — the SAME poll loop
     headOid: "aaa",
     updatedAt: "t0",
     checks: { overall: "running", checks: [] },
-    reviewers: [],
+    review: emptyReview,
+    lifecycle: emptyLifecycle,
   });
 
   push({
     headOid: "aaa",
     updatedAt: "t0",
     checks: { overall: "success", checks: [] },
-    reviewers: [{ login: "bob", state: "REQUESTED", reviewedCommitOid: null, stale: false }],
+    review: reviewWith([requested("bob")]),
+    lifecycle: emptyLifecycle,
   });
   t.mock.timers.tick(1000);
   await Promise.resolve();
@@ -346,32 +400,39 @@ void test("checks() picks up a poll tick's fresher rollup — the SAME poll loop
 
   assert.deepEqual(poller.checks(REF), {
     checks: { overall: "success", checks: [] },
-    reviewers: [{ login: "bob", state: "REQUESTED", reviewedCommitOid: null, stale: false }],
+    review: reviewWith([requested("bob")]),
+    lifecycle: emptyLifecycle,
   });
   poller.stop();
 });
 
-void test("acknowledgeOwnUpdate's extra checks/reviewers overwrite the poller's own view immediately", () => {
+void test("acknowledgeOwnUpdate's extra checks/review overwrite the poller's own view immediately", () => {
   const { fetchStatus } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
-  assert.deepEqual(poller.checks(REF), { checks: { overall: "none", checks: [] }, reviewers: [] });
+  assert.deepEqual(poller.checks(REF), {
+    checks: { overall: "none", checks: [] },
+    review: emptyReview,
+    lifecycle: emptyLifecycle,
+  });
 
   // A re-request-review route refetches and hands the fresh view straight
-  // to acknowledgeOwnUpdate, so the strip updates without waiting on the
+  // to acknowledgeOwnUpdate, so the pill updates without waiting on the
   // next 60s tick.
   poller.acknowledgeOwnUpdate(REF, "t1-self", {
     checks: { overall: "none", checks: [] },
-    reviewers: [{ login: "alice", state: "REQUESTED", reviewedCommitOid: null, stale: false }],
+    review: reviewWith([requested("alice")]),
+    lifecycle: emptyLifecycle,
   });
   assert.deepEqual(poller.checks(REF), {
     checks: { overall: "none", checks: [] },
-    reviewers: [{ login: "alice", state: "REQUESTED", reviewedCommitOid: null, stale: false }],
+    review: reviewWith([requested("alice")]),
+    lifecycle: emptyLifecycle,
   });
   poller.stop();
 });
 
-void test("acknowledgeOwnUpdate without extra leaves the poller's existing checks/reviewers untouched", async (t) => {
+void test("acknowledgeOwnUpdate without extra leaves the poller's existing checks/review untouched", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
@@ -381,14 +442,15 @@ void test("acknowledgeOwnUpdate without extra leaves the poller's existing check
     headOid: "aaa",
     updatedAt: "t0",
     checks: { overall: "failure", checks: [] },
-    reviewers: [],
+    review: emptyReview,
+    lifecycle: emptyLifecycle,
   });
   t.mock.timers.tick(1000);
   await Promise.resolve();
   await Promise.resolve();
   assert.equal(poller.checks(REF).checks.overall, "failure");
 
-  // A plain reply/resolve/etc acknowledgement (no checks/reviewers payload)
+  // A plain reply/resolve/etc acknowledgement (no checks/review payload)
   // must not clobber what the poll loop already observed.
   poller.acknowledgeOwnUpdate(REF, "t1-self");
   assert.equal(poller.checks(REF).checks.overall, "failure");
@@ -532,10 +594,25 @@ const BASE: PrStatus = {
   headOid: "aaa",
   updatedAt: "2026-01-01T00:00:00.000Z",
   checks: { overall: "none", checks: [] },
-  reviewers: [],
+  review: emptyReview,
   prState: "OPEN",
   isDraft: false,
 };
+
+/** A reviewer literal for `diffStatus` tests — these only care about
+ * `login`/`state` (the fields `diffStatus` itself diffs), so the rest is a
+ * fixed, uninteresting fill. */
+const diffReviewer = (
+  login: string,
+  state: ReviewerStatusPayload["state"],
+): ReviewerStatusPayload => ({
+  login,
+  state,
+  reviewedCommitOid: state === "REQUESTED" ? null : "aaa",
+  stale: false,
+  submittedAt: null,
+  previousState: null,
+});
 
 const AT = "2026-01-01T00:05:00.000Z";
 
@@ -557,12 +634,10 @@ void test("diffStatus: a force-push (same commit count, new head) reads exactly 
 });
 
 void test("diffStatus: a newly-submitted review produces a review event", () => {
-  const prev: PrStatus = { ...BASE, reviewers: [] };
+  const prev: PrStatus = { ...BASE, review: reviewWith([]) };
   const next: PrStatus = {
     ...BASE,
-    reviewers: [
-      { login: "carol", state: "CHANGES_REQUESTED", reviewedCommitOid: "aaa", stale: false },
-    ],
+    review: reviewWith([diffReviewer("carol", "CHANGES_REQUESTED")]),
   };
   assert.deepEqual(diffStatus(prev, next, AT), [
     { type: "review", at: AT, login: "carol", state: "CHANGES_REQUESTED" },
@@ -572,11 +647,11 @@ void test("diffStatus: a newly-submitted review produces a review event", () => 
 void test("diffStatus: a review changing from one submitted state to another still counts as a new review", () => {
   const prev: PrStatus = {
     ...BASE,
-    reviewers: [{ login: "carol", state: "COMMENTED", reviewedCommitOid: "aaa", stale: false }],
+    review: reviewWith([diffReviewer("carol", "COMMENTED")]),
   };
   const next: PrStatus = {
     ...BASE,
-    reviewers: [{ login: "carol", state: "APPROVED", reviewedCommitOid: "aaa", stale: false }],
+    review: reviewWith([diffReviewer("carol", "APPROVED")]),
   };
   assert.deepEqual(diffStatus(prev, next, AT), [
     { type: "review", at: AT, login: "carol", state: "APPROVED" },
@@ -586,16 +661,16 @@ void test("diffStatus: a review changing from one submitted state to another sti
 void test("diffStatus: the SAME review state repeated across polls produces no event", () => {
   const same: PrStatus = {
     ...BASE,
-    reviewers: [{ login: "carol", state: "APPROVED", reviewedCommitOid: "aaa", stale: false }],
+    review: reviewWith([diffReviewer("carol", "APPROVED")]),
   };
   assert.deepEqual(diffStatus(same, same, AT), []);
 });
 
 void test("diffStatus: a fresh review request produces a review_requested event", () => {
-  const prev: PrStatus = { ...BASE, reviewers: [] };
+  const prev: PrStatus = { ...BASE, review: reviewWith([]) };
   const next: PrStatus = {
     ...BASE,
-    reviewers: [{ login: "alice", state: "REQUESTED", reviewedCommitOid: null, stale: false }],
+    review: reviewWith([diffReviewer("alice", "REQUESTED")]),
   };
   assert.deepEqual(diffStatus(prev, next, AT), [
     { type: "review_requested", at: AT, login: "alice" },
@@ -605,11 +680,11 @@ void test("diffStatus: a fresh review request produces a review_requested event"
 void test("diffStatus: re-requesting a reviewer who already had a submitted review is a request, not a review", () => {
   const prev: PrStatus = {
     ...BASE,
-    reviewers: [{ login: "alice", state: "APPROVED", reviewedCommitOid: "aaa", stale: false }],
+    review: reviewWith([diffReviewer("alice", "APPROVED")]),
   };
   const next: PrStatus = {
     ...BASE,
-    reviewers: [{ login: "alice", state: "REQUESTED", reviewedCommitOid: null, stale: false }],
+    review: reviewWith([diffReviewer("alice", "REQUESTED")]),
   };
   assert.deepEqual(diffStatus(prev, next, AT), [
     { type: "review_requested", at: AT, login: "alice" },
@@ -851,11 +926,29 @@ void test("a failed poll never appends an event", async (t) => {
 void test("diffStatus: a re-approval at a new head after a force-push fires a review event even though state never changed", () => {
   const prev: PrStatus = {
     ...BASE,
-    reviewers: [{ login: "alice", state: "APPROVED", reviewedCommitOid: "aaa", stale: true }],
+    review: reviewWith([
+      {
+        login: "alice",
+        state: "APPROVED",
+        reviewedCommitOid: "aaa",
+        stale: true,
+        submittedAt: null,
+        previousState: null,
+      },
+    ]),
   };
   const next: PrStatus = {
     ...BASE,
-    reviewers: [{ login: "alice", state: "APPROVED", reviewedCommitOid: "bbb", stale: false }],
+    review: reviewWith([
+      {
+        login: "alice",
+        state: "APPROVED",
+        reviewedCommitOid: "bbb",
+        stale: false,
+        submittedAt: null,
+        previousState: null,
+      },
+    ]),
   };
   assert.deepEqual(diffStatus(prev, next, AT), [
     { type: "review", at: AT, login: "alice", state: "APPROVED" },
@@ -870,12 +963,30 @@ void test("diffStatus: staleness flipping ALONE (same reviewedCommitOid) never f
   const prev: PrStatus = {
     ...BASE,
     headOid: "aaa",
-    reviewers: [{ login: "alice", state: "APPROVED", reviewedCommitOid: "aaa", stale: false }],
+    review: reviewWith([
+      {
+        login: "alice",
+        state: "APPROVED",
+        reviewedCommitOid: "aaa",
+        stale: false,
+        submittedAt: null,
+        previousState: null,
+      },
+    ]),
   };
   const next: PrStatus = {
     ...BASE,
     headOid: "bbb",
-    reviewers: [{ login: "alice", state: "APPROVED", reviewedCommitOid: "aaa", stale: true }],
+    review: reviewWith([
+      {
+        login: "alice",
+        state: "APPROVED",
+        reviewedCommitOid: "aaa",
+        stale: true,
+        submittedAt: null,
+        previousState: null,
+      },
+    ]),
   };
   assert.deepEqual(diffStatus(prev, next, AT), [
     { type: "commits", at: AT, from: "aaa", to: "bbb" },
@@ -917,7 +1028,7 @@ void test("a scheduled poll tick during an own-mutation window is folded into a 
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
-  poller.track(REF, { headOid: "aaa", updatedAt: "t0", reviewers: [] });
+  poller.track(REF, { headOid: "aaa", updatedAt: "t0", review: reviewWith([]) });
 
   // The user submits a review; server.ts's acknowledgeOwnUpdate wraps exactly
   // this window around its own refetch.
@@ -929,7 +1040,7 @@ void test("a scheduled poll tick during an own-mutation window is folded into a 
   push({
     headOid: "aaa",
     updatedAt: "t1",
-    reviewers: [{ login: "alice", state: "APPROVED", reviewedCommitOid: "aaa", stale: false }],
+    review: reviewWith([diffReviewer("alice", "APPROVED")]),
   });
   t.mock.timers.tick(1000);
   await Promise.resolve();
@@ -944,7 +1055,7 @@ void test("a scheduled poll tick during an own-mutation window is folded into a 
   // acknowledgeOwnUpdate itself now runs (its own refetch resolved with the
   // same picture) and the window ends.
   poller.acknowledgeOwnUpdate(REF, "t1", {
-    reviewers: [{ login: "alice", state: "APPROVED", reviewedCommitOid: "aaa", stale: false }],
+    review: reviewWith([diffReviewer("alice", "APPROVED")]),
   });
   poller.endOwnMutation(REF);
   assert.deepEqual(
@@ -958,10 +1069,10 @@ void test("a scheduled poll tick during an own-mutation window is folded into a 
   push({
     headOid: "aaa",
     updatedAt: "t2",
-    reviewers: [
-      { login: "alice", state: "APPROVED", reviewedCommitOid: "aaa", stale: false },
-      { login: "bob", state: "CHANGES_REQUESTED", reviewedCommitOid: "aaa", stale: false },
-    ],
+    review: reviewWith([
+      diffReviewer("alice", "APPROVED"),
+      diffReviewer("bob", "CHANGES_REQUESTED"),
+    ]),
   });
   t.mock.timers.tick(1000);
   await Promise.resolve();

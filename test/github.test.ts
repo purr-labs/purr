@@ -101,12 +101,16 @@ const fullPrJson = (omit?: string): string => {
     changedFiles: 1,
     commits: [{ oid: "aaa" }],
     files: [{ path: "f" }],
-    reviewDecision: "",
+    reviewDecision: "APPROVED",
     statusCheckRollup: [{ __typename: "CheckRun" }],
     reviewRequests: [{ login: "alice" }],
     latestReviews: [{ author: { login: "bob" } }],
     assignees: [{ login: "carol" }],
     updatedAt: "2026-01-01T00:00:00Z",
+    mergedAt: "2026-01-02T00:00:00Z",
+    mergedBy: { login: "dana" },
+    mergeCommit: { oid: "deadbeef" },
+    closedAt: "2026-01-02T00:00:00Z",
   };
   if (omit) delete raw[omit];
   return JSON.stringify(raw);
@@ -141,6 +145,41 @@ void test("pullRequestFor leaves every array field alone when gh's response is f
   assert.deepEqual(pr.assignees, [{ login: "carol" }]);
 });
 
+/**
+ * The review-state layer's nullable scalar/object fields — same boundary,
+ * same "omitted key defaults to null" guard (`orNull`), for
+ * `deriveReviewState`/`deriveLifecycle`'s inputs (see `src/reviewState.ts`).
+ * `reviewDecision` is `string | null` but a `""` (the common unprotected-
+ * repo case) is a real value, not a missing one, so it isn't in this table —
+ * only an ACTUALLY missing key exercises `orNull`.
+ */
+const PULL_REQUEST_NULLABLE_FIELDS = [
+  "reviewDecision",
+  "mergedAt",
+  "mergedBy",
+  "mergeCommit",
+  "closedAt",
+] as const;
+
+for (const field of PULL_REQUEST_NULLABLE_FIELDS) {
+  void test(`pullRequestFor tolerates a gh response missing "${field}", defaulting it to null`, (t) => {
+    fakeGhPrView(t, fullPrJson(field));
+    const pr = pullRequestFor("o/r", 1);
+    assert.ok(isRecord(pr));
+    assert.equal(pr[field as keyof typeof pr], null);
+  });
+}
+
+void test("pullRequestFor leaves every nullable field alone when gh's response is fully populated", (t) => {
+  fakeGhPrView(t, fullPrJson());
+  const pr = pullRequestFor("o/r", 1);
+  assert.equal(pr.reviewDecision, "APPROVED");
+  assert.equal(pr.mergedAt, "2026-01-02T00:00:00Z");
+  assert.deepEqual(pr.mergedBy, { login: "dana" });
+  assert.deepEqual(pr.mergeCommit, { oid: "deadbeef" });
+  assert.equal(pr.closedAt, "2026-01-02T00:00:00Z");
+});
+
 /** A fully-populated `gh pr view --json <PR_STATUS_FIELDS>` response, with one
  * key optionally deleted entirely. */
 const fullStatusJson = (omit?: string): string => {
@@ -153,6 +192,12 @@ const fullStatusJson = (omit?: string): string => {
     state: "OPEN",
     isDraft: false,
     assignees: [{ login: "carol" }],
+    reviewDecision: "APPROVED",
+    baseRefName: "main",
+    mergedAt: "2026-01-02T00:00:00Z",
+    mergedBy: { login: "dana" },
+    mergeCommit: { oid: "deadbeef" },
+    closedAt: "2026-01-02T00:00:00Z",
   };
   if (omit) delete raw[omit];
   return JSON.stringify(raw);
@@ -179,4 +224,33 @@ void test("pullRequestStatusFor leaves every array field alone when gh's respons
   const status = await pullRequestStatusFor("o/r", 1);
   assert.deepEqual(status.reviewRequests, [{ login: "alice" }]);
   assert.deepEqual(status.assignees, [{ login: "carol" }]);
+});
+
+/** Same nullable-field boundary as `pullRequestFor`'s own table above,
+ * for the status poll's narrower field list (`PR_STATUS_FIELDS`). */
+const PULL_REQUEST_STATUS_NULLABLE_FIELDS = [
+  "reviewDecision",
+  "mergedAt",
+  "mergedBy",
+  "mergeCommit",
+  "closedAt",
+] as const;
+
+for (const field of PULL_REQUEST_STATUS_NULLABLE_FIELDS) {
+  void test(`pullRequestStatusFor tolerates a gh response missing "${field}", defaulting it to null`, async (t) => {
+    fakeGhPrView(t, fullStatusJson(field));
+    const status = await pullRequestStatusFor("o/r", 1);
+    assert.ok(isRecord(status));
+    assert.equal(status[field as keyof typeof status], null);
+  });
+}
+
+void test("pullRequestStatusFor leaves every nullable field alone when gh's response is fully populated", async (t) => {
+  fakeGhPrView(t, fullStatusJson());
+  const status = await pullRequestStatusFor("o/r", 1);
+  assert.equal(status.reviewDecision, "APPROVED");
+  assert.equal(status.mergedAt, "2026-01-02T00:00:00Z");
+  assert.deepEqual(status.mergedBy, { login: "dana" });
+  assert.deepEqual(status.mergeCommit, { oid: "deadbeef" });
+  assert.equal(status.closedAt, "2026-01-02T00:00:00Z");
 });

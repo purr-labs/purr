@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { PrGithubState, PrRefPayload } from "@purr/api-types";
@@ -11,8 +11,10 @@ import {
   makeComment,
   makeLabel,
   makeLabels,
+  makeLifecycle,
   makeReview,
   makeReviewer,
+  makeReviewState,
   makeSession,
   makeStatus,
   makeThread,
@@ -160,10 +162,10 @@ const reviewerPopoverText = (container: HTMLElement): string | null => {
 const sessionWith = (state: PrGithubState, isDraft = false): ReturnType<typeof makeSession> =>
   makeSession({ pr: { ...makeSession().pr, state, isDraft } });
 
-describe("Header — checks chip and reviewer strip", () => {
+describe("Header — checks chip and review pill", () => {
   beforeEach(() => resetUi());
 
-  it("falls back to the session's own checks/reviewers before the poller's GET checks lands", () => {
+  it("falls back to the session's own checks/review before the poller's GET checks lands", () => {
     const { container } = renderWithData(<Header />, {
       session: makeSession({
         viewerLogin: "octouser",
@@ -182,13 +184,17 @@ describe("Header — checks chip and reviewer strip", () => {
               },
             ],
           }),
-          reviewers: [makeReviewer({ login: "alice", state: "APPROVED" })],
+          review: makeReviewState({
+            decision: "approved",
+            approvedBy: ["alice"],
+            reviewers: [makeReviewer({ login: "alice", state: "APPROVED" })],
+          }),
         },
       }),
       // No `checks` fixture passed — the GET checks query never resolves.
     });
     expect(screen.getByText("✗ 1")).toBeTruthy();
-    expect(screen.getByText("1 reviewer")).toBeTruthy();
+    expect(screen.getByText("✓ alice")).toBeTruthy();
     expect(reviewerPopoverText(container)).toContain("alice");
   });
 
@@ -199,7 +205,11 @@ describe("Header — checks chip and reviewer strip", () => {
         pr: {
           ...makeSession().pr,
           checks: makeChecksRollup({ overall: "failure", checks: [] }),
-          reviewers: [makeReviewer({ login: "alice", state: "CHANGES_REQUESTED" })],
+          review: makeReviewState({
+            decision: "changes_requested",
+            changesRequestedBy: ["alice"],
+            reviewers: [makeReviewer({ login: "alice", state: "CHANGES_REQUESTED" })],
+          }),
         },
       }),
       checks: makeChecksPayload({
@@ -216,10 +226,15 @@ describe("Header — checks chip and reviewer strip", () => {
             },
           ],
         }),
-        reviewers: [makeReviewer({ login: "bob", state: "REQUESTED" })],
+        review: makeReviewState({
+          decision: "requested",
+          awaiting: ["bob"],
+          reviewers: [makeReviewer({ login: "bob", state: "REQUESTED" })],
+        }),
       }),
     });
     expect(screen.getByText("✓ 1")).toBeTruthy();
+    expect(screen.getByText("… bob")).toBeTruthy();
     const popover = reviewerPopoverText(container);
     expect(popover).toContain("bob");
     expect(popover).not.toContain("alice");
@@ -240,7 +255,11 @@ describe("Header — checks chip and reviewer strip", () => {
       pr: {
         ...makeSession().pr,
         state: "MERGED",
-        reviewers: [makeReviewer({ login: "alice", state: "APPROVED" })],
+        review: makeReviewState({
+          decision: "approved",
+          approvedBy: ["alice"],
+          reviewers: [makeReviewer({ login: "alice", state: "APPROVED" })],
+        }),
         assignees: [{ login: "bob" }],
       },
     });
@@ -265,7 +284,11 @@ describe("Header — checks chip and reviewer strip", () => {
       viewerLogin: null,
       pr: {
         ...makeSession().pr,
-        reviewers: [makeReviewer({ login: "alice", state: "APPROVED" })],
+        review: makeReviewState({
+          decision: "approved",
+          approvedBy: ["alice"],
+          reviewers: [makeReviewer({ login: "alice", state: "APPROVED" })],
+        }),
         assignees: [{ login: "bob" }],
       },
     });
@@ -283,7 +306,11 @@ describe("Header — checks chip and reviewer strip", () => {
       pr: {
         ...makeSession().pr,
         state: "OPEN",
-        reviewers: [makeReviewer({ login: "alice", state: "APPROVED" })],
+        review: makeReviewState({
+          decision: "approved",
+          approvedBy: ["alice"],
+          reviewers: [makeReviewer({ login: "alice", state: "APPROVED" })],
+        }),
       },
     });
     const { container } = renderWithData(<Header />, { session });
@@ -297,7 +324,7 @@ describe("Header — checks chip and reviewer strip", () => {
   it("excludes the PR author from the reviewer typeahead", () => {
     const session = makeSession({
       viewerLogin: "octouser",
-      pr: { ...makeSession().pr, author: "octocat", reviewers: [] },
+      pr: { ...makeSession().pr, author: "octocat", review: makeReviewState({ reviewers: [] }) },
     });
     const { container } = renderWithData(<Header />, {
       session,
@@ -407,6 +434,72 @@ describe("Header — PR status chip", () => {
       vi.unstubAllGlobals();
       appQueryClient.clear();
     }
+  });
+});
+
+/** Not natively focusable (a plain `<span>`), so — unlike `tooltipTextOf`'s
+ * button targets — this opens the shared `<Tooltip>` via hover-intent with
+ * fake timers, the same pattern `CourtIndicator.test.tsx` uses. */
+const hoverTooltipTextOf = (trigger: HTMLElement): string | null => {
+  vi.useFakeTimers();
+  fireEvent.mouseEnter(trigger);
+  act(() => {
+    vi.advanceTimersByTime(400);
+  });
+  const tooltip = screen.queryByRole("tooltip");
+  return tooltip?.textContent ?? null;
+};
+
+describe("Header — status chip tooltip (#9)", () => {
+  beforeEach(() => resetUi());
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("shows who merged, into what, and when, with the commit oid linked", () => {
+    const { container } = renderWithData(<Header />, {
+      session: makeSession({
+        pr: {
+          ...makeSession().pr,
+          state: "MERGED",
+          lifecycle: makeLifecycle({
+            merged: {
+              by: "octocat",
+              at: "2026-08-31T17:46:38Z",
+              commitOid: "66fbcf378682285ca51c75a55563974792db53cf",
+              into: "main",
+            },
+          }),
+        },
+      }),
+    });
+    const chip = container.querySelector<HTMLElement>(".pr-state-chip")!;
+    const text = hoverTooltipTextOf(chip);
+    expect(text).toContain("Merged by octocat into main");
+    const link = screen.getByRole("link", { name: "66fbcf3" });
+    expect(link.getAttribute("href")).toBe(
+      "https://github.com/octo/purr/commit/66fbcf378682285ca51c75a55563974792db53cf",
+    );
+  });
+
+  it("shows a bare 'Closed' tooltip for a PR closed without merging", () => {
+    const { container } = renderWithData(<Header />, {
+      session: makeSession({
+        pr: {
+          ...makeSession().pr,
+          state: "CLOSED",
+          lifecycle: makeLifecycle({ closedAt: "2026-08-31T18:00:00Z" }),
+        },
+      }),
+    });
+    const chip = container.querySelector<HTMLElement>(".pr-state-chip")!;
+    expect(hoverTooltipTextOf(chip)).toContain("Closed");
+  });
+
+  it("shows no tooltip for an open or draft PR", () => {
+    const { container } = renderWithData(<Header />, { session: sessionWith("OPEN") });
+    const chip = container.querySelector<HTMLElement>(".pr-state-chip")!;
+    expect(hoverTooltipTextOf(chip)).toBeNull();
   });
 });
 

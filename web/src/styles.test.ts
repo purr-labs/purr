@@ -293,8 +293,8 @@ describe("red/green consumers keep a non-color (glyph/text) cue", () => {
   it("the checks chip and reviewer glyphs use ✓/✗, not color alone", () => {
     expect(read("components/ChecksIndicator.tsx")).toContain("✓");
     expect(read("components/ChecksIndicator.tsx")).toContain("✗");
-    expect(read("components/ReviewerStrip.tsx")).toContain("✓");
-    expect(read("components/ReviewerStrip.tsx")).toContain("✗");
+    expect(read("components/ReviewStatusPill.tsx")).toContain("✓");
+    expect(read("components/ReviewStatusPill.tsx")).toContain("✗");
   });
 
   it("the PR status chip and file-status dot carry a text label/letter, not color alone", () => {

@@ -99,6 +99,10 @@ const prJson = (headOid: string): string =>
     ],
     assignees: [],
     updatedAt: "2026-09-01T00:00:00Z",
+    mergedAt: null,
+    mergedBy: null,
+    mergeCommit: null,
+    closedAt: null,
   });
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses, mirroring the client's `api<T>`
@@ -142,8 +146,8 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
   const base = `http://127.0.0.1:${address.port}`;
   const pr = `${base}/api/pr/octo/smoke/1`;
 
-  // 1. Open the session: one gh call (pr view) seeds checks/reviewers, plus
-  //    the best-effort last-review lookup's two calls.
+  // 1. Open the session: one gh call (pr view) seeds checks/review/lifecycle,
+  //    plus the best-effort last-review lookup's two calls.
   queueNext(prJson(headOid));
   const session = await fetch(`${pr}/session`);
   assert.equal(session.status, 200);
@@ -161,14 +165,19 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
       },
     ],
   });
-  assert.deepEqual(sessionBody.pr.reviewers, [
+  assert.equal(sessionBody.pr.review.decision, "changes_requested");
+  assert.deepEqual(sessionBody.pr.review.changesRequestedBy, ["reviewer1"]);
+  assert.deepEqual(sessionBody.pr.review.reviewers, [
     {
       login: "reviewer1",
       state: "CHANGES_REQUESTED",
       reviewedCommitOid: "not-the-head",
       stale: true,
+      submittedAt: "2026-08-31T00:00:00Z",
+      previousState: null,
     },
   ]);
+  assert.deepEqual(sessionBody.pr.lifecycle, { merged: null, closedAt: null });
 
   // 2. GET checks (poller's own view) matches the session-seeded rollup,
   //    without any further gh call — opening the session already tracked it.
@@ -177,7 +186,8 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
   const checksBody = await json<PrChecksPayload>(checks);
   assert.deepEqual(checksBody, {
     checks: sessionBody.pr.checks,
-    reviewers: sessionBody.pr.reviewers,
+    review: sessionBody.pr.review,
+    lifecycle: sessionBody.pr.lifecycle,
     // The PR's own state rides the same poll — what the header's status
     // chip reads to notice a merge/close without a session refresh.
     prState: "OPEN",
@@ -200,6 +210,12 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
       state: "OPEN",
       isDraft: false,
       assignees: [],
+      reviewDecision: null,
+      baseRefName: "main",
+      mergedAt: null,
+      mergedBy: null,
+      mergeCommit: null,
+      closedAt: null,
     }),
   );
   const requested = await fetch(`${pr}/review/reviewers/request`, {
@@ -211,7 +227,32 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
   const requestedBody = await json<PrChecksPayload>(requested);
   assert.deepEqual(requestedBody, {
     checks: { overall: "none", checks: [] },
-    reviewers: [{ login: "reviewer1", state: "REQUESTED", reviewedCommitOid: null, stale: false }],
+    review: {
+      decision: "requested",
+      githubDecision: null,
+      reviewRequired: false,
+      approvedBy: [],
+      changesRequestedBy: [],
+      commentedBy: [],
+      dismissed: [],
+      awaiting: ["reviewer1"],
+      latest: null,
+      reviewers: [
+        {
+          login: "reviewer1",
+          state: "REQUESTED",
+          reviewedCommitOid: null,
+          stale: false,
+          submittedAt: null,
+          // The refetch's `latestReviews` is empty (fresh fake gh response),
+          // so there is no prior review to carry as `previousState` here —
+          // unlike the live case, this stub doesn't echo the reviewer's own
+          // superseded CHANGES_REQUESTED back.
+          previousState: null,
+        },
+      ],
+    },
+    lifecycle: { merged: null, closedAt: null },
     prState: "OPEN",
     isDraft: false,
     assignees: [],

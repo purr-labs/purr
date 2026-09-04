@@ -28,6 +28,12 @@ const fakeSession = (headRefOid: string, updatedAt: string): Session =>
       state: "OPEN",
       isDraft: false,
       assignees: [],
+      reviewDecision: null,
+      baseRefName: "main",
+      mergedAt: null,
+      mergedBy: null,
+      mergeCommit: null,
+      closedAt: null,
     },
     head: headRefOid,
     base: "base",
@@ -37,7 +43,19 @@ const fakeSession = (headRefOid: string, updatedAt: string): Session =>
 
 const EMPTY_CHECKS_BASELINE = {
   checks: { overall: "none", checks: [] },
-  reviewers: [],
+  review: {
+    decision: "none",
+    githubDecision: null,
+    reviewRequired: false,
+    approvedBy: [],
+    changesRequestedBy: [],
+    commentedBy: [],
+    dismissed: [],
+    awaiting: [],
+    latest: null,
+    reviewers: [],
+  },
+  lifecycle: { merged: null, closedAt: null },
   prState: "OPEN",
   isDraft: false,
   assignees: [],
@@ -113,6 +131,17 @@ const fakeSessionMissingAssignees = (headRefOid: string, updatedAt: string): Ses
       latestReviews: [],
       state: "OPEN",
       isDraft: false,
+      // Populated (unlike `assignees`) — the github.ts boundary is what
+      // actually guards these for a real session; this double only means
+      // to exercise `statusBaseline`'s own narrow `assignees` backstop, not
+      // to also test `deriveReviewState`/`deriveLifecycle` against fields
+      // no real `Session.pr` reaches this function without.
+      reviewDecision: null,
+      baseRefName: "main",
+      mergedAt: null,
+      mergedBy: null,
+      mergeCommit: null,
+      closedAt: null,
       // `assignees` intentionally absent.
     },
     head: headRefOid,

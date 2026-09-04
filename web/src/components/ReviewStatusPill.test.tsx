@@ -2,19 +2,20 @@ import type { ReactElement } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render as rtlRender, waitFor, type RenderResult } from "@testing-library/react";
-import type { PrChecksPayload, ReviewerStatusPayload } from "@purr/api-types";
+import type { PrChecksPayload, ReviewerStatusPayload, ReviewStatePayload } from "@purr/api-types";
 
-import { fixtureRef, resetUi } from "../test/fixtures.tsx";
+import { emptyChecksPayload, fixtureRef, makeReviewState, resetUi } from "../test/fixtures.tsx";
 import * as actions from "../actions.ts";
 import { checksKey, mentionableKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
-import { ReviewerStrip } from "./ReviewerStrip.tsx";
+import { ReviewStatusPill } from "./ReviewStatusPill.tsx";
 
 /**
- * `ReviewerStrip` now renders `PersonPicker`'s "Add reviewer…" row inside its
- * popover, which reads react-query (`useMentionable`) — so every render here
- * needs a `QueryClientProvider` ancestor, which this file's shared
+ * `ReviewStatusPill` renders `PersonPicker`'s "Add reviewer…" row inside its
+ * popover (absorbed from `ReviewerStrip.tsx`, which this component replaces
+ * outright), which reads react-query (`useMentionable`) — so every render
+ * here needs a `QueryClientProvider` ancestor, which this file's shared
  * `queryClient` singleton (also read/written directly by several tests
  * below) provides. Shadows the plain `render` import so every existing call
  * site below needs no change.
@@ -43,10 +44,7 @@ const heldRequest = (): {
   const held = new Promise<void>((resolve) => {
     unblock = resolve;
   });
-  const payload: PrChecksPayload = {
-    checks: { overall: "none", checks: [] },
-    reviewers: [],
-  };
+  const payload: PrChecksPayload = emptyChecksPayload;
   const spy = vi.fn((url: string) =>
     url.includes("/review/reviewers/request")
       ? held.then(() => ({ ok: true, json: () => Promise.resolve(payload) }))
@@ -63,7 +61,7 @@ const heldRequest = (): {
  * checks chip — the per-reviewer rows and their actions live inside it. */
 const openPopover = (container: HTMLElement): HTMLElement => {
   const pill = container.querySelector<HTMLElement>(".reviewer-pill");
-  if (!pill) throw new Error("no reviewer pill rendered");
+  if (!pill) throw new Error("no review pill rendered");
   fireEvent.focus(pill);
   const popover = container.querySelector<HTMLElement>(".reviewer-popover");
   if (!popover) throw new Error("popover did not open");
@@ -82,22 +80,56 @@ const removeButton = (container: HTMLElement): HTMLButtonElement => {
   return button;
 };
 
-/** Renders the strip and opens its popover onto alice's re-request button. */
-const renderOpen = (reviewers: ReviewerStatusPayload[], viewerLogin?: string): RenderResult => {
-  const result = render(<ReviewerStrip reviewers={reviewers} viewerLogin={viewerLogin ?? null} />);
-  openPopover(result.container);
-  return result;
-};
-
 const reviewer = (overrides: Partial<ReviewerStatusPayload> = {}): ReviewerStatusPayload => ({
   login: "alice",
   state: "REQUESTED",
   reviewedCommitOid: null,
   stale: false,
+  submittedAt: null,
+  previousState: null,
   ...overrides,
 });
 
-describe("ReviewerStrip", () => {
+/** A review state carrying exactly these reviewers, with `decision` and the
+ * per-state login lists derived the same way `deriveReviewState` would —
+ * these are UI fixtures, not a re-implementation of the server's decision
+ * table, so only the fields `ReviewStatusPill` actually reads are filled in
+ * consistently per test. */
+const reviewWith = (
+  reviewers: ReviewerStatusPayload[],
+  overrides: Partial<ReviewStatePayload> = {},
+): ReviewStatePayload =>
+  makeReviewState({
+    reviewers,
+    approvedBy: reviewers.filter((r) => r.state === "APPROVED").map((r) => r.login),
+    changesRequestedBy: reviewers
+      .filter((r) => r.state === "CHANGES_REQUESTED")
+      .map((r) => r.login),
+    commentedBy: reviewers.filter((r) => r.state === "COMMENTED").map((r) => r.login),
+    dismissed: reviewers.filter((r) => r.state === "DISMISSED").map((r) => r.login),
+    awaiting: reviewers.filter((r) => r.state === "REQUESTED").map((r) => r.login),
+    decision: reviewers.some((r) => r.state === "CHANGES_REQUESTED")
+      ? "changes_requested"
+      : reviewers.some((r) => r.state === "APPROVED")
+        ? "approved"
+        : reviewers.some((r) => r.state === "COMMENTED")
+          ? "commented"
+          : reviewers.some((r) => r.state === "REQUESTED")
+            ? "requested"
+            : "none",
+    ...overrides,
+  });
+
+/** Renders the pill and opens its popover onto alice's re-request button. */
+const renderOpen = (reviewers: ReviewerStatusPayload[], viewerLogin?: string): RenderResult => {
+  const result = render(
+    <ReviewStatusPill review={reviewWith(reviewers)} viewerLogin={viewerLogin ?? null} />,
+  );
+  openPopover(result.container);
+  return result;
+};
+
+describe("ReviewStatusPill", () => {
   beforeEach(() => {
     resetUi({ pr: fixtureRef });
     queryClient.clear();
@@ -111,80 +143,15 @@ describe("ReviewerStrip", () => {
     vi.restoreAllMocks();
   });
 
-  it("still renders the pill for an empty reviewer list, worded as an invitation to add one", () => {
+  it("still renders the pill for an empty, all-none review state, worded as an invitation to add one", () => {
     // Reviewer management became a sanctioned mutation (v2.6 addendum) —
     // adding the FIRST reviewer has to be reachable from somewhere, so the
-    // pill no longer disappears just because nobody's been asked yet.
-    const { container } = render(<ReviewerStrip reviewers={[]} viewerLogin="octouser" />);
+    // pill no longer disappears just because purr's verdict has nothing to
+    // say AND nobody has been asked yet.
+    const { container } = render(
+      <ReviewStatusPill review={reviewWith([])} viewerLogin="octouser" />,
+    );
     expect(container.querySelector(".reviewer-pill")!.textContent).toBe("Add reviewer");
-  });
-
-  describe("pill wording — always exactly one pill", () => {
-    it("shows the viewer's own login when they are the only reviewer", () => {
-      const { container } = render(
-        <ReviewerStrip reviewers={[reviewer({ login: "octouser" })]} viewerLogin="octouser" />,
-      );
-      expect(container.querySelectorAll(".reviewer-pill")).toHaveLength(1);
-      expect(container.querySelector(".reviewer-pill")!.textContent).toBe("octouser");
-    });
-
-    it("shows 'viewer + n' when the viewer is among several", () => {
-      const { container } = render(
-        <ReviewerStrip
-          reviewers={[
-            reviewer({ login: "octouser" }),
-            reviewer({ login: "alice", state: "APPROVED" }),
-            reviewer({ login: "bob", state: "COMMENTED" }),
-          ]}
-          viewerLogin="octouser"
-        />,
-      );
-      expect(container.querySelectorAll(".reviewer-pill")).toHaveLength(1);
-      expect(container.querySelector(".reviewer-pill")!.textContent).toBe("octouser + 2");
-    });
-
-    it("shows a bare count when the viewer is not among the reviewers", () => {
-      const { container } = render(
-        <ReviewerStrip
-          reviewers={[reviewer({ login: "alice" }), reviewer({ login: "bob" })]}
-          viewerLogin="octouser"
-        />,
-      );
-      expect(container.querySelector(".reviewer-pill")!.textContent).toBe("2 reviewers");
-    });
-
-    it("uses the singular for one non-viewer reviewer", () => {
-      const { container } = render(
-        <ReviewerStrip reviewers={[reviewer({ login: "alice" })]} viewerLogin="octouser" />,
-      );
-      expect(container.querySelector(".reviewer-pill")!.textContent).toBe("1 reviewer");
-    });
-
-    it("falls back to the count wording when the viewer is unknown (session built offline)", () => {
-      const { container } = render(
-        <ReviewerStrip reviewers={[reviewer({ login: "octouser" })]} viewerLogin={null} />,
-      );
-      expect(container.querySelector(".reviewer-pill")!.textContent).toBe("1 reviewer");
-    });
-
-    it("offers NO re-request actions while the viewer is unknown — any row could be the viewer's own", () => {
-      // With `viewerLogin: null` the old `login !== viewerLogin` check was
-      // true for EVERY row, enabling a self-re-request GitHub rejects with a
-      // 422. Read-only rows are the honest degradation; the buttons return
-      // once a refresh resolves the viewer.
-      const { container } = render(
-        <ReviewerStrip
-          reviewers={[
-            reviewer({ login: "octouser", state: "APPROVED" }),
-            reviewer({ login: "alice", state: "CHANGES_REQUESTED" }),
-          ]}
-          viewerLogin={null}
-        />,
-      );
-      const popover = openPopover(container);
-      expect(popover.querySelectorAll(".reviewer-row")).toHaveLength(2);
-      expect(popover.querySelector(".reviewer-request-btn")).toBeNull();
-    });
   });
 
   describe("popover — every reviewer, their state, and the actions", () => {
@@ -194,8 +161,8 @@ describe("ReviewerStrip", () => {
       // re-request BUTTONS inside. No aria-label either — the accessible
       // name must contain the visible text (WCAG label-in-name).
       const { container } = render(
-        <ReviewerStrip
-          reviewers={[reviewer({ login: "octouser" }), reviewer({ login: "alice" })]}
+        <ReviewStatusPill
+          review={reviewWith([reviewer({ login: "octouser", state: "APPROVED" })])}
           viewerLogin="octouser"
         />,
       );
@@ -213,31 +180,34 @@ describe("ReviewerStrip", () => {
     });
 
     it("lists every reviewer with their state on focus", () => {
+      // Passed already in `computeReviewers`' own display order (changes,
+      // approved, requested) — the fixture doesn't re-sort; the real server
+      // response (`deriveReviewState`) already arrives sorted.
       const { container } = render(
-        <ReviewerStrip
-          reviewers={[
-            reviewer({ login: "alice", state: "APPROVED" }),
+        <ReviewStatusPill
+          review={reviewWith([
             reviewer({ login: "bob", state: "CHANGES_REQUESTED" }),
+            reviewer({ login: "alice", state: "APPROVED" }),
             reviewer({ login: "carol", state: "REQUESTED" }),
-          ]}
+          ])}
           viewerLogin="octouser"
         />,
       );
       const popover = openPopover(container);
       const rows = [...popover.querySelectorAll(".reviewer-row")].map((row) => row.textContent);
       expect(rows).toHaveLength(3);
-      expect(rows[0]).toContain("alice");
-      expect(rows[0]).toContain("approved");
-      expect(rows[1]).toContain("bob");
-      expect(rows[1]).toContain("requested changes");
+      expect(rows[0]).toContain("bob");
+      expect(rows[0]).toContain("requested changes");
+      expect(rows[1]).toContain("alice");
+      expect(rows[1]).toContain("approved");
       expect(rows[2]).toContain("carol");
       expect(rows[2]).toContain("review requested");
     });
 
     it("marks a stale review in its row and dashes the pill border", () => {
       const { container } = render(
-        <ReviewerStrip
-          reviewers={[reviewer({ login: "alice", state: "APPROVED", stale: true })]}
+        <ReviewStatusPill
+          review={reviewWith([reviewer({ login: "alice", state: "APPROVED", stale: true })])}
           viewerLogin="octouser"
         />,
       );
@@ -245,13 +215,41 @@ describe("ReviewerStrip", () => {
       expect(openPopover(container).textContent).toContain("stale");
     });
 
+    it("shows a re-requested reviewer's previous verdict, with no re-request action", () => {
+      const { container } = render(
+        <ReviewStatusPill
+          review={reviewWith(
+            [reviewer({ login: "alice", state: "REQUESTED", previousState: "APPROVED" })],
+            { decision: "requested", awaiting: ["alice"] },
+          )}
+          viewerLogin="octouser"
+        />,
+      );
+      const popover = openPopover(container);
+      expect(popover.textContent).toContain("approved before");
+      expect(popover.querySelector(".reviewer-request-btn")).toBeNull();
+    });
+
     it("shows no re-request button for a bare request or a pending review", () => {
+      // A bare REQUESTED/PENDING reviewer alone never gives the pill a
+      // decision of its own (§1.4 rule 5, "none") — paired with an approval
+      // so the pill actually renders, and only that one row's button is
+      // asserted absent.
       for (const state of ["REQUESTED", "PENDING"] as const) {
         const { container, unmount } = render(
-          <ReviewerStrip reviewers={[reviewer({ state })]} viewerLogin="octouser" />,
+          <ReviewStatusPill
+            review={reviewWith(
+              [reviewer({ login: "alice", state }), reviewer({ login: "bob", state: "APPROVED" })],
+              { decision: "approved", approvedBy: ["bob"] },
+            )}
+            viewerLogin="octouser"
+          />,
         );
-        openPopover(container);
-        expect(container.querySelector(".reviewer-request-btn"), state).toBeNull();
+        const popover = openPopover(container);
+        const aliceRow = [...popover.querySelectorAll(".reviewer-row")].find((row) =>
+          row.textContent?.includes("alice"),
+        )!;
+        expect(aliceRow.querySelector(".reviewer-request-btn"), state).toBeNull();
         unmount();
       }
     });
@@ -259,7 +257,7 @@ describe("ReviewerStrip", () => {
     it("shows a re-request button for every completed review (approved, changes requested, commented, dismissed)", () => {
       for (const state of ["APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED"] as const) {
         const { container, unmount } = render(
-          <ReviewerStrip reviewers={[reviewer({ state })]} viewerLogin="octouser" />,
+          <ReviewStatusPill review={reviewWith([reviewer({ state })])} viewerLogin="octouser" />,
         );
         openPopover(container);
         expect(container.querySelector(".reviewer-request-btn"), state).toBeTruthy();
@@ -269,11 +267,11 @@ describe("ReviewerStrip", () => {
 
     it("marks the viewer's own row and gives it no action — you can't re-request your own review", () => {
       const { container } = render(
-        <ReviewerStrip
-          reviewers={[
+        <ReviewStatusPill
+          review={reviewWith([
             reviewer({ login: "octouser", state: "APPROVED" }),
             reviewer({ login: "alice", state: "APPROVED" }),
-          ]}
+          ])}
           viewerLogin="octouser"
         />,
       );
@@ -282,6 +280,64 @@ describe("ReviewerStrip", () => {
       expect(rows[0]!.textContent).toContain("octouser (you)");
       expect(rows[0]!.querySelector(".reviewer-request-btn")).toBeNull();
       expect(rows[1]!.querySelector(".reviewer-request-btn")).toBeTruthy();
+    });
+
+    it("offers NO re-request actions while the viewer is unknown — any row could be the viewer's own", () => {
+      const { container } = render(
+        <ReviewStatusPill
+          review={reviewWith([
+            reviewer({ login: "octouser", state: "APPROVED" }),
+            reviewer({ login: "alice", state: "CHANGES_REQUESTED" }),
+          ])}
+          viewerLogin={null}
+        />,
+      );
+      const popover = openPopover(container);
+      expect(popover.querySelectorAll(".reviewer-row")).toHaveLength(2);
+      expect(popover.querySelector(".reviewer-request-btn")).toBeNull();
+    });
+
+    it("shows the latest-review summary line above the reviewer rows", () => {
+      const { container } = render(
+        <ReviewStatusPill
+          review={reviewWith([reviewer({ login: "carol", state: "CHANGES_REQUESTED" })], {
+            latest: {
+              login: "carol",
+              state: "CHANGES_REQUESTED",
+              submittedAt: new Date().toISOString(),
+              stale: false,
+            },
+          })}
+          viewerLogin="octouser"
+        />,
+      );
+      const popover = openPopover(container);
+      expect(popover.textContent).toContain("Latest: carol requested changes");
+    });
+
+    it("shows a 'GitHub: review required' line only when reviewRequired is set", () => {
+      const { container } = render(
+        <ReviewStatusPill
+          review={reviewWith([reviewer({ login: "alice", state: "REQUESTED" })], {
+            decision: "requested",
+            awaiting: ["alice"],
+            reviewRequired: true,
+          })}
+          viewerLogin="octouser"
+        />,
+      );
+      expect(openPopover(container).textContent).toContain("GitHub: review required");
+    });
+
+    it("shows the §1.5 fallback line when GitHub disagrees and purr has no names", () => {
+      const { container } = render(
+        <ReviewStatusPill
+          review={reviewWith([], { githubDecision: "APPROVED" })}
+          viewerLogin="octouser"
+        />,
+      );
+      expect(container.querySelector(".reviewer-pill")!.textContent).toBe("✓ approved");
+      expect(openPopover(container).textContent).toContain("per GitHub; reviewer not listed");
     });
   });
 
@@ -333,7 +389,7 @@ describe("ReviewerStrip", () => {
 
     it("a popover REOPENED mid-request still reads as pending, and its click is a no-op", async () => {
       // The registry (not component state) carries the pending flag: the
-      // popover unmounts on every close, and a strip remounted on a tab
+      // popover unmounts on every close, and a pill remounted on a tab
       // switch must still show the in-flight request as pending — same
       // lesson as the old per-chip button (see requestReviewerAgain's doc).
       const { spy, release, posts } = heldRequest();
@@ -370,8 +426,11 @@ describe("ReviewerStrip", () => {
 
     it("writes the refreshed checks payload into the cache and toasts on success", async () => {
       const payload: PrChecksPayload = {
-        checks: { overall: "none", checks: [] },
-        reviewers: [reviewer({ login: "alice", state: "REQUESTED" })],
+        ...emptyChecksPayload,
+        review: reviewWith([reviewer({ login: "alice", state: "REQUESTED" })], {
+          decision: "requested",
+          awaiting: ["alice"],
+        }),
       };
       vi.stubGlobal(
         "fetch",
@@ -409,7 +468,7 @@ describe("ReviewerStrip", () => {
     it("shows the remove button for REQUESTED/PENDING rows, never for a completed review", () => {
       for (const state of ["REQUESTED", "PENDING"] as const) {
         const { container, unmount } = render(
-          <ReviewerStrip reviewers={[reviewer({ state })]} viewerLogin="octouser" />,
+          <ReviewStatusPill review={reviewWith([reviewer({ state })])} viewerLogin="octouser" />,
         );
         openPopover(container);
         expect(container.querySelector(".reviewer-remove-btn"), state).toBeTruthy();
@@ -417,7 +476,7 @@ describe("ReviewerStrip", () => {
       }
       for (const state of ["APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED"] as const) {
         const { container, unmount } = render(
-          <ReviewerStrip reviewers={[reviewer({ state })]} viewerLogin="octouser" />,
+          <ReviewStatusPill review={reviewWith([reviewer({ state })])} viewerLogin="octouser" />,
         );
         openPopover(container);
         // Honest UI: GitHub has no "un-submit a review" API, so a completed
@@ -431,7 +490,9 @@ describe("ReviewerStrip", () => {
     it("clicking remove calls removeReviewer with that login", async () => {
       const spy = vi.spyOn(actions, "removeReviewer").mockResolvedValue(undefined);
       const { container } = render(
-        <ReviewerStrip reviewers={[reviewer({ login: "alice", state: "REQUESTED" })]} />,
+        <ReviewStatusPill
+          review={reviewWith([reviewer({ login: "alice", state: "REQUESTED" })])}
+        />,
       );
       openPopover(container);
       fireEvent.click(removeButton(container));
@@ -443,7 +504,7 @@ describe("ReviewerStrip", () => {
       const held = new Promise<void>((resolve) => {
         unblock = resolve;
       });
-      const payload: PrChecksPayload = { checks: { overall: "none", checks: [] }, reviewers: [] };
+      const payload: PrChecksPayload = emptyChecksPayload;
       const spy = vi.fn((url: string) =>
         url.includes("/review/reviewers") && url.endsWith("/review/reviewers")
           ? held.then(() => ({ ok: true, json: () => Promise.resolve(payload) }))
@@ -451,7 +512,9 @@ describe("ReviewerStrip", () => {
       );
       vi.stubGlobal("fetch", spy);
       const { container } = render(
-        <ReviewerStrip reviewers={[reviewer({ login: "alice", state: "REQUESTED" })]} />,
+        <ReviewStatusPill
+          review={reviewWith([reviewer({ login: "alice", state: "REQUESTED" })])}
+        />,
       );
       openPopover(container);
       const button = removeButton(container);
@@ -466,7 +529,9 @@ describe("ReviewerStrip", () => {
 
   describe("add reviewer — typeahead over the repo's mentionable users", () => {
     it("shows an 'Add reviewer…' input in the popover even with zero reviewers", () => {
-      const { container } = render(<ReviewerStrip reviewers={[]} viewerLogin="octouser" />);
+      const { container } = render(
+        <ReviewStatusPill review={reviewWith([])} viewerLogin="octouser" />,
+      );
       const popover = openPopover(container);
       expect(popover.querySelector<HTMLInputElement>(".person-picker-input")).toBeTruthy();
     });
@@ -476,7 +541,9 @@ describe("ReviewerStrip", () => {
         users: [{ login: "dana", name: "Dana" }],
       });
       const spy = vi.spyOn(actions, "addReviewer").mockResolvedValue(undefined);
-      const { container } = render(<ReviewerStrip reviewers={[]} viewerLogin="octouser" />);
+      const { container } = render(
+        <ReviewStatusPill review={reviewWith([])} viewerLogin="octouser" />,
+      );
       const popover = openPopover(container);
       const input = popover.querySelector<HTMLInputElement>(".person-picker-input")!;
       fireEvent.focus(input);
@@ -500,7 +567,10 @@ describe("ReviewerStrip", () => {
         ],
       });
       const { container } = render(
-        <ReviewerStrip reviewers={[reviewer({ login: "alice" })]} viewerLogin="octouser" />,
+        <ReviewStatusPill
+          review={reviewWith([reviewer({ login: "alice" })])}
+          viewerLogin="octouser"
+        />,
       );
       const popover = openPopover(container);
       const input = popover.querySelector<HTMLInputElement>(".person-picker-input")!;
@@ -523,7 +593,11 @@ describe("ReviewerStrip", () => {
         ],
       });
       const { container } = render(
-        <ReviewerStrip reviewers={[]} viewerLogin="octouser" authorLogin="author-user" />,
+        <ReviewStatusPill
+          review={reviewWith([])}
+          viewerLogin="octouser"
+          authorLogin="author-user"
+        />,
       );
       const popover = openPopover(container);
       const input = popover.querySelector<HTMLInputElement>(".person-picker-input")!;
@@ -542,7 +616,11 @@ describe("ReviewerStrip", () => {
         ],
       });
       const { container } = render(
-        <ReviewerStrip reviewers={[]} viewerLogin="octouser" authorLogin="author-user" />,
+        <ReviewStatusPill
+          review={reviewWith([])}
+          viewerLogin="octouser"
+          authorLogin="author-user"
+        />,
       );
       const popover = openPopover(container);
       const input = popover.querySelector<HTMLInputElement>(".person-picker-input")!;
@@ -557,11 +635,11 @@ describe("ReviewerStrip", () => {
   describe("locked — MERGED/CLOSED PR or an unknown viewer withholds every action", () => {
     it("shows no re-request, remove, or Add-reviewer affordance when locked, but keeps the rows read-only", () => {
       const { container } = render(
-        <ReviewerStrip
-          reviewers={[
+        <ReviewStatusPill
+          review={reviewWith([
             reviewer({ login: "alice", state: "APPROVED" }),
             reviewer({ login: "bob", state: "REQUESTED" }),
-          ]}
+          ])}
           viewerLogin="octouser"
           locked
         />,
@@ -580,11 +658,11 @@ describe("ReviewerStrip", () => {
 
     it("still shows the normal actions when NOT locked, for contrast", () => {
       const { container } = render(
-        <ReviewerStrip
-          reviewers={[
+        <ReviewStatusPill
+          review={reviewWith([
             reviewer({ login: "alice", state: "APPROVED" }),
             reviewer({ login: "bob", state: "REQUESTED" }),
-          ]}
+          ])}
           viewerLogin="octouser"
         />,
       );

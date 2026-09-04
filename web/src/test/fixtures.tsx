@@ -12,11 +12,13 @@ import type {
   LastReviewPayload,
   MentionablePayload,
   PrChecksPayload,
+  PrLifecyclePayload,
   PrRefPayload,
   PrStatusPayload,
   ReviewCommentPayload,
   ReviewerStatusPayload,
   ReviewPayload,
+  ReviewStatePayload,
   ReviewThreadPayload,
   SearchResponse,
   SearchResult,
@@ -73,12 +75,45 @@ export const makeReviewer = (
   state: "REQUESTED",
   reviewedCommitOid: null,
   stale: false,
+  submittedAt: null,
+  previousState: null,
+  ...overrides,
+});
+
+/** An empty, all-`none` review state — no reviewers, no reviews, nothing
+ * awaiting. `deriveReviewState`'s own output shape (`src/reviewState.ts`). */
+export const emptyReviewState: ReviewStatePayload = {
+  decision: "none",
+  githubDecision: null,
+  reviewRequired: false,
+  approvedBy: [],
+  changesRequestedBy: [],
+  commentedBy: [],
+  dismissed: [],
+  awaiting: [],
+  latest: null,
+  reviewers: [],
+};
+
+export const makeReviewState = (
+  overrides: Partial<ReviewStatePayload> = {},
+): ReviewStatePayload => ({
+  ...emptyReviewState,
+  ...overrides,
+});
+
+/** A neither-merged-nor-closed lifecycle — the common open-PR case. */
+export const emptyLifecycle: PrLifecyclePayload = { merged: null, closedAt: null };
+
+export const makeLifecycle = (overrides: Partial<PrLifecyclePayload> = {}): PrLifecyclePayload => ({
+  ...emptyLifecycle,
   ...overrides,
 });
 
 export const emptyChecksPayload: PrChecksPayload = {
   checks: emptyChecksRollup,
-  reviewers: [],
+  review: emptyReviewState,
+  lifecycle: emptyLifecycle,
   assignees: [],
 };
 
@@ -101,11 +136,11 @@ export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPay
     headRefName: "widgets",
     isDraft: false,
     state: "OPEN",
-    reviewDecision: null,
     additions: 12,
     deletions: 4,
     checks: emptyChecksRollup,
-    reviewers: [],
+    review: emptyReviewState,
+    lifecycle: emptyLifecycle,
     assignees: [],
   },
   commits: [
@@ -269,6 +304,19 @@ export const makeTimelineForcePush = (
   actor: "octocat",
   beforeCommit: { oid: "beforeoid1234", short: "beforeo" },
   afterCommit: { oid: "afteroid1234", short: "afteroi" },
+  ...overrides,
+});
+
+/** A merged-PR timeline event, for the #9 merge-commit-link rendering tests. */
+export const makeTimelineMerged = (
+  overrides: Partial<TimelineEventPayload & { type: "merged" }> = {},
+): TimelineEventPayload => ({
+  type: "merged",
+  id: "ME_timeline_1",
+  at: "2026-08-31T17:46:38Z",
+  actor: "octocat",
+  mergeRefName: "main",
+  commit: { oid: "66fbcf378682285ca51c75a55563974792db53cf", short: "66fbcf3" },
   ...overrides,
 });
 
@@ -443,7 +491,7 @@ export const renderWithData = (
     review?: ReviewPayload;
     labels?: LabelsPayload;
     status?: PrStatusPayload;
-    /** Omit to let the header fall back to `session.pr.checks`/`.reviewers`
+    /** Omit to let the header fall back to `session.pr.checks`/`.review`
      * (the un-polled case); pass to simulate the poller's own, possibly
      * fresher, `GET checks` response. */
     checks?: PrChecksPayload;

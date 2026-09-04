@@ -1163,6 +1163,19 @@ a.checks-popover-name:hover {
   padding-bottom: 14px;
 }
 
+/* `ReviewStatusPill`'s "Latest: …"/"GitHub: …" lines, above the per-reviewer
+   list — a plain summary, no rows of its own. */
+.reviewer-popover-summary {
+  margin: 0 0 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-muted);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.reviewer-popover-summary p {
+  margin: 0;
+}
+
 .reviewer-popover-list {
   list-style: none;
   margin: 0;
@@ -1359,6 +1372,18 @@ a.checks-popover-name:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* "Whose court" chip (#13): a plain `<Tooltip>` trigger, no popover of its
+   own. `.court-yours` lets it read louder when the ball is in the viewer's
+   own court — the sibling reworking the header may style it further. */
+.court-chip {
+  cursor: default;
+}
+.court-yours {
+  font-weight: 600;
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 /* ---------- content ---------- */
@@ -1943,6 +1968,16 @@ tr.thread-range td.code {
   margin-left: 6px;
   color: var(--yellow);
   border-color: var(--yellow);
+}
+
+/* #15: the PR author's own comment/review — a quiet badge, not a status. */
+.author-chip {
+  margin-left: 6px;
+  color: var(--text-muted);
+  border-color: var(--border-muted);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
 }
 
 .comment-time {

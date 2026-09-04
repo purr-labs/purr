@@ -6,7 +6,8 @@ import { fileURLToPath } from "node:url";
 import * as git from "./git.ts";
 import * as review from "./review.ts";
 import type { Session } from "./review.ts";
-import { computeChecksRollup, computeReviewers } from "./checks.ts";
+import { computeChecksRollup } from "./checks.ts";
+import { deriveLifecycle, deriveReviewState } from "./reviewState.ts";
 import {
   parseRangeScope,
   parseSinceScope,
@@ -758,20 +759,28 @@ const prInfo = (session: Session): PrInfo => ({
   headRefName: session.pr.headRefName,
   isDraft: session.pr.isDraft,
   state: session.pr.state,
-  reviewDecision: session.pr.reviewDecision,
   additions: session.pr.additions,
   deletions: session.pr.deletions,
-  // Seeds the header's chip/strip with whatever the session build already
-  // fetched (`statusCheckRollup`/`reviewRequests`/`latestReviews` ride the
-  // same `gh pr view` call as everything else in `PrInfo`) — the poller's
-  // own `GET checks` (below) refreshes it afterward on its 60s tick without
-  // a second `gh` call of its own.
+  // Seeds the header's chip/pill with whatever the session build already
+  // fetched (`statusCheckRollup`/`reviewRequests`/`latestReviews`/lifecycle
+  // fields ride the same `gh pr view` call as everything else in `PrInfo`)
+  // — the poller's own `GET checks` (below) refreshes it afterward on its
+  // 60s tick without a second `gh` call of its own.
   checks: computeChecksRollup(session.pr.statusCheckRollup),
-  reviewers: computeReviewers(
-    session.pr.reviewRequests,
-    session.pr.latestReviews,
-    session.pr.headRefOid,
-  ),
+  review: deriveReviewState({
+    reviewRequests: session.pr.reviewRequests,
+    latestReviews: session.pr.latestReviews,
+    headOid: session.pr.headRefOid,
+    reviewDecision: session.pr.reviewDecision,
+  }),
+  lifecycle: deriveLifecycle({
+    state: session.pr.state,
+    mergedAt: session.pr.mergedAt,
+    mergedBy: session.pr.mergedBy,
+    mergeCommit: session.pr.mergeCommit,
+    baseRefName: session.pr.baseRefName,
+    closedAt: session.pr.closedAt,
+  }),
   assignees: (session.pr.assignees ?? []).map((user) => ({ login: user.login })),
 });
 
@@ -1145,11 +1154,20 @@ export const statusBaseline = (session: Session): PrStatus => ({
   headOid: session.pr.headRefOid,
   updatedAt: session.pr.updatedAt,
   checks: computeChecksRollup(session.pr.statusCheckRollup),
-  reviewers: computeReviewers(
-    session.pr.reviewRequests,
-    session.pr.latestReviews,
-    session.pr.headRefOid,
-  ),
+  review: deriveReviewState({
+    reviewRequests: session.pr.reviewRequests,
+    latestReviews: session.pr.latestReviews,
+    headOid: session.pr.headRefOid,
+    reviewDecision: session.pr.reviewDecision,
+  }),
+  lifecycle: deriveLifecycle({
+    state: session.pr.state,
+    mergedAt: session.pr.mergedAt,
+    mergedBy: session.pr.mergedBy,
+    mergeCommit: session.pr.mergeCommit,
+    baseRefName: session.pr.baseRefName,
+    closedAt: session.pr.closedAt,
+  }),
   prState: session.pr.state,
   isDraft: session.pr.isDraft,
   assignees: (session.pr.assignees ?? []).map((user) => ({ login: user.login })),
@@ -1168,7 +1186,20 @@ export const startServer = async ({
         headOid: status.headRefOid,
         updatedAt: status.updatedAt,
         checks: computeChecksRollup(status.statusCheckRollup),
-        reviewers: computeReviewers(status.reviewRequests, status.latestReviews, status.headRefOid),
+        review: deriveReviewState({
+          reviewRequests: status.reviewRequests,
+          latestReviews: status.latestReviews,
+          headOid: status.headRefOid,
+          reviewDecision: status.reviewDecision,
+        }),
+        lifecycle: deriveLifecycle({
+          state: status.state,
+          mergedAt: status.mergedAt,
+          mergedBy: status.mergedBy,
+          mergeCommit: status.mergeCommit,
+          baseRefName: status.baseRefName,
+          closedAt: status.closedAt,
+        }),
         prState: status.state,
         isDraft: status.isDraft,
         assignees: (status.assignees ?? []).map((user) => ({ login: user.login })),
@@ -1198,14 +1229,27 @@ export const startServer = async ({
     poller.beginOwnMutation(ref);
     try {
       const status = await github.pullRequestStatusFor(`${ref.owner}/${ref.repo}`, ref.number);
-      // The same refetch already carries fresh checks/reviewer fields (see
-      // `PullRequestStatus`) — piggybacking their recompute here means the
-      // header's chip/strip update immediately after any of purr's own
-      // mutations (a re-requested review included), not just on the next
-      // 60s poll tick.
+      // The same refetch already carries fresh checks/review/lifecycle
+      // fields (see `PullRequestStatus`) — piggybacking their recompute
+      // here means the header's chip/pill update immediately after any of
+      // purr's own mutations (a re-requested review included), not just on
+      // the next 60s poll tick.
       poller.acknowledgeOwnUpdate(ref, status.updatedAt, {
         checks: computeChecksRollup(status.statusCheckRollup),
-        reviewers: computeReviewers(status.reviewRequests, status.latestReviews, status.headRefOid),
+        review: deriveReviewState({
+          reviewRequests: status.reviewRequests,
+          latestReviews: status.latestReviews,
+          headOid: status.headRefOid,
+          reviewDecision: status.reviewDecision,
+        }),
+        lifecycle: deriveLifecycle({
+          state: status.state,
+          mergedAt: status.mergedAt,
+          mergedBy: status.mergedBy,
+          mergeCommit: status.mergeCommit,
+          baseRefName: status.baseRefName,
+          closedAt: status.closedAt,
+        }),
         prState: status.state,
         isDraft: status.isDraft,
         assignees: (status.assignees ?? []).map((user) => ({ login: user.login })),
@@ -1765,7 +1809,7 @@ export const startServer = async ({
     /**
      * Removes a PENDING review request — never a submitted review, which
      * GitHub has no "un-submit" API for (see `github.removeReviewRequest`'s
-     * doc for the REST-vs-GraphQL choice, and `ReviewerStrip.tsx` for why the
+     * doc for the REST-vs-GraphQL choice, and `ReviewStatusPill.tsx` for why the
      * UI only ever offers this on a still-pending row).
      */
     "DELETE review/reviewers": async ({ session }, ref, url, body): Promise<PrChecksPayload> => {

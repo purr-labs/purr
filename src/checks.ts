@@ -1,18 +1,14 @@
-// Pure mapping from GitHub's raw check-rollup/reviewer wire shapes
-// (src/github.ts) to the normalized payloads the web client renders (the
-// header's CI-checks chip and reviewer strip). Kept separate from github.ts
-// so the mapping — the part with actual decisions to test (what counts as
-// "failure", who counts as "stale") — is unit-testable without a fake `gh`.
+// Pure mapping from GitHub's raw check-rollup wire shapes (src/github.ts) to
+// the normalized payload the web client renders (the header's CI-checks
+// chip). Kept separate from github.ts so the mapping — the part with actual
+// decisions to test (what counts as "failure") — is unit-testable without a
+// fake `gh`. The reviewer-status derivation used to live here too; it moved
+// to `src/reviewState.ts` (`computeReviewers`), which absorbs it alongside
+// purr's own review-verdict derivation.
 
-import type {
-  CheckStatusPayload,
-  ChecksOverallState,
-  ChecksRollupPayload,
-  ReviewerState,
-  ReviewerStatusPayload,
-} from "@purr/api-types";
+import type { CheckStatusPayload, ChecksOverallState, ChecksRollupPayload } from "@purr/api-types";
 
-import type { GhLatestReview, GhReviewRequest, StatusCheckRollupItem } from "./github.ts";
+import type { StatusCheckRollupItem } from "./github.ts";
 
 /** Conclusions that make the whole rollup read as failing. Anything else
  * settled (SUCCESS, NEUTRAL, SKIPPED, STALE) is not a failure on its own —
@@ -79,54 +75,4 @@ export const computeChecksRollup = (items: StatusCheckRollupItem[]): ChecksRollu
   const hasRunning = checks.some((check) => check.status !== "COMPLETED");
   const overall: ChecksOverallState = hasFailure ? "failure" : hasRunning ? "running" : "success";
   return { overall, checks };
-};
-
-const REVIEWER_STATES: readonly ReviewerState[] = [
-  "APPROVED",
-  "CHANGES_REQUESTED",
-  "COMMENTED",
-  "DISMISSED",
-  "PENDING",
-];
-
-const normalizeReviewState = (state: string): ReviewerState =>
-  REVIEWER_STATES.find((candidate) => candidate === state) ?? "PENDING";
-
-/**
- * Merges `reviewRequests` (asked, no review submitted since) and
- * `latestReviews` (each reviewer's most recent review) into one status per
- * login, in the order GitHub itself returns each list (requests after
- * reviews, matching how a re-ask reads as the more current signal):
- *
- * - A login currently in `reviewRequests` is `REQUESTED`, even if they
- *   reviewed before — a fresh ask supersedes an old review; the point of
- *   asking again is that the old one shouldn't be read as still current.
- * - Otherwise, their latest review's state applies, `stale: true` when it
- *   was submitted at a commit that is no longer the PR's head.
- * - Team requests (no `login`) are skipped — the strip is per-user.
- */
-export const computeReviewers = (
-  reviewRequests: GhReviewRequest[],
-  latestReviews: GhLatestReview[],
-  headOid: string,
-): ReviewerStatusPayload[] => {
-  const requested = new Set(
-    reviewRequests.flatMap((request) => (request.login ? [request.login] : [])),
-  );
-  const byLogin = new Map<string, ReviewerStatusPayload>();
-  for (const review of latestReviews) {
-    const login = review.author?.login;
-    if (!login || byLogin.has(login) || requested.has(login)) continue;
-    const reviewedCommitOid = review.commit?.oid || null;
-    byLogin.set(login, {
-      login,
-      state: normalizeReviewState(review.state),
-      reviewedCommitOid,
-      stale: reviewedCommitOid !== null && reviewedCommitOid !== headOid,
-    });
-  }
-  for (const login of requested) {
-    byLogin.set(login, { login, state: "REQUESTED", reviewedCommitOid: null, stale: false });
-  }
-  return [...byLogin.values()];
 };
