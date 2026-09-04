@@ -2582,6 +2582,14 @@ tr.label-flash td {
   padding: 2px 0;
 }
 
+/* Why the composer is withholding its "Suggest a change" button (a gutter
+   selection spanning two hunks — see DiffPane's ComposerRow). */
+.composer-note {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 4px 2px 0;
+}
+
 /* Prose segments between suggestion blocks: no outer margins of their own —
    the blocks bring their own spacing. */
 .comment-prose > :first-child {

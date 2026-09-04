@@ -89,12 +89,17 @@ const Row = ({
 
 export interface SuggestionDiffProps {
   /** The anchored range's CURRENT text — the removed side. Empty when purr
-   * can't resolve the range (a conversation comment, or an outdated thread
-   * whose line is gone at head): the block then shows only what's proposed. */
+   * can't resolve the range (an outdated thread whose line is gone at head, or
+   * a range the loaded diff covers only partially): the block then shows only
+   * what's proposed. Callers must pass the range CONTIGUOUSLY or not at all —
+   * see `firstLine`. */
   removed: readonly string[];
   /** The suggestion's replacement lines. Empty means "delete the range". */
   added: readonly string[];
-  /** The first line number of the anchored range, for the removed rows' gutter. */
+  /** The first line number of the anchored range. The removed rows are numbered
+   * `firstLine + index`, which is only correct because `removed` is guaranteed
+   * to be the range's every line in order (`rangeText`'s `complete`); a gappy
+   * range arrives here as an empty `removed` instead of a mis-numbered one. */
   firstLine?: number | null;
   /** The comment's canonical GitHub URL, for the "apply on github.com" note. */
   url?: string | null;
@@ -133,7 +138,9 @@ export const SuggestionDiff = ({
     {added.length === 0 && (
       <div className="suggestion-note">
         {removed.length === 0
-          ? "An empty suggestion — it proposes deleting the commented line(s)."
+          ? // No removed side to point at, so the copy can't claim "the line(s)
+            // above" — all that's honest here is what the block itself says.
+            "An empty suggestion — it proposes removing the commented line(s), which purr can't show here."
           : "Suggests deleting the line(s) above."}
       </div>
     )}

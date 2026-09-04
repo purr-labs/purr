@@ -46,6 +46,14 @@ describe("SuggestionDiff", () => {
     expect(rowsOf("add")).toEqual(["new line"]);
   });
 
+  it("does not claim to be deleting 'the line(s) above' when there are none", () => {
+    // Both sides empty: an empty fence on a thread whose range purr couldn't
+    // resolve. The copy may describe the proposal, never a phantom removed side.
+    render(<SuggestionDiff removed={[]} added={[]} />);
+    expect(screen.queryByText(/line\(s\) above/)).toBeNull();
+    expect(screen.getByText(/purr can't show here/)).toBeTruthy();
+  });
+
   it("links the comment on github.com instead of offering a Commit button", () => {
     render(
       <SuggestionDiff removed={["a"]} added={["b"]} url="https://github.com/o/r/pull/1#d_r1" />,
@@ -86,6 +94,20 @@ describe("SuggestionBody", () => {
     // Order: prose, table, prose.
     const kinds = [...body.children].map((node) => node.className);
     expect(kinds).toEqual(["comment-prose", "suggestion", "comment-prose"]);
+  });
+
+  it("renders a CRLF body (github.com's own) the same as an LF one", () => {
+    render(
+      <SuggestionBody
+        text={"nit: rename it\r\n\r\n```suggestion\r\nconst better = 1;\r\n```"}
+        removed={["const worse = 1;"]}
+      />,
+    );
+    expect(rowsOf("del")).toEqual(["const worse = 1;"]);
+    expect(rowsOf("add")).toEqual(["const better = 1;"]);
+    expect(
+      [...document.querySelectorAll(".comment-prose")].map((node) => node.textContent),
+    ).toEqual(["nit: rename it"]);
   });
 
   it("renders each of several suggestion blocks against the same anchored range", () => {

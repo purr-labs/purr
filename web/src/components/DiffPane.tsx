@@ -76,7 +76,13 @@ import { renderPairHtml } from "../lib/pairHighlight.ts";
 import { inSelection, selectionAnchor } from "../lib/lineSelection.ts";
 import { REACTION_CONTENTS, REACTION_EMOJI } from "../lib/reactions.ts";
 import { hasSuggestion, rangeText } from "../lib/suggestions.ts";
-import { fileThreadsFor, groupThreads, isLocalThread, threadsAt } from "../lib/threads.ts";
+import {
+  fileThreadsFor,
+  groupThreads,
+  isLocalThread,
+  threadAnchorLine,
+  threadsAt,
+} from "../lib/threads.ts";
 import { exactTime, relativeTimeLong } from "../lib/time.ts";
 import { useDiff, useLabels, useReview, useSession } from "../queries.ts";
 import {
@@ -131,7 +137,12 @@ const CommentBody = ({ text, url = null }: { text: string; url?: string | null }
   const { containerRef, hovercard } = useMentionHovercards();
   const anchor = useSuggestionAnchor();
   const suggested = useMemo(() => hasSuggestion(text), [text]);
-  if (suggested) {
+  // A suggestion block only MEANS anything on a comment anchored to lines. In a
+  // conversation comment (or a file-level thread) there is no range to replace
+  // and github.com renders the fence as an ordinary code block — so purr does
+  // too, via the normal markdown path below, instead of drawing a "Suggested
+  // change" diff with an apply link pointing at a button that isn't there.
+  if (suggested && anchor !== null) {
     // Suggestion-bearing bodies skip the LONG_COMMENT `<details>` collapse on
     // purpose: its summary is the first 180 raw characters, which for these
     // comments is the fence itself — collapsing the one thing the reader needs
@@ -140,8 +151,8 @@ const CommentBody = ({ text, url = null }: { text: string; url?: string | null }
       <>
         <SuggestionBody
           text={text}
-          removed={anchor?.lines ?? []}
-          firstLine={anchor?.firstLine ?? null}
+          removed={anchor.lines}
+          firstLine={anchor.firstLine}
           url={url}
           containerRef={containerRef}
         />
@@ -407,25 +418,41 @@ const DiffFileContext = createContext<DiffFile | null>(null);
 
 /**
  * The anchor a thread's suggestions replace: the CURRENT text of its line range
- * in the file on screen. An OUTDATED thread resolves to no lines — its anchor
- * is a line of an older revision, and showing head's text at that number as
- * "what this suggestion removes" would be a plain lie.
+ * in the file on screen.
  */
 const useThreadAnchor = (thread: ReviewThreadPayload): SuggestionAnchor | null => {
   const file = useContext(DiffFileContext);
   return useMemo(() => threadAnchor(file, thread), [file, thread]);
 };
 
-/** `useThreadAnchor`'s pure core, shared with the inbox (which holds its own
- * excerpt `DiffFile` rather than a `DiffFileContext`). */
+/**
+ * `useThreadAnchor`'s pure core, shared with the inbox (which holds its own
+ * excerpt `DiffFile` rather than a `DiffFileContext`).
+ *
+ * Null means "this comment is not anchored to lines at all" — a file-level
+ * thread, same as a conversation comment — and suppresses suggestion rendering
+ * entirely, because a proposal with no range to replace is not what GitHub
+ * shows there (it shows a plain code block). A line-anchored thread always gets
+ * an anchor object, even when purr cannot resolve the range's text; `lines` is
+ * then empty and the mini diff shows the proposal alone. Two ways that happens:
+ *  - the thread is OUTDATED — its anchor is a line of an older revision, and
+ *    showing head's text at that number as "what this removes" would be a lie;
+ *  - coverage is PARTIAL — the range spans a gap the loaded diff doesn't hold
+ *    (see `RangeText`), so the rows we have are a sample, not the range.
+ */
 export const threadAnchor = (
   file: DiffFile | null,
   thread: ReviewThreadPayload,
 ): SuggestionAnchor | null => {
-  if (thread.isOutdated || thread.line === null) return null;
+  // `threadAnchorLine` is what distinguishes a file-level thread from a
+  // line-anchored one (GitHub reports a non-null `line` for some file-level
+  // threads — see lib/threads.ts).
+  if (threadAnchorLine(thread) === null) return null;
+  const unresolved: SuggestionAnchor = { lines: [], firstLine: null };
+  if (thread.isOutdated || thread.line === null) return unresolved;
   const line = thread.line;
-  const lines = rangeText(file, thread.side, line, thread.startLine);
-  if (lines.length === 0) return null;
+  const { lines, complete } = rangeText(file, thread.side, line, thread.startLine);
+  if (!complete) return unresolved;
   return { lines, firstLine: Math.min(thread.startLine ?? line, line) };
 };
 
@@ -769,14 +796,21 @@ const ComposerRow = ({
       ? `line ${target.line}`
       : `lines ${target.startLine}–${target.line}`;
   // The composer's own target range — for a multi-line selection that's every
-  // line in it, which is exactly what a suggestion has to replace.
+  // line in it, which is exactly what a suggestion has to replace. A range the
+  // loaded diff covers only PARTIALLY (a gutter selection may span two hunks;
+  // see `RangeText`) offers no suggestion at all: prefilling the handful of
+  // lines purr happens to hold would propose replacing the whole range with
+  // them, i.e. deleting everything in the gap. Refused, and said so — an
+  // absent button with no explanation is its own kind of bug.
   const file = useContext(DiffFileContext);
-  const anchor = useMemo((): SuggestionAnchor | null => {
-    const lines = rangeText(file, target.side, target.line, target.startLine ?? null);
-    return lines.length === 0
-      ? null
-      : { lines, firstLine: Math.min(target.startLine ?? target.line, target.line) };
-  }, [file, target]);
+  const coverage = useMemo(
+    () => rangeText(file, target.side, target.line, target.startLine ?? null),
+    [file, target],
+  );
+  const anchor = coverage.complete
+    ? { lines: coverage.lines, firstLine: Math.min(target.startLine ?? target.line, target.line) }
+    : null;
+  const rangeGap = !coverage.complete && target.startLine !== undefined;
   return (
     <tr className="comment-row composer">
       <td colSpan={columns}>
@@ -796,6 +830,12 @@ const ComposerRow = ({
               if (event.key === "Escape") closeComposer();
             }}
           />
+          {rangeGap && (
+            <div className="composer-note">
+              This range isn't shown as one continuous block here, so purr can't offer a suggestion
+              for it — a suggestion replaces every line of the range, including the ones off screen.
+            </div>
+          )}
           <div className="row">
             <button className="btn" onClick={closeComposer} disabled={busy !== null}>
               Cancel
