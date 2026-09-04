@@ -2,6 +2,7 @@ import { useRef, useState, type ReactNode } from "react";
 import type { LabelPayload } from "@purr/api-types";
 
 import { deleteLabel, jumpToLabel, renameLabel } from "../actions.ts";
+import { isMiddleClick, isSplitClick } from "../lib/clicks.ts";
 import { useLabels } from "../queries.ts";
 import { useUi } from "../store.ts";
 
@@ -45,8 +46,15 @@ const LabelRow = ({ label }: { label: LabelPayload }): ReactNode => {
         <button
           className="label-jump"
           disabled={stale}
-          title={stale ? "This label's line no longer exists in any known commit" : "Jump to line"}
-          onClick={() => jumpToLabel(label)}
+          title={
+            stale
+              ? "This label's line no longer exists in any known commit"
+              : "Jump to line (ctrl/⌘-click or middle-click to open in a new split)"
+          }
+          onClick={(event) => jumpToLabel(label, { split: isSplitClick(event) })}
+          onAuxClick={(event) => {
+            if (isMiddleClick(event)) jumpToLabel(label, { split: true });
+          }}
         >
           🏷 {label.name}
         </button>

@@ -62,6 +62,41 @@ describe("FilePane", () => {
     expect(screen.queryByText("Reducer.ts")).toBeNull();
   });
 
+  it("ctrl-clicking a file row opens it in a new split panel instead of selecting it in place", () => {
+    resetUi({ path: "README.md" });
+    renderWithData(<FilePane />);
+    const before = useUi.getState().panels.panels.length;
+    fireEvent.click(screen.getByText("widget.ts"), { ctrlKey: true });
+    const state = useUi.getState();
+    expect(state.panels.panels.length).toBe(before + 1);
+    expect(state.path).toBe("src/widget.ts");
+  });
+
+  it("middle-clicking a file row opens it in a new split panel", () => {
+    resetUi({ path: "README.md" });
+    renderWithData(<FilePane />);
+    const before = useUi.getState().panels.panels.length;
+    fireEvent(
+      screen.getByText("widget.ts"),
+      new MouseEvent("auxclick", { bubbles: true, button: 1 }),
+    );
+    const state = useUi.getState();
+    expect(state.panels.panels.length).toBe(before + 1);
+    expect(state.path).toBe("src/widget.ts");
+  });
+
+  it("a ctrl+right-click (auxclick, button 2) does not open a split — that's the OS context-menu gesture, not a split-click", () => {
+    resetUi({ path: "README.md" });
+    renderWithData(<FilePane />);
+    const before = useUi.getState().panels.panels.length;
+    fireEvent(
+      screen.getByText("widget.ts"),
+      new MouseEvent("auxclick", { bubbles: true, button: 2, ctrlKey: true }),
+    );
+    expect(useUi.getState().panels.panels.length).toBe(before);
+    expect(useUi.getState().path).toBe("README.md");
+  });
+
   it("clicking the Tree button switches to tree mode and persists it", () => {
     renderWithData(<FilePane />);
     fireEvent.click(screen.getByTitle("Collapsible directory tree"));

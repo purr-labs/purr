@@ -706,8 +706,13 @@ const LABEL_FLASH_MS = 1500;
  * Opens (and tree-expands) the file, focuses the line, and briefly flashes
  * it. A stale label (no known blob match anywhere) toasts instead of
  * jumping — there is nowhere to go.
+ *
+ * `split` (ctrl/⌘-click or middle-click on the jump button, via
+ * `isSplitClick`) opens the target in a NEW split panel — which
+ * `openSplitPanel` also activates, so the flash/focus/scroll below land on
+ * it — instead of repointing the active one.
  */
-export const jumpToLabel = (label: LabelPayload): void => {
+export const jumpToLabel = (label: LabelPayload, options: { split?: boolean } = {}): void => {
   if (!label.resolved) {
     toast("This label's line no longer exists in any known commit — it may still be stale");
     return;
@@ -724,7 +729,8 @@ export const jumpToLabel = (label: LabelPayload): void => {
   if (useUi.getState().scope !== scope) {
     useUi.setState({ scope, composer: null, lineSelection: null });
   }
-  setActivePanelPath(path);
+  if (options.split) openSplitPanel(path);
+  else setActivePanelPath(path);
   expandAncestors(path);
   focusOn(label.side, label.line);
   const key = `${label.side}:${label.line}`;

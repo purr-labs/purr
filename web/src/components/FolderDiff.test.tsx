@@ -173,6 +173,83 @@ describe("FolderDiff", () => {
     expect(sectionFor("src/other.ts").className).toContain("active");
   });
 
+  it("ctrl-clicking a section's path title opens it as its own split panel, leaving this document's own active section untouched", () => {
+    // Rendered with an explicit panelId (like the "inactive panel" suite
+    // below) so the folder-view panel's own state can be checked directly —
+    // a single un-id'd `<DiffPane />`, once a split makes it inactive, would
+    // rerender as the SPLIT's content, not the (still folder-view) original.
+    useUi.setState({
+      panels: { panels: [{ id: "p1", path: "src/widget.ts", dir: "src" }], active: "p1" },
+    });
+    queryClient.setQueryData(sessionKey(fixtureRef), folderSession());
+    queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+    queryClient.setQueryData(labelsKey(fixtureRef), emptyLabels);
+    seedDiff("src/widget.ts");
+    seedDiff("src/other.ts");
+    seedDiff("src/huge.ts");
+    render(<DiffPane panelId="p1" />, { wrapper });
+
+    const before = useUi.getState().panels.panels.length;
+    const title = sectionFor("src/other.ts").querySelector(".file-section-path")!;
+    // A real ctrl-click fires mousedown before click; the mousedown guard
+    // must skip this document's own in-place section activation too.
+    fireEvent.mouseDown(title, { ctrlKey: true });
+    fireEvent.click(title, { ctrlKey: true });
+
+    const state = useUi.getState();
+    expect(state.panels.panels.length).toBe(before + 1);
+    const p1 = state.panels.panels.find((panel) => panel.id === "p1")!;
+    const newPanel = state.panels.panels.find((panel) => panel.id === state.panels.active)!;
+    expect(newPanel.path).toBe("src/other.ts");
+    expect(newPanel.dir).toBeNull(); // opened as a single-file split, not another folder view
+    expect(state.panels.active).not.toBe("p1");
+    // p1's own document is untouched: still folder view, still on widget.ts.
+    expect(p1.path).toBe("src/widget.ts");
+    expect(p1.dir).toBe("src");
+    expect(sectionFor("src/widget.ts").className).toContain("active");
+    expect(sectionFor("src/other.ts").className).not.toContain("active");
+  });
+
+  it("middle-clicking a section's path title also opens a new split panel", () => {
+    renderFolder();
+    const before = useUi.getState().panels.panels.length;
+    const title = sectionFor("src/huge.ts").querySelector(".file-section-path")!;
+    fireEvent.mouseDown(title, { button: 1 });
+    fireEvent(title, new MouseEvent("auxclick", { bubbles: true, button: 1 }));
+
+    const state = useUi.getState();
+    expect(state.panels.panels.length).toBe(before + 1);
+    expect(state.path).toBe("src/huge.ts");
+  });
+
+  it("a ctrl+right-click (auxclick, button 2) on a section's path title does not open a split", () => {
+    renderFolder();
+    const before = useUi.getState().panels.panels.length;
+    const title = sectionFor("src/other.ts").querySelector(".file-section-path")!;
+    fireEvent(
+      title,
+      new MouseEvent("auxclick", { bubbles: true, button: 2, ctrlKey: true, cancelable: true }),
+    );
+    expect(useUi.getState().panels.panels.length).toBe(before);
+  });
+
+  it("a ctrl-mousedown INSIDE a section's body (not its path title) still activates it normally — the split affordance is title-only", () => {
+    renderFolder();
+    const before = useUi.getState().panels.panels.length;
+    const other = sectionFor("src/other.ts");
+    const body = other.querySelector(
+      ".diff-table, .file-section-loading, .file-section-placeholder",
+    );
+    expect(body).toBeTruthy();
+    fireEvent.mouseDown(body!, { ctrlKey: true });
+    // No split panel opened, but the section itself DID become active — a
+    // held modifier away from the title must not silently skip activation.
+    expect(useUi.getState().panels.panels.length).toBe(before);
+    expect(useUi.getState().path).toBe("src/other.ts");
+    expect(useUi.getState().dir).toBe("src");
+    expect(other.className).toContain("active");
+  });
+
   it("the header chevron collapses a section's body", () => {
     renderFolder();
     expect(sectionFor("src/widget.ts").querySelector(".diff-table")).toBeTruthy();

@@ -14,7 +14,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { FileView } from "@purr/api-types";
 
-import { activateSection, setReviewed } from "../actions.ts";
+import { activateSection, openInSplit, setReviewed } from "../actions.ts";
+import { isMiddleClick, isSplitClick } from "../lib/clicks.ts";
 import { statusLetter, filesInScope, visibleFiles } from "../lib/files.ts";
 import { filesUnderDir, folderViewLabel } from "../lib/folderView.ts";
 import { estimateSectionHeight, nearIndices, OVERSCAN_PX } from "../lib/sectionVirtualizer.ts";
@@ -57,7 +58,20 @@ const SectionHeader = ({
       {collapsed ? "▸" : "▾"}
     </button>
     <span className={`status-dot status-${file.status}`}>{statusLetter[file.status] ?? "M"}</span>
-    <span className="file-section-path" title={file.path}>
+    <span
+      className="file-section-path"
+      title={`${file.path} (ctrl/⌘-click or middle-click to open as its own split panel)`}
+      // A plain click just falls through to the section's own mousedown
+      // (below) — that already activates this section in place. ctrl/⌘ or
+      // middle-click instead opens the file as its own single-file split,
+      // leaving this document (and its active section) untouched.
+      onClick={(event) => {
+        if (isSplitClick(event)) openInSplit(file.path);
+      }}
+      onAuxClick={(event) => {
+        if (isMiddleClick(event)) openInSplit(file.path);
+      }}
+    >
       {file.path}
     </span>
     <ChurnWidget additions={file.additions} deletions={file.deletions} generated={file.generated} />
@@ -276,7 +290,19 @@ export const FolderDiff = ({
             className={`file-section ${activePath === file.path ? "active" : ""}`}
             data-section-path={file.path}
             ref={register}
-            onMouseDownCapture={() => {
+            onMouseDownCapture={(event) => {
+              // A split click (ctrl/⌘/middle) on the path TITLE opens a NEW
+              // panel instead (see SectionHeader) — this document's own
+              // active section must stay put, not follow that mousedown too.
+              // Scoped to the title itself: a modifier held while clicking
+              // anywhere else in the section (body text selection, a gutter
+              // click, …) must still behave like a normal activating click —
+              // bailing section-wide would silently skip activation there,
+              // leaving stray focus/selection state pointed at a file that
+              // was never made active.
+              const onTitle =
+                event.target instanceof Element && event.target.closest(".file-section-path");
+              if (onTitle && (isSplitClick(event) || isMiddleClick(event))) return;
               if (activePath !== file.path) {
                 suppressScroll.current = true;
                 activateSection(file.path, panelId);

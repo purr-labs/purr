@@ -1,6 +1,7 @@
 import { useMemo, type ReactNode } from "react";
 
 import { openFolderView, openInSplit, selectFile, setReviewed } from "../actions.ts";
+import { isMiddleClick, isSplitClick } from "../lib/clicks.ts";
 import { filesInScope, statusLetter, visibleFiles, withDirLabels } from "../lib/files.ts";
 import { commentCountFor } from "../lib/threads.ts";
 import { buildTree, visibleRows, type FileNode, type TreeRow } from "../lib/tree.ts";
@@ -37,11 +38,11 @@ export const FilePane = (): ReactNode => {
       // Plain click replaces the active panel's file; ctrl/⌘-click (or
       // middle-click below) opens the file in a new split panel instead.
       onClick={(event) => {
-        if (event.ctrlKey || event.metaKey) openInSplit(file.path);
+        if (isSplitClick(event)) openInSplit(file.path);
         else selectFile(file.path);
       }}
       onAuxClick={(event) => {
-        if (event.button === 1) openInSplit(file.path);
+        if (isMiddleClick(event)) openInSplit(file.path);
       }}
     >
       <input

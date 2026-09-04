@@ -90,6 +90,91 @@ describe("LabelsPanel", () => {
     expect(useUi.getState().labelsPanelOpen).toBe(false);
   });
 
+  it("ctrl-clicking a resolved label opens it in a new split panel instead of the active one", () => {
+    const session = makeSession({
+      headFiles: [makeFile("src/widget.ts", { blob: "head-blob" }), makeFile("src/other.ts")],
+    });
+    queryClient.setQueryData(sessionKey({ owner: "octo", repo: "purr", number: 7 }), session);
+    resetUi({
+      scope: "head",
+      path: "src/other.ts",
+      booted: true,
+      labelsPanelOpen: true,
+    });
+    const label = makeLabel({
+      name: "split target",
+      side: "RIGHT",
+      line: 4,
+      blobSha: "head-blob",
+      resolved: { scope: "head", path: "src/widget.ts" },
+    });
+    renderWithData(<LabelsPanel />, { session, labels: makeLabels([label]) });
+    const before = useUi.getState().panels.panels.length;
+    fireEvent.click(screen.getByRole("button", { name: /split target/ }), { ctrlKey: true });
+
+    const state = useUi.getState();
+    expect(state.panels.panels.length).toBe(before + 1);
+    const active = state.panels.panels.find((panel) => panel.id === state.panels.active);
+    expect(active?.path).toBe("src/widget.ts");
+    expect(state.path).toBe("src/widget.ts");
+    expect(state.focusLine).toBe("RIGHT:4");
+    expect(state.flashLine).toBe("RIGHT:4");
+  });
+
+  it("middle-clicking a resolved label also opens it in a new split panel", () => {
+    const session = makeSession({
+      headFiles: [makeFile("src/widget.ts", { blob: "head-blob" }), makeFile("src/other.ts")],
+    });
+    queryClient.setQueryData(sessionKey({ owner: "octo", repo: "purr", number: 7 }), session);
+    resetUi({
+      scope: "head",
+      path: "src/other.ts",
+      booted: true,
+      labelsPanelOpen: true,
+    });
+    const label = makeLabel({
+      name: "middle target",
+      side: "LEFT",
+      line: 2,
+      blobSha: "head-blob",
+      resolved: { scope: "head", path: "src/widget.ts" },
+    });
+    renderWithData(<LabelsPanel />, { session, labels: makeLabels([label]) });
+    const before = useUi.getState().panels.panels.length;
+    fireEvent(
+      screen.getByRole("button", { name: /middle target/ }),
+      new MouseEvent("auxclick", { bubbles: true, button: 1 }),
+    );
+
+    const state = useUi.getState();
+    expect(state.panels.panels.length).toBe(before + 1);
+    expect(state.path).toBe("src/widget.ts");
+    expect(state.flashLine).toBe("LEFT:2");
+  });
+
+  it("a ctrl+right-click (auxclick, button 2) on a jump button does not open a split", () => {
+    const session = makeSession({
+      headFiles: [makeFile("src/widget.ts", { blob: "head-blob" }), makeFile("src/other.ts")],
+    });
+    queryClient.setQueryData(sessionKey({ owner: "octo", repo: "purr", number: 7 }), session);
+    resetUi({ scope: "head", path: "src/other.ts", booted: true, labelsPanelOpen: true });
+    const label = makeLabel({
+      name: "context menu target",
+      side: "LEFT",
+      line: 2,
+      blobSha: "head-blob",
+      resolved: { scope: "head", path: "src/widget.ts" },
+    });
+    renderWithData(<LabelsPanel />, { session, labels: makeLabels([label]) });
+    const before = useUi.getState().panels.panels.length;
+    fireEvent(
+      screen.getByRole("button", { name: /context menu target/ }),
+      new MouseEvent("auxclick", { bubbles: true, button: 2, ctrlKey: true }),
+    );
+    expect(useUi.getState().panels.panels.length).toBe(before);
+    expect(useUi.getState().path).toBe("src/other.ts");
+  });
+
   it("clicking a label whose blob is ALSO visible in the current scope stays put rather than switching scope", () => {
     // Same blob at both head and the commit — `resolved` (which prefers
     // head) says "head", but the panel is opened while a commit scope is
