@@ -66,9 +66,14 @@
  * every one of those at once. GitHub's own "Colorblind" themes use the same
  * convention: blue for additions/success, orange for deletions/failure —
  * a hue pair deuteranopes/protanopes (~8% of men) can actually tell apart,
- * unlike red/green. Every value below was checked against its real
- * background(s) for WCAG AA (>= 4.5:1); see the PR description for the
- * computed ratios.
+ * unlike red/green. `--green`/`--red` on `--bg-sunken` (chip text) and
+ * `--text` on `--add-emph`/`--del-emph`/`--add-bg`/`--del-bg` all clear
+ * WCAG AA (>= 4.5:1) — pinned by the `contrastRatio` checks in
+ * styles.test.ts, not eyeballed. That does NOT cover every pixel this
+ * recolors: syntax-highlighted (hljs) text inside `mark.intraline` is a
+ * separate legibility fix (see that rule's own comment) precisely because
+ * it ISN'T one of the pairs above — a bare `--text`-on-background check
+ * can't see color set by a syntax class.
  */
 :root[data-color-vision="colorblind"] {
   --add-bg: #dbeafe;
@@ -1621,12 +1626,28 @@ tr.focus td.code {
 /* Intraline emphasis: the changed WORDS within an already-add/del-colored
    line get a darker, more saturated tone of the same hue — GitHub's
    "light line, darker change" convention — so e.g. a single added comma
-   pops instead of the whole line looking uniformly green. Background-only
-   (no color override) keeps hljs's syntax colors legible on top. */
+   pops instead of the whole line looking uniformly green.
+   `color: inherit` here used to be the rule (the idea being it keeps
+   hljs's syntax colors legible on top) — it wasn't: an hljs span can sit on
+   EITHER side of the nesting (`<span class="hljs-name"><mark>…` or
+   `<mark><span class="hljs-string">…`), and hljs's own color rules are
+   more specific than an inherited value either way, so the emphasized
+   text routinely rendered in an hljs color never checked against
+   `--add-emph`/`--del-emph` (measured as low as ~1.9:1, confirmed live).
+   Forcing `--text` on the mark AND every descendant is the fix GitHub
+   itself uses: losing syntax color for the 2-5 emphasized characters is
+   the right trade for staying legible against the emphasis background.
+   `!important` because hljs's own selectors are just as capable of
+   out-specificity-ing a plain descendant selector (e.g. two-class
+   selectors like `.hljs-variable.language_`) — this has to win
+   unconditionally, not selector-golf against hljs's own stylesheet. */
 mark.intraline {
-  color: inherit;
   border-radius: 2px;
   padding: 0 1px;
+}
+mark.intraline,
+mark.intraline * {
+  color: var(--text) !important;
 }
 tr.add mark.intraline,
 td.code.add mark.intraline {
@@ -3315,15 +3336,6 @@ tr.label-flash td {
   margin: 0;
   font-size: 12px;
   color: var(--text-muted);
-}
-
-/* The header cogwheel that opens the Settings modal — replaces the old
-   inline ThemeToggle in that same header slot (see Header.tsx). */
-.settings-gear-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 5px 8px;
 }
 
 /* ---------- PR tabs (repo level) ---------- */

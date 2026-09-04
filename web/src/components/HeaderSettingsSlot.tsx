@@ -21,7 +21,7 @@ export const HeaderSettingsSlot = (): ReactNode => (
     <Tooltip content="Settings — theme, color vision (⌘,)">
       <button
         type="button"
-        className="btn btn-icon-btn settings-gear-btn"
+        className="btn btn-icon-btn"
         aria-label="Settings"
         onClick={() => useUi.setState({ settingsOpen: true })}
       >

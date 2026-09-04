@@ -90,4 +90,57 @@ describe("theme", () => {
     expect(document.documentElement.dataset.theme).toBe("light");
     expect(useTheme.getState().effective).toBe("light");
   });
+
+  // Regression coverage for a real bug: a hljs `<link>`'s `.disabled` IDL
+  // attribute can read back `true` while the effect never actually applies
+  // (its `CSSStyleSheet.disabled` stays `false`) if `.disabled` is only set
+  // AFTER the link is connected — confirmed live as dark hljs colors
+  // rendering over the light theme. The fix sets `.disabled` before append
+  // AND resyncs on `load`; these two tests pin each half so the ordering
+  // can't silently regress.
+  it("sets each injected link's disabled state before appending it, not after", () => {
+    stubMatchMedia(false);
+    localStorage.setItem(THEME_STORAGE_KEY, "dark");
+    const seenAtAppendTime: boolean[] = [];
+    const originalAppend = document.head.append.bind(document.head);
+    vi.spyOn(document.head, "append").mockImplementation((...nodes) => {
+      for (const node of nodes) {
+        if (node instanceof HTMLLinkElement) seenAtAppendTime.push(node.disabled);
+      }
+      originalAppend(...nodes);
+    });
+
+    initTheme();
+
+    // Injected in light-then-dark order (see initTheme); pref is "dark", so
+    // the light link must already read disabled=true and the dark link
+    // disabled=false AT THE MOMENT `append` is called — not after.
+    expect(seenAtAppendTime).toEqual([true, false]);
+  });
+
+  it("re-syncs a link's disabled state on load, correcting drift from the live theme", () => {
+    stubMatchMedia(false);
+    localStorage.setItem(THEME_STORAGE_KEY, "light");
+    initTheme();
+    // `?url` imports resolve to an empty string in this test environment,
+    // so hrefs can't tell light/dark apart — injection order can (light
+    // first, then dark; see initTheme).
+    const [lightLink, darkLink] = [
+      ...document.head.querySelectorAll<HTMLLinkElement>("link[rel=stylesheet]"),
+    ];
+    if (!lightLink || !darkLink) throw new Error("expected both hljs links to be injected");
+    expect(darkLink.disabled).toBe(true);
+
+    // Simulate exactly the observed drift: the link's own disabled flag
+    // ends up wrong relative to the live theme (whatever internal race
+    // caused the bug). A `load` event must correct it back regardless of
+    // how it drifted.
+    darkLink.disabled = false;
+    darkLink.dispatchEvent(new Event("load"));
+    expect(darkLink.disabled).toBe(true);
+
+    lightLink.disabled = true;
+    lightLink.dispatchEvent(new Event("load"));
+    expect(lightLink.disabled).toBe(false);
+  });
 });

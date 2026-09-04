@@ -146,6 +146,81 @@ const readVar = (block: string, name: string): string => {
 const colorVisionBlock = ruleBody(':root[data-color-vision="colorblind"]');
 const colorVisionDarkBlock = ruleBody(':root[data-theme="dark"][data-color-vision="colorblind"]');
 
+/**
+ * WCAG relative luminance (the sRGB -> linear -> weighted-sum formula from
+ * the spec, https://www.w3.org/TR/WCAG21/#dfn-relative-luminance) and
+ * contrast ratio. There was no such utility anywhere in the tree before
+ * this — every prior "checked against WCAG AA" claim for this palette
+ * (this file's own colorblind work included) was eyeballed/computed by
+ * hand and never actually pinned by a test, which is exactly how the
+ * `mark.intraline` gap went unnoticed: hue-distance tests (above) only
+ * ever prove two colors differ, never that either one is legible against
+ * its background.
+ */
+/** sRGB channel (0-255) -> linear-light value, the WCAG gamma-correction step. */
+const linearChannel = (value: number): number => {
+  const c = value / 255;
+  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+};
+
+const relativeLuminance = (hex: string): number => {
+  const n = Number.parseInt(hex.replace("#", ""), 16);
+  const r = linearChannel((n >> 16) & 0xff);
+  const g = linearChannel((n >> 8) & 0xff);
+  const b = linearChannel(n & 0xff);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+
+const contrastRatio = (hexA: string, hexB: string): number => {
+  const a = relativeLuminance(hexA);
+  const b = relativeLuminance(hexB);
+  const lighter = Math.max(a, b);
+  const darker = Math.min(a, b);
+  return (lighter + 0.05) / (darker + 0.05);
+};
+
+const WCAG_AA_TEXT = 4.5;
+
+/**
+ * The four resolved palettes the app actually ships: `theme` supplies the
+ * chrome tokens color-vision never overrides (`--bg-sunken`, `--text`);
+ * `vision` supplies the ones it does (`--green`/`--red`/`--add-*`/
+ * `--del-*`) — for the two default combos these are the same block, since
+ * nothing is overridden.
+ */
+const palettes = [
+  { name: "light / default", theme: rootBlock, vision: rootBlock },
+  { name: "light / colorblind", theme: rootBlock, vision: colorVisionBlock },
+  { name: "dark / default", theme: darkBlock, vision: darkBlock },
+  { name: "dark / colorblind", theme: darkBlock, vision: colorVisionDarkBlock },
+];
+
+describe("WCAG AA contrast — real luminance, not hue distance", () => {
+  it.each(palettes)(
+    "$name: chip text (--green/--red) on --bg-sunken clears 4.5:1",
+    ({ theme, vision }) => {
+      const bgSunken = readVar(theme, "--bg-sunken");
+      expect(contrastRatio(readVar(vision, "--green"), bgSunken)).toBeGreaterThanOrEqual(
+        WCAG_AA_TEXT,
+      );
+      expect(contrastRatio(readVar(vision, "--red"), bgSunken)).toBeGreaterThanOrEqual(
+        WCAG_AA_TEXT,
+      );
+    },
+  );
+
+  it.each(palettes)(
+    "$name: --text on --add-emph/--del-emph/--add-bg/--del-bg clears 4.5:1",
+    ({ theme, vision }) => {
+      const text = readVar(theme, "--text");
+      for (const token of ["--add-emph", "--del-emph", "--add-bg", "--del-bg"]) {
+        const ratio = contrastRatio(text, readVar(vision, token));
+        expect(ratio).toBeGreaterThanOrEqual(WCAG_AA_TEXT);
+      }
+    },
+  );
+});
+
 describe("color-vision (colorblind palette) overrides", () => {
   it("defines the diff + sign tokens in both the light and dark colorblind blocks", () => {
     for (const block of [colorVisionBlock, colorVisionDarkBlock]) {

@@ -67,16 +67,52 @@ export const useTheme = create<ThemeState>(() => ({ pref: "system", effective: "
 let hljsLightLink: HTMLLinkElement | null = null;
 let hljsDarkLink: HTMLLinkElement | null = null;
 
-const applyDom = (effective: EffectiveTheme): void => {
-  document.documentElement.dataset.theme = effective;
-  if (hljsLightLink) hljsLightLink.disabled = effective !== "light";
-  if (hljsDarkLink) hljsDarkLink.disabled = effective !== "dark";
+/**
+ * Whether `link` (injected for `theme`) should currently be disabled, per
+ * the live effective theme — the single source of truth both the initial
+ * inject and every later resync read from, so they can never disagree.
+ */
+const wantsDisabled = (theme: EffectiveTheme): boolean => useTheme.getState().effective !== theme;
+
+/**
+ * Sets `link.disabled` to match the live effective theme. Exists as its own
+ * step (not just `link.disabled = ...` inline) because it is called from
+ * TWO places that must stay in sync — see `injectHljsLink`'s doc for why a
+ * single assignment at inject time isn't enough.
+ */
+const syncHljsLink = (link: HTMLLinkElement, theme: EffectiveTheme): void => {
+  link.disabled = wantsDisabled(theme);
 };
 
-const injectHljsLink = (href: string): HTMLLinkElement => {
+const applyDom = (effective: EffectiveTheme): void => {
+  document.documentElement.dataset.theme = effective;
+  if (hljsLightLink) syncHljsLink(hljsLightLink, "light");
+  if (hljsDarkLink) syncHljsLink(hljsDarkLink, "dark");
+};
+
+/**
+ * Injects one of the two swappable hljs stylesheets, already set to its
+ * eventual disabled state.
+ *
+ * `.disabled` is set BEFORE the link is appended, and re-applied again on
+ * `load` — both matter. Setting it only after append (the previous shape of
+ * this code) raced the browser's own construction of the link's
+ * `CSSStyleSheet`: on a fresh load, the dark link's IDL `.disabled` read
+ * back `true` while its `CSSStyleSheet.disabled` stayed `false`, so the
+ * dark hljs colors rendered even in light theme (confirmed live — a
+ * `.hljs-name` in a bright green meant for the dark theme, over the light
+ * theme's background). Setting the attribute before the link is even
+ * connected avoids the race for the common case; re-syncing on `load`
+ * covers it unconditionally regardless of the exact browser-internal
+ * ordering, and also catches a theme flip that lands while the sheet is
+ * still loading.
+ */
+const injectHljsLink = (href: string, theme: EffectiveTheme): HTMLLinkElement => {
   const link = document.createElement("link");
   link.rel = "stylesheet";
   link.href = href;
+  link.disabled = wantsDisabled(theme);
+  link.addEventListener("load", () => syncHljsLink(link, theme));
   document.head.append(link);
   return link;
 };
@@ -95,8 +131,11 @@ export const initTheme = (): void => {
   // NEXT load paint the right theme before first paint.
   mirrorPref(pref);
 
-  hljsLightLink = injectHljsLink(hljsLightUrl);
-  hljsDarkLink = injectHljsLink(hljsDarkUrl);
+  // `useTheme`'s state above is already set to `effective` by the time
+  // these read it (via `wantsDisabled`), so the initial disabled state is
+  // correct even though `applyDom` hasn't run yet.
+  hljsLightLink = injectHljsLink(hljsLightUrl, "light");
+  hljsDarkLink = injectHljsLink(hljsDarkUrl, "dark");
   applyDom(effective);
 
   prefersDarkQuery()?.addEventListener("change", (event) => {
