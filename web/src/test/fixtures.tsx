@@ -445,3 +445,41 @@ export const renderWithData = (
   );
   return render(ui, { wrapper });
 };
+
+/**
+ * Runs `fn` (typically a `render`/`renderWithData` call) with `scrollWidth`
+ * stubbed wider than `clientWidth` on every element, so `useIsTruncated`'s
+ * `scrollWidth > clientWidth` check reads true — jsdom does no real layout,
+ * so both are always 0 otherwise, and the check runs inside a ref callback
+ * at MOUNT time, before a test can get a handle on the specific node to
+ * stub it directly. Stubbing the `HTMLElement` prototype (restored after
+ * `fn` returns) is the only way to be in place before that mount.
+ */
+/** Restores a stubbed prototype property to its exact prior state — INCLUDING
+ * "didn't have an OWN descriptor at all", which a plain `if (descriptor)
+ * defineProperty(...)` guard leaves stubbed forever: `scrollWidth`/
+ * `clientWidth` are inherited from `Element.prototype`, not owned by
+ * `HTMLElement.prototype` itself, so `getOwnPropertyDescriptor` on the
+ * latter starts out `undefined` — the "restore" branch never firing, and
+ * the stub silently leaking into every test that runs after this one. */
+const restoreOwnProperty = (
+  target: object,
+  key: string,
+  original: PropertyDescriptor | undefined,
+): void => {
+  if (original) Object.defineProperty(target, key, original);
+  else Reflect.deleteProperty(target, key);
+};
+
+export const withTruncatedElements = <T,>(fn: () => T): T => {
+  const scrollWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollWidth");
+  const clientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+  Object.defineProperty(HTMLElement.prototype, "scrollWidth", { configurable: true, value: 200 });
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, value: 100 });
+  try {
+    return fn();
+  } finally {
+    restoreOwnProperty(HTMLElement.prototype, "scrollWidth", scrollWidth);
+    restoreOwnProperty(HTMLElement.prototype, "clientWidth", clientWidth);
+  }
+};

@@ -8,6 +8,7 @@ import {
   makeSession,
   renderWithData,
   resetUi,
+  withTruncatedElements,
 } from "../test/fixtures.tsx";
 import type { SessionWithRanges } from "../lib/scope.ts";
 import { sessionKey } from "../queries.ts";
@@ -118,17 +119,41 @@ describe("ContentHead path tooltip", () => {
 
   it("shows the full file path in a tooltip on the (ellipsis-shrinkable) path label", () => {
     resetUi({ scope: "head", path: "src/very/deeply/nested/widget.ts" });
-    renderWithData(<ContentHead />);
-    const label = screen.getByText("src/very/deeply/nested/widget.ts");
-    expect(label.className).toContain("content-path");
-    expect(hoverTooltipTextOf(label)).toBe("src/very/deeply/nested/widget.ts");
+    // jsdom lays nothing out (scrollWidth/clientWidth are always 0), so
+    // truncation has to be simulated — see `useIsTruncated`'s doc and this
+    // helper's. The stub has to stay live through the assertion too, not
+    // just the render call: a query-driven component like `ContentHead`
+    // can still re-render (and thus re-run the ref callback) after
+    // `render()` itself returns, and reverting the stub in between would
+    // flip the ref callback's very next measurement back to "not
+    // truncated".
+    withTruncatedElements(() => {
+      renderWithData(<ContentHead />);
+      const label = screen.getByText("src/very/deeply/nested/widget.ts");
+      expect(label.className).toContain("content-path");
+      expect(hoverTooltipTextOf(label)).toBe("src/very/deeply/nested/widget.ts");
+    });
   });
 
   it("shows the full folder path in a tooltip when in folder view", () => {
     resetUi({ scope: "head", dir: "src/deep", path: "src/deep/widget.ts" });
+    withTruncatedElements(() => {
+      renderWithData(<ContentHead />);
+      const label = screen.getByText("src/deep");
+      expect(hoverTooltipTextOf(label)).toBe("src/deep");
+    });
+  });
+
+  // NIT fix: the shared `<Tooltip>` primitive has no overflow detection of
+  // its own, so without `useIsTruncated` gating it, a short path that ISN'T
+  // actually clipped would still pop a tooltip repeating the visible text.
+  // Default (non-stubbed) jsdom geometry is itself the "not truncated" case.
+  it("renders no tooltip at all on a path that isn't actually truncated", () => {
+    resetUi({ scope: "head", path: "src/widget.ts" });
     renderWithData(<ContentHead />);
-    const label = screen.getByText("src/deep");
-    expect(hoverTooltipTextOf(label)).toBe("src/deep");
+    const label = screen.getByText("src/widget.ts");
+    fireEvent.mouseEnter(label);
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 });
 

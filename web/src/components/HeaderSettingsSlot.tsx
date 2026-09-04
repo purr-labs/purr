@@ -13,14 +13,20 @@ import { Tooltip } from "./Tooltip.tsx";
  * its contents is a change to THIS file only.
  */
 export const HeaderSettingsSlot = (): ReactNode => (
-  <Tooltip content="Settings — theme, color vision (⌘,)">
-    <button
-      type="button"
-      className="btn btn-icon-btn settings-gear-btn"
-      aria-label="Settings"
-      onClick={() => useUi.setState({ settingsOpen: true })}
-    >
-      <GearIcon />
-    </button>
-  </Tooltip>
+  // The wrapper (not just whatever's inside it) carries the no-shrink
+  // guarantee — see `.header-settings-slot` in styles.css — so a future
+  // swap of this slot's contents can't silently regress it by reaching for
+  // a child class that happens not to be `flex: none`.
+  <span className="header-settings-slot">
+    <Tooltip content="Settings — theme, color vision (⌘,)">
+      <button
+        type="button"
+        className="btn btn-icon-btn settings-gear-btn"
+        aria-label="Settings"
+        onClick={() => useUi.setState({ settingsOpen: true })}
+      >
+        <GearIcon />
+      </button>
+    </Tooltip>
+  </span>
 );

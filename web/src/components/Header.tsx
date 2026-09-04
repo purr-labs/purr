@@ -5,6 +5,7 @@ import { refresh } from "../actions.ts";
 import { inboxProgress } from "../lib/inbox.ts";
 import { refreshKey, useInflight } from "../lib/inflight.ts";
 import { pendingCommentCount } from "../lib/threads.ts";
+import { useIsTruncated } from "../lib/useIsTruncated.ts";
 import { useChecks, useLabels, useReview, useSession, useStatus } from "../queries.ts";
 import { prTabKey, toast, toggleInbox, useUi } from "../store.ts";
 import { AssigneeStrip } from "./AssigneeStrip.tsx";
@@ -16,6 +17,18 @@ import { InboxIcon, SearchIcon, SyncIcon, TagIcon } from "./icons.tsx";
 import { OfflineIndicator } from "./OfflineIndicator.tsx";
 import { ReviewerStrip } from "./ReviewerStrip.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+
+/** The Inbox button's accessible name: the bare word when there's nothing
+ * unresolved, or the count folded IN (not just left to a sighted-only pill)
+ * when there is — `aria-label` replaces the button's whole subtree as far
+ * as assistive tech is concerned, so the count has to be part of the
+ * label itself, not just the `.pill` badge next to the icon. */
+const inboxAriaLabel = (unresolvedCount: number): string =>
+  unresolvedCount > 0 ? `Inbox, ${unresolvedCount} unresolved` : "Inbox";
+
+/** Same reasoning as `inboxAriaLabel` for the Labels button's count. */
+const labelsAriaLabel = (labelCount: number): string =>
+  labelCount > 0 ? `Labels, ${labelCount}` : "Labels";
 
 /** The Refresh button's tooltip, differentiating new commits from other PR
  * activity. The button's accessible name stays the short "Refresh" /
@@ -88,6 +101,8 @@ export const Header = (): ReactNode => {
     ? prStatusChip(checks?.prState ?? pr.state, checks?.isDraft ?? pr.isDraft)
     : null;
   const refreshLabel = refreshing ? "Refreshing…" : "Refresh";
+  // Gates the title tooltip to actually-truncated titles only (see the hook's doc).
+  const [titleRef, titleTruncated] = useIsTruncated();
   return (
     <header className="topbar">
       {/* Row 1: status + title (ellipsis, shrinks) + the settings slot,
@@ -98,12 +113,19 @@ export const Header = (): ReactNode => {
           <span className={`chip pr-state-chip pr-state-${stateChip.kind}`}>{stateChip.label}</span>
         )}
         {pr ? (
-          <Tooltip content={pr.title}>
-            <a className="pr-title" href={pr.url} target="_blank" rel="noreferrer">
+          titleTruncated ? (
+            <Tooltip content={pr.title}>
+              <a ref={titleRef} className="pr-title" href={pr.url} target="_blank" rel="noreferrer">
+                <span className="pr-number">#{pr.number}</span>
+                <span className="pr-title-text">{pr.title}</span>
+              </a>
+            </Tooltip>
+          ) : (
+            <a ref={titleRef} className="pr-title" href={pr.url} target="_blank" rel="noreferrer">
               <span className="pr-number">#{pr.number}</span>
               <span className="pr-title-text">{pr.title}</span>
             </a>
-          </Tooltip>
+          )
         ) : (
           <span className="pr-title">
             <span className="pr-number">#—</span>
@@ -156,7 +178,7 @@ export const Header = (): ReactNode => {
             <button
               className="btn btn-icon-btn btn-toggle"
               aria-pressed={inboxOpen}
-              aria-label="Inbox"
+              aria-label={inboxAriaLabel(unresolvedCount)}
               onClick={toggleInbox}
             >
               <InboxIcon />
@@ -167,7 +189,7 @@ export const Header = (): ReactNode => {
             <button
               className="btn btn-icon-btn btn-toggle"
               aria-pressed={labelsPanelOpen}
-              aria-label="Labels"
+              aria-label={labelsAriaLabel(labelCount)}
               onClick={() =>
                 useUi.setState((state) => ({ labelsPanelOpen: !state.labelsPanelOpen }))
               }

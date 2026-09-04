@@ -15,6 +15,7 @@ import { filesInScope } from "../lib/files.ts";
 import { folderViewLabel } from "../lib/folderView.ts";
 import { reviewedKey, useInflight } from "../lib/inflight.ts";
 import { scopeChipLabel, rangeViewOf } from "../lib/scope.ts";
+import { useIsTruncated } from "../lib/useIsTruncated.ts";
 import { useSession } from "../queries.ts";
 import { openFileComposer, useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
@@ -36,6 +37,11 @@ export const ContentHead = (): ReactNode => {
   // go inert together — and the second of two rapid toggles is swallowed rather
   // than racing the first to decide the verdict.
   const marking = useInflight(activeRef && path ? reviewedKey(activeRef, path) : null);
+  // Gates the path/folder tooltip to actually-truncated labels only (see
+  // the hook's doc) — declared before the early returns below, same as
+  // every other hook here, even though only the non-early-return path ends
+  // up rendering a tooltip with it.
+  const [pathRef, pathTruncated] = useIsTruncated();
 
   if (scope === "overview") {
     return (
@@ -63,9 +69,17 @@ export const ContentHead = (): ReactNode => {
   return (
     <div className="content-head">
       <div className="content-path-row">
-        <Tooltip content={pathTooltipText}>
-          <span className="content-path">{dir !== null ? folderViewLabel(dir) : path}</span>
-        </Tooltip>
+        {pathTruncated ? (
+          <Tooltip content={pathTooltipText}>
+            <span ref={pathRef} className="content-path">
+              {dir !== null ? folderViewLabel(dir) : path}
+            </span>
+          </Tooltip>
+        ) : (
+          <span ref={pathRef} className="content-path">
+            {dir !== null ? folderViewLabel(dir) : path}
+          </span>
+        )}
         {dir !== null && <span className="chip">folder view</span>}
         <span className="chip">{scopeLabel}</span>
         {rangeChurn !== null && (

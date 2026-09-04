@@ -399,6 +399,17 @@ input[type="checkbox"]:disabled {
   flex: none;
 }
 
+/* The header's row-1 top-right slot (`HeaderSettingsSlot.tsx`): whatever it
+   renders — the old inline theme switcher, today's settings cogwheel, or
+   whatever replaces that next — must never shrink. Previously that
+   guarantee was borrowed from whatever child happened to be flex:none
+   (`.theme-toggle`, then `.btn-icon-btn`); pinning it on the slot's own
+   wrapper instead means a future swap can't silently drop it by using a
+   child class that isn't. */
+.header-settings-slot {
+  flex: none;
+}
+
 .theme-toggle-btn {
   font: inherit;
   padding: 4px 9px;
@@ -1306,11 +1317,18 @@ a.checks-popover-name:hover {
   min-width: 0;
 }
 
+/* Wraps to a second line — path row on top, actions below — rather than
+   letting either overflow: a fixed viewport-width `.btn-icon-btn` group
+   plus a dozen text-labeled action buttons can easily add up to more than
+   the diff pane's own width once the sidebar takes its share (confirmed at
+   760-780px: `.content-actions` alone wanted ~824px inside a ~434px box).
+   `flex-wrap: wrap` here is the SAME fix `.topbar-row2` already uses for
+   the header's own two-group row. */
 .content-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 12px;
   padding: 8px 14px;
   border-bottom: 1px solid var(--border);
@@ -1318,15 +1336,18 @@ a.checks-popover-name:hover {
   flex: none;
 }
 
-/* The path/folder label + its chips — the ONLY thing in this bar that
-   shrinks (see `.content-path`'s ellipsis); the action buttons never do
-   (`.content-actions` is `flex: none`), so a deep path loses characters
-   before a single button loses pixels. */
+/* The path/folder label + its chips — the thing in this bar that shrinks
+   FIRST (see `.content-path`'s ellipsis) — but never past a real floor: an
+   earlier `min-width: 0` let this collapse to literal ZERO width whenever
+   `.content-actions` didn't fit either, disappearing the path entirely
+   instead of just truncating it. ~12 characters is enough to keep a
+   filename recognizable (worst case, an ellipsis and a few chars) while
+   still yielding almost all its space to the actions before that floor. */
 .content-path-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-width: 0;
+  min-width: 12ch;
   overflow: hidden;
   flex: 1 1 auto;
 }
@@ -1348,12 +1369,20 @@ a.checks-popover-name:hover {
   text-overflow: ellipsis;
 }
 
+/* No individual button shrinks (each already floors at its own min-content
+   width, and every icon button is its own `flex: none` via `.btn-icon-btn`)
+   — but the GROUP now wraps onto extra rows rather than forcing the whole
+   bar wider than its container. A previous `flex: none` here pinned this
+   container to its unwrapped ~824px content width regardless of the space
+   `.content-head` actually had, which is what dragged the whole page into
+   horizontal scroll at 760-780px (`document.body.scrollWidth` past
+   `innerWidth`) — the bug this replaces. */
 .content-actions {
   display: flex;
   align-items: center;
-  flex-wrap: nowrap;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
-  flex: none;
 }
 
 .diff {

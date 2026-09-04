@@ -764,7 +764,7 @@ const prInfo = (session: Session): PrInfo => ({
     session.pr.latestReviews,
     session.pr.headRefOid,
   ),
-  assignees: session.pr.assignees.map((user) => ({ login: user.login })),
+  assignees: (session.pr.assignees ?? []).map((user) => ({ login: user.login })),
 });
 
 const sessionPayload = ({ session, commitViews }: SessionEntry): SessionPayload => ({
@@ -1131,7 +1131,7 @@ export const statusBaseline = (session: Session): PrStatus => ({
   ),
   prState: session.pr.state,
   isDraft: session.pr.isDraft,
-  assignees: session.pr.assignees.map((user) => ({ login: user.login })),
+  assignees: (session.pr.assignees ?? []).map((user) => ({ login: user.login })),
 });
 
 export const startServer = async ({
@@ -1150,7 +1150,7 @@ export const startServer = async ({
         reviewers: computeReviewers(status.reviewRequests, status.latestReviews, status.headRefOid),
         prState: status.state,
         isDraft: status.isDraft,
-        assignees: status.assignees.map((user) => ({ login: user.login })),
+        assignees: (status.assignees ?? []).map((user) => ({ login: user.login })),
       };
     },
   });
@@ -1180,7 +1180,7 @@ export const startServer = async ({
         reviewers: computeReviewers(status.reviewRequests, status.latestReviews, status.headRefOid),
         prState: status.state,
         isDraft: status.isDraft,
-        assignees: status.assignees.map((user) => ({ login: user.login })),
+        assignees: (status.assignees ?? []).map((user) => ({ login: user.login })),
       });
     } catch {
       // best-effort; see the comment above.

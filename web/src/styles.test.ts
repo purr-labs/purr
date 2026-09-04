@@ -82,12 +82,32 @@ describe("header-v2 layout", () => {
     expect(ruleBody(".btn-icon-btn")).toMatch(/flex:\s*none/);
   });
 
-  it("shrinks the content-head path with an ellipsis, but never the action buttons", () => {
+  it("pins the row-1 settings slot's no-shrink guarantee to the slot itself, not a child class", () => {
+    expect(ruleBody(".header-settings-slot")).toMatch(/flex:\s*none/);
+  });
+
+  it("shrinks the content-head path with an ellipsis", () => {
     const path = ruleBody(".content-path");
     expect(path).toMatch(/text-overflow:\s*ellipsis/);
     expect(path).toMatch(/white-space:\s*nowrap/);
     expect(path).toMatch(/min-width:\s*0/);
-    expect(ruleBody(".content-actions")).toMatch(/flex:\s*none/);
+  });
+
+  // Regression pin for the document-level horizontal-scroll bug: an earlier
+  // `.content-path-row { min-width: 0 }` let the path collapse to literal
+  // zero width whenever `.content-actions` (then pinned `flex: none` at its
+  // unwrapped ~824px content width) didn't fit either — confirmed live at
+  // 760-780px, `document.body.scrollWidth` ran ~416px past `innerWidth`,
+  // dragging the sidebar and header off-screen too. The fix has two parts:
+  // the path row gets a real floor instead of zero, and the actions group
+  // wraps its own children (same convention `.topbar-actions` already
+  // uses) instead of insisting on its full unwrapped width.
+  it("never lets the content-head path collapse to zero width or the actions force an overflow", () => {
+    const pathRow = ruleBody(".content-path-row");
+    expect(pathRow).toMatch(/min-width:\s*(?!0)\S/);
+    const actions = ruleBody(".content-actions");
+    expect(actions).toMatch(/flex-wrap:\s*wrap/);
+    expect(actions).not.toMatch(/flex:\s*none/);
   });
 });
 

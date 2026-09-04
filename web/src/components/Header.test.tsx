@@ -9,6 +9,8 @@ import {
   makeChecksPayload,
   makeChecksRollup,
   makeComment,
+  makeLabel,
+  makeLabels,
   makeReview,
   makeReviewer,
   makeSession,
@@ -18,6 +20,7 @@ import {
   renderWithData,
   resetUi,
   unchangedStatus,
+  withTruncatedElements,
 } from "../test/fixtures.tsx";
 import { checksKey, connectivityKey, reviewKey, sessionKey, statusKey } from "../queries.ts";
 import { queryClient as appQueryClient } from "../queryClient.ts";
@@ -434,10 +437,32 @@ describe("Header no longer has a History button", () => {
 describe("Header row 1 — title ellipsis + the settings slot", () => {
   beforeEach(() => resetUi());
 
-  it("hovering/focusing the title reveals the full title in a rich tooltip", () => {
+  it("hovering/focusing an actually-truncated title reveals the full title in a rich tooltip", () => {
+    // jsdom lays nothing out (scrollWidth/clientWidth are always 0), so
+    // truncation has to be simulated — see `useIsTruncated`'s doc and this
+    // helper's. The stub has to stay live through the assertion too, not
+    // just the render call: a query-driven component like `Header` can
+    // still re-render (and thus re-run the ref callback) after `render()`
+    // itself returns, and reverting the stub in between would flip the ref
+    // callback's very next measurement back to "not truncated".
+    withTruncatedElements(() => {
+      renderWithData(<Header />);
+      const link = screen.getByRole("link", { name: /#7.*Add widgets/ });
+      expect(tooltipTextOf(link)).toBe("Add widgets");
+    });
+  });
+
+  // NIT fix: the shared `<Tooltip>` primitive has no overflow detection of
+  // its own, so without `useIsTruncated` gating it, a title that ISN'T
+  // actually clipped would still pop a tooltip that just repeats the
+  // visible text. Default (non-stubbed) jsdom geometry — scrollWidth ==
+  // clientWidth == 0 — is itself the "not truncated" case here.
+  it("renders no tooltip at all on a title that isn't actually truncated", () => {
     renderWithData(<Header />);
     const link = screen.getByRole("link", { name: /#7.*Add widgets/ });
-    expect(tooltipTextOf(link)).toBe("Add widgets");
+    fireEvent.focus(link);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    fireEvent.blur(link);
   });
 
   it("renders the settings cogwheel in the row-1 settings slot, beside the title", () => {
@@ -487,10 +512,52 @@ describe("Header's icon buttons — Inbox / Labels / Search / Refresh", () => {
       status: makeStatus({ changed: true, headMoved: true }),
       review: makeReview({ threads: [makeThread()] }),
     });
-    const inbox = screen.getByRole("button", { name: "Inbox" });
+    // The badge alone isn't enough — `aria-label` replaces the whole
+    // subtree for assistive tech, so the accessible NAME has to carry the
+    // count too (see the a11y regression tests below); this query matches
+    // on that same name, then still checks the sighted `.pill` badge.
+    const inbox = screen.getByRole("button", { name: /Inbox.*1/ });
     expect(inbox.querySelector(".pill")?.textContent).toBe("1");
     const refreshButton = screen.getByRole("button", { name: "Refresh" });
     expect(refreshButton.querySelector(".refresh-dot")).toBeTruthy();
+  });
+
+  // Confirmed a11y regression: an `aria-label="Inbox"` (a bare string)
+  // overrides the button's whole subtree for assistive tech, so a screen
+  // reader lost the unresolved count the old text button's accessible name
+  // ("Inbox 3", from its own text content) used to carry — the sighted
+  // `.pill` badge is not itself part of the accessible name. The fix folds
+  // the count INTO the label instead of leaving it to the pill alone.
+  it("folds the unresolved count into the Inbox button's accessible name, not just its pill", () => {
+    renderWithData(<Header />, {
+      review: makeReview({
+        threads: [
+          makeThread({ id: "PRRT_1" }),
+          makeThread({ id: "PRRT_2" }),
+          makeThread({ id: "PRRT_3" }),
+        ],
+      }),
+    });
+    const inbox = screen.getByRole("button", { name: /Inbox.*3/ });
+    expect(inbox.getAttribute("aria-label")).toBe("Inbox, 3 unresolved");
+    expect(inbox.querySelector(".pill")?.textContent).toBe("3");
+  });
+
+  it("folds the label count into the Labels button's accessible name, not just its pill", () => {
+    renderWithData(<Header />, {
+      labels: makeLabels([makeLabel({ name: "bug" }), makeLabel({ name: "feature" })]),
+    });
+    const labelsButton = screen.getByRole("button", { name: /Labels.*2/ });
+    expect(labelsButton.getAttribute("aria-label")).toBe("Labels, 2");
+    expect(labelsButton.querySelector(".pill")?.textContent).toBe("2");
+  });
+
+  it("keeps the bare 'Inbox'/'Labels' accessible name when there's nothing to count", () => {
+    renderWithData(<Header />);
+    expect(screen.getByRole("button", { name: "Inbox" }).getAttribute("aria-label")).toBe("Inbox");
+    expect(screen.getByRole("button", { name: "Labels" }).getAttribute("aria-label")).toBe(
+      "Labels",
+    );
   });
 
   // The cogwheel replaces the old inline ThemeToggle in this exact header
