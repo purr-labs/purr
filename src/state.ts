@@ -6,13 +6,30 @@
 // unreviewed, while a file no later commit touches keeps the blob you approved.
 
 import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { Side } from "@purr/api-types";
 
 export const ABSENT_BLOB = "absent";
 
 /** Which blobs of a given path have been approved, keyed by path. */
 export type ApprovedMap = Record<string, string[]>;
+
+/**
+ * A purr-local named label on one diff line, blob+line-keyed exactly like
+ * reviewed state: a label anchors to a specific blob's line, so it survives
+ * a rebase that leaves the file untouched and silently stops resolving once
+ * a later commit rewrites that blob (see `review.resolveLabels`).
+ */
+export interface Label {
+  id: string;
+  blobSha: string;
+  line: number;
+  side: Side;
+  name: string;
+  note?: string;
+}
 
 /**
  * Per-PR persisted review progress. Reviewed state is the ONLY review data
@@ -21,6 +38,8 @@ export type ApprovedMap = Record<string, string[]>;
 export interface ReviewState {
   approved: ApprovedMap;
   collapsed: string[];
+  /** Purr-local named labels on diff lines (feature 7 of the v2 design). */
+  labels: Label[];
   /** The local clone this PR was last reviewed from, so reopening can reuse it. */
   repoPath?: string;
 }
@@ -47,13 +66,14 @@ export const stateDir = (): string =>
 const fileFor = (repo: string, pr: number): string =>
   join(stateDir(), `${repo.toLowerCase().replace("/", "__")}__${pr}.json`);
 
-const EMPTY: ReviewState = { approved: {}, collapsed: [] };
+const EMPTY: ReviewState = { approved: {}, collapsed: [], labels: [] };
 
 export const load = (repo: string, pr: number): ReviewState => {
   const path = fileFor(repo, pr);
-  if (!existsSync(path)) return { ...EMPTY, approved: {}, collapsed: [] };
+  if (!existsSync(path)) return { ...EMPTY, approved: {}, collapsed: [], labels: [] };
   // Unknown keys (e.g. a pre-native-reviews `drafts` array) ride along in the
-  // loaded object so `legacyLocalDrafts` can migrate them.
+  // loaded object so `legacyLocalDrafts` can migrate them. Files written by a
+  // pre-labels purr have no `labels` key, so EMPTY's `[]` fills in for them.
   return { ...EMPTY, ...JSON.parse(readFileSync(path, "utf8")) };
 };
 
@@ -107,6 +127,61 @@ export const toggle = (state: ReviewState, path: string, blob: string): boolean 
   if (approved) unapprove(state, path, blob);
   else approve(state, path, blob);
   return !approved;
+};
+
+/* ------------------------------------------------------------------ labels
+ *
+ * Labels are stored pre-validated: the server's route parsers (see
+ * `asLabelCreateBody` / `asLabelPatchBody` in src/server.ts) reject malformed
+ * input before it ever reaches this model, matching how `approve`/`unapprove`
+ * above take a caller-validated blob rather than re-checking it.
+ */
+
+export interface AddLabelInput {
+  blobSha: string;
+  line: number;
+  side: Side;
+  name: string;
+  note?: string;
+}
+
+/** Adds a label with a freshly generated id and returns it. */
+export const addLabel = (state: ReviewState, input: AddLabelInput): Label => {
+  const label: Label = {
+    id: randomUUID(),
+    blobSha: input.blobSha,
+    line: input.line,
+    side: input.side,
+    name: input.name,
+    ...(input.note ? { note: input.note } : {}),
+  };
+  state.labels.push(label);
+  return label;
+};
+
+export interface LabelPatch {
+  name?: string;
+  note?: string;
+}
+
+/** Renames and/or updates a label's note. Returns null if `id` is unknown. */
+export const updateLabel = (state: ReviewState, id: string, patch: LabelPatch): Label | null => {
+  const label = state.labels.find((entry) => entry.id === id);
+  if (!label) return null;
+  if (patch.name !== undefined) label.name = patch.name;
+  if (patch.note !== undefined) {
+    if (patch.note) label.note = patch.note;
+    else delete label.note;
+  }
+  return label;
+};
+
+/** Removes a label by id. Returns whether one was found and removed. */
+export const removeLabel = (state: ReviewState, id: string): boolean => {
+  const index = state.labels.findIndex((entry) => entry.id === id);
+  if (index === -1) return false;
+  state.labels.splice(index, 1);
+  return true;
 };
 
 /* -------------------------------------------------- legacy draft migration

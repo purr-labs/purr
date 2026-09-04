@@ -62,7 +62,7 @@ const fakeSession = (root: string, base: string, head: string): Session => ({
   pr: { id: "PR_kwDO_fake", number: 1 } as Session["pr"],
   head,
   base,
-  state: { approved: {}, collapsed: [] },
+  state: { approved: {}, collapsed: [], labels: [] },
   dir: root,
 });
 

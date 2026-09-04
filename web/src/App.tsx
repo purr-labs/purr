@@ -19,6 +19,7 @@ import { ReviewBar } from "./components/ReviewBar.tsx";
 import { Header } from "./components/Header.tsx";
 import { Help } from "./components/Help.tsx";
 import { Landing } from "./components/Landing.tsx";
+import { LabelsPanel } from "./components/LabelsPanel.tsx";
 import { PrDock } from "./components/PrDock.tsx";
 import { PrSelector } from "./components/PrSelector.tsx";
 import { PrTabs } from "./components/PrTabs.tsx";
@@ -29,6 +30,7 @@ import { useBoot as useBootQuery, useReview, useSession } from "./queries.ts";
 import {
   closeTab,
   isSide,
+  openLabelForm,
   prTabKey,
   setActivePanelPath,
   showLanding,
@@ -187,6 +189,8 @@ const useKeyboard = (): void => {
           drawerOpen: false,
           selectorOpen: false,
           lineSelection: null,
+          labelForm: null,
+          labelsPanelOpen: false,
         });
         if (typing) target?.blur();
         return;
@@ -223,6 +227,16 @@ const useKeyboard = (): void => {
           const [side, line] = focusLine.split(":");
           if (!side || !isSide(side) || !line) return;
           openComposer(side, Number(line));
+        },
+        l: () => {
+          const { focusLine } = useUi.getState();
+          if (!focusLine) {
+            toast("Click a line first");
+            return;
+          }
+          const [side, line] = focusLine.split(":");
+          if (!side || !isSide(side) || !line) return;
+          openLabelForm(side, Number(line));
         },
       };
       const action = actions[event.key];
@@ -273,6 +287,7 @@ export const App = (): ReactNode => {
       <ReviewBar />
       <Toast />
       <Help />
+      <LabelsPanel />
       {selectorOpen && <PrSelector variant="dialog" />}
     </>
   );

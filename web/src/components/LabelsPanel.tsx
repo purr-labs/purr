@@ -1,0 +1,106 @@
+import { useRef, useState, type ReactNode } from "react";
+import type { LabelPayload } from "@purr/api-types";
+
+import { deleteLabel, jumpToLabel, renameLabel } from "../actions.ts";
+import { useLabels } from "../queries.ts";
+import { useUi } from "../store.ts";
+
+/** One label's editable name/note, toggled by an Edit button. */
+const LabelEditor = ({ label, onDone }: { label: LabelPayload; onDone: () => void }): ReactNode => {
+  const name = useRef<HTMLInputElement>(null);
+  const note = useRef<HTMLInputElement>(null);
+  const save = (): void => {
+    const nextName = name.current?.value.trim() ?? "";
+    const nextNote = note.current?.value.trim() ?? "";
+    onDone();
+    if (!nextName) return;
+    const patch: { name?: string; note?: string } = {};
+    if (nextName !== label.name) patch.name = nextName;
+    if (nextNote !== (label.note ?? "")) patch.note = nextNote;
+    if (Object.keys(patch).length > 0) void renameLabel(label.id, patch);
+  };
+  return (
+    <div className="label-row-edit">
+      <input ref={name} defaultValue={label.name} maxLength={50} placeholder="Name" autoFocus />
+      <input ref={note} defaultValue={label.note ?? ""} placeholder="Note (optional)" />
+      <div className="row">
+        <button className="btn" onClick={onDone}>
+          Cancel
+        </button>
+        <button className="btn btn-primary" onClick={save}>
+          Save
+        </button>
+      </div>
+    </div>
+  );
+};
+
+const LabelRow = ({ label }: { label: LabelPayload }): ReactNode => {
+  const [editing, setEditing] = useState(false);
+  const stale = label.resolved === null;
+  if (editing) return <LabelEditor label={label} onDone={() => setEditing(false)} />;
+  return (
+    <div className={`label-row ${stale ? "stale" : ""}`}>
+      <div className="label-row-main">
+        <button
+          className="label-jump"
+          disabled={stale}
+          title={stale ? "This label's line no longer exists in any known commit" : "Jump to line"}
+          onClick={() => jumpToLabel(label)}
+        >
+          🏷 {label.name}
+        </button>
+        {stale && <span className="chip outdated-chip">stale</span>}
+      </div>
+      {label.note && <div className="label-row-note">{label.note}</div>}
+      <div className="label-row-location">
+        {label.resolved ? `${label.resolved.path}:${label.line}` : `line ${label.line}`}{" "}
+        <span className="chip">{label.side.toLowerCase()}</span>
+      </div>
+      <div className="row">
+        <button className="btn btn-ghost" onClick={() => setEditing(true)}>
+          Edit
+        </button>
+        <button className="btn btn-ghost" onClick={() => void deleteLabel(label.id)}>
+          Delete
+        </button>
+      </div>
+    </div>
+  );
+};
+
+/**
+ * Every purr-local label in the PR — reachable from the header from any
+ * scope or open file. Clicking a resolved label switches scope (if needed),
+ * opens its file, and flashes its line; a stale label (no known blob match)
+ * shows a "stale" badge with the jump disabled.
+ */
+export const LabelsPanel = (): ReactNode => {
+  const open = useUi((state) => state.labelsPanelOpen);
+  const { data, isPending, isError } = useLabels();
+  if (!open) return null;
+  const labels = data?.labels ?? [];
+  return (
+    <div className="labels-panel">
+      <header>
+        <h3>Labels</h3>
+        <button
+          className="btn btn-ghost"
+          onClick={() => useUi.setState({ labelsPanelOpen: false })}
+        >
+          ×
+        </button>
+      </header>
+      {isPending && <div className="empty">Loading…</div>}
+      {isError && <div className="empty">Could not load labels</div>}
+      {!isPending && !isError && labels.length === 0 && (
+        <div className="empty">No labels yet — label a line from the diff gutter.</div>
+      )}
+      <div className="label-list">
+        {labels.map((label) => (
+          <LabelRow key={label.id} label={label} />
+        ))}
+      </div>
+    </div>
+  );
+};

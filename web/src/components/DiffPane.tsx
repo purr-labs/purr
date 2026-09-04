@@ -3,6 +3,7 @@ import type {
   ConversationCommentPayload,
   DiffFile,
   DiffLine,
+  LabelPayload,
   ReactionGroup,
   ReviewCommentPayload,
   ReviewThreadPayload,
@@ -12,7 +13,10 @@ import type {
 import {
   addComment,
   addConversationComment,
+  createLabel,
   deleteComment,
+  deleteLabel,
+  renameLabel,
   replyToThread,
   setThreadResolved,
   toggleReaction,
@@ -21,16 +25,22 @@ import {
 import { highlight, languageFor } from "../highlight.ts";
 import { markdown } from "../markdown.ts";
 import { splitPairs } from "../lib/diff.ts";
+import { filesInScope } from "../lib/files.ts";
 import { inSelection, selectionAnchor } from "../lib/lineSelection.ts";
 import { REACTION_CONTENTS, REACTION_EMOJI } from "../lib/reactions.ts";
 import { groupThreads, threadsAt } from "../lib/threads.ts";
-import { useDiff, useReview, useSession } from "../queries.ts";
+import { useDiff, useLabels, useReview, useSession } from "../queries.ts";
 import {
   beginLineSelection,
+  closeLabelForm,
   dragLineSelection,
+  focusOn,
+  openLabelForm,
   prTabKey,
+  toast,
   useUi,
   type ComposerTarget,
+  type LabelFormTarget,
 } from "../store.ts";
 
 const LONG_COMMENT = 600;
@@ -348,9 +358,6 @@ const useThreadGroups = (path: string): Map<string, ReviewThreadPayload[]> => {
   return useMemo(() => groupThreads(threads ?? [], path), [threads, path]);
 };
 
-const focusOn = (side: Side, line: number): void =>
-  useUi.setState({ focusLine: `${side}:${line}` });
-
 /**
  * Opens the composer at a line of the ACTIVE file. A gutter range selection
  * covering that side+line — in the SAME file — turns it into a multi-line
@@ -369,6 +376,7 @@ export const openComposer = (side: Side, line: number): void => {
 const CommentButton = ({ side, line }: { side: Side; line: number }): ReactNode => (
   <button
     className="comment-button"
+    title="Comment on this line (c)"
     onClick={(event) => {
       event.stopPropagation();
       openComposer(side, line);
@@ -377,6 +385,197 @@ const CommentButton = ({ side, line }: { side: Side; line: number }): ReactNode 
     +
   </button>
 );
+
+const LabelAddButton = ({ side, line }: { side: Side; line: number }): ReactNode => (
+  <button
+    className="comment-button label-add-button"
+    title="Label this line (l)"
+    onClick={(event) => {
+      event.stopPropagation();
+      openLabelForm(side, line);
+    }}
+  >
+    L
+  </button>
+);
+
+/* ---------------------------------------------------------------- labels */
+
+/**
+ * The PR's labels that apply to `path` as CURRENTLY rendered, grouped by
+ * `side:line`. Matched by blob, not by `resolved.scope`: a label's identity
+ * is its blob, and the same blob can legitimately be on screen under more
+ * than one scope (e.g. a file untouched between the commit it was labeled at
+ * and head) — `resolved` only picks ONE canonical scope (preferring head),
+ * so keying chip visibility off it would make the label vanish from every
+ * other scope showing that same blob.
+ */
+const useLabelGroups = (path: string): Map<string, LabelPayload[]> => {
+  const labels = useLabels().data?.labels;
+  const session = useSession().data;
+  const scope = useUi((state) => state.scope);
+  const blob = useMemo(() => {
+    if (!session) return null;
+    return filesInScope(session, scope).find((file) => file.path === path)?.blob ?? null;
+  }, [session, scope, path]);
+  return useMemo(() => {
+    const groups = new Map<string, LabelPayload[]>();
+    if (!blob) return groups;
+    for (const label of labels ?? []) {
+      if (label.blobSha !== blob) continue;
+      const key = `${label.side}:${label.line}`;
+      const group = groups.get(key) ?? [];
+      group.push(label);
+      groups.set(key, group);
+    }
+    return groups;
+  }, [labels, blob]);
+};
+
+const labelsAt = (groups: Map<string, LabelPayload[]>, side: Side, line: number): LabelPayload[] =>
+  groups.get(`${side}:${line}`) ?? [];
+
+/** One label chip: click opens a small popover to rename, add/edit a note, or delete it. */
+const LabelChip = ({ label }: { label: LabelPayload }): ReactNode => {
+  const [open, setOpen] = useState(false);
+  const wrap = useRef<HTMLSpanElement>(null);
+  const name = useRef<HTMLInputElement>(null);
+  const note = useRef<HTMLInputElement>(null);
+  // The global Escape handler (App.tsx) only touches store state — it can't
+  // reach this popover's local `open` state — and a click anywhere outside
+  // it should dismiss it too, same as the reaction picker's picker-toggle
+  // button but with the "outside" case added.
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    const onPointerDown = (event: PointerEvent): void => {
+      if (wrap.current && event.target instanceof Node && !wrap.current.contains(event.target)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [open]);
+  const save = (): void => {
+    const nextName = name.current?.value.trim() ?? "";
+    const nextNote = note.current?.value.trim() ?? "";
+    setOpen(false);
+    if (!nextName) return;
+    const patch: { name?: string; note?: string } = {};
+    if (nextName !== label.name) patch.name = nextName;
+    if (nextNote !== (label.note ?? "")) patch.note = nextNote;
+    if (Object.keys(patch).length > 0) void renameLabel(label.id, patch);
+  };
+  return (
+    <span className="label-chip-wrap" ref={wrap}>
+      <button
+        className="chip label-chip"
+        title={label.note ? `${label.name} — ${label.note}` : label.name}
+        onClick={(event) => {
+          event.stopPropagation();
+          setOpen((value) => !value);
+        }}
+      >
+        🏷 {label.name}
+      </button>
+      {open && (
+        <span className="label-popover" onClick={(event) => event.stopPropagation()}>
+          <input ref={name} defaultValue={label.name} maxLength={50} placeholder="Name" />
+          <input ref={note} defaultValue={label.note ?? ""} placeholder="Note (optional)" />
+          <span className="row">
+            <button className="btn" onClick={() => setOpen(false)}>
+              Cancel
+            </button>
+            <button
+              className="btn btn-ghost"
+              onClick={() => {
+                setOpen(false);
+                void deleteLabel(label.id);
+              }}
+            >
+              Delete
+            </button>
+            <button className="btn btn-primary" onClick={save}>
+              Save
+            </button>
+          </span>
+        </span>
+      )}
+    </span>
+  );
+};
+
+const LabelChips = ({ labels }: { labels: LabelPayload[] }): ReactNode =>
+  labels.length === 0 ? null : (
+    <span className="label-chips">
+      {labels.map((label) => (
+        <LabelChip key={label.id} label={label} />
+      ))}
+    </span>
+  );
+
+/** The inline "new label" form, opened from the gutter's label button or the `l` shortcut. */
+const LabelFormRow = ({
+  target,
+  columns,
+}: {
+  target: LabelFormTarget;
+  columns: number;
+}): ReactNode => {
+  const name = useRef<HTMLInputElement>(null);
+  const note = useRef<HTMLInputElement>(null);
+  const save = (): void => {
+    const text = name.current?.value.trim() ?? "";
+    if (!text) {
+      closeLabelForm();
+      return;
+    }
+    void createLabel(target.side, target.line, text, note.current?.value.trim() || undefined);
+  };
+  return (
+    <tr className="comment-row composer">
+      <td colSpan={columns}>
+        <div className="comment-card draft label-form">
+          <header>
+            <span>New label on line {target.line}</span>
+          </header>
+          <input
+            placeholder="Name (required)"
+            autoFocus
+            ref={name}
+            maxLength={50}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") save();
+              if (event.key === "Escape") closeLabelForm();
+            }}
+          />
+          <input
+            placeholder="Note (optional)"
+            ref={note}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") save();
+              if (event.key === "Escape") closeLabelForm();
+            }}
+          />
+          <div className="row">
+            <button className="btn" onClick={closeLabelForm}>
+              Cancel
+            </button>
+            <button className="btn btn-primary" onClick={save}>
+              Add label
+            </button>
+          </div>
+        </div>
+      </td>
+    </tr>
+  );
+};
 
 /**
  * A gutter line-number cell. Mousedown starts a range selection (shift
@@ -403,6 +602,10 @@ const GutterCell = ({
   return (
     <td
       className={`num ${selected ? "range-selected" : ""}`}
+      // A Labels-panel jump scrolls to whichever gutter cell carries the
+      // target's side+line — both unified's two per-row cells and split's
+      // one-per-side cell expose the same key, so one selector covers both.
+      data-line-key={`${side}:${line}`}
       onMouseDown={(event) => {
         event.preventDefault(); // no text selection while dragging the gutter
         beginLineSelection(path, side, line, event.shiftKey);
@@ -442,9 +645,12 @@ const UnifiedRows = ({
   // Line focus and the composer belong to the ACTIVE panel; an inactive
   // panel showing the same file must not mirror them.
   const focusLine = useUi((state) => (active ? state.focusLine : null));
+  const flashLine = useUi((state) => (active ? state.flashLine : null));
   const composer = useUi((state) => (active ? state.composer : null));
+  const labelForm = useUi((state) => (active ? state.labelForm : null));
   const path = file.displayPath ?? "";
   const groups = useThreadGroups(path);
+  const labelGroups = useLabelGroups(path);
   return file.hunks.map((hunk, hunkIndex) => (
     <Fragment key={hunkIndex}>
       <HunkHead hunk={hunk} columns={3} />
@@ -454,29 +660,41 @@ const UnifiedRows = ({
         const marker = line.type === "add" ? "+" : line.type === "del" ? "−" : " ";
         const focused = number !== null && focusLine === `${side}:${number}`;
         // A unified context row stands for BOTH sides of the line: existing
-        // LEFT-side threads must render here (they have no other home in
-        // unified view), and the composer matches whichever side it targets.
-        // NEW comments from a context row are normalized to RIGHT — both
-        // gutter cells anchor RIGHT:newNumber (GitHub's unified behavior).
+        // LEFT-side threads (and labels) must render here — they have no
+        // other home in unified view — and the composer matches whichever
+        // side it targets. NEW comments from a context row are normalized to
+        // RIGHT — both gutter cells anchor RIGHT:newNumber (GitHub's unified
+        // behavior) — but a LEFT-side label already resolved to this row's
+        // old number still needs its OWN scroll/flash anchor, since nothing
+        // else on the row carries a LEFT key.
+        const leftAnchor = line.oldNumber !== null && line.type !== "add" ? line.oldNumber : null;
+        const rightAnchor = line.newNumber;
+        const leftKey = leftAnchor === null ? null : `LEFT:${leftAnchor}`;
+        const rightKey = rightAnchor === null ? null : `RIGHT:${rightAnchor}`;
+        const flashed = flashLine !== null && (flashLine === leftKey || flashLine === rightKey);
         const composerOpen =
           composer !== null &&
-          ((line.newNumber !== null &&
-            composer.side === "RIGHT" &&
-            composer.line === line.newNumber) ||
-            (line.oldNumber !== null &&
-              line.type !== "add" &&
-              composer.side === "LEFT" &&
-              composer.line === line.oldNumber));
+          ((rightAnchor !== null && composer.side === "RIGHT" && composer.line === rightAnchor) ||
+            (leftAnchor !== null && composer.side === "LEFT" && composer.line === leftAnchor));
+        const labelFormOpen =
+          labelForm !== null &&
+          number !== null &&
+          labelForm.side === side &&
+          labelForm.line === number;
         const threads = [
-          ...(line.oldNumber === null || line.type === "add"
-            ? []
-            : threadsAt(groups, "LEFT", line.oldNumber)),
-          ...(line.newNumber === null ? [] : threadsAt(groups, "RIGHT", line.newNumber)),
+          ...(leftAnchor === null ? [] : threadsAt(groups, "LEFT", leftAnchor)),
+          ...(rightAnchor === null ? [] : threadsAt(groups, "RIGHT", rightAnchor)),
+        ];
+        const lineLabels = [
+          ...(leftAnchor === null ? [] : labelsAt(labelGroups, "LEFT", leftAnchor)),
+          ...(rightAnchor === null ? [] : labelsAt(labelGroups, "RIGHT", rightAnchor)),
         ];
         return (
           <Fragment key={lineIndex}>
             <tr
-              className={`${line.type} ${focused ? "focus" : ""}`}
+              className={`${line.type} ${focused ? "focus" : ""} ${flashed ? "label-flash" : ""}`}
+              data-left-key={leftKey ?? undefined}
+              data-right-key={rightKey ?? undefined}
               onClick={() => {
                 if (number !== null) focusOn(side, number);
               }}
@@ -489,12 +707,21 @@ const UnifiedRows = ({
               />
               <GutterCell path={path} side="RIGHT" line={line.newNumber} />
               <td className="code">
-                {number !== null && <CommentButton side={side} line={number} />}
+                {number !== null && (
+                  <span className="line-actions">
+                    <CommentButton side={side} line={number} />
+                    <LabelAddButton side={side} line={number} />
+                  </span>
+                )}
                 <span className="marker">{marker}</span>
                 <span dangerouslySetInnerHTML={{ __html: highlight(line.text, language) }} />
+                <LabelChips labels={lineLabels} />
               </td>
             </tr>
             {composerOpen && <ComposerRow target={composer} columns={3} />}
+            {labelFormOpen && number !== null && (
+              <LabelFormRow target={{ side, line: number }} columns={3} />
+            )}
             <ThreadsRow threads={threads} columns={3} />
           </Fragment>
         );
@@ -508,11 +735,13 @@ const SplitCell = ({
   line,
   language,
   side,
+  labels,
 }: {
   path: string;
   line: DiffLine | null;
   language: string | null;
   side: Side;
+  labels: LabelPayload[];
 }): ReactNode => {
   if (!line) {
     return (
@@ -527,8 +756,14 @@ const SplitCell = ({
     <>
       <GutterCell path={path} side={side} line={number} />
       <td className="code">
-        {number !== null && <CommentButton side={side} line={number} />}
+        {number !== null && (
+          <span className="line-actions">
+            <CommentButton side={side} line={number} />
+            <LabelAddButton side={side} line={number} />
+          </span>
+        )}
         <span dangerouslySetInnerHTML={{ __html: highlight(line.text, language) }} />
+        <LabelChips labels={labels} />
       </td>
     </>
   );
@@ -548,6 +783,20 @@ const composerInPair = (
   return anchored ? composer : null;
 };
 
+/** Which side+line the open "new label" form anchors to within a split pair, if either. */
+const labelFormInPair = (
+  labelForm: LabelFormTarget | null,
+  left: DiffLine | null,
+  right: DiffLine | null,
+): LabelFormTarget | null => {
+  if (!labelForm) return null;
+  const anchored =
+    labelForm.side === "LEFT"
+      ? left?.oldNumber === labelForm.line
+      : right?.newNumber === labelForm.line;
+  return anchored ? labelForm : null;
+};
+
 const SplitRows = ({
   file,
   language,
@@ -558,9 +807,12 @@ const SplitRows = ({
   active: boolean;
 }): ReactNode => {
   const focusLine = useUi((state) => (active ? state.focusLine : null));
+  const flashLine = useUi((state) => (active ? state.flashLine : null));
   const composer = useUi((state) => (active ? state.composer : null));
+  const labelForm = useUi((state) => (active ? state.labelForm : null));
   const path = file.displayPath ?? "";
   const groups = useThreadGroups(path);
+  const labelGroups = useLabelGroups(path);
   return file.hunks.map((hunk, hunkIndex) => (
     <Fragment key={hunkIndex}>
       <HunkHead hunk={hunk} columns={4} />
@@ -576,7 +828,11 @@ const SplitRows = ({
         const anchor = right?.newNumber ?? null;
         const leftAnchor = left?.oldNumber ?? null;
         const focused = anchor !== null && focusLine === `RIGHT:${anchor}`;
+        const flashed =
+          (anchor !== null && flashLine === `RIGHT:${anchor}`) ||
+          (leftAnchor !== null && flashLine === `LEFT:${leftAnchor}`);
         const open = composerInPair(composer, left, right);
+        const labelFormTarget = labelFormInPair(labelForm, left, right);
         const threads = [
           ...(leftAnchor === null ? [] : threadsAt(groups, "LEFT", leftAnchor)),
           ...(anchor === null ? [] : threadsAt(groups, "RIGHT", anchor)),
@@ -584,15 +840,30 @@ const SplitRows = ({
         return (
           <Fragment key={pairIndex}>
             <tr
-              className={`${rowClass} ${focused ? "focus" : ""}`}
+              className={`${rowClass} ${focused ? "focus" : ""} ${flashed ? "label-flash" : ""}`}
+              data-left-key={leftAnchor === null ? undefined : `LEFT:${leftAnchor}`}
+              data-right-key={anchor === null ? undefined : `RIGHT:${anchor}`}
               onClick={() => {
                 if (anchor !== null) focusOn("RIGHT", anchor);
               }}
             >
-              <SplitCell path={path} line={left} language={language} side="LEFT" />
-              <SplitCell path={path} line={right} language={language} side="RIGHT" />
+              <SplitCell
+                path={path}
+                line={left}
+                language={language}
+                side="LEFT"
+                labels={leftAnchor === null ? [] : labelsAt(labelGroups, "LEFT", leftAnchor)}
+              />
+              <SplitCell
+                path={path}
+                line={right}
+                language={language}
+                side="RIGHT"
+                labels={anchor === null ? [] : labelsAt(labelGroups, "RIGHT", anchor)}
+              />
             </tr>
             {open && <ComposerRow target={open} columns={4} />}
+            {labelFormTarget && <LabelFormRow target={labelFormTarget} columns={4} />}
             <ThreadsRow threads={threads} columns={4} />
           </Fragment>
         );
@@ -709,6 +980,24 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     const saved = scrollMemory.get(memoryKey);
     if (saved && saved.path === path) container.current.scrollTop = saved.top;
   }, [file, path, memoryKey]);
+
+  // A Labels-panel jump (`jumpToLabel`) sets `flashLine` after switching to
+  // this line's file/scope; once that line's row has actually rendered,
+  // scroll it into view. Only the active panel reacts — an inactive split
+  // showing the same file must not steal the scroll.
+  const flashLine = useUi((state) => (active ? state.flashLine : null));
+  useEffect(() => {
+    if (!flashLine || !active || !file || !container.current) return;
+    // The gutter cell carries its own key; a unified context row's LEFT side
+    // has no gutter cell of its own (both gutter cells there anchor RIGHT —
+    // GitHub's unified normalization), so its row-level fallback attributes
+    // are checked too.
+    const target = container.current.querySelector(
+      `[data-line-key="${flashLine}"], [data-left-key="${flashLine}"], [data-right-key="${flashLine}"]`,
+    );
+    if (target) target.scrollIntoView({ block: "center" });
+    else toast("Label target not visible");
+  }, [flashLine, active, file]);
 
   const body = (): ReactNode => {
     if (session.isError) {

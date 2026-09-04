@@ -594,9 +594,19 @@ td.code .marker {
   user-select: none;
 }
 
-.comment-button {
+.line-actions {
   position: absolute;
-  transform: translate(-26px, -1px);
+  display: flex;
+  gap: 3px;
+  transform: translate(-46px, -1px);
+  opacity: 0;
+}
+
+tr:hover .line-actions {
+  opacity: 1;
+}
+
+.comment-button {
   width: 18px;
   height: 18px;
   border-radius: 4px;
@@ -606,11 +616,12 @@ td.code .marker {
   font-weight: 700;
   line-height: 1;
   cursor: pointer;
-  opacity: 0;
+  font-size: 11px;
+  padding: 0;
 }
 
-tr:hover .comment-button {
-  opacity: 1;
+.label-add-button {
+  background: var(--yellow);
 }
 
 .comment-row td {
@@ -965,6 +976,167 @@ td.num {
 .help dd {
   margin: 0;
   color: var(--text-muted);
+}
+
+/* -------------------------------------------------------------- labels */
+
+.label-chips {
+  display: inline-flex;
+  gap: 4px;
+  margin-left: 8px;
+  vertical-align: middle;
+}
+
+.label-chip-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.label-chip {
+  color: var(--yellow);
+  border-color: var(--yellow);
+  cursor: pointer;
+}
+
+.label-popover {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px;
+  min-width: 200px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.label-popover input {
+  font: inherit;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border-muted);
+  border-radius: 6px;
+  padding: 4px 6px;
+}
+
+.label-form input {
+  display: block;
+  width: 100%;
+  max-width: 320px;
+  font: inherit;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border-muted);
+  border-radius: 6px;
+  padding: 4px 6px;
+  margin: 4px 0;
+}
+
+@keyframes label-flash {
+  0%,
+  100% {
+    background: transparent;
+  }
+  30% {
+    background: color-mix(in srgb, var(--yellow) 35%, transparent);
+  }
+}
+
+tr.label-flash td {
+  animation: label-flash 1.5s ease-out;
+}
+
+.labels-panel {
+  position: fixed;
+  top: 60px;
+  right: 16px;
+  bottom: 16px;
+  width: 340px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  z-index: 40;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.35);
+  overflow-y: auto;
+}
+
+.labels-panel header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.labels-panel h3 {
+  margin: 0;
+}
+
+.label-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.label-row,
+.label-row-edit {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.label-row.stale {
+  opacity: 0.7;
+}
+
+.label-row-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.label-jump {
+  background: none;
+  border: none;
+  color: var(--text);
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0;
+  text-align: left;
+}
+
+.label-jump:disabled {
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
+.label-row-note {
+  color: var(--text-muted);
+  font-size: 12px;
+  margin-top: 2px;
+}
+
+.label-row-location {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 4px;
+}
+
+.label-row-edit input {
+  display: block;
+  width: 100%;
+  font: inherit;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border-muted);
+  border-radius: 6px;
+  padding: 4px 6px;
+  margin-bottom: 6px;
 }
 
 /* ------------------------------------------------- sessionless landing */

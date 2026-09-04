@@ -300,3 +300,33 @@ export interface OpenPrResult {
   ref: PrRefPayload;
   session: SessionPayload;
 }
+
+/**
+ * Where a label currently resolves: a scope (`"head"` or a commit oid, same
+ * vocabulary as the UI's scope selector) and the path that blob has there.
+ * `null` means the label's blob matches no file purr currently knows about —
+ * stale, with no jump target.
+ */
+export interface LabelResolution {
+  scope: string;
+  path: string;
+}
+
+/**
+ * One purr-local named label anchored to a diff line — blob+line-keyed like
+ * reviewed state, so it survives rebases that leave the blob untouched.
+ */
+export interface LabelPayload {
+  id: string;
+  blobSha: string;
+  line: number;
+  side: Side;
+  name: string;
+  note?: string;
+  resolved: LabelResolution | null;
+}
+
+/** The GET/POST/PATCH/DELETE .../labels response: every label, resolved fresh. */
+export interface LabelsPayload {
+  labels: LabelPayload[];
+}

@@ -1,0 +1,150 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
+
+import { sessionKey } from "../queries.ts";
+import { queryClient } from "../queryClient.ts";
+import {
+  makeFile,
+  makeLabel,
+  makeLabels,
+  makeSession,
+  renderWithData,
+  resetUi,
+} from "../test/fixtures.tsx";
+import { useUi } from "../store.ts";
+import { LabelsPanel } from "./LabelsPanel.tsx";
+
+describe("LabelsPanel", () => {
+  beforeEach(() => {
+    resetUi({ scope: "head", path: "src/widget.ts", booted: true, labelsPanelOpen: true });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  it("renders nothing when closed", () => {
+    resetUi({ labelsPanelOpen: false });
+    renderWithData(<LabelsPanel />, { labels: makeLabels([makeLabel()]) });
+    expect(screen.queryByText("Labels")).toBeNull();
+  });
+
+  it("lists every label with its resolved location", () => {
+    renderWithData(<LabelsPanel />, {
+      labels: makeLabels([
+        makeLabel({ name: "revisit", resolved: { scope: "head", path: "src/widget.ts" } }),
+      ]),
+    });
+    expect(screen.getByText(/revisit/)).toBeTruthy();
+    expect(screen.getByText(/src\/widget\.ts:3/)).toBeTruthy();
+  });
+
+  it("shows a stale badge and disables the jump for an unresolved label", () => {
+    renderWithData(<LabelsPanel />, { labels: makeLabels([makeLabel({ resolved: null })]) });
+    expect(screen.getByText("stale")).toBeTruthy();
+    const button = screen.getByRole("button", { name: /revisit/ });
+    expect(button.hasAttribute("disabled")).toBe(true);
+  });
+
+  it("clicking a resolved label switches scope, selects the file, and focuses+flashes the line", () => {
+    // The commit's blob for src/widget.ts genuinely differs from head's, so
+    // the label — keyed to the commit's blob — is NOT visible at head and a
+    // scope switch is the only way to reach it (unlike the "stays put"
+    // test below, where the same blob is visible in both scopes).
+    const session = makeSession({
+      headFiles: [makeFile("src/widget.ts", { blob: "head-blob" })],
+      commits: [
+        {
+          oid: "c1oid",
+          short: "c1oid00",
+          author: "octocat",
+          date: "2026-08-30",
+          subject: "add widget core",
+          files: [makeFile("src/widget.ts", { blob: "commit-blob" })],
+          reviewedCount: 0,
+        },
+      ],
+    });
+    // `jumpToLabel` (actions.ts) reads the session off the actions module's
+    // own query-client singleton for `expandAncestors`, independently of the
+    // per-test client `renderWithData` seeds for the render tree.
+    queryClient.setQueryData(sessionKey({ owner: "octo", repo: "purr", number: 7 }), session);
+    const label = makeLabel({
+      name: "old spot",
+      side: "LEFT",
+      line: 5,
+      blobSha: "commit-blob",
+      resolved: { scope: "c1oid", path: "src/widget.ts" },
+    });
+    renderWithData(<LabelsPanel />, { session, labels: makeLabels([label]) });
+    fireEvent.click(screen.getByRole("button", { name: /old spot/ }));
+
+    expect(useUi.getState().scope).toBe("c1oid");
+    expect(useUi.getState().path).toBe("src/widget.ts");
+    expect(useUi.getState().focusLine).toBe("LEFT:5");
+    expect(useUi.getState().flashLine).toBe("LEFT:5");
+    expect(useUi.getState().labelsPanelOpen).toBe(false);
+  });
+
+  it("clicking a label whose blob is ALSO visible in the current scope stays put rather than switching scope", () => {
+    // Same blob at both head and the commit — `resolved` (which prefers
+    // head) says "head", but the panel is opened while a commit scope is
+    // already active and showing that very blob; the jump must not yank the
+    // user to head when the line they're looking at already has it.
+    const session = makeSession({
+      headFiles: [makeFile("src/widget.ts", { blob: "shared-blob" })],
+      commits: [
+        {
+          oid: "c1oid",
+          short: "c1oid00",
+          author: "octocat",
+          date: "2026-08-30",
+          subject: "add widget core",
+          files: [makeFile("src/widget.ts", { blob: "shared-blob" })],
+          reviewedCount: 0,
+        },
+      ],
+    });
+    queryClient.setQueryData(sessionKey({ owner: "octo", repo: "purr", number: 7 }), session);
+    resetUi({ scope: "c1oid", path: "src/widget.ts", booted: true, labelsPanelOpen: true });
+    const label = makeLabel({
+      name: "shared spot",
+      side: "RIGHT",
+      line: 8,
+      blobSha: "shared-blob",
+      resolved: { scope: "head", path: "src/widget.ts" },
+    });
+    renderWithData(<LabelsPanel />, { session, labels: makeLabels([label]) });
+    fireEvent.click(screen.getByRole("button", { name: /shared spot/ }));
+
+    expect(useUi.getState().scope).toBe("c1oid");
+    expect(useUi.getState().path).toBe("src/widget.ts");
+    expect(useUi.getState().focusLine).toBe("RIGHT:8");
+  });
+
+  it("a stale label's jump button is disabled, so clicking it changes nothing", () => {
+    const label = makeLabel({ resolved: null });
+    renderWithData(<LabelsPanel />, { labels: makeLabels([label]) });
+    const button = screen.getByRole("button", { name: /revisit/ });
+    fireEvent.click(button);
+    // Disabled buttons don't fire onClick in the DOM; state is untouched.
+    expect(useUi.getState().labelsPanelOpen).toBe(true);
+  });
+
+  it("deleting a label from the panel calls through to the DELETE route", async () => {
+    const label = makeLabel();
+    const fetchSpy = vi.fn(() =>
+      Promise.resolve({ ok: true, json: () => Promise.resolve(makeLabels([])) }),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+    renderWithData(<LabelsPanel />, { labels: makeLabels([label]) });
+    fireEvent.click(screen.getByText("Delete"));
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining(`/labels/${label.id}`),
+        expect.objectContaining({ method: "DELETE" }),
+      ),
+    );
+  });
+});

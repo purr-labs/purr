@@ -24,6 +24,12 @@ export interface ComposerTarget {
   startLine?: number;
 }
 
+/** The line an inline "new label" form is open on — single-line, unlike comments. */
+export interface LabelFormTarget {
+  side: Side;
+  line: number;
+}
+
 /** The stable key one PR tab is stashed and deduplicated under. */
 export const prTabKey = ({ owner, repo, number }: PrRefPayload): string =>
   `${owner}/${repo}#${number}`;
@@ -49,6 +55,10 @@ export interface PrSnapshot {
   replyTo: string | null;
   /** An in-progress gutter line-range selection (multi-line comments). */
   lineSelection: LineSelection | null;
+  /** The line an open "new label" inline form belongs to, if any. */
+  labelForm: LabelFormTarget | null;
+  /** "SIDE:number" of a line to briefly highlight after a Labels-panel jump. */
+  flashLine: string | null;
   drawerOpen: boolean;
   /** True once the initial session load has picked a file. */
   booted: boolean;
@@ -70,6 +80,8 @@ export const freshSnapshot = (): PrSnapshot => ({
   composer: null,
   replyTo: null,
   lineSelection: null,
+  labelForm: null,
+  flashLine: null,
   drawerOpen: false,
   booted: false,
   collapsedDirs: new Set(),
@@ -86,6 +98,12 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   composer: state.composer,
   replyTo: state.replyTo,
   lineSelection: state.lineSelection,
+  labelForm: state.labelForm,
+  // Deliberately NOT `state.flashLine`: it's a one-shot animation cue, not
+  // durable UI state — stashing it live would replay the highlight when the
+  // tab is reactivated later, long after the jump that set it. Always
+  // stashed (and so always restored) as null.
+  flashLine: null,
   drawerOpen: state.drawerOpen,
   booted: state.booted,
   collapsedDirs: state.collapsedDirs,
@@ -105,6 +123,8 @@ export interface UiState extends PrSnapshot {
    * dialog; on the landing the inline selector consumes it as a focus request.
    */
   selectorOpen: boolean;
+  /** The Labels panel — global like the PR selector, not per-tab UI state. */
+  labelsPanelOpen: boolean;
   toast: string | null;
   /** Hides whitespace-only diff changes (server-side `git diff -w`); persisted, applies globally. */
   hideWhitespace: boolean;
@@ -148,6 +168,7 @@ export const useUi = create<UiState>(() => ({
   view: initialView(),
   helpOpen: false,
   selectorOpen: false,
+  labelsPanelOpen: false,
   toast: null,
   hideWhitespace: initialHideWhitespace(),
   treeView: initialTreeView(),
@@ -224,6 +245,7 @@ export const setActivePanelPath = (path: string | null): void => {
     focusLine: null,
     composer: null,
     lineSelection: null,
+    labelForm: null,
   }));
 };
 
@@ -236,6 +258,7 @@ export const openSplitPanel = (path: string | null): string => {
     focusLine: null,
     composer: null,
     lineSelection: null,
+    labelForm: null,
   });
   return panels.active;
 };
@@ -251,6 +274,7 @@ export const setActivePanel = (id: string): void => {
       focusLine: null,
       composer: null,
       lineSelection: null,
+      labelForm: null,
     };
   });
 };
@@ -265,6 +289,7 @@ export const closePanelById = (id: string): void => {
       focusLine: null,
       composer: null,
       lineSelection: null,
+      labelForm: null,
     };
   });
 };
@@ -312,6 +337,16 @@ export const dragLineSelection = (path: string, side: Side, line: number): void 
 export const clearLineSelection = (): void => {
   useUi.setState((state) => (state.lineSelection ? { lineSelection: null } : state));
 };
+
+/** Sets the focused gutter line, shared by click-to-focus and Labels-panel jumps. */
+export const focusOn = (side: Side, line: number): void =>
+  useUi.setState({ focusLine: `${side}:${line}` });
+
+/** Opens the inline "new label" form on one line, closing any other open form. */
+export const openLabelForm = (side: Side, line: number): void =>
+  useUi.setState({ labelForm: { side, line } });
+
+export const closeLabelForm = (): void => useUi.setState({ labelForm: null });
 
 /* ------------------------------------------------------------ globals */
 

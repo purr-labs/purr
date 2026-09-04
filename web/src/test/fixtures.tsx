@@ -3,6 +3,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, type RenderResult } from "@testing-library/react";
 import type {
   FileView,
+  LabelPayload,
+  LabelsPayload,
   PrRefPayload,
   ReviewCommentPayload,
   ReviewPayload,
@@ -11,7 +13,7 @@ import type {
 } from "@purr/api-types";
 
 import { initialLayout, setActivePath } from "../lib/panels.ts";
-import { reviewKey, sessionKey } from "../queries.ts";
+import { labelsKey, reviewKey, sessionKey } from "../queries.ts";
 import { useUi, type UiState } from "../store.ts";
 
 export const makeFile = (path: string, overrides: Partial<FileView> = {}): FileView => ({
@@ -96,6 +98,20 @@ export const makeReview = (overrides: Partial<ReviewPayload> = {}): ReviewPayloa
   ...overrides,
 });
 
+export const makeLabel = (overrides: Partial<LabelPayload> = {}): LabelPayload => ({
+  id: "label-1",
+  blobSha: "blob-src/widget.ts",
+  line: 3,
+  side: "RIGHT",
+  name: "revisit",
+  resolved: { scope: "head", path: "src/widget.ts" },
+  ...overrides,
+});
+
+export const emptyLabels: LabelsPayload = { labels: [] };
+
+export const makeLabels = (labels: LabelPayload[]): LabelsPayload => ({ labels });
+
 /** The ref matching `makeSession()`'s repo and PR number. */
 export const fixtureRef: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
 
@@ -114,9 +130,12 @@ const initialUi = (): Partial<UiState> => ({
   composer: null,
   replyTo: null,
   lineSelection: null,
+  labelForm: null,
+  flashLine: null,
   drawerOpen: false,
   helpOpen: false,
   selectorOpen: false,
+  labelsPanelOpen: false,
   toast: null,
   booted: true,
   hideWhitespace: false,
@@ -144,13 +163,15 @@ export const renderWithData = (
   {
     session = makeSession(),
     review = emptyReview,
-  }: { session?: SessionPayload; review?: ReviewPayload } = {},
+    labels,
+  }: { session?: SessionPayload; review?: ReviewPayload; labels?: LabelsPayload } = {},
 ): RenderResult => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
   client.setQueryData(sessionKey(fixtureRef), session);
   client.setQueryData(reviewKey(fixtureRef), review);
+  if (labels) client.setQueryData(labelsKey(fixtureRef), labels);
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );

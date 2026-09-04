@@ -11,6 +11,7 @@ import type {
   DiffResponse,
   FileReviewResult,
   FileView,
+  LabelPayload,
   ReviewSummary,
   SyncViewedResult,
 } from "@purr/api-types";
@@ -115,6 +116,39 @@ export const headView = ({ base, head, state, dir }: Session): FileView[] => {
   return changed.map((file) => {
     const blob = blobs[file.path] ?? store.ABSENT_BLOB;
     return { ...file, blob, reviewed: store.isApproved(state, file.path, blob) };
+  });
+};
+
+/**
+ * Resolves every label of `session` against where it currently lives: the
+ * head diff first (the common case — most labels point at the file's
+ * current blob), then each known commit's blobs (a label whose blob a later
+ * commit rewrote no longer applies at head, but may still match the commit
+ * where it was set), so a jump can still land there. A blob matching
+ * nothing known is stale — `resolved` is null, and the caller (the Labels
+ * panel) disables the jump rather than erroring.
+ *
+ * Known limitation — LEFT-side labels are weakly anchored: a label's
+ * `blobSha` is always the file's own (post-image) blob at the scope it was
+ * created in, never the separate pre-image content a LEFT/deletion line
+ * actually shows. So a LEFT label's identity is really "this file's blob,
+ * at whichever scope was open, happened to have a deletion on this line
+ * number" — it is not keyed to the deleted content itself. Two different
+ * deleted lines at the same line number across different blobs are
+ * indistinguishable by this scheme beyond what the blob match already
+ * gives RIGHT-side labels for free. This mirrors reviewed-state's existing
+ * blob-keyed model and is an accepted trade-off, not a bug to fix here.
+ */
+export const resolveLabels = (session: Session, commits: CommitView[]): LabelPayload[] => {
+  const head = headView(session);
+  return session.state.labels.map((label) => {
+    const atHead = head.find((file) => file.blob === label.blobSha);
+    if (atHead) return { ...label, resolved: { scope: "head", path: atHead.path } };
+    for (const commit of commits) {
+      const file = commit.files.find((entry) => entry.blob === label.blobSha);
+      if (file) return { ...label, resolved: { scope: commit.oid, path: file.path } };
+    }
+    return { ...label, resolved: null };
   });
 };
 

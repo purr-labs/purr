@@ -5,6 +5,8 @@
 
 import type {
   FileView,
+  LabelPayload,
+  LabelsPayload,
   OpenPrResult,
   PrRefPayload,
   ReactionContent,
@@ -23,9 +25,11 @@ import { nextContext } from "./lib/diff.ts";
 import { filesInScope, visibleFiles } from "./lib/files.ts";
 import { toggleReactionInPayload, viewerHasReaction } from "./lib/reactions.ts";
 import { ancestorDirKeys, buildTree, visibleFilesInTree } from "./lib/tree.ts";
-import { fetchReview, prPath, reviewKey, sessionKey } from "./queries.ts";
+import { fetchReview, labelsKey, prPath, reviewKey, sessionKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import {
+  closeLabelForm,
+  focusOn,
   openSplitPanel,
   openTab,
   prTabKey,
@@ -83,6 +87,10 @@ const setReviewFor = (ref: PrRefPayload, review: ReviewPayload): void => {
 
 const getReviewFor = (ref: PrRefPayload): ReviewPayload | undefined =>
   queryClient.getQueryData(reviewKey(ref));
+
+const setLabelsFor = (ref: PrRefPayload, labels: LabelsPayload): void => {
+  queryClient.setQueryData(labelsKey(ref), labels);
+};
 
 const scopeFiles = (): FileView[] => {
   const session = getSession();
@@ -397,6 +405,110 @@ export const addConversationComment = async (body: string): Promise<void> => {
   } catch (error) {
     toast(`Comment failed: ${message(error)}`);
   }
+};
+
+/* --------------------------------------------------------------- labels */
+
+/**
+ * Creates a label on `side`/`line` of the ACTIVE panel's file, keyed by that
+ * file's blob in the CURRENT scope — the same blob-at-scope lookup
+ * `setReviewed` uses, so a label set while reviewing a single commit keys to
+ * that commit's blob, not head's.
+ */
+export const createLabel = async (
+  side: Side,
+  line: number,
+  name: string,
+  note?: string,
+): Promise<void> => {
+  const pr = activePr();
+  const { path } = useUi.getState();
+  const file = fileEntry(path);
+  if (!file) {
+    toast("Select a file first");
+    return;
+  }
+  try {
+    const labels = await post<LabelsPayload>(prUrl(pr, "/labels"), {
+      blobSha: file.blob,
+      line,
+      side,
+      name,
+      ...(note ? { note } : {}),
+    });
+    setLabelsFor(pr, labels);
+    if (isActive(pr)) closeLabelForm();
+  } catch (error) {
+    toast(`Label failed: ${message(error)}`);
+  }
+};
+
+export const renameLabel = async (
+  id: string,
+  patch: { name?: string; note?: string },
+): Promise<void> => {
+  const pr = activePr();
+  try {
+    setLabelsFor(
+      pr,
+      await send<LabelsPayload>("PATCH", prUrl(pr, `/labels/${encodeURIComponent(id)}`), patch),
+    );
+  } catch (error) {
+    toast(`Rename failed: ${message(error)}`);
+  }
+};
+
+export const deleteLabel = async (id: string): Promise<void> => {
+  const pr = activePr();
+  try {
+    setLabelsFor(
+      pr,
+      await send<LabelsPayload>("DELETE", prUrl(pr, `/labels/${encodeURIComponent(id)}`)),
+    );
+    toast("Label deleted");
+  } catch (error) {
+    toast(`Delete failed: ${message(error)}`);
+  }
+};
+
+/** How long a Labels-panel jump's target-line highlight stays visible. */
+const LABEL_FLASH_MS = 1500;
+
+/**
+ * Jumps to a label from anywhere: prefers staying in the CURRENTLY open
+ * scope when that scope already shows the label's blob (no pointless scope
+ * switch — and this is what keeps a jump consistent with which scope the
+ * chip itself rendered in, per `useLabelGroups`' blob matching), falling
+ * back to `resolved`'s scope only when the current one doesn't have it.
+ * Opens (and tree-expands) the file, focuses the line, and briefly flashes
+ * it. A stale label (no known blob match anywhere) toasts instead of
+ * jumping — there is nowhere to go.
+ */
+export const jumpToLabel = (label: LabelPayload): void => {
+  if (!label.resolved) {
+    toast("This label's line no longer exists in any known commit — it may still be stale");
+    return;
+  }
+  const session = getSession();
+  const currentScope = useUi.getState().scope;
+  const inCurrentScope = session
+    ? filesInScope(session, currentScope).find((file) => file.blob === label.blobSha)
+    : undefined;
+  const { scope, path } = inCurrentScope
+    ? { scope: currentScope, path: inCurrentScope.path }
+    : label.resolved;
+  useUi.setState({ labelsPanelOpen: false });
+  if (useUi.getState().scope !== scope) {
+    useUi.setState({ scope, composer: null, lineSelection: null });
+  }
+  setActivePanelPath(path);
+  expandAncestors(path);
+  focusOn(label.side, label.line);
+  const key = `${label.side}:${label.line}`;
+  useUi.setState({ flashLine: key });
+  setTimeout(() => {
+    if (useUi.getState().flashLine === key) useUi.setState({ flashLine: null });
+  }, LABEL_FLASH_MS);
 };
 
 /* ------------------------------------------------------------ whole-PR ops */

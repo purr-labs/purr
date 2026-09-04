@@ -12,6 +12,7 @@ const KEYS: Array<[string, string]> = [
   ["x", "cycle diff context (3 / 12 / all lines)"],
   ["/", "filter files"],
   ["c", "comment on the focused line or selected range"],
+  ["l", "label the focused line"],
   ["⌘↵", "open the review bar"],
   ["⌘K", "open another pull request"],
   ["?", "this help"],

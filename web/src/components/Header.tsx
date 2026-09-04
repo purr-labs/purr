@@ -2,16 +2,18 @@ import type { ReactNode } from "react";
 
 import { refresh } from "../actions.ts";
 import { pendingCommentCount } from "../lib/threads.ts";
-import { useReview, useSession } from "../queries.ts";
+import { useLabels, useReview, useSession } from "../queries.ts";
 import { useUi } from "../store.ts";
 import { ThemeToggle } from "./ThemeToggle.tsx";
 
 export const Header = (): ReactNode => {
   const session = useSession().data;
   const review = useReview().data;
+  const labels = useLabels().data;
   const pr = session?.pr;
   const summary = session?.summary;
   const pendingCount = review ? pendingCommentCount(review.threads) : 0;
+  const labelCount = labels?.labels.length ?? 0;
   const percent = summary?.total ? (summary.reviewed / summary.total) * 100 : 0;
   return (
     <header className="topbar">
@@ -50,6 +52,14 @@ export const Header = (): ReactNode => {
           </span>
         </div>
         <ThemeToggle />
+        <button
+          className="btn"
+          title="Labels"
+          onClick={() => useUi.setState((state) => ({ labelsPanelOpen: !state.labelsPanelOpen }))}
+        >
+          Labels
+          {labelCount > 0 && <span className="pill">{labelCount}</span>}
+        </button>
         <button
           className="btn"
           title="Open another PR (⌘K)"

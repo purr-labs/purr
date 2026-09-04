@@ -21,6 +21,7 @@ import {
 import { createPrSearcher, createRecentsProvider, searchedToResult } from "./search.ts";
 import type {
   BootPayload,
+  LabelsPayload,
   OpenPrResult,
   PrInfo,
   ReactionContent,
@@ -111,6 +112,32 @@ const optionalSide = (value: unknown, field: string): Side | undefined => {
   if (value === undefined) return undefined;
   if (value !== "LEFT" && value !== "RIGHT") throw new BadRequest(`${field} must be LEFT or RIGHT`);
   return value;
+};
+
+const requireSide = (value: unknown, field: string): Side => {
+  if (value !== "LEFT" && value !== "RIGHT") throw new BadRequest(`${field} must be LEFT or RIGHT`);
+  return value;
+};
+
+/** Label names are trimmed, then bounded to keep chips and the panel readable. */
+const MAX_LABEL_NAME = 50;
+
+const requireLabelName = (value: unknown, field: string): string => {
+  const name = requireString(value, field).trim();
+  if (name.length === 0) throw new BadRequest(`${field} must not be empty`);
+  if (name.length > MAX_LABEL_NAME) {
+    throw new BadRequest(`${field} must be ${MAX_LABEL_NAME} characters or fewer`);
+  }
+  return name;
+};
+
+/** A git blob sha is a 40-character lowercase hex SHA-1 — reject anything else outright. */
+const GIT_BLOB_SHA = /^[0-9a-f]{40}$/;
+
+const requireBlobSha = (value: unknown, field: string): string => {
+  const sha = requireString(value, field);
+  if (!GIT_BLOB_SHA.test(sha)) throw new BadRequest(`${field} must be a 40-character hex sha`);
+  return sha;
 };
 
 /** The `context` query param on GET /api/diff, defaulting when absent. */
@@ -305,6 +332,43 @@ export const asSubmitBody = (body: unknown): SubmitBody => {
   return {
     event: requireSubmitEvent(body.event, "event"),
     body: optionalString(body.body, "body"),
+  };
+};
+
+/** POST .../labels — a new line label. */
+export interface LabelCreateBody {
+  blobSha: string;
+  line: number;
+  side: Side;
+  name: string;
+  note?: string;
+}
+
+export const asLabelCreateBody = (body: unknown): LabelCreateBody => {
+  if (!isRecord(body)) throw new BadRequest("expected an object body");
+  return {
+    blobSha: requireBlobSha(body.blobSha, "blobSha"),
+    line: requirePositiveInteger(body.line, "line"),
+    side: requireSide(body.side, "side"),
+    name: requireLabelName(body.name, "name"),
+    note: optionalString(body.note, "note"),
+  };
+};
+
+/** PATCH .../labels/:id — rename and/or update a label's note. */
+export interface LabelPatchBody {
+  name?: string;
+  note?: string;
+}
+
+export const asLabelPatchBody = (body: unknown): LabelPatchBody => {
+  if (!isRecord(body)) throw new BadRequest("expected an object body");
+  if (body.name === undefined && body.note === undefined) {
+    throw new BadRequest("name or note must be provided");
+  }
+  return {
+    ...(body.name === undefined ? {} : { name: requireLabelName(body.name, "name") }),
+    ...(body.note === undefined ? {} : { note: optionalString(body.note, "note") }),
   };
 };
 
@@ -674,6 +738,38 @@ export const startServer = async ({
       sessions.invalidate(ref);
       return sessionPayload(await sessions.open(ref));
     },
+
+    "GET labels": (entry): LabelsPayload => ({
+      labels: review.resolveLabels(entry.session, entry.commitViews()),
+    }),
+
+    "POST labels": (entry, ref, url, body): LabelsPayload => {
+      store.addLabel(entry.session.state, asLabelCreateBody(body));
+      review.persist(entry.session);
+      return { labels: review.resolveLabels(entry.session, entry.commitViews()) };
+    },
+  };
+
+  /**
+   * `PATCH`/`DELETE .../labels/:id` — the one route shape needing a path
+   * param, so it is matched separately from the static `prRoutes` table
+   * rather than growing that table a param syntax for one endpoint.
+   */
+  const LABEL_ID_TAIL = /^labels\/([^/]+)$/;
+
+  const labelIdRoute = async (
+    method: string,
+    entry: SessionEntry,
+    id: string,
+    body: unknown,
+  ): Promise<LabelsPayload> => {
+    const found =
+      method === "PATCH"
+        ? store.updateLabel(entry.session.state, id, asLabelPatchBody(body)) !== null
+        : store.removeLabel(entry.session.state, id);
+    if (!found) throw new BadRequest(`no label with id ${id}`);
+    review.persist(entry.session);
+    return { labels: review.resolveLabels(entry.session, entry.commitViews()) };
   };
 
   const routes: Record<string, RouteHandler> = {
@@ -703,6 +799,12 @@ export const startServer = async ({
       const route = routes[`${req.method} ${url.pathname}`];
       if (route) return sendJson(res, 200, (await route(url, body)) ?? { ok: true });
       const scoped = parsePrPath(url.pathname);
+      const labelIdMatch = scoped && LABEL_ID_TAIL.exec(scoped.tail);
+      if (scoped && labelIdMatch?.[1] && (req.method === "PATCH" || req.method === "DELETE")) {
+        const entry = await sessions.open(scoped.ref);
+        const id = decodeURIComponent(labelIdMatch[1]);
+        return sendJson(res, 200, await labelIdRoute(req.method, entry, id, body));
+      }
       const prRoute = scoped && prRoutes[`${req.method} ${scoped.tail}`];
       if (scoped && prRoute) {
         const entry = await sessions.open(scoped.ref);

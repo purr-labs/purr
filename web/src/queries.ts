@@ -2,6 +2,7 @@ import { useQuery, keepPreviousData, type UseQueryResult } from "@tanstack/react
 import type {
   BootPayload,
   DiffResponse,
+  LabelsPayload,
   PrRefPayload,
   RecentPrsPayload,
   ReviewPayload,
@@ -20,6 +21,7 @@ const prKey = ({ owner, repo, number }: PrRefPayload): string => `${owner}/${rep
 
 export const sessionKey = (ref: PrRefPayload) => ["session", prKey(ref)] as const;
 export const reviewKey = (ref: PrRefPayload) => ["review", prKey(ref)] as const;
+export const labelsKey = (ref: PrRefPayload) => ["labels", prKey(ref)] as const;
 
 export const fetchReview = (ref: PrRefPayload): Promise<ReviewPayload> =>
   api<ReviewPayload>(`${prPath(ref)}/review`);
@@ -47,6 +49,16 @@ export const useReview = (): UseQueryResult<ReviewPayload> => {
     queryKey: pr ? reviewKey(pr) : ["review", "none"],
     enabled: pr !== null,
     queryFn: () => fetchReview(pr!),
+  });
+};
+
+/** Every purr-local label in the PR, resolved fresh against head/known commits. */
+export const useLabels = (): UseQueryResult<LabelsPayload> => {
+  const pr = useUi((state) => state.pr);
+  return useQuery({
+    queryKey: pr ? labelsKey(pr) : ["labels", "none"],
+    enabled: pr !== null,
+    queryFn: () => api<LabelsPayload>(`${prPath(pr!)}/labels`),
   });
 };
 
