@@ -213,6 +213,21 @@ body {
   border-color: var(--text-muted);
 }
 
+/* Any control whose mutation is in flight (see `lib/inflight.ts`) renders
+   disabled, and every disabled control reads the same way — dimmed, with no
+   hover affordance and no "clickable" cursor. The label itself changes to the
+   progressive form ("Resolving…"), which is the house pending idiom the review
+   bar's "Submitting…" established; this is just the shared visual half. */
+.btn:disabled,
+input[type="checkbox"]:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.btn:disabled:hover {
+  border-color: var(--border);
+}
+
 /* The refresh-indicator badge: a subtle dot, not a number — the tooltip carries the detail. */
 .refresh-dot {
   position: absolute;

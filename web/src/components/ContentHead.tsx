@@ -12,6 +12,7 @@ import {
 import { contextLabel } from "../lib/diff.ts";
 import { filesInScope } from "../lib/files.ts";
 import { folderViewLabel } from "../lib/folderView.ts";
+import { reviewedKey, useInflight } from "../lib/inflight.ts";
 import { scopeChipLabel, rangeViewOf } from "../lib/scope.ts";
 import { useSession } from "../queries.ts";
 import { openFileComposer, useUi } from "../store.ts";
@@ -27,6 +28,11 @@ export const ContentHead = (): ReactNode => {
   const context = useUi((state) => state.context);
   const hideWhitespace = useUi((state) => state.hideWhitespace);
   const wrap = useUi((state) => state.wrap);
+  const activeRef = useUi((state) => state.pr);
+  // Keyed by the file, so this checkbox and the file pane's row for the same file
+  // go inert together — and the second of two rapid toggles is swallowed rather
+  // than racing the first to decide the verdict.
+  const marking = useInflight(activeRef && path ? reviewedKey(activeRef, path) : null);
 
   if (scope === "overview") {
     return (
@@ -144,6 +150,7 @@ export const ContentHead = (): ReactNode => {
             <input
               type="checkbox"
               checked={file?.reviewed ?? false}
+              disabled={marking}
               onChange={(event) => void setReviewed(path, event.target.checked, { advance: true })}
             />
             Reviewed

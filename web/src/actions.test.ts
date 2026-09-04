@@ -25,6 +25,7 @@ import {
   setThreadResolved,
 } from "./actions.ts";
 import { CONTEXT_STEPS } from "./lib/diff.ts";
+import { commentKey, isInflight } from "./lib/inflight.ts";
 import { excerptKey, reviewKey, sessionKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import {
@@ -330,6 +331,42 @@ describe("refresh in tree mode", () => {
       await refresh();
       expect(useUi.getState().path).toBe("src/a.ts");
       expect(useUi.getState().collapsedDirs.has("src")).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("drops cached fetched-scope views (a `since:` range included) so they refetch", async () => {
+    // The refresh key single-flights the rebuild; that must not change WHAT a
+    // refresh throws away. A `since:<oid>` (or `a..b`) view is a slice of the
+    // OLD head — keeping it after a rebuild would leave that scope rendering a
+    // diff that no longer exists, so the refreshed session replaces `ranges`
+    // wholesale and `ensureRangeView` refetches on the next render.
+    resetUi({ scope: "since:c1oid", path: "src/widget.ts" });
+    queryClient.setQueryData(sessionKey(fixtureRef), {
+      ...makeSession(),
+      ranges: {
+        "since:c1oid": {
+          from: "c1oid",
+          to: "head-sha",
+          files: [makeFile("stale.ts")],
+          churn: emptyChurn,
+        },
+      },
+    } satisfies SessionWithRanges);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve(url.includes("/review") ? emptyReview : makeSession()),
+        }),
+      ),
+    );
+    try {
+      await refresh();
+      const session = queryClient.getQueryData<SessionWithRanges>(sessionKey(fixtureRef));
+      expect(session?.ranges?.["since:c1oid"]).toBeUndefined();
     } finally {
       vi.unstubAllGlobals();
     }
@@ -1186,5 +1223,73 @@ describe("offline behavior", () => {
     // The composer closed — the comment was accepted (into the outbox).
     expect(useUi.getState().composer).toBeNull();
     expect(useUi.getState().toast).toBe(SAVED_OFFLINE_TOAST);
+  });
+});
+
+/** A fetch stub that never settles, so every call stays in flight. */
+const neverSettles = (): ReturnType<typeof vi.fn> => {
+  const spy = vi.fn(() => new Promise(() => {}));
+  vi.stubGlobal("fetch", spy);
+  return spy;
+};
+
+describe("actions are single-flighted per target", () => {
+  beforeEach(() => {
+    resetUi({ path: "src/widget.ts" });
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("hands the duplicate call the SAME promise instead of issuing a second request", () => {
+    const spy = neverSettles();
+    const first = setThreadResolved("PRRT_1", true);
+    const second = setThreadResolved("PRRT_1", true);
+    expect(second).toBe(first);
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps two DIFFERENT threads independently actionable", () => {
+    const spy = neverSettles();
+    void setThreadResolved("PRRT_1", true);
+    void setThreadResolved("PRRT_2", true);
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it("keys reviewed by file, so a second file's checkbox still works", () => {
+    const spy = neverSettles();
+    void setReviewed("src/widget.ts", true);
+    void setReviewed("src/widget.ts", false);
+    expect(spy).toHaveBeenCalledTimes(1);
+    void setReviewed("README.md", true);
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it("shares one key across every bulk reviewed write in a PR", () => {
+    const spy = neverSettles();
+    void bulkSetReviewed(["a.ts"], true);
+    void bulkSetReviewed(["b.ts"], true);
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it("still throws synchronously with no PR open, as callers have always relied on", () => {
+    useUi.setState({ pr: null });
+    expect(() => setThreadResolved("PRRT_1", true)).toThrow("no PR open");
+  });
+
+  it("clears the key as soon as an outboxed comment is accepted — no lingering spinner", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve({ ...emptyReview, offline: true }),
+      }),
+    );
+    const key = commentKey(fixtureRef, "src/widget.ts", "RIGHT", 3);
+    const run = addComment({ side: "RIGHT", line: 3, body: "offline note" });
+    expect(isInflight(key)).toBe(true);
+    await run;
+    expect(isInflight(key)).toBe(false);
   });
 });

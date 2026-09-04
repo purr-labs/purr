@@ -73,6 +73,20 @@ import {
 } from "../lib/largeDiff.ts";
 import { OVERSCAN_PX, ROW_HEIGHT } from "../lib/sectionVirtualizer.ts";
 import { renderPairHtml } from "../lib/pairHighlight.ts";
+import {
+  commentKey,
+  conversationCommentKey,
+  createLabelKey,
+  deleteCommentKey,
+  editCommentKey,
+  fileCommentKey,
+  isInflight,
+  labelKey,
+  reactionKey,
+  replyKey,
+  resolveKey,
+  useInflight,
+} from "../lib/inflight.ts";
 import { inSelection, selectionAnchor } from "../lib/lineSelection.ts";
 import { REACTION_CONTENTS, REACTION_EMOJI } from "../lib/reactions.ts";
 import { hasSuggestion, rangeText } from "../lib/suggestions.ts";
@@ -239,6 +253,34 @@ const CommentTime = ({
 /* ------------------------------------------------------------- reactions */
 
 /**
+ * One reaction chip: inert while its own emoji's toggle is in flight, so the
+ * count can't be double-toggled (the optimistic flip already happened — a
+ * second click would compute the opposite `remove` from the flipped cache).
+ * Other emojis on the same comment stay live: they're separate keys.
+ */
+const ReactionChip = ({
+  subjectId,
+  group,
+}: {
+  subjectId: string;
+  group: ReactionGroup;
+}): ReactNode => {
+  const busy = useInflight(reactionKey(subjectId, group.content));
+  return (
+    <Tooltip content={group.content.toLowerCase()}>
+      <button
+        className={`reaction-chip ${group.viewerHasReacted ? "mine" : ""}`}
+        disabled={busy}
+        aria-busy={busy || undefined}
+        onClick={() => void toggleReaction(subjectId, group.content)}
+      >
+        {REACTION_EMOJI[group.content]} {group.count}
+      </button>
+    </Tooltip>
+  );
+};
+
+/**
  * One comment's reaction chips (groups with any weight) plus the picker
  * offering all eight; both toggle the viewer's reaction optimistically.
  */
@@ -254,14 +296,7 @@ const Reactions = ({
   return (
     <div className="reactions">
       {visible.map((group) => (
-        <Tooltip key={group.content} content={group.content.toLowerCase()}>
-          <button
-            className={`reaction-chip ${group.viewerHasReacted ? "mine" : ""}`}
-            onClick={() => void toggleReaction(subjectId, group.content)}
-          >
-            {REACTION_EMOJI[group.content]} {group.count}
-          </button>
-        </Tooltip>
+        <ReactionChip key={group.content} subjectId={subjectId} group={group} />
       ))}
       <Tooltip content="Add reaction">
         <button
@@ -299,19 +334,28 @@ const Reactions = ({
  * click arms it ("Delete?"), the second fires. Escape (or the Cancel button)
  * disarms — same dismissal conventions as the label-chip popover.
  *
- * The confirming click is single-flight: a `busyRef` guard (checked and set
- * synchronously, before any state update lands) rather than the `confirming`
- * state alone, since a fast double-click can dispatch its second `click`
- * before React's re-render has actually removed the button from the DOM —
- * relying on that removal let a double-click fire `onDelete` twice (e.g. two
- * DELETE requests in flight for one comment). While busy the button is
- * disabled and relabeled "Deleting…", same convention as the review bar's
- * own submit buttons.
+ * The confirming click is single-flight, but the guard is NOT local to this
+ * button: `busyKey` names the delete in the shared in-flight registry
+ * (`lib/inflight.ts`), and the underlying action refuses to issue a second
+ * request for that key. This replaces the component-local `busyRef` this button
+ * used to carry — the ref could only speak for one button instance, so the same
+ * comment's Delete in another surface (the review bar's pending row and the
+ * diff's own thread card render the same comment) had no idea a delete was
+ * already running. `confirming` alone can't do the job either: a fast
+ * double-click dispatches its second `click` before React has re-rendered the
+ * button away. While busy every copy of the button is disabled and relabeled
+ * "Deleting…", the same convention as the review bar's submit buttons.
  */
-export const DeleteButton = ({ onDelete }: { onDelete: () => void | Promise<void> }): ReactNode => {
+export const DeleteButton = ({
+  onDelete,
+  busyKey,
+}: {
+  onDelete: () => void | Promise<void>;
+  /** The registry key of the delete this button issues (see `lib/inflight.ts`). */
+  busyKey: string;
+}): ReactNode => {
   const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const busyRef = useRef(false);
+  const busy = useInflight(busyKey);
   useEffect(() => {
     if (!confirming) return undefined;
     // Registers with the shared dismiss stack (`lib/dismissStack.ts`)
@@ -326,8 +370,13 @@ export const DeleteButton = ({ onDelete }: { onDelete: () => void | Promise<void
   }, [confirming]);
   if (!confirming) {
     return (
-      <button className="btn btn-ghost" onClick={() => setConfirming(true)}>
-        Delete
+      <button
+        className="btn btn-ghost"
+        disabled={busy}
+        aria-busy={busy || undefined}
+        onClick={() => setConfirming(true)}
+      >
+        {busy ? "Deleting…" : "Delete"}
       </button>
     );
   }
@@ -340,19 +389,13 @@ export const DeleteButton = ({ onDelete }: { onDelete: () => void | Promise<void
         className="btn btn-ghost delete-confirm"
         disabled={busy}
         onClick={() => {
-          if (busyRef.current) return;
-          busyRef.current = true;
-          setBusy(true);
           // `confirming` stays true while busy — flipping it off immediately
           // would drop back to the plain "Delete" button mid-request instead
           // of showing "Deleting…". If the request fails (the comment is
           // still there), this resets to the unarmed state rather than
-          // leaving a stale "Deleting…" behind.
-          void Promise.resolve(onDelete()).finally(() => {
-            busyRef.current = false;
-            setBusy(false);
-            setConfirming(false);
-          });
+          // leaving a stale "Deleting…" behind. A duplicate click rides the
+          // registry's existing promise, so this settles once per real request.
+          void Promise.resolve(onDelete()).finally(() => setConfirming(false));
         }}
       >
         {busy ? "Deleting…" : "Delete?"}
@@ -373,6 +416,8 @@ const EditControls = ({
   onDelete,
 }: {
   comment: {
+    /** The comment's node id — what the in-flight registry keys edit/delete by. */
+    id: string;
     viewerCanUpdate: boolean;
     viewerCanDelete: boolean;
     url: string | null;
@@ -384,6 +429,11 @@ const EditControls = ({
   onDelete: () => void | Promise<void>;
 }): ReactNode => {
   const url = comment.url;
+  // The editor closes as soon as Save is clicked (the draft is already sent), so
+  // the pending state for an edit belongs here, on the button that would reopen
+  // it — and Edit stays inert until the save lands, rather than offering a race
+  // against a body the server hasn't accepted yet.
+  const saving = useInflight(editCommentKey(comment.id));
   return (
     <span className="row">
       {url && !comment.pending && !editing && (
@@ -392,11 +442,18 @@ const EditControls = ({
         </button>
       )}
       {comment.viewerCanUpdate && !editing && (
-        <button className="btn btn-ghost" onClick={onEdit}>
-          Edit
+        <button
+          className="btn btn-ghost"
+          disabled={saving}
+          aria-busy={saving || undefined}
+          onClick={onEdit}
+        >
+          {saving ? "Saving…" : "Edit"}
         </button>
       )}
-      {comment.viewerCanDelete && <DeleteButton onDelete={onDelete} />}
+      {comment.viewerCanDelete && (
+        <DeleteButton onDelete={onDelete} busyKey={deleteCommentKey(comment.id)} />
+      )}
     </span>
   );
 };
@@ -613,6 +670,11 @@ const ReplyBox = ({ threadId }: { threadId: string }): ReactNode => {
   const mention = useMentionAutocomplete();
   const attach = useAttachmentPaste(mention.textareaRef);
   const anchor = useSuggestionAnchor();
+  // The box stays open until the reply succeeds (a failure keeps the text), so
+  // it is on screen for the whole request — the button carries the pending
+  // state. An in-flight image upload blocks it too: the body still holds the
+  // `![Uploading …]()` placeholder until the upload settles.
+  const busy = useInflight(replyKey(threadId)) || attach.uploading;
   const send = (): void => {
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) {
@@ -635,8 +697,13 @@ const ReplyBox = ({ threadId }: { threadId: string }): ReactNode => {
         <button className="btn" onClick={closeReply}>
           Cancel
         </button>
-        <button className="btn btn-primary" onClick={send}>
-          Reply
+        <button
+          className="btn btn-primary"
+          disabled={busy}
+          aria-busy={busy || undefined}
+          onClick={send}
+        >
+          {busy ? "Replying…" : "Reply"}
         </button>
       </div>
     </div>
@@ -658,6 +725,13 @@ const threadRange = (thread: ReviewThreadPayload): string => {
  */
 const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
   const replyTo = useUi((state) => state.replyTo);
+  // Resolve and unresolve share one key (two directions of one toggle), so both
+  // buttons — only one is ever rendered — read the same pending state.
+  const resolving = useInflight(resolveKey(thread.id));
+  // Resolve is OPTIMISTIC: the flag has already flipped while the request is in
+  // flight, so the button on screen is the opposite direction's. Its pending
+  // label must name the operation actually running, not the one it would start.
+  const resolvingLabel = thread.isResolved ? "Resolving…" : "Unresolving…";
   const [root, ...replies] = thread.comments;
   // Every comment, editor, and reply box below renders suggestion blocks
   // against — and prefills them from — this thread's own anchored range.
@@ -689,17 +763,21 @@ const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
           {thread.isResolved && thread.viewerCanUnresolve && (
             <button
               className="btn btn-ghost"
+              disabled={resolving}
+              aria-busy={resolving || undefined}
               onClick={() => void setThreadResolved(thread.id, false)}
             >
-              Unresolve
+              {resolving ? resolvingLabel : "Unresolve"}
             </button>
           )}
           {!thread.isResolved && thread.viewerCanResolve && (
             <button
               className="btn btn-ghost"
+              disabled={resolving}
+              aria-busy={resolving || undefined}
               onClick={() => void setThreadResolved(thread.id, true)}
             >
-              Resolve
+              {resolving ? resolvingLabel : "Resolve"}
             </button>
           )}
         </div>
@@ -769,32 +847,42 @@ const ComposerRow = ({
   const mention = useMentionAutocomplete();
   const attach = useAttachmentPaste(mention.textareaRef);
   const hasPendingReview = useReview().data?.pending != null;
-  // Single-flight per composer instance: a slow post plus an impatient
-  // double-click must never fire the mutation twice. `submittingRef` guards
-  // synchronously (state updates land a tick late); `busy` only drives the
-  // disabled/label UI.
-  const submittingRef = useRef(false);
-  const [busy, setBusy] = useState<CommentMode | null>(null);
-  const save = async (mode: CommentMode): Promise<void> => {
-    if (submittingRef.current) return;
+  // Single-flight through the shared registry instead of a per-composer
+  // `submittingRef`: the key is the ACTIVE panel's file (what `addComment`
+  // posts) plus this anchor, so the guard survives a re-mount of this row and
+  // covers every path into the same anchor — the ⌘↵ handler below needs no
+  // keyboard-specific code. The key spans BOTH modes on purpose (see
+  // `addComment`): one draft, one comment, whichever button was clicked.
+  const pr = useUi((state) => state.pr);
+  const path = useUi((state) => state.path);
+  const anchorKey = pr ? commentKey(pr, path ?? "", target.side, target.line) : null;
+  const posting = useInflight(anchorKey);
+  /** WHICH button is posting — purely for the label, like the review bar's `submitting`. */
+  const [mode, setMode] = useState<CommentMode | null>(null);
+  // An in-flight image upload blocks submission too: the body still holds the
+  // upload's `![Uploading …]()` placeholder until it settles.
+  const busy = posting || attach.uploading;
+  const save = async (chosen: CommentMode): Promise<void> => {
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) {
       closeComposer();
       return;
     }
-    submittingRef.current = true;
-    setBusy(mode);
+    // A duplicate click landing before React has re-rendered the disabled
+    // buttons is dropped by the registry — but it must not repaint the pending
+    // label onto the OTHER mode's button on its way out.
+    if (anchorKey !== null && isInflight(anchorKey)) return;
+    setMode(chosen);
     try {
       await addComment({
         side: target.side,
         line: target.line,
         ...(target.startLine === undefined ? {} : { startLine: target.startLine }),
         body,
-        mode,
+        mode: chosen,
       });
     } finally {
-      submittingRef.current = false;
-      setBusy(null);
+      setMode(null);
     }
   };
   const location =
@@ -843,19 +931,25 @@ const ComposerRow = ({
             </div>
           )}
           <div className="row">
-            <button className="btn" onClick={closeComposer} disabled={busy !== null}>
+            <button className="btn" onClick={closeComposer} disabled={busy}>
               Cancel
             </button>
-            <button className="btn" onClick={() => void save("single")} disabled={busy !== null}>
-              {busy === "single" ? "Posting…" : "Add single comment"}
+            <button
+              className="btn"
+              onClick={() => void save("single")}
+              disabled={busy}
+              aria-busy={busy || undefined}
+            >
+              {mode === "single" ? "Posting…" : "Add single comment"}
             </button>
             <Tooltip content="⌘↵">
               <button
                 className="btn btn-primary"
                 onClick={() => void save("review")}
-                disabled={busy !== null}
+                disabled={busy}
+                aria-busy={busy || undefined}
               >
-                {busy === "review"
+                {mode === "review"
                   ? "Posting…"
                   : hasPendingReview
                     ? "Add review comment"
@@ -876,35 +970,38 @@ const ComposerRow = ({
  * `ComposerRow`'s single/review mode choice and markdown editing/attachments
  * exactly (`MarkdownEditor` + `useAttachmentPaste`, two submit buttons), so a
  * file-level comment is a first-class citizen of the same composer UX, not a
- * stripped-down cousin. Single-flight per composer instance, same convention
- * as `ComposerRow`: `submittingRef` guards synchronously (state updates land
- * a tick late), `busy` only drives the disabled/label UI — a slow request
- * plus a repeat click must never double-post the same comment (the reported
- * bug class this composer is deliberately built to avoid). `addFileComment`
- * itself also guards per-path, so this is belt-and-suspenders; both are easy
- * to drop once the shared `action-inflight` layer (being built separately)
- * lands.
+ * stripped-down cousin — including its single-flight treatment: the guard is
+ * `fileCommentKey(pr, path)` in the shared registry (`lib/inflight.ts`), which
+ * replaced both this composer's own `submittingRef` and `addFileComment`'s
+ * private per-path set. One draft, one comment: the key spans both submit modes
+ * (see `addComment`), and it carries the PR ref, since a path is only unique
+ * within one PR — two tabs on different PRs can comment on the same file at once.
  */
 const FileComposer = ({ path }: { path: string }): ReactNode => {
   const mention = useMentionAutocomplete();
   const attach = useAttachmentPaste(mention.textareaRef);
   const hasPendingReview = useReview().data?.pending != null;
-  const submittingRef = useRef(false);
-  const [busy, setBusy] = useState<CommentMode | null>(null);
-  const save = async (mode: CommentMode): Promise<void> => {
-    if (submittingRef.current) return;
+  const pr = useUi((state) => state.pr);
+  const composerKey = pr ? fileCommentKey(pr, path) : null;
+  const posting = useInflight(composerKey);
+  /** WHICH button is posting — for the label only, exactly like `ComposerRow`. */
+  const [mode, setMode] = useState<CommentMode | null>(null);
+  // An in-flight upload blocks submission: the body still holds its placeholder.
+  const busy = posting || attach.uploading;
+  const save = async (chosen: CommentMode): Promise<void> => {
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) {
       closeFileComposer();
       return;
     }
-    submittingRef.current = true;
-    setBusy(mode);
+    // The registry drops a duplicate click that lands before React re-renders
+    // the disabled buttons; it must not repaint the label onto the other mode.
+    if (composerKey !== null && isInflight(composerKey)) return;
+    setMode(chosen);
     try {
-      if (await addFileComment(path, body, mode)) closeFileComposer();
+      if (await addFileComment(path, body, chosen)) closeFileComposer();
     } finally {
-      submittingRef.current = false;
-      setBusy(null);
+      setMode(null);
     }
   };
   return (
@@ -924,19 +1021,25 @@ const FileComposer = ({ path }: { path: string }): ReactNode => {
         }}
       />
       <div className="row">
-        <button className="btn" onClick={closeFileComposer} disabled={busy !== null}>
+        <button className="btn" onClick={closeFileComposer} disabled={busy}>
           Cancel
         </button>
-        <button className="btn" onClick={() => void save("single")} disabled={busy !== null}>
-          {busy === "single" ? "Posting…" : "Add single comment"}
+        <button
+          className="btn"
+          onClick={() => void save("single")}
+          disabled={busy}
+          aria-busy={busy || undefined}
+        >
+          {mode === "single" ? "Posting…" : "Add single comment"}
         </button>
         <Tooltip content="⌘↵">
           <button
             className="btn btn-primary"
             onClick={() => void save("review")}
-            disabled={busy !== null}
+            disabled={busy}
+            aria-busy={busy || undefined}
           >
-            {busy === "review"
+            {mode === "review"
               ? "Posting…"
               : hasPendingReview
                 ? "Add review comment"
@@ -1101,6 +1204,9 @@ const labelsAt = (groups: Map<string, LabelPayload[]>, side: Side, line: number)
 /** One label chip: click opens a small popover to rename, add/edit a note, or delete it. */
 const LabelChip = ({ label }: { label: LabelPayload }): ReactNode => {
   const [open, setOpen] = useState(false);
+  // Rename and delete of one label share a key, and the popover closes on
+  // either — so "Working…" covers whichever of the two is running.
+  const busy = useInflight(labelKey(label.id));
   const wrap = useRef<HTMLSpanElement>(null);
   const name = useRef<HTMLInputElement>(null);
   const note = useRef<HTMLInputElement>(null);
@@ -1158,15 +1264,22 @@ const LabelChip = ({ label }: { label: LabelPayload }): ReactNode => {
             </button>
             <button
               className="btn btn-ghost"
+              disabled={busy}
+              aria-busy={busy || undefined}
               onClick={() => {
                 setOpen(false);
                 void deleteLabel(label.id);
               }}
             >
-              Delete
+              {busy ? "Working…" : "Delete"}
             </button>
-            <button className="btn btn-primary" onClick={save}>
-              Save
+            <button
+              className="btn btn-primary"
+              disabled={busy}
+              aria-busy={busy || undefined}
+              onClick={save}
+            >
+              {busy ? "Saving…" : "Save"}
             </button>
           </span>
         </span>
@@ -1194,6 +1307,11 @@ const LabelFormRow = ({
 }): ReactNode => {
   const name = useRef<HTMLInputElement>(null);
   const note = useRef<HTMLInputElement>(null);
+  // The form stays open until the label is created (`createLabel` closes it on
+  // success), so the Add button is the pending surface — and Enter in either
+  // input rides the same key, no keyboard-specific guard needed.
+  const pr = useUi((state) => state.pr);
+  const busy = useInflight(pr ? createLabelKey(pr, target.side, target.line) : null);
   const save = (): void => {
     const text = name.current?.value.trim() ?? "";
     if (!text) {
@@ -1231,8 +1349,13 @@ const LabelFormRow = ({
             <button className="btn" onClick={closeLabelForm}>
               Cancel
             </button>
-            <button className="btn btn-primary" onClick={save}>
-              Add label
+            <button
+              className="btn btn-primary"
+              disabled={busy}
+              aria-busy={busy || undefined}
+              onClick={save}
+            >
+              {busy ? "Adding…" : "Add label"}
             </button>
           </div>
         </div>
@@ -2327,6 +2450,8 @@ const overviewRows = (
 const ConversationReply = (): ReactNode => {
   const mention = useMentionAutocomplete();
   const attach = useAttachmentPaste(mention.textareaRef);
+  const pr = useUi((state) => state.pr);
+  const busy = useInflight(pr ? conversationCommentKey(pr) : null) || attach.uploading;
   const send = (): void => {
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (body) void addConversationComment(body);
@@ -2341,8 +2466,13 @@ const ConversationReply = (): ReactNode => {
         {...attach.handlers}
       />
       <div className="row">
-        <button className="btn btn-primary" onClick={send}>
-          Comment
+        <button
+          className="btn btn-primary"
+          disabled={busy}
+          aria-busy={busy || undefined}
+          onClick={send}
+        >
+          {busy ? "Commenting…" : "Comment"}
         </button>
       </div>
     </div>

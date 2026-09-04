@@ -13,6 +13,14 @@ import {
   submitReview,
   updateComment,
 } from "../actions.ts";
+import {
+  deleteCommentKey,
+  discardKey,
+  editCommentKey,
+  reviewBodyKey,
+  submitKey,
+  useInflight,
+} from "../lib/inflight.ts";
 import { commentSnippet, pendingComments, type PendingComment } from "../lib/threads.ts";
 import { useReview } from "../queries.ts";
 import { toast, useUi } from "../store.ts";
@@ -52,33 +60,29 @@ const LocalChip = (): ReactNode => (
  * `onClick` for a full-width click target — so both stop propagation, or a
  * click on either would also fire the jump underneath it.
  *
- * Save is single-flight the same way `DeleteButton` is: a `busyRef` guard
- * checked and set synchronously (a double-click can otherwise fire the PATCH
- * twice before React's disabled-attribute update actually lands), and
- * `CommentEditor`'s `busy` prop disables both editor buttons and relabels
- * Save "Saving…" for the duration.
+ * Save is single-flight through the shared registry (`lib/inflight.ts`) rather
+ * than a component-local `busyRef`: `updateComment` itself refuses to issue a
+ * second PATCH for the same comment id — which a synchronous local ref could
+ * only enforce for THIS row's own button, not for the same comment's editor in
+ * the diff view, or a keyboard path, or a re-mounted row. `CommentEditor`'s
+ * `busy` prop still disables both editor buttons and relabels Save "Saving…",
+ * now driven by the registry's own pending state.
  */
 const PendingCommentRow = ({ comment }: { comment: PendingComment }): ReactNode => {
   const [editing, setEditing] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const savingRef = useRef(false);
+  const saving = useInflight(editCommentKey(comment.id));
   const { line } = comment;
   const jump = (): void => {
     if (line !== null) jumpToPendingComment(comment.path, comment.side, line);
   };
   const save = (body: string): void => {
-    if (savingRef.current) return;
     if (!body || body === comment.body) {
       setEditing(false);
       return;
     }
-    savingRef.current = true;
-    setSaving(true);
-    void updateComment(comment.id, body).finally(() => {
-      savingRef.current = false;
-      setSaving(false);
-      setEditing(false);
-    });
+    // The editor stays open (showing "Saving…") until the PATCH settles; a
+    // duplicate click rides the same promise, so this closes exactly once.
+    void updateComment(comment.id, body).finally(() => setEditing(false));
   };
   const hasActions = comment.viewerCanUpdate || comment.viewerCanDelete;
   return (
@@ -123,7 +127,12 @@ const PendingCommentRow = ({ comment }: { comment: PendingComment }): ReactNode 
                 Edit
               </button>
             )}
-            {comment.viewerCanDelete && <DeleteButton onDelete={() => deleteComment(comment.id)} />}
+            {comment.viewerCanDelete && (
+              <DeleteButton
+                onDelete={() => deleteComment(comment.id)}
+                busyKey={deleteCommentKey(comment.id)}
+              />
+            )}
           </span>
         )}
       </div>
@@ -133,11 +142,17 @@ const PendingCommentRow = ({ comment }: { comment: PendingComment }): ReactNode 
 
 export const ReviewBar = (): ReactNode => {
   const open = useUi((state) => state.drawerOpen);
+  const pr = useUi((state) => state.pr);
   const query = useReview();
   const review = query.data;
-  /** Which event's submission is in flight (Discard rides `discarding`). */
+  /** WHICH event's submission is in flight — local state, since the registry's
+   * per-PR submit key can't say which of the three buttons started it. Whether
+   * one is in flight at all comes from the registry (below), which is what also
+   * makes a duplicate impossible. */
   const [submitting, setSubmitting] = useState<SubmitEvent | null>(null);
-  const [discarding, setDiscarding] = useState(false);
+  const submitBusy = useInflight(pr ? submitKey(pr) : null);
+  const discarding = useInflight(pr ? discardKey(pr) : null);
+  const savingBody = useInflight(pr ? reviewBodyKey(pr) : null);
   const mention = useMentionAutocomplete();
   /**
    * The PR this drawer's body belongs to, pinned when an upload starts rather
@@ -195,7 +210,12 @@ export const ReviewBar = (): ReactNode => {
   const pending = pendingComments(review.threads);
   const pendingCount = pending.length;
   const hasPending = review.pending !== null || pendingCount > 0;
-  const busy = submitting !== null || discarding;
+  // Any of the three in flight (or a discard, or the body still saving) freezes
+  // the whole action row: they all write the same pending review. An in-flight
+  // image upload counts too — the blur-persist deliberately skips a body holding
+  // an `![Uploading …]()` placeholder, so submitting now would send the STALE
+  // body the server still has (the upload's own `onSettled` saves the real one).
+  const busy = submitBusy || discarding || savingBody || attach.uploading;
 
   const submit = async (event: SubmitEvent): Promise<void> => {
     setSubmitting(event);
@@ -209,14 +229,11 @@ export const ReviewBar = (): ReactNode => {
   };
 
   const discard = async (): Promise<void> => {
-    setDiscarding(true);
     try {
       await discardReview();
       if (mention.textareaRef.current) mention.textareaRef.current.value = "";
     } catch (error) {
       toast(`Discard failed: ${error instanceof Error ? error.message : String(error)}`);
-    } finally {
-      setDiscarding(false);
     }
   };
 
@@ -268,6 +285,10 @@ export const ReviewBar = (): ReactNode => {
           }
         }}
       />
+      {/* The body saves on blur, so there is no button to put the pending state
+          on — but submitting before that write lands would send a stale body,
+          which is why `busy` includes it. */}
+      {savingBody && <div className="loc">Saving the overall comment…</div>}
       <div className="drawer-actions">
         {EVENTS.map((entry) => (
           <button

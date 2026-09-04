@@ -1,0 +1,179 @@
+// The single-flight registry for state-changing actions.
+//
+// Every GitHub-backed mutation used to be an unguarded `void someAction(...)`
+// behind a button with no pending feedback: a slow API meant the user saw
+// nothing happen, clicked again, and the second request duplicated the first
+// (two "Done" replies, two comments, two reactions). Disabling the BUTTON
+// alone is racy — the same mutation can be issued by a double-click, by
+// Enter-on-focus plus a click, or by a keyboard shortcut while the button is
+// still enabled — so the guard lives at the ACTION layer instead: a mutation
+// runs through `runExclusive`, keyed by action+target, and a duplicate issued
+// while the first is still in flight gets the FIRST call's promise back rather
+// than a second request.
+//
+// The UI reads the same keys (`useInflight`) to render the disabled/pending
+// affordance, so "the button is disabled" and "a duplicate can't be issued"
+// are two views of one fact rather than two mechanisms that can disagree.
+
+import { create } from "zustand";
+import type { PrRefPayload, ReactionContent, Side } from "@purr/api-types";
+
+import { prTabKey } from "../store.ts";
+
+/**
+ * The live map of in-flight mutation keys → the promise of the run that owns
+ * the key. Module level (not per-component, not part of the per-PR UI
+ * snapshot): a mutation stays in flight across tab switches, panel unmounts
+ * and re-renders, which is exactly the window a duplicate click lands in.
+ */
+const running = new Map<string, Promise<unknown>>();
+
+interface InflightState {
+  /** A snapshot of `running`'s keys — replaced (never mutated) so subscribers see a change. */
+  readonly keys: ReadonlySet<string>;
+}
+
+/**
+ * The subscribe/snapshot half of the registry, as a zustand store (the house
+ * pattern for shared UI state — see `store.ts`) so a component that renders a
+ * pending state re-renders when its key enters or leaves flight.
+ */
+const useInflightStore = create<InflightState>(() => ({ keys: new Set<string>() }));
+
+const publish = (): void => useInflightStore.setState({ keys: new Set(running.keys()) });
+
+/** Whether `key`'s mutation is running right now — for non-React callers. */
+export const isInflight = (key: string): boolean => running.has(key);
+
+/**
+ * Runs `fn` unless an identically keyed mutation is already in flight, in
+ * which case the in-flight promise is returned and `fn` is never called — so
+ * the duplicate resolves with the same outcome as the click that won, and no
+ * second request is issued.
+ *
+ * `fn` is invoked inside the async wrapper so that a SYNCHRONOUS throw becomes
+ * a rejection of the same shape a failed request has; either way the key is
+ * cleared on settle (`finally`), before any awaiting continuation resumes — a
+ * continuation is free to start the next keyed mutation (the inbox's
+ * reply-then-resolve does exactly that).
+ *
+ * Keys must be action+target specific so two different threads (files, PRs…)
+ * stay independently actionable; the builders below are the only sanctioned
+ * shapes. Never call `runExclusive` with key K from inside a run that already
+ * holds K: the inner call would await the outer's own promise. Guard at ONE
+ * level per key — the exported action — and let it call unguarded internals.
+ */
+export const runExclusive = <T>(key: string, fn: () => Promise<T>): Promise<T> => {
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the promise stored under a key was produced by the call that owns that key, so its value type IS this call's T; a heterogeneous key→promise map cannot express that
+  const existing = running.get(key) as Promise<T> | undefined;
+  if (existing) return existing;
+  const promise = (async () => await fn())().finally(() => {
+    running.delete(key);
+    publish();
+  });
+  running.set(key, promise);
+  publish();
+  return promise;
+};
+
+/**
+ * Whether `key` is in flight, re-rendering when that changes. `null` (no key
+ * yet — e.g. a per-PR key with no PR open) is never in flight, so callers
+ * don't need a conditional hook.
+ */
+export const useInflight = (key: string | null): boolean =>
+  useInflightStore((state) => (key === null ? false : state.keys.has(key)));
+
+/**
+ * The imperative half of the same subscription — for non-React observers (and
+ * the registry's own tests). The listener sees the new key set on every
+ * change; unsubscribe with the returned function.
+ */
+export const subscribeInflight = (listener: (keys: ReadonlySet<string>) => void): (() => void) =>
+  useInflightStore.subscribe((state) => listener(state.keys));
+
+/**
+ * Every in-flight key at once — for list rows that can't call `useInflight`
+ * per item (a `.map` over files would make the hook count vary between
+ * renders). Prefer `useInflight` anywhere the key is known up front.
+ */
+export const useInflightKeys = (): ReadonlySet<string> => useInflightStore((state) => state.keys);
+
+/** Drops all registry state — test isolation only (see `resetUi`). */
+export const resetInflight = (): void => {
+  running.clear();
+  publish();
+};
+
+/* ------------------------------------------------------------------- keys */
+
+/**
+ * A thread's reply gesture — shared by the diff view's reply box and ALL
+ * THREE of the inbox's reply buttons (Reply, Reply & resolve, Done), which
+ * are the same mutation against the same thread: one reply to a thread may be
+ * in flight at a time, whichever surface issued it.
+ */
+export const replyKey = (threadId: string): string => `reply:${threadId}`;
+
+/**
+ * Resolve AND unresolve of one thread share a key: they're the two directions
+ * of one toggle, and a rapid resolve-then-unresolve would otherwise race to
+ * decide the thread's final state. Thread ids are GitHub node ids — globally
+ * unique — so no PR ref is needed.
+ */
+export const resolveKey = (threadId: string): string => `resolve:${threadId}`;
+
+/** One emoji on one comment: other emojis on the same comment stay clickable. */
+export const reactionKey = (subjectId: string, content: ReactionContent): string =>
+  `react:${subjectId}:${content}`;
+
+/** Editing one comment (review or conversation — node ids don't collide). */
+export const editCommentKey = (id: string): string => `editComment:${id}`;
+
+/** Deleting one comment (review or conversation). */
+export const deleteCommentKey = (id: string): string => `deleteComment:${id}`;
+
+/**
+ * A new review comment at one anchor. Path+side+line is only unique WITHIN a
+ * PR, so the PR ref is part of the key (the house origin-PR-keyed pattern) —
+ * the same anchor in two open tabs is two independent mutations.
+ */
+export const commentKey = (ref: PrRefPayload, path: string, side: Side, line: number): string =>
+  `comment:${prTabKey(ref)}:${path}:${side}:${line}`;
+
+/**
+ * A whole-file (`subjectType: FILE`) comment on one path. The `:file` tail can't
+ * collide with a line comment's key on the same path — that one always carries a
+ * side (`LEFT`/`RIGHT`) and a line number in those positions.
+ */
+export const fileCommentKey = (ref: PrRefPayload, path: string): string =>
+  `comment:${prTabKey(ref)}:${path}:file`;
+
+/** A new conversation (issue) comment — at most one per PR at a time. */
+export const conversationCommentKey = (ref: PrRefPayload): string =>
+  `conversationComment:${prTabKey(ref)}`;
+
+export const reviewBodyKey = (ref: PrRefPayload): string => `reviewBody:${prTabKey(ref)}`;
+
+export const submitKey = (ref: PrRefPayload): string => `submit:${prTabKey(ref)}`;
+
+export const discardKey = (ref: PrRefPayload): string => `discard:${prTabKey(ref)}`;
+
+/** One file's reviewed toggle; both directions share the key, like `resolveKey`. */
+export const reviewedKey = (ref: PrRefPayload, path: string): string =>
+  `reviewed:${prTabKey(ref)}:${path}`;
+
+/** Any bulk reviewed write in one PR — "mark all in scope" and every folder checkbox. */
+export const bulkReviewedKey = (ref: PrRefPayload): string => `bulkReviewed:${prTabKey(ref)}`;
+
+/** Renaming or deleting one purr-local label (ids are purr-local and unique). */
+export const labelKey = (id: string): string => `label:${id}`;
+
+/** Creating a label at one line of one PR's active file. */
+export const createLabelKey = (ref: PrRefPayload, side: Side, line: number): string =>
+  `createLabel:${prTabKey(ref)}:${side}:${line}`;
+
+export const refreshKey = (ref: PrRefPayload): string => `refresh:${prTabKey(ref)}`;
+
+/** Opening a PR from free text — keyed by the text, so two different refs can race. */
+export const openPrKey = (text: string): string => `openPr:${text}`;

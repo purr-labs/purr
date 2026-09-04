@@ -2,6 +2,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 
 import { refresh, toggleFileHistory } from "../actions.ts";
 import { inboxProgress } from "../lib/inbox.ts";
+import { refreshKey, useInflight } from "../lib/inflight.ts";
 import { pendingCommentCount } from "../lib/threads.ts";
 import { useChecks, useLabels, useReview, useSession, useStatus } from "../queries.ts";
 import { prTabKey, toast, toggleInbox, useUi } from "../store.ts";
@@ -37,6 +38,9 @@ export const Header = (): ReactNode => {
   const blamePanelOpen = useUi((state) => state.blamePanelOpen);
   const activePath = useUi((state) => state.path);
   const unresolvedCount = review ? inboxProgress(review.threads).unresolved : 0;
+  // A refresh rebuilds the whole session server-side — the slowest action in the
+  // app, and the one most likely to be clicked twice.
+  const refreshing = useInflight(activeRef ? refreshKey(activeRef) : null);
   const pr = session?.pr;
   const summary = session?.summary;
   const pendingCount = review ? pendingCommentCount(review.threads) : 0;
@@ -151,8 +155,13 @@ export const Header = (): ReactNode => {
           </button>
         </Tooltip>
         <Tooltip content={refreshTitle(status)}>
-          <button className="btn" onClick={() => void refresh()}>
-            Refresh
+          <button
+            className="btn"
+            disabled={refreshing}
+            aria-busy={refreshing || undefined}
+            onClick={() => void refresh()}
+          >
+            {refreshing ? "Refreshing…" : "Refresh"}
             {status?.changed && <span className="refresh-dot" aria-hidden="true" />}
           </button>
         </Tooltip>

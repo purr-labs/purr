@@ -8,6 +8,7 @@ import {
   setReviewed,
 } from "../actions.ts";
 import { isMiddleClick, isSplitClick } from "../lib/clicks.ts";
+import { bulkReviewedKey, reviewedKey, useInflight, useInflightKeys } from "../lib/inflight.ts";
 import {
   filesInScope,
   statusLetter,
@@ -47,11 +48,17 @@ const directionArrow: Record<SortDirection, string> = { asc: "↑", desc: "↓" 
 const DirCheckbox = ({ dir }: { dir: DirNode }): ReactNode => {
   const allReviewed = dir.fileCount > 0 && dir.reviewedCount === dir.fileCount;
   const someReviewed = dir.reviewedCount > 0 && dir.reviewedCount < dir.fileCount;
+  // A folder mark is a bulk write: one request per path server-side, so it stays
+  // slow even after the per-file path got fast. Every bulk surface in the PR
+  // shares the key, so they disable together while one runs.
+  const pr = useUi((state) => state.pr);
+  const busy = useInflight(pr ? bulkReviewedKey(pr) : null);
   return (
     <input
       type="checkbox"
       className="dir-check"
       checked={allReviewed}
+      disabled={busy}
       ref={(el) => {
         if (el) el.indeterminate = someReviewed;
       }}
@@ -73,6 +80,10 @@ export const FilePane = (): ReactNode => {
   const fileSort = useUi((state) => state.fileSort);
   const fileSortDirection = useUi((state) => state.fileSortDirection);
   const collapsedDirs = useUi((state) => state.collapsedDirs);
+  const activeRef = useUi((state) => state.pr);
+  // One snapshot of the whole registry, not a hook per row: `fileRow` runs
+  // inside a `.map`, where a per-row hook would make the hook count vary.
+  const inflight = useInflightKeys();
 
   const files = session
     ? visibleFiles(filesInScope(session, scope), filter, hideReviewed, fileSort, fileSortDirection)
@@ -108,6 +119,7 @@ export const FilePane = (): ReactNode => {
           type="checkbox"
           className="file-check"
           checked={file.reviewed}
+          disabled={activeRef !== null && inflight.has(reviewedKey(activeRef, file.path))}
           onClick={(event) => event.stopPropagation()}
           onChange={(event) => void setReviewed(file.path, event.target.checked, { advance: true })}
         />

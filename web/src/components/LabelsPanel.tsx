@@ -3,6 +3,7 @@ import type { LabelPayload } from "@purr/api-types";
 
 import { deleteLabel, jumpToLabel, renameLabel } from "../actions.ts";
 import { isMiddleClick, isSplitClick } from "../lib/clicks.ts";
+import { labelKey, useInflight } from "../lib/inflight.ts";
 import { useLabels } from "../queries.ts";
 import { useUi } from "../store.ts";
 import { Tooltip } from "./Tooltip.tsx";
@@ -39,6 +40,10 @@ const LabelEditor = ({ label, onDone }: { label: LabelPayload; onDone: () => voi
 
 const LabelRow = ({ label }: { label: LabelPayload }): ReactNode => {
   const [editing, setEditing] = useState(false);
+  // Rename and delete share this row's key: the editor closes as soon as Save is
+  // clicked, so both buttons carry the pending state until the write lands (and
+  // a second Delete can't be issued while the first is running).
+  const busy = useInflight(labelKey(label.id));
   const stale = label.resolved === null;
   if (editing) return <LabelEditor label={label} onDone={() => setEditing(false)} />;
   return (
@@ -70,11 +75,21 @@ const LabelRow = ({ label }: { label: LabelPayload }): ReactNode => {
         <span className="chip">{label.side.toLowerCase()}</span>
       </div>
       <div className="row">
-        <button className="btn btn-ghost" onClick={() => setEditing(true)}>
-          Edit
+        <button
+          className="btn btn-ghost"
+          disabled={busy}
+          aria-busy={busy || undefined}
+          onClick={() => setEditing(true)}
+        >
+          {busy ? "Saving…" : "Edit"}
         </button>
-        <button className="btn btn-ghost" onClick={() => void deleteLabel(label.id)}>
-          Delete
+        <button
+          className="btn btn-ghost"
+          disabled={busy}
+          aria-busy={busy || undefined}
+          onClick={() => void deleteLabel(label.id)}
+        >
+          {busy ? "Working…" : "Delete"}
         </button>
       </div>
     </div>

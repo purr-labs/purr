@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { PrRefPayload } from "@purr/api-types";
@@ -116,6 +116,23 @@ describe("Header", () => {
     const refreshButton = screen.getByRole("button", { name: "Refresh" });
     expect(refreshButton.querySelector(".refresh-dot")).toBeTruthy();
     expect(tooltipTextOf(refreshButton)).toBe("PR updated upstream — click to refresh (R)");
+  });
+
+  it("shows Refresh as pending and disabled while the rebuild is in flight", async () => {
+    // A refresh rebuilds the whole session server-side — slow enough that the
+    // button used to look idle throughout, inviting a second click.
+    // Typed by URL so the call-log assertions below can read it.
+    const spy = vi.fn<(url: string) => Promise<never>>(() => new Promise(() => {}));
+    vi.stubGlobal("fetch", spy);
+    try {
+      renderWithData(<Header />);
+      fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+      const pending = await screen.findByRole("button", { name: "Refreshing…" });
+      expect(pending.hasAttribute("disabled")).toBe(true);
+      expect(spy.mock.calls.filter(([url]) => url.includes("/refresh"))).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

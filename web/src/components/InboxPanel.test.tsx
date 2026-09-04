@@ -438,3 +438,124 @@ describe("InboxPanel suggestion blocks", () => {
     expect(textarea.value).toBe("```suggestion\n  const a = 1;\n```\n");
   });
 });
+
+/**
+ * A fetch stub that holds every request whose URL contains `suffix` open until
+ * `release` is called (everything else, notably the excerpt's /diff, is routed
+ * normally) — the "GitHub is being slow" window a duplicate click lands in.
+ */
+const heldFetch = (
+  suffix: string,
+  payload: () => unknown,
+): {
+  spy: ReturnType<typeof vi.fn<(url: string) => Promise<unknown>>>;
+  release: () => void;
+  urls: () => string[];
+} => {
+  // Assigned synchronously by the Promise executor below, hence the assertion.
+  let unblock!: () => void;
+  const held = new Promise<void>((resolve) => {
+    unblock = resolve;
+  });
+  const spy = vi.fn((url: string) =>
+    url.includes(suffix)
+      ? held.then(() => ({ ok: true, json: () => Promise.resolve(payload()) }))
+      : routedFetch(url),
+  );
+  return { spy, release: () => unblock(), urls: () => spy.mock.calls.map(([url]) => url) };
+};
+
+/** What GitHub returns once T_a really is resolved — the payload the cursor
+ * advance is gated on (it only moves when the CACHE says the thread resolved). */
+const resolvedReview = (): ReturnType<typeof makeReview> =>
+  makeReview({
+    threads: threads().map((thread) =>
+      thread.id === "T_a" ? { ...thread, isResolved: true } : thread,
+    ),
+  });
+
+const countOf = (urls: string[], suffix: string): number =>
+  urls.filter((url) => url.includes(suffix)).length;
+
+/**
+ * The user's bug, verbatim: "I clicked on 'Done' and nothing happened, so I
+ * clicked again. I ended with 2 Done comments." These drive the inbox with a
+ * reply request that never settles until the test releases it — the exact
+ * window a second click used to land in.
+ */
+describe("InboxPanel in-flight guard", () => {
+  it("two rapid Done clicks issue exactly ONE reply and ONE resolve", async () => {
+    const { spy, release, urls } = heldFetch("/review/replies", () =>
+      makeReview({ threads: threads() }),
+    );
+    vi.stubGlobal("fetch", spy);
+    openInbox({ inboxCursor: "T_a" });
+    const done = screen.getByRole("button", { name: "Done" });
+    fireEvent.click(done);
+    // The second click of the double-click: the reply is still in flight.
+    fireEvent.click(done);
+    expect(countOf(urls(), "/review/replies")).toBe(1);
+    release();
+    await waitFor(() => expect(countOf(urls(), "/review/resolve")).toBe(1));
+    expect(countOf(urls(), "/review/replies")).toBe(1);
+  });
+
+  it("shows Done as pending and disabled while its reply is in flight", async () => {
+    const { spy, release } = heldFetch("/review/replies", () => makeReview({ threads: threads() }));
+    vi.stubGlobal("fetch", spy);
+    openInbox({ inboxCursor: "T_a" });
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    const sending = await screen.findByRole("button", { name: "Sending…" });
+    expect(sending.hasAttribute("disabled")).toBe(true);
+    // The other reply affordances for the same thread share the key.
+    expect(screen.getByRole("button", { name: "Replying…" }).hasAttribute("disabled")).toBe(true);
+    release();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Sending…" })).toBeNull());
+  });
+
+  it("the e key respects an in-flight resolve instead of issuing a second one", async () => {
+    const { spy, release, urls } = heldFetch("/review/resolve", resolvedReview);
+    vi.stubGlobal("fetch", spy);
+    const result = openInbox({ inboxCursor: "T_a" });
+    fireEvent.keyDown(panelOf(result), { key: "e" });
+    fireEvent.keyDown(panelOf(result), { key: "e" });
+    expect(countOf(urls(), "/review/resolve")).toBe(1);
+    release();
+    await waitFor(() => expect(useUi.getState().inboxCursor).not.toBe("T_a"));
+    expect(countOf(urls(), "/review/resolve")).toBe(1);
+  });
+
+  it("resolve is optimistic: the thread reads resolved before the request lands", async () => {
+    const { spy, release } = heldFetch("/review/resolve", resolvedReview);
+    vi.stubGlobal("fetch", spy);
+    openInbox({ inboxCursor: "T_a" });
+    fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
+    // No await: the cache already says resolved, which is what re-sorts the
+    // queue and lets the inbox feel instant on a slow API.
+    const cached = queryClient.getQueryData<ReturnType<typeof makeReview>>(reviewKey(fixtureRef));
+    expect(cached?.threads.find((thread) => thread.id === "T_a")?.isResolved).toBe(true);
+    release();
+    await waitFor(() => expect(useUi.getState().inboxCursor).not.toBe("T_a"));
+  });
+
+  it("rolls the optimistic resolve back, with a toast, when the request fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        url.includes("/review/resolve")
+          ? Promise.resolve({
+              ok: false,
+              json: () => Promise.resolve({ error: "GitHub said no" }),
+            })
+          : routedFetch(url),
+      ),
+    );
+    openInbox({ inboxCursor: "T_a" });
+    fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
+    await waitFor(() => expect(useUi.getState().toast).toContain("Resolve failed"));
+    const cached = queryClient.getQueryData<ReturnType<typeof makeReview>>(reviewKey(fixtureRef));
+    expect(cached?.threads.find((thread) => thread.id === "T_a")?.isResolved).toBe(false);
+    // A failed resolve never advances the cursor.
+    expect(useUi.getState().inboxCursor).toBe("T_a");
+  });
+});

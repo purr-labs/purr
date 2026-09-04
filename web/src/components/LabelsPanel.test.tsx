@@ -237,4 +237,18 @@ describe("LabelsPanel", () => {
       ),
     );
   });
+
+  it("double-clicking Delete issues one DELETE, with both row actions pending", async () => {
+    const label = makeLabel();
+    const fetchSpy = vi.fn(() => new Promise(() => {}));
+    vi.stubGlobal("fetch", fetchSpy);
+    renderWithData(<LabelsPanel />, { labels: makeLabels([label]) });
+    const remove = screen.getByText("Delete");
+    fireEvent.click(remove);
+    fireEvent.click(remove);
+    // Rename and delete share this row's key, so Edit goes inert with it.
+    await waitFor(() => expect(screen.getByText("Working…")).toBeTruthy());
+    expect(screen.getByText("Saving…").hasAttribute("disabled")).toBe(true);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
 });

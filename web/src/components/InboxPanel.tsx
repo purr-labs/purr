@@ -28,6 +28,7 @@ import {
   INBOX_FILTERS,
   type InboxFilter,
 } from "../lib/inbox.ts";
+import { replyKey, resolveKey, useInflight } from "../lib/inflight.ts";
 import { commentSnippet, isLocalThread, threadAnchorLine } from "../lib/threads.ts";
 import { useExcerptDiff, useReview } from "../queries.ts";
 import { setInboxCursor, setInboxFilter, useUi } from "../store.ts";
@@ -127,6 +128,11 @@ const InboxReplyBox = ({
   const mention = useMentionAutocomplete();
   const attach = useAttachmentPaste(mention.textareaRef);
   const anchor = useSuggestionAnchor();
+  // Both buttons are the same mutation (one reply per thread), so both go inert
+  // together — clicking "Reply" then "Reply & resolve" was another way to end up
+  // with two replies. An in-progress image upload blocks them too: sending now
+  // would post a body still holding the upload's placeholder text.
+  const busy = useInflight(replyKey(thread.id)) || attach.uploading;
   const send = async (resolve: boolean): Promise<void> => {
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) {
@@ -160,12 +166,22 @@ const InboxReplyBox = ({
         <button className="btn" onClick={onClose}>
           Cancel
         </button>
-        <button className="btn" onClick={() => void send(false)}>
-          Reply
+        <button
+          className="btn"
+          disabled={busy}
+          aria-busy={busy || undefined}
+          onClick={() => void send(false)}
+        >
+          {busy ? "Replying…" : "Reply"}
         </button>
         {!thread.isResolved && thread.viewerCanResolve && (
-          <button className="btn btn-primary" onClick={() => void send(true)}>
-            Reply &amp; resolve
+          <button
+            className="btn btn-primary"
+            disabled={busy}
+            aria-busy={busy || undefined}
+            onClick={() => void send(true)}
+          >
+            {busy ? "Replying…" : "Reply & resolve"}
           </button>
         )}
       </div>
@@ -177,6 +193,17 @@ const InboxReplyBox = ({
 const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
   const [replying, setReplying] = useState(false);
   const local = isLocalThread(thread);
+  // "Done" is a reply (+resolve) — it shares the thread's reply key with the
+  // composer above, so the reply that a Done kicked off keeps every reply
+  // affordance for this thread inert until it lands. Resolve/Unresolve share
+  // the resolve key with the diff view's buttons and with `e`.
+  const sendingReply = useInflight(replyKey(thread.id));
+  const resolving = useInflight(resolveKey(thread.id));
+  // Resolve is OPTIMISTIC (the flag flips before the request lands), so while one
+  // is in flight the button on screen is the OPPOSITE direction's — its pending
+  // label has to name the operation actually running. Same rule as the diff
+  // view's thread card.
+  const resolvingLabel = thread.isResolved ? "Resolving…" : "Unresolving…";
   const [root, ...replies] = thread.comments;
   // The excerpt query the view below already renders from doubles as the
   // suggestion anchor's source (same query key — react-query serves one fetch
@@ -212,8 +239,13 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
             {/* A local (unsynced) thread has no GitHub node id yet — no
               GitHub-side actions until it syncs, same as the diff view. */}
             {!local && (
-              <button className="btn btn-ghost" onClick={() => setReplying(true)}>
-                Reply
+              <button
+                className="btn btn-ghost"
+                disabled={sendingReply}
+                aria-busy={sendingReply || undefined}
+                onClick={() => setReplying(true)}
+              >
+                {sendingReply ? "Replying…" : "Reply"}
               </button>
             )}
             {!local && !thread.isResolved && thread.viewerCanResolve && (
@@ -221,17 +253,21 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
                 <Tooltip content={'Reply "Done" and resolve'}>
                   <button
                     className="btn btn-ghost"
+                    disabled={sendingReply}
+                    aria-busy={sendingReply || undefined}
                     onClick={() => void replyToThreadFromInbox(thread, "Done", { resolve: true })}
                   >
-                    Done
+                    {sendingReply ? "Sending…" : "Done"}
                   </button>
                 </Tooltip>
                 <Tooltip content="Resolve and go to the next unresolved thread (e)">
                   <button
                     className="btn btn-ghost"
+                    disabled={resolving}
+                    aria-busy={resolving || undefined}
                     onClick={() => void resolveThreadFromInbox(thread)}
                   >
-                    Resolve
+                    {resolving ? resolvingLabel : "Resolve"}
                   </button>
                 </Tooltip>
               </>
@@ -239,9 +275,11 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
             {!local && thread.isResolved && thread.viewerCanUnresolve && (
               <button
                 className="btn btn-ghost"
+                disabled={resolving}
+                aria-busy={resolving || undefined}
                 onClick={() => void setThreadResolved(thread.id, false)}
               >
-                Unresolve
+                {resolving ? resolvingLabel : "Unresolve"}
               </button>
             )}
             {/* A FILE-level thread has no line to anchor to, but its file

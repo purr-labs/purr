@@ -14,6 +14,7 @@ import type { ReviewPayload, SessionPayload } from "@purr/api-types";
 
 import type { LabelsPayload } from "@purr/api-types";
 
+import { commentKey, fileCommentKey } from "../lib/inflight.ts";
 import { labelsKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import * as appActions from "../actions.ts";
@@ -230,6 +231,64 @@ describe("DiffPane file-level threads", () => {
     act(() => openFileComposer("src/widget.ts"));
     expect(screen.getByRole("button", { name: "Add review comment" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Start a review" })).toBeNull();
+  });
+
+  it("is single-flight through the registry: a double-click posts ONE file comment", async () => {
+    // Was a per-composer `submittingRef` plus a per-path set inside
+    // `addFileComment`; both are now the one `fileCommentKey` guard.
+    const { spy, release } = heldPost();
+    vi.stubGlobal("fetch", spy);
+    renderDiffPane(DIFF_WITH_CONTEXT);
+    act(() => openFileComposer("src/widget.ts"));
+    fireEvent.change(screen.getByPlaceholderText("Leave a comment on the whole file…"), {
+      target: { value: "one file comment only" },
+    });
+    const submit = screen.getByRole("button", { name: "Start a review" });
+    fireEvent.click(submit);
+    fireEvent.click(submit);
+    expect(commentPosts(spy)).toBe(1);
+    release();
+    await waitFor(() => expect(useUi.getState().fileComposerPath).toBeNull());
+    expect(commentPosts(spy)).toBe(1);
+  });
+
+  it("spans both submit modes with one key, and shows the clicked one as posting", async () => {
+    const { spy, release } = heldPost();
+    vi.stubGlobal("fetch", spy);
+    renderDiffPane(DIFF_WITH_CONTEXT);
+    act(() => openFileComposer("src/widget.ts"));
+    fireEvent.change(screen.getByPlaceholderText("Leave a comment on the whole file…"), {
+      target: { value: "just once" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add single comment" }));
+    // The other mode's button is inert too — one draft, one comment.
+    expect(screen.getByRole("button", { name: "Start a review" }).hasAttribute("disabled")).toBe(
+      true,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
+    expect(commentPosts(spy)).toBe(1);
+    const posting = await screen.findByRole("button", { name: "Posting…" });
+    expect(posting.hasAttribute("disabled")).toBe(true);
+    const sentBody = spy.mock.calls[0]?.[1]?.body;
+    expect(typeof sentBody === "string" ? JSON.parse(sentBody) : {}).toMatchObject({
+      subjectType: "FILE",
+      mode: "single",
+    });
+    release();
+    await waitFor(() => expect(useUi.getState().fileComposerPath).toBeNull());
+  });
+
+  it("keys file comments per PR, so the same path in another tab stays actionable", () => {
+    // `comment:<pr>:<path>:file` — the old per-path set had no PR ref, so two
+    // tabs commenting on the same file would have blocked each other.
+    const other = { owner: "octo", repo: "purr", number: 8 };
+    expect(fileCommentKey(fixtureRef, "src/widget.ts")).not.toBe(
+      fileCommentKey(other, "src/widget.ts"),
+    );
+    // And it can never collide with a LINE comment's key on the same path.
+    expect(fileCommentKey(fixtureRef, "src/widget.ts")).not.toBe(
+      commentKey(fixtureRef, "src/widget.ts", "RIGHT", 3),
+    );
   });
 });
 
@@ -2248,5 +2307,104 @@ describe("DiffPane timeline events", () => {
     renderDiffPane(DIFF_WITH_CONTEXT, review);
     expect(screen.getByText("Approved")).toBeTruthy();
     expect(screen.getByText("reviewer1")).toBeTruthy();
+  });
+});
+
+type FetchSpy = ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<unknown>>>;
+
+/** Holds the comment POST open so a second click lands mid-request. */
+const heldPost = (): { spy: FetchSpy; release: () => void } => {
+  // Assigned synchronously by the Promise executor below, hence the assertion.
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const spy: FetchSpy = vi.fn((url: string) =>
+    url.includes("/review/comments")
+      ? held.then(() => ({ ok: true, json: () => Promise.resolve(emptyReview) }))
+      : Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) }),
+  );
+  return { spy, release: () => release() };
+};
+
+const commentPosts = (spy: FetchSpy): number =>
+  spy.mock.calls.filter(([url]) => url.includes("/review/comments")).length;
+
+/** The composer's review-mode submit: "Start a review" with no pending review yet. */
+const startReview = (): HTMLElement => screen.getByRole("button", { name: "Start a review" });
+
+describe("DiffPane composer in-flight guard", () => {
+  // `hideWhitespace: true` matches the diff cache key `renderDiffPane` seeds.
+  beforeEach(() =>
+    resetUi({ scope: "head", path: "src/widget.ts", booted: true, hideWhitespace: true }),
+  );
+  afterEach(() => vi.unstubAllGlobals());
+
+  const openWithBody = (body: string): void => {
+    renderDiffPane(DIFF_WITH_CONTEXT);
+    act(() => openComposer("RIGHT", 7));
+    fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), { target: { value: body } });
+  };
+
+  it("a rapid double-click on the composer's submit posts exactly ONE comment", async () => {
+    const { spy, release } = heldPost();
+    vi.stubGlobal("fetch", spy);
+    openWithBody("one comment only");
+    const submit = startReview();
+    fireEvent.click(submit);
+    // The second half of the double-click, while the POST is still open.
+    fireEvent.click(submit);
+    expect(commentPosts(spy)).toBe(1);
+    release();
+    await waitFor(() => expect(useUi.getState().composer).toBeNull());
+    expect(commentPosts(spy)).toBe(1);
+  });
+
+  it("clicking BOTH submit modes for one draft still posts exactly one comment", async () => {
+    // The two buttons ("Add single comment" / "Start a review") are one draft:
+    // the registry key spans both modes, so an impatient click on the other
+    // button while the first post is in flight is dropped rather than posting
+    // the same body twice under the other mode.
+    const { spy, release } = heldPost();
+    vi.stubGlobal("fetch", spy);
+    openWithBody("just once, please");
+    fireEvent.click(startReview());
+    fireEvent.click(screen.getByRole("button", { name: "Add single comment" }));
+    expect(commentPosts(spy)).toBe(1);
+    // The mode that actually went out is the one the FIRST click chose.
+    const sentBody = spy.mock.calls[0]?.[1]?.body;
+    expect(typeof sentBody === "string" ? JSON.parse(sentBody) : {}).toMatchObject({
+      mode: "review",
+    });
+    release();
+    await waitFor(() => expect(useUi.getState().composer).toBeNull());
+    expect(commentPosts(spy)).toBe(1);
+  });
+
+  it("relabels the clicked button, and disables both, while the comment is in flight", async () => {
+    const { spy, release } = heldPost();
+    vi.stubGlobal("fetch", spy);
+    openWithBody("pending please");
+    fireEvent.click(screen.getByRole("button", { name: "Add single comment" }));
+    const posting = await screen.findByRole("button", { name: "Posting…" });
+    expect(posting.hasAttribute("disabled")).toBe(true);
+    // Only the clicked mode says "Posting…"; the other is merely disabled.
+    expect(startReview().hasAttribute("disabled")).toBe(true);
+    release();
+    await waitFor(() => expect(useUi.getState().composer).toBeNull());
+  });
+
+  it("⌘↵ rides the same guard as the button — no second comment", async () => {
+    const { spy, release } = heldPost();
+    vi.stubGlobal("fetch", spy);
+    renderDiffPane(DIFF_WITH_CONTEXT);
+    act(() => openComposer("RIGHT", 7));
+    const textarea = screen.getByPlaceholderText("Leave a comment…");
+    fireEvent.change(textarea, { target: { value: "keyboard submit" } });
+    fireEvent.keyDown(textarea, { key: "Enter", metaKey: true });
+    fireEvent.keyDown(textarea, { key: "Enter", metaKey: true });
+    expect(commentPosts(spy)).toBe(1);
+    release();
+    await waitFor(() => expect(useUi.getState().composer).toBeNull());
   });
 });

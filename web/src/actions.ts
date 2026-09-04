@@ -32,6 +32,26 @@ import { CONTEXT_STEPS, nextContext } from "./lib/diff.ts";
 import { directoryOf, filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
 import { filesUnderDir, underDir } from "./lib/folderView.ts";
 import { inboxItems, nextUnresolvedAfter } from "./lib/inbox.ts";
+import {
+  bulkReviewedKey,
+  commentKey,
+  conversationCommentKey,
+  createLabelKey,
+  deleteCommentKey,
+  discardKey,
+  editCommentKey,
+  fileCommentKey,
+  labelKey,
+  openPrKey,
+  reactionKey,
+  refreshKey,
+  replyKey,
+  resolveKey,
+  reviewBodyKey,
+  reviewedKey,
+  runExclusive,
+  submitKey,
+} from "./lib/inflight.ts";
 import { threadAnchorLine } from "./lib/threads.ts";
 import { toggleReactionInPayload, viewerHasReaction } from "./lib/reactions.ts";
 import { isSearchResultOpenable } from "./lib/search.ts";
@@ -86,6 +106,16 @@ const activePr = (): PrRefPayload => {
   if (!pr) throw new Error("no PR open");
   return pr;
 };
+
+/**
+ * Every state-changing action below is single-flighted through the registry in
+ * `lib/inflight.ts`: the exported entry point resolves its PR ref and key
+ * SYNCHRONOUSLY (so `activePr()`'s "no PR open" still throws at the call site,
+ * as it always has, and so the key is the one the UI's `useInflight` renders
+ * against), then hands the real work to an unguarded internal. Guarding at
+ * exactly one level per key is deliberate: a nested `runExclusive` with a key
+ * its own caller already holds would await its own promise.
+ */
 
 /**
  * Whether `ref` is still the active tab. Post-await writes to the flattened
@@ -241,11 +271,12 @@ export const openPr = (ref: PrRefPayload): void => {
  * PR URL, or a bare number (which only the server can scope, to gh's resolved
  * base repo). The response carries the opened session, so it seeds the cache.
  */
-export const openPrFromText = async (text: string): Promise<void> => {
-  const result = await post<OpenPrResult>("/api/pr/open", { ref: text });
-  queryClient.setQueryData(sessionKey(result.ref), result.session);
-  openPr(result.ref);
-};
+export const openPrFromText = (text: string): Promise<void> =>
+  runExclusive(openPrKey(text), async () => {
+    const result = await post<OpenPrResult>("/api/pr/open", { ref: text });
+    queryClient.setQueryData(sessionKey(result.ref), result.session);
+    openPr(result.ref);
+  });
 
 /**
  * Selects a file. In folder view, a file under the document's root just moves
@@ -526,12 +557,12 @@ const checkSyncStatus = (statusUrl: string, paths: string[]): void => {
   }, SYNC_STATUS_CHECK_DELAY_MS);
 };
 
-export const setReviewed = async (
+const setReviewedFor = async (
+  pr: PrRefPayload,
   path: string,
   reviewed: boolean,
-  { advance = false }: { advance?: boolean } = {},
+  advance: boolean,
 ): Promise<void> => {
-  const pr = activePr();
   const before = orderedVisible().map((file) => file.path);
   const syncStatusUrl = prUrl(pr, "/sync-status");
   const result = await post<ReviewedResult>(prUrl(pr, "/reviewed"), {
@@ -571,6 +602,21 @@ export const setReviewed = async (
   if (result.headChanged) checkSyncStatus(syncStatusUrl, [path]);
 };
 
+/**
+ * Toggles one file's reviewed verdict. Both directions share one key, so a
+ * rapid double-toggle can't race to decide the file's final state — the second
+ * click rides the first's request (which is also what the checkbox's `disabled`
+ * shows).
+ */
+export const setReviewed = (
+  path: string,
+  reviewed: boolean,
+  { advance = false }: { advance?: boolean } = {},
+): Promise<void> => {
+  const pr = activePr();
+  return runExclusive(reviewedKey(pr, path), () => setReviewedFor(pr, path, reviewed, advance));
+};
+
 export const toggleReviewed = (): void => {
   const { path } = useUi.getState();
   if (path) void setReviewed(path, !fileEntry(path)?.reviewed, { advance: true });
@@ -585,9 +631,11 @@ export const toggleReviewed = (): void => {
  * locally isn't worth it — unlike `setReviewed`'s single-file optimistic
  * patch) and the same implicit-viewed-sync check every mutation gets.
  */
-export const bulkSetReviewed = async (paths: string[], reviewed: boolean): Promise<void> => {
-  if (paths.length === 0) return;
-  const pr = activePr();
+const bulkSetReviewedFor = async (
+  pr: PrRefPayload,
+  paths: string[],
+  reviewed: boolean,
+): Promise<void> => {
   const syncStatusUrl = prUrl(pr, "/sync-status");
   const result = await post<ReviewedBulkResult>(prUrl(pr, "/reviewed/bulk"), {
     paths,
@@ -597,6 +645,18 @@ export const bulkSetReviewed = async (paths: string[], reviewed: boolean): Promi
   setSessionFor(pr, await api<SessionPayload>(prUrl(pr, "/session")));
   toast(`Marked ${paths.length} file(s) ${reviewed ? "reviewed" : "unreviewed"}`);
   checkSyncStatus(syncStatusUrl, result.syncPaths);
+};
+
+/**
+ * One key per PR (not per folder): bulk writes take long enough — and rewrite
+ * enough of the session — that two overlapping ones would fight over the
+ * refetched payload. Every bulk surface (mark-all, each folder checkbox) shares
+ * the key, so all of them show pending together and only one runs.
+ */
+export const bulkSetReviewed = (paths: string[], reviewed: boolean): Promise<void> => {
+  if (paths.length === 0) return Promise.resolve();
+  const pr = activePr();
+  return runExclusive(bulkReviewedKey(pr), () => bulkSetReviewedFor(pr, paths, reviewed));
 };
 
 export const markAllInScope = async (): Promise<void> => {
@@ -614,23 +674,26 @@ export const markAllInScope = async (): Promise<void> => {
  * mutation here gets the whole refetched review payload back, so the cache
  * stays GitHub-true.
  */
-export const addComment = async ({
-  side,
-  line,
-  startLine,
-  body,
-  mode = "review",
-}: {
-  side: Side;
-  line: number;
-  startLine?: number;
-  body: string;
-  mode?: CommentMode;
-}): Promise<void> => {
-  const pr = activePr();
+const addCommentTo = async (
+  pr: PrRefPayload,
+  path: string | null,
+  {
+    side,
+    line,
+    startLine,
+    body,
+    mode = "review",
+  }: {
+    side: Side;
+    line: number;
+    startLine?: number;
+    body: string;
+    mode?: CommentMode;
+  },
+): Promise<void> => {
   try {
     const review = await post<ReviewPayload>(prUrl(pr, "/review/comments"), {
-      path: useUi.getState().path,
+      path,
       side,
       line,
       ...(startLine === undefined ? {} : { startLine, startSide: side }),
@@ -650,32 +713,41 @@ export const addComment = async ({
 };
 
 /**
- * Paths with an `addFileComment` request in flight — a defensive
- * single-flight guard against duplicate posts from a slow round-trip plus a
- * double-click (the double-comment bug class reported live). The composer
- * itself also disables its submit button while awaiting, so this is a
- * belt-and-suspenders backstop, not the only guard; a shared
- * `action-inflight` layer covering this class of mutation is being built
- * separately, and this function's shape (one path, one call) should drop
- * into it directly once it lands.
+ * Deliberately NOT optimistic: the server assigns the comment's id and url,
+ * and a synthetic pending entry is the offline outbox layer's job, not this
+ * one's. In-flight feedback (a disabled, "Adding…" submit button) is the answer
+ * to the double-post instead — keyed by the anchor the comment lands on, so the
+ * same anchor can't take two comments from one gesture.
+ *
+ * The key deliberately does NOT include `mode`: the composer offers two submit
+ * buttons ("Start a review" and "Add single comment") over ONE draft, and
+ * clicking both in quick succession would post that same body twice — the very
+ * duplicate this layer exists to stop. One comment per anchor at a time,
+ * whichever button asked for it (the loser is dropped, not re-sent with the
+ * other mode: an accidental second click must never silently change the
+ * posting mode the user's first click chose).
  */
-const fileCommentInFlight = new Set<string>();
+export const addComment = (args: {
+  side: Side;
+  line: number;
+  startLine?: number;
+  body: string;
+  mode?: CommentMode;
+}): Promise<void> => {
+  const pr = activePr();
+  // The anchor's file is the ACTIVE panel's — the same value the request posts.
+  const path = useUi.getState().path;
+  return runExclusive(commentKey(pr, path ?? "", args.side, args.line), () =>
+    addCommentTo(pr, path, args),
+  );
+};
 
-/**
- * Posts a whole-file review comment (`subjectType: FILE`, no line) — either
- * joining the pending review ("review", the default) or posting immediately
- * as its own one-comment review ("single", GitHub's "Add single comment"),
- * same `mode` choice `addComment` offers for line comments. Same
- * offline/refetch semantics as `addComment`.
- */
-export const addFileComment = async (
+const addFileCommentTo = async (
+  pr: PrRefPayload,
   path: string,
   body: string,
-  mode: CommentMode = "review",
+  mode: CommentMode,
 ): Promise<boolean> => {
-  if (fileCommentInFlight.has(path)) return false;
-  fileCommentInFlight.add(path);
-  const pr = activePr();
   try {
     const review = await post<ReviewPayload>(prUrl(pr, "/review/comments"), {
       path,
@@ -690,30 +762,56 @@ export const addFileComment = async (
   } catch (error) {
     failureToast("Comment failed", error);
     return false;
-  } finally {
-    fileCommentInFlight.delete(path);
   }
 };
 
-export const updateComment = async (id: string, body: string): Promise<void> => {
+/**
+ * Posts a whole-file review comment (`subjectType: FILE`, no line) — either
+ * joining the pending review ("review", the default) or posting immediately
+ * as its own one-comment review ("single", GitHub's "Add single comment"),
+ * same `mode` choice `addComment` offers for line comments. Same
+ * offline/refetch semantics as `addComment`.
+ *
+ * Single-flighted on `fileCommentKey`, which replaces the per-path
+ * `fileCommentInFlight` set this action used to keep: same idea, one
+ * implementation, and the UI now renders from the same fact rather than from a
+ * second private guard. Like `addComment`'s key it spans BOTH modes (one draft,
+ * one comment) and, unlike the old set, it includes the PR ref — a path is only
+ * unique within one PR. A deduped second call returns the first's promise, so
+ * the composer still closes exactly once on success.
+ */
+export const addFileComment = (
+  path: string,
+  body: string,
+  mode: CommentMode = "review",
+): Promise<boolean> => {
   const pr = activePr();
-  try {
-    setReviewFor(
-      pr,
-      await send<ReviewPayload>("PATCH", prUrl(pr, "/review/comments"), { id, body }),
-    );
-  } catch (error) {
-    failureToast("Edit failed", error);
-  }
+  return runExclusive(fileCommentKey(pr, path), () => addFileCommentTo(pr, path, body, mode));
 };
 
-export const deleteComment = async (id: string): Promise<void> => {
+export const updateComment = (id: string, body: string): Promise<void> => {
   const pr = activePr();
-  try {
-    setReviewFor(pr, await send<ReviewPayload>("DELETE", prUrl(pr, "/review/comments"), { id }));
-  } catch (error) {
-    failureToast("Delete failed", error);
-  }
+  return runExclusive(editCommentKey(id), async () => {
+    try {
+      setReviewFor(
+        pr,
+        await send<ReviewPayload>("PATCH", prUrl(pr, "/review/comments"), { id, body }),
+      );
+    } catch (error) {
+      failureToast("Edit failed", error);
+    }
+  });
+};
+
+export const deleteComment = (id: string): Promise<void> => {
+  const pr = activePr();
+  return runExclusive(deleteCommentKey(id), async () => {
+    try {
+      setReviewFor(pr, await send<ReviewPayload>("DELETE", prUrl(pr, "/review/comments"), { id }));
+    } catch (error) {
+      failureToast("Delete failed", error);
+    }
+  });
 };
 
 /**
@@ -722,11 +820,11 @@ export const deleteComment = async (id: string): Promise<void> => {
  * tells which happened. Returns the refetched payload on success (the inbox
  * gates its reply-and-resolve on it) and null on failure.
  */
-export const replyToThread = async (
+const replyToThreadOn = async (
+  pr: PrRefPayload,
   threadId: string,
   body: string,
 ): Promise<ReviewPayload | null> => {
-  const pr = activePr();
   try {
     const review = await post<ReviewPayload>(prUrl(pr, "/review/replies"), { threadId, body });
     setReviewFor(pr, review);
@@ -741,23 +839,61 @@ export const replyToThread = async (
   }
 };
 
-/** `setThreadResolved` against an explicit PR — for continuations that must
- * keep targeting their ORIGIN PR after an await (see `resolveThreadFromInbox`). */
+/**
+ * The diff view's thread reply. One key per thread, shared with the inbox's
+ * reply gestures below: whichever surface issued it, a thread takes one reply
+ * at a time — which is exactly the duplicate the user hit ("I clicked Done,
+ * nothing happened, I clicked again, I got two Done comments").
+ */
+export const replyToThread = (threadId: string, body: string): Promise<ReviewPayload | null> => {
+  const pr = activePr();
+  return runExclusive(replyKey(threadId), () => replyToThreadOn(pr, threadId, body));
+};
+
+/**
+ * Flips one thread's `isResolved` in `ref`'s cached review — the optimistic
+ * half of resolve/unresolve. Surgical (one thread, one flag) rather than
+ * stashing and restoring the whole payload, so a rollback can't clobber an
+ * unrelated update (a reply's refetched payload) that landed in between.
+ */
+const patchThreadResolved = (ref: PrRefPayload, threadId: string, resolved: boolean): void => {
+  const cached = getReviewFor(ref);
+  if (!cached) return;
+  setReviewFor(ref, {
+    ...cached,
+    threads: cached.threads.map((thread) =>
+      thread.id === threadId ? { ...thread, isResolved: resolved } : thread,
+    ),
+  });
+};
+
+/**
+ * Resolve/unresolve against an explicit PR — for continuations that must keep
+ * targeting their ORIGIN PR after an await (see `resolveThreadFromInbox`).
+ * Optimistic: the flag flips in the cache before the request, so the thread
+ * collapses (and the inbox's queue re-sorts) at click speed rather than after a
+ * GitHub round-trip; a failure flips it back and toasts. Unguarded — its two
+ * callers below hold `resolveKey(threadId)` for it.
+ */
 const setThreadResolvedFor = async (
   ref: PrRefPayload,
   threadId: string,
   resolved: boolean,
 ): Promise<void> => {
   const tail = resolved ? "/review/resolve" : "/review/unresolve";
+  patchThreadResolved(ref, threadId, resolved);
   try {
     setReviewFor(ref, await post<ReviewPayload>(prUrl(ref, tail), { threadId }));
   } catch (error) {
+    patchThreadResolved(ref, threadId, !resolved);
     failureToast(`${resolved ? "Resolve" : "Unresolve"} failed`, error);
   }
 };
 
-export const setThreadResolved = (threadId: string, resolved: boolean): Promise<void> =>
-  setThreadResolvedFor(activePr(), threadId, resolved);
+export const setThreadResolved = (threadId: string, resolved: boolean): Promise<void> => {
+  const pr = activePr();
+  return runExclusive(resolveKey(threadId), () => setThreadResolvedFor(pr, threadId, resolved));
+};
 
 /**
  * In-flight re-request-review calls, one per (PR, login) — a second click
@@ -800,11 +936,11 @@ export const requestReviewerAgain = async (login: string): Promise<void> => {
  * Toggles the viewer's reaction on any comment, optimistically: the cache
  * flips immediately, the request follows, and a failure refetches the truth.
  */
-export const toggleReaction = async (
+const toggleReactionOn = async (
+  pr: PrRefPayload,
   subjectId: string,
   content: ReactionContent,
 ): Promise<void> => {
-  const pr = activePr();
   const cached = getReviewFor(pr);
   if (!cached) return;
   const remove = viewerHasReaction(
@@ -822,42 +958,62 @@ export const toggleReaction = async (
   }
 };
 
-export const addConversationComment = async (body: string): Promise<void> => {
+/**
+ * Already optimistic, and now single-flighted per emoji: without the registry
+ * the chip could be double-toggled — the second click reads the ALREADY-flipped
+ * cache, computes the opposite `remove`, and the two requests race to decide
+ * whether the reaction exists. One emoji per comment at a time; the comment's
+ * other emojis stay independently clickable.
+ */
+export const toggleReaction = (subjectId: string, content: ReactionContent): Promise<void> => {
   const pr = activePr();
-  try {
-    const review = await post<ReviewPayload>(prUrl(pr, "/review/conversation"), { body });
-    setReviewFor(pr, review);
-    if (isActive(pr)) useUi.setState({ replyTo: null });
-    toast(review.offline ? SAVED_OFFLINE_TOAST : "Comment posted");
-  } catch (error) {
-    failureToast("Comment failed", error);
-  }
+  return runExclusive(reactionKey(subjectId, content), () =>
+    toggleReactionOn(pr, subjectId, content),
+  );
+};
+
+export const addConversationComment = (body: string): Promise<void> => {
+  const pr = activePr();
+  return runExclusive(conversationCommentKey(pr), async () => {
+    try {
+      const review = await post<ReviewPayload>(prUrl(pr, "/review/conversation"), { body });
+      setReviewFor(pr, review);
+      if (isActive(pr)) useUi.setState({ replyTo: null });
+      toast(review.offline ? SAVED_OFFLINE_TOAST : "Comment posted");
+    } catch (error) {
+      failureToast("Comment failed", error);
+    }
+  });
 };
 
 /** Edits a conversation (issue) comment — offered only when `viewerCanUpdate`. */
-export const updateConversationComment = async (id: string, body: string): Promise<void> => {
+export const updateConversationComment = (id: string, body: string): Promise<void> => {
   const pr = activePr();
-  try {
-    setReviewFor(
-      pr,
-      await send<ReviewPayload>("PATCH", prUrl(pr, "/review/conversation"), { id, body }),
-    );
-  } catch (error) {
-    failureToast("Edit failed", error);
-  }
+  return runExclusive(editCommentKey(id), async () => {
+    try {
+      setReviewFor(
+        pr,
+        await send<ReviewPayload>("PATCH", prUrl(pr, "/review/conversation"), { id, body }),
+      );
+    } catch (error) {
+      failureToast("Edit failed", error);
+    }
+  });
 };
 
 /** Deletes a conversation (issue) comment — offered only when `viewerCanDelete`. */
-export const deleteConversationComment = async (id: string): Promise<void> => {
+export const deleteConversationComment = (id: string): Promise<void> => {
   const pr = activePr();
-  try {
-    setReviewFor(
-      pr,
-      await send<ReviewPayload>("DELETE", prUrl(pr, "/review/conversation"), { id }),
-    );
-  } catch (error) {
-    failureToast("Delete failed", error);
-  }
+  return runExclusive(deleteCommentKey(id), async () => {
+    try {
+      setReviewFor(
+        pr,
+        await send<ReviewPayload>("DELETE", prUrl(pr, "/review/conversation"), { id }),
+      );
+    } catch (error) {
+      failureToast("Delete failed", error);
+    }
+  });
 };
 
 /* --------------------------------------------------------------- labels */
@@ -868,60 +1024,65 @@ export const deleteConversationComment = async (id: string): Promise<void> => {
  * `setReviewed` uses, so a label set while reviewing a single commit keys to
  * that commit's blob, not head's.
  */
-export const createLabel = async (
+export const createLabel = (
   side: Side,
   line: number,
   name: string,
   note?: string,
 ): Promise<void> => {
   const pr = activePr();
-  const { path } = useUi.getState();
-  const file = fileEntry(path);
-  if (!file) {
-    toast("Select a file first");
-    return;
-  }
-  try {
-    const labels = await post<LabelsPayload>(prUrl(pr, "/labels"), {
-      blobSha: file.blob,
-      line,
-      side,
-      name,
-      ...(note ? { note } : {}),
-    });
-    setLabelsFor(pr, labels);
-    if (isActive(pr)) closeLabelForm();
-  } catch (error) {
-    toast(`Label failed: ${message(error)}`);
-  }
+  return runExclusive(createLabelKey(pr, side, line), async () => {
+    const { path } = useUi.getState();
+    const file = fileEntry(path);
+    if (!file) {
+      toast("Select a file first");
+      return;
+    }
+    try {
+      const labels = await post<LabelsPayload>(prUrl(pr, "/labels"), {
+        blobSha: file.blob,
+        line,
+        side,
+        name,
+        ...(note ? { note } : {}),
+      });
+      setLabelsFor(pr, labels);
+      if (isActive(pr)) closeLabelForm();
+    } catch (error) {
+      toast(`Label failed: ${message(error)}`);
+    }
+  });
 };
 
-export const renameLabel = async (
-  id: string,
-  patch: { name?: string; note?: string },
-): Promise<void> => {
+/** Rename and delete of one label share a key — two edits of one row, and a
+ * delete racing its own rename would decide the row's fate by arrival order. */
+export const renameLabel = (id: string, patch: { name?: string; note?: string }): Promise<void> => {
   const pr = activePr();
-  try {
-    setLabelsFor(
-      pr,
-      await send<LabelsPayload>("PATCH", prUrl(pr, `/labels/${encodeURIComponent(id)}`), patch),
-    );
-  } catch (error) {
-    toast(`Rename failed: ${message(error)}`);
-  }
+  return runExclusive(labelKey(id), async () => {
+    try {
+      setLabelsFor(
+        pr,
+        await send<LabelsPayload>("PATCH", prUrl(pr, `/labels/${encodeURIComponent(id)}`), patch),
+      );
+    } catch (error) {
+      toast(`Rename failed: ${message(error)}`);
+    }
+  });
 };
 
-export const deleteLabel = async (id: string): Promise<void> => {
+export const deleteLabel = (id: string): Promise<void> => {
   const pr = activePr();
-  try {
-    setLabelsFor(
-      pr,
-      await send<LabelsPayload>("DELETE", prUrl(pr, `/labels/${encodeURIComponent(id)}`)),
-    );
-    toast("Label deleted");
-  } catch (error) {
-    toast(`Delete failed: ${message(error)}`);
-  }
+  return runExclusive(labelKey(id), async () => {
+    try {
+      setLabelsFor(
+        pr,
+        await send<LabelsPayload>("DELETE", prUrl(pr, `/labels/${encodeURIComponent(id)}`)),
+      );
+      toast("Label deleted");
+    } catch (error) {
+      toast(`Delete failed: ${message(error)}`);
+    }
+  });
 };
 
 /** How long a jump's target-line highlight stays visible. */
@@ -1155,11 +1316,7 @@ export const jumpToThread = (
  * active at entry; continuations that already awaited (reply-and-resolve)
  * pass their own captured origin ref instead.
  */
-export const resolveThreadFromInbox = async (
-  thread: ReviewThreadPayload,
-  ref?: PrRefPayload,
-): Promise<void> => {
-  const pr = ref ?? activePr();
+const resolveFromInboxOn = async (pr: PrRefPayload, thread: ReviewThreadPayload): Promise<void> => {
   await setThreadResolvedFor(pr, thread.id, true);
   if (!isActive(pr)) return;
   const review = getReviewFor(pr);
@@ -1167,6 +1324,20 @@ export const resolveThreadFromInbox = async (
   if (!review || !updated?.isResolved) return;
   const { inboxFilter } = useUi.getState();
   setInboxCursor(nextUnresolvedAfter(inboxItems(review.threads, inboxFilter), updated));
+};
+
+/**
+ * Guarded at THIS level rather than around the inner resolve, so a double-click
+ * (or `e` pressed twice) can't run the auto-advance twice: the duplicate rides
+ * this whole gesture's promise. Shares `resolveKey` with `setThreadResolved`, so
+ * the diff view's Resolve button and the inbox's are one mutation.
+ */
+export const resolveThreadFromInbox = (
+  thread: ReviewThreadPayload,
+  ref?: PrRefPayload,
+): Promise<void> => {
+  const pr = ref ?? activePr();
+  return runExclusive(resolveKey(thread.id), () => resolveFromInboxOn(pr, thread));
 };
 
 /**
@@ -1179,16 +1350,13 @@ export const resolveThreadFromInbox = async (
  * the REPLY succeeded — the composer closes only then (house convention: a
  * failure keeps the typed text in place).
  */
-export const replyToThreadFromInbox = async (
+const replyFromInboxOn = async (
+  pr: PrRefPayload,
   thread: ReviewThreadPayload,
   body: string,
-  options: { resolve?: boolean } = {},
+  options: { resolve?: boolean },
 ): Promise<boolean> => {
-  // Captured at entry (house origin-PR pattern): by the time the reply has
-  // been awaited the user may have switched tabs, and the follow-up resolve
-  // must still target the PR this gesture started on.
-  const pr = activePr();
-  const review = await replyToThread(thread.id, body);
+  const review = await replyToThreadOn(pr, thread.id, body);
   if (!review) return false;
   if (!options.resolve) return true;
   if (review.offline) {
@@ -1199,10 +1367,28 @@ export const replyToThreadFromInbox = async (
   return true;
 };
 
+/**
+ * Single-flighted per thread as ONE gesture — this is the exact bug the user
+ * reported: two rapid "Done" clicks used to post two "Done" replies. The whole
+ * reply(+resolve) pair rides one key, so the second click gets the first's
+ * promise and issues nothing. Shares `replyKey` with the diff view's reply box:
+ * one reply per thread, whichever surface asked for it.
+ */
+export const replyToThreadFromInbox = (
+  thread: ReviewThreadPayload,
+  body: string,
+  options: { resolve?: boolean } = {},
+): Promise<boolean> => {
+  // Captured at entry (house origin-PR pattern): by the time the reply has
+  // been awaited the user may have switched tabs, and the follow-up resolve
+  // must still target the PR this gesture started on.
+  const pr = activePr();
+  return runExclusive(replyKey(thread.id), () => replyFromInboxOn(pr, thread, body, options));
+};
+
 /* ------------------------------------------------------------ whole-PR ops */
 
-export const refresh = async (): Promise<void> => {
-  const pr = activePr();
+const refreshPr = async (pr: PrRefPayload): Promise<void> => {
   toast("Refreshing…");
   let refreshed: SessionPayload;
   try {
@@ -1244,36 +1430,58 @@ export const refresh = async (): Promise<void> => {
   toast(commentsError ? `Refresh failed: ${commentsError.message}` : "Up to date");
 };
 
-/** Saves the pending review's overall body (creating the review if needed). */
+/** A whole-PR rebuild: one at a time per PR (the header button stays disabled
+ * meanwhile), and a second click can't kick off a competing rebuild. */
+export const refresh = (): Promise<void> => {
+  const pr = activePr();
+  return runExclusive(refreshKey(pr), () => refreshPr(pr));
+};
+
 /**
+ * Saves the pending review's overall body (creating the review if needed).
+ *
  * `ref` pins the target PR for callers that decided WHICH review they were
  * editing earlier than they were able to save it — an attachment upload
  * settling after the user switched PRs would otherwise resolve `activePr()`
- * late and write the body onto the wrong pending review.
+ * late and write the body onto the wrong pending review. The single-flight
+ * key is derived from that same resolved PR, so a pinned save and a live one
+ * only share a key when they really are the same review.
  */
-export const setReviewBody = async (body: string, ref?: PrRefPayload): Promise<void> => {
+export const setReviewBody = (body: string, ref?: PrRefPayload): Promise<void> => {
   const pr = ref ?? activePr();
-  try {
-    setReviewFor(pr, await post<ReviewPayload>(prUrl(pr, "/review/body"), { body }));
-  } catch (error) {
-    failureToast("Saving the review body failed", error);
-  }
+  return runExclusive(reviewBodyKey(pr), async () => {
+    try {
+      setReviewFor(pr, await post<ReviewPayload>(prUrl(pr, "/review/body"), { body }));
+    } catch (error) {
+      failureToast("Saving the review body failed", error);
+    }
+  });
 };
 
-export const submitReview = async (event: SubmitEvent, body: string): Promise<void> => {
+/**
+ * Submitting is the least recoverable duplicate of all — a second APPROVE
+ * posts a second review to GitHub — so, like every other mutation here, it's
+ * keyed per PR. `submitReview` rejects rather than toasting (the ReviewBar owns
+ * its error text), and the deduped second call rejects/resolves identically.
+ */
+export const submitReview = (event: SubmitEvent, body: string): Promise<void> => {
   const pr = activePr();
-  const result = await post<SubmitResult>(prUrl(pr, "/review/submit"), { event, body });
-  toast(`Review submitted (${result.state?.toLowerCase() ?? "ok"})`);
-  if (isActive(pr)) useUi.setState({ drawerOpen: false });
-  setReviewFor(pr, await fetchReview(pr));
-  setSessionFor(pr, await api<SessionPayload>(prUrl(pr, "/session")));
+  return runExclusive(submitKey(pr), async () => {
+    const result = await post<SubmitResult>(prUrl(pr, "/review/submit"), { event, body });
+    toast(`Review submitted (${result.state?.toLowerCase() ?? "ok"})`);
+    if (isActive(pr)) useUi.setState({ drawerOpen: false });
+    setReviewFor(pr, await fetchReview(pr));
+    setSessionFor(pr, await api<SessionPayload>(prUrl(pr, "/session")));
+  });
 };
 
 /** Discards the pending review — every unsubmitted comment with it. */
-export const discardReview = async (): Promise<void> => {
+export const discardReview = (): Promise<void> => {
   const pr = activePr();
-  setReviewFor(pr, await send<ReviewPayload>("DELETE", prUrl(pr, "/review")));
-  toast("Pending review discarded");
+  return runExclusive(discardKey(pr), async () => {
+    setReviewFor(pr, await send<ReviewPayload>("DELETE", prUrl(pr, "/review")));
+    toast("Pending review discarded");
+  });
 };
 
 /* --------------------------------------------------------------- view ops */

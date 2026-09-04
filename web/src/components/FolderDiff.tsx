@@ -18,6 +18,7 @@ import { activateSection, openInSplit, setReviewed } from "../actions.ts";
 import { isMiddleClick, isSplitClick } from "../lib/clicks.ts";
 import { statusLetter, filesInScope, flatFileOrder, visibleFiles } from "../lib/files.ts";
 import { filesUnderDir, folderViewLabel } from "../lib/folderView.ts";
+import { reviewedKey, useInflight } from "../lib/inflight.ts";
 import { collapseReason } from "../lib/largeDiff.ts";
 import { nearIndices, OVERSCAN_PX, sectionHeightEstimate } from "../lib/sectionVirtualizer.ts";
 import { useReview, useSession } from "../queries.ts";
@@ -53,56 +54,71 @@ const SectionHeader = ({
   file: FileView;
   collapsed: boolean;
   onToggle: () => void;
-}): ReactNode => (
-  <header className="file-section-head">
-    <button
-      type="button"
-      className="file-section-chevron"
-      aria-expanded={!collapsed}
-      aria-label={`${collapsed ? "Expand" : "Collapse"} ${file.path}`}
-      onClick={onToggle}
-    >
-      {collapsed ? "▸" : "▾"}
-    </button>
-    <span className={`status-dot status-${file.status}`}>{statusLetter[file.status] ?? "M"}</span>
-    <Tooltip content={`${file.path} (ctrl/⌘-click or middle-click to open as its own split panel)`}>
-      <span
-        className="file-section-path"
-        // A plain click just falls through to the section's own mousedown
-        // (below) — that already activates this section in place. ctrl/⌘ or
-        // middle-click instead opens the file as its own single-file split,
-        // leaving this document (and its active section) untouched.
-        onClick={(event) => {
-          if (isSplitClick(event)) openInSplit(file.path);
-        }}
-        onAuxClick={(event) => {
-          if (isMiddleClick(event)) openInSplit(file.path);
-        }}
-      >
-        {file.path}
-      </span>
-    </Tooltip>
-    <ChurnWidget additions={file.additions} deletions={file.deletions} generated={file.generated} />
-    <Tooltip content="Add a comment on the whole file">
+}): ReactNode => {
+  const activeRef = useUi((state) => state.pr);
+  // Same key as the file pane's row and the content head's checkbox for this
+  // file: whichever one the user clicked, all three go inert until it lands.
+  const marking = useInflight(activeRef ? reviewedKey(activeRef, file.path) : null);
+  return (
+    <header className="file-section-head">
       <button
         type="button"
-        className="file-comment-button"
-        aria-label={`Add a comment on ${file.path}`}
-        onClick={() => openFileComposer(file.path)}
+        className="file-section-chevron"
+        aria-expanded={!collapsed}
+        aria-label={`${collapsed ? "Expand" : "Collapse"} ${file.path}`}
+        onClick={onToggle}
       >
-        💬
+        {collapsed ? "▸" : "▾"}
       </button>
-    </Tooltip>
-    <label className="toggle-hide">
-      <input
-        type="checkbox"
-        checked={file.reviewed}
-        onChange={(event) => void setReviewed(file.path, event.target.checked, { advance: true })}
+      <span className={`status-dot status-${file.status}`}>{statusLetter[file.status] ?? "M"}</span>
+      <Tooltip
+        content={`${file.path} (ctrl/⌘-click or middle-click to open as its own split panel)`}
+      >
+        <span
+          className="file-section-path"
+          // A plain click just falls through to the section's own mousedown
+          // (below) — that already activates this section in place. ctrl/⌘ or
+          // middle-click instead opens the file as its own single-file split,
+          // leaving this document (and its active section) untouched.
+          onClick={(event) => {
+            if (isSplitClick(event)) openInSplit(file.path);
+          }}
+          onAuxClick={(event) => {
+            if (isMiddleClick(event)) openInSplit(file.path);
+          }}
+        >
+          {file.path}
+        </span>
+      </Tooltip>
+      <ChurnWidget
+        additions={file.additions}
+        deletions={file.deletions}
+        generated={file.generated}
       />
-      Reviewed
-    </label>
-  </header>
-);
+      <Tooltip content="Add a comment on the whole file">
+        {/* Opens the composer — no request of its own, so nothing to guard here;
+            the composer's own submit carries the file comment's pending state. */}
+        <button
+          type="button"
+          className="file-comment-button"
+          aria-label={`Add a comment on ${file.path}`}
+          onClick={() => openFileComposer(file.path)}
+        >
+          💬
+        </button>
+      </Tooltip>
+      <label className="toggle-hide">
+        <input
+          type="checkbox"
+          checked={file.reviewed}
+          disabled={marking}
+          onChange={(event) => void setReviewed(file.path, event.target.checked, { advance: true })}
+        />
+        Reviewed
+      </label>
+    </header>
+  );
+};
 
 export const FolderDiff = ({
   dir,

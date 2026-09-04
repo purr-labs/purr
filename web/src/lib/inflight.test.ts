@@ -1,0 +1,136 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import {
+  commentKey,
+  isInflight,
+  replyKey,
+  resetInflight,
+  resolveKey,
+  reviewedKey,
+  runExclusive,
+  subscribeInflight,
+} from "./inflight.ts";
+import { fixtureRef } from "../test/fixtures.tsx";
+
+/** A promise plus its resolver, so a test can hold a "request" open. */
+const deferred = <T>(): {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (error: unknown) => void;
+} => {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+};
+
+afterEach(() => resetInflight());
+
+describe("runExclusive", () => {
+  it("returns the SAME promise for a second call with the same key, issuing one request", async () => {
+    const gate = deferred<string>();
+    const fn = vi.fn(() => gate.promise);
+    const first = runExclusive("k", fn);
+    const second = runExclusive("k", fn);
+    expect(second).toBe(first);
+    expect(fn).toHaveBeenCalledTimes(1);
+    gate.resolve("done");
+    await expect(first).resolves.toBe("done");
+    await expect(second).resolves.toBe("done");
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps different keys independent", async () => {
+    const a = vi.fn(() => Promise.resolve("a"));
+    const b = vi.fn(() => Promise.resolve("b"));
+    const first = runExclusive("a", a);
+    const second = runExclusive("b", b);
+    expect(second).not.toBe(first);
+    await expect(first).resolves.toBe("a");
+    await expect(second).resolves.toBe("b");
+    expect(a).toHaveBeenCalledTimes(1);
+    expect(b).toHaveBeenCalledTimes(1);
+  });
+
+  it("marks the key in flight only while it runs, clearing on success", async () => {
+    const gate = deferred<void>();
+    const run = runExclusive("k", () => gate.promise);
+    expect(isInflight("k")).toBe(true);
+    gate.resolve();
+    await run;
+    expect(isInflight("k")).toBe(false);
+  });
+
+  it("clears the key on failure too, so the action can be retried", async () => {
+    const gate = deferred<void>();
+    const run = runExclusive("k", () => gate.promise);
+    expect(isInflight("k")).toBe(true);
+    gate.reject(new Error("boom"));
+    await expect(run).rejects.toThrow("boom");
+    expect(isInflight("k")).toBe(false);
+    // A retry after the failure really runs.
+    const retry = vi.fn(() => Promise.resolve("ok"));
+    await expect(runExclusive("k", retry)).resolves.toBe("ok");
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it("turns a synchronous throw into a rejection and still clears the key", async () => {
+    const run = runExclusive("k", () => {
+      throw new Error("no PR open");
+    });
+    await expect(run).rejects.toThrow("no PR open");
+    expect(isInflight("k")).toBe(false);
+  });
+
+  it("clears the key BEFORE an awaiting continuation resumes, so it can chain", async () => {
+    const gate = deferred<void>();
+    let inflightWhenResumed: boolean | null = null;
+    const run = runExclusive("k", () => gate.promise).then(() => {
+      inflightWhenResumed = isInflight("k");
+    });
+    gate.resolve();
+    await run;
+    expect(inflightWhenResumed).toBe(false);
+  });
+
+  it("notifies subscribers when a key enters and leaves flight", async () => {
+    const seen: Array<readonly string[]> = [];
+    const gate = deferred<void>();
+    const unsubscribe = subscribeInflight((keys) => seen.push([...keys]));
+    const run = runExclusive("k", () => gate.promise);
+    gate.resolve();
+    await run;
+    unsubscribe();
+    expect(seen).toEqual([["k"], []]);
+  });
+});
+
+describe("key builders", () => {
+  it("keys a reply and a resolve of the same thread separately", () => {
+    expect(replyKey("T_1")).not.toBe(resolveKey("T_1"));
+  });
+
+  it("keys two different threads independently", () => {
+    expect(resolveKey("T_1")).not.toBe(resolveKey("T_2"));
+  });
+
+  it("includes the PR ref where the target id isn't globally unique", () => {
+    const other = { owner: "octo", repo: "purr", number: 8 };
+    expect(commentKey(fixtureRef, "a.ts", "RIGHT", 3)).not.toBe(
+      commentKey(other, "a.ts", "RIGHT", 3),
+    );
+    expect(reviewedKey(fixtureRef, "a.ts")).not.toBe(reviewedKey(other, "a.ts"));
+  });
+
+  it("keys the same anchor's comment by side and line", () => {
+    expect(commentKey(fixtureRef, "a.ts", "RIGHT", 3)).not.toBe(
+      commentKey(fixtureRef, "a.ts", "LEFT", 3),
+    );
+    expect(commentKey(fixtureRef, "a.ts", "RIGHT", 3)).not.toBe(
+      commentKey(fixtureRef, "a.ts", "RIGHT", 4),
+    );
+  });
+});

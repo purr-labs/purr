@@ -25,6 +25,7 @@ import type {
 } from "@purr/api-types";
 
 import { defaultSortDirection } from "../lib/files.ts";
+import { resetInflight } from "../lib/inflight.ts";
 import { initialLayout, setActiveLocation } from "../lib/panels.ts";
 import {
   checksKey,
@@ -347,6 +348,10 @@ const initialUi = (): Partial<UiState> => ({
 });
 
 export const resetUi = (overrides: Partial<UiState> = {}): void => {
+  // The in-flight registry is module state like the store itself: a mutation
+  // left hanging by one test would keep its key "in flight" (and so every
+  // button bound to it disabled) for every test after it.
+  resetInflight();
   const state = { ...initialUi(), ...overrides };
   // A test that overrides `fileSort` without also overriding `fileSortDirection` gets
   // that mode's own default direction, so it behaves like a real mode switch rather than

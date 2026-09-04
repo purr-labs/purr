@@ -2,6 +2,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
+import { deleteComment } from "../actions.ts";
 import {
   fixtureRef,
   makeComment,
@@ -535,6 +536,48 @@ describe("ReviewBar", () => {
     await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("a rapid double-click on Approve submits the review exactly once", async () => {
+    // The duplicate here would post a SECOND review to GitHub — the least
+    // recoverable of all the duplicates, and the reason the guard is at the
+    // action layer rather than only in this component's `busy` flag.
+    // Typed by URL so the call-log assertions below can read it.
+    const spy = vi.fn<(url: string) => Promise<never>>(() => new Promise(() => {}));
+    vi.stubGlobal("fetch", spy);
+    renderWithData(<ReviewBar />, { review: pendingReview() });
+    const approve = screen.getByRole("button", { name: "Approve" });
+    fireEvent.click(approve);
+    fireEvent.click(approve);
+    await waitFor(() =>
+      expect(screen.getAllByRole("button", { name: "Submitting…" })).toHaveLength(1),
+    );
+    expect(spy.mock.calls.filter(([url]) => url.includes("/review/submit"))).toHaveLength(1);
+  });
+
+  it("shows a delete started on ANOTHER surface as pending on this row", async () => {
+    // The drawer's Edit/Delete used to be guarded by a component-local ref,
+    // which could only ever speak for its own button — the same pending comment
+    // is also rendered (and deletable) in the diff view's thread card. Keyed in
+    // the shared registry, a delete issued anywhere shows up everywhere it can
+    // be issued from, which is what actually prevents the second request.
+    const spy = vi.fn<(url: string) => Promise<never>>(() => new Promise(() => {}));
+    vi.stubGlobal("fetch", spy);
+    const review = makeReview({
+      threads: [
+        makeThread({
+          comments: [
+            makeComment({ id: "c1", pending: true, body: "look here", viewerCanDelete: true }),
+          ],
+        }),
+      ],
+    });
+    // Issued from outside this component, before it even renders.
+    void deleteComment("c1");
+    renderOnSharedClient(review);
+    const deleting = await screen.findByRole("button", { name: "Deleting…" });
+    expect(deleting.hasAttribute("disabled")).toBe(true);
+    expect(spy.mock.calls.filter(([url]) => url.includes("/review/comments"))).toHaveLength(1);
   });
 
   /**
