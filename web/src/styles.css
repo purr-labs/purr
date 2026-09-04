@@ -801,12 +801,37 @@ body {
   color: var(--text-muted);
 }
 
+.diff-table-wrap {
+  position: relative;
+}
+
 table.diff-table {
   border-collapse: collapse;
+  table-layout: fixed;
   width: 100%;
   font-family: var(--mono);
   font-size: 12px;
   tab-size: 2;
+}
+
+/* The split-view drag handle sits on the boundary between the two code
+   columns (positioned in JS from the current ratio) — full height of the
+   table via the relatively-positioned wrap above. */
+.split-resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 7px;
+  margin-left: -3px;
+  cursor: col-resize;
+  z-index: 2;
+  background: transparent;
+}
+
+.split-resize-handle:hover,
+.split-resize-handle:active {
+  background: var(--accent);
+  opacity: 0.4;
 }
 
 .hunk-head td {
@@ -819,22 +844,46 @@ table.diff-table {
 }
 
 .diff-table td.num {
-  width: 1%;
-  min-width: 44px;
   text-align: right;
   padding: 0 8px;
   color: var(--text-muted);
   user-select: none;
   border-right: 1px solid var(--border-muted);
   vertical-align: top;
+  overflow: hidden;
 }
 
 .diff-table td.code {
   position: relative; /* anchors the hover "comment on this line" button */
   padding: 0 10px 0 12px;
+  vertical-align: top;
+  /* Deliberately no overflow here (stays the initial `visible`), even in
+     nowrap mode — see `.code-body` below. `.line-actions` is an absolutely
+     positioned child of THIS cell, translated left of the text (into the
+     gutter); if the cell itself were the scroll container, that negative
+     offset would put the button outside the scrollport and clip it,
+     making every comment/label affordance unreachable whenever nowrap is
+     on. Scrolling happens on the inner `.code-body` wrapper instead, so
+     `.line-actions` — a sibling of it, not a descendant — is never
+     clipped. */
+}
+
+.diff-table td.code .code-body {
+  display: block;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  vertical-align: top;
+}
+
+/* Wrap toggled off: `.code-body` (not the cell — see above) scrolls its own
+   overflow horizontally instead of wrapping, so it doesn't force every row
+   to the tallest wrapped line. Note: this relies on overflow working on a
+   plain block box, not a table cell — `overflow-x: auto` directly on a
+   `<td>` is exactly the historically-inconsistent case (notably in older
+   Firefox) that routing it through `.code-body` sidesteps entirely. */
+.diff-table.nowrap td.code .code-body {
+  white-space: pre;
+  overflow-wrap: normal;
+  overflow-x: auto;
 }
 
 /* Unified view colors whole rows… */
@@ -867,6 +916,11 @@ td.num.del {
 }
 .diff-table td.empty {
   background: var(--bg-sunken);
+  /* The generic `.empty` pane rule sets `display: grid`, which would pull
+     these placeholder cells out of table-cell layout — under the fixed
+     colgroup that shifts every later cell into the wrong column, collapsing
+     the code column on one-sided rows. Keep them real table cells. */
+  display: table-cell;
 }
 tr.focus td.code {
   outline: 2px solid var(--accent);
@@ -911,6 +965,15 @@ tr:hover .line-actions {
 .comment-row td {
   padding: 8px 12px;
   background: var(--bg-sunken);
+  /* The split-resize handle (z-index: 2) is an absolutely-positioned overlay
+     spanning the WHOLE table height, so without this it'd sit on top of
+     every comment/composer/thread row too — a col-resize stripe crossing
+     every textarea, intercepting clicks that should place a caret instead
+     of starting a drag. Neither the table nor its wrap establishes a
+     stacking context, so this positioned + higher z-index wins the
+     hit-test in the same (inherited) context the handle paints in. */
+  position: relative;
+  z-index: 3;
 }
 
 .comment-card {

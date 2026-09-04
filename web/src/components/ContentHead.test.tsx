@@ -37,6 +37,30 @@ describe("ContentHead whitespace toggle", () => {
   });
 });
 
+describe("ContentHead wrap toggle", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetUi({ scope: "head", path: "src/widget.ts" });
+  });
+
+  it("is on by default and flips off on click, persisting the choice", () => {
+    renderWithData(<ContentHead />);
+    const button = screen.getByTitle(
+      "Stop wrapping long lines (scroll each side horizontally instead)",
+    );
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.click(button);
+    expect(useUi.getState().wrap).toBe(false);
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+    expect(localStorage.getItem("purr.wrap")).toBe("0");
+
+    fireEvent.click(button);
+    expect(useUi.getState().wrap).toBe(true);
+    expect(localStorage.getItem("purr.wrap")).toBe("1");
+  });
+});
+
 describe("ContentHead folder-view toggle", () => {
   beforeEach(() => {
     resetUi({ scope: "head", path: "src/widget.ts" });

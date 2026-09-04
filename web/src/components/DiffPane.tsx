@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   type ComponentPropsWithoutRef,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import type {
@@ -960,9 +961,15 @@ const UnifiedRows = ({
                     <LabelAddButton side={side} line={number} />
                   </span>
                 )}
-                <span className="marker">{marker}</span>
-                <span dangerouslySetInnerHTML={{ __html: highlight(line.text, language) }} />
-                <LabelChips labels={lineLabels} />
+                {/* Nowrap's horizontal scrollbox lives on THIS inner wrapper, not
+                    the cell — `.line-actions` sits outside it, anchored to the
+                    cell (see styles.css), so it's never clipped by the
+                    scrollport. */}
+                <div className="code-body">
+                  <span className="marker">{marker}</span>
+                  <span dangerouslySetInnerHTML={{ __html: highlight(line.text, language) }} />
+                  <LabelChips labels={lineLabels} />
+                </div>
               </td>
             </tr>
             {composerOpen && <ComposerRow target={composer} columns={3} />}
@@ -1014,8 +1021,11 @@ const SplitCell = ({
             <LabelAddButton side={side} line={number} />
           </span>
         )}
-        <span dangerouslySetInnerHTML={{ __html: highlight(line.text, language) }} />
-        <LabelChips labels={labels} />
+        {/* See UnifiedRows' comment: nowrap scrolls this wrapper, not the cell. */}
+        <div className="code-body">
+          <span dangerouslySetInnerHTML={{ __html: highlight(line.text, language) }} />
+          <LabelChips labels={labels} />
+        </div>
       </td>
     </>
   );
@@ -1200,6 +1210,111 @@ const Overview = (): ReactNode => {
 };
 
 /**
+ * Fixed width of every gutter (line-number) column, in px — wide enough for
+ * five-digit line numbers with the existing padding. `table-layout: fixed`
+ * needs an explicit width on every column (see `SplitColgroup`/
+ * `UnifiedColgroup`), so this also has to match (or exceed) `.diff-table
+ * td.num`'s CSS width.
+ */
+const GUTTER_WIDTH = 56;
+
+/** One split code column's width: its share of whatever's left after both gutters. */
+const splitCodeWidth = (percent: number): string =>
+  `calc((100% - ${2 * GUTTER_WIDTH}px) * ${percent / 100})`;
+
+/**
+ * Split view's four columns — two fixed-width gutters and two code columns
+ * sized by `ratio` (left's share, 0–100; right gets the remainder) — so the
+ * two halves are equal by default and stay put regardless of how long an
+ * unbreakable line on either side is. Without this, table-layout's default
+ * `auto` sizing lets one long line balloon its whole column (and, because the
+ * OTHER column then starves for width, wraps its own lines far taller).
+ */
+const SplitColgroup = ({ ratio }: { ratio: number }): ReactNode => (
+  <colgroup>
+    <col style={{ width: GUTTER_WIDTH }} />
+    <col style={{ width: splitCodeWidth(ratio) }} />
+    <col style={{ width: GUTTER_WIDTH }} />
+    <col style={{ width: splitCodeWidth(100 - ratio) }} />
+  </colgroup>
+);
+
+/** Unified view's three columns — two fixed gutters, one flexible code column. */
+const UnifiedColgroup = (): ReactNode => (
+  <colgroup>
+    <col style={{ width: GUTTER_WIDTH }} />
+    <col style={{ width: GUTTER_WIDTH }} />
+    <col style={{ width: `calc(100% - ${2 * GUTTER_WIDTH}px)` }} />
+  </colgroup>
+);
+
+/**
+ * The drag handle on the split boundary. Dragging rebalances the two code
+ * columns (clamped to 10/90 so neither can vanish); double-click resets to
+ * 50/50. Ratio state is local to the hosting `FileDiffBody` — a per-pane,
+ * per-file session preference, not persisted.
+ */
+const SplitResizeHandle = ({
+  ratio,
+  onChange,
+  onReset,
+}: {
+  ratio: number;
+  onChange: (ratio: number) => void;
+  onReset: () => void;
+}): ReactNode => {
+  // The current drag's document-level listener teardown, if a drag is live —
+  // also called on unmount, so switching files (e.g. `j`/`k`) mid-drag can't
+  // leak listeners that would otherwise sit until a pointerup that may never
+  // arrive for THIS drag.
+  const endDrag = useRef<(() => void) | null>(null);
+  useEffect(() => () => endDrag.current?.(), []);
+
+  const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    // The handle is a sibling of the table (both direct children of
+    // `.diff-table-wrap`), not a descendant of it — `closest` won't reach it.
+    const table = event.currentTarget.parentElement?.querySelector("table");
+    if (!table) return;
+    event.preventDefault();
+    // Not implemented in jsdom (the test environment) — real browsers always
+    // have it, but the drag still works fine without it either way.
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    endDrag.current?.(); // a stray previous drag's listeners, just in case
+    const move = (moveEvent: PointerEvent): void => {
+      const rect = table.getBoundingClientRect();
+      const usable = rect.width - 2 * GUTTER_WIDTH;
+      if (usable <= 0) return;
+      const x = moveEvent.clientX - rect.left - GUTTER_WIDTH;
+      onChange(Math.min(90, Math.max(10, (x / usable) * 100)));
+    };
+    const end = (): void => {
+      document.removeEventListener("pointermove", move);
+      document.removeEventListener("pointerup", end);
+      document.removeEventListener("pointercancel", end);
+      endDrag.current = null;
+    };
+    document.addEventListener("pointermove", move);
+    document.addEventListener("pointerup", end);
+    // A mid-drag pointercancel (e.g. the OS/browser reclaims the pointer —
+    // touch scroll takeover, a system gesture) must end the drag exactly
+    // like pointerup, or the listeners (and the drag) would otherwise hang
+    // around indefinitely.
+    document.addEventListener("pointercancel", end);
+    endDrag.current = end;
+  };
+  const left = `calc(${GUTTER_WIDTH}px + (100% - ${2 * GUTTER_WIDTH}px) * ${ratio / 100})`;
+  return (
+    <div
+      className="split-resize-handle"
+      style={{ left }}
+      title="Drag to resize the split (double-click to reset to 50/50)"
+      onPointerDown={onPointerDown}
+      onDoubleClick={onReset}
+    />
+  );
+};
+
+/**
  * One file's diff body: the empty/binary/whitespace states plus the actual
  * unified/split diff table — everything below a file's header. Reused by the
  * single-file pane and by every folder-view section, so threads, composers,
@@ -1218,6 +1333,10 @@ export const FileDiffBody = ({
   loading?: ReactNode;
 }): ReactNode => {
   const view = useUi((state) => state.view);
+  const wrap = useUi((state) => state.wrap);
+  // Not persisted — a lightweight per-pane, per-file preference (see
+  // `SplitResizeHandle`); resets to 50/50 whenever this body remounts.
+  const [splitRatio, setSplitRatio] = useState(50);
   const diff = useDiff(path);
   // While a new file's diff loads, `diff.data` is the previous file's
   // (keepPreviousData). Rendering that under the new file's header would show
@@ -1237,15 +1356,25 @@ export const FileDiffBody = ({
   const language = languageFor(path);
   return (
     <FilePathContext.Provider value={path}>
-      <table className="diff-table">
-        <tbody>
-          {view === "split" ? (
-            <SplitRows file={file} language={language} active={active} />
-          ) : (
-            <UnifiedRows file={file} language={language} active={active} />
-          )}
-        </tbody>
-      </table>
+      <div className="diff-table-wrap">
+        <table className={`diff-table${wrap ? "" : " nowrap"}`}>
+          {view === "split" ? <SplitColgroup ratio={splitRatio} /> : <UnifiedColgroup />}
+          <tbody>
+            {view === "split" ? (
+              <SplitRows file={file} language={language} active={active} />
+            ) : (
+              <UnifiedRows file={file} language={language} active={active} />
+            )}
+          </tbody>
+        </table>
+        {view === "split" && (
+          <SplitResizeHandle
+            ratio={splitRatio}
+            onChange={setSplitRatio}
+            onReset={() => setSplitRatio(50)}
+          />
+        )}
+      </div>
     </FilePathContext.Provider>
   );
 };

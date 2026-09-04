@@ -141,15 +141,16 @@ export const FolderDiff = ({
   }
 
   // Measured heights are only valid for the rendering they were taken under:
-  // unified vs split, the context setting, and the whitespace toggle all
-  // change a section's real height (the churn-based ESTIMATE deliberately
-  // ignores them — it only needs to be scrollbar-honest, and the measurement
-  // replaces it as soon as a section has been seen). Drop stale measurements
-  // whenever any of those change.
+  // unified vs split, the context setting, the whitespace toggle, and the
+  // wrap toggle all change a section's real height (the churn-based ESTIMATE
+  // deliberately ignores them — it only needs to be scrollbar-honest, and the
+  // measurement replaces it as soon as a section has been seen). Drop stale
+  // measurements whenever any of those change.
   const view = useUi((state) => state.view);
   const context = useUi((state) => state.context);
   const hideWhitespace = useUi((state) => state.hideWhitespace);
-  const measureKey = `${view} ${context} ${hideWhitespace}`;
+  const wrapEnabled = useUi((state) => state.wrap);
+  const measureKey = `${view} ${context} ${hideWhitespace} ${wrapEnabled}`;
   const [measuredFor, setMeasuredFor] = useState(measureKey);
   if (measuredFor !== measureKey) {
     setMeasuredFor(measureKey);

@@ -48,6 +48,7 @@ import {
   setPanelLocation,
   setHideWhitespace,
   setView,
+  setWrap,
   toast,
   useUi,
 } from "./store.ts";
@@ -901,4 +902,8 @@ export const toggleView = (): void => {
 
 export const toggleWhitespace = (): void => {
   setHideWhitespace(!useUi.getState().hideWhitespace);
+};
+
+export const toggleWrap = (): void => {
+  setWrap(!useUi.getState().wrap);
 };

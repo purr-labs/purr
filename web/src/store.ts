@@ -143,6 +143,12 @@ export interface UiState extends PrSnapshot {
   toast: string | null;
   /** Hides whitespace-only diff changes (server-side `git diff -w`); persisted, applies globally. */
   hideWhitespace: boolean;
+  /**
+   * Wraps long code lines (pre-wrap) when true, or leaves them unwrapped with
+   * per-half horizontal scrolling when false; persisted, applies to both
+   * unified and split views.
+   */
+  wrap: boolean;
   /** Flat vs collapsible directory tree for the file pane; persisted, applies globally. */
   treeView: boolean;
   /** File pane sort: path (default) or diff size descending; persisted, applies globally. */
@@ -166,6 +172,9 @@ const initialView = (): ViewMode => {
 };
 
 const initialHideWhitespace = (): boolean => localStorage.getItem("purr.whitespace") === "1";
+
+/** Default ON: unwrapped/scrolling code is the opt-in, not the default. */
+const initialWrap = (): boolean => localStorage.getItem("purr.wrap") !== "0";
 
 const initialTreeView = (): boolean => localStorage.getItem("purr.filetree") === "1";
 
@@ -229,6 +238,7 @@ export const useUi = create<UiState>(() => ({
   searchCtx: initialSearchCtx(),
   toast: null,
   hideWhitespace: initialHideWhitespace(),
+  wrap: initialWrap(),
   treeView: initialTreeView(),
   fileSort: initialFileSort(),
   editingPaths: new Map(),
@@ -494,6 +504,11 @@ export const setView = (view: ViewMode): void => {
 export const setHideWhitespace = (hideWhitespace: boolean): void => {
   useUi.setState({ hideWhitespace });
   localStorage.setItem("purr.whitespace", hideWhitespace ? "1" : "0");
+};
+
+export const setWrap = (wrap: boolean): void => {
+  useUi.setState({ wrap });
+  localStorage.setItem("purr.wrap", wrap ? "1" : "0");
 };
 
 export const setTreeView = (treeView: boolean): void => {

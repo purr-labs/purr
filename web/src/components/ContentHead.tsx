@@ -7,6 +7,7 @@ import {
   toggleFolderView,
   toggleView,
   toggleWhitespace,
+  toggleWrap,
 } from "../actions.ts";
 import { contextLabel } from "../lib/diff.ts";
 import { filesInScope } from "../lib/files.ts";
@@ -24,6 +25,7 @@ export const ContentHead = (): ReactNode => {
   const view = useUi((state) => state.view);
   const context = useUi((state) => state.context);
   const hideWhitespace = useUi((state) => state.hideWhitespace);
+  const wrap = useUi((state) => state.wrap);
 
   if (scope === "overview") {
     return (
@@ -96,6 +98,19 @@ export const ContentHead = (): ReactNode => {
         </button>
         <button className="btn" onClick={toggleView}>
           {view === "unified" ? "Split view" : "Unified view"}
+        </button>
+        <button
+          type="button"
+          className={`btn${wrap ? " active" : ""}`}
+          title={
+            wrap
+              ? "Stop wrapping long lines (scroll each side horizontally instead)"
+              : "Wrap long lines"
+          }
+          aria-pressed={wrap}
+          onClick={toggleWrap}
+        >
+          Wrap
         </button>
         <button
           type="button"

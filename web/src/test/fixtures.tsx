@@ -209,6 +209,7 @@ const initialUi = (): Partial<UiState> => ({
   toast: null,
   booted: true,
   hideWhitespace: false,
+  wrap: true,
   treeView: false,
   collapsedDirs: new Set(),
   editingPaths: new Map(),

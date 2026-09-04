@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  type RenderResult,
+} from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 import type { ReviewPayload } from "@purr/api-types";
 
@@ -31,7 +39,7 @@ const renderDiffPane = (
   diffData: unknown,
   review: ReviewPayload = emptyReview,
   labels: LabelsPayload = emptyLabels,
-): void => {
+): RenderResult => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
@@ -42,7 +50,7 @@ const renderDiffPane = (
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
-  render(<DiffPane />, { wrapper });
+  return render(<DiffPane />, { wrapper });
 };
 
 describe("DiffPane whitespace-only empty state", () => {
@@ -774,12 +782,15 @@ const HIGHLIGHT_DIFF = {
 const highlightedByText = (): Map<string, string> => {
   const map = new Map<string, string>();
   for (const cell of document.querySelectorAll("td.code")) {
-    const span = [...cell.children].find(
+    // The highlighted span is inside `.code-body` now (a direct CHILD of the
+    // cell, not the cell itself, isolates nowrap's horizontal scroll from
+    // `.line-actions` — see styles.css) — search descendants, not children.
+    const span = [...cell.querySelectorAll("span")].find(
       (child) =>
-        child.tagName === "SPAN" &&
         !child.classList.contains("marker") &&
         !child.classList.contains("line-actions") &&
-        !child.classList.contains("label-chips"),
+        !child.classList.contains("label-chips") &&
+        child.closest(".line-actions") === null,
     );
     if (span) map.set(span.textContent ?? "", span.innerHTML);
   }
@@ -879,5 +890,183 @@ describe("DiffPane split view diff coloring", () => {
       expect(cell.classList.contains("del")).toBe(false);
       expect(cell.classList.contains("empty")).toBe(false);
     }
+  });
+});
+
+/* --------------------------------------------------- split layout / resize */
+
+const LONG_LINE = "x".repeat(400);
+
+/** A diff whose LEFT side alone carries one very long unbreakable line. */
+const LOPSIDED_DIFF = {
+  whitespaceOnly: false,
+  files: [
+    {
+      oldPath: "src/widget.ts",
+      path: "src/widget.ts",
+      displayPath: "src/widget.ts",
+      status: "modified",
+      binary: false,
+      additions: 1,
+      deletions: 1,
+      hunks: [
+        {
+          header: "",
+          oldStart: 1,
+          newStart: 1,
+          lines: [
+            { type: "del", oldNumber: 1, newNumber: null, text: LONG_LINE },
+            { type: "add", oldNumber: null, newNumber: 1, text: "short" },
+          ],
+        },
+      ],
+    },
+  ],
+};
+
+const colWidths = (): string[] =>
+  [...document.querySelectorAll<HTMLElement>(".diff-table > colgroup > col")].map(
+    (col) => col.style.width,
+  );
+
+/** `table.getBoundingClientRect()` is unmocked-zero in jsdom; stub a fixed layout. */
+const stubTableRect = (): void => {
+  const table = document.querySelector<HTMLTableElement>("table.diff-table");
+  expect(table).toBeTruthy();
+  vi.spyOn(table!, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1000, 100));
+};
+
+describe("DiffPane split view column widths", () => {
+  beforeEach(() =>
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "split",
+      wrap: true,
+    }),
+  );
+
+  it("gives the two code columns equal widths by default, even with a long unbreakable line on one side only", () => {
+    renderDiffPane(LOPSIDED_DIFF);
+    expect(document.querySelector("table.diff-table")).toBeTruthy();
+    const [leftGutter, leftCode, rightGutter, rightCode] = colWidths();
+    expect(leftGutter).toBe(rightGutter);
+    // Both code columns are the same calc() expression (50/50 split): the
+    // left one, with the 400-char line, must not have grabbed extra width.
+    expect(leftCode).toBe(rightCode);
+  });
+
+  it("reflects the wrap toggle as a class on the table (default: wrap on)", () => {
+    renderDiffPane(LOPSIDED_DIFF);
+    const table = document.querySelector("table.diff-table")!;
+    expect(table.classList.contains("nowrap")).toBe(false);
+    cleanup();
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "split",
+      wrap: false,
+    });
+    renderDiffPane(LOPSIDED_DIFF);
+    expect(document.querySelector("table.diff-table")!.classList.contains("nowrap")).toBe(true);
+  });
+});
+
+describe("DiffPane split resize handle", () => {
+  beforeEach(() =>
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "split",
+      wrap: true,
+    }),
+  );
+
+  it("dragging the handle rebalances the two code columns", () => {
+    renderDiffPane(LOPSIDED_DIFF);
+    stubTableRect();
+    const handle = document.querySelector(".split-resize-handle")!;
+    const [, leftCodeBefore] = colWidths();
+
+    fireEvent.pointerDown(handle, { clientX: 500, pointerId: 1 });
+    // Drag near the right edge — left should end up with the larger share.
+    fireEvent(document, new PointerEvent("pointermove", { clientX: 800 }));
+    fireEvent(document, new PointerEvent("pointerup", {}));
+
+    const [, leftCodeAfter, , rightCodeAfter] = colWidths();
+    expect(leftCodeAfter).not.toBe(leftCodeBefore);
+    expect(leftCodeAfter).not.toBe(rightCodeAfter);
+  });
+
+  it("double-clicking the handle resets to 50/50", () => {
+    renderDiffPane(LOPSIDED_DIFF);
+    stubTableRect();
+    const handle = document.querySelector(".split-resize-handle")!;
+
+    fireEvent.pointerDown(handle, { clientX: 500, pointerId: 1 });
+    fireEvent(document, new PointerEvent("pointermove", { clientX: 900 }));
+    fireEvent(document, new PointerEvent("pointerup", {}));
+    const [, leftCodeMoved] = colWidths();
+
+    fireEvent.dblClick(handle);
+    const [, leftCodeReset, , rightCodeReset] = colWidths();
+    expect(leftCodeReset).not.toBe(leftCodeMoved);
+    expect(leftCodeReset).toBe(rightCodeReset);
+  });
+
+  it("removes the drag listeners on unmount, even mid-drag", () => {
+    const { unmount } = renderDiffPane(LOPSIDED_DIFF);
+    stubTableRect();
+    const handle = document.querySelector(".split-resize-handle")!;
+    const addSpy = vi.spyOn(document, "addEventListener");
+    const removeSpy = vi.spyOn(document, "removeEventListener");
+
+    fireEvent.pointerDown(handle, { clientX: 500, pointerId: 1 });
+    const added = addSpy.mock.calls.map(([type]) => type);
+    expect(added).toEqual(expect.arrayContaining(["pointermove", "pointerup", "pointercancel"]));
+
+    // Unmounting (e.g. a `j`/`k` file switch) mid-drag must not leak these —
+    // there's no guaranteed pointerup left to clean them up otherwise.
+    unmount();
+    const removed = removeSpy.mock.calls.map(([type]) => type);
+    expect(removed).toEqual(expect.arrayContaining(["pointermove", "pointerup", "pointercancel"]));
+  });
+});
+
+describe("DiffPane nowrap line-actions hit-testing", () => {
+  beforeEach(() =>
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "split",
+      wrap: false,
+    }),
+  );
+
+  it("keeps .line-actions a direct child of the cell, outside the scrolling .code-body wrapper", () => {
+    // The reported bug: `overflow-x: auto` directly on `td.code` turns the
+    // CELL into the scrollport, clipping the absolutely-positioned (and
+    // negatively-offset) `.line-actions` button — it becomes permanently
+    // unreachable in nowrap. `.line-actions` must stay a sibling of
+    // `.code-body` (the thing that actually scrolls), not nested inside it.
+    renderDiffPane(LOPSIDED_DIFF);
+    const cell = document.querySelector("td.code")!;
+    const actions = cell.querySelector(".line-actions");
+    expect(actions).toBeTruthy();
+    expect(actions!.parentElement).toBe(cell);
+    expect(actions!.closest(".code-body")).toBeNull();
+    // The highlighted text IS inside `.code-body` — that's the part meant to
+    // scroll.
+    const body = cell.querySelector(".code-body");
+    expect(body).toBeTruthy();
+    expect(body!.querySelector("span")).toBeTruthy();
   });
 });
