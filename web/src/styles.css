@@ -1384,9 +1384,20 @@ a.checks-popover-name:hover {
 
 /* "Whose court" chip (#13): a plain `<Tooltip>` trigger, no popover of its
    own. `.court-yours` lets it read louder when the ball is in the viewer's
-   own court — the sibling reworking the header may style it further. */
+   own court — the sibling reworking the header may style it further.
+   F15 (adversarial review): a long bot login ("copilot-pull-request-
+   reviewer's court", 263px unclamped) sat beside the review pill naming
+   the SAME account (223px) with no truncation on either — max-width +
+   ellipsis here; the tooltip (`CourtIndicator`'s own `content`) already
+   carries the untruncated headline, so nothing is lost, only clipped. */
 .court-chip {
   cursor: default;
+  display: inline-block;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
 }
 .court-yours {
   font-weight: 600;

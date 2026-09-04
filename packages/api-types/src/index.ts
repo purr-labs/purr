@@ -212,10 +212,6 @@ export interface ReviewerStatusPayload {
   /** When their current review (if any) was submitted — null for a bare
    * request that was never reviewed. From `latestReviews[].submittedAt`. */
   submittedAt: string | null;
-  /** For a REQUESTED reviewer who reviewed before the fresh ask superseded
-   * it: what they said last time. Null otherwise (never reviewed, or not
-   * currently REQUESTED). */
-  previousState: ReviewerState | null;
 }
 
 /**

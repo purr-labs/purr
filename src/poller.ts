@@ -49,9 +49,12 @@ const EMPTY_CHECKS: ChecksRollupPayload = { overall: "none", checks: [] };
 
 /**
  * Reviewer states that mean "a review was actually submitted" — as opposed
- * to `REQUESTED` (no review yet) or `PENDING` (an unrecognized/in-progress
- * state `computeReviewers` never actually emits today). Used by `diffStatus`
- * to tell a fresh review apart from a fresh request.
+ * to `REQUESTED` (no review yet) or `PENDING` (a review STARTED but not yet
+ * submitted — a real GitHub review state, `computeReviewers` normalizes
+ * both it and a genuinely unrecognized future state to this same value; see
+ * `STATE_RANK`'s doc in `src/reviewState.ts`, corrected — F14, adversarial
+ * review — from an earlier claim that gh "never emits" `PENDING`). Used by
+ * `diffStatus` to tell a fresh review apart from a fresh request.
  */
 const SUBMITTED_REVIEW_STATES: ReadonlySet<ReviewerState> = new Set([
   "APPROVED",

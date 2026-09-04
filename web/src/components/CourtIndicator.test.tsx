@@ -56,4 +56,17 @@ describe("CourtIndicator", () => {
     expect(tooltip.textContent).toContain("Carol's court");
     expect(tooltip.textContent).toContain("carol requested changes 2h ago.");
   });
+
+  // F8 (adversarial review): `<Tooltip>` only wires focus/tabIndex for a
+  // natively-focusable child or one already carrying an explicit
+  // `tabIndex` — a bare `<span>` trigger like this chip got neither, so
+  // the "why" behind it was mouse-only.
+  it("is keyboard-focusable, and focus opens the tooltip (F8)", () => {
+    vi.useFakeTimers();
+    render(<CourtIndicator verdict={verdict({ headline: "carol's court" })} />);
+    const chip = screen.getByText("carol's court");
+    expect(chip.getAttribute("tabindex")).toBe("0");
+    fireEvent.focus(chip);
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+  });
 });

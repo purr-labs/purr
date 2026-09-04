@@ -2,8 +2,9 @@ import { useMemo, useState, type ReactNode } from "react";
 import type { ReviewerState, ReviewerStatusPayload, ReviewStatePayload } from "@purr/api-types";
 
 import { addReviewer, removeReviewer, requestReviewerAgain } from "../actions.ts";
+import { sameLogin } from "../lib/author.ts";
 import { reviewerAddKey, reviewerKey, useInflight } from "../lib/inflight.ts";
-import { reviewPillLabel, reviewPillStale } from "../lib/reviewPill.ts";
+import { isGithubDisagreement, reviewPillLabel, reviewPillStale } from "../lib/reviewPill.ts";
 import { exactTime, relativeTime } from "../lib/time.ts";
 import {
   TOOLTIP_TRIGGER_ATTR,
@@ -56,9 +57,21 @@ const hasCompletedReview = (reviewer: ReviewerStatusPayload): boolean =>
  * that would silently imply the review itself got undone. Absorbed from
  * `ReviewerStrip.tsx` (the reviewers/assignees layer), which this component
  * replaces outright.
+ *
+ * `REQUESTED` only — NOT `PENDING` (F14, adversarial review): `PENDING` is
+ * a review a reviewer has STARTED but not yet submitted ("review pending"),
+ * a real GitHub review state (`PullRequestReview.state`), not the
+ * unrecognized-state fallback the rest of this codebase's older comments
+ * claimed it was (see `normalizeReviewState`'s doc in `src/reviewState.ts`
+ * and `SUBMITTED_REVIEW_STATES`'s in `src/poller.ts`, both corrected). A
+ * `PENDING` row has no associated review REQUEST for `DELETE
+ * .../requested_reviewers` to withdraw — the reviewer already has an
+ * unfinished draft sitting on GitHub's side, not an outstanding ask purr
+ * can retract — so offering "×" there would 404/no-op against an API call
+ * that isn't the right shape for what the button claims to do.
  */
 const isPendingRequest = (reviewer: ReviewerStatusPayload): boolean =>
-  reviewer.state === "REQUESTED" || reviewer.state === "PENDING";
+  reviewer.state === "REQUESTED";
 
 /**
  * The popover's first line (§2.4): the newest SUBMITTED review among
@@ -86,13 +99,27 @@ const latestLine = (review: ReviewStatePayload): string | null => {
  * (`reviewRequired`) or GitHub is opinionated while purr has no names for it
  * (the pill's own §1.5 fallback, `reviewPillLabel`'s `githubFallback`).
  */
-const githubLine = (review: ReviewStatePayload): string | null => {
-  const fallbackActive =
-    review.decision === "none" &&
-    review.dismissed.length === 0 &&
-    (review.githubDecision === "APPROVED" || review.githubDecision === "CHANGES_REQUESTED");
+const githubLine = (review: ReviewStatePayload, reviewRequiredApplies: boolean): string | null => {
+  // Same disagreement rule the pill's own text falls back on
+  // (`reviewPillLabel`'s `isGithubDisagreement`) — kept as ONE function
+  // rather than two copies of the §1.5 table, which is exactly how this
+  // popover line and the pill text drifted apart in the first place (the
+  // pill covered `commented` disagreeing with an opinionated
+  // `githubDecision`; this line didn't). The dismissed-only guard mirrors
+  // `reviewPillLabel`'s: a dismissal purr saw takes precedence over a
+  // fallback line here too.
+  const fallbackActive = review.dismissed.length === 0 && isGithubDisagreement(review);
   if (fallbackActive) return "per GitHub; reviewer not listed";
-  if (!review.reviewRequired) return null;
+  // F9 (adversarial review): GitHub's `reviewDecision` can still read
+  // `REVIEW_REQUIRED` on a MERGED PR (branch-protection state that never
+  // updates once merge happens) or a DRAFT one (protection doesn't apply
+  // to drafts, but GitHub reports it anyway) — `reviewRequired` alone
+  // carries no awareness of either, since `deriveReviewState` never sees
+  // PR state or draft-ness (a deliberate layer split — see `deriveCourt`'s
+  // own separate `prState`/`isDraft`/`lifecycle` inputs for the same
+  // reason). `reviewRequiredApplies` is that missing awareness, threaded
+  // in by the caller (`Header.tsx`) rather than duplicated here.
+  if (!reviewRequiredApplies || !review.reviewRequired) return null;
   // Purr has names (an "approved" verdict) but GitHub still wants more —
   // not enough approvals, or a missing CODEOWNER; distinct from the
   // "purr has nothing yet" REVIEW_REQUIRED case, which reads as a plain ask.
@@ -108,15 +135,28 @@ const githubLine = (review: ReviewStatePayload): string | null => {
  * management is a sanctioned mutation, so the pill still renders even with
  * nothing to say, purely to keep add/remove reachable from somewhere.
  * "Add reviewer" with zero reviewers; otherwise a bare count — reachable
- * only for the `PENDING` fallback state (`computeReviewers` never actually
- * emits it from real `gh` data — see its own doc — but a defensive test
- * still exercises it, and the popover's remove/re-request rows must stay
- * reachable even then).
+ * for a reviewer whose `state` is `PENDING`, a real GitHub review-in-
+ * -progress state that (correctly, per its own doc) never contributes to
+ * `decision` (F14, adversarial review corrected the earlier claim that gh
+ * "never emits" `PENDING` — it does, and the popover's re-request row
+ * stays reachable for that row too; the "×" does not — see
+ * `isPendingRequest`'s doc).
+ *
+ * F7 (adversarial review): `locked` (MERGED/CLOSED, or an unknown viewer)
+ * withholds the "Add reviewer…" row entirely (see the render below), so a
+ * zero-reviewer PR in that state used to invite a click into an empty
+ * popover with nothing to do — "Add reviewer" is a call to action that
+ * `locked` has already taken off the table. "No reviewers" reports the
+ * same fact without the false invitation.
  */
-const pillText = (review: ReviewStatePayload, viewerLogin: string | null): string | null => {
+const pillText = (
+  review: ReviewStatePayload,
+  viewerLogin: string | null,
+  locked: boolean,
+): string | null => {
   const verdict = reviewPillLabel(review, viewerLogin);
   if (verdict !== null) return verdict;
-  if (review.reviewers.length === 0) return "Add reviewer";
+  if (review.reviewers.length === 0) return locked ? "No reviewers" : "Add reviewer";
   return review.reviewers.length === 1 ? "1 reviewer" : `${review.reviewers.length} reviewers`;
 };
 
@@ -159,7 +199,7 @@ const ReviewerRow = ({
     !locked &&
     viewerLogin !== null &&
     hasCompletedReview(reviewer) &&
-    reviewer.login !== viewerLogin;
+    !sameLogin(reviewer.login, viewerLogin);
   const removable = !locked && isPendingRequest(reviewer);
   return (
     <li className={`reviewer-row reviewer-row-${reviewer.state.toLowerCase()}`}>
@@ -168,15 +208,10 @@ const ReviewerRow = ({
       </span>
       <span className="reviewer-row-login">
         {reviewer.login}
-        {reviewer.login === viewerLogin ? " (you)" : ""}
+        {sameLogin(reviewer.login, viewerLogin) ? " (you)" : ""}
       </span>
       <span className="reviewer-row-state">
         {STATE_LABEL[reviewer.state]}
-        {/* A re-requested reviewer's own prior verdict — reviewRequests
-            carries no timestamp, so this line never shows one for them. */}
-        {reviewer.state === "REQUESTED" && reviewer.previousState && (
-          <> ({STATE_LABEL[reviewer.previousState].toLowerCase()} before)</>
-        )}
         {reviewer.submittedAt && (
           <>
             {" "}
@@ -292,6 +327,7 @@ export const ReviewStatusPill = ({
   viewerLogin = null,
   authorLogin = null,
   locked = false,
+  reviewRequiredApplies = true,
 }: {
   review: ReviewStatePayload;
   viewerLogin?: string | null;
@@ -301,6 +337,9 @@ export const ReviewStatusPill = ({
   /** MERGED/CLOSED PR, or an unknown viewer — see `ReviewerRow`'s doc.
    * Withholds every add/remove/re-request affordance; rows stay read-only. */
   locked?: boolean;
+  /** False on a MERGED/CLOSED/draft PR — see `githubLine`'s F9 doc. Default
+   * `true` so every existing (open, non-draft) caller/test needs no change. */
+  reviewRequiredApplies?: boolean;
 }): ReactNode => {
   // Instant open, same as ChecksIndicator: the pill is deliberately terse,
   // so its hover IS the point of the interaction rather than an aside.
@@ -308,12 +347,12 @@ export const ReviewStatusPill = ({
     hoverDelayMs: 0,
   });
   const descendantAncestors = useTooltipNesting(open, close);
-  const label = pillText(review, viewerLogin);
+  const label = pillText(review, viewerLogin, locked);
   if (label === null) return null;
 
   const stale = reviewPillStale(review);
   const latest = latestLine(review);
-  const github = githubLine(review);
+  const github = githubLine(review, reviewRequiredApplies);
 
   return (
     <TooltipAncestorsContext.Provider value={descendantAncestors}>

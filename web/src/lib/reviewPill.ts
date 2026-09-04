@@ -7,12 +7,18 @@
 
 import type { ReviewerState, ReviewStatePayload } from "@purr/api-types";
 
+import { sameLogin } from "./author.ts";
+
 /** Moves the viewer to the front of `logins`, rendered as "you" — §2.3:
  * "names = logins with the viewer rendered as `you` first". A viewer not in
- * the list (or unknown, `null`) leaves the list untouched. */
+ * the list (or unknown, `null`) leaves the list untouched. Case-insensitive
+ * (F6, adversarial review): GitHub logins are, so `"OctoCat"` in the list
+ * still reads as "you" for a viewer logged in as `"octocat"`. */
 const namesFor = (logins: readonly string[], viewerLogin: string | null): string[] => {
-  if (viewerLogin === null || !logins.includes(viewerLogin)) return [...logins];
-  return ["you", ...logins.filter((login) => login !== viewerLogin)];
+  if (viewerLogin === null || !logins.some((login) => sameLogin(login, viewerLogin))) {
+    return [...logins];
+  }
+  return ["you", ...logins.filter((login) => !sameLogin(login, viewerLogin))];
 };
 
 /** 1–2 names spelled out, 3+ as `first +N` — §2.3. */
@@ -24,13 +30,35 @@ const namesText = (logins: readonly string[], viewerLogin: string | null): strin
 
 /** The §1.5 fallback: GitHub is opinionated (`APPROVED`/`CHANGES_REQUESTED`)
  * and purr's own derivation has no names to show for it — render GitHub's
- * word instead of nothing. Only reachable when purr's `decision` is `none`;
- * a `REVIEW_REQUIRED` disagreement is handled entirely by `reviewRequired`,
- * never this fallback. */
+ * word instead of nothing. Reachable whenever purr's `decision` disagrees
+ * with an opinionated `githubDecision` (see `isGithubDisagreement` below),
+ * not only when purr's is `none` — cli/cli#13899 is the real case: a
+ * `CHANGES_REQUESTED` reviewer gets re-requested, GitHub drops them from
+ * `latestReviews` entirely (so purr's own derivation moves on to whatever
+ * OTHER reviewer is left — often `commented`), and `reviewDecision` is the
+ * only surviving signal that the PR is still blocked. A `REVIEW_REQUIRED`
+ * disagreement is handled entirely by `reviewRequired`, never this
+ * fallback. */
 const githubFallback = (review: ReviewStatePayload): string | null => {
   if (review.githubDecision === "APPROVED") return "✓ approved";
   if (review.githubDecision === "CHANGES_REQUESTED") return "✗ changes requested";
   return null;
+};
+
+/** §1.5's disagreement table: GitHub `APPROVED` disagrees with purr `none`
+ * or `commented`; GitHub `CHANGES_REQUESTED` disagrees with purr `none`,
+ * `approved` or `commented`. Purr `changes_requested` agrees with GitHub
+ * `CHANGES_REQUESTED` and purr `approved` agrees with GitHub `APPROVED` —
+ * neither is a disagreement, so purr's own names win there. `requested`
+ * isn't in the table at all: an outstanding, unfulfilled request with an
+ * opinionated `reviewDecision` isn't a case §1.5 covers. */
+export const isGithubDisagreement = (review: ReviewStatePayload): boolean => {
+  const { decision, githubDecision } = review;
+  if (githubDecision === "APPROVED") return decision === "none" || decision === "commented";
+  if (githubDecision === "CHANGES_REQUESTED") {
+    return decision === "none" || decision === "approved" || decision === "commented";
+  }
+  return false;
 };
 
 /**
@@ -45,10 +73,16 @@ export const reviewPillLabel = (
 ): string | null => {
   const { decision, changesRequestedBy, approvedBy, commentedBy, dismissed, awaiting } = review;
 
-  if (decision === "none") {
-    if (dismissed.length > 0) return `– ${namesText(dismissed, viewerLogin)}`;
-    return githubFallback(review);
+  // Dismissed-only (`decision` stays "none") names the dismissal before any
+  // GitHub fallback is considered — a dismissal purr saw and GitHub already
+  // dropped from `reviewDecision` shouldn't be shadowed by a stale verdict.
+  if (decision === "none" && dismissed.length > 0) {
+    return `– ${namesText(dismissed, viewerLogin)}`;
   }
+
+  if (isGithubDisagreement(review)) return githubFallback(review);
+
+  if (decision === "none") return null;
   if (decision === "requested") return `… ${namesText(awaiting, viewerLogin)}`;
   if (decision === "commented") return `💬 ${namesText(commentedBy, viewerLogin)}`;
   if (decision === "changes_requested") {

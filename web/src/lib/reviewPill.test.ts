@@ -9,7 +9,6 @@ const reviewer = (overrides: Partial<ReviewerStatusPayload> = {}): ReviewerStatu
   reviewedCommitOid: null,
   stale: false,
   submittedAt: null,
-  previousState: null,
   ...overrides,
 });
 
@@ -107,6 +106,29 @@ const TABLE: Array<[string, ReviewStatePayload, string | null, string | null]> =
     "✗ changes requested",
   ],
   [
+    // cli/cli#13899: BagToad's CHANGES_REQUESTED review got re-requested, so
+    // GitHub drops him from `latestReviews` entirely — purr's own
+    // derivation moves on to whoever's left (here, a commenter) while
+    // `reviewDecision` still remembers the PR is blocked.
+    "GitHub CHANGES_REQUESTED, purr derives 'commented' (a dropped re-requested reviewer, cli/cli#13899) → §1.5 fallback",
+    state({
+      decision: "commented",
+      commentedBy: ["copilot-pull-request-reviewer"],
+      githubDecision: "CHANGES_REQUESTED",
+    }),
+    "octouser",
+    "✗ changes requested",
+  ],
+  [
+    // The same gap, mirrored: an APPROVED reviewer dropped from
+    // `latestReviews` (team-only approval, deleted account) leaves purr
+    // seeing only a later commenter.
+    "GitHub APPROVED, purr derives 'commented' (approve-then-comment) → §1.5 fallback",
+    state({ decision: "commented", commentedBy: ["dave"], githubDecision: "APPROVED" }),
+    "octouser",
+    "✓ approved",
+  ],
+  [
     "approved but reviewRequired — no suffix, popover carries the GitHub line",
     state({ decision: "approved", approvedBy: ["alice"], reviewRequired: true }),
     "octouser",
@@ -162,5 +184,21 @@ describe("reviewPillStale — text never changes, but the modifier flags it", ()
   it("is false when nothing is stale", () => {
     const review = state({ decision: "approved", approvedBy: ["alice"] });
     expect(reviewPillStale(review)).toBe(false);
+  });
+});
+
+/** F6 (adversarial review): `namesFor`'s "you" substitution used to be a
+ * case-sensitive `.includes`/`!==`, so a viewer logged in with different
+ * case than the login GitHub returned in `approvedBy` etc. never got
+ * rendered as "you" — normalized through `sameLogin`. */
+describe("reviewPillLabel — F6: 'you' substitution is case-insensitive", () => {
+  it("renders 'you' when the viewer's login differs only in case from an approver", () => {
+    const review = state({ decision: "approved", approvedBy: ["OctoCat"] });
+    expect(reviewPillLabel(review, "octocat")).toBe("✓ you");
+  });
+
+  it("renders 'you' first among several names, case-insensitively", () => {
+    const review = state({ decision: "requested", awaiting: ["Alice", "Bob"] });
+    expect(reviewPillLabel(review, "alice")).toBe("… you, Bob");
   });
 });

@@ -8,6 +8,7 @@ import { execFileSync } from "node:child_process";
 
 import { currentRepoOrNull, pullRequestFor, pullRequestStatusFor } from "../src/github.ts";
 import { remoteRepoOf } from "../src/git.ts";
+import { deriveLifecycle } from "../src/reviewState.ts";
 
 const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {
   const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
@@ -178,6 +179,39 @@ void test("pullRequestFor leaves every nullable field alone when gh's response i
   assert.deepEqual(pr.mergedBy, { login: "dana" });
   assert.deepEqual(pr.mergeCommit, { oid: "deadbeef" });
   assert.equal(pr.closedAt, "2026-01-02T00:00:00Z");
+});
+
+/**
+ * F18 (adversarial review): a merged-PR lifecycle case off the fake `gh` —
+ * end to end, from a raw `gh pr view --json` response through
+ * `pullRequestFor`'s parsing/normalization to `deriveLifecycle`'s actual
+ * `PrLifecyclePayload.merged`. `test/reviewState.test.ts` already covers
+ * `deriveLifecycle` as a pure function directly, and the nullable-field
+ * table above already covers `pullRequestFor`'s parsing of `mergedAt`/
+ * `mergedBy`/`mergeCommit` — this is the one test that chains both real
+ * layers together, the shape nothing else here exercised.
+ */
+void test("a merged PR's gh response flows through to a real PrLifecyclePayload.merged", (t) => {
+  const merged = { ...JSON.parse(fullPrJson()), state: "MERGED" };
+  fakeGhPrView(t, JSON.stringify(merged));
+  const pr = pullRequestFor("o/r", 1);
+  const lifecycle = deriveLifecycle({
+    state: pr.state,
+    mergedAt: pr.mergedAt,
+    mergedBy: pr.mergedBy,
+    mergeCommit: pr.mergeCommit,
+    baseRefName: pr.baseRefName,
+    closedAt: pr.closedAt,
+  });
+  assert.deepEqual(lifecycle, {
+    merged: {
+      by: "dana",
+      at: "2026-01-02T00:00:00Z",
+      commitOid: "deadbeef",
+      into: "main",
+    },
+    closedAt: "2026-01-02T00:00:00Z",
+  });
 });
 
 /** A fully-populated `gh pr view --json <PR_STATUS_FIELDS>` response, with one

@@ -29,9 +29,16 @@ export const CourtIndicator = ({ verdict }: { verdict: CourtVerdict }): ReactNod
         </>
       }
     >
+      {/* F8 (adversarial review): `<Tooltip>` only wires focus/tabIndex for
+          a NATIVELY focusable child (button/link/input) or one that already
+          carries an explicit `tabIndex` — a bare `<span>` gets neither, so
+          the "why" behind this chip was mouse-only. `tabIndex={0}` opts it
+          into that same path, same as `ReviewStatusPill`'s sibling pill
+          (which gets it for free from `useTooltip`'s own `triggerProps`). */}
       <span
         className={`chip court-chip${verdict.yours ? " court-yours" : ""}`}
         aria-label={`Whose court: ${verdict.headline}`}
+        tabIndex={0}
       >
         {verdict.headline}
       </span>

@@ -187,7 +187,6 @@ void test("POST .../review/reviewers adds via requestReviews(union:true) and ref
       reviewedCommitOid: null,
       stale: false,
       submittedAt: null,
-      previousState: null,
     },
   ]);
   const [, mutate] = gh.recorded();

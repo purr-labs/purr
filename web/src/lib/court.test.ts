@@ -216,6 +216,60 @@ describe("deriveCourt — ordering: earlier rules win when multiple conditions h
     const verdict = deriveCourt(baseInput({ review }));
     expect(verdict.reason).toBe("rereview_after_push");
   });
+
+  // F18 (adversarial review): the two ordering pairs the existing R4-R7
+  // chain left uncovered.
+  it("R3 beats R4: a draft PR wins over a fresh changes-requested review", () => {
+    const review = makeReviewState({
+      reviewers: [makeReviewer({ login: "carol", state: "CHANGES_REQUESTED", stale: false })],
+    });
+    const verdict = deriveCourt(baseInput({ review, isDraft: true }));
+    expect(verdict.reason).toBe("draft");
+  });
+
+  it("R1 beats everything: MERGED wins even with unresolved threads and a changes-requested review", () => {
+    const review = makeReviewState({
+      reviewers: [makeReviewer({ login: "carol", state: "CHANGES_REQUESTED", stale: false })],
+    });
+    const lifecycle: PrLifecyclePayload = {
+      merged: { by: "octocat", at: "2026-08-31T17:46:38Z", commitOid: "66fbcf3", into: "main" },
+      closedAt: "2026-08-31T17:46:38Z",
+    };
+    const verdict = deriveCourt(
+      baseInput({
+        review,
+        prState: "MERGED",
+        lifecycle,
+        threads: [thread("alice", "alice")],
+      }),
+    );
+    expect(verdict.reason).toBe("merged");
+    expect(verdict.side).toBe("nobody");
+  });
+});
+
+/** F18 (adversarial review): a bot's comment is just another login as far
+ * as `tallyThreads` is concerned — no special-casing excludes or
+ * re-labels a bot account, so a thread a bot last replied in counts
+ * exactly like a human reviewer's reply would. */
+describe("deriveCourt — F18: a bot account is treated like any other login", () => {
+  const BOT = "github-actions[bot]";
+
+  it("a bot's reply (not the author's) leaves the thread awaiting the author, same as a human's would", () => {
+    // root: the author started the thread; last: a bot replied — the ball
+    // is with the AUTHOR to respond next, exactly as if a human reviewer
+    // had replied instead.
+    const verdict = deriveCourt(baseInput({ threads: [thread(AUTHOR, BOT)] }));
+    expect(verdict.side).toBe("author");
+    expect(verdict.reason).toBe("threads_await_author");
+  });
+
+  it("a bot as the root author of a thread the author replied in appears in `who`", () => {
+    const verdict = deriveCourt(baseInput({ threads: [thread(BOT, AUTHOR)] }));
+    expect(verdict.side).toBe("reviewers");
+    expect(verdict.who).toEqual([BOT]);
+    expect(verdict.reason).toBe("threads_await_reviewers");
+  });
 });
 
 describe("deriveCourt — §3.4 phrasing by viewer role", () => {
@@ -284,5 +338,70 @@ describe("deriveCourt — §3.4 phrasing by viewer role", () => {
   it("never nudges a non-author viewer", () => {
     const verdict = deriveCourt(baseInput({ review: requestedFromAlice, viewerLogin: "alice" }));
     expect(verdict.why).not.toContain("Nudge");
+  });
+});
+
+/**
+ * F5 (adversarial review): `pr.author` comes back `null`/undefined for a
+ * ghost/deleted GitHub account, and `Header.tsx` passes `""` rather than
+ * lie about who it is — `deriveCourt` must not render the name-shaped "'s
+ * court" with nothing before the apostrophe.
+ */
+describe('F5: a ghost author (empty string) renders honestly, not as "\'s court"', () => {
+  it('side=author, non-author viewer → "the author\'s court", not "\'s court"', () => {
+    const verdict = deriveCourt(baseInput({ author: "", viewerLogin: "alice" }));
+    expect(verdict.side).toBe("author");
+    expect(verdict.headline).toBe("the author's court");
+    expect(verdict.headline.startsWith("'s")).toBe(false);
+  });
+
+  it("never assigns role 'author' to the viewer when the author is a ghost", () => {
+    // A ghost author is never anyone's login (`sameLogin` never matches an
+    // empty string against anything), so no real viewer accidentally reads
+    // as "the author".
+    const verdict = deriveCourt(baseInput({ author: "", viewerLogin: "someone" }));
+    expect(verdict.yours).toBe(false);
+  });
+});
+
+/**
+ * F6 (adversarial review): every login comparison in `deriveCourt` used to
+ * be case-sensitive `===`/`.includes`, while `isPrAuthor` (the author-chip
+ * layer) already lowercased both sides — "OctoCat" vs "octocat" told the
+ * viewer it was someone else's court. Normalized through `sameLogin`.
+ */
+describe("F6: every login comparison in deriveCourt is case-insensitive", () => {
+  it("R4 (changes requested) still reports the author's own court for a case-differing viewer", () => {
+    const review = makeReviewState({
+      decision: "changes_requested",
+      changesRequestedBy: ["carol"],
+      reviewers: [makeReviewer({ login: "carol", state: "CHANGES_REQUESTED", stale: false })],
+    });
+    const verdict = deriveCourt(baseInput({ review, author: "OctoCat", viewerLogin: "octocat" }));
+    expect(verdict.side).toBe("author");
+    expect(verdict.yours).toBe(true);
+    expect(verdict.headline).toBe("your court");
+  });
+
+  it("recognizes the viewer as a reviewer when their login differs only in case", () => {
+    const review = makeReviewState({
+      awaiting: ["Alice"],
+      reviewers: [makeReviewer({ login: "Alice", state: "REQUESTED" })],
+    });
+    const verdict = deriveCourt(baseInput({ review, viewerLogin: "alice" }));
+    expect(verdict.side).toBe("reviewers");
+    expect(verdict.yours).toBe(true);
+    expect(verdict.headline).toBe("your court");
+  });
+
+  it("thread tallying treats the author's login case-insensitively", () => {
+    // A comment authored by "OCTOCAT" (the fixture author is "octocat")
+    // must count as the AUTHOR's own reply, not a stranger's — mismatched
+    // case used to make R5 fire when it shouldn't have.
+    const review = makeReviewState({ decision: "none" });
+    const verdict = deriveCourt(
+      baseInput({ review, threads: [thread("alice", "OCTOCAT")], viewerLogin: "alice" }),
+    );
+    expect(verdict.reason).not.toBe("threads_await_author");
   });
 });

@@ -91,21 +91,22 @@ const toReviewState = (pr: CourtInputs): ReviewStatePayload => {
   );
 
   const reviewers: ReviewerStatusPayload[] = [
-    ...requestedLogins.map((login): ReviewerStatusPayload => {
-      const previous = pr.latestReviews.find((review) => review.author === login);
-      const previousState = previous ? asReviewState(previous.state) : null;
-      return {
-        login,
-        state: "REQUESTED",
-        reviewedCommitOid: null,
-        stale: false,
-        submittedAt: null,
-        previousState,
-      };
-    }),
+    // `ReviewerStatusPayload.previousState` was removed (F3 of the
+    // adversarial review on `batch8-tip`): dead on real data — GitHub
+    // drops a re-requested reviewer from `latestReviews` entirely, so it
+    // never had anything to carry. This row builder used to look one up
+    // anyway; nothing here ever read it back off the object (`deriveCourt`
+    // never has), so there's nothing to replace it with.
+    ...requestedLogins.map((login): ReviewerStatusPayload => ({
+      login,
+      state: "REQUESTED",
+      reviewedCommitOid: null,
+      stale: false,
+      submittedAt: null,
+    })),
     ...pr.latestReviews.flatMap((review): ReviewerStatusPayload[] => {
       // A currently-requested reviewer is represented by the entry above
-      // instead — REQUESTED, with THIS review as their `previousState`.
+      // instead.
       if (requestedLogins.includes(review.author)) return [];
       const state = asReviewState(review.state);
       if (!state) return [];
@@ -116,7 +117,6 @@ const toReviewState = (pr: CourtInputs): ReviewStatePayload => {
           reviewedCommitOid: null,
           stale: isStale(review.submittedAt, pr.lastCommitAt),
           submittedAt: review.submittedAt,
-          previousState: null,
         },
       ];
     }),

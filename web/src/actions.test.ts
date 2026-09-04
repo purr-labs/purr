@@ -22,6 +22,7 @@ import {
   openFolderView,
   OFFLINE_TOAST,
   refresh,
+  removeReviewer,
   replyToThreadFromInbox,
   resolveThreadFromInbox,
   SAVED_OFFLINE_TOAST,
@@ -1686,6 +1687,10 @@ describe("switchScope location memory", () => {
 const cachedChecks = (): PrChecksPayload | undefined =>
   queryClient.getQueryData(checksKey(fixtureRef));
 
+/** A fetch that never resolves — enough to read an optimistic cache patch
+ * mid-flight, before any response could have landed. */
+const heldFetch = (): ReturnType<typeof vi.fn> => vi.fn(() => new Promise(() => {}));
+
 /**
  * Pins finding #5 from the reviewers/assignees review: `addReviewer`,
  * `removeReviewer`, `addAssignee`, `removeAssignee` each hold a PER-LOGIN
@@ -1716,7 +1721,6 @@ describe("overlapping reviewer/assignee mutations never revert each other's cach
           reviewedCommitOid: null,
           stale: false,
           submittedAt: null,
-          previousState: null,
         },
         {
           login: "bob",
@@ -1724,7 +1728,6 @@ describe("overlapping reviewer/assignee mutations never revert each other's cach
           reviewedCommitOid: null,
           stale: false,
           submittedAt: null,
-          previousState: null,
         },
       ],
     }),
@@ -1747,7 +1750,6 @@ describe("overlapping reviewer/assignee mutations never revert each other's cach
             reviewedCommitOid: null,
             stale: false,
             submittedAt: null,
-            previousState: null,
           },
         ],
       }),
@@ -1795,7 +1797,6 @@ describe("overlapping reviewer/assignee mutations never revert each other's cach
             reviewedCommitOid: null,
             stale: false,
             submittedAt: null,
-            previousState: null,
           },
         ],
       }),
@@ -1844,6 +1845,97 @@ describe("overlapping reviewer/assignee mutations never revert each other's cach
         ?.review.reviewers.map((r) => r.login)
         .toSorted(),
     ).toEqual(["alice", "bob"]);
+  });
+});
+
+/**
+ * Pins HIGH finding F2 from the adversarial review: `addReviewer`/
+ * `removeReviewer`'s optimistic patch used to touch `review.reviewers`
+ * alone, leaving `decision`/`awaiting`/every other bucket stale until the
+ * server's response landed — the pill read "1 reviewer" (no verdict) and
+ * `deriveCourt` fell back to a DISMISSED-shaped verdict for a PR that had
+ * just gained a `REQUESTED` reviewer. The probe: hold the fetch and read
+ * the cache BEFORE it resolves — the optimistic patch is the only thing
+ * that could have written by then.
+ */
+describe("reviewer add/remove patches every derived bucket, not just `reviewers` (F2)", () => {
+  beforeEach(() => {
+    resetUi({ pr: fixtureRef });
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("adding a reviewer to a PR with no verdict immediately flips decision to 'requested' and populates awaiting", async () => {
+    queryClient.setQueryData(
+      checksKey(fixtureRef),
+      makeChecksPayload({ review: makeReviewState({ reviewers: [] }) }),
+    );
+    vi.stubGlobal("fetch", heldFetch());
+
+    void addReviewer("alice");
+    const review = cachedChecks()?.review;
+    expect(review?.decision).toBe("requested");
+    expect(review?.awaiting).toEqual(["alice"]);
+    expect(review?.reviewers.map((r) => r.login)).toEqual(["alice"]);
+  });
+
+  it("adding a reviewer alongside an existing APPROVED one leaves the approved verdict intact", async () => {
+    queryClient.setQueryData(
+      checksKey(fixtureRef),
+      makeChecksPayload({
+        review: makeReviewState({
+          decision: "approved",
+          approvedBy: ["carol"],
+          reviewers: [
+            {
+              login: "carol",
+              state: "APPROVED",
+              reviewedCommitOid: "abc123",
+              stale: false,
+              submittedAt: "2026-08-01T00:00:00Z",
+            },
+          ],
+        }),
+      }),
+    );
+    vi.stubGlobal("fetch", heldFetch());
+
+    void addReviewer("alice");
+    const review = cachedChecks()?.review;
+    // Still "approved" — a fresh REQUESTED row never outranks an existing
+    // APPROVED one (§1.4's own priority chain) — but now WITH the new
+    // reviewer counted as awaiting, which the bug missed entirely.
+    expect(review?.decision).toBe("approved");
+    expect(review?.approvedBy).toEqual(["carol"]);
+    expect(review?.awaiting).toEqual(["alice"]);
+  });
+
+  it("removing the last pending reviewer clears decision back to 'none'", async () => {
+    queryClient.setQueryData(
+      checksKey(fixtureRef),
+      makeChecksPayload({
+        review: makeReviewState({
+          decision: "requested",
+          awaiting: ["alice"],
+          reviewers: [
+            {
+              login: "alice",
+              state: "REQUESTED",
+              reviewedCommitOid: null,
+              stale: false,
+              submittedAt: null,
+            },
+          ],
+        }),
+      }),
+    );
+    vi.stubGlobal("fetch", heldFetch());
+
+    void removeReviewer("alice");
+    const review = cachedChecks()?.review;
+    expect(review?.decision).toBe("none");
+    expect(review?.awaiting).toEqual([]);
+    expect(review?.reviewers).toEqual([]);
   });
 });
 

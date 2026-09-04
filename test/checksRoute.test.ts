@@ -174,7 +174,6 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
       reviewedCommitOid: "not-the-head",
       stale: true,
       submittedAt: "2026-08-31T00:00:00Z",
-      previousState: null,
     },
   ]);
   assert.deepEqual(sessionBody.pr.lifecycle, { merged: null, closedAt: null });
@@ -244,11 +243,6 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
           reviewedCommitOid: null,
           stale: false,
           submittedAt: null,
-          // The refetch's `latestReviews` is empty (fresh fake gh response),
-          // so there is no prior review to carry as `previousState` here —
-          // unlike the live case, this stub doesn't echo the reviewer's own
-          // superseded CHANGES_REQUESTED back.
-          previousState: null,
         },
       ],
     },

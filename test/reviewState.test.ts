@@ -1,8 +1,8 @@
 // Table-driven tests for src/reviewState.ts: computeReviewers' merge (moved
-// here from checks.test.ts, extended with submittedAt/previousState),
-// deriveReviewState's decision table (§1.4 of the design spec), the §1.5
-// GitHub-vs-purr disagreement cases, and deriveLifecycle. No `gh` involved —
-// plain data transforms, tested directly.
+// here from checks.test.ts, extended with submittedAt), deriveReviewState's
+// decision table (§1.4 of the design spec), the §1.5 GitHub-vs-purr
+// disagreement cases, and deriveLifecycle. No `gh` involved — plain data
+// transforms, tested directly.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -28,7 +28,7 @@ const review = (overrides: Partial<GhLatestReview> = {}): GhLatestReview => ({
   ...overrides,
 });
 
-void test("computeReviewers marks a bare request (no review yet) as REQUESTED, no previousState", () => {
+void test("computeReviewers marks a bare request (no review yet) as REQUESTED", () => {
   assert.deepEqual(computeReviewers([request("bob")], [], "head1"), [
     {
       login: "bob",
@@ -36,7 +36,6 @@ void test("computeReviewers marks a bare request (no review yet) as REQUESTED, n
       reviewedCommitOid: null,
       stale: false,
       submittedAt: null,
-      previousState: null,
     },
   ]);
 });
@@ -49,7 +48,6 @@ void test("computeReviewers reports an approval at the current head as not stale
       reviewedCommitOid: "head1",
       stale: false,
       submittedAt: "2026-08-31T00:00:00Z",
-      previousState: null,
     },
   ]);
 });
@@ -74,7 +72,15 @@ void test("computeReviewers falls back to PENDING for an unrecognized review sta
   );
 });
 
-void test("computeReviewers: a fresh request supersedes an old review — REQUESTED, keeps previousState", () => {
+// MEDIUM finding F3 (adversarial review): this used to also assert a
+// `previousState: "APPROVED"` field, for the popover's "review requested
+// (approved before)" line — but a re-requested reviewer's PRIOR review is
+// exactly what GitHub drops the login for entirely (confirmed dead across
+// 67 real PRs with pending requests, zero overlaps): `latestReviews` never
+// carries a login that's also in `reviewRequests`, so `byLogin.get(login)`
+// inside `computeReviewers` was never populated for a requested login and
+// the field had nothing to carry. Removed along with the popover line.
+void test("computeReviewers: a fresh request supersedes an old review — state becomes REQUESTED", () => {
   const reviewers = computeReviewers(
     [request("alice")],
     [review({ state: "APPROVED", commit: { oid: "head0" } })],
@@ -87,7 +93,6 @@ void test("computeReviewers: a fresh request supersedes an old review — REQUES
       reviewedCommitOid: null,
       stale: false,
       submittedAt: null,
-      previousState: "APPROVED",
     },
   ]);
 });
@@ -316,6 +321,53 @@ void test("deriveReviewState: latest excludes a reviewer superseded back to REQU
 
 void test("deriveReviewState: latest is null when nobody has reviewed", () => {
   assert.equal(deriveReviewState(baseInput()).latest, null);
+});
+
+// F12/F13 (adversarial review, vscode#333964): a DISMISSED review is never
+// `latest`, even when it's the chronologically newest submitted review —
+// §1.5 is explicit that a dismissal "never affects `decision`", and a
+// DISMISSED row's own `stale` steering `deriveCourt`'s R10a/R10b split
+// (via `review.latest?.stale`) is that exact kind of effect.
+void test("deriveReviewState: latest is null when the only review is DISMISSED", () => {
+  const state = deriveReviewState(
+    baseInput({
+      latestReviews: [
+        review({
+          author: { login: "carol" },
+          state: "DISMISSED",
+          submittedAt: "2026-08-31T00:00:00Z",
+        }),
+      ],
+    }),
+  );
+  assert.equal(state.latest, null);
+});
+
+void test("deriveReviewState: latest skips a DISMISSED review even when it's the newest by submittedAt", () => {
+  const state = deriveReviewState(
+    baseInput({
+      latestReviews: [
+        review({
+          author: { login: "dave" },
+          state: "COMMENTED",
+          submittedAt: "2026-08-30T00:00:00Z",
+        }),
+        // Chronologically newer than dave's comment, but dismissed — must
+        // not outrank it for `latest`.
+        review({
+          author: { login: "carol" },
+          state: "DISMISSED",
+          submittedAt: "2026-08-31T00:00:00Z",
+        }),
+      ],
+    }),
+  );
+  assert.deepEqual(state.latest, {
+    login: "dave",
+    state: "COMMENTED",
+    submittedAt: "2026-08-30T00:00:00Z",
+    stale: false,
+  });
 });
 
 /* --------------------------------------------------------------- deriveLifecycle */

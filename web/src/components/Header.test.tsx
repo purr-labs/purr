@@ -240,12 +240,22 @@ describe("Header — checks chip and review pill", () => {
     expect(popover).not.toContain("alice");
   });
 
-  it("renders no checks chip when there are no checks, but still an inviting reviewer pill", () => {
+  it("renders no checks chip when there are no checks, but still a reviewer pill", () => {
+    // `makeSession()`'s viewerLogin is null by default (an unresolved
+    // viewer — see its own doc), which locks reviewer management: F7
+    // (adversarial review) is exactly this case with zero reviewers — the
+    // pill must say "No reviewers", not the inviting "Add reviewer" text a
+    // locked pill can't act on (its popover withholds the "Add reviewer…"
+    // row entirely while locked).
     const { container } = renderWithData(<Header />);
     expect(container.querySelector(".checks-chip")).toBeNull();
-    // The reviewer pill never disappears now that reviewer management is a
-    // sanctioned mutation (v2.6 addendum) — adding the FIRST reviewer has to
-    // be reachable from somewhere.
+    expect(container.querySelector(".reviewer-pill")!.textContent).toBe("No reviewers");
+  });
+
+  it("still says 'Add reviewer' when the viewer IS known and the PR is open, for contrast", () => {
+    const { container } = renderWithData(<Header />, {
+      session: makeSession({ viewerLogin: "octouser" }),
+    });
     expect(container.querySelector(".reviewer-pill")!.textContent).toBe("Add reviewer");
   });
 
@@ -500,6 +510,70 @@ describe("Header — status chip tooltip (#9)", () => {
     const { container } = renderWithData(<Header />, { session: sessionWith("OPEN") });
     const chip = container.querySelector<HTMLElement>(".pr-state-chip")!;
     expect(hoverTooltipTextOf(chip)).toBeNull();
+  });
+
+  // F8 (adversarial review): the merged-by tooltip's trigger is a bare
+  // `<span>`, which `<Tooltip>` never wires focus/tabIndex for on its own —
+  // the merge details were mouse-only.
+  it("the merged-by chip is keyboard-focusable, and focus opens the tooltip (F8)", () => {
+    const { container } = renderWithData(<Header />, {
+      session: makeSession({
+        pr: {
+          ...makeSession().pr,
+          state: "MERGED",
+          lifecycle: makeLifecycle({
+            merged: { by: "octocat", at: "2026-08-31T17:46:38Z", commitOid: null, into: "main" },
+          }),
+        },
+      }),
+    });
+    const chip = container.querySelector<HTMLElement>(".pr-state-chip")!;
+    expect(chip.getAttribute("tabindex")).toBe("0");
+    fireEvent.focus(chip);
+    expect(screen.getByRole("tooltip").textContent).toContain("Merged by octocat into main");
+  });
+});
+
+/**
+ * F4 (adversarial review): the court chip used to render off
+ * `review?.threads ?? []` — indistinguishable from "genuinely zero
+ * unresolved threads" while `useReview` was still loading, so it flashed
+ * whatever verdict the thread-blind rules landed on and then flipped the
+ * instant the real threads arrived. `renderWithData` always seeds
+ * `reviewKey` (even to `emptyReview`), so this needs a manual
+ * `QueryClient` left without that key set at all — a true "still loading"
+ * `useReview()`, not an already-resolved empty one.
+ */
+describe("Header — court chip held until the review payload loads (F4)", () => {
+  beforeEach(() => resetUi());
+
+  it("renders no court chip before useReview resolves, then the real verdict once it does", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(sessionKey(fixtureRef), makeSession({ viewerLogin: "octouser" }));
+    client.setQueryData(statusKey(fixtureRef), unchangedStatus);
+    // `reviewKey` deliberately left unset — `useReview()` is still loading.
+
+    const { container } = render(
+      <QueryClientProvider client={client}>
+        <Header />
+      </QueryClientProvider>,
+    );
+    expect(container.querySelector(".court-chip")).toBeNull();
+
+    // The review payload lands, with an unresolved thread awaiting the
+    // author — the verdict the pre-load render could never have guessed.
+    // `setQueryData`'s subscriber notification is batched onto a microtask
+    // (TanStack Query's own `notifyManager`), so the DOM update lands one
+    // tick after this call returns — `waitFor` is the real wait, not a
+    // synchronous `act`.
+    client.setQueryData(
+      reviewKey(fixtureRef),
+      makeReview({ threads: [makeThread({ comments: [makeComment({ author: "alice" })] })] }),
+    );
+
+    await waitFor(() => expect(container.querySelector(".court-chip")).toBeTruthy());
   });
 });
 

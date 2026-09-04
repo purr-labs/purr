@@ -155,6 +155,14 @@ export const Header = (): ReactNode => {
   const effectivePrState = pr ? (checks?.prState ?? pr.state) : null;
   const reviewManagementLocked =
     viewerLogin === null || effectivePrState === "MERGED" || effectivePrState === "CLOSED";
+  // F9 (adversarial review): GitHub's `reviewDecision` can still read
+  // REVIEW_REQUIRED on a MERGED/CLOSED PR (stale branch-protection state)
+  // or a draft (protection doesn't apply, but GitHub reports it anyway) —
+  // passed to `ReviewStatusPill` so its popover's "GitHub: review
+  // required" line doesn't render on either.
+  const effectiveIsDraft = pr ? (checks?.isDraft ?? pr.isDraft) : false;
+  const reviewRequiredApplies =
+    effectivePrState !== "MERGED" && effectivePrState !== "CLOSED" && !effectiveIsDraft;
   const refreshLabel = refreshing ? "Refreshing…" : "Refresh";
   // Gates the title tooltip to actually-truncated titles only (see the hook's doc).
   const [titleRef, titleTruncated] = useIsTruncated();
@@ -172,7 +180,12 @@ export const Header = (): ReactNode => {
         {stateChip &&
           (stateChipTooltip ? (
             <Tooltip content={stateChipTooltip}>
-              <span className={`chip pr-state-chip pr-state-${stateChip.kind}`}>
+              {/* F8 (adversarial review): a bare `<span>` gets no
+                  focus/tabIndex wiring from `<Tooltip>` (that only happens
+                  for a natively-focusable child, or one already carrying an
+                  explicit `tabIndex`) — the merged-by details were
+                  mouse-only. Same fix as `CourtIndicator`'s sibling chip. */}
+              <span className={`chip pr-state-chip pr-state-${stateChip.kind}`} tabIndex={0}>
                 {stateChip.label}
               </span>
             </Tooltip>
@@ -227,22 +240,31 @@ export const Header = (): ReactNode => {
                 viewerLogin={viewerLogin}
                 authorLogin={pr.author ?? null}
                 locked={reviewManagementLocked}
+                reviewRequiredApplies={reviewRequiredApplies}
               />
               {/* Immediately after the pill (§3.5): "what reviewers said → so
                   whose move". `deriveCourt` also wants the review-payload's
                   unresolved threads, which only `useReview` (not the 60s
-                  poll) carries. */}
-              <CourtIndicator
-                verdict={deriveCourt({
-                  review: checks?.review ?? pr.review,
-                  prState: checks?.prState ?? pr.state,
-                  isDraft: checks?.isDraft ?? pr.isDraft,
-                  lifecycle: checks?.lifecycle ?? pr.lifecycle,
-                  threads: review?.threads ?? [],
-                  author: pr.author ?? "",
-                  viewerLogin,
-                })}
-              />
+                  poll) carries — and F4 (adversarial review): rendering
+                  before that query resolves fed `deriveCourt` an empty
+                  `threads: []` it can't tell apart from "genuinely no
+                  unresolved threads," so the chip flashed whatever verdict
+                  R1-R7 land on (often "your court") and then flipped to
+                  R8's thread-aware one the instant `useReview` landed. Held
+                  until `review` has actually loaded rather than guessed at. */}
+              {review && (
+                <CourtIndicator
+                  verdict={deriveCourt({
+                    review: checks?.review ?? pr.review,
+                    prState: checks?.prState ?? pr.state,
+                    isDraft: checks?.isDraft ?? pr.isDraft,
+                    lifecycle: checks?.lifecycle ?? pr.lifecycle,
+                    threads: review.threads,
+                    author: pr.author ?? "",
+                    viewerLogin,
+                  })}
+                />
+              )}
               <AssigneeStrip
                 assignees={checks?.assignees ?? pr.assignees}
                 locked={reviewManagementLocked}

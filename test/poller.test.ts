@@ -53,7 +53,6 @@ const requested = (login: string): ReviewerStatusPayload => ({
   reviewedCommitOid: null,
   stale: false,
   submittedAt: null,
-  previousState: null,
 });
 
 const REF: PrRef = { owner: "o", repo: "r", number: 1 };
@@ -367,7 +366,6 @@ void test("checks() reflects the checks/review a fresh track() baseline seeds", 
       reviewedCommitOid: "a",
       stale: false,
       submittedAt: null,
-      previousState: null,
     },
   ]);
   poller.track(REF, { headOid: "aaa", updatedAt: "t0", checks, review, lifecycle: emptyLifecycle });
@@ -611,7 +609,6 @@ const diffReviewer = (
   reviewedCommitOid: state === "REQUESTED" ? null : "aaa",
   stale: false,
   submittedAt: null,
-  previousState: null,
 });
 
 const AT = "2026-01-01T00:05:00.000Z";
@@ -933,7 +930,6 @@ void test("diffStatus: a re-approval at a new head after a force-push fires a re
         reviewedCommitOid: "aaa",
         stale: true,
         submittedAt: null,
-        previousState: null,
       },
     ]),
   };
@@ -946,7 +942,6 @@ void test("diffStatus: a re-approval at a new head after a force-push fires a re
         reviewedCommitOid: "bbb",
         stale: false,
         submittedAt: null,
-        previousState: null,
       },
     ]),
   };
@@ -970,7 +965,6 @@ void test("diffStatus: staleness flipping ALONE (same reviewedCommitOid) never f
         reviewedCommitOid: "aaa",
         stale: false,
         submittedAt: null,
-        previousState: null,
       },
     ]),
   };
@@ -984,7 +978,6 @@ void test("diffStatus: staleness flipping ALONE (same reviewedCommitOid) never f
         reviewedCommitOid: "aaa",
         stale: true,
         submittedAt: null,
-        previousState: null,
       },
     ]),
   };

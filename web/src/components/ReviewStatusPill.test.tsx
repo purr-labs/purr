@@ -86,7 +86,6 @@ const reviewer = (overrides: Partial<ReviewerStatusPayload> = {}): ReviewerStatu
   reviewedCommitOid: null,
   stale: false,
   submittedAt: null,
-  previousState: null,
   ...overrides,
 });
 
@@ -154,6 +153,20 @@ describe("ReviewStatusPill", () => {
     expect(container.querySelector(".reviewer-pill")!.textContent).toBe("Add reviewer");
   });
 
+  // F7 (adversarial review): the "Add reviewer" invitation makes no sense
+  // while `locked` withholds the "Add reviewer…" row itself (a MERGED/
+  // CLOSED PR, or an unknown viewer) — it invited a click into a popover
+  // with nothing to do. "No reviewers" states the same fact honestly.
+  it("says 'No reviewers', not 'Add reviewer', for an empty review state while locked (F7)", () => {
+    const { container } = render(
+      <ReviewStatusPill review={reviewWith([])} viewerLogin="octouser" locked />,
+    );
+    expect(container.querySelector(".reviewer-pill")!.textContent).toBe("No reviewers");
+    const popover = openPopover(container);
+    expect(popover.querySelectorAll(".reviewer-row")).toHaveLength(0);
+    expect(popover.textContent).not.toContain("Add reviewer");
+  });
+
   describe("popover — every reviewer, their state, and the actions", () => {
     it("exposes the popover as a disclosure dialog, and the pill's name is its visible text", () => {
       // NOT role=tooltip/aria-describedby: that flattens the rows to a
@@ -215,21 +228,6 @@ describe("ReviewStatusPill", () => {
       expect(openPopover(container).textContent).toContain("stale");
     });
 
-    it("shows a re-requested reviewer's previous verdict, with no re-request action", () => {
-      const { container } = render(
-        <ReviewStatusPill
-          review={reviewWith(
-            [reviewer({ login: "alice", state: "REQUESTED", previousState: "APPROVED" })],
-            { decision: "requested", awaiting: ["alice"] },
-          )}
-          viewerLogin="octouser"
-        />,
-      );
-      const popover = openPopover(container);
-      expect(popover.textContent).toContain("approved before");
-      expect(popover.querySelector(".reviewer-request-btn")).toBeNull();
-    });
-
     it("shows no re-request button for a bare request or a pending review", () => {
       // A bare REQUESTED/PENDING reviewer alone never gives the pill a
       // decision of its own (§1.4 rule 5, "none") — paired with an approval
@@ -282,6 +280,25 @@ describe("ReviewStatusPill", () => {
       expect(rows[1]!.querySelector(".reviewer-request-btn")).toBeTruthy();
     });
 
+    // F6 (adversarial review): the "(you)" mark and the re-request gate
+    // were both a case-sensitive `===`/`!==` — a viewer logged in with
+    // different case than their own row's login (e.g. GitHub returning
+    // "OctoUser" in `latestReviews` for a viewer session as "octouser")
+    // neither saw "(you)" nor had their own re-request button correctly
+    // withheld.
+    it("marks the viewer's own row (and withholds its action) even when the case differs", () => {
+      const { container } = render(
+        <ReviewStatusPill
+          review={reviewWith([reviewer({ login: "OctoUser", state: "APPROVED" })])}
+          viewerLogin="octouser"
+        />,
+      );
+      const popover = openPopover(container);
+      const row = popover.querySelector(".reviewer-row")!;
+      expect(row.textContent).toContain("(you)");
+      expect(row.querySelector(".reviewer-request-btn")).toBeNull();
+    });
+
     it("offers NO re-request actions while the viewer is unknown — any row could be the viewer's own", () => {
       const { container } = render(
         <ReviewStatusPill
@@ -327,6 +344,26 @@ describe("ReviewStatusPill", () => {
         />,
       );
       expect(openPopover(container).textContent).toContain("GitHub: review required");
+    });
+
+    // F9 (adversarial review): GitHub's `reviewDecision` can still read
+    // REVIEW_REQUIRED on a MERGED/CLOSED PR or a draft one — `Header.tsx`
+    // computes `reviewRequiredApplies` from the PR's own lifecycle/draft
+    // state and passes it down; this line must not render when it's false,
+    // regardless of what `review.reviewRequired` itself says.
+    it("withholds 'GitHub: review required' when reviewRequiredApplies is false (merged/closed/draft)", () => {
+      const { container } = render(
+        <ReviewStatusPill
+          review={reviewWith([reviewer({ login: "alice", state: "REQUESTED" })], {
+            decision: "requested",
+            awaiting: ["alice"],
+            reviewRequired: true,
+          })}
+          viewerLogin="octouser"
+          reviewRequiredApplies={false}
+        />,
+      );
+      expect(openPopover(container).textContent).not.toContain("GitHub: review required");
     });
 
     it("shows the §1.5 fallback line when GitHub disagrees and purr has no names", () => {
@@ -464,16 +501,17 @@ describe("ReviewStatusPill", () => {
     });
   });
 
-  describe("remove — a still-pending request only, never a submitted review", () => {
-    it("shows the remove button for REQUESTED/PENDING rows, never for a completed review", () => {
-      for (const state of ["REQUESTED", "PENDING"] as const) {
-        const { container, unmount } = render(
-          <ReviewStatusPill review={reviewWith([reviewer({ state })])} viewerLogin="octouser" />,
-        );
-        openPopover(container);
-        expect(container.querySelector(".reviewer-remove-btn"), state).toBeTruthy();
-        unmount();
-      }
+  describe("remove — a still-pending REQUEST only, never a submitted (or in-progress) review", () => {
+    it("shows the remove button for a REQUESTED row, never for a completed review", () => {
+      const { container: requested } = render(
+        <ReviewStatusPill
+          review={reviewWith([reviewer({ state: "REQUESTED" })])}
+          viewerLogin="octouser"
+        />,
+      );
+      openPopover(requested);
+      expect(requested.querySelector(".reviewer-remove-btn")).toBeTruthy();
+
       for (const state of ["APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED"] as const) {
         const { container, unmount } = render(
           <ReviewStatusPill review={reviewWith([reviewer({ state })])} viewerLogin="octouser" />,
@@ -485,6 +523,25 @@ describe("ReviewStatusPill", () => {
         expect(container.querySelector(".reviewer-request-btn"), state).toBeTruthy();
         unmount();
       }
+    });
+
+    // F14 (adversarial review): `PENDING` is a real GitHub state (a review
+    // started but not yet submitted) — not, as this file previously
+    // assumed, close enough to `REQUESTED` to offer the same "×". There is
+    // no review REQUEST behind a `PENDING` row for `DELETE
+    // .../requested_reviewers` to withdraw, so it gets neither action:
+    // read-only, same treatment `hasCompletedReview` already gives a bare
+    // `REQUESTED` row for re-request (not yet answered either way).
+    it("offers NEITHER remove nor re-request for a PENDING row (F14)", () => {
+      const { container } = render(
+        <ReviewStatusPill
+          review={reviewWith([reviewer({ state: "PENDING" })])}
+          viewerLogin="octouser"
+        />,
+      );
+      openPopover(container);
+      expect(container.querySelector(".reviewer-remove-btn")).toBeNull();
+      expect(container.querySelector(".reviewer-request-btn")).toBeNull();
     });
 
     it("clicking remove calls removeReviewer with that login", async () => {

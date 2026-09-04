@@ -76,7 +76,6 @@ export const makeReviewer = (
   reviewedCommitOid: null,
   stale: false,
   submittedAt: null,
-  previousState: null,
   ...overrides,
 });
 

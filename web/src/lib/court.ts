@@ -13,6 +13,7 @@ import type {
   ReviewThreadPayload,
 } from "@purr/api-types";
 
+import { sameLogin } from "./author.ts";
 import { relativeTime } from "./time.ts";
 
 export type CourtSide = "author" | "reviewers" | "nobody";
@@ -71,8 +72,8 @@ type Role = "author" | "reviewer" | "observer" | "unknown";
 
 const roleOf = (input: DeriveCourtInput): Role => {
   if (input.viewerLogin === null) return "unknown";
-  if (input.viewerLogin === input.author) return "author";
-  if (input.review.reviewers.some((reviewer) => reviewer.login === input.viewerLogin)) {
+  if (sameLogin(input.viewerLogin, input.author)) return "author";
+  if (input.review.reviewers.some((reviewer) => sameLogin(reviewer.login, input.viewerLogin))) {
     return "reviewer";
   }
   return "observer";
@@ -113,16 +114,22 @@ const tallyThreads = (threads: readonly ReviewThreadPayload[], author: string): 
     const substantive = thread.comments.filter(isSubstantive);
     const last = substantive.at(-1);
     if (!last) continue;
-    if (last.author !== author) {
+    if (!sameLogin(last.author, author)) {
       awaitingAuthorCount += 1;
     } else {
       awaitingReviewersCount += 1;
       const root = substantive[0];
-      if (root?.author && root.author !== author) who.add(root.author);
+      if (root?.author && !sameLogin(root.author, author)) who.add(root.author);
     }
   }
   return { awaitingAuthorCount, awaitingReviewersCount, awaitingReviewersWho: [...who] };
 };
+
+/** F5 (adversarial review): a ghost/deleted author (`pr.author` came back
+ * null, so callers pass `""` rather than lie about who it is — see
+ * `Header.tsx`'s `author: pr.author ?? ""`) must not render as the
+ * name-shaped "'s court" with nothing before the apostrophe. */
+const authorPossessive = (author: string): string => (author ? `${author}'s` : "the author's");
 
 /** §3.4's chip text — the fuller tooltip-headline embellishments ("(author)",
  * "— and carol's", the "Reviewers' court: …" long form) are a documented
@@ -134,10 +141,13 @@ const headlineFor = (
   viewerLogin: string | null,
   author: string,
 ): string => {
-  if (side === "author") return role === "author" ? "your court" : `${author}'s court`;
+  if (side === "author")
+    return role === "author" ? "your court" : `${authorPossessive(author)} court`;
   if (side === "nobody") return "";
   // side === "reviewers"
-  if (viewerLogin !== null && who.includes(viewerLogin)) return "your court";
+  if (viewerLogin !== null && who.some((login) => sameLogin(login, viewerLogin))) {
+    return "your court";
+  }
   if (who.length === 1) return `${who[0]}'s court`;
   return "reviewers' court";
 };
@@ -149,7 +159,9 @@ const isYours = (
   viewerLogin: string | null,
 ): boolean => {
   if (side === "author") return role === "author";
-  if (side === "reviewers") return viewerLogin !== null && who.includes(viewerLogin);
+  if (side === "reviewers") {
+    return viewerLogin !== null && who.some((login) => sameLogin(login, viewerLogin));
+  }
   return false;
 };
 
@@ -229,11 +241,14 @@ export const deriveCourt = (input: DeriveCourtInput): CourtVerdict => {
 
   // R5 — unresolved threads waiting on the author.
   if (awaitingAuthorCount > 0) {
+    // F10 (adversarial review): "1 unresolved thread await" — subject-verb
+    // agreement needs the verb pluralized too, not just the noun.
+    const verb = awaitingAuthorCount === 1 ? "awaits" : "await";
     return build(
       "author",
       [],
       "threads_await_author",
-      `${awaitingAuthorCount} unresolved thread${awaitingAuthorCount === 1 ? "" : "s"} await the author's reply.`,
+      `${awaitingAuthorCount} unresolved thread${awaitingAuthorCount === 1 ? "" : "s"} ${verb} the author's reply.`,
     );
   }
 
@@ -259,8 +274,17 @@ export const deriveCourt = (input: DeriveCourtInput): CourtVerdict => {
     return build("reviewers", review.awaiting, "requested", why);
   }
 
-  // R8 — unresolved threads the author has replied in (ball back to reviewers).
-  if (awaitingReviewersWho.length > 0) {
+  // R8 — unresolved threads the author has replied in (ball back to
+  // reviewers). F11 (adversarial review): the CONDITION is the raw thread
+  // count (§3.2's `threadsAwaitingReviewers > 0`), not `who`'s length —
+  // `who` excludes the PR author from the root-comment authors (§3.2: "≠
+  // PR author"), so a thread the author both STARTED and last replied in
+  // counts here (a real thread awaiting a reviewer) but contributes no name
+  // to `who` at all. Gating on `who.length` instead used to skip R8
+  // entirely for that thread, falling through to R9-R12 as if it didn't
+  // exist. `who` can legitimately be empty even though R8 fires — see
+  // `headlineFor`'s "reviewers' court" fallback for an empty `who`.
+  if (awaitingReviewersCount > 0) {
     return build(
       "reviewers",
       awaitingReviewersWho,

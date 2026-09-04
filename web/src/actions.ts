@@ -61,6 +61,7 @@ import { mapLine } from "./lib/lineMap.ts";
 import { threadAnchorLine } from "./lib/threads.ts";
 import { headPathOf, type BlobRef } from "./lib/threadPlacement.ts";
 import { toggleReactionInPayload, viewerHasReaction } from "./lib/reactions.ts";
+import { withPatchedReviewers } from "./lib/reviewBuckets.ts";
 import { isSearchResultOpenable } from "./lib/search.ts";
 import {
   extendScopeTo,
@@ -1479,25 +1480,21 @@ const patchChecks = (
 };
 
 const addReviewerOn = async (pr: PrRefPayload, login: string): Promise<void> => {
-  const previous = patchChecks(pr, (current) => ({
-    ...current,
-    review: {
-      ...current.review,
-      reviewers: current.review.reviewers.some((reviewer) => reviewer.login === login)
-        ? current.review.reviewers
-        : [
-            ...current.review.reviewers,
-            {
-              login,
-              state: "REQUESTED",
-              reviewedCommitOid: null,
-              stale: false,
-              submittedAt: null,
-              previousState: null,
-            },
-          ],
-    },
-  }));
+  const previous = patchChecks(pr, (current) => {
+    const reviewers = current.review.reviewers.some((reviewer) => reviewer.login === login)
+      ? current.review.reviewers
+      : [
+          ...current.review.reviewers,
+          {
+            login,
+            state: "REQUESTED" as const,
+            reviewedCommitOid: null,
+            stale: false,
+            submittedAt: null,
+          },
+        ];
+    return { ...current, review: withPatchedReviewers(current.review, reviewers) };
+  });
   // Captured AFTER the optimistic patch above (same reasoning as
   // `setThreadResolvedFor`'s `at`): that patch is this mutation's own
   // provisional write, so it must not read as a competing one.
@@ -1525,13 +1522,10 @@ export const addReviewer = (login: string): Promise<void> => {
 };
 
 const removeReviewerOn = async (pr: PrRefPayload, login: string): Promise<void> => {
-  const previous = patchChecks(pr, (current) => ({
-    ...current,
-    review: {
-      ...current.review,
-      reviewers: current.review.reviewers.filter((reviewer) => reviewer.login !== login),
-    },
-  }));
+  const previous = patchChecks(pr, (current) => {
+    const reviewers = current.review.reviewers.filter((reviewer) => reviewer.login !== login);
+    return { ...current, review: withPatchedReviewers(current.review, reviewers) };
+  });
   const at = checksWriteSeq(pr);
   try {
     const result = await send<PrChecksPayload>("DELETE", prUrl(pr, "/review/reviewers"), {
