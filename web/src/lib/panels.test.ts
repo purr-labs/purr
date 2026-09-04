@@ -1,0 +1,82 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  activatePanel,
+  activePanelPath,
+  closePanel,
+  initialLayout,
+  newPanelId,
+  claimPanelId,
+  openSplit,
+  setActivePath,
+} from "./panels.ts";
+
+describe("panel layout", () => {
+  it("starts as a single active panel", () => {
+    const layout = initialLayout("a.ts");
+    expect(layout.panels).toHaveLength(1);
+    expect(layout.active).toBe(layout.panels[0]!.id);
+    expect(activePanelPath(layout)).toBe("a.ts");
+  });
+
+  it("setActivePath repoints only the active panel", () => {
+    let layout = openSplit(initialLayout("a.ts"), "b.ts");
+    layout = setActivePath(layout, "c.ts");
+    expect(layout.panels.map((panel) => panel.path)).toEqual(["a.ts", "c.ts"]);
+    expect(activePanelPath(layout)).toBe("c.ts");
+  });
+
+  it("openSplit inserts after the active panel and activates the new one", () => {
+    const base = openSplit(initialLayout("a.ts"), "b.ts");
+    // Activate the first panel, then split from it: new panel lands in between.
+    const first = base.panels[0]!.id;
+    const layout = openSplit(activatePanel(base, first), "c.ts");
+    expect(layout.panels.map((panel) => panel.path)).toEqual(["a.ts", "c.ts", "b.ts"]);
+    expect(activePanelPath(layout)).toBe("c.ts");
+  });
+
+  it("activatePanel ignores unknown ids and is a no-op when already active", () => {
+    const layout = initialLayout("a.ts");
+    expect(activatePanel(layout, "nope")).toBe(layout);
+    expect(activatePanel(layout, layout.active)).toBe(layout);
+  });
+
+  it("closing the active panel activates its right neighbor, else the left", () => {
+    let layout = openSplit(openSplit(initialLayout("a.ts"), "b.ts"), "c.ts");
+    const [a, b, c] = layout.panels.map((panel) => panel.id);
+    layout = activatePanel(layout, b!);
+    layout = closePanel(layout, b!);
+    expect(layout.active).toBe(c);
+    layout = activatePanel(layout, c!);
+    layout = closePanel(layout, c!);
+    expect(layout.active).toBe(a);
+  });
+
+  it("closing an inactive panel keeps the active one", () => {
+    const layout = openSplit(initialLayout("a.ts"), "b.ts");
+    const closed = closePanel(layout, layout.panels[0]!.id);
+    expect(closed.active).toBe(layout.active);
+    expect(activePanelPath(closed)).toBe("b.ts");
+  });
+
+  it("never goes below one panel: closing the last leaves a fresh empty one", () => {
+    const layout = initialLayout("a.ts");
+    const closed = closePanel(layout, layout.active);
+    expect(closed.panels).toHaveLength(1);
+    expect(activePanelPath(closed)).toBeNull();
+    expect(closed.panels[0]!.id).not.toBe(layout.active);
+  });
+
+  it("closePanel with an unknown id is a no-op", () => {
+    const layout = initialLayout("a.ts");
+    expect(closePanel(layout, "nope")).toBe(layout);
+  });
+
+  it("claimPanelId pushes new ids past restored ones", () => {
+    claimPanelId("panel-9000");
+    expect(newPanelId()).toBe("panel-9001");
+    // Non-matching ids are ignored.
+    claimPanelId("weird-id");
+    expect(newPanelId()).toBe("panel-9002");
+  });
+});

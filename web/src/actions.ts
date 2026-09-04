@@ -24,28 +24,56 @@ import { filesInScope, visibleFiles } from "./lib/files.ts";
 import { ancestorDirKeys, buildTree, visibleFilesInTree } from "./lib/tree.ts";
 import { commentsKey, fetchComments, prPath, sessionKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
-import { setHideWhitespace, setView, toast, useUi } from "./store.ts";
+import {
+  openSplitPanel,
+  openTab,
+  prTabKey,
+  setActivePanelPath,
+  setHideWhitespace,
+  setView,
+  toast,
+  useUi,
+} from "./store.ts";
 
-/** Every action here mutates the PR the store points at; none run without one. */
+/**
+ * Every action here mutates the PR that is active when the action STARTS;
+ * none run without one. Async actions capture this ref at entry and key all
+ * their cache writes by it — the user can switch tabs while a request is in
+ * flight, and a continuation must never write the old PR's data under the
+ * new PR's key.
+ */
 const activePr = (): PrRefPayload => {
   const pr = useUi.getState().pr;
   if (!pr) throw new Error("no PR open");
   return pr;
 };
 
-const prUrl = (tail: string): string => `${prPath(activePr())}${tail}`;
+/**
+ * Whether `ref` is still the active tab. Post-await writes to the flattened
+ * per-PR UI state (path, composer, drawer…) belong to whichever tab is active
+ * NOW, so continuations must check this before touching it.
+ */
+const isActive = (ref: PrRefPayload): boolean => {
+  const pr = useUi.getState().pr;
+  return pr !== null && prTabKey(pr) === prTabKey(ref);
+};
+
+const prUrl = (ref: PrRefPayload, tail: string): string => `${prPath(ref)}${tail}`;
+
+const getSessionFor = (ref: PrRefPayload): SessionPayload | undefined =>
+  queryClient.getQueryData(sessionKey(ref));
 
 const getSession = (): SessionPayload | undefined => {
   const pr = useUi.getState().pr;
-  return pr ? queryClient.getQueryData(sessionKey(pr)) : undefined;
+  return pr ? getSessionFor(pr) : undefined;
 };
 
-const setSession = (session: SessionPayload): void => {
-  queryClient.setQueryData(sessionKey(activePr()), session);
+const setSessionFor = (ref: PrRefPayload, session: SessionPayload): void => {
+  queryClient.setQueryData(sessionKey(ref), session);
 };
 
-const setComments = (comments: CommentsPayload): void => {
-  queryClient.setQueryData(commentsKey(activePr()), comments);
+const setCommentsFor = (ref: PrRefPayload, comments: CommentsPayload): void => {
+  queryClient.setQueryData(commentsKey(ref), comments);
 };
 
 const scopeFiles = (): FileView[] => {
@@ -98,21 +126,12 @@ const currentCommit = (): string | undefined => {
 
 /* ------------------------------------------------------------- selection */
 
-/** Navigates into a PR: the top-level route change, resetting per-PR UI state. */
+/**
+ * Navigates into a PR: opens (or re-activates) its tab. A PR that is already
+ * open keeps the UI state it was left with; a new one starts fresh.
+ */
 export const openPr = (ref: PrRefPayload): void => {
-  useUi.setState({
-    pr: ref,
-    scope: "head",
-    path: null,
-    filter: "",
-    focusLine: null,
-    composer: null,
-    replyTo: null,
-    drawerOpen: false,
-    selectorOpen: false,
-    booted: false,
-    collapsedDirs: new Set(),
-  });
+  openTab(ref);
 };
 
 /**
@@ -127,19 +146,25 @@ export const openPrFromText = async (text: string): Promise<void> => {
 };
 
 export const selectFile = (path: string | null): void => {
-  useUi.setState({ path, focusLine: null, composer: null });
+  setActivePanelPath(path);
   if (path) expandAncestors(path);
+};
+
+/** Opens `path` in a new split panel beside the active one (middle/ctrl+click). */
+export const openInSplit = (path: string): void => {
+  openSplitPanel(path);
+  expandAncestors(path);
 };
 
 export const selectScope = (scope: string): void => {
   useUi.setState({ scope, composer: null });
   if (scope === "overview") {
-    useUi.setState({ path: null });
+    setActivePanelPath(null);
     return;
   }
   const files = currentVisible();
   const path = files.find((file) => !file.reviewed)?.path ?? files[0]?.path ?? null;
-  useUi.setState({ path });
+  setActivePanelPath(path);
   if (path) expandAncestors(path);
 };
 
@@ -190,26 +215,32 @@ export const setReviewed = async (
   reviewed: boolean,
   { advance = false }: { advance?: boolean } = {},
 ): Promise<void> => {
+  const pr = activePr();
   const before = orderedVisible().map((file) => file.path);
-  const syncStatusUrl = prUrl("/sync-status");
-  const result = await post<ReviewedResult>(prUrl("/reviewed"), {
+  const syncStatusUrl = prUrl(pr, "/sync-status");
+  const result = await post<ReviewedResult>(prUrl(pr, "/reviewed"), {
     path,
     commit: currentCommit(),
     reviewed,
   });
-  const session = structuredClone(getSession()!);
-  session.summary = result.summary;
-  // The verdict is per blob, so every view showing that same blob flips with it.
-  const applyTo = (entry: FileView): void => {
-    if (entry.path === path && entry.blob === result.blob) entry.reviewed = reviewed;
-  };
-  session.headFiles.forEach(applyTo);
-  for (const commit of session.commits) {
-    commit.files.forEach(applyTo);
-    commit.reviewedCount = commit.files.filter((entry) => entry.reviewed).length;
+  const cached = getSessionFor(pr);
+  if (cached) {
+    const session = structuredClone(cached);
+    session.summary = result.summary;
+    // The verdict is per blob, so every view showing that same blob flips with it.
+    const applyTo = (entry: FileView): void => {
+      if (entry.path === path && entry.blob === result.blob) entry.reviewed = reviewed;
+    };
+    session.headFiles.forEach(applyTo);
+    for (const commit of session.commits) {
+      commit.files.forEach(applyTo);
+      commit.reviewedCount = commit.files.filter((entry) => entry.reviewed).length;
+    }
+    setSessionFor(pr, session);
   }
-  setSession(session);
-  if (advance && reviewed) {
+  // Auto-advance moves the ACTIVE tab's selection — skip it if the user has
+  // switched tabs while the toggle was in flight.
+  if (advance && reviewed && isActive(pr)) {
     const remaining = orderedVisible();
     const next =
       remaining.find(
@@ -226,14 +257,15 @@ export const toggleReviewed = (): void => {
 };
 
 export const markAllInScope = async (): Promise<void> => {
+  const pr = activePr();
   const paths = scopeFiles().map((file) => file.path);
-  const syncStatusUrl = prUrl("/sync-status");
-  const result = await post<ReviewedBulkResult>(prUrl("/reviewed/bulk"), {
+  const syncStatusUrl = prUrl(pr, "/sync-status");
+  const result = await post<ReviewedBulkResult>(prUrl(pr, "/reviewed/bulk"), {
     paths,
     commit: currentCommit(),
     reviewed: true,
   });
-  setSession(await api<SessionPayload>(prUrl("/session")));
+  setSessionFor(pr, await api<SessionPayload>(prUrl(pr, "/session")));
   toast(`Marked ${paths.length} file(s) reviewed`);
   checkSyncStatus(syncStatusUrl, result.syncPaths);
 };
@@ -249,65 +281,76 @@ export const addDraft = async ({
   line: number;
   body: string;
 }): Promise<void> => {
-  const { drafts } = await post<DraftsResult>(prUrl("/drafts"), {
+  const pr = activePr();
+  const { drafts } = await post<DraftsResult>(prUrl(pr, "/drafts"), {
     path: useUi.getState().path,
     side,
     line,
     body,
   });
-  const session = getSession();
-  if (session) setSession({ ...session, drafts });
-  useUi.setState({ composer: null });
+  const session = getSessionFor(pr);
+  if (session) setSessionFor(pr, { ...session, drafts });
+  if (isActive(pr)) useUi.setState({ composer: null });
 };
 
 export const deleteDraft = async (id: string): Promise<void> => {
-  const { drafts } = await post<DraftsResult>(prUrl("/drafts/delete"), { id });
-  const session = getSession();
-  if (session) setSession({ ...session, drafts });
+  const pr = activePr();
+  const { drafts } = await post<DraftsResult>(prUrl(pr, "/drafts/delete"), { id });
+  const session = getSessionFor(pr);
+  if (session) setSessionFor(pr, { ...session, drafts });
 };
 
 export const reply = async (commentId: number, body: string): Promise<void> => {
+  const pr = activePr();
   // Replies post immediately; GitHub has no draft state for them.
-  await post(prUrl("/reply"), { commentId, body });
-  setComments(await fetchComments(activePr()));
-  useUi.setState({ replyTo: null });
+  await post(prUrl(pr, "/reply"), { commentId, body });
+  setCommentsFor(pr, await fetchComments(pr));
+  if (isActive(pr)) useUi.setState({ replyTo: null });
   toast("Reply posted");
 };
 
 /* ------------------------------------------------------------ whole-PR ops */
 
 export const refresh = async (): Promise<void> => {
+  const pr = activePr();
   toast("Refreshing…");
-  setSession(await post<SessionPayload>(prUrl("/refresh")));
+  setSessionFor(pr, await post<SessionPayload>(prUrl(pr, "/refresh")));
   // A comments failure keeps the previously loaded comments and is reported,
   // never silently swapped for an empty list.
   let commentsError: Error | null = null;
   try {
-    setComments(await fetchComments(activePr()));
+    setCommentsFor(pr, await fetchComments(pr));
   } catch (error) {
     commentsError = error instanceof Error ? error : new Error(String(error));
   }
-  const { path: currentPath } = useUi.getState();
-  const path = fileEntry(currentPath) ? currentPath : (currentVisible()[0]?.path ?? null);
-  if (path !== currentPath) useUi.setState({ path });
-  if (path) expandAncestors(path);
+  // The selection fixup reads and writes the ACTIVE tab's state; if the user
+  // switched tabs mid-refresh, the refreshed PR's own boot/selection logic
+  // will validate its path when its tab is next active.
+  if (isActive(pr)) {
+    const { path: currentPath } = useUi.getState();
+    const path = fileEntry(currentPath) ? currentPath : (currentVisible()[0]?.path ?? null);
+    if (path !== currentPath) setActivePanelPath(path);
+    if (path) expandAncestors(path);
+  }
   await queryClient.invalidateQueries({ queryKey: ["diff"] });
   toast(commentsError ? `Refresh failed: ${commentsError.message}` : "Up to date");
 };
 
 export const setReviewBody = async (body: string): Promise<void> => {
-  await post(prUrl("/review-body"), { body });
-  const session = getSession();
-  if (session) setSession({ ...session, reviewBody: body });
+  const pr = activePr();
+  await post(prUrl(pr, "/review-body"), { body });
+  const session = getSessionFor(pr);
+  if (session) setSessionFor(pr, { ...session, reviewBody: body });
 };
 
 export const submitReview = async (event: SubmitEvent, body: string): Promise<void> => {
+  const pr = activePr();
   try {
-    const result = await post<SubmitResult>(prUrl("/submit"), { event, body });
+    const result = await post<SubmitResult>(prUrl(pr, "/submit"), { event, body });
     toast(`Review submitted (${result.state?.toLowerCase() ?? "ok"})`);
-    useUi.setState({ drawerOpen: false });
-    setSession(await api<SessionPayload>(prUrl("/session")));
-    setComments(await fetchComments(activePr()));
+    if (isActive(pr)) useUi.setState({ drawerOpen: false });
+    setSessionFor(pr, await api<SessionPayload>(prUrl(pr, "/session")));
+    setCommentsFor(pr, await fetchComments(pr));
   } catch (error) {
     toast(`Submit failed: ${error instanceof Error ? error.message : String(error)}`);
   }

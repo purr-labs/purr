@@ -1,6 +1,12 @@
 import type { ReactNode } from "react";
 
-import { cycleContext, setReviewed, toggleView, toggleWhitespace } from "../actions.ts";
+import {
+  cycleContext,
+  openInSplit,
+  setReviewed,
+  toggleView,
+  toggleWhitespace,
+} from "../actions.ts";
 import { contextLabel } from "../lib/diff.ts";
 import { filesInScope } from "../lib/files.ts";
 import { useSession } from "../queries.ts";
@@ -37,6 +43,13 @@ export const ContentHead = (): ReactNode => {
         {file?.status === "renamed" && <span className="chip">from {file.oldPath}</span>}
       </div>
       <div className="content-actions">
+        <button
+          className="btn"
+          title="Open this file in a new split panel (ctrl/⌘-click a file for the same)"
+          onClick={() => openInSplit(path)}
+        >
+          Split panel
+        </button>
         <button className="btn" title="Cycle diff context (x)" onClick={cycleContext}>
           Context: {contextLabel(context)}
         </button>

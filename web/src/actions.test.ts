@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { PrRefPayload, SessionPayload } from "@purr/api-types";
+
 import {
+  addDraft,
   expandAncestors,
   markAllInScope,
   moveFile,
@@ -11,7 +14,7 @@ import {
 import { sessionKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import { fixtureRef, makeFile, makeSession, resetUi } from "./test/fixtures.tsx";
-import { useUi } from "./store.ts";
+import { openTab, useUi } from "./store.ts";
 
 describe("moveFile in tree mode", () => {
   beforeEach(() => {
@@ -249,5 +252,78 @@ describe("implicit viewed sync", () => {
     expect(useUi.getState().toast).toMatch(/marked/i);
     await vi.advanceTimersByTimeAsync(2000);
     expect(useUi.getState().toast).toMatch(/couldn't sync/i);
+  });
+});
+
+/** A fetch stub whose response is released manually, so a tab switch can happen mid-request. */
+const deferredFetch = (body: unknown): (() => void) => {
+  let release!: () => void;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ ok: true, json: () => Promise.resolve(body) });
+        }),
+    ),
+  );
+  return () => release();
+};
+
+describe("mid-flight tab switch", () => {
+  const otherRef: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
+
+  beforeEach(() => {
+    localStorage.clear();
+    resetUi({ path: "src/widget.ts" });
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.removeQueries({ queryKey: sessionKey(otherRef) });
+  });
+
+  it("keys a reviewed toggle's continuation by the PR it started on", async () => {
+    const otherSession = makeSession({ repo: "octo/widgets" });
+    queryClient.setQueryData(sessionKey(otherRef), otherSession);
+    const release = deferredFetch({
+      path: "src/widget.ts",
+      blob: "blob-src/widget.ts",
+      reviewed: true,
+      headChanged: false,
+      summary: { total: 2, reviewed: 2, remaining: 0 },
+    });
+
+    const pending = setReviewed("src/widget.ts", true, { advance: true });
+    // The user switches tabs while the request is in flight.
+    openTab(otherRef);
+    release();
+    await pending;
+
+    // The originating PR's cache got the update…
+    const updated = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))!;
+    expect(updated.summary.reviewed).toBe(2);
+    expect(updated.headFiles.find((file) => file.path === "src/widget.ts")?.reviewed).toBe(true);
+    // …while the now-active PR's cache and UI selection are untouched (no
+    // auto-advance into the wrong tab).
+    expect(queryClient.getQueryData(sessionKey(otherRef))).toBe(otherSession);
+    expect(useUi.getState().pr).toEqual(otherRef);
+    expect(useUi.getState().path).toBeNull();
+  });
+
+  it("does not clear the new tab's composer when another tab's draft resolves", async () => {
+    const release = deferredFetch({ drafts: [] });
+
+    const pending = addDraft({ side: "RIGHT", line: 3, body: "hi" });
+    openTab(otherRef);
+    useUi.setState({ composer: { side: "RIGHT", line: 9 } });
+    release();
+    await pending;
+
+    // The draft landed on the originating PR's session…
+    expect(queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))?.drafts).toEqual([]);
+    // …and the composer open in the NEW tab was left alone.
+    expect(useUi.getState().composer).toEqual({ side: "RIGHT", line: 9 });
   });
 });

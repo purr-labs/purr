@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, type RenderResult } from "@testing-library/react";
 import type { CommentsPayload, FileView, PrRefPayload, SessionPayload } from "@purr/api-types";
 
+import { initialLayout, setActivePath } from "../lib/panels.ts";
 import { commentsKey, sessionKey } from "../queries.ts";
 import { useUi, type UiState } from "../store.ts";
 
@@ -56,10 +57,13 @@ export const emptyComments: CommentsPayload = { review: [], issue: [] };
 /** The ref matching `makeSession()`'s repo and PR number. */
 export const fixtureRef: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
 
-const initialUi: Partial<UiState> = {
+const initialUi = (): Partial<UiState> => ({
   pr: fixtureRef,
+  tabs: [fixtureRef],
+  stash: {},
   scope: "head",
   path: null,
+  panels: initialLayout(),
   view: "unified",
   filter: "",
   hideReviewed: false,
@@ -75,10 +79,20 @@ const initialUi: Partial<UiState> = {
   hideWhitespace: false,
   treeView: false,
   collapsedDirs: new Set(),
-};
+});
 
 export const resetUi = (overrides: Partial<UiState> = {}): void => {
-  useUi.setState({ ...initialUi, ...overrides });
+  const state = { ...initialUi(), ...overrides };
+  // `path` mirrors the active panel's file; keep the invariant for tests that
+  // set `path` directly without building a panel layout.
+  if (state.path !== undefined && overrides.panels === undefined) {
+    state.panels = setActivePath(state.panels ?? initialLayout(), state.path);
+  }
+  // The tab list follows an overridden route: the active PR is always a tab.
+  if (overrides.pr !== undefined && overrides.tabs === undefined) {
+    state.tabs = overrides.pr ? [overrides.pr] : [];
+  }
+  useUi.setState(state);
 };
 
 /** Renders `ui` inside a query-client provider seeded with fake server data. */

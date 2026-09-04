@@ -1,6 +1,6 @@
 import { useMemo, type ReactNode } from "react";
 
-import { selectFile, setReviewed } from "../actions.ts";
+import { openInSplit, selectFile, setReviewed } from "../actions.ts";
 import { filesInScope, statusLetter, visibleFiles, withDirLabels } from "../lib/files.ts";
 import { buildTree, visibleRows, type FileNode, type TreeRow } from "../lib/tree.ts";
 import { useComments, useSession } from "../queries.ts";
@@ -33,7 +33,15 @@ export const FilePane = (): ReactNode => {
       className={`file ${file.reviewed ? "reviewed" : ""} ${path === file.path ? "active" : ""}`}
       style={indent ? { paddingLeft: indent } : undefined}
       title={file.path}
-      onClick={() => selectFile(file.path)}
+      // Plain click replaces the active panel's file; ctrl/⌘-click (or
+      // middle-click below) opens the file in a new split panel instead.
+      onClick={(event) => {
+        if (event.ctrlKey || event.metaKey) openInSplit(file.path);
+        else selectFile(file.path);
+      }}
+      onAuxClick={(event) => {
+        if (event.button === 1) openInSplit(file.path);
+      }}
     >
       <input
         type="checkbox"

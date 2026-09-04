@@ -1,12 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { BootPayload } from "@purr/api-types";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { BootPayload, PrRefPayload } from "@purr/api-types";
 
+import { openInSplit, openPr } from "./actions.ts";
 import { emptyComments, fixtureRef, makeSession, resetUi } from "./test/fixtures.tsx";
+import { parseHash } from "./lib/hash.ts";
 import { commentsKey, sessionKey } from "./queries.ts";
-import { useUi } from "./store.ts";
+import { closeTab, setActivePanel, useUi } from "./store.ts";
 import { App } from "./App.tsx";
+
+/** A second PR (with its own seeded session) for multi-tab scenarios. */
+const otherRef: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
 
 const renderApp = (boot: BootPayload): void => {
   const client = new QueryClient({
@@ -16,6 +21,8 @@ const renderApp = (boot: BootPayload): void => {
   client.setQueryData(["recent-prs"], { prs: [] });
   client.setQueryData(sessionKey(fixtureRef), makeSession());
   client.setQueryData(commentsKey(fixtureRef), emptyComments);
+  client.setQueryData(sessionKey(otherRef), makeSession({ repo: "octo/widgets" }));
+  client.setQueryData(commentsKey(otherRef), emptyComments);
   render(
     <QueryClientProvider client={client}>
       <App />
@@ -36,6 +43,21 @@ describe("App routing", () => {
     renderApp({ initialPr: fixtureRef });
     await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
     expect(screen.getByText("Add widgets")).toBeDefined();
+  });
+
+  it("stays on the landing after closing the last tab of a deep-link boot", async () => {
+    // Booted straight into a PR via #pr= — the boot fast path never ran. It
+    // must not fire (and reopen the pre-opened PR) when the last tab closes.
+    resetUi({ pr: fixtureRef, booted: true });
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() => expect(screen.getByText("Add widgets")).toBeDefined());
+
+    act(() => closeTab(fixtureRef));
+    await waitFor(() => expect(screen.getByText(/No pull request open/)).toBeDefined());
+    // Give a wrongly re-enabled boot query a beat to (not) reopen the PR.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 30)));
+    expect(useUi.getState().pr).toBeNull();
+    expect(useUi.getState().tabs).toEqual([]);
   });
 });
 
@@ -77,6 +99,33 @@ describe("hash navigation", () => {
     changeHash("");
     await waitFor(() => expect(useUi.getState().pr).toBeNull());
     expect(screen.getByText(/No pull request open/)).toBeDefined();
+  });
+
+  it("keeps the hash on the active tab and the active panel's file", async () => {
+    localStorage.clear();
+    renderApp({ initialPr: fixtureRef });
+    // Boot picks the first unreviewed file in the pre-opened PR.
+    await waitFor(() => expect(parseHash(location.hash).file).toBe("src/widget.ts"));
+
+    // Splitting a second file makes the new panel (and so the hash) active.
+    act(() => openInSplit("README.md"));
+    await waitFor(() => expect(parseHash(location.hash).file).toBe("README.md"));
+
+    // Switching the active panel switches the hash back.
+    const first = useUi.getState().panels.panels[0]!.id;
+    act(() => setActivePanel(first));
+    await waitFor(() => expect(parseHash(location.hash).file).toBe("src/widget.ts"));
+
+    // A second PR tab: the hash follows the active tab and its own file pick.
+    act(() => openPr(otherRef));
+    await waitFor(() => expect(parseHash(location.hash).pr).toEqual(otherRef));
+    await waitFor(() => expect(parseHash(location.hash).file).toBe("src/widget.ts"));
+
+    // Back to the first tab: its file selection was preserved.
+    act(() => openPr(fixtureRef));
+    await waitFor(() => expect(parseHash(location.hash).pr).toEqual(fixtureRef));
+    expect(useUi.getState().path).toBe("src/widget.ts");
+    expect(useUi.getState().panels.panels).toHaveLength(2);
   });
 
   it("falls back to the landing with a toast when a PR cannot be opened", async () => {

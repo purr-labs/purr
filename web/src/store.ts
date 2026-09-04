@@ -2,6 +2,16 @@ import { create } from "zustand";
 import type { PrRefPayload, Side } from "@purr/api-types";
 
 import { isViewMode, parseHash, type ViewMode } from "./lib/hash.ts";
+import { loadPanelLayout } from "./lib/layoutStorage.ts";
+import {
+  activatePanel,
+  activePanelPath,
+  closePanel,
+  initialLayout,
+  openSplit,
+  setActivePath,
+  type PanelLayout,
+} from "./lib/panels.ts";
 
 export const isSide = (value: string): value is Side => value === "LEFT" || value === "RIGHT";
 
@@ -10,12 +20,22 @@ export interface ComposerTarget {
   line: number;
 }
 
-export interface UiState {
-  /** The open PR — the app's top-level route key. Null shows the landing. */
-  pr: PrRefPayload | null;
+/** The stable key one PR tab is stashed and deduplicated under. */
+export const prTabKey = ({ owner, repo, number }: PrRefPayload): string =>
+  `${owner}/${repo}#${number}`;
+
+/**
+ * The per-PR slice of UI state. The active tab's snapshot lives flattened on
+ * the store itself (so components keep their plain selectors); every inactive
+ * tab keeps its snapshot in `stash`, restored verbatim when its tab is
+ * activated again.
+ */
+export interface PrSnapshot {
   scope: string; // 'overview', 'head', or a commit oid
+  /** The ACTIVE panel's file — kept in lockstep with `panels` by the actions below. */
   path: string | null;
-  view: ViewMode;
+  /** The split-panel layout inside this PR tab. */
+  panels: PanelLayout;
   filter: string;
   hideReviewed: boolean;
   focusLine: string | null; // "SIDE:number"
@@ -23,6 +43,53 @@ export interface UiState {
   composer: ComposerTarget | null;
   replyTo: number | null;
   drawerOpen: boolean;
+  /** True once the initial session load has picked a file. */
+  booted: boolean;
+  /**
+   * Collapsed directory keys in tree mode. Session UI state, not persisted —
+   * a freshly opened tab defaults to fully expanded.
+   */
+  collapsedDirs: ReadonlySet<string>;
+}
+
+export const freshSnapshot = (): PrSnapshot => ({
+  scope: "head",
+  path: null,
+  panels: initialLayout(),
+  filter: "",
+  hideReviewed: false,
+  focusLine: null,
+  context: 3,
+  composer: null,
+  replyTo: null,
+  drawerOpen: false,
+  booted: false,
+  collapsedDirs: new Set(),
+});
+
+const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
+  scope: state.scope,
+  path: state.path,
+  panels: state.panels,
+  filter: state.filter,
+  hideReviewed: state.hideReviewed,
+  focusLine: state.focusLine,
+  context: state.context,
+  composer: state.composer,
+  replyTo: state.replyTo,
+  drawerOpen: state.drawerOpen,
+  booted: state.booted,
+  collapsedDirs: state.collapsedDirs,
+});
+
+export interface UiState extends PrSnapshot {
+  /** The open PR — the app's top-level route key. Null shows the landing. */
+  pr: PrRefPayload | null;
+  /** Every open PR tab, in strip order. `pr` is always one of these (or null). */
+  tabs: readonly PrRefPayload[];
+  /** Inactive tabs' UI state, keyed by `prTabKey`. */
+  stash: Readonly<Record<string, PrSnapshot>>;
+  view: ViewMode;
   helpOpen: boolean;
   /**
    * The PR-selector request flag (⌘K / header button). In a PR it opens the
@@ -30,17 +97,10 @@ export interface UiState {
    */
   selectorOpen: boolean;
   toast: string | null;
-  /** True once the initial session load has picked a file. */
-  booted: boolean;
   /** Hides whitespace-only diff changes (server-side `git diff -w`); persisted, applies globally. */
   hideWhitespace: boolean;
   /** Flat vs collapsible directory tree for the file pane; persisted, applies globally. */
   treeView: boolean;
-  /**
-   * Collapsed directory keys in tree mode. Session UI state, not persisted — resets when a
-   * new PR opens, defaults to fully expanded.
-   */
-  collapsedDirs: ReadonlySet<string>;
 }
 
 const initialView = (): ViewMode => {
@@ -54,26 +114,139 @@ const initialHideWhitespace = (): boolean => localStorage.getItem("purr.whitespa
 
 const initialTreeView = (): boolean => localStorage.getItem("purr.filetree") === "1";
 
+/**
+ * The starting state for a tab with no stashed state: fresh, except the panel
+ * layout, which is restored from localStorage when this PR was open before —
+ * reopening a PR brings its splits back. The boot pass re-validates the
+ * active file against the loaded session.
+ */
+const snapshotForNewTab = (key: string): PrSnapshot => {
+  const snapshot = freshSnapshot();
+  const savedPanels = loadPanelLayout(key);
+  if (!savedPanels) return snapshot;
+  return { ...snapshot, panels: savedPanels, path: activePanelPath(savedPanels) };
+};
+
+const initialPr = parseHash(location.hash).pr;
+
 export const useUi = create<UiState>(() => ({
-  pr: parseHash(location.hash).pr,
+  pr: initialPr,
+  tabs: initialPr ? [initialPr] : [],
+  stash: {},
+  // A deep link into a PR restores that PR's saved panel layout right away.
+  ...(initialPr ? snapshotForNewTab(prTabKey(initialPr)) : freshSnapshot()),
   scope: parseHash(location.hash).commit ?? "head",
-  path: null,
   view: initialView(),
-  filter: "",
-  hideReviewed: false,
-  focusLine: null,
-  context: 3,
-  composer: null,
-  replyTo: null,
-  drawerOpen: false,
   helpOpen: false,
   selectorOpen: false,
   toast: null,
-  booted: false,
   hideWhitespace: initialHideWhitespace(),
   treeView: initialTreeView(),
-  collapsedDirs: new Set(),
 }));
+
+/* ------------------------------------------------------------ PR tabs */
+
+const sameKey = (a: PrRefPayload, b: PrRefPayload): boolean => prTabKey(a) === prTabKey(b);
+
+/** Stashes the active tab's state (if a PR is open) so it can be restored. */
+const stashActive = (state: UiState): Record<string, PrSnapshot> =>
+  state.pr ? { ...state.stash, [prTabKey(state.pr)]: snapshotOf(state) } : { ...state.stash };
+
+/**
+ * Opens (or re-activates) a PR tab. An already open PR is deduplicated: its
+ * tab is activated and its stashed state — scope, file, panels, filter — is
+ * restored exactly as it was left. A new PR appends a tab with fresh state.
+ */
+export const openTab = (ref: PrRefPayload): void => {
+  useUi.setState((state) => {
+    if (state.pr && sameKey(state.pr, ref)) return { selectorOpen: false };
+    const stash = stashActive(state);
+    const key = prTabKey(ref);
+    const restored = stash[key];
+    delete stash[key];
+    const tabs = state.tabs.some((tab) => sameKey(tab, ref)) ? state.tabs : [...state.tabs, ref];
+    return {
+      pr: ref,
+      tabs,
+      stash,
+      selectorOpen: false,
+      ...(restored ?? snapshotForNewTab(key)),
+    };
+  });
+};
+
+/**
+ * Closes a PR tab, dropping its UI state. Closing the active tab activates
+ * its right neighbor (else the left one); closing the last tab shows the
+ * landing.
+ */
+export const closeTab = (ref: PrRefPayload): void => {
+  useUi.setState((state) => {
+    const index = state.tabs.findIndex((tab) => sameKey(tab, ref));
+    const isActive = state.pr !== null && sameKey(state.pr, ref);
+    if (index === -1 && !isActive) return state;
+    const tabs = state.tabs.filter((tab) => !sameKey(tab, ref));
+    const stash = { ...state.stash };
+    delete stash[prTabKey(ref)];
+    if (!isActive) return { tabs, stash };
+    const next = tabs[Math.min(Math.max(index, 0), tabs.length - 1)] ?? null;
+    if (!next) return { tabs, stash, pr: null, ...freshSnapshot() };
+    const key = prTabKey(next);
+    const restored = stash[key];
+    delete stash[key];
+    return { tabs, stash, pr: next, ...(restored ?? freshSnapshot()) };
+  });
+};
+
+/** Navigates to the landing (browser back / hash cleared), keeping tabs open. */
+export const showLanding = (): void => {
+  useUi.setState((state) =>
+    state.pr === null ? state : { stash: stashActive(state), pr: null, ...freshSnapshot() },
+  );
+};
+
+/* ------------------------------------------------------------ panels */
+
+/** Points the active panel at `path`, resetting line focus and the composer. */
+export const setActivePanelPath = (path: string | null): void => {
+  useUi.setState((state) => ({
+    panels: setActivePath(state.panels, path),
+    path,
+    focusLine: null,
+    composer: null,
+  }));
+};
+
+/** Opens `path` in a new split panel next to the active one, and activates it. */
+export const openSplitPanel = (path: string | null): string => {
+  const panels = openSplit(useUi.getState().panels, path);
+  useUi.setState({ panels, path: activePanelPath(panels), focusLine: null, composer: null });
+  return panels.active;
+};
+
+/** Makes a panel active: `path` (and so the hash and keyboard nav) follow it. */
+export const setActivePanel = (id: string): void => {
+  useUi.setState((state) => {
+    const panels = activatePanel(state.panels, id);
+    if (panels === state.panels) return state;
+    return { panels, path: activePanelPath(panels), focusLine: null, composer: null };
+  });
+};
+
+export const closePanelById = (id: string): void => {
+  useUi.setState((state) => {
+    const panels = closePanel(state.panels, id);
+    if (panels === state.panels) return state;
+    return { panels, path: activePanelPath(panels), focusLine: null, composer: null };
+  });
+};
+
+/** Replaces the whole panel layout — used when a serialized layout is restored. */
+export const adoptPanelLayout = (panels: PanelLayout): void => {
+  useUi.setState({ panels, path: activePanelPath(panels) });
+};
+
+/* ------------------------------------------------------------ globals */
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 

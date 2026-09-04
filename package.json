@@ -21,6 +21,8 @@
   "dependencies": {
     "@purr/api-types": "workspace:*",
     "@tanstack/react-query": "^5.102.8",
+    "dockview": "^8.2.0",
+    "dockview-react": "^8.2.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "zustand": "^5.0.15"

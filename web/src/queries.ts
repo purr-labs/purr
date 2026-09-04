@@ -42,10 +42,10 @@ export const useComments = (): UseQueryResult<CommentsPayload> => {
   });
 };
 
-export const useDiff = (): UseQueryResult<DiffResponse> => {
+/** The diff for one file — each split panel queries its own `path`. */
+export const useDiff = (path: string | null): UseQueryResult<DiffResponse> => {
   const pr = useUi((state) => state.pr);
   const scope = useUi((state) => state.scope);
-  const path = useUi((state) => state.path);
   const context = useUi((state) => state.context);
   const booted = useUi((state) => state.booted);
   const hideWhitespace = useUi((state) => state.hideWhitespace);

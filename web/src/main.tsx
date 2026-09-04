@@ -2,6 +2,9 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 
+// Dockview's structural styles first, so styles.css (the purr theme variable
+// block included) can override them.
+import "dockview/dist/styles/dockview.css";
 import "./styles.css";
 
 import { App } from "./App.tsx";

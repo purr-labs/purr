@@ -13,18 +13,27 @@ import {
 } from "./actions.ts";
 import { CommitRail } from "./components/CommitRail.tsx";
 import { ContentHead } from "./components/ContentHead.tsx";
-import { DiffPane } from "./components/DiffPane.tsx";
 import { Drawer } from "./components/Drawer.tsx";
 import { FilePane } from "./components/FilePane.tsx";
 import { Header } from "./components/Header.tsx";
 import { Help } from "./components/Help.tsx";
 import { Landing } from "./components/Landing.tsx";
+import { PrDock } from "./components/PrDock.tsx";
 import { PrSelector } from "./components/PrSelector.tsx";
+import { PrTabs } from "./components/PrTabs.tsx";
 import { Toast } from "./components/Toast.tsx";
 import { buildHash, parseHash, samePrRef } from "./lib/hash.ts";
 import { filesInScope, visibleFiles } from "./lib/files.ts";
 import { useBoot as useBootQuery, useComments, useSession } from "./queries.ts";
-import { isSide, toast, useUi } from "./store.ts";
+import {
+  closeTab,
+  isSide,
+  prTabKey,
+  setActivePanelPath,
+  showLanding,
+  toast,
+  useUi,
+} from "./store.ts";
 
 /**
  * Routes on user navigation: browser back/forward and manual `#pr=` edits
@@ -41,7 +50,7 @@ const useHashRoute = (): void => {
         openPr(next.pr);
         if (next.commit) useUi.setState({ scope: next.commit });
       } else {
-        useUi.setState({ pr: null, booted: false });
+        showLanding();
       }
     };
     window.addEventListener("hashchange", onHashChange);
@@ -64,7 +73,7 @@ const useSessionErrorEscape = (): void => {
     if (!failed || !pr) return;
     toast(`Could not open ${pr.owner}/${pr.repo}#${pr.number}: ${message}`);
     history.replaceState(null, "", " ");
-    useUi.setState({ pr: null, booted: false });
+    closeTab(pr);
   }, [failed, pr, message]);
 };
 
@@ -77,6 +86,11 @@ const useSessionErrorEscape = (): void => {
 const usePrRoute = (): boolean => {
   const pr = useUi((state) => state.pr);
   const applied = useRef(false);
+  // The fast path is only for the initial route. Once a PR is (or has been)
+  // open — a deep link, or any tab — the question is answered: closing the
+  // last tab must land on the landing, not re-trigger the boot query and
+  // reopen the pre-opened PR.
+  if (pr !== null) applied.current = true;
   const boot = useBootQuery(pr === null && !applied.current);
   const initialPr = boot.data?.initialPr ?? null;
   useEffect(() => {
@@ -84,32 +98,43 @@ const usePrRoute = (): boolean => {
     applied.current = true;
     if (initialPr) openPr(initialPr);
   }, [pr, boot.data, initialPr]);
-  // Settled once a PR is open, the boot answer is in (and applied, when it
-  // named a PR — so the landing never flashes before the fast path opens it),
-  // or the boot call failed and the landing is all there is to show.
+  // Settled once a PR is open, the route was answered before (a closed last
+  // tab lands here), the boot answer is in and named no PR, or the boot call
+  // failed and the landing is all there is to show. While the boot query is
+  // still deciding, nothing renders — so the landing never flashes before
+  // the fast path opens the pre-opened PR.
   return (
     pr !== null ||
+    applied.current ||
     boot.isError ||
-    (boot.data !== undefined && (applied.current || initialPr === null))
+    (boot.data !== undefined && initialPr === null)
   );
 };
 
-/** Picks the file to open once the session has loaded, honoring the URL hash. */
+/**
+ * Picks the file to open once the session has loaded, honoring the URL hash,
+ * then a restored panel layout's file (a reopened PR keeps its place), then
+ * the first unreviewed file.
+ */
 const useFileBoot = (): void => {
   const session = useSession().data;
   const comments = useComments().data;
   const booted = useUi((state) => state.booted);
   useEffect(() => {
     if (booted || !session || !comments) return;
-    const { scope, filter, hideReviewed } = useUi.getState();
+    const { scope, filter, hideReviewed, path: restored } = useUi.getState();
     const requested = parseHash(location.hash).file;
     const files = visibleFiles(filesInScope(session, scope), filter, hideReviewed);
+    const valid = (candidate: string | null): string | null =>
+      candidate !== null && files.some((file) => file.path === candidate) ? candidate : null;
     const path =
-      (requested && files.some((file) => file.path === requested) ? requested : null) ??
+      valid(requested) ??
+      valid(restored) ??
       files.find((file) => !file.reviewed)?.path ??
       files[0]?.path ??
       null;
-    useUi.setState({ path, booted: true });
+    setActivePanelPath(path);
+    useUi.setState({ booted: true });
     if (path) expandAncestors(path);
   }, [booted, session, comments]);
 };
@@ -209,6 +234,7 @@ export const App = (): ReactNode => {
     // The landing embeds the selector inline, so no dialog stacks on top.
     return settled ? (
       <>
+        <PrTabs />
         <Landing />
         <Toast />
       </>
@@ -216,6 +242,7 @@ export const App = (): ReactNode => {
   }
   return (
     <>
+      <PrTabs />
       <Header />
       <main className="layout">
         <aside className="sidebar">
@@ -224,7 +251,9 @@ export const App = (): ReactNode => {
         </aside>
         <section className="content">
           <ContentHead />
-          <DiffPane />
+          {/* Keyed per PR: each tab gets its own Dockview instance, restored
+              from its serialized layout when the tab is (re)activated. */}
+          <PrDock key={prTabKey(pr)} prKey={prTabKey(pr)} />
         </section>
       </main>
       <Drawer />

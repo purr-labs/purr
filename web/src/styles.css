@@ -50,6 +50,15 @@
   box-sizing: border-box;
 }
 
+/* The React mount point spans the viewport so the app grid (and the dockview
+ * panels inside it) get a bounded height to fill and scroll within. */
+#root {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
 html,
 body {
   height: 100%;
@@ -967,4 +976,130 @@ tr:hover .comment-button {
   border-radius: 10px;
   box-shadow: 0 16px 48px rgba(0, 0, 0, 0.35);
   padding: 12px;
+}
+
+/* ---------- PR tabs (repo level) ---------- */
+
+.pr-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 6px 8px 0;
+  background: var(--bg-sunken);
+  border-bottom: 1px solid var(--border);
+  flex: none;
+  overflow-x: auto;
+}
+
+.pr-tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px 4px 10px;
+  border: 1px solid var(--border);
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  background: var(--bg-sunken);
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.pr-tab.active {
+  background: var(--bg);
+  color: var(--text);
+}
+
+.pr-tab-label {
+  font-family: var(--mono);
+}
+
+.pr-tab-close {
+  border: none;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 0 3px;
+  border-radius: 4px;
+}
+
+.pr-tab-close:hover {
+  background: var(--border-muted);
+}
+
+.pr-tab-add {
+  border: none;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 16px;
+  padding: 0 8px;
+}
+
+.pr-tab-add:hover {
+  color: var(--text);
+}
+
+/* ---------- dockview (PR-level split panels) ---------- */
+
+.pr-dock {
+  flex: 1;
+  min-height: 0;
+}
+
+.pr-dock .diff {
+  height: 100%;
+}
+
+/*
+ * Dockview theme mapped onto purr's palette. The variables reference the
+ * :root custom properties, so the dark set applies automatically when
+ * `data-theme="dark"` flips them — no separate dark dockview theme needed.
+ */
+.dockview-theme-purr {
+  --dv-paneview-active-outline-color: var(--accent);
+  --dv-tabs-and-actions-container-font-size: 12px;
+  --dv-tabs-and-actions-container-height: 30px;
+  --dv-drag-over-background-color: color-mix(in srgb, var(--accent) 18%, transparent);
+  --dv-drag-over-border-color: var(--accent);
+  --dv-edge-dock-indicator-color: color-mix(in srgb, var(--accent) 60%, transparent);
+  --dv-tabs-container-scrollbar-color: var(--border);
+  --dv-icon-hover-background-color: var(--border-muted);
+  --dv-floating-box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
+  --dv-floating-border: 1px solid var(--border);
+  --dv-overlay-z-index: 999;
+  --dv-tab-font-size: inherit;
+  --dv-border-radius: 0px;
+  --dv-tab-margin: 0;
+  --dv-sash-color: transparent;
+  --dv-active-sash-color: var(--accent);
+  --dv-active-sash-transition-duration: 0.1s;
+  --dv-active-sash-transition-delay: 0.5s;
+  --dv-spacing-padding: 0px;
+  --dv-tab-border-radius: 0px;
+  --dv-sash-border-radius: 0px;
+  --dv-dropdown-border-radius: 6px;
+  --dv-tab-close-icon-size: inherit;
+  --dv-floating-group-border: 1px solid var(--border);
+  --dv-drag-over-border: none;
+  --dv-floating-group-dragging-opacity: 0.5;
+  --dv-floating-titlebar-height: 22px;
+  --dv-floating-titlebar-background-color: var(--bg-sunken);
+  --dv-floating-titlebar-border-bottom: var(--dv-floating-border);
+  --dv-group-view-background-color: var(--bg);
+  --dv-tabs-and-actions-container-background-color: var(--bg-sunken);
+  --dv-activegroup-visiblepanel-tab-background-color: var(--bg);
+  --dv-activegroup-hiddenpanel-tab-background-color: var(--bg-sunken);
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--bg);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: var(--bg-sunken);
+  --dv-tab-divider-color: var(--border-muted);
+  --dv-activegroup-visiblepanel-tab-color: var(--text);
+  --dv-activegroup-hiddenpanel-tab-color: var(--text-muted);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--text-muted);
+  --dv-inactivegroup-hiddenpanel-tab-color: var(--text-muted);
+  --dv-separator-border: var(--border);
+  --dv-paneview-header-border-color: var(--border);
 }

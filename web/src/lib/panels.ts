@@ -1,0 +1,74 @@
+// Pure logic for the PR-level split panels: which file panels exist, which is
+// active, and how open/close/activate transform them. The Dockview component
+// (PrDock) mirrors this state into real dockview panels; keeping the
+// transitions here keeps them testable without Dockview's DOM machinery.
+
+export interface PanelState {
+  readonly id: string;
+  /** The file this panel shows; null renders the "select a file" empty state. */
+  readonly path: string | null;
+}
+
+export interface PanelLayout {
+  readonly panels: readonly PanelState[];
+  /** Id of the active panel — the one keyboard nav and the URL hash track. */
+  readonly active: string;
+}
+
+// Panel ids are only unique within one browser session, but restored layouts
+// carry ids minted by previous sessions; `claimPanelId` bumps the counter past
+// them so fresh ids never collide with restored ones.
+let counter = 0;
+
+export const newPanelId = (): string => `panel-${++counter}`;
+
+/** Registers an id restored from a serialized layout so new ids skip past it. */
+export const claimPanelId = (id: string): void => {
+  const match = /^panel-(\d+)$/.exec(id);
+  if (match) counter = Math.max(counter, Number(match[1]));
+};
+
+export const initialLayout = (path: string | null = null): PanelLayout => {
+  const id = newPanelId();
+  return { panels: [{ id, path }], active: id };
+};
+
+export const activePanelPath = (layout: PanelLayout): string | null =>
+  layout.panels.find((panel) => panel.id === layout.active)?.path ?? null;
+
+/** Points the active panel at `path` — the plain single-panel file switch. */
+export const setActivePath = (layout: PanelLayout, path: string | null): PanelLayout => ({
+  ...layout,
+  panels: layout.panels.map((panel) => (panel.id === layout.active ? { ...panel, path } : panel)),
+});
+
+export const activatePanel = (layout: PanelLayout, id: string): PanelLayout =>
+  layout.active === id || !layout.panels.some((panel) => panel.id === id)
+    ? layout
+    : { ...layout, active: id };
+
+/** Adds a new panel showing `path` after the active one, and activates it. */
+export const openSplit = (layout: PanelLayout, path: string | null): PanelLayout => {
+  const id = newPanelId();
+  const index = layout.panels.findIndex((panel) => panel.id === layout.active);
+  const panels = [...layout.panels];
+  panels.splice(index + 1, 0, { id, path });
+  return { panels, active: id };
+};
+
+/**
+ * Removes a panel. Closing the active panel activates its right neighbor
+ * (else the left one); closing the last panel leaves a fresh empty panel so
+ * a PR view never has zero panels.
+ */
+export const closePanel = (layout: PanelLayout, id: string): PanelLayout => {
+  const index = layout.panels.findIndex((panel) => panel.id === id);
+  if (index === -1) return layout;
+  const panels = layout.panels.filter((panel) => panel.id !== id);
+  if (panels.length === 0) return initialLayout();
+  const active =
+    layout.active === id
+      ? (panels[Math.min(index, panels.length - 1)]?.id ?? layout.active)
+      : layout.active;
+  return { panels, active };
+};

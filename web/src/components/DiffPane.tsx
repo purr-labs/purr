@@ -6,7 +6,7 @@ import { highlight, languageFor } from "../highlight.ts";
 import { markdown } from "../markdown.ts";
 import { splitPairs } from "../lib/diff.ts";
 import { useComments, useDiff, useSession } from "../queries.ts";
-import { useUi, type ComposerTarget } from "../store.ts";
+import { prTabKey, useUi, type ComposerTarget } from "../store.ts";
 
 type PublishedComment = ReviewComment & { isDraft?: false };
 type DraftComment = Draft & { isDraft: true };
@@ -194,12 +194,16 @@ const HunkHead = ({
 const UnifiedRows = ({
   file,
   language,
+  active,
 }: {
   file: DiffFile;
   language: string | null;
+  active: boolean;
 }): ReactNode => {
-  const focusLine = useUi((state) => state.focusLine);
-  const composer = useUi((state) => state.composer);
+  // Line focus and the composer belong to the ACTIVE panel; an inactive
+  // panel showing the same file must not mirror them.
+  const focusLine = useUi((state) => (active ? state.focusLine : null));
+  const composer = useUi((state) => (active ? state.composer : null));
   const commentsFor = useCommentsFor(file.displayPath ?? "");
   return file.hunks.map((hunk, hunkIndex) => (
     <Fragment key={hunkIndex}>
@@ -279,9 +283,17 @@ const composerInPair = (
   return anchored ? composer : null;
 };
 
-const SplitRows = ({ file, language }: { file: DiffFile; language: string | null }): ReactNode => {
-  const focusLine = useUi((state) => state.focusLine);
-  const composer = useUi((state) => state.composer);
+const SplitRows = ({
+  file,
+  language,
+  active,
+}: {
+  file: DiffFile;
+  language: string | null;
+  active: boolean;
+}): ReactNode => {
+  const focusLine = useUi((state) => (active ? state.focusLine : null));
+  const composer = useUi((state) => (active ? state.composer : null));
   const commentsFor = useCommentsFor(file.displayPath ?? "");
   return file.hunks.map((hunk, hunkIndex) => (
     <Fragment key={hunkIndex}>
@@ -342,15 +354,35 @@ const Overview = (): ReactNode => {
   );
 };
 
-export const DiffPane = (): ReactNode => {
+/**
+ * Diff scroll positions per PR+panel, so a tab switch (which unmounts the
+ * whole PR view) comes back where it left off. Plain module state: it must
+ * survive unmounts but never needs to trigger renders.
+ */
+const scrollMemory = new Map<string, { path: string | null; top: number }>();
+
+/**
+ * One diff view. Inside a PR it is always hosted by a Dockview panel
+ * (`panelId` names it, and its file comes from that panel's slot in the
+ * store layout); without a `panelId` it follows the active panel — the
+ * single-panel behavior, kept for tests.
+ */
+export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   const session = useSession();
+  const pr = useUi((state) => state.pr);
   const scope = useUi((state) => state.scope);
-  const path = useUi((state) => state.path);
+  const path = useUi((state) =>
+    panelId
+      ? (state.panels.panels.find((panel) => panel.id === panelId)?.path ?? null)
+      : state.path,
+  );
+  const active = useUi((state) => (panelId ? state.panels.active === panelId : true));
   const view = useUi((state) => state.view);
   const context = useUi((state) => state.context);
   const booted = useUi((state) => state.booted);
-  const diff = useDiff();
+  const diff = useDiff(path);
   const container = useRef<HTMLDivElement>(null);
+  const memoryKey = `${pr ? prTabKey(pr) : "none"}|${panelId ?? "main"}`;
   // While a new file's diff loads, `diff.data` is the previous file's
   // (keepPreviousData). Rendering that under the new file's header would show
   // the wrong hunks, so mismatched placeholder data never falls back to [0].
@@ -369,6 +401,16 @@ export const DiffPane = (): ReactNode => {
     setScrollKey(contentKey);
     if (container.current) container.current.scrollTop = 0;
   }, [scrollKey, contentKey]);
+
+  // On (re)mount, once the same file's content is up, restore the remembered
+  // scroll position — once, so the reset-to-top above wins afterwards.
+  const restored = useRef(false);
+  useEffect(() => {
+    if (restored.current || !file || !container.current) return;
+    restored.current = true;
+    const saved = scrollMemory.get(memoryKey);
+    if (saved && saved.path === path) container.current.scrollTop = saved.top;
+  }, [file, path, memoryKey]);
 
   const body = (): ReactNode => {
     if (session.isError) {
@@ -392,9 +434,9 @@ export const DiffPane = (): ReactNode => {
       <table className="diff-table">
         <tbody>
           {view === "split" ? (
-            <SplitRows file={file} language={language} />
+            <SplitRows file={file} language={language} active={active} />
           ) : (
-            <UnifiedRows file={file} language={language} />
+            <UnifiedRows file={file} language={language} active={active} />
           )}
         </tbody>
       </table>
@@ -402,7 +444,13 @@ export const DiffPane = (): ReactNode => {
   };
 
   return (
-    <div className="diff" ref={container}>
+    <div
+      className="diff"
+      ref={container}
+      onScroll={(event) =>
+        scrollMemory.set(memoryKey, { path, top: event.currentTarget.scrollTop })
+      }
+    >
       {body()}
     </div>
   );
