@@ -25,7 +25,7 @@ import { nextContext } from "./lib/diff.ts";
 import { filesInScope, visibleFiles } from "./lib/files.ts";
 import { toggleReactionInPayload, viewerHasReaction } from "./lib/reactions.ts";
 import { ancestorDirKeys, buildTree, visibleFilesInTree } from "./lib/tree.ts";
-import { fetchReview, labelsKey, prPath, reviewKey, sessionKey } from "./queries.ts";
+import { fetchReview, labelsKey, prPath, reviewKey, sessionKey, statusKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import {
   closeLabelForm,
@@ -517,6 +517,10 @@ export const refresh = async (): Promise<void> => {
   const pr = activePr();
   toast("Refreshing…");
   setSessionFor(pr, await post<SessionPayload>(prUrl(pr, "/refresh")));
+  // The server just reset this PR's poller baseline to the rebuilt session —
+  // clear the badge now rather than waiting for the next 30s status poll.
+  queryClient.setQueryData(statusKey(pr), { changed: false, headMoved: false, updatedAt: "" });
+  void queryClient.invalidateQueries({ queryKey: statusKey(pr) });
   // A review-data failure keeps the previously loaded threads and is
   // reported, never silently swapped for an empty payload.
   let commentsError: Error | null = null;

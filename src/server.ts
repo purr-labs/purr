@@ -19,11 +19,13 @@ import {
   type SessionEntry,
 } from "./sessions.ts";
 import { createPrSearcher, createRecentsProvider, searchedToResult } from "./search.ts";
+import { createPoller, type PrStatus } from "./poller.ts";
 import type {
   BootPayload,
   LabelsPayload,
   OpenPrResult,
   PrInfo,
+  PrStatusPayload,
   ReactionContent,
   RecentPr,
   RecentPrsPayload,
@@ -559,12 +561,48 @@ const recentPrs = async (): Promise<RecentPr[]> => {
   return mergeRecentPrs(store.listSessions(), cwdRepo, openPrs);
 };
 
+/**
+ * The two poller-tracked fields, read off a just-(re)built session. Exported
+ * for direct unit-testing of the `GET .../status` route's baseline wiring.
+ */
+export const statusBaseline = (session: Session): PrStatus => ({
+  headOid: session.pr.headRefOid,
+  updatedAt: session.pr.updatedAt,
+});
+
 export const startServer = async ({
   initial = null,
   port = 0,
   open = true,
 }: StartServerOptions): Promise<Server> => {
   const sessions = createSessionManager();
+  const poller = createPoller({
+    fetchStatus: async (ref) => {
+      const status = await github.pullRequestStatusFor(`${ref.owner}/${ref.repo}`, ref.number);
+      return { headOid: status.headRefOid, updatedAt: status.updatedAt };
+    },
+  });
+
+  /**
+   * Purr's own published-review mutations (a reply posted outside a pending
+   * review, resolve/unresolve, a conversation comment, a submitted review)
+   * bump the PR's `updatedAt` without moving `headRefOid`. Left alone, the
+   * poller would see that bump on its next tick and flag it as upstream
+   * drift — a "PR updated" badge on the user's own action. Refetching right
+   * after and handing the real value to `acknowledgeOwnUpdate` consumes it
+   * immediately; any head-move drift already detected survives untouched
+   * (see `Poller.acknowledgeOwnUpdate`'s contract). Best-effort: a failed
+   * refetch here just means the next background poll might show a false
+   * badge for a beat — it must never fail the mutation's own response.
+   */
+  const acknowledgeOwnUpdate = async (ref: PrRef): Promise<void> => {
+    try {
+      const status = await github.pullRequestStatusFor(`${ref.owner}/${ref.repo}`, ref.number);
+      poller.acknowledgeOwnUpdate(ref, status.updatedAt);
+    } catch {
+      // best-effort; see the comment above.
+    }
+  };
   const searchPrs = createPrSearcher({
     // Recents ride a 30s single-flight cache: typing must not re-run gh.
     recents: createRecentsProvider(recentPrs),
@@ -667,18 +705,23 @@ export const startServer = async ({
     "POST review/replies": async ({ session }, ref, url, body) => {
       const { threadId, body: text } = asThreadReplyBody(body);
       // GitHub's semantics: joins the pending review when one exists,
-      // posts immediately otherwise.
+      // posts immediately otherwise. Either way, acknowledging afterward is
+      // safe — joining a pending review never bumps `updatedAt`, so the
+      // refetch below just observes the same value it already tracked.
       await github.replyToThread(threadId, text);
+      await acknowledgeOwnUpdate(ref);
       return reviewPayload(session);
     },
 
     "POST review/resolve": async ({ session }, ref, url, body) => {
       await github.resolveReviewThread(asThreadBody(body).threadId);
+      await acknowledgeOwnUpdate(ref);
       return reviewPayload(session);
     },
 
     "POST review/unresolve": async ({ session }, ref, url, body) => {
       await github.unresolveReviewThread(asThreadBody(body).threadId);
+      await acknowledgeOwnUpdate(ref);
       return reviewPayload(session);
     },
 
@@ -718,6 +761,7 @@ export const startServer = async ({
       // through a pending review — created and submitted in one request.
       const reviewId = await ensurePendingReview(session);
       const result = await github.submitPendingReview(reviewId, event, text);
+      await acknowledgeOwnUpdate(ref);
       return { state: result.state, url: result.url };
     },
 
@@ -731,13 +775,21 @@ export const startServer = async ({
 
     "POST review/conversation": async ({ session }, ref, url, body) => {
       await github.addConversationComment(session.pr.id, asConversationBody(body).body);
+      await acknowledgeOwnUpdate(ref);
       return reviewPayload(session);
     },
 
     "POST refresh": async (entry, ref) => {
       sessions.invalidate(ref);
-      return sessionPayload(await sessions.open(ref));
+      const refreshed = await sessions.open(ref);
+      // Rebuilding the session is the explicit "I've seen the changes" signal
+      // — reset the poller's baseline to it so the badge clears immediately,
+      // not on whatever the next 30s status poll happens to see.
+      poller.track(ref, statusBaseline(refreshed.session));
+      return sessionPayload(refreshed);
     },
+
+    "GET status": (entry, ref): PrStatusPayload => poller.status(ref),
 
     "GET labels": (entry): LabelsPayload => ({
       labels: review.resolveLabels(entry.session, entry.commitViews()),
@@ -799,15 +851,23 @@ export const startServer = async ({
       const route = routes[`${req.method} ${url.pathname}`];
       if (route) return sendJson(res, 200, (await route(url, body)) ?? { ok: true });
       const scoped = parsePrPath(url.pathname);
+      // Every PR-scoped request opens (or reuses) its session, then reports
+      // that access to the poller — marking the PR hot, and, on a fresh open
+      // or a post-refresh rebuild, seeding/resetting its tracked baseline.
+      const openTracked = async (ref: PrRef): Promise<SessionEntry> => {
+        const entry = await sessions.open(ref);
+        poller.track(ref, statusBaseline(entry.session));
+        return entry;
+      };
       const labelIdMatch = scoped && LABEL_ID_TAIL.exec(scoped.tail);
       if (scoped && labelIdMatch?.[1] && (req.method === "PATCH" || req.method === "DELETE")) {
-        const entry = await sessions.open(scoped.ref);
+        const entry = await openTracked(scoped.ref);
         const id = decodeURIComponent(labelIdMatch[1]);
         return sendJson(res, 200, await labelIdRoute(req.method, entry, id, body));
       }
       const prRoute = scoped && prRoutes[`${req.method} ${scoped.tail}`];
       if (scoped && prRoute) {
-        const entry = await sessions.open(scoped.ref);
+        const entry = await openTracked(scoped.ref);
         return sendJson(res, 200, (await prRoute(entry, scoped.ref, url, body)) ?? { ok: true });
       }
       return await serveStatic(res, url.pathname);
@@ -820,6 +880,9 @@ export const startServer = async ({
     }
   });
 
+  // Never leak the poller's intervals past the server they were started for
+  // (tests close and discard many servers over a run).
+  server.on("close", poller.stop);
   await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", () => resolve()));
   const serverAddress = server.address();
   if (serverAddress === null || typeof serverAddress === "string") {

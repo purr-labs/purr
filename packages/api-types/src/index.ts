@@ -330,3 +330,16 @@ export interface LabelPayload {
 export interface LabelsPayload {
   labels: LabelPayload[];
 }
+
+/**
+ * The GET /api/pr/.../status response: the poller's last known drift versus
+ * the baseline captured when the session was last (re)built. `headMoved`
+ * (new commits) implies `changed`; `changed` alone can also mean comments or
+ * other pushes moved `updatedAt` without the head oid moving. `updatedAt` is
+ * the freshest value the poller has seen, for display.
+ */
+export interface PrStatusPayload {
+  changed: boolean;
+  headMoved: boolean;
+  updatedAt: string;
+}

@@ -1,7 +1,22 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import type { PrRefPayload } from "@purr/api-types";
 
-import { makeComment, makeReview, makeThread, renderWithData, resetUi } from "../test/fixtures.tsx";
+import {
+  emptyReview,
+  fixtureRef,
+  makeComment,
+  makeReview,
+  makeSession,
+  makeStatus,
+  makeThread,
+  renderWithData,
+  resetUi,
+  unchangedStatus,
+} from "../test/fixtures.tsx";
+import { reviewKey, sessionKey, statusKey } from "../queries.ts";
+import { useUi } from "../store.ts";
 import { Header } from "./Header.tsx";
 
 describe("Header", () => {
@@ -42,5 +57,115 @@ describe("Header", () => {
   it("has no manual Sync button — implicit sync replaced it", () => {
     renderWithData(<Header />);
     expect(screen.queryByRole("button", { name: /sync/i })).toBeNull();
+  });
+
+  it("shows no refresh badge while the PR is unchanged", () => {
+    renderWithData(<Header />, { status: makeStatus({ changed: false }) });
+    const refreshButton = screen.getByRole("button", { name: "Refresh" });
+    expect(refreshButton.querySelector(".refresh-dot")).toBeNull();
+    expect(refreshButton.title).toBe("Re-fetch the PR (R)");
+  });
+
+  it("shows the refresh badge, with a head-move tooltip, once new commits are detected", () => {
+    renderWithData(<Header />, {
+      status: makeStatus({ changed: true, headMoved: true }),
+    });
+    const refreshButton = screen.getByRole("button", { name: "Refresh" });
+    expect(refreshButton.querySelector(".refresh-dot")).toBeTruthy();
+    expect(refreshButton.title).toBe("New commits upstream — click to refresh (R)");
+  });
+
+  it("shows the refresh badge, with a different tooltip, for a non-head-move change", () => {
+    renderWithData(<Header />, {
+      status: makeStatus({ changed: true, headMoved: false }),
+    });
+    const refreshButton = screen.getByRole("button", { name: "Refresh" });
+    expect(refreshButton.querySelector(".refresh-dot")).toBeTruthy();
+    expect(refreshButton.title).toBe("PR updated upstream — click to refresh (R)");
+  });
+});
+
+describe("headMoved toast", () => {
+  /** A second PR (unchanged) for the multi-tab dedup scenario. */
+  const otherRef: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
+
+  beforeEach(() => resetUi());
+
+  it("toasts once, but never again for the same drift on an A→B→A tab switch, and tracks PRs independently", () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(sessionKey(fixtureRef), makeSession());
+    client.setQueryData(reviewKey(fixtureRef), emptyReview);
+    client.setQueryData(
+      statusKey(fixtureRef),
+      makeStatus({ changed: true, headMoved: true, updatedAt: "t1" }),
+    );
+    client.setQueryData(sessionKey(otherRef), makeSession({ repo: "octo/widgets" }));
+    client.setQueryData(reviewKey(otherRef), emptyReview);
+    client.setQueryData(statusKey(otherRef), unchangedStatus);
+
+    render(
+      <QueryClientProvider client={client}>
+        <Header />
+      </QueryClientProvider>,
+    );
+
+    // Active on PR A (fixtureRef), which has undetected drift: toasts once.
+    expect(useUi.getState().toast).toBe("New commits on this PR — refresh");
+    act(() => useUi.setState({ toast: null }));
+
+    // Switch to PR B, which is unchanged — no toast, and PR A's drift stays
+    // untouched (it hasn't been refreshed).
+    act(() => useUi.setState({ pr: otherRef }));
+    expect(useUi.getState().toast).toBeNull();
+
+    // Back to PR A: the SAME still-unrefreshed drift (same `updatedAt`) must
+    // not re-toast just because the tab round-tripped through another PR.
+    act(() => useUi.setState({ pr: fixtureRef }));
+    expect(useUi.getState().toast).toBeNull();
+  });
+
+  it("toasts again for a genuinely new drift once the previous one is resolved", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(sessionKey(fixtureRef), makeSession());
+    client.setQueryData(reviewKey(fixtureRef), emptyReview);
+    client.setQueryData(
+      statusKey(fixtureRef),
+      makeStatus({ changed: true, headMoved: true, updatedAt: "t1" }),
+    );
+
+    render(
+      <QueryClientProvider client={client}>
+        <Header />
+      </QueryClientProvider>,
+    );
+    expect(useUi.getState().toast).toBe("New commits on this PR — refresh");
+    act(() => useUi.setState({ toast: null }));
+
+    // A refresh clears the drift (as actions.ts's `refresh()` does). The
+    // cache update lands via react-query's (microtask-batched) notify
+    // manager, so it must be awaited rather than asserted synchronously.
+    act(() => {
+      client.setQueryData(statusKey(fixtureRef), unchangedStatus);
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Refresh" }).title).toBe("Re-fetch the PR (R)");
+    });
+    expect(useUi.getState().toast).toBeNull();
+
+    // More commits land upstream — a genuinely new `updatedAt` — and get
+    // their own toast, not suppressed by the earlier (now-stale) key.
+    act(() => {
+      client.setQueryData(
+        statusKey(fixtureRef),
+        makeStatus({ changed: true, headMoved: true, updatedAt: "t2" }),
+      );
+    });
+    await waitFor(() => {
+      expect(useUi.getState().toast).toBe("New commits on this PR — refresh");
+    });
   });
 });

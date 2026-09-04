@@ -67,6 +67,13 @@ export interface PullRequest {
   files: PullRequestFile[];
   reviewDecision: string | null;
   statusCheckRollup: StatusCheckRollupItem[];
+  updatedAt: string;
+}
+
+/** The two fields the refresh-indicator poller tracks. */
+export interface PullRequestStatus {
+  headRefOid: string;
+  updatedAt: string;
 }
 
 export interface PullRequestListItem {
@@ -159,6 +166,7 @@ const PR_FIELDS = [
   "files",
   "reviewDecision",
   "statusCheckRollup",
+  "updatedAt",
 ].join(",");
 
 export const pullRequest = (target?: string): PullRequest =>
@@ -169,6 +177,22 @@ export const pullRequest = (target?: string): PullRequest =>
 /** A PR by explicit repo and number — works from any cwd, unlike `pullRequest`. */
 export const pullRequestFor = (repo: string, number: number): PullRequest =>
   ghJson<PullRequest>("pr", "view", String(number), "--repo", repo, "--json", PR_FIELDS);
+
+/**
+ * The refresh-indicator poller's `gh` call: just the two fields it compares
+ * against a session's baseline, async so a slow/offline `gh` never blocks
+ * the request path that schedules it.
+ */
+export const pullRequestStatusFor = (repo: string, number: number): Promise<PullRequestStatus> =>
+  ghJsonAsync<PullRequestStatus>(
+    "pr",
+    "view",
+    String(number),
+    "--repo",
+    repo,
+    "--json",
+    "headRefOid,updatedAt",
+  );
 
 /**
  * Bare-clones `owner/repo` via gh (so its auth applies) into `dir`.

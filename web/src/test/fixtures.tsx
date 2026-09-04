@@ -6,6 +6,7 @@ import type {
   LabelPayload,
   LabelsPayload,
   PrRefPayload,
+  PrStatusPayload,
   ReviewCommentPayload,
   ReviewPayload,
   ReviewThreadPayload,
@@ -13,7 +14,7 @@ import type {
 } from "@purr/api-types";
 
 import { initialLayout, setActivePath } from "../lib/panels.ts";
-import { labelsKey, reviewKey, sessionKey } from "../queries.ts";
+import { labelsKey, reviewKey, sessionKey, statusKey } from "../queries.ts";
 import { useUi, type UiState } from "../store.ts";
 
 export const makeFile = (path: string, overrides: Partial<FileView> = {}): FileView => ({
@@ -112,6 +113,17 @@ export const emptyLabels: LabelsPayload = { labels: [] };
 
 export const makeLabels = (labels: LabelPayload[]): LabelsPayload => ({ labels });
 
+export const unchangedStatus: PrStatusPayload = {
+  changed: false,
+  headMoved: false,
+  updatedAt: "2026-08-30T00:00:00Z",
+};
+
+export const makeStatus = (overrides: Partial<PrStatusPayload> = {}): PrStatusPayload => ({
+  ...unchangedStatus,
+  ...overrides,
+});
+
 /** The ref matching `makeSession()`'s repo and PR number. */
 export const fixtureRef: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
 
@@ -164,13 +176,20 @@ export const renderWithData = (
     session = makeSession(),
     review = emptyReview,
     labels,
-  }: { session?: SessionPayload; review?: ReviewPayload; labels?: LabelsPayload } = {},
+    status = unchangedStatus,
+  }: {
+    session?: SessionPayload;
+    review?: ReviewPayload;
+    labels?: LabelsPayload;
+    status?: PrStatusPayload;
+  } = {},
 ): RenderResult => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
   client.setQueryData(sessionKey(fixtureRef), session);
   client.setQueryData(reviewKey(fixtureRef), review);
+  client.setQueryData(statusKey(fixtureRef), status);
   if (labels) client.setQueryData(labelsKey(fixtureRef), labels);
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>

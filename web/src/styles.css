@@ -159,6 +159,7 @@ body {
 }
 
 .btn {
+  position: relative;
   font: inherit;
   padding: 5px 12px;
   border-radius: 6px;
@@ -170,6 +171,17 @@ body {
 
 .btn:hover {
   border-color: var(--text-muted);
+}
+
+/* The refresh-indicator badge: a subtle dot, not a number — the tooltip carries the detail. */
+.refresh-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
 }
 
 .btn-primary {

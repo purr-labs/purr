@@ -1,20 +1,46 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 
 import { refresh } from "../actions.ts";
 import { pendingCommentCount } from "../lib/threads.ts";
-import { useLabels, useReview, useSession } from "../queries.ts";
-import { useUi } from "../store.ts";
+import { useLabels, useReview, useSession, useStatus } from "../queries.ts";
+import { prTabKey, toast, useUi } from "../store.ts";
 import { ThemeToggle } from "./ThemeToggle.tsx";
+
+/** The Refresh button's title, differentiating new commits from other PR activity. */
+const refreshTitle = (status: { changed: boolean; headMoved: boolean } | undefined): string => {
+  if (status?.headMoved) return "New commits upstream — click to refresh (R)";
+  if (status?.changed) return "PR updated upstream — click to refresh (R)";
+  return "Re-fetch the PR (R)";
+};
 
 export const Header = (): ReactNode => {
   const session = useSession().data;
   const review = useReview().data;
   const labels = useLabels().data;
+  const status = useStatus().data;
+  const activeRef = useUi((state) => state.pr);
   const pr = session?.pr;
   const summary = session?.summary;
   const pendingCount = review ? pendingCommentCount(review.threads) : 0;
   const labelCount = labels?.labels.length ?? 0;
   const percent = summary?.total ? (summary.reviewed / summary.total) * 100 : 0;
+
+  // Toasts once per (PR, drift) pair — the moment new commits are first
+  // detected for a given `updatedAt` — and never for a plain PR update
+  // (comments, pushes without a head move), which the badge alone covers.
+  // Keying by PR ref + updatedAt (not just a single boolean) means: the same
+  // still-unrefreshed drift never re-toasts on an A↔B tab round trip, each
+  // PR's drift is tracked independently, and a genuinely NEW drift (a fresh
+  // `updatedAt`, e.g. after a refresh followed by more upstream commits)
+  // still gets its own toast.
+  const notifiedDrift = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!activeRef || !status?.headMoved) return;
+    const key = `${prTabKey(activeRef)}:${status.updatedAt}`;
+    if (notifiedDrift.current.has(key)) return;
+    notifiedDrift.current.add(key);
+    toast("New commits on this PR — refresh");
+  }, [activeRef, status?.headMoved, status?.updatedAt]);
   return (
     <header className="topbar">
       <div className="topbar-main">
@@ -67,8 +93,9 @@ export const Header = (): ReactNode => {
         >
           Open PR
         </button>
-        <button className="btn" title="Re-fetch the PR (R)" onClick={() => void refresh()}>
+        <button className="btn" title={refreshTitle(status)} onClick={() => void refresh()}>
           Refresh
+          {status?.changed && <span className="refresh-dot" aria-hidden="true" />}
         </button>
         <button
           className="btn btn-primary"

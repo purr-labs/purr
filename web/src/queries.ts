@@ -4,6 +4,7 @@ import type {
   DiffResponse,
   LabelsPayload,
   PrRefPayload,
+  PrStatusPayload,
   RecentPrsPayload,
   ReviewPayload,
   SearchPrsPayload,
@@ -22,6 +23,7 @@ const prKey = ({ owner, repo, number }: PrRefPayload): string => `${owner}/${rep
 export const sessionKey = (ref: PrRefPayload) => ["session", prKey(ref)] as const;
 export const reviewKey = (ref: PrRefPayload) => ["review", prKey(ref)] as const;
 export const labelsKey = (ref: PrRefPayload) => ["labels", prKey(ref)] as const;
+export const statusKey = (ref: PrRefPayload) => ["pr-status", prKey(ref)] as const;
 
 export const fetchReview = (ref: PrRefPayload): Promise<ReviewPayload> =>
   api<ReviewPayload>(`${prPath(ref)}/review`);
@@ -59,6 +61,25 @@ export const useLabels = (): UseQueryResult<LabelsPayload> => {
     queryKey: pr ? labelsKey(pr) : ["labels", "none"],
     enabled: pr !== null,
     queryFn: () => api<LabelsPayload>(`${prPath(pr!)}/labels`),
+  });
+};
+
+/** How often the active PR's refresh-indicator status is re-polled. */
+const STATUS_POLL_INTERVAL_MS = 30_000;
+
+/**
+ * The refresh-indicator poll: whether the ACTIVE PR's tab has changed
+ * upstream since its session was last (re)built. Only the active tab polls
+ * — an inactive tab's `enabled: false` query just sits stale until it is
+ * switched to, at which point it refetches immediately.
+ */
+export const useStatus = (): UseQueryResult<PrStatusPayload> => {
+  const pr = useUi((state) => state.pr);
+  return useQuery({
+    queryKey: pr ? statusKey(pr) : ["pr-status", "none"],
+    enabled: pr !== null,
+    refetchInterval: STATUS_POLL_INTERVAL_MS,
+    queryFn: () => api<PrStatusPayload>(`${prPath(pr!)}/status`),
   });
 };
 
