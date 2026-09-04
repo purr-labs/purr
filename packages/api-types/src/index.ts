@@ -108,6 +108,13 @@ export interface DiffHunk {
   oldStart: number;
   newStart: number;
   lines: DiffLine[];
+  /**
+   * Client-side only: this hunk was not in git's output — the diff pane
+   * spliced it in (context rows from the blob) around a review thread whose
+   * line the context setting had left out. See web/src/lib/threadPlacement.ts
+   * `spliceContext`.
+   */
+  synthetic?: boolean;
 }
 
 /** One file's worth of parsed diff, with resolved line numbers. */
@@ -159,6 +166,22 @@ export interface LineMapHunk {
 export interface LineMapPayload {
   status: "same" | "absent" | "mapped";
   hunks: LineMapHunk[];
+}
+
+/**
+ * The GET /api/pr/.../lines response: `lines[i]` is line `from + i` of
+ * `path` at `rev`, with `to` clipped to the blob's last line (a request past
+ * the end answers fewer lines, never an error). The diff pane splices these
+ * in as synthetic context rows around a review thread whose placed line the
+ * rendered diff's context setting left out — GitHub's "expand the hunk
+ * around the comment", with exact numbering.
+ */
+export interface BlobLinesPayload {
+  rev: string;
+  path: string;
+  from: number;
+  to: number;
+  lines: string[];
 }
 
 /**

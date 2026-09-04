@@ -1,6 +1,7 @@
 import { useQueries, useQuery, keepPreviousData, type UseQueryResult } from "@tanstack/react-query";
 import type {
   BlamePayload,
+  BlobLinesPayload,
   BootPayload,
   BrowsePayload,
   ConnectivityPayload,
@@ -380,6 +381,58 @@ export const fetchLineMap = (
     toPath: to.path,
   });
   return api<LineMapPayload>(`${prPath(ref)}/linemap?${params}`);
+};
+
+export const blobLinesKey = (
+  ref: PrRefPayload,
+  rev: string,
+  path: string,
+  from: number,
+  to: number,
+) => ["lines", prKey(ref), rev, path, from, to] as const;
+
+/** One blob-line range request (see `useBlobLines`). */
+export interface BlobLinesRequest {
+  rev: string;
+  path: string;
+  from: number;
+  to: number;
+}
+
+/**
+ * The blob-line ranges a diff pane needs to expand context around its
+ * threads (lib/threadPlacement.ts `contextRegions`): one query per range,
+ * returned as a lookup — undefined while a range is loading or after its
+ * request failed (the thread then stays "still locating" rather than being
+ * drawn on rows purr does not have). Blobs are immutable, so a loaded range
+ * never goes stale.
+ */
+export const useBlobLines = (
+  requests: readonly BlobLinesRequest[],
+): ((request: BlobLinesRequest) => BlobLinesPayload | undefined) => {
+  const pr = useUi((state) => state.pr);
+  const results = useQueries({
+    queries: requests.map(({ rev, path, from, to }) => ({
+      queryKey: pr ? blobLinesKey(pr, rev, path, from, to) : ["lines", "none", rev, path, from, to],
+      enabled: pr !== null,
+      staleTime: Infinity,
+      retry: false,
+      queryFn: () => {
+        const params = new URLSearchParams({ rev, path, from: String(from), to: String(to) });
+        return api<BlobLinesPayload>(`${prPath(pr!)}/lines?${params}`);
+      },
+    })),
+  });
+  return useMemo(() => {
+    const loaded = new Map<string, BlobLinesPayload>();
+    requests.forEach(({ rev, path, from, to }, index) => {
+      const data = results[index]?.data;
+      if (data) loaded.set(`${rev}\0${path}\0${from}\0${to}`, data);
+    });
+    return ({ rev, path, from, to }) => loaded.get(`${rev}\0${path}\0${from}\0${to}`);
+    // `results` is a fresh array every render; its data references are what matter.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [requests, ...results.map((result) => result.data)]);
 };
 
 export const blameKey = (ref: PrRefPayload, path: string, rev: string, from: number, to: number) =>

@@ -31,6 +31,8 @@
 
 import type {
   DiffFile,
+  DiffHunk,
+  DiffLine,
   LineMapPayload,
   ReviewThreadPayload,
   SessionPayload,
@@ -236,6 +238,43 @@ export const anchorSource = (
   return null;
 };
 
+/**
+ * Why a LINE thread has no row in a diff — each one a different fact about
+ * the code, and the "not in this view" block says which:
+ *  - `not-in-blob`: the commented line is not in this scope's blob on that
+ *    side (added/changed by a later commit, or the side has no file here);
+ *  - `outdated-elsewhere`: an outdated thread whose original blob is not the
+ *    one on screen (it renders in its original commit's own scope);
+ *  - `original-gone`: an outdated thread whose original commit a force-push
+ *    removed from the PR — no blob of it exists here at all;
+ *  - `left-outdated`: an outdated LEFT-side thread, whose base-at-the-time
+ *    blob is not knowable;
+ *  - `map-failed`: the line-map request errored;
+ *  - `no-row`: the line IS in this blob but has no row even after context
+ *    expansion (past the blob's end, or the blob could not be read).
+ * A thread on a line the CONTEXT SETTING merely left out is none of these —
+ * it is `hidden`, and the pane expands context around it (`contextRegions`).
+ */
+export type UnplacedReason =
+  | "not-in-blob"
+  | "outdated-elsewhere"
+  | "original-gone"
+  | "left-outdated"
+  | "map-failed"
+  | "no-row";
+
+/** Why `anchorSource` answered null for a LINE thread. */
+export const unplaceableReason = (
+  thread: ReviewThreadPayload,
+  session: AnchorSession,
+): UnplacedReason => {
+  if (thread.side === "LEFT") return "left-outdated";
+  if (thread.originalCommit !== null && !isKnownRev(session, thread.originalCommit)) {
+    return "original-gone";
+  }
+  return "not-in-blob";
+};
+
 /** The two blobs a rendered `DiffFile` shows; null for a side that has no file (added/deleted). */
 export interface DiffSides {
   left: BlobRef | null;
@@ -307,10 +346,10 @@ const consecutive = (from: number, to: number): number[] =>
   Array.from({ length: to - from + 1 }, (_, i) => from + i);
 
 /**
- * Places one anchored thread on the diff: a `Placement`; null when its line
- * is not in this diff's blobs; `"pending"` while the needed line map is still
- * loading; `"failed"` when that map's request errored. The caller renders
- * nothing on a row for the last two — never a guess.
+ * Places one anchored thread on the diff: a `Placement`; an `UnplacedReason`
+ * when its line is not in this diff's blobs; `"pending"` while the needed
+ * line map is still loading; `"failed"` when that map's request errored. The
+ * caller renders nothing on a row for the last two — never a guess.
  */
 export const placeAnchor = (
   thread: ReviewThreadPayload,
@@ -318,9 +357,9 @@ export const placeAnchor = (
   sides: DiffSides,
   session: AnchorSession,
   lookup: LineMapLookup,
-): Placement | null | "pending" | "failed" => {
+): Placement | UnplacedReason | "pending" | "failed" => {
   const target = source.side === "RIGHT" ? sides.right : sides.left;
-  if (!target) return null;
+  if (!target) return "not-in-blob";
   const identity = (): Placement => ({
     thread,
     side: source.side,
@@ -334,14 +373,15 @@ export const placeAnchor = (
   // Exact-only (outdated) threads need nothing but blob equality: a known
   // difference settles it without a request, and a map that isn't `same`
   // is a no regardless of its hunks.
-  if (known === "differ" && source.exactOnly) return null;
+  if (known === "differ" && source.exactOnly) return "outdated-elsewhere";
   const map = lookup(source, target);
   if (map === undefined) return "pending";
   if (map === "failed") return "failed";
   if (map.status === "same") return identity();
-  if (map.status === "absent" || source.exactOnly) return null;
+  if (map.status === "absent") return "not-in-blob";
+  if (source.exactOnly) return "outdated-elsewhere";
   const line = mapLine(map.hunks, source.line);
-  if (line === null) return null;
+  if (line === null) return "not-in-blob";
   const rangeLines: number[] = [];
   for (let n = source.startLine ?? source.line; n <= source.line; n++) {
     const mapped = mapLine(map.hunks, n);
@@ -408,6 +448,15 @@ export interface ThreadPlacements {
    * ones in `failed`, whose map could not be fetched.
    */
   unplaced: ReviewThreadPayload[];
+  /** Why each thread in `unplaced` has no row, by thread id. */
+  reasons: Map<string, UnplacedReason>;
+  /**
+   * Threads the rule DID place whose row the rendered diff does not have —
+   * the context setting (or `-w`) left the line out. Not unplaced: the pane
+   * expands context around these (`contextRegions` → `spliceContext`) and
+   * places again; only what still has no row after that is `no-row`.
+   */
+  hidden: Placement[];
   /** Ids of threads still awaiting their line map — in neither `groups` nor `unplaced` yet. */
   pending: string[];
   /** Ids of threads whose line-map request errored (also listed in `unplaced`). */
@@ -448,12 +497,16 @@ export const placeThreads = (
   const ranges = new Set<string>();
   const byId = new Map<string, Placement>();
   const unplaced: ReviewThreadPayload[] = [];
+  const reasons = new Map<string, UnplacedReason>();
+  const hidden: Placement[] = [];
   const pending: string[] = [];
   const failed: string[] = [];
   for (const thread of threads) {
     if (thread.subjectType === "FILE") continue;
     const source = anchorSource(thread, session);
-    const placed = source ? placeAnchor(thread, source, sides, session, lookup) : null;
+    const placed = source
+      ? placeAnchor(thread, source, sides, session, lookup)
+      : unplaceableReason(thread, session);
     if (placed === "pending") {
       pending.push(thread.id);
       continue;
@@ -461,10 +514,18 @@ export const placeThreads = (
     if (placed === "failed") {
       failed.push(thread.id);
       unplaced.push(thread);
+      reasons.set(thread.id, "map-failed");
       continue;
     }
-    if (placed === null || !present.has(anchorKey(placed.side, placed.line))) {
+    if (typeof placed === "string") {
       unplaced.push(thread);
+      reasons.set(thread.id, placed);
+      continue;
+    }
+    if (!present.has(anchorKey(placed.side, placed.line))) {
+      // Placed, but the rendered diff has no such row: the caller expands
+      // context around it (see `hidden`); if it never gains a row, `no-row`.
+      hidden.push(placed);
       continue;
     }
     byId.set(thread.id, placed);
@@ -476,7 +537,202 @@ export const placeThreads = (
       for (const row of placed.rangeLines) ranges.add(anchorKey(placed.side, row));
     }
   }
-  return { groups, ranges, byId, unplaced, pending, failed };
+  return { groups, ranges, byId, unplaced, reasons, hidden, pending, failed };
+};
+
+/**
+ * Moves every `hidden` placement into `unplaced` as `no-row` — what a pane
+ * does once context expansion has run and a thread's line still has no row
+ * (past the blob's end, or the blob could not be read).
+ */
+export const settleHidden = (placements: ThreadPlacements): ThreadPlacements => {
+  if (placements.hidden.length === 0) return placements;
+  const reasons = new Map(placements.reasons);
+  const unplaced = [...placements.unplaced];
+  for (const { thread } of placements.hidden) {
+    unplaced.push(thread);
+    reasons.set(thread.id, "no-row");
+  }
+  return { ...placements, unplaced, reasons, hidden: [] };
+};
+
+/* -------------------------------------------------------- context expansion
+ *
+ * GitHub shows a comment on an unchanged line by expanding the hunk around
+ * it. Here: a placed thread whose row the context setting left out gets a
+ * synthetic hunk of `CONTEXT_RADIUS` rows either side, cut from the SCOPE's
+ * blob (GET .../lines) and numbered exactly — between two hunks nothing
+ * changed, so a new line `n` there is old line `n - delta`, where `delta` is
+ * the net growth of the hunks before it — and merged into a neighbouring
+ * hunk when they touch, so no row is ever shown twice.
+ */
+
+/** Rows either side of a hidden line that the synthetic hunk shows. */
+export const CONTEXT_RADIUS = 3;
+
+/** A hunk's row counts on each side (context rows count on both). */
+const hunkLengths = (hunk: DiffHunk): { old: number; new: number } => {
+  let oldLen = 0;
+  let newLen = 0;
+  for (const row of hunk.lines) {
+    if (row.oldNumber !== null && row.type !== "add") oldLen++;
+    if (row.newNumber !== null) newLen++;
+  }
+  return { old: oldLen, new: newLen };
+};
+
+/**
+ * Where a hunk ends on each side — the last line it covers — and the first
+ * unchanged line after it. A side with NO rows (`@@ -5,2 +4,0 @@`: a pure
+ * deletion, or the mirror insertion) has git's start pointing at the line
+ * BEFORE the hunk, so that side ends at `start` and resumes at `start + 1`.
+ */
+const hunkSpan = (
+  hunk: DiffHunk,
+): { endOld: number; endNew: number; nextOld: number; nextNew: number } => {
+  const len = hunkLengths(hunk);
+  const endOld = len.old === 0 ? hunk.oldStart : hunk.oldStart + len.old - 1;
+  const endNew = len.new === 0 ? hunk.newStart : hunk.newStart + len.new - 1;
+  return { endOld, endNew, nextOld: endOld + 1, nextNew: endNew + 1 };
+};
+
+/** `new - old` for the unchanged lines AFTER the last hunk that ends before new line `n`. */
+const deltaAtNew = (hunks: readonly DiffHunk[], n: number): number => {
+  let delta = 0;
+  for (const hunk of hunks) {
+    const span = hunkSpan(hunk);
+    if (span.endNew >= n) break;
+    delta = span.nextNew - span.nextOld;
+  }
+  return delta;
+};
+
+/** `new - old` for the unchanged lines AFTER the last hunk that ends before old line `m`. */
+const deltaAtOld = (hunks: readonly DiffHunk[], m: number): number => {
+  let delta = 0;
+  for (const hunk of hunks) {
+    const span = hunkSpan(hunk);
+    if (span.endOld >= m) break;
+    delta = span.nextNew - span.nextOld;
+  }
+  return delta;
+};
+
+/** An inclusive range of NEW-side line numbers to fetch from the blob. */
+export interface ContextRegion {
+  from: number;
+  to: number;
+}
+
+/**
+ * The blob ranges (new-side numbering) that would give every `hidden`
+ * placement a row: `CONTEXT_RADIUS` around each hidden line (a LEFT line is
+ * converted through the hunk offsets — it is an unchanged line, so it has a
+ * new number too), covering the whole range of a multi-line thread, merged
+ * where they overlap or touch. Rows the diff already has are harmless to
+ * request; `spliceContext` skips them.
+ */
+export const contextRegions = (
+  hunks: readonly DiffHunk[],
+  hidden: readonly Placement[],
+  radius = CONTEXT_RADIUS,
+): ContextRegion[] => {
+  const regions: ContextRegion[] = [];
+  for (const placement of hidden) {
+    const rows = placement.rangeLines.length > 0 ? placement.rangeLines : [placement.line];
+    const asNew = (line: number): number =>
+      placement.side === "RIGHT" ? line : line + deltaAtOld(hunks, line);
+    const lo = Math.min(...rows.map(asNew));
+    const hi = Math.max(...rows.map(asNew));
+    regions.push({ from: Math.max(1, lo - radius), to: hi + radius });
+  }
+  regions.sort((a, b) => a.from - b.from);
+  const merged: ContextRegion[] = [];
+  for (const region of regions) {
+    const last = merged.at(-1);
+    if (last && region.from <= last.to + 1) last.to = Math.max(last.to, region.to);
+    else merged.push({ ...region });
+  }
+  return merged;
+};
+
+/** A fetched region: `lines[i]` is new-side line `from + i` of the scope's blob. */
+export interface FilledRegion {
+  from: number;
+  lines: readonly string[];
+}
+
+/**
+ * `file` with synthetic context hunks spliced in for `filled` regions: every
+ * fetched line the diff does not already show becomes a context row numbered
+ * `(n - delta, n)`; consecutive rows form a hunk, and a synthetic hunk that
+ * touches a real one is merged into it (rows appended/prepended), so the
+ * table never shows a line twice and hunk heads stay where git put them.
+ * Hunks made only of spliced rows carry `synthetic: true`. Returns `file`
+ * itself when nothing needed splicing.
+ */
+export const spliceContext = <F extends Pick<DiffFile, "hunks">>(
+  file: F,
+  filled: readonly FilledRegion[],
+): F => {
+  const present = new Set<number>();
+  for (const hunk of file.hunks) {
+    for (const row of hunk.lines) if (row.newNumber !== null) present.add(row.newNumber);
+  }
+  const synthetic: DiffHunk[] = [];
+  for (const region of filled) {
+    let current: DiffHunk | null = null;
+    region.lines.forEach((text, i) => {
+      const n = region.from + i;
+      if (present.has(n)) {
+        current = null;
+        return;
+      }
+      present.add(n);
+      const row: DiffLine = {
+        type: "context",
+        oldNumber: n - deltaAtNew(file.hunks, n),
+        newNumber: n,
+        text,
+      };
+      if (current && current.newStart + current.lines.length === n) {
+        current.lines.push(row);
+      } else {
+        current = {
+          header: "",
+          oldStart: row.oldNumber!,
+          newStart: n,
+          lines: [row],
+          synthetic: true,
+        };
+        synthetic.push(current);
+      }
+    });
+  }
+  if (synthetic.length === 0) return file;
+  const all = [...file.hunks.map((hunk) => ({ ...hunk, lines: [...hunk.lines] })), ...synthetic];
+  // Hunks with no new-side rows (pure deletions) sort by the new line they sit
+  // before, which is their `newStart` as git reports it.
+  all.sort((a, b) => a.newStart - b.newStart || a.oldStart - b.oldStart);
+  const merged: DiffHunk[] = [];
+  for (const hunk of all) {
+    const last = merged.at(-1);
+    if (last) {
+      const span = hunkSpan(last);
+      const touchesNew = hunk.newStart === span.nextNew;
+      const touchesOld = hunk.oldStart === span.nextOld;
+      if (touchesNew && touchesOld) {
+        last.lines.push(...hunk.lines);
+        if (last.synthetic && !hunk.synthetic) {
+          last.header = hunk.header;
+          delete last.synthetic;
+        }
+        continue;
+      }
+    }
+    merged.push(hunk);
+  }
+  return { ...file, hunks: merged };
 };
 
 /** The threads anchored to one side+line, given a `ThreadPlacements.groups`. */
@@ -492,6 +748,8 @@ export const NO_PLACEMENTS: ThreadPlacements = {
   ranges: new Set(),
   byId: new Map(),
   unplaced: [],
+  reasons: new Map(),
+  hidden: [],
   pending: [],
   failed: [],
 };

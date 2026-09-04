@@ -12,10 +12,25 @@ import { join } from "node:path";
 import type { Server } from "node:http";
 
 import { installFakeGh } from "./helpers/fakeGh.ts";
-import { lineMap, lineMapFromDiff } from "../src/git.ts";
+import { blobLines, lineMap, lineMapFromDiff } from "../src/git.ts";
 import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
-import type { LineMapPayload } from "@purr/api-types";
+import type { BlobLinesPayload, LineMapPayload } from "@purr/api-types";
+
+void test("blobLines: a 1-based inclusive slice, clipped at the file's end, empty past it or for a missing file", () => {
+  const dir = mkdtempSync(join(tmpdir(), "purr-bloblines-"));
+  execFileSync("git", ["init", "-q", dir]);
+  git(dir, "config", "user.email", "s@s");
+  git(dir, "config", "user.name", "smoke");
+  writeFileSync(join(dir, "f.txt"), "one\ntwo\nthree\n");
+  git(dir, "add", "f.txt");
+  git(dir, "commit", "-qm", "one");
+  const rev = git(dir, "rev-parse", "HEAD");
+  assert.deepEqual(blobLines(rev, "f.txt", 2, 3, dir), { lines: ["two", "three"], to: 3 });
+  assert.deepEqual(blobLines(rev, "f.txt", 2, 10, dir), { lines: ["two", "three"], to: 3 });
+  assert.deepEqual(blobLines(rev, "f.txt", 4, 6, dir), { lines: [], to: 3 });
+  assert.deepEqual(blobLines(rev, "nope.txt", 1, 2, dir), { lines: [], to: 0 });
+});
 
 const git = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
@@ -239,6 +254,30 @@ void test("GET .../linemap: maps between PR blobs; rejects unknown revs/paths (4
   const parent = await fetch(query(`${headOid}^`, "src/app.ts", midOid, "src/app.ts"));
   assert.equal(parent.status, 200, await parent.clone().text());
   assert.deepEqual(await json<LineMapPayload>(parent), { status: "same", hunks: [] });
+
+  // GET .../lines: a slice of a blob, clipped at its end; validated like blame.
+  const lines = await fetch(`${pr}/lines?path=src%2Fapp.ts&rev=head&from=2&to=9`);
+  assert.equal(lines.status, 200, await lines.clone().text());
+  assert.deepEqual(await json<BlobLinesPayload>(lines), {
+    rev: headOid,
+    path: "src/app.ts",
+    from: 2,
+    to: 4,
+    lines: ["INSERTED", "line two", "line three"],
+  });
+  const atMid = await fetch(`${pr}/lines?path=src%2Fapp.ts&rev=${midOid}&from=2&to=2`);
+  assert.deepEqual((await json<BlobLinesPayload>(atMid)).lines, ["line two"]);
+  const pastEnd = await fetch(`${pr}/lines?path=src%2Fapp.ts&rev=head&from=50&to=60`);
+  assert.deepEqual(await json<BlobLinesPayload>(pastEnd), {
+    rev: headOid,
+    path: "src/app.ts",
+    from: 50,
+    to: 49,
+    lines: [],
+  });
+  assert.equal((await fetch(`${pr}/lines?path=README.md&rev=head&from=1&to=1`)).status, 400);
+  assert.equal((await fetch(`${pr}/lines?path=src%2Fapp.ts&rev=deadbeef&from=1&to=1`)).status, 400);
+  assert.equal((await fetch(`${pr}/lines?path=src%2Fapp.ts&rev=head&from=3&to=1`)).status, 400);
 
   // A binary pair through the route: `absent`, not a passthrough of byte-diff hunks.
   const binary = await fetch(query("head", "img.png", midOid, "img.png"));

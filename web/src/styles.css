@@ -2413,6 +2413,28 @@ tr:hover .line-actions {
   color: var(--text-muted);
 }
 
+/* One unplaced thread's "why": a sentence naming the commit/scope involved. */
+.unplaced-thread + .unplaced-thread {
+  margin-top: 8px;
+}
+
+.unplaced-reason {
+  margin: 0 0 4px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+/* A hunk the pane spliced in (context rows around a comment on an unchanged
+   line) — visually the same `@@` head, with a quiet note. */
+tr.hunk-head.synthetic td {
+  font-style: italic;
+}
+
+.hunk-head-note {
+  margin-left: 8px;
+  color: var(--text-muted);
+}
+
 .unplaced-threads-note {
   margin: 6px 0 8px;
   color: var(--text-muted);

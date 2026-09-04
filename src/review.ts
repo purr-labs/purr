@@ -22,6 +22,7 @@ import type {
   LabelPayload,
   LastReviewAnchor,
   LastReviewPayload,
+  BlobLinesPayload,
   LineMapPayload,
   RangeViewPayload,
   ReviewSummary,
@@ -734,6 +735,53 @@ export const lineMapFor = (session: Session, options: LineMapOptions): LineMapPa
   );
   capInsert(cache, key, result, MAX_CACHED_LINE_MAPS);
   return result;
+};
+
+/** Options for `blobLinesFor`: an inclusive, already-bounded 1-based line range of one blob. */
+export interface BlobLinesOptions {
+  rev: string;
+  path: string;
+  from: number;
+  to: number;
+}
+
+/** The most (rev, path) file contents kept per session for `blobLinesFor`. */
+const MAX_CACHED_BLOB_CONTENTS = 100;
+
+/**
+ * Per-session cache of whole-file contents by (rev, path): the diff pane
+ * asks for a handful of small ranges of the same blob (one per thread it
+ * expands context around), and one `git show` per file beats one per range.
+ * Blobs are immutable, so an entry never goes stale within a session.
+ */
+const blobContentCache = new WeakMap<Session, Map<string, string[]>>();
+
+/**
+ * The GET .../lines route: lines `from..to` of `path` at `rev`, `to` clipped
+ * to the file's last line (empty past the end, or for a file absent there).
+ */
+export const blobLinesFor = (session: Session, options: BlobLinesOptions): BlobLinesPayload => {
+  const cache = blobContentCache.get(session) ?? new Map<string, string[]>();
+  blobContentCache.set(session, cache);
+  const key = `${options.rev}\x1f${options.path}`;
+  let all = cache.get(key);
+  if (!all) {
+    const content = git.fileContentAt(options.rev, options.path, session.dir);
+    all = content === "" ? [] : content.split("\n");
+    // `git show` ends with the file's final newline: drop the empty trailing
+    // element so line counts match the diff's numbering.
+    if (all.at(-1) === "") all.pop();
+    capInsert(cache, key, all, MAX_CACHED_BLOB_CONTENTS);
+  }
+  const to = Math.min(options.to, all.length);
+  const empty = to < options.from;
+  return {
+    rev: options.rev,
+    path: options.path,
+    from: options.from,
+    to: empty ? options.from - 1 : to,
+    lines: empty ? [] : all.slice(options.from - 1, to),
+  };
 };
 
 /** The GET .../history route's payload. */

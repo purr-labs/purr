@@ -14,6 +14,7 @@ import {
   lineMapRequests,
   placeThreads,
   presentRows,
+  settleHidden,
   threadsAt,
   type BlobRef,
   type DiffSides,
@@ -413,13 +414,43 @@ describe("H4 — multi-line ranges", () => {
   });
 });
 
-describe("H6 — rows hidden by context or whitespace: unplaced, never dropped silently", () => {
-  it("a correct line that is not among the rendered rows lands in `unplaced`", () => {
+describe("H6 — rows hidden by context or whitespace: HIDDEN (to be expanded around), never dropped or guessed", () => {
+  it("a correct line that is not among the rendered rows is `hidden` — placed, awaiting its context rows", () => {
     const narrow = file([ctx(3, 3, "three"), ctx(4, 4, "four"), add(5, "five (added)")]);
     const thread = makeThread({ id: "T", line: 10, side: "RIGHT" });
     const result = place([thread], "head", narrow, NONE);
     expect(result.groups.size).toBe(0);
-    expect(result.unplaced.map((t) => t.id)).toEqual(["T"]);
+    expect(result.unplaced).toEqual([]);
+    expect(result.hidden.map((p) => [p.thread.id, p.side, p.line])).toEqual([["T", "RIGHT", 10]]);
+    // Once the pane has expanded and the line STILL has no row, it is
+    // unplaced with the `no-row` reason — never silently gone.
+    const settled = settleHidden(result);
+    expect(settled.hidden).toEqual([]);
+    expect(settled.unplaced.map((t) => t.id)).toEqual(["T"]);
+    expect(settled.reasons.get("T")).toBe("no-row");
+  });
+
+  it("unplaceable threads carry the reason the block states", () => {
+    const narrow = file([ctx(3, 3, "three"), add(5, "five (added)")]);
+    const gone = makeThread({
+      id: "G",
+      isOutdated: true,
+      line: null,
+      originalLine: 3,
+      originalCommit: "dead000000000000000000000000000000000000",
+    });
+    const leftOutdated = makeThread({ id: "L", isOutdated: true, side: "LEFT", line: null });
+    const result = place([gone, leftOutdated], "head", narrow, NONE);
+    expect(result.reasons.get("G")).toBe("original-gone");
+    expect(result.reasons.get("L")).toBe("left-outdated");
+    const mappedAway = makeThread({ id: "A", line: 5, side: "RIGHT" }); // head's added line 5
+    const inC1 = place(
+      [mappedAway],
+      C1,
+      c1File,
+      lookupWith({ [`${HEAD}:src/widget.ts->${C1}:src/widget.ts`]: HEAD_TO_C1 }),
+    );
+    expect(inC1.reasons.get("A")).toBe("not-in-blob");
   });
 
   it("presentRows never offers an added row as a LEFT anchor", () => {

@@ -424,6 +424,30 @@ const blobsAreBinary = (fromBlob: string, toBlob: string, dir?: string): boolean
 export const fileContentAt = (rev: string, path: string, dir?: string): string =>
   gitOrNull(...inDir(dir, ["show", `${rev}:${path}`])) ?? "";
 
+/**
+ * Lines `from..to` (1-based, inclusive) of `path` at `rev`, `to` clipped to
+ * the file's last line — empty when `from` is past the end or the file does
+ * not exist there. Pure over `fileContentAt`; the server's `blobLinesFor`
+ * caches the split content per blob.
+ */
+export const blobLines = (
+  rev: string,
+  path: string,
+  from: number,
+  to: number,
+  dir?: string,
+): { lines: string[]; to: number } => {
+  const content = fileContentAt(rev, path, dir);
+  if (content === "") return { lines: [], to: from - 1 };
+  const all = content.split("\n");
+  // `git show` output ends with the file's final newline: drop the empty
+  // trailing element so line counts match the diff's numbering.
+  if (all.at(-1) === "") all.pop();
+  const clippedTo = Math.min(to, all.length);
+  if (clippedTo < from) return { lines: [], to: from - 1 };
+  return { lines: all.slice(from - 1, clippedTo), to: clippedTo };
+};
+
 /** The raw result of a `grepAtRev` call — the caller decides how to read the exit code. */
 export interface GrepResult {
   status: number;

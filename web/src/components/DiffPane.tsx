@@ -20,6 +20,7 @@ import type {
   ReactionGroup,
   ReviewCommentPayload,
   ReviewThreadPayload,
+  SessionPayload,
   Side,
 } from "@purr/api-types";
 
@@ -87,16 +88,29 @@ import { isLocalThread, threadLocationLine, threadLocationStart } from "../lib/t
 import {
   diffSides,
   lineMapRequests,
+  contextRegions,
   NO_PLACEMENTS,
   pathAtScope,
   placeThreads,
   presentRows,
+  settleHidden,
+  spliceContext,
   threadsAt,
   type Placement,
   type ThreadPlacements,
+  type UnplacedReason,
 } from "../lib/threadPlacement.ts";
+import { scopeChipLabel } from "../lib/scope.ts";
 import { exactTime, relativeTimeLong } from "../lib/time.ts";
-import { useDiff, useLabels, useLineMaps, useReview, useSession } from "../queries.ts";
+import {
+  useBlobLines,
+  useDiff,
+  useLabels,
+  useLineMaps,
+  useReview,
+  useSession,
+  type BlobLinesRequest,
+} from "../queries.ts";
 import {
   beginLineSelection,
   clearDraft,
@@ -1272,14 +1286,27 @@ export const FileThreadsBlock = ({ path }: { path: string }): ReactNode => {
  * Shared by the diff panes (every view, every scope) and the inbox's excerpt
  * (`scope: "head"`), so the two can never disagree about a thread's row.
  */
-export const useThreadPlacements = (
-  file: Pick<DiffFile, "path" | "oldPath" | "displayPath"> & Partial<Pick<DiffFile, "hunks">>,
+export type PlacementFile = Pick<DiffFile, "path" | "oldPath" | "displayPath"> &
+  Partial<Pick<DiffFile, "hunks">>;
+
+const NO_REGIONS: BlobLinesRequest[] = [];
+
+export const useThreadPlacements = <F extends PlacementFile>(
+  file: F,
   scope: string,
-): ThreadPlacements => {
+  /**
+   * Expand context around placed-but-hidden threads (GitHub's behaviour for
+   * a comment on an unchanged line): fetch ±`CONTEXT_RADIUS` rows of the
+   * scope's blob and splice them in as synthetic hunks, returning the
+   * expanded file. Off for the inbox, whose excerpt is already full-context.
+   */
+  expand = true,
+): { placements: ThreadPlacements; file: F } => {
   const review = useReview().data;
   const session = useSession().data;
   const path = file.displayPath ?? "";
-  const present = useMemo(() => presentRows(file.hunks ?? []), [file.hunks]);
+  const hunks = file.hunks;
+  const present = useMemo(() => presentRows(hunks ?? []), [hunks]);
   // Matched by the thread's path AS OF THIS SCOPE: GitHub names a thread by
   // its HEAD path, and a file renamed in a later commit is on screen under
   // its old name in an earlier scope (see `pathAtScope`) — matching the
@@ -1302,11 +1329,52 @@ export const useThreadPlacements = (
     [threads, session, sides],
   );
   const lookup = useLineMaps(requests);
-  return useMemo(
+  // First pass against the rows the diff actually has: what is placed, what
+  // is unplaceable (with its reason), and what is placed but HIDDEN by the
+  // context setting — the rows to go and fetch.
+  const first = useMemo(
     () =>
       session && sides ? placeThreads(threads, session, sides, lookup, present) : NO_PLACEMENTS,
     [threads, session, sides, lookup, present],
   );
+  // The scope's RIGHT blob is where context rows come from (an unchanged line
+  // reads the same on both sides). No right side (a deleted file) means
+  // every row is already a deletion row — nothing to expand.
+  const rightBlob = sides?.right ?? null;
+  const lineRequests = useMemo((): BlobLinesRequest[] => {
+    if (!expand || !hunks || !rightBlob || first.hidden.length === 0) return NO_REGIONS;
+    return contextRegions(hunks, first.hidden).map((region) => ({
+      rev: rightBlob.rev,
+      path: rightBlob.path,
+      from: region.from,
+      to: region.to,
+    }));
+  }, [expand, hunks, rightBlob, first.hidden]);
+  const linesFor = useBlobLines(lineRequests);
+  const shown = useMemo((): F => {
+    if (lineRequests.length === 0 || !hunks) return file;
+    const filled = lineRequests.flatMap((request) => {
+      const data = linesFor(request);
+      return data ? [{ from: data.from, lines: data.lines }] : [];
+    });
+    return filled.length === 0 ? file : spliceContext({ ...file, hunks }, filled);
+  }, [file, hunks, lineRequests, linesFor]);
+  const shownPresent = useMemo(() => presentRows(shown.hunks ?? []), [shown]);
+  const placements = useMemo(() => {
+    if (!session || !sides || first.hidden.length === 0) return first;
+    // Second pass against the expanded rows. A thread still without a row is
+    // "still locating" while its region loads, and `no-row` once it has (or
+    // when there was nothing to expand from).
+    const second = placeThreads(threads, session, sides, lookup, shownPresent);
+    const loading = lineRequests.some((request) => linesFor(request) === undefined);
+    if (!loading) return settleHidden(second);
+    return {
+      ...second,
+      pending: [...second.pending, ...second.hidden.map((placement) => placement.thread.id)],
+      hidden: [],
+    };
+  }, [first, threads, session, sides, lookup, shownPresent, lineRequests, linesFor]);
+  return { placements, file: shown };
 };
 
 /** The active file's placements, for the thread cards' suggestion anchors (see `useThreadAnchor`). */
@@ -1318,21 +1386,56 @@ const PlacementsContext = createContext<ThreadPlacements>(NO_PLACEMENTS);
  * them. One provider per `FileDiffBody`, so the folder view's many sections
  * each place their own file's threads.
  */
-const PlacementsProvider = ({
+const PlacementsProvider = <F extends PlacementFile>({
   file,
   children,
 }: {
-  file: Pick<DiffFile, "path" | "oldPath" | "displayPath"> & Partial<Pick<DiffFile, "hunks">>;
-  children: ReactNode;
+  file: F;
+  /** Static children, or a render prop receiving the file WITH its expanded context rows. */
+  children: ReactNode | ((shown: F) => ReactNode);
 }): ReactNode => {
   const scope = useUi((state) => state.scope);
-  const placements = useThreadPlacements(file, scope);
+  const { placements, file: shown } = useThreadPlacements(file, scope);
   return (
     <PlacementsContext.Provider value={placements}>
-      <UnplacedThreadsBlock placements={placements} />
-      {children}
+      <UnplacedThreadsBlock placements={placements} scope={scope} />
+      {typeof children === "function" ? children(shown) : children}
     </PlacementsContext.Provider>
   );
+};
+
+/** Where a scope's diff comes from, for the unplaced block's wording. */
+const scopeNoun = (scope: string, session: SessionPayload | undefined): string => {
+  if (scope === "head") return "the PR's current diff";
+  const commit = session?.commits.find((entry) => entry.oid === scope);
+  if (commit) return `commit ${commit.short}`;
+  const chip = session ? scopeChipLabel(session.commits, scope) : null;
+  return chip ? `this range (${chip})` : "this scope";
+};
+
+/**
+ * Exactly why a thread has no row here — one sentence per `UnplacedReason`,
+ * naming the commit or scope involved so the reader can tell "this code isn't
+ * in commit X" from "the commit this was written against is gone".
+ */
+const unplacedReasonText = (
+  reason: UnplacedReason,
+  thread: ReviewThreadPayload,
+  scope: string,
+  session: SessionPayload | undefined,
+): string => {
+  const where = scopeNoun(scope, session);
+  const original = thread.originalCommit?.slice(0, 7) ?? "an earlier head";
+  const texts: Record<UnplacedReason, string> = {
+    "not-in-blob": `This line isn't in ${where} — the commented code was added or changed by a later commit.`,
+    "outdated-elsewhere": `Outdated — written against ${original}, whose version of this file isn't the one shown here; it renders in that commit's own scope.`,
+    "original-gone": `Outdated — the commit this was written against (${original}) was force-pushed away; only GitHub's snippet remains (see the inbox).`,
+    "left-outdated":
+      "Outdated — a comment on the old side of a diff whose base has since changed; its pre-image isn't part of this PR.",
+    "map-failed": "Couldn't be located — the line-map request failed; refresh to retry.",
+    "no-row": `Its line is in ${where}, but the rendered diff has no row for it (hidden by the whitespace setting, or past the end of the file).`,
+  };
+  return texts[reason];
 };
 
 /**
@@ -1344,10 +1447,16 @@ const PlacementsProvider = ({
  */
 const plural = (n: number): string => (n === 1 ? "" : "s");
 
-const UnplacedThreadsBlock = ({ placements }: { placements: ThreadPlacements }): ReactNode => {
+const UnplacedThreadsBlock = ({
+  placements,
+  scope,
+}: {
+  placements: ThreadPlacements;
+  scope: string;
+}): ReactNode => {
+  const session = useSession().data;
   const count = placements.unplaced.length;
   const pending = placements.pending.length;
-  const failed = placements.failed.length;
   if (count === 0 && pending === 0) return null;
 
   return (
@@ -1356,22 +1465,31 @@ const UnplacedThreadsBlock = ({ placements }: { placements: ThreadPlacements }):
         {count > 0 && `${count} comment thread${plural(count)} on lines not in this view`}
         {count > 0 && pending > 0 && " · "}
         {pending > 0 && (
-          // A thread whose line map is still loading is in neither the rows
-          // nor this list yet — say so rather than let it look absent.
+          // A thread whose line map (or context rows) are still loading is in
+          // neither the rows nor this list yet — say so rather than let it
+          // look absent.
           <span className="unplaced-threads-pending" aria-live="polite">
             {pending} thread{plural(pending)} still locating…
           </span>
         )}
       </summary>
       <p className="unplaced-threads-note">
-        The commented lines are not rows of this diff — outdated, changed by a later commit, or
-        hidden by the context or whitespace setting. Line numbers here are GitHub's (head, or the
-        original commit for outdated threads); nothing is placed on a guessed row.
-        {failed > 0 &&
-          ` ${failed} of these could not be located because the line map request failed — refresh to retry.`}
+        These threads' commented code is not part of {scopeNoun(scope, session)}, so there is no row
+        to show them under — each says why. Line numbers are GitHub's (head, or the original commit
+        for outdated threads); nothing is placed on a guessed row.
       </p>
       {placements.unplaced.map((thread) => (
-        <ThreadCard key={thread.id} thread={thread} />
+        <div key={thread.id} className="unplaced-thread">
+          <div className="unplaced-reason">
+            {unplacedReasonText(
+              placements.reasons.get(thread.id) ?? "not-in-blob",
+              thread,
+              scope,
+              session,
+            )}
+          </div>
+          <ThreadCard thread={thread} />
+        </div>
       ))}
     </details>
   );
@@ -1772,9 +1890,14 @@ const HunkHead = ({
   hunk: DiffFile["hunks"][number];
   columns: number;
 }): ReactNode => (
-  <tr className="hunk-head">
+  <tr className={`hunk-head${hunk.synthetic ? " synthetic" : ""}`}>
     <td colSpan={columns}>
       @@ -{hunk.oldStart} +{hunk.newStart} @@ {hunk.header}
+      {hunk.synthetic && (
+        // Rows git's diff did not include, shown because a comment sits on
+        // one of them (see lib/threadPlacement.ts `spliceContext`).
+        <span className="hunk-head-note">context expanded around a comment</span>
+      )}
     </td>
   </tr>
 );
@@ -2685,49 +2808,51 @@ export const FileDiffBody = ({
   const language = plain ? null : languageFor(path);
   return (
     <FilePathContext.Provider value={path}>
-      <DiffFileContext.Provider value={file}>
-        <PlacementsProvider file={file}>
-          <FileThreadsBlock path={path} />
-          <div className="diff-table-wrap" ref={wrapRef}>
-            {plain && (
-              <div className="plain-render-note">
-                Syntax highlighting disabled for this large diff
-              </div>
-            )}
-            <table className={`diff-table${wrap ? "" : " nowrap"}`}>
-              {view === "split" ? (
-                <SplitColgroup ratio={splitRatio} tableWidthPx={tableWidthPx} />
-              ) : (
-                <UnifiedColgroup />
+      <PlacementsProvider file={file}>
+        {(shown) => (
+          <DiffFileContext.Provider value={shown}>
+            <FileThreadsBlock path={path} />
+            <div className="diff-table-wrap" ref={wrapRef}>
+              {plain && (
+                <div className="plain-render-note">
+                  Syntax highlighting disabled for this large diff
+                </div>
               )}
-              {view === "split" ? (
-                <SplitRows
-                  file={file}
-                  language={language}
-                  plain={plain}
-                  windowed={plain}
-                  active={active}
-                />
-              ) : (
-                <UnifiedRows
-                  file={file}
-                  language={language}
-                  plain={plain}
-                  windowed={plain}
-                  active={active}
+              <table className={`diff-table${wrap ? "" : " nowrap"}`}>
+                {view === "split" ? (
+                  <SplitColgroup ratio={splitRatio} tableWidthPx={tableWidthPx} />
+                ) : (
+                  <UnifiedColgroup />
+                )}
+                {view === "split" ? (
+                  <SplitRows
+                    file={shown}
+                    language={language}
+                    plain={plain}
+                    windowed={plain}
+                    active={active}
+                  />
+                ) : (
+                  <UnifiedRows
+                    file={shown}
+                    language={language}
+                    plain={plain}
+                    windowed={plain}
+                    active={active}
+                  />
+                )}
+              </table>
+              {view === "split" && (
+                <SplitResizeHandle
+                  ratio={splitRatio}
+                  onChange={setSplitRatio}
+                  onReset={() => setSplitRatio(50)}
                 />
               )}
-            </table>
-            {view === "split" && (
-              <SplitResizeHandle
-                ratio={splitRatio}
-                onChange={setSplitRatio}
-                onReset={() => setSplitRatio(50)}
-              />
-            )}
-          </div>
-        </PlacementsProvider>
-      </DiffFileContext.Provider>
+            </div>
+          </DiffFileContext.Provider>
+        )}
+      </PlacementsProvider>
     </FilePathContext.Provider>
   );
 };

@@ -50,6 +50,7 @@ import type {
   ConnectivityPayload,
   HistoryPayload,
   LabelsPayload,
+  BlobLinesPayload,
   LineMapPayload,
   MentionablePayload,
   MentionableUser,
@@ -1585,6 +1586,20 @@ export const startServer = async ({
         toRev: requireKnownRev(entry.session, url.searchParams.get("to")),
         toPath: requireKnownPath(entry, url.searchParams.get("toPath")),
       }),
+
+    // A slice of one blob's lines — the synthetic context rows the diff pane
+    // splices in around a review thread whose placed line the context setting
+    // (or `-w`) left out of the rendered hunks. Same validation as blame's:
+    // a PR rev (or `<oid>^`), a PR path, a bounded 1-based range.
+    "GET lines": (entry, ref, url): BlobLinesPayload => {
+      const path = requireKnownPath(entry, url.searchParams.get("path"));
+      const rev = requireKnownRev(entry.session, url.searchParams.get("rev"));
+      const { from, to } = requireLineRange(
+        url.searchParams.get("from"),
+        url.searchParams.get("to"),
+      );
+      return review.blobLinesFor(entry.session, { rev, path, from, to });
+    },
 
     "GET history": (entry, ref, url): HistoryPayload => {
       const path = requireKnownPath(entry, url.searchParams.get("path"));
