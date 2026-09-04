@@ -307,6 +307,33 @@ export const setViewed = (pullRequestId: string, path: string, viewed: boolean):
   );
 };
 
+/**
+ * Async `setViewed`, for the implicit per-path pushes fired off a reviewed
+ * toggle's request path — those must never block on a `gh` round-trip.
+ */
+export const setViewedAsync = async (
+  pullRequestId: string,
+  path: string,
+  viewed: boolean,
+): Promise<void> => {
+  const mutation = viewed ? "markFileAsViewed" : "unmarkFileAsViewed";
+  const input = viewed ? "MarkFileAsViewedInput" : "UnmarkFileAsViewedInput";
+  await execFileAsync(
+    "gh",
+    [
+      "api",
+      "graphql",
+      "-f",
+      `query=mutation($input: ${input}!) { ${mutation}(input: $input) { clientMutationId } }`,
+      "-F",
+      `input[pullRequestId]=${pullRequestId}`,
+      "-F",
+      `input[path]=${path}`,
+    ],
+    { maxBuffer: MAX_BUFFER },
+  );
+};
+
 export const viewedStates = (repo: string, number: number): ViewedStatesMap => {
   const [owner, name] = repo.split("/");
   const query = `query($owner:String!,$name:String!,$number:Int!,$cursor:String){

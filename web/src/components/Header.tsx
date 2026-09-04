@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import { refresh, syncViewed } from "../actions.ts";
+import { refresh } from "../actions.ts";
 import { useSession } from "../queries.ts";
 import { useUi } from "../store.ts";
 import { ThemeToggle } from "./ThemeToggle.tsx";
@@ -57,13 +57,6 @@ export const Header = (): ReactNode => {
         </button>
         <button className="btn" title="Re-fetch the PR (R)" onClick={() => void refresh()}>
           Refresh
-        </button>
-        <button
-          className="btn"
-          title="Push viewed state to GitHub (S)"
-          onClick={() => void syncViewed()}
-        >
-          Sync viewed
         </button>
         <button
           className="btn btn-primary"

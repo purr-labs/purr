@@ -1,6 +1,13 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { expandAncestors, moveFile, refresh, selectScope, setReviewed } from "./actions.ts";
+import {
+  expandAncestors,
+  markAllInScope,
+  moveFile,
+  refresh,
+  selectScope,
+  setReviewed,
+} from "./actions.ts";
 import { sessionKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import { fixtureRef, makeFile, makeSession, resetUi } from "./test/fixtures.tsx";
@@ -146,5 +153,101 @@ describe("setReviewed advance in tree mode", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+/** Routes a fake fetch by which endpoint the URL hits; unmatched requests 404. */
+const stubFetch = (byUrl: Record<string, unknown>): void => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((url: string) => {
+      const hit = Object.entries(byUrl).find(([suffix]) => url.includes(suffix));
+      if (!hit) return Promise.resolve({ ok: false, json: () => Promise.resolve({}) });
+      return Promise.resolve({ ok: true, json: () => Promise.resolve(hit[1]) });
+    }),
+  );
+};
+
+describe("implicit viewed sync", () => {
+  beforeEach(() => {
+    resetUi({ path: "src/widget.ts" });
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it("stays quiet right after a reviewed toggle that kicked off a push — implicit means quiet", async () => {
+    vi.useFakeTimers();
+    stubFetch({
+      "/sync-status": { pending: [], failed: [] },
+      "/reviewed": {
+        path: "src/widget.ts",
+        blob: "blob-src/widget.ts",
+        reviewed: true,
+        headChanged: true,
+        summary: { total: 2, reviewed: 2, remaining: 0 },
+      },
+    });
+    await setReviewed("src/widget.ts", true);
+    expect(useUi.getState().toast).toBeNull();
+  });
+
+  it("toasts a failure once the delayed status check reports the pushed path failed", async () => {
+    vi.useFakeTimers();
+    stubFetch({
+      "/sync-status": { pending: [], failed: ["src/widget.ts"] },
+      "/reviewed": {
+        path: "src/widget.ts",
+        blob: "blob-src/widget.ts",
+        reviewed: true,
+        headChanged: true,
+        summary: { total: 2, reviewed: 2, remaining: 0 },
+      },
+    });
+    await setReviewed("src/widget.ts", true);
+    expect(useUi.getState().toast).toBeNull();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(useUi.getState().toast).toMatch(/couldn't sync/i);
+  });
+
+  it("never checks sync-status when the toggle reported no head-status change", async () => {
+    vi.useFakeTimers();
+    const fetchSpy = vi.fn((url: string) => {
+      if (url.includes("/sync-status")) throw new Error("must not be called");
+      return Promise.resolve({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            path: "src/widget.ts",
+            blob: "blob-src/widget.ts",
+            reviewed: true,
+            headChanged: false,
+            summary: { total: 2, reviewed: 2, remaining: 0 },
+          }),
+      });
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+    await setReviewed("src/widget.ts", true);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(useUi.getState().toast).toBeNull();
+  });
+
+  it("checks sync-status for every path a bulk mark's push covered", async () => {
+    vi.useFakeTimers();
+    stubFetch({
+      "/sync-status": { pending: [], failed: ["README.md"] },
+      "/reviewed/bulk": {
+        summary: { total: 2, reviewed: 2, remaining: 0 },
+        syncPaths: ["README.md"],
+      },
+      "/session": makeSession({ summary: { total: 2, reviewed: 2, remaining: 0 } }),
+    });
+    await markAllInScope();
+    expect(useUi.getState().toast).toMatch(/marked/i);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(useUi.getState().toast).toMatch(/couldn't sync/i);
   });
 });

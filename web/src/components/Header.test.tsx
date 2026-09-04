@@ -23,4 +23,9 @@ describe("Header", () => {
     const submit = screen.getByRole("button", { name: /Submit review/ });
     expect(submit.querySelector(".pill")).toBeNull();
   });
+
+  it("has no manual Sync button — implicit sync replaced it", () => {
+    renderWithData(<Header />);
+    expect(screen.queryByRole("button", { name: /sync/i })).toBeNull();
+  });
 });

@@ -151,15 +151,30 @@ export interface CommentsPayload {
 /** The three review verdicts GitHub accepts for a submitted review. */
 export type SubmitEvent = "COMMENT" | "APPROVE" | "REQUEST_CHANGES";
 
-/** Result of toggling or setting a single file's reviewed state. */
+/**
+ * Result of toggling or setting a single file's reviewed state. `headChanged`
+ * is true when the file's PR-head ("all changes") reviewed status flipped as
+ * a result — the trigger for pushing GitHub's native Viewed checkbox.
+ */
 export interface FileReviewResult {
   path: string;
   blob: string;
   reviewed: boolean;
+  headChanged: boolean;
 }
 
 /** The POST /api/reviewed response: a file's new verdict plus the refreshed summary. */
 export type ReviewedResult = FileReviewResult & { summary: ReviewSummary };
+
+/**
+ * The POST /api/reviewed/bulk response: the refreshed summary, plus which
+ * paths had a head-status flip and so got an implicit Viewed push kicked
+ * off — the client polls /sync-status for just these after a short delay.
+ */
+export interface ReviewedBulkResult {
+  summary: ReviewSummary;
+  syncPaths: string[];
+}
 
 /** The POST /api/drafts and POST /api/drafts/delete response. */
 export interface DraftsResult {
@@ -171,6 +186,17 @@ export interface DraftsResult {
 export interface SyncViewedResult {
   pushed: number;
   total: number;
+}
+
+/**
+ * The GET /api/pr/.../sync-status response: paths still being pushed to
+ * GitHub's Viewed state, and paths whose last push attempt failed (retried
+ * on the PR's next reviewed change). Powers the failure toast only — success
+ * is quiet.
+ */
+export interface SyncStatusPayload {
+  pending: string[];
+  failed: string[];
 }
 
 /** The POST /api/submit response. */

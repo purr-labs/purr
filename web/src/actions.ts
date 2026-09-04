@@ -9,12 +9,13 @@ import type {
   FileView,
   OpenPrResult,
   PrRefPayload,
+  ReviewedBulkResult,
   ReviewedResult,
   SessionPayload,
   Side,
   SubmitEvent,
   SubmitResult,
-  SyncViewedResult,
+  SyncStatusPayload,
 } from "@purr/api-types";
 
 import { api, post } from "./api.ts";
@@ -160,12 +161,37 @@ export const moveCommit = (delta: number): void => {
 
 /* -------------------------------------------------------------- reviewed */
 
+/** How long to wait after kicking off an implicit Viewed push before checking whether it failed. */
+const SYNC_STATUS_CHECK_DELAY_MS = 1500;
+
+/**
+ * After the server kicks off an implicit push of the given paths to
+ * GitHub's Viewed state (see `pushImplicitViewed` in `src/server.ts`), waits
+ * a beat and checks whether any of them ended up failed — success is quiet
+ * (implicit means quiet), but a failure gets a toast. The status URL is
+ * captured by the caller before scheduling, since the active PR can change
+ * before this fires.
+ */
+const checkSyncStatus = (statusUrl: string, paths: string[]): void => {
+  if (paths.length === 0) return;
+  setTimeout(() => {
+    api<SyncStatusPayload>(statusUrl)
+      .then((status) => {
+        if (paths.some((path) => status.failed.includes(path))) {
+          toast("Couldn't sync viewed state to GitHub — will retry");
+        }
+      })
+      .catch(() => {});
+  }, SYNC_STATUS_CHECK_DELAY_MS);
+};
+
 export const setReviewed = async (
   path: string,
   reviewed: boolean,
   { advance = false }: { advance?: boolean } = {},
 ): Promise<void> => {
   const before = orderedVisible().map((file) => file.path);
+  const syncStatusUrl = prUrl("/sync-status");
   const result = await post<ReviewedResult>(prUrl("/reviewed"), {
     path,
     commit: currentCommit(),
@@ -191,6 +217,7 @@ export const setReviewed = async (
       ) ?? remaining.find((entry) => !entry.reviewed);
     if (next) selectFile(next.path);
   }
+  if (result.headChanged) checkSyncStatus(syncStatusUrl, [path]);
 };
 
 export const toggleReviewed = (): void => {
@@ -200,9 +227,15 @@ export const toggleReviewed = (): void => {
 
 export const markAllInScope = async (): Promise<void> => {
   const paths = scopeFiles().map((file) => file.path);
-  await post(prUrl("/reviewed/bulk"), { paths, commit: currentCommit(), reviewed: true });
+  const syncStatusUrl = prUrl("/sync-status");
+  const result = await post<ReviewedBulkResult>(prUrl("/reviewed/bulk"), {
+    paths,
+    commit: currentCommit(),
+    reviewed: true,
+  });
   setSession(await api<SessionPayload>(prUrl("/session")));
   toast(`Marked ${paths.length} file(s) reviewed`);
+  checkSyncStatus(syncStatusUrl, result.syncPaths);
 };
 
 /* ---------------------------------------------------------------- drafts */
@@ -242,12 +275,6 @@ export const reply = async (commentId: number, body: string): Promise<void> => {
 };
 
 /* ------------------------------------------------------------ whole-PR ops */
-
-export const syncViewed = async (): Promise<void> => {
-  toast("Syncing…");
-  const result = await post<SyncViewedResult>(prUrl("/sync"));
-  toast(`Synced ${result.pushed} change(s) of ${result.total} files`);
-};
 
 export const refresh = async (): Promise<void> => {
   toast("Refreshing…");

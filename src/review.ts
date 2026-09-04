@@ -169,27 +169,49 @@ export const diffFor = (
   return { files, whitespaceOnly };
 };
 
+/**
+ * Whether `path`'s blob at PR head ("all changes") is currently marked
+ * reviewed. The head blob itself never moves within a session — only the
+ * approved-blobs set does — so callers compute this before and after a
+ * mutation off one `git.blobAt` call.
+ */
+const isHeadReviewed = (session: Session, path: string, headBlob: string): boolean =>
+  store.isApproved(session.state, path, headBlob);
+
 export const toggleFile = (
   session: Session,
   { path, commit }: ToggleFileOptions,
 ): FileReviewResult => {
+  const headBlob = git.blobAt(session.head, path, session.dir);
+  const wasHeadReviewed = isHeadReviewed(session, path, headBlob);
   const rev = commit ?? session.head;
   const blob = git.blobAt(rev, path, session.dir);
   const reviewed = store.toggle(session.state, path, blob);
   persist(session);
-  return { path, blob, reviewed };
+  const headChanged = isHeadReviewed(session, path, headBlob) !== wasHeadReviewed;
+  return { path, blob, reviewed, headChanged };
 };
 
+/**
+ * Sets one file's reviewed state at `commit` (or head), scoped by blob as
+ * everywhere else. `headChanged` reports whether the PR-head ("all changes")
+ * reviewed status flipped as a side effect — marking reviewed in a commit
+ * scope only sometimes flips it, since the file may be touched again later —
+ * and is the signal the server uses to push GitHub's native Viewed checkbox.
+ */
 export const setFileReviewed = (
   session: Session,
   { path, commit, reviewed }: SetFileReviewedOptions,
 ): FileReviewResult => {
+  const headBlob = git.blobAt(session.head, path, session.dir);
+  const wasHeadReviewed = isHeadReviewed(session, path, headBlob);
   const rev = commit ?? session.head;
   const blob = git.blobAt(rev, path, session.dir);
   if (reviewed) store.approve(session.state, path, blob);
   else store.unapprove(session.state, path, blob);
   persist(session);
-  return { path, blob, reviewed };
+  const headChanged = isHeadReviewed(session, path, headBlob) !== wasHeadReviewed;
+  return { path, blob, reviewed, headChanged };
 };
 
 /**

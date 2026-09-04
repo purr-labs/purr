@@ -10,7 +10,6 @@ const KEYS: Array<[string, string]> = [
   ["v", "unified / split"],
   ["w", "hide / show whitespace-only changes"],
   ["/", "filter files"],
-  ["s", "sync viewed state"],
   ["c", "comment on the focused line"],
   ["⌘↵", "open submit drawer"],
   ["⌘K", "open another pull request"],

@@ -7,11 +7,14 @@ import * as review from "./review.ts";
 import type { Session } from "./review.ts";
 import * as github from "./github.ts";
 import * as store from "./state.ts";
+import * as viewedSync from "./viewedSync.ts";
+import type { ViewedChange } from "./viewedSync.ts";
 import {
   createSessionManager,
   isValidRepoSegment,
   mergeRecentPrs,
   parsePrRef,
+  refKey,
   type PrRef,
   type SessionEntry,
 } from "./sessions.ts";
@@ -23,10 +26,12 @@ import type {
   PrInfo,
   RecentPr,
   RecentPrsPayload,
+  ReviewedBulkResult,
   ReviewedResult,
   SessionPayload,
   Side,
   SubmitEvent,
+  SyncStatusPayload,
 } from "@purr/api-types";
 
 const WEB_ROOT = fileURLToPath(new URL("../web/dist/", import.meta.url));
@@ -287,6 +292,18 @@ const sessionPayload = ({ session, commitViews }: SessionEntry): SessionPayload 
   reviewBody: session.state.reviewBody,
 });
 
+/**
+ * Fires the implicit Viewed push for `changes` off the request path — never
+ * awaited by a route handler, so a `gh` GraphQL round-trip never delays a
+ * reviewed-toggle response. `viewedSync.pushViewedChanges` never rejects
+ * (failures are tracked for the next call's retry), but the promise is still
+ * caught defensively rather than left floating.
+ */
+const pushImplicitViewed = (session: Session, ref: PrRef, changes: ViewedChange[]): void => {
+  if (changes.length === 0) return;
+  viewedSync.pushViewedChanges(refKey(ref), session.pr.id, changes).catch(() => {});
+};
+
 /** `/api/pr/:owner/:repo/:number/<tail>` — the PR-scoped route shape. */
 const PR_PATH = /^\/api\/pr\/([\w.-]+)\/([\w.-]+)\/(\d+)\/(.+)$/;
 
@@ -385,17 +402,25 @@ export const startServer = async ({
     "POST reviewed": (entry, ref, url, body): ReviewedResult => {
       const result = review.setFileReviewed(entry.session, asReviewedBody(body));
       sessions.invalidateViews(ref);
+      if (result.headChanged) {
+        pushImplicitViewed(entry.session, ref, [{ path: result.path, reviewed: result.reviewed }]);
+      }
       return { ...result, summary: review.summary(entry.session) };
     },
 
-    "POST reviewed/bulk": (entry, ref, url, body) => {
+    "POST reviewed/bulk": (entry, ref, url, body): ReviewedBulkResult => {
       const { paths, commit, reviewed } = asReviewedBulkBody(body);
+      const changes: ViewedChange[] = [];
       for (const path of paths) {
-        review.setFileReviewed(entry.session, { path, commit, reviewed });
+        const result = review.setFileReviewed(entry.session, { path, commit, reviewed });
+        if (result.headChanged) changes.push({ path, reviewed: result.reviewed });
       }
       sessions.invalidateViews(ref);
-      return { summary: review.summary(entry.session) };
+      pushImplicitViewed(entry.session, ref, changes);
+      return { summary: review.summary(entry.session), syncPaths: changes.map((c) => c.path) };
     },
+
+    "GET sync-status": (entry, ref): SyncStatusPayload => viewedSync.syncStatus(refKey(ref)),
 
     "POST drafts": ({ session }, ref, url, body) => {
       const id = store.addDraft(session.state, asDraftInput(body));
@@ -419,8 +444,6 @@ export const startServer = async ({
       const { commentId, body: replyBody } = asReplyBody(body);
       return github.replyToComment(session.repo, session.pr.number, commentId, replyBody);
     },
-
-    "POST sync": ({ session }) => review.syncViewed(session),
 
     "POST submit": ({ session }, ref, url, body) => {
       const response = review.submit(session, asSubmitBody(body));
