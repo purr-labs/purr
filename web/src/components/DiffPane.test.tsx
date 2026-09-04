@@ -797,6 +797,63 @@ const highlightedByText = (): Map<string, string> => {
   return map;
 };
 
+/** One paired del/add line differing only by a trailing comma. */
+const COMMA_LINES = [
+  { type: "del", oldNumber: 1, newNumber: null, text: "foo(a b)" },
+  { type: "add", oldNumber: null, newNumber: 1, text: "foo(a, b)" },
+];
+
+const COMMA_DIFF = {
+  whitespaceOnly: false,
+  files: [
+    {
+      oldPath: "src/widget.ts",
+      path: "src/widget.ts",
+      displayPath: "src/widget.ts",
+      status: "modified",
+      binary: false,
+      additions: 1,
+      deletions: 1,
+      hunks: [{ header: "", oldStart: 1, newStart: 1, lines: COMMA_LINES }],
+    },
+  ],
+};
+
+describe("DiffPane intraline marks", () => {
+  it("wraps exactly the added comma in the add row's highlighted HTML (unified)", () => {
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+    renderDiffPane(COMMA_DIFF);
+    const addRow = rowContaining("foo(a, b)");
+    const marks = [...addRow.querySelectorAll("mark.intraline")];
+    expect(marks.map((mark) => mark.textContent)).toEqual([","]);
+    // The del row has nothing removed — the comma is purely an addition.
+    const delRow = rowContaining("foo(a b)");
+    expect(delRow.querySelectorAll("mark.intraline")).toHaveLength(0);
+  });
+
+  it("wraps exactly the added comma in the add cell's highlighted HTML (split)", () => {
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "split",
+    });
+    renderDiffPane(COMMA_DIFF);
+    const row = rowContaining("foo(a, b)");
+    const [, leftCode, , rightCode] = cellsOf(row);
+    expect(leftCode?.querySelectorAll("mark.intraline")).toHaveLength(0);
+    const marks = [...(rightCode?.querySelectorAll("mark.intraline") ?? [])];
+    expect(marks.map((mark) => mark.textContent)).toEqual([","]);
+  });
+});
+
 describe("DiffPane split view highlighting parity", () => {
   const renderInView = (view: "unified" | "split"): void => {
     resetUi({ scope: "head", path: "src/widget.ts", hideWhitespace: true, booted: true, view });

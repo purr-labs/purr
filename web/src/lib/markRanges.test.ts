@@ -1,0 +1,179 @@
+import { describe, expect, it } from "vitest";
+
+import { markRanges } from "./markRanges.ts";
+import type { Segment } from "./intraline.ts";
+
+const seg = (start: number, end: number): Segment => ({ start, end });
+
+describe("markRanges", () => {
+  it("returns the input unchanged when there are no segments", () => {
+    expect(markRanges("plain text", [])).toBe("plain text");
+  });
+
+  it("drops zero-length segments without touching the HTML", () => {
+    expect(markRanges("abcdef", [seg(2, 2)])).toBe("abcdef");
+  });
+
+  it("wraps a plain-text range with no markup at all", () => {
+    expect(markRanges("foo, bar", [seg(3, 4)])).toBe('foo<mark class="intraline">,</mark> bar');
+  });
+
+  it("wraps a range that falls entirely inside one hljs span", () => {
+    const html = '<span class="hljs-string">"hello world"</span>';
+    // "hello world" plain text is: "hello world" (13 chars incl quotes) —
+    // mark just the word "world" (offsets 7..12 of the *plain text*).
+    const out = markRanges(html, [seg(7, 12)]);
+    expect(out).toBe(
+      '<span class="hljs-string">"hello <mark class="intraline">world</mark>"</span>',
+    );
+  });
+
+  it("wraps a range that spans across a span boundary without breaking it", () => {
+    // Plain text: "foo bar" (indices 0..6) where "foo " is inside a span and
+    // "bar" is not. Marking [2, 6) covers "o ba" — split into two <mark>s
+    // (one inside the span, one outside) rather than one straddling both.
+    const html = '<span class="hljs-keyword">foo </span>bar';
+    const out = markRanges(html, [seg(2, 6)]);
+    expect(out).toBe(
+      '<span class="hljs-keyword">fo<mark class="intraline">o </mark></span><mark class="intraline">ba</mark>r',
+    );
+  });
+
+  it("wraps a range spanning two adjacent sibling spans as two adjoining marks", () => {
+    const html = '<span class="a">ab</span><span class="b">cd</span>';
+    const out = markRanges(html, [seg(1, 3)]); // "bc"
+    expect(out).toBe(
+      '<span class="a">a<mark class="intraline">b</mark></span><span class="b"><mark class="intraline">c</mark>d</span>',
+    );
+  });
+
+  it("counts an HTML entity as exactly one plain-text character and copies it verbatim", () => {
+    // Plain text is: a & b  (the "&" is encoded as &amp;)
+    const html = "a &amp; b";
+    const out = markRanges(html, [seg(2, 3)]); // just the entity char
+    expect(out).toBe('a <mark class="intraline">&amp;</mark> b');
+  });
+
+  it("never decodes an entity even when wrapping around it", () => {
+    const html = "&lt;script&gt;";
+    // plain text: "<script>" (8 chars) — mark the whole thing.
+    const out = markRanges(html, [seg(0, 8)]);
+    expect(out).toBe('<mark class="intraline">&lt;script&gt;</mark>');
+    expect(out).not.toContain("<script>");
+  });
+
+  it("supports multiple disjoint segments", () => {
+    const out = markRanges("abcdefgh", [seg(0, 1), seg(4, 5), seg(7, 8)]);
+    expect(out).toBe(
+      '<mark class="intraline">a</mark>bcd<mark class="intraline">e</mark>fg<mark class="intraline">h</mark>',
+    );
+  });
+
+  it("merges adjacent segments into one continuous mark with no gap", () => {
+    const out = markRanges("abcdef", [seg(1, 3), seg(3, 5)]);
+    expect(out).toBe('a<mark class="intraline">bcde</mark>f');
+  });
+
+  it("marks a segment reaching the very end of the text", () => {
+    const out = markRanges("abc", [seg(1, 3)]);
+    expect(out).toBe('a<mark class="intraline">bc</mark>');
+  });
+
+  it("marks a segment starting at position zero", () => {
+    const out = markRanges("abc", [seg(0, 2)]);
+    expect(out).toBe('<mark class="intraline">ab</mark>c');
+  });
+
+  it("respects a custom class name", () => {
+    expect(markRanges("abc", [seg(0, 1)], "custom")).toBe('<mark class="custom">a</mark>bc');
+  });
+
+  it("handles numeric and hex character references as single units", () => {
+    // "&#39;" is one apostrophe; "&#x27;" is also one apostrophe.
+    const html = "it&#39;s &#x27;ok&#x27;";
+    // plain text: it's 'ok' — mark just "'ok'" i.e. positions 5..9
+    const out = markRanges(html, [seg(5, 9)]);
+    expect(out).toBe('it&#39;s <mark class="intraline">&#x27;ok&#x27;</mark>');
+  });
+
+  it("does not split a self-closing/void tag", () => {
+    const html = "a<br/>b";
+    const out = markRanges(html, [seg(0, 2)]); // "ab" — the two text chars around <br/>
+    expect(out).toBe('<mark class="intraline">a</mark><br/><mark class="intraline">b</mark>');
+  });
+
+  describe("a segment starting exactly at a tag boundary", () => {
+    // Reviewer-reported bug: opening the mark eagerly at the segment's start
+    // offset, then immediately closing it again on hitting the tag right
+    // after, produced an empty `<mark></mark>` followed by a second, truly
+    // nested one — double-opened, invalid HTML. This is the common case in
+    // practice: a changed WORD is very often also its own hljs `<span>`
+    // (e.g. `true` → `false`, both keyword tokens), so the segment's start
+    // lines up with the span's start.
+
+    it("does not double-open when the segment starts right where a span starts (reviewer's exact repro)", () => {
+      const html = 'foo<span class="hljs-keyword">bar</span> baz';
+      const out = markRanges(html, [seg(3, 6)]);
+      expect(out).toBe(
+        'foo<span class="hljs-keyword"><mark class="intraline">bar</mark></span> baz',
+      );
+      // Exactly one open, one close — no empty `<mark></mark>` and no doubly
+      // nested pair.
+      expect(out.match(/<mark class="intraline">/g)).toHaveLength(1);
+      expect(out.match(/<\/mark>/g)).toHaveLength(1);
+    });
+
+    it("does not double-open for a segment starting at a tag boundary mid-line", () => {
+      const html = 'a=<span class="hljs-number">1</span>, b=<span class="hljs-number">2</span>;';
+      // Plain text is "a=1, b=2;" (indices 0..9) — mark just the "2" at
+      // index 7, whose start coincides exactly with the second span's
+      // opening tag.
+      const out = markRanges(html, [seg(7, 8)]);
+      expect(out).toBe(
+        'a=<span class="hljs-number">1</span>, b=<span class="hljs-number"><mark class="intraline">2</mark></span>;',
+      );
+      expect(out.match(/<mark class="intraline">/g)).toHaveLength(1);
+      expect(out.match(/<\/mark>/g)).toHaveLength(1);
+    });
+
+    it("does not double-open for a segment starting at a tag boundary at position 0", () => {
+      const html = '<span class="hljs-keyword">abc</span>def';
+      const out = markRanges(html, [seg(0, 3)]);
+      expect(out).toBe('<span class="hljs-keyword"><mark class="intraline">abc</mark></span>def');
+      expect(out.match(/<mark class="intraline">/g)).toHaveLength(1);
+      expect(out.match(/<\/mark>/g)).toHaveLength(1);
+    });
+
+    it("round-trips through the DOM as balanced markup with no empty marks", () => {
+      const cases: Array<{ html: string; segments: Segment[] }> = [
+        { html: 'foo<span class="hljs-keyword">bar</span> baz', segments: [seg(3, 6)] },
+        {
+          html: 'a=<span class="hljs-number">1</span>, b=<span class="hljs-number">2</span>;',
+          segments: [seg(7, 8)],
+        },
+        { html: '<span class="hljs-keyword">abc</span>def', segments: [seg(0, 3)] },
+        {
+          html: '<span class="a">ab</span><span class="b">cd</span>',
+          segments: [seg(1, 3)],
+        },
+      ];
+      for (const { html, segments } of cases) {
+        const out = markRanges(html, segments);
+        const container = document.createElement("div");
+        container.innerHTML = out;
+        // A DOMParser/innerHTML round-trip silently "fixes" unbalanced
+        // markup rather than erroring, so the real assertion is on the
+        // parsed STRUCTURE: every mark actually contains text (never an
+        // empty, pointless pair)…
+        const marks = [...container.querySelectorAll("mark.intraline")];
+        expect(marks.length).toBeGreaterThan(0);
+        for (const mark of marks) expect(mark.textContent).not.toBe("");
+        // …and re-serializing what the DOM parsed back out matches what we
+        // produced, character for character — if the input had been
+        // unbalanced (e.g. a stray extra `<mark>` the parser had to close
+        // early), innerHTML would differ from `out` after the round-trip.
+        expect(container.innerHTML).toBe(out);
+      }
+    });
+  });
+});

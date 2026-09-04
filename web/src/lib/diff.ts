@@ -39,3 +39,22 @@ export const splitPairs = (lines: DiffLine[]): LinePair[] => {
   }
   return pairs;
 };
+
+/**
+ * Maps each del/add line to its paired partner on the other side, by the
+ * SAME positional pairing `splitPairs` uses (so intraline marks agree
+ * between split view, which already has `{ left, right }` pairs in hand, and
+ * unified view, which renders each line on its own row and needs this lookup
+ * to find its partner). Context lines and unpaired dels/adds are absent from
+ * the map — they get no intraline marks.
+ */
+export const pairedLines = (lines: DiffLine[]): Map<DiffLine, DiffLine> => {
+  const map = new Map<DiffLine, DiffLine>();
+  for (const { left, right } of splitPairs(lines)) {
+    if (left && right && left !== right) {
+      map.set(left, right);
+      map.set(right, left);
+    }
+  }
+  return map;
+};

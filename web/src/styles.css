@@ -11,8 +11,10 @@
   --accent-fg: #ffffff;
   --add-bg: #e6ffec;
   --add-gutter: #ccffd8;
+  --add-emph: #abf2bf;
   --del-bg: #ffebe9;
   --del-gutter: #ffd7d5;
+  --del-emph: #ffc1c0;
   --green: #1a7f37;
   --red: #cf222e;
   --yellow: #9a6700;
@@ -39,8 +41,10 @@
   --accent: #4493f8;
   --add-bg: #0f2b1a;
   --add-gutter: #1b4721;
+  --add-emph: #275c2b;
   --del-bg: #2d1214;
   --del-gutter: #6a2529;
+  --del-emph: #7d2d29;
   --green: #3fb950;
   --red: #f85149;
   --yellow: #d29922;
@@ -934,6 +938,25 @@ td.num.del {
 tr.focus td.code {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
+}
+
+/* Intraline emphasis: the changed WORDS within an already-add/del-colored
+   line get a darker, more saturated tone of the same hue — GitHub's
+   "light line, darker change" convention — so e.g. a single added comma
+   pops instead of the whole line looking uniformly green. Background-only
+   (no color override) keeps hljs's syntax colors legible on top. */
+mark.intraline {
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 1px;
+}
+tr.add mark.intraline,
+td.code.add mark.intraline {
+  background: var(--add-emph);
+}
+tr.del mark.intraline,
+td.code.del mark.intraline {
+  background: var(--del-emph);
 }
 
 td.code .marker {

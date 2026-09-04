@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { DiffLine } from "@purr/api-types";
 
-import { contextLabel, nextContext, splitPairs } from "./diff.ts";
+import { contextLabel, nextContext, pairedLines, splitPairs } from "./diff.ts";
 
 const line = (
   type: DiffLine["type"],
@@ -48,6 +48,45 @@ describe("splitPairs", () => {
       { left: context, right: context },
       { left: null, right: add },
     ]);
+  });
+});
+
+describe("pairedLines", () => {
+  it("maps a 1:1 del/add pair to each other, both directions", () => {
+    const del1 = line("del", 1, null);
+    const add1 = line("add", null, 1);
+    const map = pairedLines([del1, add1]);
+    expect(map.get(del1)).toBe(add1);
+    expect(map.get(add1)).toBe(del1);
+  });
+
+  it("leaves unpaired dels/adds out of the map", () => {
+    const del1 = line("del", 1, null);
+    const del2 = line("del", 2, null);
+    const add1 = line("add", null, 1);
+    const map = pairedLines([del1, del2, add1]);
+    expect(map.get(del1)).toBe(add1);
+    expect(map.has(del2)).toBe(false);
+  });
+
+  it("never maps a context line to itself", () => {
+    const context = line("context", 1, 1);
+    expect(pairedLines([context]).size).toBe(0);
+  });
+
+  it("agrees with splitPairs on which lines are paired", () => {
+    const del1 = line("del", 1, null);
+    const del2 = line("del", 2, null);
+    const add1 = line("add", null, 1);
+    const add2 = line("add", null, 2);
+    const lines = [del1, del2, add1, add2];
+    const map = pairedLines(lines);
+    for (const { left, right } of splitPairs(lines)) {
+      if (left && right && left !== right) {
+        expect(map.get(left)).toBe(right);
+        expect(map.get(right)).toBe(left);
+      }
+    }
   });
 });
 

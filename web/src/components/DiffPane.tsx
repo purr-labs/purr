@@ -40,8 +40,9 @@ import { FolderDiff } from "./FolderDiff.tsx";
 import { useMentionHovercards, UserHoverTrigger, type MentionHovercards } from "./Hovercard.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { markdown } from "../markdown.ts";
-import { splitPairs } from "../lib/diff.ts";
+import { pairedLines, splitPairs } from "../lib/diff.ts";
 import { filesInScope } from "../lib/files.ts";
+import { renderPairHtml } from "../lib/pairHighlight.ts";
 import { inSelection, selectionAnchor } from "../lib/lineSelection.ts";
 import { REACTION_CONTENTS, REACTION_EMOJI } from "../lib/reactions.ts";
 import { groupThreads, threadsAt } from "../lib/threads.ts";
@@ -899,89 +900,102 @@ const UnifiedRows = ({
   const path = file.displayPath ?? "";
   const groups = useThreadGroups(path);
   const labelGroups = useLabelGroups(path);
-  return file.hunks.map((hunk, hunkIndex) => (
-    <Fragment key={hunkIndex}>
-      <HunkHead hunk={hunk} columns={3} />
-      {hunk.lines.map((line, lineIndex) => {
-        const side: Side = line.type === "del" ? "LEFT" : "RIGHT";
-        const number = line.type === "del" ? line.oldNumber : line.newNumber;
-        const marker = line.type === "add" ? "+" : line.type === "del" ? "−" : " ";
-        const focused = number !== null && focusLine === `${side}:${number}`;
-        // A unified context row stands for BOTH sides of the line: existing
-        // LEFT-side threads (and labels) must render here — they have no
-        // other home in unified view — and the composer matches whichever
-        // side it targets. NEW comments from a context row are normalized to
-        // RIGHT — both gutter cells anchor RIGHT:newNumber (GitHub's unified
-        // behavior) — but a LEFT-side label already resolved to this row's
-        // old number still needs its OWN scroll/flash anchor, since nothing
-        // else on the row carries a LEFT key.
-        const leftAnchor = line.oldNumber !== null && line.type !== "add" ? line.oldNumber : null;
-        const rightAnchor = line.newNumber;
-        const leftKey = leftAnchor === null ? null : `LEFT:${leftAnchor}`;
-        const rightKey = rightAnchor === null ? null : `RIGHT:${rightAnchor}`;
-        const flashed = flashLine !== null && (flashLine === leftKey || flashLine === rightKey);
-        const composerOpen =
-          composer !== null &&
-          ((rightAnchor !== null && composer.side === "RIGHT" && composer.line === rightAnchor) ||
-            (leftAnchor !== null && composer.side === "LEFT" && composer.line === leftAnchor));
-        const labelFormOpen =
-          labelForm !== null &&
-          number !== null &&
-          labelForm.side === side &&
-          labelForm.line === number;
-        const threads = [
-          ...(leftAnchor === null ? [] : threadsAt(groups, "LEFT", leftAnchor)),
-          ...(rightAnchor === null ? [] : threadsAt(groups, "RIGHT", rightAnchor)),
-        ];
-        const lineLabels = [
-          ...(leftAnchor === null ? [] : labelsAt(labelGroups, "LEFT", leftAnchor)),
-          ...(rightAnchor === null ? [] : labelsAt(labelGroups, "RIGHT", rightAnchor)),
-        ];
-        return (
-          <Fragment key={lineIndex}>
-            <tr
-              className={`${line.type} ${focused ? "focus" : ""} ${flashed ? "label-flash" : ""}`}
-              data-left-key={leftKey ?? undefined}
-              data-right-key={rightKey ?? undefined}
-              onClick={() => {
-                if (number !== null) focusOn(side, number);
-              }}
-            >
-              <GutterCell
-                path={path}
-                side={line.type === "context" ? "RIGHT" : "LEFT"}
-                line={line.type === "context" ? line.newNumber : line.oldNumber}
-                display={line.oldNumber}
-              />
-              <GutterCell path={path} side="RIGHT" line={line.newNumber} />
-              <td className="code">
-                {number !== null && (
-                  <span className="line-actions">
-                    <CommentButton side={side} line={number} />
-                    <LabelAddButton side={side} line={number} />
-                  </span>
-                )}
-                {/* Nowrap's horizontal scrollbox lives on THIS inner wrapper, not
-                    the cell — `.line-actions` sits outside it, anchored to the
-                    cell (see styles.css), so it's never clipped by the
-                    scrollport. */}
-                <div className="code-body">
-                  <span className="marker">{marker}</span>
-                  <span dangerouslySetInnerHTML={{ __html: highlight(line.text, language) }} />
-                  <LabelChips labels={lineLabels} />
-                </div>
-              </td>
-            </tr>
-            {composerOpen && <ComposerRow target={composer} columns={3} />}
-            {labelFormOpen && number !== null && (
-              <LabelFormRow target={{ side, line: number }} columns={3} />
-            )}
-            <ThreadsRow threads={threads} columns={3} />
-          </Fragment>
-        );
-      })}
-    </Fragment>
-  ));
+  return file.hunks.map((hunk, hunkIndex) => {
+    // Intraline marks apply only to a del/add line that has exactly one
+    // paired partner on the other side — same pairing `splitPairs` (and thus
+    // split view) uses, so both views agree on which lines get marks.
+    const partners = pairedLines(hunk.lines);
+    return (
+      <Fragment key={hunkIndex}>
+        <HunkHead hunk={hunk} columns={3} />
+        {hunk.lines.map((line, lineIndex) => {
+          const side: Side = line.type === "del" ? "LEFT" : "RIGHT";
+          const number = line.type === "del" ? line.oldNumber : line.newNumber;
+          const marker = line.type === "add" ? "+" : line.type === "del" ? "−" : " ";
+          const focused = number !== null && focusLine === `${side}:${number}`;
+          // A unified context row stands for BOTH sides of the line: existing
+          // LEFT-side threads (and labels) must render here — they have no
+          // other home in unified view — and the composer matches whichever
+          // side it targets. NEW comments from a context row are normalized to
+          // RIGHT — both gutter cells anchor RIGHT:newNumber (GitHub's unified
+          // behavior) — but a LEFT-side label already resolved to this row's
+          // old number still needs its OWN scroll/flash anchor, since nothing
+          // else on the row carries a LEFT key.
+          const leftAnchor = line.oldNumber !== null && line.type !== "add" ? line.oldNumber : null;
+          const rightAnchor = line.newNumber;
+          const leftKey = leftAnchor === null ? null : `LEFT:${leftAnchor}`;
+          const rightKey = rightAnchor === null ? null : `RIGHT:${rightAnchor}`;
+          const flashed = flashLine !== null && (flashLine === leftKey || flashLine === rightKey);
+          const composerOpen =
+            composer !== null &&
+            ((rightAnchor !== null && composer.side === "RIGHT" && composer.line === rightAnchor) ||
+              (leftAnchor !== null && composer.side === "LEFT" && composer.line === leftAnchor));
+          const labelFormOpen =
+            labelForm !== null &&
+            number !== null &&
+            labelForm.side === side &&
+            labelForm.line === number;
+          const threads = [
+            ...(leftAnchor === null ? [] : threadsAt(groups, "LEFT", leftAnchor)),
+            ...(rightAnchor === null ? [] : threadsAt(groups, "RIGHT", rightAnchor)),
+          ];
+          const lineLabels = [
+            ...(leftAnchor === null ? [] : labelsAt(labelGroups, "LEFT", leftAnchor)),
+            ...(rightAnchor === null ? [] : labelsAt(labelGroups, "RIGHT", rightAnchor)),
+          ];
+          const partner = partners.get(line);
+          const html =
+            partner && line.type === "del"
+              ? renderPairHtml(line.text, partner.text, language).oldHtml
+              : partner && line.type === "add"
+                ? renderPairHtml(partner.text, line.text, language).newHtml
+                : highlight(line.text, language);
+          return (
+            <Fragment key={lineIndex}>
+              <tr
+                className={`${line.type} ${focused ? "focus" : ""} ${flashed ? "label-flash" : ""}`}
+                data-left-key={leftKey ?? undefined}
+                data-right-key={rightKey ?? undefined}
+                onClick={() => {
+                  if (number !== null) focusOn(side, number);
+                }}
+              >
+                <GutterCell
+                  path={path}
+                  side={line.type === "context" ? "RIGHT" : "LEFT"}
+                  line={line.type === "context" ? line.newNumber : line.oldNumber}
+                  display={line.oldNumber}
+                />
+                <GutterCell path={path} side="RIGHT" line={line.newNumber} />
+                <td className="code">
+                  {number !== null && (
+                    <span className="line-actions">
+                      <CommentButton side={side} line={number} />
+                      <LabelAddButton side={side} line={number} />
+                    </span>
+                  )}
+                  {/* Nowrap's horizontal scrollbox lives on THIS inner wrapper, not
+                      the cell — `.line-actions` sits outside it, anchored to the
+                      cell (see styles.css), so it's never clipped by the
+                      scrollport. */}
+                  <div className="code-body">
+                    <span className="marker">{marker}</span>
+                    <span dangerouslySetInnerHTML={{ __html: html }} />
+                    <LabelChips labels={lineLabels} />
+                  </div>
+                </td>
+              </tr>
+              {composerOpen && <ComposerRow target={composer} columns={3} />}
+              {labelFormOpen && number !== null && (
+                <LabelFormRow target={{ side, line: number }} columns={3} />
+              )}
+              <ThreadsRow threads={threads} columns={3} />
+            </Fragment>
+          );
+        })}
+      </Fragment>
+    );
+  });
 };
 
 const SplitCell = ({
@@ -990,12 +1004,15 @@ const SplitCell = ({
   language,
   side,
   labels,
+  html,
 }: {
   path: string;
   line: DiffLine | null;
   language: string | null;
   side: Side;
   labels: LabelPayload[];
+  /** Precomputed highlighted (+ intraline-marked, if paired) HTML for `line`. */
+  html: string | null;
 }): ReactNode => {
   // Split view colors diff state per CELL, not per row: a del/add pair shares
   // one row (red left, green right), and the missing side of a one-sided
@@ -1023,7 +1040,7 @@ const SplitCell = ({
         )}
         {/* See UnifiedRows' comment: nowrap scrolls this wrapper, not the cell. */}
         <div className="code-body">
-          <span dangerouslySetInnerHTML={{ __html: highlight(line.text, language) }} />
+          <span dangerouslySetInnerHTML={{ __html: html ?? highlight(line.text, language) }} />
           <LabelChips labels={labels} />
         </div>
       </td>
@@ -1094,6 +1111,21 @@ const SplitRows = ({
           ...(leftAnchor === null ? [] : threadsAt(groups, "LEFT", leftAnchor)),
           ...(anchor === null ? [] : threadsAt(groups, "RIGHT", anchor)),
         ];
+        // Both sides of the pair are already in hand here — no lookup needed
+        // (unified view's `pairedLines` map exists because it renders each
+        // side on its own row and has to find the partner itself). Calling
+        // `renderPairHtml` twice below (once per side) is a cache hit on
+        // the second call, not a recompute.
+        const leftHtml = left
+          ? right
+            ? renderPairHtml(left.text, right.text, language).oldHtml
+            : highlight(left.text, language)
+          : null;
+        const rightHtml = right
+          ? left
+            ? renderPairHtml(left.text, right.text, language).newHtml
+            : highlight(right.text, language)
+          : null;
         return (
           <Fragment key={pairIndex}>
             <tr
@@ -1110,6 +1142,7 @@ const SplitRows = ({
                 language={language}
                 side="LEFT"
                 labels={leftAnchor === null ? [] : labelsAt(labelGroups, "LEFT", leftAnchor)}
+                html={leftHtml}
               />
               <SplitCell
                 path={path}
@@ -1117,6 +1150,7 @@ const SplitRows = ({
                 language={language}
                 side="RIGHT"
                 labels={anchor === null ? [] : labelsAt(labelGroups, "RIGHT", anchor)}
+                html={rightHtml}
               />
             </tr>
             {open && <ComposerRow target={open} columns={4} />}
