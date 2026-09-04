@@ -13,10 +13,15 @@
 //    `claude`/`dependabot`/`codecov`/`copilot-pull-request-reviewer`
 //    resolve to a real but UNRELATED account (`claude` is a 2009 human
 //    user, not Anthropic's review bot; the rest are organizations). Their
-//    real profile is `github.com/apps/<slug>` (slug == login for all six,
-//    verified: each returns 200). `WELL_KNOWN_BOT_URLS` below is a
-//    deliberate MIRROR of `src/wellKnownBots.ts`'s built-in list — update
-//    both together if that list changes.
+//    real profile is `github.com/apps/<slug>` (slug == login for all six)
+//    — GitHub's own GraphQL `Bot.url` field returns exactly that string
+//    (confirmed live against a real PullRequestReview's author), which is
+//    what makes it the right link even though the bare URL itself isn't
+//    always a 200: `apps/dependabot`, `apps/github-actions`, and
+//    `apps/copilot-pull-request-reviewer` each 301-redirect to a docs page
+//    rather than rendering an app listing directly. `WELL_KNOWN_BOT_URLS`
+//    below is a deliberate MIRROR of `src/wellKnownBots.ts`'s built-in
+//    list — update both together if that list changes.
 //  - The reverse mistake is just as real: `claude`, `dependabot`, `codecov`,
 //    and `copilot-pull-request-reviewer` are ALSO real, distinct human/org
 //    logins TODAY. If one of those participates on a PR, ITS mentions must

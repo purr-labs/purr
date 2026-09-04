@@ -68,9 +68,10 @@ export const placeTooltip = (
 };
 
 /**
- * True when a leave/blur's `relatedTarget` — where the pointer/focus is
- * actually GOING — still lands inside the trigger or its own (portaled)
- * tooltip: not a real leave, whatever else the event says.
+ * True when a leave/blur/pointerdown target — where the pointer/focus IS, or
+ * is GOING to — still lands inside the trigger, its own tooltip, or one of
+ * the tooltip's registered PORTAL subtrees: not a real leave (or an outside
+ * click), whatever else the event says.
  *
  * This is deliberately NOT `components/Tooltip.tsx`'s `isNestedTriggerEvent`,
  * and that distinction is the fix for #13 ("the tooltip doesn't go away when
@@ -87,14 +88,33 @@ export const placeTooltip = (
  * closes. `relatedTarget` sidesteps the whole question of how deep the DOM
  * the pointer happened to be a moment ago — it names where the pointer/focus
  * is headed, which is exactly what "did this actually leave" needs.
+ *
+ * `portals` (adversarial review, C1/C2): a non-portaled popover
+ * (`ReviewStatusPill`/`AssigneeStrip`) can still have a PORTALED descendant
+ * of its own (`PersonPicker`'s candidate list, escaping the popover's own
+ * `overflow: auto` row list — see that file's doc) — a node that is NOT a
+ * DOM descendant of `tooltip`, even though it renders as part of the exact
+ * same interactive widget. React still bubbles the SYNTHETIC event through
+ * the REACT tree from a portaled child up to this trigger's handler (that's
+ * how a click on a portaled candidate reaches `onPointerDown` at all), but
+ * `tooltip.contains(target)` is false for it — `target` lives in
+ * `document.body`, not inside `tooltip`'s DOM subtree. Without checking the
+ * registered portal roots too, that click read as "outside the tooltip",
+ * closing (and unmounting) the popover before its own `pick()` ever ran.
  */
 const staysWithinTriggerOrTooltip = (
-  relatedTarget: EventTarget | null,
+  eventTarget: EventTarget | null,
   trigger: HTMLElement | null,
   tooltip: HTMLElement | null,
+  portals?: ReadonlySet<HTMLElement>,
 ): boolean => {
-  if (!(relatedTarget instanceof Node)) return false;
-  return Boolean(trigger?.contains(relatedTarget) || tooltip?.contains(relatedTarget));
+  if (!(eventTarget instanceof Node)) return false;
+  if (trigger?.contains(eventTarget) || tooltip?.contains(eventTarget)) return true;
+  if (!portals) return false;
+  for (const portal of portals) {
+    if (portal.contains(eventTarget)) return true;
+  }
+  return false;
 };
 
 /**
@@ -149,6 +169,13 @@ export interface UseTooltipResult {
    * a NESTED tooltip can close its ancestors when it opens (see
    * `lib/tooltipNesting.ts`'s `useTooltipNesting`). */
   close: () => void;
+  /** Registers a PORTALED descendant's root node (e.g. `PersonPicker`'s
+   * candidate list, portaled to `document.body`) as part of this tooltip's
+   * own widget for dismissal purposes — see `staysWithinTriggerOrTooltip`'s
+   * doc. Returns an unregister function; call it when the portaled node
+   * unmounts (or changes), same contract as `pushDismissible`. A no-op cost
+   * for every caller with no portaled descendant — the vast majority. */
+  registerPortal: (node: HTMLElement) => () => void;
   triggerProps: {
     tabIndex: 0;
     "aria-describedby": string | undefined;
@@ -202,12 +229,24 @@ export const useTooltip = (options: UseTooltipOptions = {}): UseTooltipResult =>
   const triggerNode = useRef<HTMLElement | null>(null);
   const tooltipNode = useRef<HTMLElement | null>(null);
   const openTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Every registered portaled descendant's root — see `registerPortal`'s
+  // and `staysWithinTriggerOrTooltip`'s docs. A plain mutable `Set` (not
+  // state): membership changes on every mount/unmount of a portaled node,
+  // and none of that needs to trigger a re-render of ITS OWN — only the
+  // dismissal checks that read it, on the next real event, care.
+  const portalNodes = useRef<Set<HTMLElement>>(new Set());
 
   const triggerRef = useCallback<RefCallback<HTMLElement>>((node) => {
     triggerNode.current = node;
   }, []);
   const tooltipRef = useCallback<RefCallback<HTMLElement>>((node) => {
     tooltipNode.current = node;
+  }, []);
+  const registerPortal = useCallback((node: HTMLElement): (() => void) => {
+    portalNodes.current.add(node);
+    return () => {
+      portalNodes.current.delete(node);
+    };
   }, []);
 
   const clearOpenTimer = (): void => {
@@ -217,6 +256,27 @@ export const useTooltip = (options: UseTooltipOptions = {}): UseTooltipResult =>
   };
 
   const openNow = useCallback(() => setOpen(true), []);
+
+  // Set right before `closeAndRefocusTrigger` (below) programmatically
+  // refocuses the trigger after an Escape close: `.focus()` fires this
+  // trigger's OWN native `focus` synchronously, in the SAME call stack —
+  // React's `onFocus` prop is `openNow`, so without this guard the popover
+  // reopened itself in the very same batch that had just closed it,
+  // undoing the close entirely (a real regression caught by this file's
+  // own two-stage-Escape test). Cleared by `onFocus` itself the moment it
+  // actually consumes one suppressed focus; a `queueMicrotask` safety net
+  // also clears it shortly after in case `.focus()` was a no-op (the
+  // trigger isn't focusable at all, e.g. a churn widget's plain hover-only
+  // span) and `onFocus` never fires to clear it — nothing here waits on
+  // that microtask before the DOM already reflects the close.
+  const suppressReopenOnFocus = useRef(false);
+  const onFocus = useCallback(() => {
+    if (suppressReopenOnFocus.current) {
+      suppressReopenOnFocus.current = false;
+      return;
+    }
+    openNow();
+  }, [openNow]);
 
   const onMouseEnter = useCallback(() => {
     clearOpenTimer();
@@ -229,7 +289,12 @@ export const useTooltip = (options: UseTooltipOptions = {}): UseTooltipResult =>
 
   const onMouseLeave = useCallback((event: RelatedTargetEvent) => {
     if (
-      staysWithinTriggerOrTooltip(event.relatedTarget, triggerNode.current, tooltipNode.current)
+      staysWithinTriggerOrTooltip(
+        event.relatedTarget,
+        triggerNode.current,
+        tooltipNode.current,
+        portalNodes.current,
+      )
     ) {
       return;
     }
@@ -244,7 +309,12 @@ export const useTooltip = (options: UseTooltipOptions = {}): UseTooltipResult =>
 
   const onBlur = useCallback((event: RelatedTargetEvent) => {
     if (
-      staysWithinTriggerOrTooltip(event.relatedTarget, triggerNode.current, tooltipNode.current)
+      staysWithinTriggerOrTooltip(
+        event.relatedTarget,
+        triggerNode.current,
+        tooltipNode.current,
+        portalNodes.current,
+      )
     ) {
       return;
     }
@@ -270,7 +340,18 @@ export const useTooltip = (options: UseTooltipOptions = {}): UseTooltipResult =>
    * link) bubbles all the way up to this handler on the trigger — dismissing
    * the tooltip (and, mid-click, UNMOUNTING that child) before its own click
    * ever landed. Only a pointerdown whose target is outside the tooltip's own
-   * content counts as "the user clicked the trigger itself".
+   * content (and outside any registered portal — see `staysWithinTriggerOr-
+   * -Tooltip`'s doc) counts as "the user clicked the trigger itself".
+   *
+   * Behavior change, noted rather than silently shipped: `ChecksIndicator`'s
+   * popover renders clickable `target=_blank` links (see its own doc on why
+   * it isn't the portaled `<Tooltip>` primitive). Before this fix, clicking
+   * one of those links ALSO tripped this same bug — the popover closed
+   * out from under the click — which happened to look harmless only because
+   * the link still navigated (in a new tab) regardless of whether its own
+   * container survived the same synchronous dispatch. Now the popover
+   * correctly stays open through that click, same as every other one of its
+   * interactive children; the link still navigates exactly as before.
    */
   const onPointerDown = useCallback(
     (event: { pointerType?: string; target: EventTarget | null }) => {
@@ -282,8 +363,13 @@ export const useTooltip = (options: UseTooltipOptions = {}): UseTooltipResult =>
       // landing anywhere in EITHER the trigger or the tooltip means "still
       // within the widget"), a pointerdown on the TRIGGER's own chrome must
       // still dismiss — that's the whole point of this handler — so only
-      // "inside the tooltip's own rendered content" is checked here.
-      if (staysWithinTriggerOrTooltip(event.target, null, tooltipNode.current)) return;
+      // "inside the tooltip's own rendered content (or a registered portal)"
+      // is checked here.
+      if (
+        staysWithinTriggerOrTooltip(event.target, null, tooltipNode.current, portalNodes.current)
+      ) {
+        return;
+      }
       close();
     },
     [close],
@@ -303,7 +389,46 @@ export const useTooltip = (options: UseTooltipOptions = {}): UseTooltipResult =>
     // not sibling listeners already on this same node/phase) — so with a
     // tooltip open over an open hovercard, one Escape used to close BOTH at
     // once instead of peeling off the topmost only.
-    return pushDismissible(close);
+    //
+    // Refocuses the TRIGGER after closing — scoped to this ONE dismissal
+    // path deliberately, not folded into `close()` itself: `close()` is
+    // also what a nested tooltip calls on its ancestors
+    // (`lib/tooltipNesting.ts`) and what `onMouseLeave`/`onPointerMove`
+    // call on a plain hover-away, and refocusing the ancestor trigger in
+    // either of THOSE cases would steal focus from wherever the user
+    // actually is.
+    //
+    // ONLY when focus was already somewhere INSIDE this widget (adversarial
+    // review, R1) — an interactive popover's own input/button, the trigger
+    // itself, or a registered portal — at the moment Escape was pressed:
+    // unconditionally refocusing regressed a HOVER-opened tooltip (no click
+    // or focus at all) sitting under a resting pointer while focus was
+    // legitimately elsewhere entirely (typing in an unrelated textarea) —
+    // that hover-opened tip becomes the topmost dismissible, and Escape
+    // yanked focus off the textarea and onto the chip. When focus truly was
+    // inside (the common Escape-while-operating-the-popover case), letting
+    // it fall through to `document.body` instead — the browser's default
+    // once the focused node unmounts — would drop the user back at the top
+    // of the tab order rather than where they started, which is what this
+    // still fixes. `.focus()` on a non-focusable trigger (no `tabIndex`,
+    // e.g. a churn widget's plain hover-only span) is a no-op, so this
+    // branch is safe unconditionally once reached.
+    const closeAndRefocusTrigger = (): void => {
+      const focusWasInsideWidget = staysWithinTriggerOrTooltip(
+        document.activeElement,
+        triggerNode.current,
+        tooltipNode.current,
+        portalNodes.current,
+      );
+      close();
+      if (!focusWasInsideWidget) return;
+      suppressReopenOnFocus.current = true;
+      triggerNode.current?.focus();
+      queueMicrotask(() => {
+        suppressReopenOnFocus.current = false;
+      });
+    };
+    return pushDismissible(closeAndRefocusTrigger);
   }, [open, close]);
 
   useEffect(() => {
@@ -351,10 +476,17 @@ export const useTooltip = (options: UseTooltipOptions = {}): UseTooltipResult =>
     // observed on Safari, not reproduced on demand — leaves nothing to
     // decide anything. This doesn't wait for an event; on every pointer
     // move while open, it just asks where the pointer IS right now. A
-    // focus-opened tooltip (WCAG 1.4.13) is exempt: the trigger stays
-    // "open" for as long as it's focused regardless of where the mouse
-    // happens to be (moving the mouse away from a keyboard-focused trigger
-    // must not close its own description).
+    // focus-opened trigger (WCAG 1.4.13) is exempt: it stays "open" for as
+    // long as IT is focused regardless of where the mouse happens to be
+    // (moving the mouse away from a keyboard-focused trigger must not close
+    // its own description) — but that exemption is keyed on the TRIGGER
+    // specifically, and (C2, adversarial review) is GONE the moment focus
+    // moves into a popover's own interactive child (a `PersonPicker` input):
+    // `document.activeElement` is the input then, not the trigger, so
+    // moving the mouse onto a registered PORTAL (that input's own candidate
+    // list, elsewhere in the DOM) must also be checked geometrically here,
+    // same as the trigger/tooltip rects below — the portal is part of the
+    // same widget, it just isn't a DOM descendant of `tooltip`.
     const onPointerMove = (event: PointerEvent): void => {
       const trigger = triggerNode.current;
       if (trigger && document.activeElement === trigger) return;
@@ -363,6 +495,9 @@ export const useTooltip = (options: UseTooltipOptions = {}): UseTooltipResult =>
         pointInsideRect(event.clientX, event.clientY, tooltipNode.current)
       ) {
         return;
+      }
+      for (const portal of portalNodes.current) {
+        if (pointInsideRect(event.clientX, event.clientY, portal)) return;
       }
       setOpen(false);
     };
@@ -425,12 +560,13 @@ export const useTooltip = (options: UseTooltipOptions = {}): UseTooltipResult =>
     triggerRef,
     tooltipRef,
     close,
+    registerPortal,
     triggerProps: {
       tabIndex: 0,
       "aria-describedby": open ? id : undefined,
       onMouseEnter,
       onMouseLeave,
-      onFocus: openNow,
+      onFocus,
       onBlur,
       onPointerDown,
     },

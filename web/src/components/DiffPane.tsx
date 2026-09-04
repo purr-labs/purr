@@ -724,7 +724,12 @@ export const ThreadComment = ({
       <header>
         <span>
           {comment.author ? (
-            <UserHoverTrigger login={comment.author} className="comment-author">
+            <UserHoverTrigger
+              login={comment.author}
+              kind={comment.authorIsBot ? "bot" : undefined}
+              url={comment.authorUrl}
+              className="comment-author"
+            >
               {comment.author}
             </UserHoverTrigger>
           ) : (

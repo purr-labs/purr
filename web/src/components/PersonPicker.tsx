@@ -26,12 +26,22 @@
 // — the same viewport-clamping/flip-above logic every other fixed popup in
 // the app uses) escapes that ancestor entirely.
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
 import type { MentionableUser } from "@purr/api-types";
 
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { dedupeMentionCandidates, filterMentionCandidates } from "../lib/mentions.ts";
+import { TooltipPortalContext } from "../lib/tooltipNesting.ts";
 import { placeTooltip, type TooltipPosition } from "../lib/useTooltip.ts";
 import { useMentionable } from "../queries.ts";
 
@@ -52,6 +62,26 @@ export const PersonPicker = ({
   const [position, setPosition] = useState<TooltipPosition | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLUListElement | null>(null);
+  // The ancestor popover's own `registerPortal` (see `lib/useTooltip.ts`'s
+  // doc), provided by whichever of `ReviewStatusPill`/`AssigneeStrip` this
+  // picker lives inside — `null` for a hypothetical future caller that
+  // isn't itself a `useTooltip()`-driven popover (there is none today, but
+  // nothing here requires one). Registering the portaled list (below) is
+  // what makes a click on a candidate — physically in `document.body`, not
+  // a DOM descendant of the ancestor's own tooltip node — still count as
+  // "inside the widget" for that ancestor's dismissal checks (adversarial
+  // review, C1/C2: unregistered, it didn't, and the popover closed out
+  // from under the click before `pick()` ever ran).
+  const registerPortal = useContext(TooltipPortalContext);
+  const portalUnregister = useRef<(() => void) | null>(null);
+  const setListRef = useCallback(
+    (node: HTMLUListElement | null): void => {
+      listRef.current = node;
+      portalUnregister.current?.();
+      portalUnregister.current = node && registerPortal ? registerPortal(node) : null;
+    },
+    [registerPortal],
+  );
   // Fetches on first focus, same "don't pay for a popup nobody opens"
   // deferral `useMentionAutocomplete` uses — not on mount.
   const pool = useMentionable("", open);
@@ -114,20 +144,31 @@ export const PersonPicker = ({
     setPosition(placeTooltip(input.getBoundingClientRect(), list.getBoundingClientRect()));
   }, [listVisible, candidates.length]);
 
-  // Re-measures if the list's own rendered size changes without a fresh
+  // Re-measures if the LIST's own rendered size changes without a fresh
   // open/candidates transition (e.g. a slower remote page landing after the
   // local pool already rendered a shorter list) — same tradeoff `useTooltip`
-  // makes for its own tooltip node. jsdom has no ResizeObserver.
+  // makes for its own tooltip node. ALSO observes the INPUT itself
+  // (adversarial review, "plausible, cheap"): the popover this input lives
+  // inside can reflow out from under it independently of anything this
+  // component controls (an optimistic reviewer-row add/remove growing or
+  // shrinking the list above the "Add reviewer…" row), which moves the
+  // input without this component ever re-rendering on its own — the list's
+  // own resize alone wouldn't catch that. jsdom has no ResizeObserver.
   useEffect(() => {
     if (!listVisible || typeof ResizeObserver === "undefined") return undefined;
+    const input = inputRef.current;
     const list = listRef.current;
-    if (!list) return undefined;
-    const observer = new ResizeObserver(() => {
-      const input = inputRef.current;
-      const node = listRef.current;
-      if (!input || !node) return;
-      setPosition(placeTooltip(input.getBoundingClientRect(), node.getBoundingClientRect()));
-    });
+    if (!input || !list) return undefined;
+    const remeasure = (): void => {
+      const inputNode = inputRef.current;
+      const listNode = listRef.current;
+      if (!inputNode || !listNode) return;
+      setPosition(
+        placeTooltip(inputNode.getBoundingClientRect(), listNode.getBoundingClientRect()),
+      );
+    };
+    const observer = new ResizeObserver(remeasure);
+    observer.observe(input);
     observer.observe(list);
     return () => observer.disconnect();
   }, [listVisible]);
@@ -199,7 +240,7 @@ export const PersonPicker = ({
       {listVisible &&
         createPortal(
           <ul
-            ref={listRef}
+            ref={setListRef}
             className="person-picker-list"
             role="listbox"
             aria-label={placeholder}

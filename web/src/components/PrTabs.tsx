@@ -18,7 +18,15 @@ import { tabActivity, eventLine, type DotKind } from "../lib/activity.ts";
 import { samePrRef } from "../lib/hash.ts";
 import { useFocusGrace } from "../lib/useFocusGrace.ts";
 import { useActivity, useStripViewerLogin } from "../queries.ts";
-import { closeTab, markSeen, prTabKey, showLanding, toast, useUi } from "../store.ts";
+import {
+  closeTab,
+  markSeen,
+  openExclusiveModal,
+  prTabKey,
+  showLanding,
+  toast,
+  useUi,
+} from "../store.ts";
 import { TabCard } from "./TabCard.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -50,9 +58,7 @@ const WARM_WINDOW_MS = 300;
  * open/close decision, and duplicating it here off raw mouse events would
  * drift the moment either one's timing changed.
  */
-const useWarmHoverDelay = (
-  tabs: readonly PrRefPayload[],
-): {
+const useWarmHoverDelay = (): {
   hoverDelayMs: number;
   onCardOpenChange: (key: string, open: boolean) => void;
 } => {
@@ -80,23 +86,17 @@ const useWarmHoverDelay = (
     scheduleCooldown();
   };
 
-  // Belt-and-suspenders: `Tooltip`'s own unmount effect already calls this
-  // with `open: false` for a tab closed while its card is open (see
-  // `Tooltip.tsx`'s doc), but a key for a tab no longer in the strip must
-  // never be left sitting in `openCards` regardless of how that happens —
-  // that latched `hoverDelayMs` at 0 for the rest of the page session once
-  // (the exact bug this prunes defensively against).
-  useEffect(() => {
-    const valid = new Set(tabs.map(prTabKey));
-    let pruned = false;
-    for (const key of openCards.current) {
-      if (!valid.has(key)) {
-        openCards.current.delete(key);
-        pruned = true;
-      }
-    }
-    if (pruned && openCards.current.size === 0) scheduleCooldown();
-  }, [tabs]);
+  // A belt-and-suspenders prune keyed on `tabs` used to live here, for a
+  // tab removed from the strip while its card was open. Removed: it was an
+  // unkillable mutation survivor because `Tooltip`'s own unmount effect
+  // (see its doc) already calls `onCardOpenChange(key, false)` for that
+  // EXACT case — every path that can ever add a key to `openCards` (a
+  // real open) is paired with a path that removes it (a real close OR an
+  // unmount while open), both owned by `Tooltip` itself, so a second,
+  // independent removal keyed on the tab LIST here never had a scenario of
+  // its own to prove it did anything. If `Tooltip`'s unmount effect ever
+  // stops covering this, the regression test below
+  // ("warm window recovers after a tab is CLOSED …") will fail without it.
 
   useEffect(
     () => () => {
@@ -129,7 +129,7 @@ export const PrTabs = (): ReactNode => {
   // an INACTIVE tab too — see `useStripViewerLogin`'s own doc for why this
   // replaces the old active-tab-only read.
   const viewerLogin = useStripViewerLogin(tabs, activeKey);
-  const { hoverDelayMs, onCardOpenChange } = useWarmHoverDelay(tabs);
+  const { hoverDelayMs, onCardOpenChange } = useWarmHoverDelay();
   const navRef = useRef<HTMLElement | null>(null);
   // Set true by the × button's own `onClick` just before `closeTab` — the
   // effect below (keyed on `tabs`, so it fires once the strip has actually
@@ -248,97 +248,117 @@ export const PrTabs = (): ReactNode => {
   return (
     <nav
       className="pr-tabs"
-      role="tablist"
       aria-label="Open pull requests"
       ref={navRef}
       onKeyDown={onStripKeyDown}
     >
-      {tabs.map((tab) => {
-        const key = prTabKey(tab);
-        const payload = activity?.[key];
-        const mark = lastSeen[key];
-        const active = samePrRef(tab, pr);
-        // ONE decision drives the dot's color AND its aria-label suffix —
-        // see `tabActivity`'s own doc for the "dot lit, tooltip empty"
-        // inconsistency this replaces. The card (below) derives its OWN
-        // unseen-lines block from the same payload/mark/viewerLogin, just
-        // capped lower (`buildTabCard`'s `CARD_MAX_UNSEEN_LINES`) — there is
-        // no second tooltip, so this is only ever asked for `kind`/`unseenCount`.
-        const { kind, unseenCount, showDot } = tabActivity(payload, mark, viewerLogin);
-        const ariaLabel = !showDot
-          ? title(tab)
-          : unseenCount > 0
-            ? `${title(tab)} · ${unseenCount} new`
-            : `${title(tab)} · new`;
-        return (
-          <Tooltip
-            key={key}
-            content={
-              <TabCard
-                tab={tab}
-                activity={payload}
-                mark={mark}
-                viewerLogin={viewerLogin}
-                active={active}
-              />
-            }
-            className="tooltip-wide"
-            hoverDelayMs={hoverDelayMs}
-            onOpenChange={(open) => onCardOpenChange(key, open)}
-          >
-            <div
-              role="tab"
-              aria-selected={active}
-              aria-label={ariaLabel}
-              tabIndex={key === rovingKey ? 0 : -1}
-              className={`pr-tab${active ? " active" : ""}`}
-              onClick={() => openPr(tab)}
-              onAuxClick={(event) => {
-                if (event.button === 1) closeTab(tab);
-              }}
-              onKeyDown={(event) => {
-                // Guard against a KEYDOWN BUBBLED UP from the nested `×`
-                // button (a real DOM child, not just visually nested):
-                // pressing Enter on a focused button also triggers the
-                // browser's own synthesized click as ITS default action,
-                // dispatched only after every keydown listener up the tree
-                // has run — so without this guard, `preventDefault` here
-                // cancelled that click (silently swallowing `closeTab`) and
-                // activated the PR instead of closing the tab the user was
-                // actually focused on.
-                if (event.target !== event.currentTarget) return;
-                if (event.key === "Enter" || event.key === " ") {
-                  event.preventDefault();
-                  openPr(tab);
-                }
-              }}
+      {/* `role="tablist"` wraps ONLY the `role="tab"` children — the "+"
+          (open another PR) and "Browse" buttons are ordinary buttons, not
+          tabs, and a tablist with non-tab children is invalid ARIA (an
+          assistive-tech "tab 2 of 5" announcement would count them). This
+          wrapper is `display: contents` (styles.css) so it costs nothing
+          layout-wise — the tabs stay direct flex children of `.pr-tabs`,
+          exactly as before the split. */}
+      <div role="tablist" aria-label="Open pull requests" className="pr-tabs-list">
+        {tabs.map((tab) => {
+          const key = prTabKey(tab);
+          const payload = activity?.[key];
+          const mark = lastSeen[key];
+          const active = samePrRef(tab, pr);
+          // ONE decision drives the dot's color AND its aria-label suffix —
+          // see `tabActivity`'s own doc for the "dot lit, tooltip empty"
+          // inconsistency this replaces. The card (below) derives its OWN
+          // unseen-lines block from the same payload/mark/viewerLogin, just
+          // capped lower (`buildTabCard`'s `CARD_MAX_UNSEEN_LINES`) — there is
+          // no second tooltip, so this is only ever asked for `kind`/`unseenCount`.
+          const { kind, unseenCount, showDot } = tabActivity(payload, mark, viewerLogin);
+          const ariaLabel = !showDot
+            ? title(tab)
+            : unseenCount > 0
+              ? `${title(tab)} · ${unseenCount} new`
+              : `${title(tab)} · new`;
+          return (
+            <Tooltip
+              key={key}
+              content={
+                <TabCard
+                  tab={tab}
+                  activity={payload}
+                  mark={mark}
+                  viewerLogin={viewerLogin}
+                  active={active}
+                />
+              }
+              className="tooltip-wide"
+              hoverDelayMs={hoverDelayMs}
+              onOpenChange={(open) => onCardOpenChange(key, open)}
             >
-              {kind && <TabIndicator kind={kind} />}
-              <span className="pr-tab-label">{label(tab)}</span>
-              <Tooltip content={`Close ${title(tab)}`}>
-                <button
-                  type="button"
-                  className="pr-tab-close"
-                  aria-label={`Close ${title(tab)}`}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    focusRovingAfterCloseRef.current = true;
-                    closeTab(tab);
-                  }}
-                >
-                  ×
-                </button>
-              </Tooltip>
-            </div>
-          </Tooltip>
-        );
-      })}
+              <div
+                role="tab"
+                aria-selected={active}
+                aria-label={ariaLabel}
+                tabIndex={key === rovingKey ? 0 : -1}
+                className={`pr-tab${active ? " active" : ""}`}
+                onClick={() => openPr(tab)}
+                onAuxClick={(event) => {
+                  if (event.button === 1) closeTab(tab);
+                }}
+                onKeyDown={(event) => {
+                  // Guard against a KEYDOWN BUBBLED UP from the nested `×`
+                  // button (a real DOM child, not just visually nested):
+                  // pressing Enter on a focused button also triggers the
+                  // browser's own synthesized click as ITS default action,
+                  // dispatched only after every keydown listener up the tree
+                  // has run — so without this guard, `preventDefault` here
+                  // cancelled that click (silently swallowing `closeTab`) and
+                  // activated the PR instead of closing the tab the user was
+                  // actually focused on.
+                  if (event.target !== event.currentTarget) return;
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    openPr(tab);
+                  }
+                }}
+              >
+                {kind && <TabIndicator kind={kind} />}
+                <span className="pr-tab-label">{label(tab)}</span>
+                <Tooltip content={`Close ${title(tab)}`}>
+                  <button
+                    type="button"
+                    className="pr-tab-close"
+                    aria-label={`Close ${title(tab)}`}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      // Refocus the neighbour ONLY for a keyboard-initiated
+                      // close (Enter/Space on a focused button reports
+                      // `detail: 0`; a real pointer click reports >= 1) —
+                      // `useTooltip`'s focus path opens a card with NO delay
+                      // and skips its own pointer-geometry backstop while
+                      // `document.activeElement === trigger`, so refocusing
+                      // unconditionally popped the NEIGHBOUR's 360px card
+                      // open and parked it there after an ordinary mouse
+                      // click, until the pointer happened to cross that tab.
+                      if (event.detail === 0) focusRovingAfterCloseRef.current = true;
+                      closeTab(tab);
+                    }}
+                  >
+                    ×
+                  </button>
+                </Tooltip>
+              </div>
+            </Tooltip>
+          );
+        })}
+      </div>
       <Tooltip content="Open another PR (⌘K)">
         <button
           type="button"
           className="pr-tab-add"
           aria-label="Open another PR"
-          onClick={() => useUi.setState({ selectorOpen: true })}
+          // `openExclusiveModal`: same reasoning as `PrBrowser.tsx`'s search
+          // button and `HeaderSettingsSlot.tsx`'s cogwheel — closes
+          // Settings/Help first so this can't stack the finder on top.
+          onClick={() => openExclusiveModal("selector")}
         >
           +
         </button>

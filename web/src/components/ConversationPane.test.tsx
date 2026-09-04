@@ -522,6 +522,37 @@ describe("ConversationPane timeline events", () => {
     expect(screen.queryByRole("link", { name: "66fbcf3" })).toBeNull();
   });
 
+  // A `MergedEvent` merged by a bot (e.g. a merge-queue app) is one of the
+  // timeline event types `TIMELINE_QUERY` (src/github.ts) now requests
+  // `actor{login __typename url}` for, alongside the review-dismissed/
+  // -requested/-request-removed/ready-for-review/convert-to-draft/closed/
+  // reopened events — closing the gap where only `PullRequestReview`'s own
+  // author carried this data. Hovering its actor must render the bot card
+  // and never hit `/api/user/`, same as any other bot byline.
+  it("a MergedEvent by a bot actor renders the bot card and never fetches /api/user/", () => {
+    const fetchSpy = vi.fn((_url: string) =>
+      Promise.resolve({ ok: true, json: () => Promise.resolve({}) }),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+    const review = makeReview({
+      timeline: [
+        makeTimelineMerged({
+          actor: "merge-queue-bot",
+          actorIsBot: true,
+          actorUrl: "https://github.com/apps/merge-queue-bot",
+        }),
+      ],
+    });
+    renderPane(review);
+    fireEvent.focus(screen.getByText("merge-queue-bot"));
+    const card = screen.getByRole("tooltip");
+    expect(card.textContent).toContain("GitHub App");
+    const link = card.querySelector<HTMLAnchorElement>("a.hovercard-login");
+    expect(link?.getAttribute("href")).toBe("https://github.com/apps/merge-queue-bot");
+    expect(fetchSpy.mock.calls.every((call) => !call[0].includes("/api/user/"))).toBe(true);
+    vi.unstubAllGlobals();
+  });
+
   // #15 of the design spec (§5.2): the "Author" chip on the PR author's own
   // conversation comments and timeline reviews. `ThreadComment`'s identical
   // chip (inline diff thread comments) is covered separately, in
@@ -751,5 +782,29 @@ describe("conversationAriaLabel", () => {
     expect(conversationAriaLabel(0)).toBe("Conversation");
     expect(conversationAriaLabel(1)).toBe("Conversation, 1 comment");
     expect(conversationAriaLabel(12)).toBe("Conversation, 12 comments");
+  });
+});
+
+describe("Overview mention resolution", () => {
+  beforeEach(() => resetUi({ booted: true }));
+
+  // Regression coverage for the `resolveMentionUrl` argument `Overview`
+  // threads into `markdown()` when rendering the PR description: `claude`
+  // is a REAL, distinct human account today, IN ADDITION to being a
+  // well-known bot login (verified live) — with this PR's own confirmed
+  // data (a `claude` conversation comment authored by a real `User`, not a
+  // `Bot`) wired through, her mention in the DESCRIPTION must link to her
+  // own profile, not the bot's `apps/claude` page. Removing the argument
+  // from `ConversationPane.tsx`'s `Overview` would fall back to the
+  // well-known static list alone and wrongly produce `apps/claude` here.
+  it("resolves a mention in the PR description using THIS PR's own participant data, not just the well-known-bots list", () => {
+    const session = makeSession({ pr: { ...makeSession().pr, body: "cc @claude" } });
+    const review = makeReview({
+      conversation: [makeConversationComment({ author: "claude", authorIsBot: false })],
+    });
+    renderPane(review, session);
+    const mentionLink = document.querySelector(".overview .comment-body a.mention-link");
+    expect(mentionLink?.textContent).toBe("@claude");
+    expect(mentionLink?.getAttribute("href")).toBe("https://github.com/claude");
   });
 });

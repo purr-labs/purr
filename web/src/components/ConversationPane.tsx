@@ -65,7 +65,12 @@ const ConversationComment = ({ comment }: { comment: ConversationCommentPayload 
       <header>
         <span>
           {comment.author ? (
-            <UserHoverTrigger login={comment.author} className="comment-author">
+            <UserHoverTrigger
+              login={comment.author}
+              kind={comment.authorIsBot ? "bot" : undefined}
+              url={comment.authorUrl}
+              className="comment-author"
+            >
               {comment.author}
             </UserHoverTrigger>
           ) : (
@@ -131,9 +136,25 @@ const REVIEW_STATE_VERB: Record<ReviewEventState, string> = {
 };
 
 /** The actor byline shared by every timeline row: a hoverable login, or a neutral fallback. */
-const TimelineActor = ({ actor }: { actor?: string }): ReactNode =>
+const TimelineActor = ({
+  actor,
+  actorIsBot,
+  actorUrl,
+}: {
+  actor?: string;
+  /** Absent for the few event types whose query still asks for `actor{login}`
+   * alone — `PullRequestCommit`, `HeadRefForcePushedEvent`,
+   * `RenamedTitleEvent` (see `TIMELINE_QUERY`'s own doc in src/github.ts). */
+  actorIsBot?: boolean;
+  actorUrl?: string;
+}): ReactNode =>
   actor ? (
-    <UserHoverTrigger login={actor} className="comment-author">
+    <UserHoverTrigger
+      login={actor}
+      kind={actorIsBot ? "bot" : undefined}
+      url={actorUrl}
+      className="comment-author"
+    >
       {actor}
     </UserHoverTrigger>
   ) : (
@@ -175,7 +196,12 @@ const TimelineReview = ({
       glyph={event.state === "APPROVED" ? "✓" : event.state === "CHANGES_REQUESTED" ? "✗" : "💬"}
       summary={
         <>
-          <TimelineActor actor={event.actor} /> {/* #15: see `ThreadComment`'s identical chip. */}
+          <TimelineActor
+            actor={event.actor}
+            actorIsBot={event.actorIsBot}
+            actorUrl={event.actorUrl}
+          />{" "}
+          {/* #15: see `ThreadComment`'s identical chip. */}
           {isPrAuthor(event.actor, prAuthor) && (
             <span className="chip author-chip">Author</span>
           )}{" "}
@@ -215,7 +241,12 @@ const TimelineReviewDismissed = ({
     glyph="⊘"
     summary={
       <>
-        <TimelineActor actor={event.actor} /> dismissed a review
+        <TimelineActor
+          actor={event.actor}
+          actorIsBot={event.actorIsBot}
+          actorUrl={event.actorUrl}
+        />{" "}
+        dismissed a review
         <CommentTime createdAt={event.at} url={null} />
       </>
     }
@@ -233,7 +264,12 @@ const TimelineReviewRequested = ({
     glyph="👤"
     summary={
       <>
-        <TimelineActor actor={event.actor} /> requested a review
+        <TimelineActor
+          actor={event.actor}
+          actorIsBot={event.actorIsBot}
+          actorUrl={event.actorUrl}
+        />{" "}
+        requested a review
         {event.requestedReviewer && <> from {event.requestedReviewer}</>}
         <CommentTime createdAt={event.at} url={null} />
       </>
@@ -250,7 +286,12 @@ const TimelineReviewRequestRemoved = ({
     glyph="👤"
     summary={
       <>
-        <TimelineActor actor={event.actor} /> removed the review request
+        <TimelineActor
+          actor={event.actor}
+          actorIsBot={event.actorIsBot}
+          actorUrl={event.actorUrl}
+        />{" "}
+        removed the review request
         {event.requestedReviewer && <> for {event.requestedReviewer}</>}
         <CommentTime createdAt={event.at} url={null} />
       </>
@@ -415,7 +456,12 @@ const TimelineMerged = ({
       glyph="⑂"
       summary={
         <>
-          <TimelineActor actor={event.actor} /> merged
+          <TimelineActor
+            actor={event.actor}
+            actorIsBot={event.actorIsBot}
+            actorUrl={event.actorUrl}
+          />{" "}
+          merged
           {event.commit &&
             (repoUrl ? (
               <>
@@ -445,13 +491,22 @@ const TimelineSimple = ({
 }: {
   glyph: string;
   verb: ReactNode;
-  event: { at: string; actor?: string };
+  // `actorIsBot`/`actorUrl` are absent for `renamed_title` (its query still
+  // asks for `actor{login}` alone — out of scope, see `TIMELINE_QUERY`'s own
+  // doc) — `TimelineActor` renders a plain (non-bot) trigger for that case,
+  // same as before this type gained the two fields.
+  event: { at: string; actor?: string; actorIsBot?: boolean; actorUrl?: string };
 }): ReactNode => (
   <TimelineRow
     glyph={glyph}
     summary={
       <>
-        <TimelineActor actor={event.actor} /> {verb}
+        <TimelineActor
+          actor={event.actor}
+          actorIsBot={event.actorIsBot}
+          actorUrl={event.actorUrl}
+        />{" "}
+        {verb}
         <CommentTime createdAt={event.at} url={null} />
       </>
     }
@@ -602,7 +657,12 @@ const Overview = (): ReactNode => {
           the one place a login (and its avatar) never appeared at all. */}
       {session.pr.author && (
         <div className="overview-description-header">
-          <UserHoverTrigger login={session.pr.author} className="comment-author">
+          <UserHoverTrigger
+            login={session.pr.author}
+            kind={session.pr.authorIsBot ? "bot" : undefined}
+            url={session.pr.authorUrl}
+            className="comment-author"
+          >
             {session.pr.author}
           </UserHoverTrigger>
         </div>

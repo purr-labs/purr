@@ -202,12 +202,21 @@ export const Tooltip = ({
   // ever open), so a caller coordinating several tooltips (the PR tab
   // strip's warm-hover window, `PrTabs.tsx`) must see `[true, false, ...]`,
   // never a spurious leading `false` on every single mount.
-  const notifiedOpenOnce = useRef(false);
+  //
+  // `previousOpen` (the last value actually REPORTED), not a one-shot
+  // "have I run yet" flag: `main.tsx` renders under `<StrictMode>`, which
+  // double-invokes every mount effect in dev — this same effect body runs
+  // twice with the SAME unchanged `open` value before anything real
+  // happens. A one-shot flag only skips the FIRST of those two runs (it
+  // flips to "already handled" after run #1, so run #2 falls through and
+  // reports `open` — still `false` — as if it were a real transition,
+  // producing a spurious leading `[false]`). Comparing against the actual
+  // previous value is idempotent no matter how many times React invokes
+  // the effect for the same value, StrictMode's double-invoke included.
+  const previousOpen = useRef(open);
   useEffect(() => {
-    if (!notifiedOpenOnce.current) {
-      notifiedOpenOnce.current = true;
-      if (!open) return; // the initial mount value — not a transition
-    }
+    if (previousOpen.current === open) return;
+    previousOpen.current = open;
     onOpenChange?.(open);
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- `onOpenChange` is
     // typically an inline closure; firing on identity changes there (rather

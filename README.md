@@ -56,6 +56,13 @@ purr 1358               # with the symlink, or:
 `pnpm test` runs the suite; `pnpm typecheck`, `pnpm lint`, and `pnpm fmt:check`
 are the same gates the pre-commit hook enforces.
 
+`.smoke/run.sh <port>` boots purr against a throwaway git repo and a fake `gh`,
+for driving the merge box in a real browser without a real pull request anywhere.
+The PATH it hands the server contains only that fake plus `node` and `git`, so the
+real `gh` is not reachable — which is how a browser click can exercise the merge
+path at all. Every automated test uses the default-deny fake `gh` in
+`test/helpers/fakeGh.ts` instead.
+
 ## The reviewed-state rule
 
 A file counts as reviewed when you have approved the exact **blob** it has at PR
@@ -196,8 +203,14 @@ with the merge box at the foot of it (`m` goes straight there).
     the branch as mergeable, so a blocked PR is blocked for everyone.
   - **Never offline, never queued.** A merge is refused while GitHub is
     unreachable rather than saved for later.
-  - `PURR_NO_MERGE=1` turns the whole thing read-only, for anyone whose policy
-    is "merge only from GitHub".
+  - **`purr --no-merge`** (or `PURR_NO_MERGE=1`) turns the whole thing read-only,
+    for anyone whose policy is "merge only from GitHub". The variable fails
+    CLOSED: any value other than an explicit `0`/`false`/`no`/`off`/empty
+    disables merging, so `PURR_NO_MERGE=true` does what you meant.
+  - purr never offers to delete a head branch it should not: a fork's, one the
+    repository deletes itself, or one that IS the repository's default branch.
+    The retry button after a merge is held to the same rule as the checkbox
+    before it.
 
   Not in scope: enabling auto-merge, merge queues, and "Update branch" — purr
   detects each, says so, and links to the PR on GitHub.

@@ -414,6 +414,56 @@ describe("PrBrowser", () => {
     expect(screen.getByRole("button", { name: "Everywhere" })).toBeDefined();
   });
 
+  /**
+   * Live review, second pass (F3, verified live): this menu had NONE of
+   * `PrSelector.tsx`'s own chip menu's interactivity — no focus-on-open, no
+   * arrow-key navigation, no Escape dismissal, no outside-click dismissal.
+   * Now shared via `components/ScopeMenu.tsx`, so the two can't drift again.
+   */
+  it("the scope menu is fully keyboard-operable: focused on open, arrows walk and wrap", async () => {
+    resetUi({ pr: null, tabs: [{ owner: "acme", repo: "widgets", number: 3 }] });
+    stubBrowseFetch(() => okPayload([row()]));
+    renderBrowser();
+    await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: "Search in a repo or owner" }));
+    const menu = screen.getByRole("list", { name: "Choose a scope" });
+    const items = (): HTMLElement[] => [...menu.querySelectorAll("button")] as HTMLElement[];
+    expect(items()).toHaveLength(2); // acme/widgets, then Everywhere
+
+    // Opening focuses the first choice, so the list is discoverable at all.
+    expect(document.activeElement).toBe(items()[0]);
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(items()[1]);
+    fireEvent.keyDown(menu, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(items()[0]);
+    fireEvent.keyDown(menu, { key: "ArrowUp" }); // wraps to the last
+    expect(document.activeElement).toBe(items().at(-1));
+  });
+
+  it("Escape closes the scope menu and returns focus to its trigger; an outside click does too", async () => {
+    stubBrowseFetch(() => okPayload([row()]));
+    const { container } = renderBrowser();
+    await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+    const trigger = screen.getByRole("button", { name: "Search in a repo or owner" });
+
+    fireEvent.click(trigger);
+    expect(container.querySelector(".pr-scope-menu")).not.toBeNull();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(container.querySelector(".pr-scope-menu")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    fireEvent.click(trigger);
+    expect(container.querySelector(".pr-scope-menu")).not.toBeNull();
+    fireEvent.mouseDown(document.body);
+    expect(container.querySelector(".pr-scope-menu")).toBeNull();
+
+    // A click on the menu itself does NOT dismiss it (same convention as
+    // `PrSelector.tsx`'s own chip menu).
+    fireEvent.click(trigger);
+    fireEvent.mouseDown(screen.getByRole("list", { name: "Choose a scope" }));
+    expect(container.querySelector(".pr-scope-menu")).not.toBeNull();
+  });
+
   it("switching filters into a NEW key's degraded fetch does NOT leak the previous key's rows (F5)", async () => {
     const { calls } = stubBrowseFetch((filter) => {
       if (filter === "involves") return okPayload([row({ title: "Involved's own row" })]);

@@ -321,6 +321,10 @@ export interface PrInfo {
   body: string;
   url: string;
   author?: string;
+  /** True when `gh pr view --json author`'s `is_bot` says the PR's author is a GitHub App (e.g. a Dependabot-opened PR) — see `ReviewCommentPayload.authorIsBot`'s own doc for why this can never be guessed from the login string. */
+  authorIsBot?: boolean;
+  /** The bot author's real profile — only meaningful (and only ever set) alongside `authorIsBot`. */
+  authorUrl?: string;
   baseRefName: string;
   headRefName: string;
   isDraft: boolean;
@@ -650,13 +654,25 @@ export interface PendingReviewPayload {
   body: string;
 }
 
-/** Fields every timeline event shares — the sort key (`at`) and who did it. */
+/**
+ * Fields every timeline event shares — the sort key (`at`) and who did it.
+ * `actorIsBot`/`actorUrl` are on the BASE (not just `TimelineReviewEvent`)
+ * so every event type that requests `actor{login __typename url}` in
+ * `TIMELINE_QUERY` (src/github.ts) gets them for free — see
+ * `ReviewCommentPayload.authorIsBot`'s own doc for what they mean and why
+ * they can never be guessed from the login string. Absent (not populated)
+ * for the few event types whose query still asks for `actor{login}` alone
+ * (`PullRequestCommit`'s commit author, `HeadRefForcePushedEvent`,
+ * `RenamedTitleEvent`) — same "absent means unknown, not false" convention.
+ */
 interface TimelineEventBase {
   /** GraphQL node id (or a synthesized id for grouped commit-push runs). */
   id: string;
   /** ISO instant this event happened — the sole chronological-interleaving key. */
   at: string;
   actor?: string;
+  actorIsBot?: boolean;
+  actorUrl?: string;
 }
 
 /** GitHub's four review-submission verdicts (`PENDING` never appears here — reviews are always submitted by the time the timeline shows them). */
@@ -669,10 +685,6 @@ export interface TimelineReviewEvent extends TimelineEventBase {
   body: string;
   url: string | null;
   commentCount: number;
-  /** `actor`'s real GraphQL actor type — see `ReviewCommentPayload.authorIsBot`. */
-  actorIsBot?: boolean;
-  /** `actor`'s real profile — see `ReviewCommentPayload.authorUrl`. */
-  actorUrl?: string;
 }
 
 /** A previously-submitted review dismissed by a maintainer. */
@@ -1454,10 +1466,18 @@ export interface GcPlanItem {
   reason: string;
 }
 
-/** One clone `POST /api/storage/gc` tried to remove and couldn't (permissions, a concurrent removal, a busy handle). */
+/**
+ * One clone (or leftover) `POST /api/storage/gc` tried to remove and
+ * couldn't (permissions, a concurrent removal, a busy handle). `reason`
+ * is `"apply"` for a plan item whose own eviction failed, or `"reap"` for
+ * an `.evicting-*` crash leftover whose cleanup failed — distinct classes:
+ * an `"apply"` failure means a live repo is still in the cache; a
+ * `"reap"` failure means only debris is (see `src/storage.ts#reapEvicting`).
+ */
 export interface GcFailure {
   repo: string;
   error: string;
+  reason: "apply" | "reap";
 }
 
 /**
@@ -1561,6 +1581,13 @@ export interface MergeBranchDeletion {
   headRefDeleted: boolean;
   /** The head lives in a fork; GitHub hides deletion here too. */
   fork: boolean;
+  /**
+   * The head IS the repository's default branch. Rare but real (a fork's
+   * `main → upstream/main` sync PR, a release branch merged back) and the one
+   * head deletion that is destructive rather than merely tidy, so it is never
+   * offered and is refused server-side as well.
+   */
+  defaultBranch: boolean;
 }
 
 /** A non-null `autoMergeRequest` — informational only (purr never enables or disables auto-merge). */
@@ -1654,6 +1681,8 @@ export type MergeErrorCode =
   | "forbidden"
   | "offline"
   | "merge_disabled"
+  /** Another merge of this PR is already running server-side (two windows, or a tab plus a script). */
+  | "in_flight"
   | "unknown";
 
 /**

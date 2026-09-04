@@ -33,6 +33,8 @@ options:
   --viewer <name>   TUI diff viewer: ${availableViewers().join(", ")}
   --port <n>        port for the web UI (default: random)
   --no-open         do not launch a browser
+  --no-merge        refuse to merge from purr (same as PURR_NO_MERGE=1): the
+                    merge box renders read-only and POST .../merge answers 403
   -h, --help
 
 gc options (report-only unless applied):
@@ -51,8 +53,9 @@ gc options (report-only unless applied):
 const PARSE_OPTIONS = {
   viewer: { type: "string" },
   port: { type: "string" },
-  // parseArgs has no --no-<flag> negation, so the opt-out is its own option.
+  // parseArgs has no --no-<flag> negation, so each opt-out is its own option.
   "no-open": { type: "boolean", default: false },
+  "no-merge": { type: "boolean", default: false },
   "dry-run": { type: "boolean", default: false },
   "idle-days": { type: "string" },
   "max-size": { type: "string" },
@@ -191,6 +194,13 @@ const main = async () => {
       return console.log(`Pushed ${result.pushed} change(s) across ${result.total} files.`);
     }
     default: {
+      // The flag sets the env var the server already reads per request (§3.9's
+      // "`PURR_NO_MERGE=1` (or `--no-merge`)"), rather than becoming a second,
+      // parallel way to express the same thing: one predicate
+      // (`server.mergeDisabled`) decides, so the flag and the variable can never
+      // disagree, and a request-time read keeps working for a user who exports the
+      // variable in a wrapper script instead.
+      if (options["no-merge"]) process.env.PURR_NO_MERGE = "1";
       const storage = createStorageJanitor();
       const server = await startServer({
         initial: target !== undefined ? resolveTargetRef(target) : inferRef(),

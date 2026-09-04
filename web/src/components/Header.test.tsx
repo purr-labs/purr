@@ -731,7 +731,7 @@ describe("Header row 1 — title ellipsis + the settings slot", () => {
     const gear = row1?.querySelector('button[aria-label="Settings"]');
     expect(gear).toBeTruthy();
     fireEvent.click(gear!);
-    expect(useUi.getState().settingsOpen).toBe(true);
+    expect(useUi.getState().activeModal).toBe("settings");
   });
 });
 
@@ -820,11 +820,11 @@ describe("Header's icon buttons — Inbox / Labels / Search / Refresh", () => {
   // slot — theme + color vision now live in the Settings modal it opens
   // (see SettingsModal.tsx), not inline in the header.
   it("has a Settings cogwheel (replacing the old inline theme switcher) that opens the Settings modal", () => {
-    resetUi({ settingsOpen: false });
+    resetUi();
     renderWithData(<Header />);
     expect(screen.queryByLabelText("Light")).toBeNull();
     const gear = screen.getByRole("button", { name: "Settings" });
     fireEvent.click(gear);
-    expect(useUi.getState().settingsOpen).toBe(true);
+    expect(useUi.getState().activeModal).toBe("settings");
   });
 });

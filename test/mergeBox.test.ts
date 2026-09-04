@@ -69,6 +69,7 @@ const wireFor = (over: {
     viewerDefaultMergeMethod: "SQUASH",
     deleteBranchOnMerge: false,
     autoMergeAllowed: true,
+    defaultBranchRef: { name: "main" },
     mergeQueue: null,
     ...over.repository,
     pullRequest: {
@@ -378,6 +379,7 @@ void test("the delete-branch checkbox is offered for a same-repo head the repo w
     offered: true,
     headRefDeleted: false,
     fork: false,
+    defaultBranch: false,
   });
   assert.equal(box.headRefName, "feature");
 });
@@ -402,9 +404,29 @@ void test("an already-deleted head ref hides deletion and has no name", () => {
     offered: false,
     headRefDeleted: true,
     fork: false,
+    defaultBranch: false,
   });
   assert.equal(box.headRefName, null);
   assert.equal(headRefIdOf(wireFor({ pr: { headRef: null } })), null);
+});
+
+void test("a wire response that OMITS defaultBranchRef does not throw", () => {
+  // `undefined`, not `null` — the shape a GraphQL response takes when a field is
+  // simply absent (an older `gh`, a fixture written before the field existed). A
+  // `!== null` guard waves that straight into a `.name` read; the browser harness
+  // found this the moment its own fake had not been taught the new field.
+  const wire = wireFor({});
+  // oxlint-disable-next-line no-unsafe-type-assertion -- deliberately modelling an absent field the TYPE requires
+  delete (wire.repository as unknown as Record<string, unknown>).defaultBranchRef;
+  const box = deriveMergeBox(wire, checksPayload({}), { mergeDisabled: false });
+  assert.equal(box.branchDeletion.defaultBranch, false);
+  assert.equal(box.branchDeletion.offered, true);
+});
+
+void test("a head named the same as the default branch is never deletable", () => {
+  const box = derive({ pr: { headRef: { id: "REF_main", name: "main" } } });
+  assert.equal(box.branchDeletion.defaultBranch, true);
+  assert.equal(box.branchDeletion.offered, false, "purr offered to delete `main`");
 });
 
 void test("headRefIdOf and pullRequestIdOf read the ids the client never sends", () => {

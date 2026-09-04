@@ -95,16 +95,3 @@ export const classifyMergeError = (error: unknown): ClassifiedMergeError => {
   const matched = MESSAGE_CODES.find(([pattern]) => lowered.includes(pattern));
   return { code: matched?.[1] ?? "unknown", message };
 };
-
-/**
- * Whether a code means "purr's view of the PR is stale — refetch the box before
- * offering the button again". Every one of these leaves the editor expanded with
- * the user's text intact; Confirm re-arms only once the refetch settles (§4.3).
- */
-export const needsBoxRefetch = (code: MergeErrorCode): boolean =>
-  code === "head_moved" ||
-  code === "base_moved" ||
-  code === "not_mergeable" ||
-  code === "blocked" ||
-  code === "method_not_allowed" ||
-  code === "merge_queue";

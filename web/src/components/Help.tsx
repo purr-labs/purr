@@ -98,7 +98,7 @@ export const SECTIONS: KeySection[] = [
 ];
 
 export const Help = (): ReactNode => {
-  const open = useUi((state) => state.helpOpen);
+  const open = useUi((state) => state.activeModal === "help");
   if (!open) return null;
   return (
     <div className="help">

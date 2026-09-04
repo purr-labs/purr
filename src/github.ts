@@ -40,6 +40,14 @@ export interface GhUser {
   name?: string;
   id?: string;
   is_bot?: boolean;
+  /**
+   * Synthesized (not a real `gh pr view --json` field) by `normalizeGhAuthor`
+   * below, only when `is_bot` — `https://github.com/apps/<login>`, same
+   * slug-equals-login convention `src/wellKnownBots.ts` uses, since `gh`'s
+   * CLI JSON has no separate url field for an author the way GraphQL's own
+   * `Bot.url` does.
+   */
+  url?: string;
 }
 
 export interface PullRequestCommit {
@@ -98,7 +106,8 @@ export interface PullRequest {
   title: string;
   body: string;
   url: string;
-  author: GhUser;
+  /** Null for a deleted/ghost account — verified live: `gh pr view --json author` returns `{"author":null}` for one. */
+  author: GhUser | null;
   baseRefName: string;
   headRefName: string;
   headRefOid: string;
@@ -373,8 +382,33 @@ const orEmptyArray = <T>(value: T[] | undefined): T[] => (Array.isArray(value) ?
  */
 const orNull = <T>(value: T | null | undefined): T | null => value ?? null;
 
+/**
+ * `gh pr view --json author`'s own convention for a bot author: `login`
+ * comes back PREFIXED `app/<login>` (verified live: a dependabot-authored
+ * PR gives `{"is_bot":true,"login":"app/dependabot"}`, a human's gives
+ * `{"is_bot":false,"login":"BagToad", ...}` — no prefix). Stripped here, in
+ * the one place `PullRequest`'s other `gh` JSON quirks are already
+ * normalized, so nothing downstream (the PR header, the description
+ * byline, `mentionParticipants`'s author entry) ever sees the raw
+ * `app/`-prefixed form. `url` is synthesized alongside it for the same
+ * reason `src/wellKnownBots.ts` does — see `GhUser.url`'s own doc.
+ *
+ * `null` straight through: a deleted/ghost account's author (verified live:
+ * `gh pr view --json author` returns `{"author":null}` for one) has no
+ * `is_bot` to read at all — every OTHER consumer of `PullRequest.author`
+ * (`prInfo`'s `author?.login`, `Header.tsx`'s `pr.author ?? ""`,
+ * `web/src/lib/court.ts`'s ghost-author wording) already tolerates this,
+ * so this is the one place that must not be the first to assume otherwise.
+ */
+const normalizeGhAuthor = (author: GhUser | null): GhUser | null => {
+  if (!author?.is_bot || !author.login) return author;
+  const login = author.login.startsWith("app/") ? author.login.slice("app/".length) : author.login;
+  return { ...author, login, url: `https://github.com/apps/${login}` };
+};
+
 const normalizePullRequest = (raw: PullRequest): PullRequest => ({
   ...raw,
+  author: normalizeGhAuthor(raw.author),
   commits: orEmptyArray(raw.commits),
   files: orEmptyArray(raw.files),
   statusCheckRollup: orEmptyArray(raw.statusCheckRollup),
@@ -1215,6 +1249,25 @@ const authorIsBotOf = (actor: WireActor | null | undefined): boolean | undefined
 const authorUrlOf = (actor: WireActor | null | undefined): string | undefined =>
   authorIsBotOf(actor) ? actor?.url : undefined;
 
+/**
+ * `actorIsBot`/`actorUrl`, spread-ready for a timeline event payload — keys
+ * omitted entirely (never set to an explicit `undefined`) when there's
+ * nothing to report, same "no spurious own key" care as `mapComment`'s.
+ * Shared by every timeline event whose query asks for
+ * `actor{login __typename url}` (not every one does — see
+ * `TimelineEventBase`'s own doc in api-types).
+ */
+const actorBotFields = (
+  actor: WireActor | null | undefined,
+): { actorIsBot?: boolean; actorUrl?: string } => {
+  const actorIsBot = authorIsBotOf(actor);
+  const actorUrl = authorUrlOf(actor);
+  return {
+    ...(actorIsBot !== undefined ? { actorIsBot } : {}),
+    ...(actorUrl !== undefined ? { actorUrl } : {}),
+  };
+};
+
 interface WireReactionGroup {
   content: ReactionContent;
   viewerHasReacted: boolean;
@@ -1635,13 +1688,13 @@ const TIMELINE_QUERY = `query($owner:String!,$name:String!,$number:Int!,$endCurs
             id state body url submittedAt author{login __typename url} comments{totalCount}
           }
           ... on ReviewDismissedEvent{
-            id createdAt actor{login} dismissalMessage
+            id createdAt actor{login __typename url} dismissalMessage
           }
           ... on ReviewRequestedEvent{
-            id createdAt actor{login} requestedReviewer{ ... on User{login} ... on Team{name} }
+            id createdAt actor{login __typename url} requestedReviewer{ ... on User{login} ... on Team{name} }
           }
           ... on ReviewRequestRemovedEvent{
-            id createdAt actor{login} requestedReviewer{ ... on User{login} ... on Team{name} }
+            id createdAt actor{login __typename url} requestedReviewer{ ... on User{login} ... on Team{name} }
           }
           ... on PullRequestCommit{
             id commit{oid abbreviatedOid messageHeadline committedDate author{user{login} name}}
@@ -1649,11 +1702,11 @@ const TIMELINE_QUERY = `query($owner:String!,$name:String!,$number:Int!,$endCurs
           ... on HeadRefForcePushedEvent{
             id createdAt actor{login} beforeCommit{oid abbreviatedOid} afterCommit{oid abbreviatedOid}
           }
-          ... on ReadyForReviewEvent{ id createdAt actor{login} }
-          ... on ConvertToDraftEvent{ id createdAt actor{login} }
-          ... on MergedEvent{ id createdAt actor{login} mergeRefName mergeCommit: commit{oid abbreviatedOid} }
-          ... on ClosedEvent{ id createdAt actor{login} }
-          ... on ReopenedEvent{ id createdAt actor{login} }
+          ... on ReadyForReviewEvent{ id createdAt actor{login __typename url} }
+          ... on ConvertToDraftEvent{ id createdAt actor{login __typename url} }
+          ... on MergedEvent{ id createdAt actor{login __typename url} mergeRefName mergeCommit: commit{oid abbreviatedOid} }
+          ... on ClosedEvent{ id createdAt actor{login __typename url} }
+          ... on ReopenedEvent{ id createdAt actor{login __typename url} }
           ... on RenamedTitleEvent{ id createdAt actor{login} previousTitle currentTitle }
         }
       }
@@ -1695,15 +1748,12 @@ const mapTimelineNode = (node: WireTimelineNode): TimelineEventPayload | undefin
   switch (node.__typename) {
     case "PullRequestReview": {
       if (!node.state || !node.submittedAt || !isReviewEventState(node.state)) return undefined;
-      const actorIsBot = authorIsBotOf(node.author);
-      const actorUrl = authorUrlOf(node.author);
       return {
         type: "review",
         id: node.id,
         at: node.submittedAt,
         actor: node.author?.login,
-        ...(actorIsBot !== undefined ? { actorIsBot } : {}),
-        ...(actorUrl !== undefined ? { actorUrl } : {}),
+        ...actorBotFields(node.author),
         state: node.state,
         body: node.body ?? "",
         url: sanitizeCommentUrl(node.url ?? null),
@@ -1717,6 +1767,7 @@ const mapTimelineNode = (node: WireTimelineNode): TimelineEventPayload | undefin
         id: node.id,
         at: node.createdAt,
         actor: node.actor?.login,
+        ...actorBotFields(node.actor),
         dismissalMessage: node.dismissalMessage ?? null,
       };
     case "ReviewRequestedEvent":
@@ -1726,6 +1777,7 @@ const mapTimelineNode = (node: WireTimelineNode): TimelineEventPayload | undefin
         id: node.id,
         at: node.createdAt,
         actor: node.actor?.login,
+        ...actorBotFields(node.actor),
         requestedReviewer: reviewerName(node.requestedReviewer),
       };
     case "ReviewRequestRemovedEvent":
@@ -1735,6 +1787,7 @@ const mapTimelineNode = (node: WireTimelineNode): TimelineEventPayload | undefin
         id: node.id,
         at: node.createdAt,
         actor: node.actor?.login,
+        ...actorBotFields(node.actor),
         requestedReviewer: reviewerName(node.requestedReviewer),
       };
     case "HeadRefForcePushedEvent":
@@ -1758,6 +1811,7 @@ const mapTimelineNode = (node: WireTimelineNode): TimelineEventPayload | undefin
         id: node.id,
         at: node.createdAt,
         actor: node.actor?.login,
+        ...actorBotFields(node.actor),
       };
     case "ConvertToDraftEvent":
       if (!node.createdAt) return undefined;
@@ -1766,6 +1820,7 @@ const mapTimelineNode = (node: WireTimelineNode): TimelineEventPayload | undefin
         id: node.id,
         at: node.createdAt,
         actor: node.actor?.login,
+        ...actorBotFields(node.actor),
       };
     case "MergedEvent":
       if (!node.createdAt) return undefined;
@@ -1774,6 +1829,7 @@ const mapTimelineNode = (node: WireTimelineNode): TimelineEventPayload | undefin
         id: node.id,
         at: node.createdAt,
         actor: node.actor?.login,
+        ...actorBotFields(node.actor),
         mergeRefName: node.mergeRefName ?? "",
         commit: node.mergeCommit
           ? { oid: node.mergeCommit.oid, short: node.mergeCommit.abbreviatedOid }
@@ -1781,10 +1837,22 @@ const mapTimelineNode = (node: WireTimelineNode): TimelineEventPayload | undefin
       };
     case "ClosedEvent":
       if (!node.createdAt) return undefined;
-      return { type: "closed", id: node.id, at: node.createdAt, actor: node.actor?.login };
+      return {
+        type: "closed",
+        id: node.id,
+        at: node.createdAt,
+        actor: node.actor?.login,
+        ...actorBotFields(node.actor),
+      };
     case "ReopenedEvent":
       if (!node.createdAt) return undefined;
-      return { type: "reopened", id: node.id, at: node.createdAt, actor: node.actor?.login };
+      return {
+        type: "reopened",
+        id: node.id,
+        at: node.createdAt,
+        actor: node.actor?.login,
+        ...actorBotFields(node.actor),
+      };
     case "RenamedTitleEvent":
       if (!node.createdAt) return undefined;
       return {
@@ -2766,6 +2834,13 @@ export interface MergeBoxWire {
     viewerDefaultMergeMethod: MergeMethod | null;
     deleteBranchOnMerge: boolean;
     autoMergeAllowed: boolean;
+    /**
+     * The repo's default branch, so the box can refuse to offer deletion of it.
+     * A PR whose HEAD is the default branch is unusual but real (a fork's
+     * `main → upstream/main` sync PR, a release branch merged back), and deleting
+     * it is destructive in a way no other head deletion is.
+     */
+    defaultBranchRef: { name: string } | null;
     mergeQueue: { id: string } | null;
     pullRequest: {
       id: string;
@@ -2824,6 +2899,7 @@ const MERGE_BOX_QUERY = `query($owner:String!,$name:String!,$number:Int!,$base:S
     viewerDefaultMergeMethod
     deleteBranchOnMerge
     autoMergeAllowed
+    defaultBranchRef{ name }
     mergeQueue(branch:$base){ id }
     pullRequest(number:$number){
       id

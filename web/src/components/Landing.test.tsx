@@ -50,11 +50,11 @@ describe("Landing", () => {
 
   it("renders the toolbar's search button and settings cogwheel, and opens the dialog finder on click", () => {
     renderLanding({ prs: [] });
-    expect(useUi.getState().selectorOpen).toBe(false);
+    expect(useUi.getState().activeModal).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Open a pull request" }));
     // `Landing` itself only sets the flag — `App.tsx` is what actually mounts
     // the dialog (see `App.test.tsx`'s own case for that half).
-    expect(useUi.getState().selectorOpen).toBe(true);
+    expect(useUi.getState().activeModal).toBe("selector");
     expect(screen.getByRole("button", { name: "Settings" })).toBeDefined();
   });
 

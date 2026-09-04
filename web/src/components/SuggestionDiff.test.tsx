@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 
 import { SuggestionBody, SuggestionDiff } from "./SuggestionDiff.tsx";
-import { renderWithData } from "../test/fixtures.tsx";
+import { makeConversationComment, makeReview, renderWithData, resetUi } from "../test/fixtures.tsx";
 
 afterEach(cleanup);
 
@@ -152,5 +152,25 @@ describe("SuggestionBody", () => {
       "const x = 1;",
     );
     expect(rowsOf("add")).toEqual(["z"]);
+  });
+
+  // Regression coverage for the `resolveMentionUrl` argument `ProseSegment`
+  // threads into `markdown()`: `claude` is a REAL, distinct human account
+  // today, IN ADDITION to being a well-known bot login (verified live) —
+  // with this PR's own confirmed data (a `claude` comment authored by a
+  // real `User`, not a `Bot`) wired through, her mention must link to her
+  // own profile, not the bot's `apps/claude` page. Removing the argument
+  // from `SuggestionDiff.tsx`'s `ProseSegment` would fall back to the
+  // well-known static list alone and wrongly produce `apps/claude` here.
+  it("resolves a prose mention using THIS PR's own participant data, not just the well-known-bots list", () => {
+    resetUi();
+    renderWithData(<SuggestionBody text={"cc @claude\n```suggestion\nz\n```"} removed={["y"]} />, {
+      review: makeReview({
+        conversation: [makeConversationComment({ author: "claude", authorIsBot: false })],
+      }),
+    });
+    const mentionLink = document.querySelector(".comment-prose a.mention-link");
+    expect(mentionLink?.textContent).toBe("@claude");
+    expect(mentionLink?.getAttribute("href")).toBe("https://github.com/claude");
   });
 });

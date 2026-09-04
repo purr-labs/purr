@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import { useUi } from "../store.ts";
+import { openExclusiveModal } from "../store.ts";
 import { GearIcon } from "./icons.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -23,7 +23,10 @@ export const HeaderSettingsSlot = (): ReactNode => (
         type="button"
         className="btn btn-icon-btn"
         aria-label="Settings"
-        onClick={() => useUi.setState({ settingsOpen: true })}
+        // `openExclusiveModal`, not a bare `settingsOpen: true`: closes the
+        // finder dialog or Help first if either was open, so clicking the
+        // cogwheel can never stack Settings on top of one of them.
+        onClick={() => openExclusiveModal("settings")}
       >
         <GearIcon />
       </button>

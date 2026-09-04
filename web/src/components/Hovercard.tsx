@@ -50,16 +50,37 @@ interface Position {
 
 const positionBelow = (rect: DOMRect): Position => ({ top: rect.bottom, left: rect.left });
 
+/**
+ * A hover/focus target's identity. Plain `{ login }` (the common case) means
+ * "fetch `useUserProfile(login)` as before" — `kind: "bot"` means purr
+ * already knows this is a `Bot` (a GitHub App), from the SAME `__typename`
+ * data threaded through `ReviewCommentPayload`/`ConversationCommentPayload`/
+ * `TimelineReviewEvent` (server.ts) that feeds the @-mention popup's badge —
+ * and `url` is where its card should link, since `useUserProfile`'s
+ * `user(login:)` GraphQL query can only ever resolve a `User`, never a
+ * `Bot`: calling it for a bot would either 404 or — worse, the same
+ * mislabeling bug one layer over — return a real but UNRELATED account that
+ * happens to share the bot's login (`claude`, `dependabot`, `codecov`, and
+ * `copilot-pull-request-reviewer` all exist as distinct real accounts
+ * today, verified live).
+ */
+export interface HoverSubject {
+  login: string;
+  kind?: "bot";
+  /** Only meaningful (and only ever read) when `kind === "bot"`. */
+  url?: string;
+}
+
 /** One hovercard's open/close state, shared by both trigger flavors below. */
 interface HoverIntentState {
   open: boolean;
-  login: string | null;
+  subject: HoverSubject | null;
   position: Position | null;
 }
 
 export interface HoverIntent extends HoverIntentState {
   /** Opens (after the intent delay, or immediately for `immediate` — focus). */
-  scheduleOpen: (login: string, position: Position, immediate?: boolean) => void;
+  scheduleOpen: (subject: HoverSubject, position: Position, immediate?: boolean) => void;
   /** Closes after the grace gap — cancelled by a `cancelClose()` in between. */
   scheduleClose: () => void;
   /** Cancels a pending `scheduleClose` — call on entering the card itself. */
@@ -79,7 +100,7 @@ export interface HoverIntent extends HoverIntentState {
 export const useHoverIntent = (): HoverIntent => {
   const [state, setState] = useState<HoverIntentState>({
     open: false,
-    login: null,
+    subject: null,
     position: null,
   });
   const openTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -96,17 +117,20 @@ export const useHoverIntent = (): HoverIntent => {
     closeTimer.current = null;
   };
 
-  const scheduleOpen = useCallback((login: string, position: Position, immediate = false) => {
-    clearCloseTimer();
-    clearOpenTimer();
-    if (immediate) {
-      setState({ open: true, login, position });
-      return;
-    }
-    openTimer.current = setTimeout(() => {
-      setState({ open: true, login, position });
-    }, HOVER_OPEN_DELAY_MS);
-  }, []);
+  const scheduleOpen = useCallback(
+    (subject: HoverSubject, position: Position, immediate = false) => {
+      clearCloseTimer();
+      clearOpenTimer();
+      if (immediate) {
+        setState({ open: true, subject, position });
+        return;
+      }
+      openTimer.current = setTimeout(() => {
+        setState({ open: true, subject, position });
+      }, HOVER_OPEN_DELAY_MS);
+    },
+    [],
+  );
 
   const scheduleClose = useCallback(() => {
     clearOpenTimer();
@@ -122,7 +146,7 @@ export const useHoverIntent = (): HoverIntent => {
   const closeNow = useCallback(() => {
     clearOpenTimer();
     clearCloseTimer();
-    setState({ open: false, login: null, position: null });
+    setState({ open: false, subject: null, position: null });
   }, []);
 
   useEffect(() => {
@@ -152,8 +176,42 @@ export const useHoverIntent = (): HoverIntent => {
 };
 
 /** The card's content: loading/error states, then avatar, name, login, bio-ish fields. */
-const HovercardBody = ({ login }: { login: string }): ReactNode => {
-  const { data, isLoading, isError } = useUserProfile(login);
+/**
+ * A confirmed `Bot`'s card: login, avatar, "GitHub App", and a link to its
+ * real profile — NEVER `useUserProfile`. That route's `user(login:)` GraphQL
+ * query can only ever resolve a `User`; calling it for a bot would 404 or,
+ * worse, silently return a real but UNRELATED account sharing the bot's
+ * login (`claude`, `dependabot`, `codecov`, `copilot-pull-request-reviewer`
+ * all exist as distinct real accounts today, verified live) — the exact
+ * mislabeling bug this component exists to avoid, one layer over the
+ * @-mention popup's own fix for it.
+ */
+const BotHovercardBody = ({ subject }: { subject: HoverSubject }): ReactNode => (
+  <div className="hovercard-head">
+    <Avatar login={subject.login} size={40} className="hovercard-avatar" />
+    <div className="hovercard-identity">
+      <div className="hovercard-app-label">GitHub App</div>
+      <a
+        className="hovercard-login"
+        href={subject.url ?? `https://github.com/apps/${subject.login}`}
+        target="_blank"
+        rel="noreferrer"
+      >
+        @{subject.login}
+      </a>
+    </div>
+  </div>
+);
+
+const HovercardBody = ({ subject }: { subject: HoverSubject }): ReactNode => {
+  const isBot = subject.kind === "bot";
+  // `null` (never the bot's login) keeps `useUserProfile`'s own `enabled`
+  // gate off for a confirmed bot — the hook is still CALLED (React's rules
+  // require that), but its query never fires, so hovering a bot's byline or
+  // mention never hits `/api/user/`.
+  const { data, isLoading, isError } = useUserProfile(isBot ? null : subject.login);
+  if (isBot) return <BotHovercardBody subject={subject} />;
+  const login = subject.login;
   // The trigger already knows `login` before this component ever mounts, and
   // `github.com/<login>.png` (see `Avatar.tsx`'s doc) needs no fetch to show
   // — so render it immediately in the loading/error states too, rather than
@@ -206,7 +264,7 @@ const HovercardBody = ({ login }: { login: string }): ReactNode => {
 
 export interface HovercardProps {
   id: string;
-  login: string;
+  subject: HoverSubject;
   position: Position;
   /** Kept open while the pointer is over the card itself, not just the trigger. */
   onMouseEnter: () => void;
@@ -218,7 +276,7 @@ export interface HovercardProps {
 
 export const Hovercard = ({
   id,
-  login,
+  subject,
   position,
   onMouseEnter,
   onMouseLeave,
@@ -235,12 +293,16 @@ export const Hovercard = ({
     onFocus={onFocus}
     onBlur={onBlur}
   >
-    <HovercardBody login={login} />
+    <HovercardBody subject={subject} />
   </div>
 );
 
 export interface UserHoverTriggerProps {
   login: string;
+  /** Set when this byline is already known to be a `Bot` (GitHub App) — see `HoverSubject`'s own doc. */
+  kind?: "bot";
+  /** The bot's real profile — only meaningful (and only ever read) alongside `kind: "bot"`. */
+  url?: string;
   children: ReactNode;
   className?: string;
 }
@@ -253,13 +315,15 @@ export interface UserHoverTriggerProps {
  */
 export const UserHoverTrigger = ({
   login,
+  kind,
+  url,
   children,
   className,
 }: UserHoverTriggerProps): ReactNode => {
   const ref = useRef<HTMLSpanElement | null>(null);
   const {
     open,
-    login: openLogin,
+    subject: openSubject,
     position,
     scheduleOpen,
     scheduleClose,
@@ -270,7 +334,7 @@ export const UserHoverTrigger = ({
   const openHere = (immediate: boolean): void => {
     const node = ref.current;
     if (!node) return;
-    scheduleOpen(login, positionBelow(node.getBoundingClientRect()), immediate);
+    scheduleOpen({ login, kind, url }, positionBelow(node.getBoundingClientRect()), immediate);
   };
 
   return (
@@ -286,10 +350,10 @@ export const UserHoverTrigger = ({
     >
       <Avatar login={login} size={16} />
       {children}
-      {open && openLogin && position && (
+      {open && openSubject && position && (
         <Hovercard
           id={id}
-          login={openLogin}
+          subject={openSubject}
           position={position}
           onMouseEnter={cancelClose}
           onMouseLeave={scheduleClose}
@@ -311,6 +375,27 @@ const loginOf = (anchor: HTMLAnchorElement): string | null => {
   return text.startsWith("@") ? text.slice(1) : null;
 };
 
+/**
+ * A mention anchor's `HoverSubject`, entirely from attributes ALREADY on the
+ * anchor — no separate lookup needed. `markdown.ts`'s `linkifyMentions`
+ * resolves every mention's `href` via `resolveMentionUrl`/`resolveUrl`
+ * (this PR's own confirmed participant data first, the well-known-bots
+ * list otherwise — see `lib/mentionLinks.ts`), and a `Bot`'s `href` there
+ * is ALWAYS `https://github.com/apps/<slug>` (GitHub's own `Bot.url`
+ * convention for every GitHub App) — never true for a plain `User`'s
+ * `https://github.com/<login>` default. Reusing that already-correct href
+ * as the bot signal keeps this in lockstep with the linkifier by
+ * construction, rather than re-deriving "is this a bot" a second way that
+ * could drift from it.
+ */
+const subjectOf = (anchor: HTMLAnchorElement): HoverSubject | null => {
+  const login = loginOf(anchor);
+  if (!login) return null;
+  const href = anchor.getAttribute("href") ?? "";
+  if (href.startsWith("https://github.com/apps/")) return { login, kind: "bot", url: href };
+  return { login };
+};
+
 export interface MentionHovercards {
   /** Attach to the markdown-rendered container (the `dangerouslySetInnerHTML` element). */
   containerRef: RefCallback<HTMLElement>;
@@ -327,7 +412,7 @@ export interface MentionHovercards {
  */
 export const useMentionHovercards = (): MentionHovercards => {
   const [node, setNode] = useState<HTMLElement | null>(null);
-  const { open, login, position, scheduleOpen, scheduleClose, cancelClose } = useHoverIntent();
+  const { open, subject, position, scheduleOpen, scheduleClose, cancelClose } = useHoverIntent();
   const id = useId();
   const containerRef = useCallback<RefCallback<HTMLElement>>((el) => setNode(el), []);
 
@@ -337,9 +422,9 @@ export const useMentionHovercards = (): MentionHovercards => {
     const onMouseOver = (event: MouseEvent): void => {
       const anchor = mentionAnchorOf(event.target);
       if (!anchor) return;
-      const anchorLogin = loginOf(anchor);
-      if (!anchorLogin) return;
-      scheduleOpen(anchorLogin, positionBelow(anchor.getBoundingClientRect()));
+      const anchorSubject = subjectOf(anchor);
+      if (!anchorSubject) return;
+      scheduleOpen(anchorSubject, positionBelow(anchor.getBoundingClientRect()));
     };
     const onMouseOut = (event: MouseEvent): void => {
       if (!mentionAnchorOf(event.target)) return;
@@ -350,9 +435,9 @@ export const useMentionHovercards = (): MentionHovercards => {
     const onFocusIn = (event: FocusEvent): void => {
       const anchor = mentionAnchorOf(event.target);
       if (!anchor) return;
-      const anchorLogin = loginOf(anchor);
-      if (!anchorLogin) return;
-      scheduleOpen(anchorLogin, positionBelow(anchor.getBoundingClientRect()), true);
+      const anchorSubject = subjectOf(anchor);
+      if (!anchorSubject) return;
+      scheduleOpen(anchorSubject, positionBelow(anchor.getBoundingClientRect()), true);
     };
     const onFocusOut = (event: FocusEvent): void => {
       if (!mentionAnchorOf(event.target)) return;
@@ -372,10 +457,10 @@ export const useMentionHovercards = (): MentionHovercards => {
   }, [node, scheduleOpen, scheduleClose]);
 
   const hovercard =
-    open && login && position ? (
+    open && subject && position ? (
       <Hovercard
         id={id}
-        login={login}
+        subject={subject}
         position={position}
         onMouseEnter={cancelClose}
         onMouseLeave={scheduleClose}

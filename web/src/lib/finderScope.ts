@@ -183,3 +183,46 @@ export const menuRepos = (
   }
   return seen;
 };
+
+/** One `<ScopeMenu>` item — the shape both `PrSelector`'s chip and
+ * `PrBrowser`'s build, so the shared component (`components/ScopeMenu.tsx`)
+ * has one input type regardless of caller. */
+export interface ScopeMenuChoice {
+  key: string;
+  label: string;
+  run: () => void;
+}
+
+/**
+ * The scope menu's choices, as data: `menuRepos`'s tabs/recents list, the
+ * current owner (only when the chip already names a repo — narrowing to the
+ * SAME repo, or naming an owner from global, would be a no-op), and
+ * Everywhere, always last. Built ONCE here rather than separately by each
+ * caller (`PrSelector.tsx`'s chip and `PrBrowser.tsx`'s) so the two menus'
+ * CONTENTS can't drift the way their interactivity already had before this
+ * extraction (PrBrowser's copy had no owner entry at all).
+ */
+export const scopeMenuChoices = (
+  scope: FinderScope,
+  tabs: readonly PrRefPayload[],
+  recents: readonly { owner: string; repo: string }[],
+  chooseScope: (next: FinderScope) => void,
+): ScopeMenuChoice[] => {
+  const choices: ScopeMenuChoice[] = menuRepos(tabs, recents).map((name) => ({
+    key: `repo:${name}`,
+    label: name,
+    run: () => {
+      const next = repoScopeOf(name);
+      if (next) chooseScope(next);
+    },
+  }));
+  if (scope.kind === "repo") {
+    choices.push({
+      key: `owner:${scope.owner}`,
+      label: `${scope.owner} (all repos)`,
+      run: () => chooseScope({ kind: "owner", owner: scope.owner }),
+    });
+  }
+  choices.push({ key: "global", label: "Everywhere", run: () => chooseScope({ kind: "global" }) });
+  return choices;
+};

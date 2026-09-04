@@ -50,6 +50,7 @@ import { isFetchedScope, rangeViewOf, sinceScopeOf } from "./lib/scope.ts";
 import { useBoot as useBootQuery, useReview, useSession } from "./queries.ts";
 import { persistGlobal, readGlobal } from "./lib/uiState.ts";
 import {
+  closeActiveModal,
   closeTab,
   focusMergeBox,
   isSide,
@@ -61,6 +62,7 @@ import {
   showLanding,
   toast,
   toggleConversation,
+  toggleExclusiveModal,
   toggleInbox,
   useUi,
 } from "./store.ts";
@@ -381,14 +383,17 @@ const useKeyboard = (ready: boolean): void => {
         event.key.toLowerCase() === "k"
       ) {
         event.preventDefault();
-        useUi.setState((state) => ({ selectorOpen: !state.selectorOpen }));
+        toggleExclusiveModal("selector");
         return;
       }
       if (event.key === "Escape") {
+        // `closeActiveModal`, not a bare `activeModal: null`: whichever of
+        // the finder/Settings/Help was open, this is ALSO a close, and
+        // Escape restoring focus to that modal's opener is the whole point
+        // of the store owning it (F1, third review pass).
+        closeActiveModal();
         useUi.setState({
-          helpOpen: false,
           drawerOpen: false,
-          selectorOpen: false,
           lineSelection: null,
           labelForm: null,
           labelsPanelOpen: false,
@@ -403,6 +408,11 @@ const useKeyboard = (ready: boolean): void => {
       // dependency (theme, color vision), so it lives at this top tier next
       // to ⌘K/Escape, not gated by `ready` — Settings must open from the
       // landing exactly as it does from inside a PR (F1, live review).
+      // `toggleExclusiveModal` (not a bare `settingsOpen` toggle, F1 of the
+      // SECOND review pass): pressing ⌘, while the finder dialog is open
+      // used to stack Settings on top of it — two backdrops, two Tab-traps.
+      // Closing whichever of the three modals was open before opening this
+      // one is the fix; see that function's own doc.
       if (
         (event.metaKey || event.ctrlKey) &&
         !event.shiftKey &&
@@ -410,17 +420,18 @@ const useKeyboard = (ready: boolean): void => {
         event.key === ","
       ) {
         event.preventDefault();
-        useUi.setState((state) => ({ settingsOpen: !state.settingsOpen }));
+        toggleExclusiveModal("settings");
         return;
       }
-      // "?" opens Help — same reasoning as ⌘, above (F1): Help documents
-      // bindings that work with no PR open (⌘K, ⌘,, itself), so it must be
-      // reachable with no PR open too. Still respects `typing` (an actual
-      // "?" character typed into a text field is not a request for help) and
-      // the modifier guard the single-key bindings below share.
+      // "?" opens Help — same reasoning as ⌘, above (F1, both passes): Help
+      // documents bindings that work with no PR open (⌘K, ⌘,, itself), so it
+      // must be reachable with no PR open too, and must not stack on top of
+      // an already-open finder/Settings either. Still respects `typing` (an
+      // actual "?" character typed into a text field is not a request for
+      // help) and the modifier guard the single-key bindings below share.
       if (event.key === "?" && !typing && !event.metaKey && !event.ctrlKey && !event.altKey) {
         event.preventDefault();
-        useUi.setState((state) => ({ helpOpen: !state.helpOpen }));
+        toggleExclusiveModal("help");
         return;
       }
       if (!ready) return;
@@ -841,7 +852,7 @@ export const SessionLoadingView = ({
 
 export const App = (): ReactNode => {
   const pr = useUi((state) => state.pr);
-  const selectorOpen = useUi((state) => state.selectorOpen);
+  const selectorOpen = useUi((state) => state.activeModal === "selector");
   const conversationOpen = useUi((state) => state.conversationOpen);
   const settled = usePrRoute();
   const session = useSession();
@@ -887,119 +898,110 @@ export const App = (): ReactNode => {
   useHashSync(settled);
   useKeyboard(pr !== null && session.data !== undefined);
   useConversationFocus(conversationRef);
-  if (pr === null) {
-    // The landing is the dashboard now; the finder is never embedded in it —
-    // ⌘K, the tab strip's "+", and the dashboard toolbar's own search button
-    // all just set `selectorOpen`, mounting the exact same dialog a PR view
-    // does. `Help`/`SettingsModal` are mounted here too (a live-review fix,
-    // F1): both are app-wide, not PR-content, and the cogwheel/`⌘,`/`?` all
-    // need something to render into on a page with no PR open.
-    return settled ? (
+  // Unsettled with no PR is the one true "nothing to show yet" state (the
+  // boot query racing a restored tab, see `usePrRoute`'s own doc) — every
+  // OTHER combination renders one of the four branches below, always
+  // wrapped in the SAME shared chrome (`PrTabs`, `Toast`, `BusyAnnouncer`,
+  // `Help`, `SettingsModal`, the finder dialog) so none of the four can
+  // forget one — the loading-indicator review's own F-finding, folded in
+  // here too: a `<BusyAnnouncer/>` hand-copied into a branch instead of
+  // shared once is a second screen-reader announcer, same shape as the
+  // Settings/Help bug below. A structural fix (F2, second review pass):
+  // `⌘,`/`?` set global store state with nothing mounted to show it in the
+  // two session-error/session-building branches below, exactly the F1 bug
+  // repeated per branch — Settings then popped open minutes later once the
+  // session resolved.
+  if (pr === null && !settled) return null;
+
+  // The landing is the dashboard now; the finder is never embedded in it —
+  // ⌘K, the tab strip's "+", and the dashboard toolbar's own search button
+  // all just set `selectorOpen` (via `openExclusiveModal`/`toggleExclusiveModal`,
+  // see store.ts), mounting the exact same dialog a PR view does.
+  const mainContent: ReactNode =
+    pr === null ? (
+      <Landing />
+    ) : session.data === undefined && session.isError ? (
+      // A tab whose session could not be built stays open and offers a retry. For a
+      // TRANSIENT failure this is the whole answer — the tab must not be closed (see
+      // `useSessionErrorEscape`), and reconnecting plus one click recovers it. For a
+      // permanent one the escape hatch closes the tab a tick later, so this shows
+      // for a frame; it is also the fallback if that hatch has already fired for
+      // this ref, which beats a spinner that never resolves.
+      <main className="pr-loading" role="alert">
+        <p>
+          Could not open {pr.owner}/{pr.repo}#{pr.number}
+        </p>
+        <p className="pr-loading-hint">
+          {isTransientError(session.error)
+            ? "GitHub is unreachable. Your open tabs are safe — retry once you are back online."
+            : (session.error?.message ?? "unknown error")}
+        </p>
+        <button type="button" className="btn" onClick={() => void session.refetch()}>
+          Try again
+        </button>
+      </main>
+    ) : session.data === undefined ? (
+      // A tab whose session is still building (a cold auto-clone can take tens of
+      // seconds) shows a lightweight loading view instead of empty PR chrome —
+      // the tab strip stays fully interactive, so other tabs (and ⌘K) keep
+      // working while the build runs.
+      <SessionLoadingView pr={pr} />
+    ) : (
       <>
-        <PrTabs />
-        <Landing />
-        <Toast />
-        <BusyAnnouncer />
-        <Help />
-        <SettingsModal />
-        {selectorOpen && <PrSelector variant="dialog" />}
-      </>
-    ) : null;
-  }
-  // A tab whose session could not be built stays open and offers a retry. For a
-  // TRANSIENT failure this is the whole answer — the tab must not be closed (see
-  // `useSessionErrorEscape`), and reconnecting plus one click recovers it. For a
-  // permanent one the escape hatch closes the tab a tick later, so this shows
-  // for a frame; it is also the fallback if that hatch has already fired for
-  // this ref, which beats a spinner that never resolves.
-  if (session.data === undefined && session.isError) {
-    return (
-      <>
-        <PrTabs />
-        <main className="pr-loading" role="alert">
-          <p>
-            Could not open {pr.owner}/{pr.repo}#{pr.number}
-          </p>
-          <p className="pr-loading-hint">
-            {isTransientError(session.error)
-              ? "GitHub is unreachable. Your open tabs are safe — retry once you are back online."
-              : (session.error?.message ?? "unknown error")}
-          </p>
-          <button type="button" className="btn" onClick={() => void session.refetch()}>
-            Try again
-          </button>
+        <Header />
+        <main className="layout">
+          <aside className="sidebar" ref={sidebarRef} style={sidebarStyle}>
+            <CommitRail />
+            <div
+              className="rail-resize-handle"
+              aria-label="Resize the commit list"
+              title="Drag to resize (double-click to reset)"
+              {...railHandle.handleProps}
+            />
+            <FilePane />
+          </aside>
+          <div
+            className="sidebar-resize-handle"
+            aria-label="Resize the sidebar"
+            title="Drag to resize (double-click to reset)"
+            {...widthHandle.handleProps}
+          />
+          <section className="content">
+            <ContentHead />
+            {/* Keyed per PR: each tab gets its own Dockview instance, restored
+                from its serialized layout when the tab is (re)activated. */}
+            <PrDock key={prTabKey(pr)} prKey={prTabKey(pr)} />
+          </section>
+          {/* The Conversation is PR-level, so it sits OUTSIDE `.content`: the
+              dock stays a diff-only surface, and toggling this column never
+              touches a panel's file. */}
+          {conversationOpen && (
+            <>
+              <div
+                className="conversation-resize-handle"
+                aria-label="Resize the conversation"
+                title="Drag to resize (double-click to reset)"
+                {...conversationHandle.handleProps}
+              />
+              <ConversationPane width={conversationHandle.value} paneRef={conversationRef} />
+            </>
+          )}
         </main>
-        <Toast />
-        <BusyAnnouncer />
-        {selectorOpen && <PrSelector variant="dialog" />}
+        <ReviewBar />
+        <LabelsPanel />
+        <SearchPanel />
+        <InboxPanel />
+        <BlamePanel />
       </>
     );
-  }
-  // A tab whose session is still building (a cold auto-clone can take tens of
-  // seconds) shows a lightweight loading view instead of empty PR chrome —
-  // the tab strip stays fully interactive, so other tabs (and ⌘K) keep
-  // working while the build runs.
-  if (session.data === undefined) {
-    return (
-      <>
-        <PrTabs />
-        <SessionLoadingView pr={pr} />
-        <Toast />
-        <BusyAnnouncer />
-        {selectorOpen && <PrSelector variant="dialog" />}
-      </>
-    );
-  }
+
   return (
     <>
       <PrTabs />
-      <Header />
-      <main className="layout">
-        <aside className="sidebar" ref={sidebarRef} style={sidebarStyle}>
-          <CommitRail />
-          <div
-            className="rail-resize-handle"
-            aria-label="Resize the commit list"
-            title="Drag to resize (double-click to reset)"
-            {...railHandle.handleProps}
-          />
-          <FilePane />
-        </aside>
-        <div
-          className="sidebar-resize-handle"
-          aria-label="Resize the sidebar"
-          title="Drag to resize (double-click to reset)"
-          {...widthHandle.handleProps}
-        />
-        <section className="content">
-          <ContentHead />
-          {/* Keyed per PR: each tab gets its own Dockview instance, restored
-              from its serialized layout when the tab is (re)activated. */}
-          <PrDock key={prTabKey(pr)} prKey={prTabKey(pr)} />
-        </section>
-        {/* The Conversation is PR-level, so it sits OUTSIDE `.content`: the
-            dock stays a diff-only surface, and toggling this column never
-            touches a panel's file. */}
-        {conversationOpen && (
-          <>
-            <div
-              className="conversation-resize-handle"
-              aria-label="Resize the conversation"
-              title="Drag to resize (double-click to reset)"
-              {...conversationHandle.handleProps}
-            />
-            <ConversationPane width={conversationHandle.value} paneRef={conversationRef} />
-          </>
-        )}
-      </main>
-      <ReviewBar />
+      {mainContent}
       <Toast />
       <BusyAnnouncer />
       <Help />
-      <LabelsPanel />
-      <SearchPanel />
-      <InboxPanel />
-      <BlamePanel />
       <SettingsModal />
       {selectorOpen && <PrSelector variant="dialog" />}
     </>

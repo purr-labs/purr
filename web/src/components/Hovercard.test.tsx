@@ -158,6 +158,53 @@ describe("UserHoverTrigger", () => {
     });
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
+
+  // The mislabeling bug one layer over the @-mention popup's own fix: a
+  // bot's byline (a comment/review author, or a bot-authored PR) must never
+  // fall into `useUserProfile`'s `user(login:)` route — that GraphQL query
+  // can only ever resolve a `User`, and `claude`/`dependabot`/`codecov`/
+  // `copilot-pull-request-reviewer` are ALL real, distinct human/org
+  // accounts today (verified live) that route would happily return instead.
+  it('kind="bot" renders a GitHub App card and NEVER fetches /api/user/', () => {
+    const client = clientWith([]); // no pre-seeded profile — a fetch would be visible
+    const fetchStub = vi.fn(() => new Promise<Response>(() => {})); // never resolves
+    vi.stubGlobal("fetch", fetchStub);
+    render(
+      <QueryClientProvider client={client}>
+        <UserHoverTrigger login="dependabot" kind="bot" url="https://github.com/apps/dependabot">
+          dependabot
+        </UserHoverTrigger>
+      </QueryClientProvider>,
+    );
+    fireEvent.focus(screen.getByText("dependabot"));
+    const card = screen.getByRole("tooltip");
+    expect(card.textContent).toContain("GitHub App");
+    expect(card.textContent).toContain("@dependabot");
+    const link = card.querySelector<HTMLAnchorElement>("a.hovercard-login");
+    expect(link?.getAttribute("href")).toBe("https://github.com/apps/dependabot");
+    // Never even attempted — not "attempted and ignored".
+    expect(fetchStub).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+
+  it('kind="bot" with no url of its own falls back to https://github.com/apps/<login>', () => {
+    renderWithClient(
+      <UserHoverTrigger login="codecov" kind="bot">
+        codecov
+      </UserHoverTrigger>,
+    );
+    fireEvent.focus(screen.getByText("codecov"));
+    const link = screen.getByRole("tooltip").querySelector<HTMLAnchorElement>("a.hovercard-login");
+    expect(link?.getAttribute("href")).toBe("https://github.com/apps/codecov");
+  });
+
+  it("a plain (non-bot) trigger is unchanged — still fetches the profile as before", () => {
+    renderWithClient(<UserHoverTrigger login="octocat">octocat</UserHoverTrigger>);
+    fireEvent.focus(screen.getByText("octocat"));
+    const card = screen.getByRole("tooltip");
+    expect(card.textContent).toContain("The Octocat");
+    expect(card.querySelector(".hovercard-app-label")).toBeNull();
+  });
 });
 
 const MENTION_HTML = 'hi <a class="mention-link" href="https://github.com/octocat">@octocat</a>!';
@@ -172,9 +219,9 @@ const MENTION_HTML = 'hi <a class="mention-link" href="https://github.com/octoca
  * changes, which would destroy the mention anchor the moment this
  * component re-renders for its own hover state.
  */
-const MentionHarness = (): ReactNode => {
+const MentionHarness = ({ mentionHtml = MENTION_HTML }: { mentionHtml?: string }): ReactNode => {
   const { containerRef, hovercard } = useMentionHovercards();
-  const html = useMemo(() => ({ __html: MENTION_HTML }), []);
+  const html = useMemo(() => ({ __html: mentionHtml }), [mentionHtml]);
   return (
     <div>
       <div ref={containerRef} dangerouslySetInnerHTML={html} />
@@ -182,6 +229,10 @@ const MentionHarness = (): ReactNode => {
     </div>
   );
 };
+
+/** Exactly what `linkifyMentions` (markdown.ts) emits for a bot mention — see `Hovercard.tsx`'s `subjectOf`. */
+const BOT_MENTION_HTML =
+  'cc <a class="mention-link" href="https://github.com/apps/dependabot">@dependabot</a>';
 
 describe("useMentionHovercards", () => {
   it("opens a hovercard for a mention link on hover, after the intent delay", async () => {
@@ -229,6 +280,40 @@ describe("useMentionHovercards", () => {
       vi.advanceTimersByTime(200);
     });
     expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  // The SAME mislabeling bug, one more layer over: an @-mention of a bot
+  // inside rendered markdown must render the bot card too, from the
+  // anchor's OWN (already-correct) `href` — never a separate `/api/user/`
+  // lookup by login, which could hand back `dependabot`'s real-but-
+  // unrelated human/org lookalike instead (verified live).
+  it("a mention anchor linking to github.com/apps/<slug> opens a GitHub App card, never /api/user/", () => {
+    const client = clientWith([]);
+    const fetchStub = vi.fn(() => new Promise<Response>(() => {}));
+    vi.stubGlobal("fetch", fetchStub);
+    render(
+      <QueryClientProvider client={client}>
+        <MentionHarness mentionHtml={BOT_MENTION_HTML} />
+      </QueryClientProvider>,
+    );
+    fireEvent.mouseOver(screen.getByText("@dependabot"));
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    const card = screen.getByRole("tooltip");
+    expect(card.textContent).toContain("GitHub App");
+    const link = card.querySelector<HTMLAnchorElement>("a.hovercard-login");
+    expect(link?.getAttribute("href")).toBe("https://github.com/apps/dependabot");
+    expect(fetchStub).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+
+  it("a plain (non-bot) mention is unchanged — still fetches the profile as before", () => {
+    renderWithClient(<MentionHarness />);
+    fireEvent.focusIn(screen.getByText("@octocat"));
+    const card = screen.getByRole("tooltip");
+    expect(card.textContent).toContain("The Octocat");
+    expect(card.querySelector(".hovercard-app-label")).toBeNull();
   });
 });
 

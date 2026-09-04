@@ -4529,6 +4529,16 @@ tr.label-flash td {
   overflow-x: auto;
 }
 
+/* `role="tablist"` (PrTabs.tsx) wraps only the `role="tab"` children — the
+   "+"/"Browse" buttons are siblings, outside it. `display: contents` drops
+   this wrapper's own box entirely, so the tabs stay direct flex children
+   of `.pr-tabs` (its `gap`/`align-items` apply to them exactly as before
+   the split); every modern browser keeps the ARIA role on a `display:
+   contents` element, so this costs nothing semantically either. */
+.pr-tabs-list {
+  display: contents;
+}
+
 .pr-tab {
   display: flex;
   align-items: center;
@@ -4890,6 +4900,17 @@ tr.label-flash td {
   color: var(--text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* A confirmed Bot's hovercard (see Hovercard.tsx's BotHovercardBody) — no
+   name/bio/company/location to show (there's no `useUserProfile` fetch for
+   one at all), so this stands in for `.hovercard-name`. */
+.hovercard-app-label {
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.02em;
 }
 
 .hovercard-bio {

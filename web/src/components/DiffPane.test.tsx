@@ -24,6 +24,7 @@ import {
   emptyReview,
   fixtureRef,
   makeComment,
+  makeConversationComment,
   makeFileThread,
   makeLabel,
   makeLabels,
@@ -31,10 +32,11 @@ import {
   makeFile,
   makeSession,
   makeThread,
+  renderWithData,
   resetUi,
 } from "../test/fixtures.tsx";
 import { openFileComposer, openLabelForm, useUi } from "../store.ts";
-import { DiffPane, openComposer } from "./DiffPane.tsx";
+import { CommentBody, DiffPane, openComposer } from "./DiffPane.tsx";
 
 /** `queries.ts`'s `prKey` isn't exported; the diff query key mirrors it directly. */
 const prKey = "octo/purr#7";
@@ -2653,5 +2655,48 @@ describe("DiffPane composer drafts survive a scope switch", () => {
     ]);
     act(() => openComposer("RIGHT", 7));
     expect(composerTextarea().value).toBe("about line seven");
+  });
+});
+
+describe("CommentBody mention resolution", () => {
+  // Regression coverage for the `resolveMentionUrl` argument
+  // `RenderedMarkdown` threads into `markdown()` (see that file's own doc):
+  // `claude` is a REAL, distinct human account today, IN ADDITION to being a
+  // well-known bot login (verified live) — with this PR's own confirmed
+  // data (a `claude` thread comment authored by a real `User`, not a `Bot`)
+  // wired through, her mention must link to her own profile, not the bot's
+  // `apps/claude` page. Removing the argument from `DiffPane.tsx`'s
+  // `RenderedMarkdown` would fall back to the well-known static list alone
+  // and wrongly produce `apps/claude` here.
+  it("resolves a mention using THIS PR's own participant data, not just the well-known-bots list", () => {
+    resetUi();
+    renderWithData(<CommentBody text="cc @claude" />, {
+      review: makeReview({
+        threads: [
+          makeThread({ comments: [makeComment({ author: "claude", authorIsBot: false })] }),
+        ],
+      }),
+    });
+    const mentionLink = document.querySelector("a.mention-link");
+    expect(mentionLink?.textContent).toBe("@claude");
+    expect(mentionLink?.getAttribute("href")).toBe("https://github.com/claude");
+  });
+
+  it("links a bot participant discovered on THIS pr to its own real GraphQL url, not the plain profile default", () => {
+    resetUi();
+    renderWithData(<CommentBody text="cc @custom-ci-bot" />, {
+      review: makeReview({
+        conversation: [
+          makeConversationComment({
+            author: "custom-ci-bot",
+            authorIsBot: true,
+            authorUrl: "https://github.com/apps/custom-ci-bot",
+          }),
+        ],
+      }),
+    });
+    const mentionLink = document.querySelector("a.mention-link");
+    expect(mentionLink?.textContent).toBe("@custom-ci-bot");
+    expect(mentionLink?.getAttribute("href")).toBe("https://github.com/apps/custom-ci-bot");
   });
 });

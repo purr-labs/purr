@@ -63,6 +63,7 @@ import { api } from "../api.ts";
 import { HeaderSettingsSlot } from "./HeaderSettingsSlot.tsx";
 import { SearchIcon, SyncIcon } from "./icons.tsx";
 import { OfflineIndicator } from "./OfflineIndicator.tsx";
+import { ScopeMenu } from "./ScopeMenu.tsx";
 import { ButtonProgress, LoadingLine, SkeletonRows } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { deriveCourtForRow, effectiveReviewDecision } from "../lib/browseCourt.ts";
@@ -71,10 +72,9 @@ import { isSortDirection, type SortDirection } from "../lib/files.ts";
 import {
   initialScope,
   loadRememberedScope,
-  menuRepos,
   rememberScope,
-  repoScopeOf,
   scopeLabel,
+  scopeMenuChoices,
   scopeParam,
   widen,
 } from "../lib/finderScope.ts";
@@ -104,7 +104,7 @@ import {
   useRecentPrs,
   type BrowseParams,
 } from "../queries.ts";
-import { toast, useUi } from "../store.ts";
+import { openExclusiveModal, toast, useUi } from "../store.ts";
 
 /** Statuses the design's degraded-mode banner covers (§3.7 / §2.7's vocabulary). */
 const DEGRADED: ReadonlySet<string> = new Set(["rate-limited", "budget", "offline", "error"]);
@@ -469,6 +469,11 @@ export const PrBrowser = (): ReactNode => {
   const [lastGoodRows, setLastGoodRows] = useState<BrowsePrRow[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  // Whichever of the two scope-menu triggers is currently rendered — the
+  // chip's own name button, or its global-scope "Search in owner/repo…"
+  // stand-in — never both at once, so one ref covers either: `ScopeMenu`'s
+  // `onClose` refocuses it, matching `PrSelector.tsx`'s own chip.
+  const scopeTriggerRef = useRef<HTMLButtonElement>(null);
   const pendingG = useRef(false);
 
   // F6: the keyboard layer (`onKeyDown` below) lives on this DIV, but a
@@ -756,7 +761,16 @@ export const PrBrowser = (): ReactNode => {
     }
   };
 
-  const repos = menuRepos(tabs, recents.data?.prs ?? []);
+  // Shared with `PrSelector.tsx`'s own chip menu via `lib/finderScope.ts`'s
+  // `scopeMenuChoices` — the two menus' CONTENTS can't drift the way they
+  // had before this extraction (this menu had no owner-level entry at all).
+  const menuChoices = useMemo(
+    () => scopeMenuChoices(scope, tabs, recents.data?.prs ?? [], chooseScope),
+    // `chooseScope` is stable enough for this: it closes over setState
+    // setters only (mirrors `PrSelector.tsx`'s identical memo).
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+    [tabs, recents.data, scope],
+  );
 
   // F11: off by one in both branches — the real `<thead>` row (below) has
   // Court, #, Title, Author, role, Rev, CI, 💬, Created, Updated, Actions
@@ -837,6 +851,7 @@ export const PrBrowser = (): ReactNode => {
             <span className="pr-scope-chip">
               <button
                 type="button"
+                ref={scopeTriggerRef}
                 className="pr-scope-chip-name"
                 aria-label={`Scope: ${scopeLabelText}. Change scope`}
                 aria-expanded={menuOpen}
@@ -859,11 +874,12 @@ export const PrBrowser = (): ReactNode => {
             // link only ever widens, and the modal's Tab-narrows-a-row
             // shortcut (Help.tsx) is real but undiscoverable without opening
             // it first. Same menu the chip's own name button opens, once
-            // there IS a scope (`menuRepos`'s tabs/recents list, plus
-            // "Everywhere" — see the `<ul className="pr-scope-menu">` below,
-            // unconditional on `menuOpen` regardless of which button raised it).
+            // there IS a scope (`scopeMenuChoices`'s tabs/recents list, plus
+            // "Everywhere" — see `<ScopeMenu>` below, unconditional on
+            // `menuOpen` regardless of which button raised it).
             <button
               type="button"
+              ref={scopeTriggerRef}
               className="pr-scope-chip pr-scope-chip-search"
               aria-label="Search in a repo or owner"
               aria-expanded={menuOpen}
@@ -896,7 +912,11 @@ export const PrBrowser = (): ReactNode => {
               type="button"
               className="btn btn-icon-btn"
               aria-label="Open a pull request"
-              onClick={() => useUi.setState({ selectorOpen: true })}
+              // `openExclusiveModal`, not a bare `selectorOpen: true`: closes
+              // Settings or Help first if either was open (F1, second
+              // review pass) — otherwise this button could stack the
+              // finder's dialog on top of one of them.
+              onClick={() => openExclusiveModal("selector")}
             >
               <SearchIcon />
             </button>
@@ -926,26 +946,16 @@ export const PrBrowser = (): ReactNode => {
         </div>
       </div>
       {menuOpen && (
-        <ul className="pr-scope-menu" aria-label="Choose a scope">
-          {repos.map((name) => (
-            <li key={name}>
-              <button
-                type="button"
-                onClick={() => {
-                  const next = repoScopeOf(name);
-                  if (next) chooseScope(next);
-                }}
-              >
-                {name}
-              </button>
-            </li>
-          ))}
-          <li>
-            <button type="button" onClick={() => chooseScope({ kind: "global" })}>
-              Everywhere
-            </button>
-          </li>
-        </ul>
+        <ScopeMenu
+          choices={menuChoices}
+          onClose={() => {
+            // Dismissing returns focus where it came from — the chip's own
+            // name button, or its global-scope stand-in — rather than
+            // leaving it on a button that no longer exists.
+            setMenuOpen(false);
+            scopeTriggerRef.current?.focus();
+          }}
+        />
       )}
 
       {/* The dashboard's OWN local text filter — a plain fuzzy filter over

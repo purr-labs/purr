@@ -8,25 +8,33 @@
 //
 // A real dialog, not a bare panel like Help.tsx: `role="dialog"` +
 // `aria-modal` + `aria-labelledby`, a Tab/Shift+Tab focus trap, focus moves
-// in on open and back to the trigger on close, and Escape is wired through
-// the shared `dismissStack` (lib/dismissStack.ts) rather than the global
+// in on open (its first focusable control) and Escape is wired through the
+// shared `dismissStack` (lib/dismissStack.ts) rather than the global
 // App.tsx Escape handler — that handler's Escape branch already resets a
-// pile of OTHER open-panel flags in one `setState`, and adding a
-// `settingsOpen: false` there would fire on the SAME Escape the dismiss
-// stack just consumed (it calls `stopPropagation` in the capture phase
+// pile of OTHER open-panel flags in one `setState`, and `closeActiveModal`
+// firing there TOO would double-close on the SAME Escape the dismiss stack
+// just consumed (it calls `stopPropagation` in the capture phase
 // specifically so the two never double-react — see that file's doc).
+//
+// Focus-restore-on-close is NOT this component's job (F1, third review
+// pass): `closeActiveModal` (store.ts) captured the opener when this modal
+// (or a chain it swapped in from) first opened, and restores it — a
+// per-component `document.activeElement` capture inside THIS modal's own
+// mount effect used to race the modal it swapped in FROM, which by the
+// time this effect ran had already had its focused element removed from
+// the document.
 import { useEffect, useId, useRef, type ReactNode } from "react";
 
 import { pushDismissible } from "../lib/dismissStack.ts";
 import type { ColorVisionPref } from "../lib/colorVision.ts";
 import { setColorVisionPref, useColorVision } from "../colorVision.ts";
-import { useUi } from "../store.ts";
+import { closeActiveModal, useUi } from "../store.ts";
 import { SettingsStorage } from "./SettingsStorage.tsx";
 import { ThemePicker } from "./ThemePicker.tsx";
 import { ThemeToggle } from "./ThemeToggle.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
-const close = (): void => useUi.setState({ settingsOpen: false });
+const close = (): void => closeActiveModal();
 
 const COLOR_VISION_OPTIONS: Array<{ pref: ColorVisionPref; label: string; title: string }> = [
   { pref: "default", label: "Default", title: "Standard red/green diff colors" },
@@ -47,7 +55,7 @@ const focusableIn = (root: HTMLElement): HTMLElement[] =>
   );
 
 export const SettingsModal = (): ReactNode => {
-  const open = useUi((state) => state.settingsOpen);
+  const open = useUi((state) => state.activeModal === "settings");
   const colorVisionPref = useColorVision((state) => state.pref);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const titleId = useId();
@@ -56,10 +64,9 @@ export const SettingsModal = (): ReactNode => {
     if (!open) return undefined;
     const dialog = dialogRef.current;
     // Focus moves INTO the dialog on open (its first focusable control, the
-    // close button) and back to whatever had focus before (the cogwheel)
-    // once it closes — the same "trap while open, restore after" contract
-    // every modal dialog is expected to honor.
-    const previouslyFocused = document.activeElement;
+    // close button) — the "trap while open" half of the modal contract.
+    // Restoring focus on close is `closeActiveModal`'s job now, not this
+    // effect's cleanup (see the file's own doc).
     focusableIn(dialog ?? document.body)[0]?.focus();
 
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -81,7 +88,6 @@ export const SettingsModal = (): ReactNode => {
     return () => {
       document.removeEventListener("keydown", onKeyDown);
       unregister();
-      if (previouslyFocused instanceof HTMLElement) previouslyFocused.focus();
     };
   }, [open]);
 

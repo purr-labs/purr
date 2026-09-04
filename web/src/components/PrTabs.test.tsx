@@ -566,9 +566,15 @@ describe("PrTabs — review fixes", () => {
     expect(tabB.getAttribute("tabindex")).toBe("-1");
   });
 
-  it("the strip exposes role=tablist for its role=tab children", () => {
+  it("the strip exposes role=tablist for its role=tab children only — not the +/Browse buttons", () => {
     renderTabs([prA, prB], { "octo/purr#7": emptyPayload(), "octo/widgets#3": emptyPayload() });
-    expect(screen.getByRole("tablist", { name: "Open pull requests" })).toBeTruthy();
+    const tablist = screen.getByRole("tablist", { name: "Open pull requests" });
+    expect(tablist).toBeTruthy();
+    expect(tablist.querySelectorAll('[role="tab"]')).toHaveLength(2);
+    // A tablist with non-tab children is invalid ARIA — an assistive-tech
+    // "tab 2 of 5" announcement would count the "+" and "Browse" buttons.
+    expect(tablist.contains(screen.getByRole("button", { name: "Open another PR" }))).toBe(false);
+    expect(tablist.contains(screen.getByRole("button", { name: "Browse" }))).toBe(false);
   });
 
   it("warm window recovers after a tab is CLOSED while its card is open, not just moused away", () => {
@@ -624,5 +630,78 @@ describe("PrTabs — review fixes", () => {
     });
     const tabB = screen.getByText("widgets#3").closest<HTMLElement>('[role="tab"]')!;
     expect(document.activeElement).toBe(tabB);
+  });
+
+  it("a real POINTER click on × does not pop the neighbour's card open", () => {
+    renderTabs([prA, prB], { "octo/purr#7": emptyPayload(), "octo/widgets#3": emptyPayload() });
+    const closeButtonA = screen.getByRole("button", { name: "Close octo/purr#7" });
+    // A real mouse-generated click reports `detail >= 1` (jsdom, like every
+    // real browser, defaults a programmatic/synthetic click's `detail` to
+    // 0 — see the keyboard-close test below, which relies on exactly that
+    // default). Without the `event.detail === 0` guard, THIS click still
+    // refocused the neighbour (B) — opening its card via the focus path
+    // (immediate, no delay) and leaving it parked open until the pointer
+    // happened to cross that tab.
+    act(() => {
+      fireEvent.click(closeButtonA, { detail: 1 });
+    });
+    expect(useUi.getState().tabs).toEqual([prB]);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(document.activeElement).not.toBe(
+      screen.getByText("widgets#3").closest<HTMLElement>('[role="tab"]'),
+    );
+  });
+
+  it("a keyboard Enter on × still focuses the neighbour", () => {
+    renderTabs([prA, prB], { "octo/purr#7": emptyPayload(), "octo/widgets#3": emptyPayload() });
+    const closeButtonA = screen.getByRole("button", { name: "Close octo/purr#7" });
+    act(() => {
+      fireEvent.keyDown(closeButtonA, { key: "Enter" });
+      // The browser's own default action for Enter on a focused button —
+      // jsdom does not chain keydown → click itself, and reports `detail:
+      // 0` for it, same as any programmatic click (confirmed empirically:
+      // jsdom's default for BOTH `.click()` and `new MouseEvent("click")`
+      // is `detail: 0`, matching real browsers' own convention for a
+      // non-mouse-generated click).
+      fireEvent.click(closeButtonA, { detail: 0 });
+    });
+    const tabB = screen.getByText("widgets#3").closest<HTMLElement>('[role="tab"]')!;
+    expect(document.activeElement).toBe(tabB);
+  });
+
+  it("a truncated branch name exposes its full text to AT, with no native title stacking a second tooltip", () => {
+    vi.useFakeTimers();
+    renderTabs(
+      [prA, prB],
+      { "octo/purr#7": emptyPayload(), "octo/widgets#3": emptyPayload() },
+      null,
+      (client) => {
+        client.setQueryData(
+          sessionKey(prB),
+          makeSession({
+            pr: {
+              ...makeSession().pr,
+              headRefName: "feat/a-very-long-branch-name-indeed-and-then-some",
+              baseRefName: "main",
+            },
+          }),
+        );
+      },
+    );
+    const tab = screen.getByText("widgets#3").closest<HTMLElement>('[role="tab"]')!;
+    act(() => {
+      fireEvent.mouseEnter(tab);
+    });
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    const tooltip = screen.getByRole("tooltip");
+    // No native `title` anywhere in the card — that's the browser's OWN
+    // tooltip, which used to stack on top of this one the moment the
+    // pointer rested over the branch span.
+    expect(tooltip.querySelector("[title]")).toBeNull();
+    const hidden = tooltip.querySelector(".visually-hidden");
+    expect(hidden?.textContent).toContain("feat/a-very-long-branch-name-indeed-and-then-some");
+    expect(hidden?.textContent).toContain("main");
   });
 });

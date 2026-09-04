@@ -215,7 +215,12 @@ export const Header = (): ReactNode => {
           {pr && (
             <>
               {pr.author ? (
-                <UserHoverTrigger login={pr.author} className="pr-author">
+                <UserHoverTrigger
+                  login={pr.author}
+                  kind={pr.authorIsBot ? "bot" : undefined}
+                  url={pr.authorUrl}
+                  className="pr-author"
+                >
                   {pr.author}
                 </UserHoverTrigger>
               ) : (

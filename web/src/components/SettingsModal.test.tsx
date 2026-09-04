@@ -15,7 +15,7 @@ import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { setColorVisionPref, useColorVision } from "../colorVision.ts";
 import { setThemePref } from "../theme.ts";
 import { queryClient } from "../queryClient.ts";
-import { useUi } from "../store.ts";
+import { closeActiveModal, openExclusiveModal, useUi } from "../store.ts";
 import { SettingsModal } from "./SettingsModal.tsx";
 
 /** Same shape DiffPane.test.tsx's own `FakeFetch` uses, so `vi.fn<FakeFetch>()` keeps every call typed without `as`. */
@@ -82,7 +82,7 @@ describe("SettingsModal", () => {
     resetDismissStackForTests();
     setThemePref("system");
     setColorVisionPref("default");
-    useUi.setState({ settingsOpen: false });
+    useUi.setState({ activeModal: null });
     queryClient.clear();
     fetchSpy = vi.fn<FakeFetch>((url) =>
       Promise.resolve(jsonResponse(url.endsWith("/api/storage") ? FIXTURE_PAYLOAD : {})),
@@ -101,7 +101,7 @@ describe("SettingsModal", () => {
   });
 
   it("is a labelled, modal dialog when open", () => {
-    useUi.setState({ settingsOpen: true });
+    useUi.setState({ activeModal: "settings" });
     render(<SettingsModal />);
     // `getByRole` with a `name` matches on the accessible name computed from
     // `aria-labelledby` — this fails to find anything if the dialog isn't
@@ -111,24 +111,29 @@ describe("SettingsModal", () => {
   });
 
   it("moves focus into the dialog on open and restores it to the trigger on close", () => {
+    // The opener is the STORE's job now (F1, third review pass:
+    // `closeActiveModal`/`openExclusiveModal`, not a per-component
+    // `document.activeElement` capture) — `openExclusiveModal` is what
+    // records `trigger` as `modalOpener`, and `closeActiveModal` is what
+    // restores it; a bare unmount (the OLD mechanism) no longer does.
     const trigger = document.createElement("button");
     trigger.textContent = "open settings";
     document.body.append(trigger);
     trigger.focus();
     expect(document.activeElement).toBe(trigger);
 
-    useUi.setState({ settingsOpen: true });
-    const view = render(<SettingsModal />);
+    openExclusiveModal("settings");
+    render(<SettingsModal />);
     // Focus lands inside the dialog (its first focusable — the close button).
     expect(screen.getByRole("dialog").contains(document.activeElement)).toBe(true);
 
-    view.unmount();
+    closeActiveModal();
     expect(document.activeElement).toBe(trigger);
     trigger.remove();
   });
 
   it("traps Tab within the dialog, covering the Storage section's controls once they've loaded", async () => {
-    useUi.setState({ settingsOpen: true });
+    useUi.setState({ activeModal: "settings" });
     render(<SettingsModal />);
     const dialog = screen.getByRole("dialog");
     // Wait for the Storage section's async payload so the trap's own walk of
@@ -151,29 +156,29 @@ describe("SettingsModal", () => {
   });
 
   it("closes on Escape via the shared dismiss stack", () => {
-    useUi.setState({ settingsOpen: true });
+    useUi.setState({ activeModal: "settings" });
     render(<SettingsModal />);
     expect(screen.getByRole("dialog")).toBeTruthy();
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
-    expect(useUi.getState().settingsOpen).toBe(false);
+    expect(useUi.getState().activeModal).toBeNull();
   });
 
   it("closes on the close button and on clicking the backdrop", () => {
-    useUi.setState({ settingsOpen: true });
+    useUi.setState({ activeModal: "settings" });
     const view = render(<SettingsModal />);
     fireEvent.click(
       within(screen.getByRole("dialog")).getByRole("button", { name: "Close settings" }),
     );
-    expect(useUi.getState().settingsOpen).toBe(false);
+    expect(useUi.getState().activeModal).toBeNull();
 
-    useUi.setState({ settingsOpen: true });
+    useUi.setState({ activeModal: "settings" });
     view.rerender(<SettingsModal />);
     fireEvent.click(document.querySelector(".settings-backdrop")!);
-    expect(useUi.getState().settingsOpen).toBe(false);
+    expect(useUi.getState().activeModal).toBeNull();
   });
 
   it("holds the theme control (reusing ThemeToggle) and the color-vision control", () => {
-    useUi.setState({ settingsOpen: true });
+    useUi.setState({ activeModal: "settings" });
     render(<SettingsModal />);
     fireEvent.click(screen.getByLabelText("Dark"));
     expect(localStorage.getItem("purr.theme")).toBe("dark");
@@ -201,7 +206,7 @@ describe("SettingsModal", () => {
   // group itself (a row child) sizes to its buttons, not the section's
   // full column width. See `styles.test.ts` for the CSS-side pin.
   it("wraps the theme and color-vision groups each in their own flex row", () => {
-    useUi.setState({ settingsOpen: true });
+    useUi.setState({ activeModal: "settings" });
     render(<SettingsModal />);
     const dialog = screen.getByRole("dialog");
     const rows = dialog.querySelectorAll(".settings-toggle-row");
@@ -214,7 +219,7 @@ describe("SettingsModal", () => {
 
   describe("Storage section", () => {
     it("renders the inventory line and the review-state line from the fetched payload", async () => {
-      useUi.setState({ settingsOpen: true });
+      useUi.setState({ activeModal: "settings" });
       render(<SettingsModal />);
       await screen.findByText(/2 repos · 86\.0 MB in \/home\/user\/\.cache\/purr/);
       expect(screen.getByText(/last cleaned/)).toBeTruthy();
@@ -222,7 +227,7 @@ describe("SettingsModal", () => {
     });
 
     it("choosing an idle-days TTL PUTs the whole policy exactly once", async () => {
-      useUi.setState({ settingsOpen: true });
+      useUi.setState({ activeModal: "settings" });
       render(<SettingsModal />);
       await screen.findByRole("group", { name: "Remove unused repos after" });
 
@@ -259,7 +264,7 @@ describe("SettingsModal", () => {
         vi.fn(() => true),
       );
 
-      useUi.setState({ settingsOpen: true });
+      useUi.setState({ activeModal: "settings" });
       render(<SettingsModal />);
       const cleanUpButton = await screen.findByRole("button", { name: "Clean up now" });
       fireEvent.click(cleanUpButton);
@@ -293,7 +298,7 @@ describe("SettingsModal", () => {
         dryRun: false,
         evicted: [{ repo: "cli/cli", bytes: 84 * 1024 * 1024, reason: "idle" }],
         kept: [],
-        failed: [{ repo: "octo/busy", error: "EBUSY: resource busy" }],
+        failed: [{ repo: "octo/busy", error: "EBUSY: resource busy", reason: "apply" }],
         freedBytes: 84 * 1024 * 1024,
       };
       const gcFetchSpy = vi.fn<FakeFetch>((url, init) => {
@@ -311,7 +316,7 @@ describe("SettingsModal", () => {
       const alertSpy = vi.fn();
       vi.stubGlobal("alert", alertSpy);
 
-      useUi.setState({ settingsOpen: true });
+      useUi.setState({ activeModal: "settings" });
       render(<SettingsModal />);
       const cleanUpButton = await screen.findByRole("button", { name: "Clean up now" });
       fireEvent.click(cleanUpButton);
@@ -345,7 +350,7 @@ describe("SettingsModal", () => {
         vi.fn(() => false),
       );
 
-      useUi.setState({ settingsOpen: true });
+      useUi.setState({ activeModal: "settings" });
       render(<SettingsModal />);
       const cleanUpButton = await screen.findByRole("button", { name: "Clean up now" });
       fireEvent.click(cleanUpButton);

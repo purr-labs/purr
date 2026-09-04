@@ -131,16 +131,35 @@ const requireOnline = (): void => {
 };
 
 /**
- * The merge kill switch (§3.9): `PURR_NO_MERGE=1` makes `POST .../merge` answer
- * 403 and the box render read-only, for people and orgs whose policy is "merge
- * only from GitHub". Read per request, not once at startup, so a test (and a
- * user with a wrapper script) can flip it without a restart.
+ * Values of `PURR_NO_MERGE` that mean "no, merging is still allowed". Everything
+ * else — including `true`, `yes`, `on` and any typo — disables it.
  *
- * This is a USER-FACING safeguard, deliberately NOT the test guard: no test
- * relies on it to avoid merging — that is the default-deny fake `gh`'s job
- * (§4.5), which fails loudly on any unregistered mutation body.
+ * The asymmetry is the point. A kill switch that recognised only the literal `"1"`
+ * silently ALLOWED merging for `PURR_NO_MERGE=true`, which is the single most
+ * likely way someone would write it. For a safeguard, "I could not parse your
+ * intent" has to fail closed, not open: the cost of over-triggering is one person
+ * merging on github.com instead, and the cost of under-triggering is exactly the
+ * thing the switch exists to prevent.
  */
-export const mergeDisabled = (): boolean => process.env.PURR_NO_MERGE === "1";
+const MERGE_ENABLED_VALUES: ReadonlySet<string> = new Set(["", "0", "false", "no", "off"]);
+
+/**
+ * The merge kill switch (§3.9): `PURR_NO_MERGE` (or `--no-merge`) makes
+ * `POST .../merge` answer 403 and the box render read-only, for people and orgs
+ * whose policy is "merge only from GitHub". Read per request, not once at startup,
+ * so a test (and a user with a wrapper script) can flip it without a restart —
+ * which is also why `--no-merge` sets the env var rather than threading an option
+ * through `startServer`.
+ *
+ * This is a USER-FACING safeguard, deliberately NOT the test guard: no test relies
+ * on it to avoid merging — that is the default-deny fake `gh`'s job (§4.5), which
+ * fails loudly on any unregistered mutation body.
+ */
+export const mergeDisabled = (): boolean => {
+  const raw = process.env.PURR_NO_MERGE;
+  if (raw === undefined) return false;
+  return !MERGE_ENABLED_VALUES.has(raw.trim().toLowerCase());
+};
 
 /**
  * Thrown by the merge kill switch; mapped to an HTTP 403. Its own class rather
@@ -189,6 +208,20 @@ const rethrowAsMergeRefusal = (error: unknown): never => {
   if (classified.code === "offline") throw error;
   throw new MergeRefused(classified.code, classified.message);
 };
+
+/**
+ * PRs with a merge in flight, keyed by `refKey`. The CLIENT already single-flights
+ * merges (`runExclusive(mergeKey)`), but that guard lives inside one browser tab:
+ * two purr windows, or a tab plus a `curl`, reach this route with nothing between
+ * them. Both would pass the same gate against the same head and both would issue
+ * `mergePullRequest` — GitHub's own `expectedHeadOid` makes the second an error
+ * rather than a second merge, so this is not a correctness hole so much as a wasted
+ * irreversible call and a confusing second answer for the user.
+ *
+ * A `Set`, not a counter like `Poller.mutating`: that one nests deliberately, and
+ * there is no legitimate reason for two merges of one PR to overlap at all.
+ */
+const mergesInFlight = new Set<string>();
 
 /** What a head-branch deletion attempt reports back — never a thrown error. */
 interface BranchDeletion {
@@ -707,6 +740,17 @@ export const asLoginBody = (body: unknown): LoginBody => {
 const GIT_COMMIT_OID = /^[0-9a-f]{40}$/;
 
 /**
+ * Bounds on a commit message, well below `MAX_BODY_BYTES` (20MB, sized for
+ * attachments). 256 is git's own soft convention for a subject taken generously;
+ * 64KB is far more body than any human writes and still nowhere near a payload
+ * that could wedge a `gh` argv or a git object. These exist so the ceiling on this
+ * route is a COMMIT-shaped number rather than an attachment-shaped one — a 19MB
+ * commit body is not a request purr should forward to GitHub to reject.
+ */
+const MAX_COMMIT_HEADLINE = 256;
+const MAX_COMMIT_BODY = 64 * 1024;
+
+/**
  * `POST .../merge`'s body, validated in full BEFORE any connectivity or gate
  * check — the 400-before-503 ordering every other route here follows, for the
  * same reason: a malformed body is wrong whether or not GitHub is reachable.
@@ -735,10 +779,27 @@ export const asMergeBody = (body: unknown): MergeRequestBody => {
   }
   const deleteBranch = requireBoolean(body.deleteBranch, "deleteBranch");
   const commitHeadline = optionalString(body.commitHeadline, "commitHeadline");
-  if (commitHeadline !== undefined && commitHeadline.includes("\n")) {
-    throw new BadRequest("commitHeadline must be a single line");
+  if (commitHeadline !== undefined) {
+    // `\r` as well as `\n`: a lone CR is a line break to git (and to every
+    // terminal that renders the log), so a `\n`-only check let a two-line subject
+    // through as "one line". Both, and `\u2028`/`\u2029` for the same reason.
+    if (/[\n\r\u2028\u2029]/.test(commitHeadline)) {
+      throw new BadRequest("commitHeadline must be a single line");
+    }
+    // A commit with an empty subject is one git itself will not let you write
+    // interactively, and it renders as a blank row forever in every log and blame.
+    // Refused for the two methods that HAVE a subject; `REBASE` sends none at all.
+    if (method !== "REBASE" && commitHeadline.trim() === "") {
+      throw new BadRequest("commitHeadline must not be empty");
+    }
+    if (commitHeadline.length > MAX_COMMIT_HEADLINE) {
+      throw new BadRequest(`commitHeadline must be ${MAX_COMMIT_HEADLINE} characters or fewer`);
+    }
   }
   const commitBody = optionalString(body.commitBody, "commitBody");
+  if (commitBody !== undefined && commitBody.length > MAX_COMMIT_BODY) {
+    throw new BadRequest(`commitBody must be ${MAX_COMMIT_BODY} characters or fewer`);
+  }
   return {
     method,
     expectedHeadOid,
@@ -999,6 +1060,9 @@ const prInfo = (session: Session): PrInfo => ({
   body: session.pr.body,
   url: session.pr.url,
   author: session.pr.author?.login,
+  // Omitted (not set to an explicit `undefined`) when the author isn't a
+  // bot — same "no spurious own key" care as `dedupeMentionable` takes.
+  ...(session.pr.author?.is_bot ? { authorIsBot: true, authorUrl: session.pr.author.url } : {}),
   baseRefName: session.pr.baseRefName,
   headRefName: session.pr.headRefName,
   isDraft: session.pr.isDraft,
@@ -1235,8 +1299,41 @@ const reviewPayload = async (session: Session, reconcile = false): Promise<Revie
  * (src/mentions.ts) for the other half: once this function has decided a
  * login's `kind`, the well-known-bots list is never allowed to override it.
  */
+/**
+ * One `MentionableUser` from a login plus its real GraphQL-derived (never
+ * login-string-guessed) actor type. `kind`/`url` are omitted entirely (not
+ * set to an explicit `undefined`) when not a bot — a spurious own key with
+ * an `undefined` value would trip up a caller's strict-equality check
+ * (tests, or any diff of two payloads) even though it means the same thing
+ * as absent.
+ */
+const mentionableFrom = (
+  login: string,
+  isBot: boolean | undefined,
+  url: string | undefined,
+): MentionableUser => {
+  const user: MentionableUser = { login };
+  if (isBot) {
+    user.kind = "bot";
+    if (url !== undefined) user.url = url;
+  }
+  return user;
+};
+
 export const mentionParticipants = async (session: Session): Promise<MentionableUser[]> => {
-  const author: MentionableUser[] = [{ login: session.pr.author.login }];
+  // `is_bot`/`url` come from `gh pr view --json author` (normalized in
+  // `github.ts#normalizeGhAuthor`) — the same real-actor-type source every
+  // OTHER participant below reads, so a bot-authored PR (e.g. opened by
+  // Dependabot) is badged/linked exactly like a bot commenter/reviewer is.
+  // A deleted/ghost account (`session.pr.author` null — verified live:
+  // `gh pr view --json author` returns `{"author":null}` for one) has no
+  // login to mention at all, so the author list is simply empty for it —
+  // same tolerance `prInfo`'s `author?.login` and `Header.tsx`'s
+  // `pr.author ?? ""` already give a ghost author.
+  const prAuthor = session.pr.author;
+  const author: MentionableUser[] = prAuthor
+    ? [mentionableFrom(prAuthor.login, prAuthor.is_bot, prAuthor.url)]
+    : [];
   try {
     const payload = await reviewPayload(session);
     // Keyed by the EXACT (not lowercased) login GitHub returned, since a
@@ -1250,16 +1347,7 @@ export const mentionParticipants = async (session: Session): Promise<Mentionable
       url: string | undefined,
     ): void => {
       if (!login) return;
-      // `kind`/`url` are omitted entirely (not set to an explicit
-      // `undefined`) when not a bot — a spurious own key with an `undefined`
-      // value would trip up a caller's strict-equality check (tests, or any
-      // diff of two payloads) even though it means the same thing as absent.
-      const user: MentionableUser = { login };
-      if (isBot) {
-        user.kind = "bot";
-        if (url !== undefined) user.url = url;
-      }
-      commenters.set(login, user);
+      commenters.set(login, mentionableFrom(login, isBot, url));
     };
     for (const thread of payload.threads) {
       for (const comment of thread.comments)
@@ -1271,7 +1359,7 @@ export const mentionParticipants = async (session: Session): Promise<Mentionable
     for (const event of payload.timeline) {
       if (event.type === "review") record(event.actor, event.actorIsBot, event.actorUrl);
     }
-    commenters.delete(session.pr.author.login);
+    if (prAuthor) commenters.delete(prAuthor.login);
     return [...author, ...commenters.values()];
   } catch {
     return author;
@@ -2384,34 +2472,47 @@ export const startServer = async ({
       const input = asMergeBody(body);
       if (mergeDisabled()) throw new MergeDisabledError();
       requireOnline();
-      const gate = await readMergeGate(session, ref, input);
-      // `session.pr.id` and the box's own `headRef.id` — the client sends
-      // neither, so a stale component cannot name a different PR or ref (§3.6).
-      const pullRequestId = pullRequestIdOf(gate.wire) ?? session.pr.id;
-      const result = await withOwnMutation(ref, async () => {
-        const merged = await github
-          .mergePullRequest({
-            pullRequestId,
-            mergeMethod: input.method,
-            expectedHeadOid: input.expectedHeadOid,
-            ...(input.commitHeadline !== undefined && { commitHeadline: input.commitHeadline }),
-            ...(input.commitBody !== undefined && { commitBody: input.commitBody }),
-          })
-          .catch(rethrowAsMergeRefusal);
-        // Branch deletion is a SECOND mutation, only after the merge landed, and
-        // its failure is reported rather than thrown: the merge already happened,
-        // so failing the response here would tell the user their merge failed
-        // when it did not (§1.7). The post-merge box offers a retry button.
-        const deletion = await deleteHeadRefAfterMerge(gate, input.deleteBranch);
-        await acknowledgeOwnUpdate(ref);
-        return { merged, deletion };
-      });
-      return {
-        checks: poller.checks(ref),
-        mergeCommitOid: result.merged.mergeCommitOid,
-        branchDeleted: result.deletion.deleted,
-        ...(result.deletion.error !== undefined && { branchDeleteError: result.deletion.error }),
-      };
+      // Claimed BEFORE the gate read and released in `finally`, so the window it
+      // closes is exactly the one two concurrent callers would otherwise both pass
+      // through — see `mergesInFlight` for why the client's own single-flight is not
+      // enough by itself.
+      const inFlightKey = refKey(ref);
+      if (mergesInFlight.has(inFlightKey)) {
+        throw new MergeRefused("in_flight", "a merge of this pull request is already running");
+      }
+      mergesInFlight.add(inFlightKey);
+      try {
+        const gate = await readMergeGate(session, ref, input);
+        // `session.pr.id` and the box's own `headRef.id` — the client sends
+        // neither, so a stale component cannot name a different PR or ref (§3.6).
+        const pullRequestId = pullRequestIdOf(gate.wire) ?? session.pr.id;
+        const result = await withOwnMutation(ref, async () => {
+          const merged = await github
+            .mergePullRequest({
+              pullRequestId,
+              mergeMethod: input.method,
+              expectedHeadOid: input.expectedHeadOid,
+              ...(input.commitHeadline !== undefined && { commitHeadline: input.commitHeadline }),
+              ...(input.commitBody !== undefined && { commitBody: input.commitBody }),
+            })
+            .catch(rethrowAsMergeRefusal);
+          // Branch deletion is a SECOND mutation, only after the merge landed, and
+          // its failure is reported rather than thrown: the merge already happened,
+          // so failing the response here would tell the user their merge failed
+          // when it did not (§1.7). The post-merge box offers a retry button.
+          const deletion = await deleteHeadRefAfterMerge(gate, input.deleteBranch);
+          await acknowledgeOwnUpdate(ref);
+          return { merged, deletion };
+        });
+        return {
+          checks: poller.checks(ref),
+          mergeCommitOid: result.merged.mergeCommitOid,
+          branchDeleted: result.deletion.deleted,
+          ...(result.deletion.error !== undefined && { branchDeleteError: result.deletion.error }),
+        };
+      } finally {
+        mergesInFlight.delete(inFlightKey);
+      }
     },
 
     /**
@@ -2440,8 +2541,26 @@ export const startServer = async ({
       const refId = headRefIdOf(wire);
       if (refId === null) {
         // Already gone — the caller's goal is satisfied, so this is a 200 with
-        // `branchDeleted: true`, not an error to make the user act on.
+        // `branchDeleted: true`, not an error to make the user act on. Checked
+        // BEFORE `offered` below, which is false for an already-deleted head: a
+        // satisfied request must not read as a refusal.
         return { checks: poller.checks(ref), branchDeleted: true };
+      }
+      // The SAME predicate the merge path's own deletion checks
+      // (`deleteHeadRefAfterMerge`). This route used to check only "merged, and a
+      // head ref exists", which let it delete a FORK's head — or the repository's
+      // DEFAULT branch — neither of which the box ever offered. A retry button must
+      // not be able to do something the thing it is retrying could not.
+      if (!box.branchDeletion.offered) {
+        throw new MergeRefused(
+          "forbidden",
+          box.branchDeletion.fork
+            ? "the head branch lives in a fork — delete it from there"
+            : box.branchDeletion.defaultBranch
+              ? "the head branch is this repository's default branch"
+              : "this repository deletes the head branch itself",
+          { status: box.mergeStateStatus, isDraft: box.isDraft, state: box.prState },
+        );
       }
       const deletion = await withOwnMutation(ref, async () => {
         const outcome = await deleteHeadRef(refId);

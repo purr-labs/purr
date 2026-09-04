@@ -216,6 +216,9 @@ export const OFFLINE_MERGE_DISABLED = "Offline — merging is disabled";
 /** §3.9: the `PURR_NO_MERGE` kill switch's own read-only line. */
 export const MERGE_DISABLED_HERE = "Merging from purr is disabled on this machine.";
 
+/** Finding 6: a commit with a blank subject is not one purr will help you write. */
+export const EMPTY_HEADLINE = "A commit title is required";
+
 /** §3.4: the head moved while the box was open. */
 export const HEAD_MOVED_NOTICE = "New commits since this box was opened — review them, then merge";
 

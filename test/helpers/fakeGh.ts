@@ -51,23 +51,38 @@ export interface FakeGh {
 
 export interface FakeGhOptions {
   /**
-   * Refuses (exit 1) any call that no `respondWhen` rule and no queued FIFO
-   * payload answers, and any GraphQL body containing `mutation` that no
-   * `respondWhen` rule matched. A test that only exercises READS should set
-   * this: an accidental write — `gh api <endpoint> -f x=y` is an implicit POST,
-   * and a `mutation` body is one by definition — then fails loudly instead of
-   * silently receiving `{}` and looking like a pass.
+   * Refuses (exit 1), for a test that means to exercise READS only:
    *
-   * A CONTENT-MATCHED rule is the one way to let a mutation through, and it is
-   * deliberately the only one: a test that means to exercise a write names the
-   * mutation it expects (`respondWhen("mergePullRequest", …)`), so the intent is
-   * in the test's own text. The FIFO queue does NOT satisfy this — a queued
-   * payload says nothing about which call consumed it, which is exactly the
-   * accident default-deny exists to catch. This is what makes default-deny the
-   * backbone of the merge layer's "no test may ever merge a real PR" rule
-   * (§4.5 of the merge design): a merge test that forgets its rule cannot
-   * quietly reach the real `gh` — there is no real `gh` on PATH — and cannot
-   * quietly pass against the fake either.
+   *   1. any call no `respondWhen` rule and no queued FIFO payload answers;
+   *   2. any GraphQL body containing `mutation` that no `respondWhen` rule
+   *      matched — the FIFO queue does NOT satisfy this one;
+   *   3. any REST WRITE that no rule matched — `gh api --method POST|PATCH|PUT|
+   *      DELETE`, and the implicit-POST form `gh api <endpoint> -f x=y` (gh
+   *      switches to POST as soon as a field is supplied, with no `--method` to
+   *      grep for).
+   *
+   * Rule 3 used to be missing while this comment claimed the implicit-POST case
+   * was covered — it was named as the motivating example and then only GraphQL
+   * bodies were actually inspected, so a REST write would have been answered from
+   * the FIFO queue like any read. `github.removeReviewRequest` is exactly that
+   * shape, so the gap was reachable, not theoretical.
+   *
+   * Why a content-matched rule is the only way through for 2 and 3: a test that
+   * means to exercise a write NAMES it (`respondWhen("mergePullRequest", …)`), so
+   * the intent is in the test's own text and a reviewer can see it. A queued FIFO
+   * payload says nothing about which call consumed it, which is precisely the
+   * accident default-deny exists to catch.
+   *
+   * This is the backbone of the merge layer's "no test may ever merge a real PR"
+   * rule (§4.5 of the merge design): a merge test that forgets its rule cannot
+   * quietly reach the real `gh` — there is none on the PATH — and cannot quietly
+   * pass against the fake either.
+   *
+   * NOT anchored: `respondWhen` matches a SUBSTRING of the query text, so a rule
+   * could in principle green-light a body it did not mean to name. Every caller in
+   * this repo passes a deliberate fragment (`"user(login:"`, `"reviewThreads(first:50"`),
+   * so anchoring on operation names would be a repo-wide test refactor for a
+   * precision gain that rules 2 and 3 already deliver the safety half of.
    */
   defaultDeny?: boolean;
 }
@@ -151,6 +166,21 @@ if (${JSON.stringify(defaultDeny)}) {
   // queue, and never unanswered. See \`FakeGhOptions.defaultDeny\`.
   if (/mutation/.test(body) && !matched) {
     process.stderr.write("fake gh (default-deny): refused an unregistered mutation body");
+    process.exit(1);
+  }
+  // The REST half of the same rule. \`gh api\` switches to POST the moment a field
+  // is supplied, so there is no \`--method\` to look for in the implicit case —
+  // \`-f\`/\`-F\`/\`--field\`/\`--raw-field\` on a non-graphql endpoint IS the write.
+  const isGraphql = args.includes("graphql");
+  const explicitWrite = args.some((a, i) =>
+    a === "--method" || a === "-X" ? /^(POST|PATCH|PUT|DELETE)$/i.test(args[i + 1] ?? "") : false,
+  );
+  const implicitWrite =
+    !isGraphql && args.some((a) => a === "-f" || a === "-F" || a === "--field" || a === "--raw-field");
+  if (args[0] === "api" && (explicitWrite || implicitWrite) && !matched) {
+    process.stderr.write(
+      "fake gh (default-deny): refused an unregistered REST write: " + args.join(" "),
+    );
     process.exit(1);
   }
   if (next === undefined) {

@@ -6,6 +6,7 @@ import { assigneeKey, useInflight } from "../lib/inflight.ts";
 import {
   TOOLTIP_TRIGGER_ATTR,
   TooltipAncestorsContext,
+  TooltipPortalContext,
   useTooltipNesting,
 } from "../lib/tooltipNesting.ts";
 import { useTooltip } from "../lib/useTooltip.ts";
@@ -13,7 +14,6 @@ import { useUi } from "../store.ts";
 import { Avatar } from "./Avatar.tsx";
 import { PersonPicker } from "./PersonPicker.tsx";
 import { Spinner } from "./Spinner.tsx";
-import { Tooltip } from "./Tooltip.tsx";
 
 /**
  * The single pill's text — `octocat`, `octocat + 2`, or `Assign` when
@@ -35,6 +35,21 @@ export const assigneePillLabel = (assignees: readonly AssigneePayload[]): string
  * honor, so every row is removable, EXCEPT while `locked` (a MERGED/CLOSED
  * PR — GitHub 422s an assignee mutation on one — or an unknown viewer, same
  * policy `ReviewerRow` uses).
+ *
+ * The "×" carries a plain `title`, NOT the `<Tooltip>` primitive (adversarial
+ * review, C4): `<Tooltip>` makes its trigger's own `focus` open a NESTED
+ * tooltip, and `useTooltipNesting` closes every ANCESTOR the instant a
+ * nested one opens ("topmost trigger wins" — see `lib/tooltipNesting.ts`).
+ * A real click on this button focuses it (the browser's own default action
+ * for a button) before `click` ever fires — which opened the nested tip,
+ * which closed THIS popover (an interactive dialog, not a passive hover
+ * aside) out from under its own child, unmounting the "×" before the click
+ * that was supposed to land on it. Nesting is the right call for a
+ * decorative trigger stacked under a hoverable ancestor (a PR tab's own
+ * close button); it is never right for a control INSIDE an interactive
+ * popover the user is actively operating. `aria-label` above already gives
+ * this button its accessible name; `title` adds the same text as a plain
+ * hover hint, with none of the nested-dismissal machinery.
  */
 const AssigneeRow = ({
   assignee,
@@ -52,18 +67,20 @@ const AssigneeRow = ({
         <span className="assignee-row-login-text">{assignee.login}</span>
       </span>
       {!locked && (
-        <Tooltip content="Unassign">
-          <button
-            type="button"
-            className="reviewer-remove-btn"
-            disabled={pending}
-            aria-busy={pending || undefined}
-            aria-label={`Unassign ${assignee.login}`}
-            onClick={() => void removeAssignee(assignee.login)}
-          >
-            {pending ? <Spinner size="sm" /> : "×"}
-          </button>
-        </Tooltip>
+        // `title` matches `aria-label` exactly (adversarial review, cheap):
+        // a sighted mouse user's hover hint and a screen reader's announced
+        // name should never say two different things for the same button.
+        <button
+          type="button"
+          className="reviewer-remove-btn"
+          title={`Unassign ${assignee.login}`}
+          disabled={pending}
+          aria-busy={pending || undefined}
+          aria-label={`Unassign ${assignee.login}`}
+          onClick={() => void removeAssignee(assignee.login)}
+        >
+          {pending ? <Spinner size="sm" /> : "×"}
+        </button>
       )}
     </li>
   );
@@ -108,13 +125,20 @@ export const AssigneeStrip = ({
    * Withholds add/remove; rows stay read-only. */
   locked?: boolean;
 }): ReactNode => {
-  const { open, id, position, triggerRef, tooltipRef, triggerProps, close } = useTooltip({
-    hoverDelayMs: 0,
-  });
+  const { open, id, position, triggerRef, tooltipRef, triggerProps, close, registerPortal } =
+    useTooltip({
+      hoverDelayMs: 0,
+    });
   const descendantAncestors = useTooltipNesting(open, close);
 
   return (
     <TooltipAncestorsContext.Provider value={descendantAncestors}>
+      {/* Stays a <span> — see ReviewStatusPill's identical trigger note
+          (adversarial review, cheap): same span-holds-a-<div> nesting one
+          level up, deliberately left rather than risking `.chip`'s shared
+          inline layout across ~24 call sites for a markup-conformance-only
+          concern (React builds this DOM directly, never through an HTML
+          parser, so nothing breaks at runtime either way). */}
       <span
         ref={triggerRef}
         className="chip assignee-pill"
@@ -131,7 +155,12 @@ export const AssigneeStrip = ({
       >
         {assigneePillLabel(assignees)}
         {open && (
-          <span
+          // A `<div>`, not a `<span>` — see ReviewStatusPill's identical doc
+          // (invalid nesting: `<span>` is phrasing content only, excluding
+          // the `<p>` heading and `<ul>` list this popover renders — a
+          // markup-conformance fix only, not a runtime one, same reasoning
+          // as the trigger's own note above).
+          <div
             id={id}
             ref={tooltipRef}
             role="dialog"
@@ -149,9 +178,13 @@ export const AssigneeStrip = ({
               {assignees.map((assignee) => (
                 <AssigneeRow key={assignee.login} assignee={assignee} locked={locked} />
               ))}
-              {!locked && <AddAssigneeRow assignees={assignees} />}
+              {!locked && (
+                <TooltipPortalContext.Provider value={registerPortal}>
+                  <AddAssigneeRow assignees={assignees} />
+                </TooltipPortalContext.Provider>
+              )}
             </ul>
-          </span>
+          </div>
         )}
       </span>
     </TooltipAncestorsContext.Provider>

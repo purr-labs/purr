@@ -8,7 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { classifyMergeError, needsBoxRefetch } from "../src/mergeErrors.ts";
+import { classifyMergeError } from "../src/mergeErrors.ts";
 import type { MergeErrorCode } from "@purr/api-types";
 
 /** A gh failure as `execFile` reports it: an Error with `stderr` attached. */
@@ -101,28 +101,4 @@ void test("a Buffer stderr is read, not stringified as [object Object]", () => {
 
 void test("matching is case-insensitive — GitHub capitalizes inconsistently", () => {
   assert.equal(classifyMergeError(ghFailure("HEAD BRANCH WAS MODIFIED.")).code, "head_moved");
-});
-
-void test("needsBoxRefetch covers every stale-view code and no others", () => {
-  for (const code of [
-    "head_moved",
-    "base_moved",
-    "not_mergeable",
-    "blocked",
-    "method_not_allowed",
-    "merge_queue",
-  ] as const) {
-    assert.equal(needsBoxRefetch(code), true, code);
-  }
-  // `offline` has the 503 path, `forbidden`/`merge_disabled` will not change on a
-  // refetch, and `rebase_conflict`/`unknown` need the user to pick differently.
-  for (const code of [
-    "offline",
-    "forbidden",
-    "merge_disabled",
-    "rebase_conflict",
-    "unknown",
-  ] as const) {
-    assert.equal(needsBoxRefetch(code), false, code);
-  }
 });

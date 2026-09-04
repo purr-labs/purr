@@ -76,7 +76,8 @@ if (args[0] === "pr" && args[1] === "view") {
   if (!fields.includes("title")) {
     return out({
       headRefOid: HEAD,
-      updatedAt: merged ? "2026-09-02T12:00:00Z" : "2026-09-01T00:00:00Z",
+      updatedAt:
+        readState().updatedAt ?? (merged ? "2026-09-02T12:00:00Z" : "2026-09-01T00:00:00Z"),
       statusCheckRollup: readState().rollup,
       reviewRequests: [],
       latestReviews: [{ author: { login: "reviewer1" }, state: "APPROVED", commit: { oid: HEAD } }],
@@ -176,6 +177,7 @@ if (body.includes("viewerMergeHeadlineText")) {
         viewerDefaultMergeMethod: "SQUASH",
         deleteBranchOnMerge: false,
         autoMergeAllowed: true,
+        defaultBranchRef: { name: "main" },
         mergeQueue: null,
         pullRequest: {
           id: "PR_smoke",

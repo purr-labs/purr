@@ -15,11 +15,14 @@ import { installFakeGh, type FakeGh } from "./helpers/fakeGh.ts";
 const noReactions = { reactionGroups: [] };
 
 /** A session double carrying only the fields `mentionParticipants` and the review-payload calls read. */
-const fakeSession = (): Session =>
+/** `author` overridable per test — e.g. a bot-authored PR (`is_bot`/`url`, see `github.ts#normalizeGhAuthor`). */
+const fakeSession = (
+  author: { login: string; is_bot?: boolean; url?: string } | null = { login: "pr-author" },
+): Session =>
   // oxlint-disable-next-line no-unsafe-type-assertion -- test double, only repo/pr.number/pr.author are read
   ({
     repo: "octo/widgets",
-    pr: { number: 7, author: { login: "pr-author" } },
+    pr: { number: 7, author },
     head: "abc",
     base: "base",
     state: { approved: {}, collapsed: [], labels: [] },
@@ -218,6 +221,39 @@ void test("mentionParticipants leaves a REAL User un-badged even when her login 
   respondReviewPayload(gh, { conversationAuthors: ["claude"] });
   const users = await mentionParticipants(fakeSession());
   assert.deepEqual(users, [{ login: "pr-author" }, { login: "claude" }]);
+});
+
+void test("mentionParticipants badges/links a bot-authored PR's own author (e.g. Dependabot-opened)", async (t) => {
+  const gh = installFakeGh(t);
+  respondReviewPayload(gh);
+  const session = fakeSession({
+    login: "dependabot",
+    is_bot: true,
+    url: "https://github.com/apps/dependabot",
+  });
+  const users = await mentionParticipants(session);
+  assert.deepEqual(users, [
+    { login: "dependabot", kind: "bot", url: "https://github.com/apps/dependabot" },
+  ]);
+});
+
+void test("mentionParticipants leaves a human PR author exactly as before (no kind/url)", async (t) => {
+  const gh = installFakeGh(t);
+  respondReviewPayload(gh);
+  const session = fakeSession({ login: "pr-author", is_bot: false });
+  const users = await mentionParticipants(session);
+  assert.deepEqual(users, [{ login: "pr-author" }]);
+});
+
+void test("mentionParticipants returns no author candidate for a deleted/ghost account (author: null), without throwing", async (t) => {
+  // Verified live: `gh pr view --json author` returns `{"author":null}` for
+  // a PR whose author's account no longer exists — `normalizeGhAuthor`
+  // (github.ts) used to dereference `.is_bot` unconditionally in this exact
+  // path, a real TypeError that failed opening the PR outright.
+  const gh = installFakeGh(t);
+  respondReviewPayload(gh, { conversationAuthors: ["alice"] });
+  const users = await mentionParticipants(fakeSession(null));
+  assert.deepEqual(users, [{ login: "alice" }]);
 });
 
 void test("mentionParticipants degrades to just the author when the review payload fetch fails", async (t) => {

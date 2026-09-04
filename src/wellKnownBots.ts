@@ -24,8 +24,15 @@
 // 2026-09-02: `gh api users/<login>` for every login below is either a 404
 // (`copilot`, `github-actions`) or a real but UNRELATED account (`claude` is
 // a 2009 human user, not the review bot; `dependabot`/`codecov`/
-// `copilot-pull-request-reviewer` are distinct organizations) — while
-// `https://github.com/apps/<login>` returns 200 for all six. `dedupeMentionable`
+// `copilot-pull-request-reviewer` are distinct organizations). `apps/<login>`
+// is what GitHub's own GraphQL `Bot.url` field returns for each of these six
+// (confirmed live against a real PullRequestReview's author) — NOT a claim
+// that the bare URL itself 200s: `apps/dependabot`, `apps/github-actions`,
+// and `apps/copilot-pull-request-reviewer` each 301-redirect to a docs page
+// (dependabot's security-updates guide, github.com/features/actions, and a
+// gh.io code-review doc, respectively) rather than rendering an app listing
+// page directly — still the correct, GitHub-sanctioned destination for the
+// mention, just not a literal 200 on the first hop. `dedupeMentionable`
 // (src/mentions.ts) makes sure this `url`/`kind` never overrides a REAL PR
 // participant of the same login — see that module's own doc.
 //

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { CheckStatusPayload, ChecksRollupPayload } from "@purr/api-types";
 
 import { ChecksIndicator } from "./ChecksIndicator.tsx";
@@ -135,5 +135,38 @@ describe("ChecksIndicator", () => {
     expect(screen.getByRole("tooltip")).toBeTruthy();
     fireEvent.blur(chip);
     expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("Escape does not steal focus from an unrelated textarea when this popover was only HOVER-opened, never focused (R1, adversarial review)", () => {
+    // R1: `closeAndRefocusTrigger` used to call `.focus()` on the chip
+    // UNCONDITIONALLY on Escape — correct for the common case (focus was
+    // already somewhere inside this widget), wrong here: the chip only
+    // opened via a resting hover, focus was never inside it at all, and a
+    // hover-opened tooltip becomes the topmost dismissible the instant the
+    // user presses Escape for an entirely unrelated reason (e.g. to cancel
+    // out of a comment box they're typing in). Real `.focus()`/dispatch,
+    // not `fireEvent.focus`, which never moves `document.activeElement`.
+    const rollup: ChecksRollupPayload = { overall: "success", checks: [check()] };
+    const { container } = render(<ChecksIndicator rollup={rollup} />);
+    const chip = findChip(container);
+
+    const textarea = document.createElement("textarea");
+    document.body.appendChild(textarea);
+    act(() => {
+      textarea.focus();
+    });
+    expect(document.activeElement).toBe(textarea);
+
+    fireEvent.mouseEnter(chip);
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    expect(document.activeElement).toBe(textarea);
+
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    });
+
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(document.activeElement).toBe(textarea);
+    textarea.remove();
   });
 });

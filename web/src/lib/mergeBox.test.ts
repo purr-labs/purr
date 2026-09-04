@@ -343,7 +343,13 @@ describe("what gets sent (WYSIWYG — §1.2/§3.3)", () => {
     const checked = restingMergeUi({ deleteBranch: true });
     expect(mergeRequestFor(makeMergeBox(), checked).deleteBranch).toBe(true);
     const fork = makeMergeBox({
-      branchDeletion: { automatic: false, offered: false, headRefDeleted: false, fork: true },
+      branchDeletion: {
+        automatic: false,
+        offered: false,
+        headRefDeleted: false,
+        fork: true,
+        defaultBranch: false,
+      },
     });
     expect(mergeRequestFor(fork, checked).deleteBranch).toBe(false);
   });
@@ -363,7 +369,13 @@ describe("the branch affordance (§1.7)", () => {
   it("replaces the checkbox with a note when the repo deletes the branch itself", () => {
     const box = view(
       makeMergeBox({
-        branchDeletion: { automatic: true, offered: false, headRefDeleted: false, fork: false },
+        branchDeletion: {
+          automatic: true,
+          offered: false,
+          headRefDeleted: false,
+          fork: false,
+          defaultBranch: false,
+        },
       }),
     );
     expect(box.branch).toEqual({
@@ -376,7 +388,13 @@ describe("the branch affordance (§1.7)", () => {
     expect(
       view(
         makeMergeBox({
-          branchDeletion: { automatic: false, offered: false, headRefDeleted: false, fork: true },
+          branchDeletion: {
+            automatic: false,
+            offered: false,
+            headRefDeleted: false,
+            fork: true,
+            defaultBranch: false,
+          },
         }),
       ).branch,
     ).toBeNull();
@@ -387,7 +405,13 @@ describe("the branch affordance (§1.7)", () => {
       makeMergeBox({
         prState: "MERGED",
         gate: "merged",
-        branchDeletion: { automatic: false, offered: false, headRefDeleted: true, fork: false },
+        branchDeletion: {
+          automatic: false,
+          offered: false,
+          headRefDeleted: true,
+          fork: false,
+          defaultBranch: false,
+        },
       }),
     );
     expect(box.branch).toEqual({ kind: "note", text: "widgets was deleted." });
@@ -499,6 +523,8 @@ describe("initialMergeBoxUi", () => {
       edits: {},
       deleteBranch: false,
       armed: false,
+      // No head pinned until step 1 is actually pressed (§3.4).
+      openedForHeadOid: null,
     });
   });
 });

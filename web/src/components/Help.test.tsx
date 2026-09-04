@@ -160,7 +160,7 @@ describe("Help content", () => {
   });
 
   it("renders every section as its own titled group, in order", () => {
-    useUi.setState({ helpOpen: true });
+    useUi.setState({ activeModal: "help" });
     render(<Help />);
     expect(
       screen.getAllByRole("heading", { level: 4 }).map((heading) => heading.textContent),
@@ -168,7 +168,7 @@ describe("Help content", () => {
   });
 
   it("renders every documented key and its description", () => {
-    useUi.setState({ helpOpen: true });
+    useUi.setState({ activeModal: "help" });
     render(<Help />);
     for (const section of SECTIONS) {
       for (const [key, description] of section.keys) {
@@ -197,25 +197,25 @@ describe("Global bindings", () => {
   it("⌘K toggles the PR selector", async () => {
     covers("⌘K");
     await bootApp();
-    expect(useUi.getState().selectorOpen).toBe(false);
+    expect(useUi.getState().activeModal).toBeNull();
     fireEvent.keyDown(document.body, { key: "k", metaKey: true });
-    expect(useUi.getState().selectorOpen).toBe(true);
+    expect(useUi.getState().activeModal).toBe("selector");
   });
 
   it("⌘, opens the settings modal", async () => {
     covers("⌘,");
     await bootApp();
-    expect(useUi.getState().settingsOpen).toBe(false);
+    expect(useUi.getState().activeModal).toBeNull();
     fireEvent.keyDown(document.body, { key: ",", metaKey: true });
-    expect(useUi.getState().settingsOpen).toBe(true);
+    expect(useUi.getState().activeModal).toBe("settings");
   });
 
   it("? toggles the help modal", async () => {
     covers("?");
     await bootApp();
-    expect(useUi.getState().helpOpen).toBe(false);
+    expect(useUi.getState().activeModal).toBeNull();
     fireEvent.keyDown(document.body, { key: "?", shiftKey: true });
-    expect(useUi.getState().helpOpen).toBe(true);
+    expect(useUi.getState().activeModal).toBe("help");
   });
 
   it("s toggles the search panel", async () => {

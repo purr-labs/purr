@@ -116,8 +116,10 @@ describe("markdown", () => {
     // UNRELATED account (`claude` is a 2009 human user, not the review bot;
     // `dependabot` is an organization) — `github.com/<login>`, the naive
     // default every OTHER mention gets, would be wrong or dead for all four.
-    // `github.com/apps/<login>` is the bot's actual profile (200 for all six
-    // well-known logins — see `src/wellKnownBots.ts`).
+    // `github.com/apps/<login>` is GitHub's own GraphQL `Bot.url` for all
+    // six well-known logins (see `src/wellKnownBots.ts`) — some of these
+    // redirect (301) to a docs page rather than 200ing directly, but that's
+    // still the correct, GitHub-sanctioned destination for the mention.
     for (const login of ["copilot", "claude", "dependabot", "github-actions"]) {
       expect(markdown(`cc @${login}`)).toBe(
         `cc <a href="https://github.com/apps/${login}" class="mention-link" target="_blank" rel="noreferrer">@${login}</a>`,

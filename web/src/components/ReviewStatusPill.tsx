@@ -15,6 +15,7 @@ import { exactTime, relativeTime } from "../lib/time.ts";
 import {
   TOOLTIP_TRIGGER_ATTR,
   TooltipAncestorsContext,
+  TooltipPortalContext,
   useTooltipNesting,
 } from "../lib/tooltipNesting.ts";
 import { useTooltip } from "../lib/useTooltip.ts";
@@ -22,7 +23,6 @@ import { useUi } from "../store.ts";
 import { Avatar } from "./Avatar.tsx";
 import { PersonPicker } from "./PersonPicker.tsx";
 import { ButtonProgress, Spinner } from "./Spinner.tsx";
-import { Tooltip } from "./Tooltip.tsx";
 
 const STATE_GLYPH: Record<ReviewerState, string> = {
   REQUESTED: "…",
@@ -211,9 +211,15 @@ const ReviewerRow = ({
           <>
             {" "}
             ·{" "}
-            <Tooltip content={exactTime(reviewer.submittedAt)}>
-              <span>{relativeTime(reviewer.submittedAt)}</span>
-            </Tooltip>
+            {/* A plain title, NOT the <Tooltip> primitive (R2, adversarial
+                review): same nested-Tooltip-closes-the-ancestor-popover bug
+                as the removed row (C4) — a nested Tooltip here opens on
+                HOVER (not just focus), so resting the pointer here past its
+                ~400ms intent delay closed the whole popover mid-hover, and
+                its own tip never even rendered (unmount-before-paint). */}
+            <span title={exactTime(reviewer.submittedAt)}>
+              {relativeTime(reviewer.submittedAt)}
+            </span>
           </>
         )}
         {reviewer.stale ? " · stale" : ""}
@@ -231,18 +237,25 @@ const ReviewerRow = ({
         </button>
       )}
       {removable && (
-        <Tooltip content="Remove this pending review request">
-          <button
-            type="button"
-            className="reviewer-remove-btn"
-            disabled={removePending}
-            aria-busy={removePending || undefined}
-            aria-label={`Remove the review request for ${reviewer.login}`}
-            onClick={() => void removeReviewer(reviewer.login)}
-          >
-            {removePending ? <Spinner size="sm" /> : "×"}
-          </button>
-        </Tooltip>
+        // A plain `title`, NOT the `<Tooltip>` primitive — see
+        // `AssigneeStrip.tsx`'s identical `AssigneeRow` doc (adversarial
+        // review, C4): a nested `<Tooltip>` here opens on this button's own
+        // focus, which closes THIS ancestor popover via `useTooltipNesting`
+        // before the click that focused it ever lands. `title` is the SAME
+        // text as `aria-label` (adversarial review, cheap) — a sighted mouse
+        // user's hover hint and a screen reader's announced name should
+        // never say two different things for the same button.
+        <button
+          type="button"
+          className="reviewer-remove-btn"
+          title={`Remove the review request for ${reviewer.login}`}
+          disabled={removePending}
+          aria-busy={removePending || undefined}
+          aria-label={`Remove the review request for ${reviewer.login}`}
+          onClick={() => void removeReviewer(reviewer.login)}
+        >
+          {removePending ? <Spinner size="sm" /> : "×"}
+        </button>
       )}
     </li>
   );
@@ -339,9 +352,10 @@ export const ReviewStatusPill = ({
 }): ReactNode => {
   // Instant open, same as ChecksIndicator: the pill is deliberately terse,
   // so its hover IS the point of the interaction rather than an aside.
-  const { open, id, position, triggerRef, tooltipRef, triggerProps, close } = useTooltip({
-    hoverDelayMs: 0,
-  });
+  const { open, id, position, triggerRef, tooltipRef, triggerProps, close, registerPortal } =
+    useTooltip({
+      hoverDelayMs: 0,
+    });
   const descendantAncestors = useTooltipNesting(open, close);
   const label = pillText(review, viewerLogin, locked);
   if (label === null) return null;
@@ -352,6 +366,24 @@ export const ReviewStatusPill = ({
 
   return (
     <TooltipAncestorsContext.Provider value={descendantAncestors}>
+      {/* Stays a <span>, not a <div> (adversarial review, cheap): it ends up
+          holding the <div role="dialog"> below once open, which is the SAME
+          span-cannot-contain-block-content nesting the popover's own fix
+          (below) addresses one level down — noted rather than silently
+          left, but NOT changed here: `.chip` is shared by ~24 call sites
+          across the app that all depend on its default INLINE flow to sit
+          next to other header text/badges, and swapping to a block-ish
+          <div style={{ display: "inline-flex" }}> would need a real visual
+          check (inline-flex's baseline/cross-axis-stretch behavior differs
+          from plain inline) this pass didn't budget for. Purely a markup-
+          -conformance note, not a functional one: React builds this DOM
+          directly (createElement/appendChild), never through the HTML
+          PARSER, so none of the parser's own "silently repair invalid
+          nesting by hoisting/splitting" behavior — the thing that WOULD
+          bite a literal <span>{'<div>...</div>'}</span> string parsed as
+          HTML — ever runs against JSX-built trees at all; the actual
+          runtime DOM is exactly what's written below, rendering identically
+          in every browser regardless. */}
       <span
         ref={triggerRef}
         className={`chip reviewer-pill${stale ? " reviewer-pill-stale" : ""}`}
@@ -376,7 +408,17 @@ export const ReviewStatusPill = ({
       >
         {label}
         {open && (
-          <span
+          // A `<div>`, not a `<span>` (adversarial review): `<span>`'s
+          // content model is phrasing content only, which excludes the
+          // `<p>` heading and the `<ul>` list below. React never parses
+          // this as HTML text (see the trigger's own note above on why
+          // that matters) so nothing breaks at RUNTIME either way — this
+          // is a markup-conformance fix (a11y auditing tools, and anyone
+          // who serializes/copy-pastes this DOM, read tag semantics), not
+          // a rendering one. `role="dialog"` doesn't care about the tag;
+          // nothing here is styled off the tag name either (`.reviewer-
+          // -popover` is a class).
+          <div
             id={id}
             ref={tooltipRef}
             role="dialog"
@@ -406,14 +448,16 @@ export const ReviewStatusPill = ({
                 />
               ))}
               {!locked && (
-                <AddReviewerRow
-                  reviewers={review.reviewers}
-                  viewerLogin={viewerLogin}
-                  authorLogin={authorLogin}
-                />
+                <TooltipPortalContext.Provider value={registerPortal}>
+                  <AddReviewerRow
+                    reviewers={review.reviewers}
+                    viewerLogin={viewerLogin}
+                    authorLogin={authorLogin}
+                  />
+                </TooltipPortalContext.Provider>
               )}
             </ul>
-          </span>
+          </div>
         )}
       </span>
     </TooltipAncestorsContext.Provider>

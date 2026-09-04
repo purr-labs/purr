@@ -390,7 +390,13 @@ export const makeMergeBox = (overrides: Partial<MergeBoxPayload> = {}): MergeBox
   viewerCanUpdateBranch: false,
   baseRefName: "main",
   headRefName: "widgets",
-  branchDeletion: { automatic: false, offered: true, headRefDeleted: false, fork: false },
+  branchDeletion: {
+    automatic: false,
+    offered: true,
+    headRefDeleted: false,
+    fork: false,
+    defaultBranch: false,
+  },
   autoMerge: null,
   queue: null,
   mergeDisabled: false,
@@ -403,6 +409,7 @@ export const restingMergeUi = (overrides: Partial<MergeBoxUi> = {}): MergeBoxUi 
   busy: false,
   online: true,
   headMoved: false,
+  refetching: false,
   ...overrides,
 });
 
@@ -453,8 +460,8 @@ const initialUi = (): Partial<UiState> => ({
   inboxFilter: "unresolved",
   blamePanelOpen: false,
   blameTarget: null,
-  helpOpen: false,
-  selectorOpen: false,
+  activeModal: null,
+  modalOpener: null,
   labelsPanelOpen: false,
   searchPanelOpen: false,
   searchMode: "diff",
@@ -471,7 +478,6 @@ const initialUi = (): Partial<UiState> => ({
   // let one test's state leak into the next: a settings modal left open, or a
   // large diff another test had expanded still counting as loaded.
   loadedLargeDiffs: new Set(),
-  settingsOpen: false,
   editingPaths: new Map(),
   lastSeen: {},
 });
@@ -541,6 +547,7 @@ export const renderWithData = (
     mentionable,
     mergeBox,
     connectivity = onlineConnectivity,
+    client: suppliedClient,
   }: {
     session?: SessionPayload;
     review?: ReviewPayload;
@@ -561,11 +568,20 @@ export const renderWithData = (
     mergeBox?: MergeBoxPayload;
     /** Overrides the online-by-default connectivity — for offline-state tests. */
     connectivity?: ConnectivityPayload;
+    /**
+     * The client to seed and render against. Supply one when the test needs to
+     * change cached data AFTER the first render — the merge box's §3.4 case, where
+     * a refetch has to come back describing a different head while the editor is
+     * open, and there is no other way to reach the client this function creates.
+     */
+    client?: QueryClient;
   } = {},
 ): RenderResult => {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
-  });
+  const client =
+    suppliedClient ??
+    new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
   // Online by default, so no component fires a real /api/connectivity fetch.
   client.setQueryData(connectivityKey, connectivity);
   client.setQueryData(sessionKey(fixtureRef), session);

@@ -15,6 +15,24 @@ export const TooltipAncestorsContext = createContext<readonly CloseFn[]>([]);
 export const TOOLTIP_TRIGGER_ATTR = "data-tooltip-trigger";
 
 /**
+ * The nearest ancestor `useTooltip()`'s own `registerPortal` (see
+ * `lib/useTooltip.ts`'s doc) — `null` where nothing has provided one.
+ * Consumed by a descendant that portals ITS OWN content elsewhere in the
+ * DOM (today, only `PersonPicker`'s candidate list, escaping the reviewer/
+ * assignee popover's `overflow: auto` row list) so that portaled subtree
+ * still counts as part of the ANCESTOR popover's widget for dismissal
+ * purposes — a click inside it must not read as "outside the tooltip"
+ * (adversarial review, C1/C2: it did, closing the popover before the click
+ * it was reacting to ever ran).
+ *
+ * A plain context rather than a prop drilled through every intermediate
+ * component (`ReviewStatusPill` → `AddReviewerRow` → `PersonPicker`,
+ * `AssigneeStrip` → `AddAssigneeRow` → `PersonPicker`): the intermediate
+ * row components have no reason to know this plumbing exists at all.
+ */
+export const TooltipPortalContext = createContext<((node: HTMLElement) => () => void) | null>(null);
+
+/**
  * Wires a tooltip-like popover (the `Tooltip` primitive in
  * `components/Tooltip.tsx`, and the churn widgets' own breakdown via
  * `ChurnWidget.tsx`/`ChurnIndicator.tsx`) into a shared "topmost trigger

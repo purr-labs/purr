@@ -85,6 +85,17 @@ export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardPro
   const checksThreads = [model.checks, model.threads].filter((line): line is string =>
     Boolean(line),
   );
+  // The card is non-interactive but its own contents are still a live
+  // TOOLTIP — a native `title` on a span inside it stacked the browser's
+  // OWN tooltip on top of ours the moment the pointer rested there. A
+  // truncated head name instead hides its truncated visible text from
+  // assistive tech and exposes the full pair through a `.visually-hidden`
+  // span — sighted users get the visible (possibly truncated) form, AT
+  // gets the full one, same split `Spinner.tsx`'s `BusyAnnouncer` already
+  // uses that class for.
+  const branches = model.identity.branches;
+  const truncatedHead = branches ? truncateBranchHead(branches.head) : null;
+  const headTruncated = branches !== undefined && truncatedHead !== branches.head;
 
   return (
     <span className="pr-tab-card">
@@ -99,12 +110,23 @@ export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardPro
           </span>
         )}
         {model.identity.author && <span> {model.identity.author}</span>}
-        {model.identity.branches && (
-          <span title={`${model.identity.branches.head} \u2192 ${model.identity.branches.base}`}>
-            {" "}
-            {truncateBranchHead(model.identity.branches.head)} → {model.identity.branches.base}
-          </span>
-        )}
+        {branches &&
+          (headTruncated ? (
+            <span>
+              {" "}
+              <span aria-hidden="true">
+                {truncatedHead} → {branches.base}
+              </span>
+              <span className="visually-hidden">
+                {branches.head} → {branches.base}
+              </span>
+            </span>
+          ) : (
+            <span>
+              {" "}
+              {truncatedHead} → {branches.base}
+            </span>
+          ))}
       </span>
       {model.size && (
         <span className="pr-tab-card-line">

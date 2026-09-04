@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { StrictMode, type ReactNode } from "react";
 
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -243,6 +243,38 @@ describe("Tooltip", () => {
     expect(screen.getByRole("tooltip")).toBeTruthy();
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("Escape does not steal focus from an unrelated textarea when the tooltip was only HOVER-opened, never focused (R1, adversarial review)", () => {
+    // R1: `closeAndRefocusTrigger` used to call `.focus()` on the trigger
+    // UNCONDITIONALLY on Escape. A hover-opened tooltip (mouse resting over
+    // its trigger, never clicked or tabbed to) becomes the topmost
+    // dismissible the instant it opens — pressing Escape for a completely
+    // unrelated reason (cancelling out of typing in a textarea elsewhere on
+    // the page) then yanked focus off that textarea and onto the trigger.
+    render(
+      <Tooltip content="Hint" hoverDelayMs={0}>
+        <button>Trigger</button>
+      </Tooltip>,
+    );
+    const trigger = screen.getByRole("button");
+
+    const textarea = document.createElement("textarea");
+    document.body.appendChild(textarea);
+    act(() => {
+      textarea.focus();
+    });
+    expect(document.activeElement).toBe(textarea);
+
+    fireEvent.mouseEnter(trigger);
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    expect(document.activeElement).toBe(textarea);
+
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(document.activeElement).toBe(textarea);
+    textarea.remove();
   });
 
   it("preserves the trigger's own handlers alongside the tooltip's own", () => {
@@ -699,6 +731,27 @@ describe("Tooltip", () => {
       expect(calls).toEqual([true, false]);
       rerender(<div />);
       expect(calls).toEqual([true, false]);
+    });
+
+    // `main.tsx` renders under `<StrictMode>`, which double-invokes every
+    // mount effect in dev (React 19's own diagnostic: run effects, run
+    // their cleanups, run them again) — this effect's body ran TWICE with
+    // the SAME `open: false` before anything real happened. A one-shot
+    // "have I run yet" flag only recognizes the FIRST of those two runs;
+    // the second one fell through and reported the still-`false` value as
+    // if it were a real transition, producing a spurious leading `false`.
+    it("under StrictMode's double-invoked mount effect: still reports nothing on mount, then [true]", () => {
+      const calls: boolean[] = [];
+      render(
+        <StrictMode>
+          <OpenChangeHarness onOpenChange={(open) => calls.push(open)} />
+        </StrictMode>,
+      );
+      expect(calls).toEqual([]);
+      act(() => {
+        fireEvent.focus(screen.getByRole("button"));
+      });
+      expect(calls).toEqual([true]);
     });
   });
 });

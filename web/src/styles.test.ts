@@ -567,6 +567,14 @@ describe("tab-tooltip-card layout", () => {
   it("pins the stale-verdict span to a crisp 1px border, not the browser's unset-width default", () => {
     expect(ruleBody(".pr-tab-card-verdict")).toMatch(/border-width:\s*1px/);
   });
+
+  // `role="tablist"` (PrTabs.tsx) wraps only the tab children now — this
+  // wrapper must cost nothing layout-wise, or the tabs would no longer be
+  // direct flex children of `.pr-tabs` and its `gap`/`align-items` would
+  // stop applying to them.
+  it("costs the tablist wrapper no layout box of its own", () => {
+    expect(ruleBody(".pr-tabs-list")).toMatch(/display:\s*contents/);
+  });
 });
 
 describe("WCAG AA/AA-large contrast — every family x color-vision pair", () => {

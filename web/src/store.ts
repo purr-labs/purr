@@ -283,6 +283,9 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   loadedLargeDiffs: state.loadedLargeDiffs,
 });
 
+/** The three modal overlays `UiState.activeModal` can name — see its own doc. */
+export type ModalKind = "selector" | "settings" | "help";
+
 export interface UiState extends PrSnapshot {
   /** The open PR — the app's top-level route key. Null shows the landing. */
   pr: PrRefPayload | null;
@@ -299,14 +302,34 @@ export interface UiState extends PrSnapshot {
   /** Inactive tabs' UI state, keyed by `prTabKey`. */
   stash: Readonly<Record<string, PrSnapshot>>;
   view: ViewMode;
-  helpOpen: boolean;
   /**
-   * The PR-selector request flag (⌘K / header button). In a PR it opens the
-   * dialog; on the landing the inline selector consumes it as a focus request.
+   * At most ONE modal OVERLAY open at a time — the finder's `dialog`
+   * variant (⌘K / a toolbar button, mounts the same `PrSelector` everywhere,
+   * a PR view or the landing), Settings (⌘, / the header cogwheel), or Help
+   * (`?`). Each renders its own backdrop and (selector, settings) its own
+   * Tab-trap, so two "open" at once used to stack two of each on screen
+   * (verified live) — a single field is what makes that impossible to
+   * EXPRESS, not merely prevented by a convention every caller has to
+   * remember (F2, third review pass: `resetUi({ selectorOpen: true,
+   * settingsOpen: true })` used to compile and render two dialogs).
+   * `openExclusiveModal`/`toggleExclusiveModal`/`closeActiveModal` below are
+   * the only writers.
    */
-  selectorOpen: boolean;
-  /** The Settings modal (⌘, / header cogwheel) — global like the PR selector, not per-tab UI state. */
-  settingsOpen: boolean;
+  activeModal: ModalKind | null;
+  /**
+   * The element focused when the FIRST modal in a swap chain opened (finder
+   * → ⌘, → Settings keeps the finder's own opener, not Settings' own) —
+   * the LAST modal to close restores focus here and clears the field. Owned
+   * by the store, not any one modal component: a per-component capture
+   * (`document.activeElement` read inside the NEW modal's own mount effect)
+   * races the OLD modal's unmount — by the time that effect ran, the old
+   * modal's focused element had already been removed from the document,
+   * so the capture was never reliably "the real opener" (F1, third review
+   * pass). Captured synchronously inside `openExclusiveModal`/
+   * `toggleExclusiveModal`, before any re-render, which is what makes it
+   * deterministic.
+   */
+  modalOpener: Element | null;
   /**
    * Bumped every time an explicit gesture OPENS the Conversation pane (`d`, or
    * the header toggle) — App.tsx moves the keyboard into the pane when it
@@ -539,9 +562,8 @@ export const useUi = create<UiState>(() => ({
   // through to it.
   scope: hashLocation.commit ?? (hashLocation.conversation ? "head" : initialSnapshot.scope),
   view: initialView(),
-  helpOpen: false,
-  selectorOpen: false,
-  settingsOpen: false,
+  activeModal: null,
+  modalOpener: null,
   conversationFocusNonce: 0,
   mergeFocusNonce: 0,
   labelsPanelOpen: false,
@@ -574,7 +596,9 @@ const stashActive = (state: UiState): Record<string, PrSnapshot> =>
  */
 export const openTab = (ref: PrRefPayload): void => {
   useUi.setState((state) => {
-    if (state.pr && sameKey(state.pr, ref)) return { selectorOpen: false };
+    if (state.pr && sameKey(state.pr, ref)) {
+      return { activeModal: null, modalOpener: null };
+    }
     const stash = stashActive(state);
     const key = prTabKey(ref);
     const restored = stash[key];
@@ -584,7 +608,14 @@ export const openTab = (ref: PrRefPayload): void => {
       pr: ref,
       tabs,
       stash,
-      selectorOpen: false,
+      // Opening a PR always closes whatever modal was open — the finder,
+      // typically — WITHOUT trying to restore focus to its opener: the
+      // whole surface is about to be replaced by the PR view, so there is
+      // nothing meaningful left to restore focus TO (unlike Escape/backdrop/
+      // toggle-off, `closeActiveModal`'s other callers, which close without
+      // navigating anywhere).
+      activeModal: null,
+      modalOpener: null,
       ...(restored ?? snapshotForNewTab(key)),
     };
   });
@@ -947,6 +978,57 @@ export const focusMergeBox = (): void => {
     return { conversationOpen: true, mergeFocusNonce: state.mergeFocusNonce + 1 };
   });
 };
+
+/**
+ * Opens `which` — closing whichever OTHER modal happened to be open, for
+ * free, just by naming a different value for the same field (F2, third
+ * review pass: exclusivity used to be three independent booleans a caller
+ * had to remember to co-ordinate; now it is a property of the TYPE).
+ *
+ * The opener is captured HERE, synchronously, in the same tick as the click/
+ * keydown that triggered this — not later, inside the new modal's own mount
+ * effect, which would race the OLD modal's unmount (F1, third review pass;
+ * see `modalOpener`'s own doc). Only when there is NO modal open yet: a
+ * swap (finder → ⌘, → Settings) keeps the ORIGINAL opener, so Settings
+ * still hands focus back to the search button, not to the finder.
+ */
+export const openExclusiveModal = (which: ModalKind): void =>
+  useUi.setState((state) => ({
+    activeModal: which,
+    modalOpener: state.activeModal === null ? document.activeElement : state.modalOpener,
+  }));
+
+/**
+ * The keyboard TOGGLE for one of the three (⌘K, ⌘,, `?`): closes it if it is
+ * the one already open (delegates to `closeActiveModal`, which restores
+ * focus to the opener), opens it exclusively otherwise — so pressing ⌘,
+ * while the finder is open closes the finder and opens Settings in one
+ * gesture, never stacking both, and pressing ⌘, again closes Settings and
+ * hands focus back to whoever opened the chain.
+ */
+export const toggleExclusiveModal = (which: ModalKind): void => {
+  if (useUi.getState().activeModal === which) {
+    closeActiveModal();
+    return;
+  }
+  openExclusiveModal(which);
+};
+
+/**
+ * Closes whichever modal is open (a no-op if none is) and restores focus to
+ * `modalOpener` — the ONE place that decides "this chain is closed" also
+ * decides "focus goes back here", so nothing downstream (Escape, a
+ * backdrop click, `SettingsModal`/`PrSelector`'s own close buttons) needs
+ * its own capture-and-restore effect, and none of them can get the timing
+ * wrong the way the removed per-component versions did (F1, third review
+ * pass).
+ */
+export const closeActiveModal = (): void =>
+  useUi.setState((state) => {
+    if (state.activeModal === null) return state;
+    if (state.modalOpener instanceof HTMLElement) state.modalOpener.focus();
+    return { activeModal: null, modalOpener: null };
+  });
 
 /** Toggles the review inbox for the active tab (header button / `i`). */
 export const toggleInbox = (): void => useUi.setState((state) => ({ inboxOpen: !state.inboxOpen }));

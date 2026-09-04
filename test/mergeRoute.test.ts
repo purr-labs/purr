@@ -108,6 +108,7 @@ const boxJson = (
         viewerDefaultMergeMethod: "SQUASH",
         deleteBranchOnMerge: false,
         autoMergeAllowed: true,
+        defaultBranchRef: { name: "main" },
         mergeQueue: null,
         ...over.repository,
         pullRequest: {
@@ -860,4 +861,229 @@ void test("a mutation that fails on the network is the offline 503, not a merge 
   const res = await postJson(`${pr}/merge`, mergeBody(headOid));
   assert.equal(res.status, 503);
   assert.equal((await json<{ offline: boolean }>(res)).offline, true);
+});
+
+/* -------------------------------------- finding 2: the retry route's own gate */
+
+for (const [label, over] of [
+  ["a fork head", { pr: { headRepository: { id: "R_fork" } } }],
+  ["the repository's default branch", { pr: { headRef: { id: "REF_main", name: "main" } } }],
+  ["a repo that deletes the head itself", { repository: { deleteBranchOnMerge: true } }],
+] as const) {
+  void test(`POST .../merge/delete-branch refuses ${label}, zero deleteRef`, async (t) => {
+    // The retry button must not be able to do something the thing it retries could
+    // not. It used to check only "merged, and a head ref exists", so it would
+    // happily delete a FORK's head — or `main` — neither of which the box ever
+    // offered a checkbox for.
+    const { pr, headOid, gh } = await openFixture(t);
+    gh.respondWhen(
+      "viewerMergeHeadlineText",
+      boxJson(headOid, {
+        ...over,
+        pr: { state: "MERGED", ...("pr" in over ? over.pr : {}) },
+      }),
+    );
+    const res = await postJson(`${pr}/merge/delete-branch`, {});
+    assert.equal(res.status, 409);
+    assert.equal((await json<{ code: string }>(res)).code, "forbidden");
+    noMergeMutation(gh);
+  });
+}
+
+/* ------------------------- finding 4: deleteBranch:true on a REFUSED merge */
+
+// Every refusal test above sends `deleteBranch: false`, which made
+// `noMergeMutation`'s own deleteRef assertion vacuous — it could not have caught
+// `deleteHeadRefAfterMerge` running on a path where the merge never landed. These
+// two send `true`, so the assertion has something to prove.
+void test("a gate refusal with deleteBranch:true deletes nothing", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t);
+  gh.respondWhen(
+    "viewerMergeHeadlineText",
+    boxJson(headOid, { pr: { mergeStateStatus: "BLOCKED" } }),
+  );
+  const res = await postJson(`${pr}/merge`, mergeBody(headOid, { deleteBranch: true }));
+  assert.equal(res.status, 409);
+  assert.equal((await json<{ code: string }>(res)).code, "not_mergeable");
+  noMergeMutation(gh);
+});
+
+void test("a GitHub-refused merge with deleteBranch:true deletes nothing", async (t) => {
+  // The mutation DID go out and was rejected. The branch must survive: deleting the
+  // head of a PR that did not merge destroys the only copy of the work.
+  const { pr, headOid, gh } = await openFixture(t);
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
+  gh.respondWhen("mergePullRequest", "!error:GraphQL: Pull Request is not mergeable");
+  const res = await postJson(`${pr}/merge`, mergeBody(headOid, { deleteBranch: true }));
+  assert.equal(res.status, 409);
+  assert.equal(mutationInput(gh, "deleteRef"), null, "a refused merge deleted the head branch");
+});
+
+void test("a head_moved refusal with deleteBranch:true deletes nothing", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t);
+  gh.respondWhen("viewerMergeHeadlineText", boxJson("c".repeat(40)));
+  const res = await postJson(`${pr}/merge`, mergeBody(headOid, { deleteBranch: true }));
+  assert.equal(res.status, 409);
+  assert.equal((await json<{ code: string }>(res)).code, "head_moved");
+  noMergeMutation(gh);
+});
+
+/* ----------------------------- finding 3: the kill switch's value parsing */
+
+for (const value of ["1", "true", "TRUE", "yes", "on", " 1 ", "anything"]) {
+  void test(`PURR_NO_MERGE=${JSON.stringify(value)} disables merging`, async (t) => {
+    // A switch that recognised only the literal "1" silently ALLOWED merging for
+    // `PURR_NO_MERGE=true`, which is the most likely way anyone would write it.
+    const { pr, headOid, gh } = await openFixture(t);
+    process.env.PURR_NO_MERGE = value;
+    const res = await postJson(`${pr}/merge`, mergeBody(headOid));
+    assert.equal(res.status, 403);
+    assert.equal((await json<{ code: string }>(res)).code, "merge_disabled");
+    noMergeMutation(gh);
+  });
+}
+
+for (const value of ["", "0", "false", "no", "off", "FALSE"]) {
+  void test(`PURR_NO_MERGE=${JSON.stringify(value)} leaves merging enabled`, async (t) => {
+    // The other direction matters too: an explicit "off" must not disable it, or
+    // the variable becomes impossible to turn back off in a shell that exports it.
+    const { pr, headOid, gh } = await openFixture(t);
+    process.env.PURR_NO_MERGE = value;
+    gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
+    const box = await json<MergeBoxPayload>(await fetch(`${pr}/merge`));
+    assert.equal(box.mergeDisabled, false);
+  });
+}
+
+/* --------------------- finding 6: commit message shape, server side */
+
+for (const [label, over, expected] of [
+  ["an empty headline", { commitHeadline: "" }, /must not be empty/],
+  ["a whitespace-only headline", { commitHeadline: "   \t " }, /must not be empty/],
+  ["a lone CR in the headline", { commitHeadline: "one\rtwo" }, /single line/],
+  ["a U+2028 line separator", { commitHeadline: "one\u2028two" }, /single line/],
+  ["an over-long headline", { commitHeadline: "x".repeat(257) }, /256 characters or fewer/],
+  ["an over-long body", { commitBody: "x".repeat(64 * 1024 + 1) }, /characters or fewer/],
+] as const) {
+  void test(`POST .../merge 400s ${label}`, async (t) => {
+    const { pr, headOid, gh } = await openFixture(t);
+    const res = await postJson(`${pr}/merge`, mergeBody(headOid, over));
+    assert.equal(res.status, 400);
+    assert.match((await json<{ error: string }>(res)).error, expected);
+    noMergeMutation(gh);
+  });
+}
+
+void test("an empty headline is fine for REBASE, which sends none at all", async (t) => {
+  // `REBASE`'s commits keep their own messages, so there is no subject to be empty.
+  const { pr, headOid, gh } = await openFixture(t);
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
+  gh.respondWhen(
+    "mergePullRequest",
+    JSON.stringify({
+      data: {
+        mergePullRequest: {
+          pullRequest: { id: "PR_smoke1", state: "MERGED", mergedAt: "x", mergeCommit: null },
+        },
+      },
+    }),
+  );
+  gh.respond("{}", "{}", mergedStatus(headOid));
+  const res = await postJson(
+    `${pr}/merge`,
+    mergeBody(headOid, { method: "REBASE", commitHeadline: "" }),
+  );
+  assert.equal(res.status, 200);
+  const input = mutationInput(gh, "mergePullRequest");
+  assert.ok(input && !("commitHeadline" in input));
+});
+
+void test("a 256-character headline and a 64KB body are accepted", async (t) => {
+  // The caps are bounds, not a narrower contract than git's own.
+  const { pr, headOid, gh } = await openFixture(t);
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
+  gh.respondWhen(
+    "mergePullRequest",
+    JSON.stringify({
+      data: {
+        mergePullRequest: {
+          pullRequest: { id: "PR_smoke1", state: "MERGED", mergedAt: "x", mergeCommit: null },
+        },
+      },
+    }),
+  );
+  gh.respond("{}", "{}", mergedStatus(headOid));
+  const res = await postJson(
+    `${pr}/merge`,
+    mergeBody(headOid, { commitHeadline: "x".repeat(256), commitBody: "y".repeat(64 * 1024) }),
+  );
+  assert.equal(res.status, 200);
+});
+
+/* ------------------- finding 7: the default branch is never deletable */
+
+void test("GET .../merge never offers to delete the repository's default branch", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t);
+  gh.respondWhen(
+    "viewerMergeHeadlineText",
+    boxJson(headOid, { pr: { headRef: { id: "REF_main", name: "main" } } }),
+  );
+  const box = await json<MergeBoxPayload>(await fetch(`${pr}/merge`));
+  assert.equal(box.branchDeletion.defaultBranch, true);
+  assert.equal(box.branchDeletion.offered, false, "purr offered to delete `main`");
+});
+
+void test("a merge with deleteBranch:true never deletes the default branch", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t);
+  gh.respondWhen(
+    "viewerMergeHeadlineText",
+    boxJson(headOid, { pr: { headRef: { id: "REF_main", name: "main" } } }),
+  );
+  gh.respondWhen(
+    "mergePullRequest",
+    JSON.stringify({
+      data: {
+        mergePullRequest: {
+          pullRequest: { id: "PR_smoke1", state: "MERGED", mergedAt: "x", mergeCommit: null },
+        },
+      },
+    }),
+  );
+  gh.respond("{}", "{}", mergedStatus(headOid));
+  const res = await postJson(`${pr}/merge`, mergeBody(headOid, { deleteBranch: true }));
+  assert.equal(res.status, 200);
+  assert.equal((await json<{ branchDeleted: boolean }>(res)).branchDeleted, false);
+  assert.equal(mutationInput(gh, "deleteRef"), null, "purr deleted `main`");
+});
+
+/* ------------- plausible: server-side per-PR single-flight on POST merge */
+
+void test("a second concurrent merge of one PR is refused with in_flight", async (t) => {
+  // The client's `runExclusive` lives inside one tab; two windows (or a tab plus a
+  // script) reach this route with nothing between them. Both would pass the same
+  // gate against the same head and both would issue the mutation.
+  const { pr, headOid, gh } = await openFixture(t);
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
+  gh.respondWhen(
+    "mergePullRequest",
+    JSON.stringify({
+      data: {
+        mergePullRequest: {
+          pullRequest: { id: "PR_smoke1", state: "MERGED", mergedAt: "x", mergeCommit: null },
+        },
+      },
+    }),
+  );
+  gh.respond("{}", "{}", mergedStatus(headOid));
+  const [first, second] = await Promise.all([
+    postJson(`${pr}/merge`, mergeBody(headOid)),
+    postJson(`${pr}/merge`, mergeBody(headOid)),
+  ]);
+  const codes = [first.status, second.status].toSorted((a, b) => a - b);
+  assert.deepEqual(codes, [200, 409], `got ${codes.join(",")}`);
+  const refused = first.status === 409 ? first : second;
+  assert.equal((await json<{ code: string }>(refused)).code, "in_flight");
+  // Exactly ONE merge mutation reached gh, whichever request won.
+  const merges = gh.recorded().filter((call) => (call.stdin ?? "").includes("mergePullRequest"));
+  assert.equal(merges.length, 1);
 });

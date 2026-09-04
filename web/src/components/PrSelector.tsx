@@ -34,16 +34,15 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { FinderScope, RemoteSearchState, SearchResultPr } from "@purr/api-types";
 
 import { openPr, openPrFromText } from "../actions.ts";
-import { pushDismissible } from "../lib/dismissStack.ts";
 import {
   initialScope,
   inScope,
   loadRememberedScope,
-  menuRepos,
   narrowTo,
   rememberScope,
   repoScopeOf,
   scopeLabel,
+  scopeMenuChoices,
   scopeParam,
   scopeRepo,
   widen,
@@ -54,7 +53,8 @@ import { parsePrText } from "../lib/prRef.ts";
 import { relativeTime, secondsUntil } from "../lib/time.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
 import { useBoot, usePrSearch, useRecentPrs } from "../queries.ts";
-import { useUi } from "../store.ts";
+import { closeActiveModal, useUi } from "../store.ts";
+import { ScopeMenu } from "./ScopeMenu.tsx";
 import { LoadingLine, Spinner } from "./Spinner.tsx";
 
 const MAX_RESULTS = 20;
@@ -118,10 +118,6 @@ const mergeCandidates = (...lists: SearchResultPr[][]): SearchResultPr[] => {
     existing.isDraft ??= pr.isDraft;
   }
   return [...byKey.values()];
-};
-
-const closeSelector = (): void => {
-  useUi.setState({ selectorOpen: false });
 };
 
 const open = (pr: SearchResultPr): void => {
@@ -237,7 +233,6 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   const chosenScope = variant === "inline" ? sharedChosenScope : localChosenScope;
   const setChosenScope = variant === "inline" ? setLandingScope : setLocalChosenScope;
   const inputRef = useRef<HTMLInputElement>(null);
-  const menuRef = useRef<HTMLUListElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const listId = useId();
 
@@ -388,14 +383,14 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
 
   // Only meaningful where `inline` is actually mounted — nowhere in the live
   // app anymore (see the file's own doc), but `PrSelector.test.tsx`/
-  // `Help.test.tsx` render it directly and reuse `selectorOpen` as their
+  // `Help.test.tsx` render it directly and reuse `activeModal` as their
   // "reopened" signal, so a ⌘K there is a focus request rather than
   // stacking a dialog on top of itself.
-  const selectorOpen = useUi((state) => state.selectorOpen);
+  const selectorOpen = useUi((state) => state.activeModal === "selector");
   useEffect(() => {
     if (variant === "inline" && selectorOpen) {
       inputRef.current?.focus();
-      closeSelector();
+      closeActiveModal();
       // The inline selector doesn't remount on ⌘K, so this is its
       // "reopened" moment — refresh the recents tier here too.
       void client.invalidateQueries({ queryKey: ["recent-prs"] });
@@ -403,27 +398,14 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   }, [variant, selectorOpen, client]);
 
   /**
-   * The opener, captured via a LAZY `useState` initializer rather than
-   * inside the effect below: that initializer runs during THIS component's
-   * first render, before React commits it — which is before the input's own
-   * `autoFocus` steals focus into the dialog. Capturing it inside the effect
-   * instead (a passive effect, which fires AFTER commit) would read back the
-   * input itself, having already lost the real opener — the exact ordering
-   * bug that would have shipped here without the note.
-   */
-  const [previouslyFocused] = useState<Element | null>(() =>
-    variant === "dialog" ? document.activeElement : null,
-  );
-
-  /**
-   * The `dialog` variant's modal contract — the same one `SettingsModal.tsx`
-   * keeps (see its own doc): focus moves in on open (already covered by the
-   * input's `autoFocus`), Tab/Shift+Tab cycle within the box instead of
-   * escaping to whatever is behind the backdrop, and focus RESTORES to
-   * whatever had it before once the dialog closes — Escape, a backdrop
-   * click, and opening a PR (`openTab` sets `selectorOpen: false`) all
-   * unmount this component the same way, so one mount/unmount effect covers
-   * every close path without a separate handler per trigger.
+   * The `dialog` variant's Tab-trap: Tab/Shift+Tab cycle within the box
+   * instead of escaping to whatever is behind the backdrop. Focus moving IN
+   * on open is already covered by the input's `autoFocus`; focus RESTORING
+   * on close is `closeActiveModal`'s job (store.ts), not this component's —
+   * a per-component `document.activeElement` capture here used to race
+   * whichever OTHER modal this one swapped in from, which by the time this
+   * effect ran had already had its focused element removed from the
+   * document (F1, third review pass).
    *
    * `event.defaultPrevented` is checked first: the input's OWN `onKeyDown`
    * already claims a plain Tab as "narrow the chip to the highlighted row"
@@ -459,10 +441,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
       }
     };
     document.addEventListener("keydown", onTabTrap);
-    return () => {
-      document.removeEventListener("keydown", onTabTrap);
-      if (previouslyFocused instanceof HTMLElement) previouslyFocused.focus();
-    };
+    return () => document.removeEventListener("keydown", onTabTrap);
   }, [variant]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
@@ -508,7 +487,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
       }
       if (variant === "dialog") {
         event.preventDefault();
-        closeSelector();
+        closeActiveModal();
       }
       return;
     }
@@ -618,83 +597,18 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   })();
 
   /**
-   * Moves DOM focus between the menu's buttons. The menu is a real focus
-   * container, not a list of things only a mouse can reach: opening it focuses
-   * the first item, the arrows walk them, and Enter/Space activate natively.
+   * The chip menu's choices, as data — shared with `PrBrowser.tsx`'s own chip
+   * via `lib/finderScope.ts`'s `scopeMenuChoices`, so the two menus' CONTENTS
+   * can't drift (`ScopeMenu.tsx` is the shared INTERACTIVE shell for the
+   * same reason).
    */
-  const moveMenuFocus = (delta: number): void => {
-    const items = [...(menuRef.current?.querySelectorAll("button") ?? [])];
-    if (items.length === 0) return;
-    const at = items.findIndex((item) => item === document.activeElement);
-    const next =
-      at === -1
-        ? items[delta > 0 ? 0 : items.length - 1]
-        : items[(at + delta + items.length) % items.length];
-    next?.focus();
-  };
-
-  // Focus follows the menu open, so a keyboard user lands ON the choices rather
-  // than having to guess that they exist.
-  useEffect(() => {
-    if (menuOpen) menuRef.current?.querySelector("button")?.focus();
-  }, [menuOpen]);
-
-  // Every other popover in purr is Escape-dismissible through the shared stack
-  // (WCAG 1.4.13) and closes on an outside click.
-  useEffect(() => {
-    if (!menuOpen) return undefined;
-    // Dismissing returns focus where it came from — the input — rather than
-    // leaving it on a button that no longer exists.
-    const close = (): void => {
-      setMenuOpen(false);
-      inputRef.current?.focus();
-    };
-    // The chip itself counts as inside: it owns the toggle, and closing here
-    // first would let its own click reopen the menu we just dismissed.
-    const onPointerDown = (event: MouseEvent): void => {
-      const target = event.target;
-      if (target instanceof Element && target.closest(".pr-scope-chip, .pr-scope-menu")) return;
-      close();
-    };
-    const untrack = pushDismissible(close);
-    document.addEventListener("mousedown", onPointerDown, true);
-    return () => {
-      untrack();
-      document.removeEventListener("mousedown", onPointerDown, true);
-    };
-  }, [menuOpen]);
-
-  /**
-   * The chip menu's choices, as data: the repos of open tabs and recents (MRU,
-   * capped), the current owner, and everywhere. One list so the keyboard walk
-   * and the render agree on what the items ARE.
-   */
-  const menuChoices = useMemo(() => {
-    const choices = menuRepos(tabs, recents.data?.prs ?? []).map((name) => ({
-      key: `repo:${name}`,
-      label: name,
-      run: () => {
-        const next = repoScopeOf(name);
-        if (next) chooseScope(next);
-      },
-    }));
-    if (scope.kind === "repo") {
-      choices.push({
-        key: `owner:${scope.owner}`,
-        label: `${scope.owner} (all repos)`,
-        run: () => chooseScope({ kind: "owner", owner: scope.owner }),
-      });
-    }
-    choices.push({
-      key: "global",
-      label: "Everywhere",
-      run: () => chooseScope({ kind: "global" }),
-    });
-    return choices;
+  const menuChoices = useMemo(
+    () => scopeMenuChoices(scope, tabs, recents.data?.prs ?? [], chooseScope),
     // `chooseScope` is stable enough for this: it closes over setState setters
     // and refs only.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
-  }, [tabs, recents.data, scope]);
+    [tabs, recents.data, scope],
+  );
 
   const box = (
     <div
@@ -759,43 +673,15 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
         />
       </div>
       {menuOpen && (
-        <ul
-          className="pr-scope-menu"
-          aria-label="Choose a scope"
-          ref={menuRef}
-          onKeyDown={(event) => {
-            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-              event.preventDefault();
-              event.stopPropagation();
-              moveMenuFocus(event.key === "ArrowDown" ? 1 : -1);
-              return;
-            }
-            // Enter/Space are the button's own activation; stopping them HERE is
-            // what keeps them from ALSO reaching a global handler. On the
-            // dashboard, an Enter on the focused "Everywhere" item bubbled to the
-            // row handler and opened a pull request instead of changing scope.
-            if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+        <ScopeMenu
+          choices={menuChoices}
+          onClose={() => {
+            // Dismissing returns focus where it came from — the input —
+            // rather than leaving it on a button that no longer exists.
+            setMenuOpen(false);
+            inputRef.current?.focus();
           }}
-        >
-          {menuChoices.map((choice) => (
-            <li key={choice.key}>
-              <button
-                type="button"
-                // The action is on CLICK, not mousedown: keyboard activation
-                // synthesizes a click and never a mousedown, so a mousedown-only
-                // handler made every item mouse-only. mousedown still suppresses
-                // the focus shift so the input does not blur under a pointer.
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  choice.run();
-                }}
-              >
-                {choice.label}
-              </button>
-            </li>
-          ))}
-        </ul>
+        />
       )}
       {status}
       <ul role="listbox" id={listId} aria-label="Pull requests" className="pr-selector-list">
@@ -844,7 +730,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
         type="button"
         className="pr-selector-backdrop"
         aria-label="Close the PR selector"
-        onClick={closeSelector}
+        onClick={closeActiveModal}
       />
       {box}
     </div>

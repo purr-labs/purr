@@ -366,13 +366,19 @@ export const planEviction = (
     }
   }
 
-  // Size cap: LRU among what idle TTL left, against the total of what idle
-  // TTL left standing (protected/grace entries count toward the total —
-  // they occupy real bytes — but can never be the ones evicted to shrink it).
+  // Size cap: LRU among what idle TTL left, against the cache's ACTUAL
+  // total disk usage (`inventory.totalBytes` — protected/grace entries
+  // count toward it, they occupy real bytes, but can never be the ones
+  // evicted to shrink it) minus whatever idle TTL already evicted above.
+  // Deliberately `inventory.totalBytes`, NOT a re-sum of `inventory.repos`:
+  // `scanCache` folds any `.evicting-*` crash leftover's bytes into
+  // `totalBytes` too (it's real disk usage, `reapEvicting`'s own doc), and
+  // a cap that ignored those could report "under the cap" while the cache
+  // on disk actually isn't — a leftover `reapEvicting` keeps failing to
+  // remove would otherwise let the cache grow past its nominal cap forever.
   const evictedDirs = new Set(evict.map((e) => e.dir));
-  let totalBytes = inventory.repos
-    .filter((e) => !evictedDirs.has(e.dir))
-    .reduce((sum, e) => sum + e.bytes, 0);
+  const idleEvictedBytes = evict.reduce((sum, e) => sum + e.bytes, 0);
+  let totalBytes = inventory.totalBytes - idleEvictedBytes;
   const maxBytes = policy.maxBytes > 0 ? policy.maxBytes : Infinity;
   const capEvicted = new Set<string>();
   for (const entry of stillEligible.toSorted((a, b) => a.lastUsedAt - b.lastUsedAt)) {
@@ -444,17 +450,37 @@ export interface AssertStateDeps {
 const defaultAssertStateDeps: AssertStateDeps = { stateDir };
 
 /**
- * Whether `real` (already resolved) equals, contains, or is contained by
- * `stateDir()` — the extra guard C6 pins: the "direct grandchild of
- * cacheDir()/repos" shape check below is blind to a pathological config
- * where `PURR_STATE_DIR` is itself set to (or nested inside/around) a path
- * that ALSO happens to be a valid `repos/<owner>/<repo>` shape, e.g.
- * `PURR_STATE_DIR=$CACHE/repos/a/b`. That config is user error, but a path
- * guard whose whole job is "never touch precious data" must not trust the
- * cache-shape check alone to rule it out.
+ * Whether `real` (already resolved) overlaps `stateDir()` in a way that
+ * MUST always be refused, regardless of where the cache happens to live:
+ * `real` equals the state dir, or `real` CONTAINS the state dir (deleting
+ * `real` would delete the state dir with it — the pathological config
+ * `PURR_STATE_DIR=$CACHE/repos/a/b/nested` pins this). This is deliberately
+ * unconditional — unlike the "target is INSIDE the state dir" leg below,
+ * there is no cache layout that makes deleting the state dir itself safe.
+ */
+const alwaysOverlapsStateDir = (real: string, stateReal: string): boolean => {
+  if (real === stateReal) return true;
+  const intoReal = relative(real, stateReal);
+  return intoReal !== "" && !intoReal.startsWith("..");
+};
+
+/**
+ * The full guard C6 pins, refined by N2: `real` equals or contains the
+ * state dir (`alwaysOverlapsStateDir`, always refused — see its own doc),
+ * OR `real` sits inside the state dir AND is NOT also inside
+ * `cacheRepoRootReal` (`cacheDir()/repos`, already resolved by the caller).
+ * The second leg needs that carve-out because `PURR_CACHE_DIR` nested
+ * inside `PURR_STATE_DIR` (`PURR_CACHE_DIR=$STATE/cache`) is a supported,
+ * if unusual, config: every real clone then lives INSIDE the state dir by
+ * construction, and refusing all of them — the naive "inside stateDir ⇒
+ * refuse" rule this replaces — would silently block eviction forever. The
+ * actual invariant is narrower and still exactly what §2.5 needs: never
+ * delete the state dir, and never delete anything under it that ISN'T
+ * under `cacheDir()/repos`.
  */
 const overlapsStateDir = (
   real: string,
+  cacheRepoRootReal: string,
   stateDeps: AssertStateDeps,
   realpath: (path: string) => string,
 ): boolean => {
@@ -464,12 +490,13 @@ const overlapsStateDir = (
   } catch {
     return false; // the state dir doesn't exist yet — nothing to overlap
   }
-  if (real === stateReal) return true;
+  if (alwaysOverlapsStateDir(real, stateReal)) return true;
   const intoState = relative(stateReal, real);
-  const realIsInsideState = intoState !== "" && !intoState.startsWith("..");
-  const intoReal = relative(real, stateReal);
-  const stateIsInsideReal = intoReal !== "" && !intoReal.startsWith("..");
-  return realIsInsideState || stateIsInsideReal;
+  const insideState = intoState !== "" && !intoState.startsWith("..");
+  if (!insideState) return false;
+  const intoCache = relative(cacheRepoRootReal, real);
+  const insideCacheRepos = intoCache !== "" && !intoCache.startsWith("..");
+  return !insideCacheRepos;
 };
 
 /**
@@ -477,12 +504,14 @@ const overlapsStateDir = (
  * must resolve to a real, non-symlink, direct grandchild of
  * `cacheDir()/repos` — i.e. exactly the shape `repos/<owner>/<repo>`
  * (`parts.length === 2`, never 1 — `repos/<owner>` — and never 3+ — a
- * subdirectory of a real clone), never `cacheDir()` itself, and never
- * anything that equals, contains, or sits inside the state dir (checked
- * independently of the shape test above — see `overlapsStateDir`) — and
- * must not be a member of `protectedDirs`. Throws otherwise, BEFORE any
- * rename: this is the invariant the "never touches a precious file" test
- * (test/storage.test.ts) pins.
+ * subdirectory of a real clone), never `cacheDir()` itself, and never the
+ * state dir or anything under it that ISN'T also under `cacheDir()/repos`
+ * (checked independently of the shape test above — see `overlapsStateDir`,
+ * whose second clause exists for `PURR_CACHE_DIR` nested inside
+ * `PURR_STATE_DIR`, where every real clone lives inside the state dir by
+ * construction) — and must not be a member of `protectedDirs`. Throws
+ * otherwise, BEFORE any rename: this is the invariant the "never touches a
+ * precious file" test (test/storage.test.ts) pins.
  */
 export const assertEvictable = (
   path: string,
@@ -509,7 +538,7 @@ export const assertEvictable = (
   } catch {
     throw new NotEvictableError(`not evictable — does not exist: ${path}`);
   }
-  if (overlapsStateDir(real, stateDeps, deps.realpath)) {
+  if (overlapsStateDir(real, root, stateDeps, deps.realpath)) {
     throw new NotEvictableError(`not evictable — overlaps the state dir: ${path}`);
   }
   const rel = relative(root, real);
@@ -624,7 +653,7 @@ export const applyPlan = (
         // Left for `reapEvicting` — not a reportable failure.
       }
     } catch (error) {
-      failed.push({ repo: item.repo, error: errorMessage(error) });
+      failed.push({ repo: item.repo, error: errorMessage(error), reason: "apply" });
     }
   }
   deps.saveLastSweepAt(new Date(deps.now()).toISOString());
@@ -657,18 +686,37 @@ const defaultReapDeps: ReapDeps = {
  * (rename then `rm`, synchronously in sequence), but a process killed
  * between those two steps does. Best-effort: a directory another process
  * is concurrently reaping is simply skipped on the next call.
+ *
+ * Each leftover is isolated in its own try/catch, exactly like
+ * `applyPlan`'s eviction items (N1): a `.evicting-*` dir this call can't
+ * remove (permissions, still busy) is collected into the returned
+ * `GcFailure[]` (`reason: "reap"`) and skipped, rather than throwing out of
+ * the whole call and — since `gc()` calls this FIRST, before it plans
+ * anything — blocking every OTHER repo's cleanup for as long as that one
+ * leftover exists. `reason: "reap"` distinguishes it from an `"apply"`
+ * failure: a leftover is already-evicted debris, not a live repo still
+ * occupying its slot.
  */
-export const reapEvicting = (deps: ReapDeps = defaultReapDeps): void => {
+export const reapEvicting = (deps: ReapDeps = defaultReapDeps): GcFailure[] => {
+  const failed: GcFailure[] = [];
   const root = join(deps.cacheDir(), "repos");
   for (const ownerEntry of deps.readdir(root)) {
     if (!ownerEntry.isDirectory()) continue;
     const ownerDir = join(root, ownerEntry.name);
     for (const entry of deps.readdir(ownerDir)) {
-      if (entry.isDirectory() && entry.name.startsWith(EVICTING_PREFIX)) {
+      if (!entry.isDirectory() || !entry.name.startsWith(EVICTING_PREFIX)) continue;
+      try {
         deps.rm(join(ownerDir, entry.name));
+      } catch (error) {
+        failed.push({
+          repo: `${ownerEntry.name}/${entry.name}`,
+          error: errorMessage(error),
+          reason: "reap",
+        });
       }
     }
   }
+  return failed;
 };
 
 /* -------------------------------------------------------------- state scan */
@@ -750,6 +798,12 @@ export interface GcOptions {
    * applied plan" drift between the dry-run round-trip and the real one:
    * a repo that newly became evictable in the gap is never swept in just
    * because the user confirmed a DIFFERENT list a moment earlier.
+   *
+   * OMITTED means the full plan: `purr gc`, the deferred at-start sweep,
+   * and the post-clone cap-only hook all call `gc()`/`sweep()` with no
+   * `repos` at all, and every repo the fresh plan finds evictable is
+   * evicted — there is no confirmation step for any of those callers, by
+   * design (§3: "no separate confirm step outside the UI").
    */
   repos?: string[];
 }
@@ -897,9 +951,12 @@ export const createStorageJanitor = (options: StorageJanitorOptions = {}): Stora
 
   const gc = async (gcOptions: GcOptions = {}): Promise<GcResult> => {
     // Crash debris from a previous run, cleaned up before anything else so
-    // its bytes stop double-counting against the cap and a stray leftover
-    // never lingers just because nobody happened to call this directly.
-    reapEvicting();
+    // a stray leftover never lingers just because nobody happened to call
+    // this directly. `reapEvicting` isolates each leftover itself (N1) —
+    // an unreapable one (permissions, still busy) is reported in `failed`
+    // below, not thrown, so it can never block planning/evicting every
+    // OTHER repo in the cache.
+    const reapFailed = reapEvicting();
     const inventory = scanCache();
     const protectedDirs = getProtectedDirs();
     const plan = gcOptions.all
@@ -913,7 +970,8 @@ export const createStorageJanitor = (options: StorageJanitorOptions = {}): Stora
           protectedDirs,
           now(),
         );
-    return runPlan(restrictToConfirmed(plan, gcOptions.repos), gcOptions.dryRun ?? false);
+    const result = runPlan(restrictToConfirmed(plan, gcOptions.repos), gcOptions.dryRun ?? false);
+    return { ...result, failed: [...reapFailed, ...result.failed] };
   };
 
   /**
@@ -960,7 +1018,15 @@ export const createStorageJanitor = (options: StorageJanitorOptions = {}): Stora
         protectedDirs,
         now(),
       );
-      runPlan(plan, false);
+      const result = runPlan(plan, false);
+      // Fire-and-forget from the CALLER's side (sessions.ts's own try/catch
+      // around this hook — a failing sweep must never fail the open), but
+      // NOT silent: each failed item is worth a line, same shape `sweep`'s
+      // own top-level catch uses, so a `.evicting-*`/eviction failure here
+      // is at least visible in the server's own log.
+      for (const failure of result.failed) {
+        console.error(`purr: storage cap sweep failed to remove ${failure.repo}: ${failure.error}`);
+      }
     },
     sweep,
   };
@@ -1024,7 +1090,8 @@ export const formatGcReport = (result: GcResult): string => {
     (item) => `  ${verb} ${item.repo}  ${formatBytes(item.bytes)}  (${item.reason})`,
   );
   for (const failure of result.failed) {
-    lines.push(`  failed to remove ${failure.repo}: ${failure.error}`);
+    const what = failure.reason === "reap" ? "reap leftover" : "remove";
+    lines.push(`  failed to ${what} ${failure.repo}: ${failure.error}`);
   }
   if (lines.length === 0) {
     return result.dryRun ? "Nothing would be removed." : "Nothing removed.";

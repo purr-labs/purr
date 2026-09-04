@@ -180,6 +180,7 @@ void test("listTimeline maps ReviewDismissedEvent", async (t) => {
     id: "RDE_1",
     at: "2026-01-02T00:00:00Z",
     actor: "maintainer",
+    actorIsBot: false,
     dismissalMessage: "no longer relevant",
   });
 });
@@ -211,6 +212,7 @@ void test("listTimeline maps ReviewRequestedEvent for a user and a team", async 
       id: "RRE_1",
       at: "2026-01-03T00:00:00Z",
       actor: "pr-author",
+      actorIsBot: false,
       requestedReviewer: "reviewer2",
     },
     {
@@ -218,6 +220,7 @@ void test("listTimeline maps ReviewRequestedEvent for a user and a team", async 
       id: "RRE_2",
       at: "2026-01-03T00:01:00Z",
       actor: "pr-author",
+      actorIsBot: false,
       requestedReviewer: "core-team",
     },
   ]);
@@ -242,6 +245,7 @@ void test("listTimeline maps ReviewRequestRemovedEvent", async (t) => {
     id: "RRR_1",
     at: "2026-01-03T00:02:00Z",
     actor: "pr-author",
+    actorIsBot: false,
     requestedReviewer: "reviewer2",
   });
 });
@@ -461,8 +465,8 @@ void test("listTimeline maps ReadyForReviewEvent and ConvertToDraftEvent", async
   );
   const events = await github.listTimeline("octo/widgets", 7);
   assert.deepEqual(events, [
-    { type: "ready_for_review", id: "R4RE_1", at: "t1", actor: "a" },
-    { type: "convert_to_draft", id: "CTDE_1", at: "t2", actor: "a" },
+    { type: "ready_for_review", id: "R4RE_1", at: "t1", actor: "a", actorIsBot: false },
+    { type: "convert_to_draft", id: "CTDE_1", at: "t2", actor: "a", actorIsBot: false },
   ]);
 });
 
@@ -489,11 +493,12 @@ void test("listTimeline maps MergedEvent (with its merge commit), ClosedEvent, R
       id: "ME_1",
       at: "t1",
       actor: "a",
+      actorIsBot: false,
       mergeRefName: "main",
       commit: { oid: "66fbcf378682285ca51c75a55563974792db53cf", short: "66fbcf3" },
     },
-    { type: "closed", id: "CE_1", at: "t2", actor: "a" },
-    { type: "reopened", id: "ROE_1", at: "t3", actor: "a" },
+    { type: "closed", id: "CE_1", at: "t2", actor: "a", actorIsBot: false },
+    { type: "reopened", id: "ROE_1", at: "t3", actor: "a", actorIsBot: false },
   ]);
 });
 
@@ -512,8 +517,44 @@ void test("listTimeline maps a MergedEvent with no commit (edge case) to commit:
   );
   const events = await github.listTimeline("octo/widgets", 7);
   assert.deepEqual(events, [
-    { type: "merged", id: "ME_1", at: "t1", actor: "a", mergeRefName: "main", commit: null },
+    {
+      type: "merged",
+      id: "ME_1",
+      at: "t1",
+      actor: "a",
+      actorIsBot: false,
+      mergeRefName: "main",
+      commit: null,
+    },
   ]);
+});
+
+// Closes the gap flagged in review: `TIMELINE_QUERY` used to request
+// `__typename`/`url` on `PullRequestReview.author` alone — every other
+// event type's `actor{login}` stayed bot-unaware. A merge-queue app (or
+// any other bot) merging a PR is exactly the "actor is a Bot" case those
+// OTHER event types now also cover.
+void test("listTimeline tags a bot MergedEvent actor's actorIsBot/actorUrl too, not just PullRequestReview's", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(
+    timelinePages([
+      {
+        __typename: "MergedEvent",
+        id: "ME_2",
+        createdAt: "t1",
+        actor: {
+          login: "merge-queue-bot",
+          __typename: "Bot",
+          url: "https://github.com/apps/merge-queue-bot",
+        },
+        mergeRefName: "main",
+      },
+    ]),
+  );
+  const [event] = await github.listTimeline("octo/widgets", 7);
+  if (event?.type !== "merged") throw new Error("expected a merged event");
+  assert.equal(event.actorIsBot, true);
+  assert.equal(event.actorUrl, "https://github.com/apps/merge-queue-bot");
 });
 
 void test("listTimeline maps RenamedTitleEvent", async (t) => {

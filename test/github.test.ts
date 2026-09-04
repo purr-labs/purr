@@ -155,6 +155,61 @@ void test("pullRequestFor leaves every array field alone when gh's response is f
   assert.deepEqual(pr.assignees, [{ login: "carol" }]);
 });
 
+/* ---------------------------------------------- bot-author normalization
+ *
+ * `gh pr view --json author`'s OWN convention for a bot author: `login`
+ * comes back prefixed `app/<login>` (verified live: a Dependabot-authored
+ * PR gives `{"is_bot":true,"login":"app/dependabot"}`) — `normalizeGhAuthor`
+ * (src/github.ts) strips it and synthesizes an `apps/<slug>` url, so a
+ * bot-authored PR's byline never shows the raw `app/dependabot` form, and
+ * `mentionParticipants`'s author entry gets the same real `kind`/`url` a
+ * bot commenter/reviewer already does.
+ */
+const fullPrJsonWithAuthor = (author: unknown): string => {
+  const raw: unknown = JSON.parse(fullPrJson());
+  if (!isRecord(raw)) throw new Error("fullPrJson() must parse to an object");
+  raw.author = author;
+  return JSON.stringify(raw);
+};
+
+void test("pullRequestFor strips the app/ prefix from a bot author's login and synthesizes its apps/<slug> url", (t) => {
+  fakeGhPrView(t, fullPrJsonWithAuthor({ is_bot: true, login: "app/dependabot" }));
+  const pr = pullRequestFor("o/r", 1);
+  assert.deepEqual(pr.author, {
+    is_bot: true,
+    login: "dependabot",
+    url: "https://github.com/apps/dependabot",
+  });
+});
+
+void test("pullRequestFor leaves a human author untouched (no prefix, no synthesized url)", (t) => {
+  fakeGhPrView(t, fullPrJsonWithAuthor({ is_bot: false, login: "BagToad", name: "Kynan Ware" }));
+  const pr = pullRequestFor("o/r", 1);
+  assert.deepEqual(pr.author, { is_bot: false, login: "BagToad", name: "Kynan Ware" });
+});
+
+void test("pullRequestFor treats a missing is_bot the same as false", (t) => {
+  fakeGhPrView(t, fullPrJsonWithAuthor({ login: "octocat" }));
+  const pr = pullRequestFor("o/r", 1);
+  assert.deepEqual(pr.author, { login: "octocat" });
+});
+
+void test("pullRequestFor tolerates a deleted/ghost account (gh's own author: null) without throwing", (t) => {
+  // Verified live: `gh pr view --json author` returns `{"author":null}` for
+  // a PR whose author's account no longer exists. `normalizeGhAuthor` used
+  // to dereference `.is_bot` unconditionally — a real TypeError, not a
+  // theoretical one — which meant opening any such PR failed outright.
+  fakeGhPrView(t, fullPrJsonWithAuthor(null));
+  const pr = pullRequestFor("o/r", 1);
+  assert.equal(pr.author, null);
+});
+
+void test("pullRequestFor skips url synthesis for a bot author with an empty login", (t) => {
+  fakeGhPrView(t, fullPrJsonWithAuthor({ is_bot: true, login: "" }));
+  const pr = pullRequestFor("o/r", 1);
+  assert.deepEqual(pr.author, { is_bot: true, login: "" });
+});
+
 /**
  * The review-state layer's nullable scalar/object fields — same boundary,
  * same "omitted key defaults to null" guard (`orNull`), for

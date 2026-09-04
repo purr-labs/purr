@@ -51,6 +51,15 @@ const otherRef: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
  */
 const onLanding = (): HTMLElement => screen.getByRole("group", { name: "Involvement" });
 
+/** Every currently-open modal overlay (the finder dialog, Settings) — for
+ * asserting that at most ONE is ever mounted at a time. */
+const dialogs = (): NodeListOf<Element> => document.querySelectorAll('[role="dialog"]');
+
+/** Every mounted `BusyAnnouncer` (Spinner.tsx) — for asserting there is
+ * ever only ONE shared live region, not one hand-copied per branch. */
+const busyAnnouncers = (): NodeListOf<Element> =>
+  document.querySelectorAll('[role="status"].visually-hidden');
+
 const renderApp = (
   boot: Omit<BootPayload, "currentRepo" | "viewer"> & Partial<BootPayload>,
   /** The fixture PR's review — a case that needs threads (the inbox) passes its own. */
@@ -229,7 +238,7 @@ const changeHash = (hash: string): void => {
 };
 
 describe("selector shortcut", () => {
-  beforeEach(() => resetUi({ pr: null, booted: false, selectorOpen: false }));
+  beforeEach(() => resetUi({ pr: null, booted: false }));
 
   it("toggles on plain ⌘K but leaves extra-modifier combos to the browser", async () => {
     // Inside a PR view — ⌘K behaves identically from the landing now that the
@@ -238,11 +247,11 @@ describe("selector shortcut", () => {
     renderApp({ initialPr: fixtureRef });
     await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
     fireEvent.keyDown(document.body, { key: "k", metaKey: true, shiftKey: true });
-    expect(useUi.getState().selectorOpen).toBe(false);
+    expect(useUi.getState().activeModal).toBeNull();
     fireEvent.keyDown(document.body, { key: "k", ctrlKey: true, altKey: true });
-    expect(useUi.getState().selectorOpen).toBe(false);
+    expect(useUi.getState().activeModal).toBeNull();
     fireEvent.keyDown(document.body, { key: "K", metaKey: true });
-    expect(useUi.getState().selectorOpen).toBe(true);
+    expect(useUi.getState().activeModal).toBe("selector");
   });
 
   /**
@@ -258,7 +267,7 @@ describe("selector shortcut", () => {
     await waitFor(() => expect(onLanding()).toBeDefined());
     expect(document.querySelector(".pr-selector-overlay")).toBeNull();
     fireEvent.keyDown(document.body, { key: "k", metaKey: true });
-    expect(useUi.getState().selectorOpen).toBe(true);
+    expect(useUi.getState().activeModal).toBe("selector");
     expect(document.querySelector(".pr-selector-overlay")).not.toBeNull();
     expect(screen.getByRole("combobox", { name: "Open a pull request" })).toBeDefined();
   });
@@ -267,7 +276,7 @@ describe("selector shortcut", () => {
     renderApp({ initialPr: null });
     await waitFor(() => expect(onLanding()).toBeDefined());
     fireEvent.click(screen.getByRole("button", { name: "Open a pull request" }));
-    expect(useUi.getState().selectorOpen).toBe(true);
+    expect(useUi.getState().activeModal).toBe("selector");
     expect(document.querySelector(".pr-selector-overlay")).not.toBeNull();
   });
 
@@ -283,31 +292,31 @@ describe("selector shortcut", () => {
     searchButton.focus();
     expect(document.activeElement).toBe(searchButton);
     fireEvent.click(searchButton);
-    expect(useUi.getState().selectorOpen).toBe(true);
+    expect(useUi.getState().activeModal).toBe("selector");
     // Focus moved INTO the dialog (the input's own `autoFocus`).
     expect(document.activeElement).toBe(
       screen.getByRole("combobox", { name: "Open a pull request" }),
     );
     fireEvent.keyDown(document.body, { key: "Escape" });
-    expect(useUi.getState().selectorOpen).toBe(false);
+    expect(useUi.getState().activeModal).toBeNull();
     expect(document.activeElement).toBe(searchButton);
   });
 });
 
 describe("settings shortcut", () => {
-  beforeEach(() => resetUi({ pr: fixtureRef, booted: false, settingsOpen: false }));
+  beforeEach(() => resetUi({ pr: fixtureRef, booted: false }));
 
   it("toggles Settings on plain ⌘, but leaves extra-modifier combos to the browser", async () => {
     renderApp({ initialPr: fixtureRef });
     await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
     fireEvent.keyDown(document.body, { key: ",", metaKey: true, shiftKey: true });
-    expect(useUi.getState().settingsOpen).toBe(false);
+    expect(useUi.getState().activeModal).toBeNull();
     fireEvent.keyDown(document.body, { key: ",", ctrlKey: true, altKey: true });
-    expect(useUi.getState().settingsOpen).toBe(false);
+    expect(useUi.getState().activeModal).toBeNull();
     fireEvent.keyDown(document.body, { key: ",", metaKey: true });
-    expect(useUi.getState().settingsOpen).toBe(true);
+    expect(useUi.getState().activeModal).toBe("settings");
     fireEvent.keyDown(document.body, { key: ",", metaKey: true });
-    expect(useUi.getState().settingsOpen).toBe(false);
+    expect(useUi.getState().activeModal).toBeNull();
   });
 });
 
@@ -320,7 +329,7 @@ describe("settings shortcut", () => {
  * that gate; `?`/Help gets the same fix for the same reason.
  */
 describe("Settings and Help work with no PR open", () => {
-  beforeEach(() => resetUi({ pr: null, booted: false, settingsOpen: false, helpOpen: false }));
+  beforeEach(() => resetUi({ pr: null, booted: false }));
 
   it("the landing's cogwheel opens the Settings dialog", async () => {
     renderApp({ initialPr: null });
@@ -334,7 +343,7 @@ describe("Settings and Help work with no PR open", () => {
     renderApp({ initialPr: null });
     await waitFor(() => expect(onLanding()).toBeDefined());
     fireEvent.keyDown(document.body, { key: ",", metaKey: true });
-    expect(useUi.getState().settingsOpen).toBe(true);
+    expect(useUi.getState().activeModal).toBe("settings");
     expect(screen.getByRole("dialog", { name: "Settings" })).toBeDefined();
   });
 
@@ -342,8 +351,195 @@ describe("Settings and Help work with no PR open", () => {
     renderApp({ initialPr: null });
     await waitFor(() => expect(onLanding()).toBeDefined());
     fireEvent.keyDown(document.body, { key: "?", shiftKey: true });
-    expect(useUi.getState().helpOpen).toBe(true);
+    expect(useUi.getState().activeModal).toBe("help");
     expect(screen.getByText("Keyboard")).toBeDefined();
+  });
+});
+
+/**
+ * Live review, second pass (F1, verified live): `useKeyboard`'s ⌘,/`?`
+ * handlers never checked `selectorOpen`, so pressing ⌘, while the finder
+ * dialog was open stacked Settings on top of it — two `[role="dialog"]`
+ * elements, two backdrops, two document-level Tab-traps fighting each
+ * other. `toggleExclusiveModal`/`openExclusiveModal` (store.ts) close
+ * whichever of {finder, Settings, Help} was open before opening another.
+ *
+ * Third review pass (F2, structural): the three are now ONE field,
+ * `activeModal`, not three independent booleans — `resetUi({ selectorOpen:
+ * true, settingsOpen: true })` used to compile and render two dialogs; it
+ * is now a type error, not merely a convention violation these tests catch
+ * at runtime. The runtime assertions below stay, as a behavioral guard.
+ */
+describe("only one modal overlay is ever open at a time", () => {
+  beforeEach(() => resetUi({ pr: null, booted: false }));
+
+  it("⌘, while the finder is open closes it and opens Settings instead of stacking", async () => {
+    renderApp({ initialPr: null });
+    await waitFor(() => expect(onLanding()).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: "Open a pull request" }));
+    const combobox = screen.getByRole("combobox", { name: "Open a pull request" });
+    expect(dialogs()).toHaveLength(1);
+    fireEvent.keyDown(combobox, { key: ",", metaKey: true });
+    expect(useUi.getState().activeModal).toBe("settings");
+    expect(dialogs()).toHaveLength(1);
+    expect(dialogs()[0]).toBe(screen.getByRole("dialog", { name: "Settings" }));
+  });
+
+  it("⌘K while Settings is open closes it and opens the finder instead of stacking", async () => {
+    renderApp({ initialPr: null });
+    await waitFor(() => expect(onLanding()).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(dialogs()).toHaveLength(1);
+    fireEvent.keyDown(document.body, { key: "k", metaKey: true });
+    expect(useUi.getState().activeModal).toBe("selector");
+    expect(dialogs()).toHaveLength(1);
+    expect(dialogs()[0]).toBe(screen.getByRole("dialog", { name: "Open a pull request" }));
+  });
+
+  it("? while the finder is open closes it and opens Help instead of stacking", async () => {
+    renderApp({ initialPr: null });
+    await waitFor(() => expect(onLanding()).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: "Open a pull request" }));
+    expect(useUi.getState().activeModal).toBe("selector");
+    fireEvent.keyDown(document.body, { key: "?", shiftKey: true });
+    expect(useUi.getState().activeModal).toBe("help");
+    // Help is a bare panel (Help.tsx), not a `role="dialog"` — the finder's
+    // own dialog is what must be gone.
+    expect(document.querySelector(".pr-selector-overlay")).toBeNull();
+    expect(screen.getByText("Keyboard")).toBeDefined();
+  });
+
+  it("cannot express two open modals at once — activeModal only ever names one", () => {
+    // The structural half of F2: this used to be `resetUi({ selectorOpen:
+    // true, settingsOpen: true })`, which compiled and rendered two
+    // dialogs. `activeModal` is a single field, so there is no override
+    // shape left that could ask for both.
+    resetUi({ pr: null, booted: false, activeModal: "selector" });
+    expect(useUi.getState().activeModal).toBe("selector");
+    resetUi({ pr: null, booted: false, activeModal: "settings" });
+    expect(useUi.getState().activeModal).toBe("settings");
+  });
+
+  /**
+   * The tab strip's "+" (PrTabs.tsx) is a separate opener from the toolbar's
+   * search button and the cogwheel — its own regression surface. It already
+   * routes through `openExclusiveModal` rather than a bare `selectorOpen:
+   * true`, but nothing here proved it; with `activeModal` as a single
+   * field (F2), a future revert to the bare form is a type error, but this
+   * still exercises the real button end to end.
+   */
+  it("Settings open, then the tab strip's + opens the finder instead of stacking", async () => {
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
+    fireEvent.keyDown(document.body, { key: ",", metaKey: true });
+    expect(useUi.getState().activeModal).toBe("settings");
+    expect(dialogs()).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Open another PR" }));
+    expect(useUi.getState().activeModal).toBe("selector");
+    expect(dialogs()).toHaveLength(1);
+    expect(dialogs()[0]).toBe(screen.getByRole("dialog", { name: "Open a pull request" }));
+  });
+});
+
+/**
+ * Live review, second pass (F2, verified live): the session-error and
+ * session-building branches never mounted `<Help/>`/`<SettingsModal/>`
+ * either — `⌘,`/`?` set the (global) store flag with nothing to show it,
+ * and Settings/Help then popped open minutes later once the session
+ * resolved into the full view, which DOES mount them. Fixed structurally:
+ * `App.tsx` now mounts both ONCE, wrapping all four branches, so no branch
+ * can omit them.
+ */
+describe("Settings/Help are mounted even while a session is still building or failed", () => {
+  it("⌘, opens the Settings dialog during SessionLoadingView (a session that never resolves)", async () => {
+    const fetchMock = vi.fn(() => new Promise(() => {}));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      resetUi({ pr: fixtureRef, tabs: [fixtureRef], booted: false });
+      renderAppNoSessions();
+      await waitFor(() => expect(screen.getByText(/Opening octo\/purr#7/)).toBeDefined());
+      fireEvent.keyDown(document.body, { key: ",", metaKey: true });
+      expect(useUi.getState().activeModal).toBe("settings");
+      expect(screen.getByRole("dialog", { name: "Settings" })).toBeDefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("? opens Help while a session failed with a TRANSIENT error (the retry view)", async () => {
+    // Transient (offline), not a permanent 4xx: a permanent failure's escape
+    // hatch (`useSessionErrorEscape`) closes the tab a tick later, which
+    // would race this test back to the landing before the assertion runs.
+    // The retry view for a transient failure stays up indefinitely — see
+    // "a gh timeout stays retryable rather than closing anything" below,
+    // the same fixture shape this case borrows.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(offlineResponse())),
+    );
+    try {
+      resetUi({ pr: otherRef, tabs: [fixtureRef, otherRef], booted: false });
+      renderAppNoSessions();
+      await waitFor(() => expect(screen.getByRole("alert")).toBeDefined());
+      fireEvent.keyDown(document.body, { key: "?", shiftKey: true });
+      expect(useUi.getState().activeModal).toBe("help");
+      expect(screen.getByText("Keyboard")).toBeDefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+/**
+ * Live review (loading-indicator pass, folded into the F2 structural fix):
+ * `<BusyAnnouncer/>` was hand-copied into EACH of the four branches
+ * independently before `mainContent` + the shared wrapper — a duplicate
+ * live region means two screen-reader announcements for the same busy
+ * state. One assertion per branch, directly against the DOM.
+ */
+describe("BusyAnnouncer mounts exactly once, in every branch", () => {
+  beforeEach(() => resetUi({ pr: null, booted: false }));
+
+  it("on the landing", async () => {
+    renderApp({ initialPr: null });
+    await waitFor(() => expect(onLanding()).toBeDefined());
+    expect(busyAnnouncers()).toHaveLength(1);
+  });
+
+  it("in the full PR view", async () => {
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
+    expect(busyAnnouncers()).toHaveLength(1);
+  });
+
+  it("in the session-building (SessionLoadingView) branch", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise(() => {})),
+    );
+    try {
+      resetUi({ pr: fixtureRef, tabs: [fixtureRef], booted: false });
+      renderAppNoSessions();
+      await waitFor(() => expect(screen.getByText(/Opening octo\/purr#7/)).toBeDefined());
+      expect(busyAnnouncers()).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("in the session-error (retry) branch", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(offlineResponse())),
+    );
+    try {
+      resetUi({ pr: otherRef, tabs: [fixtureRef, otherRef], booted: false });
+      renderAppNoSessions();
+      await waitFor(() => expect(screen.getByRole("alert")).toBeDefined());
+      expect(busyAnnouncers()).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
@@ -368,9 +564,9 @@ describe("single-key hotkeys ignore modifiers", () => {
   it("still opens help on a plain ?, which is shift+/ — shiftKey alone isn't blocked", async () => {
     renderApp({ initialPr: fixtureRef });
     await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
-    expect(useUi.getState().helpOpen).toBe(false);
+    expect(useUi.getState().activeModal).toBeNull();
     fireEvent.keyDown(document.body, { key: "?", shiftKey: true });
-    expect(useUi.getState().helpOpen).toBe(true);
+    expect(useUi.getState().activeModal).toBe("help");
   });
 
   it("leaves other modified single-key combos (⌥V, Ctrl+X…) to the browser/OS", async () => {

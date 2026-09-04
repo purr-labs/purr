@@ -18,34 +18,51 @@ import { useUi } from "../store.ts";
 import { AssigneeStrip } from "./AssigneeStrip.tsx";
 
 /** See ReviewStatusPill.test.tsx's identical helpers' doc — same reasoning,
- * same primitive (`useTooltip`), same regression. */
-const realClick = (element: HTMLElement): void => {
+ * same primitive (`useTooltip`), same regression: EACH native event gets its
+ * OWN `act()` (adversarial review, C3), so a regressed `onPointerDown` guard
+ * actually fails these tests instead of passing vacuously (a single `act()`
+ * around the whole sequence lets React batch every state update from it
+ * into one commit, hiding a `pointerdown`-only `setOpen(false)` behind
+ * `.focus()`'s later `setOpen(true)` before either is ever observable). */
+const dispatchInOwnAct = (element: HTMLElement, event: Event): void => {
   act(() => {
-    const rect = element.getBoundingClientRect();
-    const point = { clientX: rect.left + 1, clientY: rect.top + 1 };
-    element.dispatchEvent(
-      new PointerEvent("pointerdown", {
-        bubbles: true,
-        cancelable: true,
-        pointerType: "mouse",
-        ...point,
-      }),
-    );
-    element.dispatchEvent(
-      new MouseEvent("mousedown", { bubbles: true, cancelable: true, ...point }),
-    );
-    element.focus();
-    element.dispatchEvent(
-      new PointerEvent("pointerup", {
-        bubbles: true,
-        cancelable: true,
-        pointerType: "mouse",
-        ...point,
-      }),
-    );
-    element.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, ...point }));
-    element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...point }));
+    element.dispatchEvent(event);
   });
+};
+
+const realClick = (element: HTMLElement): void => {
+  const rect = element.getBoundingClientRect();
+  const point = { clientX: rect.left + 1, clientY: rect.top + 1 };
+  dispatchInOwnAct(
+    element,
+    new PointerEvent("pointerdown", {
+      bubbles: true,
+      cancelable: true,
+      pointerType: "mouse",
+      ...point,
+    }),
+  );
+  dispatchInOwnAct(
+    element,
+    new MouseEvent("mousedown", { bubbles: true, cancelable: true, ...point }),
+  );
+  act(() => {
+    element.focus();
+  });
+  dispatchInOwnAct(
+    element,
+    new PointerEvent("pointerup", {
+      bubbles: true,
+      cancelable: true,
+      pointerType: "mouse",
+      ...point,
+    }),
+  );
+  dispatchInOwnAct(
+    element,
+    new MouseEvent("mouseup", { bubbles: true, cancelable: true, ...point }),
+  );
+  dispatchInOwnAct(element, new MouseEvent("click", { bubbles: true, cancelable: true, ...point }));
 };
 
 const realFocus = (element: HTMLElement): void => {
@@ -61,6 +78,20 @@ const render = (ui: ReactElement): RenderResult =>
       <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
     ),
   });
+
+/** See ReviewStatusPill.test.tsx's identical helper's doc (C2 pointermove
+ * test): jsdom's `getBoundingClientRect` always returns an all-zero rect. */
+const stubRect = (left: number, top: number, right: number, bottom: number): DOMRect => ({
+  x: left,
+  y: top,
+  width: right - left,
+  height: bottom - top,
+  top,
+  left,
+  right,
+  bottom,
+  toJSON: () => ({}),
+});
 
 const openPopover = (container: HTMLElement): HTMLElement => {
   const pill = container.querySelector<HTMLElement>(".assignee-pill");
@@ -374,6 +405,87 @@ describe("AssigneeStrip", () => {
 
         await waitFor(() => expect(spy).toHaveBeenCalledWith(secondLogin));
         expect(document.body.querySelector(".person-picker-list")).toBeNull();
+        expect(container.querySelector(".assignee-popover")).toBeTruthy();
+      });
+
+      it("a REAL pointerdown+click (mouse pick) on a PORTALED candidate keeps the popover open and calls addAssignee exactly once (C1)", async () => {
+        queryClient.setQueryData(mentionableKey(fixtureRef, ""), {
+          users: [{ login: "dana", name: "Dana" }],
+        });
+        const spy = vi.spyOn(actions, "addAssignee").mockResolvedValue(undefined);
+        const { container } = render(<AssigneeStrip assignees={[]} />);
+        const pill = container.querySelector<HTMLElement>(".assignee-pill")!;
+        realFocus(pill);
+        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        realClick(input);
+
+        const option = await waitFor(() => {
+          const found = document.body.querySelector<HTMLElement>(".person-picker-option");
+          if (!found) throw new Error("no candidate rendered yet");
+          return found;
+        });
+
+        realClick(option);
+
+        expect(container.querySelector(".assignee-popover")).toBeTruthy();
+        await waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
+        expect(spy).toHaveBeenCalledWith("dana");
+      });
+
+      it("moving the pointer over the PORTALED candidate list keeps the popover open (C2)", async () => {
+        queryClient.setQueryData(mentionableKey(fixtureRef, ""), {
+          users: [{ login: "dana", name: "Dana" }],
+        });
+        const { container } = render(<AssigneeStrip assignees={[]} />);
+        const pill = container.querySelector<HTMLElement>(".assignee-pill")!;
+        realFocus(pill);
+        const popover = container.querySelector<HTMLElement>(".assignee-popover")!;
+        vi.spyOn(popover, "getBoundingClientRect").mockReturnValue(stubRect(0, 0, 100, 40));
+        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        realClick(input);
+
+        const list = await waitFor(() => {
+          const found = document.body.querySelector<HTMLElement>(".person-picker-list");
+          if (!found) throw new Error("no candidate list rendered yet");
+          return found;
+        });
+        vi.spyOn(list, "getBoundingClientRect").mockReturnValue(stubRect(500, 500, 600, 520));
+
+        act(() => {
+          document.dispatchEvent(
+            new PointerEvent("pointermove", { bubbles: true, clientX: 505, clientY: 505 }),
+          );
+        });
+
+        expect(container.querySelector(".assignee-popover")).toBeTruthy();
+      });
+
+      it("a REAL pointerdown on the PILL itself, while its popover is open, closes it (C3)", () => {
+        const { container } = render(<AssigneeStrip assignees={[{ login: "octocat" }]} />);
+        const pill = container.querySelector<HTMLElement>(".assignee-pill")!;
+        realFocus(pill);
+        expect(container.querySelector(".assignee-popover")).toBeTruthy();
+
+        realClick(pill);
+
+        expect(container.querySelector(".assignee-popover")).toBeNull();
+      });
+
+      it("clicking the remove (×) on a row calls removeAssignee exactly once and leaves the popover open (C4)", async () => {
+        // C4: the "×" used to be wrapped in the portaled `<Tooltip>`
+        // primitive, whose own `focus` opened a NESTED tooltip that closed
+        // this ANCESTOR popover via `useTooltipNesting` before the click
+        // that was supposed to land on the button ever fired.
+        const spy = vi.spyOn(actions, "removeAssignee").mockResolvedValue(undefined);
+        const { container } = render(<AssigneeStrip assignees={[{ login: "octocat" }]} />);
+        const pill = container.querySelector<HTMLElement>(".assignee-pill")!;
+        realFocus(pill);
+        const removeBtn = container.querySelector<HTMLButtonElement>(".reviewer-remove-btn")!;
+
+        realClick(removeBtn);
+
+        await waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
+        expect(spy).toHaveBeenCalledWith("octocat");
         expect(container.querySelector(".assignee-popover")).toBeTruthy();
       });
     });

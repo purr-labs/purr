@@ -228,6 +228,57 @@ void test("planEviction: size cap evicts least-recently-used first once over max
   assert.deepEqual(plan.keep.map((e) => e.repo).toSorted(), ["o/newer", "o/older"]);
 });
 
+void test("planEviction's size cap counts an inventory's totalBytes as given — a fixture where it exceeds the sum of repos (as scanCache's does when a .evicting-* leftover is present) is honored, not re-derived", () => {
+  const now = Date.now();
+  const grace = now - 2 * GRACE_FLOOR_MS;
+  // Only one real repo (100 bytes), but `totalBytes` also carries a
+  // leftover's bytes (150) that scanCache would have folded in — 250
+  // total. A cap of 200 must still fire even though the ONE repo entry's
+  // own bytes alone (100) would look comfortably under it.
+  const inventory = {
+    repos: [entry("/cache/repos/o/only", "o", "only", 100, grace - 1000)],
+    totalBytes: 250,
+  };
+  const plan = planEviction(inventory, { idleDays: 3650, maxBytes: 200 }, new Set(), now);
+  assert.deepEqual(
+    plan.evict.map((e) => e.repo),
+    ["o/only"],
+    "a leftover's bytes count toward the cap — a cap that ignored them would report 'under the cap' at only 100/200 and evict nothing",
+  );
+});
+
+void test("scanCache + planEviction, end to end: an unreaped leftover's real disk usage pushes the cache over its cap", (t) => {
+  const { cache } = useTempDirs(t);
+  // A single repo, comfortably small and fresh enough that idle TTL alone
+  // would never touch it.
+  makeClone(cache, "o", "small", daysAgo(1));
+  // A large leftover the cap must still see, even though it's never a
+  // repo candidate itself.
+  const leftover = join(cache, "repos", "o", ".evicting-huge-0001");
+  mkdirSync(leftover, { recursive: true });
+  writeFileSync(join(leftover, "blob"), "x".repeat(1024 * 1024)); // 1 MB
+
+  const inventory = scanCache();
+  assert.deepEqual(
+    inventory.repos.map((e) => `${e.owner}/${e.repo}`),
+    ["o/small"],
+  );
+  const [repoEntry] = inventory.repos;
+  assert.ok(
+    repoEntry && inventory.totalBytes > repoEntry.bytes * 5,
+    "the leftover dominates totalBytes",
+  );
+
+  // A cap comfortably above the repo alone, but well below repo+leftover.
+  const maxBytes = (repoEntry?.bytes ?? 0) * 2;
+  const plan = planEviction(inventory, { idleDays: 3650, maxBytes }, new Set(), Date.now());
+  assert.deepEqual(
+    plan.evict.map((e) => e.repo),
+    ["o/small"],
+    "the ONLY repo gets evicted to try to clear the cap, even though it looks fine on its own — the leftover is what's actually over budget",
+  );
+});
+
 void test("planEviction: the grace floor beats both rules — nothing used in the last 24h is ever evicted", () => {
   const now = Date.now();
   const inventory = {
@@ -431,6 +482,44 @@ void test("assertEvictable throws when the target CONTAINS the state dir", (t) =
     process.env.PURR_STATE_DIR = previousStateDir;
   });
   assert.throws(() => assertEvictable(dir, new Set()), NotEvictableError);
+});
+
+void test("N2: PURR_CACHE_DIR nested INSIDE PURR_STATE_DIR — a real clone under cacheDir()/repos is still evictable", (t) => {
+  const stateRoot = mkdtempSync(join(tmpdir(), "purr-state-"));
+  const cacheRoot = join(stateRoot, "cache"); // the cache lives INSIDE the state dir
+  withEnv(t, { PURR_STATE_DIR: stateRoot, PURR_CACHE_DIR: cacheRoot });
+  const dir = makeClone(cacheRoot, "o", "r", daysAgo(1));
+
+  // The naive "anything inside stateDir is refused" rule (pre-N2) would
+  // throw here even though `dir` is exactly `cacheDir()/repos/o/r` — a
+  // perfectly normal eviction target under this (unusual but supported)
+  // layout.
+  assert.doesNotThrow(() => assertEvictable(dir, new Set()));
+});
+
+void test("N2: with the cache nested inside the state dir, a precious file OUTSIDE cacheDir()/repos is still refused", (t) => {
+  const stateRoot = mkdtempSync(join(tmpdir(), "purr-state-"));
+  const cacheRoot = join(stateRoot, "cache");
+  withEnv(t, { PURR_STATE_DIR: stateRoot, PURR_CACHE_DIR: cacheRoot });
+  // `repos/` must exist so assertEvictable's shape check reaches the
+  // state-dir overlap logic at all, rather than failing earlier on a
+  // missing cache root (a different, uninteresting reason to throw).
+  mkdirSync(join(cacheRoot, "repos"), { recursive: true });
+  const preciousFile = join(stateRoot, "owner__repo__1.json");
+  writeFileSync(preciousFile, "{}");
+
+  assert.throws(() => assertEvictable(preciousFile, new Set()), NotEvictableError);
+});
+
+void test("N2: the DEFAULT (non-nested) config is unaffected — a precious file in its own separate state dir is still refused", (t) => {
+  const { cache, state } = useTempDirs(t);
+  mkdirSync(state, { recursive: true });
+  const preciousFile = join(state, "owner__repo__1.json");
+  writeFileSync(preciousFile, "{}");
+  const dir = makeClone(cache, "o", "r", daysAgo(1));
+
+  assert.throws(() => assertEvictable(preciousFile, new Set()), NotEvictableError);
+  assert.doesNotThrow(() => assertEvictable(dir, new Set()));
 });
 
 /* -------------------------------------------------------------- applyPlan */
@@ -656,10 +745,61 @@ void test("reapEvicting removes a stray .evicting-* leftover from a crash", (t) 
   writeFileSync(join(stray, "junk"), "x");
   makeClone(cache, "o", "keep", daysAgo(1));
 
-  reapEvicting();
+  const failed = reapEvicting();
 
+  assert.deepEqual(failed, []);
   assert.ok(!existsSync(stray));
   assert.ok(existsSync(join(cache, "repos", "o", "keep")));
+});
+
+void test("reapEvicting isolates an unreapable leftover — reports it failed, never throws, still reaps the rest", (t) => {
+  if (isRoot) return; // chmod 555 doesn't restrict root
+  const { cache } = useTempDirs(t);
+  const brokenOwnerDir = join(cache, "repos", "broken");
+  const stray = join(brokenOwnerDir, ".evicting-stale-1234");
+  mkdirSync(stray, { recursive: true });
+  writeFileSync(join(stray, "junk"), "x");
+  chmodSync(brokenOwnerDir, 0o555); // rm inside it fails (EACCES)
+  t.after(() => chmodSync(brokenOwnerDir, 0o755));
+
+  const okStray = join(cache, "repos", "ok", ".evicting-fine-5678");
+  mkdirSync(okStray, { recursive: true });
+
+  const failed = reapEvicting();
+
+  assert.equal(failed.length, 1);
+  assert.match(failed[0]?.repo ?? "", /broken\/\.evicting-stale-1234/);
+  assert.equal(failed[0]?.reason, "reap");
+  assert.ok(existsSync(stray), "the unreapable leftover is still there");
+  assert.ok(!existsSync(okStray), "a leftover in a DIFFERENT, healthy owner dir is still reaped");
+});
+
+void test("createStorageJanitor.gc reports an unreapable leftover as failed (reason: reap) but still evicts an idle clone elsewhere", async (t) => {
+  if (isRoot) return;
+  const { cache } = useTempDirs(t);
+  const brokenOwnerDir = join(cache, "repos", "broken");
+  const stray = join(brokenOwnerDir, ".evicting-stale-1234");
+  mkdirSync(stray, { recursive: true });
+  writeFileSync(join(stray, "junk"), "x");
+  chmodSync(brokenOwnerDir, 0o555);
+  t.after(() => chmodSync(brokenOwnerDir, 0o755));
+
+  const idleDir = makeClone(cache, "ok", "idle", daysAgo(40));
+
+  const storage = createStorageJanitor();
+  const result = await storage.gc({ dryRun: false });
+
+  assert.deepEqual(
+    result.evicted.map((e) => e.repo),
+    ["ok/idle"],
+  );
+  assert.ok(
+    !existsSync(idleDir),
+    "the healthy repo's cleanup is NOT blocked by the broken leftover",
+  );
+  assert.equal(result.failed.length, 1);
+  assert.equal(result.failed[0]?.reason, "reap");
+  assert.match(result.failed[0]?.repo ?? "", /broken\/\.evicting-stale-1234/);
 });
 
 /* -------------------------------------------------------- createStorageJanitor */
@@ -704,6 +844,34 @@ void test("createStorageJanitor.onCloneComplete is cap-only — idle time alone 
   assert.ok(
     existsSync(idleButSmallDir),
     "well under the size cap — the idle rule must not apply here",
+  );
+});
+
+void test("N3: onCloneComplete logs one stderr line per failed eviction — its runPlan result's failed[] used to be silently dropped", async (t) => {
+  if (isRoot) return;
+  const { cache } = useTempDirs(t);
+  const brokenOwnerDir = join(cache, "repos", "broken");
+  const stuckDir = makeClone(cache, "broken", "stuck", daysAgo(40));
+  chmodSync(brokenOwnerDir, 0o555); // rename inside it fails (EACCES)
+  t.after(() => chmodSync(brokenOwnerDir, 0o755));
+  savePolicy({ idleDays: 30, maxBytes: 1 }); // tiny cap: the cap rule must try to evict it
+
+  const errors: string[] = [];
+  const originalError = console.error;
+  console.error = (...args: unknown[]) => {
+    errors.push(args.map(String).join(" "));
+  };
+  t.after(() => {
+    console.error = originalError;
+  });
+
+  const storage = createStorageJanitor();
+  await storage.onCloneComplete(stuckDir);
+
+  assert.ok(existsSync(stuckDir), "the cap eviction failed — the dir is still there");
+  assert.ok(
+    errors.some((line) => line.includes("broken/stuck")),
+    "the failure is at least visible in the server's own log, not silently dropped",
   );
 });
 
@@ -798,6 +966,38 @@ void test("createStorageJanitor.sweep never rejects, even when the filesystem re
   assert.equal(result.dryRun, false);
 });
 
+void test("Survivor pin: sweep() still resolves and logs when gc() ITSELF throws — not just a per-item failure applyPlan's own isolation already absorbs", async (t) => {
+  if (isRoot) return;
+  const { state } = useTempDirs(t);
+  // No clones needed: applyPlan's own `saveLastSweepAt` write is
+  // UNCONDITIONAL (every completed, non-dry-run call, evicted or not — see
+  // its own doc). Denying write access to the state dir itself makes THAT
+  // write throw — a genuine top-level `gc()` failure with no eviction item
+  // involved at all, so reverting sweep()'s own try/catch (while leaving
+  // applyPlan's per-item isolation intact) would make this test fail where
+  // the rename-failure version above would not.
+  chmodSync(state, 0o555);
+  t.after(() => chmodSync(state, 0o755));
+
+  const errors: string[] = [];
+  const originalError = console.error;
+  console.error = (...args: unknown[]) => {
+    errors.push(args.map(String).join(" "));
+  };
+  t.after(() => {
+    console.error = originalError;
+  });
+
+  const storage = createStorageJanitor();
+  const result = await storage.sweep();
+
+  assert.deepEqual(result, { dryRun: false, evicted: [], kept: [], failed: [], freedBytes: 0 });
+  assert.ok(
+    errors.some((line) => line.includes("storage sweep failed")),
+    "sweep's own top-level catch logged the failure",
+  );
+});
+
 /* ------------------------------------------------------------- CLI formatting */
 
 void test("formatBytes renders human sizes", () => {
@@ -837,11 +1037,22 @@ void test("formatGcReport reports a partial outcome: some evicted, some failed",
     dryRun: false,
     evicted: [{ repo: "o/idle", bytes: 100, reason: "idle" }],
     kept: [],
-    failed: [{ repo: "o/busy", error: "EBUSY: resource busy" }],
+    failed: [{ repo: "o/busy", error: "EBUSY: resource busy", reason: "apply" as const }],
     freedBytes: 100,
   };
   const report = formatGcReport(result);
   assert.match(report, /removed o\/idle/);
   assert.match(report, /failed to remove o\/busy: EBUSY: resource busy/);
   assert.match(report, /1 removed, 1 failed/);
+});
+
+void test("formatGcReport distinguishes a reap failure from an apply failure", () => {
+  const result = {
+    dryRun: false,
+    evicted: [],
+    kept: [],
+    failed: [{ repo: "o/.evicting-stale-1", error: "EACCES", reason: "reap" as const }],
+    freedBytes: 0,
+  };
+  assert.match(formatGcReport(result), /failed to reap leftover o\/\.evicting-stale-1: EACCES/);
 });

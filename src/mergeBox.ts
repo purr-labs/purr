@@ -224,6 +224,17 @@ export const deriveMergeBox = (
     pr.baseRepository !== null &&
     pr.headRepository.id !== pr.baseRepository.id;
   const headRefDeleted = pr.headRef === null;
+  // A null `defaultBranchRef` (an empty repo — no commits, so no default branch)
+  // reads as "not the default branch", which is the safe direction: the only cost
+  // is offering a deletion GitHub would refuse, versus offering to delete `main`.
+  // Optional chaining, not `!== null`: a response that OMITS the field gives
+  // `undefined`, which `!== null` waves through into a `.name` read that throws —
+  // the same undefined-not-null boundary `orNull` exists for in github.ts. Caught
+  // by the browser harness, whose fake had not been taught the new field.
+  const defaultBranch =
+    pr.headRef != null &&
+    repository.defaultBranchRef != null &&
+    pr.headRef.name === repository.defaultBranchRef.name;
 
   return {
     headRefOid: pr.headRefOid,
@@ -260,9 +271,16 @@ export const deriveMergeBox = (
       // Unchecked-by-default opt-in, offered only when there is something purr
       // could actually delete: GitHub's own post-merge UI is a BUTTON, not an
       // automatic deletion, so opt-in is the faithful default (§1.7).
-      offered: !repository.deleteBranchOnMerge && !headRefDeleted && !fork,
+      //
+      // `defaultBranch` is the fourth exclusion, and the one with real teeth: a PR
+      // whose HEAD is the repo's default branch is unusual but real (a fork's
+      // `main → upstream/main` sync, a release branch merged back), and deleting it
+      // is destructive in a way no other head deletion is. GitHub refuses it too,
+      // but this is not a refusal purr should need GitHub's help to make.
+      offered: !repository.deleteBranchOnMerge && !headRefDeleted && !fork && !defaultBranch,
       headRefDeleted,
       fork,
+      defaultBranch,
     },
     autoMerge:
       pr.autoMergeRequest === null

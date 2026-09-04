@@ -24,6 +24,7 @@ import { deleteHeadBranch, mergePullRequest } from "../actions.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { deleteBranchKey, mergeKey, useInflight } from "../lib/inflight.ts";
 import {
+  headMovedUnderEditor,
   initialMergeBoxUi,
   mergeBoxView,
   mergeRequestFor,
@@ -189,11 +190,19 @@ const CommitMessageEditor = ({
   </div>
 );
 
-/** The box's own component state, plus the derived flags the view-model needs. */
-const useMergeBoxUi = (): {
+/**
+ * The box's own component state, plus the derived flags the view-model needs.
+ *
+ * `refetching` rides in from the caller rather than being read here: the box query
+ * is already owned by `MergeBox` (one `useQuery` per box, not two), and Confirm's
+ * re-arm has to key off THAT query's settle, not a second subscription to it.
+ */
+const useMergeBoxUi = (
+  refetching: boolean,
+): {
   ui: MergeBoxUi;
   set: (patch: Partial<MergeBoxUi>) => void;
-  expand: () => void;
+  expand: (headRefOid: string) => void;
   collapse: () => void;
 } => {
   const [own, setOwn] = useState(initialMergeBoxUi);
@@ -213,8 +222,17 @@ const useMergeBoxUi = (): {
     [],
   );
 
-  const expand = (): void => {
-    setOwn((current) => ({ ...current, expanded: true, armed: false }));
+  // Records the head the editor is being opened FOR (§3.4). Everything the
+  // expanded editor shows — the commit count, the default message, the strip —
+  // describes this oid, so it is the only one Confirm may send, and a refetch that
+  // comes back describing a different one has to shut the editor.
+  const expand = (headRefOid: string): void => {
+    setOwn((current) => ({
+      ...current,
+      expanded: true,
+      armed: false,
+      openedForHeadOid: headRefOid,
+    }));
     if (armTimer.current !== null) clearTimeout(armTimer.current);
     armTimer.current = setTimeout(() => {
       setOwn((current) => ({ ...current, armed: true }));
@@ -223,13 +241,15 @@ const useMergeBoxUi = (): {
 
   // Collapsing keeps `edits` — the user's typed commit message survives a
   // cancel, a stale-head collapse, and a switch to the review drawer (§3.1/§3.4).
+  // It also keeps `openedForHeadOid`, deliberately: the head-moved notice has to
+  // outlive the collapse it caused, and only a fresh `expand` may clear it.
   const collapse = (): void => {
     if (armTimer.current !== null) clearTimeout(armTimer.current);
     setOwn((current) => ({ ...current, expanded: false, armed: false }));
   };
 
   return {
-    ui: { ...own, busy, online, headMoved },
+    ui: { ...own, busy, online, headMoved, refetching },
     set: (patch) => setOwn((current) => ({ ...current, ...patch })),
     expand,
     collapse,
@@ -248,7 +268,6 @@ export const MergeBox = (): ReactNode => {
   const session = useSession().data;
   const checks = useChecks().data;
   const status = useStatus().data;
-  const { ui, set, expand, collapse } = useMergeBoxUi();
   const deleting = useInflight(pr ? deleteBranchKey(pr) : null);
 
   // `m`'s destination. A nonce, not a boolean: switching to a tab whose pane is
@@ -265,6 +284,9 @@ export const MergeBox = (): ReactNode => {
   const prState = checks?.prState ?? session?.pr.state ?? "OPEN";
   const query = useMergeBox({ open: conversationOpen });
   const payload = query.data;
+  // `isFetching`, not `isLoading`: a REFETCH of an already-loaded box is exactly
+  // the case Confirm must not be live through (§4.3).
+  const { ui, set, expand, collapse } = useMergeBoxUi(query.isFetching);
 
   // Refetch when the poller's `updatedAt` moves: a push, a check, a base merge,
   // anything that could change mergeability. Never on the 30s loop itself — the
@@ -280,9 +302,20 @@ export const MergeBox = (): ReactNode => {
   }, [updatedAt, pr]);
 
   // §3.4: a head that moved under an open editor collapses it back to step 1,
-  // keeping the edited text. The same applies when the gate stops allowing a
-  // merge — the user must re-read the new strip before acting again.
-  const stale = ui.headMoved || (payload !== undefined && !payload.canMerge);
+  // keeping the edited text. Three separate ways that can happen, and the middle
+  // one is the one this box originally missed:
+  //
+  //   * the poller reports drift (`ui.headMoved`);
+  //   * the box's own payload came back describing a DIFFERENT head than the one
+  //     the editor was opened for — after a 409 `head_moved` and its refetch, the
+  //     poller may report no drift at all, because the failed mutation reseeded
+  //     its baseline. Without this, Confirm stayed live and the second click
+  //     merged a head whose diff was never in the session;
+  //   * the gate stopped allowing a merge, so the user must re-read the strip.
+  const stale =
+    ui.headMoved ||
+    (payload !== undefined && !payload.canMerge) ||
+    (payload !== undefined && headMovedUnderEditor(payload, ui));
   useEffect(() => {
     if (stale) collapse();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `collapse` is stable in effect; re-running on its identity would loop
@@ -395,7 +428,7 @@ export const MergeBox = (): ReactNode => {
                 className="btn btn-primary merge-start"
                 ref={startRef}
                 disabled={!view.canStart}
-                onClick={expand}
+                onClick={() => expand(payload.headRefOid)}
               >
                 {view.buttonLabel}
               </button>

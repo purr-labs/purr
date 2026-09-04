@@ -1,10 +1,11 @@
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { RecentPr, SearchPrsPayload } from "@purr/api-types";
 
 import { resetUi } from "../test/fixtures.tsx";
-import { useUi } from "../store.ts";
+import { openExclusiveModal, useUi } from "../store.ts";
 import { PrSelector } from "./PrSelector.tsx";
 
 const recents: RecentPr[] = [
@@ -110,6 +111,33 @@ const chipText = (): string | null => chip()?.textContent ?? null;
 const scopeMenu = (): HTMLElement | null => screen.queryByRole("list", { name: "Choose a scope" });
 const rowTexts = (): string[] =>
   screen.getAllByRole("option").map((option) => option.textContent ?? "");
+
+/**
+ * Mounts the dialog variant only while `activeModal === "selector"` —
+ * mirrors `App.tsx`'s own conditional render (`{selectorOpen && <PrSelector
+ * variant="dialog" />}`, itself derived from `activeModal`) — so
+ * Escape/backdrop closing it inside a test triggers a REAL unmount here
+ * too. Focus-restore itself now happens inside `closeActiveModal`
+ * (store.ts), synchronously, before this unmount even runs — but the
+ * unmount is still what proves the real conditional-render path agrees.
+ */
+const DialogHarness = (): ReactNode => {
+  const open = useUi((state) => state.activeModal === "selector");
+  return open ? <PrSelector variant="dialog" /> : null;
+};
+
+const renderDialogHarness = (): void => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+  });
+  client.setQueryData(["recent-prs"], { prs: recents });
+  client.setQueryData(["boot"], { initialPr: null, currentRepo: "faux-org/demo" });
+  render(
+    <QueryClientProvider client={client}>
+      <DialogHarness />
+    </QueryClientProvider>,
+  );
+};
 
 describe("PrSelector", () => {
   // The remembered scope lives in the durable UI store, which the vitest setup
@@ -257,7 +285,7 @@ describe("PrSelector", () => {
       expect(chipText()).toBe("faux-org");
       // …but not the dialog variant, which has its own memory and its own PR.
       cleanup();
-      resetUi({ pr: { owner: "cli", repo: "cli", number: 9 }, booted: true, selectorOpen: true });
+      resetUi({ pr: { owner: "cli", repo: "cli", number: 9 }, booted: true });
       renderSelector({ variant: "dialog" });
       expect(chipText()).toBe("cli/cli");
     });
@@ -382,7 +410,7 @@ describe("PrSelector", () => {
     expect(screen.queryByText(/No matches/)).toBeNull();
     fireEvent.keyDown(input(), { key: "Enter" });
     expect(useUi.getState().pr).toEqual({ owner: "faux-org", repo: "demo", number: 48 });
-    expect(useUi.getState().selectorOpen).toBe(false);
+    expect(useUi.getState().activeModal).toBeNull();
   });
 
   it("renders the immediate row for owner/repo#N and dedupes a matching result", () => {
@@ -706,14 +734,14 @@ describe("PrSelector", () => {
   });
 
   it("Escape clears a query, then closes the dialog", () => {
-    resetUi({ pr: null, booted: false, selectorOpen: true });
+    resetUi({ pr: null, booted: false, activeModal: "selector" });
     renderSelector({ variant: "dialog" });
     type("theme");
     fireEvent.keyDown(input(), { key: "Escape" });
     expect(input().value).toBe("");
-    expect(useUi.getState().selectorOpen).toBe(true);
+    expect(useUi.getState().activeModal).toBe("selector");
     fireEvent.keyDown(input(), { key: "Escape" });
-    expect(useUi.getState().selectorOpen).toBe(false);
+    expect(useUi.getState().activeModal).toBeNull();
   });
 
   describe("hard recency tiers", () => {
@@ -881,10 +909,10 @@ describe("PrSelector", () => {
   });
 
   it("renders the dialog variant with a backdrop that closes it", () => {
-    resetUi({ pr: null, booted: false, selectorOpen: true });
+    resetUi({ pr: null, booted: false, activeModal: "selector" });
     renderSelector({ variant: "dialog" });
     fireEvent.click(screen.getByLabelText("Close the PR selector"));
-    expect(useUi.getState().selectorOpen).toBe(false);
+    expect(useUi.getState().activeModal).toBeNull();
   });
 
   it("the dialog variant carries real dialog semantics — inline does not", () => {
@@ -913,12 +941,46 @@ describe("PrSelector", () => {
     expect(document.activeElement).toBe(input());
   });
 
+  /**
+   * Thin coverage flagged on review, second pass (F4): the ONLY prior
+   * coverage of restore-on-close lived in `App.test.tsx`, one integration
+   * test for one trigger (the toolbar button) and one close path (Escape).
+   * These two cover BOTH close paths at the unit level, directly against
+   * the component that owns the effect.
+   */
+  it("Escape restores focus to whatever opened the dialog", () => {
+    document.body.innerHTML = '<button id="opener">Open</button>';
+    const opener = document.querySelector<HTMLButtonElement>("#opener")!;
+    opener.focus();
+    // `openExclusiveModal`, not a raw `activeModal: "selector"` override:
+    // it is what CAPTURES `document.activeElement` (the opener) into
+    // `modalOpener` — the field `closeActiveModal` restores focus from.
+    openExclusiveModal("selector");
+    renderDialogHarness();
+    expect(document.activeElement).toBe(input()); // autoFocus moved it in
+    fireEvent.keyDown(input(), { key: "Escape" }); // empty query -> closes
+    expect(useUi.getState().activeModal).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it("a backdrop click restores focus to whatever opened the dialog", () => {
+    document.body.innerHTML = '<button id="opener">Open</button>';
+    const opener = document.querySelector<HTMLButtonElement>("#opener")!;
+    opener.focus();
+    openExclusiveModal("selector");
+    renderDialogHarness();
+    expect(document.activeElement).toBe(input());
+    fireEvent.click(screen.getByLabelText("Close the PR selector"));
+    expect(useUi.getState().activeModal).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
   it("consumes a selector-open request as focus when inline", () => {
     renderSelector({ variant: "inline" });
     input().blur();
-    act(() => useUi.setState({ selectorOpen: true }));
+    act(() => useUi.setState({ activeModal: "selector" }));
     expect(document.activeElement).toBe(input());
-    expect(useUi.getState().selectorOpen).toBe(false);
+    expect(useUi.getState().activeModal).toBeNull();
   });
 });
 

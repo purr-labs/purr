@@ -15,19 +15,25 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 
+import { QueryClient } from "@tanstack/react-query";
+
 import { MergeBox, MERGE_ARMING_MS } from "./MergeBox.tsx";
+import { mergeBoxView } from "../lib/mergeBox.ts";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import {
+  emptyReview,
   fixtureRef,
   makeChecksPayload,
   makeMergeBox,
   makeSession,
   makeStatus,
+  mergePrContext,
   renderWithData,
   resetUi,
+  restingMergeUi,
 } from "../test/fixtures.tsx";
 import { queryClient } from "../queryClient.ts";
-import { checksKey, sessionKey } from "../queries.ts";
+import { checksKey, mergeBoxKey, sessionKey } from "../queries.ts";
 import { useUi } from "../store.ts";
 import type { MergeBoxPayload } from "@purr/api-types";
 
@@ -202,6 +208,43 @@ describe("the arming window (§3.1)", () => {
   });
 });
 
+describe("an empty commit title (finding 6)", () => {
+  it("disarms Confirm, and re-arms it when a real title is typed", async () => {
+    // A commit with a blank subject is one git will not let you write interactively,
+    // and it renders as an empty row in every log and blame from then on. The server
+    // refuses it too; this is the half that stops the user finding out only after
+    // pressing Confirm on an irreversible action.
+    //
+    // Fake timers and an explicit advance past the arming window FIRST: without that
+    // `aria-disabled` would read "true" for the WINDOW rather than for the empty
+    // title, and both halves of this test would prove nothing.
+    vi.useFakeTimers();
+    renderBox();
+    fireEvent.click(startButton());
+    await vi.advanceTimersByTimeAsync(MERGE_ARMING_MS + 10);
+    expect(confirmButton()?.getAttribute("aria-disabled")).toBe("false");
+
+    const title = document.querySelector(".merge-commit-title")!;
+    fireEvent.change(title, { target: { value: "   " } });
+    expect(confirmButton()?.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(confirmButton()!);
+    expect(mergeCalls()).toHaveLength(0);
+
+    fireEvent.change(title, { target: { value: "a real subject" } });
+    expect(confirmButton()?.getAttribute("aria-disabled")).toBe("false");
+  });
+
+  it("never blocks REBASE on an empty title — it sends none at all", () => {
+    const view = mergeBoxView(
+      makeMergeBox(),
+      restingMergeUi({ method: "REBASE", expanded: true, armed: true }),
+      mergePrContext,
+    );
+    expect(view.editor).toBeNull();
+    expect(view.canConfirm).toBe(true);
+  });
+});
+
 describe("Cancel and Escape collapse to step 1, keeping the edited text", () => {
   it("keeps the user's commit title across a Cancel", () => {
     renderBox();
@@ -250,6 +293,92 @@ describe("the head moving under an open editor (§3.4)", () => {
     expect(confirmButton()).toBeNull();
     // The edited text survives — see the Cancel case above for the same property
     // asserted end-to-end.
+  });
+
+  it("collapses and disables Confirm when a REFETCH comes back on a different head", async () => {
+    // Finding 1, the HIGH. `ui.headMoved` (the poller) is NOT this fact: a box
+    // refetched after a 409 `head_moved` can describe a new head while the poller
+    // reports no drift at all, because the failed mutation reseeded its baseline.
+    // Confirm stayed live, and its next click merged a head whose diff was never in
+    // the session — "merge whatever is at head now", which is the one thing §3.3
+    // makes unrepresentable.
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    renderBox(makeMergeBox({ headRefOid: "a".repeat(40) }), { client });
+    fireEvent.click(startButton());
+    expect(confirmButton()).not.toBeNull();
+
+    // The refetch lands on a NEW head. The poller is deliberately left quiet.
+    // `waitFor`, not a bare assertion: React Query notifies its observers through a
+    // scheduled batch, so the re-render is one macrotask away from `setQueryData`.
+    act(() => {
+      client.setQueryData(mergeBoxKey(fixtureRef), makeMergeBox({ headRefOid: "b".repeat(40) }));
+    });
+    await waitFor(() => expect(confirmButton()).toBeNull());
+    expect(document.querySelector(".merge-stale")?.textContent).toMatch(
+      /New commits since this box was opened/,
+    );
+    // And step 1 is still usable — collapsing to it only means something if it
+    // works. Pressing it accepts the new head and re-opens the editor on it.
+    expect(startButton()).toHaveProperty("disabled", false);
+    fireEvent.click(startButton());
+    expect(confirmButton()).not.toBeNull();
+    expect(document.querySelector(".merge-stale")).toBeNull();
+    expect(mergeCalls()).toHaveLength(0);
+  });
+
+  it("issues exactly ONE POST across the 409 → refetch → click-again sequence", async () => {
+    // The realistic chain from the review, end to end. The second click must not
+    // send: by then the box describes head B, and the editor it would confirm was
+    // opened for head A.
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    fetchSpy.mockImplementation((url) =>
+      url.endsWith("/merge")
+        ? Promise.resolve({
+            ok: false,
+            status: 409,
+            json: () =>
+              Promise.resolve({
+                error: "new commits landed on this pull request",
+                code: "head_moved",
+              }),
+          })
+        : Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) }),
+    );
+    renderBox(makeMergeBox({ headRefOid: "a".repeat(40) }), { client });
+    fireEvent.click(startButton());
+    await new Promise((resolve) => setTimeout(resolve, MERGE_ARMING_MS + 20));
+    await waitFor(() => expect(confirmButton()?.getAttribute("aria-disabled")).toBe("false"));
+
+    fireEvent.click(confirmButton()!);
+    await waitFor(() => expect(mergeCalls()).toHaveLength(1));
+
+    // The refusal's refetch answers with the new head.
+    act(() => {
+      client.setQueryData(mergeBoxKey(fixtureRef), makeMergeBox({ headRefOid: "b".repeat(40) }));
+    });
+    // Confirm is gone; there is nothing left to click a second time.
+    await waitFor(() => expect(confirmButton()).toBeNull());
+    expect(mergeCalls()).toHaveLength(1);
+  });
+
+  it("keeps Confirm disarmed while the box is REFETCHING (§4.3)", () => {
+    // Re-arm on SETTLE, not on the invalidate: the window between a refusal and its
+    // refetch is otherwise a live Confirm pointed at data purr knows is stale.
+    const view = mergeBoxView(
+      makeMergeBox(),
+      restingMergeUi({
+        expanded: true,
+        armed: true,
+        openedForHeadOid: "a".repeat(40),
+        refetching: true,
+      }),
+      mergePrContext,
+    );
+    expect(view.canConfirm).toBe(false);
   });
 });
 
@@ -327,7 +456,13 @@ describe("the post-merge state (§3.8)", () => {
         prState: "MERGED",
         gate: "merged",
         canMerge: false,
-        branchDeletion: { automatic: false, offered: false, headRefDeleted: true, fork: false },
+        branchDeletion: {
+          automatic: false,
+          offered: false,
+          headRefDeleted: true,
+          fork: false,
+          defaultBranch: false,
+        },
       }),
       { checks: makeChecksPayload({ prState: "MERGED" }) },
     );
@@ -448,7 +583,13 @@ describe("the delete-branch checkbox (§1.7)", () => {
   it("is a note, not a checkbox, when the repo deletes the branch itself", () => {
     renderBox(
       makeMergeBox({
-        branchDeletion: { automatic: true, offered: false, headRefDeleted: false, fork: false },
+        branchDeletion: {
+          automatic: true,
+          offered: false,
+          headRefDeleted: false,
+          fork: false,
+          defaultBranch: false,
+        },
       }),
     );
     expect(screen.queryByLabelText("Delete branch after merging")).toBeNull();

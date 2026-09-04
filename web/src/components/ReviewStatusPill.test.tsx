@@ -5,6 +5,7 @@ import {
   act,
   fireEvent,
   render as rtlRender,
+  screen,
   waitFor,
   type RenderResult,
 } from "@testing-library/react";
@@ -12,6 +13,7 @@ import type { PrChecksPayload, ReviewerStatusPayload, ReviewStatePayload } from 
 
 import { emptyChecksPayload, fixtureRef, makeReviewState, resetUi } from "../test/fixtures.tsx";
 import * as actions from "../actions.ts";
+import { exactTime } from "../lib/time.ts";
 import { checksKey, mentionableKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
@@ -32,6 +34,22 @@ const render = (ui: ReactElement): RenderResult =>
       <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
     ),
   });
+
+/** A `DOMRect`-shaped stub — jsdom's real `getBoundingClientRect` always
+ * returns an all-zero rect (no layout engine), which makes every element's
+ * rect trivially agree with every other's; a geometry test needs a REAL,
+ * distinguishable rect to mean anything (see the C2 pointermove test). */
+const stubRect = (left: number, top: number, right: number, bottom: number): DOMRect => ({
+  x: left,
+  y: top,
+  width: right - left,
+  height: bottom - top,
+  top,
+  left,
+  right,
+  bottom,
+  toJSON: () => ({}),
+});
 
 /**
  * A fetch stub that holds the re-request POST open until `release` is called.
@@ -106,39 +124,57 @@ const activeLabel = (button: HTMLElement): string | null =>
  * only ever fire for events `fireEvent.click` never dispatches — a test
  * built on it could not have caught the bug, or verify the fix.
  *
- * Wrapped in `act()`: these are raw DOM calls/dispatches, not
- * `fireEvent.*`(which wraps every call in `act()` itself) — without it, the
- * state updates React's real listeners schedule from them are still
- * PENDING, not yet committed, when the very next line reads the DOM,
- * making an unrelated timing artifact look like a bug (or hide a real one).
+ * EACH native event gets its OWN `act()` call, not one `act()` wrapping the
+ * whole sequence (adversarial review, C3): a single `act()` around all six
+ * dispatches lets React batch every resulting state update into ONE commit
+ * at the very end, so `pointerdown`'s own `setOpen(false)` (were the
+ * `onPointerDown` guard to regress) would never be OBSERVABLE mid-sequence —
+ * it'd be overwritten by `.focus()`'s `setOpen(true)` before React ever
+ * committed the intermediate state, and deleting the guard entirely would
+ * still pass every test. A real browser commits each event's effects before
+ * dispatching the next; one `act()` per event reproduces that, so a
+ * regressed guard actually fails these tests instead of passing them
+ * vacuously.
  */
-const realClick = (element: HTMLElement): void => {
+const dispatchInOwnAct = (element: HTMLElement, event: Event): void => {
   act(() => {
-    const rect = element.getBoundingClientRect();
-    const point = { clientX: rect.left + 1, clientY: rect.top + 1 };
-    element.dispatchEvent(
-      new PointerEvent("pointerdown", {
-        bubbles: true,
-        cancelable: true,
-        pointerType: "mouse",
-        ...point,
-      }),
-    );
-    element.dispatchEvent(
-      new MouseEvent("mousedown", { bubbles: true, cancelable: true, ...point }),
-    );
-    element.focus();
-    element.dispatchEvent(
-      new PointerEvent("pointerup", {
-        bubbles: true,
-        cancelable: true,
-        pointerType: "mouse",
-        ...point,
-      }),
-    );
-    element.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, ...point }));
-    element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...point }));
+    element.dispatchEvent(event);
   });
+};
+
+const realClick = (element: HTMLElement): void => {
+  const rect = element.getBoundingClientRect();
+  const point = { clientX: rect.left + 1, clientY: rect.top + 1 };
+  dispatchInOwnAct(
+    element,
+    new PointerEvent("pointerdown", {
+      bubbles: true,
+      cancelable: true,
+      pointerType: "mouse",
+      ...point,
+    }),
+  );
+  dispatchInOwnAct(
+    element,
+    new MouseEvent("mousedown", { bubbles: true, cancelable: true, ...point }),
+  );
+  act(() => {
+    element.focus();
+  });
+  dispatchInOwnAct(
+    element,
+    new PointerEvent("pointerup", {
+      bubbles: true,
+      cancelable: true,
+      pointerType: "mouse",
+      ...point,
+    }),
+  );
+  dispatchInOwnAct(
+    element,
+    new MouseEvent("mouseup", { bubbles: true, cancelable: true, ...point }),
+  );
+  dispatchInOwnAct(element, new MouseEvent("click", { bubbles: true, cancelable: true, ...point }));
 };
 
 /** Sets a REACT-CONTROLLED input's value through the native setter (bypasses
@@ -937,6 +973,226 @@ describe("ReviewStatusPill", () => {
           document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
         });
         expect(container.querySelector(".reviewer-popover")).toBeNull();
+      });
+
+      it("Escape does NOT steal focus from an unrelated textarea when the popover was only HOVER-opened, never focused (R1, adversarial review)", () => {
+        // R1: `closeAndRefocusTrigger` used to call `.focus()` on the pill
+        // UNCONDITIONALLY on Escape. A hover-opened pill (mouse resting over
+        // it, never clicked or tabbed to) becomes the topmost dismissible
+        // the instant it opens — pressing Escape for a completely unrelated
+        // reason (cancelling out of typing in a textarea elsewhere on the
+        // page) then yanked focus off that textarea and onto the chip.
+        const { container } = render(
+          <ReviewStatusPill review={reviewWith([])} viewerLogin="octouser" />,
+        );
+        const pill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+
+        const textarea = document.createElement("textarea");
+        document.body.appendChild(textarea);
+        act(() => {
+          textarea.focus();
+        });
+        expect(document.activeElement).toBe(textarea);
+
+        // `fireEvent.mouseEnter` (not a raw dispatch): native `mouseenter`
+        // doesn't bubble, and React delegates hover events via `mouseover`
+        // at the root, synthesizing `onMouseEnter` itself — a bare
+        // `dispatchEvent(new MouseEvent("mouseenter"))` never reaches it.
+        fireEvent.mouseEnter(pill);
+        expect(container.querySelector(".reviewer-popover")).toBeTruthy();
+        expect(document.activeElement).toBe(textarea);
+
+        act(() => {
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+        });
+
+        expect(container.querySelector(".reviewer-popover")).toBeNull();
+        expect(document.activeElement).toBe(textarea);
+        textarea.remove();
+      });
+
+      it("Escape from inside the picker still refocuses the pill (focus WAS inside the widget)", () => {
+        queryClient.setQueryData(mentionableKey(fixtureRef, ""), {
+          users: [{ login: "dana", name: "Dana" }],
+        });
+        const { container } = render(
+          <ReviewStatusPill review={reviewWith([])} viewerLogin="octouser" />,
+        );
+        const pill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+        realFocus(pill);
+        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        realClick(input);
+        typeInto(input, "d");
+
+        // First Escape closes the candidate list; second closes the
+        // popover — and, since focus really was inside this widget (the
+        // input), refocuses the pill rather than dropping to <body>.
+        act(() => {
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+        });
+        act(() => {
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+        });
+
+        expect(container.querySelector(".reviewer-popover")).toBeNull();
+        expect(document.activeElement).toBe(pill);
+      });
+
+      it("a REAL pointerdown+click (mouse pick) on a PORTALED candidate keeps the popover open and calls addReviewer exactly once (C1)", async () => {
+        // C1: the candidate `<ul>` is portaled to `document.body`, so it is
+        // NOT a DOM descendant of the popover's own tooltip node — a click
+        // on it still bubbles through the REACT tree to this trigger's
+        // `onPointerDown` (that's how the click reaches this handler at
+        // all), and without registering the portal with the ancestor
+        // tooltip, `staysWithinTriggerOrTooltip` read that target as
+        // "outside the tooltip", closing (and unmounting) the whole popover
+        // before `pick()` — and the `mousedown`/`click` that runs it — ever
+        // got a chance to fire.
+        queryClient.setQueryData(mentionableKey(fixtureRef, ""), {
+          users: [{ login: "dana", name: "Dana" }],
+        });
+        const spy = vi.spyOn(actions, "addReviewer").mockResolvedValue(undefined);
+        const { container } = render(
+          <ReviewStatusPill review={reviewWith([])} viewerLogin="octouser" />,
+        );
+        const pill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+        realFocus(pill);
+        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        realClick(input);
+        typeInto(input, "d");
+
+        const option = await waitFor(() => {
+          const found = document.body.querySelector<HTMLElement>(".person-picker-option");
+          if (!found) throw new Error("no candidate rendered yet");
+          return found;
+        });
+
+        realClick(option);
+
+        expect(container.querySelector(".reviewer-popover")).toBeTruthy();
+        await waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
+        expect(spy).toHaveBeenCalledWith("dana");
+      });
+
+      it("moving the pointer over the PORTALED candidate list keeps the popover open (C2)", async () => {
+        // C2: the `pointermove` geometry backstop only checked the
+        // trigger's and tooltip's own rects — once focus moves off the
+        // trigger (onto the input, to type), the "trigger is focused, skip
+        // this check" exemption is gone, and the backstop fell through to
+        // "not inside either rect" for a pointer sitting over the portaled
+        // list, closing the popover out from under a plain hover.
+        //
+        // jsdom's `getBoundingClientRect` always returns an all-zero rect
+        // (no real layout engine) — every node's rect would trivially agree
+        // with every other's, which would "pass" this test whether or not
+        // the portal's own rect is actually consulted. Both the popover's
+        // rect and the candidate's are stubbed to disjoint boxes so the
+        // assertion actually exercises the PORTAL branch specifically: the
+        // point is OUTSIDE the trigger+tooltip's box and inside only the
+        // portal's.
+        queryClient.setQueryData(mentionableKey(fixtureRef, ""), {
+          users: [{ login: "dana", name: "Dana" }],
+        });
+        const { container } = render(
+          <ReviewStatusPill review={reviewWith([])} viewerLogin="octouser" />,
+        );
+        const pill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+        realFocus(pill);
+        const popover = container.querySelector<HTMLElement>(".reviewer-popover")!;
+        vi.spyOn(popover, "getBoundingClientRect").mockReturnValue(stubRect(0, 0, 100, 40));
+        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        realClick(input);
+        typeInto(input, "d");
+
+        // The registered PORTAL node is the `<ul>` itself (`PersonPicker`'s
+        // `registerPortal(node)` call, on its own `listRef`) — not the
+        // individual candidate `<button>` inside it; that's the rect the
+        // backstop's own `pointInsideRect` loop actually reads.
+        const list = await waitFor(() => {
+          const found = document.body.querySelector<HTMLElement>(".person-picker-list");
+          if (!found) throw new Error("no candidate list rendered yet");
+          return found;
+        });
+        vi.spyOn(list, "getBoundingClientRect").mockReturnValue(stubRect(500, 500, 600, 520));
+
+        act(() => {
+          document.dispatchEvent(
+            new PointerEvent("pointermove", { bubbles: true, clientX: 505, clientY: 505 }),
+          );
+        });
+
+        expect(container.querySelector(".reviewer-popover")).toBeTruthy();
+      });
+
+      it("a REAL pointerdown on the PILL itself, while its popover is open, closes it (C3)", () => {
+        const { container } = render(
+          <ReviewStatusPill
+            review={reviewWith([reviewer({ login: "alice", state: "APPROVED" })])}
+            viewerLogin="octouser"
+          />,
+        );
+        const pill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+        realFocus(pill);
+        expect(container.querySelector(".reviewer-popover")).toBeTruthy();
+
+        // The trigger itself, NOT anything inside the popover — clicking
+        // the chip is the one case `onPointerDown` must still dismiss (see
+        // its own doc: "a pointerdown on the TRIGGER's own chrome must
+        // still dismiss").
+        realClick(pill);
+
+        expect(container.querySelector(".reviewer-popover")).toBeNull();
+      });
+
+      it("clicking the remove (×) on a pending row calls removeReviewer exactly once and leaves the popover open (C4)", async () => {
+        // C4: the "×" used to be wrapped in the portaled `<Tooltip>`
+        // primitive, whose OWN `focus` (the browser's default action for a
+        // real mousedown on a button) opened a NESTED tooltip —
+        // `useTooltipNesting` then closed this ANCESTOR popover the instant
+        // that nested tooltip opened ("topmost trigger wins"), unmounting
+        // the "×" before the `click` that was supposed to land on it.
+        const spy = vi.spyOn(actions, "removeReviewer").mockResolvedValue(undefined);
+        const { container } = render(
+          <ReviewStatusPill
+            review={reviewWith([reviewer({ login: "alice", state: "REQUESTED" })])}
+            viewerLogin="octouser"
+          />,
+        );
+        const pill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+        realFocus(pill);
+        const removeBtn = container.querySelector<HTMLButtonElement>(".reviewer-remove-btn")!;
+
+        realClick(removeBtn);
+
+        await waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
+        expect(spy).toHaveBeenCalledWith("alice");
+        expect(container.querySelector(".reviewer-popover")).toBeTruthy();
+      });
+
+      it("hovering the row's relative-time text keeps the popover open, and shows the exact time as a plain title (R2, adversarial review)", () => {
+        // R2: the timestamp used to be wrapped in the portaled `<Tooltip>`
+        // primitive too — same bug as the removed `×` (C4), but reachable by
+        // plain HOVER rather than a click: resting the pointer here past the
+        // primitive's own ~400ms intent delay opened a NESTED tooltip, which
+        // closed THIS ancestor popover via `useTooltipNesting` ("topmost
+        // trigger wins") — and the nested tip never even got to render,
+        // since its own trigger unmounted in the same pass that opened it.
+        const submittedAt = "2026-01-01T00:00:00Z";
+        const { container } = render(
+          <ReviewStatusPill
+            review={reviewWith([reviewer({ login: "alice", state: "APPROVED", submittedAt })])}
+            viewerLogin="octouser"
+          />,
+        );
+        const pill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+        realFocus(pill);
+        const timeText = container.querySelector<HTMLElement>(".reviewer-row-state span[title]")!;
+        expect(timeText.title).toBe(exactTime(submittedAt));
+
+        fireEvent.mouseEnter(timeText);
+
+        expect(container.querySelector(".reviewer-popover")).toBeTruthy();
+        expect(screen.queryByRole("tooltip")).toBeNull();
       });
     });
 

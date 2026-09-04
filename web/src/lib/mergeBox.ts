@@ -20,6 +20,7 @@ import type {
 
 import {
   DELETE_BRANCH_CHECKBOX,
+  EMPTY_HEADLINE,
   HEAD_MOVED_NOTICE,
   MERGE_DISABLED_HERE,
   MERGE_METHOD_COPY,
@@ -52,6 +53,30 @@ export interface MergeBoxUi {
   online: boolean;
   /** `useStatus().data.headMoved` — new commits landed since the box was read (§3.4). */
   headMoved: boolean;
+  /**
+   * The `headRefOid` the expanded editor was opened for — §3.4's other half, and
+   * the one this box originally got wrong.
+   *
+   * `headMoved` is the POLLER's signal, and it is not the same fact: a box can be
+   * refetched (after a 409 `head_moved`, or on an `updatedAt` change) and come back
+   * describing a NEW head while the poller still reports no drift, because the
+   * poller's baseline was reseeded by the very mutation that failed. Without this
+   * pin, the sequence Confirm → 409 `head_moved` → refetch → Confirm left the
+   * second click merging a head whose diff was never in the session — the exact
+   * "merge whatever is at head now" this design exists to make unrepresentable.
+   *
+   * Deliberately NOT cleared by `collapse()`: the notice has to survive the
+   * collapse so the user can see WHY the editor shut, and the only thing that
+   * clears it is pressing step 1 again, which re-records the current head. That is
+   * §3.4's "collapses to step 1 … review them, then merge", exactly.
+   */
+  openedForHeadOid: string | null;
+  /**
+   * The box query is in flight. Confirm re-arms only once a refetch SETTLES (§4.3),
+   * never on the invalidate that started it — otherwise the window between a
+   * refusal and its refetch is a live Confirm pointed at data purr knows is stale.
+   */
+  refetching: boolean;
 }
 
 /** One row of the method chooser menu. */
@@ -163,6 +188,32 @@ const startDisabledReason = (payload: MergeBoxPayload, ui: MergeBoxUi): string |
   return null;
 };
 
+/**
+ * Whether the box's CURRENT payload describes a different head than the one the
+ * expanded editor was opened for (§3.4). See `MergeBoxUi.openedForHeadOid` for why
+ * this is not the same question as `ui.headMoved`.
+ *
+ * Exported so both the collapse effect and the view read one definition — a second
+ * copy of this comparison is exactly how the two could come to disagree about
+ * whether Confirm may send.
+ */
+export const headMovedUnderEditor = (payload: MergeBoxPayload, ui: MergeBoxUi): boolean =>
+  ui.openedForHeadOid !== null && ui.openedForHeadOid !== payload.headRefOid;
+
+/**
+ * Whether the commit subject the editor is showing is empty. `REBASE` has no
+ * subject at all, so it is never empty by this measure.
+ *
+ * A commit with a blank subject is one git will not let you write interactively,
+ * and it renders as an empty row in every log and blame from then on. The server
+ * refuses it too (`asMergeBody`) — this is the half that stops the user finding out
+ * only after pressing Confirm on an irreversible action.
+ */
+export const commitHeadlineEmpty = (payload: MergeBoxPayload, ui: MergeBoxUi): boolean => {
+  const editor = editorValues(payload, ui, selectedMethod(payload, ui));
+  return editor !== null && editor.headline.trim() === "";
+};
+
 const stripFor = (payload: MergeBoxPayload): MergeStripCopy =>
   mergeStripCopy(payload.gate, {
     baseRefName: payload.baseRefName,
@@ -228,6 +279,10 @@ export const mergeBoxView = (
   const selected = selectedMethod(payload, ui);
   const copy = MERGE_METHOD_COPY[selected];
   const disabledReason = startDisabledReason(payload, ui);
+  const headUnderEditorMoved = headMovedUnderEditor(payload, ui);
+  // Only meaningful once the editor is open — a collapsed box has no subject to be
+  // empty, and reporting one would disable step 1 for no reason the user can see.
+  const headlineEmpty = ui.expanded && commitHeadlineEmpty(payload, ui);
   const merged = payload.prState === "MERGED";
   const queued = payload.queue !== null;
 
@@ -272,13 +327,31 @@ export const mergeBoxView = (
       repo: pr.repo,
     }),
     editor: ui.expanded ? editorValues(payload, ui, selected) : null,
+    // Deliberately NOT gated on `headMovedUnderEditor`: pressing step 1 again is
+    // precisely how the user accepts a new head, so blocking it would leave them
+    // with a permanently dead box and no way out (§3.4 says "collapses to step 1",
+    // which only means anything if step 1 still works).
     canStart: kind === "merge" && disabledReason === null && !ui.busy,
-    // Every condition for step 1, PLUS the two that only apply to step 2: the
-    // editor must actually be open and the 300ms arming window must have passed
-    // (§3.1). `busy` is `useInflight(mergeKey)` — the same fact that makes a
-    // duplicate request impossible, so the button and the guard cannot disagree.
-    canConfirm: kind === "merge" && disabledReason === null && !ui.busy && ui.expanded && ui.armed,
-    disabledReason,
+    // Every condition for step 1, PLUS the four that only apply to step 2: the
+    // editor must be open, the 300ms arming window must have passed (§3.1), the box
+    // must not be mid-refetch (§4.3 — re-arm on SETTLE, not on the invalidate), and
+    // the head must still be the one this editor was opened for (§3.4). `busy` is
+    // `useInflight(mergeKey)` — the same fact that makes a duplicate request
+    // impossible, so the button and the guard cannot disagree.
+    canConfirm:
+      kind === "merge" &&
+      disabledReason === null &&
+      !ui.busy &&
+      ui.expanded &&
+      ui.armed &&
+      !ui.refetching &&
+      !headUnderEditorMoved &&
+      !headlineEmpty,
+    disabledReason: headUnderEditorMoved
+      ? HEAD_MOVED_NOTICE
+      : headlineEmpty
+        ? EMPTY_HEADLINE
+        : disabledReason,
     branch: branchAffordance(payload, ui),
     queueNotice: queued
       ? [
@@ -296,7 +369,9 @@ export const mergeBoxView = (
         : autoMergeNotice(payload.autoMerge.login, payload.autoMerge.mergeMethod),
     // Only worth saying while the box is OPEN on a still-open PR: after a merge
     // the head moving is not the user's problem any more.
-    staleNotice: ui.headMoved && !merged ? HEAD_MOVED_NOTICE : null,
+    // Survives the collapse `headMovedUnderEditor` triggers, so the user can see
+    // WHY the editor shut rather than watching it vanish for no stated reason.
+    staleNotice: (ui.headMoved || headUnderEditorMoved) && !merged ? HEAD_MOVED_NOTICE : null,
   };
 };
 
@@ -311,7 +386,11 @@ const branchAffordance = (payload: MergeBoxPayload, ui: MergeBoxUi): MergeBoxVie
   if (payload.prState === "MERGED") {
     if (branchDeletion.headRefDeleted)
       return { kind: "note", text: deletedBranchNotice(headRefName) };
-    if (branchDeletion.fork) return null;
+    // The post-merge button offers exactly what the pre-merge checkbox offered —
+    // `offered`, not a shorter hand-rolled condition. It used to check only `fork`,
+    // so a repo that deletes the head itself, or a head that IS the default branch,
+    // got a button whose route would (now) refuse it.
+    if (!branchDeletion.offered) return null;
     return { kind: "button", label: "Delete branch" };
   }
   if (branchDeletion.automatic) return { kind: "note", text: autoDeleteNotice(headRefName) };
@@ -353,10 +432,14 @@ export const mergeRequestFor = (
 };
 
 /** The box's UI state at first mount — nothing chosen, nothing expanded, opt-in unchecked. */
-export const initialMergeBoxUi = (): Omit<MergeBoxUi, "busy" | "online" | "headMoved"> => ({
+export const initialMergeBoxUi = (): Omit<
+  MergeBoxUi,
+  "busy" | "online" | "headMoved" | "refetching"
+> => ({
   method: null,
   expanded: false,
   edits: {},
   deleteBranch: false,
   armed: false,
+  openedForHeadOid: null,
 });

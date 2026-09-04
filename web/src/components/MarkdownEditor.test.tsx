@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, screen } from "@testing-library/react";
 
-import { renderWithData, resetUi } from "../test/fixtures.tsx";
+import { makeConversationComment, makeReview, renderWithData, resetUi } from "../test/fixtures.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 
@@ -116,6 +116,34 @@ describe("MarkdownEditor", () => {
     const mentionLink = preview.querySelector("a.mention-link");
     expect(mentionLink?.textContent).toBe("@alice");
     expect(mentionLink?.getAttribute("href")).toBe("https://github.com/alice");
+  });
+
+  // Regression coverage for the `resolveMentionUrl` argument threaded into
+  // `markdown()` here: `@alice` above is indistinguishable whether or not
+  // that argument is wired (neither the well-known-bots list nor any
+  // participant data mentions her, so the plain default wins either way).
+  // `claude` is a REAL, distinct human account today, IN ADDITION to being a
+  // well-known bot login (verified live) — with this PR's own confirmed
+  // data (a `claude` comment authored by a real `User`, not a `Bot`) wired
+  // through, her mention must link to her own profile, not the bot's
+  // `apps/claude` page. Removing the `resolveMentionUrl` argument from
+  // `MarkdownEditor.tsx`'s preview call would fall back to the well-known
+  // static list alone and wrongly produce `apps/claude` here.
+  it("the preview resolves a mention using THIS PR's own participant data, not just the well-known-bots list", () => {
+    resetUi();
+    renderWithData(<Harness />, {
+      mentionable: CANDIDATES,
+      review: makeReview({
+        conversation: [makeConversationComment({ author: "claude", authorIsBot: false })],
+      }),
+    });
+    const textarea = getTextarea();
+    fireEvent.change(textarea, { target: { value: "cc @claude" } });
+    fireEvent.click(previewTab());
+    const preview = document.querySelector(".md-editor-preview")!;
+    const mentionLink = preview.querySelector("a.mention-link");
+    expect(mentionLink?.textContent).toBe("@claude");
+    expect(mentionLink?.getAttribute("href")).toBe("https://github.com/claude");
   });
 
   it("shows a placeholder when there is nothing to preview", () => {
