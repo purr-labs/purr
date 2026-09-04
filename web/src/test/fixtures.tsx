@@ -1,6 +1,7 @@
 import type { ReactElement, ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, type RenderResult } from "@testing-library/react";
+import { vi } from "vitest";
 import type {
   ChecksRollupPayload,
   ChurnPayload,
@@ -518,6 +519,43 @@ export const renderWithData = (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
   return render(ui, { wrapper });
+};
+
+/** A minimal MediaQueryList stand-in — jsdom does not implement matchMedia.
+ * Used by theme.test.ts (the "system" pref resolves against it) and
+ * ThemePicker.test.tsx (which only needs it stubbed, not fired). */
+export class FakeMediaQueryList {
+  matches: boolean;
+  private readonly listeners: Array<(event: { matches: boolean }) => void> = [];
+
+  constructor(matches: boolean) {
+    this.matches = matches;
+  }
+
+  addEventListener(_type: string, listener: (event: { matches: boolean }) => void): void {
+    this.listeners.push(listener);
+  }
+
+  removeEventListener(): void {
+    // unused by theme.ts, present to satisfy the MediaQueryList shape
+  }
+
+  fire(matches: boolean): void {
+    this.matches = matches;
+    for (const listener of this.listeners) listener({ matches });
+  }
+}
+
+/** Stubs the global `matchMedia` with a `FakeMediaQueryList` fixed at
+ * `prefersDark`, and returns it so a test can later `fire()` an OS-level
+ * change. Callers that don't need that just discard the return value. */
+export const stubMatchMedia = (prefersDark: boolean): FakeMediaQueryList => {
+  const media = new FakeMediaQueryList(prefersDark);
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn(() => media),
+  );
+  return media;
 };
 
 /**

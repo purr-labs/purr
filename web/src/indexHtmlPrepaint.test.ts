@@ -2,6 +2,9 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { DEFAULT_DARK_FAMILY, DEFAULT_LIGHT_FAMILY } from "./lib/themeFamilies.ts";
+import { DARK_THEME_STORAGE_KEY, LIGHT_THEME_STORAGE_KEY } from "./theme.ts";
+
 // index.html's inline pre-paint snippet sets `data-theme`/`data-color-vision`
 // before any module loads, so there's no flash on first paint — theme.ts /
 // colorVision.ts re-derive the exact same values once they load (a no-op in
@@ -18,18 +21,23 @@ const scriptBody = (): string => {
   return match[1];
 };
 
+// Compiled once at module scope: the snippet text never changes between
+// cases, only the localStorage/matchMedia state it reads.
 // Deliberately runs the exact shipped, non-user-controlled snippet extracted
 // from index.html above (not arbitrary/untrusted input) — see the file
 // comment for why this is worth executing rather than reimplementing.
+// oxlint-disable-next-line typescript/no-implied-eval
+const compiledSnippet = new Function(scriptBody());
+
 const runPrePaintSnippet = (): void => {
-  // oxlint-disable-next-line typescript/no-implied-eval
-  new Function(scriptBody())();
+  compiledSnippet();
 };
 
 describe("index.html pre-paint snippet — data-color-vision", () => {
   beforeEach(() => {
     localStorage.clear();
     document.documentElement.removeAttribute("data-theme");
+    document.documentElement.removeAttribute("data-theme-family");
     document.documentElement.removeAttribute("data-color-vision");
   });
 
@@ -54,5 +62,49 @@ describe("index.html pre-paint snippet — data-color-vision", () => {
     localStorage.setItem("purr.theme", "dark");
     runPrePaintSnippet();
     expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+  });
+});
+
+describe("index.html pre-paint snippet — data-theme-family", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    document.documentElement.removeAttribute("data-theme");
+    document.documentElement.removeAttribute("data-theme-family");
+    document.documentElement.removeAttribute("data-color-vision");
+  });
+
+  it("defaults to github-light when nothing is stored and the effective theme is light", () => {
+    runPrePaintSnippet();
+    expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+    expect(document.documentElement.getAttribute("data-theme-family")).toBe(DEFAULT_LIGHT_FAMILY);
+  });
+
+  it("defaults to github-dark when nothing is stored and the effective theme is dark", () => {
+    localStorage.setItem("purr.theme", "dark");
+    runPrePaintSnippet();
+    expect(document.documentElement.getAttribute("data-theme-family")).toBe(DEFAULT_DARK_FAMILY);
+  });
+
+  it("applies the stored light family when the effective theme is light", () => {
+    localStorage.setItem(LIGHT_THEME_STORAGE_KEY, "frost");
+    localStorage.setItem(DARK_THEME_STORAGE_KEY, "nord");
+    runPrePaintSnippet();
+    expect(document.documentElement.getAttribute("data-theme-family")).toBe("frost");
+  });
+
+  it("applies the stored dark family when the effective theme is dark", () => {
+    localStorage.setItem("purr.theme", "dark");
+    localStorage.setItem(LIGHT_THEME_STORAGE_KEY, "frost");
+    localStorage.setItem(DARK_THEME_STORAGE_KEY, "nord");
+    runPrePaintSnippet();
+    expect(document.documentElement.getAttribute("data-theme-family")).toBe("nord");
+  });
+
+  // No whitelist by design (§3.1): an unrecognized id is passed through as-is
+  // rather than falling back, since it simply matches no CSS block.
+  it("passes an unrecognized stored family id through unchanged, rather than falling back", () => {
+    localStorage.setItem(LIGHT_THEME_STORAGE_KEY, "not-a-real-family");
+    runPrePaintSnippet();
+    expect(document.documentElement.getAttribute("data-theme-family")).toBe("not-a-real-family");
   });
 });

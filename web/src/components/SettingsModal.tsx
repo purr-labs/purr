@@ -1,5 +1,6 @@
 // The Settings modal (cogwheel in the header / ⌘,): app-wide preferences
-// that aren't PR-related actions — theme and color vision today. Contextual
+// that aren't PR-related actions — theme (mode + light/dark family picks)
+// and color vision today. Contextual
 // toggles that only make sense while looking at a diff or file list
 // (view/wrap/whitespace, tree/flat, file sort) stay where they are, next to
 // the thing they affect; this only holds prefs that apply everywhere at
@@ -20,6 +21,7 @@ import { pushDismissible } from "../lib/dismissStack.ts";
 import type { ColorVisionPref } from "../lib/colorVision.ts";
 import { setColorVisionPref, useColorVision } from "../colorVision.ts";
 import { useUi } from "../store.ts";
+import { ThemePicker } from "./ThemePicker.tsx";
 import { ThemeToggle } from "./ThemeToggle.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -113,6 +115,7 @@ export const SettingsModal = (): ReactNode => {
         <section className="settings-section">
           <h3>Theme</h3>
           <ThemeToggle />
+          <ThemePicker />
         </section>
         <section className="settings-section">
           <h3>Color vision</h3>

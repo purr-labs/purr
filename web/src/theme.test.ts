@@ -1,71 +1,34 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { initTheme, setThemePref, THEME_STORAGE_KEY, useTheme } from "./theme.ts";
-
-/** A minimal MediaQueryList stand-in — jsdom does not implement matchMedia. */
-class FakeMediaQueryList {
-  matches: boolean;
-  private readonly listeners: Array<(event: { matches: boolean }) => void> = [];
-
-  constructor(matches: boolean) {
-    this.matches = matches;
-  }
-
-  addEventListener(_type: string, listener: (event: { matches: boolean }) => void): void {
-    this.listeners.push(listener);
-  }
-
-  removeEventListener(): void {
-    // unused by theme.ts, present to satisfy the MediaQueryList shape
-  }
-
-  fire(matches: boolean): void {
-    this.matches = matches;
-    for (const listener of this.listeners) listener({ matches });
-  }
-}
-
-const stubMatchMedia = (prefersDark: boolean): FakeMediaQueryList => {
-  const media = new FakeMediaQueryList(prefersDark);
-  vi.stubGlobal(
-    "matchMedia",
-    vi.fn(() => media),
-  );
-  return media;
-};
+import { stubMatchMedia } from "./test/fixtures.tsx";
+import {
+  DARK_THEME_STORAGE_KEY,
+  initTheme,
+  LIGHT_THEME_STORAGE_KEY,
+  setDarkFamily,
+  setLightFamily,
+  setThemePref,
+  THEME_STORAGE_KEY,
+  useTheme,
+} from "./theme.ts";
 
 describe("theme", () => {
   beforeEach(() => {
     localStorage.clear();
     document.documentElement.removeAttribute("data-theme");
-    for (const link of document.head.querySelectorAll("link[rel=stylesheet]")) link.remove();
+    document.documentElement.removeAttribute("data-theme-family");
   });
 
   afterEach(() => {
     vi.unstubAllGlobals();
-    // The append-spy test below (`vi.spyOn(document.head, "append")`)
-    // never restores it manually — without this, the mocked
-    // implementation (and its closed-over `seenAtAppendTime` from that
-    // one test) would leak into every test that runs after it in this
-    // file, since `document` is shared jsdom state, not per-test.
-    vi.restoreAllMocks();
   });
 
   it("resolves the stored pref against the system preference and applies data-theme", () => {
     localStorage.setItem(THEME_STORAGE_KEY, "system");
     stubMatchMedia(true);
     initTheme();
-    expect(useTheme.getState()).toEqual({ pref: "system", effective: "dark" });
+    expect(useTheme.getState()).toMatchObject({ pref: "system", effective: "dark" });
     expect(document.documentElement.dataset.theme).toBe("dark");
-  });
-
-  it("injects both hljs stylesheets and disables all but the effective one", () => {
-    localStorage.setItem(THEME_STORAGE_KEY, "light");
-    stubMatchMedia(true);
-    initTheme();
-    const links = [...document.head.querySelectorAll<HTMLLinkElement>("link[rel=stylesheet]")];
-    expect(links).toHaveLength(2);
-    expect(links.filter((link) => !link.disabled)).toHaveLength(1);
   });
 
   it("setThemePref persists the choice and reapplies data-theme", () => {
@@ -97,56 +60,81 @@ describe("theme", () => {
     expect(useTheme.getState().effective).toBe("light");
   });
 
-  // Regression coverage for a real bug: a hljs `<link>`'s `.disabled` IDL
-  // attribute can read back `true` while the effect never actually applies
-  // (its `CSSStyleSheet.disabled` stays `false`) if `.disabled` is only set
-  // AFTER the link is connected — confirmed live as dark hljs colors
-  // rendering over the light theme. The fix sets `.disabled` before append
-  // AND resyncs on `load`; these two tests pin each half so the ordering
-  // can't silently regress.
-  it("sets each injected link's disabled state before appending it, not after", () => {
-    stubMatchMedia(false);
-    localStorage.setItem(THEME_STORAGE_KEY, "dark");
-    const seenAtAppendTime: boolean[] = [];
-    const originalAppend = document.head.append.bind(document.head);
-    vi.spyOn(document.head, "append").mockImplementation((...nodes) => {
-      for (const node of nodes) {
-        if (node instanceof HTMLLinkElement) seenAtAppendTime.push(node.disabled);
-      }
-      originalAppend(...nodes);
+  describe("theme families", () => {
+    it("defaults to the two GitHub families and applies the one matching the effective mode", () => {
+      stubMatchMedia(false); // light
+      initTheme();
+      expect(useTheme.getState()).toMatchObject({
+        lightFamily: "github-light",
+        darkFamily: "github-dark",
+      });
+      expect(document.documentElement.dataset.themeFamily).toBe("github-light");
     });
 
-    initTheme();
+    it("reads stored family picks from the localStorage mirror and applies the light one in light mode", () => {
+      stubMatchMedia(false); // light
+      localStorage.setItem(LIGHT_THEME_STORAGE_KEY, "frost");
+      localStorage.setItem(DARK_THEME_STORAGE_KEY, "nord");
+      initTheme();
+      expect(useTheme.getState()).toMatchObject({ lightFamily: "frost", darkFamily: "nord" });
+      expect(document.documentElement.dataset.themeFamily).toBe("frost");
+    });
 
-    // Injected in light-then-dark order (see initTheme); pref is "dark", so
-    // the light link must already read disabled=true and the dark link
-    // disabled=false AT THE MOMENT `append` is called — not after.
-    expect(seenAtAppendTime).toEqual([true, false]);
-  });
+    it("setLightFamily/setDarkFamily persist, mirror, and update the store", () => {
+      stubMatchMedia(false); // light, so the light pick is the one applied
+      initTheme();
 
-  it("re-syncs a link's disabled state on load, correcting drift from the live theme", () => {
-    stubMatchMedia(false);
-    localStorage.setItem(THEME_STORAGE_KEY, "light");
-    initTheme();
-    // `?url` imports resolve to an empty string in this test environment,
-    // so hrefs can't tell light/dark apart — injection order can (light
-    // first, then dark; see initTheme).
-    const [lightLink, darkLink] = [
-      ...document.head.querySelectorAll<HTMLLinkElement>("link[rel=stylesheet]"),
-    ];
-    if (!lightLink || !darkLink) throw new Error("expected both hljs links to be injected");
-    expect(darkLink.disabled).toBe(true);
+      setLightFamily("paper");
+      expect(localStorage.getItem(LIGHT_THEME_STORAGE_KEY)).toBe("paper");
+      expect(useTheme.getState().lightFamily).toBe("paper");
+      expect(document.documentElement.dataset.themeFamily).toBe("paper");
 
-    // Simulate exactly the observed drift: the link's own disabled flag
-    // ends up wrong relative to the live theme (whatever internal race
-    // caused the bug). A `load` event must correct it back regardless of
-    // how it drifted.
-    darkLink.disabled = false;
-    darkLink.dispatchEvent(new Event("load"));
-    expect(darkLink.disabled).toBe(true);
+      setDarkFamily("nord");
+      expect(localStorage.getItem(DARK_THEME_STORAGE_KEY)).toBe("nord");
+      expect(useTheme.getState().darkFamily).toBe("nord");
+      // Still light-effective, so data-theme-family is unaffected by the dark pick.
+      expect(document.documentElement.dataset.themeFamily).toBe("paper");
+    });
 
-    lightLink.disabled = true;
-    lightLink.dispatchEvent(new Event("load"));
-    expect(lightLink.disabled).toBe(false);
+    it("a mode flip (setThemePref) swaps data-theme-family to the other mode's pick", () => {
+      stubMatchMedia(false); // light
+      initTheme();
+      setLightFamily("paper");
+      setDarkFamily("nord");
+      expect(document.documentElement.dataset.themeFamily).toBe("paper");
+
+      setThemePref("dark");
+      expect(document.documentElement.dataset.themeFamily).toBe("nord");
+
+      setThemePref("light");
+      expect(document.documentElement.dataset.themeFamily).toBe("paper");
+    });
+
+    it("a mode flip via the OS (pref system) swaps data-theme-family too", () => {
+      const media = stubMatchMedia(false); // light
+      localStorage.setItem(THEME_STORAGE_KEY, "system");
+      initTheme();
+      setLightFamily("paper");
+      setDarkFamily("nord");
+      expect(document.documentElement.dataset.themeFamily).toBe("paper");
+
+      media.fire(true); // OS switches to dark
+      expect(document.documentElement.dataset.themeFamily).toBe("nord");
+
+      media.fire(false); // back to light
+      expect(document.documentElement.dataset.themeFamily).toBe("paper");
+    });
+
+    it("falls back to the default family when the stored id is unknown/garbage", () => {
+      stubMatchMedia(false); // light
+      localStorage.setItem(LIGHT_THEME_STORAGE_KEY, "not-a-real-family");
+      localStorage.setItem(DARK_THEME_STORAGE_KEY, "also-garbage");
+      initTheme();
+      expect(useTheme.getState()).toMatchObject({
+        lightFamily: "github-light",
+        darkFamily: "github-dark",
+      });
+      expect(document.documentElement.dataset.themeFamily).toBe("github-light");
+    });
   });
 });

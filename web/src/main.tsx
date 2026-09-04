@@ -41,9 +41,10 @@ const start = async (): Promise<void> => {
   // never saved on the next launch. Reported once per session — see
   // `reportFailure`.
   setUiStateErrorReporter(toast);
-  // Applies the persisted/system theme and injects the matching hljs
-  // stylesheet before the app renders — see theme.ts and the no-flash inline
-  // snippet in index.html, which sets `data-theme` even earlier.
+  // Applies the persisted/system theme and family attributes before the app
+  // renders — see theme.ts and the no-flash inline snippet in index.html,
+  // which sets `data-theme`/`data-theme-family` even earlier. Syntax colors
+  // are plain CSS tokens now (styles.css), not an injected stylesheet.
   initTheme();
   // Same no-flash treatment for the color-vision pref — see colorVision.ts
   // and the same inline snippet, which sets `data-color-vision` even earlier.

@@ -3,10 +3,15 @@
   <head>
     <meta charset="utf-8" />
     <script>
-      // Applies the theme before first paint (no flash): the persisted pref
-      // pins light/dark, "system" (default) defers to the OS. theme.ts
-      // mirrors this exact resolution and takes over from here (live
-      // updates, hljs stylesheet). Keep in sync with lib/theme.ts.
+      // Applies the theme (and its family pick) before first paint (no
+      // flash): the persisted pref pins light/dark, "system" (default)
+      // defers to the OS; the family mirror for whichever mode is effective
+      // becomes `data-theme-family`, falling back to that mode's GitHub
+      // default when nothing is stored or the stored value is unrecognized
+      // — no whitelist needed, since an unknown id simply matches no CSS
+      // block (see the design doc, §3.1). theme.ts mirrors this exact
+      // resolution and takes over from here (live updates). Keep in sync
+      // with lib/theme.ts and lib/themeFamilies.ts.
       (function () {
         try {
           var pref = localStorage.getItem("purr.theme");
@@ -15,6 +20,16 @@
           var effective =
             pref === "light" || pref === "dark" ? pref : systemDark ? "dark" : "light";
           document.documentElement.setAttribute("data-theme", effective);
+          var familyKey = effective === "dark" ? "purr.darkTheme" : "purr.lightTheme";
+          var family = localStorage.getItem(familyKey);
+          document.documentElement.setAttribute(
+            "data-theme-family",
+            typeof family === "string" && family
+              ? family
+              : effective === "dark"
+                ? "github-dark"
+                : "github-light",
+          );
         } catch (err) {
           // localStorage/matchMedia unavailable — default (light) CSS applies.
         }

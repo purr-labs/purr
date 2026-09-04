@@ -134,6 +134,8 @@ describe("validated reads", () => {
         fileSortDirection: "sideways", // not a SortDirection
         sidebarWidth: "420", // not a number
         searchMode: "diff", // valid, to prove the rest isn't just all-or-nothing
+        lightTheme: "nonsense", // not a LightFamilyId
+        darkTheme: "paper", // a real family id, but a LIGHT one — not a DarkFamilyId
       },
       prs: {},
     };
@@ -144,6 +146,14 @@ describe("validated reads", () => {
     expect(global.fileSortDirection).toBeUndefined();
     expect(global.sidebarWidth).toBeUndefined();
     expect(global.searchMode).toBe("diff");
+    expect(global.lightTheme).toBeUndefined();
+    expect(global.darkTheme).toBeUndefined();
+  });
+
+  it("accepts valid theme family picks", async () => {
+    served = { global: { lightTheme: "frost", darkTheme: "nord" }, prs: {} };
+    await loadUiState();
+    expect(readGlobal()).toMatchObject({ lightTheme: "frost", darkTheme: "nord" });
   });
 
   it("keeps null apart from absent: `activeTab: null` is the landing", async () => {

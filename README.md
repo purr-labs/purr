@@ -223,9 +223,11 @@ the PR's conversation as a column beside the diff rather than in place of it.
   (drag to rearrange; layouts persist per PR). `⌘K`/`Ctrl+K` opens a fuzzy PR
   selector that searches every repo `gh` can see by number, title, branch, or
   repo.
-- The file list toggles between a flat list and a collapsible tree; a
-  three-way light/dark/system theme control lives in the header. The file
-  filter matches path shards, not just names: `s c a`, `s/c/a`, and
+- The file list toggles between a flat list and a collapsible tree. The
+  Settings modal (⌘,) holds the three-way light/dark/system theme control and
+  picks a light and a dark theme family from 13 palettes, independently of
+  each other and of that toggle; color-blind mode applies to all of them. The
+  file filter matches path shards, not just names: `s c a`, `s/c/a`, and
   `s/comm/ac` all find `src/common/Actions.tsx` (shards match segments in
   order; a single shard is a loose subsequence over the whole path).
 - Commit rows show the subject; commits with a body get a GitHub-style `…`

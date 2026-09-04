@@ -21,11 +21,12 @@
  * boot, and `PUT /api/ui-state/global`, `PUT /api/ui-state/session` and
  * `PUT /api/ui-state/pr/:owner/:repo/:n` for debounced shallow patches.
  *
- * The two exceptions are the theme and the colour-vision pref, which are ALSO
- * mirrored to localStorage — `index.html`'s inline snippet must paint
- * `data-theme`/`data-color-vision` before any module loads, and it cannot await
- * a fetch. The server value is the truth; boot re-mirrors it (see theme.ts and
- * colorVision.ts).
+ * The exceptions are the theme, the light/dark theme FAMILY picks, and the
+ * colour-vision pref, which are ALSO mirrored to localStorage —
+ * `index.html`'s inline snippet must paint
+ * `data-theme`/`data-theme-family`/`data-color-vision` before any module
+ * loads, and it cannot await a fetch. The server value is the truth; boot
+ * re-mirrors it (see theme.ts and colorVision.ts).
  *
  * HOW TO ADD A KEY: declare it in `GlobalUiState` or `PrUiState` below, read it
  * where the state is initialised, and call `persistGlobal`/`persistPr` where it
@@ -53,6 +54,12 @@ import { parsePrRefKey, prRefKey } from "./prRef.ts";
 import { isSortField, type SortField } from "./prSort.ts";
 import { parseLocations, type ScopeLocation } from "./scopeMemory.ts";
 import { isThemePref, type ThemePref } from "./theme.ts";
+import {
+  isDarkFamilyId,
+  isLightFamilyId,
+  type DarkFamilyId,
+  type LightFamilyId,
+} from "./themeFamilies.ts";
 
 /* ------------------------------------------------------------- the schema */
 
@@ -63,6 +70,11 @@ export interface GlobalUiState {
   /** Colour-blind diff palette. Mirrored to localStorage like `theme`, for the
    * same reason: the pre-paint snippet cannot await a fetch. */
   colorVision: ColorVisionPref;
+  /** The light-mode theme family pick (lib/themeFamilies.ts). Also mirrored
+   * to localStorage, for the same pre-paint reason as `theme`. */
+  lightTheme: LightFamilyId;
+  /** The dark-mode theme family pick. Also mirrored to localStorage. */
+  darkTheme: DarkFamilyId;
   view: ViewMode;
   hideWhitespace: boolean;
   wrap: boolean;
@@ -297,6 +309,8 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   const out: Partial<GlobalUiState> = {};
   set(out, "theme", asGuarded(raw.theme, isThemePref));
   set(out, "colorVision", asGuarded(raw.colorVision, isColorVisionPref));
+  set(out, "lightTheme", asGuarded(raw.lightTheme, isLightFamilyId));
+  set(out, "darkTheme", asGuarded(raw.darkTheme, isDarkFamilyId));
   set(out, "view", asGuarded(raw.view, isViewMode));
   set(out, "hideWhitespace", asBoolean(raw.hideWhitespace));
   set(out, "wrap", asBoolean(raw.wrap));

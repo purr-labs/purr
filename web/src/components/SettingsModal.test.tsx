@@ -103,4 +103,11 @@ describe("SettingsModal", () => {
       "false",
     );
   });
+
+  it("holds the theme family picker — both the light and dark swatch groups — below ThemeToggle", () => {
+    useUi.setState({ settingsOpen: true });
+    render(<SettingsModal />);
+    expect(screen.getByRole("group", { name: "Light theme" })).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Dark theme" })).toBeTruthy();
+  });
 });

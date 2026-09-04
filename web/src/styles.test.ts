@@ -2,9 +2,17 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import {
+  DARK_FAMILIES,
+  DEFAULT_DARK_FAMILY,
+  DEFAULT_LIGHT_FAMILY,
+  LIGHT_FAMILIES,
+  type ThemeMode,
+} from "./lib/themeFamilies.ts";
+
 // Reads the raw stylesheet rather than importing it (vitest doesn't process
 // CSS) — just enough to assert the intraline emphasis tokens exist in BOTH
-// the light (`:root`) and dark (`:root[data-theme="dark"]`) blocks, and that
+// the light (`:root`) and dark (`[data-theme="dark"]`) blocks, and that
 // `.intraline` actually consumes them.
 const css = readFileSync(join(dirname(__filename), "styles.css"), "utf-8");
 
@@ -33,8 +41,8 @@ const ruleBody = (selector: string): string => {
  * colocated with the color-vision CSS tests they complement). */
 const read = (relPath: string): string => readFileSync(join(dirname(__filename), relPath), "utf-8");
 
-const rootBlock = ruleBody(":root");
-const darkBlock = ruleBody(':root[data-theme="dark"]');
+const rootBlock = ruleBody(':root,\n[data-theme="light"]');
+const darkBlock = ruleBody('[data-theme="dark"]');
 
 describe("intraline emphasis theme tokens", () => {
   it("defines --add-emph and --del-emph in the light theme block", () => {
@@ -111,15 +119,23 @@ describe("header-v2 layout", () => {
   });
 });
 
+/** Hex ("#rrggbb") -> [r, g, b] channel bytes (0-255) — the one place that
+ * decodes a hex string; `hue` and `relativeLuminance` below both build on
+ * it instead of each parsing `Number.parseInt`/bit-shifts themselves. */
+const hexToRgb = (hex: string): [number, number, number] => {
+  const n = Number.parseInt(hex.replace("#", ""), 16);
+  return [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];
+};
+
 /** Hex -> hue in degrees (0-360), the only HSL component that matters here:
  * red and green sit close in LIGHTNESS in this palette (that's exactly why
  * deuteranopes/protanopes struggle with them), so lightness/saturation
  * can't tell "recolored" from "not" — hue is the thing that has to move. */
 const hue = (hex: string): number => {
-  const n = Number.parseInt(hex.replace("#", ""), 16);
-  const r = ((n >> 16) & 0xff) / 255;
-  const g = ((n >> 8) & 0xff) / 255;
-  const b = (n & 0xff) / 255;
+  const [rByte, gByte, bByte] = hexToRgb(hex);
+  const r = rByte / 255;
+  const g = gByte / 255;
+  const b = bByte / 255;
   const max = Math.max(r, g, b);
   const min = Math.min(r, g, b);
   const delta = max - min;
@@ -143,9 +159,6 @@ const readVar = (block: string, name: string): string => {
   return match[1].trim();
 };
 
-const colorVisionBlock = ruleBody(':root[data-color-vision="colorblind"]');
-const colorVisionDarkBlock = ruleBody(':root[data-theme="dark"][data-color-vision="colorblind"]');
-
 /**
  * WCAG relative luminance (the sRGB -> linear -> weighted-sum formula from
  * the spec, https://www.w3.org/TR/WCAG21/#dfn-relative-luminance) and
@@ -164,10 +177,10 @@ const linearChannel = (value: number): number => {
 };
 
 const relativeLuminance = (hex: string): number => {
-  const n = Number.parseInt(hex.replace("#", ""), 16);
-  const r = linearChannel((n >> 16) & 0xff);
-  const g = linearChannel((n >> 8) & 0xff);
-  const b = linearChannel(n & 0xff);
+  const [rByte, gByte, bByte] = hexToRgb(hex);
+  const r = linearChannel(rByte);
+  const g = linearChannel(gByte);
+  const b = linearChannel(bByte);
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 };
 
@@ -180,95 +193,448 @@ const contrastRatio = (hexA: string, hexB: string): number => {
 };
 
 const WCAG_AA_TEXT = 4.5;
+const WCAG_AA_LARGE = 3.0;
 
-/**
- * The four resolved palettes the app actually ships: `theme` supplies the
- * chrome tokens color-vision never overrides (`--bg-sunken`, `--text`);
- * `vision` supplies the ones it does (`--green`/`--red`/`--add-*`/
- * `--del-*`) — for the two default combos these are the same block, since
- * nothing is overridden.
- */
-const palettes = [
-  { name: "light / default", theme: rootBlock, vision: rootBlock },
-  { name: "light / colorblind", theme: rootBlock, vision: colorVisionBlock },
-  { name: "dark / default", theme: darkBlock, vision: darkBlock },
-  { name: "dark / colorblind", theme: darkBlock, vision: colorVisionDarkBlock },
-];
+// ---------------------------------------------------------------------------
+// Theme-family cascade resolution (design doc §3.6): a family's resolved
+// value for a token is the LAST of [mode-default block, family block (if
+// not the default family), colorblind-mode block (if colorblind), a
+// per-family colorblind override block (if colorblind and one exists for
+// this family)] that declares it — mirroring the actual CSS cascade rather
+// than re-deriving colors by hand. `color-mix(in srgb, var(--x) P%, var(
+// --y))` is evaluated by resolving --x/--y from the SAME already-merged
+// property map (every family declares --green/--red/--bg etc. as plain
+// hex, never itself as a mix, so one non-recursive pass is enough) and
+// blending linearly per channel, per §3.6.
+// ---------------------------------------------------------------------------
 
-describe("WCAG AA contrast — real luminance, not hue distance", () => {
-  it.each(palettes)(
-    "$name: chip text (--green/--red) on --bg-sunken clears 4.5:1",
-    ({ theme, vision }) => {
-      const bgSunken = readVar(theme, "--bg-sunken");
-      expect(contrastRatio(readVar(vision, "--green"), bgSunken)).toBeGreaterThanOrEqual(
-        WCAG_AA_TEXT,
+type PropMap = Record<string, string>;
+
+/** Parses a flat rule body's `--token: value;` declarations into a map. */
+const parseProps = (block: string): PropMap => {
+  const props: PropMap = {};
+  const re = /(--[\w-]+):\s*([^;]+);/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(block))) {
+    const [, name, value] = m;
+    if (name && value) props[name] = value.trim();
+  }
+  return props;
+};
+
+const HEX_RE = /^#[0-9a-fA-F]{6}$/;
+
+const mixChannel = (a: number, b: number, pct: number): number =>
+  (pct / 100) * a + (1 - pct / 100) * b;
+
+const channelToHex = (v: number): string =>
+  Math.round(Math.min(255, Math.max(0, v)))
+    .toString(16)
+    .padStart(2, "0");
+
+const rgbToHex = (r: number, g: number, b: number): string =>
+  `#${channelToHex(r)}${channelToHex(g)}${channelToHex(b)}`;
+
+/** Resolves a token's final hex color from a merged property map, evaluating
+ * a single-level `color-mix(in srgb, var(--x) P%, var(--y))` if present. */
+const resolveToken = (props: PropMap, name: string): string => {
+  const raw = props[name];
+  if (!raw) throw new Error(`no ${name} in resolved palette`);
+  if (HEX_RE.test(raw)) return raw;
+  const mixMatch =
+    /^color-mix\(in srgb,\s*var\((--[\w-]+)\)\s*(\d+(?:\.\d+)?)%,\s*var\((--[\w-]+)\)\)$/.exec(raw);
+  if (mixMatch) {
+    const [, xName, pctStr, yName] = mixMatch;
+    if (!xName || !pctStr || !yName) throw new Error(`unparseable color-mix for ${name}: ${raw}`);
+    const x = resolveToken(props, xName);
+    const y = resolveToken(props, yName);
+    const pct = Number.parseFloat(pctStr);
+    const [xr, xg, xb] = hexToRgb(x);
+    const [yr, yg, yb] = hexToRgb(y);
+    return rgbToHex(mixChannel(xr, yr, pct), mixChannel(xg, yg, pct), mixChannel(xb, yb, pct));
+  }
+  throw new Error(`unresolvable value for ${name}: ${raw}`);
+};
+
+// ---- scan the stylesheet for every family / colorblind block ----
+
+interface FamilyBlock {
+  mode: ThemeMode;
+  id: string;
+  props: PropMap;
+}
+
+const isMode = (value: string): value is ThemeMode => value === "light" || value === "dark";
+
+/** Scans the whole stylesheet for every rule matching `pattern`, which must
+ * capture exactly (mode, id, body) in that order — the shape both the
+ * family-block pattern and the per-family colorblind-override pattern
+ * share (the latter just has one more literal attribute before its `{`). */
+const scanBlocks = (pattern: RegExp): FamilyBlock[] => {
+  const blocks: FamilyBlock[] = [];
+  let m: RegExpExecArray | null;
+  const re = new RegExp(pattern, "g");
+  while ((m = re.exec(css))) {
+    const [, mode, id, body] = m;
+    if (!mode || !id || body === undefined || !isMode(mode)) continue;
+    blocks.push({ mode, id, props: parseProps(body) });
+  }
+  return blocks;
+};
+
+// Family blocks: exactly `[data-theme="X"][data-theme-family="Y"] { ... }` —
+// deliberately anchored so it does NOT also match the per-family colorblind
+// override blocks below (those have a third attribute before the `{`). Every
+// family — github-light/github-dark included, post-restructure — has one.
+const familyBlocks = scanBlocks(
+  /\[data-theme="(light|dark)"\]\[data-theme-family="([a-z-]+)"\]\s*\{([^}]*)\}/,
+);
+
+// Per-family colorblind overrides: `[data-theme="X"][data-theme-family="Y"]
+// [data-color-vision="colorblind"] { ... }` — the family pair plus a third
+// attribute, which is exactly what keeps them out of `familyBlocks` above.
+const familyCbOverrides = scanBlocks(
+  /\[data-theme="(light|dark)"\]\[data-theme-family="([a-z-]+)"\]\[data-color-vision="colorblind"\]\s*\{([^}]*)\}/,
+);
+
+// The light colorblind block matches the pre-paint edge case where
+// data-theme was never set (see its own comment in styles.css) — same
+// (0,2,0) specificity as `[data-theme="light"][data-color-vision=
+// "colorblind"]` would have had, via `:not([data-theme="dark"])` instead.
+const lightColorblindBlock = parseProps(
+  ruleBody('[data-color-vision="colorblind"]:not([data-theme="dark"])'),
+);
+const darkColorblindBlock = parseProps(
+  ruleBody('[data-theme="dark"][data-color-vision="colorblind"]'),
+);
+const rootProps = parseProps(rootBlock);
+const darkProps = parseProps(darkBlock);
+
+// The 13 shipped families (design doc §3.2) — imported from the same pure
+// registry theme.ts/ThemePicker.tsx consume, rather than a hand-maintained
+// copy, so this file can't drift from what TypeScript actually ships.
+const allFamilies: { mode: ThemeMode; id: string }[] = [...LIGHT_FAMILIES, ...DARK_FAMILIES];
+
+/** Builds a family's resolved property map for a given color-vision setting,
+ * mirroring the CSS cascade: mode default, then the family's OWN block
+ * (every family has one now, github-light/github-dark included), then the
+ * mode's colorblind block, then that family's colorblind override (both
+ * only when `vision === "colorblind"`). */
+const resolvePalette = (
+  family: { mode: ThemeMode; id: string },
+  vision: "default" | "colorblind",
+): PropMap => {
+  // Dark mode's default block does not re-declare every token (e.g.
+  // --accent-fg): both `:root` and `[data-theme="dark"]` target <html>, so
+  // an un-overridden token simply keeps :root's value. Model that fallback
+  // explicitly rather than only reading `[data-theme="dark"]`'s own props.
+  const modeDefault = family.mode === "light" ? rootProps : { ...rootProps, ...darkProps };
+  const familyBlock = familyBlocks.find((b) => b.mode === family.mode && b.id === family.id)?.props;
+  if (!familyBlock) {
+    throw new Error(`no CSS block found for family ${family.id} (${family.mode})`);
+  }
+  const merged: PropMap = { ...modeDefault, ...familyBlock };
+  if (vision === "colorblind") {
+    const cbBlock = family.mode === "light" ? lightColorblindBlock : darkColorblindBlock;
+    Object.assign(merged, cbBlock);
+    const cbOverride = familyCbOverrides.find(
+      (b) => b.mode === family.mode && b.id === family.id,
+    )?.props;
+    if (cbOverride) Object.assign(merged, cbOverride);
+  }
+  return merged;
+};
+
+interface Palette {
+  name: string;
+  id: string;
+  mode: ThemeMode;
+  vision: "default" | "colorblind";
+  props: PropMap;
+}
+
+const palettes: Palette[] = allFamilies.flatMap((family) =>
+  (["default", "colorblind"] as const).map((vision) => ({
+    name: `${family.id} / ${vision}`,
+    id: family.id,
+    mode: family.mode,
+    vision,
+    props: resolvePalette(family, vision),
+  })),
+);
+
+describe("theme families: registry shape", () => {
+  it("declares exactly 13 known family ids, unique, matching the design doc's table", () => {
+    expect(allFamilies).toHaveLength(13);
+    expect(new Set(allFamilies.map((f) => f.id)).size).toBe(13);
+  });
+
+  it("every family — defaults included — has exactly one CSS block, mode-consistent", () => {
+    for (const family of allFamilies) {
+      const matches = familyBlocks.filter((b) => b.id === family.id);
+      expect(matches, `family ${family.id} should appear exactly once`).toHaveLength(1);
+      expect(matches[0]?.mode, `family ${family.id} should be ${family.mode}`).toBe(family.mode);
+    }
+  });
+
+  it("declares the two colorblind blocks after every family block, so they win cascade ties", () => {
+    const lastFamilyEnd = Math.max(
+      ...allFamilies.map((f) => css.indexOf(`data-theme-family="${f.id}"`)),
+    );
+    const lightCbIndex = css.indexOf('[data-color-vision="colorblind"]:not([data-theme="dark"])');
+    const darkCbIndex = css.indexOf('[data-theme="dark"][data-color-vision="colorblind"]');
+    expect(lightCbIndex).toBeGreaterThan(lastFamilyEnd);
+    expect(darkCbIndex).toBeGreaterThan(lastFamilyEnd);
+  });
+
+  it("every non-GitHub family block sets the 13 chrome tokens, --green-fg, and the 7 syntax hues, with no color-mix diff-tint derivation of its own", () => {
+    const required = [
+      "--bg",
+      "--bg-sunken",
+      "--bg-raised",
+      "--border",
+      "--border-muted",
+      "--text",
+      "--text-muted",
+      "--accent",
+      "--accent-fg",
+      "--green",
+      "--red",
+      "--yellow",
+      "--purple",
+      "--green-fg",
+      "--hl-keyword",
+      "--hl-fn",
+      "--hl-attr",
+      "--hl-string",
+      "--hl-builtin",
+      "--hl-comment",
+      "--hl-tag",
+    ];
+    const nonGithub = familyBlocks.filter((b) => !b.id.startsWith("github-"));
+    expect(nonGithub.length).toBeGreaterThan(0);
+    for (const block of nonGithub) {
+      for (const token of required) {
+        expect(block.props, `${block.id} is missing ${token}`).toHaveProperty(token);
+      }
+      const mixValues = Object.values(block.props).filter((v) => v.includes("color-mix"));
+      expect(mixValues, `${block.id} should only hex-override diff tints, never re-derive`).toEqual(
+        [],
       );
-      expect(contrastRatio(readVar(vision, "--red"), bgSunken)).toBeGreaterThanOrEqual(
-        WCAG_AA_TEXT,
-      );
-    },
-  );
+    }
+  });
 
-  it.each(palettes)(
-    "$name: --text on --add-emph/--del-emph/--add-bg/--del-bg clears 4.5:1",
-    ({ theme, vision }) => {
-      const text = readVar(theme, "--text");
-      for (const token of ["--add-emph", "--del-emph", "--add-bg", "--del-bg"]) {
-        const ratio = contrastRatio(text, readVar(vision, token));
-        expect(ratio).toBeGreaterThanOrEqual(WCAG_AA_TEXT);
+  it("the two github-* family blocks declare exactly the six diff tints, as hex, tint-only", () => {
+    const tintKeys = [
+      "--add-bg",
+      "--add-gutter",
+      "--add-emph",
+      "--del-bg",
+      "--del-gutter",
+      "--del-emph",
+    ];
+    for (const id of [DEFAULT_LIGHT_FAMILY, DEFAULT_DARK_FAMILY]) {
+      const block = familyBlocks.find((b) => b.id === id);
+      expect(block, `${id} block should exist`).toBeTruthy();
+      expect(Object.keys(block?.props ?? {}).toSorted()).toEqual(tintKeys.toSorted());
+      for (const key of tintKeys) {
+        expect(block?.props[key], `${id} ${key} should be a fixed hex, not a derivation`).toMatch(
+          /^#[0-9a-fA-F]{6}$/,
+        );
+      }
+    }
+  });
+});
+
+describe("mode-default blocks stay complete (fallback for an unknown/missing family id)", () => {
+  const chromeAndSyntax = [
+    "--bg",
+    "--bg-sunken",
+    "--bg-raised",
+    "--border",
+    "--border-muted",
+    "--text",
+    "--text-muted",
+    "--accent",
+    "--accent-fg",
+    "--green",
+    "--red",
+    "--yellow",
+    "--purple",
+    "--green-fg",
+    "--hl-keyword",
+    "--hl-fn",
+    "--hl-attr",
+    "--hl-string",
+    "--hl-builtin",
+    "--hl-comment",
+    "--hl-tag",
+  ];
+  const tintTokens = [
+    "--add-bg",
+    "--add-gutter",
+    "--add-emph",
+    "--del-bg",
+    "--del-gutter",
+    "--del-emph",
+  ];
+
+  it.each([["light", () => rootBlock] as const, ["dark", () => darkBlock] as const])(
+    "%s mode block declares the 13 chrome tokens, --green-fg, the 7 --hl-*, and derives all six diff tints",
+    (_mode, getBlock) => {
+      const block = getBlock();
+      for (const token of chromeAndSyntax) {
+        expect(block, `missing ${token}`).toContain(`${token}:`);
+      }
+      for (const token of tintTokens) {
+        expect(block, `${token} should be a color-mix derivation`).toMatch(
+          new RegExp(`${token}:\\s*color-mix\\(`),
+        );
       }
     },
   );
 });
 
-describe("color-vision (colorblind palette) overrides", () => {
-  it("defines the diff + sign tokens in both the light and dark colorblind blocks", () => {
-    for (const block of [colorVisionBlock, colorVisionDarkBlock]) {
+describe("WCAG AA/AA-large contrast — every family x color-vision pair", () => {
+  // github-dark's --accent-fg/--green-fg are the two shipped-default pixels
+  // this PR must NOT recolor (see the block comment in styles.css next to
+  // [data-theme="dark"]'s --green-fg): white was already the hard-coded
+  // `.btn-toggle`/`.btn-primary` text color before this feature existed, at
+  // a MEASURED ~3.10:1 and ~2.54:1 respectively (white on #4493f8, white on
+  // #3fb950) — floors just above those measurements, not round numbers
+  // picked to make the exemption look tighter than it is. Every OTHER
+  // family gets the full 4.5:1 pin. The exemption applies to both
+  // color-vision variants explicitly (not just "default"): colorblind mode
+  // only ever recolors --green/--red, never --accent-fg/--green-fg
+  // themselves, so github-dark's colorblind palette inherits the exact same
+  // two pixels and needs the exact same floor.
+  const accentFgMin = (id: string) => (id === DEFAULT_DARK_FAMILY ? 3.0 : WCAG_AA_TEXT);
+  const greenFgMin = (id: string) => (id === DEFAULT_DARK_FAMILY ? 2.5 : WCAG_AA_TEXT);
+
+  it.each(palettes)("$name: --green/--red on --bg-sunken clears 4.5:1", ({ props }) => {
+    const bgSunken = resolveToken(props, "--bg-sunken");
+    expect(contrastRatio(resolveToken(props, "--green"), bgSunken)).toBeGreaterThanOrEqual(
+      WCAG_AA_TEXT,
+    );
+    expect(contrastRatio(resolveToken(props, "--red"), bgSunken)).toBeGreaterThanOrEqual(
+      WCAG_AA_TEXT,
+    );
+  });
+
+  it.each(palettes)(
+    "$name: --text on --add-bg/--del-bg/--add-emph/--del-emph/--bg/--bg-sunken/--bg-raised clears 4.5:1",
+    ({ props }) => {
+      const text = resolveToken(props, "--text");
       for (const token of [
         "--add-bg",
-        "--add-gutter",
-        "--add-emph",
         "--del-bg",
-        "--del-gutter",
+        "--add-emph",
         "--del-emph",
-        "--green",
-        "--red",
+        "--bg",
+        "--bg-sunken",
+        "--bg-raised",
       ]) {
-        expect(block).toContain(`${token}:`);
+        const ratio = contrastRatio(text, resolveToken(props, token));
+        expect(ratio, `--text on ${token}`).toBeGreaterThanOrEqual(WCAG_AA_TEXT);
       }
+    },
+  );
+
+  it.each(palettes)("$name: --text-muted on --bg/--bg-sunken clears 4.5:1", ({ props }) => {
+    const textMuted = resolveToken(props, "--text-muted");
+    for (const token of ["--bg", "--bg-sunken"]) {
+      const ratio = contrastRatio(textMuted, resolveToken(props, token));
+      expect(ratio, `--text-muted on ${token}`).toBeGreaterThanOrEqual(WCAG_AA_TEXT);
     }
   });
 
-  it("recolors --green/--red away from red-vs-green, in both themes (an actual hue swap, not a lightness tweak)", () => {
-    for (const [defaultBlock, cbBlock] of [
-      [rootBlock, colorVisionBlock],
-      [darkBlock, colorVisionDarkBlock],
-    ] as const) {
-      const defaultGreenHue = hue(readVar(defaultBlock, "--green"));
-      const defaultRedHue = hue(readVar(defaultBlock, "--red"));
-      const cbGreenHue = hue(readVar(cbBlock, "--green"));
-      const cbRedHue = hue(readVar(cbBlock, "--red"));
-      // Both hues must have genuinely moved (not a copy-paste / lightness-only
-      // tweak) — green (~130°) shifts all the way to blue (~210°), a big
-      // jump; red sits near the 0°/360° seam already, so orange (~30°) is a
-      // smaller-looking wraparound distance even though it's a real, deliberate
-      // hue change (red and orange were never the confusable pair — red and
-      // GREEN are).
-      expect(hueDistance(cbGreenHue, defaultGreenHue)).toBeGreaterThan(60);
-      expect(hueDistance(cbRedHue, defaultRedHue)).toBeGreaterThan(20);
+  it.each(palettes)("$name: --accent-fg on --accent clears its threshold", ({ id, props }) => {
+    const ratio = contrastRatio(
+      resolveToken(props, "--accent-fg"),
+      resolveToken(props, "--accent"),
+    );
+    expect(ratio).toBeGreaterThanOrEqual(accentFgMin(id));
+  });
+
+  it.each(palettes)("$name: --green-fg on --green clears its threshold", ({ id, props }) => {
+    const ratio = contrastRatio(resolveToken(props, "--green-fg"), resolveToken(props, "--green"));
+    expect(ratio).toBeGreaterThanOrEqual(greenFgMin(id));
+  });
+
+  it.each(palettes)("$name: every --hl-* clears 3:1 (AA large text) against --bg", ({ props }) => {
+    const bg = resolveToken(props, "--bg");
+    for (const role of ["keyword", "fn", "attr", "string", "builtin", "comment", "tag"]) {
+      const ratio = contrastRatio(resolveToken(props, `--hl-${role}`), bg);
+      expect(ratio, `--hl-${role} on --bg`).toBeGreaterThanOrEqual(WCAG_AA_LARGE);
+    }
+  });
+});
+
+describe("color-vision (colorblind) recolors --green/--red the same way for every family", () => {
+  it.each(allFamilies)(
+    "$id ($mode): colorblind hue swap has real hue distance from that family's own default",
+    (family) => {
+      const defaultProps = resolvePalette(family, "default");
+      const cbProps = resolvePalette(family, "colorblind");
+      const defaultGreenHue = hue(resolveToken(defaultProps, "--green"));
+      const defaultRedHue = hue(resolveToken(defaultProps, "--red"));
+      const cbGreenHue = hue(resolveToken(cbProps, "--green"));
+      const cbRedHue = hue(resolveToken(cbProps, "--red"));
+      // Every family's own green sits somewhere in the green/olive/teal range
+      // and every family's own red somewhere in the red/pink/orange range —
+      // the colorblind pair (fixed blue/orange per mode) must land a real hue
+      // distance away from THIS family's own hues, not just from github's.
+      // Some families' own "green" already leans toward the fixed colorblind
+      // blue (e.g. Rosé Pine's teal), so this is a smoke check that the hue
+      // actually moves, not a fixed-degree redesign requirement — the
+      // meaningful invariant (green vs. red staying far apart) is below.
+      expect(hueDistance(cbGreenHue, defaultGreenHue)).toBeGreaterThan(15);
+      expect(hueDistance(cbRedHue, defaultRedHue)).toBeGreaterThan(10);
       // What actually matters for deuteranopia/protanopia: the colorblind
-      // green (blue) and red (orange) must land far apart from EACH OTHER,
-      // not just both drift to the same new hue.
+      // green (blue) and red (orange) must land far apart from EACH OTHER.
       expect(hueDistance(cbGreenHue, cbRedHue)).toBeGreaterThan(90);
-    }
+    },
+  );
+
+  it.each(allFamilies)(
+    "$id ($mode): keeps the add/del diff backgrounds distinguishable by hue in colorblind mode",
+    (family) => {
+      const cbProps = resolvePalette(family, "colorblind");
+      const addHue = hue(resolveToken(cbProps, "--add-bg"));
+      const delHue = hue(resolveToken(cbProps, "--del-bg"));
+      expect(hueDistance(addHue, delHue)).toBeGreaterThan(60);
+    },
+  );
+
+  it("the two mode-wide colorblind pairs themselves are a real hue swap (the historical pin, kept verbatim)", () => {
+    const defaultGreenHue = hue(readVar(rootBlock, "--green"));
+    const defaultRedHue = hue(readVar(rootBlock, "--red"));
+    const cbGreenHue = hue(
+      readVar(ruleBody('[data-color-vision="colorblind"]:not([data-theme="dark"])'), "--green"),
+    );
+    const cbRedHue = hue(
+      readVar(ruleBody('[data-color-vision="colorblind"]:not([data-theme="dark"])'), "--red"),
+    );
+    expect(hueDistance(cbGreenHue, defaultGreenHue)).toBeGreaterThan(60);
+    expect(hueDistance(cbRedHue, defaultRedHue)).toBeGreaterThan(20);
+    expect(hueDistance(cbGreenHue, cbRedHue)).toBeGreaterThan(90);
   });
 
-  it("keeps the add/del diff backgrounds distinguishable by hue, not just lightness, in colorblind mode", () => {
-    for (const block of [colorVisionBlock, colorVisionDarkBlock]) {
-      const addHue = hue(readVar(block, "--add-bg"));
-      const delHue = hue(readVar(block, "--del-bg"));
-      expect(hueDistance(addHue, delHue)).toBeGreaterThan(60);
-    }
+  // Same historical pin as above, for the DARK mode-wide pair — previously
+  // only the light pair had this exact-degree check (every family got just
+  // the smoke-check thresholds above); dark deserves the same real pin.
+  it("the two DARK mode-wide colorblind pairs themselves are a real hue swap", () => {
+    const defaultGreenHue = hue(readVar(darkBlock, "--green"));
+    const defaultRedHue = hue(readVar(darkBlock, "--red"));
+    const cbGreenHue = hue(
+      readVar(ruleBody('[data-theme="dark"][data-color-vision="colorblind"]'), "--green"),
+    );
+    const cbRedHue = hue(
+      readVar(ruleBody('[data-theme="dark"][data-color-vision="colorblind"]'), "--red"),
+    );
+    expect(hueDistance(cbGreenHue, defaultGreenHue)).toBeGreaterThan(60);
+    expect(hueDistance(cbRedHue, defaultRedHue)).toBeGreaterThan(20);
+    expect(hueDistance(cbGreenHue, cbRedHue)).toBeGreaterThan(90);
   });
 });
 
@@ -303,6 +669,124 @@ describe("red/green consumers keep a non-color (glyph/text) cue", () => {
     expect(header).toMatch(/label:\s*"closed"/);
     const filePane = read("components/FilePane.tsx");
     expect(filePane).toMatch(/statusLetter/);
+  });
+});
+
+// The two swappable highlight.js stylesheets go away (design doc §3.4):
+// syntax colors are tokens now, ported onto seven semantic roles.
+describe("syntax highlighting reads --hl-* tokens, not a swapped stylesheet", () => {
+  it("maps every highlight.js role class onto its --hl-* token", () => {
+    expect(css).toContain("var(--hl-keyword)");
+    expect(css).toContain("var(--hl-fn)");
+    expect(css).toContain("var(--hl-attr)");
+    expect(css).toContain("var(--hl-string)");
+    expect(css).toContain("var(--hl-builtin)");
+    expect(css).toContain("var(--hl-comment)");
+    expect(css).toContain("var(--hl-tag)");
+  });
+
+  it("resets .hljs-subst (string interpolation) to plain text color, not the string hue", () => {
+    expect(ruleBody(".hljs-subst")).toMatch(/color:\s*var\(--text\)/);
+  });
+
+  it("keyword-colors .hljs-variable.language_ (this/super/self) and .hljs-meta .hljs-keyword", () => {
+    expect(css).toMatch(
+      /\.hljs-variable\.language_,?\s*\n?\s*\.hljs-meta \.hljs-keyword\s*{[^}]*var\(--hl-keyword\)/,
+    );
+  });
+
+  it("colors markdown/yaml list markers via .hljs-bullet", () => {
+    expect(ruleBody(".hljs-bullet")).toMatch(/color:\s*var\(--yellow\)/);
+  });
+
+  it("bolds .hljs-section (reusing the attr role) and resets/styles emphasis/strong", () => {
+    const section = ruleBody(".hljs-section");
+    expect(section).toContain("var(--hl-attr)");
+    expect(section).toMatch(/font-weight:\s*700/);
+    const emphasis = ruleBody(".hljs-emphasis");
+    expect(emphasis).toMatch(/font-style:\s*italic/);
+    expect(emphasis).toMatch(/color:\s*var\(--text\)/);
+    const strong = ruleBody(".hljs-strong");
+    expect(strong).toMatch(/font-weight:\s*700/);
+    expect(strong).toMatch(/color:\s*var\(--text\)/);
+  });
+
+  it("colors .hljs-addition/.hljs-deletion with the diff hue+background pair", () => {
+    const addition = ruleBody(".hljs-addition");
+    expect(addition).toMatch(/color:\s*var\(--green\)/);
+    expect(addition).toMatch(/background:\s*var\(--add-bg\)/);
+    const deletion = ruleBody(".hljs-deletion");
+    expect(deletion).toMatch(/color:\s*var\(--red\)/);
+    expect(deletion).toMatch(/background:\s*var\(--del-bg\)/);
+  });
+
+  it("leaves mark.intraline's own --text-forcing rule untouched", () => {
+    expect(css).toMatch(
+      /mark\.intraline,\s*\n?mark\.intraline \*\s*{\s*\n?\s*color:\s*var\(--text\)\s*!important;/,
+    );
+  });
+
+  it("no highlight.js stylesheet import remains in theme.ts or main.tsx", () => {
+    expect(read("theme.ts")).not.toContain("highlight.js/styles");
+    expect(read("main.tsx")).not.toContain("highlight.js/styles");
+  });
+});
+
+describe("theme-family consumer fixes", () => {
+  it(".btn-primary reads --green-fg instead of a hard-coded white", () => {
+    const rule = ruleBody(".btn-primary");
+    expect(rule).toContain("var(--green-fg)");
+    expect(rule).not.toMatch(/color:\s*#fff/i);
+  });
+
+  it(".comment-button reads --accent-fg instead of a hard-coded white", () => {
+    const rule = ruleBody(".comment-button");
+    expect(rule).toContain("var(--accent-fg)");
+    expect(rule).not.toMatch(/color:\s*#fff/i);
+  });
+});
+
+describe("theme picker swatch CSS (design doc §3.8)", () => {
+  it("lays the grid out as two columns with a 6px gap", () => {
+    const grid = ruleBody(".theme-picker-grid");
+    expect(grid).toMatch(/display:\s*grid/);
+    expect(grid).toMatch(/gap:\s*6px/);
+  });
+
+  it("styles the swatch as a bordered, clickable row using its own (family) tokens", () => {
+    const swatch = ruleBody(".theme-swatch");
+    expect(swatch).toMatch(/display:\s*flex/);
+    expect(swatch).toContain("var(--border)");
+    expect(swatch).toContain("var(--bg-raised)");
+    expect(swatch).toContain("var(--text)");
+    expect(swatch).toMatch(/cursor:\s*pointer/);
+  });
+
+  it("rings (not fills) the pressed swatch, so its accent tile stays visible", () => {
+    const pressed = ruleBody(
+      '.theme-swatch[aria-pressed="true"],\n.theme-swatch[aria-pressed="true"]:hover',
+    );
+    expect(pressed).toContain("var(--bg-raised)");
+    expect(pressed).toContain("var(--text)");
+    expect(pressed).toMatch(/border-color:\s*var\(--accent\)/);
+    expect(pressed).toMatch(/box-shadow:\s*0 0 0 1px var\(--accent\)/);
+    // Not a fill: the generic `.btn-toggle[aria-pressed="true"]` background
+    // (--accent) would hide the strip's own --accent tile underneath it.
+    expect(pressed).not.toMatch(/background:\s*var\(--accent\)/);
+  });
+
+  it("strips the mini-preview across bg/bg-sunken/accent/green, in order", () => {
+    const strip = ruleBody(".theme-swatch-strip");
+    expect(strip).toMatch(/width:\s*40px/);
+    expect(strip).toMatch(/height:\s*22px/);
+    const nth1 = ruleBody(".theme-swatch-strip i:nth-child(1)");
+    const nth2 = ruleBody(".theme-swatch-strip i:nth-child(2)");
+    const nth3 = ruleBody(".theme-swatch-strip i:nth-child(3)");
+    const nth4 = ruleBody(".theme-swatch-strip i:nth-child(4)");
+    expect(nth1).toContain("var(--bg)");
+    expect(nth2).toContain("var(--bg-sunken)");
+    expect(nth3).toContain("var(--accent)");
+    expect(nth4).toContain("var(--green)");
   });
 });
 
