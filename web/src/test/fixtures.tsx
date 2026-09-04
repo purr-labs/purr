@@ -358,6 +358,7 @@ const initialUi = (): Partial<UiState> => ({
   fileSortDirection: "asc",
   collapsedDirs: new Set(),
   editingPaths: new Map(),
+  lastSeen: {},
 });
 
 export const resetUi = (overrides: Partial<UiState> = {}): void => {

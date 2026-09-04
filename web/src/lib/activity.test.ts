@@ -1,0 +1,235 @@
+import { describe, expect, it } from "vitest";
+import type { PrActivityEvent, PrActivityPayload } from "@purr/api-types";
+
+import {
+  dotKind,
+  eventLine,
+  hasUnseenActivity,
+  tabTooltip,
+  unseenEvents,
+  type LastSeenMark,
+} from "./activity.ts";
+
+const payload = (overrides: Partial<PrActivityPayload> = {}): PrActivityPayload => ({
+  updatedAt: "2026-09-01T00:00:00Z",
+  headOid: "aaa",
+  checksOverall: "none",
+  events: [],
+  ...overrides,
+});
+
+const mark = (overrides: Partial<LastSeenMark> = {}): LastSeenMark => ({
+  seenAt: "2026-09-01T00:00:00Z",
+  updatedAt: "2026-09-01T00:00:00Z",
+  headOid: "aaa",
+  ...overrides,
+});
+
+const commitsEvent = (at: string): PrActivityEvent => ({
+  type: "commits",
+  at,
+  from: "aaa",
+  to: "bbb",
+});
+
+describe("unseenEvents", () => {
+  it("is empty with no mark at all (never seen)", () => {
+    const p = payload({ events: [commitsEvent("2026-09-01T01:00:00Z")] });
+    expect(unseenEvents(p, undefined)).toEqual([]);
+  });
+
+  it("keeps only events strictly after seenAt", () => {
+    const before = commitsEvent("2026-08-31T00:00:00Z");
+    const after = commitsEvent("2026-09-01T02:00:00Z");
+    const p = payload({ events: [after, before] });
+    expect(unseenEvents(p, mark({ seenAt: "2026-09-01T00:00:00Z" }))).toEqual([after]);
+  });
+});
+
+describe("hasUnseenActivity", () => {
+  it("is false for a tab never seen (no mark)", () => {
+    const p = payload({ events: [commitsEvent("2026-09-01T01:00:00Z")] });
+    expect(hasUnseenActivity(p, undefined)).toBe(false);
+  });
+
+  it("is true when an event's `at` is after the watermark's seenAt", () => {
+    const p = payload({ events: [commitsEvent("2026-09-01T01:00:00Z")] });
+    expect(hasUnseenActivity(p, mark({ seenAt: "2026-09-01T00:00:00Z" }))).toBe(true);
+  });
+
+  it("is false when every event is at or before the watermark's seenAt", () => {
+    const p = payload({ events: [commitsEvent("2026-09-01T00:00:00Z")] });
+    expect(hasUnseenActivity(p, mark({ seenAt: "2026-09-01T00:00:00Z" }))).toBe(false);
+  });
+
+  it("falls back to updatedAt when the event ring is empty (restarted server)", () => {
+    const p = payload({ events: [], updatedAt: "2026-09-01T02:00:00Z" });
+    expect(hasUnseenActivity(p, mark({ updatedAt: "2026-09-01T00:00:00Z" }))).toBe(true);
+  });
+
+  it("falls back to headOid when the event ring is empty (restarted server)", () => {
+    const p = payload({ events: [], headOid: "ccc" });
+    expect(hasUnseenActivity(p, mark({ headOid: "aaa" }))).toBe(true);
+  });
+
+  it("is false when the fallback fields also match the watermark exactly", () => {
+    const p = payload({ events: [] });
+    expect(hasUnseenActivity(p, mark())).toBe(false);
+  });
+});
+
+describe("dotKind priority", () => {
+  const AT = "2026-09-01T01:00:00Z";
+
+  it("ranks a state event above everything else", () => {
+    const events: PrActivityEvent[] = [
+      { type: "state", at: AT, from: "OPEN", to: "MERGED" },
+      { type: "review", at: AT, login: "carol", state: "CHANGES_REQUESTED" },
+    ];
+    expect(dotKind(events)).toBe("state");
+  });
+
+  it("ranks changes-requested above approved", () => {
+    const events: PrActivityEvent[] = [
+      { type: "review", at: AT, login: "alice", state: "APPROVED" },
+      { type: "review", at: AT, login: "carol", state: "CHANGES_REQUESTED" },
+    ];
+    expect(dotKind(events)).toBe("changes-requested");
+  });
+
+  it("ranks approved above a viewer-targeted review request", () => {
+    const events: PrActivityEvent[] = [
+      { type: "review_requested", at: AT, login: "me" },
+      { type: "review", at: AT, login: "alice", state: "APPROVED" },
+    ];
+    expect(dotKind(events, "me")).toBe("approved");
+  });
+
+  it("only ranks review_requested for the viewer's own login", () => {
+    const events: PrActivityEvent[] = [{ type: "review_requested", at: AT, login: "someone-else" }];
+    expect(dotKind(events, "me")).toBe("activity");
+    expect(dotKind(events, "someone-else")).toBe("review-requested");
+  });
+
+  it("ranks a review_requested above a failing checks run", () => {
+    const events: PrActivityEvent[] = [
+      { type: "checks", at: AT, from: "running", to: "failure" },
+      { type: "review_requested", at: AT, login: "me" },
+    ];
+    expect(dotKind(events, "me")).toBe("review-requested");
+  });
+
+  it("ranks checks failure above commits", () => {
+    const events: PrActivityEvent[] = [
+      { type: "commits", at: AT, from: "aaa", to: "bbb" },
+      { type: "checks", at: AT, from: "running", to: "failure" },
+    ];
+    expect(dotKind(events)).toBe("checks-failure");
+  });
+
+  it("ranks commits above a passing checks run", () => {
+    const events: PrActivityEvent[] = [
+      { type: "checks", at: AT, from: "running", to: "success" },
+      { type: "commits", at: AT, from: "aaa", to: "bbb" },
+    ];
+    expect(dotKind(events)).toBe("commits");
+  });
+
+  it("ranks checks success above a commented review", () => {
+    const events: PrActivityEvent[] = [
+      { type: "review", at: AT, login: "dave", state: "COMMENTED" },
+      { type: "checks", at: AT, from: "running", to: "success" },
+    ];
+    expect(dotKind(events)).toBe("checks-success");
+  });
+
+  it("ranks a commented review above the generic activity bucket", () => {
+    const events: PrActivityEvent[] = [
+      { type: "activity", at: AT },
+      { type: "review", at: AT, login: "dave", state: "COMMENTED" },
+    ];
+    expect(dotKind(events)).toBe("commented");
+  });
+
+  it("a dismissed review falls into the generic activity bucket", () => {
+    const events: PrActivityEvent[] = [
+      { type: "review", at: AT, login: "carol", state: "DISMISSED" },
+    ];
+    expect(dotKind(events)).toBe("activity");
+  });
+
+  it("returns null for no events", () => {
+    expect(dotKind([])).toBeNull();
+  });
+});
+
+describe("eventLine", () => {
+  const now = Date.parse("2026-09-01T01:00:00Z");
+
+  it("formats a commits event with abbreviated oids", () => {
+    const line = eventLine(
+      { type: "commits", at: "2026-09-01T00:00:00Z", from: "aaaaaaa1234", to: "bbbbbbb5678" },
+      now,
+    );
+    expect(line).toContain("↑ new commits aaaaaaa → bbbbbbb");
+  });
+
+  it("formats a changes-requested review", () => {
+    const line = eventLine(
+      { type: "review", at: "2026-09-01T00:00:00Z", login: "carol", state: "CHANGES_REQUESTED" },
+      now,
+    );
+    expect(line).toContain("✗ carol requested changes");
+  });
+
+  it("formats an approved review", () => {
+    const line = eventLine(
+      { type: "review", at: "2026-09-01T00:00:00Z", login: "alice", state: "APPROVED" },
+      now,
+    );
+    expect(line).toContain("✓ alice approved");
+  });
+
+  it("formats a checks-failing event", () => {
+    const line = eventLine(
+      { type: "checks", at: "2026-09-01T00:00:00Z", from: "running", to: "failure" },
+      now,
+    );
+    expect(line).toContain("checks failing");
+  });
+
+  it("formats a merged state event", () => {
+    const line = eventLine(
+      { type: "state", at: "2026-09-01T00:00:00Z", from: "OPEN", to: "MERGED" },
+      now,
+    );
+    expect(line).toContain("merged");
+  });
+
+  it("formats the generic activity event", () => {
+    const line = eventLine({ type: "activity", at: "2026-09-01T00:00:00Z" }, now);
+    expect(line).toContain("updated (comments or edits)");
+  });
+});
+
+describe("tabTooltip", () => {
+  it("lists unseen events newest-first, capped at 5, with a +N more count", () => {
+    const events: PrActivityEvent[] = Array.from({ length: 7 }, (_, i) => ({
+      type: "commits" as const,
+      at: `2026-09-01T0${i + 1}:00:00Z`,
+      from: "aaa",
+      to: `head${i}`,
+    })).toReversed(); // newest first, matches the poller's own ring order
+    const p = payload({ events });
+    const { lines, more } = tabTooltip(p, mark({ seenAt: "2026-09-01T00:00:00Z" }));
+    expect(lines).toHaveLength(5);
+    expect(more).toBe(2);
+  });
+
+  it("is empty for a tab with no unseen events", () => {
+    const p = payload({ events: [commitsEvent("2026-09-01T00:00:00Z")] });
+    const { lines, more } = tabTooltip(p, mark({ seenAt: "2026-09-01T00:00:00Z" }));
+    expect(lines).toEqual([]);
+    expect(more).toBe(0);
+  });
+});

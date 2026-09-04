@@ -54,6 +54,7 @@ import type {
   MentionablePayload,
   MentionableUser,
   OpenPrResult,
+  PrActivityPayload,
   PrChecksPayload,
   PrInfo,
   PrStatusPayload,
@@ -1829,6 +1830,33 @@ export const startServer = async ({
     "GET /api/prs/recent": async (): Promise<RecentPrsPayload> => ({ prs: await recentPrs() }),
 
     "GET /api/prs/search": (url) => searchPrs(url.searchParams.get("q") ?? ""),
+
+    /**
+     * The tab indicator's aggregated feed: one request for every open tab
+     * instead of one per tab, keyed by each tab's own `owner/repo#number`
+     * string (the same `prTabKey` the web client already computes for
+     * `?prs=<key,key,…>`). See `Poller.activity`'s doc for what reading this
+     * costs: it keeps an already-tracked key hot, exactly like any other
+     * PR-scoped request's `touch` would, but spends no `gh` call of its own
+     * and never seeds a ref that isn't tracked yet — a key that doesn't
+     * parse as `owner/repo#number` is a 400 (a client bug), but a
+     * well-formed key the poller has simply never observed answers with the
+     * same empty snapshot an untracked ref gets from `checks()`, not an
+     * error: the tab's own session queries are what actually start tracking.
+     */
+    "GET /api/activity": (url): Record<string, PrActivityPayload> => {
+      const raw = url.searchParams.get("prs");
+      if (!raw) return {};
+      const result: Record<string, PrActivityPayload> = {};
+      for (const rawKey of raw.split(",")) {
+        const key = rawKey.trim();
+        if (!key) continue;
+        const ref = parsePrRef(key);
+        if (!ref) throw new BadRequest(`invalid PR key: ${key}`);
+        result[key] = poller.activity(ref);
+      }
+      return result;
+    },
 
     /**
      * Uploads one pasted/dropped attachment and returns its hosted URL for

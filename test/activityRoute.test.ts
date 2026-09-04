@@ -1,0 +1,190 @@
+// End-to-end coverage for `GET /api/activity`, the tab indicator's
+// aggregated feed — run against the REAL server (startServer) with a
+// recording fake `gh`, same pattern as checksRoute.test.ts: open two PRs
+// (each session-build tracks it, same as any PR-scoped route), poll one of
+// them so it accumulates an event, then read the aggregated route for both
+// keys plus a malformed one.
+
+import { test } from "node:test";
+import type { TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Server } from "node:http";
+
+import { installFakeGh } from "./helpers/fakeGh.ts";
+import { startServer } from "../src/server.ts";
+import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
+import type { PrActivityPayload } from "@purr/api-types";
+
+// oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses, mirroring the client's `api<T>`
+const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
+
+const git = (dir: string, ...args: string[]): string =>
+  execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
+
+/** Same scratch-origin shape as checksRoute.test.ts's `makeScratchRepos`, one
+ * shared repo carrying two independent PR branches (1 and 2) so both PRs'
+ * sessions can resolve against the SAME clone/`repoPath`. */
+const makeScratchRepo = (root: string): { cloneDir: string; headOids: Record<number, string> } => {
+  const originDir = join(root, "github.com", "octo", "smoke.git");
+  mkdirSync(originDir, { recursive: true });
+  execFileSync("git", ["init", "-q", "--bare", originDir]);
+  const cloneDir = join(root, "clone");
+  execFileSync("git", ["clone", "-q", originDir, cloneDir], {
+    stdio: ["ignore", "ignore", "ignore"],
+  });
+  git(cloneDir, "config", "user.email", "s@s");
+  git(cloneDir, "config", "user.name", "smoke");
+  writeFileSync(join(cloneDir, "file.txt"), "base\n");
+  git(cloneDir, "add", ".");
+  git(cloneDir, "commit", "-qm", "base");
+  const baseOid = git(cloneDir, "rev-parse", "HEAD");
+  git(cloneDir, "push", "-q", "origin", `${baseOid}:refs/heads/main`);
+  const headOids: Record<number, string> = {};
+  for (const number of [1, 2]) {
+    writeFileSync(join(cloneDir, "file.txt"), `changed ${number}\n`);
+    git(cloneDir, "commit", "-aqm", `pr ${number} change`);
+    const headOid = git(cloneDir, "rev-parse", "HEAD");
+    git(cloneDir, "push", "-q", "origin", `${headOid}:refs/pull/${number}/head`);
+    headOids[number] = headOid;
+    git(cloneDir, "checkout", "-qB", "main", baseOid);
+  }
+  return { cloneDir, headOids };
+};
+
+const prJson = (number: number, headOid: string, updatedAt: string): string =>
+  JSON.stringify({
+    id: `PR_smoke${number}`,
+    number,
+    title: `Smoke PR ${number}`,
+    body: "",
+    url: `https://github.com/octo/smoke${number}/pull/${number}`,
+    author: { login: "smoke" },
+    baseRefName: "main",
+    headRefName: `feature-${number}`,
+    headRefOid: headOid,
+    isDraft: false,
+    state: "OPEN",
+    additions: 1,
+    deletions: 1,
+    changedFiles: 1,
+    commits: [
+      {
+        oid: headOid,
+        messageHeadline: "pr change",
+        messageBody: "",
+        authoredDate: "2026-09-01T00:00:00Z",
+        committedDate: "2026-09-01T00:00:00Z",
+        authors: [{ login: "smoke" }],
+      },
+    ],
+    files: [{ path: "file.txt", additions: 1, deletions: 1 }],
+    reviewDecision: "",
+    statusCheckRollup: [],
+    reviewRequests: [],
+    latestReviews: [],
+    updatedAt,
+  });
+
+/** Same "pad with generic answers, then queue the real payload" convention
+ * checksRoute.test.ts uses — each session open also fires the best-effort
+ * last-review lookup (two more gh calls). */
+const makeQueueNext = (gh: ReturnType<typeof installFakeGh>) => {
+  let queued = 0;
+  return (payload: string): void => {
+    const padding = Array.from({ length: Math.max(0, gh.calls().length - queued) }, () => "{}");
+    gh.respond(...padding, payload);
+    queued += padding.length + 1;
+  };
+};
+
+const withServer = async (
+  t: TestContext,
+  run: (
+    base: string,
+    gh: ReturnType<typeof installFakeGh>,
+    headOids: Record<number, string>,
+  ) => Promise<void>,
+): Promise<void> => {
+  const root = mkdtempSync(join(tmpdir(), "purr-activity-route-"));
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = stateDir;
+  resetConnectivity();
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previousStateDir;
+    resetConnectivity();
+  });
+  const { cloneDir, headOids } = makeScratchRepo(root);
+  for (const number of [1, 2]) {
+    writeFileSync(
+      join(stateDir, `octo__smoke__${number}.json`),
+      JSON.stringify({ approved: {}, collapsed: [], labels: [], repoPath: cloneDir }),
+    );
+  }
+  const gh = installFakeGh(t);
+  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  await run(`http://127.0.0.1:${address.port}`, gh, headOids);
+};
+
+void test("GET /api/activity aggregates two tracked PRs and ignores a never-tracked key", async (t) => {
+  await withServer(t, async (base, gh, headOids) => {
+    const queueNext = makeQueueNext(gh);
+    // Opening each PR's session is what starts tracking it — the same
+    // `openTracked` every PR-scoped route goes through.
+    queueNext(prJson(1, headOids[1]!, "2026-01-01T00:00:00Z"));
+    assert.equal((await fetch(`${base}/api/pr/octo/smoke/1/session`)).status, 200);
+    queueNext(prJson(2, headOids[2]!, "2026-01-01T00:00:00Z"));
+    assert.equal((await fetch(`${base}/api/pr/octo/smoke/2/session`)).status, 200);
+
+    const activity = await fetch(
+      `${base}/api/activity?prs=${encodeURIComponent("octo/smoke#1,octo/smoke#2,octo/smoke#99")}`,
+    );
+    assert.equal(activity.status, 200);
+    const body = await json<Record<string, PrActivityPayload>>(activity);
+    assert.equal(Object.keys(body).length, 3);
+    assert.equal(body["octo/smoke#1"]?.headOid, headOids[1]);
+    assert.equal(body["octo/smoke#2"]?.headOid, headOids[2]);
+    // A well-formed key the poller has never observed (here: never opened)
+    // is included but empty — "ignored" for tracking purposes, not an error.
+    assert.deepEqual(body["octo/smoke#99"], {
+      updatedAt: "",
+      headOid: "",
+      checksOverall: "none",
+      events: [],
+    });
+  });
+});
+
+void test("GET /api/activity 400s on a malformed key", async (t) => {
+  await withServer(t, async (base) => {
+    const activity = await fetch(
+      `${base}/api/activity?prs=${encodeURIComponent("not-a-valid-key")}`,
+    );
+    assert.equal(activity.status, 400);
+  });
+});
+
+void test("GET /api/activity with no prs param returns an empty object", async (t) => {
+  await withServer(t, async (base) => {
+    const activity = await fetch(`${base}/api/activity`);
+    assert.equal(activity.status, 200);
+    assert.deepEqual(await json(activity), {});
+  });
+});
+
+void test("GET /api/activity rejects a cross-origin request", async (t) => {
+  await withServer(t, async (base) => {
+    const activity = await fetch(`${base}/api/activity?prs=octo/smoke%231`, {
+      headers: { origin: "https://evil.example" },
+    });
+    assert.equal(activity.status, 403);
+  });
+});

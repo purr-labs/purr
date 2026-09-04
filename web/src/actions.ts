@@ -10,6 +10,7 @@ import type {
   LabelPayload,
   LabelsPayload,
   OpenPrResult,
+  PrActivityPayload,
   PrChecksPayload,
   PrRefPayload,
   RangeViewPayload,
@@ -83,6 +84,7 @@ import {
   closeLabelForm,
   focusOn,
   loadLargeDiff,
+  markSeen,
   openSplitPanel,
   openTab,
   prTabKey,
@@ -1717,6 +1719,24 @@ const refreshPr = async (pr: PrRefPayload): Promise<void> => {
   await queryClient.invalidateQueries({ queryKey: ["diff"] });
   await queryClient.invalidateQueries({ queryKey: ["excerpt"] });
   toast(commentsError ? `Refresh failed: ${commentsError.message}` : "Up to date");
+  // An explicit Refresh is "I've seen it" — advance the tab watermark too
+  // (design §4.3). The server's own refresh route just reset the poller's
+  // baseline (and cleared its event ring, see `Poller.track`'s doc) to this
+  // exact rebuild, so a direct `GET .../activity` for just this PR is the
+  // authoritative updatedAt/headOid to mark seen — reading it spends no `gh`
+  // call (in-memory poller state) and avoids needing `updatedAt` threaded
+  // through `SessionPayload` just for this one comparison. Best-effort: a
+  // failure here just leaves the previous mark, worth at most one stale dot.
+  try {
+    const key = prTabKey(pr);
+    const activity = await api<Record<string, PrActivityPayload>>(
+      `/api/activity?prs=${encodeURIComponent(key)}`,
+    );
+    const entry = activity[key];
+    if (entry) markSeen(key, { updatedAt: entry.updatedAt, headOid: entry.headOid });
+  } catch {
+    // best-effort; see above.
+  }
 };
 
 /** A whole-PR rebuild: one at a time per PR (the header button stays disabled

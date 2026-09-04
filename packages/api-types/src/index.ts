@@ -976,6 +976,42 @@ export interface PrChecksPayload {
   assignees?: AssigneePayload[];
 }
 
+/**
+ * One upstream event the poller's diff of two consecutive polls detected for
+ * a PR — the tab indicator's data source (`src/poller.ts#diffStatus`, pure
+ * and unit-tested there). `at` is the SERVER's observation time (the poll
+ * tick that noticed the change), not GitHub's own timestamp for the
+ * underlying action — precise to one poll interval, which is exactly what
+ * the tooltip's "12m ago" needs. `commits` covers both an ordinary push and
+ * a force-push alike: the poller only ever sees `headRefOid`, which can't
+ * distinguish the two on its own.
+ */
+export type PrActivityEvent =
+  | { type: "commits"; at: string; from: string; to: string }
+  | { type: "review"; at: string; login: string; state: ReviewerState }
+  | { type: "review_requested"; at: string; login: string }
+  | { type: "checks"; at: string; from: ChecksOverallState; to: ChecksOverallState }
+  | { type: "state"; at: string; from: string; to: string } // "OPEN"→"MERGED", "draft"→"ready"
+  | { type: "activity"; at: string };
+
+/**
+ * The `GET /api/activity` response's per-PR entry: the poller's current
+ * snapshot plus its bounded event ring (newest first, capped and
+ * time-boxed — see `MAX_ACTIVITY_EVENTS`/`ACTIVITY_EVENT_TTL_MS` in
+ * `src/poller.ts`). Absent-for-untracked reads the same as `PrChecksPayload`
+ * does: empty rollup, no events, rather than an error — a tab the poller has
+ * never observed (or has evicted for idling) is simply quiet, not broken.
+ */
+export interface PrActivityPayload {
+  updatedAt: string;
+  headOid: string;
+  prState?: PrGithubState;
+  isDraft?: boolean;
+  checksOverall: ChecksOverallState;
+  /** Newest first. */
+  events: PrActivityEvent[];
+}
+
 /** The result of the most recent completed outbox replay, for the "Synced N" snackbar. */
 export interface OutboxSyncResult {
   /** Entries that landed on GitHub via their normal mutation. */

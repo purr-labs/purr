@@ -12,10 +12,14 @@
 import { refKey, type PrRef } from "./sessions.ts";
 import type {
   AssigneePayload,
+  ChecksOverallState,
   ChecksRollupPayload,
+  PrActivityEvent,
+  PrActivityPayload,
   PrChecksPayload,
   PrGithubState,
   PrStatusPayload,
+  ReviewerState,
   ReviewerStatusPayload,
 } from "@purr/api-types";
 
@@ -40,6 +44,106 @@ export interface PrStatus {
 }
 
 const EMPTY_CHECKS: ChecksRollupPayload = { overall: "none", checks: [] };
+
+/**
+ * Reviewer states that mean "a review was actually submitted" — as opposed
+ * to `REQUESTED` (no review yet) or `PENDING` (an unrecognized/in-progress
+ * state `computeReviewers` never actually emits today). Used by `diffStatus`
+ * to tell a fresh review apart from a fresh request.
+ */
+const SUBMITTED_REVIEW_STATES: ReadonlySet<ReviewerState> = new Set([
+  "APPROVED",
+  "CHANGES_REQUESTED",
+  "COMMENTED",
+  "DISMISSED",
+]);
+
+/**
+ * Diffs two consecutive polls of the SAME PR into the typed events the tab
+ * indicator's activity feed shows — pure and exported for direct testing.
+ * `at` is the caller's observation time (the poll tick), not re-derived
+ * here, so tests can pin it. Order mirrors the design doc's table:
+ *
+ * - `commits`: `headOid` moved (covers an ordinary push AND a force-push
+ *   alike — the poller only ever sees the oid, never a commit count, so the
+ *   two are indistinguishable from this data alone; both read as one event).
+ * - `review`: a login's state moved TO one of `SUBMITTED_REVIEW_STATES` from
+ *   something else (absent, `REQUESTED`, or a different submitted state —
+ *   e.g. a re-review changing COMMENTED to APPROVED counts).
+ * - `review_requested`: a login's state moved TO `REQUESTED` from something
+ *   else (absent, or a prior submitted state re-asked).
+ * - `checks`: the rollup's overall state flipped (missing reads as `none`,
+ *   matching `EMPTY_CHECKS`).
+ * - `state`: `prState` and/or `isDraft` each fired independently — a PR can
+ *   in principle flip both in one poll (rare), and each gets its own event
+ *   rather than picking one arbitrarily.
+ * - `activity`: `updatedAt` moved and none of the above explains it — the
+ *   generic "something happened" fallback (comments, labels, edits).
+ *
+ * Multiple events can fire from one diff (e.g. new commits alongside a
+ * checks flip); `activity` only fires when NOTHING else already did.
+ */
+export const diffStatus = (prev: PrStatus, next: PrStatus, at: string): PrActivityEvent[] => {
+  const events: PrActivityEvent[] = [];
+
+  if (next.headOid !== prev.headOid) {
+    events.push({ type: "commits", at, from: prev.headOid, to: next.headOid });
+  }
+
+  const prevByLogin = new Map((prev.reviewers ?? []).map((r) => [r.login, r] as const));
+  for (const reviewer of next.reviewers ?? []) {
+    const before = prevByLogin.get(reviewer.login);
+    if (SUBMITTED_REVIEW_STATES.has(reviewer.state)) {
+      if (!before || before.state !== reviewer.state) {
+        events.push({ type: "review", at, login: reviewer.login, state: reviewer.state });
+      }
+    } else if (reviewer.state === "REQUESTED" && (!before || before.state !== "REQUESTED")) {
+      events.push({ type: "review_requested", at, login: reviewer.login });
+    }
+  }
+
+  const prevOverall: ChecksOverallState = prev.checks?.overall ?? "none";
+  const nextOverall: ChecksOverallState = next.checks?.overall ?? "none";
+  if (nextOverall !== prevOverall) {
+    events.push({ type: "checks", at, from: prevOverall, to: nextOverall });
+  }
+
+  if (next.prState !== undefined && next.prState !== prev.prState) {
+    events.push({ type: "state", at, from: prev.prState ?? "OPEN", to: next.prState });
+  }
+  if (next.isDraft !== undefined && next.isDraft !== prev.isDraft) {
+    events.push({
+      type: "state",
+      at,
+      from: (prev.isDraft ?? false) ? "draft" : "ready",
+      to: next.isDraft ? "draft" : "ready",
+    });
+  }
+
+  if (events.length === 0 && next.updatedAt !== prev.updatedAt) {
+    events.push({ type: "activity", at });
+  }
+
+  return events;
+};
+
+/** The activity ring's cap — old enough that a tab's tooltip never needs to
+ * scroll, new enough that a long-idle-then-reopened tab isn't buried. */
+export const MAX_ACTIVITY_EVENTS = 50;
+
+/** Events older than this are dropped on every append — see `pruneEvents`. */
+export const ACTIVITY_EVENT_TTL_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Applies the ring's bound: drops events older than `ACTIVITY_EVENT_TTL_MS`
+ * (relative to `now`), then caps at `MAX_ACTIVITY_EVENTS` — `events` is
+ * assumed newest-first already, so the cap simply truncates the tail.
+ * Exported for direct unit-testing.
+ */
+export const pruneEvents = (events: readonly PrActivityEvent[], now: number): PrActivityEvent[] =>
+  events
+    .filter((event) => now - Date.parse(event.at) <= ACTIVITY_EVENT_TTL_MS)
+    .slice(0, MAX_ACTIVITY_EVENTS);
 
 export interface PollerDeps {
   /** `gh pr view --json headRefOid,updatedAt`, faked in tests. */
@@ -119,6 +223,15 @@ export interface Poller {
    * direct fetch does.
    */
   currentHeadOid: (ref: PrRef) => Promise<string>;
+  /**
+   * The tab indicator's feed: the poller's current snapshot for `ref` plus
+   * its bounded, newest-first event ring (see `diffStatus`/`pruneEvents`) —
+   * an empty snapshot and no events for an untracked ref, never a `gh` call
+   * of its own. Reading this for an ALREADY-tracked ref also keeps it hot
+   * (bumps `lastAccess`, same as `touch`) — the one cost `GET /api/activity`
+   * spends: an open tab's PR stays hot for as long as its tab is open.
+   */
+  activity: (ref: PrRef) => PrActivityPayload;
   /** Clears every interval. Call on server shutdown to avoid leaking timers. */
   stop: () => void;
 }
@@ -142,6 +255,17 @@ interface TrackedPr {
   timer: ReturnType<typeof setInterval>;
   /** True once a poll has failed since the last success — caps the log to once per streak. */
   errored: boolean;
+  /**
+   * The typed-events ring behind the tab indicator's activity feed, newest
+   * first — appended to only by a successful `pollOnce`'s `diffStatus` (see
+   * its doc); `track`/`touch`/`acknowledgeOwnUpdate` never touch it. A fresh
+   * `seed` (a genuinely new baseline: first-ever open, or a refresh rebuild)
+   * always starts this empty — the two moments `track`'s own doc calls
+   * "genuinely fresh" are exactly the moments there is nothing yet to log,
+   * and a refresh is the user's own explicit "I've seen it", so clearing the
+   * log alongside the drift badge is the same acknowledgment, not a second one.
+   */
+  events: PrActivityEvent[];
 }
 
 export const createPoller = (deps: PollerDeps): Poller => {
@@ -164,9 +288,15 @@ export const createPoller = (deps: PollerDeps): Poller => {
     if (!state) return; // stopped/evicted between scheduling and firing
     if (Date.now() - state.lastAccess >= idleMs) return; // idle: no `gh` call
     try {
+      const previous = state.latest;
       state.latest = await deps.fetchStatus(ref);
       state.latestAt = Date.now();
       state.errored = false;
+      const at = new Date(state.latestAt).toISOString();
+      const events = diffStatus(previous, state.latest, at);
+      if (events.length > 0) {
+        state.events = pruneEvents([...events, ...state.events], state.latestAt);
+      }
     } catch (error) {
       // `latest` is left as the last known-good value; `status()` reports that.
       if (!state.errored) {
@@ -196,6 +326,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
       lastAccess: now,
       timer,
       errored: false,
+      events: [],
     });
   };
 
@@ -270,6 +401,33 @@ export const createPoller = (deps: PollerDeps): Poller => {
         ...(state?.latest.prState !== undefined && { prState: state.latest.prState }),
         ...(state?.latest.isDraft !== undefined && { isDraft: state.latest.isDraft }),
         ...(state?.latest.assignees !== undefined && { assignees: state.latest.assignees }),
+      };
+    },
+
+    /**
+     * The tab indicator's feed for `ref`: the poller's current snapshot plus
+     * its bounded event ring. ALSO the one place `GET /api/activity` keeps a
+     * PR hot without a fresh `gh` call (see the route's doc in
+     * `src/server.ts`) — reading this bumps `lastAccess` exactly like
+     * `touch` would, but ONLY for a ref already tracked; an untracked ref is
+     * answered with the same empty shape `checks()` uses and is left
+     * untracked (no baseline to seed one with, and none should be spent
+     * fetching just because a tab polled — the ref becomes tracked the
+     * normal way, via its own session's PR-scoped requests).
+     */
+    activity: (ref) => {
+      const state = tracked.get(refKey(ref));
+      if (!state) {
+        return { updatedAt: "", headOid: "", checksOverall: "none", events: [] };
+      }
+      state.lastAccess = Date.now();
+      return {
+        updatedAt: state.latest.updatedAt,
+        headOid: state.latest.headOid,
+        checksOverall: state.latest.checks?.overall ?? "none",
+        events: state.events,
+        ...(state.latest.prState !== undefined && { prState: state.latest.prState }),
+        ...(state.latest.isDraft !== undefined && { isDraft: state.latest.isDraft }),
       };
     },
 

@@ -8,6 +8,7 @@ import type {
   LabelsPayload,
   LineMapPayload,
   MentionablePayload,
+  PrActivityPayload,
   PrChecksPayload,
   PrRefPayload,
   PrStatusPayload,
@@ -112,6 +113,37 @@ export const useChecks = (): UseQueryResult<PrChecksPayload> => {
     enabled: pr !== null,
     refetchInterval: STATUS_POLL_INTERVAL_MS,
     queryFn: () => api<PrChecksPayload>(`${prPath(pr!)}/checks`),
+  });
+};
+
+/** Sorted so the key is stable regardless of tab strip order — exported so
+ * tests can seed the exact cache entry `useActivity` reads/writes. */
+export const activityKey = (tabs: readonly PrRefPayload[]) =>
+  ["activity", tabs.map(prKey).toSorted().join(",")] as const;
+
+/**
+ * The tab indicator's aggregated feed: every OPEN tab's activity in one
+ * request, keyed by the same `owner/repo#number` string `prTabKey` (store.ts)
+ * computes — so a response entry is looked up by that same key, no
+ * re-parsing needed. Polls regardless of which tab is active (this is what
+ * lets an INACTIVE tab's dot appear at all), on the same 30s cadence as
+ * `useStatus`/`useChecks`, plus an immediate refetch on window focus — the
+ * moment a user comes back is exactly when a stale feed is most worth
+ * refreshing. `enabled` only when there's at least one tab open.
+ */
+export const useActivity = (
+  tabs: readonly PrRefPayload[],
+): UseQueryResult<Record<string, PrActivityPayload>> => {
+  const keys = tabs.map(prKey);
+  return useQuery({
+    queryKey: activityKey(tabs),
+    enabled: keys.length > 0,
+    refetchInterval: STATUS_POLL_INTERVAL_MS,
+    refetchOnWindowFocus: true,
+    queryFn: () =>
+      api<Record<string, PrActivityPayload>>(
+        `/api/activity?prs=${encodeURIComponent(keys.join(","))}`,
+      ),
   });
 };
 

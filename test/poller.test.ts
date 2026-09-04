@@ -8,9 +8,16 @@ import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 
-import { createPoller } from "../src/poller.ts";
+import {
+  createPoller,
+  diffStatus,
+  pruneEvents,
+  MAX_ACTIVITY_EVENTS,
+  ACTIVITY_EVENT_TTL_MS,
+} from "../src/poller.ts";
 import type { PrStatus } from "../src/poller.ts";
 import type { PrRef } from "../src/sessions.ts";
+import type { PrActivityEvent } from "@purr/api-types";
 
 const REF: PrRef = { owner: "o", repo: "r", number: 1 };
 
@@ -517,4 +524,324 @@ void test("stop() clears every interval — no further gh calls after it", async
   t.mock.timers.tick(5000);
   await Promise.resolve();
   assert.deepEqual(calls, []);
+});
+
+/* ------------------------------------------------------------- diffStatus */
+
+const BASE: PrStatus = {
+  headOid: "aaa",
+  updatedAt: "2026-01-01T00:00:00.000Z",
+  checks: { overall: "none", checks: [] },
+  reviewers: [],
+  prState: "OPEN",
+  isDraft: false,
+};
+
+const AT = "2026-01-01T00:05:00.000Z";
+
+void test("diffStatus: a moved headOid produces exactly one commits event", () => {
+  const next: PrStatus = { ...BASE, headOid: "bbb" };
+  assert.deepEqual(diffStatus(BASE, next, AT), [
+    { type: "commits", at: AT, from: "aaa", to: "bbb" },
+  ]);
+});
+
+void test("diffStatus: a force-push (same commit count, new head) reads exactly like an ordinary push", () => {
+  // The poller only ever sees `headRefOid` — it cannot tell a fast-forward
+  // push apart from a force-push that happens to keep the same commit
+  // count; both produce the identical `commits` event off that one field.
+  const next: PrStatus = { ...BASE, headOid: "ccc" };
+  assert.deepEqual(diffStatus(BASE, next, AT), [
+    { type: "commits", at: AT, from: "aaa", to: "ccc" },
+  ]);
+});
+
+void test("diffStatus: a newly-submitted review produces a review event", () => {
+  const prev: PrStatus = { ...BASE, reviewers: [] };
+  const next: PrStatus = {
+    ...BASE,
+    reviewers: [
+      { login: "carol", state: "CHANGES_REQUESTED", reviewedCommitOid: "aaa", stale: false },
+    ],
+  };
+  assert.deepEqual(diffStatus(prev, next, AT), [
+    { type: "review", at: AT, login: "carol", state: "CHANGES_REQUESTED" },
+  ]);
+});
+
+void test("diffStatus: a review changing from one submitted state to another still counts as a new review", () => {
+  const prev: PrStatus = {
+    ...BASE,
+    reviewers: [{ login: "carol", state: "COMMENTED", reviewedCommitOid: "aaa", stale: false }],
+  };
+  const next: PrStatus = {
+    ...BASE,
+    reviewers: [{ login: "carol", state: "APPROVED", reviewedCommitOid: "aaa", stale: false }],
+  };
+  assert.deepEqual(diffStatus(prev, next, AT), [
+    { type: "review", at: AT, login: "carol", state: "APPROVED" },
+  ]);
+});
+
+void test("diffStatus: the SAME review state repeated across polls produces no event", () => {
+  const same: PrStatus = {
+    ...BASE,
+    reviewers: [{ login: "carol", state: "APPROVED", reviewedCommitOid: "aaa", stale: false }],
+  };
+  assert.deepEqual(diffStatus(same, same, AT), []);
+});
+
+void test("diffStatus: a fresh review request produces a review_requested event", () => {
+  const prev: PrStatus = { ...BASE, reviewers: [] };
+  const next: PrStatus = {
+    ...BASE,
+    reviewers: [{ login: "alice", state: "REQUESTED", reviewedCommitOid: null, stale: false }],
+  };
+  assert.deepEqual(diffStatus(prev, next, AT), [
+    { type: "review_requested", at: AT, login: "alice" },
+  ]);
+});
+
+void test("diffStatus: re-requesting a reviewer who already had a submitted review is a request, not a review", () => {
+  const prev: PrStatus = {
+    ...BASE,
+    reviewers: [{ login: "alice", state: "APPROVED", reviewedCommitOid: "aaa", stale: false }],
+  };
+  const next: PrStatus = {
+    ...BASE,
+    reviewers: [{ login: "alice", state: "REQUESTED", reviewedCommitOid: null, stale: false }],
+  };
+  assert.deepEqual(diffStatus(prev, next, AT), [
+    { type: "review_requested", at: AT, login: "alice" },
+  ]);
+});
+
+void test("diffStatus: checks flipping running to failure produces a checks event", () => {
+  const prev: PrStatus = { ...BASE, checks: { overall: "running", checks: [] } };
+  const next: PrStatus = { ...BASE, checks: { overall: "failure", checks: [] } };
+  assert.deepEqual(diffStatus(prev, next, AT), [
+    { type: "checks", at: AT, from: "running", to: "failure" },
+  ]);
+});
+
+void test("diffStatus: checks flipping to success produces a checks event", () => {
+  const prev: PrStatus = { ...BASE, checks: { overall: "running", checks: [] } };
+  const next: PrStatus = { ...BASE, checks: { overall: "success", checks: [] } };
+  assert.deepEqual(diffStatus(prev, next, AT), [
+    { type: "checks", at: AT, from: "running", to: "success" },
+  ]);
+});
+
+void test("diffStatus: a state change (OPEN to MERGED) produces a state event", () => {
+  const prev: PrStatus = { ...BASE, prState: "OPEN" };
+  const next: PrStatus = { ...BASE, prState: "MERGED" };
+  assert.deepEqual(diffStatus(prev, next, AT), [
+    { type: "state", at: AT, from: "OPEN", to: "MERGED" },
+  ]);
+});
+
+void test("diffStatus: closing a PR produces a state event", () => {
+  const prev: PrStatus = { ...BASE, prState: "OPEN" };
+  const next: PrStatus = { ...BASE, prState: "CLOSED" };
+  assert.deepEqual(diffStatus(prev, next, AT), [
+    { type: "state", at: AT, from: "OPEN", to: "CLOSED" },
+  ]);
+});
+
+void test("diffStatus: draft flipping to ready produces a state event", () => {
+  const prev: PrStatus = { ...BASE, isDraft: true };
+  const next: PrStatus = { ...BASE, isDraft: false };
+  assert.deepEqual(diffStatus(prev, next, AT), [
+    { type: "state", at: AT, from: "draft", to: "ready" },
+  ]);
+});
+
+void test("diffStatus: prState and isDraft both flipping produces two state events", () => {
+  const prev: PrStatus = { ...BASE, prState: "OPEN", isDraft: true };
+  const next: PrStatus = { ...BASE, prState: "MERGED", isDraft: false };
+  assert.deepEqual(diffStatus(prev, next, AT), [
+    { type: "state", at: AT, from: "OPEN", to: "MERGED" },
+    { type: "state", at: AT, from: "draft", to: "ready" },
+  ]);
+});
+
+void test("diffStatus: an unexplained updatedAt move produces a generic activity event", () => {
+  const prev: PrStatus = { ...BASE, updatedAt: "2026-01-01T00:00:00.000Z" };
+  const next: PrStatus = { ...BASE, updatedAt: "2026-01-01T00:05:00.000Z" };
+  assert.deepEqual(diffStatus(prev, next, AT), [{ type: "activity", at: AT }]);
+});
+
+void test("diffStatus: an updatedAt move that a head move already explains produces no extra activity event", () => {
+  const prev: PrStatus = { ...BASE, headOid: "aaa", updatedAt: "2026-01-01T00:00:00.000Z" };
+  const next: PrStatus = { ...BASE, headOid: "bbb", updatedAt: "2026-01-01T00:05:00.000Z" };
+  assert.deepEqual(diffStatus(prev, next, AT), [
+    { type: "commits", at: AT, from: "aaa", to: "bbb" },
+  ]);
+});
+
+void test("diffStatus: identical consecutive snapshots produce no events (idempotent)", () => {
+  const first = diffStatus(BASE, BASE, AT);
+  assert.deepEqual(first, []);
+  // Diffing the SAME pair again is exactly as inert — no hidden mutable state.
+  const second = diffStatus(BASE, BASE, AT);
+  assert.deepEqual(second, []);
+});
+
+void test("diffStatus: a no-op poll (same snapshot fetched twice) never fabricates an event", () => {
+  const next: PrStatus = { ...BASE, headOid: "bbb", updatedAt: "2026-01-01T00:05:00.000Z" };
+  const events = diffStatus(BASE, next, AT);
+  assert.equal(events.length, 1);
+  // Applying the diff again against the now-settled pair (next -> next) is idempotent.
+  assert.deepEqual(diffStatus(next, next, AT), []);
+});
+
+/* ------------------------------------------------------------ pruneEvents */
+
+void test("pruneEvents drops events older than the 24h TTL", () => {
+  const now = Date.parse("2026-01-02T00:00:00.000Z");
+  const fresh: PrActivityEvent = { type: "activity", at: "2026-01-01T12:00:00.000Z" };
+  const stale: PrActivityEvent = { type: "activity", at: "2025-12-31T00:00:00.000Z" };
+  assert.deepEqual(pruneEvents([fresh, stale], now), [fresh]);
+});
+
+void test("pruneEvents keeps an event exactly at the TTL boundary", () => {
+  const now = Date.parse("2026-01-02T00:00:00.000Z");
+  const boundary: PrActivityEvent = { type: "activity", at: "2026-01-01T00:00:00.000Z" };
+  assert.deepEqual(pruneEvents([boundary], now), [boundary]);
+});
+
+void test("pruneEvents caps at MAX_ACTIVITY_EVENTS, keeping the newest-first head", () => {
+  const now = Date.parse("2026-01-01T00:00:00.000Z");
+  const many: PrActivityEvent[] = Array.from({ length: MAX_ACTIVITY_EVENTS + 10 }, (_, i) => ({
+    type: "activity",
+    at: new Date(now - i * 1000).toISOString(),
+  }));
+  const pruned = pruneEvents(many, now);
+  assert.equal(pruned.length, MAX_ACTIVITY_EVENTS);
+  assert.deepEqual(pruned, many.slice(0, MAX_ACTIVITY_EVENTS));
+});
+
+void test("ACTIVITY_EVENT_TTL_MS is exactly 24 hours", () => {
+  assert.equal(ACTIVITY_EVENT_TTL_MS, 24 * 60 * 60 * 1000);
+});
+
+/* -------------------------------------------------------------- activity() */
+
+void test("activity() reports an empty snapshot for an untracked ref, and never tracks it", async (t) => {
+  enableTimers(t);
+  const { fetchStatus, calls } = queuedFetch();
+  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  assert.deepEqual(poller.activity(REF), {
+    updatedAt: "",
+    headOid: "",
+    checksOverall: "none",
+    events: [],
+  });
+  // Reading activity for an untracked ref must not start polling it.
+  t.mock.timers.tick(5000);
+  await Promise.resolve();
+  assert.deepEqual(calls, []);
+  poller.stop();
+});
+
+void test("activity() reflects the poller's current snapshot and an accumulated event", async (t) => {
+  enableTimers(t);
+  const { fetchStatus, push } = queuedFetch();
+  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  poller.track(REF, {
+    headOid: "aaa",
+    updatedAt: "t0",
+    checks: { overall: "running", checks: [] },
+    prState: "OPEN",
+    isDraft: false,
+  });
+
+  push({
+    headOid: "bbb",
+    updatedAt: "t1",
+    checks: { overall: "success", checks: [] },
+    prState: "OPEN",
+    isDraft: false,
+  });
+  t.mock.timers.tick(1000);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  const payload = poller.activity(REF);
+  assert.equal(payload.headOid, "bbb");
+  assert.equal(payload.updatedAt, "t1");
+  assert.equal(payload.checksOverall, "success");
+  assert.equal(payload.prState, "OPEN");
+  assert.equal(payload.isDraft, false);
+  assert.equal(payload.events.length, 2, "a commits event and a checks event");
+  assert.ok(payload.events.some((e) => e.type === "commits"));
+  assert.ok(payload.events.some((e) => e.type === "checks"));
+  poller.stop();
+});
+
+void test("activity() for an already-tracked ref keeps it hot, exactly like touch()", async (t) => {
+  enableTimers(t);
+  const { fetchStatus, calls, push } = queuedFetch();
+  const poller = createPoller({ fetchStatus, intervalMs: 1000, idleMs: 2000 });
+  poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
+
+  t.mock.timers.tick(2500); // past idleMs since the last (track) access
+  poller.activity(REF); // bumps lastAccess, same as touch() would
+  await Promise.resolve();
+  push({ headOid: "bbb", updatedAt: "t1" });
+  t.mock.timers.tick(1000); // one more tick, now within idleMs of the activity() read
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(calls.length, 1, "the tick right after activity() polls — it's no longer idle");
+  poller.stop();
+});
+
+void test("track()'s fresh reseed clears the event log — a refresh is its own acknowledgment", async (t) => {
+  enableTimers(t);
+  const { fetchStatus, push } = queuedFetch();
+  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
+
+  push({ headOid: "bbb", updatedAt: "t1" });
+  t.mock.timers.tick(1000);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(poller.activity(REF).events.length, 1, "the push was logged");
+
+  // A refresh rebuild re-tracks with a FRESH baseline (the new head) — the
+  // same "genuinely fresh" moment `track`'s own doc calls out.
+  poller.track(REF, { headOid: "bbb", updatedAt: "t1" });
+  assert.deepEqual(poller.activity(REF).events, [], "the reseed cleared the log");
+  poller.stop();
+});
+
+void test("touch() and acknowledgeOwnUpdate never append to the event log", async (t) => {
+  enableTimers(t);
+  const { fetchStatus } = queuedFetch();
+  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
+
+  // touch() on an already-tracked ref only bumps lastAccess.
+  poller.touch(REF, { headOid: "zzz", updatedAt: "z" });
+  assert.deepEqual(poller.activity(REF).events, []);
+
+  // acknowledgeOwnUpdate bumps updatedAt (a self-caused change) without going
+  // through diffStatus at all — it must never be read as upstream activity.
+  poller.acknowledgeOwnUpdate(REF, "t1-self");
+  assert.deepEqual(poller.activity(REF).events, []);
+  poller.stop();
+});
+
+void test("a failed poll never appends an event", async (t) => {
+  enableTimers(t);
+  const { fetchStatus, push } = queuedFetch();
+  const poller = createPoller({ fetchStatus, intervalMs: 1000, log: () => {} });
+  poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
+
+  push(new Error("gh: rate limited"));
+  t.mock.timers.tick(1000);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(poller.activity(REF).events, []);
+  poller.stop();
 });

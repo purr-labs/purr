@@ -23,6 +23,7 @@
 import { create } from "zustand";
 import type { PrRefPayload, SearchMode, Side } from "@purr/api-types";
 
+import type { LastSeenMark } from "./lib/activity.ts";
 import {
   defaultSortDirection,
   isFileSortMode,
@@ -267,6 +268,17 @@ export interface UiState extends PrSnapshot {
    * unregister) whenever their tab is stashed.
    */
   editingPaths: ReadonlyMap<string, number>;
+  /**
+   * The tab indicator's per-tab watermark, keyed by `prTabKey` — see
+   * `markSeen` for the advance rules and `lib/activity.ts` for what a tab's
+   * dot/tooltip derive from it. Mirrored to localStorage (`purr.lastSeen`)
+   * as an INTERIM persistence: TODO(uiState) — once `web/src/lib/uiState.ts`
+   * (the server-side UI-state persistence layer, a sibling in progress)
+   * lands, register this slice there in one call and drop
+   * `initialLastSeen`/`persistLastSeen` below; the value's shape
+   * (`Record<prTabKey, LastSeenMark>`) needs no migration to make that move.
+   */
+  lastSeen: Readonly<Record<string, LastSeenMark>>;
 }
 
 /* ------------------------------------------------------- persisted defaults
@@ -305,6 +317,46 @@ export const SEARCH_MAX_CTX = 50;
 
 const initialSearchMode = (): SearchMode =>
   saved.searchMode && isSearchMode(saved.searchMode) ? saved.searchMode : "diff";
+
+/** The `purr.lastSeen` mirror's storage key (see `UiState.lastSeen`'s doc). */
+const LAST_SEEN_STORAGE_KEY = "purr.lastSeen";
+
+const isLastSeenMark = (value: unknown): value is LastSeenMark =>
+  typeof value === "object" &&
+  value !== null &&
+  "seenAt" in value &&
+  typeof value.seenAt === "string" &&
+  "updatedAt" in value &&
+  typeof value.updatedAt === "string" &&
+  "headOid" in value &&
+  typeof value.headOid === "string";
+
+/** Malformed or missing entries are dropped rather than thrown on — the
+ * watermark is advisory (worst case, a stale dot lingers or clears once),
+ * never worth failing boot over. */
+const initialLastSeen = (): Readonly<Record<string, LastSeenMark>> => {
+  try {
+    const raw = localStorage.getItem(LAST_SEEN_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null) return {};
+    const result: Record<string, LastSeenMark> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (isLastSeenMark(value)) result[key] = value;
+    }
+    return result;
+  } catch {
+    return {};
+  }
+};
+
+const persistLastSeen = (lastSeen: Readonly<Record<string, LastSeenMark>>): void => {
+  try {
+    localStorage.setItem(LAST_SEEN_STORAGE_KEY, JSON.stringify(lastSeen));
+  } catch {
+    // Quota/serialization failures just lose the mirror, nothing else.
+  }
+};
 
 const initialSearchCtx = (): number => {
   const ctx = saved.searchCtx;
@@ -400,6 +452,7 @@ export const useUi = create<UiState>(() => ({
   fileSort: initialFileSort(),
   fileSortDirection: initialFileSortDirection(initialFileSort()),
   editingPaths: new Map(),
+  lastSeen: initialLastSeen(),
 }));
 
 /* ------------------------------------------------------------ PR tabs */
@@ -464,6 +517,26 @@ export const showLanding = (): void => {
   useUi.setState((state) =>
     state.pr === null ? state : { stash: stashActive(state), pr: null, ...freshSnapshot() },
   );
+};
+
+/**
+ * Advances a tab's watermark: `seenAt` is always "now"; `updatedAt`/
+ * `headOid` come from whatever activity snapshot the caller already has in
+ * hand (the `useActivity` payload, almost always — see `PrTabs.tsx`'s
+ * activation/poll effects and `refreshPr` in `actions.ts`). Called on tab
+ * activation, on Refresh, and on a poll response while the tab is active
+ * and past the focus grace (design §4.3) — never on scroll position and
+ * never as a standalone "mark as seen" affordance.
+ */
+export const markSeen = (key: string, mark: { updatedAt: string; headOid: string }): void => {
+  useUi.setState((state) => {
+    const lastSeen = {
+      ...state.lastSeen,
+      [key]: { seenAt: new Date().toISOString(), updatedAt: mark.updatedAt, headOid: mark.headOid },
+    };
+    persistLastSeen(lastSeen);
+    return { lastSeen };
+  });
 };
 
 /* ------------------------------------------------------------ panels */

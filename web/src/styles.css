@@ -3284,6 +3284,61 @@ tr.label-flash td {
   color: var(--text);
 }
 
+/* The tab indicator: one dot, colored by the highest-priority unseen event
+   (see `lib/activity.ts#dotKind`) — never a typed badge stack (tabs are too
+   narrow, see the design doc's §4.4). */
+.pr-tab-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+.pr-tab-dot-state {
+  background: var(--purple);
+}
+.pr-tab-dot-changes-requested {
+  background: var(--red);
+}
+.pr-tab-dot-approved {
+  background: var(--green);
+}
+.pr-tab-dot-review-requested {
+  background: var(--accent);
+}
+.pr-tab-dot-checks-failure {
+  background: var(--red);
+}
+.pr-tab-dot-commits {
+  background: var(--accent);
+}
+.pr-tab-dot-checks-success {
+  background: var(--green);
+}
+.pr-tab-dot-commented {
+  background: var(--yellow);
+}
+.pr-tab-dot-activity {
+  background: var(--text-muted);
+}
+
+.pr-tab-tooltip {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.pr-tab-tooltip-title {
+  font-family: var(--mono);
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+.pr-tab-tooltip-line {
+  white-space: nowrap;
+}
+.pr-tab-tooltip-more {
+  color: var(--text-muted);
+}
+
 /* ---------- dockview (PR-level split panels) ---------- */
 
 .pr-dock {
