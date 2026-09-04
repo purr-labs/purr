@@ -53,6 +53,10 @@ export interface TabCardInputs {
   /** `queryClient.getQueryState(sessionKey(ref))?.dataUpdatedAt` — 0/undefined
    * when there's no cache entry to date. */
   sessionAt?: number;
+  /** The session query's own `isError` — distinguishes "never fetched" (no
+   * `B` yet, §2.2/§2.3's "open to load details") from "fetched and failed"
+   * (§2.6-ish: a real failure, not an absence). */
+  sessionErrored?: boolean;
   review?: ReviewPayload;
   reviewAt?: number;
   checks?: PrChecksPayload;
@@ -105,6 +109,11 @@ export interface TabCardModel {
   unseen: string[];
   more: number;
   openToLoad: boolean;
+  /** An INACTIVE tab whose session query errored (not just never-fetched)
+   * — never for the active tab, whose own error is already surfaced by
+   * `App.tsx`, and never together with `openToLoad` (mutually exclusive:
+   * one names "nothing tried yet", the other "tried and failed"). */
+  loadError?: string;
   /** `relativeTime` of the newest cache entry actually used, iff the
    * staleness footer (§2.4) should render. */
   staleAs?: string;
@@ -121,7 +130,11 @@ interface Dated<T> {
 
 const freshest = <T>(entries: readonly Dated<T>[]): T | undefined => {
   if (entries.length === 0) return undefined;
-  return entries.reduce((a, b) => (b.at >= a.at ? b : a)).value;
+  // Strict `>`, not `>=`: every caller below builds its array `[checks,
+  // session]` in that order, so on a TIE `reduce`'s accumulator (`a`) is
+  // already the checks entry — `>=` let a tied `session` win instead,
+  // backwards from §2.1's "pr-checks if its dataUpdatedAt ≥ session's".
+  return entries.reduce((a, b) => (b.at > a.at ? b : a)).value;
 };
 
 interface ReviewSource {
@@ -183,15 +196,27 @@ const coarseChecksLine = (overall: PrActivityPayload["checksOverall"]): string |
   return undefined; // "none"
 };
 
+/** Whether the poller has ever actually observed this PR at all — the
+ * empty shape (`updatedAt: "" && headOid: ""`, `Poller.activity`'s own doc)
+ * means "no data yet", and its `checksOverall` (always the literal "none",
+ * never optional like `prState`/`isDraft`) is NOT an authoritative "no
+ * checks" answer for that PR — just an absence purr must not treat as one.
+ * Without this guard, an untracked tab's "none" registered as a
+ * DISAGREEMENT against a genuine ✓/✗/● rollup from `session`/`checks` and
+ * downgraded it to nothing, purely because the poller hadn't caught up yet. */
+const isTrackedActivity = (activity: PrActivityPayload | undefined): boolean =>
+  activity !== undefined && (activity.updatedAt !== "" || activity.headOid !== "");
+
 const checksLine = (
   rollup: ChecksRollupPayload | undefined,
   activity: PrActivityPayload | undefined,
 ): string | undefined => {
+  const tracked = isTrackedActivity(activity) ? activity : undefined;
   if (rollup) {
-    const disagrees = activity !== undefined && activity.checksOverall !== rollup.overall;
-    return disagrees ? coarseChecksLine(activity.checksOverall) : fineChecksLine(rollup);
+    const disagrees = tracked !== undefined && tracked.checksOverall !== rollup.overall;
+    return disagrees ? coarseChecksLine(tracked.checksOverall) : fineChecksLine(rollup);
   }
-  return activity ? coarseChecksLine(activity.checksOverall) : undefined;
+  return tracked ? coarseChecksLine(tracked.checksOverall) : undefined;
 };
 
 const threadsLine = (review: ReviewPayload | undefined): string | undefined => {
@@ -284,6 +309,7 @@ export const buildTabCard = (inputs: TabCardInputs): TabCardModel => {
     mark,
     session,
     sessionAt,
+    sessionErrored = false,
     review,
     reviewAt,
     checks,
@@ -342,7 +368,13 @@ export const buildTabCard = (inputs: TabCardInputs): TabCardModel => {
     activity: activityLine(state, reviewSource, activity, now),
     unseen: tooltipLines,
     more: tooltipMore,
-    openToLoad: session === undefined,
+    openToLoad: session === undefined && !sessionErrored,
+    // The active tab's own load failure is already surfaced by `App.tsx` —
+    // this line is for an INACTIVE tab, where nothing else says so.
+    loadError:
+      session === undefined && sessionErrored && !active
+        ? "couldn't load — open to retry"
+        : undefined,
     staleAs: stale ? relativeTime(new Date(newestUsedAt).toISOString(), now) : undefined,
   };
 };

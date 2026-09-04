@@ -1166,7 +1166,33 @@ const splitRepo = (repo: string): { owner: string; name: string } => {
 
 interface WireActor {
   login?: string;
+  // GraphQL's own discriminator between a `Bot` (GitHub App) and a `User` —
+  // requested alongside `login` wherever a comment/review author feeds
+  // `mentionParticipants` (server.ts), so a real human/org account that
+  // happens to share a well-known bot's login (`claude`, `dependabot`,
+  // `codecov`, `copilot-pull-request-reviewer` all exist as distinct real
+  // accounts today, verified live) is never mislabeled from the string
+  // alone. `url` is the actor's real profile — a `Bot`'s `url` is its
+  // `github.com/apps/<slug>` page, not `github.com/<login>` (verified live:
+  // that 404s or resolves to an unrelated account for every well-known bot).
+  // oxlint-disable-next-line no-underscore-dangle -- GraphQL's own field
+  __typename?: string;
+  url?: string;
 }
+
+/**
+ * Whether `actor` is a GraphQL `Bot` (a GitHub App) — never guessed from the
+ * login string, so a human/org account sharing a well-known bot's login is
+ * never mislabeled. `undefined` (rather than `false`) when there is no
+ * author at all, distinct from a CONFIRMED `User`.
+ */
+const authorIsBotOf = (actor: WireActor | null | undefined): boolean | undefined =>
+  // oxlint-disable-next-line no-underscore-dangle -- GraphQL's own field, not our naming choice
+  actor ? actor.__typename === "Bot" : undefined;
+
+/** `actor`'s real profile, only when it's a `Bot` — a `User`'s `url` is already `github.com/<login>`, the linkifier's own default, so there is nothing extra to carry for one. */
+const authorUrlOf = (actor: WireActor | null | undefined): string | undefined =>
+  authorIsBotOf(actor) ? actor?.url : undefined;
 
 interface WireReactionGroup {
   content: ReactionContent;
@@ -1246,18 +1272,26 @@ const mapReactions = (groups: WireReactionGroup[]): ReactionGroup[] =>
 const sanitizeCommentUrl = (url: string | null): string | null =>
   url?.startsWith("https://github.com/") ? url : null;
 
-const mapComment = (comment: WireReviewComment): ReviewCommentPayload => ({
-  id: comment.id,
-  databaseId: comment.databaseId,
-  author: comment.author?.login,
-  body: comment.body,
-  createdAt: comment.createdAt,
-  pending: comment.state === "PENDING",
-  viewerCanUpdate: comment.viewerCanUpdate,
-  viewerCanDelete: comment.viewerCanDelete,
-  url: sanitizeCommentUrl(comment.url),
-  reactions: mapReactions(comment.reactionGroups),
-});
+const mapComment = (comment: WireReviewComment): ReviewCommentPayload => {
+  const authorIsBot = authorIsBotOf(comment.author);
+  const authorUrl = authorUrlOf(comment.author);
+  return {
+    id: comment.id,
+    databaseId: comment.databaseId,
+    author: comment.author?.login,
+    // Omitted (not set to an explicit `undefined`) when there's no author at
+    // all — same "no spurious own key" care as `dedupeMentionable` takes.
+    ...(authorIsBot !== undefined ? { authorIsBot } : {}),
+    ...(authorUrl !== undefined ? { authorUrl } : {}),
+    body: comment.body,
+    createdAt: comment.createdAt,
+    pending: comment.state === "PENDING",
+    viewerCanUpdate: comment.viewerCanUpdate,
+    viewerCanDelete: comment.viewerCanDelete,
+    url: sanitizeCommentUrl(comment.url),
+    reactions: mapReactions(comment.reactionGroups),
+  };
+};
 
 const REACTION_FIELDS = "reactionGroups{content viewerHasReacted reactors{totalCount}}";
 
@@ -1266,7 +1300,7 @@ const REACTION_FIELDS = "reactionGroups{content viewerHasReacted reactors{totalC
  * per-thread drain queries below — a single spelling so the two can't drift.
  */
 const REVIEW_COMMENT_FIELDS = `id databaseId body createdAt url state viewerCanUpdate viewerCanDelete
-            author{login} originalCommit{oid} diffHunk ${REACTION_FIELDS}`;
+            author{login __typename url} originalCommit{oid} diffHunk ${REACTION_FIELDS}`;
 
 // The `reviewThreads` pageInfo MUST stay selected before `nodes`: gh's
 // --paginate takes the first complete pageInfo in the response document
@@ -1428,7 +1462,7 @@ const CONVERSATION_QUERY = `query($owner:String!,$name:String!,$number:Int!,$end
     pullRequest(number:$number){
       comments(first:100,after:$endCursor){
         pageInfo{hasNextPage endCursor}
-        nodes{id databaseId body createdAt url viewerCanUpdate viewerCanDelete author{login} ${REACTION_FIELDS}}
+        nodes{id databaseId body createdAt url viewerCanUpdate viewerCanDelete author{login __typename url} ${REACTION_FIELDS}}
       }
     }
   }
@@ -1457,17 +1491,23 @@ export const listConversationComments = async (
   );
   return pages
     .flatMap((page) => page.data.repository.pullRequest.comments.nodes)
-    .map((comment) => ({
-      id: comment.id,
-      databaseId: comment.databaseId,
-      author: comment.author?.login,
-      body: comment.body,
-      createdAt: comment.createdAt,
-      url: sanitizeCommentUrl(comment.url),
-      viewerCanUpdate: comment.viewerCanUpdate,
-      viewerCanDelete: comment.viewerCanDelete,
-      reactions: mapReactions(comment.reactionGroups),
-    }));
+    .map((comment) => {
+      const authorIsBot = authorIsBotOf(comment.author);
+      const authorUrl = authorUrlOf(comment.author);
+      return {
+        id: comment.id,
+        databaseId: comment.databaseId,
+        author: comment.author?.login,
+        ...(authorIsBot !== undefined ? { authorIsBot } : {}),
+        ...(authorUrl !== undefined ? { authorUrl } : {}),
+        body: comment.body,
+        createdAt: comment.createdAt,
+        url: sanitizeCommentUrl(comment.url),
+        viewerCanUpdate: comment.viewerCanUpdate,
+        viewerCanDelete: comment.viewerCanDelete,
+        reactions: mapReactions(comment.reactionGroups),
+      };
+    });
 };
 
 /* ------------------------------------------------------------------ timeline
@@ -1571,7 +1611,7 @@ const TIMELINE_QUERY = `query($owner:String!,$name:String!,$number:Int!,$endCurs
         nodes{
           __typename
           ... on PullRequestReview{
-            id state body url submittedAt author{login} comments{totalCount}
+            id state body url submittedAt author{login __typename url} comments{totalCount}
           }
           ... on ReviewDismissedEvent{
             id createdAt actor{login} dismissalMessage
@@ -1632,18 +1672,23 @@ const isReviewEventState = (state: string): state is ReviewEventState =>
 const mapTimelineNode = (node: WireTimelineNode): TimelineEventPayload | undefined => {
   // oxlint-disable-next-line no-underscore-dangle -- GraphQL's own field, not our naming choice
   switch (node.__typename) {
-    case "PullRequestReview":
+    case "PullRequestReview": {
       if (!node.state || !node.submittedAt || !isReviewEventState(node.state)) return undefined;
+      const actorIsBot = authorIsBotOf(node.author);
+      const actorUrl = authorUrlOf(node.author);
       return {
         type: "review",
         id: node.id,
         at: node.submittedAt,
         actor: node.author?.login,
+        ...(actorIsBot !== undefined ? { actorIsBot } : {}),
+        ...(actorUrl !== undefined ? { actorUrl } : {}),
         state: node.state,
         body: node.body ?? "",
         url: sanitizeCommentUrl(node.url ?? null),
         commentCount: node.comments?.totalCount ?? 0,
       };
+    }
     case "ReviewDismissedEvent":
       if (!node.createdAt) return undefined;
       return {

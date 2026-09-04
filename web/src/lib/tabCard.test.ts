@@ -431,6 +431,93 @@ describe("buildTabCard — the staleness footer (§2.4)", () => {
   });
 });
 
+describe("buildTabCard — a failed session query vs. a never-fetched one", () => {
+  it("an INACTIVE tab's errored session shows a retry line, not 'open to load details'", () => {
+    const model = buildTabCard(baseInputs({ sessionErrored: true, active: false }));
+    expect(model.openToLoad).toBe(false);
+    expect(model.loadError).toBe("couldn't load — open to retry");
+  });
+
+  it("the ACTIVE tab's errored session shows neither line — App.tsx already surfaces it", () => {
+    const model = buildTabCard(baseInputs({ sessionErrored: true, active: true }));
+    expect(model.openToLoad).toBe(false);
+    expect(model.loadError).toBeUndefined();
+  });
+
+  it("a never-fetched (not errored) session still shows 'open to load details'", () => {
+    const model = buildTabCard(baseInputs({ sessionErrored: false, active: false }));
+    expect(model.openToLoad).toBe(true);
+    expect(model.loadError).toBeUndefined();
+  });
+
+  it("the two lines are mutually exclusive whenever a session IS cached", () => {
+    const model = buildTabCard(
+      baseInputs({ session: makeSession(), sessionErrored: true, active: false }),
+    );
+    expect(model.openToLoad).toBe(false);
+    expect(model.loadError).toBeUndefined();
+  });
+});
+
+describe("buildTabCard — freshest ties resolve to pr-checks (§2.1's '≥')", () => {
+  it("an identical dataUpdatedAt on both checks and session picks the checks verdict", () => {
+    const model = buildTabCard(
+      baseInputs({
+        session: makeSession({
+          pr: {
+            ...makeSession().pr,
+            review: makeReviewState({
+              decision: "approved",
+              approvedBy: ["alice"],
+              reviewers: [makeReviewer({ login: "alice", state: "APPROVED" })],
+            }),
+          },
+        }),
+        sessionAt: NOW,
+        checks: makeChecksPayload({
+          review: makeReviewState({
+            decision: "approved",
+            approvedBy: ["carol"],
+            reviewers: [makeReviewer({ login: "carol", state: "APPROVED" })],
+          }),
+        }),
+        checksAt: NOW,
+      }),
+    );
+    expect(model.verdict?.text).toContain("carol");
+  });
+});
+
+describe("buildTabCard — an untracked activity payload's 'none' isn't authoritative", () => {
+  it("a real success rollup survives disagreeing with the empty-shape activity payload", () => {
+    const model = buildTabCard(
+      baseInputs({
+        session: makeSession({
+          pr: { ...makeSession().pr, checks: makeChecksRollup({ overall: "success", checks: [] }) },
+        }),
+        sessionAt: NOW - 1000,
+        // The untracked empty shape (`Poller.activity`'s own doc) — never
+        // observed, not a real "no checks" answer.
+        activity: { updatedAt: "", headOid: "", checksOverall: "none", events: [] },
+      }),
+    );
+    expect(model.checks).toBe("✓ checks 0/0");
+  });
+
+  it("a TRACKED activity payload's real disagreement still wins (unchanged behavior)", () => {
+    const model = buildTabCard(
+      baseInputs({
+        session: makeSession({
+          pr: { ...makeSession().pr, checks: makeChecksRollup({ overall: "success", checks: [] }) },
+        }),
+        sessionAt: NOW - 1000,
+        activity: activityPayload({ checksOverall: "failure" }),
+      }),
+    );
+    expect(model.checks).toBe("✗ checks failing");
+  });
+});
+
 describe("truncateBranchHead", () => {
   it("leaves a short name untouched", () => {
     expect(truncateBranchHead("feat/widgets")).toBe("feat/widgets");

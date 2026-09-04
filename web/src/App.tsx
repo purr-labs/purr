@@ -40,7 +40,7 @@ import { PrSelector } from "./components/PrSelector.tsx";
 import { PrTabs } from "./components/PrTabs.tsx";
 import { SearchPanel } from "./components/SearchPanel.tsx";
 import { SettingsModal } from "./components/SettingsModal.tsx";
-import { LoadingLine } from "./components/Spinner.tsx";
+import { BusyAnnouncer, LoadingLine } from "./components/Spinner.tsx";
 import { Toast } from "./components/Toast.tsx";
 import { buildHash, parseHash, samePrRef } from "./lib/hash.ts";
 import { filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
@@ -572,12 +572,36 @@ const layoutWidth = (): number => document.documentElement.clientWidth || window
 const SCROLLBAR_FLIP_MAX_PX = 20;
 
 /**
- * Guards the `ResizeObserver`-driven half of `useViewportWidth` against the
- * #11 shaking bug: a vertical scrollbar appearing/disappearing changes
- * `document.documentElement`'s `clientWidth` by ~15px with no `resize`
- * event, which is exactly why that observer exists (see `useViewportWidth`) —
- * but committing that change can itself change the layout enough to flip the
- * scrollbar right back, and committing THAT flip flips it again, forever.
+ * The flip guard's state, threaded through `settleViewportWidth` and
+ * `resyncViewportWidth`:
+ *
+ * - `committed` — the width the layout is actually budgeted from.
+ * - `lastDelta` — the previous observation's signed change; a flip is
+ *   recognized by reversing it.
+ * - `held` — the raw width a flip was caught AT, i.e. what the DOM says while
+ *   `committed` deliberately disagrees with it. `null` when the two agree,
+ *   which is the normal state.
+ * - `abandoned` — the `committed` width the last re-sync moved away from. Never
+ *   re-adopted, which is what stops two widths that genuinely alternate from
+ *   being chased back and forth (see `resyncViewportWidth`).
+ */
+type ViewportSettle = {
+  committed: number;
+  lastDelta: number;
+  held: number | null;
+  abandoned: number | null;
+};
+
+/**
+ * Belt-and-braces for the #11 shaking bug, guarding the
+ * `ResizeObserver`-driven half of `useViewportWidth`. The braces are
+ * structural and live in `styles.css`: `html`/`body`/`#root` are
+ * `overflow: hidden`, so the DOCUMENT can never scroll and a document
+ * scrollbar can never appear — and that scrollbar was the one thing that
+ * moved `document.documentElement`'s `clientWidth` with no `resize` event.
+ * This function covers the general shape of the hazard regardless: a
+ * `clientWidth` flipping by a scrollbar's width, `columnBudget` re-clamping
+ * from it, and THAT layout change flipping it back, forever.
  *
  * The signature of a flip (as opposed to a real layout change) is: it is
  * scrollbar-sized (`SCROLLBAR_FLIP_MAX_PX`), and it immediately reverses the
@@ -591,10 +615,7 @@ const SCROLLBAR_FLIP_MAX_PX = 20;
  * A pure function (not a ref-closing callback) so the convergence itself is
  * unit-testable without standing up a real `ResizeObserver`.
  */
-export const settleViewportWidth = (
-  state: { committed: number; lastDelta: number },
-  raw: number,
-): { committed: number; lastDelta: number } => {
+export const settleViewportWidth = (state: ViewportSettle, raw: number): ViewportSettle => {
   const delta = raw - state.committed;
   if (
     delta !== 0 &&
@@ -602,11 +623,43 @@ export const settleViewportWidth = (
     state.lastDelta !== 0 &&
     Math.sign(delta) === -Math.sign(state.lastDelta)
   ) {
-    // A flip: remember its direction (so a THIRD flip is still caught) but
-    // don't commit it — the previously committed width holds.
-    return { committed: state.committed, lastDelta: delta };
+    // A flip: remember its direction (so a THIRD flip is still caught) and the
+    // raw width it was caught at — that is what tells `resyncViewportWidth`
+    // `committed` is now deliberately out of step with the DOM — but don't
+    // commit it: the previously committed width holds.
+    return { committed: state.committed, lastDelta: delta, held: raw, abandoned: state.abandoned };
   }
-  return { committed: raw, lastDelta: delta };
+  // A committed observation is a fresh start: `committed` agrees with the DOM
+  // again, and whatever an earlier episode abandoned is history.
+  return { committed: raw, lastDelta: delta, held: null, abandoned: null };
+};
+
+/**
+ * The other half of the guard. A hold leaves `committed` behind the live width
+ * on purpose — but nothing in `settleViewportWidth` ever catches it up if no
+ * further observation arrives, so the side columns would go on being budgeted
+ * from a width the DOM no longer has, indefinitely. (Measured under a 20-cycle
+ * rapid Conversation-pane toggle: the same "reopen" landed at two different
+ * real widths, ~15px apart, because a held value never re-synced.)
+ *
+ * Called only with a width the caller measured UNCHANGED across two consecutive
+ * frames: a width that has stopped moving means the flip is over, so adopting
+ * it cannot be feeding one. `lastDelta` carries over rather than being cleared,
+ * so if adopting it DOES immediately reverse, that reversal is still recognized
+ * as a flip and held; and the width we moved away from is recorded as
+ * `abandoned` and never re-adopted, so two widths that genuinely alternate
+ * settle on one of them instead of trading places forever.
+ */
+export const resyncViewportWidth = (state: ViewportSettle, stable: number): ViewportSettle => {
+  if (state.held === null) return state;
+  // The DOM came back to the width we were already budgeting from: nothing to
+  // adopt, and no disagreement left to track.
+  if (stable === state.committed) return { ...state, held: null };
+  // We just left this width during this same unresolved episode. Going back is
+  // the first step of the loop this guard exists to prevent, so stay put — a
+  // budget stale by a scrollbar's width beats a shaking one.
+  if (stable === state.abandoned) return state;
+  return { committed: stable, lastDelta: state.lastDelta, held: null, abandoned: state.committed };
 };
 
 const useViewportWidth = (): number => {
@@ -614,15 +667,43 @@ const useViewportWidth = (): number => {
   // The observer's own settle state, independent of React state/renders —
   // it has to see every raw measurement, including ones the guard drops,
   // which never reach `setWidth`/`width` at all.
-  const settleRef = useRef({ committed: width, lastDelta: 0 });
+  const settleRef = useRef<ViewportSettle>({
+    committed: width,
+    lastDelta: 0,
+    held: null,
+    abandoned: null,
+  });
   useEffect(() => {
+    const commit = (next: ViewportSettle): void => {
+      const changed = next.committed !== settleRef.current.committed;
+      settleRef.current = next;
+      if (changed) setWidth(next.committed);
+    };
+    // Arms the re-sync `resyncViewportWidth` documents: measure the live width
+    // on two consecutive frames and, only if it did not move between them, let
+    // the guard adopt it. Deliberately no self-retry — a width that is still
+    // moving is still producing observations, and every one of those re-arms
+    // this, so a width oscillating every single frame can't spin an
+    // animation-frame loop of its own here.
+    let resyncFrame = 0;
+    const scheduleResync = (): void => {
+      cancelAnimationFrame(resyncFrame);
+      resyncFrame = requestAnimationFrame(() => {
+        const first = layoutWidth();
+        resyncFrame = requestAnimationFrame(() => {
+          if (layoutWidth() !== first) return;
+          commit(resyncViewportWidth(settleRef.current, first));
+        });
+      });
+    };
     const onResize = (): void => {
       // A real window resize is a deliberate, discrete user action — never a
       // scrollbar flip — so it always wins outright and resets the guard's
       // memory of the last delta, rather than risking a genuine resize right
       // after a caught flip being mistaken for its reversal.
       const next = layoutWidth();
-      settleRef.current = { committed: next, lastDelta: 0 };
+      cancelAnimationFrame(resyncFrame);
+      settleRef.current = { committed: next, lastDelta: 0, held: null, abandoned: null };
       setWidth(next);
     };
     window.addEventListener("resize", onResize);
@@ -637,13 +718,15 @@ const useViewportWidth = (): number => {
     // into the layout and reopen itself — see #11 and that function's comment.
     const observer = new ResizeObserver(() => {
       const next = settleViewportWidth(settleRef.current, layoutWidth());
-      const committed = next.committed !== settleRef.current.committed;
-      settleRef.current = next;
-      if (committed) setWidth(next.committed);
+      commit(next);
+      // A hold is the one case where the guard is knowingly out of step with
+      // the DOM — the case that needs catching up once things settle.
+      if (next.held !== null) scheduleResync();
     });
     observer.observe(document.documentElement);
     return () => {
       window.removeEventListener("resize", onResize);
+      cancelAnimationFrame(resyncFrame);
       observer.disconnect();
     };
   }, []);
@@ -801,6 +884,7 @@ export const App = (): ReactNode => {
         <PrTabs />
         <Landing />
         <Toast />
+        <BusyAnnouncer />
         <Help />
         <SettingsModal />
         {selectorOpen && <PrSelector variant="dialog" />}
@@ -831,6 +915,7 @@ export const App = (): ReactNode => {
           </button>
         </main>
         <Toast />
+        <BusyAnnouncer />
         {selectorOpen && <PrSelector variant="dialog" />}
       </>
     );
@@ -845,6 +930,7 @@ export const App = (): ReactNode => {
         <PrTabs />
         <SessionLoadingView pr={pr} />
         <Toast />
+        <BusyAnnouncer />
         {selectorOpen && <PrSelector variant="dialog" />}
       </>
     );
@@ -893,6 +979,7 @@ export const App = (): ReactNode => {
       </main>
       <ReviewBar />
       <Toast />
+      <BusyAnnouncer />
       <Help />
       <LabelsPanel />
       <SearchPanel />

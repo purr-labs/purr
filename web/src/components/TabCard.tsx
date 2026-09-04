@@ -45,11 +45,12 @@ export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardPro
   // actually on screen; there is no fetch here of any kind, not even the
   // cheap non-`gh` `checks` route (§2.3: a hover must never be what starts
   // a clone).
-  const session = useQuery<SessionPayload>({
+  const sessionQuery = useQuery<SessionPayload>({
     queryKey: sessionKey(tab),
     enabled: false,
     queryFn: neverFetch,
-  }).data;
+  });
+  const session = sessionQuery.data;
   const review = useQuery<ReviewPayload>({
     queryKey: reviewKey(tab),
     enabled: false,
@@ -70,6 +71,7 @@ export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardPro
     mark,
     session,
     sessionAt,
+    sessionErrored: sessionQuery.isError,
     review,
     reviewAt,
     checks,
@@ -98,7 +100,7 @@ export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardPro
         )}
         {model.identity.author && <span> {model.identity.author}</span>}
         {model.identity.branches && (
-          <span>
+          <span title={`${model.identity.branches.head} \u2192 ${model.identity.branches.base}`}>
             {" "}
             {truncateBranchHead(model.identity.branches.head)} → {model.identity.branches.base}
           </span>
@@ -134,6 +136,9 @@ export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardPro
       {model.activity && <span className="pr-tab-card-line">{model.activity}</span>}
       {model.openToLoad && (
         <span className="pr-tab-card-line pr-tab-card-muted">open to load details</span>
+      )}
+      {model.loadError && (
+        <span className="pr-tab-card-line pr-tab-card-muted">{model.loadError}</span>
       )}
       {model.unseen.length > 0 && (
         <>

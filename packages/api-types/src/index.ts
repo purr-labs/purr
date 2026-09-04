@@ -115,6 +115,13 @@ export interface DiffHunk {
    * `spliceContext`.
    */
   synthetic?: boolean;
+  /**
+   * Client-side only: this hunk CONTAINS spliced context rows — either it is
+   * wholly synthetic, or a real git hunk the pane merged spliced rows into
+   * (which drops `synthetic`, since the header and the rest of the rows are
+   * git's). The hunk head says "context expanded around a comment" for both.
+   */
+  expanded?: boolean;
 }
 
 /** One file's worth of parsed diff, with resolved line numbers. */
@@ -523,6 +530,15 @@ export interface ReviewCommentPayload {
   id: string;
   databaseId: number | null;
   author?: string;
+  /**
+   * `author`'s real GraphQL actor type (`__typename === "Bot"`) — NOT
+   * inferred from the login string, so a human/org account that happens to
+   * share a well-known bot's login is never mislabeled. Undefined only when
+   * `author` itself is (no author at all).
+   */
+  authorIsBot?: boolean;
+  /** `author`'s real profile (GraphQL's `Actor.url`) — set when `authorIsBot`, so a mention renders to the bot's actual `github.com/apps/<slug>` page rather than the wrong (or nonexistent) `github.com/<login>`. */
+  authorUrl?: string;
   body: string;
   createdAt: string;
   /** True while the comment belongs to the viewer's pending review. */
@@ -612,6 +628,10 @@ export interface ConversationCommentPayload {
   id: string;
   databaseId: number | null;
   author?: string;
+  /** See `ReviewCommentPayload.authorIsBot`. */
+  authorIsBot?: boolean;
+  /** See `ReviewCommentPayload.authorUrl`. */
+  authorUrl?: string;
   body: string;
   createdAt: string;
   viewerCanUpdate: boolean;
@@ -649,6 +669,10 @@ export interface TimelineReviewEvent extends TimelineEventBase {
   body: string;
   url: string | null;
   commentCount: number;
+  /** `actor`'s real GraphQL actor type — see `ReviewCommentPayload.authorIsBot`. */
+  actorIsBot?: boolean;
+  /** `actor`'s real profile — see `ReviewCommentPayload.authorUrl`. */
+  actorUrl?: string;
 }
 
 /** A previously-submitted review dismissed by a maintainer. */
@@ -1176,13 +1200,28 @@ export interface AttachmentPayload {
  * them, but participants synthesized from review/conversation authors only
  * ever carry `login`. `kind: "bot"` drives the autocomplete popup's "bot"
  * badge; absent means an ordinary `User` (the common case, so it's not
- * spelled out as `"user"`).
+ * spelled out as `"user"`) — for a REAL PR participant this is set from
+ * GraphQL's own `__typename` (`Bot` vs `User`), never guessed from the login
+ * string, so a human/org account that happens to share a well-known bot's
+ * login is never mislabeled. `url` is the actor's real profile — for a
+ * well-known bot this is `https://github.com/apps/<slug>` (verified live:
+ * `github.com/<login>` 404s or resolves to an unrelated account for every
+ * one of them), for a Bot discovered as a PR participant it's GraphQL's own
+ * `Bot.url`; absent means the ordinary `https://github.com/<login>` default
+ * is correct (every `User`, and any bot this payload has no better data for).
+ * `unconfirmed` is true ONLY for a well-known-list entry purr has no
+ * evidence has ever actually participated on THIS pr (i.e. it might not
+ * even be installed on this repo) — the popup shows a muted hint for it.
+ * Never set on a real PR participant, and never backfilled onto one by the
+ * merge (`dedupeMentionable`) either — the same protection `kind`/`url` get.
  */
 export interface MentionableUser {
   login: string;
   name?: string;
   avatarUrl?: string;
   kind?: "bot";
+  url?: string;
+  unconfirmed?: boolean;
 }
 
 /**

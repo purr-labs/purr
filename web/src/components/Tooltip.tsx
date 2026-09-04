@@ -2,6 +2,7 @@ import {
   cloneElement,
   isValidElement,
   useEffect,
+  useRef,
   type ReactElement,
   type ReactNode,
   type FocusEvent as ReactFocusEvent,
@@ -188,12 +189,47 @@ export const Tooltip = ({
   });
   const descendantAncestors = useTooltipNesting(open, close);
 
+  // The latest `open`, readable from the unmount-only effect below without
+  // making IT depend on `open` (a component reading/writing its own ref
+  // during render — not another's — is a safe, standard "latest value"
+  // pattern; see that effect's own doc for why it can't just be a normal
+  // cleanup on the effect below).
+  const openRef = useRef(open);
+  openRef.current = open;
+
+  // Reports actual open/close TRANSITIONS, never `useTooltip`'s own initial
+  // `open === false` on mount — that value isn't a transition (nothing was
+  // ever open), so a caller coordinating several tooltips (the PR tab
+  // strip's warm-hover window, `PrTabs.tsx`) must see `[true, false, ...]`,
+  // never a spurious leading `false` on every single mount.
+  const notifiedOpenOnce = useRef(false);
   useEffect(() => {
+    if (!notifiedOpenOnce.current) {
+      notifiedOpenOnce.current = true;
+      if (!open) return; // the initial mount value — not a transition
+    }
     onOpenChange?.(open);
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- `onOpenChange` is
     // typically an inline closure; firing on identity changes there (rather
     // than only on `open` changes) would defeat the point of this effect.
   }, [open]);
+
+  // Fires exactly once, on UNMOUNT, and only if still open at that moment.
+  // The effect above only reacts to `open` CHANGING — a tab closed (its
+  // whole `Tooltip` unmounting) while its card was still open never
+  // triggers a change to `open` at all, so the caller was never told the
+  // card closed. For the PR tab strip's warm-hover window, that left the
+  // closed tab's key stuck in `openCards` forever, latching `hoverDelayMs`
+  // at 0 for the rest of the page session.
+  useEffect(
+    () => () => {
+      if (openRef.current) onOpenChange?.(false);
+    },
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- deliberately
+    // empty: this cleanup must run ONLY on unmount, never between `open`
+    // transitions (the effect above already reports those).
+    [],
+  );
 
   if (!isValidElement(children)) return children;
 

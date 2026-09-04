@@ -156,8 +156,10 @@ export interface UseTooltipResult {
     onMouseLeave: (event: RelatedTargetEvent) => void;
     onFocus: () => void;
     onBlur: (event: RelatedTargetEvent) => void;
-    /** See `onPointerDown` below: a POINTER activation dismisses the tip. */
-    onPointerDown: (event: { pointerType?: string }) => void;
+    /** See `onPointerDown` below: a POINTER activation of the TRIGGER itself
+     * (not a click bubbling up from inside the popover's own content)
+     * dismisses the tip. */
+    onPointerDown: (event: { pointerType?: string; target: EventTarget | null }) => void;
   };
 }
 
@@ -261,12 +263,27 @@ export const useTooltip = (options: UseTooltipOptions = {}): UseTooltipResult =>
    * Pointer only. Keyboard activation (Enter/Space) fires `click` too, but the
    * trigger keeps FOCUS afterwards, and a focused trigger is required to show
    * its description (WCAG 1.4.13) — so that path deliberately leaves it open.
+   *
+   * Native `pointerdown` BUBBLES too, same caveat as `onBlur` above: for the
+   * non-portaled popovers, a pointerdown on an interactive child INSIDE the
+   * rendered tooltip content (the typeahead input, a row's button, a checks
+   * link) bubbles all the way up to this handler on the trigger — dismissing
+   * the tooltip (and, mid-click, UNMOUNTING that child) before its own click
+   * ever landed. Only a pointerdown whose target is outside the tooltip's own
+   * content counts as "the user clicked the trigger itself".
    */
   const onPointerDown = useCallback(
-    (event: { pointerType?: string }) => {
+    (event: { pointerType?: string; target: EventTarget | null }) => {
       // A synthesised click (`element.click()`, some assistive tech) reports an
       // empty `pointerType`; treat only a real pointer as one.
       if (event.pointerType === "") return;
+      // Reuses `staysWithinTriggerOrTooltip` with `trigger` omitted (`null`)
+      // rather than a second helper: unlike `onBlur`/`onMouseLeave` (where
+      // landing anywhere in EITHER the trigger or the tooltip means "still
+      // within the widget"), a pointerdown on the TRIGGER's own chrome must
+      // still dismiss — that's the whole point of this handler — so only
+      // "inside the tooltip's own rendered content" is checked here.
+      if (staysWithinTriggerOrTooltip(event.target, null, tooltipNode.current)) return;
       close();
     },
     [close],

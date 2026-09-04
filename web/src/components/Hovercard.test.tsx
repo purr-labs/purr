@@ -97,8 +97,31 @@ describe("UserHoverTrigger", () => {
     expect(avatar?.getAttribute("loading")).toBe("lazy");
     // The avatar comes from `github.com/<login>.png` (no `gh` call, no
     // dependency on the profile fetch's own `avatarUrl` field) — see
-    // `Avatar.tsx`.
-    expect(avatar?.getAttribute("src")).toBe("https://github.com/octocat.png?size=40");
+    // `Avatar.tsx`. `size=80` for the 40px popup avatar: `Avatar.tsx`
+    // requests 2x for HiDPI, same as GitHub's own UI.
+    expect(avatar?.getAttribute("src")).toBe("https://github.com/octocat.png?size=80");
+    expect(avatar?.getAttribute("referrerpolicy")).toBe("no-referrer");
+  });
+
+  it("shows the trigger's own avatar immediately, before the profile fetch resolves", () => {
+    // The trigger already knows `login` — `github.com/<login>.png` needs no
+    // fetch to show (see `Avatar.tsx`) — so the card must not stay faceless
+    // for however long the separate, `gh`-backed profile fetch takes.
+    const client = clientWith([]); // no pre-seeded profile: the query stays pending
+    const fetchStub = vi.fn(() => new Promise<Response>(() => {})); // never resolves
+    vi.stubGlobal("fetch", fetchStub);
+    render(
+      <QueryClientProvider client={client}>
+        <UserHoverTrigger login="octocat">octocat</UserHoverTrigger>
+      </QueryClientProvider>,
+    );
+    fireEvent.focus(screen.getByText("octocat"));
+    const card = screen.getByRole("tooltip");
+    expect(card.textContent).toContain("Loading");
+    const avatar = card.querySelector("img.hovercard-avatar");
+    expect(avatar).toBeTruthy();
+    expect(avatar?.getAttribute("src")).toBe("https://github.com/octocat.png?size=80");
+    vi.unstubAllGlobals();
   });
 
   it("falls back to an initial when the avatar image fails to load", () => {

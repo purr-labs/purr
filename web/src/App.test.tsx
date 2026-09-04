@@ -20,7 +20,13 @@ import { persistGlobal, readGlobal, resetUiState, restoreUiStateTransport } from
 import { connectivityKey, labelsKey, reviewKey, sessionKey, statusKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import { closeTab, setActivePanel, useUi } from "./store.ts";
-import { App, columnBudget, SessionLoadingView, settleViewportWidth } from "./App.tsx";
+import {
+  App,
+  columnBudget,
+  resyncViewportWidth,
+  SessionLoadingView,
+  settleViewportWidth,
+} from "./App.tsx";
 
 const sidebarWidthVar = (): string =>
   document.querySelector<HTMLElement>(".sidebar")!.style.getPropertyValue("--sidebar-width");
@@ -1093,20 +1099,41 @@ describe("side-column budgets", () => {
 // re-clamps the side-column budgets from exactly that width, which can
 // change the layout enough to flip the scrollbar right back: appear, shrink,
 // disappear, grow, appear again, forever — the "shaking" the report
-// describes. `settleViewportWidth` is the guard: it holds the committed
-// width against a scrollbar-sized delta that immediately reverses the
-// previous one, rather than chasing it.
+// describes.
+//
+// The real fix is structural and lives in `styles.css`: `html`/`body`/`#root`
+// are `overflow: hidden`, so the document cannot scroll and no document
+// scrollbar can appear, so `clientWidth` cannot move by a scrollbar's width in
+// the first place (`styles.test.ts` pins that, and pins that no in-app
+// scrolling region lost its scroller to it). These two functions are the
+// belt-and-braces underneath it: `settleViewportWidth` holds the committed
+// width against a scrollbar-sized delta that immediately reverses the previous
+// one rather than chasing it, and `resyncViewportWidth` catches that held width
+// back up once the DOM stops moving — without which a hold that no further
+// observation follows leaves the budgets pinned to a width the DOM no longer
+// has, forever.
+const freshSettle = (
+  committed: number,
+): { committed: number; lastDelta: number; held: number | null; abandoned: number | null } => ({
+  committed,
+  lastDelta: 0,
+  held: null,
+  abandoned: null,
+});
+
 describe("viewport width flip guard (#11)", () => {
   it("commits the first scrollbar-sized delta but converges within two iterations against its reversal", () => {
     // Scrollbar appears: `clientWidth` drops by the scrollbar's ~15px. Nothing
     // yet to reverse, so it commits — iteration 1.
-    let state = settleViewportWidth({ committed: 1024, lastDelta: 0 }, 1009);
+    let state = settleViewportWidth(freshSettle(1024), 1009);
     expect(state.committed).toBe(1009);
+    expect(state.held).toBeNull();
     // Scrollbar disappears again — the exact reversal a real flip produces.
     // Caught, not chased: converged by iteration 2, the committed width has
-    // already stopped moving.
+    // already stopped moving. `held` records the raw width it was caught at.
     state = settleViewportWidth(state, 1024);
     expect(state.committed).toBe(1009);
+    expect(state.held).toBe(1024);
     // A third flip (scrollbar re-appears) lands on the SAME committed value —
     // proof this is a converged state, not a one-off catch.
     state = settleViewportWidth(state, 1009);
@@ -1114,7 +1141,7 @@ describe("viewport width flip guard (#11)", () => {
   });
 
   it("still tracks a real resize that happens to be scrollbar-sized, as long as it keeps going one direction", () => {
-    let state = settleViewportWidth({ committed: 1024, lastDelta: 0 }, 1010);
+    let state = settleViewportWidth(freshSettle(1024), 1010);
     expect(state.committed).toBe(1010);
     // Another -14: the SAME direction as before, so this is a shrinking
     // window, not a flip — it commits too.
@@ -1123,15 +1150,72 @@ describe("viewport width flip guard (#11)", () => {
   });
 
   it("lets a real resize through right after catching a flip", () => {
-    let state = settleViewportWidth({ committed: 1024, lastDelta: 0 }, 1009);
+    let state = settleViewportWidth(freshSettle(1024), 1009);
     state = settleViewportWidth(state, 1024); // the reversal: caught
     expect(state.committed).toBe(1009);
     // A genuine resize, far past scrollbar size, still goes through.
     state = settleViewportWidth(state, 1400);
     expect(state.committed).toBe(1400);
+    expect(state.held).toBeNull();
   });
 
-  it("holds the sidebar's budget through a real ResizeObserver-driven flip instead of bouncing it", async () => {
+  // The A2 hole: a hold with no follow-up observation left `committed` stale
+  // forever, so the same user action could land on two different real layouts
+  // depending on which side of a flip the last observation fell.
+  it("re-syncs a held width to the live one once the DOM has stopped moving", () => {
+    let state = settleViewportWidth(freshSettle(1024), 1009);
+    state = settleViewportWidth(state, 1024); // held: committed 1009, DOM 1024
+    expect(state.committed).toBe(1009);
+    expect(state.held).toBe(1024);
+    // Two frames later the DOM still measures 1024 — the flip is over, so the
+    // budgets stop being computed from a width that no longer exists.
+    state = resyncViewportWidth(state, 1024);
+    expect(state.committed).toBe(1024);
+    expect(state.held).toBeNull();
+    // …and the width it moved off is remembered, so it can't be re-adopted.
+    expect(state.abandoned).toBe(1009);
+  });
+
+  it("refuses to re-sync back to the width it just left, so two alternating widths settle instead of trading places", () => {
+    let state = settleViewportWidth(freshSettle(1024), 1009);
+    state = settleViewportWidth(state, 1024);
+    state = resyncViewportWidth(state, 1024); // adopted 1024, abandoned 1009
+    // Adopting it flipped the scrollbar straight back: 1009 again. Recognized
+    // as a flip (the carried-over `lastDelta` is what makes that possible) and
+    // held rather than committed.
+    state = settleViewportWidth(state, 1009);
+    expect(state.committed).toBe(1024);
+    expect(state.held).toBe(1009);
+    // 1009 is now stable — but it is the width we just abandoned, so taking it
+    // would be step one of the loop again. Stays put, however many times the
+    // re-sync is armed: a fixed point, not a slower oscillation.
+    state = resyncViewportWidth(state, 1009);
+    expect(state.committed).toBe(1024);
+    expect(resyncViewportWidth(state, 1009).committed).toBe(1024);
+    expect(resyncViewportWidth(resyncViewportWidth(state, 1009), 1009).committed).toBe(1024);
+    // And the refusal is specific to that one width — a genuine resize is not
+    // caught up in it.
+    expect(settleViewportWidth(state, 1600).committed).toBe(1600);
+  });
+
+  it("is a no-op when there is nothing held, or when the DOM came back on its own", () => {
+    // Never held: `committed` already IS the live width, and a stray re-sync
+    // must not move it (it is armed only after a hold, but the function is the
+    // thing under test).
+    const settled = settleViewportWidth(freshSettle(1024), 1400);
+    expect(resyncViewportWidth(settled, 1200).committed).toBe(1400);
+    // Held, then the DOM returned to the committed width by itself: nothing to
+    // adopt, and the disagreement is simply forgotten (no `abandoned` record,
+    // so a later genuine change to the other width is not blocked).
+    let state = settleViewportWidth(freshSettle(1024), 1009);
+    state = settleViewportWidth(state, 1024);
+    state = resyncViewportWidth(state, 1009);
+    expect(state.committed).toBe(1009);
+    expect(state.held).toBeNull();
+    expect(state.abandoned).toBeNull();
+  });
+
+  it("holds the sidebar's budget through a real ResizeObserver-driven flip, then catches it up to the DOM", async () => {
     setViewportWidth(1024);
     let fire: (() => void) | null = null;
     class CapturingResizeObserver implements ResizeObserver {
@@ -1167,7 +1251,10 @@ describe("viewport width flip guard (#11)", () => {
       const widthAt1009 = sidebarWidthPx();
       expect(widthAt1009).not.toBe(widthAt1024);
 
-      // Scrollbar disappears again — held, not bounced back.
+      // Scrollbar disappears again — held, not bounced back, in the very frame
+      // the observation arrives. This is what stops the runaway loop: the
+      // budget does not move, so it does not force the layout back across the
+      // threshold that would flip the scrollbar again.
       act(() => {
         Object.defineProperty(document.documentElement, "clientWidth", {
           value: 1024,
@@ -1177,15 +1264,12 @@ describe("viewport width flip guard (#11)", () => {
       });
       expect(sidebarWidthPx()).toBe(widthAt1009);
 
-      // A third flip lands on the same value — converged, not lucky once.
-      act(() => {
-        Object.defineProperty(document.documentElement, "clientWidth", {
-          value: 1009,
-          configurable: true,
-        });
-        fire?.();
-      });
-      expect(sidebarWidthPx()).toBe(widthAt1009);
+      // No further observation ever arrives — the flip is simply over, with
+      // `clientWidth` sitting at 1024 and the budget held at 1009's. Two
+      // consecutive frames of a still width and the budget catches up to the
+      // DOM, instead of staying pinned to a width the page no longer has for
+      // the rest of the session (A2).
+      await waitFor(() => expect(sidebarWidthPx()).toBe(widthAt1024));
     } finally {
       globalThis.ResizeObserver = originalResizeObserver;
       Reflect.deleteProperty(document.documentElement, "clientWidth");

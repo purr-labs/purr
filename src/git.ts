@@ -425,27 +425,18 @@ export const fileContentAt = (rev: string, path: string, dir?: string): string =
   gitOrNull(...inDir(dir, ["show", `${rev}:${path}`])) ?? "";
 
 /**
- * Lines `from..to` (1-based, inclusive) of `path` at `rev`, `to` clipped to
- * the file's last line — empty when `from` is past the end or the file does
- * not exist there. Pure over `fileContentAt`; the server's `blobLinesFor`
- * caches the split content per blob.
+ * A blob's content as the line array the diff's numbering uses: split on
+ * newlines, minus the empty tail the file's final newline leaves — so
+ * `lines[n - 1]` is line `n`, and the length is the file's line count. Empty
+ * for a file that does not exist at that rev (`fileContentAt` answers "").
+ * The ONE place that rule lives: `review.blobLinesFor` (the GET .../lines
+ * route, which caches the array per blob) slices what this returns.
  */
-export const blobLines = (
-  rev: string,
-  path: string,
-  from: number,
-  to: number,
-  dir?: string,
-): { lines: string[]; to: number } => {
-  const content = fileContentAt(rev, path, dir);
-  if (content === "") return { lines: [], to: from - 1 };
+export const blobLineArray = (content: string): string[] => {
+  if (content === "") return [];
   const all = content.split("\n");
-  // `git show` output ends with the file's final newline: drop the empty
-  // trailing element so line counts match the diff's numbering.
   if (all.at(-1) === "") all.pop();
-  const clippedTo = Math.min(to, all.length);
-  if (clippedTo < from) return { lines: [], to: from - 1 };
-  return { lines: all.slice(from - 1, clippedTo), to: clippedTo };
+  return all;
 };
 
 /** The raw result of a `grepAtRev` call — the caller decides how to read the exit code. */

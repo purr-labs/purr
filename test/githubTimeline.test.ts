@@ -95,7 +95,7 @@ void test("listTimeline maps a submitted PullRequestReview with its comment coun
         body: "please fix the thing",
         url: "https://github.com/octo/widgets/pull/7#pullrequestreview-1",
         submittedAt: "2026-01-01T00:00:00Z",
-        author: { login: "reviewer1" },
+        author: { login: "reviewer1", __typename: "User", url: "https://github.com/reviewer1" },
         comments: { totalCount: 3 },
       },
     ]),
@@ -106,11 +106,38 @@ void test("listTimeline maps a submitted PullRequestReview with its comment coun
     id: "PRR_1",
     at: "2026-01-01T00:00:00Z",
     actor: "reviewer1",
+    actorIsBot: false,
     state: "CHANGES_REQUESTED",
     body: "please fix the thing",
     url: "https://github.com/octo/widgets/pull/7#pullrequestreview-1",
     commentCount: 3,
   });
+});
+
+void test("listTimeline tags a Bot reviewer's actorIsBot/actorUrl from its real __typename/url, not the login string", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(
+    timelinePages([
+      {
+        __typename: "PullRequestReview",
+        id: "PRR_3",
+        state: "COMMENTED",
+        body: "",
+        url: null,
+        submittedAt: "2026-01-01T00:00:00Z",
+        author: {
+          login: "copilot-pull-request-reviewer",
+          __typename: "Bot",
+          url: "https://github.com/apps/copilot-pull-request-reviewer",
+        },
+        comments: { totalCount: 0 },
+      },
+    ]),
+  );
+  const [event] = await github.listTimeline("octo/widgets", 7);
+  if (event?.type !== "review") throw new Error("expected a review event");
+  assert.equal(event.actorIsBot, true);
+  assert.equal(event.actorUrl, "https://github.com/apps/copilot-pull-request-reviewer");
 });
 
 void test("listTimeline sanitizes a review's url to the github.com trust boundary", async (t) => {

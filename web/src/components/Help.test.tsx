@@ -426,7 +426,7 @@ describe("Comments bindings", () => {
     // the editor's OWN container, not just the textarea — see
     // `MarkdownEditor.tsx`'s `handleContainerKeyDown`.
     const onSubmit = vi.fn();
-    render(
+    renderWithData(
       <MarkdownEditor
         onKeyDown={(event) => {
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) onSubmit();

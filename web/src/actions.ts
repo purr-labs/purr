@@ -2171,6 +2171,13 @@ const refreshPr = async (pr: PrRefPayload): Promise<void> => {
   // leave excerpts slicing the old diff forever).
   await queryClient.invalidateQueries({ queryKey: ["diff"] });
   await queryClient.invalidateQueries({ queryKey: ["excerpt"] });
+  // The two placement lookups the panes cache forever (blobs are immutable,
+  // so `staleTime: Infinity`, `retry: false`): a FAILED one otherwise sticks
+  // for the life of the tab, which is exactly what the unplaced block's
+  // "refresh the PR" points at. Reset, not invalidate — an errored query has
+  // no data to keep, and reset clears the error before refetching.
+  await queryClient.resetQueries({ queryKey: ["linemap"] });
+  await queryClient.resetQueries({ queryKey: ["lines"] });
   toast(commentsError ? `Refresh failed: ${commentsError.message}` : "Up to date");
   // An explicit Refresh is "I've seen it" — advance the tab watermark too
   // (design §4.3). The server's own refresh route just reset the poller's

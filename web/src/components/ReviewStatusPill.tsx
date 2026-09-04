@@ -367,6 +367,12 @@ export const ReviewStatusPill = ({
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? id : undefined}
+        // A plain hover title, shown only while the popover itself is
+        // CLOSED: the pill's own text ("3 reviewers", "octocat + 2") doesn't
+        // say what it's a count OF. Gated on `!open` rather than left on
+        // unconditionally so the browser's native tooltip doesn't compete
+        // with the rich dialog popover once it's actually open.
+        title={open ? undefined : "Reviewers"}
       >
         {label}
         {open && (
@@ -383,6 +389,7 @@ export const ReviewStatusPill = ({
               visibility: position ? "visible" : "hidden",
             }}
           >
+            <p className="reviewer-popover-heading">Reviewers</p>
             {(latest || github) && (
               <div className="reviewer-popover-summary">
                 {latest && <p>{latest}</p>}

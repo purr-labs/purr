@@ -524,3 +524,105 @@ describe("PrTabs — tab card", () => {
     expect(tabA.getAttribute("aria-describedby")).toBe(tooltip.id);
   });
 });
+
+describe("PrTabs — review fixes", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetUi({ pr: prA, tabs: [prA, prB] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("Enter on the × button doesn't bubble into the tab's own Enter/Space activation", () => {
+    renderTabs([prA, prB], { "octo/purr#7": emptyPayload(), "octo/widgets#3": emptyPayload() });
+    const closeButton = screen.getByRole("button", { name: "Close octo/widgets#3" });
+    act(() => {
+      fireEvent.keyDown(closeButton, { key: "Enter" });
+    });
+    // The bug: without a target-vs-currentTarget guard on the tab div's own
+    // onKeyDown, this bubbled keydown alone activated widgets#3 (`openPr`)
+    // instead of doing nothing until the button's own click — the
+    // browser's actual default action for Enter on a focused button,
+    // fired separately below (jsdom does not chain keydown → click itself).
+    expect(useUi.getState().pr).toEqual(prA);
+    expect(useUi.getState().tabs).toEqual([prA, prB]);
+
+    act(() => {
+      fireEvent.click(closeButton);
+    });
+    expect(useUi.getState().tabs).toEqual([prA]);
+    expect(useUi.getState().pr).toEqual(prA);
+  });
+
+  it("roving tabIndex falls back to the first tab when no tab is active (the landing)", () => {
+    resetUi({ pr: null, tabs: [prA, prB] });
+    renderTabs([prA, prB], { "octo/purr#7": emptyPayload(), "octo/widgets#3": emptyPayload() });
+    const tabA = screen.getByText("purr#7").closest<HTMLElement>('[role="tab"]')!;
+    const tabB = screen.getByText("widgets#3").closest<HTMLElement>('[role="tab"]')!;
+    expect(tabA.getAttribute("tabindex")).toBe("0");
+    expect(tabB.getAttribute("tabindex")).toBe("-1");
+  });
+
+  it("the strip exposes role=tablist for its role=tab children", () => {
+    renderTabs([prA, prB], { "octo/purr#7": emptyPayload(), "octo/widgets#3": emptyPayload() });
+    expect(screen.getByRole("tablist", { name: "Open pull requests" })).toBeTruthy();
+  });
+
+  it("warm window recovers after a tab is CLOSED while its card is open, not just moused away", () => {
+    vi.useFakeTimers();
+    renderTabs([prA, prB], { "octo/purr#7": emptyPayload(), "octo/widgets#3": emptyPayload() });
+    const tabA = screen.getByText("purr#7").closest<HTMLElement>('[role="tab"]')!;
+    act(() => {
+      fireEvent.mouseEnter(tabA);
+    });
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+
+    // Tab A closes OUTRIGHT (its whole `Tooltip` unmounts) while its card
+    // is still open — no mouseleave/blur ever fires first, exactly the
+    // sequence a plain "moved the mouse away" close never exercises.
+    const closeButtonA = screen.getByRole("button", { name: "Close octo/purr#7" });
+    act(() => {
+      fireEvent.click(closeButtonA);
+    });
+    expect(useUi.getState().tabs).toEqual([prB]);
+
+    // Closing A also focuses the new roving tab (B, the "focus the
+    // neighbour" fix below) — opening ITS card via the FOCUS path, which is
+    // immediate by design and unrelated to `hoverDelayMs`. Blur it back to
+    // a clean "nothing focused" baseline before checking the WARM-WINDOW
+    // recovery this test is actually about.
+    const tabB = screen.getByText("widgets#3").closest<HTMLElement>('[role="tab"]')!;
+    act(() => {
+      fireEvent.blur(tabB);
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+
+    act(() => {
+      fireEvent.mouseEnter(tabB);
+    });
+    // No timer advanced at all — if the warm window never recovered (the
+    // bug: `openCards` never emptied, `hoverDelayMs` stuck at 0 forever),
+    // B's card would already be open here.
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("focuses the new roving tab after closing one via ×, instead of losing focus to body", () => {
+    renderTabs([prA, prB], { "octo/purr#7": emptyPayload(), "octo/widgets#3": emptyPayload() });
+    const closeButtonA = screen.getByRole("button", { name: "Close octo/purr#7" });
+    act(() => {
+      fireEvent.click(closeButtonA);
+    });
+    const tabB = screen.getByText("widgets#3").closest<HTMLElement>('[role="tab"]')!;
+    expect(document.activeElement).toBe(tabB);
+  });
+});

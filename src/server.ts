@@ -328,7 +328,11 @@ export const parseCommitParam = (
 
 /** The most lines GET .../blame will blame in one request — the gutter
  * affordance only ever asks for one, but a "blame whole file" expand
- * shouldn't be able to spawn `git blame` over an unbounded range. */
+ * shouldn't be able to spawn `git blame` over an unbounded range. Also the
+ * bound on GET .../lines (same `requireLineRange`), which the client mirrors
+ * as `MAX_CONTEXT_LINES` (web/src/lib/threadPlacement.ts) so a wider context
+ * region is never requested at all — a 400 there would leave a thread with no
+ * rows to render under. Keep the two in step. */
 const MAX_BLAME_LINES = 2000;
 
 /**
@@ -1038,21 +1042,55 @@ const reviewPayload = async (session: Session, reconcile = false): Promise<Revie
  * summary-only review with no inline comments never appears in `threads`,
  * so without this it wouldn't be offered as a mention candidate even though
  * it visibly participated in the PR.
+ *
+ * Each commenter's `kind`/`url` come from `authorIsBot`/`authorUrl` (or the
+ * timeline's `actorIsBot`/`actorUrl`) — GraphQL's own `__typename` on that
+ * specific comment/review's author, NEVER guessed from the login string.
+ * That is what keeps a real human/org account whose login happens to match
+ * a well-known bot (`claude`, `dependabot`, `codecov`, and
+ * `copilot-pull-request-reviewer` all exist as distinct real accounts
+ * today, verified live) from being mislabeled — see `dedupeMentionable`
+ * (src/mentions.ts) for the other half: once this function has decided a
+ * login's `kind`, the well-known-bots list is never allowed to override it.
  */
 export const mentionParticipants = async (session: Session): Promise<MentionableUser[]> => {
   const author: MentionableUser[] = [{ login: session.pr.author.login }];
   try {
     const payload = await reviewPayload(session);
-    const commenters = new Set<string>();
+    // Keyed by the EXACT (not lowercased) login GitHub returned, since a
+    // login can legitimately recur across sources (a thread commenter who
+    // also submitted a top-level review) — last write is fine, since the
+    // same account's `isBot`/`url` never differ between two sightings.
+    const commenters = new Map<string, MentionableUser>();
+    const record = (
+      login: string | undefined,
+      isBot: boolean | undefined,
+      url: string | undefined,
+    ): void => {
+      if (!login) return;
+      // `kind`/`url` are omitted entirely (not set to an explicit
+      // `undefined`) when not a bot — a spurious own key with an `undefined`
+      // value would trip up a caller's strict-equality check (tests, or any
+      // diff of two payloads) even though it means the same thing as absent.
+      const user: MentionableUser = { login };
+      if (isBot) {
+        user.kind = "bot";
+        if (url !== undefined) user.url = url;
+      }
+      commenters.set(login, user);
+    };
     for (const thread of payload.threads) {
-      for (const comment of thread.comments) if (comment.author) commenters.add(comment.author);
+      for (const comment of thread.comments)
+        record(comment.author, comment.authorIsBot, comment.authorUrl);
     }
-    for (const comment of payload.conversation) if (comment.author) commenters.add(comment.author);
+    for (const comment of payload.conversation) {
+      record(comment.author, comment.authorIsBot, comment.authorUrl);
+    }
     for (const event of payload.timeline) {
-      if (event.type === "review" && event.actor) commenters.add(event.actor);
+      if (event.type === "review") record(event.actor, event.actorIsBot, event.actorUrl);
     }
     commenters.delete(session.pr.author.login);
-    return [...author, ...[...commenters].map((login) => ({ login }))];
+    return [...author, ...commenters.values()];
   } catch {
     return author;
   }

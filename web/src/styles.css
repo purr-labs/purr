@@ -662,31 +662,38 @@
   flex-direction: column;
   flex: 1;
   min-height: 0;
+  /* Part of the no-document-scroll rule below — see `html, body`. */
+  overflow: hidden;
 }
 
+/* purr is a full-viewport application (tab strip + header + panes that each
+ * own their scrolling), so the DOCUMENT is never the scroller: every one of
+ * these three boxes is exactly the viewport's height and clips instead of
+ * scrolling. That is the fix for #11's "shaking" — and it is a fix by
+ * construction, not a damping: `overflow: hidden` on the root element
+ * propagates to the viewport, so a document scrollbar cannot appear at all,
+ * so `document.documentElement`'s `clientWidth` (which `App.tsx`'s
+ * `layoutWidth` budgets the side columns from) can never move by a
+ * scrollbar's width, so the appear→re-budget→disappear→re-budget→appear
+ * feedback loop has nothing to start it.
+ *
+ * This replaces a `scrollbar-gutter: stable` rule that was here and did
+ * nothing: verified in a real classic-scrollbar Chrome, the ROOT scrollbar
+ * ignores it — `documentElement.clientWidth` dropped by the full 15px when
+ * the document was forced to overflow, identically with the rule present,
+ * `auto`, or moved to `body`. `scrollbar-gutter` does work on an ordinary
+ * `overflow-y: auto` box, which is where it is still used (`.file-list`,
+ * `.commit-rail`, `.conversation-pane`, `.landing-scroll`, `.inbox-list`).
+ *
+ * Every scrolling region therefore has to be INSIDE this: `.layout` and its
+ * panes are bounded by the `flex: 1; min-height: 0` chain from here down, and
+ * the two full-page views that used to lean on document scroll got their own
+ * scroll containers (`.landing-scroll`, `.pr-loading`). */
 html,
 body {
   height: 100%;
   margin: 0;
-}
-
-/* `scrollbar-gutter: stable` reserves the vertical scrollbar's space
- * whether or not the page is TALL enough to need it right now — a structural
- * backstop for the #11 shaking bug: without it, closing the Conversation
- * pane can change the page's content height across the scrollbar's
- * appear/disappear threshold, which changes `document.documentElement`'s own
- * `clientWidth` by the scrollbar's width (~15px in Chrome's classic,
- * non-overlay scrollbars). `App.tsx`'s side-column budgets are computed from
- * that width (see `layoutWidth`), so the flip fed a re-render that could
- * change the layout back across the same threshold — appear, shrink budget,
- * disappear, grow budget, appear again, forever. Reserving the gutter always
- * means the scrollbar's presence never moves `clientWidth`, so this specific
- * feedback loop cannot start. `useViewportWidth`'s flip guard (below) is the
- * second, independent layer — it holds even in a browser without
- * `scrollbar-gutter` support, or if some OTHER scrolling ancestor produces an
- * analogous flip this rule doesn't cover. */
-html {
-  scrollbar-gutter: stable;
+  overflow: hidden;
 }
 
 body {
@@ -1087,12 +1094,19 @@ input[type="checkbox"]:disabled {
 
 /* The Conversation column: a PR-level sibling of `.content`, so it is laid out
    by `.layout`'s flex row and takes width from the dock rather than from
-   inside it. `width` is set inline from the drag handle's current value. */
+   inside it. `width` is set inline from the drag handle's current value.
+
+   `scrollbar-gutter: stable` because this pane's content height moves a lot
+   (comments/reviews stream in, threads collapse) and, unlike the root
+   scrollbar, an ordinary `overflow-y: auto` box really does honor it: without
+   it, crossing the scroll threshold re-wraps every comment in the column by
+   the scrollbar's ~15px. */
 .conversation-pane {
   flex: none;
   width: 400px;
   min-width: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   border-left: 1px solid var(--border);
   background: var(--bg-sunken);
   outline: none;
@@ -1133,9 +1147,15 @@ input[type="checkbox"]:disabled {
   opacity: 0.4;
 }
 
+/* Both sidebar panes reserve their scrollbar's gutter: their row counts change
+   under the user (scope switches, filters, folder view), and each crossing of
+   the scroll threshold would otherwise re-ellipsize every path in the column.
+   Same reasoning as `.conversation-pane` — and the same reason the rule is here
+   rather than on `html`, where it has no effect on the root scrollbar. */
 .commit-rail {
   max-height: var(--rail-height, 40%);
   overflow-y: auto;
+  scrollbar-gutter: stable;
   border-bottom: 1px solid var(--border);
   padding: 6px;
 }
@@ -1377,11 +1397,13 @@ input[type="checkbox"]:disabled {
    — 13px, inherited from the body — so `.toggle-hide`'s "Reviewed" label
    should inherit that same 13px too, not either OTHER row's 12px. */
 
+/* See `.commit-rail` for why the gutter is reserved here. */
 .file-list {
   list-style: none;
   margin: 0;
   padding: 4px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   flex: 1;
 }
 
@@ -1799,6 +1821,19 @@ a.checks-popover-name:hover {
   padding-bottom: 14px;
 }
 
+/* The popover's own heading (#10: "it's not clear what the pill actually
+   means") — plain text, not a native `<h*>`: the dialog's `aria-label`
+   already gives it this exact name for a screen reader, so a heading
+   element here would just be a redundant second landmark rather than a new
+   name; a sighted mouse/keyboard user gets the same word visually instead. */
+.reviewer-popover-heading,
+.assignee-popover-heading {
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
 /* `ReviewStatusPill`'s "Latest: …"/"GitHub: …" lines, above the per-reviewer
    list — a plain summary, no rows of its own. */
 .reviewer-popover-summary {
@@ -1927,12 +1962,19 @@ a.checks-popover-name:hover {
 .person-picker-input:disabled {
   opacity: 0.5;
 }
+/* Portaled to `document.body` (see PersonPicker.tsx's module doc) rather
+   than positioned relative to `.person-picker` — the `.reviewer-popover`/
+   `.assignee-popover` row list this input lives inside is its own
+   `overflow-y: auto` scrolling box, which clips an absolutely-positioned
+   descendant just as surely as a plain `overflow: hidden` would (that
+   clipping is exactly the reported "suggestions cut off, below the fold,
+   with a scrollbar" bug). `position: fixed` + inline `top`/`left`/`width`
+   (from `placeTooltip`, computed against the INPUT's own rect) escapes that
+   ancestor entirely — z-index above the popover's own (30, `.reviewer-
+   -popover`/`.assignee-popover`), since it now renders as a later sibling in
+   the DOM instead of a descendant. */
 .person-picker-list {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  right: 0;
-  z-index: 1;
+  z-index: 40;
   margin: 2px 0 0;
   padding: 4px;
   list-style: none;
@@ -1942,6 +1984,7 @@ a.checks-popover-name:hover {
   max-height: 180px;
   overflow-y: auto;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  box-sizing: border-box;
 }
 .person-picker-option {
   display: flex;
@@ -1958,7 +2001,8 @@ a.checks-popover-name:hover {
   border-radius: 4px;
   text-align: left;
 }
-.person-picker-option:hover {
+.person-picker-option:hover,
+.person-picker-option.active {
   background: var(--bg-sunken);
 }
 .person-picker-name {
@@ -2193,6 +2237,19 @@ a.checks-popover-name:hover {
   }
 }
 
+/* Present to assistive tech (a live region text node, not `display: none`,
+   which some screen readers ignore for `aria-live` purposes) but invisible
+   and out of the flow — `BusyAnnouncer` (components/Spinner.tsx) is the one
+   consumer today. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
 .empty {
   display: grid;
   place-items: center;
@@ -2274,6 +2331,15 @@ a.checks-popover-name:hover {
 .loading-line-inline {
   display: inline-flex;
   justify-content: flex-start;
+}
+
+/* The finder's remote-tier status, ABOVE rows already rendered from the
+   local tiers (PrSelector.tsx) — always mounted now (see its own comment)
+   so the streaming indicator turning on/off never shifts those rows under
+   the pointer. `visibility: hidden` (not `display: none`) keeps its exact
+   layout box reserved while idle. */
+.pr-selector-remote-status-idle {
+  visibility: hidden;
 }
 
 /* A button label that swaps to a progressive form while busy
@@ -2613,8 +2679,10 @@ tr:hover .line-actions {
   font-size: 12px;
 }
 
-/* A hunk the pane spliced in (context rows around a comment on an unchanged
-   line) — visually the same `@@` head, with a quiet note. */
+/* A hunk the pane spliced in whole (context rows around a comment on an
+   unchanged line) — visually the same `@@` head, with a quiet note. A REAL
+   hunk that merely absorbed spliced rows keeps git's own upright head and
+   just gains the note (`expanded` without `synthetic`). */
 tr.hunk-head.synthetic td {
   font-style: italic;
 }
@@ -2628,6 +2696,12 @@ tr.hunk-head.synthetic td {
   margin: 6px 0 8px;
   color: var(--text-muted);
   font-size: 12px;
+}
+
+/* The way out of a failed line-map / context-row lookup (neither retries on
+   its own — see `retryThreadPlacementFetches`). */
+.unplaced-retry {
+  margin-bottom: 8px;
 }
 
 /* Every row inside a placed multi-line thread's range — GitHub shades the
@@ -3980,6 +4054,23 @@ tr.label-flash td {
 
 /* ------------------------------------------------- sessionless landing */
 
+/* The landing/dashboard is the one view whose content is unbounded (the PR
+ * table grows with however many rows came back), and it used to scroll the
+ * DOCUMENT — which is exactly what `html`'s `overflow: hidden` now forbids, so
+ * it needs a scroller of its own. It is the full width of the viewport rather
+ * than the centered `.landing` column, so its scrollbar sits at the window's
+ * right edge where a page scrollbar used to, and `scrollbar-gutter: stable`
+ * reserves that space whether the table is currently long enough to need it —
+ * here the rule really does apply (an ordinary `overflow-y: auto` box, not the
+ * root), so filtering the table down to a few rows no longer shifts the whole
+ * dashboard 15px sideways. */
+.landing-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
 .landing {
   max-width: 640px;
   margin: 15vh auto 0;
@@ -4152,14 +4243,25 @@ tr.label-flash td {
   font-weight: 600;
 }
 
-/* a tab whose session is still building in the background */
+/* a tab whose session is still building in the background — also the view for
+ * a tab whose session FAILED, which renders the error message GitHub/git gave
+ * us and so has no bound on its height. The document can't scroll any more (see
+ * `html, body`), so this owns its own scrolling. `safe center` keeps the
+ * centering while making sure content taller than the box overflows DOWNWARD,
+ * where it can be scrolled to — plain `center` would push the top out of reach.
+ * The unprefixed `center` above it is the fallback for engines that reject the
+ * `safe` keyword rather than a redundant duplicate. */
 .pr-loading {
   display: flex;
+  flex: 1;
   flex-direction: column;
   align-items: center;
   justify-content: center;
+  justify-content: safe center;
   gap: 8px;
-  min-height: 50vh;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px;
   color: var(--text);
 }
 .pr-loading-hint {
@@ -4546,8 +4648,13 @@ tr.label-flash td {
   /* Reuses the review pill's own dashed-outline staleness modifier
      (`.reviewer-pill-stale`) at tooltip scale, plus the appended "stale"
      word the model bakes into the text — a dashed border alone isn't
-     legible this small (§1.2). */
+     legible this small (§1.2). `.reviewer-pill-stale` only overrides
+     border-STYLE/COLOR (by design — `.chip` supplies the 1px WIDTH on the
+     header's own pill); this span carries no `.chip`, so without an
+     explicit width here the browser's unset-width default ("medium", ~3px)
+     rendered a noticeably chunkier dashed box than the header's crisp 1px. */
   padding: 0 2px;
+  border-width: 1px;
 }
 .pr-tab-card-rule {
   height: 1px;

@@ -401,12 +401,26 @@ own PR-participant scan only sees a bot that has _already_ commented or
 reviewed on that specific PR — neither helps the first "@claude, please…" on
 a PR Claude hasn't touched yet.
 
+`claude`, `dependabot`, `codecov`, and `copilot-pull-request-reviewer` are
+also real, distinct human/org GitHub accounts today — if one of THOSE
+comments on a PR, purr tells them apart using the actual GraphQL actor type
+of that specific comment/review, never the login string alone, so a
+same-named human is never shown with a bot badge or linked to the app's page
+instead of their own.
+
 To offer more apps than the built-in list, add one login per line to
 `mentionable-bots.txt` in the state dir (`purr list` prints the resolved
-path — same directory as review progress, above). Blank lines and lines
-starting with `#` are ignored. This file only ever _adds_ to the built-in
-list; it can't remove or override an entry, so a typo can't make Copilot or
-Claude un-mentionable.
+path — same directory as review progress, above), one login per line, up to
+64 entries; blank lines and `#`-comment lines are ignored, and a line that
+isn't a valid GitHub login is skipped (logged, not fatal). This file only
+ever _adds_ to the built-in list; it can't remove or override an entry, so a
+typo can't make Copilot or Claude un-mentionable.
+
+Being on this list doesn't mean the app is actually installed on the repo
+you're reviewing — purr has no way to check that. A well-known bot that
+hasn't yet participated on the current PR gets a `bot?` badge (hover for
+why) instead of a plain `bot` one; the moment it actually comments or
+reviews, its badge drops the `?` for the rest of that session.
 
 ### Storage lifecycle
 

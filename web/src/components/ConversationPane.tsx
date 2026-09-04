@@ -42,7 +42,7 @@ import { Tooltip } from "./Tooltip.tsx";
 import { conversationCommentKey, editCommentKey, useInflight } from "../lib/inflight.ts";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { markdown } from "../markdown.ts";
-import { useReview, useSession } from "../queries.ts";
+import { useMentionUrlResolver, useReview, useSession } from "../queries.ts";
 import { prTabKey, toggleConversation, useUi } from "../store.ts";
 
 const ConversationComment = ({ comment }: { comment: ConversationCommentPayload }): ReactNode => {
@@ -587,6 +587,7 @@ const ConversationReply = (): ReactNode => {
 const Overview = (): ReactNode => {
   const session = useSession().data;
   const review = useReview().data;
+  const resolveMentionUrl = useMentionUrlResolver();
   if (!session) return null;
   return (
     <div className="overview">
@@ -607,7 +608,7 @@ const Overview = (): ReactNode => {
       )}
       <div
         className="comment-body"
-        dangerouslySetInnerHTML={{ __html: markdown(session.pr.body ?? "") }}
+        dangerouslySetInnerHTML={{ __html: markdown(session.pr.body ?? "", resolveMentionUrl) }}
       />
       <hr />
       {overviewRows(review?.conversation ?? [], review?.timeline ?? []).map((row) =>

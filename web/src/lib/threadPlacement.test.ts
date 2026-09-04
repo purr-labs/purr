@@ -453,6 +453,35 @@ describe("H6 — rows hidden by context or whitespace: HIDDEN (to be expanded ar
     expect(inC1.reasons.get("A")).toBe("not-in-blob");
   });
 
+  it("a CURRENT LEFT thread with no line is `left-no-line`, never called outdated", () => {
+    const narrow = file([ctx(3, 3, "three"), add(5, "five (added)")]);
+    // Observed live: `isOutdated: false` and `line: null` on the old side —
+    // GitHub simply has no line for it. Calling that "outdated" (the old
+    // catch-all) told the reader something the payload denies.
+    const current = makeThread({ id: "N", side: "LEFT", line: null, isOutdated: false });
+    const outdated = makeThread({ id: "O", side: "LEFT", line: null, isOutdated: true });
+    const result = place([current, outdated], "head", narrow, NONE);
+    expect(result.reasons.get("N")).toBe("left-no-line");
+    expect(result.reasons.get("O")).toBe("left-outdated");
+  });
+
+  it("settleHidden asks the CALLER why each hidden thread has no row (only the pane knows its region's fate)", () => {
+    const narrow = file([ctx(3, 3, "three"), ctx(4, 4, "four")]);
+    const failed = makeThread({ id: "F", line: 10, side: "RIGHT" });
+    const waiting = makeThread({ id: "W", line: 30, side: "RIGHT" });
+    const result = place([failed, waiting], "head", narrow, NONE);
+    expect(result.hidden.map((p) => p.thread.id)).toEqual(["F", "W"]);
+    const settled = settleHidden(result, (placement) =>
+      placement.thread.id === "F" ? "lines-failed" : "pending",
+    );
+    // A failed fetch is unplaced WITH its reason; one still in flight stays
+    // "still locating" instead of being called unplaceable.
+    expect(settled.unplaced.map((t) => t.id)).toEqual(["F"]);
+    expect(settled.reasons.get("F")).toBe("lines-failed");
+    expect(settled.pending).toEqual(["W"]);
+    expect(settled.hidden).toEqual([]);
+  });
+
   it("presentRows never offers an added row as a LEFT anchor", () => {
     const keys = presentRows([
       { header: "", oldStart: 1, newStart: 1, lines: [add(5, "x"), del(5, "y"), ctx(6, 6, "z")] },

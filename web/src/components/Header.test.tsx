@@ -350,7 +350,11 @@ describe("Header — checks chip and review pill", () => {
     const reviewerPopover = container.querySelector(".reviewer-popover")!;
     const input = reviewerPopover.querySelector<HTMLInputElement>(".person-picker-input")!;
     fireEvent.focus(input);
-    const logins = [...reviewerPopover.querySelectorAll(".person-picker-login")].map(
+    // Portaled to `document.body` (see PersonPicker.tsx's module doc) — NOT
+    // a descendant of `reviewerPopover` any more, escaping the popover's
+    // own `overflow: auto` row list so the candidates aren't clipped inside
+    // it.
+    const logins = [...document.body.querySelectorAll(".person-picker-login")].map(
       (el) => el.textContent,
     );
     expect(logins).toEqual(["@dana"]);

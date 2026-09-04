@@ -13,12 +13,14 @@ import { excerptAround } from "./inbox.ts";
 import {
   contextRegions,
   diffSides,
+  MAX_CONTEXT_LINES,
   placeThreads,
   presentRows,
   spliceContext,
   threadsAt,
   type BlobRef,
   type LineMapLookup,
+  type Placement,
 } from "./threadPlacement.ts";
 
 const HEAD = "head000000000000000000000000000000000000";
@@ -130,6 +132,14 @@ const place = (
 ) =>
   placeThreads(threads, session, diffSides(session, scope, diff), lookup, presentRows(diff.hunks));
 
+/** Each row of one hunk as `old/new`, so an out-of-order side is visible. */
+const pairsOf = (diff: DiffFile, index: number): string[] =>
+  diff.hunks[index]!.lines.map((l) => `${l.oldNumber ?? "-"}/${l.newNumber ?? "-"}`);
+
+/** A RIGHT-side thread on `line`, id `T<line>`. */
+const rightThreadAt = (line: number): ReviewThreadPayload =>
+  makeThread({ id: `T${line}`, line, side: "RIGHT" });
+
 const rowsOf = (diff: DiffFile) =>
   diff.hunks.map((h) => ({
     synthetic: h.synthetic ?? false,
@@ -216,6 +226,21 @@ describe("regions that touch existing rows or each other", () => {
     expect(news).toEqual([4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
     expect(new Set(news).size).toBe(news.length);
     expect(shown.hunks[0]!.lines.at(-1)).toEqual(ctx(13, 14, "L14"));
+  });
+
+  it("a hunk that ABSORBED spliced rows still says so (`expanded`), though it is no longer `synthetic`", () => {
+    const thread = makeThread({ id: "T", line: 11, side: "RIGHT" });
+    const first = place([thread], "head", headFile, NONE);
+    const shown = spliceContext(headFile, fill(contextRegions(headFile.hunks, first.hidden)));
+    // git's own header and rows are still git's — the hunk is not synthetic —
+    // but its head must keep the "context expanded around a comment" note.
+    expect(shown.hunks[0]!.synthetic).toBeUndefined();
+    expect(shown.hunks[0]!.expanded).toBe(true);
+    // A wholly spliced hunk carries both.
+    const far = place([makeThread({ id: "F", line: 20, side: "RIGHT" })], "head", headFile, NONE);
+    const apart = spliceContext(headFile, fill(contextRegions(headFile.hunks, far.hidden)));
+    expect(apart.hunks[1]).toMatchObject({ synthetic: true, expanded: true });
+    expect(apart.hunks[0]!.expanded).toBeUndefined();
   });
 
   it("a region ending right before a hunk is prepended to it", () => {
@@ -322,6 +347,170 @@ describe("LEFT-side and -w hidden rows", () => {
     const first = place([thread], "head", headFile, NONE);
     const shown = spliceContext(headFile, fill(contextRegions(headFile.hunks, first.hidden)));
     expect(place([thread], "head", shown, NONE).byId.get("T")).toMatchObject({ line: 20 });
+  });
+});
+
+describe("zero-length hunk sides (`-U0` diffs): rows stay in order on BOTH sides", () => {
+  // 60-line file, lines 20-21 deleted, rendered at zero context:
+  // `@@ -20,2 +19,0 @@` — nothing on the new side, and git's `newStart` names
+  // the line BEFORE the hunk. New 20 is old 22 there.
+  const deletedPair = file([
+    { header: "", oldStart: 20, newStart: 19, lines: [del(20, "gone a"), del(21, "gone b")] },
+  ]);
+  it("a region spanning the deletion splices the old numbers' jump as its own run, with git's hunk between them", () => {
+    const thread = makeThread({ id: "T", line: 17, side: "RIGHT" });
+    const first = place([thread], "head", deletedPair, NONE);
+    expect(first.hidden.map((p) => p.line)).toEqual([17]);
+    const regions = contextRegions(deletedPair.hunks, first.hidden);
+    expect(regions).toEqual([{ from: 14, to: 20 }]);
+    const shown = spliceContext(deletedPair, fill(regions));
+    // One hunk, and every row in file order on both sides: the deleted old
+    // 20-21 sit between old 19 and old 22 — NOT after them.
+    expect(shown.hunks).toHaveLength(1);
+    expect(pairsOf(shown, 0)).toEqual([
+      "14/14",
+      "15/15",
+      "16/16",
+      "17/17",
+      "18/18",
+      "19/19",
+      "20/-",
+      "21/-",
+      "22/20",
+    ]);
+    expect(shown.hunks[0]).toMatchObject({ oldStart: 14, newStart: 14, expanded: true });
+    expect(shown.hunks[0]!.synthetic).toBeUndefined();
+    const second = place([thread], "head", shown, NONE);
+    expect(threadsAt(second.groups, "RIGHT", 17).map((t) => t.id)).toEqual(["T"]);
+    expect(second.hidden).toEqual([]);
+  });
+
+  it("a `-U0` INSERTION hunk (no old-side rows) is ordered and merged by the line it follows", () => {
+    // `@@ -19,0 +20,2 @@`: new 20-21 added after old 19. New 22 is old 20.
+    const inserted = file([
+      { header: "", oldStart: 19, newStart: 20, lines: [add(20, "new a"), add(21, "new b")] },
+    ]);
+    const thread = makeThread({ id: "T", line: 18, side: "RIGHT" });
+    const first = place([thread], "head", inserted, NONE);
+    const regions = contextRegions(inserted.hunks, first.hidden);
+    expect(regions).toEqual([{ from: 15, to: 21 }]);
+    const shown = spliceContext(inserted, fill(regions));
+    expect(shown.hunks).toHaveLength(1);
+    expect(pairsOf(shown, 0)).toEqual([
+      "15/15",
+      "16/16",
+      "17/17",
+      "18/18",
+      "19/19",
+      "-/20",
+      "-/21",
+    ]);
+  });
+});
+
+describe("the numbering helpers each hidden line goes through", () => {
+  const leftThread = makeThread({ id: "L", line: 19, side: "LEFT" });
+  /** The region a LEFT hidden line yields — old 19 converted through `hunks`. */
+  const leftRegion = (hunks: DiffFile["hunks"]) => {
+    const diff = file(hunks);
+    const first = place([leftThread], "head", diff, NONE);
+    expect(first.hidden.map((p) => [p.side, p.line])).toEqual([["LEFT", 19]]);
+    return contextRegions(hunks, first.hidden);
+  };
+
+  it("deltaAtOld: an insertion before the line pushes its new number up", () => {
+    // `@@ -4,2 +4,3 @@`: one line inserted — old 19 is new 20.
+    expect(leftRegion([hunk([ctx(4, 4, "L4"), add(5, "ins"), ctx(5, 6, "L6")])])).toEqual([
+      { from: 17, to: 23 },
+    ]);
+  });
+
+  it("deltaAtOld: a deletion before the line pulls its new number down", () => {
+    // `@@ -5,3 +5,1 @@`: old 5-6 gone — old 19 is new 17.
+    expect(
+      leftRegion([
+        { header: "", oldStart: 5, newStart: 5, lines: [del(5, "a"), del(6, "b"), ctx(7, 5, "c")] },
+      ]),
+    ).toEqual([{ from: 14, to: 20 }]);
+  });
+
+  it("deltaAtOld: an unequal replacement shifts by the difference, not by the row count", () => {
+    // `@@ -5,3 +5,5 @@`: 3 old lines replaced by 5 — old 19 is new 21.
+    expect(
+      leftRegion([
+        {
+          header: "",
+          oldStart: 5,
+          newStart: 5,
+          lines: [
+            del(5, "a"),
+            del(6, "b"),
+            del(7, "c"),
+            add(5, "A"),
+            add(6, "B"),
+            add(7, "C"),
+            add(8, "D"),
+            add(9, "E"),
+          ],
+        },
+      ]),
+    ).toEqual([{ from: 18, to: 24 }]);
+  });
+
+  it("hunkSpan: a hunk with NO old-side rows ends AT its old start (git's start is the line before it)", () => {
+    // `@@ -19,0 +20,2 @@` before a LEFT line: old 19 → 19, old 30 → new 32.
+    const insertion: DiffFile["hunks"] = [
+      { header: "", oldStart: 19, newStart: 20, lines: [add(20, "a"), add(21, "b")] },
+    ];
+    const far = makeThread({ id: "F", line: 30, side: "LEFT" });
+    const diff = file(insertion);
+    const first = place([far], "head", diff, NONE);
+    // Were the zero-length side treated like a normal one (ending at
+    // `oldStart + len - 1` = 18), the delta would be 3 and the region [30, 36].
+    expect(contextRegions(insertion, first.hidden)).toEqual([{ from: 29, to: 35 }]);
+  });
+
+  it("contextRegions: regions exactly ONE line apart merge; two apart stay separate", () => {
+    const regionsFor = (lines: number[]) => {
+      const threads = lines.map(rightThreadAt);
+      return contextRegions(headFile.hunks, place(threads, "head", headFile, NONE).hidden);
+    };
+    // 20 → [17,23], 27 → [24,30]: adjacent, no gap between them, so one region.
+    expect(regionsFor([20, 27])).toEqual([{ from: 17, to: 30 }]);
+    // 28 → [25,31]: line 24 is in neither, so two regions (and two hunks).
+    expect(regionsFor([20, 28])).toEqual([
+      { from: 17, to: 23 },
+      { from: 25, to: 31 },
+    ]);
+  });
+
+  it("contextRegions: nothing wider than the route serves — a huge range is dropped, merging stops at the cap", () => {
+    const thread = makeThread({ id: "R", line: 2500, startLine: 1, startSide: "RIGHT" });
+    const huge: Placement = {
+      thread,
+      side: "RIGHT",
+      line: 2500,
+      startLine: 1,
+      rangeLines: Array.from({ length: 2500 }, (_, i) => i + 1),
+    };
+    // 1..2503 is 2503 lines — a request the server would 400 (see
+    // MAX_CONTEXT_LINES), so it is never made.
+    expect(2503).toBeGreaterThan(MAX_CONTEXT_LINES);
+    expect(contextRegions(headFile.hunks, [huge])).toEqual([]);
+    // Two adjacent regions that would merge past the cap stay two requests.
+    const hidden = place(
+      [
+        makeThread({ id: "A", line: 20, side: "RIGHT" }),
+        makeThread({ id: "B", line: 27, side: "RIGHT" }),
+      ],
+      "head",
+      headFile,
+      NONE,
+    ).hidden;
+    expect(contextRegions(headFile.hunks, hidden, 3, 10)).toEqual([
+      { from: 17, to: 23 },
+      { from: 24, to: 30 },
+    ]);
   });
 });
 

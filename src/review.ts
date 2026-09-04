@@ -766,11 +766,7 @@ export const blobLinesFor = (session: Session, options: BlobLinesOptions): BlobL
   const key = `${options.rev}\x1f${options.path}`;
   let all = cache.get(key);
   if (!all) {
-    const content = git.fileContentAt(options.rev, options.path, session.dir);
-    all = content === "" ? [] : content.split("\n");
-    // `git show` ends with the file's final newline: drop the empty trailing
-    // element so line counts match the diff's numbering.
-    if (all.at(-1) === "") all.pop();
+    all = git.blobLineArray(git.fileContentAt(options.rev, options.path, session.dir));
     capInsert(cache, key, all, MAX_CACHED_BLOB_CONTENTS);
   }
   const to = Math.min(options.to, all.length);

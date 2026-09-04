@@ -55,7 +55,7 @@ import { relativeTime, secondsUntil } from "../lib/time.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
 import { useBoot, usePrSearch, useRecentPrs } from "../queries.ts";
 import { useUi } from "../store.ts";
-import { LoadingLine } from "./Spinner.tsx";
+import { LoadingLine, Spinner } from "./Spinner.tsx";
 
 const MAX_RESULTS = 20;
 
@@ -596,9 +596,25 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
         </p>
       );
     }
-    return searching ? (
-      <LoadingLine text="Searching…" size="sm" className="pr-selector-status loading-line-inline" />
-    ) : null;
+    // Rows already rendered (the local tiers, instant) live right below this
+    // slot — mounting/unmounting it as `searching` flips the remote tier on
+    // and off shifted every row under whatever the pointer happened to be
+    // resting on. Always mount it; `aria-hidden` plus the CSS visibility it
+    // drives (`.pr-selector-remote-status-idle`) hide it — WITHOUT dropping
+    // its layout box — the instant there is nothing to report.
+    return (
+      <div
+        className={`pr-selector-status loading-line-inline pr-selector-remote-status${
+          searching ? "" : " pr-selector-remote-status-idle"
+        }`}
+        role="status"
+        aria-live="polite"
+        aria-hidden={!searching}
+      >
+        <Spinner size="sm" />
+        <span>Searching…</span>
+      </div>
+    );
   })();
 
   /**

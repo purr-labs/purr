@@ -19,6 +19,22 @@ import type { MentionablePayload, MentionableUser } from "@purr/api-types";
  * win the login's casing; either side can fill in a `name`/`avatarUrl` the
  * other lacks, so a bare participant (login only) fleshes out once the
  * remote lookup also returns them.
+ *
+ * `kind`/`url` are the EXCEPTION to that "either side fills a gap" rule —
+ * they are NEVER backfilled onto an entry that already exists. Once a login
+ * is present (from a real PR participant or the repo-wide remote lookup —
+ * both carry GraphQL-derived, authoritative type info: a participant's
+ * `kind`/`url` come from the comment/review author's actual `__typename`,
+ * never guessed from the login string), a later duplicate for the SAME
+ * login — in practice always the well-known-bots list, merged in last —
+ * must never relabel or relink it. `claude`, `dependabot`, `codecov`, and
+ * `copilot-pull-request-reviewer` are ALL real, distinct human/org accounts
+ * TODAY, verified live, in addition to being well-known bot logins — if one
+ * of those actually participates on a PR, this is what keeps it a plain
+ * user rather than mislabeling it "bot" and linking it to the bot's
+ * `apps/<slug>` profile. Only a BRAND NEW login (not already present,
+ * handled by the `!existing` branch below) takes its `kind`/`url` from
+ * whichever entry introduces it first.
  */
 export const dedupeMentionable = (users: MentionableUser[]): MentionableUser[] => {
   const byLogin = new Map<string, MentionableUser>();
@@ -36,11 +52,6 @@ export const dedupeMentionable = (users: MentionableUser[]): MentionableUser[] =
     if (existing.avatarUrl === undefined && user.avatarUrl !== undefined) {
       existing.avatarUrl = user.avatarUrl;
     }
-    // `kind: "bot"` wins regardless of which side sets it — a real PR
-    // participant entry (login only, no `kind`) for a login that's ALSO in
-    // the well-known-bots list must still end up badged, whichever of the
-    // two happened to be deduped first.
-    if (existing.kind === undefined && user.kind !== undefined) existing.kind = user.kind;
   }
   return [...byLogin.values()];
 };

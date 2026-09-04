@@ -690,3 +690,68 @@ describe("PrBrowser", () => {
     }
   });
 });
+
+// `Tooltip` (components/Tooltip.tsx) wraps a DISABLED trigger in an extra
+// `<span>` (a disabled element can't reliably receive the hover/focus
+// events a tooltip needs in every browser) and clones the ENABLED trigger
+// directly otherwise — two different element shapes at the same JSX
+// position, so React unmounts and remounts a fresh DOM node every time this
+// button's `disabled` flips. A reference captured before the click is that
+// OLD, now-detached node; every check in the describe below re-queries by
+// role instead of reusing one.
+const refreshButton = (): HTMLElement => screen.getByRole("button", { name: /^Refresh/ });
+
+describe("PrBrowser toolbar refresh icon", () => {
+  beforeEach(() => resetUi({ pr: null, tabs: [] }));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("spins only for a user-initiated refresh, never for a background poll", async () => {
+    stubBrowseFetch(() => okPayload([row()]));
+    const { client } = renderBrowser();
+    await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+
+    expect(refreshButton().className).not.toContain("btn-icon-spinning");
+
+    // A background refetch of the same key (no click on this button) is
+    // exactly what the design's poll does every N seconds — it must not
+    // animate chrome the user never asked to move.
+    await act(() => client.refetchQueries({ queryKey: ["pr-browse"] }));
+    expect(refreshButton().className).not.toContain("btn-icon-spinning");
+    expect(refreshButton().getAttribute("aria-label")).toBe("Refresh");
+
+    // Hang the next fetch so the click's OWN refetch is observably in
+    // flight — this is the case the icon should visibly spin for.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise(() => {})),
+    );
+    fireEvent.click(refreshButton());
+    await waitFor(() => expect(refreshButton().className).toContain("btn-icon-spinning"));
+    expect(refreshButton().getAttribute("aria-label")).toBe("Refreshing…");
+  });
+
+  it("stops spinning once the user-initiated refresh settles", async () => {
+    let resolveSecond: ((value: Response) => void) | undefined;
+    let calls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string) => {
+        const url = new URL(path, "http://localhost");
+        if (url.pathname !== "/api/prs/browse") return Promise.resolve(new Response("{}"));
+        calls += 1;
+        if (calls === 1) return Promise.resolve(new Response(JSON.stringify(okPayload([row()]))));
+        return new Promise<Response>((resolve) => {
+          resolveSecond = resolve;
+        });
+      }),
+    );
+    renderBrowser();
+    await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+
+    fireEvent.click(refreshButton());
+    await waitFor(() => expect(refreshButton().className).toContain("btn-icon-spinning"));
+
+    resolveSecond?.(new Response(JSON.stringify(okPayload([row()]))));
+    await waitFor(() => expect(refreshButton().className).not.toContain("btn-icon-spinning"));
+  });
+});

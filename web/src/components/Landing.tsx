@@ -15,8 +15,16 @@ import type { ReactNode } from "react";
 
 import { PrBrowser } from "./PrBrowser.tsx";
 
+// The `.landing-scroll` wrapper is this view's scroll container. It used to
+// scroll the document instead, which is what made #11's shaking possible at
+// all; `styles.css` now clips `html`/`body`/`#root` so no document scrollbar
+// can ever appear, and every unbounded region owns its own scrolling. Full
+// viewport width (the centered column is `.landing` inside it) so the
+// scrollbar lands at the window's right edge, where the page's used to.
 export const Landing = (): ReactNode => (
-  <main className="landing landing-browse">
-    <PrBrowser />
-  </main>
+  <div className="landing-scroll">
+    <main className="landing landing-browse">
+      <PrBrowser />
+    </main>
+  </div>
 );

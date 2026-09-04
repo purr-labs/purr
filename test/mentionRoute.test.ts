@@ -27,6 +27,16 @@ const fakeSession = (): Session =>
   }) as unknown as Session;
 
 /**
+ * `{login}` for a `User` author, `{login, __typename: "Bot", url}` for a
+ * `Bot` — mirrors exactly what `REVIEW_COMMENT_FIELDS`/`CONVERSATION_QUERY`/
+ * the timeline's `PullRequestReview` node now request (src/github.ts).
+ */
+const wireAuthor = (login: string, botLogins: ReadonlySet<string>): Record<string, unknown> =>
+  botLogins.has(login)
+    ? { login, __typename: "Bot", url: `https://github.com/apps/${login}` }
+    : { login, __typename: "User", url: `https://github.com/${login}` };
+
+/**
  * `reviewPayload` fires its three gh calls concurrently (`Promise.all`), so
  * which physical process the OS schedules first is not deterministic —
  * FIFO-queued responses could land on the wrong call. `respondWhen` pins each
@@ -39,12 +49,15 @@ const respondReviewPayload = (
     threadAuthors = [] as string[],
     conversationAuthors = [] as string[],
     reviewAuthors = [] as string[],
+    botLogins = new Set<string>(),
   }: {
     threadAuthors?: string[];
     conversationAuthors?: string[];
     /** Submitted (non-PENDING) top-level reviews, `timelineItems`-shaped — a
      * summary-only review (no inline comments) never appears in `threadAuthors`. */
     reviewAuthors?: string[];
+    /** Which of the above logins are real GraphQL `Bot` actors — everyone else is a `User`. */
+    botLogins?: ReadonlySet<string>;
   } = {},
 ): void => {
   gh.respondWhen(
@@ -82,7 +95,7 @@ const respondReviewPayload = (
                         state: "COMMENTED",
                         viewerCanUpdate: false,
                         viewerCanDelete: false,
-                        author: { login },
+                        author: wireAuthor(login, botLogins),
                         ...noReactions,
                       },
                     ],
@@ -110,7 +123,7 @@ const respondReviewPayload = (
                   body: "looks good",
                   url: null,
                   submittedAt: "2026-01-01T00:00:00Z",
-                  author: { login },
+                  author: wireAuthor(login, botLogins),
                   comments: { totalCount: 0 },
                 })),
               },
@@ -135,7 +148,7 @@ const respondReviewPayload = (
                   createdAt: "2026-01-01T00:00:00Z",
                   viewerCanUpdate: false,
                   viewerCanDelete: false,
-                  author: { login },
+                  author: wireAuthor(login, botLogins),
                   ...noReactions,
                 })),
               },
@@ -163,15 +176,27 @@ void test("mentionParticipants adds thread and conversation commenters, deduped 
   assert.deepEqual(users, [{ login: "pr-author" }, { login: "alice" }, { login: "bob" }]);
 });
 
-void test("mentionParticipants adds a timeline review's author even with no inline comments", async (t) => {
+void test("mentionParticipants adds a timeline review's author even with no inline comments, tagged kind/url from its real __typename", async (t) => {
   const gh = installFakeGh(t);
   // Copilot's PR-review bot commonly submits a summary-only review with zero
   // inline comments — it would never appear in `threadAuthors`, so without
   // scanning the timeline it wouldn't be offered as a mention candidate at
-  // all, despite having visibly reviewed the PR.
-  respondReviewPayload(gh, { reviewAuthors: ["copilot-pull-request-reviewer"] });
+  // all, despite having visibly reviewed the PR. It's a REAL GraphQL `Bot`
+  // (verified live), so its `kind`/`url` come from that, not from matching
+  // the login against the well-known-bots list.
+  respondReviewPayload(gh, {
+    reviewAuthors: ["copilot-pull-request-reviewer"],
+    botLogins: new Set(["copilot-pull-request-reviewer"]),
+  });
   const users = await mentionParticipants(fakeSession());
-  assert.deepEqual(users, [{ login: "pr-author" }, { login: "copilot-pull-request-reviewer" }]);
+  assert.deepEqual(users, [
+    { login: "pr-author" },
+    {
+      login: "copilot-pull-request-reviewer",
+      kind: "bot",
+      url: "https://github.com/apps/copilot-pull-request-reviewer",
+    },
+  ]);
 });
 
 void test("mentionParticipants dedupes a reviewer who ALSO left inline comments — one row, not two", async (t) => {
@@ -182,6 +207,17 @@ void test("mentionParticipants dedupes a reviewer who ALSO left inline comments 
   });
   const users = await mentionParticipants(fakeSession());
   assert.deepEqual(users, [{ login: "pr-author" }, { login: "alice" }]);
+});
+
+void test("mentionParticipants leaves a REAL User un-badged even when her login collides with a well-known bot's", async (t) => {
+  const gh = installFakeGh(t);
+  // `claude` is a real, distinct human account today (verified live) IN
+  // ADDITION to being a well-known bot login. GraphQL's own `__typename` on
+  // her comment says `User` — `mentionParticipants` must take that at face
+  // value and never infer "bot" from the login string alone.
+  respondReviewPayload(gh, { conversationAuthors: ["claude"] });
+  const users = await mentionParticipants(fakeSession());
+  assert.deepEqual(users, [{ login: "pr-author" }, { login: "claude" }]);
 });
 
 void test("mentionParticipants degrades to just the author when the review payload fetch fails", async (t) => {

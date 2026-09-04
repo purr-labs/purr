@@ -1,7 +1,13 @@
 import type { ReactElement } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render as rtlRender, waitFor, type RenderResult } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render as rtlRender,
+  waitFor,
+  type RenderResult,
+} from "@testing-library/react";
 import type { AssigneePayload, PrChecksPayload } from "@purr/api-types";
 
 import { emptyChecksPayload, fixtureRef, resetUi } from "../test/fixtures.tsx";
@@ -10,6 +16,43 @@ import { checksKey, mentionableKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { AssigneeStrip } from "./AssigneeStrip.tsx";
+
+/** See ReviewStatusPill.test.tsx's identical helpers' doc — same reasoning,
+ * same primitive (`useTooltip`), same regression. */
+const realClick = (element: HTMLElement): void => {
+  act(() => {
+    const rect = element.getBoundingClientRect();
+    const point = { clientX: rect.left + 1, clientY: rect.top + 1 };
+    element.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        bubbles: true,
+        cancelable: true,
+        pointerType: "mouse",
+        ...point,
+      }),
+    );
+    element.dispatchEvent(
+      new MouseEvent("mousedown", { bubbles: true, cancelable: true, ...point }),
+    );
+    element.focus();
+    element.dispatchEvent(
+      new PointerEvent("pointerup", {
+        bubbles: true,
+        cancelable: true,
+        pointerType: "mouse",
+        ...point,
+      }),
+    );
+    element.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, ...point }));
+    element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...point }));
+  });
+};
+
+const realFocus = (element: HTMLElement): void => {
+  act(() => {
+    element.focus();
+  });
+};
 
 /** Same QueryClientProvider-wrapping shim as ReviewStatusPill.test.tsx — `PersonPicker` reads react-query. */
 const render = (ui: ReactElement): RenderResult =>
@@ -122,6 +165,38 @@ describe("AssigneeStrip", () => {
       await waitFor(() => expect(button().disabled).toBe(false));
     });
 
+    it("shows a spinner (not the static ×) while removing, with the aria-label unchanged", async () => {
+      let unblock!: (value: { ok: boolean; json: () => Promise<unknown> }) => void;
+      const held = new Promise<{ ok: boolean; json: () => Promise<unknown> }>((resolve) => {
+        unblock = resolve;
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((url: string) =>
+          url.endsWith("/review/assignees")
+            ? held
+            : Promise.resolve({ ok: true, json: () => Promise.resolve(emptyChecksPayload) }),
+        ),
+      );
+      const { container } = renderOpen([{ login: "octocat" }]);
+      const button = (): HTMLButtonElement =>
+        container.querySelector<HTMLButtonElement>(".reviewer-remove-btn")!;
+      expect(button().querySelector(".spinner")).toBeNull();
+      expect(button().textContent).toBe("×");
+      fireEvent.click(button());
+      await waitFor(() => expect(button().querySelector(".spinner")).toBeTruthy());
+      expect(button().textContent).not.toContain("×");
+      expect(button().getAttribute("aria-label")).toBe("Unassign octocat");
+
+      // Reverting a genuine network failure (not the success path the other
+      // test covers): the row survives the rollback, so the button goes
+      // back to its static "×" once the mutation settles.
+      unblock({ ok: false, json: () => Promise.resolve({ error: "boom" }) });
+      await waitFor(() => expect(button().querySelector(".spinner")).toBeNull());
+      expect(button().textContent).toBe("×");
+      expect(button().getAttribute("aria-label")).toBe("Unassign octocat");
+    });
+
     it("writes the refreshed assignees into the checks cache and toasts on success", async () => {
       const payload: PrChecksPayload = { ...emptyChecksPayload, assignees: [] };
       vi.stubGlobal(
@@ -145,8 +220,12 @@ describe("AssigneeStrip", () => {
       const popover = openPopover(container);
       const input = popover.querySelector<HTMLInputElement>(".person-picker-input")!;
       fireEvent.focus(input);
+      // Portaled to `document.body` (see PersonPicker.tsx's module doc) —
+      // NOT a descendant of `popover` any more, which is exactly the fix:
+      // escaping the popover's own `overflow: auto` row list so the
+      // candidates aren't clipped/scrolled inside it.
       const option = await waitFor(() => {
-        const found = popover.querySelector<HTMLButtonElement>(".person-picker-option");
+        const found = document.body.querySelector<HTMLButtonElement>(".person-picker-option");
         if (!found) throw new Error("no candidate rendered yet");
         return found;
       });
@@ -165,10 +244,152 @@ describe("AssigneeStrip", () => {
       const popover = openPopover(container);
       const input = popover.querySelector<HTMLInputElement>(".person-picker-input")!;
       fireEvent.focus(input);
-      const logins = [...popover.querySelectorAll(".person-picker-login")].map(
+      // Portaled to `document.body` — see the test above for why this isn't
+      // scoped to `popover` any more.
+      const logins = [...document.body.querySelectorAll(".person-picker-login")].map(
         (el) => el.textContent,
       );
       expect(logins).toEqual(["@dana"]);
+    });
+
+    describe("real event sequence — click doesn't close, overflow escapes the popover", () => {
+      it("a REAL click on the Add assignee… input does not close the popover", () => {
+        const { container } = render(<AssigneeStrip assignees={[]} />);
+        const pill = container.querySelector<HTMLElement>(".assignee-pill")!;
+        realFocus(pill);
+        expect(container.querySelector(".assignee-popover")).toBeTruthy();
+
+        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        realClick(input);
+
+        expect(container.querySelector(".assignee-popover")).toBeTruthy();
+        expect(document.activeElement).toBe(input);
+      });
+
+      it("a focus shift OUTSIDE the popover closes it", () => {
+        const { container } = render(<AssigneeStrip assignees={[{ login: "octocat" }]} />);
+        const pill = container.querySelector<HTMLElement>(".assignee-pill")!;
+        realFocus(pill);
+        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        realFocus(input);
+        expect(container.querySelector(".assignee-popover")).toBeTruthy();
+
+        const outside = document.createElement("button");
+        document.body.appendChild(outside);
+        realFocus(outside);
+        expect(container.querySelector(".assignee-popover")).toBeNull();
+        outside.remove();
+      });
+
+      it("the candidate list is NOT inside the popover's own overflow:auto row list — portaled to document.body", async () => {
+        queryClient.setQueryData(mentionableKey(fixtureRef, ""), {
+          users: [{ login: "dana", name: "Dana" }],
+        });
+        const { container } = render(<AssigneeStrip assignees={[]} />);
+        const pill = container.querySelector<HTMLElement>(".assignee-pill")!;
+        realFocus(pill);
+        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        realClick(input);
+
+        const list = await waitFor(() => {
+          const found = document.body.querySelector<HTMLElement>(".person-picker-list");
+          if (!found) throw new Error("no candidate list yet");
+          return found;
+        });
+        const popoverRowList = container.querySelector<HTMLElement>(".assignee-popover-list")!;
+        expect(popoverRowList.contains(list)).toBe(false);
+        expect(list.parentElement).toBe(document.body);
+      });
+
+      it("Escape closes the candidate list first, then the popover second", async () => {
+        queryClient.setQueryData(mentionableKey(fixtureRef, ""), {
+          users: [{ login: "dana", name: "Dana" }],
+        });
+        const { container } = render(<AssigneeStrip assignees={[]} />);
+        const pill = container.querySelector<HTMLElement>(".assignee-pill")!;
+        realFocus(pill);
+        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        realClick(input);
+        await waitFor(() => {
+          if (!document.body.querySelector(".person-picker-list")) {
+            throw new Error("no candidate list yet");
+          }
+        });
+
+        act(() => {
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+        });
+        expect(document.body.querySelector(".person-picker-list")).toBeNull();
+        expect(container.querySelector(".assignee-popover")).toBeTruthy();
+
+        act(() => {
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+        });
+        expect(container.querySelector(".assignee-popover")).toBeNull();
+      });
+
+      it("typing, arrowing to a candidate, and Enter calls addAssignee for whichever candidate the arrow landed on — the popover stays open throughout", async () => {
+        queryClient.setQueryData(mentionableKey(fixtureRef, ""), {
+          users: [
+            { login: "amanda", name: "Amanda" },
+            { login: "amy", name: "Amy" },
+          ],
+        });
+        const spy = vi.spyOn(actions, "addAssignee").mockResolvedValue(undefined);
+        const { container } = render(<AssigneeStrip assignees={[]} />);
+        const pill = container.querySelector<HTMLElement>(".assignee-pill")!;
+        realFocus(pill);
+        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        realClick(input);
+
+        act(() => {
+          Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(
+            input,
+            "am",
+          );
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        const options = await waitFor(() => {
+          const found = [...document.body.querySelectorAll<HTMLElement>(".person-picker-option")];
+          if (found.length < 2) throw new Error("candidates not rendered yet");
+          return found;
+        });
+        expect(container.querySelector(".assignee-popover")).toBeTruthy();
+        const secondOption = options[1];
+        if (!secondOption) throw new Error("only one candidate rendered");
+        const secondLoginEl = secondOption.querySelector(".person-picker-login");
+        if (!secondLoginEl) throw new Error("no login span in the second candidate");
+        const secondLogin = (secondLoginEl.textContent ?? "").slice(1);
+
+        act(() => {
+          input.dispatchEvent(
+            new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
+          );
+        });
+        act(() => {
+          input.dispatchEvent(
+            new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+          );
+        });
+
+        await waitFor(() => expect(spy).toHaveBeenCalledWith(secondLogin));
+        expect(document.body.querySelector(".person-picker-list")).toBeNull();
+        expect(container.querySelector(".assignee-popover")).toBeTruthy();
+      });
+    });
+
+    it("the popover shows an 'Assignees' heading (#10 — what does this pill even mean)", () => {
+      const { container } = render(<AssigneeStrip assignees={[]} />);
+      const popover = openPopover(container);
+      expect(popover.querySelector(".assignee-popover-heading")?.textContent).toBe("Assignees");
+    });
+
+    it("gives the pill itself a hover title, but only while its popover is closed", () => {
+      const { container } = render(<AssigneeStrip assignees={[]} />);
+      const pill = container.querySelector<HTMLElement>(".assignee-pill")!;
+      expect(pill.title).toBe("Assignees");
+      realFocus(pill);
+      expect(pill.title).toBe("");
     });
   });
 

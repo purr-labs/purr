@@ -1,7 +1,13 @@
 import type { ReactElement } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render as rtlRender, waitFor, type RenderResult } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render as rtlRender,
+  waitFor,
+  type RenderResult,
+} from "@testing-library/react";
 import type { PrChecksPayload, ReviewerStatusPayload, ReviewStatePayload } from "@purr/api-types";
 
 import { emptyChecksPayload, fixtureRef, makeReviewState, resetUi } from "../test/fixtures.tsx";
@@ -89,6 +95,88 @@ const removeButton = (container: HTMLElement): HTMLButtonElement => {
  */
 const activeLabel = (button: HTMLElement): string | null =>
   button.querySelector('[aria-hidden="false"]')?.textContent ?? null;
+
+/**
+ * A REAL pointer-driven click — pointerdown, mousedown, the browser's own
+ * focus-follows-mousedown, pointerup, mouseup, click — as opposed to
+ * `fireEvent.click`, which fires only the `click` event itself and never
+ * exercises `pointerdown`/`focus` at all. The "clicking Add reviewer just
+ * closes the popup" regression lived entirely in that gap: `useTooltip`'s
+ * `onPointerDown` (and the `onBlur` a real mousedown's focus shift triggers)
+ * only ever fire for events `fireEvent.click` never dispatches — a test
+ * built on it could not have caught the bug, or verify the fix.
+ *
+ * Wrapped in `act()`: these are raw DOM calls/dispatches, not
+ * `fireEvent.*`(which wraps every call in `act()` itself) — without it, the
+ * state updates React's real listeners schedule from them are still
+ * PENDING, not yet committed, when the very next line reads the DOM,
+ * making an unrelated timing artifact look like a bug (or hide a real one).
+ */
+const realClick = (element: HTMLElement): void => {
+  act(() => {
+    const rect = element.getBoundingClientRect();
+    const point = { clientX: rect.left + 1, clientY: rect.top + 1 };
+    element.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        bubbles: true,
+        cancelable: true,
+        pointerType: "mouse",
+        ...point,
+      }),
+    );
+    element.dispatchEvent(
+      new MouseEvent("mousedown", { bubbles: true, cancelable: true, ...point }),
+    );
+    element.focus();
+    element.dispatchEvent(
+      new PointerEvent("pointerup", {
+        bubbles: true,
+        cancelable: true,
+        pointerType: "mouse",
+        ...point,
+      }),
+    );
+    element.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, ...point }));
+    element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...point }));
+  });
+};
+
+/** Sets a REACT-CONTROLLED input's value through the native setter (bypasses
+ * React's internal value-tracker) and fires a real `input` event — the same
+ * trick a real keystroke's browser behavior amounts to; plain
+ * `input.value = x` followed by a dispatched `input` event does NOT trigger
+ * React's `onChange` (React diffs against its own tracked previous value,
+ * which the direct assignment never updates). See `realClick`'s doc on why
+ * this needs `act()`. */
+const typeInto = (input: HTMLInputElement, value: string): void => {
+  act(() => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(
+      input,
+      value,
+    );
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+};
+
+/** A real, bubbling `keydown` — reaches both React's delegated `onKeyDown`
+ * and `dismissStack`'s document-level CAPTURE listener, exactly like an
+ * actual keypress. See `realClick`'s doc on why this needs `act()`. */
+const pressKey = (element: HTMLElement, key: string): void => {
+  act(() => {
+    element.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  });
+};
+
+/** A real `.focus()` call (not `fireEvent.focus`, which never moves
+ * `document.activeElement` or fires a genuine `blur`/`focusout` on whatever
+ * WAS focused — see this file's module doc and the `realClick` doc above on
+ * why that gap matters here specifically). Wrapped in `act()` for the same
+ * reason as `realClick`. */
+const realFocus = (element: HTMLElement): void => {
+  act(() => {
+    element.focus();
+  });
+};
 
 const reviewer = (overrides: Partial<ReviewerStatusPayload> = {}): ReviewerStatusPayload => ({
   login: "alice",
@@ -598,6 +686,44 @@ describe("ReviewStatusPill", () => {
       unblock();
       await waitFor(() => expect(removeButton(container).disabled).toBe(false));
     });
+
+    it("shows a spinner (not the static ×) while removing, with the aria-label unchanged", async () => {
+      let unblock!: (value: { ok: boolean; json: () => Promise<unknown> }) => void;
+      const held = new Promise<{ ok: boolean; json: () => Promise<unknown> }>((resolve) => {
+        unblock = resolve;
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((url: string) =>
+          url.endsWith("/review/reviewers")
+            ? held
+            : Promise.resolve({ ok: true, json: () => Promise.resolve(emptyChecksPayload) }),
+        ),
+      );
+      const { container } = render(
+        <ReviewStatusPill
+          review={reviewWith([reviewer({ login: "alice", state: "REQUESTED" })])}
+        />,
+      );
+      openPopover(container);
+      expect(removeButton(container).querySelector(".spinner")).toBeNull();
+      expect(removeButton(container).textContent).toBe("×");
+      fireEvent.click(removeButton(container));
+      await waitFor(() => expect(removeButton(container).querySelector(".spinner")).toBeTruthy());
+      expect(removeButton(container).textContent).not.toContain("×");
+      expect(removeButton(container).getAttribute("aria-label")).toBe(
+        "Remove the review request for alice",
+      );
+
+      // A genuine network failure rolls the optimistic removal back — the
+      // row survives, so the button returns to its static "×".
+      unblock({ ok: false, json: () => Promise.resolve({ error: "boom" }) });
+      await waitFor(() => expect(removeButton(container).querySelector(".spinner")).toBeNull());
+      expect(removeButton(container).textContent).toBe("×");
+      expect(removeButton(container).getAttribute("aria-label")).toBe(
+        "Remove the review request for alice",
+      );
+    });
   });
 
   describe("add reviewer — typeahead over the repo's mentionable users", () => {
@@ -621,14 +747,215 @@ describe("ReviewStatusPill", () => {
       const input = popover.querySelector<HTMLInputElement>(".person-picker-input")!;
       fireEvent.focus(input);
       fireEvent.change(input, { target: { value: "dan" } });
+      // Portaled to `document.body` (see PersonPicker.tsx's module doc) —
+      // NOT a descendant of `popover` any more, which is exactly the fix:
+      // escaping the popover's own `overflow: auto` row list so the
+      // candidates aren't clipped/scrolled inside it.
       const option = await waitFor(() => {
-        const found = popover.querySelector<HTMLButtonElement>(".person-picker-option");
+        const found = document.body.querySelector<HTMLButtonElement>(".person-picker-option");
         if (!found) throw new Error("no candidate rendered yet");
         return found;
       });
       expect(option.textContent).toContain("dana");
       fireEvent.mouseDown(option);
       await waitFor(() => expect(spy).toHaveBeenCalledWith("dana"));
+    });
+
+    describe("real event sequence — click doesn't close, overflow escapes the popover", () => {
+      it("a REAL click on the Add reviewer… input does not close the popover (regression: pointerdown/focusout bubbling from inside)", () => {
+        const { container } = render(
+          <ReviewStatusPill review={reviewWith([])} viewerLogin="octouser" />,
+        );
+        const pill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+        realFocus(pill);
+        expect(container.querySelector(".reviewer-popover")).toBeTruthy();
+
+        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        realClick(input);
+
+        // The click must not have unmounted the popover (and, with it, the
+        // input it just focused) — `useTooltip`'s `onPointerDown`/`onBlur`
+        // used to fire from this bubbled pointerdown/focusout, closing the
+        // whole dialog before the input was ever reachable.
+        expect(container.querySelector(".reviewer-popover")).toBeTruthy();
+        expect(document.activeElement).toBe(input);
+      });
+
+      it("typing, arrowing to a candidate, and Enter sends the add-reviewer request for whichever candidate the arrow landed on — the popover stays open and reachable throughout", async () => {
+        queryClient.setQueryData(mentionableKey(fixtureRef, ""), {
+          users: [
+            { login: "amanda", name: "Amanda" },
+            { login: "amy", name: "Amy" },
+          ],
+        });
+        const spy = vi.spyOn(actions, "addReviewer").mockResolvedValue(undefined);
+        const { container } = render(
+          <ReviewStatusPill review={reviewWith([])} viewerLogin="octouser" />,
+        );
+        const pill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+        realFocus(pill);
+
+        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        realClick(input);
+        expect(container.querySelector(".reviewer-popover")).toBeTruthy();
+
+        typeInto(input, "am");
+        const options = await waitFor(() => {
+          const found = [...document.body.querySelectorAll<HTMLElement>(".person-picker-option")];
+          if (found.length < 2) throw new Error("candidates not rendered yet");
+          return found;
+        });
+        // Still open through typing — the fix's whole point.
+        expect(container.querySelector(".reviewer-popover")).toBeTruthy();
+        const secondOption = options[1];
+        if (!secondOption) throw new Error("only one candidate rendered");
+        const secondLoginEl = secondOption.querySelector(".person-picker-login");
+        if (!secondLoginEl) throw new Error("no login span in the second candidate");
+        const secondLogin = (secondLoginEl.textContent ?? "").slice(1);
+
+        // Arrow to the second candidate, then Enter picks whichever one that
+        // landed on — real KeyboardEvents, not a direct call into the pick
+        // handler.
+        pressKey(input, "ArrowDown");
+        expect(
+          document.body
+            .querySelector(".person-picker-option.active")
+            ?.querySelector(".person-picker-login")?.textContent,
+        ).toBe(`@${secondLogin}`);
+        pressKey(input, "Enter");
+
+        await waitFor(() => expect(spy).toHaveBeenCalledWith(secondLogin));
+        // The pick closed the CANDIDATE LIST (its own job done) but not the
+        // popover it lives inside — a real request was just sent from it.
+        expect(document.body.querySelector(".person-picker-list")).toBeNull();
+        expect(container.querySelector(".reviewer-popover")).toBeTruthy();
+      });
+
+      it("a REJECTED add-reviewer request (the real action, not mocked) still leaves the popover open — the toast reports failure, the dialog doesn't vanish along with it", async () => {
+        queryClient.setQueryData(mentionableKey(fixtureRef, ""), {
+          users: [{ login: "dana", name: "Dana" }],
+        });
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(() =>
+            Promise.resolve({ ok: false, json: () => Promise.resolve({ error: "gh said no" }) }),
+          ),
+        );
+        const { container } = render(
+          <ReviewStatusPill review={reviewWith([])} viewerLogin="octouser" />,
+        );
+        const pill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+        realFocus(pill);
+        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        realClick(input);
+        typeInto(input, "d");
+        await waitFor(() => {
+          if (!document.body.querySelector(".person-picker-option")) {
+            throw new Error("no candidate yet");
+          }
+        });
+        pressKey(input, "Enter");
+
+        await waitFor(() => expect(useUi.getState().toast).toBe("Add reviewer failed: gh said no"));
+        // The failure (and its optimistic-add rollback) must not have taken
+        // the whole popover down with it — only the picker's own dropdown
+        // closes when a candidate is chosen; the dialog stays reachable so
+        // the user can immediately try again.
+        expect(container.querySelector(".reviewer-popover")).toBeTruthy();
+        expect(container.querySelector(".person-picker-input")).toBeTruthy();
+      });
+
+      it("a focus shift OUTSIDE the popover closes it; the SAME shift onto the pill's own trigger text does too (clicking the trigger dismisses, per useTooltip's own contract)", () => {
+        const { container } = render(
+          <ReviewStatusPill
+            review={reviewWith([reviewer({ login: "alice", state: "APPROVED" })])}
+            viewerLogin="octouser"
+          />,
+        );
+        const pill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+        realFocus(pill);
+        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        realFocus(input);
+        expect(container.querySelector(".reviewer-popover")).toBeTruthy();
+
+        // A real, unrelated focusable element OUTSIDE the whole trigger+
+        // tooltip subtree steals focus — this must close the popover.
+        const outside = document.createElement("button");
+        document.body.appendChild(outside);
+        realFocus(outside);
+        expect(container.querySelector(".reviewer-popover")).toBeNull();
+        outside.remove();
+      });
+
+      it("the candidate list is NOT inside the popover's own overflow:auto row list — portaled to document.body, escaping the clip", async () => {
+        queryClient.setQueryData(mentionableKey(fixtureRef, ""), {
+          users: [{ login: "dana", name: "Dana" }],
+        });
+        const { container } = render(
+          <ReviewStatusPill review={reviewWith([])} viewerLogin="octouser" />,
+        );
+        const pill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+        realFocus(pill);
+        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        realClick(input);
+        typeInto(input, "d");
+
+        const list = await waitFor(() => {
+          const found = document.body.querySelector<HTMLElement>(".person-picker-list");
+          if (!found) throw new Error("no candidate list yet");
+          return found;
+        });
+        const popoverRowList = container.querySelector<HTMLElement>(".reviewer-popover-list")!;
+        expect(popoverRowList.contains(list)).toBe(false);
+        expect(list.parentElement).toBe(document.body);
+      });
+
+      it("Escape closes the candidate list first, then the popover second — through the real dismiss stack, not a direct state call", () => {
+        queryClient.setQueryData(mentionableKey(fixtureRef, ""), {
+          users: [{ login: "dana", name: "Dana" }],
+        });
+        const { container } = render(
+          <ReviewStatusPill review={reviewWith([])} viewerLogin="octouser" />,
+        );
+        const pill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+        realFocus(pill);
+        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        realClick(input);
+        typeInto(input, "d");
+
+        // First Escape: dispatched on `document` (capture), same as a real
+        // keypress — reaches `dismissStack`'s listener, which peels the
+        // topmost registered layer (the candidate list, registered after
+        // the popover itself).
+        act(() => {
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+        });
+        expect(document.body.querySelector(".person-picker-list")).toBeNull();
+        expect(container.querySelector(".reviewer-popover")).toBeTruthy();
+
+        act(() => {
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+        });
+        expect(container.querySelector(".reviewer-popover")).toBeNull();
+      });
+    });
+
+    it("the popover shows a 'Reviewers' heading (#10 — what does this pill even mean)", () => {
+      const { container } = render(
+        <ReviewStatusPill review={reviewWith([])} viewerLogin="octouser" />,
+      );
+      const popover = openPopover(container);
+      expect(popover.querySelector(".reviewer-popover-heading")?.textContent).toBe("Reviewers");
+    });
+
+    it("gives the pill itself a hover title, but only while its popover is closed", () => {
+      const { container } = render(
+        <ReviewStatusPill review={reviewWith([])} viewerLogin="octouser" />,
+      );
+      const pill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+      expect(pill.title).toBe("Reviewers");
+      realFocus(pill);
+      expect(pill.title).toBe("");
     });
 
     it("never offers the viewer's own login or an already-requested reviewer as a candidate", () => {
@@ -648,7 +975,9 @@ describe("ReviewStatusPill", () => {
       const popover = openPopover(container);
       const input = popover.querySelector<HTMLInputElement>(".person-picker-input")!;
       fireEvent.focus(input);
-      const logins = [...popover.querySelectorAll(".person-picker-login")].map(
+      // Portaled to `document.body` — see the "SAME /mentionable data" test
+      // above for why this isn't scoped to `popover` any more.
+      const logins = [...document.body.querySelectorAll(".person-picker-login")].map(
         (el) => el.textContent,
       );
       expect(logins).toEqual(["@dana"]);
@@ -675,7 +1004,9 @@ describe("ReviewStatusPill", () => {
       const popover = openPopover(container);
       const input = popover.querySelector<HTMLInputElement>(".person-picker-input")!;
       fireEvent.focus(input);
-      const logins = [...popover.querySelectorAll(".person-picker-login")].map(
+      // Portaled to `document.body` — see the "SAME /mentionable data" test
+      // above for why this isn't scoped to `popover` any more.
+      const logins = [...document.body.querySelectorAll(".person-picker-login")].map(
         (el) => el.textContent,
       );
       expect(logins).toEqual(["@dana"]);
@@ -698,7 +1029,9 @@ describe("ReviewStatusPill", () => {
       const popover = openPopover(container);
       const input = popover.querySelector<HTMLInputElement>(".person-picker-input")!;
       fireEvent.focus(input);
-      const logins = [...popover.querySelectorAll(".person-picker-login")].map(
+      // Portaled to `document.body` — see the "SAME /mentionable data" test
+      // above for why this isn't scoped to `popover` any more.
+      const logins = [...document.body.querySelectorAll(".person-picker-login")].map(
         (el) => el.textContent,
       );
       expect(logins).toEqual(["@dana"]);

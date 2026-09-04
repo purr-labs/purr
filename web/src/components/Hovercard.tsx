@@ -154,11 +154,25 @@ export const useHoverIntent = (): HoverIntent => {
 /** The card's content: loading/error states, then avatar, name, login, bio-ish fields. */
 const HovercardBody = ({ login }: { login: string }): ReactNode => {
   const { data, isLoading, isError } = useUserProfile(login);
+  // The trigger already knows `login` before this component ever mounts, and
+  // `github.com/<login>.png` (see `Avatar.tsx`'s doc) needs no fetch to show
+  // — so render it immediately in the loading/error states too, rather than
+  // leaving the card faceless until the separate, `gh`-backed profile fetch
+  // (name/bio/company/location, below) resolves.
   if (isLoading)
     return (
-      <LoadingLine text="Loading…" size="sm" className="hovercard-status loading-line-inline" />
+      <div className="hovercard-head">
+        <Avatar login={login} size={40} className="hovercard-avatar" />
+        <LoadingLine text="Loading…" size="sm" className="hovercard-status loading-line-inline" />
+      </div>
     );
-  if (isError || !data) return <div className="hovercard-status">@{login}</div>;
+  if (isError || !data)
+    return (
+      <div className="hovercard-head">
+        <Avatar login={login} size={40} className="hovercard-avatar" />
+        <div className="hovercard-status">@{login}</div>
+      </div>
+    );
   return (
     <>
       <div className="hovercard-head">

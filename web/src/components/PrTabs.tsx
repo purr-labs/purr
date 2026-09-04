@@ -50,13 +50,20 @@ const WARM_WINDOW_MS = 300;
  * open/close decision, and duplicating it here off raw mouse events would
  * drift the moment either one's timing changed.
  */
-const useWarmHoverDelay = (): {
+const useWarmHoverDelay = (
+  tabs: readonly PrRefPayload[],
+): {
   hoverDelayMs: number;
   onCardOpenChange: (key: string, open: boolean) => void;
 } => {
   const [hoverDelayMs, setHoverDelayMs] = useState(DEFAULT_HOVER_DELAY_MS);
   const openCards = useRef<Set<string>>(new Set());
   const cooldown = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const scheduleCooldown = (): void => {
+    if (cooldown.current) clearTimeout(cooldown.current);
+    cooldown.current = setTimeout(() => setHoverDelayMs(DEFAULT_HOVER_DELAY_MS), WARM_WINDOW_MS);
+  };
 
   const onCardOpenChange = (key: string, open: boolean): void => {
     if (cooldown.current) {
@@ -70,8 +77,26 @@ const useWarmHoverDelay = (): {
     }
     openCards.current.delete(key);
     if (openCards.current.size > 0) return;
-    cooldown.current = setTimeout(() => setHoverDelayMs(DEFAULT_HOVER_DELAY_MS), WARM_WINDOW_MS);
+    scheduleCooldown();
   };
+
+  // Belt-and-suspenders: `Tooltip`'s own unmount effect already calls this
+  // with `open: false` for a tab closed while its card is open (see
+  // `Tooltip.tsx`'s doc), but a key for a tab no longer in the strip must
+  // never be left sitting in `openCards` regardless of how that happens —
+  // that latched `hoverDelayMs` at 0 for the rest of the page session once
+  // (the exact bug this prunes defensively against).
+  useEffect(() => {
+    const valid = new Set(tabs.map(prTabKey));
+    let pruned = false;
+    for (const key of openCards.current) {
+      if (!valid.has(key)) {
+        openCards.current.delete(key);
+        pruned = true;
+      }
+    }
+    if (pruned && openCards.current.size === 0) scheduleCooldown();
+  }, [tabs]);
 
   useEffect(
     () => () => {
@@ -104,8 +129,21 @@ export const PrTabs = (): ReactNode => {
   // an INACTIVE tab too — see `useStripViewerLogin`'s own doc for why this
   // replaces the old active-tab-only read.
   const viewerLogin = useStripViewerLogin(tabs, activeKey);
-  const { hoverDelayMs, onCardOpenChange } = useWarmHoverDelay();
+  const { hoverDelayMs, onCardOpenChange } = useWarmHoverDelay(tabs);
   const navRef = useRef<HTMLElement | null>(null);
+  // Set true by the × button's own `onClick` just before `closeTab` — the
+  // effect below (keyed on `tabs`, so it fires once the strip has actually
+  // re-rendered without the closed tab) then focuses whichever tab is now
+  // roving (`tabIndex={0}`), so a keyboard user closing a tab lands back on
+  // an adjacent tab rather than losing focus to `document.body`.
+  const focusRovingAfterCloseRef = useRef(false);
+
+  useEffect(() => {
+    if (!focusRovingAfterCloseRef.current) return;
+    focusRovingAfterCloseRef.current = false;
+    const roving = navRef.current?.querySelector<HTMLElement>('[role="tab"][tabindex="0"]');
+    roving?.focus();
+  }, [tabs]);
 
   /** ←/→ on the strip moves DOM focus among the (roving-`tabIndex`) tab
    * elements — Tab itself only ever lands on the ACTIVE tab (the only one
@@ -201,9 +239,16 @@ export const PrTabs = (): ReactNode => {
   }, [activeKey, activity, activityFetchedAt]);
 
   if (tabs.length === 0) return null;
+  // Roving tabIndex needs EXACTLY one tab at 0 at all times, even on the
+  // landing (`showLanding` keeps `tabs` with `pr: null` — no tab is
+  // "active" there, and without a fallback every tab fell to -1, making
+  // the whole strip keyboard-unreachable): the active tab if there is one,
+  // else the first tab in strip order.
+  const rovingKey = activeKey ?? prTabKey(tabs[0]!);
   return (
     <nav
       className="pr-tabs"
+      role="tablist"
       aria-label="Open pull requests"
       ref={navRef}
       onKeyDown={onStripKeyDown}
@@ -245,13 +290,23 @@ export const PrTabs = (): ReactNode => {
               role="tab"
               aria-selected={active}
               aria-label={ariaLabel}
-              tabIndex={active ? 0 : -1}
+              tabIndex={key === rovingKey ? 0 : -1}
               className={`pr-tab${active ? " active" : ""}`}
               onClick={() => openPr(tab)}
               onAuxClick={(event) => {
                 if (event.button === 1) closeTab(tab);
               }}
               onKeyDown={(event) => {
+                // Guard against a KEYDOWN BUBBLED UP from the nested `×`
+                // button (a real DOM child, not just visually nested):
+                // pressing Enter on a focused button also triggers the
+                // browser's own synthesized click as ITS default action,
+                // dispatched only after every keydown listener up the tree
+                // has run — so without this guard, `preventDefault` here
+                // cancelled that click (silently swallowing `closeTab`) and
+                // activated the PR instead of closing the tab the user was
+                // actually focused on.
+                if (event.target !== event.currentTarget) return;
                 if (event.key === "Enter" || event.key === " ") {
                   event.preventDefault();
                   openPr(tab);
@@ -267,6 +322,7 @@ export const PrTabs = (): ReactNode => {
                   aria-label={`Close ${title(tab)}`}
                   onClick={(event) => {
                     event.stopPropagation();
+                    focusRovingAfterCloseRef.current = true;
                     closeTab(tab);
                   }}
                 >

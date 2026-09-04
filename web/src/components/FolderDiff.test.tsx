@@ -6,9 +6,11 @@ import type { ReviewPayload, SessionPayload } from "@purr/api-types";
 
 import { moveFile } from "../actions.ts";
 import type { PanelLayout } from "../lib/panels.ts";
+import type { SessionWithRanges } from "../lib/scope.ts";
 import { labelsKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import {
+  emptyChurn,
   emptyLabels,
   emptyReview,
   fixtureRef,
@@ -733,5 +735,44 @@ describe("FolderDiff split resize handle — measured-width px path, per section
     expect(codeCol(widgetTable).style.width).not.toBe(widgetColBefore);
     // The section that wasn't dragged is untouched.
     expect(codeCol(otherTable).style.width).toBe(otherColBefore);
+  });
+});
+
+describe("FolderDiff range-scope loading", () => {
+  const RANGE = "aaaa11..cccc33";
+
+  const renderFolderAt = (session: SessionWithRanges, dir = "src"): void => {
+    resetUi({ scope: RANGE, dir, path: null, booted: true, view: "unified" });
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+    queryClient.setQueryData(labelsKey(fixtureRef), emptyLabels);
+    render(<DiffPane />, { wrapper });
+  };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  it('shows a loading line, not "No files under", while the range has not been fetched yet', () => {
+    // No `ranges` field at all on the session — `useRangeScope` (App.tsx)
+    // has not resolved this range's `/range` view.
+    renderFolderAt(makeSession());
+    expect(screen.getByRole("status").textContent).toBe("Loading…");
+    expect(screen.queryByText(/No files under/)).toBeNull();
+  });
+
+  it('shows "No files under", not the spinner, once a fetched range RESOLVES to zero files', () => {
+    // `rangeViewOf` returns a defined (empty) view — the range genuinely
+    // loaded and genuinely has nothing in it, unlike the case above where
+    // `session.ranges[RANGE]` is absent entirely. `=== undefined` (not a
+    // falsy/empty check, see FolderDiff.tsx) is what tells the two apart.
+    const session: SessionWithRanges = {
+      ...makeSession(),
+      ranges: { [RANGE]: { from: "aaaa11", to: "cccc33", files: [], churn: emptyChurn } },
+    };
+    renderFolderAt(session);
+    expect(screen.getByText(/No files under/)).toBeTruthy();
+    expect(screen.queryByRole("status")).toBeNull();
   });
 });

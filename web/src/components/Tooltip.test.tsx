@@ -63,6 +63,19 @@ const TabWithCloseButton = (): ReactNode => (
   </Tooltip>
 );
 
+// A minimal trigger for the `onOpenChange` transition tests below —
+// module-scoped per this file's own convention for shared test fixtures
+// (`NestedHoverCase`/`TabWithCloseButton` above).
+const OpenChangeHarness = ({
+  onOpenChange,
+}: {
+  onOpenChange: (open: boolean) => void;
+}): ReactNode => (
+  <Tooltip content="Hint" onOpenChange={onOpenChange} hoverDelayMs={0}>
+    <button>Trigger</button>
+  </Tooltip>
+);
+
 describe("Tooltip", () => {
   it("does not render until hovered or focused", () => {
     render(
@@ -621,6 +634,71 @@ describe("Tooltip", () => {
       // override that.
       fireEvent.pointerMove(document.body, { clientX: 999, clientY: 999 });
       expect(screen.getByRole("tooltip")).toBeTruthy();
+    });
+  });
+
+  // A caller coordinating several tooltips against each other (the PR tab
+  // strip's hover-intent "warm window", PrTabs.tsx) needs `onOpenChange` to
+  // report exactly the TRANSITIONS a viewer would see — no leading `false`
+  // on mount (nothing was ever open), and a `false` on unmount if the
+  // tooltip was still open when its trigger left the DOM (a tab closed
+  // while its card was open).
+  describe("onOpenChange reports transitions, not every render", () => {
+    it("calls nothing just from mounting", () => {
+      const calls: boolean[] = [];
+      render(<OpenChangeHarness onOpenChange={(open) => calls.push(open)} />);
+      expect(calls).toEqual([]);
+    });
+
+    it("calls [true] once opened", () => {
+      const calls: boolean[] = [];
+      render(<OpenChangeHarness onOpenChange={(open) => calls.push(open)} />);
+      act(() => {
+        fireEvent.focus(screen.getByRole("button"));
+      });
+      expect(calls).toEqual([true]);
+    });
+
+    it("calls [true, false] once opened then closed", () => {
+      const calls: boolean[] = [];
+      render(<OpenChangeHarness onOpenChange={(open) => calls.push(open)} />);
+      const button = screen.getByRole("button");
+      act(() => {
+        fireEvent.focus(button);
+      });
+      act(() => {
+        fireEvent.blur(button);
+      });
+      expect(calls).toEqual([true, false]);
+    });
+
+    it("calls [true, false] when the trigger unmounts while still open — never just [true]", () => {
+      const calls: boolean[] = [];
+      const { rerender } = render(<OpenChangeHarness onOpenChange={(open) => calls.push(open)} />);
+      act(() => {
+        fireEvent.focus(screen.getByRole("button"));
+      });
+      expect(calls).toEqual([true]);
+      // The tab closes (its whole `Tooltip` unmounts) with no blur/leave
+      // event ever firing first — exactly a tab's `×` button removing the
+      // tab from the strip while its card is open.
+      rerender(<div />);
+      expect(calls).toEqual([true, false]);
+    });
+
+    it("never double-reports a close already seen before unmount", () => {
+      const calls: boolean[] = [];
+      const { rerender } = render(<OpenChangeHarness onOpenChange={(open) => calls.push(open)} />);
+      const button = screen.getByRole("button");
+      act(() => {
+        fireEvent.focus(button);
+      });
+      act(() => {
+        fireEvent.blur(button);
+      });
+      expect(calls).toEqual([true, false]);
+      rerender(<div />);
+      expect(calls).toEqual([true, false]);
     });
   });
 });

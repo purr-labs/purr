@@ -534,6 +534,15 @@ describe("tab-tooltip-card layout", () => {
     expect(line).toMatch(/white-space:\s*nowrap/);
     expect(line).toMatch(/text-overflow:\s*ellipsis/);
   });
+
+  // The stale-verdict span carries `.reviewer-pill-stale` for its dashed
+  // border STYLE/COLOR (by design — that class never sets a width, since
+  // the header's own pill gets its 1px from `.chip`), but this span has no
+  // `.chip` — without an explicit width it rendered a browser-default
+  // ("medium", ~3px) dashed box instead of the header's crisp 1px one.
+  it("pins the stale-verdict span to a crisp 1px border, not the browser's unset-width default", () => {
+    expect(ruleBody(".pr-tab-card-verdict")).toMatch(/border-width:\s*1px/);
+  });
 });
 
 describe("WCAG AA/AA-large contrast — every family x color-vision pair", () => {
@@ -1001,5 +1010,101 @@ describe("layout row clipping", () => {
 
   it("keeps the dock able to shrink below its content", () => {
     expect(ruleBody(".content")).toMatch(/min-width:\s*0/);
+  });
+});
+
+// #11 ("closing the Conversation pane makes the UI shake"): the shake was a
+// DOCUMENT scrollbar appearing and disappearing, each flip moving
+// `documentElement.clientWidth` by ~15px, which App.tsx's `columnBudget`
+// re-clamps the side columns from, which moved the layout back across the
+// scrollbar's threshold. purr is a full-viewport app whose panes each own their
+// scrolling, so the fix is that the document is never the scroller at all: no
+// document scrollbar can exist, so it cannot flip, so the loop cannot start.
+//
+// (The rule this replaced — `scrollbar-gutter: stable` on `html` — was verified
+// inert in a real classic-scrollbar Chrome: forcing document overflow dropped
+// `clientWidth` by the full 15px whether the rule was present, `auto`, or on
+// `body`. The property works on ordinary `overflow-y: auto` boxes, which is
+// where the tests below require it instead.)
+describe("the document is never the scroller (#11)", () => {
+  const htmlBody = /html,\s*body\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  const root = ruleBody("#root");
+
+  it("has an `html, body` rule at all (the anchor the rest of this suite reads)", () => {
+    expect(htmlBody).not.toBe("");
+  });
+
+  it("clips the viewport instead of scrolling it", () => {
+    expect(htmlBody).toMatch(/overflow:\s*(hidden|clip)/);
+    // `overflow` on the ROOT element is what propagates to the viewport; the
+    // height is what makes the app grid's `flex: 1; min-height: 0` chain
+    // bounded rather than content-sized.
+    expect(htmlBody).toMatch(/height:\s*100%/);
+  });
+
+  it("clips the React mount point too, so nothing escapes the app grid", () => {
+    expect(root).toMatch(/overflow:\s*(hidden|clip)/);
+    expect(root).toMatch(/min-height:\s*0/);
+  });
+
+  it("does not claim a `scrollbar-gutter` on the root, where it has no effect", () => {
+    // Any `html { … }` block anywhere in the sheet, not just one adjacent to a
+    // known anchor — a comment between rules must not make this pass vacuously.
+    expect(css).not.toMatch(/\bhtml\s*\{[^}]*scrollbar-gutter/);
+    expect(htmlBody).not.toMatch(/scrollbar-gutter/);
+  });
+
+  // Every region that could outgrow the viewport must therefore scroll itself.
+  // `.landing` (the PR dashboard) and `.pr-loading` (which renders an
+  // arbitrarily long session-build error) are the two that used to lean on the
+  // document; the rest already had their own scrollers and must keep them.
+  it("gives the landing/dashboard its own full-width scroll container", () => {
+    const scroll = ruleBody(".landing-scroll");
+    expect(scroll).toMatch(/overflow-y:\s*auto/);
+    expect(scroll).toMatch(/flex:\s*1/);
+    expect(scroll).toMatch(/min-height:\s*0/);
+    // Rendered as the landing's outer element — a rule nothing uses would pass
+    // every assertion above and still leave the dashboard clipped.
+    expect(read("components/Landing.tsx")).toContain('className="landing-scroll"');
+  });
+
+  it("lets the session-loading/error view scroll itself, with its overflow reachable", () => {
+    const loading = ruleBody(".pr-loading");
+    expect(loading).toMatch(/overflow-y:\s*auto/);
+    expect(loading).toMatch(/flex:\s*1/);
+    // A column flex box with plain `justify-content: center` overflows BOTH
+    // ways, putting the top of a long error message out of scroll reach.
+    expect(loading).toMatch(/justify-content:\s*safe center/);
+  });
+
+  it("keeps every in-app scrolling region scrolling", () => {
+    for (const selector of [
+      ".commit-rail",
+      ".file-list",
+      ".conversation-pane",
+      ".diff",
+      ".inbox-list",
+      ".search-results",
+      ".help",
+      ".labels-panel",
+      ".blame-panel",
+    ]) {
+      expect(ruleBody(selector), selector).toMatch(/overflow(-y)?:\s*(auto|scroll)/);
+    }
+  });
+
+  // Where `scrollbar-gutter: stable` actually does something: an ordinary
+  // scroll box whose content height moves under the user, where the scrollbar
+  // appearing re-wraps everything in the box by its own width.
+  it("reserves the gutter on the inner scrollers whose content height moves", () => {
+    for (const selector of [
+      ".commit-rail",
+      ".file-list",
+      ".conversation-pane",
+      ".landing-scroll",
+      ".inbox-list",
+    ]) {
+      expect(ruleBody(selector), selector).toMatch(/scrollbar-gutter:\s*stable/);
+    }
   });
 });

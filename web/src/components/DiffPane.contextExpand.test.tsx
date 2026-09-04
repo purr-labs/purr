@@ -4,7 +4,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 import type { BlobLinesPayload, LineMapPayload } from "@purr/api-types";
 
@@ -20,7 +20,7 @@ import {
   makeThread,
   resetUi,
 } from "../test/fixtures.tsx";
-import { DiffPane } from "./DiffPane.tsx";
+import { DiffPane, unplacedReasonText } from "./DiffPane.tsx";
 
 const prKey = "octo/purr#7";
 const C1 = "c1oid";
@@ -79,6 +79,24 @@ const C1_DIFF = {
   ],
 };
 
+/** A binary file's diff: `binary: true` and NO hunks — no rows to place on. */
+const BIN = "logo.png";
+const BINARY_DIFF = {
+  whitespaceOnly: false,
+  files: [
+    {
+      oldPath: BIN,
+      path: BIN,
+      displayPath: BIN,
+      status: "modified",
+      binary: true,
+      additions: 0,
+      deletions: 0,
+      hunks: [],
+    },
+  ],
+};
+
 const HEAD_TO_C1: LineMapPayload = {
   status: "mapped",
   hunks: [{ fromStart: 6, fromCount: 2, toStart: 5, toCount: 0 }],
@@ -108,8 +126,19 @@ const session = makeSession({
   headFiles: [makeFile(PATH, { blob: "blob-at-head" })],
 });
 
-/** Answers GET .../lines from a 40-line blob ("L<n>", or "c1:L<n>" for C1) and GET .../linemap. */
-const stubFetch = (requested: string[]): void => {
+/** The same PR with the binary file in its head files too. */
+const binarySession = {
+  ...session,
+  headFiles: [...session.headFiles, makeFile(BIN, { blob: "blob-logo" })],
+};
+
+/**
+ * Answers GET .../lines from a 40-line blob ("L<n>", or "c1:L<n>" for C1) and
+ * GET .../linemap. `fail.lines` makes the lines route answer 400 the way the
+ * real one does for a region wider than its cap (or a restarted server) —
+ * flip it back to false to let a retry succeed.
+ */
+const stubFetch = (requested: string[], fail: { lines: boolean } = { lines: false }): void => {
   vi.stubGlobal(
     "fetch",
     vi.fn((url: string) => {
@@ -119,6 +148,13 @@ const stubFetch = (requested: string[]): void => {
         const to = Math.min(Number(params.get("to")), 40);
         const rev = params.get("rev") ?? "";
         requested.push(`lines ${rev} ${from}-${to}`);
+        if (fail.lines) {
+          return Promise.resolve({
+            ok: false,
+            status: 400,
+            json: () => Promise.resolve({ error: "from..to must span 2000 lines or fewer" }),
+          });
+        }
         const payload: BlobLinesPayload = {
           rev,
           path: params.get("path") ?? "",
@@ -147,11 +183,13 @@ const renderScope = (
   scope: string,
   diff: unknown,
   threads: ReturnType<typeof makeThread>[],
+  options: { path?: string; session?: typeof session } = {},
 ): void => {
-  queryClient.setQueryData(sessionKey(fixtureRef), session);
+  const path = options.path ?? PATH;
+  queryClient.setQueryData(sessionKey(fixtureRef), options.session ?? session);
   queryClient.setQueryData(reviewKey(fixtureRef), makeReview({ threads }));
   queryClient.setQueryData(labelsKey(fixtureRef), emptyLabels);
-  queryClient.setQueryData(["diff", prKey, scope, PATH, 3, true], diff);
+  queryClient.setQueryData(["diff", prKey, scope, path, 3, true], diff);
   render(<DiffPane />, { wrapper });
 };
 
@@ -233,5 +271,113 @@ describe("context expansion around a thread on an unchanged line", () => {
       expect(screen.getByText(/1 comment thread on lines not in this view/)).toBeTruthy();
       expect(requested).toEqual(["linemap"]);
     });
+  });
+
+  describe("when the context rows can't be had", () => {
+    beforeEach(() =>
+      resetUi({ scope: "head", path: PATH, hideWhitespace: true, booted: true, view: "unified" }),
+    );
+
+    it("a FAILED /lines request lists the thread with the failure said out loud, and the Retry actually retries", async () => {
+      const requested: string[] = [];
+      const fail = { lines: true };
+      stubFetch(requested, fail);
+      renderScope("head", HEAD_DIFF, [makeThread({ id: "T", line: 20, side: "RIGHT" })]);
+      // The region 400s (a restarted server, a blip, or a range wider than the
+      // route's cap). Nothing ever resolves that query again — `retry: false`,
+      // `staleTime: Infinity` — so the thread must NOT be left mid-air.
+      const reason = await screen.findByText(/the request for the context rows around it failed/);
+      expect(reason.className).toBe("unplaced-reason");
+      expect(requested).toEqual(["lines head-sha 17-23"]);
+      expect(screen.getByText(/1 comment thread on lines not in this view/)).toBeTruthy();
+      expect(document.querySelector(".unplaced-threads-pending")).toBeNull();
+      expect(screen.queryByText(/still locating/)).toBeNull();
+      // The sentence promises a retry; the button has to deliver one.
+      fail.lines = false;
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: /Retry the failed lookups/ }));
+      });
+      await waitFor(() => expect(threadUnder("RIGHT:20")).toContain("a comment"));
+      expect(rowText("RIGHT:20")).toContain("L20");
+      expect(document.querySelector(".unplaced-threads")).toBeNull();
+      expect(requested).toEqual(["lines head-sha 17-23", "lines head-sha 17-23"]);
+    });
+
+    it("a LINE thread on a BINARY file is listed as such — no rows are fetched for a blob of bytes", async () => {
+      const requested: string[] = [];
+      stubFetch(requested);
+      resetUi({ scope: "head", path: BIN, hideWhitespace: true, booted: true, view: "unified" });
+      renderScope(
+        "head",
+        BINARY_DIFF,
+        [makeThread({ id: "T", path: BIN, line: 20, side: "RIGHT" })],
+        {
+          path: BIN,
+          session: binarySession,
+        },
+      );
+      // `hunks` is [] for a binary file, so the thread is "placed but has no
+      // row" — but the binary branch renders no table at all, so it can only
+      // be reported here.
+      const reason = await screen.findByText(/This file is binary in the PR's current diff/);
+      expect(reason.className).toBe("unplaced-reason");
+      expect(screen.getByText(/1 comment thread on lines not in this view/)).toBeTruthy();
+      expect(requested).toEqual([]);
+      expect(screen.queryByText(/still locating/)).toBeNull();
+    });
+  });
+});
+
+/**
+ * Each reason's sentence claims only what that reason establishes — the block
+ * is the only place a reader learns WHY a comment isn't on a row, so an
+ * overclaiming sentence is a wrong answer.
+ */
+describe("the unplaced block's sentences", () => {
+  const thread = makeThread({ originalCommit: "c0ffee1234567890" });
+  const say = (reason: Parameters<typeof unplacedReasonText>[0]): string =>
+    unplacedReasonText(reason, thread, "head", session);
+
+  it("a failed context-row fetch is not 'past the end of the file'", () => {
+    expect(say("lines-failed")).toMatch(/context rows around it failed/);
+    expect(say("lines-failed")).not.toMatch(/whitespace|past the end|ends before/);
+    // …and the blob-really-has-no-such-line case says THAT, and nothing about
+    // the whitespace setting or a failed request.
+    expect(say("no-blob")).toMatch(/ends before that line, or that version couldn't be read/);
+    expect(say("no-blob")).not.toMatch(/whitespace|failed/);
+  });
+
+  it("a binary file and a deleted file each say so, rather than 'hidden by the whitespace setting'", () => {
+    expect(say("binary-file")).toMatch(/binary in the PR's current diff/);
+    expect(say("deleted-file")).toMatch(/deletes this file/);
+    for (const reason of ["binary-file", "deleted-file"] as const) {
+      expect(say(reason)).not.toMatch(/whitespace|past the end/);
+    }
+  });
+
+  it("only a genuinely outdated thread is called outdated", () => {
+    expect(say("left-outdated")).toMatch(/^Outdated/);
+    expect(say("left-no-line")).not.toMatch(/[Oo]utdated/);
+    expect(say("left-no-line")).toMatch(/without a line number/);
+  });
+
+  it("every reason has its own sentence — no two share one", () => {
+    const reasons = [
+      "not-in-blob",
+      "outdated-elsewhere",
+      "original-gone",
+      "left-outdated",
+      "left-no-line",
+      "map-failed",
+      "lines-failed",
+      "expand-too-far",
+      "no-blob",
+      "binary-file",
+      "deleted-file",
+      "no-row",
+    ] as const;
+    const sentences = reasons.map(say);
+    expect(new Set(sentences).size).toBe(reasons.length);
+    for (const sentence of sentences) expect(sentence.length).toBeGreaterThan(20);
   });
 });

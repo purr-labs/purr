@@ -24,12 +24,14 @@ import type {
   UserProfilePayload,
 } from "@purr/api-types";
 
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 
 import { api } from "./api.ts";
 import { deriveCourt, type CourtVerdict } from "./lib/court.ts";
+import { buildParticipantKinds, resolveMentionUrl } from "./lib/mentionLinks.ts";
 import { prRefKey } from "./lib/prRef.ts";
 import type { BlobRef, LineMapLookup } from "./lib/threadPlacement.ts";
+import { queryClient } from "./queryClient.ts";
 import { effectiveContext, useUi } from "./store.ts";
 
 /** The path prefix every PR-scoped API route lives under. */
@@ -82,6 +84,23 @@ export const useReview = (): UseQueryResult<ReviewPayload> => {
     enabled: pr !== null,
     queryFn: () => fetchReview(pr!),
   });
+};
+
+/**
+ * A `markdown()`-ready `resolveUrl`, aware of THIS PR's own confirmed actor
+ * data (`useReview()` — no extra request, that data is already fetched for
+ * any PR view). Every comment/PR-body render call site should pass this
+ * rather than relying on `markdown()`'s own well-known-bots-only default —
+ * see `lib/mentionLinks.ts`'s module doc for why the difference matters (a
+ * real human/org account whose login collides with a well-known bot's).
+ */
+export const useMentionUrlResolver = (): ((login: string) => string) => {
+  const review = useReview().data;
+  const participantKinds = useMemo(() => buildParticipantKinds(review), [review]);
+  return useCallback(
+    (login: string) => resolveMentionUrl(login, participantKinds),
+    [participantKinds],
+  );
 };
 
 /** Every purr-local label in the PR, resolved fresh against head/known commits. */
@@ -175,6 +194,19 @@ export const useActivity = (
  * (the pre-card code's own choice) is why an inactive tab's dot ignored
  * `review-requested` before this layer.
  */
+/** A stable-ARITY signature of a `useQueries` result array's `data`, safe to
+ * drop into a `useMemo` dependency array in place of a variable-length
+ * spread (`...results.map(...)`) — spreading changes the dependency ARRAY's
+ * own length whenever the underlying list's length changes (a tab opened
+ * or closed), which is exactly the "The final argument passed to useMemo
+ * changed size between renders" React dev-mode error `useStripViewerLogin`
+ * and `useOpenTabCourtVerdicts` were both tripping on every open/close.
+ * Joining each entry's `dataUpdatedAt` (react-query bumps it on every
+ * `data` change, including a direct `setQueryData`) into ONE string is
+ * always exactly one dependency-array slot, however many entries there are. */
+const dataSignature = (results: readonly { dataUpdatedAt: number }[]): string =>
+  results.map((result) => result.dataUpdatedAt).join(",");
+
 export const useStripViewerLogin = (
   tabs: readonly PrRefPayload[],
   activeKey: string | null,
@@ -199,7 +231,7 @@ export const useStripViewerLogin = (
     // `results` is a fresh array every render; its own data is what matters,
     // same convention as `useLineMaps`/`useOpenTabCourtVerdicts` above.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
-  }, [tabs, activeKey, ...results.map((result) => result.data)]);
+  }, [tabs, activeKey, dataSignature(results)]);
 };
 
 /**
@@ -399,12 +431,7 @@ export const useOpenTabCourtVerdicts = (
     // `sessions`/`reviews` are fresh arrays every render; their own data is
     // what matters, same convention as `useLineMaps` above.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    refs,
-    viewerLogin,
-    ...sessions.map((result) => result.data),
-    ...reviews.map((result) => result.data),
-  ]);
+  }, [refs, viewerLogin, dataSignature(sessions), dataSignature(reviews)]);
 };
 
 /** One line map, fetched directly — the composer's head-anchor translation uses this through `queryClient.fetchQuery`. */
@@ -439,16 +466,30 @@ export interface BlobLinesRequest {
 }
 
 /**
+ * One blob-line range's fate. `"failed"` is deliberately NOT folded into
+ * `"loading"`: with `retry: false` and `staleTime: Infinity` an errored range
+ * never resolves on its own, so a caller that could not tell the two apart
+ * would leave its thread "still locating…" forever (see `useThreadPlacements`'
+ * `expansionFate`, which turns this into the `lines-failed` reason).
+ */
+export type BlobLinesState =
+  | { status: "loading" }
+  | { status: "failed" }
+  | { status: "loaded"; payload: BlobLinesPayload };
+
+const LINES_LOADING: BlobLinesState = { status: "loading" };
+
+/**
  * The blob-line ranges a diff pane needs to expand context around its
  * threads (lib/threadPlacement.ts `contextRegions`): one query per range,
- * returned as a lookup — undefined while a range is loading or after its
- * request failed (the thread then stays "still locating" rather than being
- * drawn on rows purr does not have). Blobs are immutable, so a loaded range
- * never goes stale.
+ * returned as a lookup of each range's `BlobLinesState`. Blobs are immutable,
+ * so a loaded range never goes stale — and an errored one only retries when
+ * something explicitly resets these keys (the unplaced block's Retry button,
+ * or a PR refresh).
  */
 export const useBlobLines = (
   requests: readonly BlobLinesRequest[],
-): ((request: BlobLinesRequest) => BlobLinesPayload | undefined) => {
+): ((request: BlobLinesRequest) => BlobLinesState) => {
   const pr = useUi((state) => state.pr);
   const results = useQueries({
     queries: requests.map(({ rev, path, from, to }) => ({
@@ -463,15 +504,35 @@ export const useBlobLines = (
     })),
   });
   return useMemo(() => {
-    const loaded = new Map<string, BlobLinesPayload>();
+    const states = new Map<string, BlobLinesState>();
     requests.forEach(({ rev, path, from, to }, index) => {
-      const data = results[index]?.data;
-      if (data) loaded.set(`${rev}\0${path}\0${from}\0${to}`, data);
+      const result = results[index];
+      const state: BlobLinesState | null = result?.data
+        ? { status: "loaded", payload: result.data }
+        : result?.isError
+          ? { status: "failed" }
+          : null;
+      if (state) states.set(`${rev}\0${path}\0${from}\0${to}`, state);
     });
-    return ({ rev, path, from, to }) => loaded.get(`${rev}\0${path}\0${from}\0${to}`);
-    // `results` is a fresh array every render; its data references are what matter.
+    return ({ rev, path, from, to }) =>
+      states.get(`${rev}\0${path}\0${from}\0${to}`) ?? LINES_LOADING;
+    // `results` is a fresh array every render; its data/error states are what matter.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
-  }, [requests, ...results.map((result) => result.data)]);
+  }, [requests, ...results.map((result) => result.data ?? result.isError)]);
+};
+
+/**
+ * Retries the two placement fetches a diff pane cannot recover from on its
+ * own: line maps and context-row ranges are cached with `staleTime: Infinity`
+ * and `retry: false` (blobs are immutable — one success is forever), so a
+ * network blip or a restarted server otherwise strands every thread that
+ * needed one until the whole PR is refreshed. `resetQueries` clears the error
+ * state and refetches the active ones, which is what the unplaced block's
+ * "Retry" offers.
+ */
+export const retryThreadPlacementFetches = (): void => {
+  void queryClient.resetQueries({ queryKey: ["linemap"] });
+  void queryClient.resetQueries({ queryKey: ["lines"] });
 };
 
 export const blameKey = (ref: PrRefPayload, path: string, rev: string, from: number, to: number) =>

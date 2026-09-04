@@ -2,10 +2,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen } from "@testing-library/react";
 
 import { selectFile } from "../actions.ts";
-import { fixtureRef, makeFile, makeSession, renderWithData, resetUi } from "../test/fixtures.tsx";
+import {
+  emptyChurn,
+  fixtureRef,
+  makeFile,
+  makeSession,
+  renderWithData,
+  resetUi,
+} from "../test/fixtures.tsx";
 import { sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { readGlobal } from "../lib/uiState.ts";
+import type { SessionWithRanges } from "../lib/scope.ts";
 import { useUi } from "../store.ts";
 import { FilePane } from "./FilePane.tsx";
 
@@ -510,6 +518,21 @@ describe("FilePane range-scope loading", () => {
   it("still shows the plain empty message for a genuinely empty (loaded) scope", () => {
     resetUi({ scope: "head", filter: "no-such-file-anywhere" });
     renderWithData(<FilePane />);
+    expect(screen.getByText("no files match")).toBeTruthy();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("shows the plain empty message, not the spinner, once a fetched range RESOLVES to zero files", () => {
+    resetUi({ scope: RANGE });
+    // `rangeViewOf` returns a defined (if empty) view here — the range has
+    // genuinely loaded and genuinely has no files, unlike the "not fetched
+    // yet" case above where `session.ranges[RANGE]` is absent entirely.
+    // `=== undefined` (not a falsy/empty check) is what tells the two apart.
+    const session: SessionWithRanges = {
+      ...makeSession(),
+      ranges: { [RANGE]: { from: "aaaa11", to: "cccc33", files: [], churn: emptyChurn } },
+    };
+    renderWithData(<FilePane />, { session });
     expect(screen.getByText("no files match")).toBeTruthy();
     expect(screen.queryByRole("status")).toBeNull();
   });

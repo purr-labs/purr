@@ -60,10 +60,14 @@ describe("PersonPicker", () => {
       />,
     );
     const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
-    expect(container.querySelector(".person-picker-list")).toBeNull();
+    // Portaled to `document.body` (see PersonPicker.tsx's module doc) — the
+    // whole point of the fix is that it's NOT a descendant of `container`
+    // any more (that's what let an ancestor `overflow: auto` popover clip
+    // it), so these assertions read from `document.body` instead.
+    expect(document.body.querySelector(".person-picker-list")).toBeNull();
     fireEvent.focus(input);
-    expect(container.querySelector(".person-picker-list")).toBeTruthy();
-    expect(container.querySelector(".person-picker-login")!.textContent).toBe("@dana");
+    expect(document.body.querySelector(".person-picker-list")).toBeTruthy();
+    expect(document.body.querySelector(".person-picker-login")!.textContent).toBe("@dana");
   });
 
   it("Enter picks the top candidate", () => {
@@ -101,7 +105,8 @@ describe("PersonPicker", () => {
     );
     const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
     fireEvent.focus(input);
-    expect(container.querySelector(".person-picker-list")).toBeTruthy();
+    // Portaled to `document.body` — see "shows candidates on focus" above.
+    expect(document.body.querySelector(".person-picker-list")).toBeTruthy();
 
     escape();
 
@@ -112,7 +117,7 @@ describe("PersonPicker", () => {
     // thing that could react to the very first Escape was whatever was
     // ALREADY on the stack — the popover — closing it in one press instead
     // of peeling the list off first.
-    expect(container.querySelector(".person-picker-list")).toBeNull();
+    expect(document.body.querySelector(".person-picker-list")).toBeNull();
     expect(closePopover).not.toHaveBeenCalled();
 
     // The picker unregistered itself when its list closed — a second

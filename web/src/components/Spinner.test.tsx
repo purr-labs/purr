@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import type { ReactNode } from "react";
 import { describe, expect, it } from "vitest";
 import { render, screen } from "@testing-library/react";
 
-import { ButtonProgress, LoadingLine, SkeletonRows, Spinner } from "./Spinner.tsx";
+import { BusyAnnouncer, ButtonProgress, LoadingLine, SkeletonRows, Spinner } from "./Spinner.tsx";
 
 // Read the raw stylesheet the same way styles.test.ts does — vitest does not
 // process CSS, so the reduced-motion branch (a `@media` override, not a JS
@@ -108,6 +109,77 @@ describe("ButtonProgress", () => {
     // `display: none`) so the grid's own column stays sized to the wider
     // of the two labels even while only one paints.
     expect(css).toMatch(/\.btn-progress-slot\[aria-hidden="true"\]\s*{[^}]*visibility:\s*hidden/);
+  });
+});
+
+/** A busy `ButtonProgress` alongside the shared `BusyAnnouncer` — the pair
+ * every announcer test below re-renders with a different `busy`. */
+const BusyHarness = ({ busy }: { busy: boolean }): ReactNode => (
+  <>
+    <BusyAnnouncer />
+    <button>
+      <ButtonProgress busy={busy} idleLabel="Edit" busyLabel="Saving…" />
+    </button>
+  </>
+);
+
+/** Same pairing, but the button itself can unmount — for the "clears on
+ * unmount mid-mutation" case, where toggling `busy` alone can't reproduce
+ * the thing being tested (the button going away entirely). */
+const UnmountableBusyHarness = ({ mounted }: { mounted: boolean }): ReactNode => (
+  <>
+    <BusyAnnouncer />
+    {mounted && (
+      <button>
+        <ButtonProgress busy idleLabel="Reply" busyLabel="Replying…" />
+      </button>
+    )}
+  </>
+);
+
+describe("BusyAnnouncer — the shared live region ButtonProgress writes into", () => {
+  it("is visually hidden but a live region — present for assistive tech, invisible on screen", () => {
+    const { container } = render(<BusyAnnouncer />);
+    const region = screen.getByRole("status");
+    expect(region.getAttribute("aria-live")).toBe("polite");
+    expect(region.className).toContain("visually-hidden");
+    expect(container.querySelector(".visually-hidden")).toBeTruthy();
+  });
+
+  it("carries the busy label while a ButtonProgress is busy, and empties once it isn't", () => {
+    const { rerender } = render(<BusyHarness busy={false} />);
+    expect(screen.getByRole("status").textContent).toBe("");
+
+    rerender(<BusyHarness busy={true} />);
+    expect(screen.getByRole("status").textContent).toBe("Saving…");
+
+    rerender(<BusyHarness busy={false} />);
+    expect(screen.getByRole("status").textContent).toBe("");
+  });
+
+  it("clears its announcement if the busy button unmounts mid-mutation", () => {
+    const { rerender } = render(<UnmountableBusyHarness mounted={true} />);
+    expect(screen.getByRole("status").textContent).toBe("Replying…");
+
+    rerender(<UnmountableBusyHarness mounted={false} />);
+    expect(screen.getByRole("status").textContent).toBe("");
+  });
+
+  it("joins two simultaneously busy buttons rather than dropping either", () => {
+    render(
+      <>
+        <BusyAnnouncer />
+        <button>
+          <ButtonProgress busy idleLabel="Reply" busyLabel="Replying…" />
+        </button>
+        <button>
+          <ButtonProgress busy idleLabel="×" busyLabel="removing…" />
+        </button>
+      </>,
+    );
+    const text = screen.getByRole("status").textContent;
+    expect(text).toContain("Replying…");
+    expect(text).toContain("removing…");
   });
 });
 

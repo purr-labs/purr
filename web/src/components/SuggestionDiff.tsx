@@ -36,6 +36,7 @@ import { createContext, useContext, useMemo, type ReactNode } from "react";
 
 import { markdown } from "../markdown.ts";
 import { parseComment } from "../lib/suggestions.ts";
+import { useMentionUrlResolver } from "../queries.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
@@ -66,7 +67,11 @@ export const useSuggestionAnchor = (): SuggestionAnchor | null =>
  * `RenderedMarkdown` (a fresh `{ __html }` object every render makes React
  * tear down and rebuild every child node, breaking mention hovercards). */
 const ProseSegment = ({ text }: { text: string }): ReactNode => {
-  const html = useMemo(() => ({ __html: markdown(text) }), [text]);
+  const resolveMentionUrl = useMentionUrlResolver();
+  const html = useMemo(
+    () => ({ __html: markdown(text, resolveMentionUrl) }),
+    [text, resolveMentionUrl],
+  );
   return <div className="comment-prose" dangerouslySetInnerHTML={html} />;
 };
 

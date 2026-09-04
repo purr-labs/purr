@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 
 import { SuggestionBody, SuggestionDiff } from "./SuggestionDiff.tsx";
+import { renderWithData } from "../test/fixtures.tsx";
 
 afterEach(cleanup);
 
@@ -80,7 +81,7 @@ describe("SuggestionDiff", () => {
 
 describe("SuggestionBody", () => {
   it("interleaves prose and the mini diff, in source order", () => {
-    render(
+    renderWithData(
       <SuggestionBody
         text={"nit: rename it\n\n```suggestion\nconst better = 1;\n```\n\nthanks!"}
         removed={["const worse = 1;"]}
@@ -97,7 +98,7 @@ describe("SuggestionBody", () => {
   });
 
   it("renders a CRLF body (github.com's own) the same as an LF one", () => {
-    render(
+    renderWithData(
       <SuggestionBody
         text={"nit: rename it\r\n\r\n```suggestion\r\nconst better = 1;\r\n```"}
         removed={["const worse = 1;"]}
@@ -111,7 +112,7 @@ describe("SuggestionBody", () => {
   });
 
   it("renders each of several suggestion blocks against the same anchored range", () => {
-    render(
+    renderWithData(
       <SuggestionBody
         text={"```suggestion\none\n```\nor:\n```suggestion\ntwo\n```"}
         removed={["current"]}
@@ -123,7 +124,7 @@ describe("SuggestionBody", () => {
   });
 
   it("still renders prose markdown through the app's pipeline", () => {
-    render(<SuggestionBody text={"see **this**\n```suggestion\nx\n```"} removed={["y"]} />);
+    renderWithData(<SuggestionBody text={"see **this**\n```suggestion\nx\n```"} removed={["y"]} />);
     expect(document.querySelector(".comment-prose strong")?.textContent).toBe("this");
   });
 
@@ -131,7 +132,7 @@ describe("SuggestionBody", () => {
     // The attachments layer taught `markdown()` the `![alt](url)` rule; prose
     // segments run through that same pipeline, while a suggestion's lines are
     // text in a `<td>` — an image marker inside the fence stays literal.
-    render(
+    renderWithData(
       <SuggestionBody
         text={"![shot](https://example.com/a.png)\n\n```suggestion\n![not an image](x.png)\n```"}
         removed={["y"]}
@@ -144,7 +145,7 @@ describe("SuggestionBody", () => {
   });
 
   it("leaves a plain code fence in the prose as a code block", () => {
-    render(
+    renderWithData(
       <SuggestionBody text={"```ts\nconst x = 1;\n```\n```suggestion\nz\n```"} removed={["y"]} />,
     );
     expect(document.querySelector(".comment-prose pre code")?.textContent).toContain(

@@ -99,6 +99,30 @@ describe("useMentionAutocomplete", () => {
     expect(aliceOption.querySelector(".mention-badge")).toBeNull();
   });
 
+  it('shows a "bot?" hint with a title for an unconfirmed well-known bot, plain "bot" for a confirmed participant', () => {
+    resetUi();
+    renderWithData(<Harness onEnter={vi.fn()} />, {
+      mentionable: {
+        users: [
+          { login: "codecov", name: "Codecov", kind: "bot", unconfirmed: true },
+          { login: "copilot-pull-request-reviewer", kind: "bot" },
+        ],
+      },
+    });
+    typeAt(getTextarea(), "hi @", 4);
+    const options = screen.getAllByRole("option");
+    const codecovBadge = options
+      .find((option) => loginOf(option) === "codecov")!
+      .querySelector(".mention-badge")!;
+    const copilotBadge = options
+      .find((option) => loginOf(option) === "copilot-pull-request-reviewer")!
+      .querySelector(".mention-badge")!;
+    expect(codecovBadge.textContent).toBe("bot?");
+    expect(codecovBadge.getAttribute("title")).toMatch(/may not be installed/i);
+    expect(copilotBadge.textContent).toBe("bot");
+    expect(copilotBadge.hasAttribute("title")).toBe(false);
+  });
+
   it("completes a bot candidate on Enter exactly like a human one", () => {
     resetUi();
     renderWithData(<Harness onEnter={vi.fn()} />, {

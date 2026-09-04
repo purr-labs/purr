@@ -2,6 +2,7 @@ import {
   createContext,
   Fragment,
   memo,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -90,6 +91,7 @@ import {
   diffSides,
   lineMapRequests,
   contextRegions,
+  MAX_CONTEXT_LINES,
   NO_PLACEMENTS,
   pathAtScope,
   placeThreads,
@@ -104,10 +106,12 @@ import {
 import { scopeChipLabel } from "../lib/scope.ts";
 import { exactTime, relativeTimeLong } from "../lib/time.ts";
 import {
+  retryThreadPlacementFetches,
   useBlobLines,
   useDiff,
   useLabels,
   useLineMaps,
+  useMentionUrlResolver,
   useReview,
   useSession,
   type BlobLinesRequest,
@@ -165,7 +169,11 @@ const RenderedMarkdown = ({
   text: string;
   containerRef: MentionHovercards["containerRef"];
 } & Omit<ComponentPropsWithoutRef<"div">, "ref" | "dangerouslySetInnerHTML">): ReactNode => {
-  const html = useMemo(() => ({ __html: markdown(text) }), [text]);
+  const resolveMentionUrl = useMentionUrlResolver();
+  const html = useMemo(
+    () => ({ __html: markdown(text, resolveMentionUrl) }),
+    [text, resolveMentionUrl],
+  );
   return <div ref={containerRef} dangerouslySetInnerHTML={html} {...rest} />;
 };
 
@@ -1302,7 +1310,7 @@ export const FileThreadsBlock = ({ path }: { path: string }): ReactNode => {
  * (`scope: "head"`), so the two can never disagree about a thread's row.
  */
 export type PlacementFile = Pick<DiffFile, "path" | "oldPath" | "displayPath"> &
-  Partial<Pick<DiffFile, "hunks">>;
+  Partial<Pick<DiffFile, "hunks" | "binary">>;
 
 const NO_REGIONS: BlobLinesRequest[] = [];
 
@@ -1354,41 +1362,67 @@ export const useThreadPlacements = <F extends PlacementFile>(
   );
   // The scope's RIGHT blob is where context rows come from (an unchanged line
   // reads the same on both sides). No right side (a deleted file) means
-  // every row is already a deletion row — nothing to expand.
+  // every row is already a deletion row — nothing to expand. A BINARY file
+  // has no line rows at all and its blob is not text: fetching a slice of it
+  // would splice bytes in as rows (and, since the binary branch renders
+  // static children, place the thread on a row nothing draws) — its threads
+  // belong in the unplaced block, said plainly.
   const rightBlob = sides?.right ?? null;
+  const binary = file.binary ?? false;
+  const expandable = expand && !binary && hunks !== undefined && rightBlob !== null;
   const lineRequests = useMemo((): BlobLinesRequest[] => {
-    if (!expand || !hunks || !rightBlob || first.hidden.length === 0) return NO_REGIONS;
+    if (!expandable || !hunks || !rightBlob || first.hidden.length === 0) return NO_REGIONS;
     return contextRegions(hunks, first.hidden).map((region) => ({
       rev: rightBlob.rev,
       path: rightBlob.path,
       from: region.from,
       to: region.to,
     }));
-  }, [expand, hunks, rightBlob, first.hidden]);
+  }, [expandable, hunks, rightBlob, first.hidden]);
   const linesFor = useBlobLines(lineRequests);
   const shown = useMemo((): F => {
     if (lineRequests.length === 0 || !hunks) return file;
     const filled = lineRequests.flatMap((request) => {
-      const data = linesFor(request);
-      return data ? [{ from: data.from, lines: data.lines }] : [];
+      const state = linesFor(request);
+      return state.status === "loaded"
+        ? [{ from: state.payload.from, lines: state.payload.lines }]
+        : [];
     });
     return filled.length === 0 ? file : spliceContext({ ...file, hunks }, filled);
   }, [file, hunks, lineRequests, linesFor]);
   const shownPresent = useMemo(() => presentRows(shown.hunks ?? []), [shown]);
+  // Why a thread the rule DID place still has no row after expansion — the
+  // fate of the region that would have shown it, so the unplaced block's
+  // sentence claims only what is actually known. A region still in flight is
+  // "pending" (the thread reads as still locating); one whose request FAILED
+  // must not be, or the thread waits forever (`retry: false`,
+  // `staleTime: Infinity` — nothing ever resolves it).
+  const expansionFate = useCallback(
+    (placement: Placement): UnplacedReason | "pending" => {
+      if (binary) return "binary-file";
+      if (!expand || !hunks) return "no-row";
+      if (!rightBlob) return "deleted-file";
+      // This thread's OWN region, to find which (merged) request covers it.
+      const region = contextRegions(hunks, [placement])[0];
+      const request = region
+        ? lineRequests.find((entry) => entry.from <= region.from && region.to <= entry.to)
+        : undefined;
+      // No region, or none requested: wider than the route serves at once.
+      if (!request) return "expand-too-far";
+      const state = linesFor(request);
+      if (state.status === "loading") return "pending";
+      // Loaded, and the row still isn't there: the blob has no such line.
+      return state.status === "failed" ? "lines-failed" : "no-blob";
+    },
+    [binary, expand, hunks, rightBlob, lineRequests, linesFor],
+  );
   const placements = useMemo(() => {
     if (!session || !sides || first.hidden.length === 0) return first;
-    // Second pass against the expanded rows. A thread still without a row is
-    // "still locating" while its region loads, and `no-row` once it has (or
-    // when there was nothing to expand from).
+    // Second pass against the expanded rows, then each still-hidden thread's
+    // verdict from `expansionFate`.
     const second = placeThreads(threads, session, sides, lookup, shownPresent);
-    const loading = lineRequests.some((request) => linesFor(request) === undefined);
-    if (!loading) return settleHidden(second);
-    return {
-      ...second,
-      pending: [...second.pending, ...second.hidden.map((placement) => placement.thread.id)],
-      hidden: [],
-    };
-  }, [first, threads, session, sides, lookup, shownPresent, lineRequests, linesFor]);
+    return settleHidden(second, expansionFate);
+  }, [first, threads, session, sides, lookup, shownPresent, expansionFate]);
   return { placements, file: shown };
 };
 
@@ -1431,9 +1465,12 @@ const scopeNoun = (scope: string, session: SessionPayload | undefined): string =
 /**
  * Exactly why a thread has no row here — one sentence per `UnplacedReason`,
  * naming the commit or scope involved so the reader can tell "this code isn't
- * in commit X" from "the commit this was written against is gone".
+ * in commit X" from "the commit this was written against is gone". Each
+ * sentence states only what that reason actually establishes: a failed fetch
+ * is not "past the end of the file", a current comment is not "outdated",
+ * and a binary or deleted file is neither.
  */
-const unplacedReasonText = (
+export const unplacedReasonText = (
   reason: UnplacedReason,
   thread: ReviewThreadPayload,
   scope: string,
@@ -1447,11 +1484,25 @@ const unplacedReasonText = (
     "original-gone": `Outdated — the commit this was written against (${original}) was force-pushed away; only GitHub's snippet remains (see the inbox).`,
     "left-outdated":
       "Outdated — a comment on the old side of a diff whose base has since changed; its pre-image isn't part of this PR.",
-    "map-failed": "Couldn't be located — the line-map request failed; refresh to retry.",
-    "no-row": `Its line is in ${where}, but the rendered diff has no row for it (hidden by the whitespace setting, or past the end of the file).`,
+    "left-no-line":
+      "No line to place it on — GitHub reports this old-side (LEFT) comment without a line number, so there is no row it belongs to; the inbox shows its snippet.",
+    "map-failed":
+      "Couldn't be located — the line-map request failed; retry below, or refresh the PR.",
+    "lines-failed": `Couldn't be shown — the request for the context rows around it failed, so ${where} has no row to hang it under yet; retry below, or refresh the PR.`,
+    "expand-too-far": `Its line is in ${where}, but showing it would mean expanding more than ${MAX_CONTEXT_LINES} lines of context at once — set Context to "full file" to render every line instead.`,
+    "no-blob": `Couldn't be shown — the context rows around it came back empty: ${where}'s version of this file ends before that line, or that version couldn't be read.`,
+    "binary-file": `This file is binary in ${where}, so its diff has no lines to hang a comment on.`,
+    "deleted-file": `${where[0]!.toUpperCase()}${where.slice(1)} deletes this file, so the rendered diff has no row for its line and there is no later version to expand context from.`,
+    "no-row": `Its line is in ${where}, but this file's diff shows no rows here at all (no textual change, or the whitespace setting hid them), so there is nothing to expand around it.`,
   };
   return texts[reason];
 };
+
+/** The reasons a fetch could fix — the block offers a Retry for these. */
+const RETRYABLE: ReadonlySet<UnplacedReason> = new Set<UnplacedReason>([
+  "map-failed",
+  "lines-failed",
+]);
 
 /**
  * The file's LINE threads that have no row in this diff: outdated, moved by
@@ -1472,6 +1523,13 @@ const UnplacedThreadsBlock = ({
   const session = useSession().data;
   const count = placements.unplaced.length;
   const pending = placements.pending.length;
+  // A failed line map or context-row fetch never retries on its own (both are
+  // `staleTime: Infinity`, `retry: false`), so the block that reports it owns
+  // the way out.
+  const retryable = placements.unplaced.some((thread) => {
+    const reason = placements.reasons.get(thread.id);
+    return reason !== undefined && RETRYABLE.has(reason);
+  });
   if (count === 0 && pending === 0) return null;
 
   return (
@@ -1494,6 +1552,11 @@ const UnplacedThreadsBlock = ({
         to show them under — each says why. Line numbers are GitHub's (head, or the original commit
         for outdated threads); nothing is placed on a guessed row.
       </p>
+      {retryable && (
+        <button type="button" className="btn unplaced-retry" onClick={retryThreadPlacementFetches}>
+          Retry the failed lookups
+        </button>
+      )}
       {placements.unplaced.map((thread) => (
         <div key={thread.id} className="unplaced-thread">
           <div className="unplaced-reason">
@@ -1909,9 +1972,11 @@ const HunkHead = ({
   <tr className={`hunk-head${hunk.synthetic ? " synthetic" : ""}`}>
     <td colSpan={columns}>
       @@ -{hunk.oldStart} +{hunk.newStart} @@ {hunk.header}
-      {hunk.synthetic && (
+      {hunk.expanded && (
         // Rows git's diff did not include, shown because a comment sits on
-        // one of them (see lib/threadPlacement.ts `spliceContext`).
+        // one of them (see lib/threadPlacement.ts `spliceContext`) — including
+        // when they were merged INTO this real hunk, which drops `synthetic`
+        // but keeps `expanded`.
         <span className="hunk-head-note">context expanded around a comment</span>
       )}
     </td>

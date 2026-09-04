@@ -27,9 +27,67 @@
 // uses for the folder-view skeleton) rather than turning motion off outright,
 // so the cue still reads as "working" for anyone who has asked to avoid
 // spinning/parallax motion specifically.
-import type { ReactNode } from "react";
+//
+// `ButtonProgress`'s idle→busy swap is `aria-hidden`-toggled, not a mount/
+// unmount — which keeps the button's own accessible NAME correct, but names
+// are only read on request (focus, or a screen reader's own re-scan); they
+// are not proactively ANNOUNCED the way a live region is, and focus stays on
+// the button through the whole mutation. `busyAnnouncer` below is a tiny
+// external store (deliberately outside the big `UiState` store — this has no
+// UI state of its own to persist/restore, it is a pure derivation of props
+// already passed to `ButtonProgress`) that every `ButtonProgress` instance
+// writes its busy label into; `BusyAnnouncer`, mounted ONCE near the app
+// root, is the one shared `role="status"` region that actually announces it.
+import { useEffect, useId, useSyncExternalStore, type ReactNode } from "react";
 
 export type SpinnerSize = "sm" | "md" | "lg";
+
+type Listener = () => void;
+
+const busyAnnouncer = (() => {
+  const listeners = new Set<Listener>();
+  const active = new Map<string, string>();
+  let snapshot = "";
+
+  const notify = (): void => {
+    // Joined, not just "the last one": two single-flight mutations CAN be
+    // in flight at once (e.g. posting a comment while removing a reviewer)
+    // and both deserve an announcement, not a race over which one wins.
+    snapshot = [...active.values()].join(", ");
+    for (const listener of listeners) listener();
+  };
+
+  return {
+    subscribe: (listener: Listener): (() => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    getSnapshot: (): string => snapshot,
+    set: (id: string, label: string): void => {
+      active.set(id, label);
+      notify();
+    },
+    clear: (id: string): void => {
+      if (active.delete(id)) notify();
+    },
+  };
+})();
+
+/**
+ * The one shared live region every `ButtonProgress`'s busy label is
+ * announced through — mount ONCE, near the app root (see `App.tsx`).
+ * Visually hidden: the button itself already shows the label; this exists
+ * purely so a screen reader announces the transition without needing focus
+ * to move or a manual re-scan.
+ */
+export const BusyAnnouncer = (): ReactNode => {
+  const text = useSyncExternalStore(busyAnnouncer.subscribe, busyAnnouncer.getSnapshot);
+  return (
+    <div className="visually-hidden" role="status" aria-live="polite">
+      {text}
+    </div>
+  );
+};
 
 /**
  * The bare spinner glyph. Always `aria-hidden`: a spinner alone says
@@ -99,17 +157,27 @@ export const ButtonProgress = ({
   idleLabel: ReactNode;
   busyLabel: string;
   size?: SpinnerSize;
-}): ReactNode => (
-  <span className="btn-progress">
-    <span className="btn-progress-slot" aria-hidden={busy}>
-      {idleLabel}
+}): ReactNode => {
+  const id = useId();
+  useEffect(() => {
+    if (busy) busyAnnouncer.set(id, busyLabel);
+    else busyAnnouncer.clear(id);
+    // Unmounting mid-mutation (e.g. the composer that owns this button
+    // closes) must not leave a stale announcement nobody will ever clear.
+    return () => busyAnnouncer.clear(id);
+  }, [busy, busyLabel, id]);
+  return (
+    <span className="btn-progress">
+      <span className="btn-progress-slot" aria-hidden={busy}>
+        {idleLabel}
+      </span>
+      <span className="btn-progress-slot btn-progress-busy" aria-hidden={!busy}>
+        <Spinner size={size} />
+        {busyLabel}
+      </span>
     </span>
-    <span className="btn-progress-slot btn-progress-busy" aria-hidden={!busy}>
-      <Spinner size={size} />
-      {busyLabel}
-    </span>
-  </span>
-);
+  );
+};
 
 /**
  * A handful of muted, pulsing placeholder rows standing in for a table's

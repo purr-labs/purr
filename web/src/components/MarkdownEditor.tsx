@@ -38,6 +38,7 @@ import {
 import { markdown } from "../markdown.ts";
 import { applyLink, prefixLines, wrapCode, wrapSelection } from "../lib/markdownEditing.ts";
 import { hasSuggestion, insertSuggestion } from "../lib/suggestions.ts";
+import { useMentionUrlResolver } from "../queries.ts";
 import { SuggestionBody } from "./SuggestionDiff.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -182,6 +183,7 @@ export const MarkdownEditor = ({
   suggestion,
   "aria-label": ariaLabel,
 }: MarkdownEditorProps): ReactNode => {
+  const resolveMentionUrl = useMentionUrlResolver();
   const [tab, setTab] = useState<Tab>("write");
   // A plain counter, not a value mirror: bumping it just forces a re-render,
   // so Preview always reads `nodeRef.current.value` FRESH at render time
@@ -315,7 +317,7 @@ export const MarkdownEditor = ({
                 className="md-editor-preview comment-body"
                 // See the module doc above: `markdown()` is the same pipeline
                 // every posted comment renders through — no new sink.
-                dangerouslySetInnerHTML={{ __html: markdown(liveText) }}
+                dangerouslySetInnerHTML={{ __html: markdown(liveText, resolveMentionUrl) }}
               />
             )
           ) : (

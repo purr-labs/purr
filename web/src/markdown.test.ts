@@ -9,6 +9,10 @@ const parse = (source: string): HTMLElement => {
   return host;
 };
 
+/** A `resolveUrl` standing in for a caller with confirmed participant data: everyone but `claude` gets the well-known-bots default. */
+const resolveUrlWithClaudeAsHuman = (login: string): string =>
+  login === "claude" ? "https://github.com/claude" : `https://github.com/apps/${login}`;
+
 describe("escapeHtml", () => {
   it("escapes markup characters, quotes included", () => {
     expect(escapeHtml('<a href="x">&</a>')).toBe("&lt;a href=&quot;x&quot;&gt;&amp;&lt;/a&gt;");
@@ -68,22 +72,24 @@ describe("markdown", () => {
     );
   });
 
-  it("links well-known bot logins the same as a human's — no [bot] suffix to special-case", () => {
-    // Verified live: GitHub's GraphQL `login` field on a `Bot` actor never
-    // carries the REST API's `[bot]` suffix (that's a REST-only artifact —
-    // `dependabot[bot]` in `gh api search/issues`, but plain `dependabot` from
-    // `gh api graphql`'s `author{login}`). purr's comment-body pipeline is
-    // GraphQL-only, so these plain logins are exactly what it ever sees.
+  it("links a well-known bot login to its real apps/<slug> profile, NOT github.com/<login>", () => {
+    // Verified live, 2026-09-02: `gh api users/<login>` for every one of
+    // these is either a 404 (`copilot`, `github-actions`) or a real but
+    // UNRELATED account (`claude` is a 2009 human user, not the review bot;
+    // `dependabot` is an organization) — `github.com/<login>`, the naive
+    // default every OTHER mention gets, would be wrong or dead for all four.
+    // `github.com/apps/<login>` is the bot's actual profile (200 for all six
+    // well-known logins — see `src/wellKnownBots.ts`).
     for (const login of ["copilot", "claude", "dependabot", "github-actions"]) {
       expect(markdown(`cc @${login}`)).toBe(
-        `cc <a href="https://github.com/${login}" class="mention-link" target="_blank" rel="noreferrer">@${login}</a>`,
+        `cc <a href="https://github.com/apps/${login}" class="mention-link" target="_blank" rel="noreferrer">@${login}</a>`,
       );
     }
   });
 
-  it("links a hyphenated bot login (Copilot's PR-review bot)", () => {
+  it("links a hyphenated bot login (Copilot's PR-review bot) to its apps/<slug> profile", () => {
     expect(markdown("cc @copilot-pull-request-reviewer")).toBe(
-      'cc <a href="https://github.com/copilot-pull-request-reviewer" class="mention-link" target="_blank" rel="noreferrer">@copilot-pull-request-reviewer</a>',
+      'cc <a href="https://github.com/apps/copilot-pull-request-reviewer" class="mention-link" target="_blank" rel="noreferrer">@copilot-pull-request-reviewer</a>',
     );
   });
 
@@ -91,10 +97,27 @@ describe("markdown", () => {
     // Defensive documentation, not a live code path today (see the test
     // above): the login charset is `[A-Za-z0-9-]+`, which stops at `[` — a
     // REST-sourced `dependabot[bot]` string would linkify only the
-    // `dependabot` part and leave `[bot]` as trailing plain text, rather than
-    // 404ing on a mangled href or throwing.
+    // `dependabot` part (still to its real apps/dependabot profile) and
+    // leave `[bot]` as trailing plain text, rather than 404ing on a mangled
+    // href or throwing.
     expect(markdown("cc @dependabot[bot]")).toBe(
-      'cc <a href="https://github.com/dependabot" class="mention-link" target="_blank" rel="noreferrer">@dependabot</a>[bot]',
+      'cc <a href="https://github.com/apps/dependabot" class="mention-link" target="_blank" rel="noreferrer">@dependabot</a>[bot]',
+    );
+  });
+
+  it("a login NOT in the well-known list still gets the plain github.com/<login> default", () => {
+    expect(markdown("cc @some-random-bot")).toBe(
+      'cc <a href="https://github.com/some-random-bot" class="mention-link" target="_blank" rel="noreferrer">@some-random-bot</a>',
+    );
+  });
+
+  it("an explicit resolveUrl overrides the well-known-bots default — this PR's own confirmed data wins", () => {
+    // The collision case (see lib/mentionLinks.ts): `claude` is a real,
+    // distinct human account TODAY in addition to being a well-known bot
+    // login — a caller with confirmed participant data must be able to
+    // link HER mentions to her own profile, not the bot's apps/claude page.
+    expect(markdown("cc @claude", resolveUrlWithClaudeAsHuman)).toBe(
+      'cc <a href="https://github.com/claude" class="mention-link" target="_blank" rel="noreferrer">@claude</a>',
     );
   });
 
@@ -414,6 +437,91 @@ describe("markdown", () => {
     it("renders a mix of markdown images and raw HTML images in one body", () => {
       const host = parse('![md](https://x.test/a.png) and <img src="https://x.test/b.png">');
       expect(host.querySelectorAll("img.comment-image")).toHaveLength(2);
+    });
+
+    // A duplicate `src` attribute: the FIRST one wins (matches real HTML
+    // parsing — a repeated attribute is a parse error and the first
+    // occurrence is kept), never a later one. Pinned explicitly because
+    // `sanitizeImgAttrs`/`getQuotedAttr` finding the first match is easy to
+    // regress into "last wins" (or into silently falling through to a
+    // later, different `src`) without a test forcing the two apart.
+    describe("duplicate src precedence", () => {
+      it("uses the first src, and refuses the tag when that first one is invalid — never falls through to a later valid src", () => {
+        const rendered = markdown('<img src="javascript:alert(1)" src="https://x.test/legit.png">');
+        expect(rendered).not.toContain("<img");
+        const host = document.createElement("div");
+        host.innerHTML = rendered;
+        expect(host.querySelector("img")).toBeNull();
+      });
+
+      it("uses the first src when both are valid", () => {
+        const img = parse(
+          '<img src="https://x.test/first.png" src="https://x.test/second.png">',
+        ).querySelector("img");
+        expect(img?.getAttribute("src")).toBe("https://x.test/first.png");
+      });
+    });
+
+    /**
+     * Adversarial-review findings on the restore order (`markdown.ts`'s
+     * `sanitizeImgAttrs`/final restore chain) and the quote-tracking scan
+     * (`scanImgTag`/`stashHtmlImgTags`). Each case asserts on the parsed
+     * DOM: no `<img>` built from corrupted attrs, and no content silently
+     * dropped.
+     */
+    describe("adversarial: restore order and quote-scan boundaries", () => {
+      it("refuses a tag whose alt smuggles a stashed code span, rather than expanding it into <code> markup inside the attribute", () => {
+        // Before the fix, restoring code/fence marks AFTER splicing tags
+        // back in let a backtick span typed inside `alt="…"` expand into
+        // live `<code>` markup nested inside the emitted attribute value —
+        // benign only because the `<code>`/`<pre>` templates happen to carry
+        // no attributes of their own today.
+        const host = parse('<img src="https://x.test/a.png" alt="`CODESPAN`">');
+        expect(host.querySelector("img")).toBeNull();
+        // The code span itself still renders — as ordinary, inert text —
+        // rather than the CODESPAN text vanishing from the page.
+        expect(host.querySelector("code")?.textContent).toBe("CODESPAN");
+      });
+
+      it("refuses a tag whose src smuggles a stashed code span, rather than splicing garbage into a live src", () => {
+        const host = parse('<img src="https://x.test/a`INNER`c.png" alt="q">');
+        expect(host.querySelector("img")).toBeNull();
+        expect(host.querySelector("code")?.textContent).toBe("INNER");
+      });
+
+      it('does not swallow a paragraph between an unterminated <img src="…" quote and a later, unrelated >', () => {
+        // A real `<img` tag never spans a paragraph break (GitHub's own
+        // HTML-block rule) — an unrelated `>` two paragraphs later must
+        // never be mistaken for this tag's close and devour everything
+        // between as "attrs".
+        const host = parse(
+          '<img src="https://x.test/a.png"\n\n' +
+            'This paragraph mentions "quoted words" and ends here.\n\n' +
+            "Rest > of body.",
+        );
+        // No corrupted image is built from the distant, unrelated `>`.
+        expect(host.querySelector("img")).toBeNull();
+        // Nothing in between was silently dropped.
+        expect(host.textContent).toContain("This paragraph mentions");
+        expect(host.textContent).toContain("quoted words");
+        expect(host.textContent).toContain("ends here");
+        expect(host.textContent).toContain("Rest");
+        expect(host.textContent).toContain("of body");
+      });
+
+      it("one tag with a stray, never-closing quote does not cost every image that follows it", () => {
+        // Previously, `scanImgTag` returning null (its quote-tracking ran
+        // off the end of the string) made `stashHtmlImgTags` abandon the
+        // ENTIRE remaining scan, so two perfectly well-formed images after
+        // one bad tag rendered as zero images.
+        const host = parse(
+          '<img alt="oops>\n<img src="https://x.test/1.png">\n<img src="https://x.test/2.png">',
+        );
+        const imgs = host.querySelectorAll("img.comment-image");
+        expect(imgs).toHaveLength(2);
+        expect(imgs[0]?.getAttribute("src")).toBe("https://x.test/1.png");
+        expect(imgs[1]?.getAttribute("src")).toBe("https://x.test/2.png");
+      });
     });
   });
 });

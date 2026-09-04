@@ -16,6 +16,8 @@
 
 import { useState, type ReactNode } from "react";
 
+import { isValidLogin } from "../lib/author.ts";
+
 /**
  * `alt=""`: every call site already has the login as adjacent visible text
  * (a `<UserHoverTrigger>`'s children, a `reviewer-row-login-text` span, …),
@@ -32,8 +34,28 @@ export const Avatar = ({
   className?: string;
 }): ReactNode => {
   const [broken, setBroken] = useState(false);
+  // `UserHoverTrigger`/`Hovercard` render this at the SAME JSX position for
+  // every login (Header's PR author, a comment's author, …), so React reuses
+  // this exact component instance across a login change rather than
+  // remounting it — without resetting `broken` here, a stale "image failed"
+  // fallback from a PREVIOUS login stuck around after switching PRs, even
+  // though the new login's avatar was never given a chance to load. Adjusting
+  // state during render (React's documented pattern for "reset on prop
+  // change") rather than a `useEffect` avoids an extra render showing the
+  // stale fallback for one frame before the effect fires.
+  const [lastLogin, setLastLogin] = useState(login);
+  if (login !== lastLogin) {
+    setLastLogin(login);
+    setBroken(false);
+  }
   const cls = ["avatar", className].filter(Boolean).join(" ");
-  if (broken) {
+  // A login that doesn't match GitHub's own charset never came from GitHub —
+  // an anonymized comment, a malformed cache entry, or an adversarial value
+  // some other layer failed to reject. Building a `github.com/<login>.png`
+  // URL out of it anyway would hand that string straight to an `<img src>`;
+  // refusing it and falling back to the initials placeholder is the safe
+  // direction to fail, same as `broken` below.
+  if (broken || !isValidLogin(login)) {
     return (
       <span
         className={`${cls} avatar-fallback`}
@@ -47,11 +69,17 @@ export const Avatar = ({
   return (
     <img
       className={cls}
-      src={`https://github.com/${login}.png?size=${size}`}
+      // `size * 2`: GitHub's own UI requests 2x for HiDPI screens the same
+      // way — a 20px avatar rendered on a retina display shows a blurry
+      // upscaled 20px bitmap otherwise. `referrerPolicy="no-referrer"` keeps
+      // every avatar load from leaking the purr origin (a `Referer` header)
+      // to github.com on every single render.
+      src={`https://github.com/${login}.png?size=${size * 2}`}
       alt=""
       width={size}
       height={size}
       loading="lazy"
+      referrerPolicy="no-referrer"
       onError={() => setBroken(true)}
     />
   );

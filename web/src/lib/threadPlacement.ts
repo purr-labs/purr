@@ -249,18 +249,38 @@ export const anchorSource = (
  *    removed from the PR — no blob of it exists here at all;
  *  - `left-outdated`: an outdated LEFT-side thread, whose base-at-the-time
  *    blob is not knowable;
+ *  - `left-no-line`: a LEFT-side thread GitHub reports with no line at all —
+ *    not outdated, simply unanchored on the old side;
  *  - `map-failed`: the line-map request errored;
- *  - `no-row`: the line IS in this blob but has no row even after context
- *    expansion (past the blob's end, or the blob could not be read).
+ *  - `lines-failed`: the context-rows request (`GET .../lines`) errored, so
+ *    the row that would have hosted it never arrived;
+ *  - `expand-too-far`: expanding around it would mean asking for more lines
+ *    than the server serves in one request (`MAX_CONTEXT_LINES`);
+ *  - `no-blob`: the context rows came back and the blob has no such line —
+ *    it ends before it, or that version could not be read;
+ *  - `binary-file`: the file is binary in this scope, so it has no rows;
+ *  - `deleted-file`: this scope deletes the file, so there is no head-side
+ *    blob to expand context from;
+ *  - `no-row`: the line IS in this blob but this diff has no row for it and
+ *    none could be added (the file has no rendered rows here at all).
  * A thread on a line the CONTEXT SETTING merely left out is none of these —
  * it is `hidden`, and the pane expands context around it (`contextRegions`).
+ * Which of the post-expansion reasons applies is the PANE's call (only it
+ * knows each region's fate); `settleHidden` takes that verdict as an
+ * argument.
  */
 export type UnplacedReason =
   | "not-in-blob"
   | "outdated-elsewhere"
   | "original-gone"
   | "left-outdated"
+  | "left-no-line"
   | "map-failed"
+  | "lines-failed"
+  | "expand-too-far"
+  | "no-blob"
+  | "binary-file"
+  | "deleted-file"
   | "no-row";
 
 /** Why `anchorSource` answered null for a LINE thread. */
@@ -268,7 +288,11 @@ export const unplaceableReason = (
   thread: ReviewThreadPayload,
   session: AnchorSession,
 ): UnplacedReason => {
-  if (thread.side === "LEFT") return "left-outdated";
+  // A LEFT anchor is refused for two DIFFERENT facts, and the block must not
+  // call the second one "outdated": an outdated LEFT thread's base-at-the-time
+  // blob is unknowable, while a thread GitHub reports as current (`isOutdated`
+  // false) with `line: null` simply has no old-side line to place.
+  if (thread.side === "LEFT") return thread.isOutdated ? "left-outdated" : "left-no-line";
   if (thread.originalCommit !== null && !isKnownRev(session, thread.originalCommit)) {
     return "original-gone";
   }
@@ -541,19 +565,31 @@ export const placeThreads = (
 };
 
 /**
- * Moves every `hidden` placement into `unplaced` as `no-row` — what a pane
- * does once context expansion has run and a thread's line still has no row
- * (past the blob's end, or the blob could not be read).
+ * Moves every `hidden` placement out of limbo — what a pane does once its
+ * context expansion has run: `reasonFor` says why that thread's line still
+ * has no row (the fate of the region that would have shown it: a failed
+ * fetch, a blob that ends earlier, a file with no rows at all…), or
+ * `"pending"` while its rows are still in flight — those stay listed as
+ * still-locating rather than being called unplaceable.
  */
-export const settleHidden = (placements: ThreadPlacements): ThreadPlacements => {
+export const settleHidden = (
+  placements: ThreadPlacements,
+  reasonFor: (placement: Placement) => UnplacedReason | "pending" = () => "no-row",
+): ThreadPlacements => {
   if (placements.hidden.length === 0) return placements;
   const reasons = new Map(placements.reasons);
   const unplaced = [...placements.unplaced];
-  for (const { thread } of placements.hidden) {
-    unplaced.push(thread);
-    reasons.set(thread.id, "no-row");
+  const pending = [...placements.pending];
+  for (const placement of placements.hidden) {
+    const reason = reasonFor(placement);
+    if (reason === "pending") {
+      pending.push(placement.thread.id);
+      continue;
+    }
+    unplaced.push(placement.thread);
+    reasons.set(placement.thread.id, reason);
   }
-  return { ...placements, unplaced, reasons, hidden: [] };
+  return { ...placements, unplaced, reasons, pending, hidden: [] };
 };
 
 /* -------------------------------------------------------- context expansion
@@ -569,6 +605,16 @@ export const settleHidden = (placements: ThreadPlacements): ThreadPlacements => 
 
 /** Rows either side of a hidden line that the synthetic hunk shows. */
 export const CONTEXT_RADIUS = 3;
+
+/**
+ * The most lines one `GET .../lines` request may cover — the server's own
+ * bound on the route (`MAX_BLAME_LINES` in src/server.ts, shared with blame),
+ * mirrored here so a wider region is never REQUESTED: it would 400, and a
+ * 400 leaves the thread with no rows at all. A region this wide can only come
+ * from a genuinely huge multi-line thread; `contextRegions` drops it, and the
+ * pane lists that thread as `expand-too-far` instead.
+ */
+export const MAX_CONTEXT_LINES = 2000;
 
 /** A hunk's row counts on each side (context rows count on both). */
 const hunkLengths = (hunk: DiffHunk): { old: number; new: number } => {
@@ -594,6 +640,22 @@ const hunkSpan = (
   const endOld = len.old === 0 ? hunk.oldStart : hunk.oldStart + len.old - 1;
   const endNew = len.new === 0 ? hunk.newStart : hunk.newStart + len.new - 1;
   return { endOld, endNew, nextOld: endOld + 1, nextNew: endNew + 1 };
+};
+
+/**
+ * The first line a hunk covers on each side — `hunkSpan`'s mirror, and the
+ * position a side with NO rows occupies: `@@ -20,2 +19,0 @@` (a `-U0`
+ * deletion) has nothing on the new side, and git's `newStart` names the line
+ * BEFORE it, so the hunk sits at new 20 (`newStart + 1`) — exactly the
+ * `nextNew` of whatever precedes it. Using this for both the sort and the
+ * merge test keeps a zero-length side from ordering or joining wrongly.
+ */
+const hunkStart = (hunk: DiffHunk): { startOld: number; startNew: number } => {
+  const len = hunkLengths(hunk);
+  return {
+    startOld: len.old === 0 ? hunk.oldStart + 1 : hunk.oldStart,
+    startNew: len.new === 0 ? hunk.newStart + 1 : hunk.newStart,
+  };
 };
 
 /** `new - old` for the unchanged lines AFTER the last hunk that ends before new line `n`. */
@@ -629,13 +691,19 @@ export interface ContextRegion {
  * placement a row: `CONTEXT_RADIUS` around each hidden line (a LEFT line is
  * converted through the hunk offsets — it is an unchanged line, so it has a
  * new number too), covering the whole range of a multi-line thread, merged
- * where they overlap or touch. Rows the diff already has are harmless to
- * request; `spliceContext` skips them.
+ * where they overlap or touch (`<= last.to + 1`: two regions one line apart
+ * would render as two hunk heads with no gap between them). Rows the diff
+ * already has are harmless to request; `spliceContext` skips them.
+ *
+ * No region ever spans more than `maxSpan` lines: a single thread's range
+ * wider than that is dropped outright (the request would 400 — see
+ * `MAX_CONTEXT_LINES`), and merging stops rather than grow past it.
  */
 export const contextRegions = (
   hunks: readonly DiffHunk[],
   hidden: readonly Placement[],
   radius = CONTEXT_RADIUS,
+  maxSpan = MAX_CONTEXT_LINES,
 ): ContextRegion[] => {
   const regions: ContextRegion[] = [];
   for (const placement of hidden) {
@@ -644,13 +712,15 @@ export const contextRegions = (
       placement.side === "RIGHT" ? line : line + deltaAtOld(hunks, line);
     const lo = Math.min(...rows.map(asNew));
     const hi = Math.max(...rows.map(asNew));
-    regions.push({ from: Math.max(1, lo - radius), to: hi + radius });
+    const region = { from: Math.max(1, lo - radius), to: hi + radius };
+    if (region.to - region.from + 1 <= maxSpan) regions.push(region);
   }
   regions.sort((a, b) => a.from - b.from);
   const merged: ContextRegion[] = [];
   for (const region of regions) {
     const last = merged.at(-1);
-    if (last && region.from <= last.to + 1) last.to = Math.max(last.to, region.to);
+    const to = last ? Math.max(last.to, region.to) : region.to;
+    if (last && region.from <= last.to + 1 && to - last.from + 1 <= maxSpan) last.to = to;
     else merged.push({ ...region });
   }
   return merged;
@@ -665,11 +735,15 @@ export interface FilledRegion {
 /**
  * `file` with synthetic context hunks spliced in for `filled` regions: every
  * fetched line the diff does not already show becomes a context row numbered
- * `(n - delta, n)`; consecutive rows form a hunk, and a synthetic hunk that
- * touches a real one is merged into it (rows appended/prepended), so the
- * table never shows a line twice and hunk heads stay where git put them.
- * Hunks made only of spliced rows carry `synthetic: true`. Returns `file`
- * itself when nothing needed splicing.
+ * `(n - delta, n)`; rows consecutive on BOTH sides form a hunk (a `-U0`
+ * deletion between two fetched lines makes the old numbers jump — those rows
+ * belong to two hunks, with git's deletion hunk ordered between them), and a
+ * synthetic hunk that touches a real one is merged into it (rows
+ * appended/prepended), so the table never shows a line twice and hunk heads
+ * stay where git put them. Hunks made only of spliced rows carry
+ * `synthetic: true`; any hunk that gained spliced rows carries
+ * `expanded: true`, so its head can say so. Returns `file` itself when
+ * nothing needed splicing.
  */
 export const spliceContext = <F extends Pick<DiffFile, "hunks">>(
   file: F,
@@ -695,7 +769,16 @@ export const spliceContext = <F extends Pick<DiffFile, "hunks">>(
         newNumber: n,
         text,
       };
-      if (current && current.newStart + current.lines.length === n) {
+      // Consecutive on BOTH sides, or a new hunk: with `-U0` hunks in play the
+      // old numbers can jump between two adjacent new lines (the lines git
+      // deleted in between), and those rows are not one contiguous run.
+      const previous = current?.lines.at(-1);
+      if (
+        current &&
+        previous &&
+        previous.newNumber === n - 1 &&
+        previous.oldNumber === row.oldNumber! - 1
+      ) {
         current.lines.push(row);
       } else {
         current = {
@@ -704,6 +787,7 @@ export const spliceContext = <F extends Pick<DiffFile, "hunks">>(
           newStart: n,
           lines: [row],
           synthetic: true,
+          expanded: true,
         };
         synthetic.push(current);
       }
@@ -711,22 +795,29 @@ export const spliceContext = <F extends Pick<DiffFile, "hunks">>(
   }
   if (synthetic.length === 0) return file;
   const all = [...file.hunks.map((hunk) => ({ ...hunk, lines: [...hunk.lines] })), ...synthetic];
-  // Hunks with no new-side rows (pure deletions) sort by the new line they sit
-  // before, which is their `newStart` as git reports it.
-  all.sort((a, b) => a.newStart - b.newStart || a.oldStart - b.oldStart);
+  // By the first line each side actually covers (`hunkStart`): a hunk with no
+  // rows on one side sits AFTER the line git's start names there, so a pure
+  // deletion orders between the context rows around it, not before them.
+  all.sort((a, b) => {
+    const left = hunkStart(a);
+    const right = hunkStart(b);
+    return left.startNew - right.startNew || left.startOld - right.startOld;
+  });
   const merged: DiffHunk[] = [];
   for (const hunk of all) {
     const last = merged.at(-1);
     if (last) {
       const span = hunkSpan(last);
-      const touchesNew = hunk.newStart === span.nextNew;
-      const touchesOld = hunk.oldStart === span.nextOld;
-      if (touchesNew && touchesOld) {
+      const start = hunkStart(hunk);
+      if (start.startNew === span.nextNew && start.startOld === span.nextOld) {
         last.lines.push(...hunk.lines);
         if (last.synthetic && !hunk.synthetic) {
           last.header = hunk.header;
           delete last.synthetic;
         }
+        // Either side of a merge may be the spliced one; the head says
+        // "context expanded" for both.
+        if (hunk.expanded) last.expanded = true;
         continue;
       }
     }

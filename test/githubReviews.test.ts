@@ -684,7 +684,7 @@ const THREAD_NODE = {
         state: "PENDING",
         viewerCanUpdate: true,
         viewerCanDelete: true,
-        author: { login: "octocat" },
+        author: { login: "octocat", __typename: "User", url: "https://github.com/octocat" },
         originalCommit: { oid: "9869df6000000000000000000000000000000000" },
         diffHunk: "@@ -10,3 +10,5 @@ ctx\n one\n+two\n+three",
         reactionGroups: [
@@ -760,6 +760,7 @@ void test("listReviewThreads paginates and maps GitHub's wire shape to the paylo
           id: "PRRC_9",
           databaseId: 99,
           author: "octocat",
+          authorIsBot: false,
           body: "pending note",
           createdAt: "2026-08-31T00:00:00Z",
           pending: true,
@@ -917,7 +918,11 @@ void test("listConversationComments paginates the PR conversation with reactions
                     url: "https://github.com/octo/widgets/pull/7#issuecomment-5",
                     viewerCanUpdate: true,
                     viewerCanDelete: false,
-                    author: { login: "octocat" },
+                    author: {
+                      login: "octocat",
+                      __typename: "User",
+                      url: "https://github.com/octocat",
+                    },
                     reactionGroups: [
                       { content: "EYES", viewerHasReacted: false, reactors: { totalCount: 1 } },
                     ],
@@ -936,6 +941,7 @@ void test("listConversationComments paginates the PR conversation with reactions
       id: "IC_1",
       databaseId: 5,
       author: "octocat",
+      authorIsBot: false,
       body: "hello",
       createdAt: "2026-08-31T00:00:00Z",
       url: "https://github.com/octo/widgets/pull/7#issuecomment-5",

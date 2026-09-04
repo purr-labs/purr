@@ -12,12 +12,17 @@ import { join } from "node:path";
 import type { Server } from "node:http";
 
 import { installFakeGh } from "./helpers/fakeGh.ts";
-import { blobLines, lineMap, lineMapFromDiff } from "../src/git.ts";
+import { lineMap, lineMapFromDiff } from "../src/git.ts";
+import { blobLinesFor } from "../src/review.ts";
+import type { Session } from "../src/review.ts";
 import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import type { BlobLinesPayload, LineMapPayload } from "@purr/api-types";
 
-void test("blobLines: a 1-based inclusive slice, clipped at the file's end, empty past it or for a missing file", () => {
+// The LIVE implementation the GET .../lines route calls (`review.blobLinesFor`):
+// there is no second copy of the split/clip rule any more — `git.blobLineArray`
+// is the shared split it slices.
+void test("blobLinesFor: a 1-based inclusive slice, clipped at the file's end, empty past it or for a missing file", () => {
   const dir = mkdtempSync(join(tmpdir(), "purr-bloblines-"));
   execFileSync("git", ["init", "-q", dir]);
   git(dir, "config", "user.email", "s@s");
@@ -26,10 +31,32 @@ void test("blobLines: a 1-based inclusive slice, clipped at the file's end, empt
   git(dir, "add", "f.txt");
   git(dir, "commit", "-qm", "one");
   const rev = git(dir, "rev-parse", "HEAD");
-  assert.deepEqual(blobLines(rev, "f.txt", 2, 3, dir), { lines: ["two", "three"], to: 3 });
-  assert.deepEqual(blobLines(rev, "f.txt", 2, 10, dir), { lines: ["two", "three"], to: 3 });
-  assert.deepEqual(blobLines(rev, "f.txt", 4, 6, dir), { lines: [], to: 3 });
-  assert.deepEqual(blobLines(rev, "nope.txt", 1, 2, dir), { lines: [], to: 0 });
+  // Only `.dir` (plus the object's identity, for the per-session blob cache) is
+  // read here.
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+  const session = { dir, head: rev, base: rev } as Session;
+  const slice = (path: string, from: number, to: number): BlobLinesPayload =>
+    blobLinesFor(session, { rev, path, from, to });
+  assert.deepEqual(slice("f.txt", 2, 3), {
+    rev,
+    path: "f.txt",
+    from: 2,
+    to: 3,
+    lines: ["two", "three"],
+  });
+  // `to` past the last line clips — the file's trailing newline is not a line.
+  assert.deepEqual(slice("f.txt", 2, 10), {
+    rev,
+    path: "f.txt",
+    from: 2,
+    to: 3,
+    lines: ["two", "three"],
+  });
+  // Wholly past the end: no lines, and `to` reports "before your from".
+  assert.deepEqual(slice("f.txt", 4, 6), { rev, path: "f.txt", from: 4, to: 3, lines: [] });
+  assert.deepEqual(slice("nope.txt", 1, 2), { rev, path: "nope.txt", from: 1, to: 0, lines: [] });
+  // A second range of the same blob is served from the per-session cache.
+  assert.deepEqual(slice("f.txt", 1, 1).lines, ["one"]);
 });
 
 const git = (dir: string, ...args: string[]): string =>

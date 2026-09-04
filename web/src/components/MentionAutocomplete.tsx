@@ -89,7 +89,24 @@ const MentionPopup = ({
         >
           <span className="mention-login">@{user.login}</span>
           {user.name && <span className="mention-name">{user.name}</span>}
-          {user.kind === "bot" && <span className="mention-badge">bot</span>}
+          {user.kind === "bot" && (
+            <span
+              className="mention-badge"
+              // A native `title` rather than the app's own `<Tooltip>`:
+              // cheap, and avoids a hover/focus-managed popup layered
+              // inside a `role="option"` row whose own mousedown already
+              // does the picking. `unconfirmed` (see MentionableUser's own
+              // doc — every well-known-bots-list entry that ISN'T also a
+              // real PR participant) means purr has no evidence this app
+              // is even installed on this repo, only that it's a
+              // well-known one worth offering regardless.
+              title={
+                user.unconfirmed ? "Well-known bot — may not be installed on this repo" : undefined
+              }
+            >
+              {user.unconfirmed ? "bot?" : "bot"}
+            </span>
+          )}
         </li>
       ))}
     </ul>

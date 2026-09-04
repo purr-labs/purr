@@ -572,6 +572,13 @@ export const PrBrowser = (): ReactNode => {
   const [lastRemaining, setLastRemaining] = useState<number | null | undefined>(undefined);
   const refetchInterval = browseRefetchInterval(activeAndFocused, lastRemoteStatus, lastRemaining);
   const browse = useBrowsePrs(browseParams, refetchInterval);
+  // `browse.isFetching` is true for a silent background poll too (the
+  // refetch interval above) — spinning the toolbar icon on every one of
+  // those would animate the chrome every few seconds with nothing the user
+  // did to explain it. Tracked separately so only an explicit click spins
+  // the icon, the same split Header's own refresh button makes between its
+  // in-flight action key and the header's other, unrelated polls.
+  const [manualRefreshing, setManualRefreshing] = useState(false);
 
   useEffect(() => {
     if (!browse.data) return;
@@ -904,11 +911,14 @@ export const PrBrowser = (): ReactNode => {
           >
             <button
               type="button"
-              className="btn btn-icon-btn"
+              className={`btn btn-icon-btn${manualRefreshing ? " btn-icon-spinning" : ""}`}
               disabled={degraded || browse.isFetching}
-              aria-busy={browse.isFetching || undefined}
-              aria-label={browse.isFetching ? "Refreshing…" : "Refresh"}
-              onClick={() => void browse.refetch()}
+              aria-busy={manualRefreshing || undefined}
+              aria-label={manualRefreshing ? "Refreshing…" : "Refresh"}
+              onClick={() => {
+                setManualRefreshing(true);
+                void browse.refetch().finally(() => setManualRefreshing(false));
+              }}
             >
               <SyncIcon />
             </button>

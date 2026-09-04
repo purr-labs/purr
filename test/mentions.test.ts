@@ -35,17 +35,98 @@ void test("dedupeMentionable prefers the first login's casing and backfills miss
   ]);
 });
 
-void test('dedupeMentionable backfills kind: "bot" from either side — a real participant hit must not lose the badge', () => {
-  // The well-known-bots entry (no avatarUrl, `kind: "bot"`) lands SECOND here,
-  // mirroring `createMentionableProvider`'s merge order (participants, then
-  // remote, then `alwaysAvailable()` last) — the plain participant entry for
-  // a bot that already commented on THIS pr must still end up badged.
+void test("dedupeMentionable never backfills kind/url from a LATER duplicate — a real participant's own (lack of) kind wins", () => {
+  // `claude`, `dependabot`, `codecov`, and `copilot-pull-request-reviewer`
+  // are all real, distinct human/org accounts TODAY (verified live) in
+  // addition to being well-known bot logins. The well-known-bots entry
+  // (`kind: "bot"`) lands SECOND here, mirroring `createMentionableProvider`'s
+  // merge order (participants, then remote, then `alwaysAvailable()` last —
+  // src/mentions.ts) — a REAL human participant who already commented on
+  // THIS pr, with no `kind` of her own (because `mentionParticipants`
+  // determined via GraphQL `__typename` that she's a `User`, not a `Bot`),
+  // must NOT be relabeled "bot" just because the well-known list's static
+  // entry for that same login arrives afterward. This was the confirmed
+  // defect this test previously (wrongly) locked in as "desired".
   const users: MentionableUser[] = [
-    { login: "copilot-pull-request-reviewer" },
+    { login: "claude" },
+    { login: "claude", name: "Claude", kind: "bot", url: "https://github.com/apps/claude" },
+  ];
+  assert.deepEqual(dedupeMentionable(users), [{ login: "claude", name: "Claude" }]);
+});
+
+void test("dedupeMentionable DOES let a real bot participant's own kind/url stand when it arrives first", () => {
+  // The mirror of the test above: here the FIRST entry is a genuine bot
+  // participant (kind/url set from real GraphQL `__typename`/`url` data —
+  // see `mentionParticipants`), and the well-known list's static duplicate
+  // arrives second. The participant's own kind/url are what's kept — not
+  // because the well-known entry "won", but because nothing overrides an
+  // existing entry's kind/url at all, from either side.
+  const users: MentionableUser[] = [
+    {
+      login: "copilot-pull-request-reviewer",
+      kind: "bot",
+      url: "https://github.com/apps/copilot-pull-request-reviewer",
+    },
     { login: "copilot-pull-request-reviewer", name: "Copilot", kind: "bot" },
   ];
   assert.deepEqual(dedupeMentionable(users), [
-    { login: "copilot-pull-request-reviewer", name: "Copilot", kind: "bot" },
+    {
+      login: "copilot-pull-request-reviewer",
+      name: "Copilot",
+      kind: "bot",
+      url: "https://github.com/apps/copilot-pull-request-reviewer",
+    },
+  ]);
+});
+
+void test("a BRAND NEW login (not already present) takes its kind/url from whichever entry introduces it — the well-known list, when it's the only source", () => {
+  const users: MentionableUser[] = [
+    { login: "codecov", name: "Codecov", kind: "bot", url: "https://github.com/apps/codecov" },
+  ];
+  assert.deepEqual(dedupeMentionable(users), [
+    { login: "codecov", name: "Codecov", kind: "bot", url: "https://github.com/apps/codecov" },
+  ]);
+});
+
+void test("dedupeMentionable protects `unconfirmed` the same way as kind/url — a real participant's hit is never marked unconfirmed", () => {
+  const users: MentionableUser[] = [
+    { login: "dependabot", kind: "bot", url: "https://github.com/apps/dependabot" },
+    {
+      login: "dependabot",
+      name: "Dependabot",
+      kind: "bot",
+      url: "https://github.com/apps/dependabot",
+      unconfirmed: true,
+    },
+  ];
+  assert.deepEqual(dedupeMentionable(users), [
+    {
+      login: "dependabot",
+      name: "Dependabot",
+      kind: "bot",
+      url: "https://github.com/apps/dependabot",
+    },
+  ]);
+});
+
+void test("dedupeMentionable keeps `unconfirmed: true` for a well-known bot that ISN'T a participant at all", () => {
+  const users: MentionableUser[] = [
+    {
+      login: "codecov",
+      name: "Codecov",
+      kind: "bot",
+      url: "https://github.com/apps/codecov",
+      unconfirmed: true,
+    },
+  ];
+  assert.deepEqual(dedupeMentionable(users), [
+    {
+      login: "codecov",
+      name: "Codecov",
+      kind: "bot",
+      url: "https://github.com/apps/codecov",
+      unconfirmed: true,
+    },
   ]);
 });
 
@@ -209,18 +290,55 @@ void test("alwaysAvailable is called synchronously — no extra gh call, and it 
   assert.equal(alwaysAvailableCalls, 1);
 });
 
-void test("a real participant for a well-known bot's login is deduped with (and keeps) the alwaysAvailable badge", async () => {
+void test("a real bot participant keeps its own kind/url — the well-known list's duplicate for the same login changes nothing", async () => {
   const provider = createMentionableProvider<FakeContext>({
     key: (c) => c.key,
-    // The bot already commented on THIS pr, so it also shows up as a plain
-    // (unbadged) participant — the merge must still end up with one badged
-    // entry, not two rows for the same login.
-    participants: async () => [{ login: "copilot-pull-request-reviewer" }],
+    // Represents the fixed `mentionParticipants`: a bot that already
+    // commented on THIS pr, correctly kind/url-tagged from real GraphQL
+    // `__typename`/`url` data (never guessed from the login string).
+    participants: async () => [
+      {
+        login: "copilot-pull-request-reviewer",
+        kind: "bot",
+        url: "https://github.com/apps/copilot-pull-request-reviewer",
+      },
+    ],
     remote: async () => [],
-    alwaysAvailable: () => [{ login: "copilot-pull-request-reviewer", kind: "bot" }],
+    alwaysAvailable: () => [
+      { login: "copilot-pull-request-reviewer", name: "Copilot", kind: "bot" },
+    ],
   });
   const payload = await provider(ctx(), "");
-  assert.deepEqual(payload.users, [{ login: "copilot-pull-request-reviewer", kind: "bot" }]);
+  assert.deepEqual(payload.users, [
+    {
+      login: "copilot-pull-request-reviewer",
+      name: "Copilot",
+      kind: "bot",
+      url: "https://github.com/apps/copilot-pull-request-reviewer",
+    },
+  ]);
+});
+
+void test("a CONFIRMED human participant whose login collides with a well-known bot is never relabeled or relinked", async () => {
+  const provider = createMentionableProvider<FakeContext>({
+    key: (c) => c.key,
+    // A real human named "claude" already commented on this PR —
+    // `mentionParticipants` determined via GraphQL `__typename` that she's a
+    // `User`, so her entry carries no `kind` at all (not even `kind:
+    // undefined` — see `dedupeMentionable`'s own doc on spurious keys).
+    participants: async () => [{ login: "claude" }],
+    remote: async () => [],
+    alwaysAvailable: () => [
+      { login: "claude", name: "Claude", kind: "bot", url: "https://github.com/apps/claude" },
+    ],
+  });
+  const payload = await provider(ctx(), "");
+  // `kind`/`url` are the fields this test is actually about — neither
+  // leaks in. `name` backfilling from the well-known entry (the same
+  // "either side can fill in a gap" rule `listMentionableUsers` richer
+  // remote data relies on) is unaffected: a cosmetic label at worst, never
+  // a wrong bot badge or a wrong (`apps/<slug>`) link.
+  assert.deepEqual(payload.users, [{ login: "claude", name: "Claude" }]);
 });
 
 void test("concurrent identical requests share one in-flight remote call", async () => {

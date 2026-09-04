@@ -124,6 +124,10 @@ export const AssigneeStrip = ({
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? id : undefined}
+        // See ReviewStatusPill's identical `title` doc: a hover title only
+        // while the popover itself is closed, so it never competes with the
+        // dialog's own content once open.
+        title={open ? undefined : "Assignees"}
       >
         {assigneePillLabel(assignees)}
         {open && (
@@ -140,6 +144,7 @@ export const AssigneeStrip = ({
               visibility: position ? "visible" : "hidden",
             }}
           >
+            <p className="assignee-popover-heading">Assignees</p>
             <ul className="assignee-popover-list">
               {assignees.map((assignee) => (
                 <AssigneeRow key={assignee.login} assignee={assignee} locked={locked} />
