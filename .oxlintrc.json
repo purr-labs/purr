@@ -4,5 +4,5 @@
     "correctness": "error",
     "suspicious": "error"
   },
-  "ignorePatterns": ["web/app.js"]
+  "ignorePatterns": ["web/dist"]
 }

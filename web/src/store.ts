@@ -1,0 +1,64 @@
+import { create } from "zustand";
+import type { Side } from "@purr/api-types";
+
+import { isViewMode, parseHash, type ViewMode } from "./lib/hash.ts";
+
+export const isSide = (value: string): value is Side => value === "LEFT" || value === "RIGHT";
+
+export interface ComposerTarget {
+  side: Side;
+  line: number;
+}
+
+export interface UiState {
+  scope: string; // 'overview', 'head', or a commit oid
+  path: string | null;
+  view: ViewMode;
+  filter: string;
+  hideReviewed: boolean;
+  focusLine: string | null; // "SIDE:number"
+  context: number;
+  composer: ComposerTarget | null;
+  replyTo: number | null;
+  drawerOpen: boolean;
+  helpOpen: boolean;
+  toast: string | null;
+  /** True once the initial session load has picked a file. */
+  booted: boolean;
+}
+
+const initialView = (): ViewMode => {
+  const fromHash = parseHash(location.hash).view;
+  if (fromHash) return fromHash;
+  const saved = localStorage.getItem("purr.view");
+  return saved && isViewMode(saved) ? saved : "unified";
+};
+
+export const useUi = create<UiState>(() => ({
+  scope: parseHash(location.hash).commit ?? "head",
+  path: null,
+  view: initialView(),
+  filter: "",
+  hideReviewed: false,
+  focusLine: null,
+  context: 3,
+  composer: null,
+  replyTo: null,
+  drawerOpen: false,
+  helpOpen: false,
+  toast: null,
+  booted: false,
+}));
+
+let toastTimer: ReturnType<typeof setTimeout> | undefined;
+
+export const toast = (message: string): void => {
+  useUi.setState({ toast: message });
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => useUi.setState({ toast: null }), 2600);
+};
+
+export const setView = (view: ViewMode): void => {
+  useUi.setState({ view });
+  localStorage.setItem("purr.view", view);
+};

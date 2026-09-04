@@ -17,7 +17,7 @@ import type {
   SubmitEvent,
 } from "@purr/api-types";
 
-const WEB_ROOT = fileURLToPath(new URL("../web/", import.meta.url));
+const WEB_ROOT = fileURLToPath(new URL("../web/dist/", import.meta.url));
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",

@@ -13,5 +13,5 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["bin", "src", "test", "scripts", "packages"]
+  "include": ["bin", "src", "test", "packages"]
 }

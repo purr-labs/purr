@@ -8,25 +8,39 @@
   },
   "type": "module",
   "scripts": {
-    "test": "node --test test/*.test.ts",
+    "test": "node --test test/*.test.ts && pnpm run test:web",
+    "test:web": "vitest run --config web/vite.config.ts",
     "typecheck": "tsc --noEmit && tsc -p web --noEmit",
     "lint": "oxlint --type-aware",
     "fmt": "oxfmt",
     "fmt:check": "oxfmt --check",
-    "build:web": "tsc -p web --noEmit && node scripts/build-web.ts",
+    "build:web": "tsc -p web --noEmit && vite build --config web/vite.config.ts",
+    "dev": "vite --config web/vite.config.ts",
     "prepare": "git config core.hooksPath .githooks && pnpm run build:web"
   },
   "dependencies": {
-    "@purr/api-types": "workspace:*"
+    "@purr/api-types": "workspace:*",
+    "@tanstack/react-query": "^5.102.8",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8",
+    "zustand": "^5.0.15"
   },
   "devDependencies": {
+    "@testing-library/dom": "^10.4.1",
+    "@testing-library/react": "^16.3.3",
     "@types/node": "^26.4.0",
-    "esbuild": "0.28.2",
+    "@types/react": "^19.2.18",
+    "@types/react-dom": "^19.2.5",
+    "@vitejs/plugin-react": "^6.1.1",
+    "@vitest/coverage-v8": "^4.1.11",
     "highlight.js": "11.12.0",
+    "jsdom": "^30.0.1",
     "oxfmt": "0.65.0",
     "oxlint": "1.80.0",
     "oxlint-tsgolint": "7.0.2001",
-    "typescript": "7.0.2"
+    "typescript": "7.0.2",
+    "vite": "^8.2.2",
+    "vitest": "^4.1.11"
   },
   "engines": {
     "node": ">=22.18"

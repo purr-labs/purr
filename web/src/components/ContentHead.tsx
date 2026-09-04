@@ -1,0 +1,56 @@
+import type { ReactNode } from "react";
+
+import { cycleContext, setReviewed, toggleView } from "../actions.ts";
+import { contextLabel } from "../lib/diff.ts";
+import { filesInScope } from "../lib/files.ts";
+import { useSession } from "../queries.ts";
+import { useUi } from "../store.ts";
+
+export const ContentHead = (): ReactNode => {
+  const session = useSession().data;
+  const scope = useUi((state) => state.scope);
+  const path = useUi((state) => state.path);
+  const view = useUi((state) => state.view);
+  const context = useUi((state) => state.context);
+
+  if (scope === "overview") {
+    return (
+      <div className="content-head">
+        <div>
+          <span className="content-path">Conversation</span>
+        </div>
+      </div>
+    );
+  }
+  if (!path || !session) return <div className="content-head" />;
+
+  const file = filesInScope(session, scope).find((entry) => entry.path === path) ?? null;
+  const scopeLabel =
+    scope === "head"
+      ? "cumulative"
+      : `commit ${session.commits.find((commit) => commit.oid === scope)?.short}`;
+  return (
+    <div className="content-head">
+      <div>
+        <span className="content-path">{path}</span> <span className="chip">{scopeLabel}</span>{" "}
+        {file?.status === "renamed" && <span className="chip">from {file.oldPath}</span>}
+      </div>
+      <div className="content-actions">
+        <button className="btn" title="Cycle diff context (x)" onClick={cycleContext}>
+          Context: {contextLabel(context)}
+        </button>
+        <button className="btn" onClick={toggleView}>
+          {view === "unified" ? "Split view" : "Unified view"}
+        </button>
+        <label className="toggle-hide">
+          <input
+            type="checkbox"
+            checked={file?.reviewed ?? false}
+            onChange={(event) => void setReviewed(path, event.target.checked, { advance: true })}
+          />
+          Reviewed
+        </label>
+      </div>
+    </div>
+  );
+};
