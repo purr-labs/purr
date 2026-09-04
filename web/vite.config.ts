@@ -13,7 +13,23 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   root: dirname(fileURLToPath(import.meta.url)),
   plugins: [react()],
-  build: { outDir: "dist", emptyOutDir: true },
+  build: {
+    outDir: "dist",
+    emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        // dockview and highlight.js are the two largest deps and change far
+        // less often than app code; splitting them into their own chunks
+        // keeps the main bundle under the 500kB warning and lets browsers
+        // cache them across app deploys.
+        manualChunks: (id: string) => {
+          if (id.includes("node_modules/dockview")) return "dockview";
+          if (id.includes("node_modules/highlight.js")) return "highlight";
+          return undefined;
+        },
+      },
+    },
+  },
   server: {
     proxy: { "/api": process.env.PURR_API ?? "http://127.0.0.1:7777" },
   },
