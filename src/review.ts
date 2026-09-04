@@ -222,18 +222,27 @@ export const commitViews = ({ pr, state, dir }: Session): CommitView[] =>
     };
   });
 
+/** A base..rev file's shape independent of reviewed state — everything
+ * `viewShapeBetween` needs `git` for (blob, churn, generated). Splitting this
+ * out of `FileView` is what lets `headShapeCache` below cache it across
+ * reviewed-state mutations: none of these fields change when a file is
+ * marked reviewed, only `store.isApproved`'s answer does. */
+type FileShape = Omit<FileView, "reviewed">;
+
 /**
- * The shared base..rev view builder: `rev`'s name-status file list against
+ * The shared base..rev shape builder: `rev`'s name-status file list against
  * `base`, each file carrying its blob at `rev` (so reviewed state and labels
  * key exactly as the scope displays it) and its own churn, plus the span's
- * overall hand-written/generated split. `headView` (base..head) and
- * `rangeView` (from^..to) are both this with different endpoints.
+ * overall hand-written/generated split. This is the expensive half of
+ * `viewBetween` (several `git` spawns over every changed file) — `headView`
+ * (base..head) and `rangeView` (from^..to) both build on it, but only
+ * `headView`'s result is cached (see `headShapeCache`).
  */
-const viewBetween = (
-  { state, dir }: Session,
+const viewShapeBetween = (
+  dir: string | undefined,
   base: string,
   rev: string,
-): { files: FileView[]; churn: ChurnPayload } => {
+): { files: FileShape[]; churn: ChurnPayload } => {
   const changed = git.filesInRange(base, rev, dir);
   const blobs = git.blobsAt(
     rev,
@@ -248,13 +257,77 @@ const viewBetween = (
     return {
       ...file,
       blob,
-      reviewed: store.isApproved(state, file.path, blob),
       additions: info.additions,
       deletions: info.deletions,
       generated: info.generated,
     };
   });
   return { files, churn: buildChurnPayload(numstats, churnInfo) };
+};
+
+/**
+ * Caches `viewShapeBetween(session.base, session.head)` per session object
+ * — keyed by identity, not by an explicit invalidation call, because a
+ * session's `base`/`head` never change in place; a refresh always builds a
+ * brand-new `Session` (see `buildSession`/`sessionManager.rebuild`), which
+ * simply misses this `WeakMap` and starts a fresh entry while the old
+ * session (and its cache entry) gets garbage-collected.
+ *
+ * This is what makes marking a file reviewed cheap again: before this cache,
+ * every `setFileReviewed` → `summary` round trip re-ran the full `git`
+ * spawn set (name-status, batched blob lookups, numstat, check-attr) over
+ * every changed file in the PR just to report a `{ total, reviewed,
+ * remaining }` count — none of which depends on the git spawns at all, only
+ * on `store.isApproved` against blobs this cache already has on hand. The
+ * `base`/`head` fields are a defensive double-check, not the real guard.
+ */
+const headShapeCache = new WeakMap<
+  Session,
+  { base: string; head: string; files: FileShape[]; churn: ChurnPayload }
+>();
+
+const headShape = (session: Session): { files: FileShape[]; churn: ChurnPayload } => {
+  const cached = headShapeCache.get(session);
+  if (cached && cached.base === session.base && cached.head === session.head) return cached;
+  const shape = viewShapeBetween(session.dir, session.base, session.head);
+  headShapeCache.set(session, { base: session.base, head: session.head, ...shape });
+  return shape;
+};
+
+/** Applies `session.state`'s current reviewed verdicts onto a cached
+ * (reviewed-independent) shape — the cheap part of `viewBetween`, no `git`
+ * spawns involved. */
+const applyReviewed = (
+  session: Session,
+  shape: { files: FileShape[]; churn: ChurnPayload },
+): {
+  files: FileView[];
+  churn: ChurnPayload;
+} => ({
+  files: shape.files.map((file) => ({
+    ...file,
+    reviewed: store.isApproved(session.state, file.path, file.blob),
+  })),
+  churn: shape.churn,
+});
+
+/**
+ * The shared base..rev view builder: same contract as `viewShapeBetween`
+ * plus each file's live reviewed flag. The base..head span (the common
+ * case) rides `headShapeCache`; any other span (a commit or range scope)
+ * always rebuilds — those aren't hit on every reviewed toggle, so caching
+ * them isn't worth the extra invalidation surface.
+ */
+const viewBetween = (
+  session: Session,
+  base: string,
+  rev: string,
+): { files: FileView[]; churn: ChurnPayload } => {
+  const shape =
+    base === session.base && rev === session.head
+      ? headShape(session)
+      : viewShapeBetween(session.dir, base, rev);
+  return applyReviewed(session, shape);
 };
 
 /** The cumulative diff's files, reviewed against the blob each has at head,
@@ -320,11 +393,7 @@ export const resolveLabels = (session: Session, commits: CommitView[]): LabelPay
  * carries the uncapped count so the client's "+N more" stays accurate); the
  * client further caps how many of those it displays in the tooltip itself.
  */
-export const churnBreakdown = ({ base, head, dir }: Session): ChurnPayload => {
-  const numstats = git.numstatInRange(base, head, dir);
-  const churnInfo = churnInfoByPath(numstats, head, dir);
-  return buildChurnPayload(numstats, churnInfo);
-};
+export const churnBreakdown = (session: Session): ChurnPayload => headShape(session).churn;
 
 export const summary = (session: Session): ReviewSummary => {
   const files = headView(session);

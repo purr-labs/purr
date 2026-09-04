@@ -11,6 +11,7 @@ import {
   commitViews,
   headView,
   setFileReviewed,
+  summary,
   toggleFile,
 } from "../src/review.ts";
 import type { Session } from "../src/review.ts";
@@ -157,6 +158,59 @@ void test("a bulk-style loop over several paths reports headChanged independentl
       ["churn.ts", false],
     ],
   );
+});
+
+/**
+ * Regression coverage for the "marking a file reviewed is suddenly slow"
+ * report: `summary`/`headView`/`churnBreakdown` used to redo the full
+ * `git`-spawn-heavy head-diff shape (name-status, batched blob lookups,
+ * numstat, check-attr, churn/suffix aggregation) on EVERY call, even though
+ * none of that depends on reviewed state — only `store.isApproved`'s answer
+ * does. `setFileReviewed` mutates `session.state` in place, so a naive
+ * per-call rebuild paid that full cost on every single toggle. The fix
+ * caches the reviewed-independent shape per `Session` object; these tests
+ * pin that behavior by identity rather than by timing (which would be
+ * flaky): a churn payload that survives a reviewed-state change unchanged,
+ * by reference, proves it was reused rather than recomputed.
+ */
+void test("churnBreakdown's payload is the same cached object across a reviewed-state change", (t) => {
+  isolateState(t);
+  const { root, base, head } = buildFixture();
+  const session = fakeSession(root, base, head);
+  const before = churnBreakdown(session);
+  setFileReviewed(session, { path: "stable.ts", reviewed: true });
+  const after = churnBreakdown(session);
+  assert.equal(
+    after,
+    before,
+    "churn payload should be reused, not rebuilt, after a reviewed toggle",
+  );
+});
+
+void test("summary still reflects a reviewed-state change even though the head shape is cached", (t) => {
+  isolateState(t);
+  const { root, base, head } = buildFixture();
+  const session = fakeSession(root, base, head);
+  const before = summary(session);
+  const result = setFileReviewed(session, { path: "stable.ts", reviewed: true });
+  assert.equal(result.headChanged, true);
+  const after = summary(session);
+  assert.equal(after.reviewed, before.reviewed + 1);
+  assert.equal(after.total, before.total);
+});
+
+void test("headView's non-reviewed fields (additions/deletions/generated) are stable across a reviewed toggle", (t) => {
+  isolateState(t);
+  const { root, base, head } = buildFixture();
+  const session = fakeSession(root, base, head);
+  const before = headView(session).find((file) => file.path === "churn.ts");
+  setFileReviewed(session, { path: "stable.ts", reviewed: true });
+  const after = headView(session).find((file) => file.path === "churn.ts");
+  assert.ok(before && after);
+  assert.equal(after.additions, before.additions);
+  assert.equal(after.deletions, before.deletions);
+  assert.equal(after.generated, before.generated);
+  assert.equal(after.blob, before.blob);
 });
 
 void test("toggleFile mirrors setFileReviewed's headChanged semantics", (t) => {
