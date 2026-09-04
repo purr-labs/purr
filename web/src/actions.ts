@@ -865,6 +865,39 @@ export const jumpToLabel = (label: LabelPayload, options: { split?: boolean } = 
   focusAndFlash(label.side, label.line);
 };
 
+/* ---------------------------------------------------------------- blame */
+
+/** Opens the Blame panel on a specific gutter line — the third line-actions
+ * affordance beside Comment and Label. */
+export const openBlame = (path: string, side: Side, line: number): void => {
+  useUi.setState({ blamePanelOpen: true, blameTarget: { path, side, line } });
+};
+
+/** Opens the Blame panel on just a file's history (the header's History
+ * button) — no specific line, so the panel's blame section stays empty
+ * until a gutter line is clicked. */
+export const openFileHistory = (path: string): void => {
+  useUi.setState({ blamePanelOpen: true, blameTarget: { path, side: null, line: null } });
+};
+
+export const closeBlame = (): void => useUi.setState({ blamePanelOpen: false });
+
+/**
+ * Clicking a commit in the Blame panel (the blamed line's own commit, or a
+ * row in the file history list): a commit that IS part of this PR reuses
+ * the commit rail's own `selectScope`, landing on the exact same scope a
+ * rail click would. A commit outside the PR has no scope to switch to — the
+ * panel renders that case as a plain `github.com/.../commit/<oid>` link
+ * instead of calling this, so this is a no-op if `oid` isn't one of the
+ * PR's own commits (defensive only; the panel already only wires this up
+ * for in-PR commits).
+ */
+export const jumpToBlameCommit = (oid: string): void => {
+  const session = getSession();
+  if (!session?.commits.some((commit) => commit.oid === oid)) return;
+  selectScope(oid);
+};
+
 /**
  * Jumps to a pending comment from the ReviewBar drawer: opens the file in
  * single-file view (no scope switch needed — pending comments always anchor

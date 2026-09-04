@@ -69,6 +69,27 @@ describe("PR tabs", () => {
     expect(useUi.getState().loadedLargeDiffs.has("pnpm-lock.yaml")).toBe(true);
   });
 
+  it("stashes and restores the Blame panel per tab", () => {
+    openTab(prA);
+    useUi.setState({
+      blamePanelOpen: true,
+      blameTarget: { path: "src/widget.ts", side: "RIGHT", line: 4 },
+    });
+
+    openTab(prB);
+    // B starts fresh: no blame target carried over from A.
+    expect(useUi.getState().blamePanelOpen).toBe(false);
+    expect(useUi.getState().blameTarget).toBeNull();
+
+    openTab(prA);
+    expect(useUi.getState().blamePanelOpen).toBe(true);
+    expect(useUi.getState().blameTarget).toEqual({
+      path: "src/widget.ts",
+      side: "RIGHT",
+      line: 4,
+    });
+  });
+
   it("closing a tab drops its state", () => {
     openTab(prA);
     setActivePanelPath("src/widget.ts");

@@ -1,0 +1,231 @@
+// GET .../blame and GET .../history: request validation (pure unit tests on
+// the exported validators) plus the full route through the real server
+// (startServer) against a scratch git origin/clone — same shape as
+// offlineRefresh.test.ts's fixture, since blame/history need real commit
+// history rather than the one-file-one-commit PR fakeGh normally sets up.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Server } from "node:http";
+
+import { installFakeGh } from "./helpers/fakeGh.ts";
+import { startServer, requireKnownRev, requireKnownPath, requireLineRange } from "../src/server.ts";
+import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
+import type { BlamePayload, HistoryPayload } from "@purr/api-types";
+import type { Session } from "../src/review.ts";
+import type { SessionEntry } from "../src/sessions.ts";
+
+/* ------------------------------------------------------------- validators */
+
+void test("requireLineRange: rejects missing/reversed/oversized ranges, accepts a good one", () => {
+  assert.throws(() => requireLineRange(null, "3"), /required/);
+  assert.throws(() => requireLineRange("3", null), /required/);
+  assert.throws(() => requireLineRange("5", "3"), /less than or equal/);
+  assert.throws(() => requireLineRange("1", "9999"), /2000 lines or fewer/);
+  assert.deepEqual(requireLineRange("2", "4"), { from: 2, to: 4 });
+  assert.deepEqual(requireLineRange("7", "7"), { from: 7, to: 7 });
+});
+
+void test("requireKnownRev: head/base/PR-commit oids pass; anything else rejects", () => {
+  const session: Session = {
+    repo: "o/r",
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    pr: { commits: [{ oid: "commit-oid" }] } as Session["pr"],
+    base: "base-oid",
+    head: "head-oid",
+    state: { approved: {}, collapsed: [], labels: [] },
+    dir: process.cwd(),
+  };
+  assert.equal(requireKnownRev(session, null), "head-oid");
+  assert.equal(requireKnownRev(session, "head"), "head-oid");
+  assert.equal(requireKnownRev(session, "base-oid"), "base-oid");
+  assert.equal(requireKnownRev(session, "commit-oid"), "commit-oid");
+  assert.throws(() => requireKnownRev(session, "some-other-oid"), /commit of this pull request/);
+});
+
+void test("requireKnownRev: accepts <oid>^ for a known PR commit (LEFT-side blame's parent rev)", () => {
+  const session: Session = {
+    repo: "o/r",
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    pr: { id: "PR_kwDO_fake", commits: [{ oid: "commit-oid" }] } as Session["pr"],
+    base: "base-oid",
+    head: "head-oid",
+    state: { approved: {}, collapsed: [], labels: [] },
+    dir: process.cwd(),
+  };
+  assert.equal(requireKnownRev(session, "commit-oid^"), "commit-oid^");
+  assert.throws(() => requireKnownRev(session, "unknown-oid^"), /commit of this pull request/);
+});
+
+void test("requireKnownPath: rejects a path this PR never touched", () => {
+  const head = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  const session: Session = {
+    repo: "o/r",
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    pr: { id: "PR_kwDO_fake", commits: [] as { oid: string }[] } as Session["pr"],
+    base: head,
+    head,
+    state: { approved: {}, collapsed: [], labels: [] },
+    dir: process.cwd(),
+  };
+  const entry: SessionEntry = { session, commitViews: () => [] };
+  assert.throws(() => requireKnownPath(entry, "nowhere.ts"), /not part of this pull request/);
+});
+
+/* -------------------------------------------------------- the full route */
+
+const git = (dir: string, ...args: string[]): string =>
+  execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
+
+/**
+ * A scratch origin + clone with real commit history: base, a first commit
+ * that adds `src/app.ts`, and a second commit that edits one line of it —
+ * enough for blame to have two distinct authoring commits and for history
+ * to list both.
+ */
+const makeScratchRepos = (
+  root: string,
+): { cloneDir: string; baseOid: string; midOid: string; headOid: string } => {
+  const originDir = join(root, "github.com", "octo", "blamesmoke.git");
+  mkdirSync(originDir, { recursive: true });
+  execFileSync("git", ["init", "-q", "--bare", originDir]);
+  const cloneDir = join(root, "clone");
+  execFileSync("git", ["clone", "-q", originDir, cloneDir], {
+    stdio: ["ignore", "ignore", "ignore"],
+  });
+  git(cloneDir, "config", "user.email", "s@s");
+  git(cloneDir, "config", "user.name", "smoke");
+  writeFileSync(join(cloneDir, "README.md"), "base\n");
+  git(cloneDir, "add", ".");
+  git(cloneDir, "commit", "-qm", "base");
+  const baseOid = git(cloneDir, "rev-parse", "HEAD");
+
+  mkdirSync(join(cloneDir, "src"));
+  writeFileSync(join(cloneDir, "src/app.ts"), "line one\nline two\nline three\n");
+  git(cloneDir, "add", ".");
+  git(cloneDir, "commit", "-qm", "add app.ts");
+  const midOid = git(cloneDir, "rev-parse", "HEAD");
+
+  writeFileSync(join(cloneDir, "src/app.ts"), "line one\nCHANGED\nline three\n");
+  git(cloneDir, "commit", "-aqm", "edit line two");
+  const headOid = git(cloneDir, "rev-parse", "HEAD");
+
+  git(cloneDir, "push", "-q", "origin", `${baseOid}:refs/heads/main`);
+  git(cloneDir, "push", "-q", "origin", `${headOid}:refs/pull/1/head`);
+  git(cloneDir, "checkout", "-qB", "main", baseOid);
+  return { cloneDir, baseOid, midOid, headOid };
+};
+
+const prJson = (midOid: string, headOid: string): string =>
+  JSON.stringify({
+    id: "PR_blamesmoke1",
+    number: 1,
+    title: "Blame smoke PR",
+    body: "",
+    url: "https://github.com/octo/blamesmoke/pull/1",
+    author: { login: "smoke" },
+    baseRefName: "main",
+    headRefName: "feature",
+    headRefOid: headOid,
+    isDraft: false,
+    state: "OPEN",
+    additions: 4,
+    deletions: 0,
+    changedFiles: 1,
+    commits: [
+      {
+        oid: midOid,
+        messageHeadline: "add app.ts",
+        messageBody: "",
+        authoredDate: "2026-09-01T00:00:00Z",
+        committedDate: "2026-09-01T00:00:00Z",
+        authors: [{ login: "smoke" }],
+      },
+      {
+        oid: headOid,
+        messageHeadline: "edit line two",
+        messageBody: "",
+        authoredDate: "2026-09-01T00:01:00Z",
+        committedDate: "2026-09-01T00:01:00Z",
+        authors: [{ login: "smoke" }],
+      },
+    ],
+    files: [{ path: "src/app.ts", additions: 4, deletions: 0 }],
+    reviewDecision: null,
+    statusCheckRollup: [],
+    updatedAt: "2026-09-01T00:01:00Z",
+  });
+
+// oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
+const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
+
+void test("GET .../blame and GET .../history: success, and validation of path/rev/range", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "purr-blame-route-"));
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = stateDir;
+  resetConnectivity();
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previousStateDir;
+    resetConnectivity();
+  });
+
+  const { cloneDir, midOid, headOid } = makeScratchRepos(root);
+  writeFileSync(
+    join(stateDir, "octo__blamesmoke__1.json"),
+    JSON.stringify({ approved: {}, collapsed: [], labels: [], repoPath: cloneDir }),
+  );
+
+  const gh = installFakeGh(t);
+  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`;
+  const pr = `${base}/api/pr/octo/blamesmoke/1`;
+
+  gh.respond(prJson(midOid, headOid));
+  const opened = await fetch(`${pr}/session`);
+  assert.equal(opened.status, 200);
+
+  // Blame at head, line 2 (the line the second commit rewrote).
+  const blameRes = await fetch(`${pr}/blame?path=src%2Fapp.ts&from=2&to=2`);
+  assert.equal(blameRes.status, 200);
+  const blame = await json<BlamePayload>(blameRes);
+  assert.equal(blame.rev, headOid);
+  assert.equal(blame.lines.length, 1);
+  assert.equal(blame.lines[0]!.oid, headOid);
+  assert.equal(blame.lines[0]!.summary, "edit line two");
+
+  // Blame at the earlier PR commit — line 2 there is still the original.
+  const blameAtMid = await fetch(`${pr}/blame?path=src%2Fapp.ts&from=2&to=2&rev=${midOid}`);
+  assert.equal(blameAtMid.status, 200);
+  const blameMidBody = await json<BlamePayload>(blameAtMid);
+  assert.equal(blameMidBody.lines[0]!.oid, midOid);
+
+  // History: both commits that ever touched src/app.ts, newest first.
+  const historyRes = await fetch(`${pr}/history?path=src%2Fapp.ts`);
+  assert.equal(historyRes.status, 200);
+  const history = await json<HistoryPayload>(historyRes);
+  assert.deepEqual(
+    history.commits.map((c) => c.oid),
+    [headOid, midOid],
+  );
+
+  // A path this PR never touched: 400, not a git spawn on an untrusted path.
+  const badPath = await fetch(`${pr}/blame?path=README.md&from=1&to=1`);
+  assert.equal(badPath.status, 400);
+
+  // A rev outside the PR's own commits: 400.
+  const badRev = await fetch(`${pr}/blame?path=src%2Fapp.ts&from=1&to=1&rev=deadbeef`);
+  assert.equal(badRev.status, 400);
+
+  // A reversed range: 400.
+  const badRange = await fetch(`${pr}/blame?path=src%2Fapp.ts&from=3&to=1`);
+  assert.equal(badRange.status, 400);
+});

@@ -12,6 +12,7 @@ import {
   scopeIndexSpan,
   scopeChipLabel,
   rangeViewOf,
+  scopeRevs,
   sinceScope,
   sinceScopeOf,
 } from "./scope.ts";
@@ -111,6 +112,28 @@ describe("rangeViewOf / rangeFilesOf", () => {
     const session = { ...bare, ranges: { "aaaa11..bbbb22": view } };
     expect(rangeViewOf(session, "aaaa11..bbbb22")).toBe(view);
     expect(rangeFilesOf(session, "aaaa11..bbbb22")).toEqual(view.files);
+  });
+});
+
+describe("scopeRevs (which revs Blame resolves a line at)", () => {
+  const session = makeSession();
+
+  it("spans the whole PR for the head scope", () => {
+    expect(scopeRevs(session, "head")).toEqual({ base: "base-sha", head: "head-sha" });
+  });
+
+  it("spans parent..commit for a single commit, and from^..to for a range", () => {
+    expect(scopeRevs(session, "bbbb22")).toEqual({ base: "bbbb22^", head: "bbbb22" });
+    expect(scopeRevs(session, "aaaa11..cccc33")).toEqual({ base: "aaaa11^", head: "cccc33" });
+  });
+
+  // The since scope's range is EXCLUSIVE of its anchor (the anchor commit was
+  // already reviewed), so its base is the anchor ITSELF — a `^` here would
+  // blame the pre-image against one commit too early, and `<anchor>^` isn't
+  // even a rev the blame route's `requireKnownRev` accepts for a since scope
+  // whose anchor is the PR's first commit.
+  it("spans anchor..head for a since scope, with no caret", () => {
+    expect(scopeRevs(session, "since:bbbb22")).toEqual({ base: "bbbb22", head: "head-sha" });
   });
 });
 

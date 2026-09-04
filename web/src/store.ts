@@ -41,6 +41,19 @@ export interface LabelFormTarget {
   line: number;
 }
 
+/**
+ * The Blame panel's target: a specific line (from the gutter's third
+ * affordance) or just a file (from the header's History button, with no
+ * line selected — the panel shows that file's history with an empty blame
+ * section). `side`/`line` are the same "SIDE:number" vocabulary the
+ * composer and label form use.
+ */
+export interface BlameTarget {
+  path: string;
+  side: Side | null;
+  line: number | null;
+}
+
 /** The stable key one PR tab is stashed and deduplicated under. */
 export const prTabKey = ({ owner, repo, number }: PrRefPayload): string =>
   `${owner}/${repo}#${number}`;
@@ -78,6 +91,10 @@ export interface PrSnapshot {
   inboxOpen: boolean;
   /** The inbox's cursor: the thread (node id) currently expanded in the queue. */
   inboxCursor: string | null;
+  /** The Blame panel (gutter affordance / header History button) — per-tab, like the inbox. */
+  blamePanelOpen: boolean;
+  /** The Blame panel's current target file/line, if open. */
+  blameTarget: BlameTarget | null;
   /** The inbox's single-select filter chip; survives tab switches like `hideReviewed`. */
   inboxFilter: InboxFilter;
   /** True once the initial session load has picked a file. */
@@ -113,6 +130,8 @@ export const freshSnapshot = (): PrSnapshot => ({
   inboxOpen: false,
   inboxCursor: null,
   inboxFilter: "unresolved",
+  blamePanelOpen: false,
+  blameTarget: null,
   booted: false,
   collapsedDirs: new Set(),
   loadedLargeDiffs: new Set(),
@@ -140,6 +159,8 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   inboxOpen: state.inboxOpen,
   inboxCursor: state.inboxCursor,
   inboxFilter: state.inboxFilter,
+  blamePanelOpen: state.blamePanelOpen,
+  blameTarget: state.blameTarget,
   booted: state.booted,
   collapsedDirs: state.collapsedDirs,
   loadedLargeDiffs: state.loadedLargeDiffs,

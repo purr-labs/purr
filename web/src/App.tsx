@@ -13,6 +13,7 @@ import {
   toggleView,
   toggleWhitespace,
 } from "./actions.ts";
+import { BlamePanel } from "./components/BlamePanel.tsx";
 import { CommitRail } from "./components/CommitRail.tsx";
 import { ContentHead } from "./components/ContentHead.tsx";
 import { openComposer } from "./components/DiffPane.tsx";
@@ -265,6 +266,7 @@ const useKeyboard = (): void => {
           labelsPanelOpen: false,
           searchPanelOpen: false,
           inboxOpen: false,
+          blamePanelOpen: false,
         });
         if (typing) target?.blur();
         return;
@@ -447,6 +449,7 @@ export const App = (): ReactNode => {
       <LabelsPanel />
       <SearchPanel />
       <InboxPanel />
+      <BlamePanel />
       {selectorOpen && <PrSelector variant="dialog" />}
     </>
   );

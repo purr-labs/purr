@@ -33,6 +33,7 @@ import {
   deleteComment,
   deleteConversationComment,
   deleteLabel,
+  openBlame,
   renameLabel,
   replyToThread,
   selectCommit,
@@ -872,6 +873,36 @@ const LabelAddButton = ({ side, line }: { side: Side; line: number }): ReactNode
   </Tooltip>
 );
 
+/**
+ * The third gutter affordance beside Comment (+) and Label (L): opens the
+ * Blame panel on this line — who wrote it, and the file's history. No
+ * keyboard binding claimed (every free single key is already spoken for —
+ * see the design doc); this is gutter/header-only, like the Label button
+ * for a while before `l` was free.
+ */
+const BlameButton = ({
+  path,
+  side,
+  line,
+}: {
+  path: string;
+  side: Side;
+  line: number;
+}): ReactNode => (
+  <Tooltip content="Who wrote this line, and its history">
+    <button
+      className="comment-button blame-button"
+      aria-label="Blame this line"
+      onClick={(event) => {
+        event.stopPropagation();
+        openBlame(path, side, line);
+      }}
+    >
+      B
+    </button>
+  </Tooltip>
+);
+
 /* ---------------------------------------------------------------- labels */
 
 /**
@@ -1273,6 +1304,7 @@ const UnifiedRow = memo(function UnifiedRow({
             >
               <CommentButton side={side} line={number} />
               <LabelAddButton side={side} line={number} />
+              <BlameButton path={path} side={side} line={number} />
             </span>
           )}
           {/* Nowrap's horizontal scrollbox lives on THIS inner wrapper, not
@@ -1503,6 +1535,7 @@ const SplitCell = ({
           >
             <CommentButton side={side} line={number} />
             <LabelAddButton side={side} line={number} />
+            <BlameButton path={path} side={side} line={number} />
           </span>
         )}
         {/* See UnifiedRows' comment: nowrap scrolls this wrapper, not the cell. */}

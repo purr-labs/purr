@@ -146,6 +146,43 @@ describe("DiffPane unified view anchoring", () => {
   });
 });
 
+describe("DiffPane blame gutter affordance", () => {
+  beforeEach(() =>
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    }),
+  );
+
+  it("clicking a RIGHT-side line's Blame button opens the panel with that line's target", () => {
+    renderDiffPane(DIFF_WITH_CONTEXT);
+    const buttons = screen.getAllByRole("button", { name: "Blame this line" });
+    // The add row (RIGHT:8) is the last rendered line-actions group.
+    fireEvent.click(buttons[buttons.length - 1]!);
+    expect(useUi.getState().blamePanelOpen).toBe(true);
+    expect(useUi.getState().blameTarget).toEqual({
+      path: "src/widget.ts",
+      side: "RIGHT",
+      line: 8,
+    });
+  });
+
+  it("clicking a LEFT-side (del) line's Blame button targets that side/line", () => {
+    renderDiffPane(DIFF_WITH_CONTEXT);
+    const buttons = screen.getAllByRole("button", { name: "Blame this line" });
+    // The del row (LEFT:4) is the first rendered line-actions group.
+    fireEvent.click(buttons[0]!);
+    expect(useUi.getState().blameTarget).toEqual({
+      path: "src/widget.ts",
+      side: "LEFT",
+      line: 4,
+    });
+  });
+});
+
 describe("DiffPane labels", () => {
   beforeEach(() => {
     resetUi({

@@ -226,6 +226,48 @@ export interface LastReviewPayload {
   atHead: boolean;
 }
 
+/**
+ * One `git blame`-d line, resolved against `BlamePayload.rev`. `short` is
+ * always 7 hex chars (see `src/git.ts#BlameLine`'s doc); `previousPath` is
+ * set only when this line's own history crosses a rename between its blamed
+ * commit and `rev`.
+ */
+export interface BlameLine {
+  line: number;
+  oid: string;
+  short: string;
+  author: string;
+  authorTime: string;
+  summary: string;
+  previousPath?: string;
+}
+
+/** The GET .../blame response: one file's blame over an inclusive line range. */
+export interface BlamePayload {
+  path: string;
+  rev: string;
+  from: number;
+  to: number;
+  lines: BlameLine[];
+}
+
+/** One commit in a file's rename-aware history (`git log --follow`). */
+export interface HistoryEntry {
+  oid: string;
+  short: string;
+  author: string;
+  date: string;
+  subject: string;
+  path: string;
+  previousPath?: string;
+}
+
+/** The GET .../history response: `path`'s commit history up to the session's head. */
+export interface HistoryPayload {
+  path: string;
+  commits: HistoryEntry[];
+}
+
 /** The GET /api/session (and POST /api/refresh) response. */
 export interface SessionPayload {
   repo: string;

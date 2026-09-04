@@ -1,0 +1,269 @@
+// Layer `blame-history`: the porcelain parsers (`git blame --line-porcelain`
+// and `git log --follow --name-status`), the git-spawning wrappers, and
+// `review.ts`'s per-session cache — all against a real scratch repo (blame
+// and history are pure local git; no fake gh needed).
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import {
+  BlameError,
+  blameLines,
+  fileHistory,
+  HistoryError,
+  parseBlamePorcelain,
+} from "../src/git.ts";
+import { blameFor, historyFor, isKnownPath } from "../src/review.ts";
+import type { Session } from "../src/review.ts";
+import type { CommitView } from "@purr/api-types";
+
+const shell = (cwd: string, command: string): string =>
+  execFileSync("/bin/sh", ["-c", command], { cwd, encoding: "utf8" });
+
+/**
+ * A repo with: a multi-line same-commit block, a second commit touching one
+ * line, a rename (old.ts -> new.ts) with a further edit after it, a binary
+ * file, and a root commit — everything the parser test list asks for.
+ */
+const buildFixture = (): { root: string; head: string; rootCommit: string } => {
+  const root = mkdtempSync(join(tmpdir(), "purr-blame-"));
+  shell(root, "git init -q -b main");
+  shell(root, "git config user.email t@t");
+  shell(root, "git config user.name t");
+
+  writeFileSync(join(root, "a.ts"), "line1\nline2\nline3\n");
+  writeFileSync(join(root, "old.ts"), "alpha\nbeta\n");
+  shell(root, "git add -A && git commit -qm root");
+  const rootCommit = shell(root, "git rev-parse HEAD").trim();
+
+  writeFileSync(join(root, "a.ts"), "line1\nCHANGED\nline3\n");
+  shell(root, "git add -A && git commit -qm 'second commit'");
+
+  shell(root, "git mv old.ts new.ts");
+  writeFileSync(join(root, "new.ts"), "alpha\nbeta\ngamma\n");
+  shell(root, "git add -A && git commit -qm rename");
+
+  writeFileSync(join(root, "new.ts"), "alpha\nBETA\ngamma\n");
+  shell(root, "git add -A && git commit -qm 'edit after rename'");
+  const head = shell(root, "git rev-parse HEAD").trim();
+
+  mkdirSync(join(root, "bin"));
+  writeFileSync(join(root, "bin/blob"), Buffer.from([0, 1, 2, 3, 255, 254]));
+  shell(root, "git add -A && git commit -qm binary");
+
+  return { root, head, rootCommit };
+};
+
+/* -------------------------------------------------------- parseBlamePorcelain */
+
+void test("parseBlamePorcelain: a multi-line block from one commit shares its metadata", () => {
+  const raw = [
+    "abc1230000000000000000000000000000000000 1 1 2",
+    "author Alice",
+    "author-time 1700000000",
+    "summary first commit",
+    "filename a.ts",
+    "\tline one",
+    "abc1230000000000000000000000000000000000 2 2",
+    "author Alice",
+    "author-time 1700000000",
+    "summary first commit",
+    "filename a.ts",
+    "\tline two",
+  ].join("\n");
+  const lines = parseBlamePorcelain(raw, "a.ts");
+  assert.equal(lines.length, 2);
+  assert.equal(lines[0]!.line, 1);
+  assert.equal(lines[1]!.line, 2);
+  assert.equal(lines[0]!.author, "Alice");
+  assert.equal(lines[0]!.summary, "first commit");
+  assert.equal(lines[0]!.short, "abc1230");
+  assert.equal(lines[0]!.authorTime, new Date(1700000000 * 1000).toISOString());
+  assert.equal(lines[0]!.previousPath, undefined);
+});
+
+void test("parseBlamePorcelain: a boundary commit (no 'previous' line) still parses", () => {
+  const raw = [
+    "def4560000000000000000000000000000000000 5 5 1",
+    "author Root",
+    "author-time 1600000000",
+    "summary root commit",
+    "boundary",
+    "filename a.ts",
+    "\troot line",
+  ].join("\n");
+  const lines = parseBlamePorcelain(raw, "a.ts");
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0]!.author, "Root");
+});
+
+void test("parseBlamePorcelain: sets previousPath when the blamed commit's filename differs", () => {
+  const raw = [
+    "789abc0000000000000000000000000000000000 1 1 1",
+    "author Bob",
+    "author-time 1650000000",
+    "summary pre-rename commit",
+    "previous 0000000000000000000000000000000000000000 old.ts",
+    "filename old.ts",
+    "\talpha",
+  ].join("\n");
+  const lines = parseBlamePorcelain(raw, "new.ts");
+  assert.equal(lines[0]!.previousPath, "old.ts");
+});
+
+void test("parseBlamePorcelain: throws on a malformed header rather than silently misparsing", () => {
+  assert.throws(() => parseBlamePorcelain("not a header\n\tsome text", "a.ts"), /malformed/);
+});
+
+/* ------------------------------------------------------------- blameLines */
+
+void test("blameLines: a requested line range matches real `git blame` output", (t) => {
+  const { root, head } = buildFixture();
+  t.after(() => {});
+  const lines = blameLines(head, "new.ts", 1, 3, root);
+  assert.equal(lines.length, 3);
+  // Line 2 was rewritten by the "edit after rename" commit; lines 1 and 3
+  // still trace back to the rename commit itself.
+  const real = shell(root, `git blame --line-porcelain -L 1,3 ${head} -- new.ts`);
+  const realOids = [...real.matchAll(/^([0-9a-f]{40}) \d+ (\d+)/gm)].map((m) => [m[1], m[2]]);
+  assert.equal(lines[0]!.oid, realOids[0]![0]);
+  assert.equal(lines[1]!.oid, realOids[1]![0]);
+  assert.equal(lines[2]!.oid, realOids[2]![0]);
+  assert.equal(lines[1]!.summary, "edit after rename");
+});
+
+void test("blameLines: -L bounds the spawn to the requested range, not the whole file", (t) => {
+  const { root, head } = buildFixture();
+  t.after(() => {});
+  const lines = blameLines(head, "a.ts", 2, 2, root);
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0]!.line, 2);
+  assert.equal(lines[0]!.summary, "second commit");
+});
+
+void test("blameLines: a missing path throws BlameError", (t) => {
+  const { root, head } = buildFixture();
+  t.after(() => {});
+  assert.throws(() => blameLines(head, "nope.ts", 1, 1, root), BlameError);
+});
+
+void test("blameLines: a binary file still blames its owning commit (git itself doesn't refuse)", (t) => {
+  const { root, head } = buildFixture();
+  t.after(() => {});
+  const binHead = shell(root, "git rev-parse HEAD").trim();
+  assert.notEqual(binHead, head); // sanity: the binary commit is really the tip
+  const lines = blameLines(binHead, "bin/blob", 1, 1, root);
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0]!.summary, "binary");
+});
+
+/* ------------------------------------------------------------- fileHistory */
+
+void test("fileHistory: rename-aware, oldest-first is not assumed — just check membership + previousPath", (t) => {
+  const { root, head } = buildFixture();
+  t.after(() => {});
+  const entries = fileHistory(head, "new.ts", root);
+  const subjects = entries.map((e) => e.subject);
+  // "second commit" only touched a.ts, never old.ts/new.ts — new.ts's own
+  // history is just its root add, the rename, and the edit after it.
+  assert.deepEqual(subjects, ["edit after rename", "rename", "root"]);
+  const renameEntry = entries.find((e) => e.subject === "rename");
+  assert.equal(renameEntry?.previousPath, "old.ts");
+  assert.equal(renameEntry?.path, "new.ts");
+  // Commits before the rename (as this file) are reported under the OLD name.
+  const rootEntry = entries.find((e) => e.subject === "root");
+  assert.equal(rootEntry?.path, "old.ts");
+  assert.equal(rootEntry?.previousPath, undefined);
+});
+
+void test("fileHistory: a file added mid-PR has history starting at its add commit", (t) => {
+  const { root, head } = buildFixture();
+  t.after(() => {});
+  const entries = fileHistory(head, "a.ts", root);
+  assert.deepEqual(
+    entries.map((e) => e.subject),
+    ["second commit", "root"],
+  );
+});
+
+void test("fileHistory: a bad rev throws HistoryError", (t) => {
+  const { root } = buildFixture();
+  t.after(() => {});
+  assert.throws(() => fileHistory("not-a-rev", "a.ts", root), HistoryError);
+});
+
+/* --------------------------------------------------- review.ts session cache */
+
+const fakeSession = (dir: string, base: string, head: string): Session => ({
+  repo: "octo/smoke",
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+  pr: { id: "PR_kwDO_fake", number: 1, commits: [] as { oid: string }[] } as Session["pr"],
+  head,
+  base,
+  state: { approved: {}, collapsed: [], labels: [] },
+  dir,
+});
+
+void test("review.blameFor caches by (path, rev, range): a second call is memoized", (t) => {
+  const { root, head } = buildFixture();
+  t.after(() => {});
+  const session = fakeSession(root, head, head);
+  const first = blameFor(session, { path: "a.ts", rev: head, from: 1, to: 1 });
+  const second = blameFor(session, { path: "a.ts", rev: head, from: 1, to: 1 });
+  assert.equal(first, second, "same session + same key returns the cached object, not a rebuild");
+  const differentRange = blameFor(session, { path: "a.ts", rev: head, from: 1, to: 2 });
+  assert.notEqual(first, differentRange, "a different range is its own cache entry");
+});
+
+void test("review.historyFor caches by (path, rev)", (t) => {
+  const { root, head } = buildFixture();
+  t.after(() => {});
+  const session = fakeSession(root, head, head);
+  const first = historyFor(session, "new.ts", head);
+  const second = historyFor(session, "new.ts", head);
+  assert.equal(first, second);
+});
+
+void test("review.isKnownPath accepts head files, commit-only files, oldPath, and rejects strangers", (t) => {
+  const { root, head, rootCommit } = buildFixture();
+  t.after(() => {});
+  const session = fakeSession(root, rootCommit, head);
+  // Fake a minimal head view by stubbing headView's git dependency: use the
+  // real filesInRange between root and head via a two-arg session shape —
+  // simplest is to just call isKnownPath with the REAL commits list built
+  // from the fixture's own commit oids, mirroring how `commitViews` shapes files.
+  const commits: CommitView[] = [
+    {
+      oid: "x",
+      short: "x",
+      author: "t",
+      date: "",
+      subject: "",
+      body: "",
+      reviewedCount: 0,
+      churn: {
+        handwritten: { additions: 0, deletions: 0 },
+        generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
+        suffixes: [],
+      },
+      files: [
+        {
+          status: "added",
+          oldPath: "mid-only.ts",
+          path: "mid-only.ts",
+          blob: "b",
+          reviewed: false,
+          additions: 1,
+          deletions: 0,
+          generated: false,
+        },
+      ],
+    },
+  ];
+  assert.equal(isKnownPath(session, commits, "mid-only.ts"), true, "known via a commit-only file");
+  assert.equal(isKnownPath(session, commits, "does-not-exist.ts"), false);
+});

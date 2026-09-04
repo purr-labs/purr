@@ -368,6 +368,229 @@ export const grepAtRev = (
   return { status: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
 };
 
+/** One `git blame --line-porcelain` line, resolved against the requested rev. */
+export interface BlameLine {
+  /** The line number in the file AS IT EXISTS AT the requested rev (porcelain's 3rd header field). */
+  line: number;
+  oid: string;
+  /**
+   * A 7-hex-char abbreviation. Blame's porcelain format has no `%h`-style
+   * short-sha field (unlike `commitMeta`, which reads it straight off `git
+   * show --format`), and spawning a `rev-parse --short` per blamed commit
+   * would multiply this call's git spawns by however many distinct commits
+   * touched the range. GitHub's own blame UI always shows a fixed 7 chars
+   * regardless of a repo's `core.abbrev`, so slicing the full oid matches
+   * a real precedent rather than inventing purr's own convention.
+   */
+  short: string;
+  author: string;
+  /** ISO 8601, reconstructed from the porcelain's `author-time` (epoch seconds) —
+   * `author-tz` is intentionally dropped: every consumer (`relativeTime`/
+   * `exactTime` in the web client) renders in the VIEWER's local zone, so the
+   * commit's original offset never surfaces regardless. */
+  authorTime: string;
+  summary: string;
+  /**
+   * The path this line's blamed commit knew the file by, when that differs
+   * from the path the caller requested — i.e. this line's history crosses a
+   * rename between the blamed commit and the requested rev. `git blame`
+   * (unlike `git log --follow`) has no rename-detection flag needed for this:
+   * it walks each line's own history via its `previous <sha> <path>`
+   * porcelain field regardless, so a plain `git blame <rev> -- <path>` already
+   * follows the rename on its own.
+   */
+  previousPath?: string;
+}
+
+/**
+ * Thrown when `git blame` itself fails (bad rev, binary file, path missing at
+ * that rev) — mapped to a 400 by the server, since it's always caller input,
+ * never a connectivity problem.
+ */
+export class BlameError extends Error {}
+
+const BLAME_HEADER = /^([0-9a-f]{40}) (\d+) (\d+)(?: \d+)?$/;
+
+/**
+ * Parses `git blame --line-porcelain`'s output. Every metadata field
+ * (author, summary, filename, …) repeats for EVERY line under
+ * `--line-porcelain` (unlike plain `--porcelain`, which only emits a
+ * commit's fields the first time it's seen) — so each line's record is
+ * self-contained and this never needs to remember a previous line's commit.
+ * A record is: one header line (`<40-hex-sha> <origLine> <finalLine>
+ * [<groupSize>]`), then an unordered run of `key value` metadata lines (or
+ * the bare `boundary` marker, with no value), terminated by the one line
+ * that starts with a tab — the blamed source line itself, which this parser
+ * consumes but discards (the caller already has the file's text via the
+ * diff or file-content routes).
+ */
+export const parseBlamePorcelain = (raw: string, requestedPath: string): BlameLine[] => {
+  const lines = raw.split("\n");
+  const result: BlameLine[] = [];
+  let index = 0;
+  while (index < lines.length) {
+    const headerLine = lines[index];
+    if (headerLine === undefined || headerLine === "") {
+      index++;
+      continue;
+    }
+    const header = BLAME_HEADER.exec(headerLine);
+    if (!header || !header[1] || !header[3]) {
+      throw new Error(`malformed git blame porcelain header: ${headerLine}`);
+    }
+    const oid = header[1];
+    const finalLine = Number(header[3]);
+    index++;
+    let author = "";
+    let authorTimeEpoch: number | null = null;
+    let summary = "";
+    let filename = requestedPath;
+    for (; index < lines.length; index++) {
+      const line = lines[index];
+      if (line === undefined || line.startsWith("\t")) {
+        index++;
+        break;
+      }
+      if (line.startsWith("author ")) author = line.slice("author ".length);
+      else if (line.startsWith("author-time ")) {
+        authorTimeEpoch = Number(line.slice("author-time ".length));
+      } else if (line.startsWith("summary ")) summary = line.slice("summary ".length);
+      else if (line.startsWith("filename ")) filename = line.slice("filename ".length);
+      // author-mail, author-tz, committer*, previous, and boundary are all
+      // read (to advance past them) but not surfaced — none of them has a
+      // consumer today.
+    }
+    if (authorTimeEpoch === null || Number.isNaN(authorTimeEpoch)) {
+      throw new Error(`malformed git blame porcelain record for ${oid}: missing author-time`);
+    }
+    result.push({
+      line: finalLine,
+      oid,
+      short: oid.slice(0, 7),
+      author,
+      authorTime: new Date(authorTimeEpoch * 1000).toISOString(),
+      summary,
+      ...(filename !== requestedPath ? { previousPath: filename } : {}),
+    });
+  }
+  return result;
+};
+
+/**
+ * Blames `path` at `rev` over the inclusive 1-based line range `[from, to]`
+ * — never the whole file eagerly (the caller, `review.blameFor`, bounds the
+ * range further and caches the result). Works against a bare clone: `rev` is
+ * always passed explicitly, never left to default to a worktree's HEAD.
+ */
+export const blameLines = (
+  rev: string,
+  path: string,
+  from: number,
+  to: number,
+  dir?: string,
+): BlameLine[] => {
+  const result = spawnSync(
+    "git",
+    inDir(dir, ["blame", "--line-porcelain", "-L", `${from},${to}`, rev, "--", path]),
+    { encoding: "utf8", maxBuffer: MAX_BUFFER },
+  );
+  if (result.status !== 0) {
+    const detail = (result.stderr || "").trim();
+    throw new BlameError(detail || `git blame failed for ${path} at ${rev} (lines ${from}-${to})`);
+  }
+  return parseBlamePorcelain(result.stdout ?? "", path);
+};
+
+/** One commit in a file's rename-aware history, from `git log --follow`. */
+export interface HistoryEntry {
+  oid: string;
+  short: string;
+  author: string;
+  date: string;
+  subject: string;
+  /** The path the file had at THIS commit — differs from the requested path
+   * for commits before a later rename. */
+  path: string;
+  /** Set on the exact commit that performed the rename: the path it renamed FROM. */
+  previousPath?: string;
+}
+
+/** Thrown when `git log --follow` itself fails (bad rev); mapped to a 400. */
+export class HistoryError extends Error {}
+
+// Fields are \x1f-joined (same rationale as COMMIT_META_FORMAT above — %s
+// never embeds a raw newline, but joining on one would still be fragile if
+// that ever changed); each record is prefixed with \x01, a byte that can't
+// appear in any of these fields, so records split unambiguously even though
+// `--name-status -z`'s NUL-terminated file line for that commit is glued on
+// after the header with no delimiter of its own beyond that leading \x01.
+const HISTORY_FORMAT = "\x01%H\x1f%h\x1f%an\x1f%aI\x1f%s";
+
+/**
+ * Parses `git log --follow -z --name-status --format=HISTORY_FORMAT`'s
+ * output: `-z` NUL-terminates the format line's own end (right before the
+ * name-status data) as well as every name-status token, but does NOT insert
+ * a NUL between one commit's name-status data and the next commit's leading
+ * `\x01` — so records are split on `\x01` first, and each chunk's header is
+ * everything up to its own first NUL (the name-status half, after a stray
+ * `\n` git still emits there, reuses `parseNameStatus`).
+ */
+const parseFollowLog = (raw: string, requestedPath: string): HistoryEntry[] => {
+  const chunks = raw.split("\x01").filter((chunk) => chunk.length > 0);
+  const entries: HistoryEntry[] = [];
+  for (const chunk of chunks) {
+    const nulIndex = chunk.indexOf("\0");
+    const header = nulIndex === -1 ? chunk : chunk.slice(0, nulIndex);
+    const afterHeader = nulIndex === -1 ? "" : chunk.slice(nulIndex + 1);
+    const nameStatusRaw = afterHeader.startsWith("\n") ? afterHeader.slice(1) : afterHeader;
+    const [oid, short, author, date, subject] = header.split("\x1f");
+    if (oid === undefined || short === undefined || author === undefined || date === undefined) {
+      throw new Error("malformed git log --follow output");
+    }
+    const [file] = parseNameStatus(nameStatusRaw);
+    const entry: HistoryEntry = {
+      oid,
+      short,
+      author,
+      date,
+      subject: subject ?? "",
+      path: file?.path ?? requestedPath,
+    };
+    if (file && file.status === "renamed" && file.oldPath !== file.path) {
+      entry.previousPath = file.oldPath;
+    }
+    entries.push(entry);
+  }
+  return entries;
+};
+
+/**
+ * `path`'s rename-aware commit history up to `rev` (`git log --follow`),
+ * oldest renames included via `previousPath` on the commit that performed
+ * them. Works against a bare clone: `rev` is always passed explicitly.
+ */
+export const fileHistory = (rev: string, path: string, dir?: string): HistoryEntry[] => {
+  const result = spawnSync(
+    "git",
+    inDir(dir, [
+      "log",
+      "--follow",
+      "-z",
+      "--name-status",
+      `--format=${HISTORY_FORMAT}`,
+      rev,
+      "--",
+      path,
+    ]),
+    { encoding: "utf8", maxBuffer: MAX_BUFFER },
+  );
+  if (result.status !== 0) {
+    const detail = (result.stderr || "").trim();
+    throw new HistoryError(detail || `git log --follow failed for ${path} at ${rev}`);
+  }
+  return parseFollowLog(result.stdout ?? "", path);
+};
+
 const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
 
 /**

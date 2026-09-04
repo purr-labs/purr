@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 
-import { refresh } from "../actions.ts";
+import { openFileHistory, refresh } from "../actions.ts";
 import { inboxProgress } from "../lib/inbox.ts";
 import { pendingCommentCount } from "../lib/threads.ts";
 import { useLabels, useReview, useSession, useStatus } from "../queries.ts";
@@ -27,6 +27,8 @@ export const Header = (): ReactNode => {
   const labelsPanelOpen = useUi((state) => state.labelsPanelOpen);
   const searchPanelOpen = useUi((state) => state.searchPanelOpen);
   const inboxOpen = useUi((state) => state.inboxOpen);
+  const blamePanelOpen = useUi((state) => state.blamePanelOpen);
+  const activePath = useUi((state) => state.path);
   const unresolvedCount = review ? inboxProgress(review.threads).unresolved : 0;
   const pr = session?.pr;
   const summary = session?.summary;
@@ -107,6 +109,22 @@ export const Header = (): ReactNode => {
           >
             Labels
             {labelCount > 0 && <span className="pill">{labelCount}</span>}
+          </button>
+        </Tooltip>
+        <Tooltip
+          content={
+            activePath
+              ? "This file's history (or click a line's B gutter icon for its blame)"
+              : "Open a file first"
+          }
+        >
+          <button
+            className="btn btn-toggle"
+            aria-pressed={blamePanelOpen}
+            disabled={!activePath}
+            onClick={() => activePath && openFileHistory(activePath)}
+          >
+            History
           </button>
         </Tooltip>
         <Tooltip content="Search the PR diff or repo (s)">

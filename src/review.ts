@@ -469,6 +469,88 @@ export const resolveLabels = (session: Session, commits: CommitView[]): LabelPay
  */
 export const churnBreakdown = (session: Session): ChurnPayload => headShape(session).churn;
 
+/**
+ * Whether `path` is a file purr actually knows about for this session — the
+ * head diff's cumulative file list (base..head, `path` or `oldPath`) first,
+ * then each commit's own (a file only ever touched mid-PR and reverted back
+ * to its base content by head has no net entry in the cumulative diff but
+ * still shows up in its own commit). Same fallback order as
+ * `resolveLabels`. Used by the blame/history routes to reject a path that
+ * never appeared anywhere in this PR before spawning any git command on it.
+ */
+export const isKnownPath = (session: Session, commits: CommitView[], path: string): boolean => {
+  const inHead = headView(session).some((file) => file.path === path || file.oldPath === path);
+  if (inHead) return true;
+  return commits.some((commit) =>
+    commit.files.some((file) => file.path === path || file.oldPath === path),
+  );
+};
+
+/** Options for `blameFor`: an inclusive, already-bounded 1-based line range. */
+export interface BlameOptions {
+  path: string;
+  rev: string;
+  from: number;
+  to: number;
+}
+
+/** The GET .../blame route's payload. */
+export interface BlameResult {
+  path: string;
+  rev: string;
+  from: number;
+  to: number;
+  lines: git.BlameLine[];
+}
+
+/**
+ * Per-session cache of blame results, keyed by (path, rev, range) — the
+ * gutter affordance re-requests the same line's blame every time its panel
+ * re-opens (a re-render, a re-mount after scrolling away and back), and
+ * re-running `git blame` for that is pure waste. Same WeakMap-per-Session
+ * pattern as `headShapeCache`: a session is rebuilt wholesale on refresh
+ * (never mutated in place), so a stale entry can never survive past its
+ * session's own garbage collection — no explicit invalidation needed.
+ */
+const blameCache = new WeakMap<Session, Map<string, BlameResult>>();
+
+const blameKey = ({ path, rev, from, to }: BlameOptions): string =>
+  `${rev}\x1f${path}\x1f${from}-${to}`;
+
+export const blameFor = (session: Session, options: BlameOptions): BlameResult => {
+  const cache = blameCache.get(session) ?? new Map<string, BlameResult>();
+  blameCache.set(session, cache);
+  const key = blameKey(options);
+  const cached = cache.get(key);
+  if (cached) return cached;
+  const lines = git.blameLines(options.rev, options.path, options.from, options.to, session.dir);
+  const result: BlameResult = { ...options, lines };
+  cache.set(key, result);
+  return result;
+};
+
+/** The GET .../history route's payload. */
+export interface HistoryResult {
+  path: string;
+  commits: git.HistoryEntry[];
+}
+
+/** Per-session cache of file history, keyed by (path, rev) — same rationale
+ * and lifetime as `blameCache`: the history panel re-fetches on every open. */
+const historyCache = new WeakMap<Session, Map<string, HistoryResult>>();
+
+export const historyFor = (session: Session, path: string, rev: string): HistoryResult => {
+  const cache = historyCache.get(session) ?? new Map<string, HistoryResult>();
+  historyCache.set(session, cache);
+  const key = `${rev}\x1f${path}`;
+  const cached = cache.get(key);
+  if (cached) return cached;
+  const commits = git.fileHistory(rev, path, session.dir);
+  const result: HistoryResult = { path, commits };
+  cache.set(key, result);
+  return result;
+};
+
 export const summary = (session: Session): ReviewSummary => {
   const files = headView(session);
   const reviewed = files.filter((file) => file.reviewed).length;

@@ -1,8 +1,10 @@
 import { useQuery, keepPreviousData, type UseQueryResult } from "@tanstack/react-query";
 import type {
+  BlamePayload,
   BootPayload,
   ConnectivityPayload,
   DiffResponse,
+  HistoryPayload,
   LabelsPayload,
   MentionablePayload,
   PrRefPayload,
@@ -154,6 +156,61 @@ export const useExcerptDiff = (
     queryFn: () => {
       const params = new URLSearchParams({ path: path!, context: String(EXCERPT_CONTEXT) });
       return api<DiffResponse>(`${prPath(pr!)}/diff?${params}`);
+    },
+  });
+};
+
+export const blameKey = (ref: PrRefPayload, path: string, rev: string, from: number, to: number) =>
+  ["blame", prKey(ref), path, rev, from, to] as const;
+
+/**
+ * The Blame panel's gutter target: one line's blame at a specific rev — a
+ * single gutter click, so the range is always tiny (usually just that one
+ * line; see `MAX_BLAME_LINES` server-side for the outer bound). `enabled`
+ * additionally gates on the panel being open, same as `useSearch`.
+ */
+export const useBlame = (
+  path: string | null,
+  rev: string | null,
+  from: number | null,
+  to: number | null,
+  enabled: boolean,
+): UseQueryResult<BlamePayload> => {
+  const pr = useUi((state) => state.pr);
+  const ready =
+    enabled && pr !== null && path !== null && rev !== null && from !== null && to !== null;
+  return useQuery({
+    queryKey: ready ? blameKey(pr, path, rev, from, to) : ["blame", "none"],
+    enabled: ready,
+    queryFn: () => {
+      const params = new URLSearchParams({
+        path: path!,
+        rev: rev!,
+        from: String(from),
+        to: String(to),
+      });
+      return api<BlamePayload>(`${prPath(pr!)}/blame?${params}`);
+    },
+  });
+};
+
+export const historyKey = (ref: PrRefPayload, path: string, rev: string) =>
+  ["history", prKey(ref), path, rev] as const;
+
+/** The Blame panel's file-history list, up to `rev` (the scope's head-side rev). */
+export const useHistory = (
+  path: string | null,
+  rev: string | null,
+  enabled: boolean,
+): UseQueryResult<HistoryPayload> => {
+  const pr = useUi((state) => state.pr);
+  const ready = enabled && pr !== null && path !== null && rev !== null;
+  return useQuery({
+    queryKey: ready ? historyKey(pr, path, rev) : ["history", "none"],
+    enabled: ready,
+    queryFn: () => {
+      const params = new URLSearchParams({ path: path!, rev: rev! });
+      return api<HistoryPayload>(`${prPath(pr!)}/history?${params}`);
     },
   });
 };

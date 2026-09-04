@@ -92,6 +92,29 @@ export const rangeFilesOf = (session: SessionWithRanges, scope: string): FileVie
   rangeViewOf(session, scope)?.files ?? [];
 
 /**
+ * The two revs a scope's diff spans, mirroring the server's own
+ * `rawDiff`/`git.blameLines` span choice exactly: the whole-PR span for
+ * `"head"`, one commit's parent..commit for a single-commit scope, a range's
+ * `from^..to`, and — for a since scope, whose range is EXCLUSIVE of its
+ * anchor (`CommitRange.exclusiveFrom`, see `src/range.ts`) — the anchor
+ * itself..head, with no `^`. Used by the Blame gutter affordance to pick which rev to
+ * blame a LEFT (pre-image) vs RIGHT (post-image) line at — the server's
+ * `requireKnownRev` accepts the `<oid>^` form for any commit of this PR, so
+ * `base` here is always something the route will validate successfully.
+ */
+export const scopeRevs = (
+  session: SessionWithRanges,
+  scope: string,
+): { base: string; head: string } => {
+  if (scope === "head") return { base: session.base, head: session.head };
+  const since = parseSinceScope(scope);
+  if (since !== null) return { base: since, head: session.head };
+  const range = parseRangeScope(scope);
+  if (range) return { base: `${range.from}^`, head: range.to };
+  return { base: `${scope}^`, head: scope };
+};
+
+/**
  * Extends the current scope to `oid`, GitHub's shift-click: from a
  * single-commit scope the range spans the active commit and the clicked one
  * (either order — normalized to PR order); from a range, the range's `from`

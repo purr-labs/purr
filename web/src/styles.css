@@ -1121,7 +1121,9 @@ td.code .marker {
   position: absolute;
   display: flex;
   gap: 3px;
-  transform: translate(-46px, -1px);
+  /* Three 18px buttons + two 3px gaps (60px) plus the same ~7px clearance
+     the original two-button width used. */
+  transform: translate(-67px, -1px);
   opacity: 0;
 }
 
@@ -1145,6 +1147,10 @@ tr:hover .line-actions {
 
 .label-add-button {
   background: var(--yellow);
+}
+
+.blame-button {
+  background: var(--text-muted);
 }
 
 .comment-row td {
@@ -1883,6 +1889,134 @@ tr.label-flash td {
   border-radius: 6px;
   padding: 4px 6px;
   margin-bottom: 6px;
+}
+
+.blame-panel {
+  position: fixed;
+  top: 60px;
+  right: 16px;
+  bottom: 16px;
+  width: 340px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  z-index: 40;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.35);
+  overflow-y: auto;
+}
+
+.blame-panel header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.blame-panel h3 {
+  margin: 0;
+}
+
+.blame-path {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-bottom: 10px;
+  word-break: break-all;
+}
+
+.blame-line-empty {
+  color: var(--text-muted);
+  font-size: 13px;
+  margin-bottom: 12px;
+}
+
+.blame-button-sample {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  line-height: 16px;
+  text-align: center;
+  border-radius: 4px;
+  background: var(--text-muted);
+  color: #fff;
+  font-weight: 700;
+  font-size: 10px;
+}
+
+.blame-line-info {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-bottom: 12px;
+}
+
+.blame-line-commit {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.blame-commit-link {
+  font-family: var(--mono);
+  background: none;
+  border: none;
+  color: var(--accent);
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0;
+}
+
+.blame-line-author {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.blame-line-summary {
+  margin-top: 4px;
+}
+
+.blame-line-rename {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.blame-history-title {
+  margin: 4px 0 6px;
+}
+
+.blame-history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.blame-history-row {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.blame-history-subject {
+  font-size: 13px;
+}
+
+.blame-history-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.blame-history-rename {
+  font-size: 11px;
+  color: var(--text-muted);
 }
 
 .search-panel {

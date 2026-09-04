@@ -281,6 +281,8 @@ const initialUi = (): Partial<UiState> => ({
   inboxOpen: false,
   inboxCursor: null,
   inboxFilter: "unresolved",
+  blamePanelOpen: false,
+  blameTarget: null,
   helpOpen: false,
   selectorOpen: false,
   labelsPanelOpen: false,

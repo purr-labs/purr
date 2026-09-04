@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import * as git from "./git.ts";
 import * as review from "./review.ts";
 import type { Session } from "./review.ts";
 import {
@@ -36,9 +37,11 @@ import { createPoller, type PrStatus } from "./poller.ts";
 import type {
   AttachmentPayload,
   AttachmentRequest,
+  BlamePayload,
   BootPayload,
   CommentMode,
   ConnectivityPayload,
+  HistoryPayload,
   LabelsPayload,
   MentionablePayload,
   MentionableUser,
@@ -270,6 +273,57 @@ export const parseCommitParam = (
   const parsed = parseRangeScope(raw);
   if (!parsed) throw new BadRequest("commit range must be two full 40-hex oids as from..to");
   return { range: requireRange(commits, parsed.from, parsed.to) };
+};
+
+/** The most lines GET .../blame will blame in one request — the gutter
+ * affordance only ever asks for one, but a "blame whole file" expand
+ * shouldn't be able to spawn `git blame` over an unbounded range. */
+const MAX_BLAME_LINES = 2000;
+
+/** The `from`/`to` query params on GET .../blame: an ordered, bounded, 1-based inclusive range. */
+export const requireLineRange = (
+  fromRaw: string | null,
+  toRaw: string | null,
+): { from: number; to: number } => {
+  if (fromRaw === null || toRaw === null) throw new BadRequest("from and to are required");
+  const from = requirePositiveInteger(Number(fromRaw), "from");
+  const to = requirePositiveInteger(Number(toRaw), "to");
+  if (from > to) throw new BadRequest("from must be less than or equal to to");
+  if (to - from + 1 > MAX_BLAME_LINES) {
+    throw new BadRequest(`from..to must span ${MAX_BLAME_LINES} lines or fewer`);
+  }
+  return { from, to };
+};
+
+/**
+ * The `rev` query param on GET .../blame and GET .../history: absent (or
+ * `"head"`) defaults to the session's head; otherwise it must name a commit
+ * of THIS pull request — its base, one of its commits, or (for blaming a
+ * LEFT/pre-image line of a single-commit or range scope) a known commit's
+ * `<oid>^` parent form, which the client's `lib/scope.ts#scopeRevs` produces
+ * for exactly that case. Never an arbitrary rev, which would let a client
+ * blame content this PR's clone happens to have fetched but has no business
+ * exposing here.
+ */
+export const requireKnownRev = (session: Session, raw: string | null): string => {
+  if (raw === null || raw === "head") return session.head;
+  if (raw === session.base || raw === session.head) return raw;
+  if (session.pr.commits.some((commit) => commit.oid === raw)) return raw;
+  if (raw !== null && raw.endsWith("^")) {
+    const parentOf = raw.slice(0, -1);
+    if (session.pr.commits.some((commit) => commit.oid === parentOf)) return raw;
+  }
+  throw new BadRequest("rev must be a commit of this pull request");
+};
+
+/** The `path` query param on GET .../blame and GET .../history: must name a
+ * file this PR actually touched (see `review.isKnownPath`). */
+export const requireKnownPath = (entry: SessionEntry, raw: string | null): string => {
+  const path = requireString(raw, "path");
+  if (!review.isKnownPath(entry.session, entry.commitViews(), path)) {
+    throw new BadRequest(`path is not part of this pull request: ${path}`);
+  }
+  return path;
 };
 
 interface ReviewedBody {
@@ -1008,6 +1062,32 @@ export const startServer = async ({
             )
           : requireSince(session.pr.commits, session.head, since),
       );
+    },
+
+    "GET blame": (entry, ref, url): BlamePayload => {
+      const path = requireKnownPath(entry, url.searchParams.get("path"));
+      const rev = requireKnownRev(entry.session, url.searchParams.get("rev"));
+      const { from, to } = requireLineRange(
+        url.searchParams.get("from"),
+        url.searchParams.get("to"),
+      );
+      try {
+        return review.blameFor(entry.session, { path, rev, from, to });
+      } catch (error) {
+        if (error instanceof git.BlameError) throw new BadRequest(error.message);
+        throw error;
+      }
+    },
+
+    "GET history": (entry, ref, url): HistoryPayload => {
+      const path = requireKnownPath(entry, url.searchParams.get("path"));
+      const rev = requireKnownRev(entry.session, url.searchParams.get("rev"));
+      try {
+        return review.historyFor(entry.session, path, rev);
+      } catch (error) {
+        if (error instanceof git.HistoryError) throw new BadRequest(error.message);
+        throw error;
+      }
     },
 
     "GET search": ({ session }, ref, url): SearchResponse =>
