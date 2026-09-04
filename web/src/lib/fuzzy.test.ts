@@ -246,3 +246,72 @@ describe("rankPrs tiers", () => {
     expect(after.slice(0, before.length)).toEqual(before);
   });
 });
+
+describe("rankPrs under a scope chip", () => {
+  const REPO = { kind: "repo", owner: "faux-org", repo: "demo" } as const;
+  const OWNER = { kind: "owner", owner: "faux-org" } as const;
+
+  it("scope is a HARD filter — out-of-scope candidates are gone, not demoted", () => {
+    const mine = pr({ number: 1 });
+    const sibling = pr({ repo: "other", number: 2 });
+    const stranger = pr({ owner: "someone", repo: "purr", number: 3 });
+    const all = [mine, sibling, stranger];
+
+    expect(rankPrs("", all, undefined, { scope: REPO })).toEqual([mine]);
+    expect(rankPrs("", all, undefined, { scope: OWNER })).toEqual([mine, sibling]);
+    expect(rankPrs("", all, undefined, { scope: { kind: "global" } })).toEqual(all);
+    // No scope option at all behaves exactly as before the chip existed.
+    expect(rankPrs("", all)).toEqual(all);
+  });
+
+  it("a hard filter beats even a perfect match in a better tier", () => {
+    // An open TAB in another repo, matching by exact number, still disappears:
+    // the chip is a statement about what the user is looking for.
+    const tab = tiered(0, { owner: "other", repo: "x", number: 42 });
+    const inRepo = tiered(3, { number: 999, title: "Theme switcher" });
+    expect(rankPrs("42", [tab, inRepo], tierOf, { scope: REPO })).toEqual([]);
+  });
+
+  it("inside a repo the repo fields score NOTHING, so a repo-name query matches nothing", () => {
+    // "purr" IS the repo: under the chip it carries no information, so it must
+    // not match every row equally — it must match only rows whose title or
+    // branch contains it.
+    const plain = pr({ number: 1, title: "Theme switcher", branch: "theme" });
+    const titled = pr({ number: 2, title: "purr internals", branch: "x" });
+    expect(rankPrs("purr", [plain, titled], undefined, { scope: REPO })).toEqual([titled]);
+    // Globally, "purr" matches both — via the repo name.
+    expect(rankPrs("purr", [plain, titled], undefined, { scope: { kind: "global" } })).toHaveLength(
+      2,
+    );
+  });
+
+  it("inside a repo a slash is a literal branch character, not a repo fragment", () => {
+    const branch = pr({ number: 1, title: "Nothing", branch: "feat/foo" });
+    const other = pr({ number: 2, title: "Nothing else", branch: "main" });
+    expect(rankPrs("feat/foo", [branch, other], undefined, { scope: REPO })).toEqual([branch]);
+    // And the dual scoped parse is OFF: `purr/theme` cannot mean "repo purr,
+    // text theme" here, because the repo is already decided.
+    const themed = pr({ number: 3, title: "Theme switcher", branch: "b" });
+    expect(rankPrs("purr/theme", [themed], undefined, { scope: REPO })).toEqual([]);
+  });
+
+  it("inside an owner the repo NAME still discriminates but the owner does not", () => {
+    const purr = pr({ number: 1, title: "Nothing", branch: "b" });
+    const tools = pr({ repo: "tools", number: 2, title: "Nothing", branch: "b" });
+    // The repo name is the only thing left that separates these two.
+    expect(rankPrs("purr", [purr, tools], undefined, { scope: OWNER })).toEqual([purr]);
+    // The owner is constant across the scope, so querying it matches nothing.
+    expect(rankPrs("faux-org", [purr, tools], undefined, { scope: OWNER })).toEqual([]);
+  });
+
+  it("keeps the number/title/branch signal it always had inside a repo", () => {
+    const exact = pr({ number: 42, title: "Nothing" });
+    const titled = pr({ number: 1, title: "Theme switcher" });
+    const branched = pr({ number: 2, title: "Nothing", branch: "theme-switch" });
+    expect(rankPrs("42", [titled, exact], undefined, { scope: REPO })).toEqual([exact]);
+    expect(rankPrs("theme", [branched, titled], undefined, { scope: REPO })).toEqual([
+      titled,
+      branched,
+    ]);
+  });
+});

@@ -1,9 +1,19 @@
-// The PR selector: a hand-rolled command-palette combobox. Open tabs and
-// local recents answer instantly; the gh-backed server search merges in after
-// a debounce, BELOW them (hard tiers — see `rankPrs`); the fuzzy scorer (slash
-// queries parse both scoped and plain) ranks within each tier. A pasted PR
-// URL/ref renders an immediate "Open …" row on top. `inline` is the landing
-// page's main UI; `dialog` overlays a PR view (⌘K / the tab strip's +).
+// The PR selector: a hand-rolled command-palette combobox under a SCOPE CHIP.
+//
+// The chip (GitHub's own palette model) sits inside the input, left of the
+// caret: a repo, its owner, or nothing at all for "everywhere". It is a hard
+// filter on every tier, which is what makes the ranking legible — inside a repo
+// the repo fields are constant, so the scorer spends its signal on
+// number/title/branch and a slash is just a branch character.
+//
+// Tiers, hard (a better tier always sorts above a worse one): open tabs →
+// recents → `yours` (the viewer's own open PRs, query-independent) → the scoped
+// remote search. Local tiers render instantly; the remote tier streams in
+// BELOW them, and selection is keyed so nothing reshuffles under the cursor.
+// A pasted PR URL/ref renders an immediate "Open …" row on top.
+//
+// `inline` is the landing page's main UI; `dialog` overlays a PR view (⌘K / the
+// tab strip's +).
 
 import {
   useEffect,
@@ -15,9 +25,22 @@ import {
   type ReactNode,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { SearchResultPr } from "@purr/api-types";
+import type { FinderScope, RemoteSearchState, SearchResultPr } from "@purr/api-types";
 
 import { openPr, openPrFromText } from "../actions.ts";
+import {
+  initialScope,
+  inScope,
+  loadRememberedScope,
+  menuRepos,
+  narrowTo,
+  rememberScope,
+  repoScopeOf,
+  scopeLabel,
+  scopeParam,
+  scopeRepo,
+  widen,
+} from "../lib/finderScope.ts";
 import { rankPrs } from "../lib/fuzzy.ts";
 import { parsePrText } from "../lib/prRef.ts";
 import { relativeTime } from "../lib/time.ts";
@@ -26,20 +49,27 @@ import { useBoot, usePrSearch, useRecentPrs } from "../queries.ts";
 import { useUi } from "../store.ts";
 
 const MAX_RESULTS = 20;
-const SEARCH_DEBOUNCE_MS = 250;
+
+/**
+ * 300 ms, up from 250: every settled query is a potential gh call, and the
+ * extra 50 ms is the difference between a word-boundary settle and a
+ * per-character one for a fast typist.
+ */
+const SEARCH_DEBOUNCE_MS = 300;
 
 const keyOf = (pr: SearchResultPr): string => `${pr.owner}/${pr.repo}#${pr.number}`;
 
 /**
  * Hard recency tiers (lower ranks first, see `rankPrs`): currently open tabs,
  * then recents (saved sessions + the cwd repo's open PRs — the server serves
- * them most-recently-used first), then remote `gh search prs` hits. A remote
- * hit never outranks tier 1/2, so the instantly rendered local tiers hold
- * still while the debounced remote tier streams in BELOW them.
+ * them most-recently-used first), then the viewer's own open PRs, then the
+ * scoped remote search. A remote hit never outranks a local tier, so the
+ * instantly rendered tiers hold still while the remote tier streams in BELOW.
  */
 const TIER_TAB = 0;
 const TIER_RECENT = 1;
-const TIER_REMOTE = 2;
+const TIER_YOURS = 2;
+const TIER_REMOTE = 3;
 
 /** Earlier lists win, deduplicated by ref; a duplicate still backfills fields
  * the kept entry lacks (an open tab carries no title; its recents/search
@@ -69,11 +99,15 @@ const open = (pr: SearchResultPr): void => {
   openPr({ owner: pr.owner, repo: pr.repo, number: pr.number });
 };
 
-const Row = ({ pr }: { pr: SearchResultPr }): ReactNode => (
+const Row = ({ pr, scope }: { pr: SearchResultPr; scope: FinderScope }): ReactNode => (
   <>
-    <span className="pr-result-repo">
-      {pr.owner}/{pr.repo}
-    </span>
+    {/* Under a repo chip every row is in that repo: repeating it 20 times is
+        noise, and the chip already says it. */}
+    {scope.kind !== "repo" && (
+      <span className="pr-result-repo">
+        {pr.owner}/{pr.repo}
+      </span>
+    )}
     <span className="pr-result-number">#{pr.number}</span>
     <span className="pr-result-title">{pr.title ?? ""}</span>
     {pr.branch && <span className="chip">{pr.branch}</span>}
@@ -82,12 +116,82 @@ const Row = ({ pr }: { pr: SearchResultPr }): ReactNode => (
   </>
 );
 
-/** The immediate "Open owner/repo#N" row a pasted/typed PR ref renders. */
-interface OpenRefRow {
+/** A synthetic row: the pasted-ref "Open …" row, or "Search in owner/name". */
+interface ActionRow {
   key: string;
   label: string;
   run: () => void;
+  className: string;
 }
+
+/**
+ * The remote statuses that have something to SAY. The other three (`ok`,
+ * `local-complete`, `skipped`, `superseded`) are silent by design — a finder
+ * that narrates its successes is noise. Membership is checked explicitly
+ * rather than by rendering `RemoteStatus` and testing the result, because a
+ * JSX element is always truthy: that mistake silently swallowed every other
+ * status line below it.
+ */
+const DEGRADED: ReadonlySet<RemoteSearchState["status"]> = new Set([
+  "rate-limited",
+  "budget",
+  "offline",
+  "error",
+]);
+
+/** Seconds until `resetAt`, or null when it has passed / is unknown. */
+const secondsUntil = (resetAt: string | undefined, nowMs: number): number | null => {
+  if (resetAt === undefined) return null;
+  const at = Date.parse(resetAt);
+  if (Number.isNaN(at)) return null;
+  const seconds = Math.ceil((at - nowMs) / 1000);
+  return seconds > 0 ? seconds : null;
+};
+
+/**
+ * The degraded-mode status line. Rate limits get a LIVE countdown, because the
+ * only useful thing to tell someone who cannot search is when they can again —
+ * and because the honest message is "purr is still searching what it knows",
+ * not "search failed".
+ */
+const RemoteStatus = ({ remote }: { remote: RemoteSearchState }): ReactNode => {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const limited = remote.status === "rate-limited" || remote.status === "budget";
+  useEffect(() => {
+    if (!limited || remote.resetAt === undefined) return undefined;
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [limited, remote.resetAt]);
+
+  if (limited) {
+    const seconds = secondsUntil(remote.resetAt, nowMs);
+    const who =
+      remote.status === "budget"
+        ? "GitHub search paused to save rate budget"
+        : "GitHub search rate-limited";
+    return (
+      <p className="pr-selector-status pr-selector-warn" role="status">
+        {who}
+        {seconds === null ? "" : ` — retry in ${seconds}s`}. Searching locally.
+      </p>
+    );
+  }
+  if (remote.status === "offline") {
+    return (
+      <p className="pr-selector-status pr-selector-warn" role="status">
+        Offline — showing PRs purr knows locally.
+      </p>
+    );
+  }
+  if (remote.status === "error") {
+    return (
+      <p className="pr-selector-status pr-selector-error" role="alert">
+        Search failed ({remote.message}) — showing what purr knows locally.
+      </p>
+    );
+  }
+  return null;
+};
 
 export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): ReactNode => {
   const [query, setQuery] = useState("");
@@ -97,17 +201,48 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState<string | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  // null means "not chosen yet" — the scope stays DERIVED from boot/recents
+  // until the user says otherwise, so late-arriving data still lands.
+  const [chosenScope, setChosenScope] = useState<FinderScope | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listId = useId();
 
   const recents = useRecentPrs();
   const tabs = useUi((state) => state.tabs);
-  const debouncedQuery = useDebouncedValue(query.trim(), SEARCH_DEBOUNCE_MS);
-  const search = usePrSearch(debouncedQuery);
+  const currentPr = useUi((state) => state.pr);
   // The boot payload carries gh's resolved base repo (staleTime Infinity —
-  // one cheap fetch, shared with the route's own boot query), which is what
-  // a typed bare `#42` scopes to.
+  // one cheap fetch, shared with the route's own boot query), which is both
+  // the default scope and what a typed bare `#42` falls back to.
   const currentRepo = useBoot(true).data?.currentRepo ?? null;
+
+  const remembered = useMemo(() => loadRememberedScope(variant), [variant]);
+  const scope =
+    chosenScope ??
+    initialScope({
+      // "The current one": the repo of the PR this dialog opened over.
+      currentPrRepo:
+        variant === "dialog" && currentPr ? `${currentPr.owner}/${currentPr.repo}` : null,
+      remembered,
+      bootRepo: currentRepo,
+      // "The last active one": recents are server-side MRU.
+      recentRepo: recents.data?.prs[0]
+        ? `${recents.data.prs[0].owner}/${recents.data.prs[0].repo}`
+        : null,
+    });
+
+  /** An EXPLICIT scope change: remembered, and it clears the stale selection. */
+  const chooseScope = (next: FinderScope, { clearQuery = false } = {}): void => {
+    setChosenScope(next);
+    rememberScope(variant, next);
+    setActiveKey(null);
+    setMenuOpen(false);
+    if (clearQuery) setQuery("");
+    inputRef.current?.focus();
+  };
+
+  const debouncedQuery = useDebouncedValue(query.trim(), SEARCH_DEBOUNCE_MS);
+  const search = usePrSearch(debouncedQuery, scopeParam(scope));
 
   // Recents are server-side MRU (state-file mtime), but this query would
   // otherwise be fetched once per page load (staleTime Infinity): a PR
@@ -129,53 +264,91 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
       .finally(() => setOpening(false));
   };
 
-  // A parseable PR ref (a pasted URL, owner/repo#N, a bare number scoped to
-  // the boot repo) renders an immediate top row — no search round-trip; the
-  // same parse the server's own Enter path uses. Opening is a plain tab
-  // open: the session builds in the background.
-  const pasted = useMemo(() => parsePrText(query, currentRepo), [query, currentRepo]);
-  const pastedRow = useMemo((): OpenRefRow | null => {
+  // A parseable PR ref (a pasted URL, owner/repo#N, a bare number) renders an
+  // immediate top row — no search round-trip; the same parse the server's own
+  // Enter path uses. A bare `#42` resolves against the CHIP's repo when there
+  // is one (the chip is the more specific statement of intent), falling back to
+  // gh's resolved base repo. A full `owner/repo#N` or URL ignores the chip —
+  // it is explicit.
+  const bareNumberRepo = scopeRepo(scope) ?? currentRepo;
+  const pasted = useMemo(() => parsePrText(query, bareNumberRepo), [query, bareNumberRepo]);
+  const pastedRow = useMemo((): ActionRow | null => {
     if (!pasted) return null;
     const { owner, repo, number } = pasted;
     return {
       key: `open-ref:${owner}/${repo}#${number}`,
       label: `Open ${owner}/${repo}#${number}`,
       run: () => openPr(pasted),
+      className: "pr-result pr-result-ref",
     };
   }, [pasted]);
 
-  // Remote results (and their errors) only exist while there is a live
-  // query; a cleared input is recents-only even before the debounce settles.
-  const hasQuery = query.trim().length > 0;
-  const results = useMemo(() => {
+  // Clearing the input drops the remote tier INSTANTLY, without waiting out the
+  // debounce: `keepPreviousData` would otherwise keep the last query's hits (and
+  // its warning) on screen next to an empty box. Once the empty query itself
+  // settles, its payload — the scope prefetch and `yours` — is used normally.
+  const justCleared = !query.trim() && debouncedQuery !== "";
+  const remoteData = justCleared ? undefined : search.data;
+
+  const candidates = useMemo(() => {
     const tabCandidates = tabs.map((tab): SearchResultPr => ({ ...tab, source: "open" }));
-    const tabKeys = new Set(tabCandidates.map(keyOf));
-    const merged = mergeCandidates(
-      tabCandidates,
-      recents.data?.prs ?? [],
-      hasQuery ? (search.data?.prs ?? []) : [],
-    );
-    const tierOf = (pr: SearchResultPr): number =>
-      tabKeys.has(keyOf(pr)) ? TIER_TAB : pr.source === "search" ? TIER_REMOTE : TIER_RECENT;
+    return {
+      tabKeys: new Set(tabCandidates.map(keyOf)),
+      merged: mergeCandidates(tabCandidates, recents.data?.prs ?? [], remoteData?.prs ?? []),
+    };
+  }, [tabs, recents.data, remoteData]);
+
+  const results = useMemo(() => {
+    const tierOf = (pr: SearchResultPr): number => {
+      if (candidates.tabKeys.has(keyOf(pr))) return TIER_TAB;
+      if (pr.source === "search") return TIER_REMOTE;
+      return pr.source === "yours" ? TIER_YOURS : TIER_RECENT;
+    };
     // Always deduped against the pasted row — a bare `#42` resolves to a full
     // ref now, so a recents row for the same PR can't render a second time.
     const pastedKey = pasted ? keyOf({ ...pasted, source: "open" }) : null;
-    return rankPrs(query, merged, tierOf)
+    return rankPrs(query, candidates.merged, tierOf, { scope })
       .filter((pr) => keyOf(pr) !== pastedKey)
       .slice(0, MAX_RESULTS);
-  }, [tabs, recents.data, search.data, query, hasQuery, pasted]);
+  }, [candidates, query, pasted, scope]);
 
-  // The rows the keyboard walks: the pasted-ref row (when present) on top,
-  // then the ranked results. The active row follows its key; a key that left
-  // the list (or none yet) falls back to the top row.
+  /**
+   * "Search in owner/name": the replacement for the old speculative `repo:`
+   * call. A fully-valid `owner/name` first token that some candidate actually
+   * lives in becomes an offer to set the chip — no guessing at GitHub's
+   * expense, because the chip IS the repo.
+   */
+  const scopeRow = useMemo((): ActionRow | null => {
+    if (scope.kind === "repo") return null;
+    const first = query.trim().split(/\s+/)[0] ?? "";
+    const typed = repoScopeOf(first);
+    if (!typed || typed.kind !== "repo") return null;
+    if (!candidates.merged.some((pr) => inScope(typed, pr))) return null;
+    const label = `${typed.owner}/${typed.repo}`;
+    return {
+      key: `scope:${label}`,
+      label: `Search in ${label}`,
+      run: () => chooseScope(typed, { clearQuery: true }),
+      className: "pr-result pr-result-scope",
+    };
+  }, [scope, query, candidates.merged]);
+
+  const actionRows = useMemo(
+    () => [...(pastedRow ? [pastedRow] : []), ...(scopeRow ? [scopeRow] : [])],
+    [pastedRow, scopeRow],
+  );
+
+  // The rows the keyboard walks: the synthetic action rows on top, then the
+  // ranked results. The active row follows its key; a key that left the list
+  // (or none yet) falls back to the top row.
   const rowKeys = useMemo(
-    () => [...(pastedRow ? [pastedRow.key] : []), ...results.map(keyOf)],
-    [pastedRow, results],
+    () => [...actionRows.map((row) => row.key), ...results.map(keyOf)],
+    [actionRows, results],
   );
   const rowCount = rowKeys.length;
   const found = activeKey === null ? -1 : rowKeys.indexOf(activeKey);
   const activeIndex = found === -1 ? 0 : found;
-  const resultOffset = pastedRow ? 1 : 0;
+  const resultOffset = actionRows.length;
 
   // On the landing the selector is always visible, so a ⌘K "open" request is
   // consumed as a focus request instead of stacking a dialog on top.
@@ -198,11 +371,42 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
       setActiveKey(rowKeys[(activeIndex + delta + rowCount) % rowCount] ?? null);
       return;
     }
+    // Backspace on an EMPTY input widens the chip: repo → owner → global.
+    // Nothing else changes the scope on Backspace — the chip reads as one
+    // character left of the caret, so this is where the key already points.
+    if (event.key === "Backspace" && !query && scope.kind !== "global") {
+      event.preventDefault();
+      chooseScope(widen(scope));
+      return;
+    }
+    // Tab narrows to the highlighted row's repo — GitHub's "jump into".
+    if (event.key === "Tab" && !event.shiftKey) {
+      const selected = results[activeIndex - resultOffset];
+      if (selected) {
+        event.preventDefault();
+        chooseScope(narrowTo(selected), { clearQuery: true });
+      }
+      return;
+    }
+    if (event.key === "Escape") {
+      if (query) {
+        event.preventDefault();
+        setQuery("");
+        setActiveKey(null);
+        return;
+      }
+      if (variant === "dialog") {
+        event.preventDefault();
+        closeSelector();
+      }
+      return;
+    }
     if (event.key === "Enter") {
       event.preventDefault();
       if (opening) return;
-      if (pastedRow && activeIndex === 0) {
-        pastedRow.run();
+      const action = actionRows[activeIndex];
+      if (action) {
+        action.run();
         return;
       }
       const selected = results[activeIndex - resultOffset];
@@ -211,13 +415,12 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
     }
   };
 
-  const searching = hasQuery && (search.isFetching || query.trim() !== debouncedQuery);
-  const remoteIssue = hasQuery
-    ? search.isError
-      ? search.error.message
-      : search.data?.remoteError
-    : undefined;
-  const searchError = remoteIssue ?? (recents.isError ? recents.error.message : null);
+  const searching = search.isFetching || query.trim() !== debouncedQuery;
+  const remote: RemoteSearchState =
+    search.isError && !justCleared
+      ? { status: "error", message: search.error.message }
+      : (remoteData?.remote ?? { status: "skipped" });
+  const chipLabel = scopeLabel(scope);
 
   const status = ((): ReactNode => {
     if (opening) return <p className="pr-selector-status">Opening {query.trim()}…</p>;
@@ -227,18 +430,26 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
           Could not open: {openError}
         </p>
       );
-    if (searchError)
+    if (DEGRADED.has(remote.status)) return <RemoteStatus remote={remote} />;
+    if (recents.isError)
       return (
         <p className="pr-selector-status pr-selector-error" role="alert">
-          Search failed ({searchError}) — showing what purr knows locally.
+          Search failed ({recents.error.message}) — showing what purr knows locally.
         </p>
       );
     if (!rowCount) {
       if (searching || recents.isPending) return <p className="pr-selector-status">Searching…</p>;
+      if (query.trim())
+        return (
+          <p className="pr-selector-status">
+            No matches{chipLabel ? ` in ${chipLabel}` : ""}. Backspace widens the scope; Enter opens
+            owner/repo#42, a PR URL, or a bare number.
+          </p>
+        );
       return (
         <p className="pr-selector-status">
-          {query.trim()
-            ? "No matches. Enter opens owner/repo#42, a PR URL, or a bare number."
+          {chipLabel
+            ? `No open pull requests in ${chipLabel}. Backspace widens the scope.`
             : "No recent pull requests. Type to search everything gh can see."}
         </p>
       );
@@ -246,50 +457,119 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
     return searching ? <p className="pr-selector-status">Searching…</p> : null;
   })();
 
+  const repos = menuRepos(tabs, recents.data?.prs ?? []);
+
   const box = (
     <div className={`pr-selector pr-selector-${variant}`}>
-      <input
-        ref={inputRef}
-        // The selector is the page's single entry point; focus belongs here.
-        // oxlint-disable-next-line no-autofocus
-        autoFocus
-        type="text"
-        role="combobox"
-        aria-expanded={rowCount > 0}
-        aria-controls={listId}
-        aria-activedescendant={rowCount ? `${listId}-${activeIndex}` : undefined}
-        aria-autocomplete="list"
-        aria-label="Open a pull request"
-        placeholder="Search PRs — repo/title, #number, branch, URL…"
-        value={query}
-        onChange={(event) => {
-          setQuery(event.target.value);
-          setActiveKey(null);
-          setOpenError(null);
-        }}
-        onKeyDown={onKeyDown}
-      />
+      <div className="pr-selector-field">
+        {chipLabel !== null && (
+          <span className="pr-scope-chip">
+            <button
+              type="button"
+              className="pr-scope-chip-name"
+              aria-label={`Scope: ${chipLabel}. Change scope`}
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen(!menuOpen)}
+            >
+              {chipLabel}
+            </button>
+            <button
+              type="button"
+              className="pr-scope-chip-widen"
+              aria-label={`Widen scope from ${chipLabel}`}
+              onClick={() => chooseScope(widen(scope))}
+            >
+              ×
+            </button>
+          </span>
+        )}
+        <input
+          ref={inputRef}
+          // The selector is the page's single entry point; focus belongs here.
+          // oxlint-disable-next-line no-autofocus
+          autoFocus
+          type="text"
+          role="combobox"
+          aria-expanded={rowCount > 0}
+          aria-controls={listId}
+          aria-activedescendant={rowCount ? `${listId}-${activeIndex}` : undefined}
+          aria-autocomplete="list"
+          aria-label="Open a pull request"
+          placeholder={
+            chipLabel === null
+              ? "Search all of GitHub — repo/title, #number, branch, URL…"
+              : `Search ${chipLabel} — title, #number, branch…`
+          }
+          value={query}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setActiveKey(null);
+            setOpenError(null);
+          }}
+          onKeyDown={onKeyDown}
+        />
+      </div>
+      {menuOpen && (
+        <ul className="pr-scope-menu" aria-label="Choose a scope">
+          {repos.map((name) => (
+            <li key={name}>
+              <button
+                type="button"
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  const next = repoScopeOf(name);
+                  if (next) chooseScope(next);
+                }}
+              >
+                {name}
+              </button>
+            </li>
+          ))}
+          {scope.kind === "repo" && (
+            <li>
+              <button
+                type="button"
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  chooseScope({ kind: "owner", owner: scope.owner });
+                }}
+              >
+                {scope.owner} (all repos)
+              </button>
+            </li>
+          )}
+          <li>
+            <button
+              type="button"
+              onMouseDown={(event) => {
+                event.preventDefault();
+                chooseScope({ kind: "global" });
+              }}
+            >
+              Everywhere
+            </button>
+          </li>
+        </ul>
+      )}
       {status}
       <ul role="listbox" id={listId} aria-label="Pull requests" className="pr-selector-list">
-        {pastedRow && (
+        {actionRows.map((row, index) => (
           <li
-            key={pastedRow.key}
-            id={`${listId}-0`}
+            key={row.key}
+            id={`${listId}-${index}`}
             role="option"
-            aria-selected={activeIndex === 0}
-            className={
-              activeIndex === 0 ? "pr-result pr-result-ref active" : "pr-result pr-result-ref"
-            }
-            onMouseEnter={() => setActiveKey(pastedRow.key)}
+            aria-selected={activeIndex === index}
+            className={activeIndex === index ? `${row.className} active` : row.className}
+            onMouseEnter={() => setActiveKey(row.key)}
             onMouseDown={(event) => {
               // mousedown, not click: the input keeps focus and blur never races the open.
               event.preventDefault();
-              pastedRow.run();
+              row.run();
             }}
           >
-            <span className="pr-result-title">{pastedRow.label}</span>
+            <span className="pr-result-title">{row.label}</span>
           </li>
-        )}
+        ))}
         {results.map((pr, index) => (
           <li
             key={keyOf(pr)}
@@ -304,7 +584,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
               open(pr);
             }}
           >
-            <Row pr={pr} />
+            <Row pr={pr} scope={scope} />
           </li>
         ))}
       </ul>

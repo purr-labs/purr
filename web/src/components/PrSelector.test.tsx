@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { RecentPr, SearchPrsPayload } from "@purr/api-types";
 
 import { resetUi } from "../test/fixtures.tsx";
@@ -20,25 +20,54 @@ const recents: RecentPr[] = [
   { owner: "other", repo: "tools", number: 5, title: "Fix flaky tests", source: "session" },
 ];
 
-const renderSelector = (
-  variant: "inline" | "dialog" = "inline",
-  searchPayloads: Record<string, SearchPrsPayload> = {},
-  currentRepo: string | null = "faux-org/demo",
-  recentPrs: RecentPr[] = recents,
-): void => {
+/** A seeded search payload; `remote` defaults to a plain successful search. */
+type SeededSearch = Omit<SearchPrsPayload, "remote"> & Partial<Pick<SearchPrsPayload, "remote">>;
+
+interface RenderOptions {
+  variant?: "inline" | "dialog";
+  /** Keyed by `"<scopeParam> <query>"` — the pair the query key is built from. */
+  searchPayloads?: Record<string, SeededSearch>;
+  currentRepo?: string | null;
+  recentPrs?: RecentPr[];
+  /**
+   * Walk the chip out to global after mounting, using the affordance a user
+   * would (Backspace on an empty input). There is no "start global" prop
+   * because there is no such state in the product: with any repo to point at,
+   * the chip points at it.
+   */
+  global?: boolean;
+}
+
+/**
+ * The default scope is derived: with `currentRepo` set, the chip starts at that
+ * repo (boot's repo beats the MRU recents repo), so most tests here are
+ * implicitly at `repo:faux-org/demo` — which is the real default.
+ */
+const renderSelector = ({
+  variant = "inline",
+  searchPayloads = {},
+  currentRepo = "faux-org/demo",
+  recentPrs = recents,
+  global: startGlobal = false,
+}: RenderOptions = {}): void => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
   client.setQueryData(["recent-prs"], { prs: recentPrs });
   client.setQueryData(["boot"], { initialPr: null, currentRepo });
-  for (const [query, payload] of Object.entries(searchPayloads)) {
-    client.setQueryData(["pr-search", query], payload);
+  for (const [key, payload] of Object.entries(searchPayloads)) {
+    const spaceAt = key.indexOf(" ");
+    const scope = spaceAt === -1 ? key : key.slice(0, spaceAt);
+    const query = spaceAt === -1 ? "" : key.slice(spaceAt + 1);
+    const full: SearchPrsPayload = { remote: { status: "ok" }, ...payload };
+    client.setQueryData(["pr-search", scope, query], full);
   }
   render(
     <QueryClientProvider client={client}>
       <PrSelector variant={variant} />
     </QueryClientProvider>,
   );
+  if (startGlobal) widenToGlobal();
 };
 
 const input = (): HTMLInputElement => screen.getByRole("combobox");
@@ -53,11 +82,26 @@ const settle = (): void => {
   });
 };
 
+const chip = (): HTMLElement | null => screen.queryByRole("button", { name: /^Scope:/ });
+/** Backspace on an empty input until the chip is gone — the documented walk. */
+const widenToGlobal = (): void => {
+  for (let guard = 0; guard < 4 && chip(); guard++) {
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Backspace" });
+  }
+};
+const chipText = (): string | null => chip()?.textContent ?? null;
+const rowTexts = (): string[] =>
+  screen.getAllByRole("option").map((option) => option.textContent ?? "");
+
 describe("PrSelector", () => {
+  // The remembered scope lives in the durable UI store, which the vitest setup
+  // resets between cases (src/test/setup.ts) — nothing to clear here.
   beforeEach(() => resetUi({ pr: null, booted: false }));
 
-  it("lists recents on an empty query and opens one on click", () => {
-    renderSelector();
+  it("lists the scoped recents on an empty query and opens one on click", () => {
+    // Widened to global, so both recents are in scope.
+    renderSelector({ global: true });
+    expect(chip()).toBeNull();
     const options = screen.getAllByRole("option");
     expect(options).toHaveLength(2);
     expect(options[0]?.textContent).toContain("faux-org/demo");
@@ -73,9 +117,13 @@ describe("PrSelector", () => {
   });
 
   it("renders a titleless saved session honestly — repo and number, no fabricated title", () => {
-    renderSelector("inline", {}, "faux-org/demo", [
-      { owner: "other", repo: "tools", number: 9, source: "session" },
-    ]);
+    // Global, so the repo is part of the row: under a repo chip the row would
+    // omit it (the chip already says it), and this assertion is about what a
+    // session with no title CAN show.
+    renderSelector({
+      global: true,
+      recentPrs: [{ owner: "other", repo: "tools", number: 9, source: "session" }],
+    });
     const [option] = screen.getAllByRole("option");
     expect(option?.textContent).toContain("other/tools");
     expect(option?.textContent).toContain("#9");
@@ -83,7 +131,7 @@ describe("PrSelector", () => {
   });
 
   it("fuzzy-filters instantly as the user types", () => {
-    renderSelector();
+    renderSelector({ currentRepo: null });
     type("theme");
     const options = screen.getAllByRole("option");
     expect(options).toHaveLength(1);
@@ -91,7 +139,7 @@ describe("PrSelector", () => {
   });
 
   it("navigates with arrows and opens the active option on Enter", () => {
-    renderSelector();
+    renderSelector({ global: true });
     fireEvent.keyDown(input(), { key: "ArrowDown" });
     expect(screen.getAllByRole("option")[1]?.getAttribute("aria-selected")).toBe("true");
     expect(input().getAttribute("aria-activedescendant")).toContain("-1");
@@ -102,29 +150,239 @@ describe("PrSelector", () => {
     expect(useUi.getState().pr).toEqual({ owner: "other", repo: "tools", number: 5 });
   });
 
+  /* ------------------------------------------------------------ the chip */
+
+  describe("the scope chip", () => {
+    it("starts at gh's resolved base repo and hides that repo from every row", () => {
+      renderSelector();
+      expect(chipText()).toBe("faux-org/demo");
+      // Hard filter: other/tools#5 is out of scope and simply not listed.
+      expect(rowTexts()).toHaveLength(1);
+      expect(rowTexts()[0]).toContain("#42");
+      // The chip already says the repo, so the row does not repeat it.
+      expect(rowTexts()[0]).not.toContain("faux-org/demo");
+    });
+
+    it("falls back to the most recently used recents repo when there is no boot repo", () => {
+      renderSelector({ currentRepo: null, recentPrs: [recents[1]!, recents[0]!] });
+      expect(chipText()).toBe("other/tools");
+    });
+
+    it("Backspace on an empty input widens repo → owner → global", () => {
+      renderSelector();
+      expect(chipText()).toBe("faux-org/demo");
+
+      fireEvent.keyDown(input(), { key: "Backspace" });
+      expect(chipText()).toBe("faux-org");
+      // The owner scope admits faux-org/demo but still not other/tools.
+      expect(rowTexts()).toHaveLength(1);
+
+      fireEvent.keyDown(input(), { key: "Backspace" });
+      expect(chip()).toBeNull(); // global shows no chip
+      expect(rowTexts()).toHaveLength(2);
+      expect(input().getAttribute("placeholder")).toContain("all of GitHub");
+
+      // Global is the end of the walk.
+      fireEvent.keyDown(input(), { key: "Backspace" });
+      expect(chip()).toBeNull();
+    });
+
+    it("Backspace with text in the input edits the text and leaves the scope alone", () => {
+      renderSelector();
+      type("th");
+      fireEvent.keyDown(input(), { key: "Backspace" });
+      expect(chipText()).toBe("faux-org/demo");
+      // preventDefault was NOT called, so the browser's own deletion stands.
+      expect(input().value).toBe("th");
+    });
+
+    it("Tab on a row narrows to that row's repo and clears the query", () => {
+      renderSelector({ global: true });
+      type("tools");
+      expect(rowTexts()).toHaveLength(1);
+      fireEvent.keyDown(input(), { key: "Tab" });
+      expect(chipText()).toBe("other/tools");
+      expect(input().value).toBe("");
+    });
+
+    it("remembers an explicit choice for the next open of the same variant", () => {
+      renderSelector();
+      fireEvent.keyDown(input(), { key: "Backspace" }); // → owner
+      expect(chipText()).toBe("faux-org");
+      // A remembered owner scope beats boot's repo next time…
+      cleanup();
+      renderSelector();
+      expect(chipText()).toBe("faux-org");
+      // …but not the dialog variant, which has its own memory and its own PR.
+      cleanup();
+      resetUi({ pr: { owner: "cli", repo: "cli", number: 9 }, booted: true, selectorOpen: true });
+      renderSelector({ variant: "dialog" });
+      expect(chipText()).toBe("cli/cli");
+    });
+
+    it("offers 'Search in owner/name' when a typed repo matches a candidate", () => {
+      renderSelector({ global: true });
+      type("other/tools");
+      const rows = rowTexts();
+      expect(rows[0]).toContain("Search in other/tools");
+      fireEvent.keyDown(input(), { key: "Enter" });
+      expect(chipText()).toBe("other/tools");
+      expect(input().value).toBe("");
+      // Nothing was opened — this row sets the scope, it is not a result.
+      expect(useUi.getState().pr).toBeNull();
+    });
+
+    it("offers no such row for a repo none of the candidates live in", () => {
+      // The old design fired a SPECULATIVE `repo:` search for exactly this
+      // input and ate a 422 for it. The chip needs no guess.
+      renderSelector({ global: true });
+      type("purr/whitespa");
+      expect(screen.queryByText(/Search in/)).toBeNull();
+    });
+
+    it("widens through the chip's × button", () => {
+      renderSelector();
+      fireEvent.click(screen.getByRole("button", { name: /Widen scope from faux-org\/demo/ }));
+      expect(chipText()).toBe("faux-org");
+    });
+
+    it("offers open tabs, recents, the owner and Everywhere in the chip menu", () => {
+      renderSelector();
+      fireEvent.click(chip()!);
+      const menu = screen.getByRole("list", { name: "Choose a scope" });
+      const labels = [...menu.querySelectorAll("button")].map((button) => button.textContent);
+      expect(labels).toContain("faux-org/demo");
+      expect(labels).toContain("other/tools");
+      expect(labels).toContain("faux-org (all repos)");
+      expect(labels).toContain("Everywhere");
+      fireEvent.mouseDown(screen.getByRole("button", { name: "Everywhere" }));
+      expect(chip()).toBeNull();
+    });
+  });
+
+  /* ------------------------------------------------- the pasted-ref row */
+
+  it("renders an immediate Open row for a pasted PR URL — no search round-trip", () => {
+    renderSelector();
+    type("https://github.com/faux-org/demo/pull/48");
+    const options = screen.getAllByRole("option");
+    expect(options[0]?.textContent).toContain("Open faux-org/demo#48");
+    expect(options[0]?.getAttribute("aria-selected")).toBe("true");
+    // The list never says "no matches" for a parseable ref.
+    expect(screen.queryByText(/No matches/)).toBeNull();
+    fireEvent.keyDown(input(), { key: "Enter" });
+    expect(useUi.getState().pr).toEqual({ owner: "faux-org", repo: "demo", number: 48 });
+    expect(useUi.getState().selectorOpen).toBe(false);
+  });
+
+  it("renders the immediate row for owner/repo#N and dedupes a matching result", () => {
+    renderSelector();
+    type("faux-org/demo#42"); // #42 is also in recents
+    const texts = rowTexts();
+    expect(texts[0]).toContain("Open faux-org/demo#42");
+    // The recents duplicate of the same PR is dropped, not listed twice.
+    expect(texts.filter((text) => text.includes("42"))).toHaveLength(1);
+  });
+
+  it("a full owner/repo#N ignores the chip — it is explicit", () => {
+    renderSelector();
+    expect(chipText()).toBe("faux-org/demo");
+    type("cli/cli#9");
+    expect(rowTexts()[0]).toContain("Open cli/cli#9");
+    fireEvent.keyDown(input(), { key: "Enter" });
+    expect(useUi.getState().pr).toEqual({ owner: "cli", repo: "cli", number: 9 });
+  });
+
+  it("scopes a bare number to the CHIP's repo, not only to the boot repo", () => {
+    // The chip is the more specific statement of intent: after narrowing to
+    // other/tools, `#5` must mean other/tools#5 even though boot says
+    // faux-org/demo.
+    renderSelector();
+    fireEvent.keyDown(input(), { key: "Backspace" }); // → owner
+    fireEvent.keyDown(input(), { key: "Backspace" }); // → global
+    type("tools");
+    fireEvent.keyDown(input(), { key: "Tab" }); // narrow to other/tools
+    expect(chipText()).toBe("other/tools");
+
+    type("#5");
+    expect(rowTexts()[0]).toContain("Open other/tools#5");
+    fireEvent.keyDown(input(), { key: "Enter" });
+    expect(useUi.getState().pr).toEqual({ owner: "other", repo: "tools", number: 5 });
+  });
+
+  it("falls back to the boot repo for a bare number when the chip names no repo", () => {
+    renderSelector();
+    fireEvent.keyDown(input(), { key: "Backspace" }); // → owner scope
+    type("#42");
+    expect(rowTexts()[0]).toContain("Open faux-org/demo#42");
+  });
+
+  it("stays silent for a successful or locally-answered search, and still says when it is empty", () => {
+    // A JSX element is always truthy, so "render the remote status, and if it
+    // produced nothing fall through" silently swallowed every message below it.
+    renderSelector({
+      recentPrs: [],
+      searchPayloads: {
+        "repo:faux-org/demo": { prs: [], remote: { status: "local-complete", complete: true } },
+      },
+    });
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText(/No open pull requests in faux-org\/demo/)).toBeDefined();
+  });
+
+  it("renders no bare-number row when neither the chip nor the server names a repo", () => {
+    renderSelector({ currentRepo: null, recentPrs: [] });
+    type("#77");
+    expect(screen.queryAllByRole("option")).toHaveLength(0);
+  });
+
+  it("never fetches remotely for a digits-only query", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({}) });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      renderSelector();
+      type("42");
+      await act(() => Promise.resolve());
+      // The search route is keyed by (scope, query); a digits-only query must
+      // never become one, because GitHub text-searching "42" is pure noise.
+      const searched = fetchMock.mock.calls
+        .map(([url]) => String(url))
+        .filter((url) => url.includes("/api/prs/search"));
+      expect(searched.every((url) => !url.includes("q=42"))).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  /* ------------------------------------------------------- degraded modes */
+
   describe("with fake timers past the debounce", () => {
     beforeEach(() => vi.useFakeTimers());
     afterEach(() => vi.useRealTimers());
 
     it("merges debounced server results after the local recents", () => {
-      renderSelector("inline", {
-        purr: {
-          prs: [
-            {
-              owner: "faux-org",
-              repo: "purr",
-              number: 42,
-              title: "Theme switcher",
-              source: "open",
-            },
-            {
-              owner: "cli",
-              repo: "purrfect",
-              number: 9,
-              title: "New purr thing",
-              source: "search",
-            },
-          ],
+      renderSelector({
+        global: true,
+        searchPayloads: {
+          "all purr": {
+            prs: [
+              {
+                owner: "faux-org",
+                repo: "purr",
+                number: 42,
+                title: "Theme switcher",
+                source: "open",
+              },
+              {
+                owner: "cli",
+                repo: "purrfect",
+                number: 9,
+                title: "New purr thing",
+                source: "search",
+              },
+            ],
+          },
         },
       });
       type("purr");
@@ -134,9 +392,74 @@ describe("PrSelector", () => {
       expect(options.map((option) => option.textContent).join(" ")).toContain("purrfect");
     });
 
+    it("shows a rate-limit countdown that ticks, with local rows still openable", () => {
+      vi.setSystemTime(new Date("2026-09-02T00:00:00Z"));
+      renderSelector({
+        searchPayloads: {
+          "repo:faux-org/demo theme": {
+            prs: [],
+            remote: { status: "rate-limited", resetAt: "2026-09-02T00:00:42Z" },
+          },
+        },
+      });
+      type("theme");
+      settle();
+      const status = screen.getByRole("status");
+      expect(status.textContent).toContain("rate-limited");
+      expect(status.textContent).toContain("retry in 42s");
+      expect(status.textContent).toContain("Searching locally");
+
+      // The countdown is LIVE — a static number would be a lie within a second.
+      act(() => {
+        vi.advanceTimersByTime(10_000);
+      });
+      expect(screen.getByRole("status").textContent).toContain("retry in 32s");
+
+      // And the local tiers are still fully usable — that is the whole point.
+      const options = screen.getAllByRole("option");
+      expect(options).toHaveLength(1);
+      fireEvent.mouseDown(options[0]!);
+      expect(useUi.getState().pr).toEqual({ owner: "faux-org", repo: "demo", number: 42 });
+    });
+
+    it("names the budget when purr, not GitHub, is the one refusing", () => {
+      vi.setSystemTime(new Date("2026-09-02T00:00:00Z"));
+      renderSelector({
+        searchPayloads: {
+          "repo:faux-org/demo theme": {
+            prs: [],
+            remote: { status: "budget", resetAt: "2026-09-02T00:01:00Z" },
+          },
+        },
+      });
+      type("theme");
+      settle();
+      expect(screen.getByRole("status").textContent).toContain("save rate budget");
+      expect(screen.getByRole("status").textContent).toContain("retry in 60s");
+    });
+
+    it("says offline rather than 'search failed' when gh cannot reach GitHub", () => {
+      renderSelector({
+        searchPayloads: {
+          "repo:faux-org/demo theme": { prs: [], remote: { status: "offline" } },
+        },
+      });
+      type("theme");
+      settle();
+      expect(screen.getByRole("status").textContent).toContain("Offline");
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getAllByRole("option")).toHaveLength(1);
+    });
+
     it("shows a degraded-search warning without dropping local results", () => {
-      renderSelector("inline", {
-        theme: { prs: [], remoteError: "gh exploded" },
+      renderSelector({
+        searchPayloads: {
+          "repo:faux-org/demo theme": {
+            prs: [],
+            remote: { status: "error", message: "gh exploded" },
+            remoteError: "gh exploded",
+          },
+        },
       });
       type("theme");
       settle();
@@ -145,10 +468,14 @@ describe("PrSelector", () => {
     });
 
     it("drops stale remote results and warnings the moment the query clears", () => {
-      renderSelector("inline", {
-        zebra: {
-          prs: [{ owner: "zoo", repo: "zebra", number: 3, title: "Zebra", source: "search" }],
-          remoteError: "gh exploded",
+      renderSelector({
+        global: true,
+        searchPayloads: {
+          "all zebra": {
+            prs: [{ owner: "zoo", repo: "zebra", number: 3, title: "Zebra", source: "search" }],
+            remote: { status: "error", message: "gh exploded" },
+            remoteError: "gh exploded",
+          },
         },
       });
       type("zebra");
@@ -159,6 +486,23 @@ describe("PrSelector", () => {
       const options = screen.getAllByRole("option");
       expect(options).toHaveLength(2); // just the recents, no zoo/zebra
       expect(options.map((option) => option.textContent).join(" ")).not.toContain("zebra");
+    });
+
+    it("keeps the chip in degraded mode — narrowing is what helps most", () => {
+      renderSelector({
+        searchPayloads: {
+          "repo:faux-org/demo theme": {
+            prs: [],
+            remote: { status: "rate-limited", resetAt: "2099-01-01T00:00:00Z" },
+          },
+        },
+      });
+      type("theme");
+      settle();
+      expect(chipText()).toBe("faux-org/demo");
+      type(""); // Backspace only widens on an EMPTY input
+      fireEvent.keyDown(input(), { key: "Backspace" }); // still walkable
+      expect(chipText()).toBe("faux-org");
     });
   });
 
@@ -181,66 +525,42 @@ describe("PrSelector", () => {
     }
   });
 
-  it("renders an immediate Open row for a pasted PR URL — no search round-trip", () => {
-    renderSelector();
-    type("https://github.com/faux-org/demo/pull/48");
-    const options = screen.getAllByRole("option");
-    expect(options[0]?.textContent).toContain("Open faux-org/demo#48");
-    expect(options[0]?.getAttribute("aria-selected")).toBe("true");
-    // The list never says "no matches" for a parseable ref.
-    expect(screen.queryByText(/No matches/)).toBeNull();
-    fireEvent.keyDown(input(), { key: "Enter" });
-    expect(useUi.getState().pr).toEqual({ owner: "faux-org", repo: "demo", number: 48 });
+  it("Escape clears a query, then closes the dialog", () => {
+    resetUi({ pr: null, booted: false, selectorOpen: true });
+    renderSelector({ variant: "dialog" });
+    type("theme");
+    fireEvent.keyDown(input(), { key: "Escape" });
+    expect(input().value).toBe("");
+    expect(useUi.getState().selectorOpen).toBe(true);
+    fireEvent.keyDown(input(), { key: "Escape" });
     expect(useUi.getState().selectorOpen).toBe(false);
-  });
-
-  it("renders the immediate row for owner/repo#N and dedupes a matching result", () => {
-    renderSelector();
-    type("faux-org/demo#42"); // #42 is also in recents
-    const options = screen.getAllByRole("option");
-    const texts = options.map((option) => option.textContent ?? "");
-    expect(texts[0]).toContain("Open faux-org/demo#42");
-    // The recents duplicate of the same PR is dropped, not listed twice.
-    expect(texts.filter((text) => text.includes("42"))).toHaveLength(1);
-  });
-
-  it("scopes a bare number to the boot repo, deduped against its recents row", () => {
-    renderSelector();
-    type("#42"); // the same PR is in recents
-    const options = screen.getAllByRole("option");
-    expect(options[0]?.textContent).toContain("Open faux-org/demo#42");
-    // One row, one tab — never the pasted row PLUS its recents duplicate.
-    expect(options.filter((option) => option.textContent?.includes("42"))).toHaveLength(1);
-    fireEvent.keyDown(input(), { key: "Enter" });
-    expect(useUi.getState().pr).toEqual({ owner: "faux-org", repo: "demo", number: 42 });
-  });
-
-  it("renders no bare-number row when the server has no current repo to scope it to", () => {
-    renderSelector("inline", {}, null);
-    type("#77"); // matches nothing in recents either
-    expect(screen.queryAllByRole("option")).toHaveLength(0);
   });
 
   describe("hard recency tiers", () => {
     const tab = { owner: "faux-org", repo: "demo", number: 99 };
 
-    it("open tabs rank above recents, which rank above remote hits", () => {
+    it("open tabs rank above recents, which rank above yours, above remote hits", () => {
       resetUi({ pr: null, booted: false, tabs: [tab] });
-      renderSelector("inline", {
-        purr: {
-          prs: [
-            // A remote hit with the strongest possible match on the query.
-            { owner: "cli", repo: "purr", number: 7, title: "purr", source: "search" },
-          ],
+      renderSelector({
+        global: true,
+        searchPayloads: {
+          "all purr": {
+            prs: [
+              // The strongest possible match on the query, in each remote tier.
+              { owner: "me", repo: "purr", number: 8, title: "purr", source: "yours" },
+              { owner: "cli", repo: "purr", number: 7, title: "purr", source: "search" },
+            ],
+          },
         },
       });
       vi.useFakeTimers();
       try {
         type("purr");
         settle();
-        const texts = screen.getAllByRole("option").map((option) => option.textContent ?? "");
-        expect(texts[0]).toContain("#99"); // tier 1: the open tab
-        expect(texts[1]).toContain("#42"); // tier 2: the recents hit
+        const texts = rowTexts();
+        expect(texts[0]).toContain("#99"); // tier 0: the open tab
+        expect(texts[1]).toContain("#42"); // tier 1: the recents hit
+        expect(texts[2]).toContain("#8"); // tier 2: yours
         expect(texts.at(-1)).toContain("#7"); // tier 3: the remote hit, below
       } finally {
         vi.useRealTimers();
@@ -250,12 +570,15 @@ describe("PrSelector", () => {
     it("streamed-in remote results append below without moving a non-zero selection", () => {
       vi.useFakeTimers();
       try {
-        renderSelector("inline", {
-          t: {
-            prs: [
-              // Strongest possible remote match — must still land BELOW.
-              { owner: "cli", repo: "t", number: 9, title: "t", source: "search" },
-            ],
+        renderSelector({
+          global: true,
+          searchPayloads: {
+            "all t": {
+              prs: [
+                // Strongest possible remote match — must still land BELOW.
+                { owner: "cli", repo: "t", number: 9, title: "t", source: "search" },
+              ],
+            },
           },
         });
         type("t"); // matches BOTH local recents: tools#5 (repo) and purr#42 (title)
@@ -290,24 +613,28 @@ describe("PrSelector", () => {
       ];
       vi.useFakeTimers();
       try {
-        renderSelector(
-          "inline",
-          {
-            theme: {
+        renderSelector({
+          // An OWNER chip: both locals are in scope, and the repo name still
+          // discriminates, so the reorder this test needs is reachable.
+          currentRepo: null,
+          searchPayloads: {
+            "user:o theme": {
               prs: [
                 // Backfills beta#2's missing title with an EXACT match…
                 { owner: "o", repo: "beta", number: 2, title: "theme", source: "search" },
                 // …and streams a remote hit in below both tiers.
-                { owner: "x", repo: "y", number: 9, title: "theme stuff", source: "search" },
+                { owner: "o", repo: "gamma", number: 9, title: "theme stuff", source: "search" },
               ],
             },
           },
-          "faux-org/demo",
-          locals,
-        );
+          recentPrs: locals,
+        });
+        // Walk the chip to the owner scope the payload above is keyed by.
+        fireEvent.keyDown(input(), { key: "Backspace" });
+        expect(chipText()).toBe("o");
         type("theme");
         // Pre-debounce order: alpha#1 (title prefix) above beta#2 (branch).
-        const before = screen.getAllByRole("option").map((option) => option.textContent ?? "");
+        const before = rowTexts();
         expect(before[0]).toContain("#1");
         expect(before[1]).toContain("#2");
         fireEvent.keyDown(input(), { key: "ArrowDown" }); // select beta#2 at index 1
@@ -333,7 +660,7 @@ describe("PrSelector", () => {
       // The cache holds the stale list; the "server" now also knows #7.
       vi.useRealTimers();
       const fresh = [
-        ...recents,
+        recents[1]!,
         { owner: "other", repo: "tools", number: 7, title: "Just closed", source: "session" },
       ];
       const fetchMock = vi.fn().mockResolvedValue({
@@ -342,7 +669,9 @@ describe("PrSelector", () => {
       });
       vi.stubGlobal("fetch", fetchMock);
       try {
-        renderSelector();
+        // The derived scope follows the MRU recents repo, so seeding
+        // other/tools#5 puts the newly-closed other/tools#7 in scope.
+        renderSelector({ currentRepo: null, recentPrs: [recents[1]!] });
         expect(await screen.findByText(/Just closed/)).toBeDefined();
         expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/prs/recent"))).toBe(
           true,
@@ -353,9 +682,27 @@ describe("PrSelector", () => {
     });
   });
 
+  it("sends the chip's scope to the server as a scope= parameter", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve({ prs: [], remote: { status: "ok" } }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      renderSelector({ recentPrs: [] });
+      await act(() => Promise.resolve());
+      const searched = fetchMock.mock.calls
+        .map(([url]) => String(url))
+        .filter((url) => url.includes("/api/prs/search"));
+      expect(searched.some((url) => url.includes("scope=repo%3Afaux-org%2Fdemo"))).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("renders the dialog variant with a backdrop that closes it", () => {
     resetUi({ pr: null, booted: false, selectorOpen: true });
-    renderSelector("dialog");
+    renderSelector({ variant: "dialog" });
     fireEvent.click(screen.getByLabelText("Close the PR selector"));
     expect(useUi.getState().selectorOpen).toBe(false);
   });

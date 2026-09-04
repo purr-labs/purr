@@ -49,12 +49,27 @@ export interface FakeGh {
   respondWhen: (match: string, payload: string) => void;
 }
 
+export interface FakeGhOptions {
+  /**
+   * Refuses (exit 1) any call that no `respondWhen` rule and no queued FIFO
+   * payload answers, and refuses outright any GraphQL body containing
+   * `mutation`. A test that only exercises READS should set this: an
+   * accidental write — `gh api <endpoint> -f x=y` is an implicit POST, and a
+   * `mutation` body is one by definition — then fails loudly instead of
+   * silently receiving `{}` and looking like a pass.
+   */
+  defaultDeny?: boolean;
+}
+
 /**
  * Installs a fake `gh` first on PATH that records each call's argv and
  * answers from canned responses (content-matched and/or FIFO); uninstalled
  * after the test.
  */
-export const installFakeGh = (t: TestContext): FakeGh => {
+export const installFakeGh = (
+  t: TestContext,
+  { defaultDeny = false }: FakeGhOptions = {},
+): FakeGh => {
   const dir = mkdtempSync(join(tmpdir(), "purr-fake-gh-"));
   const responses = join(dir, "responses.json");
   const rules = join(dir, "rules.json");
@@ -118,6 +133,17 @@ if (queryText !== undefined) {
 if (!matched) {
   const queue = JSON.parse(fs.readFileSync(${JSON.stringify(responses)}, "utf8"));
   next = queue[index];
+}
+if (${JSON.stringify(defaultDeny)}) {
+  const body = [queryText, stdin].filter((text) => typeof text === "string").join("\\n");
+  if (/mutation/.test(body)) {
+    process.stderr.write("fake gh (default-deny): refused a mutation body");
+    process.exit(1);
+  }
+  if (next === undefined) {
+    process.stderr.write("fake gh (default-deny): no rule for: " + args.join(" "));
+    process.exit(1);
+  }
 }
 if (typeof next === "string" && next.startsWith("!error")) {
   process.stderr.write(next.startsWith("!error:") ? next.slice("!error:".length) : "gh: kaboom");

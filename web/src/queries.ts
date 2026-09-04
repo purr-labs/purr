@@ -404,18 +404,27 @@ export const useRecentPrs = (): UseQueryResult<RecentPrsPayload> =>
   });
 
 /**
- * The gh-backed PR search for the selector. `query` should already be
- * debounced; recents answer the empty query, so this only runs with text.
+ * The scoped PR search for the selector. `query` should already be debounced.
+ *
+ * Runs for EVERY query including the empty one, because under a repo/owner
+ * chip the response is not only text hits: it carries the scope's open-PR
+ * prefetch and the query-independent `yours` tier, which are exactly what an
+ * empty query should list. Cheap to ask — the rules about which queries are
+ * worth a gh spawn (digits-only, under two characters) live on the server,
+ * where the spawning happens, so asking never costs GitHub budget.
+ *
  * `keepPreviousData` holds the last results on screen while the next
  * keystroke's search is in flight, and `staleTime` mirrors the server cache.
  */
-export const usePrSearch = (query: string): UseQueryResult<SearchPrsPayload> =>
+export const usePrSearch = (query: string, scope: string): UseQueryResult<SearchPrsPayload> =>
   useQuery({
-    queryKey: ["pr-search", query],
-    enabled: query.length > 0,
+    queryKey: ["pr-search", scope, query],
     // Previous results only bridge between two non-empty queries; a cleared
     // input must not keep showing (or flagging errors from) the last search.
     placeholderData: query.length > 0 ? keepPreviousData : undefined,
-    staleTime: 30_000,
-    queryFn: () => api<SearchPrsPayload>(`/api/prs/search?q=${encodeURIComponent(query)}`),
+    staleTime: 60_000,
+    queryFn: () =>
+      api<SearchPrsPayload>(
+        `/api/prs/search?q=${encodeURIComponent(query)}&scope=${encodeURIComponent(scope)}`,
+      ),
   });

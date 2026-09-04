@@ -1,0 +1,176 @@
+// The PR finder's scope chip: GitHub's command-palette model, as a tiny state
+// machine. A repo, its owner, or everything — and the walk between them.
+//
+// Named `finderScope` rather than `scope` because `lib/scope.ts` already owns a
+// completely unrelated notion of scope (which commits of a PR a diff covers).
+// Two things called "scope" in one client is confusing enough without also
+// making them share a filename.
+//
+// The remembered chip is declared in `lib/uiState.ts`'s schema and written
+// through it, per that module's convention.
+//
+// Scope is a HARD filter, not a ranking boost. That is the point: inside a repo
+// the repo fields carry no information, so the ranker can spend all its signal
+// on number/title/branch — which is what "then the scoring might make more
+// sense" (feedback #19) asks for.
+
+import type { FinderScope, PrRefPayload } from "@purr/api-types";
+
+import { persistGlobal, readGlobal } from "./uiState.ts";
+
+/** Mirrors `isValidRepoSegment` in src/repoName.ts — the server's own rule. */
+const isValidRepoSegment = (segment: string): boolean =>
+  /^[\w.-]+$/.test(segment) && segment !== "." && segment !== ".." && !segment.startsWith("-");
+
+/**
+ * The `scope=` query parameter, spelled exactly as the server parses it (the
+ * GitHub qualifier itself, or `all`). Also the TanStack query key and the
+ * persisted value, so a scope has ONE spelling on the client too.
+ */
+export const scopeParam = (scope: FinderScope): string => {
+  if (scope.kind === "repo") return `repo:${scope.owner}/${scope.repo}`;
+  return scope.kind === "owner" ? `user:${scope.owner}` : "all";
+};
+
+/** Parses `scopeParam`'s output back. Anything unusable is `global`. */
+export const parseScopeParam = (raw: string | null | undefined): FinderScope => {
+  const value = (raw ?? "").trim().toLowerCase();
+  const repo = /^repo:([^/\s]+)\/([^/\s]+)$/.exec(value);
+  if (repo?.[1] && repo[2] && isValidRepoSegment(repo[1]) && isValidRepoSegment(repo[2])) {
+    return { kind: "repo", owner: repo[1], repo: repo[2] };
+  }
+  const owner = /^(?:user|owner|org):([^/\s]+)$/.exec(value);
+  if (owner?.[1] && isValidRepoSegment(owner[1])) return { kind: "owner", owner: owner[1] };
+  return { kind: "global" };
+};
+
+/** The chip's text — null for `global`, which shows no chip at all. */
+export const scopeLabel = (scope: FinderScope): string | null => {
+  if (scope.kind === "repo") return `${scope.owner}/${scope.repo}`;
+  return scope.kind === "owner" ? scope.owner : null;
+};
+
+/** `owner/repo` while the chip names a repo — what a bare `#42` scopes to. */
+export const scopeRepo = (scope: FinderScope): string | null =>
+  scope.kind === "repo" ? `${scope.owner}/${scope.repo}` : null;
+
+/**
+ * Backspace on an empty input: `repo` → `owner` → `global`, and `global`
+ * stays put. Exactly GitHub's palette, and the reason it is Backspace is that
+ * the chip reads as one character to the left of the caret.
+ */
+export const widen = (scope: FinderScope): FinderScope => {
+  if (scope.kind === "repo") return { kind: "owner", owner: scope.owner };
+  return { kind: "global" };
+};
+
+/** Tab on a row, or a click in the chip menu: narrow to one repo. */
+export const narrowTo = ({ owner, repo }: { owner: string; repo: string }): FinderScope => ({
+  kind: "repo",
+  owner: owner.toLowerCase(),
+  repo: repo.toLowerCase(),
+});
+
+/** A repo scope from an `owner/name` string — null when it isn't one. */
+export const repoScopeOf = (nameWithOwner: string | null | undefined): FinderScope | null => {
+  const [owner, repo, ...rest] = (nameWithOwner ?? "").split("/");
+  if (!owner || !repo || rest.length) return null;
+  if (!isValidRepoSegment(owner) || !isValidRepoSegment(repo)) return null;
+  return narrowTo({ owner, repo });
+};
+
+/** Whether a candidate survives the chip. Global keeps everything. */
+export const inScope = (scope: FinderScope, pr: { owner: string; repo: string }): boolean => {
+  if (scope.kind === "global") return true;
+  if (scope.owner !== pr.owner.toLowerCase()) return false;
+  return scope.kind === "owner" || scope.repo === pr.repo.toLowerCase();
+};
+
+/** What the initial scope is decided from — every source, in one place. */
+export interface InitialScopeInputs {
+  /** The PR the selector opened over (`dialog` variant) — "the current one". */
+  currentPrRepo?: string | null;
+  /** The last scope this variant was explicitly given (see `loadRememberedScope`). */
+  remembered?: FinderScope | null;
+  /** gh's resolved base repo for the server's cwd (the boot payload). */
+  bootRepo?: string | null;
+  /** The most recently used recents entry's repo — "the last active one". */
+  recentRepo?: string | null;
+}
+
+/**
+ * The initial scope, first hit wins:
+ *
+ * 1. the PR the selector was opened over — you are looking at it, so it is
+ *    "the current repo" in the only sense that matters, and it beats even an
+ *    explicit earlier choice;
+ * 2. the last scope you chose in this variant (the durable UI store);
+ * 3. gh's resolved base repo for the server's cwd;
+ * 4. the most recently used recents entry's repo ("the last active one");
+ * 5. everything.
+ */
+export const initialScope = ({
+  currentPrRepo,
+  remembered,
+  bootRepo,
+  recentRepo,
+}: InitialScopeInputs): FinderScope =>
+  repoScopeOf(currentPrRepo) ??
+  remembered ??
+  repoScopeOf(bootRepo) ??
+  repoScopeOf(recentRepo) ?? { kind: "global" };
+
+/* ------------------------------------------------------------ persistence
+ *
+ * Through the durable UI store (lib/uiState.ts), not localStorage: purr binds a
+ * RANDOM port by default, and localStorage is keyed by ORIGIN, so a relaunch
+ * lands on a new origin and cannot see anything the last session stored — a
+ * remembered scope kept there would have been silently forgotten every time.
+ */
+
+export type FinderVariant = "inline" | "dialog";
+
+/**
+ * The remembered scope for a variant. The Cmd-K dialog and the landing's inline
+ * selector are used for different things (jump into a PR vs browse), so they
+ * remember separately.
+ *
+ * `global` is never a remembered choice, only the FALLBACK: storing it would
+ * stop boot's repo and the last active repo from ever applying again.
+ */
+export const loadRememberedScope = (variant: FinderVariant): FinderScope | null => {
+  const value = readGlobal().finderScope?.[variant];
+  if (value === undefined) return null;
+  const scope = parseScopeParam(value);
+  return scope.kind === "global" ? null : scope;
+};
+
+/** Remembers an EXPLICIT choice only — a derived initial scope is not a choice. */
+export const rememberScope = (variant: FinderVariant, scope: FinderScope): void => {
+  persistGlobal({
+    finderScope: { ...readGlobal().finderScope, [variant]: scopeParam(scope) },
+  });
+};
+
+/* ------------------------------------------------------------- chip menu */
+
+/** How many repos the chip menu offers before it stops being a menu. */
+const MAX_MENU_REPOS = 8;
+
+/**
+ * The chip menu's repo list: open tabs first, then recents, MRU, deduplicated
+ * and capped. Both callers already hold these in MRU order, so this only
+ * merges and trims.
+ */
+export const menuRepos = (
+  tabs: readonly PrRefPayload[],
+  recents: readonly { owner: string; repo: string }[],
+): string[] => {
+  const seen: string[] = [];
+  for (const { owner, repo } of [...tabs, ...recents]) {
+    const name = `${owner}/${repo}`.toLowerCase();
+    if (!seen.includes(name)) seen.push(name);
+    if (seen.length === MAX_MENU_REPOS) break;
+  }
+  return seen;
+};

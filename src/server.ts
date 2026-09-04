@@ -33,12 +33,7 @@ import {
   type PrRef,
   type SessionEntry,
 } from "./sessions.ts";
-import {
-  createPrSearcher,
-  createRecentsProvider,
-  remoteQueryPlans,
-  searchedToResult,
-} from "./search.ts";
+import { createPrSearcher, createRecentsProvider, parseScopeParam } from "./search.ts";
 import * as diffSearch from "./diffSearch.ts";
 import { createPoller, type PrStatus } from "./poller.ts";
 import type {
@@ -1216,13 +1211,13 @@ export const startServer = async ({
   const searchPrs = createPrSearcher({
     // Recents ride a 30s single-flight cache: typing must not re-run gh.
     recents: createRecentsProvider(recentPrs),
-    remote: async (query) => {
-      // Scoped slash queries translate to real gh terms/qualifiers — see
-      // `remoteQueryPlans`; a raw `purr/whitespa` would be a literal term
-      // GitHub matches nothing with, silently emptying the remote tier.
-      const { hits, error } = await github.searchPullRequests(remoteQueryPlans(query));
-      const prs = hits.flatMap((hit) => searchedToResult(hit) ?? []);
-      return error === undefined ? { prs } : { prs, error };
+    // ONE GraphQL call per remote tier, in the 5000/hr GraphQL bucket rather
+    // than the 30/min REST search bucket the 403 came from. Failures are NOT
+    // swallowed here: the searcher classifies them (rate limit vs offline vs
+    // error) to decide whether anything may retry.
+    remote: async (request) => {
+      const { rows, total } = await github.searchPrs(request);
+      return { prs: rows, total };
     },
   });
 
@@ -1829,7 +1824,13 @@ export const startServer = async ({
 
     "GET /api/prs/recent": async (): Promise<RecentPrsPayload> => ({ prs: await recentPrs() }),
 
-    "GET /api/prs/search": (url) => searchPrs(url.searchParams.get("q") ?? ""),
+    // `scope=` is the chip: `repo:owner/name`, `user:owner`, or `all`. An
+    // unrecognized value degrades to a global search rather than 400ing.
+    "GET /api/prs/search": (url) =>
+      searchPrs({
+        query: url.searchParams.get("q") ?? "",
+        scope: parseScopeParam(url.searchParams.get("scope")),
+      }),
 
     /**
      * The tab indicator's aggregated feed: one request for every open tab

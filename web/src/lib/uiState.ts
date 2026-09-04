@@ -67,6 +67,15 @@ export interface GlobalUiState {
   tabs: readonly PrRefPayload[];
   /** `prRefKey` of the tab that was active, or null (the landing). */
   activeTab: string | null;
+  /**
+   * The PR finder's remembered scope chip, per selector variant (`inline` is
+   * the landing's search box, `dialog` the Cmd-K palette — they are used for
+   * different things, so one shared memory would fight itself). Values are the
+   * `scope=` wire form (`repo:owner/name` | `user:owner`); `lib/finderScope.ts`
+   * re-parses them, so an unusable one simply does not apply. Only an EXPLICIT
+   * choice is stored — the derived initial scope is not a choice.
+   */
+  finderScope: Partial<Record<"inline" | "dialog", string>>;
   /** Set once by the one-time localStorage import, so it never runs twice. */
   localStorageImported: boolean;
 }
@@ -170,6 +179,20 @@ const asTabs = (value: unknown): readonly PrRefPayload[] | undefined => {
     .slice(0, MAX_RESTORED_TABS);
 };
 
+/**
+ * A per-variant map of scope strings. Only the SHAPE is checked here; each
+ * value's meaning is re-validated by `parseScopeParam` at the point of use.
+ */
+const asFinderScopes = (
+  value: unknown,
+): Partial<Record<"inline" | "dialog", string>> | undefined => {
+  if (!isRecord(value)) return undefined;
+  const out: Partial<Record<"inline" | "dialog", string>> = {};
+  if (typeof value.inline === "string") out.inline = value.inline;
+  if (typeof value.dialog === "string") out.dialog = value.dialog;
+  return out;
+};
+
 const set = <T, K extends keyof T>(target: Partial<T>, key: K, value: T[K] | undefined): void => {
   if (value !== undefined) target[key] = value;
 };
@@ -191,6 +214,7 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   set(out, "searchCtx", asFiniteNumber(raw.searchCtx));
   set(out, "tabs", asTabs(raw.tabs));
   set(out, "activeTab", asNullableString(raw.activeTab));
+  set(out, "finderScope", asFinderScopes(raw.finderScope));
   set(out, "localStorageImported", asBoolean(raw.localStorageImported));
   return out;
 };

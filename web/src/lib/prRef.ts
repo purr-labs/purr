@@ -7,7 +7,7 @@
 
 import type { PrRefPayload } from "@purr/api-types";
 
-/** Mirrors `isValidRepoSegment` in src/sessions.ts. */
+/** Mirrors `isValidRepoSegment` in src/repoName.ts — the server's own rule. */
 const isValidRepoSegment = (segment: string): boolean =>
   /^[\w.-]+$/.test(segment) && segment !== "." && segment !== ".." && !segment.startsWith("-");
 

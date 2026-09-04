@@ -8,6 +8,7 @@ import { join } from "node:path";
 
 import * as git from "./git.ts";
 import * as github from "./github.ts";
+import { isValidRepoSegment } from "./repoName.ts";
 import * as review from "./review.ts";
 import type { Session } from "./review.ts";
 import * as store from "./state.ts";
@@ -26,12 +27,11 @@ export const refKey = ({ owner, repo, number }: PrRef): string =>
   `${owner}/${repo}#${number}`.toLowerCase();
 
 /**
- * A safe owner/repo path segment. Beyond the charset, `.`/`..` must never
- * reach the cache-path join (traversal out of the cache root) and a leading
- * `-` must never reach gh/git argv (it would parse as a flag).
+ * Re-exported from the leaf `src/repoName.ts`, where it moved so `src/github.ts`
+ * can apply the same rule to gh's own search results (sessions imports github,
+ * so the rule cannot live here). Callers keep importing it from sessions.
  */
-export const isValidRepoSegment = (segment: string): boolean =>
-  /^[\w.-]+$/.test(segment) && segment !== "." && segment !== ".." && !segment.startsWith("-");
+export { isValidRepoSegment };
 
 const makePrRef = (owner: string, repo: string, number: number): PrRef | null =>
   isValidRepoSegment(owner) && isValidRepoSegment(repo)

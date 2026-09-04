@@ -3065,18 +3065,87 @@ tr.label-flash td {
   gap: 8px;
   margin-top: 16px;
 }
-.pr-selector input {
-  width: 100%;
-  font: inherit;
-  padding: 8px 12px;
+/* The chip lives INSIDE the field, left of the caret (GitHub's palette), so
+   the field itself carries the border and focus ring, not the input. */
+.pr-selector-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
   border-radius: 6px;
   border: 1px solid var(--border);
   background: var(--bg);
+}
+.pr-selector-field:focus-within {
+  border-color: var(--accent);
+}
+.pr-selector input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  padding: 4px 4px;
+  border: none;
+  background: none;
   color: var(--text);
 }
 .pr-selector input:focus {
   outline: none;
-  border-color: var(--accent);
+}
+.pr-scope-chip {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  max-width: 45%;
+  border: 1px solid var(--border-muted);
+  border-radius: 999px;
+  background: var(--bg-sunken);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.pr-scope-chip button {
+  border: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+.pr-scope-chip-name {
+  padding-left: 8px !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pr-scope-chip-widen {
+  padding-right: 7px !important;
+  color: var(--text-muted) !important;
+}
+.pr-scope-chip-widen:hover {
+  color: var(--text) !important;
+}
+.pr-scope-menu {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-raised);
+  display: flex;
+  flex-direction: column;
+}
+.pr-scope-menu button {
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  padding: 5px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.pr-scope-menu button:hover {
+  background: var(--bg-sunken);
 }
 .pr-selector-status {
   margin: 0;
@@ -3084,6 +3153,15 @@ tr.label-flash td {
 }
 .pr-selector-error {
   color: var(--red);
+}
+/* Degraded but working: the local tiers still answer, so this is a warning,
+   not an error. */
+.pr-selector-warn {
+  color: var(--yellow);
+}
+/* "Search in owner/name" — a scope action, not a result. */
+.pr-result-scope {
+  font-style: italic;
 }
 .pr-selector-list {
   list-style: none;

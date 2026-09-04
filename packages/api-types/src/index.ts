@@ -761,8 +761,12 @@ export interface PrRefPayload {
   number: number;
 }
 
-/** Where a PR-selector candidate came from. */
-export type PrSource = "open" | "session" | "search";
+/**
+ * Where a PR-selector candidate came from, cheapest tier first: an open tab,
+ * a saved session, the viewer's own open PRs (the query-independent `yours`
+ * tier), or a scoped text search.
+ */
+export type PrSource = "open" | "session" | "yours" | "search";
 
 /** One entry of GET /api/prs/recent: a saved session or an open PR of the cwd repo. */
 export interface RecentPr extends PrRefPayload {
@@ -778,10 +782,12 @@ export interface RecentPrsPayload {
 }
 
 /**
- * One PR-selector candidate: a recent (saved session / cwd-repo open PR) or a
- * `gh search prs` hit. `branch` is only known for recents — gh's search API
- * does not expose head branches, and fetching them per result would be an
- * N+1 of gh calls.
+ * One PR-selector candidate: a recent (saved session / cwd-repo open PR), the
+ * viewer's own open PRs (`yours`), or a text-search hit. Every field beyond
+ * the ref is optional because the cheapest tier that knows a PR wins — a
+ * saved session knows the branch but not the title, an open tab knows neither.
+ * Remote hits now carry `branch` too: GraphQL search exposes `headRefName`,
+ * which the REST search API did not.
  */
 export interface SearchResultPr extends PrRefPayload {
   title?: string;
@@ -793,12 +799,106 @@ export interface SearchResultPr extends PrRefPayload {
 }
 
 /**
- * The GET /api/prs/search response. `remoteError` is set when the gh search
- * failed and `prs` degraded to recents only — partial results, never a 500.
+ * The finder's scope chip, GitHub's command-palette model: a repo, its owner
+ * (`user:` matches orgs too), or everything. Scope is a HARD filter on every
+ * tier and the one qualifier that shapes the remote query.
+ */
+export type FinderScope =
+  | { kind: "repo"; owner: string; repo: string }
+  | { kind: "owner"; owner: string }
+  | { kind: "global" };
+
+/**
+ * Which GitHub involvement qualifier a fetch asks for. The finder uses
+ * `involves` (the superset) for its query-independent `yours` tier; the
+ * dashboard offers all six as a single-select group.
+ */
+export type PrInvolvement =
+  | "author"
+  | "assignee"
+  | "review-requested"
+  | "mentions"
+  | "involves"
+  | "reviewed-by";
+
+/**
+ * Why the remote tier looks the way it does — the finder's degraded-mode
+ * vocabulary:
+ *
+ * - `ok` — a text search ran and answered.
+ * - `local-complete` — the scope's whole open-PR set is held locally
+ *   (`issueCount <= first` on the prefetch), so the keystroke was answered
+ *   with ZERO calls. The common case in a normal-sized repo.
+ * - `skipped` — the query is remote-pointless by design (digits-only, or
+ *   under two characters).
+ * - `superseded` — a newer query in the same scope replaced this one before it
+ *   reached gh. Latest-wins coalescing's answer: nobody renders it (the client
+ *   always shows the newest query), but it is not a failure and not a design
+ *   skip, so it says so rather than borrowing another status's meaning.
+ * - `rate-limited` — GitHub refused; `resetAt` says when to try again.
+ * - `budget` — purr refused, to keep headroom for interactive work; same
+ *   `resetAt`, since that is when the window reopens.
+ * - `offline` — gh could not reach GitHub at all.
+ * - `error` — any other gh failure; `message` carries its stderr.
+ */
+export type RemoteSearchStatus =
+  | "ok"
+  | "local-complete"
+  | "skipped"
+  | "superseded"
+  | "rate-limited"
+  | "budget"
+  | "offline"
+  | "error";
+
+/** The remote half's self-report, so the client can render an honest status line. */
+export interface RemoteSearchState {
+  status: RemoteSearchStatus;
+  /** ISO 8601, for `rate-limited`/`budget` — drives the live retry countdown. */
+  resetAt?: string;
+  /** gh's stderr, for `error`. */
+  message?: string;
+  /** True when the scope's complete open-PR set answered locally. */
+  complete?: boolean;
+  /** How many open PRs the scope holds, when known — for "all N open PRs in …". */
+  scopeTotal?: number;
+}
+
+/**
+ * The GET /api/prs/search response. `prs` is recents ∪ yours ∪ remote,
+ * deduplicated with recents first; `remote` explains the remote tier's state
+ * (including "we spent nothing" — the good case). `remoteError` is kept as a
+ * mirror of `remote.message` so an older client still degrades gracefully.
  */
 export interface SearchPrsPayload {
   prs: SearchResultPr[];
+  remote: RemoteSearchState;
   remoteError?: string;
+}
+
+/**
+ * One row of the GraphQL PR search — everything the finder needs plus
+ * everything the dashboard's columns and local refinements need, from ONE
+ * 1-point call. `reviewRequests`/`latestReviews`/`lastCommitAt` are the
+ * `courtOf` inputs; `checks` is the head commit's rollup state.
+ */
+export interface BrowsePrRow extends SearchResultPr {
+  createdAt: string;
+  updatedAt: string;
+  isDraft: boolean;
+  authorAvatarUrl?: string;
+  headRefName: string;
+  reviewDecision: "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null;
+  checks: "SUCCESS" | "FAILURE" | "PENDING" | "ERROR" | "EXPECTED" | null;
+  mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+  commentsCount: number;
+  labels: { name: string; color: string }[];
+  /** Logins/teams currently asked to review; a team request has no login. */
+  reviewRequests: { login?: string; team?: string; asCodeOwner: boolean }[];
+  /** One per reviewer: their most recent review's state and time. */
+  latestReviews: { author: string; state: string; submittedAt: string }[];
+  /** The head commit's date — did the branch move after the last review? */
+  lastCommitAt: string | null;
 }
 
 /**

@@ -1,94 +1,58 @@
-// The /api/prs/search backend: merges recents (saved sessions + cwd-repo open
-// PRs) with `gh search prs` hits, deduplicated case-insensitively with recents
-// first, behind a short per-query cache so typing never hammers gh. Text
-// relevance is the client's job (fuzzy ranking); this module only gathers and
-// merges candidates.
+// The /api/prs/search backend, under a scope chip.
+//
+// The finder's old shape multiplied keystrokes by gh calls: 2-3 REST searches
+// per settled query against a 30/minute bucket, half of them refetching the
+// same query-independent `--involves @me` set, and a failure path that evicted
+// immediately so the next keystroke retried INTO the closed window. Typing a
+// 22-character query was enough to earn a 403.
+//
+// The shape here is built so that the common case spends NOTHING:
+//
+//  - **The scope prefetch.** Setting a repo (or owner) chip costs one call for
+//    that scope's open PRs with no text at all. GitHub's `issueCount` tells us
+//    whether we hold the WHOLE set; when we do — true for the vast majority of
+//    repos — every subsequent keystroke in that scope is answered from it, zero
+//    calls, instantly. That is the GitHub-palette feel, and it is also why
+//    scope is a hard filter rather than a ranking boost.
+//  - **The `yours` tier**, promoted out of the per-query path: the viewer's own
+//    open PRs, fetched at most once per 5 minutes, fuzzy-matched client-side.
+//    It covers "my PR, I forget the title" for free. Skipped entirely when a
+//    complete scope prefetch already contains it.
+//  - **Latest-wins coalescing per scope.** One in-flight and one pending text
+//    search per scope; a newer query replaces the pending one without
+//    spawning, so an abandoned query costs nothing (it used to run to
+//    completion and still be billed).
+//  - **The budget gate.** No call is spawned while `GhBudget` says the bucket
+//    is exhausted or below its reserve, and a rate-limited answer is cached
+//    UNTIL `resetAt` rather than evicted — the two rules that turn the old
+//    retry storm into silence plus a countdown.
+//
+// Text relevance stays the client's job (fuzzy ranking); this module gathers,
+// merges and rations.
 
-import type { SearchPrsPayload, SearchResultPr } from "@purr/api-types";
+import type {
+  FinderScope,
+  PrInvolvement,
+  RemoteSearchState,
+  RemoteSearchStatus,
+  SearchPrsPayload,
+  SearchResultPr,
+} from "@purr/api-types";
 
-import type { RemoteSearchPlan, SearchedPr } from "./github.ts";
-import { isValidRepoSegment, refKey } from "./sessions.ts";
-
-/**
- * Translates a selector query into the `gh search prs` term lists the remote
- * half should run — the server-side boundary of the client's "try both,
- * scoped wins" slash grammar. GitHub's text search treats `purr/whitespa` as
- * one literal term, so a raw scoped query used to return nothing and the
- * remote tier silently vanished for exactly the syntax the feature teaches.
- *
- * A query whose FIRST whitespace token contains a slash expands to:
- *  - the CONTENT interpretation: everything after the first slash as the
- *    search text (`purr/whitespa tog` → `whitespa tog`). A repo fragment
- *    cannot be qualifier-matched server-side, so the honest behavior is to
- *    search the remainder and let the client's scoped scoring do the repo
- *    filtering — with the caveat that gh only returns what the remainder
- *    matched.
- *  - additionally, when that token splits into exactly two valid segments,
- *    the REPO interpretation: a `repo:owner/name` qualifier plus the rest
- *    (`faux-org/demo theme` → `repo:faux-org/demo theme`). It is marked
- *    `speculative`: `owner/name` may just as well be a fragment pair naming
- *    no real repo (`purr/whitespa`), and GitHub 422s an unknown-repo
- *    qualifier — that failure means "no such repo", not "search is broken",
- *    so it must not surface as a remoteError.
- *
- * Any other query is a single plain plan of its whitespace tokens (gh ANDs
- * them). A slash in a LATER token stays literal — the client's scoped parse
- * splits at the first slash of the first fragment too, so `fix feat/foo` is
- * a plain query on both sides of the boundary.
- */
-export const remoteQueryPlans = (query: string): RemoteSearchPlan[] => {
-  const trimmed = query.trim();
-  const tokens = trimmed.split(/\s+/).filter(Boolean);
-  const first = tokens[0];
-  if (!first || !first.includes("/")) return tokens.length ? [{ terms: tokens }] : [];
-  const plans: RemoteSearchPlan[] = [];
-  const contentTerms = trimmed
-    .slice(trimmed.indexOf("/") + 1)
-    .split(/\s+/)
-    .filter(Boolean);
-  if (contentTerms.length) plans.push({ terms: contentTerms });
-  const [owner, name, ...extra] = first.split("/");
-  if (owner && name && !extra.length && isValidRepoSegment(owner) && isValidRepoSegment(name)) {
-    plans.push({
-      terms: [`repo:${first.toLowerCase()}`, ...tokens.slice(1)],
-      speculative: true,
-    });
-  }
-  return plans;
-};
-
-/**
- * Maps a `gh search prs` hit to a selector candidate. Null when the repo name
- * doesn't split into two safe segments — such a ref could never be opened
- * (its owner/repo feed path joins and gh argv), so it must not be offered.
- */
-export const searchedToResult = (hit: SearchedPr): SearchResultPr | null => {
-  const [owner, repo, ...rest] = hit.repository.nameWithOwner.split("/");
-  if (!owner || !repo || rest.length) return null;
-  if (!isValidRepoSegment(owner) || !isValidRepoSegment(repo)) return null;
-  return {
-    owner: owner.toLowerCase(),
-    repo: repo.toLowerCase(),
-    number: hit.number,
-    title: hit.title,
-    updatedAt: hit.updatedAt,
-    author: hit.author?.login,
-    isDraft: hit.isDraft,
-    source: "search",
-  };
-};
+import { isNetworkError } from "./connectivity.ts";
+import { ghBudget, type GhBudget } from "./ghBudget.ts";
+import { RateLimitedError } from "./github.ts";
+import { isValidRepoSegment } from "./repoName.ts";
+import { refKey } from "./sessions.ts";
 
 /**
  * Recents first, then remote hits, deduplicated by canonical ref. A duplicate
  * still contributes fields the kept entry lacks — a saved session carries no
  * title, but the search hit for the same PR does.
  */
-export const mergeSearchPrs = (
-  recents: SearchResultPr[],
-  remote: SearchResultPr[],
-): SearchResultPr[] => {
+export const mergeSearchPrs = (...lists: SearchResultPr[][]): SearchResultPr[] => {
   const byKey = new Map<string, SearchResultPr>();
-  for (const pr of [...recents, ...remote]) {
+  for (const pr of lists.flat()) {
     const existing = byKey.get(refKey(pr));
     if (!existing) {
       byKey.set(refKey(pr), { ...pr });
@@ -103,78 +67,374 @@ export const mergeSearchPrs = (
   return [...byKey.values()];
 };
 
-/** The remote half of a search: possibly-partial results plus any gh failure. */
+/* ------------------------------------------------------------- scope params */
+
+/**
+ * The `scope=` query parameter's wire form — the GitHub qualifier itself
+ * (`repo:owner/name`, `user:owner`) or `all`. Doubling as the cache key means
+ * there is one spelling of a scope on the server, not two.
+ */
+export const formatScopeParam = (scope: FinderScope): string => {
+  if (scope.kind === "repo") return `repo:${scope.owner}/${scope.repo}`;
+  return scope.kind === "owner" ? `user:${scope.owner}` : "all";
+};
+
+/**
+ * Parses `scope=`. Anything unrecognized — including a repo name purr would
+ * refuse elsewhere — falls back to `global` rather than erroring: a bad scope
+ * must degrade the search, never fail the request.
+ */
+export const parseScopeParam = (raw: string | null): FinderScope => {
+  const value = (raw ?? "").trim().toLowerCase();
+  if (!value || value === "all" || value === "global") return { kind: "global" };
+  const repo = /^repo:([^/\s]+)\/([^/\s]+)$/.exec(value);
+  if (repo?.[1] && repo[2] && isValidRepoSegment(repo[1]) && isValidRepoSegment(repo[2])) {
+    return { kind: "repo", owner: repo[1], repo: repo[2] };
+  }
+  const owner = /^(?:user|owner|org):([^/\s]+)$/.exec(value);
+  if (owner?.[1] && isValidRepoSegment(owner[1])) return { kind: "owner", owner: owner[1] };
+  return { kind: "global" };
+};
+
+/* --------------------------------------------------------------------- deps */
+
+/** One scoped GraphQL search's results, plus GitHub's full match count. */
 export interface RemoteSearchOutcome {
   prs: SearchResultPr[];
-  error?: string;
+  /** `issueCount` — how many PRs MATCH, not how many were returned. */
+  total: number;
+}
+
+/** What a scoped remote search is asked for. Empty `text` is the scope prefetch. */
+export interface RemoteSearchRequest {
+  scope: FinderScope;
+  text?: string;
+  involvement?: PrInvolvement;
+  first?: number;
 }
 
 /** Everything the searcher touches, injectable so tests need no gh. */
 export interface PrSearcherDeps {
-  /**
-   * The gh-backed remote search. Partial gh failures resolve with `error`
-   * set; a wholesale rejection is treated the same way.
-   */
-  remote: (query: string) => Promise<RemoteSearchOutcome>;
+  /** The gh-backed scoped search. Rejects; the searcher classifies. */
+  remote: (request: RemoteSearchRequest) => Promise<RemoteSearchOutcome>;
   /** Recents load asynchronously — gh calls must never block the event loop. */
   recents: () => SearchResultPr[] | Promise<SearchResultPr[]>;
+  /** The shared rate budget. Defaults to the process-wide meter. */
+  budget?: Pick<GhBudget, "reserveFor" | "markExhausted">;
+  /** Per-(scope, query) text-hit TTL. */
   ttlMs?: number;
+  /** Scope-prefetch TTL. */
+  scopeTtlMs?: number;
+  /** `yours`-tier TTL — long, because it is query-independent. */
+  yoursTtlMs?: number;
   now?: () => number;
 }
 
-export type PrSearcher = (query: string) => Promise<SearchPrsPayload>;
+/** One selector request: a query under a scope. */
+export interface PrSearchInput {
+  query: string;
+  scope: FinderScope;
+}
+
+export type PrSearcher = (input: PrSearchInput) => Promise<SearchPrsPayload>;
 
 /** Typing produces few distinct queries; anything past this is churn to drop. */
 const MAX_CACHE_ENTRIES = 50;
 
 /**
- * Wraps the remote search in a per-query TTL cache (single-flight: the
- * in-flight promise is what's cached, so concurrent identical queries share
- * one gh call). Failed or partial outcomes are evicted immediately — the next
- * keystroke retries — and degrade the response to whatever succeeded plus
- * `remoteError`. Expired entries are swept on insert and the cache is capped,
- * so it never grows without bound.
+ * A query shorter than this matches too much to be worth a round trip — and
+ * the local tiers already answer it.
+ */
+const MIN_REMOTE_QUERY = 2;
+
+/**
+ * Digits-only queries never reach GitHub: text-searching "42" returns noise,
+ * and a PR NUMBER is served by the local tiers plus the pasted-ref row.
+ */
+const DIGITS_ONLY = /^#?\d+$/;
+
+/** GitHub's own per-page search cap — and the completeness threshold. */
+const SCOPE_PREFETCH_FIRST = 100;
+
+/** A text search's page size: the selector shows 20 rows. */
+const TEXT_SEARCH_FIRST = 25;
+
+/**
+ * An ordinary gh failure is worth retrying soon, but not on the very next
+ * keystroke — that was the old storm's cadence.
+ */
+const ERROR_TTL_MS = 10_000;
+
+/** Statuses that mean "the remote tier did not answer", worth surfacing. */
+const FAILED: ReadonlySet<RemoteSearchStatus> = new Set([
+  "rate-limited",
+  "budget",
+  "offline",
+  "error",
+]);
+
+/** One tier's contribution: its rows and how it went. */
+interface TierOutcome {
+  prs: SearchResultPr[];
+  total: number;
+  state: RemoteSearchState;
+}
+
+/**
+ * The answer to a request that a newer query in the same scope replaced before
+ * it ever reached gh. Not an error and not a design-level skip — nobody will
+ * render it (the client always shows the newest query), but it must resolve,
+ * and it must not be cached as if it were an answer.
+ */
+const SUPERSEDED: TierOutcome = { prs: [], total: 0, state: { status: "superseded" } };
+
+interface CacheEntry {
+  expiresAt: number;
+  promise: Promise<TierOutcome>;
+}
+
+interface ScopeQueue {
+  busy: boolean;
+  pending: {
+    resolve: (outcome: TierOutcome | PromiseLike<TierOutcome>) => void;
+    run: () => Promise<TierOutcome>;
+  } | null;
+}
+
+/**
+ * The scope-aware searcher. Every remote call passes the budget gate, every
+ * result is cached per its own key, and the scope prefetch's completeness is
+ * what lets most keystrokes spend nothing at all.
  */
 export const createPrSearcher = ({
   remote,
   recents,
-  ttlMs = 30_000,
+  budget = ghBudget,
+  ttlMs = 60_000,
+  scopeTtlMs = 60_000,
+  yoursTtlMs = 300_000,
   now = Date.now,
 }: PrSearcherDeps): PrSearcher => {
-  const cache = new Map<string, { at: number; promise: Promise<RemoteSearchOutcome> }>();
+  const textCache = new Map<string, CacheEntry>();
+  const scopeCache = new Map<string, CacheEntry>();
+  const yoursCache = new Map<string, CacheEntry>();
+  const queues = new Map<string, ScopeQueue>();
 
-  const cachedRemote = (query: string): Promise<RemoteSearchOutcome> => {
-    const key = query.trim().toLowerCase();
-    const hit = cache.get(key);
-    if (hit && now() - hit.at < ttlMs) return hit.promise;
-    for (const [staleKey, entry] of cache) {
-      if (now() - entry.at >= ttlMs) cache.delete(staleKey);
+  /**
+   * How long an outcome may be reused. A rate limit is cached until GitHub's
+   * own `resetAt` — the eviction rule that stops the retry storm, since
+   * "evict on failure so the next keystroke retries" is exactly what extended
+   * the closed window. A superseded parking slot is never cached; other
+   * failures get a short grace period instead of an instant retry.
+   */
+  const expiryFor = (outcome: TierOutcome, ttl: number): number | null => {
+    const { status, resetAt } = outcome.state;
+    if (status === "superseded") return null;
+    if (status === "rate-limited" || status === "budget") {
+      const at = resetAt === undefined ? NaN : Date.parse(resetAt);
+      return Number.isNaN(at) ? now() + ERROR_TTL_MS : at;
+    }
+    if (status === "offline" || status === "error") return now() + ERROR_TTL_MS;
+    return now() + ttl;
+  };
+
+  const sweep = (cache: Map<string, CacheEntry>): void => {
+    for (const [key, entry] of cache) {
+      if (now() >= entry.expiresAt) cache.delete(key);
     }
     while (cache.size >= MAX_CACHE_ENTRIES) {
       const oldest: string | undefined = cache.keys().next().value;
       if (oldest === undefined) break;
       cache.delete(oldest);
     }
-    const entry = { at: now(), promise: Promise.resolve().then(() => remote(query)) };
-    cache.set(key, entry);
-    const evict = (): void => {
-      if (cache.get(key) === entry) cache.delete(key);
+  };
+
+  /**
+   * Single-flight TTL caching: the in-flight promise IS the cache entry, so
+   * concurrent identical requests share one call. The entry's expiry is
+   * rewritten once the outcome is known (see `expiryFor`).
+   */
+  const cached = (
+    cache: Map<string, CacheEntry>,
+    key: string,
+    ttl: number,
+    run: () => Promise<TierOutcome>,
+  ): Promise<TierOutcome> => {
+    const hit = cache.get(key);
+    if (hit && now() < hit.expiresAt) return hit.promise;
+    sweep(cache);
+    const entry: CacheEntry = {
+      expiresAt: now() + ttl,
+      promise: Promise.resolve().then(run),
     };
-    entry.promise.then((outcome) => {
-      if (outcome.error !== undefined) evict();
-    }, evict);
+    cache.set(key, entry);
+    void entry.promise.then(
+      (outcome) => {
+        if (cache.get(key) !== entry) return;
+        const until = expiryFor(outcome, ttl);
+        if (until === null) cache.delete(key);
+        else entry.expiresAt = until;
+      },
+      () => {
+        if (cache.get(key) === entry) cache.delete(key);
+      },
+    );
     return entry.promise;
   };
 
-  return async (query) => {
-    let outcome: RemoteSearchOutcome;
-    try {
-      outcome = await cachedRemote(query);
-    } catch (error) {
-      outcome = { prs: [], error: error instanceof Error ? error.message : String(error) };
+  /**
+   * Latest-wins per scope: one text search in flight, one parked. A third
+   * query displaces the parked one, which resolves `SUPERSEDED` — the whole
+   * point being that abandoned keystrokes never reach gh.
+   */
+  const drain = (key: string): void => {
+    const queue = queues.get(key);
+    if (!queue) return;
+    const next = queue.pending;
+    queue.pending = null;
+    if (!next) {
+      queue.busy = false;
+      return;
     }
-    const prs = mergeSearchPrs(await recents(), outcome.prs);
-    return outcome.error === undefined ? { prs } : { prs, remoteError: outcome.error };
+    const promise = next.run();
+    next.resolve(promise);
+    void promise.then(
+      () => drain(key),
+      () => drain(key),
+    );
+  };
+
+  const coalesced = (key: string, run: () => Promise<TierOutcome>): Promise<TierOutcome> => {
+    const queue = queues.get(key) ?? { busy: false, pending: null };
+    queues.set(key, queue);
+    if (!queue.busy) {
+      queue.busy = true;
+      const promise = run();
+      void promise.then(
+        () => drain(key),
+        () => drain(key),
+      );
+      return promise;
+    }
+    return new Promise<TierOutcome>((resolve) => {
+      queue.pending?.resolve(SUPERSEDED);
+      queue.pending = { resolve, run };
+    });
+  };
+
+  /**
+   * One budget-gated gh call. A refusal and a rate limit both answer with a
+   * status and `resetAt` instead of throwing: the caller degrades to local
+   * tiers, and NOTHING retries until the window reopens.
+   */
+  const attempt = async (
+    request: RemoteSearchRequest,
+    source: SearchResultPr["source"],
+  ): Promise<TierOutcome> => {
+    const reservation = budget.reserveFor("graphql", 1);
+    if (!reservation.ok) {
+      return {
+        prs: [],
+        total: 0,
+        state: {
+          status: reservation.reason,
+          ...(reservation.resetAt === undefined ? {} : { resetAt: reservation.resetAt }),
+        },
+      };
+    }
+    try {
+      const { prs, total } = await remote(request);
+      return {
+        prs: source === "search" ? prs : prs.map((pr) => ({ ...pr, source })),
+        total,
+        state: { status: "ok" },
+      };
+    } catch (error) {
+      if (error instanceof RateLimitedError) {
+        // The gate, not just this cache entry, has to learn: the next
+        // keystroke is a DIFFERENT cache key, and it must be refused without
+        // spawning. (github.ts already told the process-wide meter; saying it
+        // here too is what makes the injected budget authoritative, and is
+        // idempotent when they are the same object.)
+        if (error.resetAt !== undefined) budget.markExhausted("graphql", error.resetAt);
+        return {
+          prs: [],
+          total: 0,
+          state: {
+            status: "rate-limited",
+            ...(error.resetAt === undefined ? {} : { resetAt: error.resetAt }),
+          },
+        };
+      }
+      if (isNetworkError(error)) return { prs: [], total: 0, state: { status: "offline" } };
+      return {
+        prs: [],
+        total: 0,
+        state: {
+          status: "error",
+          message: error instanceof Error ? error.message : String(error),
+        },
+      };
+    }
+  };
+
+  /**
+   * The scope's open PRs, no text. One call per scope per TTL, and the
+   * `total <= first` check is what licenses answering later keystrokes with
+   * zero calls. Meaningless globally — "every open PR on GitHub" is not a set
+   * anyone can hold — so `global` has no prefetch.
+   */
+  const scopePrefetch = (scope: FinderScope): Promise<TierOutcome> | null =>
+    scope.kind === "global"
+      ? null
+      : cached(scopeCache, formatScopeParam(scope), scopeTtlMs, () =>
+          attempt({ scope, first: SCOPE_PREFETCH_FIRST }, "search"),
+        );
+
+  /** The viewer's own open PRs in this scope — query-independent, so cached long. */
+  const yoursTier = (scope: FinderScope): Promise<TierOutcome> =>
+    cached(yoursCache, formatScopeParam(scope), yoursTtlMs, () =>
+      attempt({ scope, involvement: "involves", first: SCOPE_PREFETCH_FIRST }, "yours"),
+    );
+
+  return async ({ query, scope }) => {
+    const key = formatScopeParam(scope);
+    const trimmed = query.trim();
+
+    // The prefetch runs first because its answer decides whether anything
+    // else needs to run at all.
+    const prefetch = await (scopePrefetch(scope) ?? Promise.resolve(null));
+    const complete =
+      prefetch !== null && prefetch.state.status === "ok" && prefetch.total <= SCOPE_PREFETCH_FIRST;
+
+    // A complete prefetch already CONTAINS the viewer's PRs in this scope;
+    // fetching them again would spend a call to learn nothing.
+    const yours = complete ? null : await yoursTier(scope);
+
+    const text = await (async (): Promise<TierOutcome> => {
+      if (trimmed.length < MIN_REMOTE_QUERY || DIGITS_ONLY.test(trimmed)) {
+        return { prs: [], total: 0, state: { status: "skipped" } };
+      }
+      if (complete) return { prs: [], total: 0, state: { status: "local-complete" } };
+      return cached(textCache, `${key} ${trimmed.toLowerCase()}`, ttlMs, () =>
+        coalesced(key, () => attempt({ scope, text: trimmed, first: TEXT_SEARCH_FIRST }, "search")),
+      );
+    })();
+
+    const prs = mergeSearchPrs(await recents(), yours?.prs ?? [], prefetch?.prs ?? [], text.prs);
+
+    // A failure anywhere in the remote half is more useful to report than the
+    // text tier's own "skipped": the user needs to know the tiers are thin.
+    const failure = [text.state, prefetch?.state, yours?.state].find(
+      (state) => state !== undefined && FAILED.has(state.status),
+    );
+    const remoteState: RemoteSearchState = {
+      ...(failure ?? text.state),
+      ...(complete ? { complete: true, scopeTotal: prefetch?.total } : {}),
+    };
+    return remoteState.status === "error" && remoteState.message !== undefined
+      ? { prs, remote: remoteState, remoteError: remoteState.message }
+      : { prs, remote: remoteState };
   };
 };
 
@@ -187,13 +447,13 @@ export const createRecentsProvider = (
   load: () => Promise<SearchResultPr[]>,
   { ttlMs = 30_000, now = Date.now }: { ttlMs?: number; now?: () => number } = {},
 ): (() => Promise<SearchResultPr[]>) => {
-  let cached: { at: number; promise: Promise<SearchResultPr[]> } | null = null;
+  let cachedEntry: { at: number; promise: Promise<SearchResultPr[]> } | null = null;
   return () => {
-    if (cached && now() - cached.at < ttlMs) return cached.promise;
+    if (cachedEntry && now() - cachedEntry.at < ttlMs) return cachedEntry.promise;
     const entry = { at: now(), promise: Promise.resolve().then(load) };
-    cached = entry;
+    cachedEntry = entry;
     entry.promise.catch(() => {
-      if (cached === entry) cached = null;
+      if (cachedEntry === entry) cachedEntry = null;
     });
     return entry.promise;
   };

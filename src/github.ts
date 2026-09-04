@@ -5,12 +5,17 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 
 import { reportGhFailure, reportGhSuccess } from "./connectivity.ts";
+import { ghBudget, type RateLimitReport } from "./ghBudget.ts";
+import { splitRepoName } from "./repoName.ts";
 
 import type {
+  BrowsePrRow,
   ConversationCommentPayload,
+  FinderScope,
   MentionableUser,
   PendingReviewPayload,
   PrGithubState,
+  PrInvolvement,
   ReactionContent,
   ReactionGroup,
   ReviewCommentPayload,
@@ -295,36 +300,20 @@ export const cloneBare = async (repo: string, dir: string): Promise<void> => {
   );
 };
 
-/** One `gh search prs` hit. No head branch — the search API doesn't expose it. */
-export interface SearchedPr {
-  number: number;
-  title: string;
-  repository: { nameWithOwner: string };
-  author?: GhUser;
-  updatedAt: string;
-  isDraft?: boolean;
-}
-
-const SEARCH_PR_FIELDS = "number,title,repository,author,updatedAt,isDraft";
-
-const searchPrsCall = async (extra: string[]): Promise<SearchedPr[]> => {
-  const { stdout } = await tracked(
-    execFileAsync(
-      "gh",
-      ["search", "prs", "--state", "open", "--limit", "20", "--json", SEARCH_PR_FIELDS, ...extra],
-      { maxBuffer: MAX_BUFFER },
-    ),
-  );
-  // oxlint-disable-next-line no-unsafe-type-assertion -- same trust boundary as `ghJson`: gh's own --json output
-  return JSON.parse(stdout) as SearchedPr[];
-};
-
-/** Partial results with the failure surfaced — never all-or-nothing. */
-export interface PrSearchResponse {
-  hits: SearchedPr[];
-  /** Set when any of the underlying gh calls failed; `hits` may be partial. */
-  error?: string;
-}
+/* --------------------------------------------------------------- PR search
+ *
+ * ONE `gh api graphql` call answers both the finder and the dashboard.
+ *
+ * The retired implementation used `gh search prs`, i.e. REST
+ * `GET /search/issues`, which is metered in its own **30-requests-per-minute**
+ * bucket. GraphQL's `search(type: ISSUE)` connection is metered in the
+ * 5000-points-per-HOUR GraphQL budget instead, costs 1 point for the shape
+ * below (measured), reports its own `rateLimit { remaining resetAt }` in the
+ * same response, and returns strictly MORE per row — `reviewDecision`, the
+ * checks rollup, comment counts, review requests, latest reviews, and
+ * `headRefName`, which REST search does not expose at all. See
+ * docs/superpowers/specs/2026-09-02-pr-browse-design.md §1.4.
+ */
 
 /** gh failures carry the useful text on stderr; fall back to the Error message. */
 const failureMessage = (reason: unknown): string => {
@@ -341,57 +330,306 @@ const failureMessage = (reason: unknown): string => {
 };
 
 /**
- * One free-text `gh search prs` call's terms. `speculative` marks a call
- * whose failure is expected for some inputs (a `repo:` qualifier naming a
- * repo that doesn't exist — GitHub 422s it) and therefore swallowed rather
- * than surfaced as a search error. Plans come from `remoteQueryPlans` in
- * src/search.ts (a value import HERE would cycle github → search → sessions
- * → github, so the caller composes the two).
+ * A rate limit is not an error to report and retry — it is a window to wait
+ * out. Typed so callers can degrade (serve local tiers, show a countdown)
+ * instead of treating it as "search is broken"; `resetAt` comes from the
+ * budget meter, which learned it in-band or from one free `gh api rate_limit`.
  */
-export interface RemoteSearchPlan {
-  terms: string[];
-  speculative?: boolean;
+export class RateLimitedError extends Error {
+  readonly resetAt: string | undefined;
+  readonly secondary: boolean;
+  constructor(message: string, { resetAt, secondary }: { resetAt?: string; secondary: boolean }) {
+    super(message);
+    this.name = "RateLimitedError";
+    this.resetAt = resetAt;
+    this.secondary = secondary;
+  }
 }
 
+/** What a caller asks the search for. Everything but `scope` has a default. */
+export interface PrSearchRequest {
+  scope: FinderScope;
+  /** An involvement qualifier (`involves:@me` &c). Omitted = no such filter. */
+  involvement?: PrInvolvement;
+  /** Free text, whitespace-tokenized; GitHub ANDs the tokens. */
+  text?: string;
+  state?: "open" | "closed";
+  /** Sort FIELD, so a >100-row set truncates sensibly; direction flips locally. */
+  sort?: "updated-desc" | "created-desc";
+  first?: number;
+  after?: string;
+}
+
+export interface PrSearchResult {
+  rows: BrowsePrRow[];
+  /** GitHub's `issueCount` — the FULL match count, not `rows.length`. */
+  total: number;
+  /** `endCursor`, present only when another page exists. */
+  cursor?: string;
+  /** The in-band budget report, already recorded; returned for tests/callers. */
+  rateLimit?: RateLimitReport;
+}
+
+const INVOLVEMENT_QUALIFIER: Record<PrInvolvement, string> = {
+  author: "author:@me",
+  assignee: "assignee:@me",
+  "review-requested": "review-requested:@me",
+  mentions: "mentions:@me",
+  involves: "involves:@me",
+  "reviewed-by": "reviewed-by:@me",
+};
+
 /**
- * Open PRs matching `query` across every repo gh can see: the user's own PRs
- * (`--involves @me` — no text filter, so the client can fuzzy-match titles
- * and numbers gh's text search would miss) plus one free-text search per
- * plan. A plain string query is a single plan of its whitespace tokens (gh
- * ANDs separate terms; one argv element would be a quoted phrase) — the
- * server passes `remoteQueryPlans(query)` instead, so scoped slash queries
- * reach gh as real qualifiers/terms. Any non-speculative call may fail
- * (offline, rate limit, a query gh rejects) without sinking the others:
- * whatever succeeded is returned, and the failure is surfaced in `error`;
- * a speculative plan's failure is its answer ("no such repo") and is
- * dropped. Async so a slow search API never blocks the server.
+ * The scope chip as a GitHub qualifier. `user:` is right for BOTH users and
+ * organizations (gh's own `--owner` flag maps to it), so one form covers the
+ * whole owner tier.
  */
-export const searchPullRequests = async (
-  query: string | RemoteSearchPlan[],
-): Promise<PrSearchResponse> => {
-  const plans: RemoteSearchPlan[] =
-    typeof query === "string"
-      ? [{ terms: query.trim().split(/\s+/).filter(Boolean) }].filter((plan) => plan.terms.length)
-      : query;
-  const calls = [
-    { speculative: false, promise: searchPrsCall(["--involves", "@me"]) },
-    // `--` stops flag parsing, so no term can become a gh flag.
-    ...plans.map((plan) => ({
-      speculative: plan.speculative === true,
-      promise: searchPrsCall(["--", ...plan.terms]),
-    })),
-  ];
-  const settled = await Promise.allSettled(calls.map((call) => call.promise));
-  const hits = settled
-    .filter((result) => result.status === "fulfilled")
-    .flatMap((result) => result.value);
-  const errors: string[] = [];
-  settled.forEach((result, index) => {
-    if (result.status === "rejected" && calls[index]?.speculative === false) {
-      errors.push(failureMessage(result.reason));
+const scopeQualifier = (scope: FinderScope): string | null => {
+  if (scope.kind === "repo") return `repo:${scope.owner}/${scope.repo}`;
+  return scope.kind === "owner" ? `user:${scope.owner}` : null;
+};
+
+/**
+ * Composes the search query string. `is:pr` always (never issues — see the
+ * spec's rejected list), then state, scope, involvement, sort field, then the
+ * text tokens. Order is stable so a `(scope, query)` cache key and a test can
+ * both rely on it.
+ */
+export const prSearchQueryString = ({
+  scope,
+  involvement,
+  text,
+  state = "open",
+  sort = "updated-desc",
+}: PrSearchRequest): string => {
+  const qualifiers = ["is:pr", `is:${state}`];
+  const scoped = scopeQualifier(scope);
+  if (scoped) qualifiers.push(scoped);
+  if (involvement) qualifiers.push(INVOLVEMENT_QUALIFIER[involvement]);
+  qualifiers.push(`sort:${sort}`);
+  return [...qualifiers, ...(text ?? "").trim().split(/\s+/).filter(Boolean)].join(" ");
+};
+
+/**
+ * The one query. `rateLimit` rides along for free (same request, no extra
+ * call) so every search teaches the budget meter what it just spent — the
+ * whole reason a 403 is no longer reachable by typing.
+ */
+const PR_SEARCH_QUERY = `query($q:String!,$first:Int!,$after:String){
+  search(query:$q,type:ISSUE,first:$first,after:$after){
+    issueCount
+    pageInfo{hasNextPage endCursor}
+    nodes{
+      __typename
+      ... on PullRequest {
+        number title isDraft createdAt updatedAt headRefName reviewDecision mergeable
+        author{login avatarUrl}
+        repository{nameWithOwner}
+        comments{totalCount}
+        labels(first:5){nodes{name color}}
+        reviewRequests(first:10){nodes{asCodeOwner requestedReviewer{__typename ... on User{login} ... on Team{slug}}}}
+        latestReviews(first:10){nodes{state submittedAt author{login}}}
+        commits(last:1){nodes{commit{committedDate statusCheckRollup{state}}}}
+      }
     }
+  }
+  rateLimit{cost remaining resetAt}
+}`;
+
+interface WireSearchNode {
+  __typename?: string;
+  number?: number;
+  title?: string;
+  isDraft?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+  headRefName?: string;
+  reviewDecision?: string | null;
+  mergeable?: string | null;
+  author?: { login?: string; avatarUrl?: string } | null;
+  repository?: { nameWithOwner?: string };
+  comments?: { totalCount?: number };
+  labels?: { nodes?: ({ name?: string; color?: string } | null)[] };
+  reviewRequests?: {
+    nodes?: ({
+      asCodeOwner?: boolean;
+      requestedReviewer?: { __typename?: string; login?: string; slug?: string } | null;
+    } | null)[];
+  };
+  latestReviews?: {
+    nodes?: ({
+      state?: string;
+      submittedAt?: string | null;
+      author?: { login?: string } | null;
+    } | null)[];
+  };
+  commits?: {
+    nodes?: ({
+      commit?: { committedDate?: string; statusCheckRollup?: { state?: string } | null };
+    } | null)[];
+  };
+}
+
+interface WireSearchResponse {
+  data?: {
+    search?: {
+      issueCount?: number;
+      pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
+      nodes?: (WireSearchNode | null)[];
+    };
+    rateLimit?: { cost?: number; remaining?: number; resetAt?: string };
+  };
+  errors?: { message?: string; type?: string }[];
+}
+
+const REVIEW_DECISIONS = ["APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"] as const;
+const CHECK_STATES = ["SUCCESS", "FAILURE", "PENDING", "ERROR", "EXPECTED"] as const;
+const MERGEABLE_STATES = ["MERGEABLE", "CONFLICTING", "UNKNOWN"] as const;
+
+/**
+ * Narrows a GraphQL enum to the union the wire type promises, or null. Matching
+ * against the union's own member list rather than asserting means a value
+ * GitHub adds later degrades to null instead of lying about its type.
+ */
+const oneOf = <T extends string>(
+  allowed: readonly T[],
+  value: string | null | undefined,
+): T | null => allowed.find((option) => option === value) ?? null;
+
+/**
+ * Maps one search node to a row, or null when purr could never open it: a
+ * non-PullRequest node (the ISSUE search type covers issues too), a missing
+ * number, or a repo name that doesn't split into two safe segments — such a
+ * ref would break the feed path and gh argv, so it must not be offered.
+ */
+const searchNodeToRow = (node: WireSearchNode | null): BrowsePrRow | null => {
+  // oxlint-disable-next-line no-underscore-dangle -- GraphQL's own field, not our naming choice
+  if (!node || node.__typename !== "PullRequest") return null;
+  if (typeof node.number !== "number") return null;
+  const name = splitRepoName(node.repository?.nameWithOwner ?? "");
+  if (!name) return null;
+  const headCommit = node.commits?.nodes?.[0]?.commit;
+  return {
+    owner: name.owner,
+    repo: name.repo,
+    number: node.number,
+    title: node.title ?? "",
+    branch: node.headRefName ?? undefined,
+    updatedAt: node.updatedAt ?? "",
+    author: node.author?.login,
+    isDraft: node.isDraft === true,
+    source: "search",
+    createdAt: node.createdAt ?? "",
+    authorAvatarUrl: node.author?.avatarUrl,
+    headRefName: node.headRefName ?? "",
+    reviewDecision: oneOf<NonNullable<BrowsePrRow["reviewDecision"]>>(
+      REVIEW_DECISIONS,
+      node.reviewDecision,
+    ),
+    checks: oneOf<NonNullable<BrowsePrRow["checks"]>>(
+      CHECK_STATES,
+      headCommit?.statusCheckRollup?.state,
+    ),
+    mergeable: oneOf<BrowsePrRow["mergeable"]>(MERGEABLE_STATES, node.mergeable) ?? "UNKNOWN",
+    commentsCount: node.comments?.totalCount ?? 0,
+    labels: (node.labels?.nodes ?? []).flatMap((label) =>
+      label?.name ? [{ name: label.name, color: label.color ?? "" }] : [],
+    ),
+    reviewRequests: (node.reviewRequests?.nodes ?? []).flatMap(
+      (request): BrowsePrRow["reviewRequests"] => {
+        const reviewer = request?.requestedReviewer;
+        if (!reviewer) return [];
+        const asCodeOwner = request?.asCodeOwner === true;
+        if (reviewer.login) return [{ login: reviewer.login, asCodeOwner }];
+        return reviewer.slug ? [{ team: reviewer.slug, asCodeOwner }] : [];
+      },
+    ),
+    latestReviews: (node.latestReviews?.nodes ?? []).flatMap((entry) =>
+      entry?.author?.login && entry.state
+        ? [
+            {
+              author: entry.author.login,
+              state: entry.state,
+              submittedAt: entry.submittedAt ?? "",
+            },
+          ]
+        : [],
+    ),
+    lastCommitAt: headCommit?.committedDate ?? null,
+  };
+};
+
+/** Search caps out at 100 per page (GitHub's own limit), 1000 total. */
+const MAX_SEARCH_PAGE = 100;
+
+/**
+ * Runs ONE GraphQL PR search. The request body (query + variables) goes over
+ * stdin via `--input -` rather than gh's flat `-f`/`-F` flags: the query text
+ * is a constant, so the only thing that varies per call is the composed
+ * qualifier string, and a JSON body is what a test can assert on directly.
+ *
+ * Failure handling has two branches, because they mean opposite things:
+ * a rate limit throws `RateLimitedError` after closing the bucket until
+ * `resetAt` (the caller must NOT retry), anything else throws with gh's
+ * stderr (the caller may). Success records the in-band budget report.
+ */
+export const searchPrs = async (request: PrSearchRequest): Promise<PrSearchResult> => {
+  const first = Math.min(Math.max(request.first ?? 25, 1), MAX_SEARCH_PAGE);
+  const body = JSON.stringify({
+    query: PR_SEARCH_QUERY,
+    variables: {
+      q: prSearchQueryString(request),
+      first,
+      ...(request.after === undefined ? {} : { after: request.after }),
+    },
   });
-  return errors.length ? { hits, error: errors.join("; ") } : { hits };
+  const pending = execFileAsync("gh", ["api", "graphql", "--input", "-"], {
+    maxBuffer: MAX_BUFFER,
+  });
+  pending.child.stdin?.end(body);
+  let stdout: string;
+  try {
+    ({ stdout } = await tracked(pending));
+  } catch (error) {
+    const message = failureMessage(error);
+    const verdict = await ghBudget.noteFailure("graphql", message);
+    if (verdict) {
+      throw new RateLimitedError(message, {
+        resetAt: ghBudget.snapshot("graphql").resetAt ?? undefined,
+        secondary: verdict.secondary,
+      });
+    }
+    throw error;
+  }
+  // oxlint-disable-next-line no-unsafe-type-assertion -- same trust boundary as `ghJson`: gh's own output
+  const parsed = JSON.parse(stdout) as WireSearchResponse;
+  const rate = parsed.data?.rateLimit;
+  const rateLimit =
+    typeof rate?.remaining === "number" && typeof rate.resetAt === "string"
+      ? { remaining: rate.remaining, resetAt: rate.resetAt }
+      : undefined;
+  if (rateLimit) ghBudget.record("graphql", rateLimit);
+  const search = parsed.data?.search;
+  if (!search) {
+    // A GraphQL-level error (including RATE_LIMITED, which answers HTTP 200
+    // and so never reaches the catch above) has no `search` payload at all.
+    const message = (parsed.errors ?? []).map((error) => error.message ?? "").join("; ");
+    const verdict = await ghBudget.noteFailure("graphql", message, rateLimit?.resetAt);
+    if (verdict) {
+      throw new RateLimitedError(message, {
+        resetAt: ghBudget.snapshot("graphql").resetAt ?? undefined,
+        secondary: verdict.secondary,
+      });
+    }
+    throw new Error(message || "gh api graphql returned no search results");
+  }
+  const pageInfo = search.pageInfo;
+  return {
+    rows: (search.nodes ?? []).flatMap((node) => searchNodeToRow(node) ?? []),
+    total: search.issueCount ?? 0,
+    ...(pageInfo?.hasNextPage === true && pageInfo.endCursor ? { cursor: pageInfo.endCursor } : {}),
+    ...(rateLimit ? { rateLimit } : {}),
+  };
 };
 
 const PR_LIST_FIELDS =
