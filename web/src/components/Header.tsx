@@ -6,6 +6,7 @@ import { useLabels, useReview, useSession, useStatus } from "../queries.ts";
 import { prTabKey, toast, useUi } from "../store.ts";
 import { ChurnIndicator } from "./ChurnIndicator.tsx";
 import { UserHoverTrigger } from "./Hovercard.tsx";
+import { OfflineIndicator } from "./OfflineIndicator.tsx";
 import { ThemeToggle } from "./ThemeToggle.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -77,6 +78,7 @@ export const Header = (): ReactNode => {
         </div>
       </div>
       <div className="topbar-side">
+        <OfflineIndicator />
         <Tooltip content="Files reviewed at head">
           <div className="progress">
             <div className="progress-bar">

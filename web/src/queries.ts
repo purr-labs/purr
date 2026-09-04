@@ -1,6 +1,7 @@
 import { useQuery, keepPreviousData, type UseQueryResult } from "@tanstack/react-query";
 import type {
   BootPayload,
+  ConnectivityPayload,
   DiffResponse,
   LabelsPayload,
   MentionablePayload,
@@ -86,6 +87,26 @@ export const useStatus = (): UseQueryResult<PrStatusPayload> => {
     queryFn: () => api<PrStatusPayload>(`${prPath(pr!)}/status`),
   });
 };
+
+/**
+ * How often GitHub-connectivity is re-checked. Deliberately lighter-weight
+ * and more frequent than the 30s per-PR status poll: the endpoint reads
+ * in-memory state (no gh call), and the offline indicator plus the
+ * post-reconnect sync snackbars should react within a beat, not half a
+ * minute. `navigator.onLine` events additionally force an immediate refetch
+ * (see `OfflineIndicator`).
+ */
+const CONNECTIVITY_POLL_INTERVAL_MS = 10_000;
+
+export const connectivityKey = ["connectivity"] as const;
+
+/** Whether `gh` can reach GitHub, plus the offline outbox's sync state. */
+export const useConnectivity = (): UseQueryResult<ConnectivityPayload> =>
+  useQuery({
+    queryKey: connectivityKey,
+    refetchInterval: CONNECTIVITY_POLL_INTERVAL_MS,
+    queryFn: () => api<ConnectivityPayload>("/api/connectivity"),
+  });
 
 /** The diff for one file — each split panel queries its own `path`. */
 export const useDiff = (path: string | null): UseQueryResult<DiffResponse> => {

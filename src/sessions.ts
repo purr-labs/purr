@@ -140,6 +140,15 @@ export interface SessionEntry {
 export interface SessionManager {
   /** Opens (or returns the cached) session for `ref`. */
   open: (ref: PrRef) => Promise<SessionEntry>;
+  /**
+   * Rebuilds `ref`'s session from scratch WITHOUT evicting the cached one
+   * first: the new session is built entirely off to the side and only swaps
+   * in on success. A failed rebuild (gh/git unreachable — the refresh-while-
+   * offline case) rejects but leaves the previously cached session serving
+   * every other route, instead of stranding the PR behind a session that can
+   * no longer be built. Invalidate-then-open would race that exact window.
+   */
+  rebuild: (ref: PrRef) => Promise<SessionEntry>;
   /** Drops the cached session so the next `open` rebuilds it from scratch. */
   invalidate: (ref: PrRef) => void;
   /** Resets only the memoized commit views (after a reviewed-state change). */
@@ -209,6 +218,18 @@ export const createSessionManager = (
         if (entries.get(key) === record) entries.delete(key);
       });
       return record.promise.then(({ entry }) => entry);
+    },
+    // Build-aside, swap-on-success (see the interface doc). Not single-
+    // flighted with `open`: a rebuild is only ever user-initiated (the
+    // Refresh button), and last-write-wins on the swap is exactly the
+    // refresh semantics — the freshest successful build is the session.
+    rebuild: async (ref) => {
+      const key = refKey(ref);
+      const session = await openFn(ref);
+      const managed = build(session);
+      const record: OpenRecord = { ref, promise: Promise.resolve(managed), managed };
+      entries.set(key, record);
+      return managed.entry;
     },
     invalidate: (ref) => {
       entries.delete(refKey(ref));

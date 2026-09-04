@@ -229,6 +229,52 @@ void test("the session manager opens once per ref and reopens after invalidate",
   assert.deepEqual(manager.openRefs().map(refKey), ["o/r#2", "o/r#1"]);
 });
 
+void test("rebuild swaps in the fresh session on success", async () => {
+  let opens = 0;
+  const manager = createSessionManager((ref) => {
+    opens += 1;
+    return fakeSession(ref);
+  });
+  const ref: PrRef = { owner: "o", repo: "r", number: 1 };
+  const original = await manager.open(ref);
+  const rebuilt = await manager.rebuild(ref);
+  assert.notEqual(rebuilt, original, "a successful rebuild is a NEW session");
+  assert.equal(opens, 2);
+  const served = await manager.open(ref);
+  assert.equal(served, rebuilt, "later opens serve the swapped-in session");
+});
+
+void test("a failed rebuild keeps the cached session serving (refresh-while-offline)", async () => {
+  let fail = false;
+  const manager = createSessionManager((ref) => {
+    if (fail) throw new Error("dial tcp: lookup api.github.com: no such host");
+    return fakeSession(ref);
+  });
+  const ref: PrRef = { owner: "o", repo: "r", number: 1 };
+  const original = await manager.open(ref);
+
+  fail = true;
+  await assert.rejects(manager.rebuild(ref), /no such host/);
+  // The blocker this pins: invalidate-then-open here would have evicted the
+  // session and dead-ended EVERY later route for this PR while offline.
+  const served = await manager.open(ref);
+  assert.equal(served, original, "the old session still serves after a failed rebuild");
+});
+
+void test("a failed COLD open (no cached session) still errors cleanly and retries fresh", async () => {
+  let fail = true;
+  const manager = createSessionManager((ref) => {
+    if (fail) throw new Error("dial tcp: connect: connection refused");
+    return fakeSession(ref);
+  });
+  const ref: PrRef = { owner: "o", repo: "r", number: 9 };
+  await assert.rejects(manager.open(ref), /connection refused/);
+  assert.deepEqual(manager.openRefs(), [], "the failed open never leaves a dead record");
+  fail = false;
+  const opened = await manager.open(ref);
+  assert.equal(opened.session.pr.number, 9);
+});
+
 void test("case-variant refs share one session", async () => {
   let opens = 0;
   const manager = createSessionManager((ref) => {

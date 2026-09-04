@@ -33,7 +33,9 @@ export interface FakeGh {
   recorded: () => RecordedCall[];
   /**
    * Queues stdout payloads, consumed FIFO by calls that don't match any
-   * `respondWhen` rule. `"!error"` fails the call. Fine for one gh call per
+   * `respondWhen` rule. `"!error"` fails the call with a generic stderr;
+   * `"!error:<stderr>"` fails it with that exact stderr (e.g. a network
+   * shape for connectivity-classifier tests). Fine for one gh call per
    * test; concurrent calls should use `respondWhen` instead, since FIFO order
    * across concurrently-spawned processes is not deterministic.
    */
@@ -115,7 +117,10 @@ if (!matched) {
   const queue = JSON.parse(fs.readFileSync(${JSON.stringify(responses)}, "utf8"));
   next = queue[index];
 }
-if (next === "!error") { process.stderr.write("gh: kaboom"); process.exit(1); }
+if (typeof next === "string" && next.startsWith("!error")) {
+  process.stderr.write(next.startsWith("!error:") ? next.slice("!error:".length) : "gh: kaboom");
+  process.exit(1);
+}
 process.stdout.write(next ?? "{}");
 `,
   );

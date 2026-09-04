@@ -10,6 +10,7 @@ import { commentSnippet, pendingComments } from "../lib/threads.ts";
 import { useReview } from "../queries.ts";
 import { toast, useUi } from "../store.ts";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
+import { CloudOffIcon } from "./OfflineIndicator.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 const EVENTS: Array<{ value: SubmitEvent; label: string }> = [
@@ -19,6 +20,15 @@ const EVENTS: Array<{ value: SubmitEvent; label: string }> = [
 ];
 
 const close = (): void => useUi.setState({ drawerOpen: false });
+
+/** Marks an offline-outbox comment awaiting sync in the pending list. */
+const LocalChip = (): ReactNode => (
+  <Tooltip content="Saved locally — will sync when back online">
+    <span className="chip local-chip">
+      <CloudOffIcon /> pending sync
+    </span>
+  </Tooltip>
+);
 
 export const ReviewBar = (): ReactNode => {
   const open = useUi((state) => state.drawerOpen);
@@ -115,7 +125,10 @@ export const ReviewBar = (): ReactNode => {
               return (
                 <li key={comment.id}>
                   <div className="review-bar-pending-item review-bar-pending-item-unanchored">
-                    <span className="review-bar-pending-loc">{comment.path} (no line anchor)</span>
+                    <span className="review-bar-pending-loc">
+                      {comment.path} (no line anchor)
+                      {comment.local && <LocalChip />}
+                    </span>
                     <span className="review-bar-pending-snippet">
                       {commentSnippet(comment.body)}
                     </span>
@@ -132,6 +145,7 @@ export const ReviewBar = (): ReactNode => {
                 >
                   <span className="review-bar-pending-loc">
                     {comment.path}:{line}
+                    {comment.local && <LocalChip />}
                   </span>
                   <span className="review-bar-pending-snippet">{commentSnippet(comment.body)}</span>
                 </button>

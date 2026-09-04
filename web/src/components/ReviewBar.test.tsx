@@ -195,4 +195,36 @@ describe("ReviewBar", () => {
     const { useUi } = await import("../store.ts");
     expect(useUi.getState().toast).toMatch(/Submit failed: review already submitted/);
   });
+
+  it("marks offline-outbox comments in the pending list with the pending-sync chip", () => {
+    renderWithData(<ReviewBar />, {
+      review: makeReview({
+        threads: [
+          makeThread({
+            comments: [makeComment({ pending: true })],
+          }),
+          makeThread({
+            id: "local:abc",
+            path: "src/offline.ts",
+            comments: [
+              makeComment({
+                id: "local:abc",
+                body: "queued while offline",
+                pending: true,
+                local: true,
+                url: null,
+              }),
+            ],
+          }),
+        ],
+      }),
+    });
+    // Both count as pending, but only the outbox one carries the chip.
+    expect(document.querySelector(".pill")!.textContent).toBe("2");
+    const items = screen.getAllByRole("listitem");
+    const localItem = items.find((item) => item.textContent?.includes("src/offline.ts"))!;
+    expect(localItem.querySelector(".local-chip")?.textContent).toContain("pending sync");
+    const syncedItem = items.find((item) => item.textContent?.includes("src/widget.ts"))!;
+    expect(syncedItem.querySelector(".local-chip")).toBeNull();
+  });
 });

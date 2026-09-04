@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, type RenderResult } from "@testing-library/react";
 import type {
   ChurnPayload,
+  ConnectivityPayload,
   ConversationCommentPayload,
   FileView,
   LabelPayload,
@@ -20,7 +21,14 @@ import type {
 
 import { defaultSortDirection } from "../lib/files.ts";
 import { initialLayout, setActiveLocation } from "../lib/panels.ts";
-import { labelsKey, mentionableKey, reviewKey, sessionKey, statusKey } from "../queries.ts";
+import {
+  connectivityKey,
+  labelsKey,
+  mentionableKey,
+  reviewKey,
+  sessionKey,
+  statusKey,
+} from "../queries.ts";
 import { useUi, type UiState } from "../store.ts";
 
 export const makeFile = (path: string, overrides: Partial<FileView> = {}): FileView => ({
@@ -245,6 +253,18 @@ export const resetUi = (overrides: Partial<UiState> = {}): void => {
 /** Renders `ui` inside a query-client provider seeded with fake server data. */
 export const emptyMentionable: MentionablePayload = { users: [] };
 
+/** GitHub reachable, empty outbox — the connectivity default every render seeds. */
+export const onlineConnectivity: ConnectivityPayload = {
+  online: true,
+  since: "2026-08-30T00:00:00Z",
+  outboxCount: 0,
+  lastSync: null,
+};
+
+export const makeConnectivity = (
+  overrides: Partial<ConnectivityPayload> = {},
+): ConnectivityPayload => ({ ...onlineConnectivity, ...overrides });
+
 export const renderWithData = (
   ui: ReactElement,
   {
@@ -265,6 +285,8 @@ export const renderWithData = (
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
+  // Online by default, so no component fires a real /api/connectivity fetch.
+  client.setQueryData(connectivityKey, onlineConnectivity);
   client.setQueryData(sessionKey(fixtureRef), session);
   client.setQueryData(reviewKey(fixtureRef), review);
   client.setQueryData(statusKey(fixtureRef), status);

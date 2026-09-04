@@ -1,0 +1,360 @@
+// The offline comment outbox: persistence in the state dir, merging into the
+// review payload as local comments, in-order replay through the normal gh
+// mutations, partial-failure semantics, and local edits/deletes.
+
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import {
+  addEntry,
+  fromLocalId,
+  isLocalId,
+  isReplaying,
+  lastSyncResult,
+  listOutboxes,
+  loadOutbox,
+  mergeOutbox,
+  outboxCount,
+  removeEntry,
+  replayAllOutboxes,
+  replayOutbox,
+  resetReplayForTests,
+  toLocalId,
+  updateEntryBody,
+  type ReplayDeps,
+} from "../src/outbox.ts";
+import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
+import type { ReviewPayload, ReviewThreadPayload } from "@purr/api-types";
+
+const useTempStateDir = (t: TestContext): string => {
+  const dir = mkdtempSync(join(tmpdir(), "purr-outbox-"));
+  const previous = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = dir;
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previous;
+    resetReplayForTests();
+    resetConnectivity();
+  });
+  return dir;
+};
+
+const REPO = "octo/repo";
+const PR = 7;
+const PR_ID = "PR_node1";
+
+const queueComment = (body = "a comment"): ReturnType<typeof addEntry> =>
+  addEntry(REPO, PR, PR_ID, {
+    kind: "comment",
+    comment: { path: "src/a.ts", line: 5, side: "RIGHT", body },
+  });
+
+const EMPTY: ReviewPayload = { pending: null, threads: [], conversation: [] };
+
+/** A minimal real thread for reply-merging, GitHub-shaped. */
+const realThread = (id: string): ReviewThreadPayload => ({
+  id,
+  path: "src/a.ts",
+  line: 3,
+  startLine: null,
+  originalLine: 3,
+  side: "RIGHT",
+  startSide: null,
+  isResolved: false,
+  isOutdated: false,
+  viewerCanResolve: true,
+  viewerCanUnresolve: true,
+  commentsTruncated: false,
+  comments: [
+    {
+      id: `${id}-c1`,
+      databaseId: 1,
+      author: "someone",
+      body: "root",
+      createdAt: "2026-01-01T00:00:00Z",
+      pending: false,
+      viewerCanUpdate: false,
+      viewerCanDelete: false,
+      url: null,
+      reactions: [],
+    },
+  ],
+});
+
+/* ------------------------------------------------------------ persistence */
+
+void test("addEntry persists to the state dir and survives a reload", (t) => {
+  const dir = useTempStateDir(t);
+  const entry = queueComment("survives restarts");
+  assert.ok(entry.id);
+  assert.ok(entry.createdAt);
+  // One outbox file, lowercased repo key, .outbox.json suffix.
+  assert.deepEqual(readdirSync(dir), ["octo__repo__7.outbox.json"]);
+
+  // A fresh load (what a restarted server does) sees the same entry.
+  const loaded = loadOutbox(REPO, PR);
+  assert.ok(loaded);
+  assert.equal(loaded.pullRequestId, PR_ID);
+  assert.equal(loaded.entries.length, 1);
+  assert.equal(loaded.entries[0]!.id, entry.id);
+  assert.equal(outboxCount(), 1);
+  assert.equal(listOutboxes().length, 1);
+});
+
+void test("listOutboxes survives repo names containing '__' (contents, not filename, carry identity)", (t) => {
+  useTempStateDir(t);
+  // GitHub allows "__" in repo names; a filename reverse-parse by "__" would
+  // reconstruct "some/dunder" and orphan this outbox forever.
+  const repo = "some/dunder__repo";
+  addEntry(repo, 12, "PR_dunder", { kind: "conversation", body: "queued" });
+  const listed = listOutboxes();
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0]!.repo, repo);
+  assert.equal(listed[0]!.number, 12);
+  assert.equal(listed[0]!.pullRequestId, "PR_dunder");
+  // The identity round-trips into the direct loader and removal too.
+  const loaded = loadOutbox(repo, 12);
+  assert.ok(loaded);
+  assert.equal(removeEntry(repo, 12, loaded.entries[0]!.id), true);
+  assert.equal(listOutboxes().length, 0);
+});
+
+void test("removeEntry deletes the file once the outbox empties", (t) => {
+  const dir = useTempStateDir(t);
+  const entry = queueComment();
+  assert.equal(removeEntry(REPO, PR, entry.id), true);
+  assert.equal(removeEntry(REPO, PR, entry.id), false);
+  assert.equal(existsSync(join(dir, "octo__repo__7.outbox.json")), false);
+  assert.equal(outboxCount(), 0);
+});
+
+void test("updateEntryBody edits a queued entry in place and clears its syncError", (t) => {
+  useTempStateDir(t);
+  const comment = queueComment("first draft");
+  const reply = addEntry(REPO, PR, PR_ID, { kind: "reply", threadId: "T1", body: "re" });
+
+  assert.equal(updateEntryBody(REPO, PR, comment.id, "edited"), true);
+  assert.equal(updateEntryBody(REPO, PR, reply.id, "re, edited"), true);
+  assert.equal(updateEntryBody(REPO, PR, "nope", "x"), false);
+
+  const loaded = loadOutbox(REPO, PR)!;
+  const storedComment = loaded.entries.find((entry) => entry.id === comment.id)!;
+  assert.equal(storedComment.kind === "comment" && storedComment.comment.body, "edited");
+  const storedReply = loaded.entries.find((entry) => entry.id === reply.id)!;
+  assert.equal(storedReply.kind === "reply" && storedReply.body, "re, edited");
+});
+
+void test("local ids round-trip through the prefix helpers", () => {
+  assert.equal(isLocalId("local:abc"), true);
+  assert.equal(isLocalId("PRRC_abc"), false);
+  assert.equal(fromLocalId(toLocalId("abc")), "abc");
+});
+
+/* ---------------------------------------------------------------- merging */
+
+void test("mergeOutbox renders queued comments as local pending threads", (t) => {
+  useTempStateDir(t);
+  addEntry(REPO, PR, PR_ID, {
+    kind: "comment",
+    comment: {
+      path: "src/a.ts",
+      line: 9,
+      side: "RIGHT",
+      startLine: 4,
+      startSide: "RIGHT",
+      body: "range note",
+    },
+  });
+  const merged = mergeOutbox(EMPTY, loadOutbox(REPO, PR));
+  assert.equal(merged.threads.length, 1);
+  const thread = merged.threads[0]!;
+  assert.equal(isLocalId(thread.id), true);
+  assert.equal(thread.path, "src/a.ts");
+  assert.equal(thread.line, 9);
+  assert.equal(thread.startLine, 4);
+  assert.equal(thread.viewerCanResolve, false);
+  const comment = thread.comments[0]!;
+  assert.equal(comment.local, true);
+  assert.equal(comment.pending, true); // counts in the ReviewBar pending list
+  assert.equal(comment.body, "range note");
+  assert.equal(comment.viewerCanUpdate, true);
+  assert.equal(comment.viewerCanDelete, true);
+  // The input payload is untouched.
+  assert.equal(EMPTY.threads.length, 0);
+});
+
+void test("mergeOutbox appends replies to their thread and conversation comments to the conversation", (t) => {
+  useTempStateDir(t);
+  addEntry(REPO, PR, PR_ID, { kind: "reply", threadId: "T1", body: "local reply" });
+  addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "local conv" });
+  const payload: ReviewPayload = { pending: null, threads: [realThread("T1")], conversation: [] };
+  const merged = mergeOutbox(payload, loadOutbox(REPO, PR));
+
+  const thread = merged.threads.find((candidate) => candidate.id === "T1")!;
+  assert.equal(thread.comments.length, 2);
+  const reply = thread.comments[1]!;
+  assert.equal(reply.local, true);
+  assert.equal(reply.pending, false);
+  assert.equal(reply.body, "local reply");
+
+  assert.equal(merged.conversation.length, 1);
+  assert.equal(merged.conversation[0]!.local, true);
+  assert.equal(merged.conversation[0]!.body, "local conv");
+  // The original payload's thread was not mutated.
+  assert.equal(payload.threads[0]!.comments.length, 1);
+});
+
+void test("mergeOutbox keeps a reply visible even when its thread is missing from the payload", (t) => {
+  useTempStateDir(t);
+  addEntry(REPO, PR, PR_ID, { kind: "reply", threadId: "T_gone", body: "orphaned reply" });
+  const merged = mergeOutbox(EMPTY, loadOutbox(REPO, PR));
+  assert.equal(merged.threads.length, 1);
+  assert.equal(merged.threads[0]!.comments[0]!.body, "orphaned reply");
+  assert.equal(merged.threads[0]!.comments[0]!.local, true);
+});
+
+/* ----------------------------------------------------------------- replay */
+
+interface RecordingDeps extends ReplayDeps {
+  log: string[];
+}
+
+const recordingDeps = (
+  overrides: Partial<
+    Record<"comment" | "reply" | "conversation", (body: string) => Promise<void>>
+  > = {},
+): RecordingDeps => {
+  const log: string[] = [];
+  return {
+    log,
+    ensurePendingReview: async (repo, number) => {
+      log.push(`ensure ${repo}#${number}`);
+      return "REV_1";
+    },
+    addReviewThread: async (reviewId, input) => {
+      await overrides.comment?.(input.body);
+      log.push(`comment ${reviewId} ${input.path}:${input.line} ${input.body}`);
+    },
+    replyToThread: async (threadId, body) => {
+      await overrides.reply?.(body);
+      log.push(`reply ${threadId} ${body}`);
+    },
+    addConversationComment: async (subjectId, body) => {
+      await overrides.conversation?.(body);
+      log.push(`conv ${subjectId} ${body}`);
+    },
+  };
+};
+
+const networkError = (): Error =>
+  Object.assign(new Error("gh failed"), {
+    stderr: "dial tcp: lookup api.github.com: no such host",
+  });
+
+const apiError = (message: string): Error =>
+  Object.assign(new Error(message), { stderr: `GraphQL: ${message}` });
+
+void test("replayOutbox dispatches in order through the normal mutations and drops successes", async (t) => {
+  useTempStateDir(t);
+  queueComment("one");
+  addEntry(REPO, PR, PR_ID, { kind: "reply", threadId: "T1", body: "two" });
+  addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "three" });
+
+  const deps = recordingDeps();
+  const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps);
+  assert.deepEqual(outcome, { synced: 3, failed: 0, aborted: false });
+  assert.deepEqual(deps.log, [
+    `ensure ${REPO}#${PR}`,
+    "comment REV_1 src/a.ts:5 one",
+    "reply T1 two",
+    `conv ${PR_ID} three`,
+  ]);
+  assert.equal(loadOutbox(REPO, PR), null);
+});
+
+void test("a real API failure keeps the entry with a syncError and continues", async (t) => {
+  useTempStateDir(t);
+  queueComment("fails");
+  addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "lands" });
+
+  const deps = recordingDeps({
+    comment: () => Promise.reject(apiError("path diff too large")),
+  });
+  const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps);
+  assert.deepEqual(outcome, { synced: 1, failed: 1, aborted: false });
+
+  const kept = loadOutbox(REPO, PR)!;
+  assert.equal(kept.entries.length, 1);
+  assert.equal(kept.entries[0]!.kind, "comment");
+  assert.match(kept.entries[0]!.syncError ?? "", /path diff too large/);
+
+  // The syncError surfaces on the merged local comment…
+  const merged = mergeOutbox(EMPTY, kept);
+  assert.match(merged.threads[0]!.comments[0]!.syncError ?? "", /path diff too large/);
+  // …and the user can delete the stuck local comment by its local id.
+  assert.equal(removeEntry(REPO, PR, fromLocalId(merged.threads[0]!.comments[0]!.id)), true);
+  assert.equal(loadOutbox(REPO, PR), null);
+});
+
+void test("a network failure aborts the replay and keeps the remainder untouched", async (t) => {
+  useTempStateDir(t);
+  queueComment("first lands");
+  addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "network dies here" });
+  addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "never attempted" });
+
+  const deps = recordingDeps({
+    conversation: (body) =>
+      body === "network dies here" ? Promise.reject(networkError()) : Promise.resolve(),
+  });
+  const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps);
+  assert.deepEqual(outcome, { synced: 1, failed: 0, aborted: true });
+
+  const kept = loadOutbox(REPO, PR)!;
+  assert.deepEqual(
+    kept.entries.map((entry) => (entry.kind === "conversation" ? entry.body : entry.kind)),
+    ["network dies here", "never attempted"],
+  );
+  // No syncError: the failure was connectivity, not the comment.
+  assert.equal(kept.entries[0]!.syncError, undefined);
+});
+
+void test("replayAllOutboxes is single-flight and records the last sync result", async (t) => {
+  useTempStateDir(t);
+  queueComment("only");
+
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const deps = recordingDeps({ comment: () => gate });
+
+  assert.equal(lastSyncResult(), null);
+  const first = replayAllOutboxes(deps);
+  assert.equal(isReplaying(), true);
+  // A second trigger while the first runs is a no-op — never a double dispatch.
+  const second = replayAllOutboxes(deps);
+  release();
+  await Promise.all([first, second]);
+  assert.equal(isReplaying(), false);
+
+  // Exactly one dispatch happened.
+  assert.deepEqual(
+    deps.log.filter((line) => line.startsWith("comment")),
+    ["comment REV_1 src/a.ts:5 only"],
+  );
+  const result = lastSyncResult();
+  assert.ok(result);
+  assert.equal(result.synced, 1);
+  assert.equal(result.failed, 0);
+});
+
+void test("an aborted replayAllOutboxes run does not record a completed sync", async (t) => {
+  useTempStateDir(t);
+  queueComment("unreachable");
+  const deps = recordingDeps({ comment: () => Promise.reject(networkError()) });
+  await replayAllOutboxes(deps);
+  assert.equal(lastSyncResult(), null);
+  assert.equal(outboxCount(), 1);
+});

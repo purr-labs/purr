@@ -22,7 +22,7 @@ import type {
   SyncStatusPayload,
 } from "@purr/api-types";
 
-import { api, post, send } from "./api.ts";
+import { api, isOfflineError, post, send } from "./api.ts";
 import { CONTEXT_STEPS, nextContext } from "./lib/diff.ts";
 import { directoryOf, filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
 import { filesUnderDir, underDir } from "./lib/folderView.ts";
@@ -82,6 +82,21 @@ const prUrl = (ref: PrRefPayload, tail: string): string => `${prPath(ref)}${tail
 /** The human-readable text of a failed request, for error toasts. */
 const message = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
+
+/** What every offline-blocked mutation toasts — one consistent text. Exported for tests. */
+export const OFFLINE_TOAST = "You're offline — GitHub is unreachable";
+
+/** What offline-outboxed comments toast on acceptance. Exported for tests. */
+export const SAVED_OFFLINE_TOAST = "Saved locally — will sync when back online";
+
+/**
+ * The shared mutation-failure toast: the server's offline 503 reads as one
+ * consistent "you're offline" line (comment-ish mutations never hit this —
+ * they're outboxed server-side); anything else keeps the labelled error.
+ */
+const failureToast = (prefix: string, error: unknown): void => {
+  toast(isOfflineError(error) ? OFFLINE_TOAST : `${prefix}: ${message(error)}`);
+};
 
 const getSessionFor = (ref: PrRefPayload): SessionWithRanges | undefined =>
   queryClient.getQueryData(sessionKey(ref));
@@ -540,8 +555,11 @@ export const addComment = async ({
     setReviewFor(pr, review);
     // Only success closes the composer — a failure keeps the text in place.
     if (isActive(pr)) useUi.setState({ composer: null, lineSelection: null });
+    // Accepted into the server's offline outbox rather than posted: it
+    // renders with the pending-sync chip and syncs on reconnect — say so.
+    if (review.offline) toast(SAVED_OFFLINE_TOAST);
   } catch (error) {
-    toast(`Comment failed: ${message(error)}`);
+    failureToast("Comment failed", error);
   }
 };
 
@@ -553,7 +571,7 @@ export const updateComment = async (id: string, body: string): Promise<void> => 
       await send<ReviewPayload>("PATCH", prUrl(pr, "/review/comments"), { id, body }),
     );
   } catch (error) {
-    toast(`Edit failed: ${message(error)}`);
+    failureToast("Edit failed", error);
   }
 };
 
@@ -562,7 +580,7 @@ export const deleteComment = async (id: string): Promise<void> => {
   try {
     setReviewFor(pr, await send<ReviewPayload>("DELETE", prUrl(pr, "/review/comments"), { id }));
   } catch (error) {
-    toast(`Delete failed: ${message(error)}`);
+    failureToast("Delete failed", error);
   }
 };
 
@@ -578,9 +596,10 @@ export const replyToThread = async (threadId: string, body: string): Promise<voi
     setReviewFor(pr, review);
     // Only success closes the reply box — a failure keeps the text in place.
     if (isActive(pr)) useUi.setState({ replyTo: null });
-    toast(review.pending ? "Reply added to pending review" : "Reply posted");
+    if (review.offline) toast(SAVED_OFFLINE_TOAST);
+    else toast(review.pending ? "Reply added to pending review" : "Reply posted");
   } catch (error) {
-    toast(`Reply failed: ${message(error)}`);
+    failureToast("Reply failed", error);
   }
 };
 
@@ -590,7 +609,7 @@ export const setThreadResolved = async (threadId: string, resolved: boolean): Pr
   try {
     setReviewFor(pr, await post<ReviewPayload>(prUrl(pr, tail), { threadId }));
   } catch (error) {
-    toast(`${resolved ? "Resolve" : "Unresolve"} failed: ${message(error)}`);
+    failureToast(`${resolved ? "Resolve" : "Unresolve"} failed`, error);
   }
 };
 
@@ -616,18 +635,19 @@ export const toggleReaction = async (
     await post(prUrl(pr, "/review/reactions"), { subjectId, content, remove });
   } catch (error) {
     setReviewFor(pr, await fetchReview(pr));
-    toast(`Reaction failed: ${message(error)}`);
+    failureToast("Reaction failed", error);
   }
 };
 
 export const addConversationComment = async (body: string): Promise<void> => {
   const pr = activePr();
   try {
-    setReviewFor(pr, await post<ReviewPayload>(prUrl(pr, "/review/conversation"), { body }));
+    const review = await post<ReviewPayload>(prUrl(pr, "/review/conversation"), { body });
+    setReviewFor(pr, review);
     if (isActive(pr)) useUi.setState({ replyTo: null });
-    toast("Comment posted");
+    toast(review.offline ? SAVED_OFFLINE_TOAST : "Comment posted");
   } catch (error) {
-    toast(`Comment failed: ${message(error)}`);
+    failureToast("Comment failed", error);
   }
 };
 
@@ -640,7 +660,7 @@ export const updateConversationComment = async (id: string, body: string): Promi
       await send<ReviewPayload>("PATCH", prUrl(pr, "/review/conversation"), { id, body }),
     );
   } catch (error) {
-    toast(`Edit failed: ${message(error)}`);
+    failureToast("Edit failed", error);
   }
 };
 
@@ -653,7 +673,7 @@ export const deleteConversationComment = async (id: string): Promise<void> => {
       await send<ReviewPayload>("DELETE", prUrl(pr, "/review/conversation"), { id }),
     );
   } catch (error) {
-    toast(`Delete failed: ${message(error)}`);
+    failureToast("Delete failed", error);
   }
 };
 
@@ -853,7 +873,16 @@ export const jumpToSearchResult = (result: SearchResult, { split = false } = {})
 export const refresh = async (): Promise<void> => {
   const pr = activePr();
   toast("Refreshing…");
-  setSessionFor(pr, await post<SessionPayload>(prUrl(pr, "/refresh")));
+  let refreshed: SessionPayload;
+  try {
+    refreshed = await post<SessionPayload>(prUrl(pr, "/refresh"));
+  } catch (error) {
+    // Offline (the server refuses to rebuild a session it can't fetch) or a
+    // real failure — either way the current session stays usable as-is.
+    failureToast("Refresh failed", error);
+    return;
+  }
+  setSessionFor(pr, refreshed);
   // The server just reset this PR's poller baseline to the rebuilt session —
   // clear the badge now rather than waiting for the next 30s status poll.
   queryClient.setQueryData(statusKey(pr), { changed: false, headMoved: false, updatedAt: "" });
@@ -885,7 +914,7 @@ export const setReviewBody = async (body: string): Promise<void> => {
   try {
     setReviewFor(pr, await post<ReviewPayload>(prUrl(pr, "/review/body"), { body }));
   } catch (error) {
-    toast(`Saving the review body failed: ${message(error)}`);
+    failureToast("Saving the review body failed", error);
   }
 };
 

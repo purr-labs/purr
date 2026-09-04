@@ -1,0 +1,435 @@
+// The offline comment outbox. While GitHub is unreachable, comment-ish
+// mutations (new review threads, thread replies, conversation comments) are
+// accepted into a per-PR outbox persisted in the state dir — the purr server
+// is local, so the state dir IS the durable store; nothing is kept
+// client-side. The review payload merges outbox entries back in as synthetic
+// `local: true` comments so the UI keeps showing what the user wrote, and on
+// reconnect the whole outbox replays IN ORDER through the normal gh
+// mutations: successes drop their entries, a real API failure keeps the
+// entry with a `syncError` (deletable via its local id), and a network
+// failure aborts the replay untouched (still offline — the next reconnect
+// owes it again).
+
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+
+import { stateDir } from "./state.ts";
+import { isNetworkError } from "./connectivity.ts";
+import type {
+  ConversationCommentPayload,
+  OutboxSyncResult,
+  ReviewCommentPayload,
+  ReviewPayload,
+  ReviewThreadPayload,
+  Side,
+} from "@purr/api-types";
+
+/** A queued new review thread — the same fields POST review/comments takes. */
+export interface OutboxCommentInput {
+  path: string;
+  line: number;
+  side: Side;
+  startLine?: number;
+  startSide?: Side;
+  body: string;
+}
+
+interface OutboxEntryBase {
+  /** Outbox-local id; surfaced to the client as `local:<id>` comment/thread ids. */
+  id: string;
+  createdAt: string;
+  /** Set when a replay attempt failed with a real API error (not offline). */
+  syncError?: string;
+}
+
+/** What each mutation queues — an entry minus the outbox-assigned id/createdAt. */
+export type OutboxEntryInput =
+  | { kind: "comment"; comment: OutboxCommentInput }
+  | { kind: "reply"; threadId: string; body: string }
+  | { kind: "conversation"; body: string };
+
+export type OutboxEntry = OutboxEntryBase & OutboxEntryInput;
+
+/**
+ * One PR's persisted outbox. `pullRequestId` (the PR's GraphQL node id) is
+ * captured at enqueue time so a replay after a server restart never needs a
+ * rebuilt session — everything a replay dispatches with lives in this file.
+ */
+export interface Outbox {
+  repo: string;
+  number: number;
+  pullRequestId: string;
+  entries: OutboxEntry[];
+}
+
+/* ------------------------------------------------------------ local ids */
+
+const LOCAL_ID_PREFIX = "local:";
+
+/** Whether a client-supplied comment/thread node id names an outbox entry. */
+export const isLocalId = (id: string): boolean => id.startsWith(LOCAL_ID_PREFIX);
+
+export const toLocalId = (entryId: string): string => `${LOCAL_ID_PREFIX}${entryId}`;
+
+export const fromLocalId = (id: string): string => id.slice(LOCAL_ID_PREFIX.length);
+
+/* ---------------------------------------------------------- persistence */
+
+const OUTBOX_SUFFIX = ".outbox.json";
+
+// Same lowercasing as `state.fileFor`: GitHub names are case-insensitive and
+// one PR's outbox must never split across case-variant files.
+const fileFor = (repo: string, number: number): string =>
+  join(stateDir(), `${repo.toLowerCase().replace("/", "__")}__${number}${OUTBOX_SUFFIX}`);
+
+export const loadOutbox = (repo: string, number: number): Outbox | null => {
+  const path = fileFor(repo, number);
+  if (!existsSync(path)) return null;
+  try {
+    // oxlint-disable-next-line no-unsafe-type-assertion -- purr itself wrote this file via saveOutbox
+    return JSON.parse(readFileSync(path, "utf8")) as Outbox;
+  } catch {
+    // An unreadable outbox must not sink the review payload; it stays on
+    // disk for manual inspection but is treated as empty.
+    return null;
+  }
+};
+
+const saveOutbox = (outbox: Outbox): void => {
+  const path = fileFor(outbox.repo, outbox.number);
+  if (outbox.entries.length === 0) {
+    rmSync(path, { force: true });
+    return;
+  }
+  mkdirSync(stateDir(), { recursive: true });
+  writeFileSync(path, JSON.stringify(outbox, null, 2));
+};
+
+/**
+ * Every persisted outbox with entries — the reconnect replay's work list.
+ * The filename is only an opaque discovery key: reverse-parsing it by "__"
+ * would misparse a repo NAME containing "__" (GitHub allows those), silently
+ * orphaning that PR's outbox — so `repo`/`number` come from the stored file
+ * contents, where they are written verbatim.
+ */
+export const listOutboxes = (): Outbox[] => {
+  if (!existsSync(stateDir())) return [];
+  return readdirSync(stateDir())
+    .filter((name) => name.endsWith(OUTBOX_SUFFIX))
+    .map((name): Outbox | null => {
+      try {
+        // oxlint-disable-next-line no-unsafe-type-assertion -- purr itself wrote this file via saveOutbox
+        return JSON.parse(readFileSync(join(stateDir(), name), "utf8")) as Outbox;
+      } catch {
+        // Same policy as loadOutbox: an unreadable file must not sink the
+        // sweep; it stays on disk for inspection.
+        return null;
+      }
+    })
+    .filter(
+      (outbox): outbox is Outbox =>
+        outbox !== null && Array.isArray(outbox.entries) && outbox.entries.length > 0,
+    );
+};
+
+/** Total queued entries across every PR, for the connectivity payload. */
+export const outboxCount = (): number =>
+  listOutboxes().reduce((count, outbox) => count + outbox.entries.length, 0);
+
+/**
+ * Appends an entry to the PR's outbox (creating it if needed) and persists.
+ * Returns the stored entry, its fresh id included.
+ */
+export const addEntry = (
+  repo: string,
+  number: number,
+  pullRequestId: string,
+  entry: OutboxEntryInput,
+): OutboxEntry => {
+  const outbox = loadOutbox(repo, number) ?? { repo, number, pullRequestId, entries: [] };
+  // The node id can't change for a PR, but an old empty file could predate it.
+  outbox.pullRequestId = pullRequestId;
+  const stored: OutboxEntry = { ...entry, id: randomUUID(), createdAt: new Date().toISOString() };
+  outbox.entries.push(stored);
+  saveOutbox(outbox);
+  return stored;
+};
+
+/** Removes one entry by its outbox id. Returns whether it existed. */
+export const removeEntry = (repo: string, number: number, entryId: string): boolean => {
+  const outbox = loadOutbox(repo, number);
+  if (!outbox) return false;
+  const index = outbox.entries.findIndex((entry) => entry.id === entryId);
+  if (index === -1) return false;
+  outbox.entries.splice(index, 1);
+  saveOutbox(outbox);
+  return true;
+};
+
+/**
+ * Edits one queued entry's body in place — editing a local (unsynced)
+ * comment IS an outbox write, no GitHub round-trip involved. A body edit
+ * also clears any previous `syncError`: the failure belonged to the old
+ * body, and the edited entry deserves a fresh replay attempt.
+ */
+export const updateEntryBody = (
+  repo: string,
+  number: number,
+  entryId: string,
+  body: string,
+): boolean => {
+  const outbox = loadOutbox(repo, number);
+  const entry = outbox?.entries.find((candidate) => candidate.id === entryId);
+  if (!outbox || !entry) return false;
+  if (entry.kind === "comment") entry.comment.body = body;
+  else entry.body = body;
+  delete entry.syncError;
+  saveOutbox(outbox);
+  return true;
+};
+
+/* ---------------------------------------------------- merge into payload */
+
+const syntheticComment = (
+  entry: OutboxEntry,
+  body: string,
+  pending: boolean,
+): ReviewCommentPayload => ({
+  id: toLocalId(entry.id),
+  databaseId: null,
+  body,
+  createdAt: entry.createdAt,
+  pending,
+  viewerCanUpdate: true,
+  viewerCanDelete: true,
+  url: null,
+  reactions: [],
+  local: true,
+  ...(entry.syncError === undefined ? {} : { syncError: entry.syncError }),
+});
+
+const syntheticThread = (entry: OutboxEntry & { kind: "comment" }): ReviewThreadPayload => ({
+  id: toLocalId(entry.id),
+  path: entry.comment.path,
+  line: entry.comment.line,
+  startLine: entry.comment.startLine ?? null,
+  originalLine: entry.comment.line,
+  side: entry.comment.side,
+  startSide: entry.comment.startSide ?? null,
+  isResolved: false,
+  isOutdated: false,
+  // Nothing exists on GitHub to resolve yet.
+  viewerCanResolve: false,
+  viewerCanUnresolve: false,
+  comments: [syntheticComment(entry, entry.comment.body, true)],
+  commentsTruncated: false,
+});
+
+const syntheticConversation = (
+  entry: OutboxEntry & { kind: "conversation" },
+): ConversationCommentPayload => ({
+  id: toLocalId(entry.id),
+  databaseId: null,
+  body: entry.body,
+  createdAt: entry.createdAt,
+  viewerCanUpdate: true,
+  viewerCanDelete: true,
+  url: null,
+  reactions: [],
+  local: true,
+  ...(entry.syncError === undefined ? {} : { syncError: entry.syncError }),
+});
+
+/**
+ * Merges a PR's outbox into its review payload as synthetic `local: true`
+ * comments: a queued new thread becomes a whole synthetic thread (its
+ * comment `pending` — it will join the pending review on replay, and the
+ * ReviewBar's pending list must count it), a queued reply is appended to its
+ * thread's comments (falling back to a synthetic unanchored thread when the
+ * thread isn't in this payload — e.g. an empty offline cache after a server
+ * restart — so the user's words are never invisible), and a queued
+ * conversation comment is appended to the conversation. Pure: the input
+ * payload is not mutated.
+ */
+export const mergeOutbox = (payload: ReviewPayload, outbox: Outbox | null): ReviewPayload => {
+  if (!outbox || outbox.entries.length === 0) return payload;
+  const threads = payload.threads.map((thread) => ({ ...thread, comments: [...thread.comments] }));
+  const conversation = [...payload.conversation];
+  for (const entry of outbox.entries) {
+    if (entry.kind === "comment") {
+      threads.push(syntheticThread(entry));
+    } else if (entry.kind === "conversation") {
+      conversation.push(syntheticConversation(entry));
+    } else {
+      const target = threads.find((thread) => thread.id === entry.threadId);
+      const comment = syntheticComment(entry, entry.body, false);
+      if (target) target.comments.push(comment);
+      else {
+        threads.push({
+          id: toLocalId(entry.id),
+          path: "",
+          line: null,
+          startLine: null,
+          originalLine: null,
+          side: "RIGHT",
+          startSide: null,
+          isResolved: false,
+          isOutdated: false,
+          viewerCanResolve: false,
+          viewerCanUnresolve: false,
+          comments: [comment],
+          commentsTruncated: false,
+        });
+      }
+    }
+  }
+  return { ...payload, threads, conversation };
+};
+
+/* ----------------------------------------------------------------- replay */
+
+/**
+ * The gh mutations a replay dispatches through — injectable for tests. All
+ * are the SAME calls the online routes make (src/server.ts), so a replayed
+ * comment is indistinguishable from one posted online.
+ */
+export interface ReplayDeps {
+  /** Get-or-create the viewer's pending review; returns its node id. */
+  ensurePendingReview: (repo: string, number: number, pullRequestId: string) => Promise<string>;
+  addReviewThread: (
+    reviewId: string,
+    input: {
+      path: string;
+      line: number;
+      side: Side;
+      startLine?: number;
+      startSide?: Side;
+      body: string;
+    },
+  ) => Promise<unknown>;
+  replyToThread: (threadId: string, body: string) => Promise<void>;
+  addConversationComment: (subjectId: string, body: string) => Promise<void>;
+}
+
+const failureText = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+const dispatchEntry = async (
+  outbox: Outbox,
+  entry: OutboxEntry,
+  deps: ReplayDeps,
+): Promise<void> => {
+  if (entry.kind === "comment") {
+    const reviewId = await deps.ensurePendingReview(
+      outbox.repo,
+      outbox.number,
+      outbox.pullRequestId,
+    );
+    const { path, line, side, startLine, startSide, body } = entry.comment;
+    await deps.addReviewThread(reviewId, {
+      path,
+      line,
+      side,
+      ...(startLine === undefined ? {} : { startLine, startSide: startSide ?? side }),
+      body,
+    });
+  } else if (entry.kind === "reply") {
+    await deps.replyToThread(entry.threadId, entry.body);
+  } else {
+    await deps.addConversationComment(outbox.pullRequestId, entry.body);
+  }
+};
+
+export interface ReplayOutcome {
+  synced: number;
+  failed: number;
+  /** True when a network failure stopped the replay partway — still offline. */
+  aborted: boolean;
+}
+
+/**
+ * Replays one PR's outbox in order. Each success removes its entry, persisted
+ * immediately — so a crash mid-replay at worst re-posts the ONE comment whose
+ * gh mutation landed but whose removal hadn't hit disk yet (accepted risk: the
+ * mutations carry no idempotency keys, and `writeFileSync` here isn't
+ * tmp+rename atomic either — a crash mid-write can corrupt the file, which
+ * loadOutbox treats as empty). A real API failure marks the entry's
+ * `syncError` and moves on (entries are independent comments); a network
+ * failure aborts — GitHub went away again, and the connectivity tracker has
+ * already flipped offline via the gh reporting seam, so the next reconnect
+ * replays the remainder.
+ */
+export const replayOutbox = async (outbox: Outbox, deps: ReplayDeps): Promise<ReplayOutcome> => {
+  const outcome: ReplayOutcome = { synced: 0, failed: 0, aborted: false };
+  // `removeEntry`/`saveOutbox` below work on fresh disk loads, never on this
+  // array — iterating it directly is safe.
+  for (const entry of outbox.entries) {
+    try {
+      await dispatchEntry(outbox, entry, deps);
+      removeEntry(outbox.repo, outbox.number, entry.id);
+      outcome.synced += 1;
+    } catch (error) {
+      if (isNetworkError(error)) {
+        outcome.aborted = true;
+        return outcome;
+      }
+      const stored = loadOutbox(outbox.repo, outbox.number);
+      const kept = stored?.entries.find((candidate) => candidate.id === entry.id);
+      if (stored && kept) {
+        kept.syncError = failureText(error);
+        saveOutbox(stored);
+      }
+      outcome.failed += 1;
+    }
+  }
+  return outcome;
+};
+
+/** The last completed full replay's outcome, for the client's "Synced N" snackbar. */
+let lastSync: OutboxSyncResult | null = null;
+
+export const lastSyncResult = (): OutboxSyncResult | null => lastSync;
+
+/** True while `replayAllOutboxes` is running — the single-flight guard. */
+let replaying = false;
+
+export const isReplaying = (): boolean => replaying;
+
+/**
+ * Replays every PR's outbox, single-flight: the reconnect transition, the
+ * startup sweep, and any overlapping trigger share one run — a comment must
+ * never be dispatched twice because two triggers raced. Records the combined
+ * outcome (unless nothing was queued) for `GET /api/connectivity`.
+ */
+export const replayAllOutboxes = async (deps: ReplayDeps): Promise<void> => {
+  if (replaying) return;
+  replaying = true;
+  try {
+    const outboxes = listOutboxes();
+    if (outboxes.length === 0) return;
+    let synced = 0;
+    let failed = 0;
+    let aborted = false;
+    for (const outbox of outboxes) {
+      const outcome = await replayOutbox(outbox, deps);
+      synced += outcome.synced;
+      failed += outcome.failed;
+      if (outcome.aborted) {
+        aborted = true;
+        break;
+      }
+    }
+    // An aborted run isn't a completed sync: the client would toast "Synced
+    // N" while the rest still waits. The next reconnect reports the whole story.
+    if (!aborted) lastSync = { synced, failed, at: new Date().toISOString() };
+  } finally {
+    replaying = false;
+  }
+};
+
+/** Test-only: clears the replay bookkeeping between tests. */
+export const resetReplayForTests = (): void => {
+  replaying = false;
+  lastSync = null;
+};

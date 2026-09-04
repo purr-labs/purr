@@ -142,6 +142,18 @@ and the diff on the right.
   a stale session never marks content on GitHub you didn't actually see. A
   stale-skipped batch toasts once, and the next refresh reconciles GitHub
   against the new head.
+- Offline mode: purr's server is local, so losing GitHub doesn't stop the
+  review — diffs, reviewed state, and labels are local anyway. A cloud-off
+  "Offline" chip appears in the header when `gh` can't reach GitHub, review
+  threads keep showing the last fetched data, and new comments/replies/
+  conversation comments are saved into a per-PR outbox (persisted in the
+  state dir, so it survives restarts) and render with a "pending sync" chip;
+  they're editable and deletable while queued. On reconnect the outbox
+  replays in order through the normal GitHub mutations and a snackbar reports
+  "Synced N pending comments" (a comment GitHub rejects keeps a "sync failed"
+  chip and can be edited or deleted). Actions that can't work offline —
+  submit, discard, resolve, reactions, refresh — say "You're offline" instead
+  of erroring.
 - The refresh button grows a dot when the PR changed upstream (new commits vs
   other activity, told apart in the tooltip); hovering the +/− churn numbers
   breaks them down into hand-written vs generated changes (lockfiles,
@@ -162,7 +174,11 @@ and the diff on the right.
   click jumps to the line — widening the diff context when the target is an
   unchanged line — and results outside the diff say so instead of dead-ending.
 - Files sort by path (default) or by diff size, in both flat and tree modes;
-  keyboard order follows whichever is shown. Comments carry GitHub-style
+  the active sort shows a ↑/↓ arrow and clicking it again flips the
+  direction. Flat view groups each directory into a single section whatever
+  the sort, and keyboard order follows whichever is shown. Every hover hint
+  in the app is a styled tooltip (no browser titles): hover-intent delayed,
+  Escape closes one layer at a time. Comments carry GitHub-style
   relative timestamps (exact time on hover, permalink once published), a
   Copy link action, and an explained `Outdated` chip; hovering any author or
   @mention shows a GitHub-style profile hovercard. The churn tooltips gained
@@ -223,6 +239,8 @@ restart", which is exactly what review progress is — so `state`, not `data`.
 | `src/sessions.ts`              | per-PR session manager and the bare auto-clone cache                                         |
 | `src/server.ts`                | local HTTP API + static files                                                                |
 | `src/viewedSync.ts`            | implicit GitHub Viewed pushes (per-path ordering, retry)                                     |
+| `src/connectivity.ts`          | GitHub-reachability tracking (network vs API gh failures)                                    |
+| `src/outbox.ts`                | offline comment outbox: persistence, payload merge, replay                                   |
 | `src/poller.ts`                | upstream-change poller behind the refresh indicator                                          |
 | `src/generated.ts`             | generated-file detection for the churn breakdown                                             |
 | `src/mentions.ts`              | @-mention candidate merge/cache behind `GET .../mentionable`                                 |
@@ -239,3 +257,7 @@ rule against a throwaway git repo.
   you; approved blobs still carry over correctly.
 - Suggested changes and CI details are not rendered — use the GitHub tab for
   those.
+- Offline mode assumes the PR was already opened: building a session needs
+  `gh pr view` and a git fetch, so opening a NEW PR (or restarting the server
+  and reopening one) waits for GitHub to be reachable again. The comment
+  outbox itself survives restarts and replays once anything reaches GitHub.

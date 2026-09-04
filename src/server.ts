@@ -7,6 +7,8 @@ import * as review from "./review.ts";
 import type { Session } from "./review.ts";
 import { parseRangeScope, resolveRange, type CommitRange } from "./range.ts";
 import * as github from "./github.ts";
+import * as connectivity from "./connectivity.ts";
+import * as outbox from "./outbox.ts";
 import { createMentionableProvider } from "./mentions.ts";
 import { createUserProfileProvider, isValidLogin } from "./userProfile.ts";
 import * as store from "./state.ts";
@@ -26,6 +28,7 @@ import * as diffSearch from "./diffSearch.ts";
 import { createPoller, type PrStatus } from "./poller.ts";
 import type {
   BootPayload,
+  ConnectivityPayload,
   LabelsPayload,
   MentionablePayload,
   MentionableUser,
@@ -67,6 +70,24 @@ const sendJson = (res: ServerResponse, status: number, payload: unknown): void =
 
 /** Thrown by the request validators below; mapped to an HTTP 400. */
 class BadRequest extends Error {}
+
+/**
+ * The one message every not-outboxable-while-offline mutation fails with —
+ * a consistent client toast instead of raw gh stderr. Exported for tests.
+ */
+export const OFFLINE_MESSAGE = "You're offline — GitHub is unreachable";
+
+/** Thrown when a GitHub mutation can't run offline; mapped to an HTTP 503. */
+class OfflineError extends Error {
+  constructor() {
+    super(OFFLINE_MESSAGE);
+  }
+}
+
+/** Guards mutations that have no offline story (submit, resolve, reactions…). */
+const requireOnline = (): void => {
+  if (!connectivity.isOnline()) throw new OfflineError();
+};
 
 const readBody = async (req: IncomingMessage): Promise<unknown> => {
   const chunks: Buffer[] = [];
@@ -579,14 +600,55 @@ const prKey = (session: Session): string => `${session.repo}#${session.pr.number
  * can lag behind `reviewThreads`, and dropping there would erase the
  * just-created comment from the response.
  */
+const EMPTY_REVIEW: ReviewPayload = { pending: null, threads: [], conversation: [] };
+
+/**
+ * The last successfully fetched review payload per PR — NOT a read cache
+ * (online reads always refetch; other reviewers change this data at any
+ * time), only the offline fallback: while GitHub is unreachable the UI keeps
+ * showing the threads it last saw instead of a spurious error or an empty
+ * list. In-memory on purpose — the session is too, and a restarted server
+ * degrades to outbox-only until GitHub answers again.
+ */
+const lastReviewPayloads = new Map<string, ReviewPayload>();
+
+const outboxFor = (session: Session): outbox.Outbox | null =>
+  outbox.loadOutbox(session.repo, session.pr.number);
+
+/**
+ * The offline review payload: the last-known threads (or nothing) with the
+ * PR's outbox merged in as `local` comments, flagged `offline` so the UI can
+ * say so instead of presenting stale data as fresh.
+ */
+const offlineReviewPayload = (session: Session): ReviewPayload => {
+  const cached = lastReviewPayloads.get(prKey(session)) ?? EMPTY_REVIEW;
+  return { ...outbox.mergeOutbox(cached, outboxFor(session)), offline: true };
+};
+
 const reviewPayload = async (session: Session, reconcile = false): Promise<ReviewPayload> => {
-  const [pending, threads, conversation] = await Promise.all([
-    github.getPendingReview(session.repo, session.pr.number),
-    github.listReviewThreads(session.repo, session.pr.number),
-    github.listConversationComments(session.repo, session.pr.number),
-  ]);
-  const payload = { pending, threads, conversation };
-  return reconcile ? reconcilePendingComments(payload, prKey(session)) : payload;
+  // Known-offline: answer from the fallback immediately rather than spending
+  // three gh timeouts per read — the poller (and any other gh call) is the
+  // reconnect probe that flips this back.
+  if (!connectivity.isOnline()) return offlineReviewPayload(session);
+  let payload: ReviewPayload;
+  try {
+    const [pending, threads, conversation] = await Promise.all([
+      github.getPendingReview(session.repo, session.pr.number),
+      github.listReviewThreads(session.repo, session.pr.number),
+      github.listConversationComments(session.repo, session.pr.number),
+    ]);
+    payload = { pending, threads, conversation };
+  } catch (error) {
+    // The failed gh call has already reported itself (github.ts's seam), so
+    // a network failure has flipped the tracker offline by now.
+    if (connectivity.isNetworkError(error)) return offlineReviewPayload(session);
+    throw error;
+  }
+  lastReviewPayloads.set(prKey(session), payload);
+  const reconciled = reconcile ? reconcilePendingComments(payload, prKey(session)) : payload;
+  // Outbox entries still waiting (a replay in flight, or kept with a
+  // syncError) stay visible as local comments even in a fresh online read.
+  return outbox.mergeOutbox(reconciled, outboxFor(session));
 };
 
 /**
@@ -785,17 +847,46 @@ export const startServer = async ({
    * clear on settle so later calls re-check freshly (e.g. after a discard).
    */
   const pendingEnsures = new Map<string, Promise<string>>();
-  const ensurePendingReview = (session: Session): Promise<string> => {
-    const key = `${session.repo}#${session.pr.number}`;
+  const ensurePendingReviewFor = (
+    repo: string,
+    number: number,
+    pullRequestId: string,
+  ): Promise<string> => {
+    const key = `${repo}#${number}`;
     const inFlight = pendingEnsures.get(key);
     if (inFlight) return inFlight;
     const promise = (async () => {
-      const pending = await github.getPendingReview(session.repo, session.pr.number);
+      const pending = await github.getPendingReview(repo, number);
       if (pending) return pending.id;
-      return (await github.createPendingReview(session.pr.id)).id;
+      return (await github.createPendingReview(pullRequestId)).id;
     })().finally(() => pendingEnsures.delete(key));
     pendingEnsures.set(key, promise);
     return promise;
+  };
+  const ensurePendingReview = (session: Session): Promise<string> =>
+    ensurePendingReviewFor(session.repo, session.pr.number, session.pr.id);
+
+  /**
+   * The outbox replay dispatches through the SAME gh mutations the online
+   * routes use — `ensurePendingReviewFor` included, so a replayed comment
+   * shares the get-or-create single-flight with any concurrent online post.
+   */
+  const replayDeps: outbox.ReplayDeps = {
+    ensurePendingReview: ensurePendingReviewFor,
+    addReviewThread: github.addReviewThread,
+    replyToThread: github.replyToThread,
+    addConversationComment: github.addConversationComment,
+  };
+
+  /**
+   * Accepts one comment-ish mutation into the PR's outbox and answers with
+   * the offline payload (last-known threads + the outbox as local comments)
+   * — the same shape a successful online mutation returns, so the client
+   * needs no special casing beyond the `local` markers.
+   */
+  const acceptIntoOutbox = (session: Session, entry: outbox.OutboxEntryInput): ReviewPayload => {
+    outbox.addEntry(session.repo, session.pr.number, session.pr.id, entry);
+    return offlineReviewPayload(session);
   };
 
   const prRoutes: Record<string, PrRouteHandler> = {
@@ -852,8 +943,10 @@ export const startServer = async ({
 
     "POST review/comments": async ({ session }, ref, url, body) => {
       const comment = asReviewCommentBody(body);
-      const reviewId = await ensurePendingReview(session);
-      await github.addReviewThread(reviewId, {
+      // Normalized once, shared verbatim by the online mutation and the
+      // outbox entry — a replayed comment must be the same thread the online
+      // path would have opened.
+      const input: outbox.OutboxCommentInput = {
         path: comment.path,
         line: comment.line,
         side: comment.side ?? "RIGHT",
@@ -865,12 +958,36 @@ export const startServer = async ({
               startSide: comment.startSide ?? comment.side ?? "RIGHT",
             }),
         body: comment.body,
-      });
+      };
+      if (!connectivity.isOnline()) {
+        return acceptIntoOutbox(session, { kind: "comment", comment: input });
+      }
+      try {
+        const reviewId = await ensurePendingReview(session);
+        await github.addReviewThread(reviewId, input);
+      } catch (error) {
+        // We only just found out we're offline: keep the comment anyway.
+        if (connectivity.isNetworkError(error)) {
+          return acceptIntoOutbox(session, { kind: "comment", comment: input });
+        }
+        throw error;
+      }
       return reviewPayload(session);
     },
 
     "PATCH review/comments": async ({ session }, ref, url, body) => {
       const { id, body: text } = asCommentEditBody(body);
+      // A local (unsynced) comment's edit is an outbox write — no GitHub
+      // round-trip, so it works offline AND online (a kept syncError entry).
+      if (outbox.isLocalId(id)) {
+        if (
+          !outbox.updateEntryBody(session.repo, session.pr.number, outbox.fromLocalId(id), text)
+        ) {
+          throw new BadRequest(`no local comment with id ${id}`);
+        }
+        return reviewPayload(session);
+      }
+      requireOnline();
       // Works on pending AND published comments (verified live) — GitHub
       // itself rejects edits the viewer isn't allowed, and that rejection is
       // surfaced as the error response; purr can't know the viewer better
@@ -882,35 +999,64 @@ export const startServer = async ({
     },
 
     "DELETE review/comments": async ({ session }, ref, url, body) => {
-      await github.deleteReviewComment(asCommentDeleteBody(body).id);
+      const { id } = asCommentDeleteBody(body);
+      // Deleting a local comment (a stuck syncError entry included) just
+      // removes it from the outbox — it never existed on GitHub.
+      if (outbox.isLocalId(id)) {
+        if (!outbox.removeEntry(session.repo, session.pr.number, outbox.fromLocalId(id))) {
+          throw new BadRequest(`no local comment with id ${id}`);
+        }
+        return reviewPayload(session);
+      }
+      requireOnline();
+      await github.deleteReviewComment(id);
       await acknowledgeOwnUpdate(ref);
       return reviewPayload(session);
     },
 
     "POST review/replies": async ({ session }, ref, url, body) => {
       const { threadId, body: text } = asThreadReplyBody(body);
-      // GitHub's semantics: joins the pending review when one exists,
-      // posts immediately otherwise. Either way, acknowledging afterward is
-      // safe — joining a pending review never bumps `updatedAt`, so the
-      // refetch below just observes the same value it already tracked.
-      await github.replyToThread(threadId, text);
+      // A local thread has no GitHub node id to anchor a reply to until its
+      // own replay lands — replaying a reply before/without its thread would
+      // be undispatchable, so this is refused rather than queued.
+      if (outbox.isLocalId(threadId)) {
+        throw new BadRequest("this comment hasn't synced to GitHub yet — reply once it has");
+      }
+      if (!connectivity.isOnline()) {
+        return acceptIntoOutbox(session, { kind: "reply", threadId, body: text });
+      }
+      try {
+        // GitHub's semantics: joins the pending review when one exists,
+        // posts immediately otherwise. Either way, acknowledging afterward is
+        // safe — joining a pending review never bumps `updatedAt`, so the
+        // refetch below just observes the same value it already tracked.
+        await github.replyToThread(threadId, text);
+      } catch (error) {
+        if (connectivity.isNetworkError(error)) {
+          return acceptIntoOutbox(session, { kind: "reply", threadId, body: text });
+        }
+        throw error;
+      }
       await acknowledgeOwnUpdate(ref);
       return reviewPayload(session);
     },
 
     "POST review/resolve": async ({ session }, ref, url, body) => {
+      requireOnline();
       await github.resolveReviewThread(asThreadBody(body).threadId);
       await acknowledgeOwnUpdate(ref);
       return reviewPayload(session);
     },
 
     "POST review/unresolve": async ({ session }, ref, url, body) => {
+      requireOnline();
       await github.unresolveReviewThread(asThreadBody(body).threadId);
       await acknowledgeOwnUpdate(ref);
       return reviewPayload(session);
     },
 
     "POST review/reactions": async (entry, ref, url, body) => {
+      requireOnline();
       const { subjectId, content, remove } = asReactionBody(body);
       // The client updates its cache optimistically; no payload refetch here.
       await (remove
@@ -920,6 +1066,7 @@ export const startServer = async ({
     },
 
     "POST review/body": async ({ session }, ref, url, body) => {
+      requireOnline();
       const text = asReviewBodyBody(body).body ?? "";
       const pending = await github.getPendingReview(session.repo, session.pr.number);
       if (!pending) {
@@ -941,6 +1088,7 @@ export const startServer = async ({
     },
 
     "POST review/submit": async ({ session }, ref, url, body): Promise<SubmitResult> => {
+      requireOnline();
       const { event, body: text } = asSubmitBody(body);
       // Submitting with no pending review (e.g. a plain Approve) still goes
       // through a pending review — created and submitted in one request.
@@ -951,6 +1099,7 @@ export const startServer = async ({
     },
 
     "DELETE review": async ({ session }) => {
+      requireOnline();
       const pending = await github.getPendingReview(session.repo, session.pr.number);
       if (pending) await github.deletePendingReview(pending.id);
       // Record OUR OWN discard so the immediate reconcile below (and only
@@ -963,13 +1112,35 @@ export const startServer = async ({
     },
 
     "POST review/conversation": async ({ session }, ref, url, body) => {
-      await github.addConversationComment(session.pr.id, asConversationBody(body).body);
+      const { body: text } = asConversationBody(body);
+      if (!connectivity.isOnline()) {
+        return acceptIntoOutbox(session, { kind: "conversation", body: text });
+      }
+      try {
+        await github.addConversationComment(session.pr.id, text);
+      } catch (error) {
+        if (connectivity.isNetworkError(error)) {
+          return acceptIntoOutbox(session, { kind: "conversation", body: text });
+        }
+        throw error;
+      }
       await acknowledgeOwnUpdate(ref);
       return reviewPayload(session);
     },
 
     "PATCH review/conversation": async ({ session }, ref, url, body) => {
       const { id, body: text } = asCommentEditBody(body);
+      // Local (unsynced) conversation comments edit in the outbox, same as
+      // local review comments do in PATCH review/comments above.
+      if (outbox.isLocalId(id)) {
+        if (
+          !outbox.updateEntryBody(session.repo, session.pr.number, outbox.fromLocalId(id), text)
+        ) {
+          throw new BadRequest(`no local comment with id ${id}`);
+        }
+        return reviewPayload(session);
+      }
+      requireOnline();
       // Same trust model as PATCH review/comments: GitHub enforces who may
       // edit (mirrored client-side by `viewerCanUpdate`); its rejection is
       // the error surface.
@@ -979,14 +1150,43 @@ export const startServer = async ({
     },
 
     "DELETE review/conversation": async ({ session }, ref, url, body) => {
-      await github.deleteIssueComment(asCommentDeleteBody(body).id);
+      const { id } = asCommentDeleteBody(body);
+      if (outbox.isLocalId(id)) {
+        if (!outbox.removeEntry(session.repo, session.pr.number, outbox.fromLocalId(id))) {
+          throw new BadRequest(`no local comment with id ${id}`);
+        }
+        return reviewPayload(session);
+      }
+      requireOnline();
+      await github.deleteIssueComment(id);
       await acknowledgeOwnUpdate(ref);
       return reviewPayload(session);
     },
 
     "POST refresh": async (entry, ref) => {
-      sessions.invalidate(ref);
-      const refreshed = await sessions.open(ref);
+      // A refresh rebuilds the session from `gh pr view` + git fetch — pure
+      // GitHub round-trips; failing fast beats a rebuild that can't succeed.
+      requireOnline();
+      // Rebuild-then-swap, never invalidate-then-open: `requireOnline` can
+      // pass on a STALE-online tracker (the poller probes at most every 60s),
+      // and an invalidated session whose rebuild then fails on the network
+      // would strand the PR — every later route (outboxed comments included)
+      // dead-ends in sessions.open. `rebuild` builds off to the side and only
+      // swaps in on success; a failure keeps the old session serving.
+      let refreshed: SessionEntry;
+      try {
+        refreshed = await sessions.rebuild(ref);
+      } catch (error) {
+        // A rebuild can also fail on the GIT half (fetch of the PR head),
+        // which doesn't ride gh's connectivity-reporting seam — classify and
+        // report here so a network failure flips the tracker (and the UI's
+        // indicator) immediately instead of a poll interval later. API-
+        // classified errors pass through unflipped, exactly like the seam.
+        connectivity.reportGhFailure(error);
+        // The catch-all maps network-shaped failures to the offline 503 —
+        // the client keeps the old session and toasts "You're offline".
+        throw error;
+      }
       // Rebuilding the session is the explicit "I've seen the changes" signal
       // — reset the poller's baseline to it so the badge clears immediately,
       // not on whatever the next 30s status poll happens to see.
@@ -1043,6 +1243,12 @@ export const startServer = async ({
 
   const routes: Record<string, RouteHandler> = {
     "GET /api/boot": (): BootPayload => ({ initialPr: initial }),
+
+    "GET /api/connectivity": (): ConnectivityPayload => ({
+      ...connectivity.snapshot(),
+      outboxCount: outbox.outboxCount(),
+      lastSync: outbox.lastSyncResult(),
+    }),
 
     "GET /api/prs/recent": async (): Promise<RecentPrsPayload> => ({ prs: await recentPrs() }),
 
@@ -1109,15 +1315,38 @@ export const startServer = async ({
       const message = error instanceof Error ? error.message : String(error);
       const detail =
         isRecord(error) && "stderr" in error ? stringifyStderr(error.stderr) : undefined;
-      const status =
-        error instanceof BadRequest || error instanceof diffSearch.SearchQueryError ? 400 : 500;
-      sendJson(res, status, { error: message, detail });
+      // Validation failures FIRST: a BadRequest whose message happens to echo
+      // a network-looking string (e.g. user input quoting gh stderr) is still
+      // the client's 400, never an offline 503.
+      if (error instanceof BadRequest || error instanceof diffSearch.SearchQueryError) {
+        return sendJson(res, 400, { error: message, detail });
+      }
+      // Network-shaped failures — a guarded route's fast OfflineError, or a
+      // gh/git call that just discovered the network is gone — all map to one
+      // 503 with one message, so every "you're offline" toast reads the same.
+      if (error instanceof OfflineError || connectivity.isNetworkError(error)) {
+        return sendJson(res, 503, { error: OFFLINE_MESSAGE, offline: true });
+      }
+      sendJson(res, 500, { error: message, detail });
     }
   });
+
+  // The reconnect replay: the moment any gh call flips the tracker back
+  // online (in practice the poller's 60s probe), the outbox replays through
+  // the normal mutations — single-flighted inside `replayAllOutboxes`, so a
+  // burst of concurrent successes still replays exactly once.
+  const unsubscribeReplay = connectivity.onTransition((online) => {
+    if (online) void outbox.replayAllOutboxes(replayDeps);
+  });
+  // Entries left over from a previous run (the server was killed while
+  // offline) replay on startup too — if GitHub is still unreachable, the
+  // first dispatch fails, flips the tracker offline, and aborts cleanly.
+  if (outbox.outboxCount() > 0) void outbox.replayAllOutboxes(replayDeps);
 
   // Never leak the poller's intervals past the server they were started for
   // (tests close and discard many servers over a run).
   server.on("close", poller.stop);
+  server.on("close", unsubscribeReplay);
   await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", () => resolve()));
   const serverAddress = server.address();
   if (serverAddress === null || typeof serverAddress === "string") {

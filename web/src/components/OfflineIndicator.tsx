@@ -1,0 +1,111 @@
+// The header's offline indicator and the offline↔online snackbars. Two
+// signals drive it: the server's connectivity verdict (can `gh` reach
+// GitHub? — polled via /api/connectivity) and the browser's own
+// navigator.onLine as an instant local hint (the purr server is local, so
+// its requests keep succeeding even with the network cable pulled). Either
+// saying "offline" shows the chip; the offline→online transition toasts
+// "Back online — syncing…" when comments wait in the outbox, and a NEW
+// completed replay toasts its outcome ("Synced N pending comments" or the
+// failure count) and refetches review data so the local chips resolve.
+
+import { useEffect, useRef, useState, type ReactNode } from "react";
+
+import { connectivityKey, useConnectivity } from "../queries.ts";
+import { queryClient } from "../queryClient.ts";
+import { toast } from "../store.ts";
+import { Tooltip } from "./Tooltip.tsx";
+
+/** A small cloud-with-a-slash glyph, shared with the local-comment chips. */
+export const CloudOffIcon = (): ReactNode => (
+  <svg
+    className="cloud-off-icon"
+    viewBox="0 0 16 16"
+    width="12"
+    height="12"
+    aria-hidden="true"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.5"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+  >
+    <path d="M4.8 5.2A3.5 3.5 0 0 1 11.4 6.3 2.8 2.8 0 0 1 13.6 9.9M11 12H4.5A2.5 2.5 0 0 1 3 7.5" />
+    <path d="M2 2l12 12" />
+  </svg>
+);
+
+/** `navigator.onLine`, live — plus an immediate server re-check on each flip. */
+const useBrowserOnline = (): boolean => {
+  const [online, setOnline] = useState(() => navigator.onLine);
+  useEffect(() => {
+    const update = (): void => {
+      setOnline(navigator.onLine);
+      // The browser's word is a hint; the server's gh-based verdict is the
+      // truth — ask it right away rather than waiting out the poll interval.
+      void queryClient.invalidateQueries({ queryKey: connectivityKey });
+    };
+    window.addEventListener("online", update);
+    window.addEventListener("offline", update);
+    return () => {
+      window.removeEventListener("online", update);
+      window.removeEventListener("offline", update);
+    };
+  }, []);
+  return online;
+};
+
+const plural = (count: number): string => (count === 1 ? "" : "s");
+
+export const OfflineIndicator = (): ReactNode => {
+  const connectivity = useConnectivity().data;
+  const browserOnline = useBrowserOnline();
+  // No data yet (first load) counts as online — no flash of a false chip.
+  const offline = !browserOnline || connectivity?.online === false;
+  const outboxCount = connectivity?.outboxCount ?? 0;
+
+  // The offline↔online snackbars fire on transitions only — the first
+  // observation is a state, not a transition.
+  const previousOffline = useRef<boolean | null>(null);
+  useEffect(() => {
+    const previous = previousOffline.current;
+    previousOffline.current = offline;
+    if (previous === null || previous === offline) return;
+    if (offline) {
+      toast("You're offline — comments will be saved locally and synced later");
+    } else {
+      toast(outboxCount > 0 ? "Back online — syncing…" : "Back online");
+    }
+  }, [offline, outboxCount]);
+
+  // A NEW completed replay (a lastSync we haven't seen this page load —
+  // `undefined` start, so a stale result from before a reload never toasts)
+  // reports its outcome and refetches review data so local chips resolve
+  // into the real synced comments.
+  const lastSync = connectivity?.lastSync ?? null;
+  const previousSyncAt = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    const previous = previousSyncAt.current;
+    previousSyncAt.current = lastSync?.at ?? null;
+    if (previous === undefined || lastSync === null || lastSync.at === previous) return;
+    const { synced, failed } = lastSync;
+    if (failed > 0) {
+      toast(
+        `Couldn't sync ${failed} comment${plural(failed)} — kept locally` +
+          (synced > 0 ? ` (${synced} synced)` : ""),
+      );
+    } else if (synced > 0) {
+      toast(`Synced ${synced} pending comment${plural(synced)}`);
+    }
+    void queryClient.invalidateQueries({ queryKey: ["review"] });
+  }, [lastSync]);
+
+  if (!offline) return null;
+  return (
+    <Tooltip content="GitHub is unreachable — reviewing keeps working; comments are saved locally and synced when you're back online">
+      <span className="chip offline-chip" role="status">
+        <CloudOffIcon /> Offline
+        {outboxCount > 0 && <span className="offline-chip-count">{outboxCount} pending</span>}
+      </span>
+    </Tooltip>
+  );
+};

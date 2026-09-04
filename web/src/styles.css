@@ -134,6 +134,42 @@ body {
   gap: 10px;
 }
 
+/* The header's GitHub-unreachable indicator (see OfflineIndicator.tsx). */
+.offline-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--yellow);
+  border-color: var(--yellow);
+  white-space: nowrap;
+}
+
+.offline-chip-count {
+  color: var(--text-muted);
+}
+
+.cloud-off-icon {
+  flex: none;
+  vertical-align: -1px;
+}
+
+/* An offline-outbox comment awaiting sync (cloud-off + "pending sync"). */
+.local-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 6px;
+  color: var(--yellow);
+  border-color: var(--yellow);
+  white-space: nowrap;
+}
+
+/* Its replay failed with a real API error — the tooltip carries the detail. */
+.sync-error-chip {
+  color: var(--red);
+  border-color: var(--red);
+}
+
 .progress {
   display: flex;
   align-items: center;

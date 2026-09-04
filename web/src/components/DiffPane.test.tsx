@@ -1143,3 +1143,116 @@ describe("DiffPane nowrap line-actions hit-testing", () => {
     expect(body!.querySelector("span")).toBeTruthy();
   });
 });
+
+const localThread = (): ReviewPayload["threads"][number] =>
+  makeThread({
+    id: "local:abc",
+    line: 8,
+    originalLine: 8,
+    viewerCanResolve: false,
+    viewerCanUnresolve: false,
+    comments: [
+      makeComment({
+        id: "local:abc",
+        author: undefined,
+        body: "written offline",
+        pending: true,
+        local: true,
+        url: null,
+        viewerCanUpdate: true,
+        viewerCanDelete: true,
+      }),
+    ],
+  });
+
+describe("DiffPane offline local comments", () => {
+  beforeEach(() =>
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    }),
+  );
+
+  it("renders a local comment with the pending-sync chip instead of the pending chip", () => {
+    renderDiffPane(DIFF_WITH_CONTEXT, makeReview({ threads: [localThread()] }));
+    expect(screen.getByText("written offline")).toBeTruthy();
+    const chip = document.querySelector(".local-chip")!;
+    expect(chip.textContent).toContain("pending sync");
+    expect(chip.querySelector("svg.cloud-off-icon")).toBeTruthy();
+    // ONE offline story per comment: the plain "pending" chip stays off.
+    expect(document.querySelector(".pending-chip")).toBeNull();
+  });
+
+  it("shows a sync-failed chip carrying the replay error", () => {
+    const thread = localThread();
+    thread.comments = [{ ...thread.comments[0]!, syncError: "GraphQL: kaboom" }];
+    renderDiffPane(DIFF_WITH_CONTEXT, makeReview({ threads: [thread] }));
+    const chip = document.querySelector<HTMLElement>(".sync-error-chip")!;
+    expect(chip.textContent).toContain("sync failed");
+    // The chip is a non-interactive span, so its tooltip is hover-only
+    // (focus wiring is opt-in for natively focusable triggers) — open it
+    // through the hover-intent delay.
+    vi.useFakeTimers();
+    try {
+      fireEvent.mouseEnter(chip);
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+      expect(screen.getByRole("tooltip").textContent).toContain("GraphQL: kaboom");
+      fireEvent.mouseLeave(chip);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("offers Edit and Delete on a local comment, but no Reply on its thread", () => {
+    renderDiffPane(DIFF_WITH_CONTEXT, makeReview({ threads: [localThread()] }));
+    expect(screen.getByRole("button", { name: "Edit" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Delete" })).toBeTruthy();
+    // No GitHub node id exists to reply to (or resolve) until the sync lands.
+    expect(screen.queryByRole("button", { name: "Reply" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Resolve" })).toBeNull();
+  });
+
+  it("keeps Reply available on a real (synced) thread", () => {
+    renderDiffPane(
+      DIFF_WITH_CONTEXT,
+      makeReview({ threads: [makeThread({ line: 8, originalLine: 8 })] }),
+    );
+    expect(screen.getByRole("button", { name: "Reply" })).toBeTruthy();
+  });
+
+  it("offers no reactions on a local REPLY (pending: false, but no GitHub node id yet)", () => {
+    // A queued reply merges into its real thread as pending: false —
+    // the `!pending` reaction gate alone would render reaction buttons whose
+    // subjectId is a local outbox id, a guaranteed mutation failure.
+    const thread = makeThread({
+      line: 8,
+      originalLine: 8,
+      comments: [
+        makeComment({ id: "PRRC_root", body: "synced root" }),
+        makeComment({
+          id: "local:reply-1",
+          author: undefined,
+          body: "reply written offline",
+          pending: false,
+          local: true,
+          url: null,
+          viewerCanUpdate: true,
+          viewerCanDelete: true,
+        }),
+      ],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, makeReview({ threads: [thread] }));
+    const reply = document.querySelector(".comment-card.reply")!;
+    expect(reply.textContent).toContain("reply written offline");
+    expect(reply.querySelector(".local-chip")).toBeTruthy();
+    // The synced root keeps its reactions; the local reply gets none.
+    const root = document.querySelector(".comment-card:not(.reply)")!;
+    expect(root.querySelector(".reactions")).toBeTruthy();
+    expect(reply.querySelector(".reactions")).toBeNull();
+  });
+});

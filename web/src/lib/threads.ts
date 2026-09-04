@@ -49,6 +49,14 @@ export const pendingCommentCount = (threads: ReviewThreadPayload[]): number =>
     0,
   );
 
+/**
+ * Whether a thread only exists in the server's offline outbox — its id is a
+ * local outbox id, not a GitHub node id, so nothing GitHub-side (reply,
+ * resolve, reactions) can target it until it syncs.
+ */
+export const isLocalThread = (thread: ReviewThreadPayload): boolean =>
+  thread.id.startsWith("local:");
+
 /** One pending comment, flattened out of its thread for display/jumping. */
 export interface PendingComment {
   id: string;
@@ -57,6 +65,8 @@ export interface PendingComment {
   /** Null when the thread has no resolvable anchor (see `threadAnchorLine`) — unjumpable. */
   line: number | null;
   body: string;
+  /** True for an offline-outbox comment awaiting sync (rendered with a chip). */
+  local: boolean;
 }
 
 /**
@@ -81,6 +91,7 @@ export const pendingComments = (threads: ReviewThreadPayload[]): PendingComment[
         side: thread.side,
         line,
         body: comment.body,
+        local: comment.local === true,
       });
     }
   }

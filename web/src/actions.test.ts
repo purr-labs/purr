@@ -11,10 +11,13 @@ import {
   markAllInScope,
   moveCommit,
   moveFile,
+  OFFLINE_TOAST,
   refresh,
+  SAVED_OFFLINE_TOAST,
   selectCommit,
   selectScope,
   setReviewed,
+  setThreadResolved,
 } from "./actions.ts";
 import { CONTEXT_STEPS } from "./lib/diff.ts";
 import { reviewKey, sessionKey } from "./queries.ts";
@@ -816,5 +819,69 @@ describe("jumpToSearchResult", () => {
     expect(useUi.getState().toast).toMatch(/not part of the pr diff/i);
     expect(useUi.getState().path).toBeNull();
     expect(useUi.getState().context).toBe(3);
+  });
+});
+
+/** The server's offline rejection: HTTP 503 with the `offline` marker. */
+const stubOffline503 = (): void => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue({
+      ok: false,
+      status: 503,
+      json: () => Promise.resolve({ error: OFFLINE_TOAST, offline: true }),
+    }),
+  );
+};
+
+describe("offline behavior", () => {
+  beforeEach(() => {
+    resetUi({ path: "src/a.ts" });
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("a non-outboxed mutation shows the one consistent offline toast", async () => {
+    stubOffline503();
+    await setThreadResolved("PRRT_1", true);
+    expect(useUi.getState().toast).toBe(OFFLINE_TOAST);
+  });
+
+  it("a refresh while offline toasts the offline text and keeps the session", async () => {
+    stubOffline503();
+    await refresh();
+    expect(useUi.getState().toast).toBe(OFFLINE_TOAST);
+    expect(queryClient.getQueryData(sessionKey(fixtureRef))).toBeTruthy();
+  });
+
+  it("an ordinary (non-offline) failure keeps its labelled error toast", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 500,
+        json: () => Promise.resolve({ error: "thread was deleted" }),
+      }),
+    );
+    await setThreadResolved("PRRT_1", true);
+    expect(useUi.getState().toast).toBe("Resolve failed: thread was deleted");
+  });
+
+  it("an outboxed comment adopts the offline payload and toasts 'saved locally'", async () => {
+    const offlineReview = { ...emptyReview, offline: true };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve(offlineReview),
+      }),
+    );
+    useUi.setState({ composer: { side: "RIGHT", line: 3 } });
+    await addComment({ side: "RIGHT", line: 3, body: "offline note" });
+    expect(queryClient.getQueryData(reviewKey(fixtureRef))).toEqual(offlineReview);
+    // The composer closed — the comment was accepted (into the outbox).
+    expect(useUi.getState().composer).toBeNull();
+    expect(useUi.getState().toast).toBe(SAVED_OFFLINE_TOAST);
   });
 });

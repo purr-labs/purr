@@ -1,6 +1,8 @@
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 
+import { reportGhFailure, reportGhSuccess } from "./connectivity.ts";
+
 import type {
   ConversationCommentPayload,
   MentionableUser,
@@ -105,15 +107,40 @@ interface ViewedStatesPage {
   };
 }
 
-const gh = (...args: string[]): string =>
-  execFileSync("gh", args, { encoding: "utf8", maxBuffer: MAX_BUFFER });
+/**
+ * Every gh invocation below reports its outcome to the connectivity tracker
+ * (src/connectivity.ts): a success marks GitHub reachable, a failure is
+ * classified there (network vs API error). This is THE single reporting
+ * seam — no caller needs its own bookkeeping.
+ */
+const tracked = async <T>(promise: Promise<T>): Promise<T> => {
+  try {
+    const value = await promise;
+    reportGhSuccess();
+    return value;
+  } catch (error) {
+    reportGhFailure(error);
+    throw error;
+  }
+};
+
+const gh = (...args: string[]): string => {
+  try {
+    const stdout = execFileSync("gh", args, { encoding: "utf8", maxBuffer: MAX_BUFFER });
+    reportGhSuccess();
+    return stdout;
+  } catch (error) {
+    reportGhFailure(error);
+    throw error;
+  }
+};
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- single trust boundary for `gh` CLI JSON output; T is a parse-time assertion of trusted input, callers rely on it only in return position
 const ghJson = <T>(...args: string[]): T => JSON.parse(gh(...args)) as T;
 
 /** `ghJson`, but async — for request paths that must not block the event loop. */
 const ghJsonAsync = async <T>(...args: string[]): Promise<T> => {
-  const { stdout } = await execFileAsync("gh", args, { maxBuffer: MAX_BUFFER });
+  const { stdout } = await tracked(execFileAsync("gh", args, { maxBuffer: MAX_BUFFER }));
   // oxlint-disable-next-line no-unsafe-type-assertion -- same trust boundary as `ghJson`
   return JSON.parse(stdout) as T;
 };
@@ -202,9 +229,11 @@ export const pullRequestStatusFor = (repo: string, number: number): Promise<Pull
  * answering other requests while it runs.
  */
 export const cloneBare = async (repo: string, dir: string): Promise<void> => {
-  await execFileAsync("gh", ["repo", "clone", repo, dir, "--", "--bare"], {
-    maxBuffer: MAX_BUFFER,
-  });
+  await tracked(
+    execFileAsync("gh", ["repo", "clone", repo, dir, "--", "--bare"], {
+      maxBuffer: MAX_BUFFER,
+    }),
+  );
 };
 
 /** One `gh search prs` hit. No head branch — the search API doesn't expose it. */
@@ -220,10 +249,12 @@ export interface SearchedPr {
 const SEARCH_PR_FIELDS = "number,title,repository,author,updatedAt,isDraft";
 
 const searchPrsCall = async (extra: string[]): Promise<SearchedPr[]> => {
-  const { stdout } = await execFileAsync(
-    "gh",
-    ["search", "prs", "--state", "open", "--limit", "20", "--json", SEARCH_PR_FIELDS, ...extra],
-    { maxBuffer: MAX_BUFFER },
+  const { stdout } = await tracked(
+    execFileAsync(
+      "gh",
+      ["search", "prs", "--state", "open", "--limit", "20", "--json", SEARCH_PR_FIELDS, ...extra],
+      { maxBuffer: MAX_BUFFER },
+    ),
   );
   // oxlint-disable-next-line no-unsafe-type-assertion -- same trust boundary as `ghJson`: gh's own --json output
   return JSON.parse(stdout) as SearchedPr[];
@@ -318,19 +349,21 @@ export const setViewedAsync = async (
 ): Promise<void> => {
   const mutation = viewed ? "markFileAsViewed" : "unmarkFileAsViewed";
   const input = viewed ? "MarkFileAsViewedInput" : "UnmarkFileAsViewedInput";
-  await execFileAsync(
-    "gh",
-    [
-      "api",
-      "graphql",
-      "-f",
-      `query=mutation($input: ${input}!) { ${mutation}(input: $input) { clientMutationId } }`,
-      "-F",
-      `input[pullRequestId]=${pullRequestId}`,
-      "-F",
-      `input[path]=${path}`,
-    ],
-    { maxBuffer: MAX_BUFFER },
+  await tracked(
+    execFileAsync(
+      "gh",
+      [
+        "api",
+        "graphql",
+        "-f",
+        `query=mutation($input: ${input}!) { ${mutation}(input: $input) { clientMutationId } }`,
+        "-F",
+        `input[pullRequestId]=${pullRequestId}`,
+        "-F",
+        `input[path]=${path}`,
+      ],
+      { maxBuffer: MAX_BUFFER },
+    ),
   );
 };
 
@@ -430,7 +463,7 @@ const ghGraphqlStdinAsync = async <T>(
     maxBuffer: MAX_BUFFER,
   });
   pending.child.stdin?.end(JSON.stringify({ query, variables }));
-  const { stdout } = await pending;
+  const { stdout } = await tracked(pending);
   // oxlint-disable-next-line no-unsafe-type-assertion -- same trust boundary as `ghJson`
   return JSON.parse(stdout) as T;
 };

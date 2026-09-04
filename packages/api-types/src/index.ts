@@ -215,6 +215,15 @@ export interface ReviewCommentPayload {
   viewerCanDelete: boolean;
   url: string | null;
   reactions: ReactionGroup[];
+  /**
+   * True for a comment that only exists in the server's offline outbox —
+   * written while GitHub was unreachable, waiting to sync. Its `id` is a
+   * local outbox id (`local:` prefix); edit/delete on it operate on the
+   * outbox, and it turns into a real GitHub comment when the replay lands.
+   */
+  local?: boolean;
+  /** Set when replaying this local comment failed with a real API error (not offline). */
+  syncError?: string;
 }
 
 /** One GitHub review thread: an anchored root comment plus its replies. */
@@ -257,6 +266,10 @@ export interface ConversationCommentPayload {
   viewerCanDelete: boolean;
   url: string | null;
   reactions: ReactionGroup[];
+  /** True for an outbox-only comment awaiting sync — see `ReviewCommentPayload.local`. */
+  local?: boolean;
+  /** Set when replaying this local comment failed with a real API error (not offline). */
+  syncError?: string;
 }
 
 /** The viewer's unsubmitted (PENDING) review, if any. */
@@ -275,6 +288,12 @@ export interface ReviewPayload {
   pending: PendingReviewPayload | null;
   threads: ReviewThreadPayload[];
   conversation: ConversationCommentPayload[];
+  /**
+   * True when GitHub was unreachable and this payload is the last
+   * successfully fetched one (or empty when none was ever fetched), with any
+   * outbox comments merged in as `local` — not a fresh read.
+   */
+  offline?: boolean;
 }
 
 /** The three review verdicts GitHub accepts for a submitted review. */
@@ -474,6 +493,29 @@ export interface PrStatusPayload {
   changed: boolean;
   headMoved: boolean;
   updatedAt: string;
+}
+
+/** The result of the most recent completed outbox replay, for the "Synced N" snackbar. */
+export interface OutboxSyncResult {
+  /** Entries that landed on GitHub via their normal mutation. */
+  synced: number;
+  /** Entries kept in the outbox with a `syncError` (real API failures). */
+  failed: number;
+  /** ISO timestamp of when the replay finished. */
+  at: string;
+}
+
+/**
+ * The GET /api/connectivity response: whether `gh` can currently reach
+ * GitHub (`since` is the last offline↔online transition), how many comments
+ * sit in the offline outbox across all PRs, and the last replay's outcome.
+ * The purr server itself is local — this is GITHUB's reachability only.
+ */
+export interface ConnectivityPayload {
+  online: boolean;
+  since: string;
+  outboxCount: number;
+  lastSync: OutboxSyncResult | null;
 }
 
 /**

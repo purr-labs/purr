@@ -1,0 +1,124 @@
+// GitHub-connectivity tracking. purr's server runs locally, so "offline"
+// means one thing only: `gh`'s network calls to GitHub are failing. Every gh
+// exec boundary (src/github.ts) reports its outcome here; failures are
+// classified as network-unreachable (offline) vs normal API errors (4xx,
+// GraphQL validation — still online), and the singleton below keeps the
+// current verdict plus when it last flipped. Any successful gh call marks the
+// server online again — in practice the refresh-indicator poller's 60s
+// `gh pr view` doubles as the reconnect probe.
+
+/** What a failed gh call says about connectivity. */
+export type GhFailureKind = "network" | "api";
+
+/**
+ * Stderr/message shapes of a gh call that could not REACH GitHub, collected
+ * from real `gh` runs against a dead network (unreachable proxy, bogus host)
+ * plus Go's stdlib net error vocabulary, which gh surfaces verbatim:
+ *
+ *   Post "https://api.github.com/graphql": proxyconnect tcp: dial tcp
+ *     127.0.0.1:1: connect: connection refused         (unreachable proxy)
+ *   error connecting to api.github.com
+ *   check your internet connection or https://githubstatus.com
+ *                                                       (gh's own offline text)
+ *   dial tcp: lookup api.github.com: no such host       (DNS down)
+ *
+ * Anything else — HTTP 4xx/5xx bodies, "GraphQL: Could not resolve…",
+ * "gh: Not Found (HTTP 404)" — means GitHub answered: an API error, online.
+ */
+const NETWORK_ERROR_PATTERNS = [
+  "error connecting to",
+  "check your internet connection",
+  "could not resolve host",
+  "no such host",
+  "connection refused",
+  "connection reset",
+  "connection timed out",
+  "network is unreachable",
+  "proxyconnect",
+  "dial tcp",
+  "tls handshake timeout",
+  "i/o timeout",
+  "context deadline exceeded",
+  "temporary failure in name resolution",
+];
+
+/** `execFile` failures carry `stderr` as a string or Buffer; other shapes aren't stringified. */
+const stderrOf = (error: unknown): string => {
+  if (typeof error !== "object" || error === null || !("stderr" in error)) return "";
+  const { stderr } = error;
+  if (typeof stderr === "string") return stderr;
+  if (stderr instanceof Buffer) return stderr.toString();
+  return "";
+};
+
+/**
+ * Classifies a failed gh call: `network` when the failure text matches a
+ * can't-reach-GitHub shape, `api` otherwise (GitHub answered with an error —
+ * or the failure is local, e.g. gh missing from PATH, which is not an
+ * offline condition either).
+ */
+export const classifyGhError = (error: unknown): GhFailureKind => {
+  const text = [stderrOf(error), error instanceof Error ? error.message : ""]
+    .join("\n")
+    .toLowerCase();
+  return NETWORK_ERROR_PATTERNS.some((pattern) => text.includes(pattern)) ? "network" : "api";
+};
+
+export const isNetworkError = (error: unknown): boolean => classifyGhError(error) === "network";
+
+/** The GET /api/connectivity core: the current verdict and when it flipped. */
+export interface ConnectivitySnapshot {
+  online: boolean;
+  /** ISO timestamp of the last offline↔online transition (server start when none yet). */
+  since: string;
+}
+
+type TransitionListener = (online: boolean) => void;
+
+let online = true;
+let since = new Date().toISOString();
+const listeners = new Set<TransitionListener>();
+
+const transitionTo = (next: boolean): void => {
+  if (online === next) return;
+  online = next;
+  since = new Date().toISOString();
+  for (const listener of listeners) listener(next);
+};
+
+/** Reported by every successful gh call — flips offline→online (and notifies). */
+export const reportGhSuccess = (): void => {
+  transitionTo(true);
+};
+
+/**
+ * Reported by every failed gh call. Only a network-classified failure flips
+ * online→offline; API errors are proof GitHub answered. Returns the
+ * classification so callers can branch on it without re-classifying.
+ */
+export const reportGhFailure = (error: unknown): GhFailureKind => {
+  const kind = classifyGhError(error);
+  if (kind === "network") transitionTo(false);
+  return kind;
+};
+
+export const isOnline = (): boolean => online;
+
+export const snapshot = (): ConnectivitySnapshot => ({ online, since });
+
+/**
+ * Subscribes to offline↔online transitions (called with the NEW state);
+ * returns the unsubscribe. The server uses the offline→online edge to replay
+ * the comment outbox exactly once per reconnect.
+ */
+export const onTransition = (listener: TransitionListener): (() => void) => {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+};
+
+/** Test-only: back to a fresh online state with no listeners. */
+export const resetForTests = (): void => {
+  online = true;
+  since = new Date().toISOString();
+  listeners.clear();
+};

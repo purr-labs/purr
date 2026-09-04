@@ -40,6 +40,7 @@ import { highlight, languageFor } from "../highlight.ts";
 import { FolderDiff } from "./FolderDiff.tsx";
 import { useMentionHovercards, UserHoverTrigger, type MentionHovercards } from "./Hovercard.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
+import { CloudOffIcon } from "./OfflineIndicator.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { markdown } from "../markdown.ts";
 import { pairedLines, splitPairs } from "../lib/diff.ts";
@@ -59,7 +60,7 @@ import { OVERSCAN_PX, ROW_HEIGHT } from "../lib/sectionVirtualizer.ts";
 import { renderPairHtml } from "../lib/pairHighlight.ts";
 import { inSelection, selectionAnchor } from "../lib/lineSelection.ts";
 import { REACTION_CONTENTS, REACTION_EMOJI } from "../lib/reactions.ts";
-import { groupThreads, threadsAt } from "../lib/threads.ts";
+import { groupThreads, isLocalThread, threadsAt } from "../lib/threads.ts";
 import { exactTime, relativeTimeLong } from "../lib/time.ts";
 import { useDiff, useLabels, useReview, useSession } from "../queries.ts";
 import {
@@ -374,6 +375,36 @@ const CommentEditor = ({
   );
 };
 
+/**
+ * The offline-outbox marker on a comment that only exists locally so far: a
+ * cloud-off "pending sync" chip, or — when its replay failed with a real API
+ * error — a "sync failed" chip carrying the error (the comment stays
+ * editable and deletable, both of which operate on the outbox).
+ */
+const LocalCommentChip = ({
+  comment,
+}: {
+  comment: { local?: boolean; syncError?: string };
+}): ReactNode => {
+  if (!comment.local) return null;
+  if (comment.syncError) {
+    return (
+      <Tooltip content={`Sync failed: ${comment.syncError}`}>
+        <span className="chip local-chip sync-error-chip">
+          <CloudOffIcon /> sync failed
+        </span>
+      </Tooltip>
+    );
+  }
+  return (
+    <Tooltip content="Saved locally — will sync when back online">
+      <span className="chip local-chip">
+        <CloudOffIcon /> pending sync
+      </span>
+    </Tooltip>
+  );
+};
+
 /** One comment inside a thread, editable/deletable where GitHub allows it. */
 const ThreadComment = ({
   comment,
@@ -398,7 +429,8 @@ const ThreadComment = ({
           ) : (
             ""
           )}
-          {comment.pending && <span className="chip pending-chip">pending</span>}
+          {comment.pending && !comment.local && <span className="chip pending-chip">pending</span>}
+          <LocalCommentChip comment={comment} />
           <CommentTime createdAt={comment.createdAt} url={comment.url} pending={comment.pending} />
         </span>
         <EditControls
@@ -413,8 +445,12 @@ const ThreadComment = ({
       ) : (
         <>
           <CommentBody text={comment.body} />
-          {/* GitHub rejects reactions on pending comments, so no affordance. */}
-          {!comment.pending && <Reactions subjectId={comment.id} reactions={comment.reactions} />}
+          {/* GitHub rejects reactions on pending comments, and a local
+              (outbox) comment has no GitHub node id to react to — queued
+              REPLIES synthesize pending: false, so both must be checked. */}
+          {!comment.pending && !comment.local && (
+            <Reactions subjectId={comment.id} reactions={comment.reactions} />
+          )}
         </>
       )}
     </div>
@@ -478,9 +514,15 @@ const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
         <ReplyBox threadId={thread.id} />
       ) : (
         <div className="row thread-actions">
-          <button className="btn btn-ghost" onClick={() => useUi.setState({ replyTo: thread.id })}>
-            Reply
-          </button>
+          {/* A local (unsynced) thread has no GitHub node id to reply to yet. */}
+          {!isLocalThread(thread) && (
+            <button
+              className="btn btn-ghost"
+              onClick={() => useUi.setState({ replyTo: thread.id })}
+            >
+              Reply
+            </button>
+          )}
           {thread.isResolved && thread.viewerCanUnresolve && (
             <button
               className="btn btn-ghost"
@@ -1472,6 +1514,7 @@ const ConversationComment = ({ comment }: { comment: ConversationCommentPayload 
           ) : (
             ""
           )}
+          <LocalCommentChip comment={comment} />
           <CommentTime createdAt={comment.createdAt} url={comment.url} />
         </span>
         <EditControls
@@ -1486,7 +1529,8 @@ const ConversationComment = ({ comment }: { comment: ConversationCommentPayload 
       ) : (
         <>
           <CommentBody text={comment.body} />
-          <Reactions subjectId={comment.id} reactions={comment.reactions} />
+          {/* A local comment has no GitHub node id to react to yet. */}
+          {!comment.local && <Reactions subjectId={comment.id} reactions={comment.reactions} />}
         </>
       )}
     </div>
