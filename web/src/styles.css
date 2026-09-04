@@ -1,4 +1,5 @@
 :root {
+  color-scheme: light;
   --bg: #ffffff;
   --bg-sunken: #f6f8fa;
   --bg-raised: #ffffff;
@@ -18,24 +19,31 @@
   --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0d1117;
-    --bg-sunken: #010409;
-    --bg-raised: #151b23;
-    --border: #3d444d;
-    --border-muted: #21262d;
-    --text: #f0f6fc;
-    --text-muted: #9198a1;
-    --accent: #4493f8;
-    --add-bg: #0f2b1a;
-    --add-gutter: #1b4721;
-    --del-bg: #2d1214;
-    --del-gutter: #6a2529;
-    --green: #3fb950;
-    --red: #f85149;
-    --yellow: #d29922;
-  }
+/*
+ * Theme resolution happens in JS (src/theme.ts + the inline snippet in
+ * index.html): `data-theme` is always set to "light" or "dark" before first
+ * paint — "system" is resolved against prefers-color-scheme there, live and
+ * once at boot — so CSS only ever keys off the attribute, never the media
+ * query directly. `:root` above holds the light values as the default; only
+ * the dark set needs an explicit override.
+ */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0d1117;
+  --bg-sunken: #010409;
+  --bg-raised: #151b23;
+  --border: #3d444d;
+  --border-muted: #21262d;
+  --text: #f0f6fc;
+  --text-muted: #9198a1;
+  --accent: #4493f8;
+  --add-bg: #0f2b1a;
+  --add-gutter: #1b4721;
+  --del-bg: #2d1214;
+  --del-gutter: #6a2529;
+  --green: #3fb950;
+  --red: #f85149;
+  --yellow: #d29922;
 }
 
 * {
@@ -166,6 +174,38 @@ body {
   background: transparent;
   border-color: transparent;
   color: var(--text-muted);
+}
+
+.theme-toggle {
+  display: flex;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  flex: none;
+}
+
+.theme-toggle-btn {
+  font: inherit;
+  padding: 4px 9px;
+  border: none;
+  border-right: 1px solid var(--border);
+  background: var(--bg-sunken);
+  color: var(--text-muted);
+  cursor: pointer;
+  line-height: 1.4;
+}
+
+.theme-toggle-btn:last-child {
+  border-right: none;
+}
+
+.theme-toggle-btn:hover {
+  color: var(--text);
+}
+
+.theme-toggle-btn.active {
+  background: var(--accent);
+  color: var(--accent-fg);
 }
 
 .pill {
@@ -727,6 +767,12 @@ tr:hover .comment-button {
   max-width: 640px;
   margin: 15vh auto 0;
   padding: 0 24px;
+}
+.landing-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
 }
 .landing h1 {
   margin: 0 0 4px;

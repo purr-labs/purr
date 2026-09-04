@@ -5,10 +5,14 @@
 import type { ReactNode } from "react";
 
 import { PrSelector } from "./PrSelector.tsx";
+import { ThemeToggle } from "./ThemeToggle.tsx";
 
 export const Landing = (): ReactNode => (
   <main className="landing">
-    <h1>purr</h1>
+    <div className="landing-head">
+      <h1>purr</h1>
+      <ThemeToggle />
+    </div>
     <p>No pull request open.</p>
     <PrSelector variant="inline" />
   </main>

@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { refresh, syncViewed } from "../actions.ts";
 import { useSession } from "../queries.ts";
 import { useUi } from "../store.ts";
+import { ThemeToggle } from "./ThemeToggle.tsx";
 
 export const Header = (): ReactNode => {
   const session = useSession().data;
@@ -46,6 +47,7 @@ export const Header = (): ReactNode => {
             {summary ? `${summary.reviewed} / ${summary.total}` : "0 / 0"}
           </span>
         </div>
+        <ThemeToggle />
         <button
           className="btn"
           title="Open another PR (⌘K)"
