@@ -1,7 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { fireEvent, screen } from "@testing-library/react";
 
-import { fixtureRef, makeSession, renderWithData, resetUi } from "../test/fixtures.tsx";
+import {
+  emptyChurn,
+  fixtureRef,
+  makeFile,
+  makeSession,
+  renderWithData,
+  resetUi,
+} from "../test/fixtures.tsx";
+import type { SessionWithRanges } from "../lib/scope.ts";
 import { sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
@@ -61,5 +69,47 @@ describe("ContentHead folder-view toggle", () => {
     resetUi({ scope: "head", dir: "", path: "src/widget.ts" });
     renderWithData(<ContentHead />);
     expect(screen.getByText("All files")).toBeTruthy();
+  });
+});
+
+const rangeCommit = (oid: string) => ({
+  oid,
+  short: oid,
+  author: "octocat",
+  date: "2026-08-30",
+  subject: `commit ${oid}`,
+  body: "",
+  files: [],
+  reviewedCount: 0,
+  churn: emptyChurn,
+});
+
+describe("ContentHead commit-range scope", () => {
+  const RANGE = "aaaa11..cccc33";
+  const rangeSession = (): SessionWithRanges => ({
+    ...makeSession({
+      commits: [rangeCommit("aaaa11"), rangeCommit("bbbb22"), rangeCommit("cccc33")],
+    }),
+    ranges: {
+      [RANGE]: {
+        from: "aaaa11",
+        to: "cccc33",
+        files: [makeFile("src/widget.ts")],
+        churn: {
+          handwritten: { additions: 5, deletions: 2 },
+          generated: { additions: 3, deletions: 1, totalFiles: 1, files: [] },
+        },
+      },
+    },
+  });
+
+  beforeEach(() => resetUi({ scope: RANGE, path: "src/widget.ts" }));
+
+  it("labels the scope as N commits: short..short with the range's combined churn", () => {
+    renderWithData(<ContentHead />, { session: rangeSession() });
+    expect(screen.getByText("3 commits: aaaa11..cccc33")).toBeTruthy();
+    // The combined churn widget: hand-written + generated totals.
+    expect(screen.getByText("+8")).toBeTruthy();
+    expect(screen.getByText("−3")).toBeTruthy();
   });
 });

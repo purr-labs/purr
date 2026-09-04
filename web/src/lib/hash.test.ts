@@ -110,3 +110,24 @@ describe("samePrRef", () => {
     expect(samePrRef(PR, { ...PR, repo: "other" })).toBe(false);
   });
 });
+
+describe("commit-range scope in the hash", () => {
+  const FROM = "a".repeat(40);
+  const TO = "b".repeat(40);
+
+  it("round-trips a range scope through commit=from..to", () => {
+    const hash = buildHash(PR, "src/a.ts", `${FROM}..${TO}`, "unified");
+    expect(hash).toContain(`commit=${FROM}..${TO}`);
+    expect(parseHash(`#${hash}`).commit).toBe(`${FROM}..${TO}`);
+  });
+
+  it("keeps old single-commit links working unchanged", () => {
+    expect(parseHash(`#pr=faux-org%2Fdemo%2F7&commit=${FROM}`)).toEqual({
+      pr: PR,
+      file: null,
+      commit: FROM,
+      view: null,
+      dir: null,
+    });
+  });
+});

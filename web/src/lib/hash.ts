@@ -1,7 +1,9 @@
 // Hash-based location: `#pr=owner/repo/number&file=…&commit=…&view=…&dir=…`,
 // so a view can be bookmarked or shared. `pr` is the top-level route key —
 // without it the app shows the landing. Defaults ("head" scope, unified view,
-// single-file view) are omitted.
+// single-file view) are omitted. `commit` carries the scope verbatim: a
+// single oid, or a commit range `from..to` (lib/scope.ts) — old single-value
+// links keep working unchanged.
 //
 // `dir` expresses the folder ("document") view: when present, the active
 // panel shows every file under that folder as one scrollable document, and

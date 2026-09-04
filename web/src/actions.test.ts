@@ -4,16 +4,27 @@ import type { PrRefPayload, SessionPayload } from "@purr/api-types";
 
 import {
   addComment,
+  ensureRangeView,
   expandAncestors,
   markAllInScope,
+  moveCommit,
   moveFile,
   refresh,
+  selectCommit,
   selectScope,
   setReviewed,
 } from "./actions.ts";
 import { reviewKey, sessionKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
-import { emptyReview, fixtureRef, makeFile, makeSession, resetUi } from "./test/fixtures.tsx";
+import {
+  emptyChurn,
+  emptyReview,
+  fixtureRef,
+  makeFile,
+  makeSession,
+  resetUi,
+} from "./test/fixtures.tsx";
+import type { SessionWithRanges } from "./lib/scope.ts";
 import { openTab, useUi } from "./store.ts";
 
 describe("moveFile in tree mode", () => {
@@ -444,5 +455,100 @@ describe("mutation failure surfacing", () => {
     expect(useUi.getState().toast).toMatch(/Comment failed: .*path is invalid/);
     // The composer (and the user's text with it) survives the failure.
     expect(useUi.getState().composer).toEqual({ side: "RIGHT", line: 3 });
+  });
+});
+
+const loadedRange = () => ({
+  from: "aaaa11",
+  to: "cccc33",
+  files: [makeFile("src/a.ts", { reviewed: true }), makeFile("src/b.ts"), makeFile("src/c.ts")],
+  churn: emptyChurn,
+});
+
+const rangeCommit = (oid: string, path: string) => ({
+  oid,
+  short: oid,
+  author: "octocat",
+  date: "2026-08-30",
+  subject: `commit ${oid}`,
+  body: "",
+  files: [makeFile(path)],
+  reviewedCount: 0,
+  churn: emptyChurn,
+});
+
+describe("commit-range scope", () => {
+  const RANGE = "aaaa11..cccc33";
+  const rangeSession = (): SessionPayload =>
+    makeSession({
+      commits: [
+        rangeCommit("aaaa11", "src/a.ts"),
+        rangeCommit("bbbb22", "src/b.ts"),
+        rangeCommit("cccc33", "src/c.ts"),
+      ],
+      headFiles: [makeFile("src/a.ts"), makeFile("src/b.ts"), makeFile("src/c.ts")],
+    });
+  beforeEach(() => {
+    resetUi({ scope: "aaaa11", path: "src/a.ts" });
+    queryClient.setQueryData(sessionKey(fixtureRef), rangeSession());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("shift-selecting a later commit spans the contiguous range", () => {
+    selectCommit("cccc33", true);
+    expect(useUi.getState().scope).toBe(RANGE);
+    // The view hasn't loaded yet — the current file stays until it does.
+    expect(useUi.getState().path).toBe("src/a.ts");
+  });
+
+  it("shift-selecting an earlier commit normalizes to PR order", () => {
+    useUi.setState({ scope: "cccc33" });
+    selectCommit("aaaa11", true);
+    expect(useUi.getState().scope).toBe(RANGE);
+  });
+
+  it("a plain click returns to a single-commit scope", () => {
+    useUi.setState({ scope: RANGE });
+    selectCommit("bbbb22");
+    expect(useUi.getState().scope).toBe("bbbb22");
+    expect(useUi.getState().path).toBe("src/b.ts");
+  });
+
+  it("selecting an already-loaded range picks its first unreviewed file", () => {
+    queryClient.setQueryData(sessionKey(fixtureRef), {
+      ...rangeSession(),
+      ranges: { [RANGE]: loadedRange() },
+    });
+    selectScope(RANGE);
+    expect(useUi.getState().path).toBe("src/b.ts");
+  });
+
+  it("[ collapses a range to its first commit, ] to its last", () => {
+    useUi.setState({ scope: RANGE });
+    moveCommit(-1);
+    expect(useUi.getState().scope).toBe("aaaa11");
+    useUi.setState({ scope: RANGE });
+    moveCommit(1);
+    expect(useUi.getState().scope).toBe("cccc33");
+  });
+
+  it("ensureRangeView fetches the view, merges it, and picks a file", async () => {
+    useUi.setState({ scope: RANGE, path: null });
+    stubFetch({ "/range?from=aaaa11&to=cccc33": loadedRange() });
+    ensureRangeView(fixtureRef, RANGE);
+    await vi.waitFor(() => expect(useUi.getState().path).toBe("src/b.ts"));
+    const session = queryClient.getQueryData<SessionWithRanges>(sessionKey(fixtureRef));
+    expect(session?.ranges?.[RANGE]).toBeDefined();
+  });
+
+  it("a failed range fetch drops back to All changes with a toast", async () => {
+    useUi.setState({ scope: RANGE });
+    stubFetch({});
+    ensureRangeView(fixtureRef, RANGE);
+    await vi.waitFor(() => expect(useUi.getState().scope).toBe("head"));
+    expect(useUi.getState().toast).toMatch(/Could not load commit range/);
   });
 });

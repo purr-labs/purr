@@ -44,7 +44,7 @@ export const prTabKey = ({ owner, repo, number }: PrRefPayload): string =>
  * activated again.
  */
 export interface PrSnapshot {
-  scope: string; // 'overview', 'head', or a commit oid
+  scope: string; // 'overview', 'head', a commit oid, or a range 'from..to' (lib/scope.ts)
   /** The ACTIVE panel's file — kept in lockstep with `panels` by the actions below. */
   path: string | null;
   /** The ACTIVE panel's folder-view root ("" = whole scope; null = single-file

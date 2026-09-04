@@ -9,6 +9,7 @@ import type {
   LabelsPayload,
   OpenPrResult,
   PrRefPayload,
+  RangeViewPayload,
   ReactionContent,
   ReviewPayload,
   ReviewedBulkResult,
@@ -25,6 +26,12 @@ import { nextContext } from "./lib/diff.ts";
 import { directoryOf, filesInScope, visibleFiles } from "./lib/files.ts";
 import { filesUnderDir, underDir } from "./lib/folderView.ts";
 import { toggleReactionInPayload, viewerHasReaction } from "./lib/reactions.ts";
+import {
+  extendScopeTo,
+  parseRangeScope,
+  rangeViewOf,
+  type SessionWithRanges,
+} from "./lib/scope.ts";
 import { ancestorDirKeys, buildTree, visibleFilesInTree } from "./lib/tree.ts";
 import { fetchReview, labelsKey, prPath, reviewKey, sessionKey, statusKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
@@ -72,15 +79,15 @@ const prUrl = (ref: PrRefPayload, tail: string): string => `${prPath(ref)}${tail
 const message = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
-const getSessionFor = (ref: PrRefPayload): SessionPayload | undefined =>
+const getSessionFor = (ref: PrRefPayload): SessionWithRanges | undefined =>
   queryClient.getQueryData(sessionKey(ref));
 
-const getSession = (): SessionPayload | undefined => {
+const getSession = (): SessionWithRanges | undefined => {
   const pr = useUi.getState().pr;
   return pr ? getSessionFor(pr) : undefined;
 };
 
-const setSessionFor = (ref: PrRefPayload, session: SessionPayload): void => {
+const setSessionFor = (ref: PrRefPayload, session: SessionWithRanges): void => {
   queryClient.setQueryData(sessionKey(ref), session);
 };
 
@@ -138,9 +145,16 @@ export const expandAncestors = (path: string): void => {
 const fileEntry = (path: string | null): FileView | null =>
   scopeFiles().find((file) => file.path === path) ?? null;
 
+/**
+ * The commit blobs (and so reviewed-state writes) resolve at for the current
+ * scope: none at head, the commit itself in a single-commit scope, and the
+ * range's END commit in a range scope — the same commit the range's own
+ * file blobs come from (see `rangeView` in src/review.ts).
+ */
 const currentCommit = (): string | undefined => {
   const { scope } = useUi.getState();
-  return scope === "head" ? undefined : scope;
+  if (scope === "head") return undefined;
+  return parseRangeScope(scope)?.to ?? scope;
 };
 
 /* ------------------------------------------------------------- selection */
@@ -182,26 +196,96 @@ export const openInSplit = (path: string): void => {
   expandAncestors(path);
 };
 
+/**
+ * Picks the file (and folder-view continuation) for the just-selected scope.
+ * `keepCurrent` keeps an already-valid active file in place — used when a
+ * range view arrives for a scope the user is ALREADY in (a refetch after a
+ * session refresh must not yank the selection).
+ */
+const applyScopeSelection = (keepCurrent = false): void => {
+  const files = currentVisible();
+  // An open folder view follows the scope switch when the new scope still has
+  // files under its root; a scope with none drops back to single-file view.
+  const { dir, path: current } = useUi.getState();
+  const inDir = dir === null ? [] : filesUnderDir(files, dir);
+  if (dir !== null && inDir.length > 0) {
+    const kept = keepCurrent && inDir.some((file) => file.path === current) ? current : null;
+    const path = kept ?? inDir.find((file) => !file.reviewed)?.path ?? inDir[0]?.path ?? null;
+    setActivePanelLocation(path, dir);
+    if (path) expandAncestors(path);
+    return;
+  }
+  const kept = keepCurrent && files.some((file) => file.path === current) ? current : null;
+  const path = kept ?? files.find((file) => !file.reviewed)?.path ?? files[0]?.path ?? null;
+  setActivePanelPath(path);
+  if (path) expandAncestors(path);
+};
+
 export const selectScope = (scope: string): void => {
   useUi.setState({ scope, composer: null, lineSelection: null });
   if (scope === "overview") {
     setActivePanelPath(null);
     return;
   }
-  const files = currentVisible();
-  // An open folder view follows the scope switch when the new scope still has
-  // files under its root; a scope with none drops back to single-file view.
-  const { dir } = useUi.getState();
-  const inDir = dir === null ? [] : filesUnderDir(files, dir);
-  if (dir !== null && inDir.length > 0) {
-    const path = inDir.find((file) => !file.reviewed)?.path ?? inDir[0]?.path ?? null;
-    setActivePanelLocation(path, dir);
-    if (path) expandAncestors(path);
+  // A range scope whose view hasn't loaded yet keeps the current selection —
+  // `adoptRangeView` re-picks once the files are known (fetched by the
+  // `ensureRangeView` effect in App.tsx, which watches the scope).
+  if (parseRangeScope(scope) && !rangeViewOf(getSession(), scope)) return;
+  applyScopeSelection();
+};
+
+/**
+ * A commit-rail click: plain selects the single commit; shift-click (like
+ * GitHub's commits tab) extends the current scope to a contiguous range
+ * between the active commit and the clicked one, either order.
+ */
+export const selectCommit = (oid: string, extend = false): void => {
+  if (!extend) {
+    selectScope(oid);
     return;
   }
-  const path = files.find((file) => !file.reviewed)?.path ?? files[0]?.path ?? null;
-  setActivePanelPath(path);
-  if (path) expandAncestors(path);
+  const session = getSession();
+  selectScope(session ? extendScopeTo(session.commits, useUi.getState().scope, oid) : oid);
+};
+
+/** In-flight range fetches, so re-renders can't double-fetch one range. */
+const rangeFetches = new Set<string>();
+
+/** Merges a fetched range view into the cached session and, when that range
+ * is the active tab's current scope, picks its file (keeping a still-valid
+ * current selection). */
+const adoptRangeView = (ref: PrRefPayload, scope: string, payload: RangeViewPayload): void => {
+  const cached = getSessionFor(ref);
+  if (!cached) return;
+  setSessionFor(ref, { ...cached, ranges: { ...cached.ranges, [scope]: payload } });
+  if (isActive(ref) && useUi.getState().scope === scope && useUi.getState().booted) {
+    applyScopeSelection(true);
+  }
+};
+
+/**
+ * Ensures the range view for `scope` is loaded into `ref`'s cached session —
+ * a no-op for non-range scopes and already-loaded ranges. Failure (unknown
+ * commits after a refresh, a hand-edited deep link) drops the active tab
+ * back to "All changes" rather than leaving a scope with no files.
+ */
+export const ensureRangeView = (ref: PrRefPayload, scope: string): void => {
+  const range = parseRangeScope(scope);
+  if (!range) return;
+  const session = getSessionFor(ref);
+  if (!session || rangeViewOf(session, scope)) return;
+  const key = `${prTabKey(ref)}|${scope}`;
+  if (rangeFetches.has(key)) return;
+  rangeFetches.add(key);
+  api<RangeViewPayload>(prUrl(ref, `/range?from=${range.from}&to=${range.to}`))
+    .then((payload) => adoptRangeView(ref, scope, payload))
+    .catch((error: unknown) => {
+      if (isActive(ref) && useUi.getState().scope === scope) {
+        toast(`Could not load commit range: ${message(error)}`);
+        selectScope("head");
+      }
+    })
+    .finally(() => rangeFetches.delete(key));
 };
 
 /**
@@ -221,8 +305,16 @@ export const moveFile = (delta: number): void => {
 export const moveCommit = (delta: number): void => {
   const session = getSession();
   if (!session) return;
+  const scope = useUi.getState().scope;
+  // From a range, [ / ] collapse to the range's edge commit — simple and
+  // predictable, and a second press walks on from there as usual.
+  const range = parseRangeScope(scope);
+  if (range) {
+    selectScope(delta < 0 ? range.from : range.to);
+    return;
+  }
   const scopes = ["overview", "head", ...session.commits.map((commit) => commit.oid)];
-  const index = scopes.indexOf(useUi.getState().scope);
+  const index = scopes.indexOf(scope);
   const next = scopes[Math.min(Math.max(index + delta, 0), scopes.length - 1)];
   if (next) selectScope(next);
 };
@@ -348,6 +440,7 @@ export const setReviewed = async (
       commit.files.forEach(applyTo);
       commit.reviewedCount = commit.files.filter((entry) => entry.reviewed).length;
     }
+    for (const range of Object.values(session.ranges ?? {})) range.files.forEach(applyTo);
     setSessionFor(pr, session);
   }
   // Auto-advance moves the ACTIVE tab's selection — skip it if the user has

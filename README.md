@@ -116,7 +116,15 @@ and the diff on the right.
   selector that searches every repo `gh` can see by number, title, branch, or
   repo.
 - The file list toggles between a flat list and a collapsible tree; a
-  three-way light/dark/system theme control lives in the header.
+  three-way light/dark/system theme control lives in the header. The file
+  filter matches path shards, not just names: `s c a`, `s/c/a`, and
+  `s/comm/ac` all find `src/common/Actions.tsx` (shards match segments in
+  order; a single shard is a loose subsequence over the whole path).
+- Commit rows show the subject; commits with a body get a GitHub-style `…`
+  button that expands the full message inline (and the subject's tooltip
+  carries it too). Each file, folder, and commit also carries its own
+  lines-changed widget with the same rich hand-written/generated hover as the
+  header.
 - Label any line with a name and note (`l`); the Labels panel jumps back to it
   from any commit, file, or tab. Labels are blob-keyed like reviewed state, so
   they survive rebases until the file itself changes.
@@ -131,6 +139,14 @@ and the diff on the right.
   other activity, told apart in the tooltip); hovering the +/− churn numbers
   breaks them down into hand-written vs generated changes (lockfiles,
   `linguist-generated`, minified bundles), itemized per generated file.
+- Shift-click a second commit in the rail to view a contiguous range of
+  commits as one combined diff, like GitHub's commits tab: the rail highlights
+  the whole span, the file list shows everything those commits introduced
+  (blobs — and so reviewed state and labels — resolve at the range's end
+  commit, mirroring single-commit scopes), the scope chip labels it
+  `N commits: a1b2c3d..e4f5a6b` with the range's own churn breakdown, and the
+  hash carries `commit=from..to` so range views deep-link. `[`/`]` collapse a
+  range to its first/last commit; a plain click returns to one commit.
 
 Keys: `j`/`k` files (or folder-view sections), `[`/`]` commits, `r` reviewed,
 `a` mark all in scope, `v` split/unified, `f` single file/folder view, `w`

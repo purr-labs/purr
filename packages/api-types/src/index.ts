@@ -148,6 +148,22 @@ export interface ChurnPayload {
   generated: { additions: number; deletions: number; totalFiles: number; files: ChurnFileEntry[] };
 }
 
+/**
+ * The GET /api/pr/.../range response: the combined view of a contiguous
+ * commit span (GitHub's "Files changed for a range of commits"). `from`/`to`
+ * are inclusive endpoints in PR commit order (normalized server-side); the
+ * files are `from^..to`'s name-status, each carrying its blob at `to` — the
+ * same blob a single-commit scope would resolve at its own commit, so
+ * reviewed state and labels key exactly like every other scope — and `churn`
+ * is the span's own hand-written/generated split, same shape as the head's.
+ */
+export interface RangeViewPayload {
+  from: string;
+  to: string;
+  files: FileView[];
+  churn: ChurnPayload;
+}
+
 /** The GET /api/session (and POST /api/refresh) response. */
 export interface SessionPayload {
   repo: string;

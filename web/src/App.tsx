@@ -2,6 +2,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 
 import {
   cycleContext,
+  ensureRangeView,
   expandAncestors,
   markAllInScope,
   moveCommit,
@@ -28,6 +29,7 @@ import { Toast } from "./components/Toast.tsx";
 import { buildHash, parseHash, samePrRef } from "./lib/hash.ts";
 import { filesInScope, visibleFiles } from "./lib/files.ts";
 import { filesUnderDir, underDir } from "./lib/folderView.ts";
+import { parseRangeScope, rangeViewOf } from "./lib/scope.ts";
 import { useBoot as useBootQuery, useReview, useSession } from "./queries.ts";
 import {
   closeTab,
@@ -118,6 +120,23 @@ const usePrRoute = (): boolean => {
 };
 
 /**
+ * Keeps the active scope's range view loaded: a shift-click selection, a
+ * `commit=a..b` deep link, a stash-restored tab, and a session refetch (which
+ * drops the client-merged `ranges`) all funnel through here — whenever the
+ * current scope is a range the cached session doesn't have, fetch it.
+ * `ensureRangeView` itself dedupes in-flight fetches and falls back to the
+ * head scope when the range no longer names PR commits.
+ */
+const useRangeScope = (): void => {
+  const pr = useUi((state) => state.pr);
+  const scope = useUi((state) => state.scope);
+  const session = useSession().data;
+  useEffect(() => {
+    if (pr && session) ensureRangeView(pr, scope);
+  }, [pr, scope, session]);
+};
+
+/**
  * Picks the file to open once the session has loaded, honoring the URL hash,
  * then a restored panel layout's file (a reopened PR keeps its place), then
  * the first unreviewed file.
@@ -132,6 +151,10 @@ const useFileBoot = (): void => {
   useEffect(() => {
     if (booted || !session || !reviewSettled) return;
     const { scope, filter, hideReviewed, path: restored, dir: restoredDir } = useUi.getState();
+    // A range-scope deep link boots once its view has loaded (`useRangeScope`
+    // fetches it; the merge re-fires this effect), so the hash's `file=` and
+    // `dir=` resolve against the range's real file list instead of an empty one.
+    if (parseRangeScope(scope) && rangeViewOf(session, scope) === undefined) return;
     const { file: requested, dir: requestedDir } = parseHash(location.hash);
     const files = visibleFiles(filesInScope(session, scope), filter, hideReviewed);
     const valid = (candidate: string | null): string | null =>
@@ -283,6 +306,7 @@ export const App = (): ReactNode => {
   const settled = usePrRoute();
   useHashRoute();
   useSessionErrorEscape();
+  useRangeScope();
   useFileBoot();
   useHashSync(settled);
   useKeyboard();

@@ -1,7 +1,16 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { fireEvent, screen } from "@testing-library/react";
 
-import { emptyChurn, makeSession, renderWithData, resetUi } from "../test/fixtures.tsx";
+import {
+  emptyChurn,
+  fixtureRef,
+  makeFile,
+  makeSession,
+  renderWithData,
+  resetUi,
+} from "../test/fixtures.tsx";
+import { sessionKey } from "../queries.ts";
+import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { CommitRail } from "./CommitRail.tsx";
 
@@ -198,5 +207,61 @@ describe("CommitRail", () => {
     const tooltip = screen.getByRole("tooltip");
     expect(tooltip.textContent).toContain("Hand-written");
     expect(tooltip.textContent).toContain("pnpm-lock.yaml");
+  });
+});
+
+const rangeCommit = (oid: string) => ({
+  oid,
+  short: oid,
+  author: "octocat",
+  date: "2026-08-30",
+  subject: `commit ${oid}`,
+  body: "",
+  files: [makeFile(`src/${oid}.ts`)],
+  reviewedCount: 0,
+  churn: emptyChurn,
+});
+
+/** The three commit rows (the rail's first two rows are Conversation and All changes). */
+const commitRows = (container: HTMLElement): HTMLElement[] =>
+  [...container.querySelectorAll<HTMLElement>(".commit")].slice(2);
+
+describe("CommitRail commit-range selection", () => {
+  const session = () =>
+    makeSession({
+      commits: [rangeCommit("aaaa11"), rangeCommit("bbbb22"), rangeCommit("cccc33")],
+    });
+
+  beforeEach(() => {
+    resetUi({ scope: "aaaa11" });
+    // Click handlers resolve the session off the actions module's own
+    // query-client singleton, not the render provider's.
+    queryClient.setQueryData(sessionKey(fixtureRef), session());
+  });
+
+  afterEach(() => queryClient.clear());
+
+  it("shift-click selects the contiguous range and highlights every row in it", () => {
+    const { container } = renderWithData(<CommitRail />, { session: session() });
+    const rows = commitRows(container);
+    fireEvent.click(rows[2]!, { shiftKey: true });
+    expect(useUi.getState().scope).toBe("aaaa11..cccc33");
+    expect(rows.map((row) => row.className.includes("active"))).toEqual([true, true, true]);
+  });
+
+  it("normalizes a shift-click on an EARLIER commit — order-independent", () => {
+    resetUi({ scope: "cccc33" });
+    const { container } = renderWithData(<CommitRail />, { session: session() });
+    fireEvent.click(commitRows(container)[0]!, { shiftKey: true });
+    expect(useUi.getState().scope).toBe("aaaa11..cccc33");
+  });
+
+  it("a plain click collapses back to a single-commit scope", () => {
+    resetUi({ scope: "aaaa11..cccc33" });
+    const { container } = renderWithData(<CommitRail />, { session: session() });
+    const rows = commitRows(container);
+    fireEvent.click(rows[1]!);
+    expect(useUi.getState().scope).toBe("bbbb22");
+    expect(rows.map((row) => row.className.includes("active"))).toEqual([false, true, false]);
   });
 });

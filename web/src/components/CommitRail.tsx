@@ -1,6 +1,7 @@
 import { useState, type MouseEvent, type ReactNode } from "react";
 
-import { selectScope } from "../actions.ts";
+import { selectCommit, selectScope } from "../actions.ts";
+import { rangeIndexSpan } from "../lib/scope.ts";
 import { useReview, useSession } from "../queries.ts";
 import { useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
@@ -24,6 +25,8 @@ export const CommitRail = (): ReactNode => {
   if (!session) return <nav className="commit-rail" />;
   const { commits, summary } = session;
   const allDone = summary.reviewed === summary.total && summary.total > 0;
+  // A range scope highlights every commit it spans, GitHub-style.
+  const span = rangeIndexSpan(commits, scope);
   return (
     <nav className="commit-rail">
       <div
@@ -53,11 +56,17 @@ export const CommitRail = (): ReactNode => {
         const hasBody = commit.body.length > 0;
         const isExpanded = expanded.has(commit.oid);
         const fullMessage = hasBody ? `${commit.subject}\n\n${commit.body}` : commit.subject;
+        const inRange = span !== null && index >= span.from && index <= span.to;
         return (
           <div
             key={commit.oid}
-            className={`commit ${scope === commit.oid ? "active" : ""}`}
-            onClick={() => selectScope(commit.oid)}
+            className={`commit ${scope === commit.oid || inRange ? "active" : ""}`}
+            // Shift-click extends the selection; suppress the browser's own
+            // shift-click text selection so the range gesture stays clean.
+            onMouseDown={(event) => {
+              if (event.shiftKey) event.preventDefault();
+            }}
+            onClick={(event) => selectCommit(commit.oid, event.shiftKey)}
           >
             <span className="commit-subject-row">
               <span className="commit-subject" title={fullMessage}>

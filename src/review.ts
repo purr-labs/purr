@@ -7,6 +7,7 @@ import { isGeneratedFile } from "./generated.ts";
 import type { PullRequest } from "./github.ts";
 import * as store from "./state.ts";
 import type { ReviewState } from "./state.ts";
+import type { CommitRange } from "./range.ts";
 import type {
   ChurnFileEntry,
   ChurnPayload,
@@ -15,6 +16,7 @@ import type {
   FileReviewResult,
   FileView,
   LabelPayload,
+  RangeViewPayload,
   ReviewSummary,
   SyncViewedResult,
 } from "@purr/api-types";
@@ -33,6 +35,8 @@ export interface Session {
 /** Options for producing a diff scoped to the session. */
 export interface DiffForOptions {
   commit?: string;
+  /** A validated commit range (see `src/range.ts`): diffs `from^..to`. Wins over `commit`. */
+  range?: CommitRange;
   path?: string;
   context?: number;
   /** Hides whitespace-only changes (`git diff -w`); cached separately from the default. */
@@ -214,19 +218,27 @@ export const commitViews = ({ pr, state, dir }: Session): CommitView[] =>
     };
   });
 
-/** The cumulative diff's files, reviewed against the blob each has at head,
- * each carrying its own churn and generated status (same source as
- * `churnBreakdown`, computed once and shared). */
-export const headView = ({ base, head, state, dir }: Session): FileView[] => {
-  const changed = git.filesInRange(base, head, dir);
+/**
+ * The shared base..rev view builder: `rev`'s name-status file list against
+ * `base`, each file carrying its blob at `rev` (so reviewed state and labels
+ * key exactly as the scope displays it) and its own churn, plus the span's
+ * overall hand-written/generated split. `headView` (base..head) and
+ * `rangeView` (from^..to) are both this with different endpoints.
+ */
+const viewBetween = (
+  { state, dir }: Session,
+  base: string,
+  rev: string,
+): { files: FileView[]; churn: ChurnPayload } => {
+  const changed = git.filesInRange(base, rev, dir);
   const blobs = git.blobsAt(
-    head,
+    rev,
     changed.map((file) => file.path),
     dir,
   );
-  const numstats = git.numstatInRange(base, head, dir);
-  const churnInfo = churnInfoByPath(numstats, head, dir);
-  return changed.map((file) => {
+  const numstats = git.numstatInRange(base, rev, dir);
+  const churnInfo = churnInfoByPath(numstats, rev, dir);
+  const files = changed.map((file) => {
     const blob = blobs[file.path] ?? store.ABSENT_BLOB;
     const info = churnInfo[file.path] ?? ZERO_CHURN;
     return {
@@ -238,7 +250,28 @@ export const headView = ({ base, head, state, dir }: Session): FileView[] => {
       generated: info.generated,
     };
   });
+  return { files, churn: buildChurnPayload(numstats, churnInfo) };
 };
+
+/** The cumulative diff's files, reviewed against the blob each has at head,
+ * each carrying its own churn and generated status (same source as
+ * `churnBreakdown`, computed once and shared). */
+export const headView = (session: Session): FileView[] =>
+  viewBetween(session, session.base, session.head).files;
+
+/**
+ * The combined view of a contiguous commit span, GitHub's "Files changed for
+ * a range of commits": everything the range's commits introduced
+ * (`from^..to`), with blobs — and so reviewed-state display — resolved at
+ * `to`, mirroring how a single-commit scope resolves at its own commit.
+ * `range` must already be validated against the PR's commit list (see
+ * `resolveRange` in `src/range.ts`).
+ */
+export const rangeView = (session: Session, { from, to }: CommitRange): RangeViewPayload => ({
+  from,
+  to,
+  ...viewBetween(session, `${from}^`, to),
+});
 
 /**
  * Resolves every label of `session` against where it currently lives: the
@@ -304,13 +337,14 @@ export const summary = (session: Session): ReviewSummary => {
  */
 export const diffFor = (
   session: Session,
-  { commit, path, context, ignoreWhitespace }: DiffForOptions,
+  { commit, range, path, context, ignoreWhitespace }: DiffForOptions,
 ): DiffResponse => {
   const files = git.parseDiff(
     git.rawDiff({
       base: session.base,
       head: session.head,
       commit,
+      range,
       path,
       context,
       dir: session.dir,
@@ -326,6 +360,7 @@ export const diffFor = (
         base: session.base,
         head: session.head,
         commit,
+        range,
         path,
         context,
         dir: session.dir,

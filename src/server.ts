@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 
 import * as review from "./review.ts";
 import type { Session } from "./review.ts";
+import { parseRangeScope, resolveRange, type CommitRange } from "./range.ts";
 import * as github from "./github.ts";
 import { createMentionableProvider } from "./mentions.ts";
 import * as store from "./state.ts";
@@ -157,6 +158,40 @@ const requireContext = (raw: string | null): number => {
 
 /** The `ws` query param on GET /api/diff: `ws=hide` requests the `-w` variant. */
 const isWhitespaceHidden = (raw: string | null): boolean => raw === "hide";
+
+/**
+ * Validates a commit range against the PR's own commit list: both oids must
+ * be PR commits (they always are when the client built the range from the
+ * rail, but the params also arrive via hand-edited deep links), and a
+ * reversed pair is normalized rather than rejected. Exported for direct
+ * unit-testing of the range routes' validation.
+ */
+export const requireRange = (
+  commits: readonly { oid: string }[],
+  from: unknown,
+  to: unknown,
+): CommitRange => {
+  const range = resolveRange(commits, requireString(from, "from"), requireString(to, "to"));
+  if (!range) throw new BadRequest("from and to must name commits of this pull request");
+  return range;
+};
+
+/**
+ * The `commit` query param on GET /api/diff: absent (head scope), a single
+ * commit oid (parent..commit — passed through as before), or a range
+ * `from..to` — which must name two commits of the PR, normalized to PR
+ * order. Exported for direct unit-testing.
+ */
+export const parseCommitParam = (
+  commits: readonly { oid: string }[],
+  raw: string | null,
+): { commit?: string; range?: CommitRange } => {
+  if (!raw) return {};
+  if (!raw.includes("..")) return { commit: raw };
+  const parsed = parseRangeScope(raw);
+  if (!parsed) throw new BadRequest("commit range must be two full 40-hex oids as from..to");
+  return { range: requireRange(commits, parsed.from, parsed.to) };
+};
 
 interface ReviewedBody {
   path: string;
@@ -687,11 +722,17 @@ export const startServer = async ({
 
     "GET diff": ({ session }, ref, url) =>
       review.diffFor(session, {
-        commit: url.searchParams.get("commit") || undefined,
+        ...parseCommitParam(session.pr.commits, url.searchParams.get("commit")),
         path: url.searchParams.get("path") || undefined,
         context: requireContext(url.searchParams.get("context")),
         ignoreWhitespace: isWhitespaceHidden(url.searchParams.get("ws")),
       }),
+
+    "GET range": ({ session }, ref, url) =>
+      review.rangeView(
+        session,
+        requireRange(session.pr.commits, url.searchParams.get("from"), url.searchParams.get("to")),
+      ),
 
     "POST reviewed": (entry, ref, url, body): ReviewedResult => {
       const result = review.setFileReviewed(entry.session, asReviewedBody(body));

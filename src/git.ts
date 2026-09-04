@@ -44,6 +44,8 @@ export interface RawDiffOptions {
   base: string;
   head: string;
   commit?: string;
+  /** A contiguous commit range (inclusive): diffs `from^..to`. Wins over `commit`. */
+  range?: { from: string; to: string };
   path?: string;
   context?: number;
   dir?: string;
@@ -266,21 +268,27 @@ export const checkAttrGenerated = (
 
 /**
  * Raw unified diff text. `commit` diffs a single commit against its parent;
- * omit it for the cumulative range.
+ * `range` diffs a contiguous commit span (`from^..to`); omit both for the
+ * cumulative range.
  */
 export const rawDiff = ({
   base,
   head,
   commit,
+  range,
   path,
   context = 3,
   dir,
   ignoreWhitespace,
 }: RawDiffOptions): string => {
-  const range = commit ? [`${commit}^`, commit] : [base, head];
+  const span = range
+    ? [`${range.from}^`, range.to]
+    : commit
+      ? [`${commit}^`, commit]
+      : [base, head];
   const args = ["diff", `--unified=${context}`, "-M", "--no-color"];
   if (ignoreWhitespace) args.push("-w");
-  args.push(...range);
+  args.push(...span);
   if (path) args.push("--", path);
   return gitOrNull(...inDir(dir, args)) ?? "";
 };

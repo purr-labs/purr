@@ -4,7 +4,8 @@ import { useUi } from "../store.ts";
 
 const KEYS: Array<[string, string]> = [
   ["j / k", "next / previous file"],
-  ["] / [", "next / previous commit"],
+  ["] / [", "next / previous commit (from a range: jump to its last / first commit)"],
+  ["⇧click a commit", "select a range of commits, viewed as one combined diff"],
   ["r", "toggle reviewed"],
   ["a", "mark every file in this commit reviewed"],
   ["v", "unified / split"],
