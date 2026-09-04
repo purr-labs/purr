@@ -157,6 +157,8 @@ const prJson = (midOid: string, headOid: string): string =>
     files: [{ path: "src/app.ts", additions: 4, deletions: 0 }],
     reviewDecision: null,
     statusCheckRollup: [],
+    reviewRequests: [],
+    latestReviews: [],
     updatedAt: "2026-09-01T00:01:00Z",
   });
 

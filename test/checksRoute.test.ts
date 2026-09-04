@@ -1,0 +1,258 @@
+// End-to-end coverage for the checks-status layer's two new routes, run
+// against the REAL server (startServer) with a recording fake `gh` — same
+// shape as offlineRefresh.test.ts's scratch-repo smoke test: `GET .../session`
+// carries the checks rollup and reviewer strip computed off the PR's own
+// `gh pr view` fields, `GET .../checks` serves the poller's (here,
+// just-seeded) view of the same data, and `POST .../review/reviewers/request`
+// drives the real `requestReview` mutation shape and refreshes both.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Server } from "node:http";
+
+import { installFakeGh } from "./helpers/fakeGh.ts";
+import { startServer } from "../src/server.ts";
+import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
+import type { PrChecksPayload, SessionPayload } from "@purr/api-types";
+
+const git = (dir: string, ...args: string[]): string =>
+  execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
+
+/** Same scratch-origin shape as offlineRefresh.test.ts's `makeScratchRepos`. */
+const makeScratchRepos = (root: string): { cloneDir: string; headOid: string } => {
+  const originDir = join(root, "github.com", "octo", "smoke.git");
+  mkdirSync(originDir, { recursive: true });
+  execFileSync("git", ["init", "-q", "--bare", originDir]);
+  const cloneDir = join(root, "clone");
+  execFileSync("git", ["clone", "-q", originDir, cloneDir], {
+    stdio: ["ignore", "ignore", "ignore"],
+  });
+  git(cloneDir, "config", "user.email", "s@s");
+  git(cloneDir, "config", "user.name", "smoke");
+  writeFileSync(join(cloneDir, "file.txt"), "base\n");
+  git(cloneDir, "add", ".");
+  git(cloneDir, "commit", "-qm", "base");
+  const baseOid = git(cloneDir, "rev-parse", "HEAD");
+  writeFileSync(join(cloneDir, "file.txt"), "changed\n");
+  git(cloneDir, "commit", "-aqm", "pr change");
+  const headOid = git(cloneDir, "rev-parse", "HEAD");
+  git(cloneDir, "push", "-q", "origin", `${baseOid}:refs/heads/main`);
+  git(cloneDir, "push", "-q", "origin", `${headOid}:refs/pull/1/head`);
+  git(cloneDir, "checkout", "-qB", "main", baseOid);
+  return { cloneDir, headOid };
+};
+
+/** `gh pr view --json <PR_FIELDS>` for the scratch PR — one failing check, one
+ * stale approval (submitted at a commit that is no longer head). */
+const prJson = (headOid: string): string =>
+  JSON.stringify({
+    id: "PR_smoke1",
+    number: 1,
+    title: "Smoke PR",
+    body: "",
+    url: "https://github.com/octo/smoke/pull/1",
+    author: { login: "smoke" },
+    baseRefName: "main",
+    headRefName: "feature",
+    headRefOid: headOid,
+    isDraft: false,
+    state: "OPEN",
+    additions: 1,
+    deletions: 1,
+    changedFiles: 1,
+    commits: [
+      {
+        oid: headOid,
+        messageHeadline: "pr change",
+        messageBody: "",
+        authoredDate: "2026-09-01T00:00:00Z",
+        committedDate: "2026-09-01T00:00:00Z",
+        authors: [{ login: "smoke" }],
+      },
+    ],
+    files: [{ path: "file.txt", additions: 1, deletions: 1 }],
+    reviewDecision: "CHANGES_REQUESTED",
+    statusCheckRollup: [
+      {
+        __typename: "CheckRun",
+        name: "lint",
+        status: "COMPLETED",
+        conclusion: "FAILURE",
+        detailsUrl: "https://github.com/octo/smoke/actions/runs/1",
+        startedAt: "2026-09-01T00:00:00Z",
+        completedAt: "2026-09-01T00:00:30Z",
+      },
+    ],
+    reviewRequests: [],
+    latestReviews: [
+      {
+        id: "PRR_1",
+        author: { login: "reviewer1" },
+        state: "CHANGES_REQUESTED",
+        submittedAt: "2026-08-31T00:00:00Z",
+        commit: { oid: "not-the-head" },
+      },
+    ],
+    updatedAt: "2026-09-01T00:00:00Z",
+  });
+
+// oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses, mirroring the client's `api<T>`
+const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
+
+void test("GET session/checks carry the rollup and stale reviewer; re-requesting refreshes both", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "purr-checks-route-"));
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = stateDir;
+  resetConnectivity();
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previousStateDir;
+    resetConnectivity();
+  });
+
+  const { cloneDir, headOid } = makeScratchRepos(root);
+  writeFileSync(
+    join(stateDir, "octo__smoke__1.json"),
+    JSON.stringify({ approved: {}, collapsed: [], labels: [], repoPath: cloneDir }),
+  );
+
+  const gh = installFakeGh(t);
+  // The fake answers its FIFO queue by GLOBAL call index, and every session
+  // build now also asks GraphQL for the viewer's last review (two calls: the
+  // viewer's login, then the review itself) — best-effort, so answering
+  // both with "{}" is fine. `queueNext` pads up to whatever's already been
+  // claimed before appending the payload THIS step actually cares about
+  // (same convention as offlineRefresh.test.ts).
+  let queued = 0;
+  const queueNext = (payload: string): void => {
+    const padding = Array.from({ length: Math.max(0, gh.calls().length - queued) }, () => "{}");
+    gh.respond(...padding, payload);
+    queued += padding.length + 1;
+  };
+  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`;
+  const pr = `${base}/api/pr/octo/smoke/1`;
+
+  // 1. Open the session: one gh call (pr view) seeds checks/reviewers, plus
+  //    the best-effort last-review lookup's two calls.
+  queueNext(prJson(headOid));
+  const session = await fetch(`${pr}/session`);
+  assert.equal(session.status, 200);
+  const sessionBody = await json<SessionPayload>(session);
+  assert.deepEqual(sessionBody.pr.checks, {
+    overall: "failure",
+    checks: [
+      {
+        name: "lint",
+        status: "COMPLETED",
+        conclusion: "FAILURE",
+        url: "https://github.com/octo/smoke/actions/runs/1",
+        startedAt: "2026-09-01T00:00:00Z",
+        completedAt: "2026-09-01T00:00:30Z",
+      },
+    ],
+  });
+  assert.deepEqual(sessionBody.pr.reviewers, [
+    {
+      login: "reviewer1",
+      state: "CHANGES_REQUESTED",
+      reviewedCommitOid: "not-the-head",
+      stale: true,
+    },
+  ]);
+
+  // 2. GET checks (poller's own view) matches the session-seeded rollup,
+  //    without any further gh call — opening the session already tracked it.
+  const checks = await fetch(`${pr}/checks`);
+  assert.equal(checks.status, 200);
+  const checksBody = await json<PrChecksPayload>(checks);
+  assert.deepEqual(checksBody, {
+    checks: sessionBody.pr.checks,
+    reviewers: sessionBody.pr.reviewers,
+  });
+
+  // 3. Re-requesting a review from the stale reviewer: user-id lookup, the
+  //    requestReviews mutation, then acknowledgeOwnUpdate's refetch (now
+  //    reporting the ask as pending again, no longer a stale approval).
+  queueNext(JSON.stringify({ data: { user: { id: "U_reviewer1" } } }));
+  queueNext(JSON.stringify({ data: { requestReviews: { pullRequest: { id: "PR_smoke1" } } } }));
+  queueNext(
+    JSON.stringify({
+      headRefOid: headOid,
+      updatedAt: "2026-09-01T00:05:00Z",
+      statusCheckRollup: [],
+      reviewRequests: [{ __typename: "User", login: "reviewer1" }],
+      latestReviews: [],
+    }),
+  );
+  const requested = await fetch(`${pr}/review/reviewers/request`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ login: "reviewer1" }),
+  });
+  assert.equal(requested.status, 200);
+  const requestedBody = await json<PrChecksPayload>(requested);
+  assert.deepEqual(requestedBody, {
+    checks: { overall: "none", checks: [] },
+    reviewers: [{ login: "reviewer1", state: "REQUESTED", reviewedCommitOid: null, stale: false }],
+  });
+
+  // 4. GET checks now reflects the same fresh view without another gh call.
+  const checksAfter = await fetch(`${pr}/checks`);
+  assert.deepEqual(await json<PrChecksPayload>(checksAfter), requestedBody);
+});
+
+void test("POST review/reviewers/request 503s offline, without calling requestReview", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "purr-checks-route-offline-"));
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = stateDir;
+  resetConnectivity();
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previousStateDir;
+    resetConnectivity();
+  });
+
+  const { cloneDir, headOid } = makeScratchRepos(root);
+  writeFileSync(
+    join(stateDir, "octo__smoke__1.json"),
+    JSON.stringify({ approved: {}, collapsed: [], labels: [], repoPath: cloneDir }),
+  );
+
+  const gh = installFakeGh(t);
+  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`;
+  const pr = `${base}/api/pr/octo/smoke/1`;
+
+  // Session build's own calls (pr view + the best-effort last-review lookup's
+  // two calls) all answer generically — none of them matter to this test.
+  gh.respond(prJson(headOid), "{}", "{}");
+  assert.equal((await fetch(`${pr}/session`)).status, 200);
+  const callsAfterOpen = gh.calls().length;
+
+  // A prior, unrelated gh failure has already flipped connectivity offline
+  // (mirrors offlineRefresh.test.ts's mechanism, minus the refresh step).
+  const { reportGhFailure } = await import("../src/connectivity.ts");
+  reportGhFailure(new Error("dial tcp: lookup api.github.com: no such host"));
+
+  const requested = await fetch(`${pr}/review/reviewers/request`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ login: "reviewer1" }),
+  });
+  assert.equal(requested.status, 503);
+  // No NEW gh call happened — requestReview never ran.
+  assert.equal(gh.calls().length, callsAfterOpen);
+});

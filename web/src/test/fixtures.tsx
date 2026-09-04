@@ -2,6 +2,7 @@ import type { ReactElement, ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, type RenderResult } from "@testing-library/react";
 import type {
+  ChecksRollupPayload,
   ChurnPayload,
   ConnectivityPayload,
   ConversationCommentPayload,
@@ -10,9 +11,11 @@ import type {
   LabelsPayload,
   LastReviewPayload,
   MentionablePayload,
+  PrChecksPayload,
   PrRefPayload,
   PrStatusPayload,
   ReviewCommentPayload,
+  ReviewerStatusPayload,
   ReviewPayload,
   ReviewThreadPayload,
   SearchResponse,
@@ -24,6 +27,7 @@ import type {
 import { defaultSortDirection } from "../lib/files.ts";
 import { initialLayout, setActiveLocation } from "../lib/panels.ts";
 import {
+  checksKey,
   connectivityKey,
   labelsKey,
   mentionableKey,
@@ -52,6 +56,30 @@ export const emptyChurn: ChurnPayload = {
   suffixes: [],
 };
 
+/** An empty CI-checks rollup — the PR has no checks at all. */
+export const emptyChecksRollup: ChecksRollupPayload = { overall: "none", checks: [] };
+
+export const makeChecksRollup = (
+  overrides: Partial<ChecksRollupPayload> = {},
+): ChecksRollupPayload => ({ ...emptyChecksRollup, ...overrides });
+
+export const makeReviewer = (
+  overrides: Partial<ReviewerStatusPayload> = {},
+): ReviewerStatusPayload => ({
+  login: "reviewer1",
+  state: "REQUESTED",
+  reviewedCommitOid: null,
+  stale: false,
+  ...overrides,
+});
+
+export const emptyChecksPayload: PrChecksPayload = { checks: emptyChecksRollup, reviewers: [] };
+
+export const makeChecksPayload = (overrides: Partial<PrChecksPayload> = {}): PrChecksPayload => ({
+  ...emptyChecksPayload,
+  ...overrides,
+});
+
 export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPayload => ({
   repo: "octo/purr",
   base: "base-sha",
@@ -69,6 +97,8 @@ export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPay
     reviewDecision: null,
     additions: 12,
     deletions: 4,
+    checks: emptyChecksRollup,
+    reviewers: [],
   },
   commits: [
     {
@@ -359,12 +389,17 @@ export const renderWithData = (
     review = emptyReview,
     labels,
     status = unchangedStatus,
+    checks,
     mentionable,
   }: {
     session?: SessionPayload;
     review?: ReviewPayload;
     labels?: LabelsPayload;
     status?: PrStatusPayload;
+    /** Omit to let the header fall back to `session.pr.checks`/`.reviewers`
+     * (the un-polled case); pass to simulate the poller's own, possibly
+     * fresher, `GET checks` response. */
+    checks?: PrChecksPayload;
     /** Seeds the base (unfiltered) @-mention candidate pool. */
     mentionable?: MentionablePayload;
   } = {},
@@ -377,6 +412,7 @@ export const renderWithData = (
   client.setQueryData(sessionKey(fixtureRef), session);
   client.setQueryData(reviewKey(fixtureRef), review);
   client.setQueryData(statusKey(fixtureRef), status);
+  if (checks) client.setQueryData(checksKey(fixtureRef), checks);
   if (labels) client.setQueryData(labelsKey(fixtureRef), labels);
   if (mentionable) client.setQueryData(mentionableKey(fixtureRef, ""), mentionable);
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (

@@ -10,13 +10,28 @@
 // PRs it has ever opened.
 
 import { refKey, type PrRef } from "./sessions.ts";
-import type { PrStatusPayload } from "@purr/api-types";
+import type {
+  ChecksRollupPayload,
+  PrChecksPayload,
+  PrStatusPayload,
+  ReviewerStatusPayload,
+} from "@purr/api-types";
 
-/** The two fields a poll compares against the tracked baseline. */
+/**
+ * The two fields a poll compares against the tracked baseline, plus the
+ * CI-checks rollup and reviewer strip a tick can piggyback off the SAME
+ * `gh` call (see `fetchStatus`'s doc below and `github.pullRequestStatusFor`)
+ * — optional because a caller that only cares about drift (most callers)
+ * needn't compute either.
+ */
 export interface PrStatus {
   headOid: string;
   updatedAt: string;
+  checks?: ChecksRollupPayload;
+  reviewers?: ReviewerStatusPayload[];
 }
+
+const EMPTY_CHECKS: ChecksRollupPayload = { overall: "none", checks: [] };
 
 export interface PollerDeps {
   /** `gh pr view --json headRefOid,updatedAt`, faked in tests. */
@@ -31,15 +46,32 @@ export interface PollerDeps {
 
 export interface Poller {
   /**
-   * Called once per PR-scoped request. Marks the PR hot (worth polling) and,
-   * when `baseline` differs from what is currently tracked — a fresh session
-   * open, or a post-refresh rebuild — resets the detected-changed state to
-   * match it. Calling this with the SAME baseline repeatedly (the common
-   * case: every request on an unchanged, un-refreshed PR) only bumps the
-   * PR's last-access time and never disturbs whatever the poller has since
-   * detected.
+   * An explicit (re)seed: when `baseline` actually differs (by headOid or
+   * updatedAt) from what's currently tracked, resets `latest` to match it —
+   * intended for the two genuinely-fresh moments only: a PR's very first
+   * open, and `POST refresh`'s explicit re-track after a rebuild ("I've seen
+   * the changes", see `statusBaseline`'s doc in `src/server.ts`). Calling
+   * this with the SAME baseline repeatedly only bumps the PR's last-access
+   * time and never disturbs whatever the poller has since detected — but a
+   * DIFFERING baseline always resets, which is exactly right for those two
+   * moments and exactly WRONG for the routine repeat-access case below,
+   * where the difference is never a real rebuild but `acknowledgeOwnUpdate`
+   * having since advanced `updatedAt` (and checks/reviewers) past what a
+   * session's own, never-changing `pr` snapshot still says. Callers other
+   * than the two fresh moments should use `touch` instead.
    */
   track: (ref: PrRef, baseline: PrStatus) => void;
+  /**
+   * Called once per PR-scoped request — the routine, repeat-access
+   * counterpart to `track`: marks the PR hot and, ONLY for a ref never
+   * tracked before, seeds it exactly like `track` would (there is nothing
+   * yet to clobber). For an ALREADY-tracked ref this only bumps the
+   * last-access time — it never resets `latest`/`baseline`, however much
+   * `baseline` (recomputed fresh off the session's own fields on every call)
+   * happens to differ from what's currently tracked; see `track`'s doc for
+   * why that difference must never trigger a reset here.
+   */
+  touch: (ref: PrRef, baseline: PrStatus) => void;
   /**
    * Called after one of purr's own mutations that bumps the PR's
    * `updatedAt` without moving `headRefOid` (a published reply, resolve/
@@ -50,9 +82,20 @@ export interface Poller {
    * so any head-move drift already detected (real, unrelated upstream
    * activity) survives exactly as it was. A no-op for an untracked ref.
    */
-  acknowledgeOwnUpdate: (ref: PrRef, updatedAt: string) => void;
+  acknowledgeOwnUpdate: (
+    ref: PrRef,
+    updatedAt: string,
+    extra?: { checks?: ChecksRollupPayload; reviewers?: ReviewerStatusPayload[] },
+  ) => void;
   /** The refresh-indicator payload: drift last observed vs. the tracked baseline. */
   status: (ref: PrRef) => PrStatusPayload;
+  /**
+   * The header's CI-checks rollup and reviewer strip, last observed by this
+   * SAME poll loop (`fetchStatus`'s checks/reviewers, when the caller
+   * computes them) — an empty rollup and an empty reviewer list for an
+   * untracked ref, never a `gh` call of its own.
+   */
+  checks: (ref: PrRef) => PrChecksPayload;
   /**
    * GitHub's current head oid for `ref`, for the viewed-sync stale-head
    * guard. Served from the poller's last observation when it is fresh
@@ -120,38 +163,58 @@ export const createPoller = (deps: PollerDeps): Poller => {
     }
   };
 
+  /** The unconditional (re)seed shared by `track`'s fresh-baseline case and `touch`'s first-ever-seen case. */
+  const seed = (
+    ref: PrRef,
+    key: string,
+    baseline: PrStatus,
+    existing: TrackedPr | undefined,
+  ): void => {
+    const now = Date.now();
+    if (existing) clearInterval(existing.timer);
+    const timer = setInterval(() => {
+      void pollOnce(ref, key);
+    }, intervalMs);
+    tracked.set(key, {
+      baseline,
+      latest: baseline,
+      latestAt: now,
+      lastAccess: now,
+      timer,
+      errored: false,
+    });
+  };
+
   return {
     track: (ref, baseline) => {
       const key = refKey(ref);
-      const now = Date.now();
       const existing = tracked.get(key);
       const isFreshBaseline =
         !existing ||
         existing.baseline.headOid !== baseline.headOid ||
         existing.baseline.updatedAt !== baseline.updatedAt;
       if (!isFreshBaseline) {
-        existing.lastAccess = now;
+        existing.lastAccess = Date.now();
         return;
       }
-      if (existing) clearInterval(existing.timer);
-      const timer = setInterval(() => {
-        void pollOnce(ref, key);
-      }, intervalMs);
-      tracked.set(key, {
-        baseline,
-        latest: baseline,
-        latestAt: now,
-        lastAccess: now,
-        timer,
-        errored: false,
-      });
+      seed(ref, key, baseline, existing);
     },
 
-    acknowledgeOwnUpdate: (ref, updatedAt) => {
+    touch: (ref, baseline) => {
+      const key = refKey(ref);
+      const existing = tracked.get(key);
+      if (existing) {
+        existing.lastAccess = Date.now();
+        return;
+      }
+      seed(ref, key, baseline, undefined);
+    },
+
+    acknowledgeOwnUpdate: (ref, updatedAt, extra) => {
       const state = tracked.get(refKey(ref));
       if (!state) return;
       state.baseline = { ...state.baseline, updatedAt };
-      state.latest = { ...state.latest, updatedAt };
+      state.latest = { ...state.latest, updatedAt, ...extra };
     },
 
     currentHeadOid: async (ref) => {
@@ -181,6 +244,14 @@ export const createPoller = (deps: PollerDeps): Poller => {
       const headMoved = state.latest.headOid !== state.baseline.headOid;
       const changed = headMoved || state.latest.updatedAt !== state.baseline.updatedAt;
       return { changed, headMoved, updatedAt: state.latest.updatedAt };
+    },
+
+    checks: (ref) => {
+      const state = tracked.get(refKey(ref));
+      return {
+        checks: state?.latest.checks ?? EMPTY_CHECKS,
+        reviewers: state?.latest.reviewers ?? [],
+      };
     },
 
     stop: () => {

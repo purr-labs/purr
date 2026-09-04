@@ -6,8 +6,11 @@ import type { PrRefPayload } from "@purr/api-types";
 import {
   emptyReview,
   fixtureRef,
+  makeChecksPayload,
+  makeChecksRollup,
   makeComment,
   makeReview,
+  makeReviewer,
   makeSession,
   makeStatus,
   makeThread,
@@ -113,6 +116,74 @@ describe("Header", () => {
     const refreshButton = screen.getByRole("button", { name: "Refresh" });
     expect(refreshButton.querySelector(".refresh-dot")).toBeTruthy();
     expect(tooltipTextOf(refreshButton)).toBe("PR updated upstream — click to refresh (R)");
+  });
+});
+
+describe("Header — checks chip and reviewer strip", () => {
+  beforeEach(() => resetUi());
+
+  it("falls back to the session's own checks/reviewers before the poller's GET checks lands", () => {
+    renderWithData(<Header />, {
+      session: makeSession({
+        pr: {
+          ...makeSession().pr,
+          checks: makeChecksRollup({
+            overall: "failure",
+            checks: [
+              {
+                name: "build",
+                status: "COMPLETED",
+                conclusion: "FAILURE",
+                url: "https://x/runs/1",
+                startedAt: null,
+                completedAt: null,
+              },
+            ],
+          }),
+          reviewers: [makeReviewer({ login: "alice", state: "APPROVED" })],
+        },
+      }),
+      // No `checks` fixture passed — the GET checks query never resolves.
+    });
+    expect(screen.getByText("✗ 1")).toBeTruthy();
+    expect(screen.getByText(/alice/)).toBeTruthy();
+  });
+
+  it("prefers the poller-backed GET checks response once it lands, over the session's own snapshot", () => {
+    renderWithData(<Header />, {
+      session: makeSession({
+        pr: {
+          ...makeSession().pr,
+          checks: makeChecksRollup({ overall: "failure", checks: [] }),
+          reviewers: [makeReviewer({ login: "alice", state: "CHANGES_REQUESTED" })],
+        },
+      }),
+      checks: makeChecksPayload({
+        checks: makeChecksRollup({
+          overall: "success",
+          checks: [
+            {
+              name: "build",
+              status: "COMPLETED",
+              conclusion: "SUCCESS",
+              url: "https://x/runs/1",
+              startedAt: null,
+              completedAt: null,
+            },
+          ],
+        }),
+        reviewers: [makeReviewer({ login: "bob", state: "REQUESTED" })],
+      }),
+    });
+    expect(screen.getByText("✓ 1")).toBeTruthy();
+    expect(screen.getByText(/bob/)).toBeTruthy();
+    expect(screen.queryByText(/alice/)).toBeNull();
+  });
+
+  it("renders no checks chip and no reviewer strip when there are none of either", () => {
+    const { container } = renderWithData(<Header />);
+    expect(container.querySelector(".checks-chip")).toBeNull();
+    expect(container.querySelector(".reviewer-strip")).toBeNull();
   });
 });
 

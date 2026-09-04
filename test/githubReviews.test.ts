@@ -344,6 +344,41 @@ void test("resolve and unresolve mutate by thread id", async (t) => {
   assert.deepEqual(unresolve!.slice(4), ["-f", "threadId=PRRT_1"]);
 });
 
+void test("requestReview resolves the login to a user id, then requests with union:true", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(
+    JSON.stringify({ data: { user: { id: "U_alice" } } }),
+    JSON.stringify({ data: { requestReviews: { pullRequest: { id: "PR_1" } } } }),
+  );
+  await github.requestReview("PR_1", "alice");
+  const [lookup, mutate] = gh.recorded();
+  // The lookup is a plain flagged query (`-f`), the mutation an `--input -`
+  // JSON body (array-typed `userIds` doesn't fit the flat `-f`/`-F` flags).
+  assert.deepEqual(lookup!.args, [
+    "api",
+    "graphql",
+    "-f",
+    "query=query($login:String!){user(login:$login){id}}",
+    "-f",
+    "login=alice",
+  ]);
+  assert.deepEqual(mutate!.args, ["api", "graphql", "--input", "-"]);
+  const request = JSON.parse(mutate!.stdin!);
+  assert.match(request.query, /requestReviews\(input:\$input\)/);
+  assert.deepEqual(request.variables.input, {
+    pullRequestId: "PR_1",
+    userIds: ["U_alice"],
+    union: true,
+  });
+});
+
+void test("requestReview rejects when the login resolves to no GitHub user", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(JSON.stringify({ data: { user: null } }));
+  await assert.rejects(github.requestReview("PR_1", "ghost"), /no such GitHub user: ghost/);
+  assert.equal(gh.calls().length, 1, "the mutation never fires without a resolved id");
+});
+
 void test("addReaction and removeReaction take a subject id and content", async (t) => {
   const gh = installFakeGh(t);
   gh.respond("{}", "{}");

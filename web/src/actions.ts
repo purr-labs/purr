@@ -10,6 +10,7 @@ import type {
   LabelPayload,
   LabelsPayload,
   OpenPrResult,
+  PrChecksPayload,
   PrRefPayload,
   RangeViewPayload,
   ReactionContent,
@@ -45,7 +46,15 @@ import {
   type SessionWithRanges,
 } from "./lib/scope.ts";
 import { ancestorDirKeys, buildTree, visibleFilesInTree } from "./lib/tree.ts";
-import { fetchReview, labelsKey, prPath, reviewKey, sessionKey, statusKey } from "./queries.ts";
+import {
+  checksKey,
+  fetchReview,
+  labelsKey,
+  prPath,
+  reviewKey,
+  sessionKey,
+  statusKey,
+} from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import {
   closeLabelForm,
@@ -723,6 +732,43 @@ const setThreadResolvedFor = async (
 
 export const setThreadResolved = (threadId: string, resolved: boolean): Promise<void> =>
   setThreadResolvedFor(activePr(), threadId, resolved);
+
+/**
+ * In-flight re-request-review calls, one per (PR, login) — a second click
+ * on the same reviewer while one is already outstanding is simply ignored,
+ * rather than firing a duplicate `requestReviews` mutation. The
+ * `ReviewerStrip` component (`components/ReviewerStrip.tsx`) tracks its OWN
+ * per-button pending/disabled state for the UI; this is the action layer's
+ * independent guard, so the single-flight guarantee holds even if some
+ * future caller doesn't. A shared `action-inflight` layer is landing
+ * separately for this whole app — this handler is written to be trivially
+ * adoptable into it (one async call per click, guarded by a key), not to
+ * duplicate it ahead of time.
+ */
+const reviewerRequestsInFlight = new Set<string>();
+
+/**
+ * Re-requests a review from `login` — the one mutation purr's checks/
+ * reviewer-status layer adds (see the server's `github.requestReview` doc
+ * for why this is the sanctioned exception to "review-only"). No offline
+ * outbox: unlike a comment, there is nothing to queue for later — a failure
+ * (offline included) just toasts, same as every other online-only mutation.
+ */
+export const requestReviewerAgain = async (login: string): Promise<void> => {
+  const pr = activePr();
+  const key = `${prTabKey(pr)}:${login}`;
+  if (reviewerRequestsInFlight.has(key)) return;
+  reviewerRequestsInFlight.add(key);
+  try {
+    const result = await post<PrChecksPayload>(prUrl(pr, "/review/reviewers/request"), { login });
+    queryClient.setQueryData(checksKey(pr), result);
+    toast(`Review re-requested from ${login}`);
+  } catch (error) {
+    failureToast("Re-request review failed", error);
+  } finally {
+    reviewerRequestsInFlight.delete(key);
+  }
+};
 
 /**
  * Toggles the viewer's reaction on any comment, optimistically: the cache

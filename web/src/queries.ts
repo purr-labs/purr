@@ -7,6 +7,7 @@ import type {
   HistoryPayload,
   LabelsPayload,
   MentionablePayload,
+  PrChecksPayload,
   PrRefPayload,
   PrStatusPayload,
   RecentPrsPayload,
@@ -31,6 +32,7 @@ export const sessionKey = (ref: PrRefPayload) => ["session", prKey(ref)] as cons
 export const reviewKey = (ref: PrRefPayload) => ["review", prKey(ref)] as const;
 export const labelsKey = (ref: PrRefPayload) => ["labels", prKey(ref)] as const;
 export const statusKey = (ref: PrRefPayload) => ["pr-status", prKey(ref)] as const;
+export const checksKey = (ref: PrRefPayload) => ["pr-checks", prKey(ref)] as const;
 
 export const fetchReview = (ref: PrRefPayload): Promise<ReviewPayload> =>
   api<ReviewPayload>(`${prPath(ref)}/review`);
@@ -87,6 +89,25 @@ export const useStatus = (): UseQueryResult<PrStatusPayload> => {
     enabled: pr !== null,
     refetchInterval: STATUS_POLL_INTERVAL_MS,
     queryFn: () => api<PrStatusPayload>(`${prPath(pr!)}/status`),
+  });
+};
+
+/**
+ * The header's CI-checks chip and reviewer strip: the poller-refreshed
+ * rollup, on the same 30s poll cadence as `useStatus` — both ride the same
+ * server-side poll loop (`src/poller.ts`), this is just a second client
+ * query for the (differently shaped) data it also now tracks. `session.pr`
+ * already seeds the same shape at session-build time (see `prInfo` in
+ * `src/server.ts`), so callers should prefer this query's data once it has
+ * landed and fall back to the session's for the very first paint.
+ */
+export const useChecks = (): UseQueryResult<PrChecksPayload> => {
+  const pr = useUi((state) => state.pr);
+  return useQuery({
+    queryKey: pr ? checksKey(pr) : ["pr-checks", "none"],
+    enabled: pr !== null,
+    refetchInterval: STATUS_POLL_INTERVAL_MS,
+    queryFn: () => api<PrChecksPayload>(`${prPath(pr!)}/checks`),
   });
 };
 

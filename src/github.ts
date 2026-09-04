@@ -58,6 +58,26 @@ export interface StatusCheckRollupItem {
   [key: string]: unknown;
 }
 
+/** One entry of `gh pr view --json reviewRequests` — a user or a team asked to review. */
+export interface GhReviewRequest {
+  __typename?: "User" | "Team";
+  /** Present for a `User` request. */
+  login?: string;
+  /** Present for a `Team` request — teams have no login, so the reviewer
+   * strip (per-user) skips these; see `computeReviewers` in `src/checks.ts`. */
+  name?: string;
+  slug?: string;
+}
+
+/** One entry of `gh pr view --json latestReviews` — a reviewer's most recent review. */
+export interface GhLatestReview {
+  id: string;
+  author: GhUser | null;
+  state: string;
+  submittedAt: string | null;
+  commit: { oid: string } | null;
+}
+
 export interface PullRequest {
   id: string;
   number: number;
@@ -77,13 +97,24 @@ export interface PullRequest {
   files: PullRequestFile[];
   reviewDecision: string | null;
   statusCheckRollup: StatusCheckRollupItem[];
+  reviewRequests: GhReviewRequest[];
+  latestReviews: GhLatestReview[];
   updatedAt: string;
 }
 
-/** The two fields the refresh-indicator poller tracks. */
+/**
+ * The refresh-indicator poller's own fields, plus the CI-checks/reviewer
+ * fields it piggybacks onto the SAME `gh pr view` call (see
+ * `pullRequestStatusFor` below and `poller.ts`'s `checks()`) — one poll loop
+ * refreshes both the drift badge and the header's checks chip / reviewer
+ * strip, rather than a second one existing just for those.
+ */
 export interface PullRequestStatus {
   headRefOid: string;
   updatedAt: string;
+  statusCheckRollup: StatusCheckRollupItem[];
+  reviewRequests: GhReviewRequest[];
+  latestReviews: GhLatestReview[];
 }
 
 export interface PullRequestListItem {
@@ -201,8 +232,15 @@ const PR_FIELDS = [
   "files",
   "reviewDecision",
   "statusCheckRollup",
+  "reviewRequests",
+  "latestReviews",
   "updatedAt",
 ].join(",");
+
+/** The status-poll's own narrower field list — the checks/reviewer fields
+ * piggyback here (see `PullRequestStatus`) without pulling the PR's full
+ * body/commits/files on every 60s tick. */
+const PR_STATUS_FIELDS = "headRefOid,updatedAt,statusCheckRollup,reviewRequests,latestReviews";
 
 export const pullRequest = (target?: string): PullRequest =>
   target
@@ -214,9 +252,11 @@ export const pullRequestFor = (repo: string, number: number): PullRequest =>
   ghJson<PullRequest>("pr", "view", String(number), "--repo", repo, "--json", PR_FIELDS);
 
 /**
- * The refresh-indicator poller's `gh` call: just the two fields it compares
- * against a session's baseline, async so a slow/offline `gh` never blocks
- * the request path that schedules it.
+ * The refresh-indicator poller's `gh` call: the two fields it compares
+ * against a session's baseline, PLUS the checks/reviewer fields the header's
+ * chip and reviewer strip need — one `gh` call feeds both, so the poller
+ * never needs a second loop (see `PullRequestStatus`). Async so a slow/
+ * offline `gh` never blocks the request path that schedules it.
  */
 export const pullRequestStatusFor = (repo: string, number: number): Promise<PullRequestStatus> =>
   ghJsonAsync<PullRequestStatus>(
@@ -226,7 +266,7 @@ export const pullRequestStatusFor = (repo: string, number: number): Promise<Pull
     "--repo",
     repo,
     "--json",
-    "headRefOid,updatedAt",
+    PR_STATUS_FIELDS,
   );
 
 /**
@@ -1478,6 +1518,37 @@ export const unresolveReviewThread = async (threadId: string): Promise<void> => 
       unresolveReviewThread(input:{threadId:$threadId}){thread{id isResolved}}
     }`,
     { threadId },
+  );
+};
+
+interface UserIdPage {
+  data: { user: { id: string } | null };
+}
+
+/**
+ * Re-requests a review from `login` on the given PR — the ONE mutation the
+ * checks/reviewer-status layer adds (purr otherwise stays review-only,
+ * never merging/relabeling/toggling draft/editing the description).
+ * GitHub's `requestReviews` mutation takes node ids, not logins, and
+ * `gh pr view --json reviewRequests` never surfaces one (see
+ * `GhReviewRequest`) — so this resolves the login to its user id first, a
+ * second `gh api graphql` round trip: GraphQL has no way to feed one
+ * request's query result into that SAME request's mutation variables.
+ * `union: true` ADDS to the existing set of requested reviewers rather than
+ * replacing it, so re-requesting one stale reviewer never silently
+ * un-requests everyone else still pending.
+ */
+export const requestReview = async (pullRequestId: string, login: string): Promise<void> => {
+  const page = await ghGraphqlAsync<UserIdPage>(`query($login:String!){user(login:$login){id}}`, {
+    login,
+  });
+  const userId = page.data.user?.id;
+  if (!userId) throw new Error(`no such GitHub user: ${login}`);
+  await ghGraphqlStdinAsync(
+    `mutation($input: RequestReviewsInput!){
+      requestReviews(input:$input){pullRequest{id}}
+    }`,
+    { input: { pullRequestId, userIds: [userId], union: true } },
   );
 };
 

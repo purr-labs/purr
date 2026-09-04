@@ -1,0 +1,139 @@
+import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import type { CheckStatusPayload, ChecksRollupPayload } from "@purr/api-types";
+
+import { ChecksIndicator } from "./ChecksIndicator.tsx";
+
+const check = (overrides: Partial<CheckStatusPayload> = {}): CheckStatusPayload => ({
+  name: "build",
+  status: "COMPLETED",
+  conclusion: "SUCCESS",
+  url: "https://github.com/octo/widgets/actions/runs/1",
+  startedAt: "2026-08-31T00:00:00Z",
+  completedAt: "2026-08-31T00:01:00Z",
+  ...overrides,
+});
+
+/** The chip itself (not its text), for hover/focus events. */
+const findChip = (container: HTMLElement): HTMLElement => {
+  const chip = container.querySelector<HTMLElement>(".checks-chip");
+  if (!chip) throw new Error("checks chip not found");
+  return chip;
+};
+
+describe("ChecksIndicator", () => {
+  it("renders nothing for an empty rollup ('none')", () => {
+    const rollup: ChecksRollupPayload = { overall: "none", checks: [] };
+    const { container } = render(<ChecksIndicator rollup={rollup} />);
+    expect(container.querySelector(".checks-chip")).toBeNull();
+  });
+
+  it("shows a green check-mark with the total count when everything passed", () => {
+    const rollup: ChecksRollupPayload = {
+      overall: "success",
+      checks: [check(), check({ name: "lint" })],
+    };
+    const { container } = render(<ChecksIndicator rollup={rollup} />);
+    const chip = findChip(container);
+    expect(chip.textContent).toBe("✓ 2");
+    expect(chip.className).toContain("checks-chip-success");
+  });
+
+  it("shows a red X with the failing count when any check failed", () => {
+    const rollup: ChecksRollupPayload = {
+      overall: "failure",
+      checks: [check(), check({ name: "lint", conclusion: "FAILURE" })],
+    };
+    const { container } = render(<ChecksIndicator rollup={rollup} />);
+    const chip = findChip(container);
+    expect(chip.textContent).toBe("✗ 1");
+    expect(chip.className).toContain("checks-chip-failure");
+  });
+
+  it("shows a running dot with the in-progress count while nothing has failed yet", () => {
+    const rollup: ChecksRollupPayload = {
+      overall: "running",
+      checks: [
+        check(),
+        check({ name: "slow", status: "IN_PROGRESS", conclusion: null, completedAt: null }),
+      ],
+    };
+    const { container } = render(<ChecksIndicator rollup={rollup} />);
+    const chip = findChip(container);
+    expect(chip.textContent).toBe("● 1");
+    expect(chip.className).toContain("checks-chip-running");
+  });
+
+  it("does not render the popover until hovered or focused", () => {
+    const rollup: ChecksRollupPayload = { overall: "success", checks: [check()] };
+    render(<ChecksIndicator rollup={rollup} />);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("lists every check by name with a link to its GitHub URL, on hover", () => {
+    const rollup: ChecksRollupPayload = {
+      overall: "failure",
+      checks: [check(), check({ name: "lint", conclusion: "FAILURE", url: "https://x/runs/2" })],
+    };
+    const { container } = render(<ChecksIndicator rollup={rollup} />);
+    fireEvent.mouseEnter(findChip(container));
+    const popover = screen.getByRole("tooltip");
+    const links = popover.querySelectorAll<HTMLAnchorElement>("a.checks-popover-name");
+    expect(links).toHaveLength(2);
+    expect(links[0]!.textContent).toBe("build");
+    expect(links[0]!.href).toBe("https://github.com/octo/widgets/actions/runs/1");
+    expect(links[0]!.target).toBe("_blank");
+    expect(links[1]!.textContent).toBe("lint");
+    expect(links[1]!.href).toBe("https://x/runs/2");
+  });
+
+  it("renders a check with no URL as plain text, not a link", () => {
+    const rollup: ChecksRollupPayload = { overall: "success", checks: [check({ url: null })] };
+    const { container } = render(<ChecksIndicator rollup={rollup} />);
+    fireEvent.mouseEnter(findChip(container));
+    const popover = screen.getByRole("tooltip");
+    expect(popover.querySelector("a")).toBeNull();
+    expect(popover.textContent).toContain("build");
+  });
+
+  it("shows a still-running check's duration as 'running…'", () => {
+    const rollup: ChecksRollupPayload = {
+      overall: "running",
+      checks: [check({ status: "IN_PROGRESS", conclusion: null, completedAt: null })],
+    };
+    const { container } = render(<ChecksIndicator rollup={rollup} />);
+    fireEvent.mouseEnter(findChip(container));
+    expect(screen.getByRole("tooltip").textContent).toContain("running…");
+  });
+
+  it("shows a completed check's elapsed duration", () => {
+    const rollup: ChecksRollupPayload = {
+      overall: "success",
+      checks: [check({ startedAt: "2026-08-31T00:00:00Z", completedAt: "2026-08-31T00:00:45Z" })],
+    };
+    const { container } = render(<ChecksIndicator rollup={rollup} />);
+    fireEvent.mouseEnter(findChip(container));
+    expect(screen.getByRole("tooltip").textContent).toContain("45s");
+  });
+
+  it("dismisses the popover on mouse leave", () => {
+    const rollup: ChecksRollupPayload = { overall: "success", checks: [check()] };
+    const { container } = render(<ChecksIndicator rollup={rollup} />);
+    const chip = findChip(container);
+    fireEvent.mouseEnter(chip);
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    fireEvent.mouseLeave(chip);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("is keyboard-focusable and shows the popover on focus", () => {
+    const rollup: ChecksRollupPayload = { overall: "success", checks: [check()] };
+    const { container } = render(<ChecksIndicator rollup={rollup} />);
+    const chip = findChip(container);
+    expect(chip.tabIndex).toBe(0);
+    fireEvent.focus(chip);
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    fireEvent.blur(chip);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+});

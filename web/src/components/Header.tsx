@@ -3,11 +3,13 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { openFileHistory, refresh } from "../actions.ts";
 import { inboxProgress } from "../lib/inbox.ts";
 import { pendingCommentCount } from "../lib/threads.ts";
-import { useLabels, useReview, useSession, useStatus } from "../queries.ts";
+import { useChecks, useLabels, useReview, useSession, useStatus } from "../queries.ts";
 import { prTabKey, toast, toggleInbox, useUi } from "../store.ts";
+import { ChecksIndicator } from "./ChecksIndicator.tsx";
 import { ChurnIndicator } from "./ChurnIndicator.tsx";
 import { UserHoverTrigger } from "./Hovercard.tsx";
 import { OfflineIndicator } from "./OfflineIndicator.tsx";
+import { ReviewerStrip } from "./ReviewerStrip.tsx";
 import { ThemeToggle } from "./ThemeToggle.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -23,6 +25,11 @@ export const Header = (): ReactNode => {
   const review = useReview().data;
   const labels = useLabels().data;
   const status = useStatus().data;
+  // `session.pr` already carries the checks/reviewers computed at session-
+  // build time (see `prInfo` in src/server.ts); this poller-backed query
+  // takes over once it lands — the same "session seeds the first paint,
+  // then the poll refreshes it" pattern `useStatus` already uses.
+  const checks = useChecks().data;
   const activeRef = useUi((state) => state.pr);
   const labelsPanelOpen = useUi((state) => state.labelsPanelOpen);
   const searchPanelOpen = useUi((state) => state.searchPanelOpen);
@@ -75,6 +82,8 @@ export const Header = (): ReactNode => {
               {session?.churn && <ChurnIndicator churn={session.churn} />}
               {pr.isDraft && <span className="chip">draft</span>}
               {pr.reviewDecision && <span className="chip">{pr.reviewDecision.toLowerCase()}</span>}
+              <ChecksIndicator rollup={checks?.checks ?? pr.checks} />
+              <ReviewerStrip reviewers={checks?.reviewers ?? pr.reviewers} />
               <a className="chip" href={pr.url} target="_blank" rel="noreferrer">
                 open on GitHub
               </a>

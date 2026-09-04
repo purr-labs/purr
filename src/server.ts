@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import * as git from "./git.ts";
 import * as review from "./review.ts";
 import type { Session } from "./review.ts";
+import { computeChecksRollup, computeReviewers } from "./checks.ts";
 import {
   parseRangeScope,
   parseSinceScope,
@@ -46,6 +47,7 @@ import type {
   MentionablePayload,
   MentionableUser,
   OpenPrResult,
+  PrChecksPayload,
   PrInfo,
   PrStatusPayload,
   ReactionContent,
@@ -487,6 +489,16 @@ export const asThreadBody = (body: unknown): ThreadBody => {
   return { threadId: requireString(body.threadId, "threadId") };
 };
 
+/** POST review/reviewers/request — re-request a review from one login. */
+export interface ReviewerRequestBody {
+  login: string;
+}
+
+export const asReviewerRequestBody = (body: unknown): ReviewerRequestBody => {
+  if (!isRecord(body)) throw new BadRequest("expected an object body");
+  return { login: requireString(body.login, "login") };
+};
+
 const REACTION_CONTENTS: readonly ReactionContent[] = [
   "THUMBS_UP",
   "THUMBS_DOWN",
@@ -649,6 +661,17 @@ const prInfo = (session: Session): PrInfo => ({
   reviewDecision: session.pr.reviewDecision,
   additions: session.pr.additions,
   deletions: session.pr.deletions,
+  // Seeds the header's chip/strip with whatever the session build already
+  // fetched (`statusCheckRollup`/`reviewRequests`/`latestReviews` ride the
+  // same `gh pr view` call as everything else in `PrInfo`) — the poller's
+  // own `GET checks` (below) refreshes it afterward on its 60s tick without
+  // a second `gh` call of its own.
+  checks: computeChecksRollup(session.pr.statusCheckRollup),
+  reviewers: computeReviewers(
+    session.pr.reviewRequests,
+    session.pr.latestReviews,
+    session.pr.headRefOid,
+  ),
 });
 
 const sessionPayload = ({ session, commitViews }: SessionEntry): SessionPayload => ({
@@ -940,12 +963,25 @@ const recentPrs = async (): Promise<RecentPr[]> => {
 };
 
 /**
- * The two poller-tracked fields, read off a just-(re)built session. Exported
- * for direct unit-testing of the `GET .../status` route's baseline wiring.
+ * The poller-tracked fields, read off a just-(re)built session — the two
+ * drift fields `GET status` compares, plus the checks/reviewer rollup a
+ * FRESH track seeds `poller`'s `latest` with directly (see `Poller.track`):
+ * `track` only applies `baseline` as `latest` when the baseline is actually
+ * fresh (a new open or a post-refresh rebuild), so this can never clobber a
+ * warmer value the poll loop observed since the PR was last accessed — a
+ * repeat, same-baseline `track` call short-circuits before touching
+ * `latest` at all. Exported for direct unit-testing of the `GET .../status`
+ * route's baseline wiring.
  */
 export const statusBaseline = (session: Session): PrStatus => ({
   headOid: session.pr.headRefOid,
   updatedAt: session.pr.updatedAt,
+  checks: computeChecksRollup(session.pr.statusCheckRollup),
+  reviewers: computeReviewers(
+    session.pr.reviewRequests,
+    session.pr.latestReviews,
+    session.pr.headRefOid,
+  ),
 });
 
 export const startServer = async ({
@@ -957,7 +993,12 @@ export const startServer = async ({
   const poller = createPoller({
     fetchStatus: async (ref) => {
       const status = await github.pullRequestStatusFor(`${ref.owner}/${ref.repo}`, ref.number);
-      return { headOid: status.headRefOid, updatedAt: status.updatedAt };
+      return {
+        headOid: status.headRefOid,
+        updatedAt: status.updatedAt,
+        checks: computeChecksRollup(status.statusCheckRollup),
+        reviewers: computeReviewers(status.reviewRequests, status.latestReviews, status.headRefOid),
+      };
     },
   });
 
@@ -976,7 +1017,15 @@ export const startServer = async ({
   const acknowledgeOwnUpdate = async (ref: PrRef): Promise<void> => {
     try {
       const status = await github.pullRequestStatusFor(`${ref.owner}/${ref.repo}`, ref.number);
-      poller.acknowledgeOwnUpdate(ref, status.updatedAt);
+      // The same refetch already carries fresh checks/reviewer fields (see
+      // `PullRequestStatus`) — piggybacking their recompute here means the
+      // header's chip/strip update immediately after any of purr's own
+      // mutations (a re-requested review included), not just on the next
+      // 60s poll tick.
+      poller.acknowledgeOwnUpdate(ref, status.updatedAt, {
+        checks: computeChecksRollup(status.statusCheckRollup),
+        reviewers: computeReviewers(status.reviewRequests, status.latestReviews, status.headRefOid),
+      });
     } catch {
       // best-effort; see the comment above.
     }
@@ -1458,6 +1507,34 @@ export const startServer = async ({
 
     "GET status": (entry, ref): PrStatusPayload => poller.status(ref),
 
+    /**
+     * The header's CI-checks chip and reviewer strip, refreshed by the SAME
+     * poll loop `GET status` reads from — never a second poller. Served
+     * from the poller's last observation (empty rollup/no reviewers for an
+     * untracked ref), so this never itself makes a `gh` call.
+     */
+    "GET checks": (entry, ref): PrChecksPayload => poller.checks(ref),
+
+    /**
+     * Re-requests a review from one login — the one mutation this layer
+     * adds; purr otherwise stays review-only (see `github.requestReview`'s
+     * doc). Refetches afterward via `acknowledgeOwnUpdate` (which also
+     * refreshes checks/reviewers — see its doc) and returns the poller's
+     * now-current view, so the strip updates immediately rather than
+     * waiting on the next tick.
+     */
+    "POST review/reviewers/request": async (
+      { session },
+      ref,
+      url,
+      body,
+    ): Promise<PrChecksPayload> => {
+      requireOnline();
+      await github.requestReview(session.pr.id, asReviewerRequestBody(body).login);
+      await acknowledgeOwnUpdate(ref);
+      return poller.checks(ref);
+    },
+
     "GET mentionable": ({ session }, ref, url): Promise<MentionablePayload> =>
       mentionable(session, url.searchParams.get("q") ?? ""),
 
@@ -1559,11 +1636,16 @@ export const startServer = async ({
       }
       const scoped = parsePrPath(url.pathname);
       // Every PR-scoped request opens (or reuses) its session, then reports
-      // that access to the poller — marking the PR hot, and, on a fresh open
-      // or a post-refresh rebuild, seeding/resetting its tracked baseline.
+      // that access to the poller via `touch` — marking the PR hot and
+      // seeding its tracked baseline on a genuinely fresh (never-before-
+      // tracked) open, but NEVER resetting an already-tracked PR just
+      // because this recomputed-from-the-session baseline happens to differ
+      // (see `Poller.touch`'s doc for why `track` itself would be wrong
+      // here). `POST refresh`'s own re-track (below) uses `track` directly —
+      // that IS one of the two moments an unconditional reset is correct.
       const openTracked = async (ref: PrRef): Promise<SessionEntry> => {
         const entry = await sessions.open(ref);
-        poller.track(ref, statusBaseline(entry.session));
+        poller.touch(ref, statusBaseline(entry.session));
         return entry;
       };
       const labelIdMatch = scoped && LABEL_ID_TAIL.exec(scoped.tail);

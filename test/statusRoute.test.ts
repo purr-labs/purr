@@ -13,22 +13,32 @@ import type { PrRef } from "../src/sessions.ts";
 
 const REF: PrRef = { owner: "o", repo: "r", number: 1 };
 
-/** A session double carrying only the two `pr` fields `statusBaseline` reads. */
+/** A session double carrying only the `pr` fields `statusBaseline` reads. */
 const fakeSession = (headRefOid: string, updatedAt: string): Session =>
-  // oxlint-disable-next-line no-unsafe-type-assertion -- test double, only the two `pr` fields above are read
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test double, only the fields above are read
   ({
     repo: "o/r",
-    pr: { number: 1, headRefOid, updatedAt },
+    pr: {
+      number: 1,
+      headRefOid,
+      updatedAt,
+      statusCheckRollup: [],
+      reviewRequests: [],
+      latestReviews: [],
+    },
     head: headRefOid,
     base: "base",
     state: { approved: {}, collapsed: [], labels: [] },
     dir: "/tmp/does-not-matter",
   }) as unknown as Session;
 
+const EMPTY_CHECKS_BASELINE = { checks: { overall: "none", checks: [] }, reviewers: [] };
+
 void test("statusBaseline reads headRefOid and updatedAt off the session's pr", () => {
   assert.deepEqual(statusBaseline(fakeSession("abc123", "2026-01-01T00:00:00Z")), {
     headOid: "abc123",
     updatedAt: "2026-01-01T00:00:00Z",
+    ...EMPTY_CHECKS_BASELINE,
   });
 });
 

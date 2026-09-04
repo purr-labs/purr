@@ -11,6 +11,7 @@ import {
   asReactionBody,
   asReviewBodyBody,
   asReviewCommentBody,
+  asReviewerRequestBody,
   asSubmitBody,
   asThreadBody,
   asThreadReplyBody,
@@ -140,6 +141,13 @@ void test("asThreadReplyBody and asThreadBody require a threadId", () => {
   assert.throws(() => asThreadReplyBody({ body: "b" }), /threadId must be a string/);
   assert.deepEqual(asThreadBody({ threadId: "T" }), { threadId: "T" });
   assert.throws(() => asThreadBody({}), /threadId must be a string/);
+});
+
+void test("asReviewerRequestBody requires a login string", () => {
+  assert.deepEqual(asReviewerRequestBody({ login: "alice" }), { login: "alice" });
+  assert.throws(() => asReviewerRequestBody({}), /login must be a string/);
+  assert.throws(() => asReviewerRequestBody({ login: 5 }), /login must be a string/);
+  assert.throws(() => asReviewerRequestBody(null), /object body/);
 });
 
 void test("asReactionBody accepts only GitHub's eight reactions", () => {

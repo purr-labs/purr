@@ -86,6 +86,8 @@ const prJson = (headOid: string): string =>
     files: [{ path: "file.txt", additions: 1, deletions: 1 }],
     reviewDecision: null,
     statusCheckRollup: [],
+    reviewRequests: [],
+    latestReviews: [],
     updatedAt: "2026-09-01T00:00:00Z",
   });
 

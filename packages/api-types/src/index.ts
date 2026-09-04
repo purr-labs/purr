@@ -120,6 +120,56 @@ export interface DiffResponse {
   whitespaceOnly: boolean;
 }
 
+/**
+ * One CI check (GitHub Checks API) or legacy commit status, normalized onto
+ * one shape regardless of which API produced it — see `computeChecksRollup`
+ * in `src/checks.ts` for the normalization. `status` is GitHub's own Checks-
+ * API vocabulary; a legacy commit status maps its `state` onto the nearest
+ * equivalent (`PENDING`/`EXPECTED` -> `IN_PROGRESS`, anything settled ->
+ * `COMPLETED`) so the client never has to branch on which API a check came
+ * from. `conclusion` is null while a check is still running.
+ */
+export interface CheckStatusPayload {
+  name: string;
+  status: "QUEUED" | "IN_PROGRESS" | "COMPLETED";
+  conclusion: string | null;
+  url: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+}
+
+/** The header chip's overall state: `none` when the PR has no checks at all. */
+export type ChecksOverallState = "success" | "failure" | "running" | "none";
+
+/** The full CI-checks rollup for a PR — one overall state plus every check. */
+export interface ChecksRollupPayload {
+  overall: ChecksOverallState;
+  checks: CheckStatusPayload[];
+}
+
+/**
+ * One reviewer's current status, merging GitHub's `reviewRequests` (asked,
+ * no review yet) and `latestReviews` (their most recent review) into a
+ * single per-login state. `reviewedCommitOid` is null for a bare request;
+ * `stale` is true only when a completed review's commit no longer matches
+ * the PR's current head — the signal behind the header's stale marking and
+ * the re-request affordance.
+ */
+export type ReviewerState =
+  | "REQUESTED"
+  | "APPROVED"
+  | "CHANGES_REQUESTED"
+  | "COMMENTED"
+  | "DISMISSED"
+  | "PENDING";
+
+export interface ReviewerStatusPayload {
+  login: string;
+  state: ReviewerState;
+  reviewedCommitOid: string | null;
+  stale: boolean;
+}
+
 /** The subset of PR metadata the client reads, as sent within `SessionPayload`. */
 export interface PrInfo {
   number: number;
@@ -134,6 +184,8 @@ export interface PrInfo {
   reviewDecision: string | null;
   additions: number;
   deletions: number;
+  checks: ChecksRollupPayload;
+  reviewers: ReviewerStatusPayload[];
 }
 
 /** One generated file's churn, for the breakdown tooltip's per-file list. */
@@ -738,6 +790,18 @@ export interface PrStatusPayload {
   changed: boolean;
   headMoved: boolean;
   updatedAt: string;
+}
+
+/**
+ * The GET /api/pr/.../checks response, and the POST
+ * /api/pr/.../review/reviewers/request response — the poller-refreshed CI
+ * rollup and reviewer strip, on their own polled key so they stay fresh
+ * without waiting for a full session refresh (see `Poller.checks` in
+ * `src/poller.ts`).
+ */
+export interface PrChecksPayload {
+  checks: ChecksRollupPayload;
+  reviewers: ReviewerStatusPayload[];
 }
 
 /** The result of the most recent completed outbox replay, for the "Synced N" snackbar. */

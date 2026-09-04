@@ -164,6 +164,85 @@ void test("re-tracking with the SAME baseline never clears drift already detecte
   poller.stop();
 });
 
+/* ------------------------------------------------------------------ touch */
+
+void test("touch() seeds an untracked ref exactly like track()", () => {
+  const { fetchStatus } = queuedFetch();
+  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  poller.touch(REF, { headOid: "aaa", updatedAt: "t0" });
+  assert.deepEqual(poller.status(REF), { changed: false, headMoved: false, updatedAt: "t0" });
+  poller.stop();
+});
+
+void test("touch() on an already-tracked ref NEVER resets, even when its baseline differs", async (t) => {
+  enableTimers(t);
+  const { fetchStatus, push } = queuedFetch();
+  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
+
+  // Real upstream drift, observed by a genuine poll tick.
+  push({ headOid: "bbb", updatedAt: "t1" });
+  t.mock.timers.tick(1000);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(poller.status(REF).changed, true);
+
+  // A plain request's `touch`, recomputing the OLD session-derived baseline
+  // (the exact shape `acknowledgeOwnUpdate` diverges from) — must not erase
+  // the drift `track` itself would (wrongly) clear here.
+  poller.touch(REF, { headOid: "aaa", updatedAt: "t0" });
+  assert.equal(poller.status(REF).changed, true, "touch never resets an already-tracked ref");
+  poller.stop();
+});
+
+void test("touch() preserves checks/reviewers acknowledgeOwnUpdate just advanced, unlike track()", () => {
+  const { fetchStatus } = queuedFetch();
+  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  poller.track(REF, {
+    headOid: "aaa",
+    updatedAt: "t0",
+    checks: { overall: "failure", checks: [] },
+    reviewers: [],
+  });
+
+  // A re-request-review mutation's acknowledgeOwnUpdate: fresher checks and
+  // a newer `updatedAt`, head unchanged.
+  poller.acknowledgeOwnUpdate(REF, "t1-self", {
+    checks: { overall: "none", checks: [] },
+    reviewers: [{ login: "alice", state: "REQUESTED", reviewedCommitOid: null, stale: false }],
+  });
+
+  // The VERY NEXT request's `touch`, recomputing checks off the session's
+  // own (unchanged, pre-mutation) fields — must not clobber the fresher view.
+  poller.touch(REF, {
+    headOid: "aaa",
+    updatedAt: "t0",
+    checks: { overall: "failure", checks: [] },
+    reviewers: [],
+  });
+  assert.deepEqual(poller.checks(REF), {
+    checks: { overall: "none", checks: [] },
+    reviewers: [{ login: "alice", state: "REQUESTED", reviewedCommitOid: null, stale: false }],
+  });
+  poller.stop();
+});
+
+void test("touch() only bumps last-access — an idle-then-touched PR still isn't repolled early", async (t) => {
+  enableTimers(t);
+  const { fetchStatus, calls } = queuedFetch();
+  const poller = createPoller({ fetchStatus, intervalMs: 1000, idleMs: 2000 });
+  poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
+
+  t.mock.timers.tick(2500); // past idleMs since the last (track) access
+  poller.touch(REF, { headOid: "aaa", updatedAt: "t0" }); // bumps lastAccess
+  await Promise.resolve();
+  t.mock.timers.tick(1000); // one more interval tick, now within idleMs of the touch
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(calls.length, 1, "the tick right after touch() polls — it's no longer idle");
+  poller.stop();
+});
+
 /* ------------------------------------------------- acknowledgeOwnUpdate */
 
 void test("acknowledgeOwnUpdate on an unchanged PR keeps status changed:false", () => {
@@ -213,6 +292,99 @@ void test("acknowledgeOwnUpdate advances updatedAt but leaves pre-existing headM
     { changed: true, headMoved: true, updatedAt: "t2-self" },
     "the pre-existing head-move drift must survive the self-caused updatedAt bump",
   );
+  poller.stop();
+});
+
+/* -------------------------------------------------------------- checks() */
+
+void test("checks() reports an empty rollup and no reviewers for an untracked ref", () => {
+  const { fetchStatus } = queuedFetch();
+  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  assert.deepEqual(poller.checks(REF), { checks: { overall: "none", checks: [] }, reviewers: [] });
+  poller.stop();
+});
+
+void test("checks() reflects the checks/reviewers a fresh track() baseline seeds", () => {
+  const { fetchStatus } = queuedFetch();
+  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const checks = { overall: "success" as const, checks: [] };
+  const reviewers = [
+    { login: "alice", state: "APPROVED" as const, reviewedCommitOid: "a", stale: false },
+  ];
+  poller.track(REF, { headOid: "aaa", updatedAt: "t0", checks, reviewers });
+  assert.deepEqual(poller.checks(REF), { checks, reviewers });
+  poller.stop();
+});
+
+void test("checks() picks up a poll tick's fresher rollup — the SAME poll loop status() reads", async (t) => {
+  enableTimers(t);
+  const { fetchStatus, push } = queuedFetch();
+  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  poller.track(REF, {
+    headOid: "aaa",
+    updatedAt: "t0",
+    checks: { overall: "running", checks: [] },
+    reviewers: [],
+  });
+
+  push({
+    headOid: "aaa",
+    updatedAt: "t0",
+    checks: { overall: "success", checks: [] },
+    reviewers: [{ login: "bob", state: "REQUESTED", reviewedCommitOid: null, stale: false }],
+  });
+  t.mock.timers.tick(1000);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  assert.deepEqual(poller.checks(REF), {
+    checks: { overall: "success", checks: [] },
+    reviewers: [{ login: "bob", state: "REQUESTED", reviewedCommitOid: null, stale: false }],
+  });
+  poller.stop();
+});
+
+void test("acknowledgeOwnUpdate's extra checks/reviewers overwrite the poller's own view immediately", () => {
+  const { fetchStatus } = queuedFetch();
+  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
+  assert.deepEqual(poller.checks(REF), { checks: { overall: "none", checks: [] }, reviewers: [] });
+
+  // A re-request-review route refetches and hands the fresh view straight
+  // to acknowledgeOwnUpdate, so the strip updates without waiting on the
+  // next 60s tick.
+  poller.acknowledgeOwnUpdate(REF, "t1-self", {
+    checks: { overall: "none", checks: [] },
+    reviewers: [{ login: "alice", state: "REQUESTED", reviewedCommitOid: null, stale: false }],
+  });
+  assert.deepEqual(poller.checks(REF), {
+    checks: { overall: "none", checks: [] },
+    reviewers: [{ login: "alice", state: "REQUESTED", reviewedCommitOid: null, stale: false }],
+  });
+  poller.stop();
+});
+
+void test("acknowledgeOwnUpdate without extra leaves the poller's existing checks/reviewers untouched", async (t) => {
+  enableTimers(t);
+  const { fetchStatus, push } = queuedFetch();
+  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
+
+  push({
+    headOid: "aaa",
+    updatedAt: "t0",
+    checks: { overall: "failure", checks: [] },
+    reviewers: [],
+  });
+  t.mock.timers.tick(1000);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(poller.checks(REF).checks.overall, "failure");
+
+  // A plain reply/resolve/etc acknowledgement (no checks/reviewers payload)
+  // must not clobber what the poll loop already observed.
+  poller.acknowledgeOwnUpdate(REF, "t1-self");
+  assert.equal(poller.checks(REF).checks.overall, "failure");
   poller.stop();
 });
 
