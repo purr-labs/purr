@@ -4,6 +4,7 @@ import type { FileView } from "@purr/api-types";
 import {
   ancestorDirKeys,
   buildTree,
+  filePathsInDir,
   visibleFilesInTree,
   visibleRows,
   type DirNode,
@@ -292,5 +293,48 @@ describe("ancestorDirKeys", () => {
 
   it("returns null for a path not in the tree", () => {
     expect(ancestorDirKeys(tree, "nope.ts")).toBeNull();
+  });
+});
+
+describe("filePathsInDir", () => {
+  it("collects every file directly under the directory", () => {
+    const tree = buildTree([file("src/a.ts"), file("src/b.ts"), file("web/c.ts")]);
+    const src = asDir(tree[0]!);
+    expect(src.key).toBe("src");
+    expect(filePathsInDir(src)).toEqual(["src/a.ts", "src/b.ts"]);
+  });
+
+  it("recurses into nested subdirectories, matching the node's own fileCount", () => {
+    const tree = buildTree([
+      file("src/a.ts"),
+      file("src/lib/b.ts"),
+      file("src/lib/deep/c.ts"),
+      file("web/d.ts"),
+    ]);
+    const src = asDir(tree[0]!);
+    expect(src.key).toBe("src");
+    const paths = filePathsInDir(src);
+    expect(paths).toHaveLength(src.fileCount);
+    expect(paths).toEqual(
+      expect.arrayContaining(["src/a.ts", "src/lib/b.ts", "src/lib/deep/c.ts"]),
+    );
+    expect(paths).not.toContain("web/d.ts");
+  });
+
+  it("returns an empty list for a directory with no files (defensive — buildTree never emits one)", () => {
+    const emptyDir: DirNode = {
+      kind: "dir",
+      key: "empty",
+      label: "empty",
+      children: [],
+      fileCount: 0,
+      reviewedCount: 0,
+      churn: {
+        handwritten: { additions: 0, deletions: 0 },
+        generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
+        suffixes: [],
+      },
+    };
+    expect(filePathsInDir(emptyDir)).toEqual([]);
   });
 });

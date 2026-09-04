@@ -1,13 +1,53 @@
 import { useMemo, type ReactNode } from "react";
 
-import { openFolderView, openInSplit, selectFile, setReviewed } from "../actions.ts";
+import {
+  bulkSetReviewed,
+  openFolderView,
+  openInSplit,
+  selectFile,
+  setReviewed,
+} from "../actions.ts";
 import { isMiddleClick, isSplitClick } from "../lib/clicks.ts";
 import { filesInScope, statusLetter, visibleFiles, withDirLabels } from "../lib/files.ts";
 import { commentCountFor } from "../lib/threads.ts";
-import { buildTree, visibleRows, type FileNode, type TreeRow } from "../lib/tree.ts";
+import {
+  buildTree,
+  filePathsInDir,
+  visibleRows,
+  type DirNode,
+  type FileNode,
+  type TreeRow,
+} from "../lib/tree.ts";
 import { useReview, useSession } from "../queries.ts";
 import { setFileSort, setTreeView, toggleDir, useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
+
+/**
+ * A folder's "mark viewed" checkbox: checked when every file the folder's
+ * badge counts is reviewed, unchecked when none are, and indeterminate (a
+ * DOM-only property, not a JSX attribute — set imperatively via ref) in
+ * between. Toggling marks or unmarks that same set — the files aggregated
+ * into `dir.fileCount`/`reviewedCount` (post filter/hide-reviewed, per tree
+ * mode's shared file list), so the checkbox and the count badge always agree
+ * about what "this folder" covers.
+ */
+const DirCheckbox = ({ dir }: { dir: DirNode }): ReactNode => {
+  const allReviewed = dir.fileCount > 0 && dir.reviewedCount === dir.fileCount;
+  const someReviewed = dir.reviewedCount > 0 && dir.reviewedCount < dir.fileCount;
+  return (
+    <input
+      type="checkbox"
+      className="dir-check"
+      checked={allReviewed}
+      ref={(el) => {
+        if (el) el.indeterminate = someReviewed;
+      }}
+      aria-label={`Mark ${dir.key} as ${allReviewed ? "unviewed" : "viewed"}`}
+      onClick={(event) => event.stopPropagation()}
+      onChange={() => void bulkSetReviewed(filePathsInDir(dir), !allReviewed)}
+    />
+  );
+};
 
 export const FilePane = (): ReactNode => {
   const session = useSession().data;
@@ -78,7 +118,8 @@ export const FilePane = (): ReactNode => {
     const dir = row.node;
     const collapsed = collapsedDirs.has(dir.key) && filter === "";
     return (
-      <li key={`dir:${dir.key}`} className="dir-node">
+      <li key={`dir:${dir.key}`} className="dir-node" style={{ paddingLeft: 8 + row.depth * 14 }}>
+        <DirCheckbox dir={dir} />
         {/* Two separate buttons (never nested — overlapping-interactive
             markup is invalid): the CHEVRON collapses/expands the subtree in
             this list; the NAME opens the folder view — every file under the
@@ -86,7 +127,6 @@ export const FilePane = (): ReactNode => {
         <button
           type="button"
           className="dir-toggle"
-          style={{ paddingLeft: 8 + row.depth * 14 }}
           aria-expanded={!collapsed}
           aria-label={`${collapsed ? "Expand" : "Collapse"} ${dir.key}`}
           onClick={() => toggleDir(dir.key)}

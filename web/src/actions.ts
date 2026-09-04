@@ -473,18 +473,32 @@ export const toggleReviewed = (): void => {
   if (path) void setReviewed(path, !fileEntry(path)?.reviewed, { advance: true });
 };
 
-export const markAllInScope = async (): Promise<void> => {
+/**
+ * Marks (or unmarks) an explicit list of paths as reviewed in one request —
+ * the shared plumbing behind both "mark all in scope" and "mark this folder
+ * viewed": one `/reviewed/bulk` POST (blob resolution happens server-side,
+ * same as a single `setReviewed` call, just looped per path), then a full
+ * session refetch (bulk changes touch enough of the session that patching it
+ * locally isn't worth it — unlike `setReviewed`'s single-file optimistic
+ * patch) and the same implicit-viewed-sync check every mutation gets.
+ */
+export const bulkSetReviewed = async (paths: string[], reviewed: boolean): Promise<void> => {
+  if (paths.length === 0) return;
   const pr = activePr();
-  const paths = scopeFiles().map((file) => file.path);
   const syncStatusUrl = prUrl(pr, "/sync-status");
   const result = await post<ReviewedBulkResult>(prUrl(pr, "/reviewed/bulk"), {
     paths,
     commit: currentCommit(),
-    reviewed: true,
+    reviewed,
   });
   setSessionFor(pr, await api<SessionPayload>(prUrl(pr, "/session")));
-  toast(`Marked ${paths.length} file(s) reviewed`);
+  toast(`Marked ${paths.length} file(s) ${reviewed ? "reviewed" : "unreviewed"}`);
   checkSyncStatus(syncStatusUrl, result.syncPaths);
+};
+
+export const markAllInScope = async (): Promise<void> => {
+  const paths = scopeFiles().map((file) => file.path);
+  await bulkSetReviewed(paths, true);
 };
 
 /* ------------------------------------------------------- native comments */

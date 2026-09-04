@@ -225,6 +225,17 @@ export const visibleRows = (
     return [row, ...visibleRows(node.children, collapsedDirs, expandAll, depth + 1)];
   });
 
+/**
+ * Every file's path in a directory node's subtree, recursing into nested subdirectories —
+ * the same set the node's `fileCount`/`reviewedCount` badge aggregates over. Used to mark
+ * (or unmark) a whole folder as viewed in one bulk action: the folder checkbox toggles
+ * exactly these paths, so the badge and the checkbox always agree about what "this folder"
+ * means, filter/hide-reviewed included (the tree is built from the same visible-file list
+ * in both modes — see the module doc comment).
+ */
+export const filePathsInDir = (dir: DirNode): string[] =>
+  collectFiles(dir.children).map((file) => file.path);
+
 /** The files reachable without expanding any collapsed directory — the order j/k should
  * traverse in tree mode (files inside a collapsed directory are skipped, not visible). */
 export const visibleFilesInTree = (

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen } from "@testing-library/react";
 
 import { selectFile } from "../actions.ts";
@@ -7,6 +7,53 @@ import { sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { FilePane } from "./FilePane.tsx";
+
+type FakeFetch = (
+  url: string,
+  init?: RequestInit,
+) => Promise<{ ok: boolean; json: () => Promise<unknown> }>;
+
+/** Same routing as `stubFetch`, but returns the spy so a test can inspect what was sent. */
+const fakeFetchSpy = (byUrl: Record<string, unknown>): ReturnType<typeof vi.fn<FakeFetch>> =>
+  vi.fn<FakeFetch>((url) => {
+    const hit = Object.entries(byUrl).find(([suffix]) => url.includes(suffix));
+    if (!hit) return Promise.resolve({ ok: false, json: () => Promise.resolve({}) });
+    return Promise.resolve({ ok: true, json: () => Promise.resolve(hit[1]) });
+  });
+
+/** Routes a fake fetch by which endpoint the URL hits; unmatched requests 404. */
+const stubFetch = (byUrl: Record<string, unknown>): void => {
+  vi.stubGlobal("fetch", fakeFetchSpy(byUrl));
+};
+
+/** The `/reviewed/bulk` request body shape, for asserting what a folder checkbox click sent. */
+interface BulkReviewedRequest {
+  paths: string[];
+  reviewed: boolean;
+}
+
+const isBulkReviewedRequest = (value: unknown): value is BulkReviewedRequest =>
+  typeof value === "object" &&
+  value !== null &&
+  "paths" in value &&
+  Array.isArray(value.paths) &&
+  "reviewed" in value &&
+  typeof value.reviewed === "boolean";
+
+/** Parses a fetch call's `/reviewed/bulk` JSON body — every such request sends one via `JSON.stringify`. */
+const jsonBulkBody = (init: RequestInit | undefined): BulkReviewedRequest => {
+  if (typeof init?.body !== "string") throw new Error("expected a JSON string body");
+  const parsed: unknown = JSON.parse(init.body);
+  if (!isBulkReviewedRequest(parsed)) throw new Error("expected a bulk-reviewed request body");
+  return parsed;
+};
+
+/** The folder-viewed checkbox on the directory row whose name button has this title. */
+const checkboxFor = (dirTitle: string): HTMLInputElement => {
+  const nameButton = screen.getByTitle(dirTitle);
+  const row = nameButton.closest("li")!;
+  return row.querySelector<HTMLInputElement>(".dir-check")!;
+};
 
 describe("FilePane", () => {
   beforeEach(() => resetUi());
@@ -185,6 +232,111 @@ describe("FilePane", () => {
       const tooltip = screen.getByRole("tooltip");
       expect(tooltip.textContent).toContain("Hand-written");
       expect(tooltip.textContent).toContain("pnpm-lock.yaml");
+    });
+
+    describe("folder checkbox", () => {
+      afterEach(() => vi.unstubAllGlobals());
+
+      it("is unchecked, not indeterminate, when none of the folder's files are reviewed", () => {
+        const noneReviewed = makeSession({
+          headFiles: [makeFile("src/a.ts"), makeFile("src/b.ts")],
+        });
+        renderWithData(<FilePane />, { session: noneReviewed });
+        const box = checkboxFor("src");
+        expect(box.checked).toBe(false);
+        expect(box.indeterminate).toBe(false);
+      });
+
+      it("is checked when every file the folder's badge counts is reviewed", () => {
+        const allReviewed = makeSession({
+          headFiles: [
+            makeFile("src/a.ts", { reviewed: true }),
+            makeFile("src/b.ts", { reviewed: true }),
+          ],
+        });
+        renderWithData(<FilePane />, { session: allReviewed });
+        const box = checkboxFor("src");
+        expect(box.checked).toBe(true);
+        expect(box.indeterminate).toBe(false);
+      });
+
+      it("is indeterminate when only some of the folder's files are reviewed", () => {
+        renderWithData(<FilePane />, { session });
+        const box = checkboxFor("src");
+        expect(box.checked).toBe(false);
+        expect(box.indeterminate).toBe(true);
+      });
+
+      it("clicking a partially-reviewed folder's checkbox marks every file under it, including nested subdirectories", async () => {
+        const nested = makeSession({
+          headFiles: [
+            makeFile("src/a.ts", { reviewed: true }),
+            makeFile("src/lib/b.ts"),
+            makeFile("src/lib/deep/c.ts"),
+          ],
+        });
+        const spy = fakeFetchSpy({
+          "/sync-status": { pending: [], failed: [], staleSkipped: false, staleEpoch: 0 },
+          "/reviewed/bulk": { summary: { total: 3, reviewed: 3, remaining: 0 }, syncPaths: [] },
+          "/session": makeSession({ summary: { total: 3, reviewed: 3, remaining: 0 } }),
+        });
+        vi.stubGlobal("fetch", spy);
+        renderWithData(<FilePane />, { session: nested });
+        const box = checkboxFor("src");
+        expect(box.indeterminate).toBe(true);
+        await act(async () => {
+          fireEvent.click(box);
+        });
+        const bulkCall = spy.mock.calls.find(([url]) => url.includes("/reviewed/bulk"));
+        expect(bulkCall).toBeDefined();
+        const body = jsonBulkBody(bulkCall?.[1]);
+        expect(body.reviewed).toBe(true);
+        expect(new Set(body.paths)).toEqual(
+          new Set(["src/a.ts", "src/lib/b.ts", "src/lib/deep/c.ts"]),
+        );
+      });
+
+      it("clicking a fully-reviewed folder's checkbox unmarks the same subtree", async () => {
+        const allReviewed = makeSession({
+          headFiles: [
+            makeFile("src/a.ts", { reviewed: true }),
+            makeFile("src/b.ts", { reviewed: true }),
+          ],
+        });
+        const spy = fakeFetchSpy({
+          "/sync-status": { pending: [], failed: [], staleSkipped: false, staleEpoch: 0 },
+          "/reviewed/bulk": { summary: { total: 2, reviewed: 0, remaining: 2 }, syncPaths: [] },
+          "/session": makeSession({ summary: { total: 2, reviewed: 0, remaining: 2 } }),
+        });
+        vi.stubGlobal("fetch", spy);
+        renderWithData(<FilePane />, { session: allReviewed });
+        const box = checkboxFor("src");
+        expect(box.checked).toBe(true);
+        await act(async () => {
+          fireEvent.click(box);
+        });
+        const bulkCall = spy.mock.calls.find(([url]) => url.includes("/reviewed/bulk"));
+        const body = jsonBulkBody(bulkCall?.[1]);
+        expect(body.reviewed).toBe(false);
+        expect(new Set(body.paths)).toEqual(new Set(["src/a.ts", "src/b.ts"]));
+      });
+
+      it("clicking the checkbox does not collapse the directory or open the folder view", async () => {
+        stubFetch({
+          "/sync-status": { pending: [], failed: [], staleSkipped: false, staleEpoch: 0 },
+          "/reviewed/bulk": { summary: { total: 2, reviewed: 2, remaining: 0 }, syncPaths: [] },
+          "/session": makeSession({ summary: { total: 2, reviewed: 2, remaining: 0 } }),
+        });
+        renderWithData(<FilePane />, { session });
+        const box = checkboxFor("src");
+        await act(async () => {
+          fireEvent.click(box);
+        });
+        // Still expanded — files remain visible — and no folder-view was opened.
+        expect(screen.getByText("a.ts")).toBeTruthy();
+        expect(screen.getByText("b.ts")).toBeTruthy();
+        expect(useUi.getState().dir).toBeNull();
+      });
     });
   });
 });

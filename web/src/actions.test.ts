@@ -4,6 +4,7 @@ import type { PrRefPayload, SessionPayload } from "@purr/api-types";
 
 import {
   addComment,
+  bulkSetReviewed,
   ensureRangeView,
   expandAncestors,
   jumpToSearchResult,
@@ -341,16 +342,44 @@ describe("setReviewed advance in tree mode", () => {
   });
 });
 
+type FakeFetch = (
+  url: string,
+  init?: RequestInit,
+) => Promise<{ ok: boolean; json: () => Promise<unknown> }>;
+
 /** Routes a fake fetch by which endpoint the URL hits; unmatched requests 404. */
 const stubFetch = (byUrl: Record<string, unknown>): void => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn((url: string) => {
-      const hit = Object.entries(byUrl).find(([suffix]) => url.includes(suffix));
-      if (!hit) return Promise.resolve({ ok: false, json: () => Promise.resolve({}) });
-      return Promise.resolve({ ok: true, json: () => Promise.resolve(hit[1]) });
-    }),
-  );
+  vi.stubGlobal("fetch", fakeFetchSpy(byUrl));
+};
+
+/** Same routing as `stubFetch`, but returns the spy so a test can inspect what was sent. */
+const fakeFetchSpy = (byUrl: Record<string, unknown>): ReturnType<typeof vi.fn<FakeFetch>> =>
+  vi.fn<FakeFetch>((url) => {
+    const hit = Object.entries(byUrl).find(([suffix]) => url.includes(suffix));
+    if (!hit) return Promise.resolve({ ok: false, json: () => Promise.resolve({}) });
+    return Promise.resolve({ ok: true, json: () => Promise.resolve(hit[1]) });
+  });
+
+/** The `/reviewed/bulk` request body shape, for asserting what a POST actually sent. */
+interface BulkReviewedRequest {
+  paths: string[];
+  reviewed: boolean;
+}
+
+const isBulkReviewedRequest = (value: unknown): value is BulkReviewedRequest =>
+  typeof value === "object" &&
+  value !== null &&
+  "paths" in value &&
+  Array.isArray(value.paths) &&
+  "reviewed" in value &&
+  typeof value.reviewed === "boolean";
+
+/** Parses a fetch call's `/reviewed/bulk` JSON body — every such request sends one via `JSON.stringify`. */
+const jsonBulkBody = (init: RequestInit | undefined): BulkReviewedRequest => {
+  if (typeof init?.body !== "string") throw new Error("expected a JSON string body");
+  const parsed: unknown = JSON.parse(init.body);
+  if (!isBulkReviewedRequest(parsed)) throw new Error("expected a bulk-reviewed request body");
+  return parsed;
 };
 
 describe("implicit viewed sync", () => {
@@ -474,6 +503,40 @@ describe("implicit viewed sync", () => {
     expect(useUi.getState().toast).toMatch(/marked/i);
     await vi.advanceTimersByTimeAsync(2000);
     expect(useUi.getState().toast).toMatch(/couldn't sync/i);
+  });
+
+  it("bulkSetReviewed posts the given paths and desired state to /reviewed/bulk", async () => {
+    const spy = fakeFetchSpy({
+      "/sync-status": { pending: [], failed: [], staleSkipped: false, staleEpoch: 0 },
+      "/reviewed/bulk": { summary: { total: 2, reviewed: 2, remaining: 0 }, syncPaths: [] },
+      "/session": makeSession({ summary: { total: 2, reviewed: 2, remaining: 0 } }),
+    });
+    vi.stubGlobal("fetch", spy);
+    await bulkSetReviewed(["src/a.ts", "src/b.ts"], true);
+    const bulkCall = spy.mock.calls.find(([url]) => url.includes("/reviewed/bulk"));
+    expect(bulkCall).toBeDefined();
+    expect(jsonBulkBody(bulkCall?.[1])).toEqual({
+      paths: ["src/a.ts", "src/b.ts"],
+      reviewed: true,
+    });
+    expect(useUi.getState().toast).toMatch(/marked 2 file\(s\) reviewed/i);
+  });
+
+  it("bulkSetReviewed can unmark a set of paths, toasting the unreviewed count", async () => {
+    stubFetch({
+      "/sync-status": { pending: [], failed: [], staleSkipped: false, staleEpoch: 0 },
+      "/reviewed/bulk": { summary: { total: 2, reviewed: 0, remaining: 2 }, syncPaths: [] },
+      "/session": makeSession({ summary: { total: 2, reviewed: 0, remaining: 2 } }),
+    });
+    await bulkSetReviewed(["src/a.ts", "src/b.ts"], false);
+    expect(useUi.getState().toast).toMatch(/marked 2 file\(s\) unreviewed/i);
+  });
+
+  it("bulkSetReviewed makes no request for an empty path list", async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    await bulkSetReviewed([], true);
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
 
