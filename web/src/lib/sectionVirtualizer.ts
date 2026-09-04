@@ -18,6 +18,25 @@ const HUNK_OVERHEAD_ROWS = 8;
 /** The smallest body a section placeholder reserves (empty/binary states). */
 export const MIN_SECTION_HEIGHT = 40;
 
+/**
+ * The body height of a section whose diff is gated behind "Load diff" (large
+ * or generated files — see `lib/largeDiff.ts`): the one-line gate bar, not
+ * the diff's churn-derived height. Keeping the estimate collapsed-aware is
+ * what keeps the folder document's scrollbar honest when most of its bulk is
+ * a collapsed lockfile.
+ */
+export const COLLAPSED_SECTION_HEIGHT = 48;
+
+/**
+ * One section body's height estimate, collapse-aware: a gated (collapsed)
+ * section reserves only its gate bar; anything else reserves its churn-based
+ * diff estimate (see `estimateSectionHeight`).
+ */
+export const sectionHeightEstimate = (
+  file: { additions: number; deletions: number },
+  collapsed: boolean,
+): number => (collapsed ? COLLAPSED_SECTION_HEIGHT : estimateSectionHeight(file));
+
 /** How far beyond the viewport sections still count as "near" (px). */
 export const OVERSCAN_PX = 1200;
 

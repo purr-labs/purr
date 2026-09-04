@@ -1,12 +1,29 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  COLLAPSED_SECTION_HEIGHT,
   estimateSectionHeight,
   MIN_SECTION_HEIGHT,
   nearIndices,
   OVERSCAN_PX,
   ROW_HEIGHT,
+  sectionHeightEstimate,
 } from "./sectionVirtualizer.ts";
+
+describe("sectionHeightEstimate", () => {
+  it("reserves only the gate bar for a collapsed (gated) section", () => {
+    // A 20k-line collapsed lockfile is one gate bar tall, not 20k rows tall.
+    expect(sectionHeightEstimate({ additions: 20_000, deletions: 0 }, true)).toBe(
+      COLLAPSED_SECTION_HEIGHT,
+    );
+  });
+
+  it("falls back to the churn estimate for an expanded section", () => {
+    expect(sectionHeightEstimate({ additions: 6, deletions: 4 }, false)).toBe(
+      estimateSectionHeight({ additions: 6, deletions: 4 }),
+    );
+  });
+});
 
 describe("estimateSectionHeight", () => {
   it("scales with the file's churn plus a hunk allowance", () => {

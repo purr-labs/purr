@@ -40,6 +40,7 @@ import { queryClient } from "./queryClient.ts";
 import {
   closeLabelForm,
   focusOn,
+  loadLargeDiff,
   openSplitPanel,
   openTab,
   prTabKey,
@@ -773,6 +774,9 @@ export const jumpToLabel = (label: LabelPayload, options: { split?: boolean } = 
   if (options.split) openSplitPanel(path);
   else setActivePanelPath(path);
   expandAncestors(path);
+  // The flash target must actually render: a collapsed-by-default
+  // large/generated diff is auto-loaded by the jump (no-op otherwise).
+  loadLargeDiff(path);
   focusAndFlash(label.side, label.line);
 };
 
@@ -793,6 +797,8 @@ export const jumpToPendingComment = (path: string, side: Side, line: number): vo
   useUi.setState({ drawerOpen: false });
   setActivePanelPath(path);
   expandAncestors(path);
+  // Same as jumpToLabel: a collapsed large/generated diff must load to flash.
+  loadLargeDiff(path);
   focusAndFlash(side, line);
 };
 
@@ -837,6 +843,8 @@ export const jumpToSearchResult = (result: SearchResult, { split = false } = {})
   }
   if (split) openInSplit(result.path);
   else selectFile(result.path);
+  // Same as jumpToLabel: a collapsed large/generated diff must load to flash.
+  loadLargeDiff(result.path);
   focusAndFlash(side, result.line);
 };
 

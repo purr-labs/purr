@@ -1,0 +1,128 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  anchorInRanges,
+  buildChunks,
+  chunkList,
+  chunkRanges,
+  CHUNK_ROWS,
+  COLLAPSE_LINES,
+  collapseReason,
+  diffLineCount,
+  keyInRanges,
+  PLAIN_RENDER_LINES,
+  renderPlain,
+  type RowAnchors,
+} from "./largeDiff.ts";
+
+const file = (additions: number, deletions: number, generated = false) => ({
+  additions,
+  deletions,
+  generated,
+});
+
+describe("collapseReason", () => {
+  it("keeps ordinary files expanded", () => {
+    expect(collapseReason(file(3, 1))).toBeNull();
+    expect(collapseReason(file(0, 0))).toBeNull();
+  });
+
+  it("collapses past the churn threshold (additions + deletions combined)", () => {
+    expect(collapseReason(file(COLLAPSE_LINES + 1, 0))).toBe("large");
+    expect(collapseReason(file(0, COLLAPSE_LINES + 1))).toBe("large");
+    expect(collapseReason(file(COLLAPSE_LINES - 100, 101))).toBe("large");
+  });
+
+  it("does not collapse AT the threshold — only past it", () => {
+    expect(collapseReason(file(COLLAPSE_LINES, 0))).toBeNull();
+  });
+
+  it("collapses generated files regardless of size, and says so", () => {
+    expect(collapseReason(file(1, 0, true))).toBe("generated");
+    // Big AND generated reports "generated" — the more specific reason.
+    expect(collapseReason(file(COLLAPSE_LINES + 1, 0, true))).toBe("generated");
+  });
+});
+
+describe("diffLineCount", () => {
+  it("counts rendered lines (changed + context) across all hunks", () => {
+    const line = { type: "add", oldNumber: null, newNumber: 1, text: "x" } as const;
+    expect(diffLineCount({ hunks: [] })).toBe(0);
+    expect(
+      diffLineCount({
+        hunks: [
+          { header: "", oldStart: 1, newStart: 1, lines: [line, line] },
+          { header: "", oldStart: 9, newStart: 9, lines: [line, line, line] },
+        ],
+      }),
+    ).toBe(5);
+  });
+});
+
+describe("renderPlain", () => {
+  it("keeps highlighting up to the threshold, drops it past it", () => {
+    expect(renderPlain(PLAIN_RENDER_LINES)).toBe(false);
+    expect(renderPlain(PLAIN_RENDER_LINES + 1)).toBe(true);
+  });
+});
+
+describe("chunkList", () => {
+  it("slices consecutively, last slice short, empty in → empty out", () => {
+    expect(chunkList([1, 2, 3, 4, 5], 2)).toEqual([[1, 2], [3, 4], [5]]);
+    expect(chunkList([], 2)).toEqual([]);
+  });
+});
+
+describe("chunk ranges and anchor matching", () => {
+  const anchors: RowAnchors[] = [
+    { left: 10, right: null },
+    { left: 11, right: 12 },
+    { left: null, right: 14 },
+  ];
+
+  it("tracks each side's min/max independently", () => {
+    const ranges = chunkRanges(anchors);
+    expect(ranges).toEqual({ leftMin: 10, leftMax: 11, rightMin: 12, rightMax: 14 });
+    expect(anchorInRanges("LEFT", 10, ranges)).toBe(true);
+    expect(anchorInRanges("LEFT", 12, ranges)).toBe(false);
+    expect(anchorInRanges("RIGHT", 12, ranges)).toBe(true);
+    expect(anchorInRanges("RIGHT", 15, ranges)).toBe(false);
+  });
+
+  it("a side with no anchors matches nothing", () => {
+    const ranges = chunkRanges([{ left: 5, right: null }]);
+    expect(anchorInRanges("RIGHT", 5, ranges)).toBe(false);
+    expect(anchorInRanges("LEFT", 5, ranges)).toBe(true);
+  });
+
+  it("keyInRanges parses SIDE:line store keys (focusLine/flashLine)", () => {
+    const ranges = chunkRanges(anchors);
+    expect(keyInRanges("LEFT:11", ranges)).toBe(true);
+    expect(keyInRanges("RIGHT:13", ranges)).toBe(true);
+    expect(keyInRanges("RIGHT:15", ranges)).toBe(false);
+    expect(keyInRanges(null, ranges)).toBe(false);
+    expect(keyInRanges("BOGUS:11", ranges)).toBe(false);
+  });
+});
+
+describe("buildChunks", () => {
+  it("slices per hunk (never spanning), with cumulative start rows and ranges", () => {
+    const hunkA = Array.from({ length: CHUNK_ROWS + 2 }, (_, i) => i + 1); // rows anchored RIGHT:1..
+    const hunkB = [901, 902];
+    const chunks = buildChunks([hunkA, hunkB], (row) => ({ left: null, right: row }));
+    expect(chunks.map((chunk) => chunk.rows.length)).toEqual([CHUNK_ROWS, 2, 2]);
+    expect(chunks.map((chunk) => chunk.hunkIndex)).toEqual([0, 0, 1]);
+    // Start rows: hunk A's first chunk contributes its head row (+1).
+    expect(chunks.map((chunk) => chunk.startRow)).toEqual([0, CHUNK_ROWS + 1, CHUNK_ROWS + 3]);
+    expect(chunks[0]!.ranges.rightMin).toBe(1);
+    expect(chunks[0]!.ranges.rightMax).toBe(CHUNK_ROWS);
+    expect(chunks[2]!.ranges).toEqual({
+      leftMin: Infinity,
+      leftMax: -Infinity,
+      rightMin: 901,
+      rightMax: 902,
+    });
+    // `head` is the caller's to patch; buildChunks leaves it null.
+    expect(chunks.every((chunk) => chunk.head === null)).toBe(true);
+  });
+});

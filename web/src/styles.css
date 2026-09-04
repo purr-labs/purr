@@ -859,6 +859,35 @@ body {
   color: var(--text-muted);
 }
 
+/* The collapsed large/generated-diff bar ("Load diff") — its height must
+   match sectionVirtualizer's COLLAPSED_SECTION_HEIGHT so folder-view
+   placeholder estimates stay honest. */
+.large-diff-gate {
+  box-sizing: border-box;
+  height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  background: var(--bg-sunken);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+/* An unmounted windowed-diff chunk: one fixed-height row standing in for
+   CHUNK_ROWS real rows until the IntersectionObserver mounts them. */
+.row-chunk-placeholder td {
+  background: var(--bg-sunken);
+}
+
+.plain-render-note {
+  padding: 4px 12px;
+  background: var(--bg-sunken);
+  color: var(--text-muted);
+  font-size: 11px;
+  border-bottom: 1px solid var(--border-muted);
+}
+
 .diff-table-wrap {
   position: relative;
 }

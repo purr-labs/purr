@@ -171,6 +171,14 @@ and the diff on the right.
   exactly what's about to go out. Anywhere a file is shown — file rows,
   labels, folder-view section headers — ⌘/ctrl-click or middle-click opens
   it in a split panel.
+- Large diffs stay fast, GitHub-style: files past ~400 changed lines — and
+  every generated file, whatever its size — start collapsed behind a
+  "Load diff" bar (nothing is fetched or rendered until you ask; jumping to a
+  line inside one loads it automatically, and `j`/`k` never skip it). Loaded
+  diffs past ~5000 lines drop syntax highlighting and intraline marks (with a
+  note) and render their rows in windowed chunks, so even a 20k-line lockfile
+  opens instantly and scrolls smoothly. Thresholds live in
+  `web/src/lib/largeDiff.ts`.
 
 Keys: `j`/`k` files (or folder-view sections), `[`/`]` commits, `r` reviewed,
 `a` mark all in scope, `v` split/unified, `f` single file/folder view, `s`

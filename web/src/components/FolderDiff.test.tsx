@@ -102,6 +102,10 @@ describe("FolderDiff", () => {
       hideWhitespace: true,
       booted: true,
       view: "unified",
+      // src/huge.ts is above the large-diff collapse threshold; these tests
+      // rely on its ESTIMATED height pushing later sections out of the near
+      // set, so it must count as already loaded (not gated to a 48px bar).
+      loadedLargeDiffs: new Set(["src/huge.ts"]),
     });
   });
 
@@ -327,6 +331,7 @@ describe("FolderDiff pinned sections", () => {
       hideWhitespace: true,
       booted: true,
       view: "unified",
+      loadedLargeDiffs: new Set(["src/huge.ts"]),
     });
     renderHugeFirst();
     // By estimate src/widget.ts is ~95k px down — a placeholder if unpinned.
@@ -349,6 +354,7 @@ describe("FolderDiff pinned sections", () => {
       booted: true,
       view: "unified",
       replyTo: "PRRT_1",
+      loadedLargeDiffs: new Set(["src/huge.ts"]),
     });
     renderHugeFirst(
       makeReview({
@@ -379,6 +385,7 @@ describe("FolderDiff pinned sections", () => {
       hideWhitespace: true,
       booted: true,
       view: "unified",
+      loadedLargeDiffs: new Set(["src/huge.ts"]),
     });
     renderHugeFirst(
       makeReview({

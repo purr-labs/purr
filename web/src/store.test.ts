@@ -7,6 +7,7 @@ import {
   closePanelById,
   closeTab,
   dragLineSelection,
+  loadLargeDiff,
   openSplitPanel,
   openTab,
   prTabKey,
@@ -52,6 +53,20 @@ describe("PR tabs", () => {
 
     openTab(prB);
     expect(useUi.getState().path).toBe("README.md");
+  });
+
+  it("stashes and restores loaded large diffs per tab", () => {
+    openTab(prA);
+    loadLargeDiff("pnpm-lock.yaml");
+    loadLargeDiff("pnpm-lock.yaml"); // idempotent
+    expect(useUi.getState().loadedLargeDiffs).toEqual(new Set(["pnpm-lock.yaml"]));
+
+    openTab(prB);
+    // B starts with nothing loaded.
+    expect(useUi.getState().loadedLargeDiffs.size).toBe(0);
+
+    openTab(prA);
+    expect(useUi.getState().loadedLargeDiffs.has("pnpm-lock.yaml")).toBe(true);
   });
 
   it("closing a tab drops its state", () => {

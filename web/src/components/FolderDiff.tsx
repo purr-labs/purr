@@ -18,17 +18,23 @@ import { activateSection, openInSplit, setReviewed } from "../actions.ts";
 import { isMiddleClick, isSplitClick } from "../lib/clicks.ts";
 import { statusLetter, filesInScope, flatFileOrder, visibleFiles } from "../lib/files.ts";
 import { filesUnderDir, folderViewLabel } from "../lib/folderView.ts";
-import { estimateSectionHeight, nearIndices, OVERSCAN_PX } from "../lib/sectionVirtualizer.ts";
+import { collapseReason } from "../lib/largeDiff.ts";
+import { nearIndices, OVERSCAN_PX, sectionHeightEstimate } from "../lib/sectionVirtualizer.ts";
 import { useReview, useSession } from "../queries.ts";
 import { useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 import { FileDiffBody } from "./DiffPane.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
+/** Whether `file`'s diff is gated behind "Load diff" (large/generated, not
+ * yet loaded this session) — such a section is only its gate bar tall. */
+const gatedCollapsed = (file: FileView, loaded: ReadonlySet<string>): boolean =>
+  collapseReason(file) !== null && !loaded.has(file.path);
+
 /** Which sections to mount before any IntersectionObserver has fired: the
  * estimated first viewport-plus-overscan of the document. */
-const seedNear = (files: FileView[]): ReadonlySet<string> => {
-  const heights = files.map((file) => estimateSectionHeight(file));
+const seedNear = (files: FileView[], loaded: ReadonlySet<string>): ReadonlySet<string> => {
+  const heights = files.map((file) => sectionHeightEstimate(file, gatedCollapsed(file, loaded)));
   const viewport = typeof window === "undefined" ? 800 : window.innerHeight;
   const indices = nearIndices(heights, 0, viewport, OVERSCAN_PX);
   return new Set(
@@ -145,7 +151,10 @@ export const FolderDiff = ({
   /** Real body heights recorded when a section leaves the near set, so its
    * placeholder is exact from then on instead of estimated. */
   const measured = useRef(new Map<string, number>());
-  const [near, setNear] = useState<ReadonlySet<string>>(() => seedNear(files));
+  // Which large/generated diffs were loaded this session — a gated section's
+  // body is just its "Load diff" bar, so its height estimate must be, too.
+  const loadedLargeDiffs = useUi((state) => state.loadedLargeDiffs);
+  const [near, setNear] = useState<ReadonlySet<string>>(() => seedNear(files, loadedLargeDiffs));
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
 
   // A different folder is a different document: reseed the near set from the
@@ -153,7 +162,7 @@ export const FolderDiff = ({
   const [seededFor, setSeededFor] = useState(dir);
   if (seededFor !== dir) {
     setSeededFor(dir);
-    setNear(seedNear(files));
+    setNear(seedNear(files, loadedLargeDiffs));
   }
 
   // Measured heights are only valid for the rendering they were taken under:
@@ -291,7 +300,9 @@ export const FolderDiff = ({
     <div className="folder-diff" ref={wrap}>
       {files.map((file) => {
         const isCollapsed = collapsed.has(file.path);
-        const height = measured.current.get(file.path) ?? estimateSectionHeight(file);
+        const gated = gatedCollapsed(file, loadedLargeDiffs);
+        const height =
+          (gated ? null : measured.current.get(file.path)) ?? sectionHeightEstimate(file, gated);
         const body = (): ReactNode => {
           if (isCollapsed) return null;
           if (!near.has(file.path) && !pinned.has(file.path)) {

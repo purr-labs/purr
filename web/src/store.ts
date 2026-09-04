@@ -80,6 +80,12 @@ export interface PrSnapshot {
    * a freshly opened tab defaults to fully expanded.
    */
   collapsedDirs: ReadonlySet<string>;
+  /**
+   * Paths whose collapsed-by-default large/generated diff was explicitly
+   * loaded ("Load diff", or a jump into the file). Session UI state per tab —
+   * a reopened tab starts collapsed again (see `lib/largeDiff.ts`).
+   */
+  loadedLargeDiffs: ReadonlySet<string>;
 }
 
 export const freshSnapshot = (): PrSnapshot => ({
@@ -99,6 +105,7 @@ export const freshSnapshot = (): PrSnapshot => ({
   drawerOpen: false,
   booted: false,
   collapsedDirs: new Set(),
+  loadedLargeDiffs: new Set(),
 });
 
 const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
@@ -122,6 +129,7 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   drawerOpen: state.drawerOpen,
   booted: state.booted,
   collapsedDirs: state.collapsedDirs,
+  loadedLargeDiffs: state.loadedLargeDiffs,
 });
 
 export interface UiState extends PrSnapshot {
@@ -495,6 +503,21 @@ export const unregisterEditing = (path: string): void => {
     if (count <= 1) next.delete(path);
     else next.set(path, count - 1);
     return { editingPaths: next };
+  });
+};
+
+/**
+ * Marks a collapsed-by-default large/generated diff as loaded for this tab's
+ * session. Also called by every "jump to a line" action — a jump target
+ * inside a collapsed file must render, so the jump loads it (a no-op for
+ * files that never collapse: membership only matters to collapsed ones).
+ */
+export const loadLargeDiff = (path: string): void => {
+  useUi.setState((state) => {
+    if (state.loadedLargeDiffs.has(path)) return state;
+    const next = new Set(state.loadedLargeDiffs);
+    next.add(path);
+    return { loadedLargeDiffs: next };
   });
 };
 

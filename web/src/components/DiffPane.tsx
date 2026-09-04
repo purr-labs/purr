@@ -1,6 +1,7 @@
 import {
   createContext,
   Fragment,
+  memo,
   useContext,
   useEffect,
   useMemo,
@@ -44,6 +45,17 @@ import { markdown } from "../markdown.ts";
 import { pairedLines, splitPairs } from "../lib/diff.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { filesInScope } from "../lib/files.ts";
+import {
+  anchorInRanges,
+  buildChunks,
+  collapseReason,
+  diffLineCount,
+  keyInRanges,
+  renderPlain,
+  type ChunkRanges,
+  type CollapseReason,
+} from "../lib/largeDiff.ts";
+import { OVERSCAN_PX, ROW_HEIGHT } from "../lib/sectionVirtualizer.ts";
 import { renderPairHtml } from "../lib/pairHighlight.ts";
 import { inSelection, selectionAnchor } from "../lib/lineSelection.ts";
 import { REACTION_CONTENTS, REACTION_EMOJI } from "../lib/reactions.ts";
@@ -55,6 +67,7 @@ import {
   closeLabelForm,
   dragLineSelection,
   focusOn,
+  loadLargeDiff,
   openLabelForm,
   prTabKey,
   registerEditing,
@@ -887,120 +900,300 @@ const HunkHead = ({
   </tr>
 );
 
+/**
+ * One unified-view diff row (plus its adjacent composer/label-form/threads
+ * rows). Memoized, with the focus/flash/composer/label-form store lookups
+ * subscribed HERE as per-row booleans (or the one matching target) rather
+ * than in the parent: a large diff renders thousands of these, and a parent
+ * subscription to `focusLine`/`composer` re-rendered every row on every
+ * focus click — measured at ~9.6s for a 20k-line diff (4x CPU throttle).
+ * With per-row selectors, a store change re-renders only the rows whose
+ * derived value actually changed (the row losing focus and the one gaining
+ * it); the rest are a cheap selector call each.
+ */
+const UnifiedRow = memo(function UnifiedRow({
+  path,
+  line,
+  partner,
+  language,
+  active,
+  groups,
+  labelGroups,
+}: {
+  path: string;
+  line: DiffLine;
+  /** The line's intraline pair on the other side, when it has exactly one. */
+  partner: DiffLine | undefined;
+  language: string | null;
+  active: boolean;
+  groups: Map<string, ReviewThreadPayload[]>;
+  labelGroups: Map<string, LabelPayload[]>;
+}): ReactNode {
+  const side: Side = line.type === "del" ? "LEFT" : "RIGHT";
+  const number = line.type === "del" ? line.oldNumber : line.newNumber;
+  const marker = line.type === "add" ? "+" : line.type === "del" ? "−" : " ";
+  // A unified context row stands for BOTH sides of the line: existing
+  // LEFT-side threads (and labels) must render here — they have no
+  // other home in unified view — and the composer matches whichever
+  // side it targets. NEW comments from a context row are normalized to
+  // RIGHT — both gutter cells anchor RIGHT:newNumber (GitHub's unified
+  // behavior) — but a LEFT-side label already resolved to this row's
+  // old number still needs its OWN scroll/flash anchor, since nothing
+  // else on the row carries a LEFT key.
+  const leftAnchor = line.oldNumber !== null && line.type !== "add" ? line.oldNumber : null;
+  const rightAnchor = line.newNumber;
+  const leftKey = leftAnchor === null ? null : `LEFT:${leftAnchor}`;
+  const rightKey = rightAnchor === null ? null : `RIGHT:${rightAnchor}`;
+  // Line focus and the composer belong to the ACTIVE panel; an inactive
+  // panel showing the same file must not mirror them.
+  const focused = useUi(
+    (state) => active && number !== null && state.focusLine === `${side}:${number}`,
+  );
+  const flashed = useUi(
+    (state) =>
+      active &&
+      state.flashLine !== null &&
+      (state.flashLine === leftKey || state.flashLine === rightKey),
+  );
+  // Returns the (reference-stable) target only to the row it anchors to, so
+  // opening/closing the composer re-renders just that row.
+  const composer = useUi((state) => {
+    if (!active || state.composer === null) return null;
+    const target = state.composer;
+    const anchored =
+      (rightAnchor !== null && target.side === "RIGHT" && target.line === rightAnchor) ||
+      (leftAnchor !== null && target.side === "LEFT" && target.line === leftAnchor);
+    return anchored ? target : null;
+  });
+  const labelFormOpen = useUi(
+    (state) =>
+      active &&
+      state.labelForm !== null &&
+      number !== null &&
+      state.labelForm.side === side &&
+      state.labelForm.line === number,
+  );
+  const threads = [
+    ...(leftAnchor === null ? [] : threadsAt(groups, "LEFT", leftAnchor)),
+    ...(rightAnchor === null ? [] : threadsAt(groups, "RIGHT", rightAnchor)),
+  ];
+  const lineLabels = [
+    ...(leftAnchor === null ? [] : labelsAt(labelGroups, "LEFT", leftAnchor)),
+    ...(rightAnchor === null ? [] : labelsAt(labelGroups, "RIGHT", rightAnchor)),
+  ];
+  const html =
+    partner && line.type === "del"
+      ? renderPairHtml(line.text, partner.text, language).oldHtml
+      : partner && line.type === "add"
+        ? renderPairHtml(partner.text, line.text, language).newHtml
+        : highlight(line.text, language);
+  return (
+    <>
+      <tr
+        className={`${line.type} ${focused ? "focus" : ""} ${flashed ? "label-flash" : ""}`}
+        data-left-key={leftKey ?? undefined}
+        data-right-key={rightKey ?? undefined}
+        onClick={() => {
+          if (number !== null) focusOn(side, number);
+        }}
+      >
+        <GutterCell
+          path={path}
+          side={line.type === "context" ? "RIGHT" : "LEFT"}
+          line={line.type === "context" ? line.newNumber : line.oldNumber}
+          display={line.oldNumber}
+        />
+        <GutterCell path={path} side="RIGHT" line={line.newNumber} />
+        <td className="code">
+          {number !== null && (
+            <span className="line-actions">
+              <CommentButton side={side} line={number} />
+              <LabelAddButton side={side} line={number} />
+            </span>
+          )}
+          {/* Nowrap's horizontal scrollbox lives on THIS inner wrapper, not
+              the cell — `.line-actions` sits outside it, anchored to the
+              cell (see styles.css), so it's never clipped by the
+              scrollport. */}
+          <div className="code-body">
+            <span className="marker">{marker}</span>
+            <span dangerouslySetInnerHTML={{ __html: html }} />
+            <LabelChips labels={lineLabels} />
+          </div>
+        </td>
+      </tr>
+      {composer && <ComposerRow target={composer} columns={3} />}
+      {labelFormOpen && number !== null && (
+        <LabelFormRow target={{ side, line: number }} columns={3} />
+      )}
+      <ThreadsRow threads={threads} columns={3} />
+    </>
+  );
+});
+
+/** How far down (px) chunks start out mounted before any IntersectionObserver
+ * has fired: the estimated first viewport plus the shared section overscan. */
+const chunkSeedPx = (): number =>
+  (typeof window === "undefined" ? 800 : window.innerHeight) + OVERSCAN_PX;
+
+/**
+ * One windowed chunk of diff rows, as its own `<tbody>` — huge diffs (see
+ * `lib/largeDiff.ts`'s windowing note) render rows in these instead of one
+ * flat run, so only chunks near the viewport hold real DOM. Until mounted, a
+ * chunk is a single placeholder row sized by its row count; an
+ * IntersectionObserver (rooted at the `.diff` scroll pane, same overscan as
+ * FolderDiff's section virtualizer) mounts it as it approaches. A chunk also
+ * force-mounts when a focus/flash/composer/label-form target lands inside its
+ * line ranges — that keeps jump-to-line (labels panel, search, pending
+ * comments) and the keyboard composer working inside windowed diffs. Once
+ * mounted, a chunk stays mounted: composer/editor drafts are uncontrolled
+ * textareas inside it, and unmounting would silently discard them.
+ */
+const RowChunk = ({
+  columns,
+  rowCount,
+  ranges,
+  active,
+  initiallyMounted,
+  render,
+}: {
+  columns: number;
+  /** Rows (incl. any hunk-head row) the placeholder stands in for. */
+  rowCount: number;
+  ranges: ChunkRanges;
+  active: boolean;
+  initiallyMounted: boolean;
+  /** The chunk's real rows — a callback so unmounted chunks never even build elements. */
+  render: () => ReactNode;
+}): ReactNode => {
+  // jsdom has no IntersectionObserver; everything mounts (tests see all rows).
+  const [mounted, setMounted] = useState(
+    initiallyMounted || typeof IntersectionObserver === "undefined",
+  );
+  const ref = useRef<HTMLTableSectionElement>(null);
+  const mustMount = useUi((state) => {
+    if (!active || mounted) return false;
+    if (keyInRanges(state.focusLine, ranges) || keyInRanges(state.flashLine, ranges)) return true;
+    if (state.composer !== null && anchorInRanges(state.composer.side, state.composer.line, ranges))
+      return true;
+    return (
+      state.labelForm !== null && anchorInRanges(state.labelForm.side, state.labelForm.line, ranges)
+    );
+  });
+  // Render-phase upgrade (React's sanctioned setState-during-render pattern):
+  // the jump that set flashLine must find this chunk's rows in the SAME
+  // render pass its scroll-into-view effect runs after.
+  if (mustMount && !mounted) setMounted(true);
+  useEffect(() => {
+    if (mounted) return undefined;
+    const element = ref.current;
+    if (!element || typeof IntersectionObserver === "undefined") return undefined;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) setMounted(true);
+      },
+      { root: element.closest(".diff"), rootMargin: `${OVERSCAN_PX}px 0px` },
+    );
+    io.observe(element);
+    return () => io.disconnect();
+  }, [mounted]);
+  return (
+    <tbody ref={ref} className={mounted || mustMount ? undefined : "row-chunk-placeholder"}>
+      {mounted || mustMount ? (
+        render()
+      ) : (
+        <tr aria-hidden="true" style={{ height: rowCount * ROW_HEIGHT }}>
+          <td colSpan={columns} />
+        </tr>
+      )}
+    </tbody>
+  );
+};
+
 const UnifiedRows = ({
   file,
   language,
+  plain,
+  windowed,
   active,
 }: {
   file: DiffFile;
   language: string | null;
+  /** Skip intraline pairing entirely (huge diffs render plain — see lib/largeDiff). */
+  plain: boolean;
+  /** Render rows in IntersectionObserver-mounted chunks (huge diffs). */
+  windowed: boolean;
   active: boolean;
 }): ReactNode => {
-  // Line focus and the composer belong to the ACTIVE panel; an inactive
-  // panel showing the same file must not mirror them.
-  const focusLine = useUi((state) => (active ? state.focusLine : null));
-  const flashLine = useUi((state) => (active ? state.flashLine : null));
-  const composer = useUi((state) => (active ? state.composer : null));
-  const labelForm = useUi((state) => (active ? state.labelForm : null));
   const path = file.displayPath ?? "";
   const groups = useThreadGroups(path);
   const labelGroups = useLabelGroups(path);
-  return file.hunks.map((hunk, hunkIndex) => {
-    // Intraline marks apply only to a del/add line that has exactly one
-    // paired partner on the other side — same pairing `splitPairs` (and thus
-    // split view) uses, so both views agree on which lines get marks.
-    const partners = pairedLines(hunk.lines);
-    return (
-      <Fragment key={hunkIndex}>
-        <HunkHead hunk={hunk} columns={3} />
-        {hunk.lines.map((line, lineIndex) => {
-          const side: Side = line.type === "del" ? "LEFT" : "RIGHT";
-          const number = line.type === "del" ? line.oldNumber : line.newNumber;
-          const marker = line.type === "add" ? "+" : line.type === "del" ? "−" : " ";
-          const focused = number !== null && focusLine === `${side}:${number}`;
-          // A unified context row stands for BOTH sides of the line: existing
-          // LEFT-side threads (and labels) must render here — they have no
-          // other home in unified view — and the composer matches whichever
-          // side it targets. NEW comments from a context row are normalized to
-          // RIGHT — both gutter cells anchor RIGHT:newNumber (GitHub's unified
-          // behavior) — but a LEFT-side label already resolved to this row's
-          // old number still needs its OWN scroll/flash anchor, since nothing
-          // else on the row carries a LEFT key.
-          const leftAnchor = line.oldNumber !== null && line.type !== "add" ? line.oldNumber : null;
-          const rightAnchor = line.newNumber;
-          const leftKey = leftAnchor === null ? null : `LEFT:${leftAnchor}`;
-          const rightKey = rightAnchor === null ? null : `RIGHT:${rightAnchor}`;
-          const flashed = flashLine !== null && (flashLine === leftKey || flashLine === rightKey);
-          const composerOpen =
-            composer !== null &&
-            ((rightAnchor !== null && composer.side === "RIGHT" && composer.line === rightAnchor) ||
-              (leftAnchor !== null && composer.side === "LEFT" && composer.line === leftAnchor));
-          const labelFormOpen =
-            labelForm !== null &&
-            number !== null &&
-            labelForm.side === side &&
-            labelForm.line === number;
-          const threads = [
-            ...(leftAnchor === null ? [] : threadsAt(groups, "LEFT", leftAnchor)),
-            ...(rightAnchor === null ? [] : threadsAt(groups, "RIGHT", rightAnchor)),
-          ];
-          const lineLabels = [
-            ...(leftAnchor === null ? [] : labelsAt(labelGroups, "LEFT", leftAnchor)),
-            ...(rightAnchor === null ? [] : labelsAt(labelGroups, "RIGHT", rightAnchor)),
-          ];
-          const partner = partners.get(line);
-          const html =
-            partner && line.type === "del"
-              ? renderPairHtml(line.text, partner.text, language).oldHtml
-              : partner && line.type === "add"
-                ? renderPairHtml(partner.text, line.text, language).newHtml
-                : highlight(line.text, language);
-          return (
-            <Fragment key={lineIndex}>
-              <tr
-                className={`${line.type} ${focused ? "focus" : ""} ${flashed ? "label-flash" : ""}`}
-                data-left-key={leftKey ?? undefined}
-                data-right-key={rightKey ?? undefined}
-                onClick={() => {
-                  if (number !== null) focusOn(side, number);
-                }}
-              >
-                <GutterCell
-                  path={path}
-                  side={line.type === "context" ? "RIGHT" : "LEFT"}
-                  line={line.type === "context" ? line.newNumber : line.oldNumber}
-                  display={line.oldNumber}
-                />
-                <GutterCell path={path} side="RIGHT" line={line.newNumber} />
-                <td className="code">
-                  {number !== null && (
-                    <span className="line-actions">
-                      <CommentButton side={side} line={number} />
-                      <LabelAddButton side={side} line={number} />
-                    </span>
-                  )}
-                  {/* Nowrap's horizontal scrollbox lives on THIS inner wrapper, not
-                      the cell — `.line-actions` sits outside it, anchored to the
-                      cell (see styles.css), so it's never clipped by the
-                      scrollport. */}
-                  <div className="code-body">
-                    <span className="marker">{marker}</span>
-                    <span dangerouslySetInnerHTML={{ __html: html }} />
-                    <LabelChips labels={lineLabels} />
-                  </div>
-                </td>
-              </tr>
-              {composerOpen && <ComposerRow target={composer} columns={3} />}
-              {labelFormOpen && number !== null && (
-                <LabelFormRow target={{ side, line: number }} columns={3} />
-              )}
-              <ThreadsRow threads={threads} columns={3} />
-            </Fragment>
-          );
-        })}
-      </Fragment>
+  // Intraline marks apply only to a del/add line that has exactly one
+  // paired partner on the other side — same pairing `splitPairs` (and thus
+  // split view) uses, so both views agree on which lines get marks. Memoized
+  // per file so re-renders hand every row its previous `partner` reference
+  // (the rows' memo props must stay stable).
+  const partnersByHunk = useMemo(
+    () => (plain ? null : file.hunks.map((hunk) => pairedLines(hunk.lines))),
+    [file, plain],
+  );
+  const chunks = useMemo(() => {
+    if (!windowed) return null;
+    const built = buildChunks(
+      file.hunks.map((hunk) => hunk.lines),
+      (line) => ({
+        left: line.oldNumber !== null && line.type !== "add" ? line.oldNumber : null,
+        right: line.newNumber,
+      }),
     );
-  });
+    for (const chunk of built) {
+      if (chunk.rows[0] === file.hunks[chunk.hunkIndex]?.lines[0]) {
+        chunk.head = file.hunks[chunk.hunkIndex] ?? null;
+      }
+    }
+    return built;
+  }, [file, windowed]);
+  const row = (line: DiffLine, hunkIndex: number, key: number): ReactNode => (
+    <UnifiedRow
+      key={key}
+      path={path}
+      line={line}
+      partner={partnersByHunk?.[hunkIndex]?.get(line)}
+      language={language}
+      active={active}
+      groups={groups}
+      labelGroups={labelGroups}
+    />
+  );
+  if (chunks) {
+    const seedPx = chunkSeedPx();
+    return chunks.map((chunk, chunkIndex) => (
+      <RowChunk
+        key={chunkIndex}
+        columns={3}
+        rowCount={chunk.rows.length + (chunk.head ? 1 : 0)}
+        ranges={chunk.ranges}
+        active={active}
+        initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
+        render={() => (
+          <>
+            {chunk.head && <HunkHead hunk={chunk.head} columns={3} />}
+            {chunk.rows.map((line, lineIndex) => row(line, chunk.hunkIndex, lineIndex))}
+          </>
+        )}
+      />
+    ));
+  }
+  return (
+    <tbody>
+      {file.hunks.map((hunk, hunkIndex) => (
+        <Fragment key={hunkIndex}>
+          <HunkHead hunk={hunk} columns={3} />
+          {hunk.lines.map((line, lineIndex) => row(line, hunkIndex, lineIndex))}
+        </Fragment>
+      ))}
+    </tbody>
+  );
 };
 
 const SplitCell = ({
@@ -1081,91 +1274,183 @@ const labelFormInPair = (
   return anchored ? labelForm : null;
 };
 
+/**
+ * One split-view pair row (plus its adjacent composer/label-form/threads
+ * rows). Memoized with per-row store subscriptions for the same reason as
+ * `UnifiedRow` — see its comment.
+ */
+const SplitRow = memo(function SplitRow({
+  path,
+  left,
+  right,
+  plain,
+  language,
+  active,
+  groups,
+  labelGroups,
+}: {
+  path: string;
+  left: DiffLine | null;
+  right: DiffLine | null;
+  /** Skip intraline pairing entirely (huge diffs render plain — see lib/largeDiff). */
+  plain: boolean;
+  language: string | null;
+  active: boolean;
+  groups: Map<string, ReviewThreadPayload[]>;
+  labelGroups: Map<string, LabelPayload[]>;
+}): ReactNode {
+  // No add/del class on the ROW: `tr.add td.code` (unified's coloring)
+  // would paint BOTH columns, empty placeholder included. SplitCell
+  // tones each cell instead.
+  const anchor = right?.newNumber ?? null;
+  const leftAnchor = left?.oldNumber ?? null;
+  const focused = useUi(
+    (state) => active && anchor !== null && state.focusLine === `RIGHT:${anchor}`,
+  );
+  const flashed = useUi(
+    (state) =>
+      active &&
+      state.flashLine !== null &&
+      ((anchor !== null && state.flashLine === `RIGHT:${anchor}`) ||
+        (leftAnchor !== null && state.flashLine === `LEFT:${leftAnchor}`)),
+  );
+  const open = useUi((state) => (active ? composerInPair(state.composer, left, right) : null));
+  const labelFormTarget = useUi((state) =>
+    active ? labelFormInPair(state.labelForm, left, right) : null,
+  );
+  const threads = [
+    ...(leftAnchor === null ? [] : threadsAt(groups, "LEFT", leftAnchor)),
+    ...(anchor === null ? [] : threadsAt(groups, "RIGHT", anchor)),
+  ];
+  // Both sides of the pair are already in hand here — no lookup needed
+  // (unified view's `pairedLines` map exists because it renders each
+  // side on its own row and has to find the partner itself). Calling
+  // `renderPairHtml` twice below (once per side) is a cache hit on
+  // the second call, not a recompute. Plain mode (huge diffs) skips the
+  // pairing — and so the intraline LCS — outright.
+  const leftHtml = left
+    ? right && !plain
+      ? renderPairHtml(left.text, right.text, language).oldHtml
+      : highlight(left.text, language)
+    : null;
+  const rightHtml = right
+    ? left && !plain
+      ? renderPairHtml(left.text, right.text, language).newHtml
+      : highlight(right.text, language)
+    : null;
+  return (
+    <>
+      <tr
+        className={`${focused ? "focus" : ""} ${flashed ? "label-flash" : ""}`}
+        data-left-key={leftAnchor === null ? undefined : `LEFT:${leftAnchor}`}
+        data-right-key={anchor === null ? undefined : `RIGHT:${anchor}`}
+        onClick={() => {
+          if (anchor !== null) focusOn("RIGHT", anchor);
+        }}
+      >
+        <SplitCell
+          path={path}
+          line={left}
+          language={language}
+          side="LEFT"
+          labels={leftAnchor === null ? [] : labelsAt(labelGroups, "LEFT", leftAnchor)}
+          html={leftHtml}
+        />
+        <SplitCell
+          path={path}
+          line={right}
+          language={language}
+          side="RIGHT"
+          labels={anchor === null ? [] : labelsAt(labelGroups, "RIGHT", anchor)}
+          html={rightHtml}
+        />
+      </tr>
+      {open && <ComposerRow target={open} columns={4} />}
+      {labelFormTarget && <LabelFormRow target={labelFormTarget} columns={4} />}
+      <ThreadsRow threads={threads} columns={4} />
+    </>
+  );
+});
+
 const SplitRows = ({
   file,
   language,
+  plain,
+  windowed,
   active,
 }: {
   file: DiffFile;
   language: string | null;
+  /** See `UnifiedRows`. */
+  plain: boolean;
+  /** See `UnifiedRows`. */
+  windowed: boolean;
   active: boolean;
 }): ReactNode => {
-  const focusLine = useUi((state) => (active ? state.focusLine : null));
-  const flashLine = useUi((state) => (active ? state.flashLine : null));
-  const composer = useUi((state) => (active ? state.composer : null));
-  const labelForm = useUi((state) => (active ? state.labelForm : null));
   const path = file.displayPath ?? "";
   const groups = useThreadGroups(path);
   const labelGroups = useLabelGroups(path);
-  return file.hunks.map((hunk, hunkIndex) => (
-    <Fragment key={hunkIndex}>
-      <HunkHead hunk={hunk} columns={4} />
-      {splitPairs(hunk.lines).map(({ left, right }, pairIndex) => {
-        // No add/del class on the ROW: `tr.add td.code` (unified's coloring)
-        // would paint BOTH columns, empty placeholder included. SplitCell
-        // tones each cell instead.
-        const anchor = right?.newNumber ?? null;
-        const leftAnchor = left?.oldNumber ?? null;
-        const focused = anchor !== null && focusLine === `RIGHT:${anchor}`;
-        const flashed =
-          (anchor !== null && flashLine === `RIGHT:${anchor}`) ||
-          (leftAnchor !== null && flashLine === `LEFT:${leftAnchor}`);
-        const open = composerInPair(composer, left, right);
-        const labelFormTarget = labelFormInPair(labelForm, left, right);
-        const threads = [
-          ...(leftAnchor === null ? [] : threadsAt(groups, "LEFT", leftAnchor)),
-          ...(anchor === null ? [] : threadsAt(groups, "RIGHT", anchor)),
-        ];
-        // Both sides of the pair are already in hand here — no lookup needed
-        // (unified view's `pairedLines` map exists because it renders each
-        // side on its own row and has to find the partner itself). Calling
-        // `renderPairHtml` twice below (once per side) is a cache hit on
-        // the second call, not a recompute.
-        const leftHtml = left
-          ? right
-            ? renderPairHtml(left.text, right.text, language).oldHtml
-            : highlight(left.text, language)
-          : null;
-        const rightHtml = right
-          ? left
-            ? renderPairHtml(left.text, right.text, language).newHtml
-            : highlight(right.text, language)
-          : null;
-        return (
-          <Fragment key={pairIndex}>
-            <tr
-              className={`${focused ? "focus" : ""} ${flashed ? "label-flash" : ""}`}
-              data-left-key={leftAnchor === null ? undefined : `LEFT:${leftAnchor}`}
-              data-right-key={anchor === null ? undefined : `RIGHT:${anchor}`}
-              onClick={() => {
-                if (anchor !== null) focusOn("RIGHT", anchor);
-              }}
-            >
-              <SplitCell
-                path={path}
-                line={left}
-                language={language}
-                side="LEFT"
-                labels={leftAnchor === null ? [] : labelsAt(labelGroups, "LEFT", leftAnchor)}
-                html={leftHtml}
-              />
-              <SplitCell
-                path={path}
-                line={right}
-                language={language}
-                side="RIGHT"
-                labels={anchor === null ? [] : labelsAt(labelGroups, "RIGHT", anchor)}
-                html={rightHtml}
-              />
-            </tr>
-            {open && <ComposerRow target={open} columns={4} />}
-            {labelFormTarget && <LabelFormRow target={labelFormTarget} columns={4} />}
-            <ThreadsRow threads={threads} columns={4} />
-          </Fragment>
-        );
-      })}
-    </Fragment>
-  ));
+  // Memoized per file so re-renders hand every row its previous left/right
+  // references (the rows' memo props must stay stable).
+  const pairsByHunk = useMemo(() => file.hunks.map((hunk) => splitPairs(hunk.lines)), [file]);
+  const chunks = useMemo(() => {
+    if (!windowed) return null;
+    const built = buildChunks(pairsByHunk, (pair) => ({
+      left: pair.left?.oldNumber ?? null,
+      right: pair.right?.newNumber ?? null,
+    }));
+    for (const chunk of built) {
+      if (chunk.rows[0] === pairsByHunk[chunk.hunkIndex]?.[0]) {
+        chunk.head = file.hunks[chunk.hunkIndex] ?? null;
+      }
+    }
+    return built;
+  }, [file, pairsByHunk, windowed]);
+  const row = (
+    { left, right }: { left: DiffLine | null; right: DiffLine | null },
+    key: number,
+  ): ReactNode => (
+    <SplitRow
+      key={key}
+      path={path}
+      left={left}
+      right={right}
+      plain={plain}
+      language={language}
+      active={active}
+      groups={groups}
+      labelGroups={labelGroups}
+    />
+  );
+  if (chunks) {
+    const seedPx = chunkSeedPx();
+    return chunks.map((chunk, chunkIndex) => (
+      <RowChunk
+        key={chunkIndex}
+        columns={4}
+        rowCount={chunk.rows.length + (chunk.head ? 1 : 0)}
+        ranges={chunk.ranges}
+        active={active}
+        initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
+        render={() => (
+          <>
+            {chunk.head && <HunkHead hunk={chunk.head} columns={4} />}
+            {chunk.rows.map((pair, pairIndex) => row(pair, pairIndex))}
+          </>
+        )}
+      />
+    ));
+  }
+  return (
+    <tbody>
+      {file.hunks.map((hunk, hunkIndex) => (
+        <Fragment key={hunkIndex}>
+          <HunkHead hunk={hunk} columns={4} />
+          {(pairsByHunk[hunkIndex] ?? []).map((pair, pairIndex) => row(pair, pairIndex))}
+        </Fragment>
+      ))}
+    </tbody>
+  );
 };
 
 /* -------------------------------------------------------------- overview */
@@ -1356,6 +1641,50 @@ const SplitResizeHandle = ({
 };
 
 /**
+ * Whether `path`'s diff is currently gated behind a "Load diff" button:
+ * large (by churn) or generated files collapse by default (see
+ * `lib/largeDiff.ts`) until loaded for this tab's session. The classification
+ * reads the scope's `FileView` churn, so no diff fetch is needed to decide.
+ */
+export const useLargeDiffGate = (
+  path: string | null,
+): { reason: CollapseReason; collapsed: boolean } => {
+  const session = useSession().data;
+  const scope = useUi((state) => state.scope);
+  const loaded = useUi((state) => path !== null && state.loadedLargeDiffs.has(path));
+  const reason = useMemo(() => {
+    if (!session || path === null) return null;
+    const file = filesInScope(session, scope).find((entry) => entry.path === path);
+    return file ? collapseReason(file) : null;
+  }, [session, scope, path]);
+  return { reason, collapsed: reason !== null && !loaded };
+};
+
+/**
+ * The collapsed placeholder a large/generated diff shows instead of its
+ * table — GitHub's "Large diffs are not rendered by default" bar. Loading is
+ * per-file session state, so the diff stays rendered for the rest of the tab.
+ */
+const LargeDiffGate = ({
+  path,
+  reason,
+}: {
+  path: string;
+  reason: Exclude<CollapseReason, null>;
+}): ReactNode => (
+  <div className="large-diff-gate">
+    <span className="large-diff-note">
+      {reason === "generated"
+        ? "Generated file — not rendered by default."
+        : "Large diffs are not rendered by default."}
+    </span>
+    <button type="button" className="btn" onClick={() => loadLargeDiff(path)}>
+      Load diff
+    </button>
+  </div>
+);
+
+/**
  * One file's diff body: the empty/binary/whitespace states plus the actual
  * unified/split diff table — everything below a file's header. Reused by the
  * single-file pane and by every folder-view section, so threads, composers,
@@ -1378,7 +1707,10 @@ export const FileDiffBody = ({
   // Not persisted — a lightweight per-pane, per-file preference (see
   // `SplitResizeHandle`); resets to 50/50 whenever this body remounts.
   const [splitRatio, setSplitRatio] = useState(50);
-  const diff = useDiff(path);
+  // A gated (collapsed) file never even fetches its diff — the fetch, parse,
+  // and render all wait for an explicit "Load diff" (or a jump into the file).
+  const gate = useLargeDiffGate(path);
+  const diff = useDiff(gate.collapsed ? null : path);
   // While a new file's diff loads, `diff.data` is the previous file's
   // (keepPreviousData). Rendering that under the new file's header would show
   // the wrong hunks, so mismatched placeholder data never falls back to [0].
@@ -1388,25 +1720,45 @@ export const FileDiffBody = ({
   // Same guard as `file`: a stale placeholder's flag belongs to the previous
   // file, not this one.
   const whitespaceOnly = !diff.isPlaceholderData && (diff.data?.whitespaceOnly ?? false);
+  if (gate.collapsed && gate.reason) return <LargeDiffGate path={path} reason={gate.reason} />;
   if (diff.isPending || (diff.isPlaceholderData && !file)) return loading;
   if (!file) {
     if (whitespaceOnly) return <div className="empty">Only whitespace changes (hidden)</div>;
     return <div className="empty">No textual diff for this file</div>;
   }
   if (file.binary) return <div className="empty">Binary file</div>;
-  const language = languageFor(path);
+  // Past the plain-render threshold, hljs and intraline marks are pure
+  // per-line overhead (see lib/largeDiff.ts): render escaped text instead —
+  // and the same huge-diff class renders its rows WINDOWED (RowChunk), so
+  // the DOM holds only the chunks near the viewport. The rows components own
+  // their <tbody> elements (one flat tbody, or one per chunk).
+  const plain = renderPlain(diffLineCount(file));
+  const language = plain ? null : languageFor(path);
   return (
     <FilePathContext.Provider value={path}>
       <div className="diff-table-wrap">
+        {plain && (
+          <div className="plain-render-note">Syntax highlighting disabled for this large diff</div>
+        )}
         <table className={`diff-table${wrap ? "" : " nowrap"}`}>
           {view === "split" ? <SplitColgroup ratio={splitRatio} /> : <UnifiedColgroup />}
-          <tbody>
-            {view === "split" ? (
-              <SplitRows file={file} language={language} active={active} />
-            ) : (
-              <UnifiedRows file={file} language={language} active={active} />
-            )}
-          </tbody>
+          {view === "split" ? (
+            <SplitRows
+              file={file}
+              language={language}
+              plain={plain}
+              windowed={plain}
+              active={active}
+            />
+          ) : (
+            <UnifiedRows
+              file={file}
+              language={language}
+              plain={plain}
+              windowed={plain}
+              active={active}
+            />
+          )}
         </table>
         {view === "split" && (
           <SplitResizeHandle
@@ -1450,8 +1802,10 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   const context = useUi((state) => state.context);
   const booted = useUi((state) => state.booted);
   // In folder view the sections fetch their own diffs; this query only feeds
-  // the single-file scroll gating below.
-  const diff = useDiff(dir === null ? path : null);
+  // the single-file scroll gating below. A gated (collapsed) large diff is
+  // not fetched here either — FileDiffBody shows its "Load diff" bar instead.
+  const gate = useLargeDiffGate(dir === null ? path : null);
+  const diff = useDiff(dir === null && !gate.collapsed ? path : null);
   const container = useRef<HTMLDivElement>(null);
   const memoryKey = `${pr ? prTabKey(pr) : "none"}|${panelId ?? "main"}`;
   // Same mismatched-placeholder guard as FileDiffBody: keepPreviousData holds
@@ -1463,7 +1817,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   // document (section switches within it must NOT reset the scroll) or the
   // single file.
   const viewedKey = dir === null ? path : `dir:${dir}`;
-  const hasContent = dir !== null || file !== null;
+  const hasContent = dir !== null || file !== null || gate.collapsed;
 
   // A new file/folder/scope/context/view starts reading from the top.
   const contentKey = `${scope} ${viewedKey} ${context} ${view} ${hasContent ? "y" : "n"}`;
