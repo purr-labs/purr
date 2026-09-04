@@ -79,7 +79,8 @@ GitHub web UI ends up showing the right state.
 Four panes, in the shape of a desktop client: a commit rail on the left (plus
 `All changes` and `Since my review`), the files of whatever is selected under
 it, the diff in the middle, and — on `d`, or the header's Conversation button —
-the PR's conversation as a column beside the diff rather than in place of it.
+the PR's conversation as a column beside the diff rather than in place of it,
+with the merge box at the foot of it (`m` goes straight there).
 
 - Unified or split diff, syntax highlighted, with expandable context (3 lines /
   12 lines / whole file). Changed lines carry GitHub-style intraline emphasis:
@@ -167,7 +168,40 @@ the PR's conversation as a column beside the diff rather than in place of it.
   reviewers — a whose-court chip that says who the ball is with and why, and an
   assignees pill. Reviewers and assignees can be added and removed from those
   popovers; a pending review
-  request can be re-requested. Those are the only PR mutations purr makes.
+  request can be re-requested. Those, plus merging, are the only PR mutations
+  purr makes.
+- **Merging** lives at the bottom of the Conversation pane, where GitHub puts
+  it: you read "approved by X, checks passed" and the button is directly
+  beneath. `m` opens the pane and focuses it. It is GitHub's box, faithfully —
+  merge / squash / rebase (only the methods the repo allows), each method's own
+  explainer, GitHub's own default commit message per method in an editor that
+  appears only after you have picked one, an opt-in "Delete branch after
+  merging", and GitHub's exact status copy for every branch state (no
+  conflicts, some checks were not successful, review required, out of date,
+  conflicts, still computing, still a draft).
+
+  Merge is the one irreversible, publicly visible thing purr does, so it is the
+  one action with real gates on it:
+
+  - **Two steps, laid out so a double-click cannot chain them.** The first
+    press only opens the editor; Confirm renders at the BOTTOM of it, never
+    where the first button was, so a stray second click lands in the commit
+    title. Clicks in the first 300ms after it appears are ignored.
+  - **What you saw is what is sent.** The commit message purr sends is the text
+    on screen, and the merge is pinned to the exact head commit the box was
+    computed for — enforced by purr's server against a fresh read AND by
+    GitHub atomically. New commits while the box is open disable it and say so.
+  - **A stricter gate than GitHub's own API.** GitHub's merge API silently
+    bypasses branch protection for admins; purr refuses unless GitHub reports
+    the branch as mergeable, so a blocked PR is blocked for everyone.
+  - **Never offline, never queued.** A merge is refused while GitHub is
+    unreachable rather than saved for later.
+  - `PURR_NO_MERGE=1` turns the whole thing read-only, for anyone whose policy
+    is "merge only from GitHub".
+
+  Not in scope: enabling auto-merge, merge queues, and "Update branch" — purr
+  detects each, says so, and links to the PR on GitHub.
+
 - Each commit in the rail carries its own CI glyph, so you can see which
   commit broke which check without leaving purr.
 - Comments carry an Author badge when written by the PR author, like GitHub.
@@ -505,9 +539,24 @@ rule against a throwaway git repo.
   line of its range, including the ones off screen, so it says why instead.
 - The checks chip summarizes the rollup and its hover lists each check with a
   link out, but logs and annotations stay on GitHub.
-- purr is review-only by design: it will not merge, relabel, toggle draft,
-  edit the PR description, or hide comments. Reviewer and assignee changes
-  and re-requesting a review are the sanctioned exceptions.
+- purr is review-only by design apart from a short list of sanctioned
+  mutations: merging, reviewer and assignee changes, and re-requesting a
+  review. It will not relabel, toggle draft, mark a draft ready, edit the PR
+  title or description, hide comments, push to the head branch ("Update
+  branch"), or enable auto-merge.
+- Merge-adjacent gaps, all detected and linked out rather than guessed: a base
+  branch with a **merge queue** replaces the merge button with a banner (the
+  direct merge API refuses there); **auto-merge** is displayed when someone
+  enabled it but cannot be turned on or off from purr, because every safeguard
+  purr applies is about the head you were shown and auto-merge merges a future
+  one; **"Update branch"** on an out-of-date branch is designed but not built,
+  since it pushes to the author's branch rather than changing PR state.
+- purr shows how many checks are failing or pending but not WHICH of them are
+  required — that needs a per-check API call GitHub only exposes one context at
+  a time — so a blocked PR gets GitHub's generic wording plus the counts. An
+  approval count required by a repository _ruleset_ (rather than a branch
+  protection rule) is likewise not readable, so the box says "at least one
+  approving review" rather than inventing a number.
 - Team review requests are shown neither in the review pill nor as candidates
   to add: GitHub gives teams no login, and purr keys reviewers by login.
 - Blame answers up to 2000 lines at a time and file history up to 200 commits

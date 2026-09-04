@@ -51,6 +51,7 @@ import { useBoot as useBootQuery, useReview, useSession } from "./queries.ts";
 import { persistGlobal, readGlobal } from "./lib/uiState.ts";
 import {
   closeTab,
+  focusMergeBox,
   isSide,
   openLabelForm,
   prTabKey,
@@ -455,6 +456,12 @@ const useKeyboard = (ready: boolean): void => {
         // "d" for discussion: every letter with a better mnemonic is taken
         // ("c" comments, "o" is the inbox's own open-in-diff key).
         d: toggleConversation,
+        // "m" opens the Conversation pane if needed and focuses the merge box's
+        // split button. It does NOT merge, or even expand the editor — every
+        // safeguard in the merge design is about a deliberate two-step gesture,
+        // and a single-key shortcut that skipped straight to a confirm button
+        // would be exactly the hazard the box is laid out to prevent.
+        m: focusMergeBox,
         c: () => {
           const { focusLine, lineSelection } = useUi.getState();
           // An active gutter range selection wins: comment on the range.

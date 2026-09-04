@@ -38,6 +38,7 @@ import { UserHoverTrigger } from "./Hovercard.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { CommentDiscussionIcon } from "./icons.tsx";
+import { MergeBox } from "./MergeBox.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { conversationCommentKey, editCommentKey, useInflight } from "../lib/inflight.ts";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
@@ -685,6 +686,13 @@ export const ConversationPane = ({
         </Tooltip>
       </div>
       <Overview />
+      {/* The merge box is a STICKY footer inside the scroller, not a sibling of
+          it: GitHub puts it at the end of this timeline on purpose (you read
+          "approved by X, checks passed" and the button to act on it is directly
+          beneath), and sticking it keeps that reachable at any scroll position —
+          the "always reachable" property a bottom-right drawer would have had,
+          without detaching the action from its context (§2). */}
+      <MergeBox />
     </aside>
   );
 };
@@ -716,10 +724,13 @@ export const ConversationToggle = (): ReactNode => {
   const count = useReview().data?.conversation.length ?? 0;
   return (
     <Tooltip
+      // "and merge" earns its place in an already-long tooltip because the merge
+      // box has no header chrome of its own — this and the `m` key are how it is
+      // discoverable at all (§2's discoverability list).
       content={
         count > 0
-          ? `Conversation — the PR description, ${count} comment${count === 1 ? "" : "s"} and the timeline (d)`
-          : "Conversation — the PR description, comments and timeline (d)"
+          ? `Conversation — the PR description, ${count} comment${count === 1 ? "" : "s"}, the timeline and merge (d)`
+          : "Conversation — the PR description, comments, timeline and merge (d)"
       }
     >
       <button

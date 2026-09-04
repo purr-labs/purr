@@ -13,6 +13,9 @@ import type {
   ConversationCommentPayload,
   FinderScope,
   MentionableUser,
+  MergeableState,
+  MergeMethod,
+  MergeStateStatus,
   PendingReviewPayload,
   PrGithubState,
   PrInvolvement,
@@ -149,6 +152,16 @@ export interface PullRequestStatus {
   mergedBy: GhUser | null;
   mergeCommit: GhMergeCommit | null;
   closedAt: string | null;
+  /**
+   * GitHub's mergeability, riding the same poll (both are in `gh pr view
+   * --json`'s own field list, verified live) so the merge box's button stays
+   * honest between its own reads — see `PrChecksPayload.mergeStateStatus`. Both
+   * are `X | null` here for the same reason every other nullable status field
+   * is: a `gh` that doesn't answer them omits the key entirely, which is
+   * `undefined`, normalized to `null` at this one boundary.
+   */
+  mergeStateStatus: MergeStateStatus | null;
+  mergeable: MergeableState | null;
 }
 
 export interface PullRequestListItem {
@@ -323,9 +336,15 @@ const PR_FIELDS = [
  * an assignee add/remove's `acknowledgeOwnUpdate` refetch refreshes the pill;
  * `reviewDecision` is added here too (the session list already has it) —
  * `deriveReviewState`'s `reviewRequired`/fallback input needs it on every
- * poll, not just at session-build time. */
-const PR_STATUS_FIELDS =
-  "headRefOid,updatedAt,statusCheckRollup,reviewRequests,latestReviews,state,isDraft,assignees,reviewDecision,baseRefName,mergedAt,mergedBy,mergeCommit,closedAt";
+ * poll, not just at session-build time.
+ *
+ * `mergeStateStatus`/`mergeable` ride along for the merge box (both are in
+ * `gh pr view --json`'s own field list): the box's split button stays honest
+ * between its own `GET .../merge` reads without a second poll loop. Exported
+ * so a test can assert the poll actually asks for them — the guard this repo
+ * prefers over grepping source text. */
+export const PR_STATUS_FIELDS =
+  "headRefOid,updatedAt,statusCheckRollup,reviewRequests,latestReviews,state,isDraft,assignees,reviewDecision,baseRefName,mergedAt,mergedBy,mergeCommit,closedAt,mergeStateStatus,mergeable";
 
 /**
  * Every array-shaped field a `gh pr view` JSON blob is expected to carry —
@@ -380,6 +399,8 @@ const normalizePullRequestStatus = (raw: PullRequestStatus): PullRequestStatus =
   mergedBy: orNull(raw.mergedBy),
   mergeCommit: orNull(raw.mergeCommit),
   closedAt: orNull(raw.closedAt),
+  mergeStateStatus: orNull(raw.mergeStateStatus),
+  mergeable: orNull(raw.mergeable),
 });
 
 export const pullRequest = (target?: string): PullRequest =>
@@ -2721,4 +2742,209 @@ export const uploadUserAttachmentAsync = async (upload: UserAttachmentUpload): P
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+};
+
+/* -------------------------------------------------------------- the merge box
+ *
+ * One read (`mergeBoxFor`) behind GET /api/pr/.../merge. Everything the box
+ * needs comes back in a single GraphQL call, including the two fields that
+ * spare purr from reimplementing GitHub's commit-message matrix:
+ * `viewerMergeHeadlineText(mergeType:)` / `viewerMergeBodyText(mergeType:)`,
+ * which GitHub computes server-side per method, honoring the repo's
+ * title/message settings (verified live on cli/cli#1). See §4.1 of
+ * `docs/superpowers/specs/2026-09-02-merge-design.md`.
+ */
+
+/** The raw shape of `MERGE_BOX_QUERY`'s response — the `gh` trust boundary. */
+export interface MergeBoxWire {
+  repository: {
+    id: string;
+    viewerPermission: string | null;
+    mergeCommitAllowed: boolean;
+    squashMergeAllowed: boolean;
+    rebaseMergeAllowed: boolean;
+    viewerDefaultMergeMethod: MergeMethod | null;
+    deleteBranchOnMerge: boolean;
+    autoMergeAllowed: boolean;
+    mergeQueue: { id: string } | null;
+    pullRequest: {
+      id: string;
+      number: number;
+      state: string;
+      isDraft: boolean;
+      headRefOid: string;
+      baseRefName: string;
+      mergeStateStatus: MergeStateStatus | null;
+      mergeable: MergeableState | null;
+      headRef: { id: string; name: string } | null;
+      headRepository: { id: string } | null;
+      baseRepository: { id: string } | null;
+      autoMergeRequest: {
+        enabledAt: string | null;
+        mergeMethod: MergeMethod | null;
+        enabledBy: { login: string } | null;
+      } | null;
+      mergeQueueEntry: { id: string; position: number | null; state: string | null } | null;
+      viewerCanUpdateBranch: boolean;
+      viewerCanMergeAsAdmin: boolean;
+      reviewDecision: string | null;
+      baseRef: {
+        branchProtectionRule: {
+          requiredApprovingReviewCount: number | null;
+          requiresStatusChecks: boolean;
+        } | null;
+      } | null;
+      mergeHeadline: string | null;
+      mergeBody: string | null;
+      squashHeadline: string | null;
+      squashBody: string | null;
+    } | null;
+  } | null;
+}
+
+/**
+ * `$base` is the PR's own base branch name, needed as a QUERY ARGUMENT for
+ * `mergeQueue(branch:)` — GitHub's merge queue is per-branch, and there is no
+ * way to reach it from the PR node. Callers pass the session's `baseRefName`
+ * (which the response also echoes back, so a stale caller-side value is
+ * visible rather than silently trusted).
+ *
+ * `viewerMergeHeadlineText`/`viewerMergeBodyText` are aliased per method
+ * because they take `mergeType:` as an argument; `REBASE` is deliberately NOT
+ * asked for — that method has no commit-message editor (its commits keep their
+ * own messages, and the mutation ignores `commitHeadline`/`commitBody`).
+ */
+const MERGE_BOX_QUERY = `query($owner:String!,$name:String!,$number:Int!,$base:String!){
+  repository(owner:$owner,name:$name){
+    id
+    viewerPermission
+    mergeCommitAllowed
+    squashMergeAllowed
+    rebaseMergeAllowed
+    viewerDefaultMergeMethod
+    deleteBranchOnMerge
+    autoMergeAllowed
+    mergeQueue(branch:$base){ id }
+    pullRequest(number:$number){
+      id
+      number
+      state
+      isDraft
+      headRefOid
+      baseRefName
+      mergeStateStatus
+      mergeable
+      headRef{ id name }
+      headRepository{ id }
+      baseRepository{ id }
+      autoMergeRequest{ enabledAt mergeMethod enabledBy{ login } }
+      mergeQueueEntry{ id position state }
+      viewerCanUpdateBranch
+      viewerCanMergeAsAdmin
+      reviewDecision
+      baseRef{ branchProtectionRule{ requiredApprovingReviewCount requiresStatusChecks } }
+      mergeHeadline: viewerMergeHeadlineText(mergeType: MERGE)
+      mergeBody: viewerMergeBodyText(mergeType: MERGE)
+      squashHeadline: viewerMergeHeadlineText(mergeType: SQUASH)
+      squashBody: viewerMergeBodyText(mergeType: SQUASH)
+    }
+  }
+}`;
+
+/**
+ * Reads everything the merge box shows, for one PR. On demand only (box mount,
+ * `updatedAt` change, the `UNKNOWN` backoff) — never on the 60s poll loop, and
+ * once more per merge as the gate's own fresh read (§4.2 step 4), which is
+ * deliberately the fresher observation the head-pin comparison uses.
+ */
+export const mergeBoxFor = async (
+  repo: string,
+  number: number,
+  base: string,
+): Promise<MergeBoxWire> => {
+  const { owner, name } = splitRepo(repo);
+  const response = await ghGraphqlAsync<{ data?: MergeBoxWire }>(MERGE_BOX_QUERY, {
+    owner,
+    name,
+    number,
+    base,
+  });
+  if (!response.data?.repository?.pullRequest) {
+    throw new Error(`could not resolve to a PullRequest: ${repo}#${number}`);
+  }
+  return response.data;
+};
+
+/**
+ * Merges the PR — the one irreversible, publicly visible mutation purr performs.
+ *
+ * `expectedHeadOid` is REQUIRED and checked here, before any process is spawned:
+ * GitHub enforces it ATOMICALLY at merge time ("Head branch was modified. Review
+ * and try the merge again."), which is the one guarantee purr's own server-side
+ * pre-check cannot give, so there must be no code path through this function
+ * that merges whatever happens to be at head (§3.3). A 40-hex shape check lives
+ * on the route (`asMergeBody`); this is the deeper of the two guards — it holds
+ * even for a caller that bypassed the route entirely.
+ *
+ * `ghGraphqlStdinAsync`, not the `-f`-flag helper: a commit body is multi-line
+ * free text, which gh's flat flags cannot carry. And not `gh pr merge`, which
+ * exists and even has `--match-head-commit`/`--delete-branch` but operates on the
+ * LOCAL checkout — deleting the local branch, possibly switching branches,
+ * prompting interactively when the PR is not mergeable — and purr's session cwd
+ * is frequently the user's own clone.
+ *
+ * `commitHeadline`/`commitBody` are `undefined` for `REBASE` (the mutation
+ * ignores them for that method) and `JSON.stringify` drops undefined members, so
+ * they are simply absent from the wire body rather than sent empty.
+ */
+export const mergePullRequest = async (input: {
+  pullRequestId: string;
+  mergeMethod: MergeMethod;
+  expectedHeadOid: string;
+  commitHeadline?: string;
+  commitBody?: string;
+}): Promise<{ state: string; mergedAt: string | null; mergeCommitOid: string | null }> => {
+  if (!input.expectedHeadOid) {
+    throw new Error("mergePullRequest requires a non-empty expectedHeadOid");
+  }
+  const response = await ghGraphqlStdinAsync<{
+    data?: {
+      mergePullRequest?: {
+        pullRequest?: {
+          state?: string;
+          mergedAt?: string | null;
+          mergeCommit?: { oid: string } | null;
+        };
+      };
+    };
+  }>(
+    `mutation($input: MergePullRequestInput!){
+      mergePullRequest(input:$input){
+        pullRequest{ id state mergedAt mergeCommit{ oid } }
+      }
+    }`,
+    { input },
+  );
+  const merged = response.data?.mergePullRequest?.pullRequest;
+  return {
+    state: merged?.state ?? "MERGED",
+    mergedAt: merged?.mergedAt ?? null,
+    mergeCommitOid: merged?.mergeCommit?.oid ?? null,
+  };
+};
+
+/**
+ * Deletes a ref by node id — the head branch, after a merge. Only ever called
+ * with the `headRef.id` purr's OWN box read returned (never a client-supplied
+ * id), and only once a merge has already succeeded: its failure (a protected
+ * head, an already-deleted branch, fork permissions) must never fail the merge's
+ * own response, because the merge already happened (§1.7).
+ */
+export const deleteRef = async (refId: string): Promise<void> => {
+  await ghGraphqlStdinAsync(
+    `mutation($input: DeleteRefInput!){
+      deleteRef(input:$input){ clientMutationId }
+    }`,
+    { input: { refId } },
+  );
 };

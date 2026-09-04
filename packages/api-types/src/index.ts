@@ -1292,6 +1292,15 @@ export interface PrChecksPayload {
    * `pr.assignees` snapshot.
    */
   assignees?: AssigneePayload[];
+  /**
+   * GitHub's mergeability, riding the same poll tick (`PR_STATUS_FIELDS` now
+   * asks for both) — so the merge box's split button stays honest between its
+   * own `GET .../merge` refetches, without a second loop. Absent for a ref the
+   * poller has never observed, and for a `gh` old enough not to answer them.
+   * The merge GATE never reads these: it re-reads the box itself (§3.7).
+   */
+  mergeStateStatus?: MergeStateStatus;
+  mergeable?: MergeableState;
 }
 
 /**
@@ -1442,4 +1451,219 @@ export interface GcResult {
   evicted: GcPlanItem[];
   kept: GcPlanItem[];
   freedBytes: number;
+}
+
+/* ------------------------------------------------------------- the merge box
+ *
+ * GitHub's Conversation-tab merge box, as purr's Conversation pane footer.
+ * See `docs/superpowers/specs/2026-09-02-merge-design.md`: merging is the one
+ * irreversible, publicly visible mutation purr performs, so the wire shape
+ * below carries FACTS and COPY KEYS (never rendered prose) — the strings live
+ * in one client file (`web/src/lib/mergeCopy.ts`) so a GitHub wording drift is
+ * a one-line fix, and the server's own gate never depends on a string.
+ */
+
+/** GitHub's `PullRequestMergeMethod` enum, verbatim. */
+export type MergeMethod = "MERGE" | "SQUASH" | "REBASE";
+
+/**
+ * GitHub's `MergeStateStatus` enum, verbatim — SEVEN values. There is no
+ * `DRAFT` member: draftness is the separate `isDraft` boolean (a draft PR
+ * reports whatever its branch state is, typically `BLOCKED`), which
+ * `deriveMergeBox` folds into the derived `draft` gate.
+ */
+export type MergeStateStatus =
+  | "DIRTY"
+  | "UNKNOWN"
+  | "BLOCKED"
+  | "BEHIND"
+  | "UNSTABLE"
+  | "HAS_HOOKS"
+  | "CLEAN";
+
+/** GitHub's `MergeableState` enum, verbatim. */
+export type MergeableState = "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+
+/**
+ * Which row of the box's status strip to render — the seven `MergeStateStatus`
+ * values lowercased, plus the three rows derived from the PR's own lifecycle
+ * rather than its branch state (`draft`, `merged`, `closed`). The client maps
+ * this to GitHub's headline/sub-line copy; the server maps it to the merge
+ * gate (only `clean`/`unstable`/`has_hooks` pass — see `canMerge`).
+ */
+export type MergeGate =
+  | "clean"
+  | "has_hooks"
+  | "unstable"
+  | "blocked"
+  | "behind"
+  | "dirty"
+  | "unknown"
+  | "draft"
+  | "merged"
+  | "closed";
+
+/**
+ * Why a `blocked` gate is blocked, as far as purr's data can tell. GitHub's
+ * own box enumerates protection rules purr cannot read (code owners, signed
+ * commits, deployments, rulesets) — those land on `other`, whose copy sends
+ * the user to the PR on GitHub rather than guessing. `requiredApprovals` is
+ * null when the requirement comes from a ruleset, which
+ * `branchProtectionRule.requiredApprovingReviewCount` does not cover.
+ */
+export type MergeBlockedReason =
+  | { kind: "review_required"; requiredApprovals: number | null }
+  | { kind: "changes_requested"; count: number }
+  | { kind: "checks_failing"; count: number }
+  | { kind: "checks_pending"; count: number }
+  | { kind: "other" };
+
+/**
+ * GitHub's server-computed default commit message for one merge method
+ * (`viewerMergeHeadlineText`/`viewerMergeBodyText`), honoring the repo's
+ * `squashMergeCommitTitle`/`mergeCommitMessage`/… matrix. purr never
+ * recomputes this: it displays what GitHub sent and sends back what it
+ * displayed (see `MergeRequestBody`).
+ */
+export interface MergeCommitDefaults {
+  headline: string;
+  body: string;
+}
+
+/** The head branch's fate after a merge, as the box must present it. */
+export interface MergeBranchDeletion {
+  /** The repo setting deletes the head itself — no checkbox, just a note. */
+  automatic: boolean;
+  /** Offer the opt-in checkbox: a head ref exists, is not on a fork, and the repo won't auto-delete it. */
+  offered: boolean;
+  /** The head branch is already gone (`headRef` null) — nothing left to delete. */
+  headRefDeleted: boolean;
+  /** The head lives in a fork; GitHub hides deletion here too. */
+  fork: boolean;
+}
+
+/** A non-null `autoMergeRequest` — informational only (purr never enables or disables auto-merge). */
+export interface MergeAutoMergeInfo {
+  enabledAt: string | null;
+  mergeMethod: MergeMethod | null;
+  login: string | null;
+}
+
+/**
+ * The base branch merges through a merge queue — the direct merge API refuses
+ * ("This branch must be merged via the merge queue"), so the box replaces the
+ * split button with a banner and a link out. `position`/`state` come from the
+ * PR's own `mergeQueueEntry` when it is already queued.
+ */
+export interface MergeQueueInfo {
+  position: number | null;
+  state: string | null;
+}
+
+/**
+ * The GET /api/pr/.../merge response: everything the box renders, derived by
+ * the pure `deriveMergeBox` (`src/mergeBox.ts`) from one GraphQL read plus the
+ * poller's checks. `headRefOid` is the head this whole payload describes — the
+ * commit count, the default messages and the status strip all — and the ONLY
+ * oid the client may send back as `expectedHeadOid` (§3.3).
+ */
+export interface MergeBoxPayload {
+  headRefOid: string;
+  prState: PrGithubState;
+  isDraft: boolean;
+  /** GitHub's raw values, for the strip and for tests; null when GitHub omitted them. */
+  mergeStateStatus: MergeStateStatus | null;
+  mergeableState: MergeableState | null;
+  gate: MergeGate;
+  /**
+   * Whether the merge mutation would be allowed through right now — the SAME
+   * predicate `POST .../merge` re-evaluates against its own fresh read before
+   * mutating (§3.7: GitHub's API bypasses branch protection for admins, so the
+   * gate lives server-side, not in the button).
+   */
+  canMerge: boolean;
+  blocked: MergeBlockedReason | null;
+  /** Check counts for the `unstable`/`blocked` sub-lines, from the poller's rollup. */
+  checkCounts: { success: number; failure: number; pending: number };
+  /** Exactly the repo-allowed methods, in GitHub's own order; never empty. */
+  methods: MergeMethod[];
+  /** `viewerDefaultMergeMethod` — GitHub's own per-viewer memory, narrowed to `methods`. */
+  defaultMethod: MergeMethod;
+  /** GitHub's default commit message per method; `REBASE` has none (no editor). */
+  defaults: { MERGE: MergeCommitDefaults; SQUASH: MergeCommitDefaults };
+  /** `viewerPermission ∈ {ADMIN, MAINTAIN, WRITE}` — without it, the box is one line of GitHub's copy. */
+  writeAccess: boolean;
+  /** Displayed only; purr offers no bypass in v1 (§3.7). */
+  viewerCanMergeAsAdmin: boolean;
+  /** Displayed only; "Update branch" is the deferred follow-up (§1.5). */
+  viewerCanUpdateBranch: boolean;
+  baseRefName: string;
+  headRefName: string | null;
+  branchDeletion: MergeBranchDeletion;
+  autoMerge: MergeAutoMergeInfo | null;
+  queue: MergeQueueInfo | null;
+  /** `PURR_NO_MERGE=1` — the box renders read-only and `POST .../merge` answers 403 (§3.9). */
+  mergeDisabled: boolean;
+}
+
+/** The POST /api/pr/.../merge request body. */
+export interface MergeRequestBody {
+  method: MergeMethod;
+  /**
+   * The head the user was shown — enforced by purr's own pre-check AND handed
+   * to GitHub's atomic `expectedHeadOid`. Required, never derived server-side:
+   * there is no code path that merges "whatever is at head now" (§3.3).
+   */
+  expectedHeadOid: string;
+  /** Sent for `MERGE`/`SQUASH` (always, even unedited — WYSIWYG); omitted for `REBASE`. */
+  commitHeadline?: string;
+  commitBody?: string;
+  deleteBranch: boolean;
+}
+
+/** purr's own codes for a refused or failed merge — see `src/mergeErrors.ts`. */
+export type MergeErrorCode =
+  | "head_moved"
+  | "base_moved"
+  | "not_mergeable"
+  | "blocked"
+  | "method_not_allowed"
+  | "merge_queue"
+  | "rebase_conflict"
+  | "forbidden"
+  | "offline"
+  | "merge_disabled"
+  | "unknown";
+
+/**
+ * A refused/failed merge's body (409, or a 500 carrying a mapped code). The
+ * raw GitHub message always rides along: the mapping ADDS a code, it never
+ * swallows text.
+ */
+export interface MergeErrorPayload {
+  error: string;
+  code: MergeErrorCode;
+  /** The gate's own observation, for the codes that come from purr's pre-check. */
+  gate?: { status: MergeStateStatus | null; isDraft: boolean; state: PrGithubState };
+}
+
+/**
+ * The POST /api/pr/.../merge success response. `checks` is the poller's
+ * post-`acknowledgeOwnUpdate` view (`prState: "MERGED"`, `lifecycle.merged`
+ * populated) — the versioned `adoptChecks` write that flips the header chip.
+ * A failed branch deletion NEVER fails this response: the merge already
+ * happened, so it is reported and retried from the post-merge box (§1.7).
+ */
+export interface MergeResultPayload {
+  checks: PrChecksPayload;
+  mergeCommitOid: string | null;
+  branchDeleted: boolean;
+  branchDeleteError?: string;
+}
+
+/** The POST /api/pr/.../merge/delete-branch response — the post-merge retry button. */
+export interface DeleteBranchResultPayload {
+  checks: PrChecksPayload;
+  branchDeleted: boolean;
+  branchDeleteError?: string;
 }

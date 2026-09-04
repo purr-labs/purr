@@ -2,3 +2,7 @@
 node_modules/
 web/dist/
 *.tsbuildinfo
+# The merge box's browser-pass scratch: a throwaway git origin, clone, fake-gh
+# state and session files, regenerated on every `.smoke/run.sh`. The harness
+# itself (`.smoke/run.sh`, `.smoke/fake-gh.cjs`) IS tracked.
+.smoke/run/

@@ -10,6 +10,7 @@ import type {
   LabelsPayload,
   LineMapPayload,
   MentionablePayload,
+  MergeBoxPayload,
   PrActivityPayload,
   PrChecksPayload,
   PrInvolvement,
@@ -45,6 +46,7 @@ export const reviewKey = (ref: PrRefPayload) => ["review", prKey(ref)] as const;
 export const labelsKey = (ref: PrRefPayload) => ["labels", prKey(ref)] as const;
 export const statusKey = (ref: PrRefPayload) => ["pr-status", prKey(ref)] as const;
 export const checksKey = (ref: PrRefPayload) => ["pr-checks", prKey(ref)] as const;
+export const mergeBoxKey = (ref: PrRefPayload) => ["pr-merge", prKey(ref)] as const;
 
 export const fetchReview = (ref: PrRefPayload): Promise<ReviewPayload> =>
   api<ReviewPayload>(`${prPath(ref)}/review`);
@@ -148,6 +150,37 @@ export const useChecks = (): UseQueryResult<PrChecksPayload> => {
     enabled: pr !== null,
     refetchInterval: STATUS_POLL_INTERVAL_MS,
     queryFn: () => api<PrChecksPayload>(`${prPath(pr!)}/checks`),
+  });
+};
+
+/**
+ * The merge box's own read (§4.1). Deliberately NOT on the 30s cadence the two
+ * queries above share: it costs a real GraphQL call, so it fires on demand only —
+ * when the Conversation pane is open — and again when `MergeBox` invalidates it
+ * (a `useStatus` `updatedAt` change, or purr's own merge landing).
+ *
+ * `enabled` gates only on a routed PR and the pane being open. The design's own
+ * outline says "and the PR is `OPEN`"; that was one call too frugal — the payload
+ * IS the box for every state, including the merged one (which head branch, whether
+ * it still exists, which repo), so gating it on OPEN left a merged or closed PR
+ * with nothing to render at all rather than GitHub's post-merge state. See
+ * `MergeBox`'s own lifecycle override for the instant flip that does not wait on
+ * this refetch.
+ *
+ * `staleTime: 0` because the whole payload is a claim about GitHub's state RIGHT
+ * NOW: serving a cached one would hand the user a head pin for a head that has
+ * moved, which is the failure §3.3 exists to prevent.
+ */
+export const useMergeBox = ({ open }: { open: boolean }): UseQueryResult<MergeBoxPayload> => {
+  const pr = useRoutedPr();
+  return useQuery({
+    queryKey: pr ? mergeBoxKey(pr) : ["pr-merge", "none"],
+    enabled: pr !== null && open,
+    staleTime: 0,
+    // One refusal is not a reason to hammer a GraphQL endpoint; the box shows the
+    // error and the user's own refresh (or the next `updatedAt` change) retries.
+    retry: false,
+    queryFn: () => api<MergeBoxPayload>(`${prPath(pr!)}/merge`),
   });
 };
 

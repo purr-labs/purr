@@ -1,0 +1,294 @@
+// Pure mapping from GitHub's merge-box wire shape (`github.mergeBoxFor`) plus
+// the poller's checks/review view to the `MergeBoxPayload` the client renders —
+// a sibling of `src/checks.ts`/`src/reviewState.ts`, kept out of github.ts so
+// the part with real decisions in it (which gate, which blocked reason, which
+// methods, whether the branch checkbox is offered) is unit-testable without a
+// fake `gh`.
+//
+// The SAME derivation answers two questions: what the box shows (GET
+// .../merge) and whether the merge mutation may be issued at all (POST
+// .../merge's own fresh read — `canMerge`). One predicate, evaluated twice
+// against two different observations, is the whole point of §3.7: GitHub's API
+// bypasses branch protection silently for admins, so the refusal has to live
+// here, server-side, not in a disabled button.
+//
+// See §1.3/§4.1 of `docs/superpowers/specs/2026-09-02-merge-design.md`.
+
+import type {
+  MergeBlockedReason,
+  MergeBoxPayload,
+  MergeGate,
+  MergeMethod,
+  MergeStateStatus,
+  MergeableState,
+  PrChecksPayload,
+  PrGithubState,
+} from "@purr/api-types";
+
+import { isFailingCheck, isPendingCheck } from "./checks.ts";
+import type { MergeBoxWire } from "./github.ts";
+
+/**
+ * The only gates the merge mutation is allowed through. `UNSTABLE` is in
+ * deliberately, as on GitHub: it means some NON-required check failed (a failing
+ * REQUIRED check makes the state `BLOCKED` instead), and GitHub's own button
+ * stays enabled there. `HAS_HOOKS` means the repo has pre-receive hooks, which
+ * GitHub does not surface differently from `CLEAN`.
+ */
+const MERGEABLE_GATES: ReadonlySet<MergeGate> = new Set<MergeGate>([
+  "clean",
+  "unstable",
+  "has_hooks",
+]);
+
+/** `viewerPermission` values that may merge — GitHub's own set for the box. */
+const WRITE_PERMISSIONS: ReadonlySet<string> = new Set(["ADMIN", "MAINTAIN", "WRITE"]);
+
+/** GitHub's `MergeStateStatus` → purr's gate name. */
+const GATE_BY_STATUS: Readonly<Record<MergeStateStatus, MergeGate>> = {
+  CLEAN: "clean",
+  HAS_HOOKS: "has_hooks",
+  UNSTABLE: "unstable",
+  BLOCKED: "blocked",
+  BEHIND: "behind",
+  DIRTY: "dirty",
+  UNKNOWN: "unknown",
+};
+
+const MERGE_STATE_STATUSES = new Set<string>(Object.keys(GATE_BY_STATUS));
+const MERGEABLE_STATES = new Set<string>(["MERGEABLE", "CONFLICTING", "UNKNOWN"]);
+const MERGE_METHODS = new Set<string>(["MERGE", "SQUASH", "REBASE"]);
+const PR_STATES = new Set<string>(["OPEN", "MERGED", "CLOSED"]);
+
+/**
+ * Narrows an enum GitHub sent us, rather than trusting the wire type. A value
+ * GitHub adds later (an eighth `MergeStateStatus`, say) reads as `null` here,
+ * which lands on the `unknown` gate — refused by `canMerge`, which is the safe
+ * direction for the one irreversible action. Same reasoning as
+ * `normalizeCheck`'s defensive uppercasing in `src/checks.ts`.
+ */
+export const asMergeStateStatus = (value: unknown): MergeStateStatus | null =>
+  typeof value === "string" && MERGE_STATE_STATUSES.has(value)
+    ? // oxlint-disable-next-line no-unsafe-type-assertion -- membership in GATE_BY_STATUS's own key set is the narrowing
+      (value as MergeStateStatus)
+    : null;
+
+const asMergeableState = (value: unknown): MergeableState | null =>
+  typeof value === "string" && MERGEABLE_STATES.has(value)
+    ? // oxlint-disable-next-line no-unsafe-type-assertion -- membership in MERGEABLE_STATES is the narrowing
+      (value as MergeableState)
+    : null;
+
+const asMergeMethod = (value: unknown): MergeMethod | null =>
+  typeof value === "string" && MERGE_METHODS.has(value)
+    ? // oxlint-disable-next-line no-unsafe-type-assertion -- membership in MERGE_METHODS is the narrowing
+      (value as MergeMethod)
+    : null;
+
+/** An unrecognized PR state reads as `CLOSED` — a state purr never merges from. */
+const asPrState = (value: unknown): PrGithubState =>
+  typeof value === "string" && PR_STATES.has(value)
+    ? // oxlint-disable-next-line no-unsafe-type-assertion -- membership in PR_STATES is the narrowing
+      (value as PrGithubState)
+    : "CLOSED";
+
+/**
+ * Which row of the status strip to show. The PR's own lifecycle wins over its
+ * branch state — a merged PR has no meaningful `mergeStateStatus`, and a draft
+ * reports whatever its branch state happens to be (typically `BLOCKED`), which
+ * would explain the wrong thing to the user (§1.3: draft is an eighth row
+ * derived from `isDraft`, not a `MergeStateStatus` value; GitHub has none).
+ */
+export const mergeGateFor = (input: {
+  state: PrGithubState;
+  isDraft: boolean;
+  mergeStateStatus: MergeStateStatus | null;
+}): MergeGate => {
+  if (input.state === "MERGED") return "merged";
+  if (input.state === "CLOSED") return "closed";
+  if (input.isDraft) return "draft";
+  return input.mergeStateStatus === null ? "unknown" : GATE_BY_STATUS[input.mergeStateStatus];
+};
+
+/**
+ * The one gate the merge route re-evaluates against its OWN fresh read before
+ * issuing the mutation (§3.7). Deliberately restates `state`/`isDraft` rather
+ * than leaning only on `gate` covering them: this predicate is the last thing
+ * between a click and an irreversible, publicly visible action, so it says all
+ * three conditions out loud.
+ */
+export const canMergeGate = (input: {
+  gate: MergeGate;
+  state: PrGithubState;
+  isDraft: boolean;
+}): boolean => MERGEABLE_GATES.has(input.gate) && input.state === "OPEN" && !input.isDraft;
+
+/**
+ * The `blocked` gate's sub-line, from data purr already has. Order matters:
+ * GitHub leads with the review requirement when there is one, then checks.
+ * Everything purr cannot enumerate (unresolved conversations, code owners,
+ * deployments, signed commits, rulesets) lands on `other`, whose copy points at
+ * the PR on GitHub rather than guessing a reason (§1.3).
+ */
+export const blockedReasonFor = (input: {
+  reviewDecision: string | null;
+  checks: PrChecksPayload;
+  requiredApprovals: number | null;
+}): MergeBlockedReason => {
+  if (input.reviewDecision === "REVIEW_REQUIRED") {
+    return { kind: "review_required", requiredApprovals: input.requiredApprovals };
+  }
+  if (input.reviewDecision === "CHANGES_REQUESTED") {
+    return { kind: "changes_requested", count: input.checks.review.changesRequestedBy.length };
+  }
+  const counts = checkCountsFor(input.checks);
+  if (input.checks.checks.overall === "failure") {
+    return { kind: "checks_failing", count: counts.failure };
+  }
+  if (input.checks.checks.overall === "running") {
+    return { kind: "checks_pending", count: counts.pending };
+  }
+  return { kind: "other" };
+};
+
+/** Failing / pending / settled-and-not-failing counts, sharing `checks.ts`'s predicates. */
+export const checkCountsFor = (
+  checks: PrChecksPayload,
+): { success: number; failure: number; pending: number } => {
+  const failure = checks.checks.checks.filter(isFailingCheck).length;
+  const pending = checks.checks.checks.filter(isPendingCheck).length;
+  return { success: checks.checks.checks.length - failure - pending, failure, pending };
+};
+
+/**
+ * Exactly the repo-allowed methods, in GitHub's own menu order. GitHub HIDES a
+ * disallowed method rather than disabling it, so the user can never select
+ * something the mutation would reject with "Squash merges are not allowed on
+ * this repository". A repo always allows at least one; a wire response claiming
+ * none (impossible in practice, reachable from a hand-written fixture) falls
+ * back to `MERGE` so the box still renders something honest rather than an
+ * empty menu.
+ */
+export const allowedMethodsFor = (repository: {
+  mergeCommitAllowed: boolean;
+  squashMergeAllowed: boolean;
+  rebaseMergeAllowed: boolean;
+}): MergeMethod[] => {
+  const methods: MergeMethod[] = [];
+  if (repository.mergeCommitAllowed) methods.push("MERGE");
+  if (repository.squashMergeAllowed) methods.push("SQUASH");
+  if (repository.rebaseMergeAllowed) methods.push("REBASE");
+  return methods.length > 0 ? methods : ["MERGE"];
+};
+
+/**
+ * `viewerDefaultMergeMethod` — GitHub's own per-viewer memory ("the last merge
+ * method used by the viewer, or the repository's default"), narrowed to the
+ * still-allowed set. purr keeps NO copy of this in `ui-state.json`: GitHub
+ * updates the field after every merge by the viewer from any client, so a
+ * purr-side memory could only ever disagree with it.
+ */
+export const defaultMethodFor = (
+  methods: readonly MergeMethod[],
+  viewerDefault: MergeMethod | null,
+): MergeMethod => {
+  if (viewerDefault !== null && methods.includes(viewerDefault)) return viewerDefault;
+  return methods[0] ?? "MERGE";
+};
+
+/**
+ * Everything the merge box renders, from one GraphQL read plus the poller's
+ * last checks/review observation. Pure: no `gh`, no clock, no env read except
+ * the caller-supplied `mergeDisabled` (the route passes `PURR_NO_MERGE`'s value
+ * in rather than reading it here, so a test can exercise both without mutating
+ * `process.env`).
+ */
+export const deriveMergeBox = (
+  wire: MergeBoxWire,
+  checks: PrChecksPayload,
+  options: { mergeDisabled: boolean },
+): MergeBoxPayload => {
+  const repository = wire.repository;
+  const pr = repository?.pullRequest;
+  if (!repository || !pr) throw new Error("merge box read returned no pull request");
+
+  const state = asPrState(pr.state);
+  const mergeStateStatus = asMergeStateStatus(pr.mergeStateStatus);
+  const gate = mergeGateFor({ state, isDraft: pr.isDraft, mergeStateStatus });
+  const methods = allowedMethodsFor(repository);
+  // A fork head is one whose repository node id differs from the base's. Both
+  // sides null (a fixture, or a deleted fork) is NOT a fork — the safe read,
+  // since the only consequence is offering a deletion GitHub itself will refuse.
+  const fork =
+    pr.headRepository !== null &&
+    pr.baseRepository !== null &&
+    pr.headRepository.id !== pr.baseRepository.id;
+  const headRefDeleted = pr.headRef === null;
+
+  return {
+    headRefOid: pr.headRefOid,
+    prState: state,
+    isDraft: pr.isDraft,
+    mergeStateStatus,
+    mergeableState: asMergeableState(pr.mergeable),
+    gate,
+    canMerge: canMergeGate({ gate, state, isDraft: pr.isDraft }),
+    blocked:
+      gate === "blocked"
+        ? blockedReasonFor({
+            reviewDecision: pr.reviewDecision,
+            checks,
+            requiredApprovals:
+              pr.baseRef?.branchProtectionRule?.requiredApprovingReviewCount ?? null,
+          })
+        : null,
+    checkCounts: checkCountsFor(checks),
+    methods,
+    defaultMethod: defaultMethodFor(methods, asMergeMethod(repository.viewerDefaultMergeMethod)),
+    defaults: {
+      MERGE: { headline: pr.mergeHeadline ?? "", body: pr.mergeBody ?? "" },
+      SQUASH: { headline: pr.squashHeadline ?? "", body: pr.squashBody ?? "" },
+    },
+    writeAccess:
+      repository.viewerPermission !== null && WRITE_PERMISSIONS.has(repository.viewerPermission),
+    viewerCanMergeAsAdmin: pr.viewerCanMergeAsAdmin,
+    viewerCanUpdateBranch: pr.viewerCanUpdateBranch,
+    baseRefName: pr.baseRefName,
+    headRefName: pr.headRef?.name ?? null,
+    branchDeletion: {
+      automatic: repository.deleteBranchOnMerge,
+      // Unchecked-by-default opt-in, offered only when there is something purr
+      // could actually delete: GitHub's own post-merge UI is a BUTTON, not an
+      // automatic deletion, so opt-in is the faithful default (§1.7).
+      offered: !repository.deleteBranchOnMerge && !headRefDeleted && !fork,
+      headRefDeleted,
+      fork,
+    },
+    autoMerge:
+      pr.autoMergeRequest === null
+        ? null
+        : {
+            enabledAt: pr.autoMergeRequest.enabledAt,
+            mergeMethod: asMergeMethod(pr.autoMergeRequest.mergeMethod),
+            login: pr.autoMergeRequest.enabledBy?.login ?? null,
+          },
+    // A queue on the BASE branch is what refuses the direct merge API, whether
+    // or not this PR is already queued; `mergeQueueEntry` only adds position.
+    queue:
+      repository.mergeQueue === null
+        ? null
+        : {
+            position: pr.mergeQueueEntry?.position ?? null,
+            state: pr.mergeQueueEntry?.state ?? null,
+          },
+    mergeDisabled: options.mergeDisabled,
+  };
+};
+
+/** The head ref's node id, for the post-merge `deleteRef` — never sent by the client. */
+export const headRefIdOf = (wire: MergeBoxWire): string | null =>
+  wire.repository?.pullRequest?.headRef?.id ?? null;
+
+/** The PR's node id from the box read — the merge mutation's subject. */
+export const pullRequestIdOf = (wire: MergeBoxWire): string | null =>
+  wire.repository?.pullRequest?.id ?? null;

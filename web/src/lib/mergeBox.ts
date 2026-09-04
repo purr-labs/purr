@@ -1,0 +1,362 @@
+// The merge box's pure view-model: `MergeBoxPayload` + the box's own UI state →
+// exactly what `MergeBox.tsx` renders. Every render and every component test goes
+// through this, so "what the box shows" is testable without a DOM and cannot
+// diverge between the two.
+//
+// It decides NOTHING about whether a merge may happen. `payload.canMerge` is the
+// server's verdict, re-evaluated server-side against a fresh read before any
+// mutation (§3.7); this only folds in the reasons the CLIENT knows about — being
+// offline, a request already in flight, the head having moved under the open
+// editor — and turns the whole thing into a disabled state with a stated reason.
+//
+// See §1/§3 of `docs/superpowers/specs/2026-09-02-merge-design.md`.
+
+import type {
+  MergeBoxPayload,
+  MergeCommitDefaults,
+  MergeMethod,
+  PrGithubState,
+} from "@purr/api-types";
+
+import {
+  DELETE_BRANCH_CHECKBOX,
+  HEAD_MOVED_NOTICE,
+  MERGE_DISABLED_HERE,
+  MERGE_METHOD_COPY,
+  NO_WRITE_ACCESS,
+  OFFLINE_MERGE_DISABLED,
+  autoDeleteNotice,
+  autoMergeNotice,
+  deletedBranchNotice,
+  mergeQueueNotice,
+  mergeStripCopy,
+  mergeTargetLine,
+  queuedPositionNotice,
+  type MergeStripCopy,
+} from "./mergeCopy.ts";
+
+/** The box's own component state — everything the user has touched. */
+export interface MergeBoxUi {
+  /** Which method is selected; null means "not chosen yet, use GitHub's default". */
+  method: MergeMethod | null;
+  /** True once step 1 has been taken: the editor is showing and Confirm exists. */
+  expanded: boolean;
+  /** Edited title/message per method, absent until the user actually types. */
+  edits: Partial<Record<MergeMethod, Partial<MergeCommitDefaults>>>;
+  deleteBranch: boolean;
+  /** False during the 300ms arming window after expansion (§3.1). */
+  armed: boolean;
+  /** A merge (or branch deletion) is in flight — from `useInflight`, not local state. */
+  busy: boolean;
+  /** `useGithubReachable()` — the same verdict the offline chip renders (§3.5). */
+  online: boolean;
+  /** `useStatus().data.headMoved` — new commits landed since the box was read (§3.4). */
+  headMoved: boolean;
+}
+
+/** One row of the method chooser menu. */
+export interface MergeMethodRow {
+  method: MergeMethod;
+  label: string;
+  title: string;
+  explainer: string;
+  selected: boolean;
+}
+
+/** The commit-message editor, present only for `MERGE`/`SQUASH` after step 1 (§1.2). */
+export interface MergeEditorView {
+  headline: string;
+  body: string;
+  /** Whether the user has edited either field away from GitHub's default. */
+  dirty: boolean;
+}
+
+/** What the box renders. `kind` is which of the four shapes it is in. */
+export interface MergeBoxView {
+  kind: "merge" | "post-merge" | "queue" | "read-only";
+  strip: MergeStripCopy;
+  /** The one line under a read-only box: no write access, or the kill switch. */
+  notice: string | null;
+  methods: MergeMethodRow[];
+  selected: MergeMethod;
+  /** The selected method's explainer, rendered under the split button as GitHub does. */
+  explainer: string;
+  /** Step 1's button label. */
+  buttonLabel: string;
+  /** Step 2's button label, and its accessible name (which names the PR — §3.6). */
+  confirmLabel: string;
+  confirmAccessibleName: string;
+  /** `<head> → <base> in owner/repo`, under Confirm. */
+  targetLine: string;
+  /** Absent for `REBASE` and while collapsed. */
+  editor: MergeEditorView | null;
+  /** Whether step 1's split button can be pressed at all. */
+  canStart: boolean;
+  /** Whether Confirm can send right now (expanded, armed, still mergeable, online, idle). */
+  canConfirm: boolean;
+  /** Why the button is disabled — stated, never left to the user to infer. */
+  disabledReason: string | null;
+  /** The delete-branch affordance: a checkbox, a note, or nothing. */
+  branch:
+    | { kind: "checkbox"; label: string; checked: boolean }
+    | { kind: "note"; text: string }
+    | { kind: "button"; label: string }
+    | null;
+  /** The merge-queue banner that REPLACES the split button (§1.8). */
+  queueNotice: string | null;
+  /** The informational auto-merge line (§1.6). */
+  autoMergeNotice: string | null;
+  /** §3.4's "new commits since this box was opened" warning. */
+  staleNotice: string | null;
+}
+
+/** GitHub's default message for `method`, with the user's edits laid over it. */
+export const editorValues = (
+  payload: MergeBoxPayload,
+  ui: MergeBoxUi,
+  method: MergeMethod,
+): MergeEditorView | null => {
+  // REBASE has no editor at all: its commits keep their own messages, and the
+  // mutation ignores `commitHeadline`/`commitBody` for that method (§1.2).
+  if (method === "REBASE") return null;
+  const defaults = payload.defaults[method];
+  const edits = ui.edits[method] ?? {};
+  return {
+    headline: edits.headline ?? defaults.headline,
+    body: edits.body ?? defaults.body,
+    // Dirty means "the user typed here", not "the text differs" — retyping the
+    // default by hand still counts, which is what keeps a method switch from
+    // silently discarding deliberate work (§1.2).
+    dirty: edits.headline !== undefined || edits.body !== undefined,
+  };
+};
+
+/**
+ * Which method is effectively selected: the user's pick, else GitHub's own
+ * per-viewer default, narrowed to what the repo still allows. A pick the repo has
+ * since stopped allowing falls back rather than being sent and rejected.
+ */
+export const selectedMethod = (payload: MergeBoxPayload, ui: MergeBoxUi): MergeMethod => {
+  if (ui.method !== null && payload.methods.includes(ui.method)) return ui.method;
+  return payload.methods.includes(payload.defaultMethod)
+    ? payload.defaultMethod
+    : (payload.methods[0] ?? "MERGE");
+};
+
+/**
+ * The disabled reason, in the order the user needs to hear them. The kill switch
+ * and missing write access come first because they are not going to change; being
+ * offline next because it explains everything below it; then the head having
+ * moved, which is the one the user can act on immediately; then the gate itself.
+ *
+ * Returning null means the button is live.
+ */
+const startDisabledReason = (payload: MergeBoxPayload, ui: MergeBoxUi): string | null => {
+  if (payload.mergeDisabled) return MERGE_DISABLED_HERE;
+  if (!payload.writeAccess) return NO_WRITE_ACCESS;
+  if (!ui.online) return OFFLINE_MERGE_DISABLED;
+  if (ui.headMoved) return HEAD_MOVED_NOTICE;
+  if (!payload.canMerge) {
+    const strip = stripFor(payload);
+    return strip.detail ?? strip.headline;
+  }
+  return null;
+};
+
+const stripFor = (payload: MergeBoxPayload): MergeStripCopy =>
+  mergeStripCopy(payload.gate, {
+    baseRefName: payload.baseRefName,
+    headRefName: payload.headRefName,
+    counts: payload.checkCounts,
+    blocked: payload.blocked,
+  });
+
+/**
+ * Lays a FRESHER lifecycle observation over the payload — the poller's
+ * `checks.prState`, which is what the header's own status chip reads.
+ *
+ * Needed because the two move at different speeds. The moment a merge lands, the
+ * response's `adoptChecks` write says `MERGED`, but the box's own payload is still
+ * the pre-merge read it was computed from: without this, the box went on offering
+ * **Squash and merge** on a PR the header already showed as merged (caught in the
+ * browser pass, not by a test — every unit test seeded both consistently).
+ *
+ * This is the SAME rule `deriveMergeBox` applies server-side (§1.3: the PR's
+ * lifecycle wins over its branch state, because a merged PR's `mergeStateStatus`
+ * is meaningless — cli/cli#1 still reports `DIRTY`), just applied again to
+ * whichever observation is newer. `canMerge` is forced false alongside it: purr
+ * must never offer to merge something it has just been told is merged, and the
+ * server would refuse anyway.
+ */
+const withObservedLifecycle = (
+  payload: MergeBoxPayload,
+  observed: PrGithubState | undefined,
+): MergeBoxPayload => {
+  if (observed === undefined || observed === payload.prState || observed === "OPEN") return payload;
+  return {
+    ...payload,
+    prState: observed,
+    gate: observed === "MERGED" ? "merged" : "closed",
+    canMerge: false,
+  };
+};
+
+/**
+ * The whole view. `prNumber`/`owner`/`repo`/`commitCount` come from the session
+ * rather than the payload: the box says which PR it is about (§3.6) and spells out
+ * the commit count in GitHub's explainer (§1.1), neither of which is a fact about
+ * mergeability worth a second wire field.
+ */
+export const mergeBoxView = (
+  rawPayload: MergeBoxPayload,
+  ui: MergeBoxUi,
+  pr: {
+    owner: string;
+    repo: string;
+    number: number;
+    commitCount: number;
+    /**
+     * The poller's own `checks.prState`, when it has one — the same observation the
+     * header's status chip prefers. Overrides the payload's when it is fresher; see
+     * `withObservedLifecycle`.
+     */
+    observedPrState?: PrGithubState;
+  },
+): MergeBoxView => {
+  const payload = withObservedLifecycle(rawPayload, pr.observedPrState);
+  const strip = stripFor(payload);
+  const selected = selectedMethod(payload, ui);
+  const copy = MERGE_METHOD_COPY[selected];
+  const disabledReason = startDisabledReason(payload, ui);
+  const merged = payload.prState === "MERGED";
+  const queued = payload.queue !== null;
+
+  // A CLOSED PR is read-only, not a merge box with a disabled button: there is no
+  // gesture purr offers for it (reopening is a PR edit, outside the sanctioned
+  // scope), so offering a greyed-out **Squash and merge** would suggest one.
+  const kind: MergeBoxView["kind"] = merged
+    ? "post-merge"
+    : queued
+      ? "queue"
+      : payload.mergeDisabled || !payload.writeAccess || payload.prState === "CLOSED"
+        ? "read-only"
+        : "merge";
+
+  return {
+    kind,
+    strip,
+    notice: payload.mergeDisabled
+      ? MERGE_DISABLED_HERE
+      : payload.writeAccess
+        ? null
+        : NO_WRITE_ACCESS,
+    methods: payload.methods.map((method) => ({
+      method,
+      label: MERGE_METHOD_COPY[method].button,
+      title: MERGE_METHOD_COPY[method].title,
+      explainer: MERGE_METHOD_COPY[method].explainer(pr.commitCount),
+      selected: method === selected,
+    })),
+    selected,
+    explainer: copy.explainer(pr.commitCount),
+    buttonLabel: copy.button,
+    confirmLabel: copy.confirm,
+    // The accessible name names the METHOD and the PR: a screen-reader user
+    // confirming an irreversible action on one of several open tabs has to hear
+    // which one, and the visible label alone does not say (§3.6, a11y).
+    confirmAccessibleName: `${copy.confirm} — #${pr.number} into ${payload.baseRefName}`,
+    targetLine: mergeTargetLine({
+      headRefName: payload.headRefName,
+      baseRefName: payload.baseRefName,
+      owner: pr.owner,
+      repo: pr.repo,
+    }),
+    editor: ui.expanded ? editorValues(payload, ui, selected) : null,
+    canStart: kind === "merge" && disabledReason === null && !ui.busy,
+    // Every condition for step 1, PLUS the two that only apply to step 2: the
+    // editor must actually be open and the 300ms arming window must have passed
+    // (§3.1). `busy` is `useInflight(mergeKey)` — the same fact that makes a
+    // duplicate request impossible, so the button and the guard cannot disagree.
+    canConfirm: kind === "merge" && disabledReason === null && !ui.busy && ui.expanded && ui.armed,
+    disabledReason,
+    branch: branchAffordance(payload, ui),
+    queueNotice: queued
+      ? [
+          mergeQueueNotice(payload.baseRefName),
+          payload.queue?.position === null || payload.queue?.position === undefined
+            ? null
+            : queuedPositionNotice(payload.queue.position),
+        ]
+          .filter((line) => line !== null)
+          .join(" · ")
+      : null,
+    autoMergeNotice:
+      payload.autoMerge === null
+        ? null
+        : autoMergeNotice(payload.autoMerge.login, payload.autoMerge.mergeMethod),
+    // Only worth saying while the box is OPEN on a still-open PR: after a merge
+    // the head moving is not the user's problem any more.
+    staleNotice: ui.headMoved && !merged ? HEAD_MOVED_NOTICE : null,
+  };
+};
+
+/**
+ * The head branch's affordance, per §1.7: the repo's own setting means a note
+ * (nothing to opt into), a merged PR with a surviving head means the retry button,
+ * an open PR with a deletable head means the unchecked-by-default checkbox, and a
+ * fork head or an already-gone branch means nothing at all.
+ */
+const branchAffordance = (payload: MergeBoxPayload, ui: MergeBoxUi): MergeBoxView["branch"] => {
+  const { branchDeletion, headRefName } = payload;
+  if (payload.prState === "MERGED") {
+    if (branchDeletion.headRefDeleted)
+      return { kind: "note", text: deletedBranchNotice(headRefName) };
+    if (branchDeletion.fork) return null;
+    return { kind: "button", label: "Delete branch" };
+  }
+  if (branchDeletion.automatic) return { kind: "note", text: autoDeleteNotice(headRefName) };
+  if (!branchDeletion.offered) return null;
+  return { kind: "checkbox", label: DELETE_BRANCH_CHECKBOX, checked: ui.deleteBranch };
+};
+
+/**
+ * The request body for a merge — the ONE place it is built, so "what is sent" is
+ * provably "what was displayed" (§1.2's WYSIWYG rule).
+ *
+ * `expectedHeadOid` is the PAYLOAD's head, never the session's or the poller's:
+ * that is the head the commit count, the default message and the status strip all
+ * describe, so it is the only oid the user can be said to have seen (§3.3).
+ *
+ * The two message fields are sent for `MERGE`/`SQUASH` even when untouched.
+ * Omitting them would let GitHub recompute its default at merge time, which
+ * differs from the shown text if the PR title changed in between — and a commit
+ * message the user did not see is exactly the surprise this box exists to avoid.
+ */
+export const mergeRequestFor = (
+  payload: MergeBoxPayload,
+  ui: MergeBoxUi,
+): {
+  method: MergeMethod;
+  expectedHeadOid: string;
+  commitHeadline?: string;
+  commitBody?: string;
+  deleteBranch: boolean;
+} => {
+  const method = selectedMethod(payload, ui);
+  const editor = editorValues(payload, ui, method);
+  return {
+    method,
+    expectedHeadOid: payload.headRefOid,
+    deleteBranch: ui.deleteBranch && payload.branchDeletion.offered,
+    ...(editor !== null && { commitHeadline: editor.headline, commitBody: editor.body }),
+  };
+};
+
+/** The box's UI state at first mount — nothing chosen, nothing expanded, opt-in unchecked. */
+export const initialMergeBoxUi = (): Omit<MergeBoxUi, "busy" | "online" | "headMoved"> => ({
+  method: null,
+  expanded: false,
+  edits: {},
+  deleteBranch: false,
+  armed: false,
+});

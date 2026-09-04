@@ -238,6 +238,32 @@ describe("Global bindings", () => {
     expect(useUi.getState().conversationOpen).toBe(true);
   });
 
+  it("m opens the conversation pane and asks the merge box for focus", async () => {
+    covers("m");
+    await bootApp();
+    fireEvent.keyDown(document.body, { key: "d" });
+    expect(useUi.getState().conversationOpen).toBe(false);
+    const before = useUi.getState().mergeFocusNonce;
+    fireEvent.keyDown(document.body, { key: "m" });
+    // Opens the pane it lives in…
+    expect(useUi.getState().conversationOpen).toBe(true);
+    // …and bumps the focus nonce the box watches. NOT `conversationFocusNonce`:
+    // `m` means "take me to the merge button", not "take me to the pane".
+    expect(useUi.getState().mergeFocusNonce).toBe(before + 1);
+  });
+
+  it("m never merges, and never even expands the editor", async () => {
+    // The whole safeguard model is a deliberate two-step gesture (§3.1); a
+    // single-key shortcut that reached a confirm button would defeat it.
+    const fetchSpy = vi.fn<(url: string) => Promise<never>>(() => new Promise(() => {}));
+    await bootApp();
+    vi.stubGlobal("fetch", fetchSpy);
+    fireEvent.keyDown(document.body, { key: "m" });
+    fireEvent.keyDown(document.body, { key: "m" });
+    expect(fetchSpy.mock.calls.filter(([url]) => url.endsWith("/merge"))).toHaveLength(0);
+    expect(document.querySelector(".merge-confirm")).toBeNull();
+  });
+
   it("⌘↵ elsewhere opens the review bar", async () => {
     covers("⌘↵ elsewhere");
     await bootApp();

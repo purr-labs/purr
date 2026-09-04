@@ -319,6 +319,14 @@ export interface UiState extends PrSnapshot {
    * Only a real toggle bumps this.
    */
   conversationFocusNonce: number;
+  /**
+   * Bumped by `m` — the merge box's own focus request. A second nonce rather than
+   * a reuse of `conversationFocusNonce`: that one puts the keyboard on the PANE
+   * (so arrow keys scroll the conversation), and `m` means "take me to the merge
+   * button", which is a different destination inside the same pane. Same
+   * nonce-not-flag reasoning as above: a tab switch must not read as a request.
+   */
+  mergeFocusNonce: number;
   /** The Labels panel — global like the PR selector, not per-tab UI state. */
   labelsPanelOpen: boolean;
   /** The diff-search panel — global like the Labels panel, not per-tab UI state. */
@@ -535,6 +543,7 @@ export const useUi = create<UiState>(() => ({
   selectorOpen: false,
   settingsOpen: false,
   conversationFocusNonce: 0,
+  mergeFocusNonce: 0,
   labelsPanelOpen: false,
   searchPanelOpen: false,
   searchMode: initialSearchMode(),
@@ -918,6 +927,24 @@ export const toggleConversation = (): void => {
         ? state.conversationFocusNonce + 1
         : state.conversationFocusNonce,
     };
+  });
+};
+
+/**
+ * `m`: opens the Conversation pane if it is closed, then asks the merge box to
+ * take the keyboard. The merge box has no header chrome of its own — this key and
+ * the toggle's tooltip are how it is discoverable (§2).
+ *
+ * The pane's own focus nonce is deliberately NOT bumped: `m` means "take me to
+ * the merge button", and putting the keyboard on the pane first would then have
+ * to be undone. Opening also writes the global default, exactly as
+ * `toggleConversation` does — a pane the user opened via `m` is still a pane they
+ * opened.
+ */
+export const focusMergeBox = (): void => {
+  useUi.setState((state) => {
+    if (!state.conversationOpen) persistGlobal({ conversationDefault: true });
+    return { conversationOpen: true, mergeFocusNonce: state.mergeFocusNonce + 1 };
   });
 };
 

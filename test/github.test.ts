@@ -6,7 +6,16 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { execFileSync } from "node:child_process";
 
-import { currentRepoOrNull, pullRequestFor, pullRequestStatusFor } from "../src/github.ts";
+// Aliased: this file has its own tiny shell-script `installFakeGh` for the
+// `repo view` cases; the shared helper is here only for the one test that needs
+// argv RECORDING (to prove zero calls were made).
+import { installFakeGh as installRecordingGh } from "./helpers/fakeGh.ts";
+import {
+  currentRepoOrNull,
+  mergePullRequest,
+  pullRequestFor,
+  pullRequestStatusFor,
+} from "../src/github.ts";
 import { remoteRepoOf } from "../src/git.ts";
 import { deriveLifecycle } from "../src/reviewState.ts";
 
@@ -232,6 +241,8 @@ const fullStatusJson = (omit?: string): string => {
     mergedBy: { login: "dana" },
     mergeCommit: { oid: "deadbeef" },
     closedAt: "2026-01-02T00:00:00Z",
+    mergeStateStatus: "CLEAN",
+    mergeable: "MERGEABLE",
   };
   if (omit) delete raw[omit];
   return JSON.stringify(raw);
@@ -268,6 +279,10 @@ const PULL_REQUEST_STATUS_NULLABLE_FIELDS = [
   "mergedBy",
   "mergeCommit",
   "closedAt",
+  // A `gh` old enough not to answer these omits the keys entirely — the same
+  // undefined-not-null shape every other nullable field arrives in.
+  "mergeStateStatus",
+  "mergeable",
 ] as const;
 
 for (const field of PULL_REQUEST_STATUS_NULLABLE_FIELDS) {
@@ -287,4 +302,38 @@ void test("pullRequestStatusFor leaves every nullable field alone when gh's resp
   assert.deepEqual(status.mergedBy, { login: "dana" });
   assert.deepEqual(status.mergeCommit, { oid: "deadbeef" });
   assert.equal(status.closedAt, "2026-01-02T00:00:00Z");
+  assert.equal(status.mergeStateStatus, "CLEAN");
+  assert.equal(status.mergeable, "MERGEABLE");
 });
+
+/**
+ * §3.3's floor: there is no code path through `mergePullRequest` that merges
+ * "whatever is at head now". The check is asserted here at its DEEPEST point —
+ * before any process is spawned — so it holds even for a caller that bypassed the
+ * route's own 40-hex validation. `installFakeGh` with `defaultDeny` would refuse
+ * the mutation anyway; the assertion that matters is ZERO recorded calls, i.e.
+ * the throw happened before `gh` was ever reached.
+ */
+const NO_HEAD_PIN: string[] = [
+  "",
+  // A field the TYPE requires can still arrive absent at runtime (a JSON body, a
+  // JS caller) — the guard has to hold for that too, so the array is typed
+  // `string[]` and this member is deliberately not one.
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the missing-field case the type cannot express
+  undefined as unknown as string,
+];
+
+for (const expectedHeadOid of NO_HEAD_PIN) {
+  void test(`mergePullRequest with ${JSON.stringify(expectedHeadOid) ?? "an absent"} expectedHeadOid throws before spawning gh`, async (t) => {
+    const gh = installRecordingGh(t, { defaultDeny: true });
+    await assert.rejects(
+      mergePullRequest({
+        pullRequestId: "PR_1",
+        mergeMethod: "SQUASH",
+        expectedHeadOid,
+      }),
+      /non-empty expectedHeadOid/,
+    );
+    assert.equal(gh.calls().length, 0, "gh was spawned for a merge with no head pin");
+  });
+}

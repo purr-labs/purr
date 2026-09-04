@@ -5276,3 +5276,219 @@ tr.label-flash td {
   background: var(--bg-sunken);
   color: var(--text);
 }
+
+/* ------------------------------------------------------------- the merge box
+   The Conversation pane's sticky footer (merge design §2). Sticky rather than
+   fixed: it belongs to this pane's scroller, so it stays reachable at any
+   scroll position without detaching from the timeline it sits at the end of. */
+.merge-box {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-raised);
+}
+
+/* The status strip. Its tone is carried by a left border AND the headline's
+   color — never by color alone, so the four palettes' hue swaps (see the
+   `--green`/`--red` comment at the top of this file) never make it the only
+   signal. Every tone's text clears WCAG AA on `--bg-raised` in all four
+   palettes; pinned by styles.test.ts, not eyeballed. */
+.merge-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-left: 3px solid var(--text-muted);
+  background: var(--bg-sunken);
+  border-radius: 0 4px 4px 0;
+}
+.merge-strip-headline {
+  font-size: 13px;
+}
+.merge-strip-detail {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.merge-strip-success {
+  border-left-color: var(--green);
+}
+.merge-strip-success .merge-strip-headline {
+  color: var(--green);
+}
+.merge-strip-warning {
+  border-left-color: var(--yellow);
+}
+.merge-strip-warning .merge-strip-headline {
+  color: var(--yellow);
+}
+.merge-strip-blocked {
+  border-left-color: var(--red);
+}
+.merge-strip-blocked .merge-strip-headline {
+  color: var(--red);
+}
+.merge-strip-neutral .merge-strip-headline {
+  color: var(--text-muted);
+}
+
+.merge-note {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.merge-stale {
+  color: var(--yellow);
+}
+.merge-explainer {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* The split button: primary segment plus caret, joined as GitHub's is. */
+.merge-actions {
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+}
+.merge-start {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.merge-method-menu {
+  position: relative;
+  display: flex;
+}
+.merge-caret {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left: none;
+  padding-inline: 8px;
+}
+.merge-method-list {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 4px);
+  z-index: 2;
+  min-width: 280px;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-raised);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
+}
+.merge-method-option {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.merge-method-option:hover,
+.merge-method-option:focus-visible {
+  background: var(--bg-sunken);
+}
+.merge-method-option[aria-checked="true"] .merge-method-title {
+  color: var(--accent);
+}
+.merge-method-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+.merge-method-explainer {
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: normal;
+}
+
+.merge-delete-branch {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* The expanded editor. Confirm lives at its BOTTOM (`.merge-confirm-row` last),
+   never where the split button was — see MergeBox.tsx's own note on why that
+   layout is the primary defence against a double-click reaching step 2. */
+.merge-expanded {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-muted);
+}
+.merge-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.merge-editor-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.merge-editor-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  color: var(--text-muted);
+}
+.merge-commit-title,
+.merge-commit-body {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+.merge-commit-body {
+  /* A commit message, not Markdown — a plain textarea, deliberately (§1.2). */
+  font-family: var(--mono);
+  resize: vertical;
+}
+.merge-reset {
+  align-self: flex-start;
+  font-size: 12px;
+}
+.merge-confirm-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+/* The arming window keeps the button VISUALLY unchanged (`aria-disabled`, not
+   `disabled`): a 300ms flicker between two appearances would draw the eye to
+   exactly the control the window exists to protect. The cursor is the only
+   tell, and only on hover. */
+.merge-confirm[aria-disabled="true"] {
+  cursor: default;
+}
+.merge-target {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-family: var(--mono);
+}
+.merge-box-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}

@@ -60,6 +60,19 @@ export const normalizeCheck = (item: StatusCheckRollupItem): CheckStatusPayload 
 };
 
 /**
+ * The two per-check predicates `computeChecksRollup` folds into its overall
+ * state, exported so anything else server-side that needs COUNTS rather than an
+ * overall verdict (the merge box's "N failing, M pending checks" sub-line —
+ * `deriveMergeBox` in `src/mergeBox.ts`) shares this one definition of "failing"
+ * instead of restating `FAILURE_CONCLUSIONS`.
+ */
+export const isFailingCheck = (check: CheckStatusPayload): boolean =>
+  check.conclusion !== null && FAILURE_CONCLUSIONS.has(check.conclusion);
+
+/** Not settled yet — a queued or in-progress check, whatever its (absent) conclusion. */
+export const isPendingCheck = (check: CheckStatusPayload): boolean => check.status !== "COMPLETED";
+
+/**
  * The header chip's overall state off a PR's full `statusCheckRollup`:
  * `none` with zero checks, `failure` if any check's conclusion is in
  * `FAILURE_CONCLUSIONS`, `running` if any check hasn't completed yet
@@ -69,10 +82,8 @@ export const normalizeCheck = (item: StatusCheckRollupItem): CheckStatusPayload 
 export const computeChecksRollup = (items: StatusCheckRollupItem[]): ChecksRollupPayload => {
   const checks = items.map(normalizeCheck);
   if (checks.length === 0) return { overall: "none", checks };
-  const hasFailure = checks.some(
-    (check) => check.conclusion !== null && FAILURE_CONCLUSIONS.has(check.conclusion),
-  );
-  const hasRunning = checks.some((check) => check.status !== "COMPLETED");
+  const hasFailure = checks.some(isFailingCheck);
+  const hasRunning = checks.some(isPendingCheck);
   const overall: ChecksOverallState = hasFailure ? "failure" : hasRunning ? "running" : "success";
   return { overall, checks };
 };

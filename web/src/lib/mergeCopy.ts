@@ -1,0 +1,266 @@
+// GitHub's merge-box copy, transcribed from the product (2026-09-02) and kept in
+// ONE file so a wording drift is a one-line fix rather than a hunt through JSX.
+//
+// These strings are NOT an API contract — GitHub rewords its own UI. The server
+// therefore sends purr facts and copy KEYS (`MergeGate`, `MergeBlockedReason`),
+// never rendered prose, and everything below is a pure function of those keys.
+// Nothing here decides anything: the gate decisions live in `src/mergeBox.ts` and
+// are re-evaluated server-side before any merge (§3.7).
+//
+// See §1.1/§1.3 of `docs/superpowers/specs/2026-09-02-merge-design.md`.
+
+import type { MergeBlockedReason, MergeGate, MergeMethod } from "@purr/api-types";
+
+const plural = (count: number, word: string): string => `${count} ${word}${count === 1 ? "" : "s"}`;
+
+/**
+ * One method's three strings: the split button's own label (step 1), the menu
+ * row's title and explainer, and the confirm button's label (step 2). The
+ * explainer takes the PR's commit count, which GitHub spells out ("The 3 commits
+ * from this branch will be…") — singular for one commit, as GitHub does.
+ */
+export interface MergeMethodCopy {
+  /** The split button's primary segment, step 1. */
+  button: string;
+  /** The menu row's own short title. */
+  title: string;
+  /** GitHub's one-line explanation, also rendered under the split button. */
+  explainer: (commitCount: number) => string;
+  /** The confirm button, step 2 — the only sender. */
+  confirm: string;
+}
+
+export const MERGE_METHOD_COPY: Readonly<Record<MergeMethod, MergeMethodCopy>> = {
+  MERGE: {
+    button: "Merge pull request",
+    title: "Create a merge commit",
+    explainer: () =>
+      "All commits from this branch will be added to the base branch via a merge commit.",
+    confirm: "Confirm merge",
+  },
+  SQUASH: {
+    button: "Squash and merge",
+    title: "Squash and merge",
+    explainer: (commitCount) =>
+      `The ${plural(commitCount, "commit")} from this branch will be combined into one commit in the base branch.`,
+    confirm: "Confirm squash and merge",
+  },
+  REBASE: {
+    button: "Rebase and merge",
+    title: "Rebase and merge",
+    explainer: (commitCount) =>
+      `The ${plural(commitCount, "commit")} from this branch will be rebased and added to the base branch.`,
+    confirm: "Confirm rebase and merge",
+  },
+};
+
+/** The status strip's headline and (optional) sub-line for one gate. */
+export interface MergeStripCopy {
+  headline: string;
+  detail: string | null;
+  /** Drives the strip's icon and colour: success, warning, blocked, or neutral. */
+  tone: "success" | "warning" | "blocked" | "neutral";
+}
+
+/**
+ * §1.3's table, keyed by gate. `UNSTABLE` and the two `BLOCKED`-ish rows take
+ * counts, so this is a function rather than a constant map.
+ *
+ * `HAS_HOOKS` reads exactly like `CLEAN`, deliberately: GitHub does not surface
+ * pre-receive hooks differently, and inventing a line purr made up would be worse
+ * than saying the true thing GitHub says.
+ */
+export const mergeStripCopy = (
+  gate: MergeGate,
+  input: {
+    baseRefName: string;
+    headRefName: string | null;
+    counts: { failure: number; pending: number };
+    blocked: MergeBlockedReason | null;
+  },
+): MergeStripCopy => {
+  switch (gate) {
+    case "clean":
+    case "has_hooks":
+      return {
+        headline: "This branch has no conflicts with the base branch",
+        detail: "Merging can be performed automatically.",
+        tone: "success",
+      };
+    case "unstable":
+      return {
+        headline: "Some checks were not successful",
+        // GitHub keeps the no-conflicts reassurance here too — the branch itself
+        // is fine, only some non-required check is not.
+        detail: `${checkCountsText(input.counts)} — this branch has no conflicts with the base branch`,
+        tone: "warning",
+      };
+    case "blocked":
+      return { ...blockedCopy(input.blocked), tone: "blocked" };
+    case "behind":
+      return {
+        headline: "This branch is out-of-date with the base branch",
+        detail: `Merge the latest changes from ${input.baseRefName} into this branch.`,
+        tone: "blocked",
+      };
+    case "dirty":
+      return {
+        headline: "This branch has conflicts that must be resolved",
+        detail: "Use the web editor or the command line to resolve conflicts.",
+        tone: "blocked",
+      };
+    case "unknown":
+      return {
+        headline: "Checking for ability to merge automatically…",
+        detail: null,
+        tone: "neutral",
+      };
+    case "draft":
+      return {
+        headline: "This pull request is still a work in progress",
+        detail: "Draft pull requests cannot be merged.",
+        tone: "neutral",
+      };
+    case "merged":
+      return {
+        headline: "Pull request successfully merged and closed",
+        detail:
+          input.headRefName === null
+            ? "You're all set."
+            : `You're all set — the ${input.headRefName} branch can be safely deleted.`,
+        tone: "success",
+      };
+    case "closed":
+      return {
+        headline: "This pull request is closed",
+        detail: "Reopen it on GitHub to merge.",
+        tone: "neutral",
+      };
+    default:
+      // `gate` narrows to `never` here only while every `MergeGate` above is
+      // handled — adding one to the union makes THIS line a compile error rather
+      // than letting a gate silently render no copy at all. The runtime throw is
+      // unreachable; it exists so every path returns (oxlint's
+      // `consistent-return` cannot see the switch's exhaustiveness).
+      return unhandledGate(gate);
+  }
+};
+
+const unhandledGate = (gate: never): never => {
+  throw new Error(`unhandled merge gate: ${String(gate)}`);
+};
+
+/** "2 failing, 1 pending checks" — omitting whichever count is zero. */
+export const checkCountsText = ({
+  failure,
+  pending,
+}: {
+  failure: number;
+  pending: number;
+}): string => {
+  const parts: string[] = [];
+  if (failure > 0) parts.push(`${failure} failing`);
+  if (pending > 0) parts.push(`${pending} pending`);
+  return parts.length > 0 ? `${parts.join(", ")} checks` : "Some checks were not successful";
+};
+
+/** §1.3's `BLOCKED` sub-lines, from the reason the server derived. */
+const blockedCopy = (blocked: MergeBlockedReason | null): { headline: string; detail: string } => {
+  switch (blocked?.kind) {
+    case "review_required":
+      return {
+        headline: "Review required",
+        detail:
+          blocked.requiredApprovals === null
+            ? // A ruleset-imposed requirement: `branchProtectionRule` does not
+              // cover it, so the count is genuinely unknown and is left unsaid
+              // rather than guessed.
+              "At least one approving review is required by reviewers with write access."
+            : `At least ${plural(blocked.requiredApprovals, "approving review")} ${
+                blocked.requiredApprovals === 1 ? "is" : "are"
+              } required by reviewers with write access.`,
+      };
+    case "changes_requested":
+      return {
+        headline: "Changes requested",
+        detail: `${plural(blocked.count, "review")} requesting changes.`,
+      };
+    case "checks_failing":
+      return {
+        headline: "Required statuses must pass before merging",
+        detail: `${plural(blocked.count, "failing check")}.`,
+      };
+    case "checks_pending":
+      return {
+        headline: "Required statuses must pass before merging",
+        detail: `${plural(blocked.count, "pending check")}.`,
+      };
+    default:
+      return {
+        headline: "Merging is blocked",
+        detail:
+          "Requirements set by repository rules or branch protection are not met — see the pull request on GitHub.",
+      };
+  }
+};
+
+/* ------------------------------------------------------------ fixed strings */
+
+/** GitHub's line for a viewer who cannot merge. */
+export const NO_WRITE_ACCESS =
+  "Only those with write access to this repository can merge pull requests.";
+
+/** §3.5: shown on the disabled split button before any request is made. */
+export const OFFLINE_MERGE_DISABLED = "Offline — merging is disabled";
+
+/** §3.9: the `PURR_NO_MERGE` kill switch's own read-only line. */
+export const MERGE_DISABLED_HERE = "Merging from purr is disabled on this machine.";
+
+/** §3.4: the head moved while the box was open. */
+export const HEAD_MOVED_NOTICE = "New commits since this box was opened — review them, then merge";
+
+/** §1.7: the repo deletes the head itself, so there is no checkbox. */
+export const autoDeleteNotice = (headRefName: string | null): string =>
+  `GitHub will delete ${headRefName ?? "the head branch"} after merging (repository setting).`;
+
+export const DELETE_BRANCH_CHECKBOX = "Delete branch after merging";
+export const DELETE_BRANCH_BUTTON = "Delete branch";
+export const deletedBranchNotice = (headRefName: string | null): string =>
+  `${headRefName ?? "The head branch"} was deleted.`;
+
+/** §1.8: the queue banner that REPLACES the split button. */
+export const mergeQueueNotice = (baseRefName: string): string =>
+  `This repository merges ${baseRefName} through a merge queue`;
+
+export const queuedPositionNotice = (position: number): string => `Queued — position ${position}`;
+
+/** §1.3: informational only — purr never enables or disables auto-merge. */
+export const autoMergeNotice = (login: string | null, method: MergeMethod | null): string =>
+  `Auto-merge enabled${login === null ? "" : ` by ${login}`}${
+    method === null ? "" : ` (${method.toLowerCase()})`
+  }`;
+
+/** §3.6: the confirm step names its target, because purr's tab strip shows many PRs. */
+export const mergeTargetLine = (input: {
+  headRefName: string | null;
+  baseRefName: string;
+  owner: string;
+  repo: string;
+}): string =>
+  `${input.headRefName ?? "this branch"} → ${input.baseRefName} in ${input.owner}/${input.repo}`;
+
+/** The editor's two field labels — a commit message, not Markdown (§1.2). */
+export const COMMIT_TITLE_LABEL = "Commit title";
+export const COMMIT_MESSAGE_LABEL = "Extended description";
+export const RESET_TO_DEFAULT = "Reset to default";
+export const CANCEL = "Cancel";
+
+/** The toast a landed merge shows (§3.8 step 4). */
+export const mergedToast = (input: {
+  number: number;
+  baseRefName: string;
+  mergeCommitOid: string | null;
+}): string =>
+  `Merged #${input.number} into ${input.baseRefName}${
+    input.mergeCommitOid === null ? "" : ` (${input.mergeCommitOid.slice(0, 7)})`
+  }`;

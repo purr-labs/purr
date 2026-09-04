@@ -7,6 +7,8 @@ import * as git from "./git.ts";
 import * as review from "./review.ts";
 import type { Session } from "./review.ts";
 import { computeChecksRollup } from "./checks.ts";
+import { deriveMergeBox, headRefIdOf, pullRequestIdOf } from "./mergeBox.ts";
+import { classifyMergeError } from "./mergeErrors.ts";
 import { deriveLifecycle, deriveReviewState } from "./reviewState.ts";
 import {
   parseRangeScope,
@@ -50,6 +52,7 @@ import type {
   BrowsePayload,
   CommentMode,
   ConnectivityPayload,
+  DeleteBranchResultPayload,
   GcResult,
   HistoryPayload,
   LabelsPayload,
@@ -57,6 +60,11 @@ import type {
   LineMapPayload,
   MentionablePayload,
   MentionableUser,
+  MergeBoxPayload,
+  MergeErrorCode,
+  MergeErrorPayload,
+  MergeRequestBody,
+  MergeResultPayload,
   OpenPrResult,
   PrActivityPayload,
   PrChecksPayload,
@@ -120,6 +128,105 @@ class OfflineError extends Error {
 /** Guards mutations that have no offline story (submit, resolve, reactions…). */
 const requireOnline = (): void => {
   if (!connectivity.isOnline()) throw new OfflineError();
+};
+
+/**
+ * The merge kill switch (§3.9): `PURR_NO_MERGE=1` makes `POST .../merge` answer
+ * 403 and the box render read-only, for people and orgs whose policy is "merge
+ * only from GitHub". Read per request, not once at startup, so a test (and a
+ * user with a wrapper script) can flip it without a restart.
+ *
+ * This is a USER-FACING safeguard, deliberately NOT the test guard: no test
+ * relies on it to avoid merging — that is the default-deny fake `gh`'s job
+ * (§4.5), which fails loudly on any unregistered mutation body.
+ */
+export const mergeDisabled = (): boolean => process.env.PURR_NO_MERGE === "1";
+
+/**
+ * Thrown by the merge kill switch; mapped to an HTTP 403. Its own class rather
+ * than a `BadRequest`: nothing about the REQUEST is wrong — this machine simply
+ * refuses to merge, which the client renders as a permanently read-only box
+ * rather than an error the user could fix by editing something.
+ */
+class MergeDisabledError extends Error {
+  constructor() {
+    super("Merging from purr is disabled on this machine");
+  }
+}
+
+/**
+ * Thrown when purr's own merge gate refuses, or when GitHub's refusal is
+ * classified into a code; mapped to an HTTP 409 carrying that code. A 409 and not
+ * a 400: the request was well-formed, the PR's STATE is what disagrees — and the
+ * distinction is what tells the client to refetch the box rather than to blame
+ * the user's input (§4.3).
+ */
+class MergeRefused extends Error {
+  readonly code: MergeErrorCode;
+  readonly gate: MergeErrorPayload["gate"] | undefined;
+
+  constructor(code: MergeErrorCode, message: string, gate?: MergeErrorPayload["gate"]) {
+    super(message);
+    this.code = code;
+    this.gate = gate;
+  }
+}
+
+/**
+ * Re-throws a failed merge mutation as the classified refusal the client knows
+ * how to recover from — GitHub's own atomic `expectedHeadOid` rejection becomes
+ * the SAME `head_moved` code purr's own pre-check produces, so the client has one
+ * recovery path rather than two.
+ *
+ * A network-shaped failure is rethrown UNCHANGED: the catch-all's own
+ * `connectivity.isNetworkError` branch owns the offline 503, and every "you're
+ * offline" toast in purr reads identically because of it. An unrecognized message
+ * becomes a 409 `unknown` carrying GitHub's text verbatim — a merge that GitHub
+ * refused is never reported as a purr crash.
+ */
+const rethrowAsMergeRefusal = (error: unknown): never => {
+  const classified = classifyMergeError(error);
+  if (classified.code === "offline") throw error;
+  throw new MergeRefused(classified.code, classified.message);
+};
+
+/** What a head-branch deletion attempt reports back — never a thrown error. */
+interface BranchDeletion {
+  deleted: boolean;
+  error?: string;
+}
+
+/**
+ * `deleteRef`, never allowed to throw. Its failures — a protected head branch, an
+ * already-deleted ref, missing permission on a fork — are all reported to the
+ * caller as `{ deleted: false, error }`, because the caller that matters runs
+ * AFTER a merge has already succeeded, and a thrown error there would tell the
+ * user their merge failed when it did not (§1.7). The post-merge box's own
+ * **Delete branch** button is the retry.
+ */
+const deleteHeadRef = async (refId: string): Promise<BranchDeletion> => {
+  try {
+    await github.deleteRef(refId);
+    return { deleted: true };
+  } catch (error) {
+    return { deleted: false, error: classifyMergeError(error).message };
+  }
+};
+
+/**
+ * The just-merged half: a no-op unless the user opted in AND the box itself said
+ * deletion was on offer AND there is a ref id to delete. Checking the box's own
+ * `offered` (rather than only the request's boolean) is what keeps a stale client
+ * from asking purr to delete a fork's head, or a head the repo setting is about
+ * to remove itself.
+ */
+const deleteHeadRefAfterMerge = async (
+  gate: { box: MergeBoxPayload; wire: github.MergeBoxWire },
+  requested: boolean,
+): Promise<BranchDeletion> => {
+  const refId = headRefIdOf(gate.wire);
+  if (!requested || !gate.box.branchDeletion.offered || refId === null) return { deleted: false };
+  return deleteHeadRef(refId);
 };
 
 /**
@@ -594,6 +701,51 @@ export const asLoginBody = (body: unknown): LoginBody => {
   const login = requireString(body.login, "login");
   if (!isValidLogin(login)) throw new BadRequest("login must be a valid GitHub username");
   return { login };
+};
+
+/** A git commit oid: 40 lowercase hex, the shape `expectedHeadOid` must have. */
+const GIT_COMMIT_OID = /^[0-9a-f]{40}$/;
+
+/**
+ * `POST .../merge`'s body, validated in full BEFORE any connectivity or gate
+ * check — the 400-before-503 ordering every other route here follows, for the
+ * same reason: a malformed body is wrong whether or not GitHub is reachable.
+ *
+ * `expectedHeadOid` is required and shape-checked here, so the "merge whatever is
+ * at head" request is not merely refused deeper down but unrepresentable at the
+ * boundary (`github.mergePullRequest` re-checks it non-empty regardless — two
+ * guards, because this is the one irreversible action).
+ *
+ * A multi-line `commitHeadline` is a 400 rather than something silently
+ * truncated: git's own convention is a single subject line, GitHub's input is a
+ * single-line field, and quietly reshaping the text the user was shown is exactly
+ * the WYSIWYG violation §1.2 exists to prevent. Both message fields are dropped
+ * for `REBASE`, whose commits keep their own messages — the mutation ignores them
+ * for that method, so sending them would imply an effect that does not exist.
+ */
+export const asMergeBody = (body: unknown): MergeRequestBody => {
+  if (!isRecord(body)) throw new BadRequest("expected an object body");
+  const method = body.method;
+  if (method !== "MERGE" && method !== "SQUASH" && method !== "REBASE") {
+    throw new BadRequest("method must be MERGE, SQUASH or REBASE");
+  }
+  const expectedHeadOid = requireString(body.expectedHeadOid, "expectedHeadOid");
+  if (!GIT_COMMIT_OID.test(expectedHeadOid)) {
+    throw new BadRequest("expectedHeadOid must be a 40-character hex sha");
+  }
+  const deleteBranch = requireBoolean(body.deleteBranch, "deleteBranch");
+  const commitHeadline = optionalString(body.commitHeadline, "commitHeadline");
+  if (commitHeadline !== undefined && commitHeadline.includes("\n")) {
+    throw new BadRequest("commitHeadline must be a single line");
+  }
+  const commitBody = optionalString(body.commitBody, "commitBody");
+  return {
+    method,
+    expectedHeadOid,
+    deleteBranch,
+    ...(method !== "REBASE" && commitHeadline !== undefined && { commitHeadline }),
+    ...(method !== "REBASE" && commitBody !== undefined && { commitBody }),
+  };
 };
 
 const REACTION_CONTENTS: readonly ReactionContent[] = [
@@ -1337,6 +1489,47 @@ export const statusBaseline = (session: Session): PrStatus => ({
   assignees: (session.pr.assignees ?? []).map((user) => ({ login: user.login })),
 });
 
+/**
+ * Everything one `gh pr view --json <PR_STATUS_FIELDS>` observation piggybacks
+ * onto the poller besides the two drift fields (`headOid`/`updatedAt`) — the
+ * exact shape `Poller.acknowledgeOwnUpdate`'s `extra` takes. The poll loop
+ * (`fetchStatus`) and every mutation's own refetch both map through this: they
+ * used to build the same object twice, so each new piggybacked field
+ * (mergeability, most recently) was two edits with a silent-drift failure mode
+ * if only one landed. Deliberately excludes `headOid`, which
+ * `acknowledgeOwnUpdate` must NOT overwrite — see its contract in poller.ts.
+ * Exported for direct unit-testing of the mapping's null→absent handling.
+ *
+ * `mergeStateStatus`/`mergeable` are `X | null` on the wire but ABSENT here when
+ * null: `PrChecksPayload`'s contract is "absent means the poller has nothing to
+ * say, fall back", and a `null` GitHub sent for a PR it hasn't computed
+ * mergeability for yet means exactly that.
+ */
+export const pollObservationFrom = (
+  status: github.PullRequestStatus,
+): Omit<PrStatus, "headOid" | "updatedAt"> => ({
+  checks: computeChecksRollup(status.statusCheckRollup),
+  review: deriveReviewState({
+    reviewRequests: status.reviewRequests,
+    latestReviews: status.latestReviews,
+    headOid: status.headRefOid,
+    reviewDecision: status.reviewDecision,
+  }),
+  lifecycle: deriveLifecycle({
+    state: status.state,
+    mergedAt: status.mergedAt,
+    mergedBy: status.mergedBy,
+    mergeCommit: status.mergeCommit,
+    baseRefName: status.baseRefName,
+    closedAt: status.closedAt,
+  }),
+  prState: status.state,
+  isDraft: status.isDraft,
+  assignees: (status.assignees ?? []).map((user) => ({ login: user.login })),
+  ...(status.mergeStateStatus !== null && { mergeStateStatus: status.mergeStateStatus }),
+  ...(status.mergeable !== null && { mergeable: status.mergeable }),
+});
+
 export const startServer = async ({
   initial = null,
   port = 0,
@@ -1362,24 +1555,7 @@ export const startServer = async ({
       return {
         headOid: status.headRefOid,
         updatedAt: status.updatedAt,
-        checks: computeChecksRollup(status.statusCheckRollup),
-        review: deriveReviewState({
-          reviewRequests: status.reviewRequests,
-          latestReviews: status.latestReviews,
-          headOid: status.headRefOid,
-          reviewDecision: status.reviewDecision,
-        }),
-        lifecycle: deriveLifecycle({
-          state: status.state,
-          mergedAt: status.mergedAt,
-          mergedBy: status.mergedBy,
-          mergeCommit: status.mergeCommit,
-          baseRefName: status.baseRefName,
-          closedAt: status.closedAt,
-        }),
-        prState: status.state,
-        isDraft: status.isDraft,
-        assignees: (status.assignees ?? []).map((user) => ({ login: user.login })),
+        ...pollObservationFrom(status),
       };
     },
   });
@@ -1399,31 +1575,14 @@ export const startServer = async ({
   const acknowledgeOwnUpdate = async (ref: PrRef): Promise<void> => {
     try {
       const status = await github.pullRequestStatusFor(`${ref.owner}/${ref.repo}`, ref.number);
-      // The same refetch already carries fresh checks/review/lifecycle
-      // fields (see `PullRequestStatus`) — piggybacking their recompute
-      // here means the header's chip/pill update immediately after any of
-      // purr's own mutations (a re-requested review included), not just on
-      // the next 60s poll tick.
-      poller.acknowledgeOwnUpdate(ref, status.updatedAt, {
-        checks: computeChecksRollup(status.statusCheckRollup),
-        review: deriveReviewState({
-          reviewRequests: status.reviewRequests,
-          latestReviews: status.latestReviews,
-          headOid: status.headRefOid,
-          reviewDecision: status.reviewDecision,
-        }),
-        lifecycle: deriveLifecycle({
-          state: status.state,
-          mergedAt: status.mergedAt,
-          mergedBy: status.mergedBy,
-          mergeCommit: status.mergeCommit,
-          baseRefName: status.baseRefName,
-          closedAt: status.closedAt,
-        }),
-        prState: status.state,
-        isDraft: status.isDraft,
-        assignees: (status.assignees ?? []).map((user) => ({ login: user.login })),
-      });
+      // The same refetch already carries fresh checks/review/lifecycle/
+      // mergeability fields (see `PullRequestStatus`) — piggybacking their
+      // recompute here means the header's chip/pill update immediately after any
+      // of purr's own mutations (a merge included: this is what flips the status
+      // chip to "merged" inside the own-mutation window, with no self-toast),
+      // not just on the next 60s poll tick. `pollObservationFrom` is the SAME
+      // mapping the poll loop uses, so the two can never drift.
+      poller.acknowledgeOwnUpdate(ref, status.updatedAt, pollObservationFrom(status));
     } catch {
       // best-effort; see the comment above.
     }
@@ -1452,6 +1611,59 @@ export const startServer = async ({
       poller.endOwnMutation(ref);
     }
   };
+
+  /**
+   * Steps 4 and 5 of the merge gate chain (§4.2), against ONE fresh read.
+   *
+   * Every refusal here is a 409 with a code, never a 500: the request was
+   * well-formed and it is the PR's state that disagrees, which is what tells the
+   * client to refetch the box rather than to blame the user's input. The order —
+   * gate, then method, then queue, then head — is the order the messages are
+   * useful in: telling someone their head moved when the PR is also `BLOCKED`
+   * sends them to fix the wrong thing.
+   */
+  const readMergeGate = async (
+    session: Session,
+    ref: PrRef,
+    input: MergeRequestBody,
+  ): Promise<{ box: MergeBoxPayload; wire: github.MergeBoxWire }> => {
+    const wire = await github.mergeBoxFor(session.repo, session.pr.number, session.pr.baseRefName);
+    const box = deriveMergeBox(wire, poller.checks(ref), { mergeDisabled: false });
+    const gate = { status: box.mergeStateStatus, isDraft: box.isDraft, state: box.prState };
+    if (!box.canMerge) {
+      throw new MergeRefused(
+        "not_mergeable",
+        `this pull request is not in a mergeable state (${box.gate})`,
+        gate,
+      );
+    }
+    if (!box.methods.includes(input.method)) {
+      throw new MergeRefused(
+        "method_not_allowed",
+        `${input.method.toLowerCase()} merges are not allowed on this repository`,
+        gate,
+      );
+    }
+    if (box.queue !== null) {
+      throw new MergeRefused(
+        "merge_queue",
+        `this branch must be merged via the merge queue on ${box.baseRefName}`,
+        gate,
+      );
+    }
+    // Deliberately compared against THIS read's head, not the poller's, which can
+    // be a whole poll interval stale (§3.3). GitHub's atomic check is still the
+    // guarantee; this only saves a wasted call and gives purr's own wording.
+    if (box.headRefOid !== input.expectedHeadOid) {
+      throw new MergeRefused(
+        "head_moved",
+        "new commits landed on this pull request — review them, then merge",
+        gate,
+      );
+    }
+    return { box, wire };
+  };
+
   /**
    * Fires the implicit Viewed push for `changes` off the request path — never
    * awaited by a route handler, so a `gh` GraphQL round-trip never delays a
@@ -2080,6 +2292,132 @@ export const startServer = async ({
     "GET checks": (entry, ref): PrChecksPayload => poller.checks(ref),
 
     /**
+     * The merge box (§4.1): ONE GraphQL read, mapped by the pure
+     * `deriveMergeBox`. On demand only — the box mounts, `status.updatedAt`
+     * moves, or the `UNKNOWN` backoff fires — never on the 60s poll loop, which
+     * carries only `mergeStateStatus`/`mergeable` for the button's live state.
+     *
+     * `requireOnline` first: the box's whole point is a decision about GitHub's
+     * CURRENT state, and a stale box is exactly what §3.3's head pin exists to
+     * prevent. The client's `useMergeBox` is disabled offline anyway; this is
+     * the check of record.
+     */
+    "GET merge": async ({ session }, ref): Promise<MergeBoxPayload> => {
+      requireOnline();
+      const wire = await github.mergeBoxFor(
+        session.repo,
+        session.pr.number,
+        session.pr.baseRefName,
+      );
+      return deriveMergeBox(wire, poller.checks(ref), { mergeDisabled: mergeDisabled() });
+    },
+
+    /**
+     * Merges the PR — the gate chain of §4.2, in exactly this order, each step
+     * with its own test in `test/mergeRoute.test.ts`:
+     *
+     *   1. 400  malformed body (`asMergeBody`), before connectivity
+     *   2. 403  the `PURR_NO_MERGE` kill switch
+     *   3. 503  `requireOnline`
+     *   4. one FRESH box read, then
+     *      409 `not_mergeable`      gate refuses (§3.7)
+     *      409 `method_not_allowed` the repo no longer allows this method
+     *      409 `merge_queue`        the base merges through a queue
+     *   5. 409 `head_moved`         `expectedHeadOid` ≠ the fresh read's head
+     *   6. the mutation, inside `withOwnMutation`
+     *   7. 200 with the poller's now-merged checks
+     *
+     * Step 4 costs one extra GraphQL call per merge, deliberately. GitHub's API
+     * silently BYPASSES branch protection for admins, so a `BLOCKED` PR would
+     * merge for an admin who clicked a button purr had disabled only in CSS —
+     * the refusal has to be evaluated server-side, against a fresh observation,
+     * or it is not a gate at all (§3.7).
+     *
+     * Step 5 uses THAT read's head rather than the poller's, which can be up to
+     * a poll interval stale. It is a pre-check, not the guarantee: GitHub's own
+     * atomic `expectedHeadOid` enforcement is the guarantee, and it maps to the
+     * same `head_moved` code, so the client's recovery is identical either way.
+     *
+     * A merge is NEVER outboxed. The outbox is for comments; an irreversible,
+     * publicly visible action replayed at reconnect — against a head the user
+     * has not seen since — is precisely what §1.6 rejected auto-merge for.
+     */
+    "POST merge": async ({ session }, ref, url, body): Promise<MergeResultPayload> => {
+      const input = asMergeBody(body);
+      if (mergeDisabled()) throw new MergeDisabledError();
+      requireOnline();
+      const gate = await readMergeGate(session, ref, input);
+      // `session.pr.id` and the box's own `headRef.id` — the client sends
+      // neither, so a stale component cannot name a different PR or ref (§3.6).
+      const pullRequestId = pullRequestIdOf(gate.wire) ?? session.pr.id;
+      const result = await withOwnMutation(ref, async () => {
+        const merged = await github
+          .mergePullRequest({
+            pullRequestId,
+            mergeMethod: input.method,
+            expectedHeadOid: input.expectedHeadOid,
+            ...(input.commitHeadline !== undefined && { commitHeadline: input.commitHeadline }),
+            ...(input.commitBody !== undefined && { commitBody: input.commitBody }),
+          })
+          .catch(rethrowAsMergeRefusal);
+        // Branch deletion is a SECOND mutation, only after the merge landed, and
+        // its failure is reported rather than thrown: the merge already happened,
+        // so failing the response here would tell the user their merge failed
+        // when it did not (§1.7). The post-merge box offers a retry button.
+        const deletion = await deleteHeadRefAfterMerge(gate, input.deleteBranch);
+        await acknowledgeOwnUpdate(ref);
+        return { merged, deletion };
+      });
+      return {
+        checks: poller.checks(ref),
+        mergeCommitOid: result.merged.mergeCommitOid,
+        branchDeleted: result.deletion.deleted,
+        ...(result.deletion.error !== undefined && { branchDeleteError: result.deletion.error }),
+      };
+    },
+
+    /**
+     * The post-merge **Delete branch** button (and the retry for a merge whose
+     * own deletion failed, or that left the checkbox unchecked). Its own fresh
+     * read: the branch may already be gone — deleted by the repo setting, by
+     * GitHub's own button, or by a colleague — and re-issuing `deleteRef` for a
+     * ref that no longer exists is an error the user would read as a purr bug.
+     */
+    "POST merge/delete-branch": async ({ session }, ref): Promise<DeleteBranchResultPayload> => {
+      if (mergeDisabled()) throw new MergeDisabledError();
+      requireOnline();
+      const wire = await github.mergeBoxFor(
+        session.repo,
+        session.pr.number,
+        session.pr.baseRefName,
+      );
+      const box = deriveMergeBox(wire, poller.checks(ref), { mergeDisabled: false });
+      if (box.prState !== "MERGED") {
+        throw new MergeRefused("not_mergeable", "this pull request has not been merged", {
+          status: box.mergeStateStatus,
+          isDraft: box.isDraft,
+          state: box.prState,
+        });
+      }
+      const refId = headRefIdOf(wire);
+      if (refId === null) {
+        // Already gone — the caller's goal is satisfied, so this is a 200 with
+        // `branchDeleted: true`, not an error to make the user act on.
+        return { checks: poller.checks(ref), branchDeleted: true };
+      }
+      const deletion = await withOwnMutation(ref, async () => {
+        const outcome = await deleteHeadRef(refId);
+        await acknowledgeOwnUpdate(ref);
+        return outcome;
+      });
+      return {
+        checks: poller.checks(ref),
+        branchDeleted: deletion.deleted,
+        ...(deletion.error !== undefined && { branchDeleteError: deletion.error }),
+      };
+    },
+
+    /**
      * Re-requests a review from one login — the one mutation this layer
      * adds; purr otherwise stays review-only (see `github.requestReview`'s
      * doc). Refetches afterward via `acknowledgeOwnUpdate` (which also
@@ -2494,6 +2832,23 @@ export const startServer = async ({
         error instanceof attachments.AttachmentError
       ) {
         return sendJson(res, 400, { error: message, detail });
+      }
+      // The merge kill switch: nothing about the request is wrong, this machine
+      // just doesn't merge. Before the offline branch, so a `PURR_NO_MERGE`
+      // server reports the same 403 whether or not GitHub is reachable.
+      if (error instanceof MergeDisabledError) {
+        return sendJson(res, 403, { error: message, code: "merge_disabled" });
+      }
+      // A refused merge — purr's own gate, or GitHub's rejection classified into
+      // one of the same codes. 409 (state conflict), never 500: the client
+      // refetches the box and keeps the user's edited commit message.
+      if (error instanceof MergeRefused) {
+        const payload: MergeErrorPayload = {
+          error: message,
+          code: error.code,
+          ...(error.gate !== undefined && { gate: error.gate }),
+        };
+        return sendJson(res, 409, payload);
       }
       // Network-shaped failures — a guarded route's fast OfflineError, or a
       // gh/git call that just discovered the network is gone — all map to one

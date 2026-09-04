@@ -512,6 +512,30 @@ describe("mode-default blocks stay complete (fallback for an unknown/missing fam
     );
     expect(contrastRatio(readVar(vision, "--red"), bgRaised)).toBeGreaterThanOrEqual(WCAG_AA_TEXT);
   });
+
+  it.each(palettes)(
+    "$name: every merge-strip tone's headline clears 4.5:1 on --bg-raised",
+    ({ theme, vision }) => {
+      // The merge box's status strip colors its headline by tone
+      // (`.merge-strip-success/-warning/-blocked/-neutral`) on top of the box's
+      // `--bg-raised`. `--green`/`--red` are color-vision-overridden and
+      // `--yellow`/`--text-muted` are not, so each is read from the right block —
+      // the same split the two cases above make.
+      const raised = readVar(theme, "--bg-raised");
+      for (const token of ["--green", "--red"]) {
+        expect(
+          contrastRatio(readVar(vision, token), raised),
+          `${token} on --bg-raised`,
+        ).toBeGreaterThanOrEqual(WCAG_AA_TEXT);
+      }
+      for (const token of ["--yellow", "--text-muted"]) {
+        expect(
+          contrastRatio(readVar(theme, token), raised),
+          `${token} on --bg-raised`,
+        ).toBeGreaterThanOrEqual(WCAG_AA_TEXT);
+      }
+    },
+  );
 });
 
 // The PR tab tooltip's at-a-glance card (tab-tooltip-card layer): the

@@ -1,0 +1,478 @@
+// `deriveMergeBox` and its helpers (src/mergeBox.ts) — the pure half of the
+// merge box, tested with fixture payloads and NO fake `gh` at all (there is no
+// `gh` to fake: this module never spawns one). Covers §1.3's status table row by
+// row, the allowed/default method narrowing, the fork/auto-delete rules for the
+// branch checkbox, the queue banner and the derived draft row.
+//
+// The gate assertions here are the SAME predicate `POST .../merge` re-evaluates
+// server-side before mutating (§3.7), so every `canMerge: false` row below is
+// also a row the route refuses with 409 — see mergeRoute.test.ts, which proves
+// the refusal end-to-end with a default-deny `gh`.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  allowedMethodsFor,
+  blockedReasonFor,
+  canMergeGate,
+  defaultMethodFor,
+  deriveMergeBox,
+  headRefIdOf,
+  mergeGateFor,
+  pullRequestIdOf,
+} from "../src/mergeBox.ts";
+import type { MergeBoxWire } from "../src/github.ts";
+import type { CheckStatusPayload, MergeStateStatus, PrChecksPayload } from "@purr/api-types";
+
+const check = (over: Partial<CheckStatusPayload>): CheckStatusPayload => ({
+  name: "build",
+  status: "COMPLETED",
+  conclusion: "SUCCESS",
+  url: null,
+  startedAt: null,
+  completedAt: null,
+  ...over,
+});
+
+const checksPayload = (over: {
+  overall?: PrChecksPayload["checks"]["overall"];
+  checks?: CheckStatusPayload[];
+  changesRequestedBy?: string[];
+}): PrChecksPayload => ({
+  checks: { overall: over.overall ?? "none", checks: over.checks ?? [] },
+  review: {
+    decision: "none",
+    githubDecision: null,
+    reviewRequired: false,
+    approvedBy: [],
+    changesRequestedBy: over.changesRequestedBy ?? [],
+    commentedBy: [],
+    dismissed: [],
+    awaiting: [],
+    latest: null,
+    reviewers: [],
+  },
+  lifecycle: { merged: null, closedAt: null },
+});
+
+const wireFor = (over: {
+  repository?: Partial<NonNullable<MergeBoxWire["repository"]>>;
+  pr?: Partial<NonNullable<NonNullable<MergeBoxWire["repository"]>["pullRequest"]>>;
+}): MergeBoxWire => ({
+  repository: {
+    id: "R_1",
+    viewerPermission: "WRITE",
+    mergeCommitAllowed: true,
+    squashMergeAllowed: true,
+    rebaseMergeAllowed: true,
+    viewerDefaultMergeMethod: "SQUASH",
+    deleteBranchOnMerge: false,
+    autoMergeAllowed: true,
+    mergeQueue: null,
+    ...over.repository,
+    pullRequest: {
+      id: "PR_1",
+      number: 7,
+      state: "OPEN",
+      isDraft: false,
+      headRefOid: "a".repeat(40),
+      baseRefName: "main",
+      mergeStateStatus: "CLEAN",
+      mergeable: "MERGEABLE",
+      headRef: { id: "REF_head", name: "feature" },
+      headRepository: { id: "R_1" },
+      baseRepository: { id: "R_1" },
+      autoMergeRequest: null,
+      mergeQueueEntry: null,
+      viewerCanUpdateBranch: false,
+      viewerCanMergeAsAdmin: false,
+      reviewDecision: null,
+      baseRef: null,
+      mergeHeadline: "Merge pull request #7 from octo/feature",
+      mergeBody: "the PR body",
+      squashHeadline: "Add the thing (#7)",
+      squashBody: "Co-authored-by: someone <s@s>",
+      ...over.pr,
+    },
+  },
+});
+
+const derive = (over: Parameters<typeof wireFor>[0], checks = checksPayload({})) =>
+  deriveMergeBox(wireFor(over), checks, { mergeDisabled: false });
+
+/* ------------------------------------------------ §1.3, row by row */
+
+// The seven real `MergeStateStatus` values, each mapped to its gate and to
+// whether purr's split button (and the server's own gate) allows a merge.
+// `UNSTABLE` and `HAS_HOOKS` being ENABLED is the load-bearing half: GitHub
+// allows merging over failing NON-required checks, and a failing REQUIRED check
+// makes the state `BLOCKED` instead, so refusing `UNSTABLE` would be stricter
+// than GitHub in a way the user would experience as purr being broken.
+const STATUS_ROWS: [MergeStateStatus, string, boolean][] = [
+  ["CLEAN", "clean", true],
+  ["HAS_HOOKS", "has_hooks", true],
+  ["UNSTABLE", "unstable", true],
+  ["BLOCKED", "blocked", false],
+  ["BEHIND", "behind", false],
+  ["DIRTY", "dirty", false],
+  ["UNKNOWN", "unknown", false],
+];
+
+for (const [status, gate, canMerge] of STATUS_ROWS) {
+  void test(`deriveMergeBox maps ${status} to the ${gate} gate (canMerge: ${canMerge})`, () => {
+    const box = derive({ pr: { mergeStateStatus: status } });
+    assert.equal(box.gate, gate);
+    assert.equal(box.canMerge, canMerge);
+    assert.equal(box.mergeStateStatus, status, "GitHub's own value survives for the strip");
+  });
+}
+
+void test("a draft PR gets the derived draft gate, whatever its branch state says", () => {
+  // A draft's `mergeStateStatus` is typically BLOCKED, but explaining "merging
+  // is blocked" to someone whose PR is simply still a draft is the wrong
+  // sentence — and GitHub has no DRAFT member of the enum to lean on (§1.3).
+  for (const status of ["BLOCKED", "CLEAN"] as const) {
+    const box = derive({ pr: { isDraft: true, mergeStateStatus: status } });
+    assert.equal(box.gate, "draft");
+    assert.equal(box.canMerge, false);
+  }
+});
+
+void test("a merged or closed PR's lifecycle wins over its stale branch state", () => {
+  // Verified live on cli/cli#1: a long-merged PR still reports
+  // `mergeStateStatus: DIRTY`, `mergeable: CONFLICTING`. Reading the branch
+  // state there would show "this branch has conflicts" on a merged PR.
+  const merged = derive({ pr: { state: "MERGED", mergeStateStatus: "DIRTY" } });
+  assert.equal(merged.gate, "merged");
+  assert.equal(merged.canMerge, false);
+  const closed = derive({ pr: { state: "CLOSED", mergeStateStatus: "CLEAN" } });
+  assert.equal(closed.gate, "closed");
+  assert.equal(closed.canMerge, false);
+});
+
+void test("an unrecognized mergeStateStatus lands on `unknown`, never on an enabled gate", () => {
+  // An eighth enum member GitHub adds later must not be able to make purr merge
+  // something it has no copy for — the safe direction for the one irreversible
+  // action (§3.7).
+  const box = derive({
+    // oxlint-disable-next-line no-unsafe-type-assertion -- deliberately out of contract: this test's whole point is a value the TYPE forbids but GitHub could still send
+    pr: { mergeStateStatus: "SOMETHING_NEW" as MergeStateStatus },
+  });
+  assert.equal(box.gate, "unknown");
+  assert.equal(box.canMerge, false);
+  assert.equal(box.mergeStateStatus, null);
+});
+
+void test("an unrecognized PR state reads as CLOSED, never as OPEN", () => {
+  const box = derive({ pr: { state: "SOMETHING_NEW" } });
+  assert.equal(box.prState, "CLOSED");
+  assert.equal(box.canMerge, false);
+});
+
+void test("canMergeGate says all three conditions out loud", () => {
+  assert.equal(canMergeGate({ gate: "clean", state: "OPEN", isDraft: false }), true);
+  assert.equal(canMergeGate({ gate: "clean", state: "MERGED", isDraft: false }), false);
+  assert.equal(canMergeGate({ gate: "clean", state: "OPEN", isDraft: true }), false);
+  assert.equal(canMergeGate({ gate: "blocked", state: "OPEN", isDraft: false }), false);
+});
+
+void test("mergeGateFor is total over the seven statuses plus null", () => {
+  for (const [status, gate] of STATUS_ROWS) {
+    assert.equal(mergeGateFor({ state: "OPEN", isDraft: false, mergeStateStatus: status }), gate);
+  }
+  assert.equal(mergeGateFor({ state: "OPEN", isDraft: false, mergeStateStatus: null }), "unknown");
+});
+
+/* --------------------------------------------- BLOCKED sub-lines (§1.3) */
+
+void test("blocked leads with the review requirement, with the protection rule's count", () => {
+  const box = derive({
+    pr: {
+      mergeStateStatus: "BLOCKED",
+      reviewDecision: "REVIEW_REQUIRED",
+      baseRef: {
+        branchProtectionRule: { requiredApprovingReviewCount: 2, requiresStatusChecks: true },
+      },
+    },
+  });
+  assert.deepEqual(box.blocked, { kind: "review_required", requiredApprovals: 2 });
+});
+
+void test("a ruleset-protected branch reports review_required with no count", () => {
+  // `branchProtectionRule` does not cover rulesets, so the count is genuinely
+  // unknown — null, so the copy can drop the "N approving reviews" clause
+  // rather than inventing a number.
+  const box = derive({
+    pr: { mergeStateStatus: "BLOCKED", reviewDecision: "REVIEW_REQUIRED", baseRef: null },
+  });
+  assert.deepEqual(box.blocked, { kind: "review_required", requiredApprovals: null });
+});
+
+void test("blocked by changes requested counts the reviewers who asked", () => {
+  const box = derive(
+    { pr: { mergeStateStatus: "BLOCKED", reviewDecision: "CHANGES_REQUESTED" } },
+    checksPayload({ changesRequestedBy: ["alice", "bob"] }),
+  );
+  assert.deepEqual(box.blocked, { kind: "changes_requested", count: 2 });
+});
+
+void test("blocked by checks reports failing before pending, with real counts", () => {
+  const failing = derive(
+    { pr: { mergeStateStatus: "BLOCKED" } },
+    checksPayload({
+      overall: "failure",
+      checks: [
+        check({ conclusion: "FAILURE" }),
+        check({ name: "lint", conclusion: "TIMED_OUT" }),
+        check({ name: "slow", status: "IN_PROGRESS", conclusion: null }),
+      ],
+    }),
+  );
+  assert.deepEqual(failing.blocked, { kind: "checks_failing", count: 2 });
+  const pending = derive(
+    { pr: { mergeStateStatus: "BLOCKED" } },
+    checksPayload({
+      overall: "running",
+      checks: [check({ name: "slow", status: "QUEUED", conclusion: null })],
+    }),
+  );
+  assert.deepEqual(pending.blocked, { kind: "checks_pending", count: 1 });
+});
+
+void test("a blocked PR purr cannot explain falls back to `other`, not to a guess", () => {
+  // Unresolved conversations, code owners, deployments, signed commits: real
+  // reasons purr has no field for. `other`'s copy sends the user to GitHub.
+  const box = derive({ pr: { mergeStateStatus: "BLOCKED" } });
+  assert.deepEqual(box.blocked, { kind: "other" });
+});
+
+void test("only the blocked gate carries a blocked reason", () => {
+  for (const [status] of STATUS_ROWS) {
+    const box = derive({ pr: { mergeStateStatus: status, reviewDecision: "REVIEW_REQUIRED" } });
+    assert.equal(box.blocked === null, status !== "BLOCKED", `${status} carried the wrong reason`);
+  }
+});
+
+void test("blockedReasonFor's order is review decision, then checks", () => {
+  // A PR can be blocked by BOTH a missing approval and a failing check; GitHub
+  // leads with the review, so purr does too.
+  assert.deepEqual(
+    blockedReasonFor({
+      reviewDecision: "REVIEW_REQUIRED",
+      checks: checksPayload({ overall: "failure", checks: [check({ conclusion: "FAILURE" })] }),
+      requiredApprovals: 1,
+    }),
+    { kind: "review_required", requiredApprovals: 1 },
+  );
+});
+
+/* ---------------------------------------------- check counts */
+
+void test("checkCounts splits failing, pending and settled-successful", () => {
+  const box = derive(
+    { pr: { mergeStateStatus: "UNSTABLE" } },
+    checksPayload({
+      overall: "failure",
+      checks: [
+        check({ name: "ok", conclusion: "SUCCESS" }),
+        check({ name: "neutral", conclusion: "SKIPPED" }),
+        check({ name: "bad", conclusion: "FAILURE" }),
+        check({ name: "queued", status: "QUEUED", conclusion: null }),
+      ],
+    }),
+  );
+  // SKIPPED is not a failure (GitHub's own checks tab agrees) and it HAS
+  // completed, so it counts as settled-not-failing alongside SUCCESS.
+  assert.deepEqual(box.checkCounts, { success: 2, failure: 1, pending: 1 });
+});
+
+/* ---------------------------------------------- methods (§1.1) */
+
+void test("only repo-allowed methods are offered, in GitHub's menu order", () => {
+  assert.deepEqual(
+    allowedMethodsFor({
+      mergeCommitAllowed: true,
+      squashMergeAllowed: false,
+      rebaseMergeAllowed: true,
+    }),
+    ["MERGE", "REBASE"],
+  );
+  assert.deepEqual(
+    allowedMethodsFor({
+      mergeCommitAllowed: false,
+      squashMergeAllowed: true,
+      rebaseMergeAllowed: false,
+    }),
+    ["SQUASH"],
+  );
+});
+
+void test("a disallowed method is absent from the payload entirely, never disabled", () => {
+  // GitHub hides it too — so the user cannot pick something the mutation would
+  // reject with "Squash merges are not allowed on this repository".
+  const box = derive({ repository: { squashMergeAllowed: false } });
+  assert.deepEqual(box.methods, ["MERGE", "REBASE"]);
+  assert.ok(!box.methods.includes("SQUASH"));
+});
+
+void test("the default method is GitHub's per-viewer memory when it is still allowed", () => {
+  assert.equal(derive({}).defaultMethod, "SQUASH");
+  assert.equal(defaultMethodFor(["MERGE", "SQUASH", "REBASE"], "REBASE"), "REBASE");
+});
+
+void test("a viewer default the repo no longer allows falls back to the first allowed method", () => {
+  // Repo settings change under a viewer whose remembered method was squash;
+  // sending SQUASH anyway would 409 with "not allowed on this repository".
+  const box = derive({
+    repository: { squashMergeAllowed: false, viewerDefaultMergeMethod: "SQUASH" },
+  });
+  assert.equal(box.defaultMethod, "MERGE");
+  assert.equal(defaultMethodFor(["REBASE"], null), "REBASE");
+});
+
+void test("both per-method commit defaults come straight from GitHub, REBASE has none", () => {
+  // purr never recomputes GitHub's title/message matrix (§1.2): it displays
+  // what `viewerMergeHeadlineText(mergeType:)` returned and sends that back.
+  const box = derive({});
+  assert.deepEqual(box.defaults.SQUASH, {
+    headline: "Add the thing (#7)",
+    body: "Co-authored-by: someone <s@s>",
+  });
+  assert.deepEqual(box.defaults.MERGE, {
+    headline: "Merge pull request #7 from octo/feature",
+    body: "the PR body",
+  });
+  assert.ok(!("REBASE" in box.defaults), "REBASE has no editor, so no defaults to carry");
+});
+
+void test("a null default message reads as empty, never as the string 'null'", () => {
+  const box = derive({ pr: { squashHeadline: null, squashBody: null } });
+  assert.deepEqual(box.defaults.SQUASH, { headline: "", body: "" });
+});
+
+/* ---------------------------------------------- permission (§2, §3.7) */
+
+void test("write access is exactly ADMIN, MAINTAIN or WRITE", () => {
+  for (const permission of ["ADMIN", "MAINTAIN", "WRITE"]) {
+    assert.equal(derive({ repository: { viewerPermission: permission } }).writeAccess, true);
+  }
+  for (const permission of ["READ", "TRIAGE", "NONE"]) {
+    assert.equal(derive({ repository: { viewerPermission: permission } }).writeAccess, false);
+  }
+  assert.equal(derive({ repository: { viewerPermission: null } }).writeAccess, false);
+});
+
+void test("viewerCanMergeAsAdmin is reported but never widens the gate (no bypass in v1)", () => {
+  const box = derive({ pr: { mergeStateStatus: "BLOCKED", viewerCanMergeAsAdmin: true } });
+  assert.equal(box.viewerCanMergeAsAdmin, true);
+  assert.equal(box.canMerge, false, "an admin gets the same refusal — §3.7");
+});
+
+/* ---------------------------------------------- branch deletion (§1.7) */
+
+void test("the delete-branch checkbox is offered for a same-repo head the repo won't auto-delete", () => {
+  const box = derive({});
+  assert.deepEqual(box.branchDeletion, {
+    automatic: false,
+    offered: true,
+    headRefDeleted: false,
+    fork: false,
+  });
+  assert.equal(box.headRefName, "feature");
+});
+
+void test("deleteBranchOnMerge replaces the checkbox with a note", () => {
+  const box = derive({ repository: { deleteBranchOnMerge: true } });
+  assert.equal(box.branchDeletion.automatic, true);
+  assert.equal(box.branchDeletion.offered, false);
+});
+
+void test("a fork head hides deletion, as GitHub does", () => {
+  const box = derive({ pr: { headRepository: { id: "R_fork" } } });
+  assert.equal(box.branchDeletion.fork, true);
+  assert.equal(box.branchDeletion.offered, false);
+});
+
+void test("an already-deleted head ref hides deletion and has no name", () => {
+  // The live shape of cli/cli#1: merged long ago, `headRef: null`.
+  const box = derive({ pr: { headRef: null } });
+  assert.deepEqual(box.branchDeletion, {
+    automatic: false,
+    offered: false,
+    headRefDeleted: true,
+    fork: false,
+  });
+  assert.equal(box.headRefName, null);
+  assert.equal(headRefIdOf(wireFor({ pr: { headRef: null } })), null);
+});
+
+void test("headRefIdOf and pullRequestIdOf read the ids the client never sends", () => {
+  // §3.6: the client never sends a node id — the server resolves both from its
+  // own read, so a stale component cannot name a different PR or ref.
+  assert.equal(headRefIdOf(wireFor({})), "REF_head");
+  assert.equal(pullRequestIdOf(wireFor({})), "PR_1");
+});
+
+/* ---------------------------------------------- queue and auto-merge */
+
+void test("a merge queue on the base branch is reported even when this PR is not queued", () => {
+  // The queue is what refuses the direct merge API, whether or not THIS PR sits
+  // in it — so the banner keys off the base's queue, and the entry only adds
+  // position (§1.8).
+  const box = derive({ repository: { mergeQueue: { id: "MQ_1" } } });
+  assert.deepEqual(box.queue, { position: null, state: null });
+});
+
+void test("a queued PR carries its position", () => {
+  const box = derive({
+    repository: { mergeQueue: { id: "MQ_1" } },
+    pr: { mergeQueueEntry: { id: "MQE_1", position: 3, state: "QUEUED" } },
+  });
+  assert.deepEqual(box.queue, { position: 3, state: "QUEUED" });
+});
+
+void test("no queue on the base means no banner, even with a stale entry", () => {
+  const box = derive({ pr: { mergeQueueEntry: { id: "MQE_1", position: 1, state: "QUEUED" } } });
+  assert.equal(box.queue, null);
+});
+
+void test("auto-merge is reported for display only", () => {
+  const box = derive({
+    pr: {
+      autoMergeRequest: {
+        enabledAt: "2026-09-01T00:00:00Z",
+        mergeMethod: "SQUASH",
+        enabledBy: { login: "alice" },
+      },
+    },
+  });
+  assert.deepEqual(box.autoMerge, {
+    enabledAt: "2026-09-01T00:00:00Z",
+    mergeMethod: "SQUASH",
+    login: "alice",
+  });
+  // A manual merge is still allowed alongside it (§1.3).
+  assert.equal(box.canMerge, true);
+  assert.equal(derive({}).autoMerge, null);
+});
+
+/* ---------------------------------------------- misc contract */
+
+void test("the payload's headRefOid is the head everything else describes", () => {
+  // §3.3: the ONLY oid the client may send back as `expectedHeadOid`.
+  assert.equal(derive({}).headRefOid, "a".repeat(40));
+});
+
+void test("the kill switch rides the payload rather than being re-read client-side", () => {
+  const disabled = deriveMergeBox(wireFor({}), checksPayload({}), { mergeDisabled: true });
+  assert.equal(disabled.mergeDisabled, true);
+  assert.equal(derive({}).mergeDisabled, false);
+});
+
+void test("a wire response with no pull request throws rather than deriving a half box", () => {
+  assert.throws(
+    () => deriveMergeBox({ repository: null }, checksPayload({}), { mergeDisabled: false }),
+    /no pull request/,
+  );
+});

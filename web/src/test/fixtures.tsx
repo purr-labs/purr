@@ -15,6 +15,7 @@ import type {
   PrChecksPayload,
   PrLifecyclePayload,
   PrRefPayload,
+  MergeBoxPayload,
   PrStatusPayload,
   ReviewCommentPayload,
   ReviewerStatusPayload,
@@ -30,6 +31,7 @@ import type {
 import { defaultSortDirection } from "../lib/files.ts";
 import { resetActionLatches } from "../actions.ts";
 import { resetInflight } from "../lib/inflight.ts";
+import { initialMergeBoxUi, type MergeBoxUi } from "../lib/mergeBox.ts";
 import { clearPendingUiWrites } from "../lib/uiState.ts";
 import { initialLayout, setActiveLocation } from "../lib/panels.ts";
 import {
@@ -37,6 +39,7 @@ import {
   connectivityKey,
   labelsKey,
   mentionableKey,
+  mergeBoxKey,
   reviewKey,
   sessionKey,
   statusKey,
@@ -361,6 +364,51 @@ export const makeStatus = (overrides: Partial<PrStatusPayload> = {}): PrStatusPa
   ...overrides,
 });
 
+/**
+ * A mergeable merge box on the fixture PR — the CLEAN, write-access, all-three-
+ * methods-allowed baseline every merge test perturbs one field of. Matches what
+ * `makeSession()` describes (base `main`, head `widgets`).
+ */
+export const makeMergeBox = (overrides: Partial<MergeBoxPayload> = {}): MergeBoxPayload => ({
+  headRefOid: "a".repeat(40),
+  prState: "OPEN",
+  isDraft: false,
+  mergeStateStatus: "CLEAN",
+  mergeableState: "MERGEABLE",
+  gate: "clean",
+  canMerge: true,
+  blocked: null,
+  checkCounts: { success: 0, failure: 0, pending: 0 },
+  methods: ["MERGE", "SQUASH", "REBASE"],
+  defaultMethod: "SQUASH",
+  defaults: {
+    MERGE: { headline: "Merge pull request #7 from octo/widgets", body: "Adds **widgets**." },
+    SQUASH: { headline: "Add widgets (#7)", body: "Co-authored-by: someone <s@s>" },
+  },
+  writeAccess: true,
+  viewerCanMergeAsAdmin: false,
+  viewerCanUpdateBranch: false,
+  baseRefName: "main",
+  headRefName: "widgets",
+  branchDeletion: { automatic: false, offered: true, headRefDeleted: false, fork: false },
+  autoMerge: null,
+  queue: null,
+  mergeDisabled: false,
+  ...overrides,
+});
+
+/** The box's UI state with nothing touched, online, idle, head not moved. */
+export const restingMergeUi = (overrides: Partial<MergeBoxUi> = {}): MergeBoxUi => ({
+  ...initialMergeBoxUi(),
+  busy: false,
+  online: true,
+  headMoved: false,
+  ...overrides,
+});
+
+/** The session facts the view-model needs alongside the payload. */
+export const mergePrContext = { owner: "octo", repo: "purr", number: 7, commitCount: 1 };
+
 /** The ref matching `makeSession()`'s repo and PR number. */
 export const fixtureRef: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
 
@@ -491,6 +539,8 @@ export const renderWithData = (
     status = unchangedStatus,
     checks,
     mentionable,
+    mergeBox,
+    connectivity = onlineConnectivity,
   }: {
     session?: SessionPayload;
     review?: ReviewPayload;
@@ -502,19 +552,29 @@ export const renderWithData = (
     checks?: PrChecksPayload;
     /** Seeds the base (unfiltered) @-mention candidate pool. */
     mentionable?: MentionablePayload;
+    /**
+     * Seeds `GET .../merge`. Omit and the merge box renders nothing at all — its
+     * query is `enabled` only on an open PR with the pane open, and it never
+     * invents a payload, so an un-seeded test's box is simply absent rather than
+     * half-rendered.
+     */
+    mergeBox?: MergeBoxPayload;
+    /** Overrides the online-by-default connectivity — for offline-state tests. */
+    connectivity?: ConnectivityPayload;
   } = {},
 ): RenderResult => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
   // Online by default, so no component fires a real /api/connectivity fetch.
-  client.setQueryData(connectivityKey, onlineConnectivity);
+  client.setQueryData(connectivityKey, connectivity);
   client.setQueryData(sessionKey(fixtureRef), session);
   client.setQueryData(reviewKey(fixtureRef), review);
   client.setQueryData(statusKey(fixtureRef), status);
   if (checks) client.setQueryData(checksKey(fixtureRef), checks);
   if (labels) client.setQueryData(labelsKey(fixtureRef), labels);
   if (mentionable) client.setQueryData(mentionableKey(fixtureRef, ""), mentionable);
+  if (mergeBox) client.setQueryData(mergeBoxKey(fixtureRef), mergeBox);
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );

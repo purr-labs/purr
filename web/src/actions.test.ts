@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { PrChecksPayload, PrRefPayload, ReviewPayload, SessionPayload } from "@purr/api-types";
+import type {
+  MergeRequestBody,
+  MergeResultPayload,
+  PrChecksPayload,
+  PrRefPayload,
+  ReviewPayload,
+  SessionPayload,
+} from "@purr/api-types";
 
 import {
   addComment,
@@ -8,6 +15,8 @@ import {
   addReviewer,
   cycleContext,
   bulkSetReviewed,
+  deleteHeadBranch,
+  mergePullRequest,
   ensureRangeView,
   retryScopeView,
   scopeErrorKey,
@@ -35,7 +44,7 @@ import {
   toggleFolderView,
 } from "./actions.ts";
 import { CONTEXT_STEPS } from "./lib/diff.ts";
-import { commentKey, isInflight } from "./lib/inflight.ts";
+import { commentKey, deleteBranchKey, isInflight, mergeKey } from "./lib/inflight.ts";
 import { checksKey, excerptKey, reviewKey, sessionKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import {
@@ -52,6 +61,7 @@ import {
   makeSearchResult,
   makeSession,
   makeThread,
+  makeTimelineMerged,
   resetUi,
 } from "./test/fixtures.tsx";
 import type { SessionWithRanges } from "./lib/scope.ts";
@@ -2193,5 +2203,288 @@ describe("switchScope and open composers", () => {
     expect(useUi.getState().focusLine).toBeNull();
     expect(useUi.getState().labelForm).toBeNull();
     expect(useUi.getState().lineSelection).toBeNull();
+  });
+});
+
+const mergeBody = (over: Partial<MergeRequestBody> = {}): MergeRequestBody => ({
+  method: "SQUASH",
+  expectedHeadOid: "a".repeat(40),
+  commitHeadline: "Add widgets (#7)",
+  commitBody: "",
+  deleteBranch: false,
+  ...over,
+});
+
+const mergedResult = (over: Partial<MergeResultPayload> = {}): MergeResultPayload => ({
+  checks: makeChecksPayload({
+    prState: "MERGED",
+    lifecycle: {
+      merged: {
+        by: "octocat",
+        at: "2026-09-02T00:00:00Z",
+        commitOid: "f".repeat(40),
+        into: "main",
+      },
+      closedAt: "2026-09-02T00:00:00Z",
+    },
+  }),
+  mergeCommitOid: "f".repeat(40),
+  branchDeleted: false,
+  ...over,
+});
+
+describe("mergePullRequest — the one irreversible action", () => {
+  const otherRef: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
+
+  /**
+   * Defers the `POST .../merge` response while answering the review re-fetch the
+   * success path makes immediately. The plain `deferredFetch` above cannot: it
+   * holds EVERY call open and only remembers the last one's resolver, so the
+   * awaited timeline refresh would never settle.
+   */
+  const deferredMerge = (
+    result: MergeResultPayload,
+  ): { release: () => void; spy: ReturnType<typeof vi.fn<FakeFetch>> } => {
+    let release!: () => void;
+    const spy = vi.fn<FakeFetch>((url) =>
+      url.endsWith("/review")
+        ? Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) })
+        : new Promise((resolve) => {
+            release = () => resolve({ ok: true, json: () => Promise.resolve(result) });
+          }),
+    );
+    vi.stubGlobal("fetch", spy);
+    return { release: () => release(), spy };
+  };
+
+  beforeEach(() => {
+    localStorage.clear();
+    resetUi({ path: "src/widget.ts" });
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+    queryClient.setQueryData(checksKey(fixtureRef), makeChecksPayload({ prState: "OPEN" }));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.removeQueries({ queryKey: checksKey(otherRef) });
+    queryClient.removeQueries({ queryKey: sessionKey(otherRef) });
+  });
+
+  it("issues exactly ONE request under a rapid double-click", async () => {
+    // §3.2's single-flight: the second call rides the first promise rather than
+    // sending a second merge. This is the guard that makes a double-click on
+    // Confirm harmless even if every layout defence above it fails.
+    const { release, spy } = deferredMerge(mergedResult());
+    const first = mergePullRequest(mergeBody());
+    const second = mergePullRequest(mergeBody());
+    expect(isInflight(mergeKey(fixtureRef))).toBe(true);
+    release();
+    await Promise.all([first, second]);
+    expect(spy.mock.calls.filter(([url]) => url.endsWith("/merge"))).toHaveLength(1);
+  });
+
+  it("sends the body it was given, verbatim, to POST .../merge", async () => {
+    const { release, spy } = deferredMerge(mergedResult());
+    const pending = mergePullRequest(mergeBody({ deleteBranch: true }));
+    release();
+    await pending;
+    const [url, init] = spy.mock.calls[0]!;
+    expect(url).toBe("/api/pr/octo/purr/7/merge");
+    expect(init?.method).toBe("POST");
+    if (typeof init?.body !== "string") throw new Error("expected a JSON string body");
+    expect(JSON.parse(init.body)).toEqual({
+      method: "SQUASH",
+      // The head pin, unaltered — the action never recomputes it (§3.3).
+      expectedHeadOid: "a".repeat(40),
+      commitHeadline: "Add widgets (#7)",
+      commitBody: "",
+      deleteBranch: true,
+    });
+  });
+
+  it("makes NO optimistic write — the chip flips only on the server's response", async () => {
+    // Every other mutation here patches first and rolls back on failure. An
+    // optimistic "merged" chip for an action that might not have happened is
+    // exactly the lie this design avoids.
+    const { release } = deferredMerge(mergedResult());
+    const pending = mergePullRequest(mergeBody());
+    expect(queryClient.getQueryData<PrChecksPayload>(checksKey(fixtureRef))?.prState).toBe("OPEN");
+    release();
+    await pending;
+    expect(queryClient.getQueryData<PrChecksPayload>(checksKey(fixtureRef))?.prState).toBe(
+      "MERGED",
+    );
+  });
+
+  it("adopts the response's checks and re-fetches the review for the merged row", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<FakeFetch>((url) =>
+        Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve(
+              url.endsWith("/review")
+                ? makeReview({ timeline: [makeTimelineMerged()] })
+                : mergedResult(),
+            ),
+        }),
+      ),
+    );
+    await mergePullRequest(mergeBody());
+    const checks = queryClient.getQueryData<PrChecksPayload>(checksKey(fixtureRef))!;
+    expect(checks.prState).toBe("MERGED");
+    expect(checks.lifecycle.merged?.by).toBe("octocat");
+    // The timeline's merged row, directly above the box (§3.8 step 2).
+    const review = queryClient.getQueryData<ReviewPayload>(reviewKey(fixtureRef))!;
+    expect(review.timeline).toHaveLength(1);
+    expect(useUi.getState().toast).toBe("Merged #7 into main (fffffff)");
+  });
+
+  it("still reports the merge as landed when the timeline re-fetch fails", async () => {
+    // The merge happened; a stale timeline for one poll must not read as a failure.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<FakeFetch>((url) =>
+        url.endsWith("/review")
+          ? Promise.resolve({ ok: false, json: () => Promise.resolve({ error: "boom" }) })
+          : Promise.resolve({ ok: true, json: () => Promise.resolve(mergedResult()) }),
+      ),
+    );
+    await mergePullRequest(mergeBody());
+    expect(queryClient.getQueryData<PrChecksPayload>(checksKey(fixtureRef))?.prState).toBe(
+      "MERGED",
+    );
+    expect(useUi.getState().toast).toMatch(/^Merged #7 into main/);
+  });
+
+  it("reports a failed branch deletion separately, never as a failed merge", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve(
+              mergedResult({ branchDeleted: false, branchDeleteError: "Branch is protected" }),
+            ),
+        }),
+      ),
+    );
+    await mergePullRequest(mergeBody({ deleteBranch: true }));
+    expect(useUi.getState().toast).toMatch(
+      /Merged, but the branch wasn't deleted: Branch is protected/,
+    );
+  });
+
+  it("lands its cache write on the ORIGINATING tab, never the one switched to", async () => {
+    // §3.6: the ref is pinned synchronously at the call, and every cache write is
+    // keyed by it. A merge landing on the wrong PR's chip would be the worst
+    // possible version of this bug.
+    const otherChecks = makeChecksPayload({ prState: "OPEN" });
+    queryClient.setQueryData(sessionKey(otherRef), makeSession({ repo: "octo/widgets" }));
+    queryClient.setQueryData(checksKey(otherRef), otherChecks);
+    const { release } = deferredMerge(mergedResult());
+    const pending = mergePullRequest(mergeBody());
+    openTab(otherRef);
+    release();
+    await pending;
+    expect(queryClient.getQueryData<PrChecksPayload>(checksKey(fixtureRef))?.prState).toBe(
+      "MERGED",
+    );
+    expect(queryClient.getQueryData(checksKey(otherRef))).toBe(otherChecks);
+  });
+
+  it("surfaces a 409 refusal as a toast and rethrows, leaving the cache alone", async () => {
+    // The box stays expanded with the user's edited message; the component reacts
+    // to the rejection, so the action must not swallow it.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve({
+          ok: false,
+          json: () =>
+            Promise.resolve({
+              error: "new commits landed on this pull request — review them, then merge",
+              code: "head_moved",
+            }),
+        }),
+      ),
+    );
+    await expect(mergePullRequest(mergeBody())).rejects.toThrow(/new commits landed/);
+    expect(useUi.getState().toast).toMatch(/Merge failed: new commits landed/);
+    expect(queryClient.getQueryData<PrChecksPayload>(checksKey(fixtureRef))?.prState).toBe("OPEN");
+  });
+
+  it("reads an offline 503 as the one shared offline toast", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve({
+          ok: false,
+          status: 503,
+          json: () => Promise.resolve({ error: OFFLINE_TOAST, offline: true }),
+        }),
+      ),
+    );
+    await expect(mergePullRequest(mergeBody())).rejects.toThrow();
+    expect(useUi.getState().toast).toBe(OFFLINE_TOAST);
+  });
+});
+
+describe("deleteHeadBranch", () => {
+  beforeEach(() => {
+    resetUi({ path: "src/widget.ts" });
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    queryClient.setQueryData(checksKey(fixtureRef), makeChecksPayload({ prState: "MERGED" }));
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("posts to its own route under its own single-flight key", async () => {
+    let release!: () => void;
+    const spy = vi.fn<FakeFetch>(
+      () =>
+        new Promise((resolve) => {
+          release = () =>
+            resolve({
+              ok: true,
+              json: () =>
+                Promise.resolve({
+                  checks: makeChecksPayload({ prState: "MERGED" }),
+                  branchDeleted: true,
+                }),
+            });
+        }),
+    );
+    vi.stubGlobal("fetch", spy);
+    const pending = deleteHeadBranch();
+    // Its OWN key, so it never contends with a merge's.
+    expect(isInflight(deleteBranchKey(fixtureRef))).toBe(true);
+    expect(isInflight(mergeKey(fixtureRef))).toBe(false);
+    release();
+    await pending;
+    expect(spy.mock.calls[0]![0]).toBe("/api/pr/octo/purr/7/merge/delete-branch");
+    expect(useUi.getState().toast).toBe("Branch deleted");
+  });
+
+  it("reports a refusal without throwing — there is nothing for the caller to undo", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              checks: makeChecksPayload({ prState: "MERGED" }),
+              branchDeleted: false,
+              branchDeleteError: "Branch is protected",
+            }),
+        }),
+      ),
+    );
+    await deleteHeadBranch();
+    expect(useUi.getState().toast).toMatch(/Couldn't delete the branch: Branch is protected/);
   });
 });

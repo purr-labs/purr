@@ -61,6 +61,22 @@ const MUTATIONS: Array<{ name: string; call: () => unknown }> = [
   { name: "addAssignee", call: () => actions.addAssignee("carol") },
   { name: "removeAssignee", call: () => actions.removeAssignee("carol") },
   { name: "openPrFromText", call: () => actions.openPrFromText("octo/purr#8") },
+  // The merge box's two writes. `mergePullRequest` takes a body rather than
+  // scalars because it is built in ONE place (`lib/mergeBox.ts`'s
+  // `mergeRequestFor`) — the head pin especially must not be assembled at a call
+  // site (§3.3).
+  {
+    name: "mergePullRequest",
+    call: () =>
+      actions.mergePullRequest({
+        method: "SQUASH",
+        expectedHeadOid: "a".repeat(40),
+        commitHeadline: "x",
+        commitBody: "",
+        deleteBranch: false,
+      }),
+  },
+  { name: "deleteHeadBranch", call: () => actions.deleteHeadBranch() },
 ];
 
 describe("every exported server write registers an in-flight key", () => {
@@ -110,11 +126,13 @@ describe("every exported server write registers an in-flight key", () => {
         "commentKey",
         "conversationCommentKey",
         "createLabelKey",
+        "deleteBranchKey",
         "deleteCommentKey",
         "discardKey",
         "editCommentKey",
         "fileCommentKey",
         "labelKey",
+        "mergeKey",
         "openPrKey",
         "reactionKey",
         "refreshKey",

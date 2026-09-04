@@ -31,6 +31,10 @@ export const SECTIONS: KeySection[] = [
       ["?", "this help"],
       ["⌘,", "settings — theme and color vision"],
       ["d", "conversation pane — the PR description, comments and timeline, beside the diff"],
+      [
+        "m",
+        "merge box — opens the conversation pane and focuses the merge button (it never merges on its own)",
+      ],
       ["s", "search the PR diff or the repo"],
       ["⌘↵ elsewhere", "open the review bar"],
     ],

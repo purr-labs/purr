@@ -206,6 +206,26 @@ export const reviewerAddKey = (ref: PrRefPayload, login: string): string =>
 export const assigneeKey = (ref: PrRefPayload, login: string): string =>
   `assignee:${prTabKey(ref)}:${login}`;
 
+/**
+ * Merging one PR. One key for the whole box, deliberately NOT per method: the
+ * three methods are three ways to perform the same, once-only action, and two
+ * merges of one PR racing is not a case that should be representable at all.
+ *
+ * This is the single-flight that makes a double-click on Confirm harmless (§3.2):
+ * the second click rides the first promise and issues nothing. The Confirm button
+ * reads the same key through `useInflight` for its "Merging…" state, so "the
+ * button is busy" and "a duplicate cannot be issued" are one fact.
+ */
+export const mergeKey = (ref: PrRefPayload): string => `merge:${prTabKey(ref)}`;
+
+/**
+ * Deleting the head branch after a merge — its own key, not `mergeKey`'s. The
+ * post-merge **Delete branch** button can be clicked while nothing else is in
+ * flight, and a merge that requested deletion inline performs it inside the
+ * merge's own key rather than through this one, so the two never contend.
+ */
+export const deleteBranchKey = (ref: PrRefPayload): string => `deleteBranch:${prTabKey(ref)}`;
+
 export const refreshKey = (ref: PrRefPayload): string => `refresh:${prTabKey(ref)}`;
 
 /** Opening a PR from free text — keyed by the text, so two different refs can race. */

@@ -35,7 +35,7 @@ export const CloudOffIcon = (): ReactNode => (
 );
 
 /** `navigator.onLine`, live — plus an immediate server re-check on each flip. */
-const useBrowserOnline = (): boolean => {
+export const useBrowserOnline = (): boolean => {
   const [online, setOnline] = useState(() => navigator.onLine);
   useEffect(() => {
     const update = (): void => {
@@ -57,6 +57,22 @@ const useBrowserOnline = (): boolean => {
 const plural = (count: number): string => (count === 1 ? "" : "s");
 
 /**
+ * Whether GitHub is reachable, as the chip below decides it: the browser's own
+ * word AND the server's gh-based verdict, with "no data yet" counting as online
+ * so a first load never flashes a false offline state.
+ *
+ * Exported because the merge box needs the SAME verdict (§3.5): it disables its
+ * split button with "Offline — merging is disabled" before a request is made. Two
+ * separate derivations of "are we offline" would eventually disagree, and the one
+ * place that must not is the button for an irreversible action. The server's
+ * `requireOnline` remains the check of record — this only saves a round-trip.
+ */
+export const useGithubReachable = (): boolean => {
+  const connectivity = useConnectivity().data;
+  return useBrowserOnline() && connectivity?.online !== false;
+};
+
+/**
  * The offline chip, and the reconnect refresh behind it.
  *
  * `variant="landing"` is the same state on the dashboard, which had no indicator
@@ -69,9 +85,9 @@ export const OfflineIndicator = ({
   variant?: "pr" | "landing";
 } = {}): ReactNode => {
   const connectivity = useConnectivity().data;
-  const browserOnline = useBrowserOnline();
-  // No data yet (first load) counts as online — no flash of a false chip.
-  const offline = !browserOnline || connectivity?.online === false;
+  // No data yet (first load) counts as online — no flash of a false chip. The
+  // same verdict the merge box reads (see `useGithubReachable`).
+  const offline = !useGithubReachable();
   const outboxCount = connectivity?.outboxCount ?? 0;
 
   // The offline↔online snackbars fire on transitions only — the first

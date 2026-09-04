@@ -14,6 +14,8 @@ import type {
   AssigneePayload,
   ChecksOverallState,
   ChecksRollupPayload,
+  MergeableState,
+  MergeStateStatus,
   PrActivityEvent,
   PrActivityPayload,
   PrChecksPayload,
@@ -43,6 +45,16 @@ export interface PrStatus {
   isDraft?: boolean;
   /** Current assignees, riding the same `gh` call — see `PrChecksPayload.assignees`. */
   assignees?: AssigneePayload[];
+  /**
+   * GitHub's mergeability, riding the same `gh` call — see
+   * `PrChecksPayload.mergeStateStatus`. Carried for DISPLAY only: `diffStatus`
+   * deliberately does not diff them into an event (a mergeability flip is a
+   * consequence of pushes/checks/base moves the ring already logs; a "became
+   * mergeable" event is a deferred follow-up, not this layer), and the merge
+   * GATE never reads them (it re-reads the box itself — §3.7).
+   */
+  mergeStateStatus?: MergeStateStatus;
+  mergeable?: MergeableState;
 }
 
 const EMPTY_CHECKS: ChecksRollupPayload = { overall: "none", checks: [] };
@@ -265,14 +277,14 @@ export interface Poller {
   acknowledgeOwnUpdate: (
     ref: PrRef,
     updatedAt: string,
-    extra?: {
-      checks?: ChecksRollupPayload;
-      review?: ReviewStatePayload;
-      lifecycle?: PrLifecyclePayload;
-      prState?: PrGithubState;
-      isDraft?: boolean;
-      assignees?: AssigneePayload[];
-    },
+    /**
+     * The piggybacked fields the caller's own refetch just observed — every
+     * optional member of `PrStatus` except the two this call takes/pins
+     * explicitly, so adding a field to `PrStatus` (mergeability, most
+     * recently) can never leave `acknowledgeOwnUpdate` silently unable to
+     * carry it.
+     */
+    extra?: Omit<PrStatus, "headOid" | "updatedAt">,
   ) => void;
   /** The refresh-indicator payload: drift last observed vs. the tracked baseline. */
   status: (ref: PrRef) => PrStatusPayload;
@@ -534,6 +546,10 @@ export const createPoller = (deps: PollerDeps): Poller => {
         ...(state?.latest.prState !== undefined && { prState: state.latest.prState }),
         ...(state?.latest.isDraft !== undefined && { isDraft: state.latest.isDraft }),
         ...(state?.latest.assignees !== undefined && { assignees: state.latest.assignees }),
+        ...(state?.latest.mergeStateStatus !== undefined && {
+          mergeStateStatus: state.latest.mergeStateStatus,
+        }),
+        ...(state?.latest.mergeable !== undefined && { mergeable: state.latest.mergeable }),
       };
     },
 

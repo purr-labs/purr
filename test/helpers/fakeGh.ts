@@ -52,11 +52,22 @@ export interface FakeGh {
 export interface FakeGhOptions {
   /**
    * Refuses (exit 1) any call that no `respondWhen` rule and no queued FIFO
-   * payload answers, and refuses outright any GraphQL body containing
-   * `mutation`. A test that only exercises READS should set this: an
-   * accidental write — `gh api <endpoint> -f x=y` is an implicit POST, and a
-   * `mutation` body is one by definition — then fails loudly instead of
+   * payload answers, and any GraphQL body containing `mutation` that no
+   * `respondWhen` rule matched. A test that only exercises READS should set
+   * this: an accidental write — `gh api <endpoint> -f x=y` is an implicit POST,
+   * and a `mutation` body is one by definition — then fails loudly instead of
    * silently receiving `{}` and looking like a pass.
+   *
+   * A CONTENT-MATCHED rule is the one way to let a mutation through, and it is
+   * deliberately the only one: a test that means to exercise a write names the
+   * mutation it expects (`respondWhen("mergePullRequest", …)`), so the intent is
+   * in the test's own text. The FIFO queue does NOT satisfy this — a queued
+   * payload says nothing about which call consumed it, which is exactly the
+   * accident default-deny exists to catch. This is what makes default-deny the
+   * backbone of the merge layer's "no test may ever merge a real PR" rule
+   * (§4.5 of the merge design): a merge test that forgets its rule cannot
+   * quietly reach the real `gh` — there is no real `gh` on PATH — and cannot
+   * quietly pass against the fake either.
    */
   defaultDeny?: boolean;
 }
@@ -136,8 +147,10 @@ if (!matched) {
 }
 if (${JSON.stringify(defaultDeny)}) {
   const body = [queryText, stdin].filter((text) => typeof text === "string").join("\\n");
-  if (/mutation/.test(body)) {
-    process.stderr.write("fake gh (default-deny): refused a mutation body");
+  // A mutation gets through ONLY on a content-matched rule — never on the FIFO
+  // queue, and never unanswered. See \`FakeGhOptions.defaultDeny\`.
+  if (/mutation/.test(body) && !matched) {
+    process.stderr.write("fake gh (default-deny): refused an unregistered mutation body");
     process.exit(1);
   }
   if (next === undefined) {

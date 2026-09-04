@@ -8,8 +8,11 @@ import type {
   CommentMode,
   DiffFile,
   FileView,
+  DeleteBranchResultPayload,
   LabelPayload,
   LabelsPayload,
+  MergeRequestBody,
+  MergeResultPayload,
   OpenPrResult,
   PrActivityPayload,
   PrChecksPayload,
@@ -36,6 +39,7 @@ import { filesUnderDir, underDir } from "./lib/folderView.ts";
 import { inboxItems, nextUnresolvedAfter } from "./lib/inbox.ts";
 import {
   assigneeKey,
+  deleteBranchKey,
   bulkReviewedKey,
   commentKey,
   conversationCommentKey,
@@ -51,6 +55,7 @@ import {
   replyKey,
   resolveKey,
   reviewBodyKey,
+  mergeKey,
   reviewerAddKey,
   reviewerKey,
   reviewedKey,
@@ -58,6 +63,7 @@ import {
   submitKey,
 } from "./lib/inflight.ts";
 import { mapLine } from "./lib/lineMap.ts";
+import { mergedToast } from "./lib/mergeCopy.ts";
 import { threadAnchorLine } from "./lib/threads.ts";
 import { headPathOf, type BlobRef } from "./lib/threadPlacement.ts";
 import { toggleReactionInPayload, viewerHasReaction } from "./lib/reactions.ts";
@@ -89,6 +95,7 @@ import {
   fetchReview,
   labelsKey,
   lineMapKey,
+  mergeBoxKey,
   prPath,
   reviewKey,
   sessionKey,
@@ -1597,6 +1604,110 @@ const removeAssigneeOn = async (pr: PrRefPayload, login: string): Promise<void> 
 export const removeAssignee = (login: string): Promise<void> => {
   const pr = activePr();
   return runExclusive(assigneeKey(pr, login), () => removeAssigneeOn(pr, login));
+};
+
+/* ------------------------------------------------------------- the merge box
+ *
+ * The one irreversible, publicly visible mutation purr performs. Two things make
+ * these actions unlike every other write in this file:
+ *
+ *   1. NO OPTIMISTIC PATCH. Every other mutation here patches the cache first and
+ *      rolls back on failure. An optimistic "merged" chip for an action that might
+ *      not have happened is precisely the lie the whole design avoids — so the
+ *      chip flips only on the server's own post-merge `PrChecksPayload`.
+ *   2. The refusal codes are the interesting path, not the exception. A 409 leaves
+ *      the box expanded with the user's edited message intact and refetches the
+ *      box; the user then sees the NEW status strip and decides again.
+ */
+
+/**
+ * Merges the active PR. `input` comes from `lib/mergeBox.ts`'s `mergeRequestFor`,
+ * which is the one place the body is built — including `expectedHeadOid`, which is
+ * always the head the BOX payload described, never the session's or the poller's
+ * (§3.3).
+ *
+ * The success path, in §3.8's order: adopt the response's checks (flipping the
+ * header chip to "merged", locking the reviewer/assignee pills), then re-fetch the
+ * review payload so the timeline's `MergedEvent` row appears directly above the
+ * box, then toast. The review re-fetch is best-effort — a merge that landed must
+ * not report failure because its timeline refresh did not.
+ */
+const mergePullRequestOn = async (
+  pr: PrRefPayload,
+  input: MergeRequestBody,
+): Promise<MergeResultPayload> => {
+  // No optimistic patch, so `at` is simply the count before the request — there is
+  // no own provisional write for it to sit after (contrast `addReviewerOn`).
+  const at = checksWriteSeq(pr);
+  try {
+    const result = await post<MergeResultPayload>(prUrl(pr, "/merge"), input);
+    await adoptChecks(pr, at, result.checks);
+    // The timeline's merged row. Keyed by the PINNED ref, so a tab switch during
+    // the request cannot land this on the new tab's cache (§3.6).
+    try {
+      setReviewFor(pr, await fetchReview(pr));
+    } catch {
+      // The merge landed; a stale timeline for one poll is not worth an error.
+    }
+    toast(
+      mergedToast({
+        number: pr.number,
+        // The server's own post-merge observation, not a client-side guess: this is
+        // the branch GitHub says the commit landed on.
+        baseRefName: result.checks.lifecycle.merged?.into ?? "the base branch",
+        mergeCommitOid: result.mergeCommitOid,
+      }),
+    );
+    // A failed branch deletion is its own line, never folded into the merge's —
+    // the merge succeeded and the user needs to know both facts separately (§1.7).
+    if (result.branchDeleteError !== undefined) {
+      toast(`Merged, but the branch wasn't deleted: ${result.branchDeleteError}`);
+    }
+    // The box's payload now describes a PR that no longer exists in that state —
+    // its head branch may be gone, its `mergeStateStatus` is meaningless. Refetch
+    // rather than leaving it to the next `updatedAt` change (up to a poll away).
+    // The box's own lifecycle override covers the gap until this lands.
+    void queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
+    return result;
+  } catch (error) {
+    // Nothing to roll back (no optimistic patch). The box is refetched so the user
+    // sees the state that refused them, with their edited message still in place.
+    void queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
+    failureToast("Merge failed", error);
+    throw error;
+  }
+};
+
+export const mergePullRequest = (input: MergeRequestBody): Promise<MergeResultPayload> => {
+  const pr = activePr();
+  return runExclusive(mergeKey(pr), () => mergePullRequestOn(pr, input));
+};
+
+/**
+ * Deletes the merged PR's head branch — the post-merge box's **Delete branch**
+ * button, which is both GitHub's own affordance and the retry for a deletion that
+ * failed during the merge (or was never opted into). Its own single-flight key, so
+ * it never contends with `mergeKey`.
+ */
+const deleteHeadBranchOn = async (pr: PrRefPayload): Promise<void> => {
+  const at = checksWriteSeq(pr);
+  try {
+    const result = await post<DeleteBranchResultPayload>(prUrl(pr, "/merge/delete-branch"), {});
+    await adoptChecks(pr, at, result.checks);
+    void queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
+    toast(
+      result.branchDeleted
+        ? "Branch deleted"
+        : `Couldn't delete the branch: ${result.branchDeleteError ?? "unknown error"}`,
+    );
+  } catch (error) {
+    failureToast("Delete branch failed", error);
+  }
+};
+
+export const deleteHeadBranch = (): Promise<void> => {
+  const pr = activePr();
+  return runExclusive(deleteBranchKey(pr), () => deleteHeadBranchOn(pr));
 };
 
 /**
