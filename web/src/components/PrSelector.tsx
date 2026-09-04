@@ -50,6 +50,7 @@ import {
 import { rankPrs } from "../lib/fuzzy.ts";
 import { setLandingScope, useLandingScope } from "../lib/landingScope.ts";
 import { parsePrText } from "../lib/prRef.ts";
+import { identityFromSearchHit } from "../lib/tabIdentity.ts";
 import { relativeTime, secondsUntil } from "../lib/time.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
 import { useModalDismiss } from "../lib/useModalDismiss.ts";
@@ -121,8 +122,19 @@ const mergeCandidates = (...lists: SearchResultPr[][]): SearchResultPr[] => {
   return [...byKey.values()];
 };
 
+/**
+ * Opens a hit. When the hit knows a title (every tier but the local `open`-tab
+ * one, which is precisely the tier this whole layer exists to fill in), it
+ * rides along as the new tab's identity snapshot — free, and it means the tab's
+ * label carries its title from the first frame. `Date.now()` is honest here:
+ * unlike a dashboard page, a finder hit is only ever rendered from a search the
+ * user just typed.
+ */
 const open = (pr: SearchResultPr): void => {
-  openPr({ owner: pr.owner, repo: pr.repo, number: pr.number });
+  openPr(
+    { owner: pr.owner, repo: pr.repo, number: pr.number },
+    identityFromSearchHit(pr, Date.now()),
+  );
 };
 
 const Row = ({ pr, scope }: { pr: SearchResultPr; scope: FinderScope }): ReactNode => (

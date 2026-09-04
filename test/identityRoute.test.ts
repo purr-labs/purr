@@ -1,0 +1,389 @@
+// GET /api/prs/identity, exercised at the HTTP level against the REAL server —
+// the tab strip's boot batch (design 2026-09-03-tab-identity-design.md §3 and
+// §9's cases 22-27). Same lightweight pattern as browseRoute.test.ts: no PR
+// session, no git scratch repo, a default-deny recording fake `gh`.
+//
+// The two facts every case here is really about: ONE gh call answers N tabs,
+// and NOTHING about this route can open a session (which is what would spend
+// three gh calls and, cold, a bare clone per tab).
+//
+// The process-wide `ghBudget` singleton persists across the tests IN THIS FILE
+// (node:test runs one file per process), so every test that needs a healthy
+// budget restores it in `t.after` and order never matters.
+
+import { test } from "node:test";
+import type { TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import type { PrIdentitiesPayload } from "@purr/api-types";
+
+import { ghBudget } from "../src/ghBudget.ts";
+import { startServer } from "../src/server.ts";
+import { installFakeGh, type RecordedCall } from "./helpers/fakeGh.ts";
+
+// oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
+const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
+
+const HEALTHY = { remaining: 4998, resetAt: "2026-09-03T01:00:00Z" };
+
+/** Keeps the singleton budget healthy for the DURATION of one test, whatever
+ * that test does to it. */
+const withHealthyBudget = (t: TestContext): void => {
+  ghBudget.record("graphql", HEALTHY);
+  t.after(() => ghBudget.record("graphql", HEALTHY));
+};
+
+/** A throwaway state dir, so a `savedIdentity` fixture never touches the real
+ * one (and so a test that writes none genuinely has no fallback to find). */
+const useTempStateDir = (t: TestContext): string => {
+  const dir = mkdtempSync(join(tmpdir(), "purr-identity-route-"));
+  mkdirSync(dir, { recursive: true });
+  const previous = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = dir;
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previous;
+  });
+  return dir;
+};
+
+/** One saved review-state file — what `state.savedIdentity` reads for the
+ * offline/first-boot fallback (§3.4). */
+const writeSavedState = (dir: string, repo: string, number: number, title: string): void => {
+  writeFileSync(
+    join(dir, `${repo.replace("/", "__")}__${number}.json`),
+    JSON.stringify({ approved: {}, collapsed: [], labels: [], title }),
+  );
+};
+
+const startTestServer = async (t: TestContext): Promise<string> => {
+  const server = await startServer({ initial: null, port: 0, open: false });
+  t.after(() => server.close());
+  const address = server.address();
+  if (address === null || typeof address === "string") {
+    throw new Error("server.address() did not return an AddressInfo");
+  }
+  return `http://127.0.0.1:${address.port}`;
+};
+
+const identityNode = (
+  title: string,
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> => ({
+  pullRequest: {
+    title,
+    isDraft: false,
+    state: "OPEN",
+    updatedAt: "2026-09-02T10:00:00Z",
+    headRefName: "feat/widgets",
+    baseRefName: "main",
+    author: { login: "alice", __typename: "User" },
+    ...overrides,
+  },
+});
+
+const identityResponse = (aliases: Record<string, unknown>, { remaining = 4996 } = {}): string =>
+  JSON.stringify({
+    data: {
+      ...aliases,
+      rateLimit: { cost: 1, remaining, resetAt: "2026-09-03T01:00:00Z" },
+    },
+  });
+
+/** Only the identity call — nothing else in this file's server sends a GraphQL
+ * body naming `PrIdentityFields`. */
+const identityCalls = (calls: RecordedCall[]): RecordedCall[] =>
+  calls.filter((call) => (call.stdin ?? "").includes("PrIdentityFields"));
+
+const bodyOf = (call: RecordedCall | undefined): string => {
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the fake recorded the server's own body
+  const parsed = JSON.parse(call?.stdin ?? "{}") as { query?: string };
+  return parsed.query ?? "";
+};
+
+const url = (base: string, keys: string[]): string =>
+  `${base}/api/prs/identity?prs=${encodeURIComponent(keys.join(","))}`;
+
+/* --------------------------------------------------------- 22: one call, N refs */
+
+void test("one gh call answers two refs, with the exact aliased document", async (t) => {
+  useTempStateDir(t);
+  withHealthyBudget(t);
+  const gh = installFakeGh(t, { defaultDeny: true });
+  gh.respondWhen(
+    "PrIdentityFields",
+    identityResponse({
+      p0: identityNode("Add widgets to the settings modal"),
+      p1: identityNode("Rework the gadget rail", {
+        state: "MERGED",
+        isDraft: true,
+        headRefName: "feat/gadgets",
+        baseRefName: "develop",
+        author: { login: "dependabot", __typename: "Bot" },
+      }),
+    }),
+  );
+
+  const base = await startTestServer(t);
+  const before = Date.now();
+  const response = await fetch(url(base, ["octo/purr#7", "octo/widgets#3"]));
+  assert.equal(response.status, 200);
+  const payload = await json<PrIdentitiesPayload>(response);
+  const after = Date.now();
+
+  const calls = identityCalls(gh.recorded());
+  assert.equal(calls.length, 1, "N refs must cost exactly ONE gh invocation");
+  assert.deepEqual(calls[0]?.args, ["api", "graphql", "--input", "-"]);
+  const query = bodyOf(calls[0]);
+  assert.ok(
+    query.includes(`p0: repository(owner:"octo",name:"purr"){ pullRequest(number:7)`),
+    `alias p0 missing from: ${query}`,
+  );
+  assert.ok(
+    query.includes(`p1: repository(owner:"octo",name:"widgets"){ pullRequest(number:3)`),
+    `alias p1 missing from: ${query}`,
+  );
+  assert.ok(query.includes("rateLimit{cost remaining resetAt}"), "rateLimit must be selected");
+  assert.ok(
+    query.includes("fragment PrIdentityFields on PullRequest {"),
+    "the shared fragment must be sent once",
+  );
+
+  assert.equal(payload.remote.status, "ok");
+  const first = payload.identities["octo/purr#7"];
+  const second = payload.identities["octo/widgets#3"];
+  assert.equal(first?.title, "Add widgets to the settings modal");
+  assert.equal(first?.author, "alice");
+  assert.equal(first?.authorIsBot, false);
+  assert.equal(first?.state, "OPEN");
+  assert.equal(first?.headRefName, "feat/widgets");
+  assert.equal(first?.baseRefName, "main");
+  assert.equal(first?.updatedAt, "2026-09-02T10:00:00Z");
+  assert.equal(second?.title, "Rework the gadget rail");
+  assert.equal(second?.state, "MERGED");
+  assert.equal(second?.isDraft, true);
+  assert.equal(second?.author, "dependabot", "a Bot's login is the plain slug in GraphQL");
+  assert.equal(second?.authorIsBot, true);
+  const asOf = Date.parse(first?.asOf ?? "");
+  assert.ok(asOf >= before && asOf <= after, `asOf ${first?.asOf} is outside the test's clock`);
+});
+
+/* -------------------------------------------------- 23: budget, once per call */
+
+void test("the call reserves ONE point whatever N is, and a second identical request is a cache hit", async (t) => {
+  useTempStateDir(t);
+  // 201 against a 200-point reserve floor, for THREE refs: exactly enough for
+  // ONE reservation and not enough for one per ref. Reserving per ref (or per
+  // alias) would be refused here, which is what makes the `ok` below a real
+  // pin on "one reservation whatever N is" rather than a restatement of it.
+  ghBudget.record("graphql", { remaining: 201, resetAt: "2026-09-03T01:00:00Z" });
+  t.after(() => ghBudget.record("graphql", HEALTHY));
+  const gh = installFakeGh(t, { defaultDeny: true });
+  gh.respondWhen(
+    "PrIdentityFields",
+    identityResponse(
+      { p0: identityNode("A"), p1: identityNode("B"), p2: identityNode("C") },
+      {
+        remaining: 208,
+      },
+    ),
+  );
+
+  const base = await startTestServer(t);
+  const keys = ["octo/purr#7", "octo/purr#8", "octo/widgets#3"];
+  const first = await json<PrIdentitiesPayload>(await fetch(url(base, keys)));
+  assert.equal(first.remote.status, "ok");
+  assert.equal(Object.keys(first.identities).length, 3);
+  assert.equal(
+    ghBudget.snapshot("graphql").remaining,
+    208,
+    "the in-band rateLimit of the ONE call is what the meter records — not 3 reservations",
+  );
+
+  // The same key set again inside the 30s TTL: served from the single-flight
+  // cache, so no second spend for a StrictMode double mount or a reload.
+  const second = await json<PrIdentitiesPayload>(await fetch(url(base, keys)));
+  assert.deepEqual(second.identities, first.identities);
+  assert.equal(identityCalls(gh.recorded()).length, 1, "the repeat must not spawn another gh");
+});
+
+void test("a refused reservation answers 'budget', spawns nothing, and still serves saved titles", async (t) => {
+  const stateDir = useTempStateDir(t);
+  writeSavedState(stateDir, "octo/purr", 7, "A title from the last session build");
+  // 200 remaining against a 200-point reserve floor: the gate must refuse.
+  ghBudget.record("graphql", { remaining: 200, resetAt: "2026-09-03T01:00:00.000Z" });
+  t.after(() => ghBudget.record("graphql", HEALTHY));
+  // No canned response at all: a spawn here is a bug, not an unlucky race.
+  const gh = installFakeGh(t, { defaultDeny: true });
+
+  const base = await startTestServer(t);
+  const payload = await json<PrIdentitiesPayload>(
+    await fetch(url(base, ["octo/purr#7", "octo/widgets#3"])),
+  );
+  assert.deepEqual(payload.remote, {
+    status: "budget",
+    resetAt: "2026-09-03T01:00:00.000Z",
+    remaining: 200,
+  });
+  assert.equal(identityCalls(gh.recorded()).length, 0, "the gate must refuse BEFORE any gh call");
+  assert.deepEqual(Object.keys(payload.identities), ["octo/purr#7"]);
+  assert.deepEqual(payload.identities["octo/purr#7"]?.title, "A title from the last session build");
+});
+
+/* ------------------------------------------------------ 24: per-alias failure */
+
+void test("a per-alias NOT_FOUND drops that key only — the rest of the strip still answers", async (t) => {
+  useTempStateDir(t);
+  withHealthyBudget(t);
+  const gh = installFakeGh(t, { defaultDeny: true });
+  // Exactly what live GitHub + gh do here: HTTP 200, complete data for every
+  // other alias, an `errors[]` entry pathed at the failing one — and a NON-ZERO
+  // gh exit (verified live; see `github.pullRequestIdentities`).
+  gh.respondWhen(
+    "PrIdentityFields",
+    `!partial:${JSON.stringify({
+      data: {
+        p0: identityNode("Add widgets to the settings modal"),
+        p1: { pullRequest: null },
+        rateLimit: { cost: 1, remaining: 4996, resetAt: "2026-09-03T01:00:00Z" },
+      },
+      errors: [
+        {
+          type: "NOT_FOUND",
+          path: ["p1", "pullRequest"],
+          message: "Could not resolve to a PullRequest with the number of 3.",
+        },
+      ],
+    })}`,
+  );
+
+  const base = await startTestServer(t);
+  const payload = await json<PrIdentitiesPayload>(
+    await fetch(url(base, ["octo/purr#7", "octo/widgets#3"])),
+  );
+  assert.equal(payload.remote.status, "ok", "one dead tab is not a failed call");
+  assert.deepEqual(Object.keys(payload.identities), ["octo/purr#7"]);
+  assert.equal(payload.identities["octo/purr#7"]?.title, "Add widgets to the settings modal");
+});
+
+/* ------------------------------------------------------------- 25: offline */
+
+void test("offline answers 'offline' with the saved titles of every previously-opened tab", async (t) => {
+  const stateDir = useTempStateDir(t);
+  writeSavedState(stateDir, "octo/purr", 7, "Add widgets to the settings modal");
+  withHealthyBudget(t);
+  const gh = installFakeGh(t, { defaultDeny: true });
+  gh.respondWhen("PrIdentityFields", "!error:dial tcp: lookup api.github.com: no such host");
+
+  const base = await startTestServer(t);
+  const payload = await json<PrIdentitiesPayload>(
+    await fetch(url(base, ["octo/purr#7", "octo/widgets#3"])),
+  );
+  assert.equal(payload.remote.status, "offline");
+  const saved = payload.identities["octo/purr#7"];
+  assert.equal(saved?.title, "Add widgets to the settings modal");
+  assert.deepEqual(
+    Object.keys(saved ?? {}).toSorted(),
+    ["asOf", "title"],
+    "a saved state file knows the title and NOTHING else — no invented author/state",
+  );
+  assert.ok(!Number.isNaN(Date.parse(saved?.asOf ?? "")), "asOf is the state file's own mtime");
+  assert.equal(
+    payload.identities["octo/widgets#3"],
+    undefined,
+    "a PR never opened before has no fallback to serve",
+  );
+});
+
+/* ---------------------------------------------------------- 26: rate limit */
+
+void test("a rate limit answers 'rate-limited', closes the bucket, and the next request spawns nothing", async (t) => {
+  useTempStateDir(t);
+  ghBudget.record("graphql", HEALTHY);
+  t.after(() => ghBudget.record("graphql", HEALTHY));
+  const gh = installFakeGh(t, { defaultDeny: true });
+  gh.respondWhen("PrIdentityFields", "!error:gh: API rate limit exceeded for user ID 1");
+
+  const base = await startTestServer(t);
+  const payload = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/purr#7"])));
+  assert.equal(payload.remote.status, "rate-limited");
+  assert.notEqual(
+    ghBudget.snapshot("graphql").exhaustedUntil,
+    null,
+    "a 403 must close the bucket for every OTHER surface too, not just this cache entry",
+  );
+
+  // A DIFFERENT key set, so the single-flight cache cannot be what saves it:
+  // the closed bucket must refuse before spawning.
+  const after = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/widgets#3"])));
+  assert.equal(after.remote.status, "rate-limited");
+  assert.equal(
+    identityCalls(gh.recorded()).length,
+    1,
+    "the second request must be refused by the gate, not by GitHub again",
+  );
+});
+
+/* ------------------------------------------------- 27: key parsing and the cap */
+
+void test("a malformed key is a 400", async (t) => {
+  useTempStateDir(t);
+  withHealthyBudget(t);
+  installFakeGh(t, { defaultDeny: true });
+  const base = await startTestServer(t);
+  const response = await fetch(url(base, ["not-a-valid-key"]));
+  assert.equal(response.status, 400);
+});
+
+void test("70 keys are capped at 64 aliases, and duplicates collapse", async (t) => {
+  useTempStateDir(t);
+  withHealthyBudget(t);
+  const gh = installFakeGh(t, { defaultDeny: true });
+  gh.respondWhen("PrIdentityFields", identityResponse({ p0: identityNode("A") }));
+  gh.respondWhen("PrIdentityFields", identityResponse({ p0: identityNode("A") }));
+
+  const base = await startTestServer(t);
+  const keys = Array.from({ length: 70 }, (_, i) => `octo/purr#${i + 1}`);
+  assert.equal((await fetch(url(base, keys))).status, 200);
+  const capped = bodyOf(identityCalls(gh.recorded())[0]);
+  const aliasCount = capped.match(/\bp\d+: repository\(/g)?.length ?? 0;
+  assert.equal(aliasCount, 64, "70 requested keys, capped to MAX_PR_KEYS aliases");
+  assert.ok(capped.includes("pullRequest(number:64)"), "the 64th key is the last one sent");
+  assert.ok(!capped.includes("pullRequest(number:65)"), "keys past the cap are dropped");
+
+  const repeated = Array.from({ length: 5 }, () => "octo/gadgets#9");
+  assert.equal((await fetch(url(base, repeated))).status, 200);
+  const deduped = bodyOf(identityCalls(gh.recorded())[1]);
+  assert.equal(
+    deduped.match(/\bp\d+: repository\(/g)?.length ?? 0,
+    1,
+    "a repeated key costs one alias, not five",
+  );
+});
+
+/* ------------------------------------------------------------- same-origin */
+
+void test("GET /api/prs/identity rejects a cross-origin request", async (t) => {
+  useTempStateDir(t);
+  installFakeGh(t, { defaultDeny: true });
+  const base = await startTestServer(t);
+  const response = await fetch(`${base}/api/prs/identity?prs=octo%2Fpurr%237`, {
+    headers: { origin: "https://evil.example" },
+  });
+  assert.equal(response.status, 403);
+});
+
+/* ----------------------------------------------- the route opens no session */
+
+void test("no prs param answers an empty payload without spawning anything", async (t) => {
+  useTempStateDir(t);
+  withHealthyBudget(t);
+  const gh = installFakeGh(t, { defaultDeny: true });
+  const base = await startTestServer(t);
+  const payload = await json<PrIdentitiesPayload>(await fetch(`${base}/api/prs/identity`));
+  assert.deepEqual(payload.identities, {});
+  assert.equal(payload.remote.status, "ok");
+  assert.equal(gh.recorded().length, 0);
+});

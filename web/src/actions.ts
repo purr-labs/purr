@@ -16,6 +16,7 @@ import type {
   OpenPrResult,
   PrActivityPayload,
   PrChecksPayload,
+  PrIdentity,
   PrRefPayload,
   RangeViewPayload,
   ReactionContent,
@@ -412,18 +413,25 @@ const currentCommit = (): string | undefined => {
 /**
  * Navigates into a PR: opens (or re-activates) its tab. A PR that is already
  * open keeps the UI state it was left with; a new one starts fresh.
+ *
+ * `identity` is whatever the surface that opened it already knew (a dashboard
+ * row, a finder hit) — free, and it means the new tab's label and card carry
+ * its title from the first frame instead of waiting for a session or the boot
+ * batch. Merged newest-wins, so passing a thin one can never regress a
+ * richer snapshot.
  */
-export const openPr = (ref: PrRefPayload): void => {
-  openTab(ref);
+export const openPr = (ref: PrRefPayload, identity?: PrIdentity): void => {
+  openTab(ref, identity);
 };
 
 /**
  * Opens a PR tab WITHOUT activating it or leaving the current view — the PR
  * dashboard's ⌘/Ctrl-click and ⇧Enter row actions (design §3.4's "open in a
- * background tab, stay on the dashboard").
+ * background tab, stay on the dashboard"). This is the case `identity` matters
+ * most for: a background tab has no session and may never get one.
  */
-export const openPrBackground = (ref: PrRefPayload): void => {
-  openTabBackground(ref);
+export const openPrBackground = (ref: PrRefPayload, identity?: PrIdentity): void => {
+  openTabBackground(ref, identity);
 };
 
 /**

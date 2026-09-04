@@ -1008,6 +1008,55 @@ export interface SearchPrsPayload {
 }
 
 /**
+ * The at-a-glance identity of one PR — what a tab needs to be worth looking
+ * at before its session exists (`GET /api/prs/identity`, the persisted
+ * `SessionUiState.tabIdentities` snapshots, and the tab card's T1/T2 tiers).
+ * Every field but `title`/`asOf` is optional because the CHEAPEST source that
+ * knows a PR wins: a saved review-state file knows the title and nothing
+ * else; the batched GraphQL call and a built session know everything.
+ */
+export interface PrIdentity {
+  title: string;
+  /** Null for a deleted/ghost account (GraphQL `author: null`); absent when
+   * the source does not know. */
+  author?: string | null;
+  /** GraphQL `Bot` actor — same rule as `ReviewCommentPayload.authorIsBot`,
+   * never inferred from the login string. */
+  authorIsBot?: boolean;
+  state?: PrGithubState;
+  isDraft?: boolean;
+  headRefName?: string;
+  baseRefName?: string;
+  /** GitHub's own `updatedAt` for the PR. */
+  updatedAt?: string;
+  /**
+   * ISO 8601 — when this record was CONFIRMED true: the fetch time of the
+   * source it came from (a session query's `dataUpdatedAt`, the batched
+   * call's response time, an activity poll's fetch time). Drives the card's
+   * staleness footer and the "newer wins" merge in `upsertTabIdentity`
+   * (`web/src/lib/tabIdentity.ts`).
+   */
+  asOf: string;
+}
+
+/** The GET /api/prs/identity response. */
+export interface PrIdentitiesPayload {
+  /** Keyed by `owner/repo#number` (the same key `?prs=` was given). A key
+   * GitHub could not answer (a deleted PR, a repo the viewer cannot see) is
+   * simply ABSENT — the client keeps whatever snapshot it already had. */
+  identities: Record<string, PrIdentity>;
+  /**
+   * The remote call's outcome, same vocabulary as search/browse. `ok` even
+   * when some keys are absent; `offline`/`rate-limited`/`budget`/`error`
+   * when no remote answer was obtained at all (saved-title fallbacks may
+   * still be present in `identities`). `complete`/`scopeTotal` are never set
+   * here — the type is reused for its status vocabulary and `remaining`, not
+   * widened.
+   */
+  remote: RemoteSearchState;
+}
+
+/**
  * One row of the GraphQL PR search — everything the finder needs plus
  * everything the dashboard's columns and local refinements need, from ONE
  * 1-point call. `reviewRequests`/`latestReviews`/`lastCommitAt` are the
@@ -1346,6 +1395,14 @@ export interface PrActivityPayload {
   headOid: string;
   prState?: PrGithubState;
   isDraft?: boolean;
+  /**
+   * The PR's current title, as last polled (`PR_STATUS_FIELDS` asks for it —
+   * one more `--json` field on the SAME `gh pr view` call, never a call of
+   * its own). Absent for an untracked ref, exactly like `prState`; this is
+   * what lets a rename, merge or close on a TRACKED tab reach the tab label
+   * and card within one poll interval.
+   */
+  title?: string;
   checksOverall: ChecksOverallState;
   /** Newest first. */
   events: PrActivityEvent[];

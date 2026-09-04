@@ -5,6 +5,7 @@ import type {
   BootPayload,
   LabelsPayload,
   MergeBoxPayload,
+  PrIdentity,
   PrRefPayload,
   ReviewPayload,
 } from "@purr/api-types";
@@ -65,6 +66,14 @@ const otherRef: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
  * this is reliable even against an unseeded or hanging `pr-browse` fetch.
  */
 const onLanding = (): HTMLElement => screen.getByRole("group", { name: "Involvement" });
+
+/**
+ * The HEADER's PR title — the "we are inside the PR view" probe every routing
+ * case here uses. Named by its own node rather than by text alone because the
+ * tab strip's label now carries the same title (tab-identity design §6), which
+ * makes a bare `getByText("Add widgets")` ambiguous.
+ */
+const prTitle = (): HTMLElement => screen.getByText("Add widgets", { selector: ".pr-title-text" });
 
 /** Every currently-open modal overlay (the finder dialog, Settings) — for
  * asserting that at most ONE is ever mounted at a time. */
@@ -144,7 +153,7 @@ describe("App routing", () => {
   it("navigates into the PR the server pre-opened at launch", async () => {
     renderApp({ initialPr: fixtureRef });
     await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
-    expect(screen.getByText("Add widgets")).toBeDefined();
+    expect(prTitle()).toBeDefined();
   });
 
   it("stays on the landing after closing the last tab of a deep-link boot", async () => {
@@ -152,7 +161,7 @@ describe("App routing", () => {
     // must not fire (and reopen the pre-opened PR) when the last tab closes.
     resetUi({ pr: fixtureRef, booted: true });
     renderApp({ initialPr: fixtureRef });
-    await waitFor(() => expect(screen.getByText("Add widgets")).toBeDefined());
+    await waitFor(() => expect(prTitle()).toBeDefined());
 
     act(() => closeTab(fixtureRef));
     await waitFor(() => expect(onLanding()).toBeDefined());
@@ -188,7 +197,7 @@ describe("non-blocking open", () => {
       expect(fetchMock).toHaveBeenCalled(); // its session GET is hanging right now
       // Everything else stays interactive: another tab opens and switches.
       act(() => openPr(fixtureRef));
-      await waitFor(() => expect(screen.getByText("Add widgets")).toBeDefined());
+      await waitFor(() => expect(prTitle()).toBeDefined());
       // And switching back to the still-building tab shows its loading state.
       act(() => openPr({ owner: "slow", repo: "repo", number: 1 }));
       await waitFor(() => expect(screen.getByText(/Opening slow\/repo#1/)).toBeDefined());
@@ -729,7 +738,7 @@ describe("hash navigation", () => {
 
     changeHash("#pr=octo/purr/7");
     await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
-    expect(screen.getByText("Add widgets")).toBeDefined();
+    expect(prTitle()).toBeDefined();
 
     changeHash("");
     await waitFor(() => expect(useUi.getState().pr).toBeNull());
@@ -909,7 +918,7 @@ describe("an unreachable GitHub never destroys the tab strip", () => {
       online = true;
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
       // The PR opens for real: its title comes from the now-succeeding session.
-      await waitFor(() => expect(screen.getByText("Add widgets")).toBeDefined());
+      await waitFor(() => expect(prTitle()).toBeDefined());
       expect(useUi.getState().tabs).toEqual([fixtureRef]);
     } finally {
       vi.unstubAllGlobals();
@@ -1041,7 +1050,7 @@ describe("sidebar resize handles", () => {
 
   it("dragging the sidebar-resize-handle updates --sidebar-width and persists it", async () => {
     renderApp({ initialPr: fixtureRef });
-    await waitFor(() => expect(screen.getByText("Add widgets")).toBeDefined());
+    await waitFor(() => expect(prTitle()).toBeDefined());
     stubSidebarRect();
     expect(sidebarWidthVar()).toBe("320px");
 
@@ -1056,7 +1065,7 @@ describe("sidebar resize handles", () => {
 
   it("double-clicking the sidebar-resize-handle resets it to the 320px default", async () => {
     renderApp({ initialPr: fixtureRef });
-    await waitFor(() => expect(screen.getByText("Add widgets")).toBeDefined());
+    await waitFor(() => expect(prTitle()).toBeDefined());
     stubSidebarRect();
 
     const handle = document.querySelector(".sidebar-resize-handle")!;
@@ -1072,7 +1081,7 @@ describe("sidebar resize handles", () => {
 
   it("dragging the rail-resize-handle updates --rail-height and persists it", async () => {
     renderApp({ initialPr: fixtureRef });
-    await waitFor(() => expect(screen.getByText("Add widgets")).toBeDefined());
+    await waitFor(() => expect(prTitle()).toBeDefined());
     stubSidebarRect();
     expect(railHeightVar()).toBe("40%");
 
@@ -1091,7 +1100,7 @@ describe("sidebar resize handles", () => {
 
   it("keyboard arrows resize the handles without a pointer", async () => {
     renderApp({ initialPr: fixtureRef });
-    await waitFor(() => expect(screen.getByText("Add widgets")).toBeDefined());
+    await waitFor(() => expect(prTitle()).toBeDefined());
 
     const widthHandle = document.querySelector(".sidebar-resize-handle")!;
     fireEvent.keyDown(widthHandle, { key: "ArrowRight" });
@@ -1104,7 +1113,7 @@ describe("sidebar resize handles", () => {
 
   it("restores both persisted values on a fresh mount", async () => {
     renderApp({ initialPr: fixtureRef });
-    await waitFor(() => expect(screen.getByText("Add widgets")).toBeDefined());
+    await waitFor(() => expect(prTitle()).toBeDefined());
     stubSidebarRect();
 
     fireEvent.pointerDown(document.querySelector(".sidebar-resize-handle")!, {
@@ -1128,7 +1137,7 @@ describe("sidebar resize handles", () => {
     resetUi({ pr: fixtureRef, booted: true });
     persistGlobal({ sidebarWidth: 450, railHeight: 55 });
     renderApp({ initialPr: fixtureRef });
-    await waitFor(() => expect(screen.getByText("Add widgets")).toBeDefined());
+    await waitFor(() => expect(prTitle()).toBeDefined());
     expect(sidebarWidthVar()).toBe("450px");
     expect(railHeightVar()).toBe("55%");
   });
@@ -1613,10 +1622,15 @@ describe("conversation pane, shipped default", () => {
     expect(document.activeElement).not.toBe(conversationPane());
   });
 
-  it("leaves the PR title to the header alone, so it reads once on screen", async () => {
+  it("never repeats the PR title inside the pane — the header (and the tab) already name it", async () => {
     renderApp({ initialPr: fixtureRef });
     await waitFor(() => expect(conversationPane()).not.toBeNull());
-    expect(screen.getAllByText("Add widgets")).toHaveLength(1);
+    // The pane itself must not restate the title. The strip's own tab label
+    // does carry it now (tab-identity design §6) — that is the point of the
+    // label, and it is what makes an INACTIVE tab worth looking at — so the
+    // assertion is scoped to the pane rather than counting the whole screen.
+    expect(conversationPane()?.textContent).not.toContain("Add widgets");
+    expect(screen.getByRole("tab", { name: /octo\/purr#7 — Add widgets/ })).toBeDefined();
   });
 
   it("keeps focus in the diff when switching to a tab whose pane is open", async () => {
@@ -1689,5 +1703,229 @@ describe("Escape after an inbox jump", () => {
     expect(useUi.getState().inboxOpen).toBe(true);
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(useUi.getState().inboxOpen).toBe(false);
+  });
+});
+
+/* ============================================ tab identity: what boot spends
+ *
+ * The design's hard constraint, at the level where it can actually be violated
+ * (§5, §9's cases 38-40): a restored tab that is not active must never cause a
+ * PR-scoped request — those are what open a session and, cold, a clone — and
+ * the boot batch must be the ONLY spend a never-activated tab ever costs.
+ */
+const identityFor = (title: string): PrIdentity => ({
+  title,
+  author: "alice",
+  state: "OPEN",
+  isDraft: false,
+  headRefName: "feat/x",
+  baseRefName: "main",
+  updatedAt: "2026-09-02T10:00:00Z",
+  asOf: "2026-09-02T11:00:00Z",
+});
+
+/**
+ * A boot with NOTHING cached for either PR — no session, no review, no
+ * checks. That is what a real relaunch looks like before anything is
+ * fetched, and it is the only way to see the identity snapshot as the card's
+ * ONLY source (`renderAppNoSessions` seeds a review per ref, which is itself
+ * a fresh non-live source and would date the footer).
+ */
+const renderAppColdCache = (): void => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+  });
+  client.setQueryData(["boot"], {
+    initialPr: null,
+    currentRepo: null,
+    viewer: null,
+  } satisfies BootPayload);
+  client.setQueryData(["recent-prs"], { prs: [] });
+  client.setQueryData(connectivityKey, onlineConnectivity);
+  render(
+    <QueryClientProvider client={client}>
+      <App />
+    </QueryClientProvider>,
+  );
+};
+
+describe("a restored tab never costs a PR-scoped request", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("asks for identity once and for the ACTIVE tab's session only — never the inactive tab's, even after hovering it", async () => {
+    const requests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string, options?: RequestInit) => {
+        requests.push(`${options?.method ?? "GET"} ${path}`);
+        if (options?.method === "PUT") return Promise.resolve(new Response("{}"));
+        if (path.startsWith("/api/prs/identity")) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ identities: {}, remote: { status: "ok" } })),
+          );
+        }
+        if (path.startsWith("/api/connectivity")) {
+          return Promise.resolve(new Response(JSON.stringify(onlineConnectivity)));
+        }
+        if (path.endsWith("/session")) {
+          return Promise.resolve(
+            new Response(JSON.stringify(makeSession({ repo: "octo/widgets" }))),
+          );
+        }
+        return Promise.resolve(new Response("{}"));
+      }),
+    );
+    resetUi({
+      pr: otherRef,
+      tabs: [fixtureRef, otherRef],
+      identities: {
+        "octo/purr#7": identityFor("Add widgets to the settings modal"),
+        "octo/widgets#3": identityFor("Rework the gadget rail"),
+      },
+    });
+    renderAppNoSessions();
+
+    // Both titles are on screen from the FIRST render — synchronously, off the
+    // restored snapshots, with no session anywhere.
+    expect(screen.getByText("Add widgets to the settings modal")).toBeDefined();
+    expect(screen.getByText("Rework the gadget rail")).toBeDefined();
+
+    await waitFor(() =>
+      expect(requests.some((line) => line.includes("/api/prs/identity"))).toBe(true),
+    );
+
+    // Hovering the INACTIVE tab must not change that (the tooltip design's own
+    // rule, still true now that the card has more to show).
+    const inactive = screen
+      .getByText("purr#7", { selector: ".pr-tab-ref" })
+      .closest<HTMLElement>('[role="tab"]')!;
+    act(() => {
+      fireEvent.mouseEnter(inactive);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 450));
+    });
+
+    const prScoped = requests.filter((line) => line.includes("/api/pr/octo/purr/7/"));
+    expect(prScoped).toEqual([]);
+    // …while the ACTIVE tab's own session is fetched exactly as before.
+    expect(requests.filter((line) => line === "GET /api/pr/octo/widgets/3/session")).toHaveLength(
+      1,
+    );
+    // One identity call for the whole strip, not one per tab.
+    expect(requests.filter((line) => line.includes("/api/prs/identity"))).toHaveLength(1);
+  });
+
+  it("offline: the labels still read from the snapshots, the card says `as of …`, and nothing toasts", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string, options?: RequestInit) => {
+        if (options?.method === "PUT") return Promise.resolve(new Response("{}"));
+        if (path.startsWith("/api/prs/identity")) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ identities: {}, remote: { status: "offline" } })),
+          );
+        }
+        return Promise.resolve(offlineResponse());
+      }),
+    );
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60_000).toISOString();
+    resetUi({
+      pr: otherRef,
+      tabs: [fixtureRef, otherRef],
+      booted: false,
+      identities: {
+        "octo/purr#7": { ...identityFor("Add widgets to the settings modal"), asOf: twoHoursAgo },
+        "octo/widgets#3": { ...identityFor("Rework the gadget rail"), asOf: twoHoursAgo },
+      },
+    });
+    renderAppColdCache();
+    await waitFor(() => expect(screen.getByRole("alert")).toBeDefined());
+
+    // The strip survived, and it still says what these tabs ARE.
+    expect(useUi.getState().tabs).toEqual([fixtureRef, otherRef]);
+    expect(screen.getByText("Add widgets to the settings modal")).toBeDefined();
+
+    const inactive = screen
+      .getByText("purr#7", { selector: ".pr-tab-ref" })
+      .closest<HTMLElement>('[role="tab"]')!;
+    act(() => {
+      fireEvent.mouseEnter(inactive);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 450));
+    });
+    const card = screen.getByRole("tooltip").textContent ?? "";
+    expect(card).toContain("Add widgets to the settings modal");
+    // ONE footer string for every tier now — not the tooltip layer's
+    // "details as of … · open to refresh" (the card is non-interactive, and
+    // clicking the tab IS the refresh).
+    expect(card).toContain("as of 2h ago");
+    expect(card).not.toContain("details as of");
+    expect(card).not.toContain("open to refresh");
+    // The offline indicator already says the one true thing; identity never toasts.
+    expect(screen.queryByText(/identity/i)).toBeNull();
+  });
+
+  it("an OLD ui-state file (no snapshots): the identity call fills the labels, and one PUT stores them", async () => {
+    restoreUiStateTransport();
+    const patches: Record<string, unknown>[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string, options?: RequestInit) => {
+        if (options?.method === "PUT") {
+          if (typeof options.body === "string") patches.push(asPatch(options.body));
+          return Promise.resolve(new Response("{}"));
+        }
+        if (path.startsWith("/api/prs/identity")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                identities: {
+                  "octo/purr#7": identityFor("Add widgets to the settings modal"),
+                  "octo/widgets#3": identityFor("Rework the gadget rail"),
+                },
+                remote: { status: "ok" },
+              }),
+            ),
+          );
+        }
+        if (path.startsWith("/api/connectivity")) {
+          return Promise.resolve(new Response(JSON.stringify(onlineConnectivity)));
+        }
+        return Promise.resolve(new Response(JSON.stringify(makeSession({ repo: "octo/widgets" }))));
+      }),
+    );
+    try {
+      // No `identities` at all — a strip restored from a pre-upgrade file.
+      resetUi({ pr: otherRef, tabs: [fixtureRef, otherRef] });
+      renderAppNoSessions();
+
+      // Nothing to paint at first — this file has no snapshots…
+      expect(screen.queryByText("Add widgets to the settings modal")).toBeNull();
+      // …and the batched call is what fills the INACTIVE tab's label in.
+      expect(await screen.findByText("Add widgets to the settings modal")).toBeDefined();
+      // The ACTIVE tab's own session lands too, and (being newer) is what its
+      // label ends up reading — either way, every tab is named.
+      await waitFor(() =>
+        expect(screen.getByRole("tab", { name: /octo\/widgets#3 — / }).textContent).toContain(
+          "widgets#3",
+        ),
+      );
+
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+      });
+      const withIdentities = patches.filter((patch) => "tabIdentities" in patch);
+      expect(withIdentities).toHaveLength(1);
+      expect(Object.keys(withIdentities[0]?.tabIdentities ?? {}).toSorted()).toEqual([
+        "octo/purr#7",
+        "octo/widgets#3",
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

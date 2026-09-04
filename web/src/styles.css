@@ -4590,8 +4590,31 @@ tr.label-flash td {
   color: var(--text);
 }
 
+/* Two spans (PrTabs.tsx): the mono `repo#N` — the part whose width never
+   changes, and what a multi-repo strip needs — then the PR's title, so a
+   restored tab is worth looking at without hovering it (tab-identity design
+   §6). The title is CSS-truncated rather than measured: the full text is one
+   hover away on the card, and in the tab's own `aria-label`. */
 .pr-tab-label {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.pr-tab-ref {
   font-family: var(--mono);
+  flex: none;
+}
+.pr-tab-title {
+  display: inline-block;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+  /* No color of its own: it inherits the tab's (`--text-muted`, or `--text`
+     when active), both of which are already contrast-pinned against
+     `--bg-sunken`/`--bg` for every theme family (styles.test.ts). */
 }
 
 .pr-tab-close {

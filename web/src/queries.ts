@@ -19,6 +19,7 @@ import type {
   MergeBoxPayload,
   PrActivityPayload,
   PrChecksPayload,
+  PrIdentitiesPayload,
   PrInvolvement,
   PrRefPayload,
   PrStatusPayload,
@@ -31,15 +32,16 @@ import type {
   UserProfilePayload,
 } from "@purr/api-types";
 
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "./api.ts";
 import { deriveCourt, type CourtVerdict } from "./lib/court.ts";
 import { buildParticipantKinds, resolveMentionUrl } from "./lib/mentionLinks.ts";
-import { prRefKey } from "./lib/prRef.ts";
+import { parsePrRefKey, prRefKey } from "./lib/prRef.ts";
+import { identityFromSession } from "./lib/tabIdentity.ts";
 import type { BlobRef, LineMapLookup } from "./lib/threadPlacement.ts";
 import { queryClient } from "./queryClient.ts";
-import { effectiveContext, useUi } from "./store.ts";
+import { effectiveContext, upsertTabIdentity, useUi } from "./store.ts";
 
 /** The path prefix every PR-scoped API route lives under. */
 export const prPath = ({ owner, repo, number }: PrRefPayload): string =>
@@ -221,6 +223,171 @@ export const useActivity = (
   });
 };
 
+/* ------------------------------------------------------------ tab identity */
+
+/**
+ * Which tabs have already had an identity call made FOR them this page session
+ * — a module-level latch, like the finder's own, because it is a fact about the
+ * page's history rather than any component's state (`PrTabs` remounts on every
+ * route change and must not re-ask). Cleared by `resetTabIdentityAttempts`.
+ */
+const attemptedIdentities = new Set<string>();
+
+/** Test-only: forget which tabs have been asked about, so each test starts from
+ * a real first boot (called by `resetUi` in test/fixtures.tsx). */
+export const resetTabIdentityAttempts = (): void => attemptedIdentities.clear();
+
+/** Keyed by the `?prs=` string the request would carry — sorted, so the key is
+ * stable regardless of strip order. Exported so a test can seed or inspect the
+ * exact cache entry the hook reads. */
+export const identityQueryKey = (requested: string) => ["pr-identity", requested] as const;
+
+/** The `?prs=` value for a set of tab keys: sorted and comma-joined. */
+export const identityRequestParam = (keys: readonly string[]): string => keys.toSorted().join(",");
+
+/** A never-fetching sentinel for the cache-only connectivity read below. */
+const neverFetch = (): Promise<never> =>
+  Promise.reject(new Error("never fetched — cache read only"));
+
+/**
+ * The tab strip's boot batch (design §5): ONE `GET /api/prs/identity` for every
+ * open tab that has not been asked about yet this page session, at most once per
+ * tab — plus exactly one more attempt for the tabs still without an identity
+ * when GitHub comes back.
+ *
+ * Why every restored tab is "wanted" at the first render even when it HAS a
+ * snapshot: that snapshot is from the last launch, hours old, and one call
+ * refreshes all of them. That is the whole reason the call is batched.
+ *
+ * What deliberately never happens here: a periodic poll (a never-activated
+ * tab's identity is confirmed once per page session, and that is the trade §11
+ * accepts), a retry storm (`retry: false`, and the shared `queryClient` never
+ * refetches on its own — `staleTime: Infinity`, no focus/reconnect refetch), a
+ * fetch on hover or focus, and any PR-SCOPED request whatsoever: this route is
+ * not PR-scoped, so it can never start a session or a clone. It is therefore
+ * also not gated on `routeSettled` — there is nothing here for `purr <pr>` to
+ * override.
+ */
+export const useTabIdentities = (tabs: readonly PrRefPayload[]): void => {
+  // Cache-only (`enabled: false`): the offline indicator's own `useConnectivity`
+  // keeps this key fresh, and this hook must not add a request of its own just
+  // to learn whether it may make one.
+  const online = useQuery<ConnectivityPayload>({
+    queryKey: connectivityKey,
+    enabled: false,
+    queryFn: neverFetch,
+  }).data?.online;
+  const [, recompute] = useState(0);
+
+  /**
+   * The key set of the request currently in flight, if any. It PINS the query
+   * key for as long as that request lasts, which is what makes a tab opened
+   * mid-flight wait for the answer instead of widening the query key —
+   * abandoning the in-flight query (whose result would then land under a key
+   * nothing reads) and re-asking for the tabs already being asked about.
+   */
+  const inFlight = useRef<string | null>(null);
+  const wantedKeys = tabs.map(prKey).filter((key) => !attemptedIdentities.has(key));
+  const requested = inFlight.current ?? identityRequestParam(wantedKeys);
+  const query = useQuery({
+    queryKey: identityQueryKey(requested),
+    enabled: requested !== "",
+    retry: false,
+    queryFn: () =>
+      api<PrIdentitiesPayload>(`/api/prs/identity?prs=${encodeURIComponent(requested)}`),
+  });
+
+  const fetching = query.fetchStatus === "fetching";
+  useEffect(() => {
+    if (fetching) inFlight.current = requested;
+  }, [fetching, requested]);
+
+  // On SETTLE — success or failure alike — every key in the request is marked
+  // attempted, and whatever came back is merged in with the server's own `asOf`
+  // (`upsertTabIdentity` keeps a fresher session's fields; §2.1).
+  const settled = query.isSuccess || query.isError;
+  const identities = query.data?.identities;
+  useEffect(() => {
+    if (!settled) return;
+    for (const key of requested.split(",")) {
+      if (key) attemptedIdentities.add(key);
+    }
+    for (const [key, identity] of Object.entries(identities ?? {})) {
+      const ref = parsePrRefKey(key);
+      if (ref) upsertTabIdentity(ref, identity);
+    }
+    if (inFlight.current === null) return;
+    inFlight.current = null;
+    // Neither latch is React state, so this is what lets the render after a
+    // settle notice both of them (a newcomer tab's own follow-up call).
+    recompute((count) => count + 1);
+  }, [settled, requested, identities]);
+
+  // GitHub coming back is the ONE second chance: the tabs whose only attempt
+  // failed are wanted again, and only those — a tab that has an identity by now
+  // (a snapshot, or a session that landed meanwhile) is not re-asked.
+  const wasOnline = useRef<boolean | undefined>(undefined);
+  useEffect(() => {
+    const before = wasOnline.current;
+    wasOnline.current = online;
+    if (before !== false || online !== true) return;
+    const { identities: known } = useUi.getState();
+    let forgotten = false;
+    for (const tab of tabs) {
+      const key = prKey(tab);
+      if (known[key] || !attemptedIdentities.has(key)) continue;
+      attemptedIdentities.delete(key);
+      forgotten = true;
+    }
+    // `attemptedIdentities` is module state, so nothing re-renders off it —
+    // this is what makes the newly-wanted set reach the query above.
+    if (forgotten) recompute((count) => count + 1);
+  }, [online, tabs]);
+};
+
+/** A stable-ARITY signature of a `useQueries` result array's `data`, safe to
+ * drop into a `useMemo`/`useEffect` dependency array in place of a
+ * variable-length spread (`...results.map(...)`) — spreading changes the
+ * dependency ARRAY's own length whenever the underlying list's length changes
+ * (a tab opened or closed), which is exactly the "The final argument passed to
+ * useMemo changed size between renders" React dev-mode error
+ * `useStripViewerLogin` and `useOpenTabCourtVerdicts` were both tripping on
+ * every open/close. Joining each entry's `dataUpdatedAt` (react-query bumps it
+ * on every `data` change, including a direct `setQueryData`) into ONE string is
+ * always exactly one dependency-array slot, however many entries there are. */
+const dataSignature = (results: readonly { dataUpdatedAt: number }[]): string =>
+  results.map((result) => result.dataUpdatedAt).join(",");
+
+/**
+ * Every open tab whose session is ALREADY in the cache writes its own identity
+ * snapshot (design §5's "a session lands or refreshes" row) — the richest
+ * source purr has, and free: `enabled: false` throughout, so this never fetches
+ * anything, it only reads what `useSession` already put there while that tab
+ * was active. The merge is newest-wins and no-ops by reference, so a tab whose
+ * snapshot already says the same thing costs nothing.
+ */
+export const useSessionIdentities = (tabs: readonly PrRefPayload[]): void => {
+  const results = useQueries({
+    queries: tabs.map((ref) => ({
+      queryKey: sessionKey(ref),
+      enabled: false,
+      queryFn: (): Promise<SessionPayload> => neverFetch(),
+    })),
+  });
+  const signature = dataSignature(results);
+  useEffect(() => {
+    tabs.forEach((ref, index) => {
+      const result = results[index];
+      if (!result?.data || result.dataUpdatedAt <= 0) return;
+      upsertTabIdentity(ref, identityFromSession(result.data, result.dataUpdatedAt));
+    });
+    // `results` is a fresh array every render; its own data is what matters —
+    // `signature` (every entry's `dataUpdatedAt`, joined) is that, in one
+    // stable dependency slot. Same convention as `useStripViewerLogin` below.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabs, signature]);
+};
+
 /**
  * The tab strip's shared `viewerLogin` (tab-tooltip-card layer): the
  * active tab's own session if it has one, else the first cached session
@@ -233,19 +400,6 @@ export const useActivity = (
  * (the pre-card code's own choice) is why an inactive tab's dot ignored
  * `review-requested` before this layer.
  */
-/** A stable-ARITY signature of a `useQueries` result array's `data`, safe to
- * drop into a `useMemo` dependency array in place of a variable-length
- * spread (`...results.map(...)`) — spreading changes the dependency ARRAY's
- * own length whenever the underlying list's length changes (a tab opened
- * or closed), which is exactly the "The final argument passed to useMemo
- * changed size between renders" React dev-mode error `useStripViewerLogin`
- * and `useOpenTabCourtVerdicts` were both tripping on every open/close.
- * Joining each entry's `dataUpdatedAt` (react-query bumps it on every
- * `data` change, including a direct `setQueryData`) into ONE string is
- * always exactly one dependency-array slot, however many entries there are. */
-const dataSignature = (results: readonly { dataUpdatedAt: number }[]): string =>
-  results.map((result) => result.dataUpdatedAt).join(",");
-
 export const useStripViewerLogin = (
   tabs: readonly PrRefPayload[],
   activeKey: string | null,

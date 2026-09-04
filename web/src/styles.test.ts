@@ -534,6 +534,31 @@ describe("tab-tooltip-card layout", () => {
   });
 });
 
+// The tab strip's own two-span label (tab-identity design §6): a mono ref that
+// never changes width, plus a CSS-truncated title.
+describe("tab label: ref + title", () => {
+  it("truncates the title with an ellipsis on one line, under a fixed cap", () => {
+    const title = ruleBody(".pr-tab-title");
+    expect(title).toMatch(/max-width:\s*200px/);
+    expect(title).toMatch(/overflow:\s*hidden/);
+    expect(title).toMatch(/text-overflow:\s*ellipsis/);
+    expect(title).toMatch(/white-space:\s*nowrap/);
+  });
+
+  it("keeps the ref in the mono face, and never lets it shrink", () => {
+    const refRule = ruleBody(".pr-tab-ref");
+    expect(refRule).toMatch(/font-family:\s*var\(--mono\)/);
+    expect(refRule).toMatch(/flex:\s*none/);
+  });
+
+  it("gives the title NO color of its own, so it inherits the tab's pinned pair", () => {
+    // Both `.pr-tab`'s colors (`--text-muted`, `--text` when active) are already
+    // contrast-checked against `--bg-sunken`/`--bg` for every family ×
+    // color-vision pair below. A color here would be a new, unpinned pixel.
+    expect(ruleBody(".pr-tab-title")).not.toMatch(/(^|[^-])color:/);
+  });
+});
+
 describe("WCAG AA/AA-large contrast — every family x color-vision pair", () => {
   // github-dark's --accent-fg/--green-fg are the two shipped-default pixels
   // this PR must NOT recolor (see the block comment in styles.css next to

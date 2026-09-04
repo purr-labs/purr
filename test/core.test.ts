@@ -28,6 +28,7 @@ import {
   save,
   load,
   listSessions,
+  savedIdentity,
   ABSENT_BLOB,
 } from "../src/state.ts";
 import type { ReviewState } from "../src/state.ts";
@@ -198,6 +199,40 @@ void test("listSessions omits title honestly when the state file predates record
 
   const [summary] = listSessions();
   assert.equal(summary?.title, undefined);
+});
+
+/**
+ * The offline (and first-boot-after-upgrade) floor under
+ * `GET /api/prs/identity`: a restored tab was once open, so its state file
+ * already knows its title — dated by the file's own mtime, an honest UPPER
+ * bound on when that title was true (design §3.4/§11).
+ */
+void test("savedIdentity reports a state file's title, dated by its mtime", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "purr-state-"));
+  withEnv(t, { PURR_STATE_DIR: dir });
+  save("owner/repo", 42, { approved: {}, collapsed: [], labels: [], title: "Fix the thing" });
+  // A distinctly old mtime, so "the file's own time" is distinguishable from "now".
+  const mtime = new Date("2026-08-30T12:00:00Z");
+  utimesSync(join(dir, "owner__repo__42.json"), mtime, mtime);
+
+  assert.deepEqual(savedIdentity("owner/repo", 42), {
+    title: "Fix the thing",
+    asOf: mtime.toISOString(),
+  });
+  // Case-insensitive like every other state-file read.
+  assert.equal(savedIdentity("Owner/Repo", 42)?.title, "Fix the thing");
+});
+
+void test("savedIdentity is null for no file, no title, and unreadable JSON", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "purr-state-"));
+  withEnv(t, { PURR_STATE_DIR: dir });
+  assert.equal(savedIdentity("owner/repo", 1), null, "no state file at all");
+  save("owner/repo", 2, { approved: {}, collapsed: [], labels: [] });
+  assert.equal(savedIdentity("owner/repo", 2), null, "a file written before titles were recorded");
+  save("owner/repo", 3, { approved: {}, collapsed: [], labels: [], title: "" });
+  assert.equal(savedIdentity("owner/repo", 3), null, "an empty title is not a title");
+  writeFileSync(join(dir, "owner__repo__4.json"), "{ not json");
+  assert.equal(savedIdentity("owner/repo", 4), null, "a torn file degrades, never throws");
 });
 
 void test("case-variant repo names map to one state file", (t) => {

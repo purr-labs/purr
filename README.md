@@ -235,15 +235,25 @@ with the merge box at the foot of it (`m` goes straight there).
   it on. The composer does the reverse: from a commit scope it translates the
   clicked row to its head line before posting, and refuses when the line no
   longer survives.
+- Every PR tab is labelled `repo#N  its title`, restored tabs included: each
+  tab's title, author, state and branches are snapshotted into the durable UI
+  state, so relaunching paints the whole strip's titles on the first frame,
+  offline as well as on. What that snapshot cannot cover — a first launch after
+  upgrading, a tab opened in another window — is filled by ONE batched GitHub
+  call at boot (`GET /api/prs/identity`, an alias per tab in a single GraphQL
+  query, one point for a whole strip, measured), never a per-tab request and
+  never a session build. A tracked tab's title also follows a rename, merge or
+  close within one poll interval, off the poll purr already makes.
 - PR tabs grow a dot when something happened on that PR since you last looked
   at it — new commits, a review, a review request, checks flipping, a merge —
   colored by the most important unseen event. Looking at the tab clears it.
-  Hovering or focusing any tab pops an at-a-glance card instead of a bare
-  title: state chip, author, branches, churn/files/reviewed progress, the
-  review verdict and whose court it's in, checks and unresolved-thread
-  counts, and last activity, plus the unseen-event lines above as its tail —
-  built entirely from what's already cached client-side, so it costs no
-  request even for a tab you've never opened.
+  Hovering or focusing any tab pops an at-a-glance card: title, state chip,
+  author, branches, churn/files/reviewed progress, the review verdict and whose
+  court it's in, checks and unresolved-thread counts, and last activity, plus
+  the unseen-event lines above as its tail — and, when the newest thing it drew
+  on is over five minutes old, an `as of 2h ago` footer. Built entirely from
+  what the client already holds, so it costs no request on hover, ever; a tab
+  purr knows little about shows less rather than asking for more.
 - The PR finder (`⌘K`, the tab strip's `+`, or the landing page's search
   button) opens as the same dialog everywhere and searches under a scope chip,
   like GitHub's command palette: it starts at the current repo; Backspace on
@@ -405,7 +415,9 @@ restart", which is exactly what review progress is — so `state`, not `data`.
 ### Durable UI state
 
 The browser UI's own view state lives in `ui/ui-state.json` under that same
-directory: the open PR tabs and which was active, and per PR the scope, the file,
+directory: the open PR tabs, which was active, and each one's identity snapshot
+(title, author, state, branches — what makes a restored tab readable before
+anything is fetched), and per PR the scope, the file,
 the folder view, and the split layout — plus the app-wide display prefs (theme,
 colour-vision palette, unified/split, wrap, whitespace, tree/flat, file sort,
 sidebar and rail sizes, search mode and context). Close purr, reopen it, and you
@@ -415,11 +427,18 @@ gets reverse-parsed into a phantom PR by the recents list.)
 
 The three buckets are scoped differently, on purpose:
 
-| Bucket    | Scope                         | Holds                                  |
-| --------- | ----------------------------- | -------------------------------------- |
-| `global`  | shared by every instance      | display prefs — last writer wins       |
-| `session` | one per purr instance (`cwd`) | the open-tab strip and the active tab  |
-| `prs`     | one per PR                    | scope, file, folder view, split layout |
+| Bucket    | Scope                         | Holds                                                            |
+| --------- | ----------------------------- | ---------------------------------------------------------------- |
+| `global`  | shared by every instance      | display prefs — last writer wins                                 |
+| `session` | one per purr instance (`cwd`) | the open-tab strip, the active tab, each tab's identity snapshot |
+| `prs`     | one per PR                    | scope, file, folder view, split layout                           |
+
+The identity snapshots (`tabIdentities`) sit beside `tabs` in the session bucket
+rather than in each PR's own bucket for one reason: a snapshot is re-confirmed
+every time purr learns anything about that PR, and a per-PR home would mean N
+read-modify-write requests on every launch of an N-tab strip. Here they coalesce
+into the one PUT the tab list already makes, and they are pruned to the open tabs
+on every write, so the map cannot outgrow the strip.
 
 Running several instances at once is what the random-port design is for (one per
 repo or worktree), so the tab strip must not be shared — each would otherwise
@@ -566,6 +585,7 @@ disables the at-start deferred sweep (the on-demand paths still work).
 | `src/checks.ts`                          | CI-checks rollup for the header and the commit rail                                                   |
 | `src/reviewState.ts`                     | derived review state (who approved / requested changes / is awaited), lifecycle                       |
 | `src/search.ts`, `src/browse.ts`         | the PR finder's scope-aware searcher and the dashboard's data source (one GraphQL call each)          |
+| `src/prIdentity.ts`                      | the tab strip's boot batch behind `GET /api/prs/identity` — one budgeted call for every open tab      |
 | `src/ghBudget.ts`                        | the shared rate-budget meter both of those spend against                                              |
 | `src/attachments.ts`                     | comment image uploads (decoded-size cap, name sanitizing)                                             |
 | `src/mentions.ts`                        | @-mention candidate merge/cache behind `GET .../mentionable`                                          |
@@ -578,6 +598,7 @@ disables the at-start deferred sweep (the on-demand paths still work).
 | `web/src/lib/mergeBox.ts`                | the merge box's client view-model (states no opinion the server's own gate hasn't already stated)     |
 | `web/src/lib/mergeCopy.ts`               | GitHub's merge-box strings, transcribed, as pure functions of the server's copy keys                  |
 | `web/src/lib/tabCard.ts`                 | the tab-hover card's pure model, cache-only — no fetch on hover                                       |
+| `web/src/lib/tabIdentity.ts`             | a tab's identity snapshot: the adapters per source, and the newest-wins field merge                   |
 | `web/src/lib/threadPlacement.ts`         | thread-to-row placement by content, and the context-expansion splice                                  |
 | `web/src/components/MergeBox.tsx`        | the Conversation pane's sticky merge-box footer                                                       |
 | `web/src/components/TabCard.tsx`         | the PR tab's at-a-glance hover card                                                                   |

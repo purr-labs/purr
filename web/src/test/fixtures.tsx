@@ -40,6 +40,7 @@ import {
   labelsKey,
   mentionableKey,
   mergeBoxKey,
+  resetTabIdentityAttempts,
   reviewKey,
   sessionKey,
   statusKey,
@@ -481,6 +482,10 @@ const initialUi = (): Partial<UiState> => ({
   loadedLargeDiffs: new Set(),
   editingPaths: new Map(),
   lastSeen: {},
+  // Tier 0 for every tab by default: a test that is about the strip's titles
+  // (or the card's T1/T2/T3 tiers) seeds `identities` explicitly, exactly like
+  // it seeds a session.
+  identities: {},
 });
 
 export const resetUi = (overrides: Partial<UiState> = {}): void => {
@@ -491,6 +496,10 @@ export const resetUi = (overrides: Partial<UiState> = {}): void => {
   // stale-viewed toast epochs) leak exactly the same way, so they reset here too.
   resetInflight();
   resetActionLatches();
+  // The identity hook's own page-session latch (`queries.ts`) is module state
+  // of exactly the same kind: without this, the FIRST test to render `PrTabs`
+  // marks the fixture refs "already asked about" for every test after it.
+  resetTabIdentityAttempts();
   const state = { ...initialUi(), ...overrides };
   // A test that overrides `fileSort` without also overriding `fileSortDirection` gets
   // that mode's own default direction, so it behaves like a real mode switch rather than

@@ -18,7 +18,9 @@ import type {
   MergeStateStatus,
   PendingReviewPayload,
   PrGithubState,
+  PrIdentity,
   PrInvolvement,
+  PrRefPayload,
   ReactionContent,
   ReactionGroup,
   ReviewCommentPayload,
@@ -150,6 +152,16 @@ export interface PullRequestStatus {
    * merge/close that happens while the PR is open in a tab. */
   state: PrGithubState;
   isDraft: boolean;
+  /**
+   * The PR's title, riding the same poll — what lets a RENAME reach an open
+   * tab's label and card within one poll interval (`PrActivityPayload.title`,
+   * the tab-identity layer). One more `--json` field on a call the poller
+   * already makes; never a call of its own. Optional for the same reason
+   * every other nullable status field is: a `gh` (or a test fixture) that
+   * doesn't answer it omits the key entirely, and an absent title must stay
+   * absent rather than become an empty one.
+   */
+  title?: string;
   /** Rides the same poll so an add/remove-assignee mutation's refetch (via
    * `acknowledgeOwnUpdate`) refreshes the assignees pill immediately too. */
   assignees: GhUser[];
@@ -349,11 +361,13 @@ const PR_FIELDS = [
  *
  * `mergeStateStatus`/`mergeable` ride along for the merge box (both are in
  * `gh pr view --json`'s own field list): the box's split button stays honest
- * between its own `GET .../merge` reads without a second poll loop. Exported
- * so a test can assert the poll actually asks for them — the guard this repo
- * prefers over grepping source text. */
+ * between its own `GET .../merge` reads without a second poll loop. `title`
+ * rides along for the tab strip (`PrActivityPayload.title`), so a rename
+ * reaches every open tab's label within one poll interval. Exported so a test
+ * can assert the poll actually asks for them — the guard this repo prefers
+ * over grepping source text. */
 export const PR_STATUS_FIELDS =
-  "headRefOid,updatedAt,statusCheckRollup,reviewRequests,latestReviews,state,isDraft,assignees,reviewDecision,baseRefName,mergedAt,mergedBy,mergeCommit,closedAt,mergeStateStatus,mergeable";
+  "headRefOid,updatedAt,statusCheckRollup,reviewRequests,latestReviews,state,isDraft,title,assignees,reviewDecision,baseRefName,mergedAt,mergedBy,mergeCommit,closedAt,mergeStateStatus,mergeable";
 
 /**
  * Every array-shaped field a `gh pr view` JSON blob is expected to carry —
@@ -1266,6 +1280,205 @@ const actorBotFields = (
     ...(actorIsBot !== undefined ? { actorIsBot } : {}),
     ...(actorUrl !== undefined ? { actorUrl } : {}),
   };
+};
+
+/* ------------------------------------------------------- PR identities
+ *
+ * ONE `gh api graphql` call answers the WHOLE restored tab strip: an alias per
+ * PR over a shared fragment, plus the usual in-band `rateLimit`. See
+ * docs/superpowers/specs/2026-09-03-tab-identity-design.md §3.2 and
+ * `src/prIdentity.ts` (the budget gate, classification and single-flight cache
+ * that wrap this).
+ *
+ * Owner, name and number are inlined as LITERALS rather than variables: 3×N
+ * variables for a 50-tab strip buys nothing, because every value has already
+ * passed `isValidRepoSegment` (`[\w.-]+` — no quote or backslash can appear)
+ * or is an integer from `parsePrRef`. There is no string a validated key can
+ * contain that escapes a GraphQL string literal.
+ */
+
+/** The one per-PR selection, shared by every alias. */
+const PR_IDENTITY_FRAGMENT =
+  "fragment PrIdentityFields on PullRequest { title isDraft state updatedAt headRefName baseRefName author{login __typename} }";
+
+/**
+ * The exact document one identity call sends. Exported so the route test can
+ * assert the literal alias form (and so a one-off read-only probe can send it
+ * to live GitHub without going through the whole provider).
+ *
+ * `rateLimit` is selected explicitly here: the document has a trailing
+ * fragment, which `withRateLimit`'s deliberately conservative appender leaves
+ * alone (it also skips any document that already `includes("rateLimit")`, so
+ * the two compose).
+ */
+export const prIdentitiesQuery = (refs: readonly PrRefPayload[]): string => {
+  const aliases = refs
+    .map(
+      (ref, index) =>
+        `  p${index}: repository(owner:"${ref.owner}",name:"${ref.repo}"){ pullRequest(number:${ref.number}){ ...PrIdentityFields } }`,
+    )
+    .join("\n");
+  return `query {\n${aliases}\n  rateLimit{cost remaining resetAt}\n}\n${PR_IDENTITY_FRAGMENT}`;
+};
+
+/**
+ * How many aliases one identity document may carry — the route's own
+ * `MAX_PR_KEYS`, so a capped request always fits in ONE call.
+ *
+ * GitHub documents no alias cap, so this was VERIFIED live (read-only, against
+ * public PRs of `faux-org/demo`) at implementation time: a 50-alias document
+ * and a 64-alias document both answered, each reporting `rateLimit.cost: 1` —
+ * the point formula counts the objects a query resolves (2N `repository` +
+ * `pullRequest` fields, divided by 100 and rounded), so any strip purr allows
+ * is one point. No chunking is needed, and this constant is the guard that
+ * makes raising the client's `MAX_RESTORED_TABS` past a MEASURED document
+ * fail loudly instead of silently.
+ */
+export const MAX_IDENTITY_ALIASES = 64;
+
+interface WireIdentityNode {
+  title?: string;
+  isDraft?: boolean;
+  state?: string;
+  updatedAt?: string;
+  headRefName?: string;
+  baseRefName?: string;
+  author?: WireActor | null;
+}
+
+interface WireIdentityAlias {
+  pullRequest?: WireIdentityNode | null;
+}
+
+interface WireIdentityResponse {
+  data?: Record<string, unknown>;
+  errors?: { message?: string; type?: string; path?: (string | number)[] }[];
+}
+
+/** A `PrIdentity` off one alias's `{ pullRequest: { … } }`, or null when the
+ * alias answered nothing usable — a null repository/pullRequest (a deleted PR,
+ * or a repo the viewer cannot see; GitHub reports those PER ALIAS, with an
+ * `errors[].path` naming it) or a node carrying no title at all. */
+const identityFromAlias = (value: unknown, asOf: string): PrIdentity | null => {
+  if (typeof value !== "object" || value === null) return null;
+  // oxlint-disable-next-line no-unsafe-type-assertion -- same trust boundary as `ghJson`: gh's own output, shaped by the fragment above
+  const node = (value as WireIdentityAlias).pullRequest;
+  if (!node || typeof node.title !== "string") return null;
+  const authorIsBot = authorIsBotOf(node.author);
+  const state = oneOf(PR_STATES, node.state);
+  return {
+    title: node.title,
+    // A present-but-null `author` is a ghost account — a CONFIRMED "nobody",
+    // distinct from a source that simply doesn't know (the key absent).
+    ...(node.author === undefined ? {} : { author: node.author?.login ?? null }),
+    ...(authorIsBot === undefined ? {} : { authorIsBot }),
+    ...(state === null ? {} : { state }),
+    ...(typeof node.isDraft === "boolean" ? { isDraft: node.isDraft } : {}),
+    ...(typeof node.updatedAt === "string" ? { updatedAt: node.updatedAt } : {}),
+    ...(typeof node.headRefName === "string" ? { headRefName: node.headRefName } : {}),
+    ...(typeof node.baseRefName === "string" ? { baseRefName: node.baseRefName } : {}),
+    asOf,
+  };
+};
+
+/** A failed child process's captured stdout, when it has one. `gh` exits
+ * NON-ZERO for any GraphQL response carrying `errors[]` — including one whose
+ * `data` is complete for every alias but the failing one (verified live, see
+ * `pullRequestIdentities`) — but it still prints that body. */
+const stdoutOf = (reason: unknown): string | null => {
+  if (typeof reason !== "object" || reason === null || !("stdout" in reason)) return null;
+  return typeof reason.stdout === "string" && reason.stdout.trim() ? reason.stdout : null;
+};
+
+const parseIdentityBody = (stdout: string): WireIdentityResponse | null => {
+  try {
+    // oxlint-disable-next-line no-unsafe-type-assertion -- same trust boundary as `ghJson`: gh's own output
+    return JSON.parse(stdout) as WireIdentityResponse;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * The identity of every ref in `refs`, from ONE `gh api graphql` call, keyed by
+ * `owner/repo#number`. A ref GitHub could not answer is simply ABSENT from the
+ * result (per-alias failure is per-alias); only a response with no `data` at
+ * all is a whole-call failure, and a rate limit throws `RateLimitedError` so
+ * the caller backs off instead of retrying (`src/prIdentity.ts`).
+ *
+ * The request is spawned HERE rather than through `ghGraphqlStdinAsync`
+ * because of what a live read-only probe of the 50-alias document actually
+ * found: GitHub answers a per-alias `NOT_FOUND` with HTTP 200, complete `data`
+ * for every other alias, AND an `errors[]` entry — and `gh` turns that into a
+ * NON-ZERO exit, printing the body on stdout and the first error message on
+ * stderr. The shared helper only reads stdout on success, so it would have
+ * discarded 49 good identities because one tab pointed at a deleted PR. The
+ * metering the helper does (`reportRateLimit`, the budget's failure
+ * classification) is applied by hand below instead.
+ *
+ * Never chunks: `refs` is capped by the route (`MAX_PR_KEYS`) and by the
+ * client's own `MAX_RESTORED_TABS`; anything past `MAX_IDENTITY_ALIASES`
+ * rejects loudly here rather than sending an unmeasured document.
+ */
+export const pullRequestIdentities = async (
+  refs: readonly PrRefPayload[],
+): Promise<Record<string, PrIdentity>> => {
+  if (refs.length === 0) return {};
+  if (refs.length > MAX_IDENTITY_ALIASES) {
+    throw new Error(
+      `too many PR identities for one call: ${refs.length} > ${MAX_IDENTITY_ALIASES}`,
+    );
+  }
+  const pending = execFileAsync("gh", ["api", "graphql", "--input", "-"], {
+    maxBuffer: MAX_BUFFER,
+  });
+  pending.child.stdin?.end(JSON.stringify({ query: prIdentitiesQuery(refs), variables: {} }));
+  let parsed: WireIdentityResponse | null;
+  try {
+    parsed = parseIdentityBody((await tracked(pending)).stdout);
+  } catch (error) {
+    const recovered = stdoutOf(error);
+    const partial = recovered === null ? null : parseIdentityBody(recovered);
+    if (partial?.data) {
+      // GitHub answered — this "failure" is one alias's own NOT_FOUND (above).
+      // `tracked` already reported it as a gh failure; correct the record, or
+      // a strip with one deleted PR in it would read as GitHub being down.
+      reportGhSuccess();
+      parsed = partial;
+    } else {
+      const message = failureMessage(error);
+      const verdict = await ghBudget.noteFailure("graphql", message);
+      if (verdict) {
+        throw new RateLimitedError(message, {
+          resetAt: ghBudget.snapshot("graphql").resetAt ?? undefined,
+          secondary: verdict.secondary,
+        });
+      }
+      throw error;
+    }
+  }
+  reportRateLimit(parsed);
+  if (!parsed?.data) {
+    // A GraphQL-level error with no `data` at all — RATE_LIMITED included,
+    // which answers HTTP 200 (so it can reach here rather than the catch).
+    const message = (parsed?.errors ?? []).map((error) => error.message ?? "").join("; ");
+    const verdict = await ghBudget.noteFailure("graphql", message);
+    if (verdict) {
+      throw new RateLimitedError(message, {
+        resetAt: ghBudget.snapshot("graphql").resetAt ?? undefined,
+        secondary: verdict.secondary,
+      });
+    }
+    throw new Error(message || "gh api graphql returned no PR identities");
+  }
+  const data = parsed.data;
+  const asOf = new Date().toISOString();
+  const identities: Record<string, PrIdentity> = {};
+  refs.forEach((ref, index) => {
+    const identity = identityFromAlias(data[`p${index}`], asOf);
+    if (identity) identities[`${ref.owner}/${ref.repo}#${ref.number}`] = identity;
+  });
+  return identities;
 };
 
 interface WireReactionGroup {

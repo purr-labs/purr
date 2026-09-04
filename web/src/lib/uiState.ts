@@ -40,7 +40,13 @@
  * per-field notes below and `store.ts`'s own header.
  */
 
-import type { PrInvolvement, PrRefPayload, SearchMode, UiStatePayload } from "@purr/api-types";
+import type {
+  PrIdentity,
+  PrInvolvement,
+  PrRefPayload,
+  SearchMode,
+  UiStatePayload,
+} from "@purr/api-types";
 
 import type { LastSeenMark } from "./activity.ts";
 import { isColorVisionPref, type ColorVisionPref } from "./colorVision.ts";
@@ -51,6 +57,7 @@ import { parseSavedLayout, type SavedLayout } from "./layoutStorage.ts";
 import { isStaleDays, REFINEMENTS, type RefinementId, type StaleDays } from "./prFilters.ts";
 import { isPrInvolvement } from "./prInvolvement.ts";
 import { parsePrRefKey, prRefKey } from "./prRef.ts";
+import { asPrIdentity } from "./tabIdentity.ts";
 import { isSortField, type SortField } from "./prSort.ts";
 import { parseLocations, type ScopeLocation } from "./scopeMemory.ts";
 import { isThemePref, type ThemePref } from "./theme.ts";
@@ -152,6 +159,25 @@ export interface SessionUiState {
    * those are preferences about how to read a list, not about which list.
    */
   finderScope: Partial<Record<"inline" | "dialog", string>>;
+  /**
+   * Every OPEN tab's identity snapshot (title, author, state, branches), keyed
+   * by `prRefKey` — what lets a restored strip paint `purr#7  Add widgets to
+   * the settings modal` on the FIRST paint, online or offline, with zero
+   * requests. Written together with `tabs` by the store's persistence
+   * subscription and pruned to `tabs` on every write, so it cannot outgrow the
+   * strip. Per instance like `tabs`: a PR open in two windows is snapshotted
+   * twice, trivially.
+   *
+   * In the SESSION bucket, beside `tabs`, and not in the per-PR bucket where
+   * `lastSeen` lives — the one thing to know before moving it. A snapshot's
+   * `asOf` bumps on every confirmation, so the batched boot answer would
+   * produce N `PUT /api/ui-state/pr/…` requests (each a read-modify-write of
+   * the whole file) on every launch of an N-tab strip; here they coalesce into
+   * the ONE session PUT the `tabs` write already makes. The per-PR bucket's
+   * only advantage — surviving a tab close, for a later reopen — is not needed:
+   * reopening a PR builds its session, which is a better source anyway.
+   */
+  tabIdentities: Readonly<Record<string, PrIdentity>>;
 }
 
 /**
@@ -269,6 +295,33 @@ const asTabs = (value: unknown): readonly PrRefPayload[] | undefined => {
 };
 
 /**
+ * The open tabs' identity snapshots, entry by entry (`asPrIdentity` does the
+ * per-field work). Two things drop an entry outright: a shape that isn't a
+ * valid `PrIdentity`, and a key that isn't one of the VALIDATED `tabs` — a
+ * hand-edited file could otherwise leave snapshots for PRs the strip doesn't
+ * hold, and the store's own prune-on-write would then have to be trusted to
+ * clean up someone else's mess.
+ *
+ * Absent (rather than `{}`) when there is nothing usable, so "an old file with
+ * no `tabIdentities` at all" stays distinguishable from "a file with an empty
+ * map" — the `set` helper below only writes keys it has.
+ */
+const asTabIdentities = (
+  value: unknown,
+  tabs: readonly PrRefPayload[] | undefined,
+): Readonly<Record<string, PrIdentity>> | undefined => {
+  if (!isRecord(value)) return undefined;
+  const open = new Set((tabs ?? []).map(prRefKey));
+  const out: Record<string, PrIdentity> = {};
+  for (const [key, raw] of Object.entries(value)) {
+    if (!open.has(key)) continue;
+    const identity = asPrIdentity(raw);
+    if (identity) out[key] = identity;
+  }
+  return out;
+};
+
+/**
  * A per-variant map of scope strings. Only the SHAPE is checked here; each
  * value's meaning is re-validated by `parseScopeParam` at the point of use.
  */
@@ -337,9 +390,13 @@ export const readGlobal = (): Partial<GlobalUiState> => {
 export const readSession = (): Partial<SessionUiState> => {
   const raw = cache.session;
   const out: Partial<SessionUiState> = {};
-  set(out, "tabs", asTabs(raw.tabs));
+  const tabs = asTabs(raw.tabs);
+  set(out, "tabs", tabs);
   set(out, "activeTab", asNullableString(raw.activeTab));
   set(out, "finderScope", asFinderScopes(raw.finderScope));
+  // Scoped to the validated `tabs`, so a snapshot can only ever exist for a tab
+  // that actually restored — see `asTabIdentities`.
+  set(out, "tabIdentities", asTabIdentities(raw.tabIdentities, tabs));
   return out;
 };
 

@@ -69,6 +69,22 @@ void test("statusBaseline reads headRefOid and updatedAt off the session's pr", 
   });
 });
 
+/**
+ * The tab strip's live title (design §3.5): a tracked PR's `activity.title`
+ * has to be right from the moment its session is built, not only after the
+ * first poll tick lands — so `statusBaseline` seeds it off the session's own
+ * `pr.title`, and omits the key entirely when there is none (a fixture, or a
+ * `gh` that didn't answer one) rather than reporting an empty title.
+ */
+void test("statusBaseline seeds the poller's title from the session, and omits it when absent", () => {
+  const session = fakeSession("abc123", "2026-01-01T00:00:00Z");
+  assert.equal("title" in statusBaseline(session), false);
+  const titled = fakeSession("abc123", "2026-01-01T00:00:00Z");
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the same `Session` test double the helper above builds
+  (titled as unknown as { pr: { title: string } }).pr.title = "Add widgets";
+  assert.equal(statusBaseline(titled).title, "Add widgets");
+});
+
 void test("GET status on a just-opened session (never polled) reports unchanged", () => {
   const poller = createPoller({ fetchStatus: async () => ({ headOid: "x", updatedAt: "x" }) });
   const session = fakeSession("abc123", "2026-01-01T00:00:00Z");

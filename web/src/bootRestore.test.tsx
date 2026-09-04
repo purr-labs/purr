@@ -66,7 +66,14 @@ const bootStore = async (served: Partial<UiStatePayload>, hash = ""): Promise<St
  */
 const bootApp = async (
   served: Partial<UiStatePayload>,
-  options: { hash?: string; initialPr?: PrRefPayload | null } = {},
+  options: {
+    hash?: string;
+    initialPr?: PrRefPayload | null;
+    /** Leave every PR's session/review UNSEEDED — for the tab-identity case,
+     * where the whole point is what the strip can paint with no session at
+     * all. */
+    seedSessions?: boolean;
+  } = {},
 ): Promise<Store> => {
   const store = await bootStore(served, options.hash);
   const { App } = await import("./App.tsx");
@@ -81,9 +88,11 @@ const bootApp = async (
     viewer: null,
   } satisfies BootPayload);
   client.setQueryData(["recent-prs"], { prs: [] });
-  for (const ref of [prA, prB, prC]) {
-    client.setQueryData(sessionKey(ref), makeSession({ repo: `${ref.owner}/${ref.repo}` }));
-    client.setQueryData(reviewKey(ref), emptyReview);
+  if (options.seedSessions !== false) {
+    for (const ref of [prA, prB, prC]) {
+      client.setQueryData(sessionKey(ref), makeSession({ repo: `${ref.owner}/${ref.repo}` }));
+      client.setQueryData(reviewKey(ref), emptyReview);
+    }
   }
   render(
     <QueryClientProvider client={client}>
@@ -202,6 +211,99 @@ describe("restoring the saved session", () => {
     expect(useUi.getState().pr).toEqual(prA);
   });
 
+  /* ------------------------------------------ tab identity (design §4.3/§5) */
+
+  it("restores every tab's identity snapshot synchronously, with no request of any kind", async () => {
+    // `bootStore`'s stubbed fetch REJECTS anything but `/api/ui-state`, so a
+    // single request here — an identity call, a session build — would throw.
+    const { useUi } = await bootStore({
+      global: {},
+      prs: {},
+      session: {
+        tabs: [prA, prB],
+        activeTab: key(prB),
+        tabIdentities: {
+          [key(prA)]: {
+            title: "Add widgets to the settings modal",
+            author: "alice",
+            state: "OPEN",
+            isDraft: false,
+            headRefName: "feat/widgets",
+            baseRefName: "main",
+            asOf: "2026-09-02T11:00:00Z",
+          },
+          [key(prB)]: { title: "Rework the gadget rail", asOf: "2026-09-02T10:00:00Z" },
+        },
+      },
+    });
+    expect(useUi.getState().identities).toEqual({
+      [key(prA)]: {
+        title: "Add widgets to the settings modal",
+        author: "alice",
+        state: "OPEN",
+        isDraft: false,
+        headRefName: "feat/widgets",
+        baseRefName: "main",
+        asOf: "2026-09-02T11:00:00Z",
+      },
+      [key(prB)]: { title: "Rework the gadget rail", asOf: "2026-09-02T10:00:00Z" },
+    });
+  });
+
+  it(
+    "paints every restored tab's title on the FIRST render, before any session query resolves",
+    async () => {
+      // `bootStore`'s stubbed fetch rejects everything but `/api/ui-state`, and
+      // no session is seeded for either tab — so a title on screen here can
+      // only have come from the restored snapshot, synchronously.
+      const { useUi } = await bootApp(
+        {
+          global: {},
+          prs: {},
+          session: {
+            tabs: [prA, prB],
+            activeTab: key(prB),
+            tabIdentities: {
+              [key(prA)]: {
+                title: "Add widgets to the settings modal",
+                asOf: "2026-09-02T11:00:00Z",
+              },
+              [key(prB)]: { title: "Rework the gadget rail", asOf: "2026-09-02T10:00:00Z" },
+            },
+          },
+        },
+        { initialPr: null, seedSessions: false },
+      );
+      // `getByText`, deliberately not `findByText`: nothing may need to resolve.
+      expect(screen.getByText("Add widgets to the settings modal")).toBeDefined();
+      expect(screen.getByText("Rework the gadget rail")).toBeDefined();
+      expect(useUi.getState().tabs).toEqual([prA, prB]);
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
+  it("an old ui-state file with no snapshots restores its tabs at tier 0, never throwing", async () => {
+    const { useUi } = await bootStore(savedTwoTabs);
+    expect(useUi.getState().tabs).toEqual([prA, prB]);
+    expect(useUi.getState().identities).toEqual({});
+  });
+
+  it("drops a snapshot for a PR that is not one of the restored tabs", async () => {
+    const { useUi } = await bootStore({
+      global: {},
+      prs: {},
+      session: {
+        tabs: [prA],
+        activeTab: key(prA),
+        tabIdentities: {
+          [key(prA)]: { title: "Add widgets", asOf: "2026-09-02T11:00:00Z" },
+          [key(prC)]: { title: "Not open here", asOf: "2026-09-02T11:00:00Z" },
+        },
+      },
+    });
+    expect(Object.keys(useUi.getState().identities)).toEqual([key(prA)]);
+  });
+
   it("restores global display prefs alongside the session", async () => {
     const { useUi } = await bootStore({
       global: { view: "split", wrap: false, treeView: true, searchCtx: 9 },
@@ -259,7 +361,11 @@ describe("what wins the active tab", () => {
     "with no `purr <pr>` argument, the restored tab stays active",
     async () => {
       const { useUi } = await bootApp(savedTwoTabs, { initialPr: null });
-      await waitFor(() => expect(screen.getByText("Add widgets")).toBeDefined());
+      // The HEADER's title — every restored tab's LABEL carries the same text
+      // now (tab-identity design §6), so text alone no longer names one node.
+      await waitFor(() =>
+        expect(screen.getByText("Add widgets", { selector: ".pr-title-text" })).toBeDefined(),
+      );
       expect(useUi.getState().pr).toEqual(prB);
       expect(useUi.getState().tabs).toEqual([prA, prB]);
     },

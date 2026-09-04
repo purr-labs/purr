@@ -43,6 +43,15 @@ export interface PrStatus {
    * the header's status chip notice a merge/close without a session refresh. */
   prState?: PrGithubState;
   isDraft?: boolean;
+  /**
+   * The PR's title, riding the same `gh` call (`PR_STATUS_FIELDS`) — what
+   * carries a RENAME to every open tab's label and card within one poll
+   * interval (`PrActivityPayload.title`). Carried for DISPLAY only:
+   * `diffStatus` deliberately does not diff it into a typed `renamed` event —
+   * a rename moves `updatedAt`, which already fires the generic `activity`
+   * event and lights the dot.
+   */
+  title?: string;
   /** Current assignees, riding the same `gh` call — see `PrChecksPayload.assignees`. */
   assignees?: AssigneePayload[];
   /**
@@ -585,6 +594,10 @@ export const createPoller = (deps: PollerDeps): Poller => {
         events: state.events,
         ...(state.latest.prState !== undefined && { prState: state.latest.prState }),
         ...(state.latest.isDraft !== undefined && { isDraft: state.latest.isDraft }),
+        // Absent (never `""`) for a ref whose observations carry no title —
+        // the client's identity merge must be able to tell "the poller has
+        // nothing to say" from "this PR has an empty title".
+        ...(state.latest.title !== undefined && { title: state.latest.title }),
       };
     },
 

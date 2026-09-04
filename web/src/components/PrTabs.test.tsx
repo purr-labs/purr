@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
-import type { PrActivityPayload, PrRefPayload } from "@purr/api-types";
+import type {
+  PrActivityPayload,
+  PrIdentitiesPayload,
+  PrIdentity,
+  PrRefPayload,
+} from "@purr/api-types";
 
 import {
   emptyReview,
@@ -12,8 +17,17 @@ import {
   makeSession,
   resetUi,
 } from "../test/fixtures.tsx";
-import { activityKey, checksKey, reviewKey, sessionKey } from "../queries.ts";
-import { markSeen, useUi } from "../store.ts";
+import {
+  activityKey,
+  checksKey,
+  connectivityKey,
+  identityQueryKey,
+  identityRequestParam,
+  reviewKey,
+  sessionKey,
+} from "../queries.ts";
+import { setUiStateTransport } from "../lib/uiState.ts";
+import { closeTab, markSeen, openTabBackground, prTabKey, useUi } from "../store.ts";
 import { PrTabs } from "./PrTabs.tsx";
 
 const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
@@ -39,11 +53,22 @@ const renderTabs = (
    * INACTIVE tab's session/review/pr-checks, the tab card's own cache-only
    * reads (`TabCard.tsx`). Called with the client before render. */
   seed?: (client: QueryClient) => void,
+  /** Leave the identity query UNSEEDED, so `useTabIdentities` really fetches —
+   * only the identity tests want that. Everything else gets a pre-settled
+   * empty answer, exactly like a strip whose boot batch has already landed:
+   * these suites are about the dot and the card, not about that one request. */
+  { seedIdentityQuery = true } = {},
 ) => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
   client.setQueryData(activityKey(tabs), activity);
+  if (seedIdentityQuery) {
+    client.setQueryData(identityQueryKey(identityRequestParam(tabs.map(prTabKey))), {
+      identities: {},
+      remote: { status: "ok" },
+    } satisfies PrIdentitiesPayload);
+  }
   const active = useUi.getState().pr;
   if (active) client.setQueryData(sessionKey(active), makeSession({ viewerLogin }));
   seed?.(client);
@@ -52,6 +77,32 @@ const renderTabs = (
   );
   return { ...render(<PrTabs />, { wrapper }), client };
 };
+
+/** A full identity snapshot for the tab-identity suites below. */
+const identity = (title: string, overrides: Partial<PrIdentity> = {}): PrIdentity => ({
+  title,
+  author: "alice",
+  state: "OPEN",
+  isDraft: false,
+  headRefName: "feat/x",
+  baseRefName: "main",
+  asOf: "2026-09-02T12:00:00Z",
+  ...overrides,
+});
+
+/** Every `/api/prs/identity` request URL a render made. */
+const identityRequests = (fetchMock: ReturnType<typeof vi.fn>): string[] =>
+  fetchMock.mock.calls
+    .map((call) => String(call[0]))
+    .filter((url) => url.startsWith("/api/prs/identity"));
+
+/** The tab element whose REF span reads `ref` — the label is two spans now, so
+ * text alone no longer names one node. */
+const tabOf = (ref: string): HTMLElement =>
+  screen.getByText(ref, { selector: ".pr-tab-ref" }).closest<HTMLElement>('[role="tab"]')!;
+
+/** The fixture session, re-titled — for the "which source won the label" cases. */
+const titled = (title: string) => makeSession({ pr: { ...makeSession().pr, title } });
 
 const dotOf = (tabLabel: string): Element | null => {
   const tab = screen.getByText(tabLabel).closest('[role="tab"]');
@@ -378,7 +429,11 @@ describe("PrTabs — tab card", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it("an unseeded tab with empty activity shows 'open to load details', never 'reviewed'", () => {
+  // Replaces the old "shows 'open to load details'" case: that string is gone
+  // from the app outright (tab-identity design §7). A tab purr knows nothing
+  // about is T0 — the ref, terse and honest, and NOT a sentence apologising
+  // for it.
+  it("a tab with no snapshot, no session and no live activity shows the ref alone", () => {
     vi.useFakeTimers();
     renderTabs([prA, prB], {
       "octo/purr#7": emptyPayload(),
@@ -392,8 +447,40 @@ describe("PrTabs — tab card", () => {
       vi.advanceTimersByTime(400);
     });
     const tooltip = screen.getByRole("tooltip");
-    expect(tooltip.textContent).toContain("open to load details");
+    expect(tooltip.textContent).toBe("octo/widgets#3");
+    expect(tooltip.textContent).not.toContain("open to load");
     expect(tooltip.textContent).not.toContain("reviewed");
+  });
+
+  it("hovering a tab with only a SNAPSHOT shows its title, author and `updated …` — never 'open to load'", () => {
+    vi.useFakeTimers();
+    resetUi({
+      pr: prA,
+      tabs: [prA, prB],
+      identities: {
+        "octo/widgets#3": identity("Rework the gadget rail", {
+          updatedAt: new Date(Date.now() - 2 * 60 * 60_000).toISOString(),
+          asOf: new Date(Date.now() - 60_000).toISOString(),
+        }),
+      },
+    });
+    renderTabs([prA, prB], {
+      "octo/purr#7": emptyPayload(),
+      "octo/widgets#3": emptyPayload({ updatedAt: "", headOid: "" }),
+    });
+    const tab = screen.getByText("widgets#3").closest<HTMLElement>('[role="tab"]')!;
+    act(() => {
+      fireEvent.mouseEnter(tab);
+    });
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    const text = screen.getByRole("tooltip").textContent ?? "";
+    expect(text).toContain("Rework the gadget rail");
+    expect(text).toContain("alice");
+    expect(text).toContain("updated 2h ago");
+    expect(text).not.toContain("open to load");
+    expect(text).not.toContain("reviewed");
   });
 
   it("viewerLogin falls back to a non-active tab's cached session when the active tab has none", () => {
@@ -703,5 +790,376 @@ describe("PrTabs — review fixes", () => {
     const hidden = tooltip.querySelector(".visually-hidden");
     expect(hidden?.textContent).toContain("feat/a-very-long-branch-name-indeed-and-then-some");
     expect(hidden?.textContent).toContain("main");
+  });
+});
+
+/* ============================================================ tab identity
+ *
+ * The strip's ONE identity spend (design §5, tests 32/33/36): a single batched
+ * `GET /api/prs/identity` per page session for the tabs nothing knows about
+ * yet, one more attempt when GitHub comes back, and never a PR-scoped request
+ * for an inactive tab.
+ */
+describe("PrTabs — the batched identity call", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetUi({ pr: prA, tabs: [prA, prB] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    setUiStateTransport(null);
+  });
+
+  it("asks ONCE for both tabs, upserts both answers, persists them in ONE patch, and never re-asks", async () => {
+    const patches: Record<string, unknown>[] = [];
+    setUiStateTransport((path, body) => {
+      // oxlint-disable-next-line no-unsafe-type-assertion -- the store's own JSON patch
+      patches.push({ path, ...(JSON.parse(body) as Record<string, unknown>) });
+      return Promise.resolve(new Response("{}"));
+    });
+    const answer: PrIdentitiesPayload = {
+      identities: {
+        // Stamped NOW, as the server stamps its own answer — the ACTIVE tab
+        // also has a cached session here, and the newest source wins.
+        "octo/purr#7": identity("Add widgets to the settings modal", {
+          asOf: new Date().toISOString(),
+        }),
+        "octo/widgets#3": identity("Rework the gadget rail", {
+          asOf: new Date().toISOString(),
+        }),
+      },
+      remote: { status: "ok" },
+    };
+    const fetchMock = vi.fn((url: string) =>
+      url.startsWith("/api/prs/identity")
+        ? Promise.resolve(new Response(JSON.stringify(answer)))
+        : Promise.reject(new Error(`unexpected fetch: ${url}`)),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { rerender } = renderTabs(
+      [prA, prB],
+      { "octo/purr#7": emptyPayload(), "octo/widgets#3": emptyPayload() },
+      null,
+      // Re-date the active tab's cached session a minute into the past, so
+      // "the batch answered AFTER this session was cached" is a fact of the
+      // fixture rather than a millisecond race between two `Date.now()`s.
+      (client) =>
+        client.setQueryData(sessionKey(prA), makeSession(), { updatedAt: Date.now() - 60_000 }),
+      { seedIdentityQuery: false },
+    );
+
+    await waitFor(() => {
+      expect(useUi.getState().identities["octo/widgets#3"]?.title).toBe("Rework the gadget rail");
+    });
+    expect(identityRequests(fetchMock)).toEqual([
+      `/api/prs/identity?prs=${encodeURIComponent("octo/purr#7,octo/widgets#3")}`,
+    ]);
+    // The batch's answer is newer than the (re-dated) cached session, so it
+    // wins for the active tab too — newest wins, per field.
+    expect(useUi.getState().identities["octo/purr#7"]?.title).toBe(
+      "Add widgets to the settings modal",
+    );
+
+    // ONE session patch carries BOTH snapshots — the whole point of keeping
+    // them in the session bucket beside `tabs`.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
+    const sessionPatches = patches.filter((patch) => patch.path === "/api/ui-state/session");
+    expect(sessionPatches).toHaveLength(1);
+    expect(sessionPatches[0]?.tabIdentities).toMatchObject({
+      "octo/purr#7": { title: "Add widgets to the settings modal" },
+      "octo/widgets#3": { title: "Rework the gadget rail" },
+    });
+
+    // A rerender must not re-ask: `attempted` is a page-session fact.
+    rerender(<PrTabs />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(identityRequests(fetchMock)).toHaveLength(1);
+  });
+
+  it("a tab that joins later is asked for ON ITS OWN, never the whole strip again", async () => {
+    const fetchMock = vi.fn((url: string) =>
+      url.startsWith("/api/prs/identity")
+        ? Promise.resolve(
+            new Response(JSON.stringify({ identities: {}, remote: { status: "ok" } })),
+          )
+        : Promise.reject(new Error(`unexpected fetch: ${url}`)),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    renderTabs([prA, prB], { "octo/purr#7": emptyPayload() }, null, undefined, {
+      seedIdentityQuery: false,
+    });
+    await waitFor(() => expect(identityRequests(fetchMock)).toHaveLength(1));
+
+    const prC: PrRefPayload = { owner: "octo", repo: "gadgets", number: 9 };
+    await act(async () => {
+      openTabBackground(prC);
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(identityRequests(fetchMock)).toHaveLength(2));
+    expect(identityRequests(fetchMock)[1]).toBe(
+      `/api/prs/identity?prs=${encodeURIComponent("octo/gadgets#9")}`,
+    );
+  });
+
+  it("a failed call is not retried on rerender, and reconnecting re-asks only the tabs still without an identity", async () => {
+    const fetchMock = vi.fn((url: string) =>
+      url.startsWith("/api/prs/identity")
+        ? Promise.reject(new Error("offline"))
+        : Promise.reject(new Error(`unexpected fetch: ${url}`)),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const { client, rerender } = renderTabs(
+      [prA, prB],
+      { "octo/purr#7": emptyPayload() },
+      null,
+      undefined,
+      { seedIdentityQuery: false },
+    );
+    // Let the rejection actually SETTLE, not just leave: the reconnect rule
+    // re-arms the tabs whose attempt has failed, and an attempt still in flight
+    // has not failed yet.
+    await waitFor(() =>
+      expect(
+        client.getQueryState(identityQueryKey(identityRequestParam([prA, prB].map(prTabKey))))
+          ?.status,
+      ).toBe("error"),
+    );
+    expect(identityRequests(fetchMock)).toHaveLength(1);
+
+    rerender(<PrTabs />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(identityRequests(fetchMock)).toHaveLength(1);
+
+    // One tab got an identity in the meantime (a session landed, say) — it must
+    // NOT be re-asked; the other must.
+    await act(async () => {
+      useUi.setState((state) => ({
+        identities: { ...state.identities, "octo/purr#7": identity("From a session") },
+      }));
+      await Promise.resolve();
+    });
+
+    // GitHub comes back: the offline→online EDGE is what re-arms the attempt,
+    // so the offline render has to COMMIT (its effect is what records "we were
+    // offline") before the online one — hence a real macrotask between them,
+    // not a microtask that React can batch away.
+    await act(async () => {
+      client.setQueryData(connectivityKey, {
+        online: false,
+        since: "2026-09-02T11:00:00Z",
+        outboxCount: 0,
+        lastSync: null,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await act(async () => {
+      client.setQueryData(connectivityKey, {
+        online: true,
+        since: "2026-09-02T11:05:00Z",
+        outboxCount: 0,
+        lastSync: null,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    await waitFor(() => expect(identityRequests(fetchMock)).toHaveLength(2));
+    expect(identityRequests(fetchMock)[1]).toBe(
+      `/api/prs/identity?prs=${encodeURIComponent("octo/widgets#3")}`,
+    );
+  });
+
+  it("closeTab drops the snapshot, and the next persisted patch no longer carries it", async () => {
+    const patches: Record<string, unknown>[] = [];
+    setUiStateTransport((path, body) => {
+      // oxlint-disable-next-line no-unsafe-type-assertion -- the store's own JSON patch
+      patches.push({ path, ...(JSON.parse(body) as Record<string, unknown>) });
+      return Promise.resolve(new Response("{}"));
+    });
+    resetUi({
+      pr: prA,
+      tabs: [prA, prB],
+      identities: {
+        "octo/purr#7": identity("Add widgets"),
+        "octo/widgets#3": identity("Rework the gadget rail"),
+      },
+    });
+    renderTabs([prA, prB], { "octo/purr#7": emptyPayload() });
+
+    await act(async () => {
+      closeTab(prB);
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
+    // The closed tab's snapshot is gone from the store and from the patch. The
+    // SURVIVING tab's is whatever the newest source says (its cached session
+    // wrote its own snapshot on mount) — the key's presence is the point here,
+    // not which source last confirmed it.
+    expect(Object.keys(useUi.getState().identities)).toEqual(["octo/purr#7"]);
+    const last = patches.filter((patch) => patch.path === "/api/ui-state/session").at(-1);
+    expect(Object.keys(last?.tabIdentities ?? {})).toEqual(["octo/purr#7"]);
+    expect(last?.tabs).toEqual([prA]);
+  });
+});
+
+/* ================================================== the label and its sources
+ *
+ * Design §6: two spans — the mono `repo#N` that never changes width, then the
+ * title — and an `aria-label` that names the ref FIRST so the announced name is
+ * stable across the title arriving.
+ */
+describe("PrTabs — the tab label", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetUi({ pr: prA, tabs: [prA, prB] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    setUiStateTransport(null);
+  });
+
+  it("renders the ref and the title as their own spans, and names both in the aria-label", () => {
+    resetUi({
+      pr: prA,
+      tabs: [prA, prB],
+      identities: { "octo/widgets#3": identity("Rework the gadget rail") },
+    });
+    renderTabs([prA, prB], { "octo/purr#7": emptyPayload(), "octo/widgets#3": emptyPayload() });
+
+    const tab = tabOf("widgets#3");
+    expect(tab.querySelector(".pr-tab-ref")?.textContent).toBe("widgets#3");
+    expect(tab.querySelector(".pr-tab-title")?.textContent).toBe("Rework the gadget rail");
+    expect(tab.getAttribute("aria-label")).toBe("octo/widgets#3 — Rework the gadget rail");
+  });
+
+  it("falls back to the ref alone — no empty title span — for a tab with no identity", () => {
+    renderTabs([prA, prB], {
+      "octo/purr#7": emptyPayload(),
+      "octo/widgets#3": emptyPayload({ updatedAt: "", headOid: "" }),
+    });
+    const tab = tabOf("widgets#3");
+    expect(tab.querySelector(".pr-tab-title")).toBeNull();
+    expect(tab.querySelector(".pr-tab-label")?.textContent).toBe("widgets#3");
+    expect(tab.getAttribute("aria-label")).toBe("octo/widgets#3");
+  });
+
+  it("keeps the unseen-activity suffix after the title", () => {
+    markSeen("octo/widgets#3", {
+      seenAt: new Date().toISOString(),
+      updatedAt: "2026-09-01T00:00:00Z",
+      headOid: "aaa",
+    });
+    const future = new Date(Date.now() + 60_000).toISOString();
+    resetUi({
+      pr: prA,
+      tabs: [prA, prB],
+      identities: { "octo/widgets#3": identity("Rework the gadget rail") },
+    });
+    markSeen("octo/widgets#3", {
+      seenAt: new Date().toISOString(),
+      updatedAt: "2026-09-01T00:00:00Z",
+      headOid: "aaa",
+    });
+    renderTabs([prA, prB], {
+      "octo/purr#7": emptyPayload(),
+      "octo/widgets#3": emptyPayload({
+        events: [{ type: "commits", at: future, from: "aaa", to: "bbb" }],
+        headOid: "bbb",
+      }),
+    });
+    expect(tabOf("widgets#3").getAttribute("aria-label")).toBe(
+      "octo/widgets#3 — Rework the gadget rail · 1 new",
+    );
+  });
+
+  it("a cached session writes the snapshot, and a refreshed one with a new title moves the label", async () => {
+    const patches: Record<string, unknown>[] = [];
+    setUiStateTransport((path, body) => {
+      // oxlint-disable-next-line no-unsafe-type-assertion -- the store's own JSON patch
+      patches.push({ path, ...(JSON.parse(body) as Record<string, unknown>) });
+      return Promise.resolve(new Response("{}"));
+    });
+    const { client } = renderTabs(
+      [prA, prB],
+      { "octo/purr#7": emptyPayload(), "octo/widgets#3": emptyPayload() },
+      null,
+      (seedClient) => seedClient.setQueryData(sessionKey(prA), titled("Title X")),
+    );
+
+    await waitFor(() => expect(useUi.getState().identities["octo/purr#7"]?.title).toBe("Title X"));
+    const at = client.getQueryState(sessionKey(prA))?.dataUpdatedAt ?? 0;
+    expect(useUi.getState().identities["octo/purr#7"]?.asOf).toBe(new Date(at).toISOString());
+    expect(tabOf("purr#7").querySelector(".pr-tab-title")?.textContent).toBe("Title X");
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
+    const before = patches.filter((patch) => patch.path === "/api/ui-state/session").length;
+
+    // A refresh: same PR, new title, a newer `dataUpdatedAt`.
+    await act(async () => {
+      client.setQueryData(sessionKey(prA), titled("Title Y"), { updatedAt: at + 60_000 });
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
+    expect(useUi.getState().identities["octo/purr#7"]?.title).toBe("Title Y");
+    expect(tabOf("purr#7").querySelector(".pr-tab-title")?.textContent).toBe("Title Y");
+    const after = patches.filter((patch) => patch.path === "/api/ui-state/session");
+    expect(after).toHaveLength(before + 1);
+    expect(after.at(-1)?.tabIdentities).toMatchObject({ "octo/purr#7": { title: "Title Y" } });
+  });
+
+  it("a tracked poll's title/state win, and an identical next poll persists NOTHING", async () => {
+    const patches: Record<string, unknown>[] = [];
+    setUiStateTransport((path, body) => {
+      // oxlint-disable-next-line no-unsafe-type-assertion -- the store's own JSON patch
+      patches.push({ path, ...(JSON.parse(body) as Record<string, unknown>) });
+      return Promise.resolve(new Response("{}"));
+    });
+    resetUi({
+      pr: prA,
+      tabs: [prA, prB],
+      identities: {
+        "octo/widgets#3": identity("The old title", {
+          state: "OPEN",
+          asOf: new Date(Date.now() - 60 * 60_000).toISOString(),
+        }),
+      },
+    });
+    const polled = {
+      "octo/purr#7": emptyPayload(),
+      "octo/widgets#3": emptyPayload({ title: "Renamed upstream", prState: "MERGED" as const }),
+    };
+    const { client } = renderTabs([prA, prB], polled);
+
+    await waitFor(() =>
+      expect(useUi.getState().identities["octo/widgets#3"]?.title).toBe("Renamed upstream"),
+    );
+    expect(useUi.getState().identities["octo/widgets#3"]?.state).toBe("MERGED");
+    expect(tabOf("widgets#3").querySelector(".pr-tab-title")?.textContent).toBe("Renamed upstream");
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
+    const persisted = patches.filter((patch) => patch.path === "/api/ui-state/session").length;
+    expect(persisted).toBeGreaterThan(0);
+
+    // The next poll reports the SAME facts at a new fetch time — the every-30s
+    // PUT trap. Nothing may be written for it.
+    await act(async () => {
+      client.setQueryData(activityKey([prA, prB]), { ...polled }, { updatedAt: Date.now() + 1000 });
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
+    expect(patches.filter((patch) => patch.path === "/api/ui-state/session")).toHaveLength(
+      persisted,
+    );
   });
 });

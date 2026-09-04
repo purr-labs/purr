@@ -208,6 +208,57 @@ void test("the per-PR PUT never opens a session — gh is never invoked", async 
   );
 });
 
+/**
+ * The tab-identity layer's own persistence shape (design §4.1): a 50-entry
+ * `tabIdentities` map rides ALONGSIDE `tabs` in the one session bucket, so a
+ * whole strip's worth of snapshots is ONE PUT — and, like every other UI-state
+ * write, it must reach disk with no `gh` call and no session anywhere near it.
+ * 50 × ~350 bytes ≈ 17KB against the 128KB per-value cap, so nothing is
+ * `rejected`.
+ */
+void test("a 50-entry tabIdentities map is stored whole, in one PUT, with no gh call", async (t) => {
+  useTempStateDir(t);
+  const gh = denyGh(t);
+  const base = await startTestServer(t);
+
+  const tabs = Array.from({ length: 50 }, (_, i) => ({
+    owner: "octo",
+    repo: "purr",
+    number: i + 1,
+  }));
+  const tabIdentities = Object.fromEntries(
+    tabs.map((tab) => [
+      `${tab.owner}/${tab.repo}#${tab.number}`,
+      {
+        title: `A pull request with a reasonably long title, number ${tab.number}`,
+        author: "octocat",
+        authorIsBot: false,
+        state: "OPEN",
+        isDraft: false,
+        headRefName: `feature/branch-${tab.number}`,
+        baseRefName: "main",
+        updatedAt: "2026-09-02T10:00:00Z",
+        asOf: "2026-09-02T12:00:00Z",
+      },
+    ]),
+  );
+
+  const response = await putJson(base, "/api/ui-state/session", {
+    tabs,
+    activeTab: "octo/purr#1",
+    tabIdentities,
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await rejectionsOf(response), {});
+  const stored = (await getState(base)).session.tabIdentities;
+  assert.deepEqual(stored, tabIdentities, "the whole map survives the round trip, unchanged");
+  assert.deepEqual(
+    gh.calls(),
+    [],
+    "persisting identity snapshots must never open a session — no gh, ever",
+  );
+});
+
 void test("the server's own bookkeeping stays out of the API payload", async (t) => {
   const dir = useTempStateDir(t);
   const base = await startTestServer(t);

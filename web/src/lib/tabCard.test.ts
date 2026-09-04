@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { PrActivityPayload } from "@purr/api-types";
+import type { PrActivityPayload, PrIdentity } from "@purr/api-types";
 
 import {
   fixtureRef,
@@ -142,12 +142,14 @@ describe("buildTabCard — full inputs (§1.2's line order)", () => {
     expect(model.checks).toBe("✓ checks 1/1");
     expect(model.threads).toBe("1 unresolved thread");
     expect(model.activity).toContain("updated");
-    expect(model.openToLoad).toBe(false);
+    expect(model.staleAs).toBeUndefined();
   });
 });
 
-describe("buildTabCard — no cache at all (never activated, restored, server restarted)", () => {
-  it("shows the ref-only identity plus 'open to load details', nothing else", () => {
+/* -------------------------------------------------------- T0: the ref alone */
+
+describe("buildTabCard — T0: nothing at all (no snapshot, no cache, untracked)", () => {
+  it("renders the ref and NOTHING else — no placeholder sentence", () => {
     const model = buildTabCard(baseInputs({ activity: emptyActivity }));
     expect(model.title).toBeUndefined();
     expect(model.identity).toEqual({
@@ -162,13 +164,14 @@ describe("buildTabCard — no cache at all (never activated, restored, server re
     expect(model.checks).toBeUndefined();
     expect(model.threads).toBeUndefined();
     expect(model.activity).toBeUndefined();
-    expect(model.openToLoad).toBe(true);
+    expect(model.staleAs).toBeUndefined();
+    expect(model.loadError).toBeUndefined();
     expect(model.unseen).toEqual([]);
   });
 });
 
-describe("buildTabCard — no cache, but the server still tracks the PR (§2.2's same-process case)", () => {
-  it("shows the chip, coarse checks, updated, and open-to-load — nothing session-only", () => {
+describe("buildTabCard — T2 without a snapshot: tracked activity is all there is", () => {
+  it("shows the chip, coarse checks and `updated …` — nothing session-only, and no footer", () => {
     const model = buildTabCard(
       baseInputs({
         activity: activityPayload({ prState: "OPEN", isDraft: true, checksOverall: "failure" }),
@@ -177,10 +180,13 @@ describe("buildTabCard — no cache, but the server still tracks the PR (§2.2's
     expect(model.identity.chip).toEqual({ label: "draft", kind: "draft" });
     expect(model.checks).toBe("✗ checks failing");
     expect(model.activity).toContain("updated");
-    expect(model.openToLoad).toBe(true);
+    expect(model.title).toBeUndefined();
+    expect(model.identity.author).toBeUndefined();
     expect(model.size).toBeUndefined();
     expect(model.verdict).toBeUndefined();
     expect(model.court).toBeUndefined();
+    // Live activity is never a footer source: it is fresh by construction.
+    expect(model.staleAs).toBeUndefined();
   });
 });
 
@@ -431,30 +437,26 @@ describe("buildTabCard — the staleness footer (§2.4)", () => {
   });
 });
 
-describe("buildTabCard — a failed session query vs. a never-fetched one", () => {
-  it("an INACTIVE tab's errored session shows a retry line, not 'open to load details'", () => {
+describe("buildTabCard — a failed session query", () => {
+  it("an INACTIVE tab's errored session shows the retry line", () => {
     const model = buildTabCard(baseInputs({ sessionErrored: true, active: false }));
-    expect(model.openToLoad).toBe(false);
     expect(model.loadError).toBe("couldn't load — open to retry");
   });
 
-  it("the ACTIVE tab's errored session shows neither line — App.tsx already surfaces it", () => {
+  it("the ACTIVE tab's errored session shows no line — App.tsx already surfaces it", () => {
     const model = buildTabCard(baseInputs({ sessionErrored: true, active: true }));
-    expect(model.openToLoad).toBe(false);
     expect(model.loadError).toBeUndefined();
   });
 
-  it("a never-fetched (not errored) session still shows 'open to load details'", () => {
+  it("a never-fetched (not errored) session earns no line at all — that is a TIER, not a defect", () => {
     const model = buildTabCard(baseInputs({ sessionErrored: false, active: false }));
-    expect(model.openToLoad).toBe(true);
     expect(model.loadError).toBeUndefined();
   });
 
-  it("the two lines are mutually exclusive whenever a session IS cached", () => {
+  it("no retry line whenever a session IS cached", () => {
     const model = buildTabCard(
       baseInputs({ session: makeSession(), sessionErrored: true, active: false }),
     );
-    expect(model.openToLoad).toBe(false);
     expect(model.loadError).toBeUndefined();
   });
 });
@@ -527,5 +529,221 @@ describe("truncateBranchHead", () => {
     const truncated = truncateBranchHead("feat/a-very-long-branch-name-indeed", 20);
     expect(truncated.length).toBe(20);
     expect(truncated).toContain("…");
+  });
+});
+
+/* ------------------------------------------------ T1-T3: the snapshot tiers */
+
+const snapshot = (overrides: Partial<PrIdentity> = {}): PrIdentity => ({
+  title: "Add widgets to the settings modal",
+  author: "alice",
+  state: "OPEN",
+  isDraft: true,
+  headRefName: "feat/widgets",
+  baseRefName: "main",
+  updatedAt: "2026-09-02T10:00:00Z",
+  asOf: new Date(NOW - 60_000).toISOString(),
+  ...overrides,
+});
+
+describe("buildTabCard — T1: a snapshot and nothing else", () => {
+  it("renders title, chip, author, branches and `updated …` from the snapshot alone", () => {
+    const model = buildTabCard(baseInputs({ identity: snapshot(), activity: emptyActivity }));
+    expect(model.title).toBe("Add widgets to the settings modal");
+    expect(model.identity.chip).toEqual({ label: "draft", kind: "draft" });
+    expect(model.identity.author).toBe("alice");
+    expect(model.identity.branches).toEqual({ head: "feat/widgets", base: "main" });
+    expect(model.activity).toBe("updated 2h ago");
+    // Confirmed a minute ago: nothing stale about it.
+    expect(model.staleAs).toBeUndefined();
+    // Session-only slots stay empty — this tab has never been opened here.
+    expect(model.size).toBeUndefined();
+    expect(model.verdict).toBeUndefined();
+    expect(model.court).toBeUndefined();
+    expect(model.threads).toBeUndefined();
+  });
+
+  it("goes stale by its own asOf, and never on the active tab", () => {
+    const stale = snapshot({ asOf: new Date(NOW - 2 * 60 * 60_000).toISOString() });
+    expect(buildTabCard(baseInputs({ identity: stale })).staleAs).toBe("2h ago");
+    expect(buildTabCard(baseInputs({ identity: stale, active: true })).staleAs).toBeUndefined();
+  });
+
+  it("a MERGED snapshot with no lifecycle renders the chip and a plain `updated …`", () => {
+    const model = buildTabCard(baseInputs({ identity: snapshot({ state: "MERGED" }) }));
+    expect(model.identity.chip).toEqual({ label: "merged", kind: "merged" });
+    expect(model.activity).toBe("updated 2h ago");
+    expect(model.activity).not.toContain("merged by");
+  });
+
+  it("the saved-title fallback shape (title + asOf only) is a title line and nothing more", () => {
+    const model = buildTabCard(
+      baseInputs({
+        identity: {
+          title: "A title from the last session build",
+          asOf: new Date(NOW).toISOString(),
+        },
+      }),
+    );
+    expect(model.title).toBe("A title from the last session build");
+    expect(model.identity.ref).toBe("octo/purr#7");
+    expect(model.identity.chip).toBeUndefined();
+    expect(model.identity.author).toBeUndefined();
+    expect(model.identity.branches).toBeUndefined();
+    expect(model.activity).toBeUndefined();
+  });
+
+  it("a ghost author (null) drops the author slot, and a half branch pair drops the line", () => {
+    const model = buildTabCard(
+      baseInputs({
+        identity: snapshot({ author: null, baseRefName: undefined }),
+      }),
+    );
+    expect(model.identity.author).toBeUndefined();
+    expect(model.identity.branches).toBeUndefined();
+  });
+
+  it("coexists with an inactive tab's failed session: both the title and the retry line", () => {
+    const model = buildTabCard(
+      baseInputs({ identity: snapshot(), sessionErrored: true, active: false }),
+    );
+    expect(model.title).toBe("Add widgets to the settings modal");
+    expect(model.loadError).toBe("couldn't load — open to retry");
+  });
+});
+
+describe("buildTabCard — T2: a snapshot plus live activity", () => {
+  it("the live state and the live title both win over the snapshot's", () => {
+    const model = buildTabCard(
+      baseInputs({
+        identity: snapshot({ state: "OPEN", title: "The old title" }),
+        activity: activityPayload({
+          prState: "MERGED",
+          isDraft: false,
+          title: "Renamed upstream",
+          checksOverall: "success",
+        }),
+      }),
+    );
+    expect(model.identity.chip).toEqual({ label: "merged", kind: "merged" });
+    expect(model.title).toBe("Renamed upstream");
+    expect(model.checks).toBe("✓ checks");
+    // The snapshot is still the only NON-live source, so it alone dates the footer.
+    expect(model.staleAs).toBeUndefined();
+  });
+
+  it("an UNTRACKED activity payload's title is not an answer — the snapshot's stands", () => {
+    const model = buildTabCard(
+      baseInputs({
+        identity: snapshot({ title: "From the snapshot" }),
+        activity: { ...emptyActivity, title: "" },
+      }),
+    );
+    expect(model.title).toBe("From the snapshot");
+  });
+});
+
+/** A session whose PR facts are all distinguishable from `snapshot()`'s, so a
+ * per-field "which source won" assertion is unambiguous. */
+const sessionTitled = (title: string) =>
+  makeSession({
+    pr: {
+      ...makeSession().pr,
+      title,
+      author: "bob",
+      headRefName: "feat/from-session",
+      baseRefName: "trunk",
+    },
+  });
+
+describe("buildTabCard — T3: newer of snapshot / session wins, per field", () => {
+  it("a snapshot newer than the session drives the title, author and branches", () => {
+    const model = buildTabCard(
+      baseInputs({
+        session: sessionTitled("Title A (session)"),
+        sessionAt: NOW - 60 * 60_000,
+        identity: snapshot({
+          title: "Title B (snapshot)",
+          asOf: new Date(NOW - 5 * 60_000).toISOString(),
+        }),
+      }),
+    );
+    expect(model.title).toBe("Title B (snapshot)");
+    expect(model.identity.author).toBe("alice");
+    expect(model.identity.branches).toEqual({ head: "feat/widgets", base: "main" });
+  });
+
+  it("a session newer than the snapshot drives them instead", () => {
+    const model = buildTabCard(
+      baseInputs({
+        session: sessionTitled("Title A (session)"),
+        sessionAt: NOW - 60_000,
+        identity: snapshot({
+          title: "Title B (snapshot)",
+          asOf: new Date(NOW - 60 * 60_000).toISOString(),
+        }),
+      }),
+    );
+    expect(model.title).toBe("Title A (session)");
+    expect(model.identity.author).toBe("bob");
+    expect(model.identity.branches).toEqual({ head: "feat/from-session", base: "trunk" });
+  });
+
+  it("a TIE goes to the snapshot — it was written FROM that session, so they agree", () => {
+    const at = NOW - 60_000;
+    const model = buildTabCard(
+      baseInputs({
+        session: sessionTitled("Title A (session)"),
+        sessionAt: at,
+        identity: snapshot({ title: "Title B (snapshot)", asOf: new Date(at).toISOString() }),
+      }),
+    );
+    expect(model.title).toBe("Title B (snapshot)");
+  });
+
+  it("a title-only snapshot never shadows the session's author or branches", () => {
+    const model = buildTabCard(
+      baseInputs({
+        session: sessionTitled("Title A (session)"),
+        sessionAt: NOW - 60 * 60_000,
+        identity: { title: "Title B (snapshot)", asOf: new Date(NOW).toISOString() },
+      }),
+    );
+    expect(model.title).toBe("Title B (snapshot)");
+    expect(model.identity.author).toBe("bob");
+    expect(model.identity.branches).toEqual({ head: "feat/from-session", base: "trunk" });
+  });
+});
+
+describe("buildTabCard — the footer dates the NEWEST source used, not the oldest", () => {
+  it("a fresh snapshot beside an old session is not stale, and vice versa", () => {
+    const oldSessionFreshSnapshot = buildTabCard(
+      baseInputs({
+        session: makeSession(),
+        sessionAt: NOW - 2 * 60 * 60_000,
+        identity: snapshot({ asOf: new Date(NOW - 60_000).toISOString() }),
+      }),
+    );
+    expect(oldSessionFreshSnapshot.staleAs).toBeUndefined();
+
+    const freshSessionOldSnapshot = buildTabCard(
+      baseInputs({
+        session: makeSession(),
+        sessionAt: NOW - 60_000,
+        identity: snapshot({ asOf: new Date(NOW - 2 * 60 * 60_000).toISOString() }),
+      }),
+    );
+    expect(freshSessionOldSnapshot.staleAs).toBeUndefined();
+  });
+
+  it("both old → the footer reports the NEWER of the two", () => {
+    const model = buildTabCard(
+      baseInputs({
+        session: makeSession(),
+        sessionAt: NOW - 2 * 60 * 60_000,
+        identity: snapshot({ asOf: new Date(NOW - 60 * 60_000).toISOString() }),
+      }),
+    );
+    expect(model.staleAs).toBe("1h ago");
   });
 });

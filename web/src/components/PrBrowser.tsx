@@ -93,6 +93,7 @@ import {
 import { DEFAULT_INVOLVEMENT, INVOLVEMENT_BUTTONS } from "../lib/prInvolvement.ts";
 import { prRefKey } from "../lib/prRef.ts";
 import { isSortField, sortRows, type SortField } from "../lib/prSort.ts";
+import { identityFromBrowseRow } from "../lib/tabIdentity.ts";
 import { relativeTime, secondsUntil } from "../lib/time.ts";
 import { persistGlobal, readGlobal } from "../lib/uiState.ts";
 import { browseRefetchInterval, useVisibleAndFocused } from "../lib/useBrowseRefresh.ts";
@@ -104,7 +105,7 @@ import {
   useRecentPrs,
   type BrowseParams,
 } from "../queries.ts";
-import { openExclusiveModal, toast, useUi } from "../store.ts";
+import { openExclusiveModal, toast, upsertTabIdentity, useUi } from "../store.ts";
 
 /** Statuses the design's degraded-mode banner covers (§3.7 / §2.7's vocabulary). */
 const DEGRADED: ReadonlySet<string> = new Set(["rate-limited", "budget", "offline", "error"]);
@@ -193,10 +194,19 @@ const refOf = ({
 
 /** Row click/Enter: plain click opens (non-blocking, activates the tab);
  * ⌘/Ctrl-click opens in the background and keeps the dashboard on screen
- * (design §3.4). */
-const onRowClick = (pr: BrowsePrRow, event: { metaKey: boolean; ctrlKey: boolean }): void => {
-  if (event.metaKey || event.ctrlKey) openPrBackground(refOf(pr));
-  else openPr(refOf(pr));
+ * (design §3.4). The row's own title/author/state ride along as the new tab's
+ * identity snapshot (tab-identity design §5) — free, and it is what a
+ * BACKGROUND tab (no session, possibly ever) has to live on. `at` is the
+ * fetch time of the page this row came from, never `Date.now()`: the snapshot
+ * must not claim to be fresher than the data it was made from. */
+const onRowClick = (
+  pr: BrowsePrRow,
+  at: number,
+  event: { metaKey: boolean; ctrlKey: boolean },
+): void => {
+  const identity = identityFromBrowseRow(pr, at);
+  if (event.metaKey || event.ctrlKey) openPrBackground(refOf(pr), identity);
+  else openPr(refOf(pr), identity);
 };
 
 /**
@@ -321,6 +331,7 @@ const Row = ({
   repoColumnVisible,
   isOpenTab,
   fullFidelityVerdict,
+  rowsAt,
   onSelect,
 }: {
   pr: BrowsePrRow;
@@ -330,6 +341,9 @@ const Row = ({
   filter: PrInvolvement;
   repoColumnVisible: boolean;
   isOpenTab: boolean;
+  /** When the page these rows came from was fetched — the `asOf` any identity
+   * snapshot taken from this row is stamped with. */
+  rowsAt: number;
   /** The header's own full-fidelity verdict, when this row is ALSO an open
    * tab with a session+review payload already cached (item 6, final-batch
    * review) — `undefined` otherwise, in which case `deriveCourtForRow`'s
@@ -352,7 +366,7 @@ const Row = ({
       // only from an explicit click.
       onClick={(event) => {
         onSelect(keyOf(pr));
-        onRowClick(pr, event);
+        onRowClick(pr, rowsAt, event);
       }}
     >
       <td>
@@ -634,6 +648,9 @@ export const PrBrowser = (): ReactNode => {
 
   const degraded = browse.data ? DEGRADED.has(browse.data.remote.status) : false;
   const rows = [...(degraded ? lastGoodRows : (browse.data?.rows ?? [])), ...extraRows];
+  // When these rows were fetched — what an identity snapshot taken from one is
+  // stamped with (never `Date.now()`, which would claim a stale row is fresh).
+  const rowsAt = browse.dataUpdatedAt;
 
   const textFiltered = useMemo(
     () => rankPrs(searchText, rows, () => 0, { scope }),
@@ -679,6 +696,21 @@ export const PrBrowser = (): ReactNode => {
   const activeRow = activeIndex >= 0 ? (sorted[activeIndex] ?? null) : null;
 
   const openTabKeys = useMemo(() => new Set(tabs.map(prRefKey)), [tabs]);
+  // Free consistency (tab-identity design §5's "dashboard rows render" row):
+  // every fetched row that happens to BE an open tab refreshes that tab's
+  // identity snapshot. The dashboard paid for these rows already, and the
+  // newest-wins merge means a row can never regress a fresher session's
+  // fields — it only fills in what the strip didn't know.
+  useEffect(() => {
+    for (const row of rows) {
+      if (!openTabKeys.has(keyOf(row))) continue;
+      const identity = identityFromBrowseRow(row, rowsAt);
+      if (identity) upsertTabIdentity(refOf(row), identity);
+    }
+    // `rows` is a fresh array every render (it concatenates paged results), so
+    // its own FETCH TIME is the dependency that actually marks a new answer.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [rowsAt, extraRows, openTabKeys]);
   // Item 6 (final-batch review): reuse the header's own full-fidelity
   // verdict for any row that's ALSO an open tab with a session+review
   // payload already cached — see the hook's own doc for why two DIFFERENT
@@ -733,8 +765,9 @@ export const PrBrowser = (): ReactNode => {
     if (event.key === "Enter") {
       if (!activeRow) return;
       event.preventDefault();
-      if (event.shiftKey) openPrBackground(refOf(activeRow));
-      else openPr(refOf(activeRow));
+      const identity = identityFromBrowseRow(activeRow, rowsAt);
+      if (event.shiftKey) openPrBackground(refOf(activeRow), identity);
+      else openPr(refOf(activeRow), identity);
       return;
     }
     if (!typingInSearch && /^[1-6]$/.test(event.key)) {
@@ -789,6 +822,7 @@ export const PrBrowser = (): ReactNode => {
       repoColumnVisible={repoColumnVisible}
       isOpenTab={openTabKeys.has(keyOf(pr))}
       fullFidelityVerdict={fullFidelityVerdicts.get(keyOf(pr))}
+      rowsAt={rowsAt}
       onSelect={setActiveKey}
     />
   );

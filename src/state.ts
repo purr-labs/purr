@@ -9,7 +9,7 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, statSy
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { Side } from "@purr/api-types";
+import type { PrIdentity, Side } from "@purr/api-types";
 
 export const ABSENT_BLOB = "absent";
 
@@ -204,6 +204,30 @@ export const listSessions = (): SessionSummary[] => {
       if (title !== undefined) summary.title = title;
       return summary;
     });
+};
+
+/**
+ * The title the last successful session build recorded for this PR, dated by
+ * the state file's own mtime — the offline (and first-boot-after-upgrade)
+ * fallback behind `GET /api/prs/identity`, so a restored tab that was ever
+ * open shows a title with GitHub unreachable. Null when there is no state
+ * file, it is unreadable, or it carries no title. Never spawns anything.
+ *
+ * The mtime is an UPPER BOUND on when that title was true — any later review
+ * interaction rewrites the file too — which is exactly why it is what `asOf`
+ * reports: the card's footer then says `as of 3d ago` instead of implying the
+ * title was confirmed now. An accepted imprecision (design §11).
+ */
+export const savedIdentity = (repo: string, pr: number): PrIdentity | null => {
+  const path = fileFor(repo, pr);
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+    if (typeof parsed !== "object" || parsed === null) return null;
+    if (!("title" in parsed) || typeof parsed.title !== "string" || !parsed.title) return null;
+    return { title: parsed.title, asOf: new Date(statSync(path).mtimeMs).toISOString() };
+  } catch {
+    return null;
+  }
 };
 
 export const isApproved = (state: ReviewState, path: string, blob: string): boolean =>

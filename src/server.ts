@@ -41,6 +41,7 @@ import {
 import { ghBudget } from "./ghBudget.ts";
 import { createPrSearcher, createRecentsProvider, parseScopeParam } from "./search.ts";
 import { createPrBrowser, parseFilterParam, parseSortParam, parseStateParam } from "./browse.ts";
+import { createPrIdentityProvider } from "./prIdentity.ts";
 import * as diffSearch from "./diffSearch.ts";
 import { createPoller, type PrStatus } from "./poller.ts";
 import type { StorageJanitor, GcOptions } from "./storage.ts";
@@ -67,6 +68,7 @@ import type {
   MergeResultPayload,
   OpenPrResult,
   PrActivityPayload,
+  PrIdentitiesPayload,
   PrChecksPayload,
   PrInfo,
   PrStatusPayload,
@@ -1389,10 +1391,41 @@ const USER_PATH = /^\/api\/user\/([^/]+)$/;
 /** `/api/pr/:owner/:repo/:number/<tail>` — the PR-scoped route shape. */
 const PR_PATH = /^\/api\/pr\/([\w.-]+)\/([\w.-]+)\/(\d+)\/(.+)$/;
 
-/** The most distinct keys `GET /api/activity`'s `?prs=` will serve in one
- * request — see the route's own doc for why a hand-edited (or buggy) query
- * string shouldn't be trusted to self-limit. */
-export const MAX_ACTIVITY_KEYS = 64;
+/** The most distinct keys ONE strip-wide `?prs=` request will serve —
+ * `GET /api/activity` and `GET /api/prs/identity` share it, since they share
+ * the parser and the same "the strip is user-driven, but nothing stops a
+ * hand-edited query string" reasoning (see the activity route's own doc). The
+ * client caps its restored strip at `MAX_RESTORED_TABS` (50), so a real strip
+ * never reaches this. */
+export const MAX_PR_KEYS = 64;
+
+/**
+ * The `?prs=<key,key,…>` convention both strip-wide routes take
+ * (`GET /api/activity`, `GET /api/prs/identity`): each key is the client's own
+ * `prTabKey` (`owner/repo#number`), so a response entry is looked up by the
+ * key that was sent, with no re-parsing on either side.
+ *
+ * Deduplicated in request order and capped at `MAX_PR_KEYS` — keys past the cap
+ * are DROPPED rather than 400'd (a hand-edited or buggy query string should
+ * still get an answer for the strip's worth of tabs), while a key that does not
+ * parse at all IS a 400: that can only be a client bug, and silently ignoring
+ * it would hide it. Exported for direct unit-testing.
+ */
+export const parsePrKeys = (raw: string | null): { key: string; ref: PrRef }[] => {
+  if (!raw) return [];
+  const parsed: { key: string; ref: PrRef }[] = [];
+  const seen = new Set<string>();
+  for (const rawKey of raw.split(",")) {
+    const key = rawKey.trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    if (seen.size > MAX_PR_KEYS) break;
+    const ref = parsePrRef(key);
+    if (!ref) throw new BadRequest(`invalid PR key: ${key}`);
+    parsed.push({ key, ref });
+  }
+  return parsed;
+};
 
 /**
  * `PUT /api/ui-state/pr/:owner/:repo/:number` — durable UI state for one PR.
@@ -1617,6 +1650,11 @@ export const statusBaseline = (session: Session): PrStatus => ({
   }),
   prState: session.pr.state,
   isDraft: session.pr.isDraft,
+  // Seeds `PrActivityPayload.title` from the moment a session is built, so a
+  // tracked tab's card/label has a live title before the first poll tick.
+  // Absent (not an explicit `undefined`) when the session has no title to give
+  // — the same "no spurious own key" care every optional field here takes.
+  ...(session.pr.title ? { title: session.pr.title } : {}),
   assignees: (session.pr.assignees ?? []).map((user) => ({ login: user.login })),
 });
 
@@ -1657,6 +1695,9 @@ export const pollObservationFrom = (
   prState: status.state,
   isDraft: status.isDraft,
   assignees: (status.assignees ?? []).map((user) => ({ login: user.login })),
+  // Absent, never `""`: a `gh` (or fixture) that didn't answer `title` must
+  // leave the tracked title alone rather than blanking an open tab's label.
+  ...(status.title === undefined || status.title === "" ? {} : { title: status.title }),
   ...(status.mergeStateStatus !== null && { mergeStateStatus: status.mergeStateStatus }),
   ...(status.mergeable !== null && { mergeable: status.mergeable }),
 });
@@ -1912,6 +1953,14 @@ export const startServer = async ({
   // deliberate click, never a typed character). See src/browse.ts.
   const browsePrs = createPrBrowser({
     remote: (request) => github.searchPrs(request),
+  });
+
+  // The tab strip's boot batch (`GET /api/prs/identity`): ONE gh call for every
+  // open tab, one budget reservation whatever N is, with the saved review-state
+  // titles as the offline floor. See src/prIdentity.ts.
+  const prIdentities = createPrIdentityProvider({
+    remote: (refs) => github.pullRequestIdentities(refs),
+    saved: (ref) => store.savedIdentity(`${ref.owner}/${ref.repo}`, ref.number),
   });
 
   // Per-(PR,query) 5-minute cache: the @-autocomplete popup fires on every
@@ -2818,28 +2867,37 @@ export const startServer = async ({
      * well-formed key the poller has simply never observed answers with the
      * same empty snapshot an untracked ref gets from `checks()`, not an
      * error: the tab's own session queries are what actually start tracking.
-     * Capped and deduplicated at `MAX_ACTIVITY_KEYS`: the tab strip is user-
-     * driven, but nothing stops a hand-edited `?prs=` (or a client bug) from
-     * repeating a key or asking for far more than any real tab strip would
-     * ever hold — the cap keeps one request bounded, and deduping means a
-     * repeated key costs one `poller.activity()` call, not N.
+     * Capped and deduplicated at `MAX_PR_KEYS` by the shared `parsePrKeys`:
+     * the tab strip is user-driven, but nothing stops a hand-edited `?prs=`
+     * (or a client bug) from repeating a key or asking for far more than any
+     * real tab strip would ever hold — the cap keeps one request bounded, and
+     * deduping means a repeated key costs one `poller.activity()` call, not N.
      */
     "GET /api/activity": (url): Record<string, PrActivityPayload> => {
-      const raw = url.searchParams.get("prs");
-      if (!raw) return {};
       const result: Record<string, PrActivityPayload> = {};
-      const seen = new Set<string>();
-      for (const rawKey of raw.split(",")) {
-        const key = rawKey.trim();
-        if (!key || seen.has(key)) continue;
-        seen.add(key);
-        if (seen.size > MAX_ACTIVITY_KEYS) break;
-        const ref = parsePrRef(key);
-        if (!ref) throw new BadRequest(`invalid PR key: ${key}`);
+      for (const { key, ref } of parsePrKeys(url.searchParams.get("prs"))) {
         result[key] = poller.activity(ref);
       }
       return result;
     },
+
+    /**
+     * Every named tab's at-a-glance identity — title, author, state,
+     * branches — in ONE budget-gated GraphQL call (design
+     * `2026-09-03-tab-identity-design.md` §3). The tab strip's boot batch:
+     * without it, a restored tab that was never activated this launch has no
+     * way to learn its own title short of building its session, which is
+     * three `gh` subprocesses and (cold) a bare clone.
+     *
+     * Deliberately NOT a PR-scoped route (`PR_PATH`), so it never reaches
+     * `openTracked`: no session, no clone, no `poller.touch`. Same `?prs=`
+     * parser, dedupe and cap as `GET /api/activity` above. Never throws for a
+     * remote failure — the strip must paint whatever purr already has, so an
+     * offline/rate-limited/refused call answers 200 with saved titles and a
+     * `remote.status` that says why (`src/prIdentity.ts`).
+     */
+    "GET /api/prs/identity": async (url): Promise<PrIdentitiesPayload> =>
+      prIdentities(parsePrKeys(url.searchParams.get("prs")).map(({ ref }) => ref)),
 
     /**
      * Uploads one pasted/dropped attachment and returns its hosted URL for

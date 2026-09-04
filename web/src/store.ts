@@ -21,9 +21,10 @@
 // ---------------------------------------------------------------------------
 
 import { create } from "zustand";
-import type { PrRefPayload, SearchMode, Side } from "@purr/api-types";
+import type { PrIdentity, PrRefPayload, SearchMode, Side } from "@purr/api-types";
 
 import type { LastSeenMark } from "./lib/activity.ts";
+import { mergeIdentity } from "./lib/tabIdentity.ts";
 import {
   defaultSortDirection,
   isFileSortMode,
@@ -422,6 +423,20 @@ export interface UiState extends PrSnapshot {
    * which this isn't one of).
    */
   lastSeen: Readonly<Record<string, LastSeenMark>>;
+  /**
+   * Every OPEN tab's identity snapshot — title, author, state, branches —
+   * keyed by `prTabKey`. Restored from `SessionUiState.tabIdentities` at boot
+   * (synchronously, with the strip itself: the first paint already shows every
+   * tab's title, online or offline, with zero requests) and updated only
+   * through `upsertTabIdentity`. An absent key is a tab purr knows nothing
+   * about yet — tier 0 of the card, the ref alone.
+   *
+   * A TOP-LEVEL map across every open tab, like `lastSeen` and for the same
+   * reason: the strip needs every tab's identity at once, not just the active
+   * tab's. Persisted through the session-bucket subscription at the bottom of
+   * this file (not `persistPr`), pruned to `tabs` on every write.
+   */
+  identities: Readonly<Record<string, PrIdentity>>;
 }
 
 /* ------------------------------------------------------- persisted defaults
@@ -559,6 +574,26 @@ const initialLastSeen = (): Readonly<Record<string, LastSeenMark>> => {
   return result;
 };
 
+/**
+ * Every restored tab's identity snapshot, off the already-fetched session
+ * bucket — synchronous, so the strip's FIRST paint carries every tab's title
+ * with no request of any kind (design §5's boot row). A tab with no snapshot is
+ * simply absent: an old ui-state file (no `tabIdentities` key at all) starts
+ * every tab at tier 0 until the batched identity call answers, which is exactly
+ * the honest state.
+ */
+const initialIdentities = (): Readonly<Record<string, PrIdentity>> => {
+  const savedIdentities = savedSession.tabIdentities;
+  if (!savedIdentities) return {};
+  const result: Record<string, PrIdentity> = {};
+  for (const tab of initialTabs) {
+    const key = prTabKey(tab);
+    const identity = savedIdentities[key];
+    if (identity) result[key] = identity;
+  }
+  return result;
+};
+
 export const useUi = create<UiState>(() => ({
   pr: initialPr,
   tabs: initialTabs,
@@ -597,11 +632,30 @@ export const useUi = create<UiState>(() => ({
   fileSortDirection: initialFileSortDirection(initialFileSort()),
   editingPaths: new Map(),
   lastSeen: initialLastSeen(),
+  identities: initialIdentities(),
 }));
 
 /* ------------------------------------------------------------ PR tabs */
 
 const sameKey = (a: PrRefPayload, b: PrRefPayload): boolean => prTabKey(a) === prTabKey(b);
+
+/**
+ * The `identities` half of an `openTab`/`openTabBackground` patch: the same
+ * newest-wins merge `upsertTabIdentity` does, applied INSIDE the one `setState`
+ * that adds the tab — a separate call would either fire before the tab exists
+ * (and be ignored by the `tabs` guard) or cost a second render.
+ */
+const identityPatch = (
+  state: UiState,
+  ref: PrRefPayload,
+  identity: PrIdentity | undefined,
+): Pick<UiState, "identities"> | Record<string, never> => {
+  if (!identity) return {};
+  const key = prTabKey(ref);
+  const merged = mergeIdentity(state.identities[key], identity);
+  if (merged === state.identities[key]) return {};
+  return { identities: { ...state.identities, [key]: merged } };
+};
 
 /** Stashes the active tab's state (if a PR is open) so it can be restored. */
 const stashActive = (state: UiState): Record<string, PrSnapshot> =>
@@ -612,10 +666,36 @@ const stashActive = (state: UiState): Record<string, PrSnapshot> =>
  * tab is activated and its stashed state — scope, file, panels, filter — is
  * restored exactly as it was left. A new PR appends a tab with fresh state.
  */
-export const openTab = (ref: PrRefPayload): void => {
+/**
+ * Merges `next` into a tab's identity snapshot, newest field wins
+ * (`mergeIdentity`). A no-op — the same map reference — when nothing actually
+ * changes, which is what keeps the persistence subscription below quiet: an
+ * activity poll every 30s reports the same title for every open tab, and a
+ * merge that always allocated would PUT the whole map every 30s.
+ *
+ * A key not (or no longer) in `tabs` is ignored: `closeTab` prunes, and a
+ * late-landing response for a tab the user has since closed must not resurrect
+ * an entry the next persist would then have to prune again.
+ */
+export const upsertTabIdentity = (ref: PrRefPayload, next: PrIdentity): void => {
+  useUi.setState((state) => {
+    const key = prTabKey(ref);
+    if (!state.tabs.some((tab) => prTabKey(tab) === key)) return state;
+    const merged = mergeIdentity(state.identities[key], next);
+    if (merged === state.identities[key]) return state;
+    return { identities: { ...state.identities, [key]: merged } };
+  });
+};
+
+export const openTab = (ref: PrRefPayload, identity?: PrIdentity): void => {
   useUi.setState((state) => {
     if (state.pr && sameKey(state.pr, ref)) {
-      return { activeModal: null, modalOpener: null, modalOpenerFallback: null };
+      return {
+        activeModal: null,
+        modalOpener: null,
+        modalOpenerFallback: null,
+        ...identityPatch(state, ref, identity),
+      };
     }
     const stash = stashActive(state);
     const key = prTabKey(ref);
@@ -626,6 +706,7 @@ export const openTab = (ref: PrRefPayload): void => {
       pr: ref,
       tabs,
       stash,
+      ...identityPatch(state, ref, identity),
       // Opening a PR always closes whatever modal was open — the finder,
       // typically — WITHOUT trying to restore focus to its opener: the
       // whole surface is about to be replaced by the PR view, so there is
@@ -646,10 +727,16 @@ export const openTab = (ref: PrRefPayload): void => {
  * to the strip if it isn't already open; never touches `pr` (the active
  * tab) or anyone's stash, unlike `openTab`, which always activates.
  */
-export const openTabBackground = (ref: PrRefPayload): void => {
-  useUi.setState((state) =>
-    state.tabs.some((tab) => sameKey(tab, ref)) ? state : { tabs: [...state.tabs, ref] },
-  );
+export const openTabBackground = (ref: PrRefPayload, identity?: PrIdentity): void => {
+  useUi.setState((state) => {
+    const patch = identityPatch(state, ref, identity);
+    if (state.tabs.some((tab) => sameKey(tab, ref))) {
+      return Object.keys(patch).length > 0 ? patch : state;
+    }
+    // The tab has to exist for `identityPatch`'s own key to mean anything, and
+    // it does: the patch is keyed off `ref`, not off the current `tabs`.
+    return { tabs: [...state.tabs, ref], ...patch };
+  });
 };
 
 /**
@@ -665,16 +752,21 @@ export const closeTab = (ref: PrRefPayload): void => {
     const tabs = state.tabs.filter((tab) => !sameKey(tab, ref));
     const stash = { ...state.stash };
     delete stash[prTabKey(ref)];
-    if (!isActive) return { tabs, stash };
+    // The snapshot goes with the tab: `tabIdentities` is pruned to `tabs` on
+    // every write, so leaving it here would only mean persisting an entry the
+    // next read would drop anyway.
+    const identities = { ...state.identities };
+    delete identities[prTabKey(ref)];
+    if (!isActive) return { tabs, stash, identities };
     const next = tabs[Math.min(Math.max(index, 0), tabs.length - 1)] ?? null;
-    if (!next) return { tabs, stash, pr: null, ...freshSnapshot() };
+    if (!next) return { tabs, stash, identities, pr: null, ...freshSnapshot() };
     const key = prTabKey(next);
     const restored = stash[key];
     delete stash[key];
     // `snapshotForNewTab`, not `freshSnapshot`: the neighbour being activated
     // may never have been open in THIS session (it was restored into the strip
     // at boot), in which case its saved place is all there is to go on.
-    return { tabs, stash, pr: next, ...(restored ?? snapshotForNewTab(key)) };
+    return { tabs, stash, identities, pr: next, ...(restored ?? snapshotForNewTab(key)) };
   });
 };
 
@@ -1186,11 +1278,32 @@ export const toggleDir = (key: string): void => {
  * and it was persisted while it was active. The split LAYOUT is persisted by
  * PrDock instead — only Dockview knows its geometry.
  */
+/** `identities`, pruned to the tabs that are actually open — what gets
+ * persisted, so the stored map can never outgrow the strip (design §4.1). */
+const identitiesForTabs = (state: UiState): Readonly<Record<string, PrIdentity>> => {
+  const out: Record<string, PrIdentity> = {};
+  for (const tab of state.tabs) {
+    const key = prTabKey(tab);
+    const identity = state.identities[key];
+    if (identity) out[key] = identity;
+  }
+  return out;
+};
+
 useUi.subscribe((state, previous) => {
-  if (state.tabs !== previous.tabs || state.pr !== previous.pr) {
+  if (
+    state.tabs !== previous.tabs ||
+    state.pr !== previous.pr ||
+    state.identities !== previous.identities
+  ) {
     persistSession({
       tabs: state.tabs,
       activeTab: state.pr ? prTabKey(state.pr) : null,
+      // Coalesced with the `tabs` write it belongs to: one PUT for the whole
+      // strip, however many snapshots changed (§4.1's own reason for living in
+      // the session bucket). `persistSession`'s `changedOnly` then drops the
+      // key entirely when the map is byte-identical to what is stored.
+      tabIdentities: identitiesForTabs(state),
     });
   }
   const { pr } = state;

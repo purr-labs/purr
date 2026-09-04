@@ -164,6 +164,12 @@ describe("PrSelector", () => {
     expect(options[1]?.textContent).toContain("Fix flaky tests");
     fireEvent.mouseDown(options[1]!);
     expect(useUi.getState().pr).toEqual({ owner: "other", repo: "tools", number: 5 });
+    // The hit's own title seeds the new tab's identity snapshot (tab-identity
+    // design §5) — the strip's label reads right from the first frame, without
+    // waiting for the session it just started building.
+    expect(useUi.getState().identities["other/tools#5"]).toMatchObject({
+      title: "Fix flaky tests",
+    });
   });
 
   it("renders a titleless saved session honestly — repo and number, no fabricated title", () => {

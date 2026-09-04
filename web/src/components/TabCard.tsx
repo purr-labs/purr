@@ -11,6 +11,7 @@ import type {
 import type { LastSeenMark } from "../lib/activity.ts";
 import { buildTabCard, truncateBranchHead } from "../lib/tabCard.ts";
 import { checksKey, reviewKey, sessionKey } from "../queries.ts";
+import { prTabKey, useUi } from "../store.ts";
 
 /** A never-fetching sentinel for the three cache-only queries below — same
  * rejection `useOpenTabCourtVerdicts` (queries.ts) already uses for its own
@@ -37,6 +38,11 @@ export interface TabCardProps {
  */
 export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardProps): ReactNode => {
   const queryClient = useQueryClient();
+  // The tab's persisted identity snapshot — the one source that exists for a
+  // RESTORED tab with no session and no live activity, and the reason this card
+  // never has to say "open to load details" any more. A store read, not a
+  // query: it was restored synchronously at boot (design §4.3).
+  const identity = useUi((state) => state.identities[prTabKey(tab)]);
   // Cache-only: `enabled: false` means none of these three ever fires a
   // request on its own — they only read whatever `useSession`/`useReview`/
   // `useChecks` already put in the cache while this tab was actually
@@ -69,6 +75,7 @@ export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardPro
     ref: tab,
     activity,
     mark,
+    identity,
     session,
     sessionAt,
     sessionErrored: sessionQuery.isError,
@@ -156,9 +163,6 @@ export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardPro
         <span className="pr-tab-card-line">{checksThreads.join(" · ")}</span>
       )}
       {model.activity && <span className="pr-tab-card-line">{model.activity}</span>}
-      {model.openToLoad && (
-        <span className="pr-tab-card-line pr-tab-card-muted">open to load details</span>
-      )}
       {model.loadError && (
         <span className="pr-tab-card-line pr-tab-card-muted">{model.loadError}</span>
       )}
@@ -179,10 +183,12 @@ export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardPro
           )}
         </>
       )}
+      {/* ONE footer string for every tier (tab-identity design §7). The old
+          "open to refresh" suffix is gone: the card is non-interactive and
+          clicking the TAB is the refresh, so the phrase only ever restated
+          that. */}
       {model.staleAs && (
-        <span className="pr-tab-card-line pr-tab-card-muted">
-          details as of {model.staleAs} · open to refresh
-        </span>
+        <span className="pr-tab-card-line pr-tab-card-muted">as of {model.staleAs}</span>
       )}
     </span>
   );

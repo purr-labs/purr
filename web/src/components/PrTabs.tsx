@@ -16,8 +16,15 @@ import type { PrRefPayload } from "@purr/api-types";
 import { openPr } from "../actions.ts";
 import { tabActivity, eventLine, type DotKind } from "../lib/activity.ts";
 import { samePrRef } from "../lib/hash.ts";
+import { isTrackedActivity } from "../lib/tabCard.ts";
+import { identityAddsNothing, identityFromActivity } from "../lib/tabIdentity.ts";
 import { useFocusGrace } from "../lib/useFocusGrace.ts";
-import { useActivity, useStripViewerLogin } from "../queries.ts";
+import {
+  useActivity,
+  useSessionIdentities,
+  useStripViewerLogin,
+  useTabIdentities,
+} from "../queries.ts";
 import {
   closeTab,
   markSeen,
@@ -25,6 +32,7 @@ import {
   prTabKey,
   showLanding,
   toast,
+  upsertTabIdentity,
   useUi,
 } from "../store.ts";
 import { TabCard } from "./TabCard.tsx";
@@ -118,6 +126,15 @@ export const PrTabs = (): ReactNode => {
   const tabs = useUi((state) => state.tabs);
   const pr = useUi((state) => state.pr);
   const lastSeen = useUi((state) => state.lastSeen);
+  const identities = useUi((state) => state.identities);
+  // The strip's ONE identity spend: a single batched call for every tab this
+  // page session has not asked about yet, plus one retry when GitHub comes
+  // back. Never a request per tab, never a request on hover, and never a
+  // session build — see `useTabIdentities`.
+  useTabIdentities(tabs);
+  // Free: every tab whose session is already in the cache writes its own
+  // snapshot, so the richest source purr has wins the label and the card.
+  useSessionIdentities(tabs);
   const activityQuery = useActivity(tabs);
   const activity = activityQuery.data;
   // The fetch time of the CURRENTLY DISPLAYED `activity` (react-query's own
@@ -213,6 +230,22 @@ export const PrTabs = (): ReactNode => {
     // didn't change identity.
   }, [activeKey, activity, settled, activityFetchedAt]);
 
+  // A TRACKED tab's poll is the live source for its title/state/draftness, so
+  // a rename, merge or close upstream reaches the label and the card within one
+  // poll interval — and re-persists the snapshot, but ONLY when something
+  // actually differs: `identityAddsNothing` is what stops an identical poll
+  // every 30 seconds from bumping `asOf` and PUTting the whole map with it.
+  useEffect(() => {
+    if (!activity) return;
+    for (const tab of tabs) {
+      const key = prTabKey(tab);
+      const next = identityFromActivity(activity[key], activityFetchedAt);
+      if (!next) continue;
+      if (identityAddsNothing(useUi.getState().identities[key], next)) continue;
+      upsertTabIdentity(tab, next);
+    }
+  }, [tabs, activity, activityFetchedAt]);
+
   // Typed events on the ACTIVE PR additionally toast once each — a dot on
   // the tab you're already looking at is easy to miss (extends the
   // `notifiedDrift` idea in Header.tsx: dedupe by an id derived from the
@@ -272,11 +305,21 @@ export const PrTabs = (): ReactNode => {
           // capped lower (`buildTabCard`'s `CARD_MAX_UNSEEN_LINES`) — there is
           // no second tooltip, so this is only ever asked for `kind`/`unseenCount`.
           const { kind, unseenCount, showDot } = tabActivity(payload, mark, viewerLogin);
+          // The label's title: the LIVE one when the poller is tracking this
+          // tab, else the persisted snapshot's. Deliberately never the cached
+          // session's directly — a session landing writes the snapshot
+          // (`useSessionIdentities`), so the label only ever changes when the
+          // title actually changed upstream. No swap, no jump.
+          const tabTitle =
+            (isTrackedActivity(payload) ? payload?.title : undefined) ?? identities[key]?.title;
+          // Ref FIRST, so the announced name is stable across the title
+          // arriving; then the title; then the dot's suffix, exactly as before.
+          const named = tabTitle ? `${title(tab)} — ${tabTitle}` : title(tab);
           const ariaLabel = !showDot
-            ? title(tab)
+            ? named
             : unseenCount > 0
-              ? `${title(tab)} · ${unseenCount} new`
-              : `${title(tab)} · new`;
+              ? `${named} · ${unseenCount} new`
+              : `${named} · new`;
           return (
             <Tooltip
               key={key}
@@ -321,7 +364,14 @@ export const PrTabs = (): ReactNode => {
                 }}
               >
                 {kind && <TabIndicator kind={kind} />}
-                <span className="pr-tab-label">{label(tab)}</span>
+                {/* Two spans: the mono `repo#N` — the part that never changes
+                    width, and what multi-repo strips need — then the title,
+                    CSS-truncated (never measured; the full text is one hover
+                    away on the card and in the `aria-label`). */}
+                <span className="pr-tab-label">
+                  <span className="pr-tab-ref">{label(tab)}</span>
+                  {tabTitle && <span className="pr-tab-title">{tabTitle}</span>}
+                </span>
                 <Tooltip content={`Close ${title(tab)}`}>
                   <button
                     type="button"

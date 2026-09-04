@@ -35,9 +35,14 @@ export interface FakeGh {
    * Queues stdout payloads, consumed FIFO by calls that don't match any
    * `respondWhen` rule. `"!error"` fails the call with a generic stderr;
    * `"!error:<stderr>"` fails it with that exact stderr (e.g. a network
-   * shape for connectivity-classifier tests). Fine for one gh call per
-   * test; concurrent calls should use `respondWhen` instead, since FIFO order
-   * across concurrently-spawned processes is not deterministic.
+   * shape for connectivity-classifier tests); `"!partial:<body>"` answers
+   * `<body>` on stdout AND exits non-zero with gh's own
+   * `gh: <first errors[].message>` line — which is exactly what real gh does
+   * for a GraphQL 200 carrying both `data` and per-alias `errors[]` (verified
+   * live against a 50-alias document; see `github.pullRequestIdentities`).
+   * Fine for one gh call per test; concurrent calls should use `respondWhen`
+   * instead, since FIFO order across concurrently-spawned processes is not
+   * deterministic.
    */
   respond: (...payloads: string[]) => void;
   /**
@@ -195,6 +200,23 @@ if (${JSON.stringify(defaultDeny)}) {
     process.stderr.write("fake gh (default-deny): no rule for: " + args.join(" "));
     process.exit(1);
   }
+}
+// \`!partial:<body>\` reproduces gh's own behaviour for a GraphQL response that
+// carries BOTH data and \`errors[]\` (a per-alias NOT_FOUND, verified live): the
+// body goes to stdout, gh's own \`gh: <first error message>\` line to stderr, and
+// the process exits NON-ZERO even though the response was HTTP 200.
+if (typeof next === "string" && next.startsWith("!partial:")) {
+  const body = next.slice("!partial:".length);
+  process.stdout.write(body);
+  let message = "gh: request failed";
+  try {
+    const first = JSON.parse(body).errors?.[0]?.message;
+    if (first) message = "gh: " + first;
+  } catch {
+    // not JSON; the generic message stands
+  }
+  process.stderr.write(message);
+  process.exit(1);
 }
 if (typeof next === "string" && next.startsWith("!error")) {
   process.stderr.write(next.startsWith("!error:") ? next.slice("!error:".length) : "gh: kaboom");

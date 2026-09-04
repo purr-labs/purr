@@ -204,6 +204,103 @@ describe("validated reads", () => {
     });
   });
 
+  /* ------------------------------------------- tabIdentities (design §4.1) */
+
+  it("round-trips the open tabs' identity snapshots in ONE session PUT", async () => {
+    const tabs = [
+      { owner: "octo", repo: "purr", number: 7 },
+      { owner: "octo", repo: "widgets", number: 3 },
+    ];
+    const tabIdentities = {
+      "octo/purr#7": {
+        title: "Add widgets to the settings modal",
+        author: "alice",
+        authorIsBot: false,
+        state: "OPEN" as const,
+        isDraft: false,
+        headRefName: "feat/widgets",
+        baseRefName: "main",
+        updatedAt: "2026-09-02T10:00:00Z",
+        asOf: "2026-09-02T11:59:00Z",
+      },
+      "octo/widgets#3": { title: "Rework the gadget rail", asOf: "2026-09-02T11:00:00Z" },
+    };
+    persistSession({ tabs, activeTab: "octo/purr#7", tabIdentities });
+    await vi.advanceTimersByTimeAsync(400);
+
+    // ONE request, carrying the snapshots ALONGSIDE `tabs` — the whole reason
+    // this lives in the session bucket rather than N per-PR buckets.
+    expect(puts()).toHaveLength(1);
+    expect(puts()[0]?.path).toBe("/api/ui-state/session");
+    expect(puts()[0]?.body).toMatchObject({ tabIdentities });
+
+    served = { global: {}, prs: {}, session: { tabs, activeTab: "octo/purr#7", tabIdentities } };
+    await loadUiState();
+    expect(readSession().tabIdentities).toEqual(tabIdentities);
+  });
+
+  it("an old file with no tabIdentities key reads as undefined, with tabs intact", async () => {
+    const tabs = [
+      { owner: "octo", repo: "purr", number: 7 },
+      { owner: "octo", repo: "widgets", number: 3 },
+    ];
+    served = { global: {}, prs: {}, session: { tabs, activeTab: "octo/widgets#3" } };
+    await loadUiState();
+    const session = readSession();
+    expect(session.tabIdentities).toBeUndefined();
+    expect("tabIdentities" in session).toBe(false);
+    expect(session.tabs).toEqual(tabs);
+    expect(session.activeTab).toBe("octo/widgets#3");
+  });
+
+  it("drops a malformed entry, a bad field, and an entry keyed to a PR that isn't open", async () => {
+    served = {
+      global: {},
+      prs: {},
+      session: {
+        tabs: [
+          { owner: "octo", repo: "purr", number: 7 },
+          { owner: "octo", repo: "widgets", number: 3 },
+          { owner: "octo", repo: "gadgets", number: 9 },
+        ],
+        tabIdentities: {
+          "octo/purr#7": { asOf: "2026-09-02T11:00:00Z" }, // no title
+          "octo/widgets#3": { title: "Kept", asOf: 12345 }, // asOf not a string
+          "octo/gadgets#9": { title: "Kept", asOf: "2026-09-02T11:00:00Z", state: "OPENED" },
+          "octo/nothing#1": { title: "Not an open tab", asOf: "2026-09-02T11:00:00Z" },
+        },
+      },
+    };
+    await loadUiState();
+    expect(readSession().tabIdentities).toEqual({
+      // The survivor keeps its title and simply has no `state` — invalid = absent.
+      "octo/gadgets#9": { title: "Kept", asOf: "2026-09-02T11:00:00Z" },
+    });
+  });
+
+  it("reads exactly as today alongside an UNKNOWN future key in the session bucket", async () => {
+    // Pins the "old purr reads a new file" argument from the new purr's side:
+    // a key this version has never heard of is simply not looked at, and the
+    // keys it does know are unaffected.
+    const tabs = [{ owner: "octo", repo: "purr", number: 7 }];
+    served = {
+      global: {},
+      prs: {},
+      session: {
+        tabs,
+        activeTab: "octo/purr#7",
+        tabIdentities: { "octo/purr#7": { title: "Add widgets", asOf: "2026-09-02T11:00:00Z" } },
+        somethingFromTheFuture: { whatever: [1, 2, 3] },
+      },
+    };
+    await loadUiState();
+    expect(readSession()).toEqual({
+      tabs,
+      activeTab: "octo/purr#7",
+      tabIdentities: { "octo/purr#7": { title: "Add widgets", asOf: "2026-09-02T11:00:00Z" } },
+    });
+  });
+
   it("an unknown PR key reads as empty, not as an error", () => {
     expect(readPr("nobody/nothing#1")).toEqual({});
   });

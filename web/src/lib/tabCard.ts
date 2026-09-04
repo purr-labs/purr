@@ -1,10 +1,18 @@
 // The PR tab tooltip's at-a-glance card (docs/superpowers/specs/
-// 2026-09-02-tab-tooltip-design.md). Pure model builder: `buildTabCard`
-// turns whatever a tab's cached queries (or none) hold into a fixed,
-// ordered set of line slots — a slot with no data is DROPPED, never
-// rendered as "—" (the explicit "open to load details" line is the one
-// exception, §2.3). `components/TabCard.tsx` is the only caller; it does
-// the (cache-only) reads and renders this model's lines.
+// 2026-09-02-tab-tooltip-design.md, extended by
+// 2026-09-03-tab-identity-design.md §7). Pure model builder: `buildTabCard`
+// turns whatever a tab's identity snapshot, cached queries and live activity
+// hold into a fixed, ordered set of line slots — a slot with no data is
+// DROPPED, never rendered as "—". `components/TabCard.tsx` is the only
+// caller; it does the (cache-only) reads and renders this model's lines.
+//
+// "Open to load details" is GONE as a concept: every open tab now carries at
+// least an identity snapshot (title, and usually author/state/branches), so
+// the four tiers are just how much is known — T0 the ref alone (offline, on a
+// PR never opened before, with no snapshot: essentially never after the first
+// successful boot), T1 a snapshot, T2 a snapshot plus live activity, T3 a
+// cached session. A card with one line is visibly "less", not broken, and the
+// single `as of …` footer says how old the newest non-live source is.
 //
 // Nothing here fetches, and nothing here re-derives a verdict/court/checks
 // rollup GitHub or another module already computed — every heavy lift is
@@ -19,6 +27,7 @@ import type {
   PrActivityPayload,
   PrChecksPayload,
   PrGithubState,
+  PrIdentity,
   PrLifecyclePayload,
   PrRefPayload,
   ReviewPayload,
@@ -49,13 +58,20 @@ export interface TabCardInputs {
   ref: PrRefPayload;
   activity?: PrActivityPayload;
   mark?: LastSeenMark;
+  /**
+   * The STORED identity snapshot for this tab (`store.identities[key]`), not
+   * an already-merged effective identity: the §2.1 precedence between it, a
+   * cached session and the live activity feed is done HERE, where it is
+   * testable. Absent = tier 0, the ref alone.
+   */
+  identity?: PrIdentity;
   session?: SessionPayload;
   /** `queryClient.getQueryState(sessionKey(ref))?.dataUpdatedAt` — 0/undefined
    * when there's no cache entry to date. */
   sessionAt?: number;
   /** The session query's own `isError` — distinguishes "never fetched" (no
-   * `B` yet, §2.2/§2.3's "open to load details") from "fetched and failed"
-   * (§2.6-ish: a real failure, not an absence). */
+   * session cached, which is now an ordinary tier rather than a defect) from
+   * "fetched and failed", the one case that still earns its own line. */
   sessionErrored?: boolean;
   review?: ReviewPayload;
   reviewAt?: number;
@@ -108,14 +124,17 @@ export interface TabCardModel {
    * `CARD_MAX_UNSEEN_LINES`. */
   unseen: string[];
   more: number;
-  openToLoad: boolean;
   /** An INACTIVE tab whose session query errored (not just never-fetched)
    * — never for the active tab, whose own error is already surfaced by
-   * `App.tsx`, and never together with `openToLoad` (mutually exclusive:
-   * one names "nothing tried yet", the other "tried and failed"). */
+   * `App.tsx`. There is no longer an "open to load details" counterpart: a
+   * tab with no session is not a defect, it is a tier (§7), and it renders
+   * what it knows. */
   loadError?: string;
-  /** `relativeTime` of the newest cache entry actually used, iff the
-   * staleness footer (§2.4) should render. */
+  /** `relativeTime` of the newest NON-LIVE source actually used — a cached
+   * session/review/checks entry, or the identity snapshot's own `asOf` — iff
+   * the staleness footer should render (§7: `as of …`, one string for every
+   * tier). Live activity is deliberately not a source here: it is fresh by
+   * construction and its presence does not make a cached verdict fresher. */
   staleAs?: string;
 }
 
@@ -204,7 +223,7 @@ const coarseChecksLine = (overall: PrActivityPayload["checksOverall"]): string |
  * Without this guard, an untracked tab's "none" registered as a
  * DISAGREEMENT against a genuine ✓/✗/● rollup from `session`/`checks` and
  * downgraded it to nothing, purely because the poller hadn't caught up yet. */
-const isTrackedActivity = (activity: PrActivityPayload | undefined): boolean =>
+export const isTrackedActivity = (activity: PrActivityPayload | undefined): boolean =>
   activity !== undefined && (activity.updatedAt !== "" || activity.headOid !== "");
 
 const checksLine = (
@@ -266,6 +285,10 @@ const activityLine = (
   state: PrGithubState | undefined,
   source: ReviewSource | undefined,
   activityPayload: PrActivityPayload | undefined,
+  /** The identity snapshot's own `updatedAt` — GitHub's timestamp for the PR,
+   * the LAST fallback: it is what gives a T1 tab (a restored tab with nothing
+   * but a snapshot) an `updated 2h ago` line at all. */
+  snapshotUpdatedAt: string | undefined,
   now: number,
 ): string | undefined => {
   if (state === "MERGED" && source?.lifecycle.merged) {
@@ -279,7 +302,7 @@ const activityLine = (
   const updatedIso =
     activityPayload?.updatedAt && activityPayload.updatedAt !== ""
       ? activityPayload.updatedAt
-      : latest?.submittedAt;
+      : (latest?.submittedAt ?? snapshotUpdatedAt);
   if (!updatedIso) return undefined;
   let line = `updated ${relativeTime(updatedIso, now)}`;
   if (latest) {
@@ -302,11 +325,72 @@ export const truncateBranchHead = (name: string, maxChars = 24): string => {
   return `${name.slice(0, head)}…${name.slice(name.length - tail)}`;
 };
 
+/**
+ * The identity facts a snapshot and a cached session BOTH claim — the ones
+ * §2.1 resolves by "whichever is newer" rather than by a fixed source order.
+ * `undefined` means "this source doesn't know", so a title-only saved fallback
+ * never shadows a session's author.
+ */
+interface IdentityFacts {
+  title?: string;
+  /** `null` is a real answer (a ghost account), distinct from not knowing. */
+  author?: string | null;
+  state?: PrGithubState;
+  isDraft?: boolean;
+  headRefName?: string;
+  baseRefName?: string;
+  updatedAt?: string;
+}
+
+const factsOfIdentity = (identity: PrIdentity | undefined): IdentityFacts | undefined =>
+  identity && {
+    title: identity.title,
+    ...(identity.author === undefined ? {} : { author: identity.author }),
+    ...(identity.state === undefined ? {} : { state: identity.state }),
+    ...(identity.isDraft === undefined ? {} : { isDraft: identity.isDraft }),
+    ...(identity.headRefName === undefined ? {} : { headRefName: identity.headRefName }),
+    ...(identity.baseRefName === undefined ? {} : { baseRefName: identity.baseRefName }),
+    ...(identity.updatedAt === undefined ? {} : { updatedAt: identity.updatedAt }),
+  };
+
+const factsOfSession = (session: SessionPayload | undefined): IdentityFacts | undefined =>
+  session && {
+    title: session.pr.title,
+    ...(session.pr.author === undefined ? {} : { author: session.pr.author }),
+    state: session.pr.state,
+    isDraft: session.pr.isDraft,
+    headRefName: session.pr.headRefName,
+    baseRefName: session.pr.baseRefName,
+    // Deliberately no `updatedAt`: a session's `pr` has none, and the fetch
+    // time is not GitHub's own timestamp.
+  };
+
+/**
+ * §2.1's "newer of snapshot / session", per FIELD. On a tie the snapshot wins:
+ * it was written FROM that session, so the two agree, and preferring it keeps
+ * this independent of argument order.
+ */
+const pickFacts = (
+  identity: PrIdentity | undefined,
+  session: SessionPayload | undefined,
+  sessionAt: number | undefined,
+): (<K extends keyof IdentityFacts>(field: K) => IdentityFacts[K]) => {
+  const fromIdentity = factsOfIdentity(identity);
+  const fromSession = factsOfSession(session);
+  const snapshotAt = identity === undefined ? NaN : Date.parse(identity.asOf);
+  const sessionTime = sessionAt !== undefined && sessionAt > 0 ? sessionAt : NaN;
+  const snapshotWins =
+    !Number.isNaN(snapshotAt) && (Number.isNaN(sessionTime) || snapshotAt >= sessionTime);
+  const order = snapshotWins ? [fromIdentity, fromSession] : [fromSession, fromIdentity];
+  return (field) => order.find((facts) => facts?.[field] !== undefined)?.[field];
+};
+
 export const buildTabCard = (inputs: TabCardInputs): TabCardModel => {
   const {
     ref,
     activity,
     mark,
+    identity,
     session,
     sessionAt,
     sessionErrored = false,
@@ -319,9 +403,17 @@ export const buildTabCard = (inputs: TabCardInputs): TabCardModel => {
     now,
   } = inputs;
 
-  const state = activity?.prState ?? checks?.prState ?? session?.pr.state;
-  const isDraft = activity?.isDraft ?? checks?.isDraft ?? session?.pr.isDraft ?? false;
+  const pick = pickFacts(identity, session, sessionAt);
+  const state = activity?.prState ?? checks?.prState ?? pick("state");
+  const isDraft = activity?.isDraft ?? checks?.isDraft ?? pick("isDraft") === true;
   const chip = state !== undefined ? prStatusChip(state, isDraft) : undefined;
+  // Live first (a tracked poll is newer than anything cached), then whichever
+  // of the snapshot/session is newer.
+  const trackedTitle = isTrackedActivity(activity) ? activity?.title : undefined;
+  const title = trackedTitle ?? pick("title");
+  const author = pick("author");
+  const head = pick("headRefName");
+  const base = pick("baseRefName");
 
   const reviewSource = pickReviewSource(checks, checksAt, session, sessionAt);
   const rollup = pickChecksRollup(checks, checksAt, session, sessionAt);
@@ -336,9 +428,17 @@ export const buildTabCard = (inputs: TabCardInputs): TabCardModel => {
       }
     : undefined;
 
-  const usedAts = [sessionAt, reviewAt, checksAt].filter(
-    (at): at is number => at !== undefined && at > 0,
-  );
+  // The footer dates the newest NON-LIVE source the card used — the identity
+  // snapshot counts (its `asOf` is exactly "when this was last confirmed"),
+  // the live activity feed deliberately does not (§7). Newest wins, so a
+  // 2h-old session next to a 1-minute-old snapshot is not stale.
+  const snapshotAt = identity === undefined ? NaN : Date.parse(identity.asOf);
+  const usedAts = [
+    sessionAt,
+    reviewAt,
+    checksAt,
+    Number.isNaN(snapshotAt) ? undefined : snapshotAt,
+  ].filter((at): at is number => at !== undefined && at > 0);
   const newestUsedAt = usedAts.length > 0 ? Math.max(...usedAts) : undefined;
   const stale = !active && newestUsedAt !== undefined && now - newestUsedAt > STALE_FOOTER_MS;
 
@@ -351,26 +451,29 @@ export const buildTabCard = (inputs: TabCardInputs): TabCardModel => {
   );
 
   return {
-    title: session?.pr.title,
+    title,
     identity: {
       ref: prRefKey(ref),
       chip,
-      author: session?.pr.author,
-      branches: session
-        ? { head: session.pr.headRefName, base: session.pr.baseRefName }
-        : undefined,
+      // A ghost author (`null`) drops the slot, like an unknown one — there is
+      // no login to print either way.
+      author: author ?? undefined,
+      // Both halves or neither: `feat/x → ` is worse than no line at all, and
+      // a saved-title fallback knows neither.
+      branches: head !== undefined && base !== undefined ? { head, base } : undefined,
     },
     size,
     verdict: verdictOf(reviewSource, viewerLogin),
-    court: courtOf(reviewSource, review, state, isDraft, session?.pr.author ?? "", viewerLogin),
+    court: courtOf(reviewSource, review, state, isDraft, author ?? "", viewerLogin),
     checks: checksLine(rollup, activity),
     threads: threadsLine(review),
-    activity: activityLine(state, reviewSource, activity, now),
+    activity: activityLine(state, reviewSource, activity, pick("updatedAt"), now),
     unseen: tooltipLines,
     more: tooltipMore,
-    openToLoad: session === undefined && !sessionErrored,
     // The active tab's own load failure is already surfaced by `App.tsx` —
-    // this line is for an INACTIVE tab, where nothing else says so.
+    // this line is for an INACTIVE tab, where nothing else says so. It now
+    // coexists with whatever the snapshot knows: "couldn't load" is about the
+    // SESSION, not about the tab having nothing to show.
     loadError:
       session === undefined && sessionErrored && !active
         ? "couldn't load — open to retry"

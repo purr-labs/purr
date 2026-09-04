@@ -216,6 +216,28 @@ describe("PrBrowser", () => {
     fireEvent.click(tr!, { metaKey: true });
     expect(useUi.getState().pr).toBeNull();
     expect(useUi.getState().tabs).toEqual([{ owner: "octo", repo: "purr", number: 1 }]);
+    // The row's own facts ride along as the new tab's identity snapshot
+    // (tab-identity design §5) — free, and the only thing a BACKGROUND tab
+    // (no session, possibly ever) has to name itself with.
+    expect(useUi.getState().identities["octo/purr#1"]).toMatchObject({ title: "Fix the bug" });
+  });
+
+  it("a fetched row that is ALREADY an open tab refreshes that tab's snapshot", async () => {
+    // Free consistency: the dashboard paid for these rows anyway. The tab is
+    // open with a STALE snapshot; rendering the row it belongs to updates it.
+    resetUi({
+      pr: null,
+      tabs: [{ owner: "octo", repo: "purr", number: 1 }],
+      identities: {
+        "octo/purr#1": { title: "An old title", asOf: "2026-09-01T00:00:00Z" },
+      },
+    });
+    stubBrowseFetch(() => okPayload([row()]));
+    renderBrowser();
+    await screen.findByText("Fix the bug");
+    await waitFor(() =>
+      expect(useUi.getState().identities["octo/purr#1"]?.title).toBe("Fix the bug"),
+    );
   });
 
   it("empty copy names both the filter and the scope", async () => {

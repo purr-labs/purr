@@ -16,6 +16,7 @@ import {
   ACTIVITY_EVENT_TTL_MS,
 } from "../src/poller.ts";
 import type { PrStatus } from "../src/poller.ts";
+import { PR_STATUS_FIELDS } from "../src/github.ts";
 import type { PrRef } from "../src/sessions.ts";
 import type {
   PrActivityEvent,
@@ -849,6 +850,56 @@ void test("activity() reflects the poller's current snapshot and an accumulated 
   assert.ok(payload.events.some((e) => e.type === "commits"));
   assert.ok(payload.events.some((e) => e.type === "checks"));
   poller.stop();
+});
+
+/* ------------------------------------------------- title (tab identity §3.5) */
+
+void test("PR_STATUS_FIELDS asks the poll for title, so a rename can reach an open tab", () => {
+  // A string assertion on the exported constant, not a grep of source text — so
+  // the guard survives a reformat and fails on a real removal (the same shape
+  // `mergeRoute.test.ts` uses for the merge box's own two fields).
+  assert.ok(PR_STATUS_FIELDS.split(",").includes("title"), PR_STATUS_FIELDS);
+});
+
+void test("activity() carries the polled title, and omits it when the poller has none", async (t) => {
+  enableTimers(t);
+  const { fetchStatus, push } = queuedFetch();
+  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  poller.track(REF, { headOid: "aaa", updatedAt: "t0", title: "Add widgets" });
+  assert.equal(poller.activity(REF).title, "Add widgets", "seeded from the session's own title");
+
+  push({ headOid: "aaa", updatedAt: "t1", title: "Add widgets to the settings modal" });
+  t.mock.timers.tick(1000);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(poller.activity(REF).title, "Add widgets to the settings modal");
+
+  // A ref tracked WITHOUT a title (an older baseline, or a `gh` that didn't
+  // answer one) must leave the key absent rather than report an empty title —
+  // the client's identity merge tells "nothing to say" from "no title".
+  const other: PrRef = { owner: "o", repo: "r", number: 2 };
+  poller.track(other, { headOid: "ccc", updatedAt: "t0" });
+  assert.equal("title" in poller.activity(other), false);
+  poller.stop();
+});
+
+void test("a rename alone yields exactly one generic activity event — no new event type", () => {
+  // GitHub moves `updatedAt` on a rename, so the generic `activity` event
+  // already lights the dot; `diffStatus` deliberately learns no `renamed` type
+  // (design §11's accepted gap).
+  const renamed: PrStatus = {
+    ...BASE,
+    title: "Renamed title",
+    updatedAt: "2026-01-01T00:04:00.000Z",
+  };
+  assert.deepEqual(diffStatus({ ...BASE, title: "Original title" }, renamed, AT), [
+    { type: "activity", at: AT },
+  ]);
+  // And a title that changes with NOTHING else moving is not an event at all.
+  assert.deepEqual(
+    diffStatus({ ...BASE, title: "Original title" }, { ...BASE, title: "B" }, AT),
+    [],
+  );
 });
 
 void test("activity() for an already-tracked ref keeps it hot, exactly like touch()", async (t) => {
