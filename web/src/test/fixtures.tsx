@@ -8,6 +8,7 @@ import type {
   FileView,
   LabelPayload,
   LabelsPayload,
+  LastReviewPayload,
   MentionablePayload,
   PrRefPayload,
   PrStatusPayload,
@@ -89,6 +90,21 @@ export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPay
     generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
     suffixes: [],
   },
+  // No prior review of the viewer's by default — the "since my review" rail
+  // entry is absent unless a test opts into it.
+  lastReview: null,
+  ...overrides,
+});
+
+/** The viewer's last submitted review, defaulting to a usable since anchor. */
+export const makeLastReview = (overrides: Partial<LastReviewPayload> = {}): LastReviewPayload => ({
+  reviewedOid: "c1oid",
+  submittedAt: "2026-08-30T12:00:00Z",
+  state: "COMMENTED",
+  sinceOid: "c1oid",
+  sinceShort: "c1oid00",
+  rebased: false,
+  atHead: false,
   ...overrides,
 });
 

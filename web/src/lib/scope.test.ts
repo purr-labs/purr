@@ -4,13 +4,18 @@ import type { CommitView } from "@purr/api-types";
 
 import {
   extendScopeTo,
+  fetchedScopeQuery,
+  isFetchedScope,
   parseRangeScope,
+  parseSinceScope,
   rangeFilesOf,
-  rangeIndexSpan,
-  rangeScopeLabel,
+  scopeIndexSpan,
+  scopeChipLabel,
   rangeViewOf,
+  sinceScope,
+  sinceScopeOf,
 } from "./scope.ts";
-import { emptyChurn, makeFile, makeSession } from "../test/fixtures.tsx";
+import { emptyChurn, makeFile, makeLastReview, makeSession } from "../test/fixtures.tsx";
 
 const commit = (oid: string, short: string): CommitView => ({
   oid,
@@ -78,17 +83,17 @@ describe("extendScopeTo (shift-click)", () => {
   });
 });
 
-describe("rangeIndexSpan / rangeScopeLabel", () => {
+describe("scopeIndexSpan / scopeChipLabel", () => {
   it("reports the rail-order index span of a range scope", () => {
-    expect(rangeIndexSpan(COMMITS, "bbbb22..dddd44")).toEqual({ from: 1, to: 3 });
-    expect(rangeIndexSpan(COMMITS, "head")).toBeNull();
-    expect(rangeIndexSpan(COMMITS, "bbbb22")).toBeNull();
-    expect(rangeIndexSpan(COMMITS, "bbbb22..ffff99")).toBeNull();
+    expect(scopeIndexSpan(COMMITS, "bbbb22..dddd44")).toEqual({ from: 1, to: 3 });
+    expect(scopeIndexSpan(COMMITS, "head")).toBeNull();
+    expect(scopeIndexSpan(COMMITS, "bbbb22")).toBeNull();
+    expect(scopeIndexSpan(COMMITS, "bbbb22..ffff99")).toBeNull();
   });
 
   it("labels a range as N commits: short..short", () => {
-    expect(rangeScopeLabel(COMMITS, "bbbb22..dddd44")).toBe("3 commits: bbbb22..dddd44");
-    expect(rangeScopeLabel(COMMITS, "head")).toBeNull();
+    expect(scopeChipLabel(COMMITS, "bbbb22..dddd44")).toBe("3 commits: bbbb22..dddd44");
+    expect(scopeChipLabel(COMMITS, "head")).toBeNull();
   });
 });
 
@@ -106,5 +111,62 @@ describe("rangeViewOf / rangeFilesOf", () => {
     const session = { ...bare, ranges: { "aaaa11..bbbb22": view } };
     expect(rangeViewOf(session, "aaaa11..bbbb22")).toBe(view);
     expect(rangeFilesOf(session, "aaaa11..bbbb22")).toEqual(view.files);
+  });
+});
+
+describe("the since scope (changes since my last review)", () => {
+  it("parses since:<oid> and rejects every other spelling", () => {
+    expect(parseSinceScope("since:bbbb22")).toBe("bbbb22");
+    expect(parseSinceScope(sinceScope("bbbb22"))).toBe("bbbb22");
+    expect(parseSinceScope("bbbb22")).toBeNull();
+    expect(parseSinceScope("head")).toBeNull();
+    expect(parseSinceScope("aaaa11..bbbb22")).toBeNull();
+    expect(parseSinceScope("since:zzz")).toBeNull();
+  });
+
+  it("is a fetched scope, and asks the range route by anchor rather than endpoints", () => {
+    expect(isFetchedScope("since:bbbb22")).toBe(true);
+    expect(isFetchedScope("aaaa11..bbbb22")).toBe(true);
+    expect(isFetchedScope("head")).toBe(false);
+    expect(isFetchedScope("bbbb22")).toBe(false);
+    expect(fetchedScopeQuery("since:bbbb22")).toBe("since=bbbb22");
+    expect(fetchedScopeQuery("aaaa11..bbbb22")).toBe("from=aaaa11&to=bbbb22");
+    expect(fetchedScopeQuery("head")).toBeNull();
+  });
+
+  it("spans every commit AFTER the reviewed one, and labels itself with it", () => {
+    // aaaa11 is the reviewed commit, so the highlight starts at the next one.
+    expect(scopeIndexSpan(COMMITS, "since:aaaa11")).toEqual({ from: 1, to: 3 });
+    // A review at the last commit spans nothing.
+    expect(scopeIndexSpan(COMMITS, "since:dddd44")).toBeNull();
+    expect(scopeIndexSpan(COMMITS, "since:ffff99")).toBeNull();
+    expect(scopeChipLabel(COMMITS, "since:bbbb22")).toBe("Since my review · bbbb22");
+    // An anchor the commit list doesn't know still labels itself, abbreviated.
+    expect(scopeChipLabel(COMMITS, "since:ffff99")).toBe("Since my review · ffff99");
+  });
+
+  it("shift-click from a since scope falls back to plain selection", () => {
+    expect(extendScopeTo(COMMITS, "since:aaaa11", "cccc33")).toBe("cccc33");
+  });
+
+  it("offers the scope only when the session has a usable, non-head anchor", () => {
+    expect(sinceScopeOf(makeSession())).toBeNull();
+    expect(sinceScopeOf(undefined)).toBeNull();
+    expect(sinceScopeOf(makeSession({ lastReview: makeLastReview() }))).toBe("since:c1oid");
+    // Force-pushed away with no surviving ancestor, and a review at head: both
+    // are states the rail explains, neither is a selectable scope.
+    expect(
+      sinceScopeOf(
+        makeSession({ lastReview: makeLastReview({ sinceOid: null, sinceShort: null }) }),
+      ),
+    ).toBeNull();
+    expect(sinceScopeOf(makeSession({ lastReview: makeLastReview({ atHead: true }) }))).toBeNull();
+  });
+
+  it("shares the fetched-view cache with range scopes", () => {
+    const view = { from: "c1oid", to: "head-sha", files: [makeFile("b.ts")], churn: emptyChurn };
+    const session = { ...makeSession(), ranges: { "since:c1oid": view } };
+    expect(rangeViewOf(session, "since:c1oid")).toBe(view);
+    expect(rangeFilesOf(session, "since:c1oid")).toEqual(view.files);
   });
 });

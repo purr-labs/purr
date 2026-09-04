@@ -121,6 +121,13 @@ describe("commit-range scope in the hash", () => {
     expect(parseHash(`#${hash}`).commit).toBe(`${FROM}..${TO}`);
   });
 
+  it("round-trips the since-my-review scope through commit=since:<oid>", () => {
+    const hash = buildHash(PR, "src/a.ts", `since:${FROM}`, "unified");
+    expect(hash).toContain(`commit=since%3A${FROM}`);
+    expect(parseHash(`#${hash}`).commit).toBe(`since:${FROM}`);
+    expect(parseHash(`#${hash}`).file).toBe("src/a.ts");
+  });
+
   it("keeps old single-commit links working unchanged", () => {
     expect(parseHash(`#pr=faux-org%2Fdemo%2F7&commit=${FROM}`)).toEqual({
       pr: PR,

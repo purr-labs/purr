@@ -195,6 +195,37 @@ export interface RangeViewPayload {
   churn: ChurnPayload;
 }
 
+/**
+ * The viewer's most recent SUBMITTED review on this PR, the "changes since my
+ * last review" scope's anchor. Absent (`null` on the session payload) when the
+ * viewer has never submitted a review here — the feature is then simply not
+ * offered, which is a state, not an error.
+ *
+ * `reviewedOid` is the commit GitHub says the review was submitted against.
+ * `sinceOid` is the commit the scope actually diffs from, which differs in two
+ * cases: after a force-push that dropped `reviewedOid` from the PR it is the
+ * nearest surviving ancestor still in the PR's commit list (`rebased`), and
+ * when even that cannot be resolved it is null (`unavailable` — the client
+ * shows the reason instead of a scope). `atHead` means the diff base IS the PR
+ * head: nothing new since the review, an explicit state rather than an empty
+ * diff.
+ *
+ * The scope itself is spelled `since:<sinceOid>` (see `src/range.ts`), NOT a
+ * baked-in `from..to` range, so the entry keeps meaning "since my review" as
+ * new commits land under a shared deep link.
+ */
+export interface LastReviewPayload {
+  reviewedOid: string;
+  submittedAt: string;
+  /** GitHub's review state: APPROVED, CHANGES_REQUESTED or COMMENTED. */
+  state: string;
+  sinceOid: string | null;
+  /** `sinceOid`'s abbreviated form, for the rail entry's label. */
+  sinceShort: string | null;
+  rebased: boolean;
+  atHead: boolean;
+}
+
 /** The GET /api/session (and POST /api/refresh) response. */
 export interface SessionPayload {
   repo: string;
@@ -205,6 +236,11 @@ export interface SessionPayload {
   headFiles: FileView[];
   summary: ReviewSummary;
   churn: ChurnPayload;
+  /**
+   * The viewer's last submitted review, or null when there is none (or the
+   * lookup has never succeeded for this session — e.g. built while offline).
+   */
+  lastReview: LastReviewPayload | null;
 }
 
 /**

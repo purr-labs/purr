@@ -9,6 +9,15 @@
 export interface CommitRange {
   from: string;
   to: string;
+  /**
+   * Set only by the `since:<oid>` scope: diff `from..to` instead of the range
+   * form's `from^..to`. A rail range means "everything these commits
+   * introduced", so it includes `from`'s own diff; "since my last review"
+   * means the opposite — `from` is the commit already reviewed, so its own
+   * changes must stay OUT. Encoding that as an exclusive endpoint keeps one
+   * downstream path (`git.rawDiff`, `review.rangeView`) for both scopes.
+   */
+  exclusiveFrom?: boolean;
 }
 
 /** The wire spelling of a range scope (`commit=` hash param, `?commit=` diff param). */
@@ -26,6 +35,37 @@ export const parseRangeScope = (value: string): CommitRange | null => {
  * PR commits (null otherwise), and a reversed pair is normalized rather than
  * rejected — the two endpoints denote the same span either way.
  */
+/**
+ * The wire spelling of the "changes since my last review" scope. A single
+ * anchor oid, NOT a `from..to` pair, on purpose: the far end is always the
+ * PR's current head, so the scope keeps meaning "since my review" as new
+ * commits land (a baked-in range would freeze at the head it was built
+ * against, and a shared deep link would silently go stale).
+ */
+const SINCE_SCOPE = /^since:([0-9a-f]{40})$/;
+
+/** Parses `since:<oid>` — null for every other scope spelling. */
+export const parseSinceScope = (value: string): string | null =>
+  SINCE_SCOPE.exec(value)?.[1] ?? null;
+
+/** The scope string for a since-anchor oid. */
+export const sinceScope = (oid: string): string => `since:${oid}`;
+
+/**
+ * Resolves a since-anchor into the range to diff: `oid..head`, exclusive of
+ * `oid` itself (it is already reviewed). The anchor must name a commit of
+ * this PR — a hand-edited deep link naming anything else is rejected (null)
+ * rather than diffed against an arbitrary rev.
+ */
+export const resolveSince = (
+  commits: readonly { oid: string }[],
+  head: string,
+  oid: string,
+): CommitRange | null =>
+  commits.some((commit) => commit.oid === oid)
+    ? { from: oid, to: head, exclusiveFrom: true }
+    : null;
+
 export const resolveRange = (
   commits: readonly { oid: string }[],
   from: string,

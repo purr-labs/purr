@@ -12,7 +12,7 @@ import {
 import { contextLabel } from "../lib/diff.ts";
 import { filesInScope } from "../lib/files.ts";
 import { folderViewLabel } from "../lib/folderView.ts";
-import { rangeScopeLabel, rangeViewOf } from "../lib/scope.ts";
+import { scopeChipLabel, rangeViewOf } from "../lib/scope.ts";
 import { useSession } from "../queries.ts";
 import { useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
@@ -40,12 +40,12 @@ export const ContentHead = (): ReactNode => {
   if ((dir === null && !path) || !session) return <div className="content-head" />;
 
   const file = filesInScope(session, scope).find((entry) => entry.path === path) ?? null;
-  const rangeLabel = rangeScopeLabel(session.commits, scope);
+  const spanLabel = scopeChipLabel(session.commits, scope);
   const rangeChurn = rangeViewOf(session, scope)?.churn ?? null;
   const scopeLabel =
     scope === "head"
       ? "cumulative"
-      : (rangeLabel ?? `commit ${session.commits.find((commit) => commit.oid === scope)?.short}`);
+      : (spanLabel ?? `commit ${session.commits.find((commit) => commit.oid === scope)?.short}`);
   return (
     <div className="content-head">
       <div>

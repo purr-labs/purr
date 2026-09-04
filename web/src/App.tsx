@@ -32,7 +32,7 @@ import { buildHash, parseHash, samePrRef } from "./lib/hash.ts";
 import { filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
 import { filesUnderDir, underDir } from "./lib/folderView.ts";
 import { usePaneResize, type UsePaneResizeResult } from "./lib/usePaneResize.ts";
-import { parseRangeScope, rangeViewOf } from "./lib/scope.ts";
+import { isFetchedScope, rangeViewOf, sinceScopeOf } from "./lib/scope.ts";
 import { useBoot as useBootQuery, useReview, useSession } from "./queries.ts";
 import {
   closeTab,
@@ -135,9 +135,16 @@ const useRangeScope = (): void => {
   const pr = useUi((state) => state.pr);
   const scope = useUi((state) => state.scope);
   const session = useSession().data;
+  // The since scope is also PREFETCHED, whether or not it's selected: the rail
+  // entry shows that scope's churn and file counts, and both live in its view.
+  // One extra `/range` call per session, and it re-runs after a refresh drops
+  // the cached views (same trigger as the active scope's own fetch).
+  const since = sinceScopeOf(session);
   useEffect(() => {
-    if (pr && session) ensureRangeView(pr, scope);
-  }, [pr, scope, session]);
+    if (!pr || !session) return;
+    ensureRangeView(pr, scope);
+    if (since !== null) ensureRangeView(pr, since);
+  }, [pr, scope, session, since]);
 };
 
 /**
@@ -163,10 +170,11 @@ const useFileBoot = (): void => {
       path: restored,
       dir: restoredDir,
     } = useUi.getState();
-    // A range-scope deep link boots once its view has loaded (`useRangeScope`
+    // A fetched-scope deep link (`commit=a..b`, `commit=since:abc`) boots once
+    // its view has loaded (`useRangeScope`
     // fetches it; the merge re-fires this effect), so the hash's `file=` and
     // `dir=` resolve against the range's real file list instead of an empty one.
-    if (parseRangeScope(scope) && rangeViewOf(session, scope) === undefined) return;
+    if (isFetchedScope(scope) && rangeViewOf(session, scope) === undefined) return;
     const { file: requested, dir: requestedDir } = parseHash(location.hash);
     const files = flatFileOrder(
       visibleFiles(filesInScope(session, scope), filter, hideReviewed, fileSort, fileSortDirection),

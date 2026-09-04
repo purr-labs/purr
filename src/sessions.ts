@@ -157,7 +157,7 @@ export interface SessionManager {
   openRefs: () => PrRef[];
 }
 
-const defaultOpen = async (ref: PrRef): Promise<Session> => {
+const defaultOpen = async (ref: PrRef, previous?: Session): Promise<Session> => {
   const session = review.openSessionFor({
     repo: `${ref.owner}/${ref.repo}`,
     number: ref.number,
@@ -166,6 +166,12 @@ const defaultOpen = async (ref: PrRef): Promise<Session> => {
   // Drafts saved by a pre-native-reviews purr become a GitHub pending review
   // on first open; failure keeps them local and never fails the open.
   await review.migrateLocalDrafts(session);
+  // The "since my last review" anchor rides the session build, not the status
+  // poll: it can only change when the commit list changes (which rebuilds the
+  // session anyway) or when the viewer submits a review (which purr itself
+  // does, and updates in place) — so polling for it every 30s would be pure
+  // waste. Carries the previous session's answer over a failed lookup.
+  await review.attachLastReview(session, previous?.lastReview);
   return session;
 };
 
@@ -195,7 +201,12 @@ const build = (session: Session): ManagedEntry => {
 };
 
 export const createSessionManager = (
-  openFn: (ref: PrRef) => Session | Promise<Session> = defaultOpen,
+  /**
+   * `previous` is the session being replaced on a rebuild, so a build step
+   * whose data survives a failed refetch (the last-review lookup) can carry
+   * the old answer over instead of dropping it.
+   */
+  openFn: (ref: PrRef, previous?: Session) => Session | Promise<Session> = defaultOpen,
 ): SessionManager => {
   const entries = new Map<string, OpenRecord>();
 
@@ -225,7 +236,7 @@ export const createSessionManager = (
     // refresh semantics — the freshest successful build is the session.
     rebuild: async (ref) => {
       const key = refKey(ref);
-      const session = await openFn(ref);
+      const session = await openFn(ref, entries.get(key)?.managed?.entry.session);
       const managed = build(session);
       const record: OpenRecord = { ref, promise: Promise.resolve(managed), managed };
       entries.set(key, record);

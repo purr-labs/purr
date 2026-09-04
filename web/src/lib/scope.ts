@@ -24,6 +24,54 @@ export const parseRangeScope = (scope: string): ScopeRange | null => {
 };
 
 /**
+ * The "changes since my last review" scope: an anchor oid only, with the far
+ * end always the PR's current head (see `src/range.ts` — the server resolves
+ * `since:<oid>` to the exclusive range `oid..head`). Spelled as its own form
+ * rather than a baked-in `oid..head` range for two reasons: the range form
+ * means `from^..to` (it INCLUDES `from`'s own changes, which is exactly the
+ * commit already reviewed), and an anchor-only scope keeps meaning "since my
+ * review" as new commits land under a shared deep link.
+ */
+const SINCE_SCOPE = /^since:([0-9a-f]{4,40})$/;
+
+/** Parses a `since:<oid>` scope into its anchor oid — null for every other scope. */
+export const parseSinceScope = (scope: string): string | null =>
+  SINCE_SCOPE.exec(scope)?.[1] ?? null;
+
+/** The scope string anchored at `oid`. */
+export const sinceScope = (oid: string): string => `since:${oid}`;
+
+/**
+ * The since scope this session actually offers, or null when there is nothing
+ * to show: no prior review of the viewer's, a review whose commit no longer
+ * resolves (force-push), or a review submitted at the current head. The rail
+ * still explains those last two — see `CommitRail` — but they are not
+ * selectable scopes.
+ */
+export const sinceScopeOf = (session: SessionPayload | undefined): string | null => {
+  const last = session?.lastReview;
+  if (!last || last.sinceOid === null || last.atHead) return null;
+  return sinceScope(last.sinceOid);
+};
+
+/**
+ * Whether this scope's files come from a view fetched on demand (`/range`)
+ * rather than straight out of the session payload — true for both
+ * multi-commit scopes, which share the `ranges` cache and every code path
+ * that waits for it.
+ */
+export const isFetchedScope = (scope: string): boolean =>
+  parseRangeScope(scope) !== null || parseSinceScope(scope) !== null;
+
+/** The `/range` query string a fetched scope needs, or null if it isn't one. */
+export const fetchedScopeQuery = (scope: string): string | null => {
+  const range = parseRangeScope(scope);
+  if (range) return `from=${range.from}&to=${range.to}`;
+  const since = parseSinceScope(scope);
+  return since === null ? null : `since=${since}`;
+};
+
+/**
  * A session as the client caches it: the server payload plus any loaded
  * range views, keyed by their scope string (`from..to`). Client-side only —
  * ranges are fetched on demand (`ensureRangeView` in actions.ts) and merged
@@ -80,13 +128,22 @@ export const extendScopeTo = (
 };
 
 /**
- * The rail-order index span a range scope covers, for highlighting — null
- * when the scope isn't a range or its endpoints aren't known commits.
+ * The rail-order index span a multi-commit scope covers, for highlighting —
+ * null when the scope isn't one, or its endpoints aren't known commits. A
+ * since scope spans everything AFTER its anchor (the anchor is the reviewed
+ * commit, which the scope's diff excludes) through the last commit.
  */
-export const rangeIndexSpan = (
+export const scopeIndexSpan = (
   commits: readonly CommitView[],
   scope: string,
 ): { from: number; to: number } | null => {
+  const since = parseSinceScope(scope);
+  if (since !== null) {
+    const anchor = commits.findIndex((commit) => commit.oid === since);
+    return anchor === -1 || anchor === commits.length - 1
+      ? null
+      : { from: anchor + 1, to: commits.length - 1 };
+  }
   const range = parseRangeScope(scope);
   if (!range) return null;
   const from = commits.findIndex((commit) => commit.oid === range.from);
@@ -95,9 +152,18 @@ export const rangeIndexSpan = (
   return from <= to ? { from, to } : { from: to, to: from };
 };
 
-/** The scope chip's text for a range: `N commits: <short1>..<short2>`. */
-export const rangeScopeLabel = (commits: readonly CommitView[], scope: string): string | null => {
-  const span = rangeIndexSpan(commits, scope);
+/**
+ * The scope chip's text for a multi-commit scope: `N commits: <short1>..<short2>`
+ * for a range, `Since my review · <short>` for a since scope (naming the
+ * reviewed commit it diffs from) — null for every other scope.
+ */
+export const scopeChipLabel = (commits: readonly CommitView[], scope: string): string | null => {
+  const since = parseSinceScope(scope);
+  if (since !== null) {
+    const anchor = commits.find((commit) => commit.oid === since);
+    return `Since my review · ${anchor?.short ?? since.slice(0, 7)}`;
+  }
+  const span = scopeIndexSpan(commits, scope);
   if (!span) return null;
   const from = commits[span.from];
   const to = commits[span.to];

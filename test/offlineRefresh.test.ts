@@ -115,6 +115,17 @@ void test("refresh during undetected connectivity loss keeps the session; commen
   );
 
   const gh = installFakeGh(t);
+  // The fake answers its FIFO queue by GLOBAL call index, and every session
+  // build now also asks GraphQL for the viewer's last review (two calls: the
+  // viewer's login, then the review) — answered with `{}`, which the
+  // best-effort lookup treats as "unknown". So each payload this test drives
+  // must be queued at the index the NEXT call will actually claim.
+  let queued = 0;
+  const queueNext = (payload: string): void => {
+    const padding = Array.from({ length: Math.max(0, gh.calls().length - queued) }, () => "{}");
+    gh.respond(...padding, payload);
+    queued += padding.length + 1;
+  };
   const server: Server = await startServer({ initial: null, port: 0, open: false });
   t.after(() => server.close());
   const address = server.address();
@@ -123,13 +134,13 @@ void test("refresh during undetected connectivity loss keeps the session; commen
   const pr = `${base}/api/pr/octo/smoke/1`;
 
   // 1. Open the session while online: one gh call (pr view).
-  gh.respond(prJson(headOid));
+  queueNext(prJson(headOid));
   const opened = await fetch(`${pr}/session`);
   assert.equal(opened.status, 200);
 
   // 2. The network dies, but the tracker hasn't probed yet — still online.
   //    POST refresh: the rebuild's gh call fails with a network shape.
-  gh.respond(`!error:${NETWORK_STDERR}`);
+  queueNext(`!error:${NETWORK_STDERR}`);
   const refresh = await fetch(`${pr}/refresh`, { method: "POST", body: "{}" });
   assert.equal(refresh.status, 503);
   const refreshBody = await json<{ offline?: boolean }>(refresh);
@@ -164,7 +175,7 @@ void test("refresh during undetected connectivity loss keeps the session; commen
   //    outbox replay races this refresh — but if that ever changes, the
   //    content-matched rules below answer the replay's own gh calls.)
   resetConnectivity(); // stand in for the poller's reconnect probe
-  gh.respond(prJson(headOid));
+  queueNext(prJson(headOid));
   gh.respondWhen(
     "reviews(states:[PENDING]",
     JSON.stringify({

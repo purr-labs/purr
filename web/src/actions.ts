@@ -36,8 +36,12 @@ import { toggleReactionInPayload, viewerHasReaction } from "./lib/reactions.ts";
 import { isSearchResultOpenable } from "./lib/search.ts";
 import {
   extendScopeTo,
+  fetchedScopeQuery,
+  isFetchedScope,
   parseRangeScope,
+  parseSinceScope,
   rangeViewOf,
+  sinceScopeOf,
   type SessionWithRanges,
 } from "./lib/scope.ts";
 import { ancestorDirKeys, buildTree, visibleFilesInTree } from "./lib/tree.ts";
@@ -203,11 +207,13 @@ const fileEntry = (path: string | null): FileView | null =>
  * The commit blobs (and so reviewed-state writes) resolve at for the current
  * scope: none at head, the commit itself in a single-commit scope, and the
  * range's END commit in a range scope — the same commit the range's own
- * file blobs come from (see `rangeView` in src/review.ts).
+ * file blobs come from (see `rangeView` in src/review.ts). A since scope's
+ * far end IS head, so it resolves at head like the head scope does — which is
+ * what keeps a file marked reviewed there marked reviewed in "All changes".
  */
 const currentCommit = (): string | undefined => {
   const { scope } = useUi.getState();
-  if (scope === "head") return undefined;
+  if (scope === "head" || parseSinceScope(scope) !== null) return undefined;
   return parseRangeScope(scope)?.to ?? scope;
 };
 
@@ -281,10 +287,11 @@ export const selectScope = (scope: string): void => {
     setActivePanelPath(null);
     return;
   }
-  // A range scope whose view hasn't loaded yet keeps the current selection —
-  // `adoptRangeView` re-picks once the files are known (fetched by the
-  // `ensureRangeView` effect in App.tsx, which watches the scope).
-  if (parseRangeScope(scope) && !rangeViewOf(getSession(), scope)) return;
+  // A fetched scope (range, or "since my review") whose view hasn't loaded yet
+  // keeps the current selection — `adoptRangeView` re-picks once the files are
+  // known (fetched by the `ensureRangeView` effect in App.tsx, which watches
+  // the scope).
+  if (isFetchedScope(scope) && !rangeViewOf(getSession(), scope)) return;
   // Switching scopes preserves context: the file the user was on stays
   // selected when it's still in view for the new scope (post filter and
   // hide-reviewed), so flipping between "All changes" and a single commit
@@ -323,20 +330,23 @@ const adoptRangeView = (ref: PrRefPayload, scope: string, payload: RangeViewPayl
 };
 
 /**
- * Ensures the range view for `scope` is loaded into `ref`'s cached session —
- * a no-op for non-range scopes and already-loaded ranges. Failure (unknown
- * commits after a refresh, a hand-edited deep link) drops the active tab
- * back to "All changes" rather than leaving a scope with no files.
+ * Ensures the fetched view for `scope` — a commit range, or "since my last
+ * review" — is loaded into `ref`'s cached session; a no-op for every other
+ * scope and for already-loaded views. Failure (unknown commits after a
+ * refresh, a hand-edited deep link) drops the active tab back to "All
+ * changes" rather than leaving a scope with no files; a failure for a scope
+ * that ISN'T the one on screen (the rail prefetches the since view to show
+ * its churn and counts) stays silent and changes nothing.
  */
 export const ensureRangeView = (ref: PrRefPayload, scope: string): void => {
-  const range = parseRangeScope(scope);
-  if (!range) return;
+  const query = fetchedScopeQuery(scope);
+  if (query === null) return;
   const session = getSessionFor(ref);
   if (!session || rangeViewOf(session, scope)) return;
   const key = `${prTabKey(ref)}|${scope}`;
   if (rangeFetches.has(key)) return;
   rangeFetches.add(key);
-  api<RangeViewPayload>(prUrl(ref, `/range?from=${range.from}&to=${range.to}`))
+  api<RangeViewPayload>(prUrl(ref, `/range?${query}`))
     .then((payload) => adoptRangeView(ref, scope, payload))
     .catch((error: unknown) => {
       if (isActive(ref) && useUi.getState().scope === scope) {
@@ -372,7 +382,15 @@ export const moveCommit = (delta: number): void => {
     selectScope(delta < 0 ? range.from : range.to);
     return;
   }
-  const scopes = ["overview", "head", ...session.commits.map((commit) => commit.oid)];
+  // Rail order, so [ / ] walk exactly what the rail shows — the since entry
+  // included, when the session offers one.
+  const since = sinceScopeOf(session);
+  const scopes = [
+    "overview",
+    "head",
+    ...(since === null ? [] : [since]),
+    ...session.commits.map((commit) => commit.oid),
+  ];
   const index = scopes.indexOf(scope);
   const next = scopes[Math.min(Math.max(index + delta, 0), scopes.length - 1)];
   if (next) selectScope(next);

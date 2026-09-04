@@ -192,6 +192,8 @@ void test("diffFor with a range produces the combined from^..to diff", (t) => {
 
 const [A, B, C] = ["a".repeat(40), "b".repeat(40), "c".repeat(40)];
 const COMMITS = [{ oid: A }, { oid: B }, { oid: C }];
+/** The PR head, the `since:` scope's implicit far end. */
+const HEAD = C;
 
 void test("requireRange normalizes a from-after-to pair to PR order", () => {
   assert.deepEqual(requireRange(COMMITS, C, A), { from: A, to: C });
@@ -205,14 +207,17 @@ void test("requireRange rejects missing params and unknown commits with a 400", 
 });
 
 void test("parseCommitParam passes single commits through untouched", () => {
-  assert.deepEqual(parseCommitParam(COMMITS, null), {});
-  assert.deepEqual(parseCommitParam(COMMITS, ""), {});
-  assert.deepEqual(parseCommitParam(COMMITS, B), { commit: B });
+  assert.deepEqual(parseCommitParam(COMMITS, HEAD, null), {});
+  assert.deepEqual(parseCommitParam(COMMITS, HEAD, ""), {});
+  assert.deepEqual(parseCommitParam(COMMITS, HEAD, B), { commit: B });
 });
 
 void test("parseCommitParam parses, validates, and normalizes the range form", () => {
-  assert.deepEqual(parseCommitParam(COMMITS, `${A}..${B}`), { range: { from: A, to: B } });
-  assert.deepEqual(parseCommitParam(COMMITS, `${C}..${A}`), { range: { from: A, to: C } });
-  assert.throws(() => parseCommitParam(COMMITS, "abc..def"), /two full 40-hex oids/);
-  assert.throws(() => parseCommitParam(COMMITS, `${A}..${"d".repeat(40)}`), /must name commits/);
+  assert.deepEqual(parseCommitParam(COMMITS, HEAD, `${A}..${B}`), { range: { from: A, to: B } });
+  assert.deepEqual(parseCommitParam(COMMITS, HEAD, `${C}..${A}`), { range: { from: A, to: C } });
+  assert.throws(() => parseCommitParam(COMMITS, HEAD, "abc..def"), /two full 40-hex oids/);
+  assert.throws(
+    () => parseCommitParam(COMMITS, HEAD, `${A}..${"d".repeat(40)}`),
+    /must name commits/,
+  );
 });

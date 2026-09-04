@@ -1,7 +1,7 @@
 import type { FileStatus, FileView } from "@purr/api-types";
 
 import { isSubsequence } from "./fuzzy.ts";
-import { parseRangeScope, rangeFilesOf, type SessionWithRanges } from "./scope.ts";
+import { isFetchedScope, rangeFilesOf, type SessionWithRanges } from "./scope.ts";
 
 export const statusLetter: Record<FileStatus, string> = {
   added: "A",
@@ -12,12 +12,13 @@ export const statusLetter: Record<FileStatus, string> = {
 };
 
 /** The files the given scope shows: none for the overview, head files, one
- * commit's, or a commit range's (empty until its view has been fetched —
- * see `ensureRangeView` in actions.ts). */
+ * commit's, or a fetched scope's — a commit range's or "since my last
+ * review"'s, both empty until their view has been fetched (see
+ * `ensureRangeView` in actions.ts). */
 export const filesInScope = (session: SessionWithRanges, scope: string): FileView[] => {
   if (scope === "overview") return [];
   if (scope === "head") return session.headFiles;
-  if (parseRangeScope(scope)) return rangeFilesOf(session, scope);
+  if (isFetchedScope(scope)) return rangeFilesOf(session, scope);
   return session.commits.find((commit) => commit.oid === scope)?.files ?? [];
 };
 

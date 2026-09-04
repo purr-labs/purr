@@ -1,14 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen } from "@testing-library/react";
 
+import type { RangeViewPayload } from "@purr/api-types";
+
 import {
   emptyChurn,
   fixtureRef,
   makeFile,
+  makeLastReview,
   makeSession,
   renderWithData,
   resetUi,
 } from "../test/fixtures.tsx";
+import type { SessionWithRanges } from "../lib/scope.ts";
 import { sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
@@ -279,5 +283,134 @@ describe("CommitRail commit-range selection", () => {
     fireEvent.click(rows[1]!);
     expect(useUi.getState().scope).toBe("bbbb22");
     expect(rows.map((row) => row.className.includes("active"))).toEqual([false, true, false]);
+  });
+});
+
+/** The rail row for the since scope, or null when the rail doesn't offer one. */
+const sinceRow = (container: HTMLElement): HTMLElement | null =>
+  [...container.querySelectorAll<HTMLElement>(".commit")].find((row) =>
+    (row.textContent ?? "").includes("Since my review"),
+  ) ?? null;
+
+describe("CommitRail since-my-review entry", () => {
+  /** A three-commit session whose viewer reviewed at the FIRST commit. */
+  const sinceSession = (
+    lastReview = makeLastReview({
+      reviewedOid: "aaaa11",
+      sinceOid: "aaaa11",
+      sinceShort: "aaaa11",
+    }),
+    view?: RangeViewPayload,
+  ): SessionWithRanges => ({
+    ...makeSession({
+      commits: [rangeCommit("aaaa11"), rangeCommit("bbbb22"), rangeCommit("cccc33")],
+      lastReview,
+    }),
+    ...(view ? { ranges: { "since:aaaa11": view } } : {}),
+  });
+
+  const sinceView: RangeViewPayload = {
+    from: "aaaa11",
+    to: "cccc33",
+    files: [makeFile("src/bbbb22.ts", { reviewed: true }), makeFile("src/cccc33.ts")],
+    churn: {
+      handwritten: { additions: 9, deletions: 2 },
+      generated: { additions: 1, deletions: 0, totalFiles: 1, files: [] },
+      suffixes: [],
+    },
+  };
+
+  beforeEach(() => {
+    resetUi({ scope: "head" });
+  });
+
+  afterEach(() => queryClient.clear());
+
+  it("is absent when the viewer has never submitted a review here", () => {
+    const { container } = renderWithData(<CommitRail />, { session: makeSession() });
+    expect(sinceRow(container)).toBeNull();
+  });
+
+  it("names the reviewed commit and shows the scope's churn and file count", () => {
+    const { container } = renderWithData(<CommitRail />, {
+      session: sinceSession(undefined, sinceView),
+    });
+    const row = sinceRow(container);
+    expect(row).not.toBeNull();
+    expect(row!.textContent).toContain("Since my review · aaaa11");
+    expect(row!.textContent).toContain("since aaaa11");
+    // Churn is the combined hand-written + generated total, like every other
+    // churn widget in the rail; the badge is reviewed/total for the scope.
+    expect(row!.textContent).toContain("+10");
+    expect(row!.textContent).toContain("−2");
+    expect(row!.querySelector(".commit-badge")?.textContent).toBe("1/2");
+  });
+
+  it("highlights every commit after the reviewed one while it is the scope", () => {
+    resetUi({ scope: "since:aaaa11" });
+    const { container } = renderWithData(<CommitRail />, {
+      session: sinceSession(undefined, sinceView),
+    });
+    expect(sinceRow(container)!.className).toContain("active");
+    // Conversation, All changes, Since my review, then the commits.
+    const rows = [...container.querySelectorAll<HTMLElement>(".commit")].slice(3);
+    expect(rows.map((row) => row.className.includes("active"))).toEqual([false, true, true]);
+  });
+
+  it("selecting it sets the since scope", () => {
+    const session = sinceSession(undefined, sinceView);
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    const { container } = renderWithData(<CommitRail />, { session });
+    fireEvent.click(sinceRow(container)!);
+    expect(useUi.getState().scope).toBe("since:aaaa11");
+  });
+
+  it("says so, and is not selectable, when the review sits at head", () => {
+    const session = sinceSession(
+      makeLastReview({
+        reviewedOid: "cccc33",
+        sinceOid: "cccc33",
+        sinceShort: "cccc33",
+        atHead: true,
+      }),
+    );
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    const { container } = renderWithData(<CommitRail />, { session });
+    const row = sinceRow(container)!;
+    expect(row.textContent).toContain("no changes since your review");
+    expect(row.className).toContain("commit-inert");
+    fireEvent.click(row);
+    expect(useUi.getState().scope).toBe("head");
+  });
+
+  it("explains an unresolvable (force-pushed) review commit instead of offering a diff", () => {
+    const session = sinceSession(
+      makeLastReview({ reviewedOid: "f".repeat(40), sinceOid: null, sinceShort: null }),
+    );
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    const { container } = renderWithData(<CommitRail />, { session });
+    const row = sinceRow(container)!;
+    expect(row.textContent).toContain("force-push");
+    expect(row.className).toContain("commit-inert");
+    fireEvent.click(row);
+    expect(useUi.getState().scope).toBe("head");
+  });
+
+  it("labels a force-push fallback as approximate but keeps it selectable", () => {
+    const session = sinceSession(
+      makeLastReview({
+        reviewedOid: "f".repeat(40),
+        sinceOid: "aaaa11",
+        sinceShort: "aaaa11",
+        rebased: true,
+      }),
+    );
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    const { container } = renderWithData(<CommitRail />, { session });
+    const row = sinceRow(container)!;
+    expect(row.textContent).toContain("nearest commit after a force-push");
+    expect(row.className).not.toContain("commit-inert");
+    fireEvent.click(row);
+    expect(useUi.getState().scope).toBe("since:aaaa11");
   });
 });

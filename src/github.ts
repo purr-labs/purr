@@ -1097,6 +1097,91 @@ interface PendingPage {
   };
 }
 
+const VIEWER_QUERY = `query{viewer{login}}`;
+
+interface ViewerPage {
+  data: { viewer: { login: string } };
+}
+
+let viewerLoginCache: Promise<string> | null = null;
+
+/**
+ * The authenticated user's login, memoized for the process: it cannot change
+ * under a running server, and `reviews(author:)` needs it as a literal (there
+ * is no "author is the viewer" filter, and `viewerDidAuthor` would mean
+ * paging every review on the PR to find ours).
+ */
+export const viewerLogin = async (): Promise<string> => {
+  viewerLoginCache ??= ghGraphqlAsync<ViewerPage>(VIEWER_QUERY, {}).then(
+    (page) => page.data.viewer.login,
+  );
+  try {
+    return await viewerLoginCache;
+  } catch (error) {
+    // A failed lookup (offline) must not be cached as the answer forever.
+    viewerLoginCache = null;
+    throw error;
+  }
+};
+
+/**
+ * `reviews(last:1)` returns the newest matching review, and the three
+ * SUBMITTED states are exactly the reviews that count as "I reviewed this":
+ * PENDING is the viewer's own unsubmitted draft and DISMISSED was explicitly
+ * retracted, so neither anchors a "since my review" diff.
+ */
+const LAST_REVIEW_QUERY = `query($owner:String!,$name:String!,$number:Int!,$author:String!){
+  repository(owner:$owner,name:$name){
+    pullRequest(number:$number){
+      reviews(last:1,author:$author,states:[APPROVED,CHANGES_REQUESTED,COMMENTED]){
+        nodes{state submittedAt commit{oid}}
+      }
+    }
+  }
+}`;
+
+interface LastReviewPage {
+  data: {
+    repository: {
+      pullRequest: {
+        reviews: {
+          nodes: { state: string; submittedAt: string | null; commit: { oid: string } | null }[];
+        };
+      };
+    };
+  };
+}
+
+/** The viewer's newest submitted review on a PR, as GitHub reports it. */
+export interface ViewerReview {
+  /** The commit the review was submitted against. */
+  oid: string;
+  submittedAt: string;
+  state: string;
+}
+
+/**
+ * The viewer's most recent submitted review on `repo#number`, or null when
+ * they have never submitted one (or GitHub reports one without a commit —
+ * possible for very old reviews, and useless as a diff anchor either way).
+ */
+export const viewerLastReview = async (
+  repo: string,
+  number: number,
+): Promise<ViewerReview | null> => {
+  const { owner, name } = splitRepo(repo);
+  const author = await viewerLogin();
+  const page = await ghGraphqlAsync<LastReviewPage>(LAST_REVIEW_QUERY, {
+    owner,
+    name,
+    number,
+    author,
+  });
+  const node = page.data.repository.pullRequest.reviews.nodes[0];
+  if (!node?.commit || !node.submittedAt) return null;
+  return { oid: node.commit.oid, submittedAt: node.submittedAt, state: node.state };
+};
+
 /**
  * The viewer's PENDING review, or null. Pending reviews are only visible to
  * their author, so `reviews(states:[PENDING])` can only ever return ours.

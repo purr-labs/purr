@@ -44,8 +44,12 @@ export interface RawDiffOptions {
   base: string;
   head: string;
   commit?: string;
-  /** A contiguous commit range (inclusive): diffs `from^..to`. Wins over `commit`. */
-  range?: { from: string; to: string };
+  /**
+   * A contiguous commit range (inclusive): diffs `from^..to`, or `from..to`
+   * when `exclusiveFrom` is set (the `since:<oid>` scope — see `src/range.ts`).
+   * Wins over `commit`.
+   */
+  range?: { from: string; to: string; exclusiveFrom?: boolean };
   path?: string;
   context?: number;
   dir?: string;
@@ -96,6 +100,18 @@ export const fetchPullRequest = (
     : null;
   return { head, base: mergeBase?.trim() || git(...inDir(dir, ["rev-parse", firstParent])) };
 };
+
+/**
+ * The best common ancestor of two revs, or null when either is unknown
+ * locally (the force-push case: the reviewed commit's object may be gone) or
+ * they share no history at all.
+ */
+export const mergeBaseOf = (a: string, b: string, dir?: string): string | null =>
+  gitOrNull(...inDir(dir, ["merge-base", a, b]))?.trim() || null;
+
+/** `git rev-parse --short` for a rev, or null when the rev is unknown locally. */
+export const shortOid = (rev: string, dir?: string): string | null =>
+  gitOrNull(...inDir(dir, ["rev-parse", "--short", rev]))?.trim() || null;
 
 export const blobAt = (rev: string, path: string, dir?: string): string =>
   gitOrNull(...inDir(dir, ["rev-parse", `${rev}:${path}`]))?.trim() ?? ABSENT_BLOB;
@@ -282,7 +298,7 @@ export const rawDiff = ({
   ignoreWhitespace,
 }: RawDiffOptions): string => {
   const span = range
-    ? [`${range.from}^`, range.to]
+    ? [range.exclusiveFrom ? range.from : `${range.from}^`, range.to]
     : commit
       ? [`${commit}^`, commit]
       : [base, head];

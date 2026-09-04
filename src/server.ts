@@ -5,7 +5,13 @@ import { fileURLToPath } from "node:url";
 
 import * as review from "./review.ts";
 import type { Session } from "./review.ts";
-import { parseRangeScope, resolveRange, type CommitRange } from "./range.ts";
+import {
+  parseRangeScope,
+  parseSinceScope,
+  resolveRange,
+  resolveSince,
+  type CommitRange,
+} from "./range.ts";
 import * as github from "./github.ts";
 import * as connectivity from "./connectivity.ts";
 import * as attachments from "./attachments.ts";
@@ -228,16 +234,38 @@ export const requireRange = (
 };
 
 /**
+ * Validates a since-scope anchor (`since:<oid>`) against the PR's commit list
+ * and turns it into the exclusive range `<oid>..head`. Exported for direct
+ * unit-testing of the routes' validation.
+ */
+export const requireSince = (
+  commits: readonly { oid: string }[],
+  head: string,
+  oid: unknown,
+): CommitRange => {
+  const range = resolveSince(commits, head, requireString(oid, "since"));
+  if (!range) throw new BadRequest("since must name a commit of this pull request");
+  return range;
+};
+
+/**
  * The `commit` query param on GET /api/diff: absent (head scope), a single
- * commit oid (parent..commit — passed through as before), or a range
- * `from..to` — which must name two commits of the PR, normalized to PR
- * order. Exported for direct unit-testing.
+ * commit oid (parent..commit — passed through as before), a range `from..to`
+ * — which must name two commits of the PR, normalized to PR order — or
+ * `since:<oid>`, the "changes since my last review" scope (`<oid>..head`,
+ * exclusive of the already-reviewed anchor). Exported for direct unit-testing.
  */
 export const parseCommitParam = (
   commits: readonly { oid: string }[],
+  head: string,
   raw: string | null,
 ): { commit?: string; range?: CommitRange } => {
   if (!raw) return {};
+  if (raw.startsWith("since:")) {
+    const since = parseSinceScope(raw);
+    if (!since) throw new BadRequest("since scope must be since:<full 40-hex oid>");
+    return { range: requireSince(commits, head, since) };
+  }
   if (!raw.includes("..")) return { commit: raw };
   const parsed = parseRangeScope(raw);
   if (!parsed) throw new BadRequest("commit range must be two full 40-hex oids as from..to");
@@ -534,6 +562,9 @@ const sessionPayload = ({ session, commitViews }: SessionEntry): SessionPayload 
   headFiles: review.headView(session),
   summary: review.summary(session),
   churn: review.churnBreakdown(session),
+  // `undefined` (never successfully looked up) reads the same to the client as
+  // "no prior review": the scope simply isn't offered.
+  lastReview: session.lastReview ?? null,
 });
 
 /**
@@ -956,17 +987,28 @@ export const startServer = async ({
 
     "GET diff": ({ session }, ref, url) =>
       review.diffFor(session, {
-        ...parseCommitParam(session.pr.commits, url.searchParams.get("commit")),
+        ...parseCommitParam(session.pr.commits, session.head, url.searchParams.get("commit")),
         path: url.searchParams.get("path") || undefined,
         context: requireContext(url.searchParams.get("context")),
         ignoreWhitespace: isWhitespaceHidden(url.searchParams.get("ws")),
       }),
 
-    "GET range": ({ session }, ref, url) =>
-      review.rangeView(
+    // One route for both multi-commit scopes: `?from=&to=` is the rail's
+    // commit span (`from^..to`), `?since=` the last-review anchor
+    // (`since..head`, exclusive) — same payload, same client-side cache.
+    "GET range": ({ session }, ref, url) => {
+      const since = url.searchParams.get("since");
+      return review.rangeView(
         session,
-        requireRange(session.pr.commits, url.searchParams.get("from"), url.searchParams.get("to")),
-      ),
+        since === null
+          ? requireRange(
+              session.pr.commits,
+              url.searchParams.get("from"),
+              url.searchParams.get("to"),
+            )
+          : requireSince(session.pr.commits, session.head, since),
+      );
+    },
 
     "GET search": ({ session }, ref, url): SearchResponse =>
       diffSearch.runSearch(
@@ -1172,6 +1214,11 @@ export const startServer = async ({
       const reviewId = await ensurePendingReview(session);
       const result = await github.submitPendingReview(reviewId, event, text);
       await acknowledgeOwnUpdate(ref);
+      // The review just submitted IS now the viewer's last one, so the
+      // "since my review" anchor is stale the moment this returns. Re-resolve
+      // it here (best-effort inside `attachLastReview`) rather than leaving
+      // the rail entry pointing at the previous review until the next refresh.
+      await review.attachLastReview(session, session.lastReview);
       return { state: result.state, url: result.url };
     },
 

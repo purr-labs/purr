@@ -30,6 +30,7 @@ import {
   emptyReview,
   fixtureRef,
   makeFile,
+  makeLastReview,
   makeReview,
   makeSearchResult,
   makeSession,
@@ -770,6 +771,116 @@ describe("commit-range scope", () => {
     ensureRangeView(fixtureRef, RANGE);
     await vi.waitFor(() => expect(useUi.getState().scope).toBe("head"));
     expect(useUi.getState().toast).toMatch(/Could not load commit range/);
+  });
+});
+
+/** `aaaa11` is the reviewed commit, so the since scope is bbbb22 + cccc33's work. */
+const sinceView = () => ({
+  from: "aaaa11",
+  to: "cccc33",
+  files: [makeFile("src/b.ts"), makeFile("src/c.ts")],
+  churn: emptyChurn,
+});
+
+describe("since-my-review scope", () => {
+  const SINCE = "since:aaaa11";
+  const sinceSession = (overrides = {}) => ({
+    ...makeSession({
+      commits: [
+        rangeCommit("aaaa11", "src/a.ts"),
+        rangeCommit("bbbb22", "src/b.ts"),
+        rangeCommit("cccc33", "src/c.ts"),
+      ],
+      headFiles: [makeFile("src/a.ts"), makeFile("src/b.ts"), makeFile("src/c.ts")],
+      lastReview: makeLastReview({
+        reviewedOid: "aaaa11",
+        sinceOid: "aaaa11",
+        sinceShort: "aaaa11",
+      }),
+    }),
+    ...overrides,
+  });
+
+  beforeEach(() => {
+    resetUi({ scope: "head", path: "src/a.ts", booted: true });
+    queryClient.setQueryData(sessionKey(fixtureRef), sinceSession());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("fetches its view by anchor and picks a file from it", async () => {
+    useUi.setState({ scope: SINCE, path: null });
+    const spy = fakeFetchSpy({ "/range?since=aaaa11": sinceView() });
+    vi.stubGlobal("fetch", spy);
+    ensureRangeView(fixtureRef, SINCE);
+    await vi.waitFor(() => expect(useUi.getState().path).toBe("src/b.ts"));
+    const session = queryClient.getQueryData<SessionWithRanges>(sessionKey(fixtureRef));
+    expect(session?.ranges?.[SINCE]).toBeDefined();
+    // The anchor goes on the wire as `since=`, never as a baked-in range.
+    expect(spy.mock.calls.map(([url]) => url).join()).toContain("/range?since=aaaa11");
+  });
+
+  it("selecting it keeps the current file when the scope still shows it", () => {
+    queryClient.setQueryData(
+      sessionKey(fixtureRef),
+      sinceSession({ ranges: { [SINCE]: sinceView() } }),
+    );
+    useUi.setState({ path: "src/b.ts" });
+    selectScope(SINCE);
+    expect(useUi.getState().scope).toBe(SINCE);
+    expect(useUi.getState().path).toBe("src/b.ts");
+  });
+
+  it("[ and ] walk it in rail order, between All changes and the first commit", () => {
+    queryClient.setQueryData(
+      sessionKey(fixtureRef),
+      sinceSession({ ranges: { [SINCE]: sinceView() } }),
+    );
+    useUi.setState({ scope: "head" });
+    moveCommit(1);
+    expect(useUi.getState().scope).toBe(SINCE);
+    moveCommit(1);
+    expect(useUi.getState().scope).toBe("aaaa11");
+    useUi.setState({ scope: SINCE });
+    moveCommit(-1);
+    expect(useUi.getState().scope).toBe("head");
+  });
+
+  it("marks reviewed at HEAD, so the file stays reviewed in All changes too", async () => {
+    queryClient.setQueryData(
+      sessionKey(fixtureRef),
+      sinceSession({ ranges: { [SINCE]: sinceView() } }),
+    );
+    useUi.setState({ scope: SINCE, path: "src/b.ts" });
+    const spy = fakeFetchSpy({
+      "/reviewed": {
+        path: "src/b.ts",
+        blob: "blob-src/b.ts",
+        reviewed: true,
+        headChanged: true,
+        summary: { total: 3, reviewed: 1, remaining: 2 },
+      },
+    });
+    vi.stubGlobal("fetch", spy);
+    await setReviewed("src/b.ts", true);
+    // No `commit` in the body: the since scope resolves blobs at head, like
+    // the head scope, which is what keeps the two views' verdicts in sync.
+    const body = spy.mock.calls[0]?.[1]?.body;
+    expect(typeof body).toBe("string");
+    expect(JSON.stringify(body)).not.toContain("commit");
+    const session = queryClient.getQueryData<SessionWithRanges>(sessionKey(fixtureRef));
+    expect(session?.headFiles.find((file) => file.path === "src/b.ts")?.reviewed).toBe(true);
+    expect(session?.ranges?.[SINCE]?.files.find((file) => file.path === "src/b.ts")?.reviewed).toBe(
+      true,
+    );
+  });
+
+  it("the inbox's jump-to-diff leaves the scope for head, as from any other scope", () => {
+    useUi.setState({ scope: SINCE });
+    jumpToThread(makeThread({ id: "T_s", path: "src/widget.ts", line: 5, originalLine: 5 }));
+    expect(useUi.getState().scope).toBe("head");
   });
 });
 

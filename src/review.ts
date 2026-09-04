@@ -17,6 +17,7 @@ import type {
   FileReviewResult,
   FileView,
   LabelPayload,
+  LastReviewPayload,
   RangeViewPayload,
   ReviewSummary,
   SyncViewedResult,
@@ -31,12 +32,24 @@ export interface Session {
   state: ReviewState;
   /** The local clone (possibly bare) every git command for this session runs in. */
   dir: string;
+  /**
+   * The viewer's last submitted review, resolved against this session's
+   * commits — the "changes since my last review" scope's anchor. `null` means
+   * "asked, and there is none"; `undefined` means "never successfully asked"
+   * (the session was built offline), which is why this is assigned after the
+   * synchronous build rather than inside it (see `src/sessions.ts`).
+   */
+  lastReview?: LastReviewPayload | null;
 }
 
 /** Options for producing a diff scoped to the session. */
 export interface DiffForOptions {
   commit?: string;
-  /** A validated commit range (see `src/range.ts`): diffs `from^..to`. Wins over `commit`. */
+  /**
+   * A validated commit range (see `src/range.ts`): diffs `from^..to`, or
+   * `from..to` for an `exclusiveFrom` range (the since-my-review scope).
+   * Wins over `commit`.
+   */
   range?: CommitRange;
   path?: string;
   context?: number;
@@ -344,11 +357,72 @@ export const headView = (session: Session): FileView[] =>
  * `range` must already be validated against the PR's commit list (see
  * `resolveRange` in `src/range.ts`).
  */
-export const rangeView = (session: Session, { from, to }: CommitRange): RangeViewPayload => ({
+export const rangeView = (
+  session: Session,
+  { from, to, exclusiveFrom }: CommitRange,
+): RangeViewPayload => ({
   from,
   to,
-  ...viewBetween(session, `${from}^`, to),
+  ...viewBetween(session, exclusiveFrom === true ? from : `${from}^`, to),
 });
+
+/**
+ * Resolves the viewer's last submitted review into the session's own history,
+ * which is where the three awkward cases get decided:
+ *
+ * - the reviewed commit is still a PR commit — the common case, diff from it;
+ * - it is gone (force-push): its nearest surviving ancestor of head, when
+ *   that ancestor is itself still a PR commit, anchors the diff instead
+ *   (`rebased`) — a rewritten history's "since my review" is approximate by
+ *   nature, and the nearest common ancestor is the closest honest answer.
+ *   When there is no such ancestor (the whole branch was rewritten, or the
+ *   old commit's object is not even fetchable) the scope is unavailable
+ *   (`sinceOid: null`) and the client says so instead of diffing something
+ *   arbitrary;
+ * - it IS head — nothing new since the review (`atHead`), which the client
+ *   states explicitly rather than offering an empty diff.
+ */
+export const resolveLastReview = (
+  session: Session,
+  review: github.ViewerReview | null,
+): LastReviewPayload | null => {
+  if (!review) return null;
+  const known = session.pr.commits.some((commit) => commit.oid === review.oid);
+  const ancestor = known ? review.oid : git.mergeBaseOf(review.oid, session.head, session.dir);
+  const sinceOid =
+    ancestor !== null && session.pr.commits.some((commit) => commit.oid === ancestor)
+      ? ancestor
+      : null;
+  return {
+    reviewedOid: review.oid,
+    submittedAt: review.submittedAt,
+    state: review.state,
+    sinceOid,
+    sinceShort: sinceOid === null ? null : git.shortOid(sinceOid, session.dir),
+    rebased: sinceOid !== null && sinceOid !== review.oid,
+    atHead: sinceOid !== null && sinceOid === session.head,
+  };
+};
+
+/**
+ * Attaches `resolveLastReview`'s verdict to the session, best-effort: a failed
+ * lookup (offline, or a gh without the scopes) leaves the session's previous
+ * answer in place — `undefined` when there was none — so the scope degrades to
+ * "not offered" instead of failing the open.
+ */
+export const attachLastReview = async (
+  session: Session,
+  previous?: LastReviewPayload | null,
+): Promise<void> => {
+  try {
+    session.lastReview = resolveLastReview(
+      session,
+      await github.viewerLastReview(session.repo, session.pr.number),
+    );
+  } catch {
+    session.lastReview = previous;
+  }
+};
 
 /**
  * Resolves every label of `session` against where it currently lives: the

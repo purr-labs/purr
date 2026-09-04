@@ -433,6 +433,17 @@ body {
   color: var(--green);
 }
 
+/* An informational rail entry that isn't a selectable scope: the since-review
+   entry when the viewer's review sits at head, or its commit is gone. */
+.commit-inert {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.commit-inert:hover {
+  background: transparent;
+}
+
 .file-pane {
   flex: 1;
   display: flex;
