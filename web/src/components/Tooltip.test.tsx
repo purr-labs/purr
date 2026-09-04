@@ -76,6 +76,14 @@ const OpenChangeHarness = ({
   </Tooltip>
 );
 
+/** Same idea, for the `suppressed` suite — that prop is what each case
+ * rerenders to flip suppression on and off mid-life. */
+const SuppressedHarness = ({ suppressed }: { suppressed: boolean }): ReactNode => (
+  <Tooltip content="Hint" suppressed={suppressed}>
+    <button type="button">Trigger</button>
+  </Tooltip>
+);
+
 describe("Tooltip", () => {
   it("does not render until hovered or focused", () => {
     render(
@@ -752,6 +760,56 @@ describe("Tooltip", () => {
         fireEvent.focus(screen.getByRole("button"));
       });
       expect(calls).toEqual([true]);
+    });
+  });
+
+  describe("suppressed — a caller's gesture wins over the tooltip", () => {
+    beforeEach(() => vi.useFakeTimers());
+
+    it("closes a tooltip that was already open when suppression starts", () => {
+      const { rerender } = render(<SuppressedHarness suppressed={false} />);
+      act(() => {
+        fireEvent.focus(screen.getByRole("button"));
+      });
+      expect(screen.getByRole("tooltip")).toBeTruthy();
+
+      rerender(<SuppressedHarness suppressed />);
+      expect(screen.queryByRole("tooltip")).toBeNull();
+    });
+
+    it("does not spring it back open when suppression lifts with no new hover or focus", () => {
+      const { rerender } = render(<SuppressedHarness suppressed={false} />);
+      act(() => {
+        fireEvent.focus(screen.getByRole("button"));
+      });
+      rerender(<SuppressedHarness suppressed />);
+      rerender(<SuppressedHarness suppressed={false} />);
+      // Really closed, not merely hidden: the hook's own state was reset, so
+      // there is nothing left to reveal.
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      // …and it still works afterwards.
+      act(() => {
+        fireEvent.mouseEnter(screen.getByRole("button"));
+      });
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+      expect(screen.getByRole("tooltip")).toBeTruthy();
+    });
+
+    it("keeps one that opens DURING suppression off screen too (a hover-intent timer landing mid-gesture)", () => {
+      const { rerender } = render(<SuppressedHarness suppressed={false} />);
+      // The intent timer starts before the gesture does, and fires while it
+      // is in flight — the case a suppression that only reacted to its own
+      // edge would miss.
+      act(() => {
+        fireEvent.mouseEnter(screen.getByRole("button"));
+      });
+      rerender(<SuppressedHarness suppressed />);
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+      expect(screen.queryByRole("tooltip")).toBeNull();
     });
   });
 });

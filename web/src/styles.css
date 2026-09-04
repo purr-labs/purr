@@ -4701,11 +4701,52 @@ button.history-indicator:hover {
   cursor: pointer;
   font-size: 12px;
   white-space: nowrap;
+  /* Drag to reorder (PrTabs.tsx): a horizontal drag over a text label would
+     otherwise select the label instead of moving the tab, and on touch the
+     browser would claim the same gesture to pan the overflowing strip. Only
+     the TABS opt out of panning — `.pr-tabs`' own padding and background keep
+     the default, so an overflowing strip is still scrollable by touch. */
+  user-select: none;
+  touch-action: none;
+  /* For the drop indicator's pseudo-element below. */
+  position: relative;
 }
 
 .pr-tab.active {
   background: var(--bg);
   color: var(--text);
+}
+
+/* The tab under the pointer mid-drag: it follows the pointer via an inline
+   `translateX` (PrTabs.tsx) and lifts above its neighbours so the drop
+   indicator on the tab it's crossing stays readable. */
+.pr-tab.dragging {
+  z-index: 2;
+  opacity: 0.75;
+  cursor: grabbing;
+}
+
+/* Where the drop would land it — one line, on the side the splice would put
+   it (see `moveTab`). A pseudo-element rather than a real node, so the
+   indicator costs the strip no layout and cannot shift the tabs it sits
+   between while the pointer is still moving. */
+.pr-tab.drop-before::before,
+.pr-tab.drop-after::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  bottom: 0;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+}
+
+.pr-tab.drop-before::before {
+  left: -2px;
+}
+
+.pr-tab.drop-after::before {
+  right: -2px;
 }
 
 /* Two spans (PrTabs.tsx): the mono `repo#N` — the part whose width never

@@ -28,7 +28,7 @@ import {
   reviewKey,
   sessionKey,
 } from "../queries.ts";
-import { setUiStateTransport } from "../lib/uiState.ts";
+import { readSession, setUiStateTransport } from "../lib/uiState.ts";
 import { closeTab, markSeen, openTabBackground, prTabKey, useUi } from "../store.ts";
 import { PrTabs } from "./PrTabs.tsx";
 
@@ -1462,5 +1462,369 @@ describe("PrTabs — the identity call's bounds", () => {
     });
     expect(tabOf("purr#7").querySelector(".pr-tab-title")?.textContent).toBe("SNAPSHOT wins");
     expect(tabOf("purr#7").getAttribute("aria-label")).toBe("octo/purr#7 — SNAPSHOT wins");
+  });
+});
+
+/* ------------------------- reordering the strip: drag, and ⌥⇧←/→ ------------------------- */
+
+/**
+ * Lays the rendered tabs out at known coordinates. jsdom measures every
+ * element as a zero rect, and the drop target is pure geometry
+ * (`lib/tabReorder.ts`), so without this every `clientX` resolves to the same
+ * tab. 100px tabs with a 2px gap, from x=8 — the strip's real shape.
+ */
+const layOutTabs = (): void => {
+  const tabs = [...document.querySelectorAll<HTMLElement>('[role="tab"]')];
+  for (const [index, tab] of tabs.entries()) {
+    const left = 8 + index * 102;
+    tab.getBoundingClientRect = () => new DOMRect(left, 0, 100, 28);
+  }
+};
+
+/** The horizontal centre of the tab at `index`, in `layOutTabs`'s layout. */
+const centerOf = (index: number): number => 8 + index * 102 + 50;
+
+/** One pointer event on `window`, where the drag's own listeners live. */
+const pointer = (type: string, clientX: number, pointerId = 1): void => {
+  fireEvent(window, new PointerEvent(type, { pointerId, clientX, bubbles: true }));
+};
+
+/** The strip's tab refs, in DOM order. */
+const stripOrder = (): string[] =>
+  [...document.querySelectorAll<HTMLElement>(".pr-tab-ref")].map((span) => span.textContent ?? "");
+
+const liveRegion = (): HTMLElement =>
+  document.querySelector<HTMLElement>(".pr-tabs [role='status']")!;
+
+const announcement = (): string => liveRegion().textContent ?? "";
+
+describe("PrTabs — pointer drag to reorder", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    // prA is ACTIVE and prB is not, so a drag or click that spuriously
+    // ACTIVATES prB shows up in `pr` instead of being a silent no-op.
+    resetUi({ pr: prA, tabs: [prA, prB], stash: {} });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("a drag past the threshold reorders the strip and does NOT activate the dragged tab", () => {
+    renderTabs([prA, prB], {});
+    layOutTabs();
+    const tabB = tabOf("widgets#3");
+
+    fireEvent.pointerDown(tabB, { pointerId: 1, clientX: centerOf(1), button: 0 });
+    // Past the threshold, but still over prB itself: nothing proposed yet.
+    pointer("pointermove", centerOf(1) - 10);
+    expect(document.querySelector(".pr-tab.drop-before")).toBeNull();
+    expect(document.querySelector(".pr-tab.drop-after")).toBeNull();
+    // Now over prA — a leftward move, so the line goes on prA's LEFT edge.
+    pointer("pointermove", centerOf(0));
+    expect(tabOf("purr#7").className).toContain("drop-before");
+    expect(tabB.className).toContain("dragging");
+
+    pointer("pointerup", centerOf(0));
+
+    expect(stripOrder()).toEqual(["widgets#3", "purr#7"]);
+    expect(useUi.getState().tabs.map(prTabKey)).toEqual(["octo/widgets#3", "octo/purr#7"]);
+    // The click the browser synthesises next must not ALSO switch PRs.
+    fireEvent.click(tabOf("widgets#3"));
+    expect(useUi.getState().pr).toEqual(prA);
+    // And the indicator/lift are gone the moment the gesture ends.
+    expect(document.querySelector(".pr-tab.dragging")).toBeNull();
+    expect(document.querySelector(".pr-tab.drop-before")).toBeNull();
+  });
+
+  it("drags rightwards too, with the indicator on the target's RIGHT edge", () => {
+    renderTabs([prA, prB], {});
+    layOutTabs();
+    fireEvent.pointerDown(tabOf("purr#7"), { pointerId: 1, clientX: centerOf(0), button: 0 });
+    pointer("pointermove", centerOf(1));
+    expect(tabOf("widgets#3").className).toContain("drop-after");
+    pointer("pointerup", centerOf(1));
+    expect(stripOrder()).toEqual(["widgets#3", "purr#7"]);
+  });
+
+  it("announces the new position, politely, from a drop", () => {
+    renderTabs([prA, prB], {});
+    layOutTabs();
+    expect(announcement()).toBe("");
+    fireEvent.pointerDown(tabOf("widgets#3"), { pointerId: 1, clientX: centerOf(1), button: 0 });
+    pointer("pointermove", centerOf(0));
+    pointer("pointerup", centerOf(0));
+    expect(announcement()).toBe("octo/widgets#3 moved to position 1 of 2");
+    expect(liveRegion().getAttribute("aria-live")).toBe("polite");
+  });
+
+  it("a SUB-threshold press still activates the tab and reorders nothing", () => {
+    renderTabs([prA, prB], {});
+    layOutTabs();
+    const tabB = tabOf("widgets#3");
+
+    fireEvent.pointerDown(tabB, { pointerId: 1, clientX: centerOf(1), button: 0 });
+    // 2px of incidental travel — a click, not a drag.
+    pointer("pointermove", centerOf(1) + 2);
+    pointer("pointerup", centerOf(1) + 2);
+    fireEvent.click(tabB);
+
+    expect(useUi.getState().tabs.map(prTabKey)).toEqual(["octo/purr#7", "octo/widgets#3"]);
+    expect(useUi.getState().pr).toEqual(prB);
+    expect(announcement()).toBe("");
+  });
+
+  it("a drop back on the source tab reorders nothing and announces nothing", () => {
+    renderTabs([prA, prB], {});
+    layOutTabs();
+    fireEvent.pointerDown(tabOf("widgets#3"), { pointerId: 1, clientX: centerOf(1), button: 0 });
+    pointer("pointermove", centerOf(0)); // over prA
+    pointer("pointermove", centerOf(1)); // …and back
+    pointer("pointerup", centerOf(1));
+    expect(stripOrder()).toEqual(["purr#7", "widgets#3"]);
+    expect(announcement()).toBe("");
+  });
+
+  it("Escape mid-drag restores the order — the drop that follows moves nothing", () => {
+    renderTabs([prA, prB], {});
+    layOutTabs();
+    fireEvent.pointerDown(tabOf("widgets#3"), { pointerId: 1, clientX: centerOf(1), button: 0 });
+    pointer("pointermove", centerOf(0));
+    expect(tabOf("purr#7").className).toContain("drop-before");
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(document.querySelector(".pr-tab.drop-before")).toBeNull();
+    expect(document.querySelector(".pr-tab.dragging")).toBeNull();
+
+    pointer("pointerup", centerOf(0));
+    expect(stripOrder()).toEqual(["purr#7", "widgets#3"]);
+    expect(announcement()).toBe("");
+    // Nor does the cancelled gesture's synthesised click activate the tab.
+    fireEvent.click(tabOf("widgets#3"));
+    expect(useUi.getState().pr).toEqual(prA);
+  });
+
+  it("pointercancel — a touch the browser reclaims — restores the order too", () => {
+    renderTabs([prA, prB], {});
+    layOutTabs();
+    fireEvent.pointerDown(tabOf("widgets#3"), { pointerId: 1, clientX: centerOf(1), button: 0 });
+    pointer("pointermove", centerOf(0));
+    pointer("pointercancel", centerOf(0));
+    pointer("pointerup", centerOf(0));
+    expect(stripOrder()).toEqual(["purr#7", "widgets#3"]);
+  });
+
+  it("ignores a second pointer mid-gesture (a second finger)", () => {
+    renderTabs([prA, prB], {});
+    layOutTabs();
+    fireEvent.pointerDown(tabOf("widgets#3"), { pointerId: 1, clientX: centerOf(1), button: 0 });
+    pointer("pointermove", centerOf(0), 2);
+    expect(document.querySelector(".pr-tab.dragging")).toBeNull();
+    pointer("pointerup", centerOf(0), 2);
+    expect(stripOrder()).toEqual(["purr#7", "widgets#3"]);
+    // …and the real pointer's own gesture still completes.
+    pointer("pointermove", centerOf(0), 1);
+    pointer("pointerup", centerOf(0), 1);
+    expect(stripOrder()).toEqual(["widgets#3", "purr#7"]);
+  });
+
+  it("a pointerdown on the × starts no drag, and the × still closes its tab", () => {
+    renderTabs([prA, prB], {});
+    layOutTabs();
+    const closeB = tabOf("widgets#3").querySelector<HTMLElement>(".pr-tab-close")!;
+
+    fireEvent.pointerDown(closeB, { pointerId: 1, clientX: centerOf(1), button: 0 });
+    pointer("pointermove", centerOf(0));
+    expect(document.querySelector(".pr-tab.dragging")).toBeNull();
+    pointer("pointerup", centerOf(0));
+    expect(stripOrder()).toEqual(["purr#7", "widgets#3"]);
+
+    fireEvent.click(closeB);
+    expect(useUi.getState().tabs.map(prTabKey)).toEqual(["octo/purr#7"]);
+  });
+
+  it("a secondary-button press starts no drag", () => {
+    renderTabs([prA, prB], {});
+    layOutTabs();
+    fireEvent.pointerDown(tabOf("widgets#3"), { pointerId: 1, clientX: centerOf(1), button: 2 });
+    pointer("pointermove", centerOf(0));
+    expect(document.querySelector(".pr-tab.dragging")).toBeNull();
+    pointer("pointerup", centerOf(0));
+    expect(stripOrder()).toEqual(["purr#7", "widgets#3"]);
+  });
+
+  it("opens no hover card while a drag is in flight, and none springs open on the drop", () => {
+    vi.useFakeTimers();
+    renderTabs([prA, prB], { "octo/purr#7": emptyPayload(), "octo/widgets#3": emptyPayload() });
+    layOutTabs();
+    const tabA = tabOf("purr#7");
+
+    fireEvent.pointerDown(tabOf("widgets#3"), { pointerId: 1, clientX: centerOf(1), button: 0 });
+    act(() => {
+      pointer("pointermove", centerOf(0));
+    });
+    // The drag sweeps across prA, whose card would otherwise open. The FULL
+    // intent delay is waited out (and then some), so this can't pass merely
+    // by being early.
+    act(() => {
+      fireEvent.mouseEnter(tabA);
+    });
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    act(() => {
+      pointer("pointerup", centerOf(0));
+    });
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    // The pointer never moved after the drop, so nothing re-opens either.
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("still opens a hover card once the drag is over and the pointer moves again", () => {
+    vi.useFakeTimers();
+    renderTabs([prA, prB], { "octo/purr#7": emptyPayload(), "octo/widgets#3": emptyPayload() });
+    layOutTabs();
+    fireEvent.pointerDown(tabOf("widgets#3"), { pointerId: 1, clientX: centerOf(1), button: 0 });
+    act(() => {
+      pointer("pointermove", centerOf(0));
+    });
+    act(() => {
+      pointer("pointerup", centerOf(0));
+    });
+    act(() => {
+      fireEvent.mouseEnter(tabOf("purr#7"));
+    });
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+  });
+});
+
+describe("PrTabs — ⌥⇧←/→ moves the focused tab", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetUi({ pr: prA, tabs: [prA, prB], stash: {} });
+  });
+
+  it("moves the tab, keeps focus on it, and announces the new position", () => {
+    renderTabs([prA, prB], {});
+    const tabA = tabOf("purr#7");
+    tabA.focus();
+
+    fireEvent.keyDown(tabA, { key: "ArrowRight", altKey: true, shiftKey: true });
+
+    expect(stripOrder()).toEqual(["widgets#3", "purr#7"]);
+    expect(useUi.getState().tabs.map(prTabKey)).toEqual(["octo/widgets#3", "octo/purr#7"]);
+    expect(document.activeElement).toBe(tabOf("purr#7"));
+    expect(announcement()).toBe("octo/purr#7 moved to position 2 of 2");
+    // Moving a tab never activates a different one.
+    expect(useUi.getState().pr).toEqual(prA);
+  });
+
+  it("moves it back with ⌥⇧←", () => {
+    renderTabs([prA, prB], {});
+    tabOf("purr#7").focus();
+    fireEvent.keyDown(tabOf("purr#7"), { key: "ArrowRight", altKey: true, shiftKey: true });
+    fireEvent.keyDown(tabOf("purr#7"), { key: "ArrowLeft", altKey: true, shiftKey: true });
+    expect(stripOrder()).toEqual(["purr#7", "widgets#3"]);
+    expect(announcement()).toBe("octo/purr#7 moved to position 1 of 2");
+    expect(document.activeElement).toBe(tabOf("purr#7"));
+  });
+
+  it("does not wrap at either end — and says nothing when nothing moved", () => {
+    renderTabs([prA, prB], {});
+    const tabA = tabOf("purr#7");
+    tabA.focus();
+    fireEvent.keyDown(tabA, { key: "ArrowLeft", altKey: true, shiftKey: true });
+    expect(stripOrder()).toEqual(["purr#7", "widgets#3"]);
+    expect(announcement()).toBe("");
+
+    const tabB = tabOf("widgets#3");
+    tabB.focus();
+    fireEvent.keyDown(tabB, { key: "ArrowRight", altKey: true, shiftKey: true });
+    expect(stripOrder()).toEqual(["purr#7", "widgets#3"]);
+    expect(announcement()).toBe("");
+
+    // The positive control, so "nothing moved" can't be passing because the
+    // chord does nothing at all: the SAME tab, moved in the in-range direction.
+    fireEvent.keyDown(tabB, { key: "ArrowLeft", altKey: true, shiftKey: true });
+    expect(stripOrder()).toEqual(["widgets#3", "purr#7"]);
+  });
+
+  it("leaves the UNMODIFIED arrows as a focus walk, not a move", () => {
+    renderTabs([prA, prB], {});
+    const tabA = tabOf("purr#7");
+    tabA.focus();
+    fireEvent.keyDown(tabA, { key: "ArrowRight" });
+    expect(stripOrder()).toEqual(["purr#7", "widgets#3"]);
+    expect(document.activeElement).toBe(tabOf("widgets#3"));
+    // Alt alone, and Shift alone, are not the move chord either.
+    fireEvent.keyDown(tabOf("widgets#3"), { key: "ArrowLeft", altKey: true });
+    fireEvent.keyDown(tabOf("purr#7"), { key: "ArrowRight", shiftKey: true });
+    expect(stripOrder()).toEqual(["purr#7", "widgets#3"]);
+    // Positive control: BOTH modifiers on the same keypress does move it, so
+    // the three cases above can't be passing because nothing moves ever.
+    fireEvent.keyDown(tabOf("purr#7"), { key: "ArrowRight", altKey: true, shiftKey: true });
+    expect(stripOrder()).toEqual(["widgets#3", "purr#7"]);
+  });
+
+  it("keeps the roving tabIndex and aria-selected semantics after a reorder", () => {
+    renderTabs([prA, prB], {});
+    const tabA = tabOf("purr#7");
+    tabA.focus();
+    fireEvent.keyDown(tabA, { key: "ArrowRight", altKey: true, shiftKey: true });
+
+    // The reorder really happened — without this, the assertions below would
+    // hold just as well on a strip that never moved.
+    expect(stripOrder()).toEqual(["widgets#3", "purr#7"]);
+    const tabEls = [...document.querySelectorAll<HTMLElement>('[role="tab"]')];
+    // EXACTLY one roving stop, and it is still the ACTIVE tab, wherever that
+    // tab now sits in the strip.
+    const roving = tabEls.filter((tab) => tab.getAttribute("tabindex") === "0");
+    expect(roving).toHaveLength(1);
+    expect(roving[0]).toBe(tabOf("purr#7"));
+    expect(tabOf("purr#7").getAttribute("aria-selected")).toBe("true");
+    expect(tabOf("widgets#3").getAttribute("aria-selected")).toBe("false");
+  });
+
+  it("persists the reordered strip through the session bucket", () => {
+    renderTabs([prA, prB], {});
+    const tabA = tabOf("purr#7");
+    tabA.focus();
+    fireEvent.keyDown(tabA, { key: "ArrowRight", altKey: true, shiftKey: true });
+    expect(readSession().tabs).toEqual([prB, prA]);
+    expect(readSession().activeTab).toBe(prTabKey(prA));
+  });
+
+  // A polite live region whose text is REWRITTEN to the value it already
+  // holds mutates no DOM node, so nothing is announced. With a bare
+  // "Moved to position N of M" that happened on the second keypress of the
+  // very sequence below — two different tabs both landing on position 2 —
+  // so the announcement has to name the tab it is about.
+  it("never repeats the previous announcement verbatim for two different tabs landing on the same position", () => {
+    const prC: PrRefPayload = { owner: "octo", repo: "gadgets", number: 11 };
+    resetUi({ pr: prA, tabs: [prA, prB, prC], stash: {} });
+    renderTabs([prA, prB, prC], {});
+
+    tabOf("purr#7").focus();
+    fireEvent.keyDown(tabOf("purr#7"), { key: "ArrowRight", altKey: true, shiftKey: true });
+    expect(stripOrder()).toEqual(["widgets#3", "purr#7", "gadgets#11"]);
+    const first = announcement();
+
+    tabOf("gadgets#11").focus();
+    fireEvent.keyDown(tabOf("gadgets#11"), { key: "ArrowLeft", altKey: true, shiftKey: true });
+    expect(stripOrder()).toEqual(["widgets#3", "gadgets#11", "purr#7"]);
+    const second = announcement();
+
+    // Both moves landed on position 2 of 3 — the collision this guards.
+    expect(first).toContain("position 2 of 3");
+    expect(second).toContain("position 2 of 3");
+    expect(second).not.toBe(first);
   });
 });

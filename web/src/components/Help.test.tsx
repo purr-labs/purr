@@ -48,6 +48,7 @@ import { InboxPanel } from "./InboxPanel.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { PrBrowser } from "./PrBrowser.tsx";
 import { PrSelector } from "./PrSelector.tsx";
+import { PrTabs } from "./PrTabs.tsx";
 import { Help, SECTIONS } from "./Help.tsx";
 
 const emptyChurnPayload: ChurnPayload = emptyChurn;
@@ -326,6 +327,23 @@ describe("Navigation bindings", () => {
     const rows = [...container.querySelectorAll<HTMLElement>(".commit")].slice(1);
     fireEvent.click(rows[2]!, { shiftKey: true });
     expect(useUi.getState().scope).toBe("aaaa11..cccc33");
+  });
+
+  it("⌥⇧← / ⌥⇧→ move the focused PR tab along the strip", () => {
+    covers("⌥⇧← / ⌥⇧→");
+    const other = { owner: "octo", repo: "widgets", number: 3 };
+    resetUi({ pr: fixtureRef, tabs: [fixtureRef, other] });
+    renderWithData(<PrTabs />);
+    const first = screen.getAllByRole("tab")[0]!;
+    first.focus();
+    fireEvent.keyDown(first, { key: "ArrowRight", altKey: true, shiftKey: true });
+    expect(useUi.getState().tabs).toEqual([other, fixtureRef]);
+    fireEvent.keyDown(screen.getAllByRole("tab")[1]!, {
+      key: "ArrowLeft",
+      altKey: true,
+      shiftKey: true,
+    });
+    expect(useUi.getState().tabs).toEqual([fixtureRef, other]);
   });
 });
 

@@ -90,7 +90,12 @@ const busyAnnouncer = (() => {
 export const BusyAnnouncer = (): ReactNode => {
   const text = useSyncExternalStore(busyAnnouncer.subscribe, busyAnnouncer.getSnapshot);
   return (
-    <div className="visually-hidden" role="status" aria-live="polite">
+    // `busy-announcer`: a class of its OWN, not just `visually-hidden` +
+    // `role=status`. That pair is what ANY hidden live region looks like (the
+    // PR tab strip has one for its reorder announcements), so the "exactly
+    // one BusyAnnouncer" invariant in App.test.tsx needs a marker that names
+    // THIS component rather than the shape it happens to share.
+    <div className="visually-hidden busy-announcer" role="status" aria-live="polite">
       {text}
     </div>
   );

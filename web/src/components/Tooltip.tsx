@@ -2,6 +2,7 @@ import {
   cloneElement,
   isValidElement,
   useEffect,
+  useLayoutEffect,
   useRef,
   type ReactElement,
   type ReactNode,
@@ -58,6 +59,24 @@ export interface TooltipProps {
    * `tooltip-wide` modifier (360px, wider than the primitive's own
    * `max-width: 320px`) is the one caller of this today. */
   className?: string;
+  /**
+   * Keeps the tooltip shut while true — for a caller that owns a GESTURE the
+   * tooltip would otherwise talk over. The PR tab strip's drag-to-reorder is
+   * the one caller today: a drag pulls the pointer straight across every tab
+   * between grab and drop, and each one would pop its 360px hover card open
+   * over the strip the user is trying to aim at (instantly, once the warm
+   * window is hot — so it isn't even a hover-intent race).
+   *
+   * Implemented as ONE mechanism (see the layout effect in the body), not as a
+   * render-time `open &&` plus enter/focus guards plus a close: those three
+   * cover each other in every reachable scenario, which is another way of
+   * saying no test can hold any one of them to account. Closing the hook's own
+   * state is the mechanism that does real work — it also cancels a pending
+   * hover-intent timer, so a drop under a stationary pointer stays quiet until
+   * the user moves onto a tab again, rather than springing a card open the
+   * moment suppression lifts.
+   */
+  suppressed?: boolean;
   /** Fires whenever `open` changes — purely an observability hook (no
    * effect on dismissal), for a caller that needs to coordinate several
    * tooltips against each other (the PR tab strip's hover-intent "warm
@@ -182,12 +201,27 @@ export const Tooltip = ({
   children,
   hoverDelayMs,
   className,
+  suppressed = false,
   onOpenChange,
 }: TooltipProps): ReactNode => {
   const { open, id, position, triggerRef, tooltipRef, triggerProps, close } = useTooltip({
     hoverDelayMs,
   });
   const descendantAncestors = useTooltipNesting(open, close);
+
+  /**
+   * `suppressed`'s whole implementation (see its doc). Keyed on `open` as well
+   * as `suppressed`, so it covers both directions: a card already open when
+   * suppression starts, AND one whose hover-intent timer fires DURING it.
+   *
+   * A LAYOUT effect, not a plain one: `useEffect` runs after paint, so the
+   * card would be on screen for a frame before closing — a visible flash at
+   * exactly the moment the user is dragging under it. This runs in the same
+   * commit, before the browser paints, so the node never becomes visible.
+   */
+  useLayoutEffect(() => {
+    if (suppressed && open) close();
+  }, [suppressed, open, close]);
 
   // The latest `open`, readable from the unmount-only effect below without
   // making IT depend on `open` (a component reading/writing its own ref

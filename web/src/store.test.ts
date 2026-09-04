@@ -19,6 +19,7 @@ import {
   dragLineSelection,
   loadLargeDiff,
   markSeen,
+  moveTab,
   openExclusiveModal,
   openSplitPanel,
   openTab,
@@ -29,6 +30,7 @@ import {
   showLanding,
   toggleConversation,
   toggleExclusiveModal,
+  upsertTabIdentity,
   useUi,
   type UiState,
 } from "./store.ts";
@@ -229,6 +231,90 @@ describe("PR tabs", () => {
     openTab(prA);
     expect(useUi.getState().panels.panels).toHaveLength(1);
     expect(useUi.getState().path).toBeNull();
+  });
+});
+
+const prC: PrRefPayload = { owner: "octo", repo: "gadgets", number: 11 };
+
+/** The strip's tabs, as a plain array to compare against. */
+const refs = (): PrRefPayload[] => [...useUi.getState().tabs];
+
+describe("moveTab — reordering the strip", () => {
+  beforeEach(() => resetUi({ pr: null, tabs: [], stash: {} }));
+
+  it("moves the first tab to last and back, splicing rather than swapping", () => {
+    useUi.setState({ tabs: [prA, prB, prC] });
+    moveTab(0, 2);
+    // A SWAP would have produced [prC, prB, prA]; a splice slides the rest left.
+    expect(refs()).toEqual([prB, prC, prA]);
+    moveTab(2, 0);
+    expect(refs()).toEqual([prA, prB, prC]);
+  });
+
+  it("moves a middle tab left by one", () => {
+    useUi.setState({ tabs: [prA, prB, prC] });
+    moveTab(1, 0);
+    expect(refs()).toEqual([prB, prA, prC]);
+  });
+
+  it("is a reference-identical no-op for the same index and for an out-of-range one", () => {
+    useUi.setState({ tabs: [prA, prB] });
+    const before = useUi.getState().tabs;
+    moveTab(1, 1);
+    expect(useUi.getState().tabs).toBe(before);
+    moveTab(0, 2); // `to` past the end
+    expect(useUi.getState().tabs).toBe(before);
+    moveTab(0, -1);
+    expect(useUi.getState().tabs).toBe(before);
+    moveTab(5, 0); // `from` past the end
+    expect(useUi.getState().tabs).toBe(before);
+    moveTab(-1, 0);
+    expect(useUi.getState().tabs).toBe(before);
+  });
+
+  it("keeps the ACTIVE tab active, its stashed state, and every identity snapshot", () => {
+    openTab(prA);
+    setActivePanelPath("src/widget.ts");
+    openTab(prB);
+    openTab(prC);
+    upsertTabIdentity(prA, { title: "A's title", asOf: "2026-09-03T00:00:00Z" });
+    upsertTabIdentity(prC, { title: "C's title", asOf: "2026-09-03T00:00:00Z" });
+
+    moveTab(2, 0); // the ACTIVE tab (prC) to the front
+
+    expect(refs()).toEqual([prC, prA, prB]);
+    expect(useUi.getState().pr).toEqual(prC);
+    expect(useUi.getState().identities[prTabKey(prA)]?.title).toBe("A's title");
+    expect(useUi.getState().identities[prTabKey(prC)]?.title).toBe("C's title");
+    // Per-tab state is keyed by ref, never by position: prA's stashed file
+    // survives its new index.
+    openTab(prA);
+    expect(useUi.getState().path).toBe("src/widget.ts");
+  });
+
+  it("persists the new order through the session bucket, keeping activeTab and tabIdentities", () => {
+    openTab(prA);
+    openTab(prB);
+    upsertTabIdentity(prA, { title: "A's title", asOf: "2026-09-03T00:00:00Z" });
+    expect(readSession().tabs).toEqual([prA, prB]);
+
+    moveTab(0, 1);
+
+    // The ONE session write the subscription already makes carries all three.
+    expect(readSession().tabs).toEqual([prB, prA]);
+    expect(readSession().activeTab).toBe(prTabKey(prB));
+    expect(readSession().tabIdentities?.[prTabKey(prA)]?.title).toBe("A's title");
+  });
+
+  it("round-trips the reordered strip through a boot-shaped read of the session bucket", () => {
+    useUi.setState({ tabs: [prA, prB, prC] });
+    moveTab(0, 2);
+    // Re-read exactly as boot does (`readSession`, which re-validates), then
+    // feed that back in: the order a relaunch restores is the moved one.
+    const restored = readSession().tabs;
+    resetUi({ pr: null, tabs: [], stash: {} });
+    useUi.setState({ tabs: restored ?? [] });
+    expect(refs()).toEqual([prB, prC, prA]);
   });
 });
 

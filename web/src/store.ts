@@ -770,6 +770,39 @@ export const closeTab = (ref: PrRefPayload): void => {
   });
 };
 
+/**
+ * Moves the tab at `from` to index `to`, splicing the strip (NOT swapping the
+ * two entries): dragging tab 1 to the end has to slide 2..N left by one, which
+ * a swap would instead scramble.
+ *
+ * Deliberately the ONLY thing this touches is `tabs`. Everything else in the
+ * store that is per-tab is keyed by `prTabKey`, never by position — `stash`,
+ * `identities`, `lastSeen`, `pr` (the active tab is a REF, not an index) — so
+ * reordering the strip is exactly a permutation of one array and nothing else
+ * has to be kept in step. Persistence is the same: the subscription at the
+ * bottom of this file already fires on `state.tabs !== previous.tabs` and
+ * writes `tabs`/`activeTab`/`tabIdentities` as ONE coalesced session PUT, so a
+ * move needs no persist call of its own (and cannot drift from one).
+ *
+ * A no-op — the SAME `tabs` reference, so no render and no PUT — when the move
+ * would not change the order: equal indices, or either index out of range.
+ * Out-of-range is treated as "nothing to do" rather than clamped: every caller
+ * derives its indices from the strip it is looking at, and a clamped
+ * out-of-range move is a silent reorder the user did not ask for.
+ */
+export const moveTab = (from: number, to: number): void => {
+  useUi.setState((state) => {
+    const { tabs } = state;
+    if (from === to) return state;
+    if (from < 0 || from >= tabs.length) return state;
+    if (to < 0 || to >= tabs.length) return state;
+    const next = [...tabs];
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved!);
+    return { tabs: next };
+  });
+};
+
 /** Navigates to the landing (browser back / hash cleared), keeping tabs open. */
 export const showLanding = (): void => {
   useUi.setState((state) =>

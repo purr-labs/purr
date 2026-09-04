@@ -80,9 +80,12 @@ const prTitle = (): HTMLElement => screen.getByText("Add widgets", { selector: "
 const dialogs = (): NodeListOf<Element> => document.querySelectorAll('[role="dialog"]');
 
 /** Every mounted `BusyAnnouncer` (Spinner.tsx) — for asserting there is
- * ever only ONE shared live region, not one hand-copied per branch. */
+ * ever only ONE shared live region, not one hand-copied per branch. Keyed on
+ * that component's OWN class: `[role=status].visually-hidden` alone is the
+ * shape of every hidden live region in the app (the PR tab strip has one for
+ * its reorder announcements), and matched them all. */
 const busyAnnouncers = (): NodeListOf<Element> =>
-  document.querySelectorAll('[role="status"].visually-hidden');
+  document.querySelectorAll('[role="status"].busy-announcer');
 
 const renderApp = (
   boot: Omit<BootPayload, "currentRepo" | "viewer" | "historyPolicy"> & Partial<BootPayload>,

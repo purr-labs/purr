@@ -49,6 +49,10 @@ export const SECTIONS: KeySection[] = [
         "next / previous scope — All changes, Since my review, then each commit (from a range: jump to its last / first commit)",
       ],
       ["⇧click a commit", "select a range of commits, viewed as one combined diff"],
+      [
+        "⌥⇧← / ⌥⇧→",
+        "move the focused PR tab left / right in the strip (or just drag it) — the order is remembered",
+      ],
     ],
   },
   {
