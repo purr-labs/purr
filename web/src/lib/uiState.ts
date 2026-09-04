@@ -43,6 +43,7 @@ import { isViewMode, type ViewMode } from "./hash.ts";
 import { INBOX_FILTERS, type InboxFilter } from "./inbox.ts";
 import { parseSavedLayout, type SavedLayout } from "./layoutStorage.ts";
 import { parsePrRefKey, prRefKey } from "./prRef.ts";
+import { parseLocations, type ScopeLocation } from "./scopeMemory.ts";
 import { isThemePref, type ThemePref } from "./theme.ts";
 
 /* ------------------------------------------------------------- the schema */
@@ -63,6 +64,15 @@ export interface GlobalUiState {
   railHeight: number;
   searchMode: SearchMode;
   searchCtx: number;
+  /** The Conversation pane's width in pixels; clamped like `sidebarWidth` (App.tsx). */
+  conversationWidth: number;
+  /**
+   * Whether the Conversation pane opens for a PR seen for the FIRST time — the
+   * last value any tab was toggled to, so a preference for reading with the
+   * description up follows the reviewer to the next PR. Per-PR state (below)
+   * wins for a PR that has its own.
+   */
+  conversationDefault: boolean;
   /** Every open PR tab, in strip order — restored at boot. */
   tabs: readonly PrRefPayload[];
   /** `prRefKey` of the tab that was active, or null (the landing). */
@@ -83,11 +93,11 @@ export interface GlobalUiState {
 /**
  * Per-PR persisted state, keyed by `prRefKey`. Extensible by design: a new key
  * is declared here and needs no server change (see the header). Work in flight
- * that will land here — a remembered location per (PR × scope), and `lastSeen`
- * watermarks — should add its own key rather than widening an existing one.
+ * that will land here — `lastSeen` watermarks — should add its own key rather
+ * than widening an existing one.
  */
 export interface PrUiState {
-  /** 'overview', 'head', a commit oid, or a range (lib/scope.ts). */
+  /** 'head', a commit oid, or a range (lib/scope.ts). */
   scope: string;
   /** The active panel's file. Re-validated against the PR's file list on boot. */
   path: string | null;
@@ -99,6 +109,15 @@ export interface PrUiState {
   context: number;
   /** The Dockview split layout: panels, geometry, and the focused panel. */
   layout: SavedLayout;
+  /** Whether the Conversation pane is open for THIS PR (`d`, or the header toggle). */
+  conversationOpen: boolean;
+  /**
+   * Where each scope was left, keyed by scope string (see `lib/scopeMemory.ts`)
+   * — what makes returning to a commit land on the file you were reading in it.
+   * Panel ids must match `layout`'s; entries naming a panel the restored layout
+   * no longer has are pruned on adopt (`store.ts`'s `snapshotForNewTab`).
+   */
+  locations: Readonly<Record<string, ScopeLocation>>;
 }
 
 /** Sanity bound on the restored tab strip — a relaunch shouldn't open 500 PRs. */
@@ -212,6 +231,8 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   set(out, "railHeight", asFiniteNumber(raw.railHeight));
   set(out, "searchMode", asGuarded(raw.searchMode, isSearchMode));
   set(out, "searchCtx", asFiniteNumber(raw.searchCtx));
+  set(out, "conversationWidth", asFiniteNumber(raw.conversationWidth));
+  set(out, "conversationDefault", asBoolean(raw.conversationDefault));
   set(out, "tabs", asTabs(raw.tabs));
   set(out, "activeTab", asNullableString(raw.activeTab));
   set(out, "finderScope", asFinderScopes(raw.finderScope));
@@ -230,6 +251,8 @@ export const readPr = (key: string): Partial<PrUiState> => {
   set(out, "inboxFilter", asGuarded(raw.inboxFilter, isInboxFilter));
   set(out, "context", asFiniteNumber(raw.context));
   set(out, "layout", parseSavedLayout(raw.layout) ?? undefined);
+  set(out, "conversationOpen", asBoolean(raw.conversationOpen));
+  set(out, "locations", parseLocations(raw.locations));
   return out;
 };
 
@@ -407,14 +430,19 @@ const importLegacyState = (): void => {
  * Drops the cache and every pending write, sending nothing. `loadUiState` starts
  * from here, and the vitest setup calls it between cases so one test's writes
  * can't be read — or flushed, on a debounce timer — inside the next one.
+ *
+ * `seed` replaces the cache outright, WITHOUT scheduling a write: a test (or the
+ * vitest setup) can state a starting pref without a debounced `fetch` firing in
+ * the middle of an unrelated case. Values are still validated on read, exactly
+ * like a fetched payload.
  */
-export const resetUiState = (): void => {
+export const resetUiState = (seed?: UiStatePayload): void => {
   clearTimeout(timer);
   timer = undefined;
   pendingGlobal = null;
   pendingPrs.clear();
   chain = Promise.resolve();
-  cache = EMPTY;
+  cache = seed ?? EMPTY;
 };
 
 /**

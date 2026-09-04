@@ -478,6 +478,54 @@ input[type="checkbox"]:disabled {
   opacity: 0.4;
 }
 
+/* The Conversation column: a PR-level sibling of `.content`, so it is laid out
+   by `.layout`'s flex row and takes width from the dock rather than from
+   inside it. `width` is set inline from the drag handle's current value. */
+.conversation-pane {
+  flex: none;
+  width: 400px;
+  min-width: 0;
+  overflow-y: auto;
+  border-left: 1px solid var(--border);
+  background: var(--bg-sunken);
+  outline: none;
+}
+
+.conversation-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-sunken);
+}
+
+/* The pane's own document has the sidebar's centered max-width elsewhere; in
+   this narrow column it should use the full width instead. */
+.conversation-pane .overview {
+  max-width: none;
+  padding: 14px 16px;
+}
+
+/* The Conversation-width drag handle: same thin flex item as
+   `.sidebar-resize-handle`, on the pane's left edge. */
+.conversation-resize-handle {
+  flex: none;
+  width: 6px;
+  cursor: col-resize;
+  background: transparent;
+}
+
+.conversation-resize-handle:hover,
+.conversation-resize-handle:active {
+  background: var(--accent);
+  opacity: 0.4;
+}
+
 .commit-rail {
   max-height: var(--rail-height, 40%);
   overflow-y: auto;

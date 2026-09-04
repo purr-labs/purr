@@ -38,10 +38,21 @@ const DiffPanel = (props: IDockviewPanelProps): ReactNode => <DiffPane panelId={
 
 const components = { diff: DiffPanel };
 
+/**
+ * A panel's tab title: its folder in folder view, else its file's basename.
+ *
+ * The path-less fallback used to read "No file" and was reached routinely,
+ * because selecting the old "overview" scope nulled every panel's path to
+ * render the Conversation inside the dock — so the active tab was retitled
+ * "No file" while the conversation showed under it. The Conversation is a pane
+ * now (nothing nulls a path on purpose), leaving only the honest case: a scope
+ * whose visible file list is empty, e.g. under an aggressive filter. The
+ * wording matches the body's own empty state.
+ */
 const panelTitle = (panel: PanelState): string => {
   if (panel.dir !== null)
     return panel.dir === "" ? "All files" : (panel.dir.split("/").pop() ?? "");
-  return panel.path?.split("/").pop() ?? "No file";
+  return panel.path?.split("/").pop() ?? "Select a file";
 };
 
 const sameIds = (a: readonly PanelState[], b: readonly PanelState[]): boolean =>

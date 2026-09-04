@@ -9,11 +9,20 @@
 // fresh replacement panel is ever added to dockview. The bug report: "close
 // a file tab, then subsequent opens don't work until a hard refresh."
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
-import { resetUi } from "../test/fixtures.tsx";
-import { prTabKey, setActivePanelPath, useUi } from "../store.ts";
+import { fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
+import { sessionKey } from "../queries.ts";
+import { queryClient } from "../queryClient.ts";
+import { switchScope } from "../actions.ts";
+import {
+  openSplitPanel,
+  prTabKey,
+  setActivePanelPath,
+  toggleConversation,
+  useUi,
+} from "../store.ts";
 import { initialLayout } from "../lib/panels.ts";
 
 /** Mirrors just the slice of `DockviewApi` PrDock's `onReady` closure touches. */
@@ -187,5 +196,60 @@ describe("PrDock reconciliation after closing the last panel", () => {
     expect(() => api.userClosesPanel(freshId)).not.toThrow();
     const secondFreshId = useUi.getState().panels.active;
     expect(api.getPanel(secondFreshId)).toBeDefined();
+  });
+});
+
+// Bug #10, at its root. `panelTitle`'s path-less fallback read "No file", and
+// the old Conversation SCOPE reached it every time: selecting it nulled every
+// panel's path, so `reconcile` retitled the active tab "No file" while the
+// conversation rendered underneath — and inactive splits kept their old file
+// titles while ALSO showing the conversation. With the Conversation a pane,
+// no scope selection nulls a path, so no scope selection can produce a
+// path-less title.
+const titles = (api: FakeDockviewApi): string[] => api.panels.map((panel) => panel.title);
+
+describe("PrDock panel titles across scope changes (bug #10)", () => {
+  const ref = { owner: "octo", repo: "purr", number: 7 };
+
+  const mount = async (): Promise<FakeDockviewApi> => {
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    const layout = initialLayout("src/widget.ts");
+    resetUi({ pr: ref, panels: layout, path: "src/widget.ts", booted: true });
+    render(<PrDock prKey={prKey} />);
+    await waitFor(() => expect(latestApi).toBeDefined());
+    return latestApi!;
+  };
+
+  afterEach(() => queryClient.clear());
+
+  it("never titles a panel with the path-less fallback, whichever scope is selected", async () => {
+    const api = await mount();
+    expect(titles(api)).toEqual(["widget.ts"]);
+    for (const scope of ["c1oid", "head", "c1oid"]) {
+      act(() => switchScope(scope));
+      expect(useUi.getState().scope).toBe(scope);
+      expect(useUi.getState().path).not.toBeNull();
+      expect(titles(api)).toEqual(["widget.ts"]);
+      expect(titles(api)).not.toContain("Select a file");
+    }
+  });
+
+  it("toggling the Conversation pane leaves every tab title (and file) untouched", async () => {
+    const api = await mount();
+    act(() => {
+      openSplitPanel("README.md");
+    });
+    expect(titles(api)).toEqual(["widget.ts", "README.md"]);
+    const before = titles(api);
+
+    act(() => toggleConversation());
+    expect(useUi.getState().conversationOpen).toBe(true);
+    expect(titles(api)).toEqual(before);
+    expect(useUi.getState().path).toBe("README.md");
+
+    act(() => toggleConversation());
+    expect(useUi.getState().conversationOpen).toBe(false);
+    expect(titles(api)).toEqual(before);
+    expect(useUi.getState().path).toBe("README.md");
   });
 });

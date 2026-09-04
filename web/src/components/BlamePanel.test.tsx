@@ -224,12 +224,12 @@ describe("BlamePanel", () => {
       ).toBe("c1oid^");
     });
 
-    // SHOULD-FIX 3's regression: `scopeRevs` used to treat "overview" (and
-    // any other unrecognized scope) as a literal commit oid, requesting
-    // `rev=overview^`/`rev=overview` — a guaranteed 400. Blaming at head is
-    // the correct fallback since overview has no diff scope of its own.
-    it("overview scope: falls back to the head span rather than rev=overview^", async () => {
-      open({ path: "src/widget.ts", side: "RIGHT", line: 4 }, { scope: "overview" });
+    // SHOULD-FIX 3's regression: `scopeRevs` used to treat an unrecognized
+    // scope (then "overview", now e.g. a stale oid a refresh dropped) as a
+    // literal commit oid, requesting `rev=<scope>^` — a guaranteed 400.
+    // Blaming at head is the correct fallback: that scope has no diff span.
+    it("an unknown scope: falls back to the head span rather than rev=<scope>^", async () => {
+      open({ path: "src/widget.ts", side: "RIGHT", line: 4 }, { scope: "stale-oid" });
       const requests: string[] = [];
       vi.stubGlobal("fetch", routedFetch(requests));
       renderWithData(<BlamePanel />, { session });
@@ -237,7 +237,7 @@ describe("BlamePanel", () => {
       await waitFor(() => expect(requests.some((u) => u.includes("/blame"))).toBe(true));
       const blameReq = requests.find((u) => u.includes("/blame"))!;
       expect(paramOf(blameReq, "rev")).toBe("head-sha");
-      expect(paramOf(blameReq, "rev")).not.toContain("overview");
+      expect(paramOf(blameReq, "rev")).not.toContain("stale-oid");
       const historyReq = requests.find((u) => u.includes("/history"))!;
       expect(paramOf(historyReq, "rev")).toBe("head-sha");
     });

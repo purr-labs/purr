@@ -73,6 +73,13 @@ import {
   sinceScopeOf,
   type SessionWithRanges,
 } from "./lib/scope.ts";
+import {
+  prune,
+  remember,
+  resolvePanels,
+  worthRemembering,
+  type ScopePreference,
+} from "./lib/scopeMemory.ts";
 import { ancestorDirKeys, buildTree, visibleFilesInTree } from "./lib/tree.ts";
 import {
   checksKey,
@@ -86,7 +93,9 @@ import {
   statusKey,
 } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
+import { activePanelPath } from "./lib/panels.ts";
 import {
+  adoptPanelLayout,
   closeLabelForm,
   focusOn,
   loadLargeDiff,
@@ -277,6 +286,22 @@ const setLabelsFor = (ref: PrRefPayload, labels: LabelsPayload): void => {
   queryClient.setQueryData(labelsKey(ref), labels);
 };
 
+/**
+ * Every scope this session can still show: the head scope, the since scope it
+ * offers (if any), each of its commits, and each loaded range view. A refresh
+ * (or a force-push) can drop commits and always drops the cached ranges, so
+ * scope memory for anything not in here can never be restored — see `prune`.
+ */
+const knownScopes = (session: SessionWithRanges): ReadonlySet<string> => {
+  const since = sinceScopeOf(session);
+  return new Set([
+    "head",
+    ...(since === null ? [] : [since]),
+    ...session.commits.map((commit) => commit.oid),
+    ...Object.keys(session.ranges ?? {}),
+  ]);
+};
+
 const scopeFiles = (): FileView[] => {
   const session = getSession();
   return session ? filesInScope(session, useUi.getState().scope) : [];
@@ -389,47 +414,91 @@ export const openInSplit = (path: string): void => {
 };
 
 /**
- * Picks the file (and folder-view continuation) for the just-selected scope.
- * `keepCurrent` keeps an already-valid active file in place — used when a
- * range view arrives for a scope the user is ALREADY in (a refetch after a
- * session refresh must not yank the selection).
+ * Re-resolves every panel's contents for the CURRENT scope from that scope's
+ * memory (`lib/scopeMemory.ts`), and adopts the result. Reads `state.scope`, so
+ * the scope must already be set.
  */
-const applyScopeSelection = (keepCurrent = false): void => {
-  const files = currentVisible();
-  // An open folder view follows the scope switch when the new scope still has
-  // files under its root; a scope with none drops back to single-file view.
-  const { dir, path: current } = useUi.getState();
-  const inDir = dir === null ? [] : filesUnderDir(files, dir);
-  if (dir !== null && inDir.length > 0) {
-    const kept = keepCurrent && inDir.some((file) => file.path === current) ? current : null;
-    const path = kept ?? inDir.find((file) => !file.reviewed)?.path ?? inDir[0]?.path ?? null;
-    setActivePanelLocation(path, dir);
-    if (path) expandAncestors(path);
-    return;
-  }
-  const kept = keepCurrent && files.some((file) => file.path === current) ? current : null;
-  const path = kept ?? files.find((file) => !file.reviewed)?.path ?? files[0]?.path ?? null;
-  setActivePanelPath(path);
+const applyScopeMemory = (prefer: ScopePreference): void => {
+  const state = useUi.getState();
+  const panels = resolvePanels(
+    state.locations[state.scope],
+    state.panels,
+    currentVisible(),
+    prefer,
+  );
+  adoptPanelLayout(panels);
+  const path = activePanelPath(panels);
   if (path) expandAncestors(path);
 };
 
-export const selectScope = (scope: string): void => {
-  useUi.setState({ scope, composer: null, lineSelection: null });
-  if (scope === "overview") {
-    setActivePanelPath(null);
+/**
+ * The per-line/per-file UI state a scope switch drops: all of it points into the
+ * diff being left. Matches what `setActivePanelPath` clears, which is how the
+ * pre-memory scope switch happened to clear it.
+ */
+const CLEARED_BY_SCOPE_SWITCH = {
+  composer: null,
+  lineSelection: null,
+  focusLine: null,
+  fileComposerPath: null,
+  labelForm: null,
+} as const;
+
+/**
+ * The resolution a deferred scope switch asked for, keyed `<prTabKey>|<scope>`:
+ * a fetched scope (a range, "since my review") whose view isn't loaded yet
+ * can't be resolved at switch time, so the preference the switch was made with
+ * waits here for `adoptRangeView`. Absent means "not a deferred switch" — a
+ * plain refetch of a scope the user is already in, which must keep the current
+ * selection rather than yank it back to where the scope was last LEFT.
+ */
+const pendingScopeResolve = new Map<string, ScopePreference>();
+
+/**
+ * The one way the scope changes. Every caller — a rail click, `]`/`[`, a
+ * since-scope selection, a deep link, the review inbox, a label, a search
+ * result, a blame commit — comes through here, because leaving a scope is what
+ * records where it was left:
+ *
+ * 1. save the outgoing scope's panel contents in `locations`;
+ * 2. set the scope, clearing every piece of UI state anchored to the diff being
+ *    left — the composer, a gutter range selection, the focused line, an open
+ *    file composer and an open label form all name a line (or a file) of the
+ *    old scope's diff;
+ * 3. resolve each panel's new contents (see `resolvePanels` for the precedence
+ *    — an explicit jump target is applied by the CALLER afterwards, and wins);
+ * 4. a fetched scope whose view isn't loaded defers step 3 to `adoptRangeView`.
+ *
+ * `prefer: "current"` keeps the file the user is on ahead of what the target
+ * scope remembers — for a gesture that named the file ("blame this line at that
+ * commit").
+ */
+export const switchScope = (
+  scope: string,
+  { prefer = "remembered" }: { prefer?: ScopePreference } = {},
+): void => {
+  const state = useUi.getState();
+  // Selecting the scope you are already in is a no-op, not a re-pick: it must
+  // not shuffle inactive panels (or the active file) under the user.
+  if (state.scope === scope) return;
+  // Before the first file pick there is nothing to remember and nothing to
+  // resolve against — `useFileBoot` owns the initial selection, including a
+  // deep link's own `file=`/`dir=`, and re-resolving here would throw away the
+  // restored panel layout it reads.
+  if (!state.booted) {
+    useUi.setState({ scope, ...CLEARED_BY_SCOPE_SWITCH });
     return;
   }
-  // A fetched scope (range, or "since my review") whose view hasn't loaded yet
-  // keeps the current selection — `adoptRangeView` re-picks once the files are
-  // known (fetched by the `ensureRangeView` effect in App.tsx, which watches
-  // the scope).
-  if (isFetchedScope(scope) && !rangeViewOf(getSession(), scope)) return;
-  // Switching scopes preserves context: the file the user was on stays
-  // selected when it's still in view for the new scope (post filter and
-  // hide-reviewed), so flipping between "All changes" and a single commit
-  // doesn't yank the selection out from under them. A blob change is fine —
-  // path identity is what's preserved, not the exact content shown.
-  applyScopeSelection(true);
+  const locations = worthRemembering(state.panels)
+    ? { ...state.locations, [state.scope]: remember(state.panels) }
+    : state.locations;
+  useUi.setState({ scope, locations, ...CLEARED_BY_SCOPE_SWITCH });
+  if (isFetchedScope(scope) && !rangeViewOf(getSession(), scope)) {
+    const pr = useUi.getState().pr;
+    if (pr) pendingScopeResolve.set(`${prTabKey(pr)}|${scope}`, prefer);
+    return;
+  }
+  applyScopeMemory(prefer);
 };
 
 /**
@@ -439,25 +508,36 @@ export const selectScope = (scope: string): void => {
  */
 export const selectCommit = (oid: string, extend = false): void => {
   if (!extend) {
-    selectScope(oid);
+    switchScope(oid);
     return;
   }
   const session = getSession();
-  selectScope(session ? extendScopeTo(session.commits, useUi.getState().scope, oid) : oid);
+  switchScope(session ? extendScopeTo(session.commits, useUi.getState().scope, oid) : oid);
 };
 
 /** In-flight range fetches, so re-renders can't double-fetch one range. */
 const rangeFetches = new Set<string>();
 
-/** Merges a fetched range view into the cached session and, when that range
- * is the active tab's current scope, picks its file (keeping a still-valid
- * current selection). */
+/**
+ * Merges a fetched range view into the cached session and, when that range is
+ * the active tab's current scope, resolves its panel contents — the deferred
+ * step 3 of a `switchScope` that had no file list to resolve against yet.
+ *
+ * Which preference that switch asked for is remembered in
+ * `pendingScopeResolve`; its ABSENCE means this is a plain refetch of a scope
+ * the user is already sitting in (a session refresh drops the cached ranges),
+ * where the current selection must survive rather than snap back to wherever
+ * the scope was last left.
+ */
 const adoptRangeView = (ref: PrRefPayload, scope: string, payload: RangeViewPayload): void => {
   const cached = getSessionFor(ref);
   if (!cached) return;
   setSessionFor(ref, { ...cached, ranges: { ...cached.ranges, [scope]: payload } });
+  const key = `${prTabKey(ref)}|${scope}`;
+  const pending = pendingScopeResolve.get(key);
+  pendingScopeResolve.delete(key);
   if (isActive(ref) && useUi.getState().scope === scope && useUi.getState().booted) {
-    applyScopeSelection(true);
+    applyScopeMemory(pending ?? "current");
   }
 };
 
@@ -501,7 +581,7 @@ export const ensureRangeView = (ref: PrRefPayload, scope: string): void => {
     .catch((error: unknown) => {
       if (isActive(ref) && useUi.getState().scope === scope) {
         toast(`Could not load commit range: ${message(error)}`);
-        selectScope("head");
+        switchScope("head");
         return;
       }
       markScopeError(key, true);
@@ -537,21 +617,20 @@ export const moveCommit = (delta: number): void => {
   // predictable, and a second press walks on from there as usual.
   const range = parseRangeScope(scope);
   if (range) {
-    selectScope(delta < 0 ? range.from : range.to);
+    switchScope(delta < 0 ? range.from : range.to);
     return;
   }
   // Rail order, so [ / ] walk exactly what the rail shows — the since entry
   // included, when the session offers one.
   const since = sinceScopeOf(session);
   const scopes = [
-    "overview",
     "head",
     ...(since === null ? [] : [since]),
     ...session.commits.map((commit) => commit.oid),
   ];
   const index = scopes.indexOf(scope);
   const next = scopes[Math.min(Math.max(index + delta, 0), scopes.length - 1)];
-  if (next) selectScope(next);
+  if (next) switchScope(next);
 };
 
 /* ------------------------------------------------------------ folder view */
@@ -581,8 +660,7 @@ export const closeFolderView = (): void => {
 /** Single-file ↔ folder view for the active panel (`f`, or the header button).
  * Entering folder view roots the document at the active file's directory. */
 export const toggleFolderView = (): void => {
-  const { dir, path, scope } = useUi.getState();
-  if (scope === "overview") return;
+  const { dir, path } = useUi.getState();
   if (dir !== null) closeFolderView();
   else openFolderView(path ? directoryOf(path) : "");
 };
@@ -1543,9 +1621,10 @@ export const jumpToLabel = (label: LabelPayload, options: { split?: boolean } = 
     ? { scope: currentScope, path: inCurrentScope.path }
     : label.resolved;
   useUi.setState({ labelsPanelOpen: false });
-  if (useUi.getState().scope !== scope) {
-    useUi.setState({ scope, composer: null, lineSelection: null });
-  }
+  // Through `switchScope`, so the scope being left remembers where it was —
+  // the label's own file is then the explicit target below, which overrides
+  // whatever the scope being entered remembered.
+  switchScope(scope);
   if (options.split) openSplitPanel(path);
   else setActivePanelPath(path);
   expandAncestors(path);
@@ -1597,26 +1676,34 @@ export const toggleFileHistory = (path: string): void => {
 
 /**
  * Clicking a commit in the Blame panel (the blamed line's own commit, or a
- * row in the file history list): a commit that IS part of this PR reuses
- * the commit rail's own `selectScope`, landing on the exact same scope a
- * rail click would. A commit outside the PR has no scope to switch to — the
- * panel renders that case as a plain `github.com/.../commit/<oid>` link
- * instead of calling this, so this is a no-op if `oid` isn't one of the
- * PR's own commits (defensive only; the panel already only wires this up
- * for in-PR commits).
+ * row in the file history list): a commit that IS part of this PR switches to
+ * the exact same scope a rail click would. A commit outside the PR has no
+ * scope to switch to — the panel renders that case as a plain
+ * `github.com/.../commit/<oid>` link instead of calling this, so this is a
+ * no-op if `oid` isn't one of the PR's own commits (defensive only; the panel
+ * already only wires this up for in-PR commits).
+ *
+ * `prefer: "current"` because the gesture named a FILE: the user asked to see
+ * this line's file at that commit, so keeping the file they are on wins over
+ * whatever that commit's own memory holds (when the file isn't in that commit
+ * at all, the memory still applies — see `resolvePanels`).
  */
 export const jumpToBlameCommit = (oid: string): void => {
   const session = getSession();
   if (!session?.commits.some((commit) => commit.oid === oid)) return;
-  selectScope(oid);
+  switchScope(oid, { prefer: "current" });
 };
 
 /**
  * Jumps to a pending comment from the ReviewBar drawer: opens the file in
- * single-file view (no scope switch needed — pending comments always anchor
- * to the CURRENT diff, unlike labels which can point at older blobs) and
- * focuses+flashes its line. GH-like: the drawer sits over the diff, so
- * jumping out of it closes it.
+ * single-file view and focuses+flashes its line. GH-like: the drawer sits over
+ * the diff, so jumping out of it closes it.
+ *
+ * Pending comments anchor to the head diff (they are lines of the review being
+ * written), so this lands in the head scope like the inbox and search jumps do
+ * — from a single-commit scope the same line number regularly isn't in view at
+ * all, which used to dead-end in "Target line not visible". The scope being
+ * left remembers its place on the way out.
  *
  * Uses `setActivePanelPath` rather than `selectFile`, exiting folder view
  * unconditionally (same as `jumpToLabel` above): the single-file view is
@@ -1626,6 +1713,7 @@ export const jumpToBlameCommit = (oid: string): void => {
  */
 export const jumpToPendingComment = (path: string, side: Side, line: number): void => {
   useUi.setState({ drawerOpen: false });
+  switchScope("head");
   setActivePanelPath(path);
   expandAncestors(path);
   // Same as jumpToLabel: a collapsed large/generated diff must load to flash.
@@ -1664,9 +1752,7 @@ export const jumpToSearchResult = (result: SearchResult, { split = false } = {})
   // same as the RIGHT (new) side's line number a diff view would show.
   const side: Side = result.side ?? "RIGHT";
   useUi.setState({ searchPanelOpen: false });
-  if (useUi.getState().scope !== "head") {
-    useUi.setState({ scope: "head", composer: null, lineSelection: null });
-  }
+  switchScope("head");
   if (result.kind !== "add" && result.kind !== "del") {
     useUi.setState((state) =>
       state.context === FULL_FILE_CONTEXT ? state : { context: FULL_FILE_CONTEXT },
@@ -1713,9 +1799,7 @@ export const jumpToThread = (
       "Outdated thread — its line is not in the current diff; see the file's “not in this view” block",
     );
   }
-  if (useUi.getState().scope !== "head") {
-    useUi.setState({ scope: "head", composer: null, lineSelection: null });
-  }
+  switchScope("head");
   useUi.setState((state) =>
     state.context === FULL_FILE_CONTEXT ? state : { context: FULL_FILE_CONTEXT },
   );
@@ -1855,6 +1939,18 @@ const refreshPr = async (pr: PrRefPayload): Promise<void> => {
     const path = fileEntry(currentPath) ? currentPath : (currentVisible()[0]?.path ?? null);
     if (path !== currentPath) setActivePanelPath(path);
     if (path) expandAncestors(path);
+    // Scope memory outlives the session it was recorded against, so a rebuild
+    // that threw commits away (a force-push) — or that dropped the cached range
+    // views, as every refresh does — must not leave entries no scope switch can
+    // ever reach again.
+    useUi.setState((state) => {
+      const locations = prune(
+        state.locations,
+        knownScopes(refreshed),
+        new Set(state.panels.panels.map((panel) => panel.id)),
+      );
+      return locations === state.locations ? state : { locations };
+    });
   }
   // Both diff-shaped caches: the panes' scoped diffs AND the review inbox's
   // full-context excerpts (their dedicated ["excerpt", …] keys never refetch

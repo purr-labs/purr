@@ -268,7 +268,7 @@ export const FilePane = (): ReactNode => {
         </div>
       </div>
       <ul className="file-list">
-        {empty && scope !== "overview" && <li className="dir-label">no files match</li>}
+        {empty && <li className="dir-label">no files match</li>}
         {treeView
           ? treeRows.map((row) => treeRow(row))
           : rows.map((row) =>

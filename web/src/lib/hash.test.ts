@@ -33,11 +33,19 @@ describe("parseHash", () => {
       commit: "abc123",
       view: "split",
       dir: null,
+      conversation: false,
     });
   });
 
   it("returns nulls for an empty hash", () => {
-    expect(parseHash("")).toEqual({ pr: null, file: null, commit: null, view: null, dir: null });
+    expect(parseHash("")).toEqual({
+      pr: null,
+      file: null,
+      commit: null,
+      view: null,
+      dir: null,
+      conversation: false,
+    });
   });
 
   it("rejects an invalid view value", () => {
@@ -58,6 +66,7 @@ describe("folder-view dir param", () => {
       file: "src/lib/a.ts",
       commit: null,
       view: null,
+      conversation: false,
       dir: "src/lib",
     });
   });
@@ -135,6 +144,39 @@ describe("commit-range scope in the hash", () => {
       commit: FROM,
       view: null,
       dir: null,
+      conversation: false,
     });
+  });
+});
+
+// The Conversation was once a SCOPE, and its links said so. Nothing produces
+// that value any more, but shared links outlive the model that made them: such
+// a link must open something sensible (the head scope, with the pane up)
+// rather than a scope with no files and no rail row.
+describe("legacy conversation-scope links", () => {
+  it("reads the old scope value as the head scope plus an open pane", () => {
+    const parsed = parseHash("#pr=faux-org%2Fdemo%2F7&commit=overview");
+    expect(parsed.pr).toEqual(PR);
+    expect(parsed.commit).toBeNull();
+    expect(parsed.conversation).toBe(true);
+  });
+
+  it("keeps the rest of such a link's location intact", () => {
+    const parsed = parseHash("#pr=faux-org%2Fdemo%2F7&commit=overview&file=src%2Fa.ts&view=split");
+    expect(parsed.file).toBe("src/a.ts");
+    expect(parsed.view).toBe("split");
+    expect(parsed.conversation).toBe(true);
+  });
+
+  it("never round-trips back into a hash: the pane is a pref, not a location", () => {
+    // Whatever the pane's state, `buildHash` writes only the diff location —
+    // so re-syncing the hash after a legacy link boots rewrites it to `head`.
+    expect(buildHash(PR, "src/a.ts", "head", "unified")).not.toContain("commit=");
+    expect(parseHash(`#${buildHash(PR, "src/a.ts", "head", "unified")}`).conversation).toBe(false);
+  });
+
+  it("treats any other scope value as an ordinary scope", () => {
+    expect(parseHash("#pr=faux-org%2Fdemo%2F7&commit=conversation").conversation).toBe(false);
+    expect(parseHash("#pr=faux-org%2Fdemo%2F7&commit=conversation").commit).toBe("conversation");
   });
 });

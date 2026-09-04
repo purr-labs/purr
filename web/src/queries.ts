@@ -178,7 +178,7 @@ export const useDiff = (path: string | null): UseQueryResult<DiffResponse> => {
     // `hideWhitespace` in the key keeps the two variants cached separately,
     // so toggling never evicts or refetches the other one.
     queryKey: ["diff", pr ? prKey(pr) : "none", scope, path, context, hideWhitespace],
-    enabled: pr !== null && booted && path !== null && scope !== "overview",
+    enabled: pr !== null && booted && path !== null,
     placeholderData: keepPreviousData,
     queryFn: () => {
       const params = new URLSearchParams({ path: path!, context: String(context) });

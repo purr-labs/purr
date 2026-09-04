@@ -17,11 +17,9 @@ import {
   emptyReview,
   fixtureRef,
   makeComment,
-  makeConversationComment,
   makeReview,
   makeSession,
   makeThread,
-  makeTimelineReview,
   resetUi,
 } from "../test/fixtures.tsx";
 import { useUi } from "../store.ts";
@@ -179,29 +177,6 @@ describe("suggestion blocks in the diff view", () => {
     );
     expect(document.querySelector("table.suggestion-diff")).toBeNull();
     expect(document.querySelector(".comment-body pre code")?.textContent).toContain("const c = 3;");
-  });
-
-  it("renders a CONVERSATION comment's suggestion as a plain code block, like github.com", () => {
-    // A conversation comment has no line range, so there is nothing for a
-    // proposal to replace and no "Commit suggestion" button on github.com
-    // either — GitHub renders the fence as an ordinary code block, and so must
-    // purr. Drawing a mini diff here used to invent both an apply link pointing
-    // at a button that doesn't exist and, for an empty fence, a claim about
-    // deleting lines that don't exist.
-    resetUi({ scope: "overview", booted: true, view: "unified" });
-    renderPane(
-      makeReview({
-        conversation: [makeConversationComment({ body: "idea:\n```suggestion\nglobal idea\n```" })],
-        // The overview interleaves timeline events with the conversation —
-        // comment rendering has to survive that merged list.
-        timeline: [makeTimelineReview()],
-      }),
-    );
-    expect(document.querySelector(".timeline-event")).toBeTruthy();
-    expect(document.querySelector("table.suggestion-diff")).toBeNull();
-    expect(screen.queryByText("Suggested change")).toBeNull();
-    expect(screen.queryByRole("link", { name: "Apply on github.com" })).toBeNull();
-    expect(document.querySelector(".comment-body pre code")?.textContent).toContain("global idea");
   });
 
   it("links the comment on github.com rather than offering to commit the suggestion", () => {

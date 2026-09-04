@@ -13,7 +13,7 @@ import {
   resetUi,
 } from "../test/fixtures.tsx";
 import type { SessionWithRanges } from "../lib/scope.ts";
-import { scopeErrorKey } from "../actions.ts";
+import { moveCommit, scopeErrorKey } from "../actions.ts";
 import { sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
@@ -252,9 +252,9 @@ const rangeCommit = (oid: string) => ({
   churn: emptyChurn,
 });
 
-/** The three commit rows (the rail's first two rows are Conversation and All changes). */
+/** The three commit rows (the rail's first row is All changes). */
 const commitRows = (container: HTMLElement): HTMLElement[] =>
-  [...container.querySelectorAll<HTMLElement>(".commit")].slice(2);
+  [...container.querySelectorAll<HTMLElement>(".commit")].slice(1);
 
 describe("CommitRail commit-range selection", () => {
   const session = () =>
@@ -362,8 +362,8 @@ describe("CommitRail since-my-review entry", () => {
       session: sinceSession(undefined, sinceView),
     });
     expect(sinceRow(container)!.className).toContain("active");
-    // Conversation, All changes, Since my review, then the commits.
-    const rows = [...container.querySelectorAll<HTMLElement>(".commit")].slice(3);
+    // All changes, Since my review, then the commits.
+    const rows = [...container.querySelectorAll<HTMLElement>(".commit")].slice(2);
     expect(rows.map((row) => row.className.includes("active"))).toEqual([false, true, true]);
   });
 
@@ -629,5 +629,56 @@ describe("CommitRail per-commit checks glyph", () => {
     const { container } = renderWithData(<CommitRail />, { session });
     const chips = [...container.querySelectorAll(".checks-chip")];
     expect(chips.map((chip) => chip.textContent)).toEqual(["✗ 1", "✓ 1"]);
+  });
+});
+
+/** Presses `]` (1) or `[` (-1) and reports the scope it landed on. */
+const walk = (delta: number): string => {
+  act(() => moveCommit(delta));
+  return useUi.getState().scope;
+};
+
+// The rail is a SCOPE selector, and the Conversation is not a scope any more
+// (it is a pane — see ConversationPane.tsx). Its row, and its place in the
+// `]`/`[` walk, are gone; the comment-count badge it carried moved to the
+// header's Conversation toggle.
+describe("CommitRail without the Conversation row", () => {
+  /** A three-commit session whose viewer reviewed at the first commit. */
+  const walkSession = (): SessionWithRanges =>
+    makeSession({
+      commits: [rangeCommit("aaaa11"), rangeCommit("bbbb22"), rangeCommit("cccc33")],
+      lastReview: makeLastReview({ reviewedOid: "aaaa11", sinceOid: "aaaa11" }),
+    });
+
+  beforeEach(() => {
+    resetUi({ scope: "head" });
+    queryClient.setQueryData(sessionKey(fixtureRef), walkSession());
+  });
+
+  afterEach(() => queryClient.clear());
+
+  it("offers no Conversation row, and starts the rail with All changes", () => {
+    const { container } = renderWithData(<CommitRail />, { session: walkSession() });
+    expect(screen.queryByText("Conversation")).toBeNull();
+    expect(screen.queryByText("description and PR comments")).toBeNull();
+    const rows = [...container.querySelectorAll<HTMLElement>(".commit")];
+    expect(rows[0]?.textContent).toContain("All changes");
+  });
+
+  it("walks head → since → each commit with ] and back with [", () => {
+    renderWithData(<CommitRail />, { session: walkSession() });
+    // `]` from head lands on the since scope, never on a conversation scope.
+    expect(walk(1)).toBe("since:aaaa11");
+    expect(walk(1)).toBe("aaaa11");
+    expect(walk(1)).toBe("bbbb22");
+    expect(walk(1)).toBe("cccc33");
+    // Clamped at the last commit.
+    expect(walk(1)).toBe("cccc33");
+    expect(walk(-1)).toBe("bbbb22");
+    expect(walk(-1)).toBe("aaaa11");
+    expect(walk(-1)).toBe("since:aaaa11");
+    // Clamped at head — where the old walk had one more step to "overview".
+    expect(walk(-1)).toBe("head");
+    expect(walk(-1)).toBe("head");
   });
 });

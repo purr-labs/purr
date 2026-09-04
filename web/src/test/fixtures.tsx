@@ -323,6 +323,7 @@ const initialUi = (): Partial<UiState> => ({
   path: null,
   dir: null,
   panels: initialLayout(),
+  locations: {},
   view: "unified",
   filter: "",
   hideReviewed: false,
@@ -338,6 +339,10 @@ const initialUi = (): Partial<UiState> => ({
   labelForm: null,
   flashLine: null,
   drawerOpen: false,
+  // Closed unless a test asks: an open pane renders the PR title a second time
+  // (see test/setup.ts). Tabs opened mid-test read the localStorage default,
+  // which setup.ts pins to closed for the same reason.
+  conversationOpen: false,
   inboxOpen: false,
   inboxCursor: null,
   inboxFilter: "unresolved",

@@ -8,6 +8,7 @@ import {
   moveCommit,
   moveFile,
   openPr,
+  switchScope,
   toggleFolderView,
   toggleReviewed,
   toggleView,
@@ -16,6 +17,7 @@ import {
 import { BlamePanel } from "./components/BlamePanel.tsx";
 import { CommitRail } from "./components/CommitRail.tsx";
 import { ContentHead } from "./components/ContentHead.tsx";
+import { ConversationPane } from "./components/ConversationPane.tsx";
 import { openComposer } from "./components/DiffPane.tsx";
 import { FilePane } from "./components/FilePane.tsx";
 import { ReviewBar } from "./components/ReviewBar.tsx";
@@ -47,6 +49,7 @@ import {
   setActivePanelPath,
   showLanding,
   toast,
+  toggleConversation,
   toggleInbox,
   useUi,
 } from "./store.ts";
@@ -64,7 +67,11 @@ const useHashRoute = (): void => {
       if (samePrRef(next.pr, useUi.getState().pr)) return;
       if (next.pr) {
         openPr(next.pr);
-        if (next.commit) useUi.setState({ scope: next.commit });
+        // Through `switchScope` like every other scope change, so the tab this
+        // navigation left keeps its place. A just-opened tab isn't booted, so
+        // this only sets the scope and leaves the file pick to `useFileBoot`
+        // (which honours the same hash's `file=`/`dir=`).
+        if (next.commit) switchScope(next.commit);
       } else {
         showLanding();
       }
@@ -157,6 +164,34 @@ const useRangeScope = (): void => {
     ensureRangeView(pr, scope);
     if (since !== null) ensureRangeView(pr, since);
   }, [pr, scope, session, since]);
+};
+
+/**
+ * Honors a LEGACY overview-scope deep link (`commit=overview`, from when the
+ * Conversation was a scope): `parseHash` already reads it as the head scope, so
+ * all that is left is opening the pane the link was really asking for. Once, on
+ * mount — a later toggle must stick.
+ */
+const useLegacyConversationLink = (): void => {
+  useEffect(() => {
+    if (parseHash(location.hash).conversation) useUi.setState({ conversationOpen: true });
+  }, []);
+};
+
+/**
+ * Puts the keyboard in the Conversation pane when it opens, so it can be
+ * scrolled without reaching for the mouse. Closing needs no counterpart: the
+ * focused column unmounts, which returns focus to the document — where every
+ * global binding lives anyway.
+ */
+const useConversationFocus = (paneRef: RefObject<HTMLElement | null>): void => {
+  const open = useUi((state) => state.conversationOpen);
+  const previous = useRef(open);
+  useEffect(() => {
+    const opened = open && !previous.current;
+    previous.current = open;
+    if (opened) paneRef.current?.focus();
+  }, [open, paneRef]);
 };
 
 /**
@@ -309,7 +344,7 @@ const useKeyboard = (ready: boolean): void => {
         return;
       }
       if (typing) return;
-      // The single-key bindings below (j/k/r/a/v/w/x/l/f/c/[]/// and ?) must
+      // The single-key bindings below (j/k/r/a/v/w/x/l/f/c/d/[]/// and ?) must
       // leave modified keystrokes to the browser/OS — ⌘C (copy), Ctrl+C,
       // ⌥-prefixed combos, etc. Only a bare keypress (shiftKey allowed, since
       // "?" is shift+/ and is matched on `event.key`, not the physical key)
@@ -333,6 +368,9 @@ const useKeyboard = (ready: boolean): void => {
         "/": () => document.getElementById("file-filter")?.focus(),
         s: () => useUi.setState((state) => ({ searchPanelOpen: !state.searchPanelOpen })),
         i: toggleInbox,
+        // "d" for discussion: every letter with a better mnemonic is taken
+        // ("c" comments, "o" is the inbox's own open-in-diff key).
+        d: toggleConversation,
         "?": () => useUi.setState((state) => ({ helpOpen: !state.helpOpen })),
         c: () => {
           const { focusLine, lineSelection } = useUi.getState();
@@ -381,6 +419,10 @@ const RAIL_HEIGHT_MAX = 70;
  * in `usePaneResize`) would be far too coarse on a 15–70 percentage-point
  * range — a handful of presses would blow past either clamp. */
 const RAIL_HEIGHT_STEP = 4;
+
+const CONVERSATION_WIDTH_DEFAULT = 400;
+const CONVERSATION_WIDTH_MIN = 280;
+const CONVERSATION_WIDTH_MAX = 720;
 
 /** `CSSProperties` plus the two custom properties the sidebar's inline
  * `style` sets — a typed alternative to an `as CSSProperties` assertion,
@@ -431,16 +473,32 @@ const useSidebarResize = (
 export const App = (): ReactNode => {
   const pr = useUi((state) => state.pr);
   const selectorOpen = useUi((state) => state.selectorOpen);
+  const conversationOpen = useUi((state) => state.conversationOpen);
   const settled = usePrRoute();
   const session = useSession();
   const sidebarRef = useRef<HTMLElement | null>(null);
   const { style: sidebarStyle, widthHandle, railHandle } = useSidebarResize(sidebarRef);
+  // The Conversation column's own drag handle, on its LEFT edge — so the
+  // pointer's distance from the pane's right edge IS the width it asks for.
+  const conversationRef = useRef<HTMLElement | null>(null);
+  const conversationHandle = usePaneResize({
+    axis: "column",
+    stored: readGlobal().conversationWidth,
+    persist: (conversationWidth) => persistGlobal({ conversationWidth }),
+    defaultValue: CONVERSATION_WIDTH_DEFAULT,
+    min: CONVERSATION_WIDTH_MIN,
+    max: CONVERSATION_WIDTH_MAX,
+    targetRef: conversationRef,
+    fromPointer: (clientX, rect) => rect.right - clientX,
+  });
   useHashRoute();
   useSessionErrorEscape();
   useRangeScope();
+  useLegacyConversationLink();
   useFileBoot();
   useHashSync(settled);
   useKeyboard(pr !== null && session.data !== undefined);
+  useConversationFocus(conversationRef);
   if (pr === null) {
     // The landing embeds the selector inline, so no dialog stacks on top.
     return settled ? (
@@ -498,6 +556,20 @@ export const App = (): ReactNode => {
               from its serialized layout when the tab is (re)activated. */}
           <PrDock key={prTabKey(pr)} prKey={prTabKey(pr)} />
         </section>
+        {/* The Conversation is PR-level, so it sits OUTSIDE `.content`: the
+            dock stays a diff-only surface, and toggling this column never
+            touches a panel's file. */}
+        {conversationOpen && (
+          <>
+            <div
+              className="conversation-resize-handle"
+              aria-label="Resize the conversation"
+              title="Drag to resize (double-click to reset)"
+              {...conversationHandle.handleProps}
+            />
+            <ConversationPane width={conversationHandle.value} paneRef={conversationRef} />
+          </>
+        )}
       </main>
       <ReviewBar />
       <Toast />

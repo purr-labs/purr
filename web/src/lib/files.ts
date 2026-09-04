@@ -11,12 +11,12 @@ export const statusLetter: Record<FileStatus, string> = {
   copied: "C",
 };
 
-/** The files the given scope shows: none for the overview, head files, one
- * commit's, or a fetched scope's — a commit range's or "since my last
- * review"'s, both empty until their view has been fetched (see
- * `ensureRangeView` in actions.ts). */
+/** The files the given scope shows: head files, one commit's, or a fetched
+ * scope's — a commit range's or "since my last review"'s, both empty until
+ * their view has been fetched (see `ensureRangeView` in actions.ts). Every
+ * scope is a diff scope: the Conversation is a pane, not a scope, so no scope
+ * legitimately has an empty file list any more. */
 export const filesInScope = (session: SessionWithRanges, scope: string): FileView[] => {
-  if (scope === "overview") return [];
   if (scope === "head") return session.headFiles;
   if (isFetchedScope(scope)) return rangeFilesOf(session, scope);
   return session.commits.find((commit) => commit.oid === scope)?.files ?? [];

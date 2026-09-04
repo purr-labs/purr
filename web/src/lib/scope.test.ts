@@ -43,7 +43,7 @@ describe("parseRangeScope", () => {
   it("parses from..to and rejects every other scope spelling", () => {
     expect(parseRangeScope("aaaa11..cccc33")).toEqual({ from: "aaaa11", to: "cccc33" });
     expect(parseRangeScope("head")).toBeNull();
-    expect(parseRangeScope("overview")).toBeNull();
+    expect(parseRangeScope("since:aaaa11")).toBeNull();
     expect(parseRangeScope("aaaa11")).toBeNull();
     expect(parseRangeScope("aaaa11..zz")).toBeNull();
   });
@@ -75,9 +75,8 @@ describe("extendScopeTo (shift-click)", () => {
     expect(extendScopeTo(COMMITS, "bbbb22..cccc33", "aaaa11")).toBe("aaaa11..cccc33");
   });
 
-  it("falls back to single selection from head/overview (nothing to anchor on)", () => {
+  it("falls back to single selection from the head scope (nothing to anchor on)", () => {
     expect(extendScopeTo(COMMITS, "head", "cccc33")).toBe("cccc33");
-    expect(extendScopeTo(COMMITS, "overview", "cccc33")).toBe("cccc33");
   });
 
   it("keeps the scope when the clicked oid is unknown", () => {
@@ -135,15 +134,6 @@ describe("scopeRevs (which revs Blame resolves a line at)", () => {
   // whose anchor is the PR's first commit.
   it("spans anchor..head for a since scope, with no caret", () => {
     expect(scopeRevs(session, "since:bbbb22")).toEqual({ base: "bbbb22", head: "head-sha" });
-  });
-
-  // TOTAL over every scope string — the Blame panel is mounted
-  // unconditionally and the header's History button stays enabled in
-  // overview, so `scopeRevs("overview")` must be a real answer, not a
-  // fabricated `overview^` rev (the bug: it used to fall through the
-  // single-commit branch for ANY unrecognized string).
-  it("falls back to the head span for overview — no diff scope selected", () => {
-    expect(scopeRevs(session, "overview")).toEqual({ base: "base-sha", head: "head-sha" });
   });
 
   it("falls back to the head span for a scope that isn't one of this PR's commits", () => {

@@ -10,6 +10,13 @@
 // `file` names the active section within it. The scope root (all files) is
 // encoded as `dir=/` — an empty param value would read as absent. Old links
 // without `dir` keep meaning the single-file view, unchanged.
+//
+// The `overview` scope value is LEGACY: the Conversation used to be a scope of
+// its own (it is a pane now — see `components/ConversationPane.tsx`), so links
+// that still carry it are read as "the head scope, with the Conversation pane
+// open" rather than as an unknown scope with no files. Nothing produces it any
+// more; the pane's open state and width are display prefs, not location, so
+// they have no params of their own.
 
 import type { PrRefPayload } from "@purr/api-types";
 
@@ -25,6 +32,8 @@ export interface HashLocation {
   view: ViewMode | null;
   /** Folder-view root: "" is the whole scope; null means single-file view. */
   dir: string | null;
+  /** True only for a legacy overview-scope link: open the Conversation pane. */
+  conversation: boolean;
 }
 
 /** The `pr` hash param: `owner/repo/number`. Case-insensitive, like GitHub. */
@@ -51,15 +60,21 @@ const parseDirParam = (value: string | null): string | null => {
 
 const buildDirParam = (dir: string): string => (dir === "" ? "/" : dir);
 
+/** The scope value old links use for what is now the Conversation pane. */
+const LEGACY_OVERVIEW_SCOPE = "overview";
+
 export const parseHash = (hash: string): HashLocation => {
   const params = new URLSearchParams(hash.startsWith("#") ? hash.slice(1) : hash);
   const view = params.get("view");
+  const scope = params.get("commit");
+  const conversation = scope === LEGACY_OVERVIEW_SCOPE;
   return {
     pr: parsePrParam(params.get("pr")),
     file: params.get("file"),
-    commit: params.get("commit"),
+    commit: conversation ? null : scope,
     view: view && isViewMode(view) ? view : null,
     dir: parseDirParam(params.get("dir")),
+    conversation,
   };
 };
 

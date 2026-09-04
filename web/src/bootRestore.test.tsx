@@ -216,7 +216,10 @@ describe("what wins the active tab", () => {
 
   it("with no `purr <pr>` argument, the restored tab stays active", async () => {
     const { useUi } = await bootApp(savedTwoTabs, { initialPr: null });
-    await waitFor(() => expect(screen.getByText("Add widgets")).toBeDefined());
+    // `getAllByText`: this boot has no saved `conversationDefault`, so the
+    // Conversation pane opens with the PR view and renders the PR title beside
+    // the header's own copy of it.
+    await waitFor(() => expect(screen.getAllByText("Add widgets").length).toBeGreaterThan(0));
     expect(useUi.getState().pr).toEqual(prB);
     expect(useUi.getState().tabs).toEqual([prA, prB]);
   });
@@ -226,5 +229,65 @@ describe("what wins the active tab", () => {
     await waitFor(() => expect(useUi.getState().pr).toEqual(prA));
     expect(useUi.getState().tabs).toEqual([prA, prB]);
     expect(useUi.getState().path).toBe("src/widget.ts");
+  });
+});
+
+// The navigation model's own durable state: a relaunch must bring back the
+// Conversation pane as it was left AND the per-scope location memory, or
+// "returning to a commit lands on the file you were reading" only holds until
+// the next `purr` invocation (which, on a new random port, is a new origin —
+// see lib/uiState.ts).
+describe("restoring the navigation model's state", () => {
+  it("brings the Conversation pane back open for the PR that had it open", async () => {
+    const { useUi } = await bootStore({
+      global: { tabs: [prA], activeTab: key(prA) },
+      prs: { [key(prA)]: { conversationOpen: true } },
+    });
+    expect(useUi.getState().conversationOpen).toBe(true);
+  });
+
+  it("brings it back CLOSED for a PR that closed it, whatever the global default", async () => {
+    const { useUi } = await bootStore({
+      global: { tabs: [prA], activeTab: key(prA), conversationDefault: true },
+      prs: { [key(prA)]: { conversationOpen: false } },
+    });
+    expect(useUi.getState().conversationOpen).toBe(false);
+  });
+
+  it("falls back to the global default for a PR with no saved pane state", async () => {
+    const { useUi } = await bootStore({
+      global: { tabs: [prA], activeTab: key(prA), conversationDefault: false },
+      prs: { [key(prA)]: { scope: "head" } },
+    });
+    expect(useUi.getState().conversationOpen).toBe(false);
+  });
+
+  it("restores the per-scope location memory, pruned to the restored layout", async () => {
+    const { useUi } = await bootStore({
+      global: { tabs: [prA], activeTab: key(prA) },
+      prs: {
+        [key(prA)]: {
+          layout: {
+            dock: null,
+            panels: [{ id: "panel-1", path: "src/widget.ts", dir: null }],
+            active: "panel-1",
+          },
+          locations: {
+            c1oid: { active: "panel-1", panels: { "panel-1": { path: "src/four.ts", dir: null } } },
+            // Recorded when a second panel was open; that panel is gone.
+            head: { active: "panel-9", panels: { "panel-9": { path: "README.md", dir: null } } },
+          },
+        },
+      },
+    });
+    const { locations } = useUi.getState();
+    expect(Object.keys(locations)).toEqual(["c1oid"]);
+    expect(locations.c1oid!.panels["panel-1"]).toEqual({ path: "src/four.ts", dir: null });
+  });
+
+  it("restores the pane's width as a global pref", async () => {
+    await bootStore({ global: { conversationWidth: 512 }, prs: {} });
+    const uiState = await import("./lib/uiState.ts");
+    expect(uiState.readGlobal().conversationWidth).toBe(512);
   });
 });

@@ -57,6 +57,7 @@ const BINDING_CHECKS: Record<string, () => boolean> = {
     appSource.includes('(event.metaKey || event.ctrlKey) && event.key === "Enter"') &&
     appSource.includes("drawerOpen: true"),
   s: () => appSource.includes("s: () => useUi.setState((state) => ({ searchPanelOpen"),
+  d: () => appSource.includes("d: toggleConversation"),
 };
 
 describe("Help", () => {

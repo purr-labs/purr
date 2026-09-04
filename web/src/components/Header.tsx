@@ -11,6 +11,7 @@ import { prTabKey, toast, toggleInbox, useUi } from "../store.ts";
 import { AssigneeStrip } from "./AssigneeStrip.tsx";
 import { ChecksIndicator } from "./ChecksIndicator.tsx";
 import { ChurnIndicator } from "./ChurnIndicator.tsx";
+import { ConversationToggle } from "./ConversationPane.tsx";
 import { HeaderSettingsSlot } from "./HeaderSettingsSlot.tsx";
 import { UserHoverTrigger } from "./Hovercard.tsx";
 import { InboxIcon, SearchIcon, SyncIcon, TagIcon } from "./icons.tsx";
@@ -174,6 +175,7 @@ export const Header = (): ReactNode => {
               </span>
             </div>
           </Tooltip>
+          <ConversationToggle />
           <Tooltip content="Review inbox — respond to feedback thread by thread (i)">
             <button
               className="btn btn-icon-btn btn-toggle"

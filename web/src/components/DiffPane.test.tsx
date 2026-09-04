@@ -18,12 +18,12 @@ import { commentKey, fileCommentKey } from "../lib/inflight.ts";
 import { labelsKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import * as appActions from "../actions.ts";
+import { selectFile, switchScope } from "../actions.ts";
 import {
   emptyLabels,
   emptyReview,
   fixtureRef,
   makeComment,
-  makeConversationComment,
   makeFileThread,
   makeLabel,
   makeLabels,
@@ -31,9 +31,6 @@ import {
   makeFile,
   makeSession,
   makeThread,
-  makeTimelineCommitsPushed,
-  makeTimelineForcePush,
-  makeTimelineReview,
   resetUi,
 } from "../test/fixtures.tsx";
 import { openFileComposer, openLabelForm, useUi } from "../store.ts";
@@ -929,22 +926,6 @@ describe("DiffPane comment affordances", () => {
     await waitFor(() => expect(useUi.getState().toast).toBe("Link copied"));
   });
 
-  it("copies a conversation comment's GitHub URL too", async () => {
-    const { writeText } = stubClipboard();
-    resetUi({ scope: "overview", booted: true, view: "unified" });
-    const review = makeReview({
-      conversation: [
-        makeConversationComment({
-          url: "https://github.com/octo/purr/pull/7#issuecomment-10",
-        }),
-      ],
-    });
-    renderDiffPane(DIFF_WITH_CONTEXT, review);
-    fireEvent.click(screen.getByText("Copy link"));
-    expect(writeText).toHaveBeenCalledWith("https://github.com/octo/purr/pull/7#issuecomment-10");
-    await waitFor(() => expect(useUi.getState().toast).toBe("Link copied"));
-  });
-
   it("offers no Copy link or permalink for a pending (unsubmitted) review comment", () => {
     // GitHub returns a non-null `url` even for a PENDING review comment, but
     // it resolves for no one until the review is submitted — so both the
@@ -1144,89 +1125,6 @@ describe("DiffPane single-comment composer", () => {
   });
 });
 
-describe("DiffPane conversation comment editing", () => {
-  beforeEach(() => {
-    resetUi({ scope: "overview", path: null, booted: true });
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
-  });
-
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    queryClient.clear();
-  });
-
-  it("offers Edit/Delete iff the viewer's permissions allow them", () => {
-    const review = makeReview({
-      conversation: [
-        makeConversationComment({ id: "IC_yes", viewerCanUpdate: true, viewerCanDelete: false }),
-        makeConversationComment({ id: "IC_no", body: "not yours" }),
-      ],
-    });
-    renderDiffPane(DIFF_WITH_CONTEXT, review);
-    expect(screen.getAllByText("Edit")).toHaveLength(1);
-    expect(screen.queryByText("Delete")).toBeNull();
-  });
-
-  it("saving an edited conversation comment PATCHes review/conversation", async () => {
-    const fetchSpy = stubReviewFetch();
-    const review = makeReview({
-      conversation: [makeConversationComment({ id: "IC_mine", viewerCanUpdate: true })],
-    });
-    renderDiffPane(DIFF_WITH_CONTEXT, review);
-    fireEvent.click(screen.getByText("Edit"));
-    const textarea = document.querySelector<HTMLTextAreaElement>(".comment-card textarea");
-    expect(textarea?.value).toBe("a conversation comment");
-    fireEvent.change(textarea!, { target: { value: "amended" } });
-    fireEvent.click(screen.getByText("Save"));
-    await waitFor(() =>
-      expect(fetchSpy).toHaveBeenCalledWith(
-        expect.stringContaining("/review/conversation"),
-        expect.objectContaining({
-          method: "PATCH",
-          body: JSON.stringify({ id: "IC_mine", body: "amended" }),
-        }),
-      ),
-    );
-  });
-
-  // Same class of bug as `ThreadComment`'s: `updateConversationComment` used
-  // to be void, and the editor closed unconditionally on Save.
-  it("a failed PATCH keeps the conversation comment's editor open with the edit intact", async () => {
-    const fetchSpy = stubFailingFetch();
-    const review = makeReview({
-      conversation: [makeConversationComment({ id: "IC_mine", viewerCanUpdate: true })],
-    });
-    renderDiffPane(DIFF_WITH_CONTEXT, review);
-    fireEvent.click(screen.getByText("Edit"));
-    const textarea = document.querySelector<HTMLTextAreaElement>(".comment-card textarea")!;
-    fireEvent.change(textarea, { target: { value: "a longer, reconsidered reply" } });
-    fireEvent.click(screen.getByText("Save"));
-    await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
-    await waitFor(() => expect(useUi.getState().toast).toMatch(/Edit failed/i));
-    expect(screen.getByText("Save")).toBeTruthy();
-    expect(textarea.value).toBe("a longer, reconsidered reply");
-  });
-
-  it("deleting a conversation comment sends DELETE review/conversation after confirming", async () => {
-    const fetchSpy = stubReviewFetch();
-    const review = makeReview({
-      conversation: [makeConversationComment({ id: "IC_gone", viewerCanDelete: true })],
-    });
-    renderDiffPane(DIFF_WITH_CONTEXT, review);
-    fireEvent.click(screen.getByText("Delete"));
-    fireEvent.click(screen.getByText("Delete?"));
-    await waitFor(() =>
-      expect(fetchSpy).toHaveBeenCalledWith(
-        expect.stringContaining("/review/conversation"),
-        expect.objectContaining({
-          method: "DELETE",
-          body: JSON.stringify({ id: "IC_gone" }),
-        }),
-      ),
-    );
-  });
-});
-
 // SHOULD-FIX 3: `ReplyBox` had no `onKeyDown` at all — same bug as
 // `CommentEditor`'s (see that describe block): ⌘↵ fell through to the
 // global keymap and popped the review drawer open instead of replying, and
@@ -1275,122 +1173,6 @@ describe("DiffPane thread reply composer", () => {
     fireEvent.keyDown(textarea, { key: "Escape" });
     expect(screen.queryByPlaceholderText("Reply…")).toBeNull();
     expect(fetchSpy).not.toHaveBeenCalled();
-    expect(useUi.getState().drawerOpen).toBe(false);
-  });
-});
-
-const conversationTextarea = (): HTMLTextAreaElement => {
-  const node = screen.getByPlaceholderText("Leave a comment on the conversation…");
-  if (!(node instanceof HTMLTextAreaElement)) throw new Error("expected a textarea");
-  return node;
-};
-
-describe("DiffPane conversation reply composer", () => {
-  beforeEach(() => {
-    resetUi({ scope: "overview", path: null, booted: true });
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
-  });
-
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    queryClient.clear();
-  });
-
-  // SHOULD-FIX 2: `send()` used to clear the textarea synchronously
-  // regardless of outcome, while `addConversationComment` only toasts on
-  // failure (it never rejects, never signals failure to its caller) — an
-  // hour of careful prose was gone the moment the POST failed.
-  it("a failed post keeps the typed text, exactly like the sibling ReplyBox", async () => {
-    const fetchSpy = stubFailingFetch();
-    const review = makeReview({ conversation: [] });
-    renderDiffPane(DIFF_WITH_CONTEXT, review);
-    queryClient.setQueryData(reviewKey(fixtureRef), review);
-    const textarea = conversationTextarea();
-    fireEvent.change(textarea, { target: { value: "an hour of careful prose" } });
-    fireEvent.click(screen.getByRole("button", { name: "Comment" }));
-    await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
-    await waitFor(() => expect(useUi.getState().toast).toMatch(/Comment failed/i));
-    expect(textarea.value).toBe("an hour of careful prose");
-  });
-
-  // The failure mode the boolean return value exists to prevent: the composer
-  // used to infer success from `review.conversation.length` growing across the
-  // await. A response is a WHOLE review snapshot, so ANY overlapping write can
-  // grow that array for an unrelated reason (a second comment arriving in a
-  // concurrent mutation's payload, a refresh, an outbox replay) — and the
-  // inference would then read a FAILED post as success and wipe the draft.
-  it("keeps the draft on failure even when something else grew the conversation", async () => {
-    const review = makeReview({ conversation: [] });
-    const fetchSpy = vi.fn(() => {
-      // Stand in for a concurrent write landing while this POST is in flight.
-      queryClient.setQueryData(
-        reviewKey(fixtureRef),
-        makeReview({ conversation: [makeConversationComment({ id: "IC_elsewhere" })] }),
-      );
-      return Promise.resolve({ ok: false, json: () => Promise.resolve({ error: "kaboom" }) });
-    });
-    vi.stubGlobal("fetch", fetchSpy);
-    renderDiffPane(DIFF_WITH_CONTEXT, review);
-    queryClient.setQueryData(reviewKey(fixtureRef), review);
-    const textarea = conversationTextarea();
-    fireEvent.change(textarea, { target: { value: "an hour of careful prose" } });
-    fireEvent.click(screen.getByRole("button", { name: "Comment" }));
-    await waitFor(() => expect(useUi.getState().toast).toMatch(/Comment failed/i));
-    // The cache DID grow — the old length comparison would have cleared here.
-    expect(
-      queryClient.getQueryData<ReturnType<typeof makeReview>>(reviewKey(fixtureRef))?.conversation,
-    ).toHaveLength(1);
-    expect(textarea.value).toBe("an hour of careful prose");
-  });
-
-  it("a successful post clears the textarea", async () => {
-    const review = makeReview({ conversation: [] });
-    const posted = makeReview({
-      conversation: [makeConversationComment({ id: "IC_new", body: "ship it" })],
-    });
-    const fetchSpy = vi.fn(() =>
-      Promise.resolve({ ok: true, json: () => Promise.resolve(posted) }),
-    );
-    vi.stubGlobal("fetch", fetchSpy);
-    renderDiffPane(DIFF_WITH_CONTEXT, review);
-    queryClient.setQueryData(reviewKey(fixtureRef), review);
-    const textarea = conversationTextarea();
-    fireEvent.change(textarea, { target: { value: "ship it" } });
-    fireEvent.click(screen.getByRole("button", { name: "Comment" }));
-    await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
-    await waitFor(() => expect(textarea.value).toBe(""));
-  });
-
-  it("⌘↵ posts the conversation comment and does not also open the review bar", async () => {
-    const review = makeReview({ conversation: [] });
-    const posted = makeReview({
-      conversation: [makeConversationComment({ id: "IC_new", body: "via keyboard" })],
-    });
-    const fetchSpy = vi.fn(() =>
-      Promise.resolve({ ok: true, json: () => Promise.resolve(posted) }),
-    );
-    vi.stubGlobal("fetch", fetchSpy);
-    renderDiffPane(DIFF_WITH_CONTEXT, review);
-    queryClient.setQueryData(reviewKey(fixtureRef), review);
-    const textarea = conversationTextarea();
-    fireEvent.change(textarea, { target: { value: "via keyboard" } });
-    fireEvent.keyDown(textarea, { key: "Enter", metaKey: true });
-    await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
-    expect(useUi.getState().drawerOpen).toBe(false);
-  });
-
-  it("Escape blurs the textarea instead of falling through to the global keymap", () => {
-    const review = makeReview({ conversation: [] });
-    renderDiffPane(DIFF_WITH_CONTEXT, review);
-    queryClient.setQueryData(reviewKey(fixtureRef), review);
-    const textarea = conversationTextarea();
-    textarea.focus();
-    expect(document.activeElement).toBe(textarea);
-    fireEvent.keyDown(textarea, { key: "Escape" });
-    expect(document.activeElement).not.toBe(textarea);
-    // The global keymap's own Escape (App.tsx) would otherwise also reset
-    // an unrelated panel — this box has no such state, but the drawer is the
-    // one observable stand-in every other composer's test checks too.
     expect(useUi.getState().drawerOpen).toBe(false);
   });
 });
@@ -2482,187 +2264,6 @@ describe.each(["unified", "split"] as const)(
     });
   },
 );
-describe("DiffPane timeline events", () => {
-  beforeEach(() => {
-    resetUi({ scope: "overview", path: null, booted: true });
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
-  });
-
-  afterEach(() => {
-    queryClient.clear();
-  });
-
-  it("interleaves timeline events with conversation comments in chronological order", () => {
-    const review = makeReview({
-      conversation: [
-        makeConversationComment({
-          id: "IC_early",
-          body: "first comment",
-          createdAt: "2026-08-30T00:00:00Z",
-        }),
-        makeConversationComment({
-          id: "IC_late",
-          body: "last comment",
-          createdAt: "2026-08-30T04:00:00Z",
-        }),
-      ],
-      timeline: [makeTimelineReview({ id: "PRR_mid", at: "2026-08-30T02:00:00Z", body: "" })],
-    });
-    renderDiffPane(DIFF_WITH_CONTEXT, review);
-    const rows = document.querySelectorAll(".overview .comment-card, .overview .timeline-event");
-    const order = Array.from(rows).map((row) =>
-      row.classList.contains("timeline-event") ? "event" : "comment",
-    );
-    expect(order).toEqual(["comment", "event", "comment"]);
-  });
-
-  it("renders a review-with-body through CommentBody, with its state chip and a GitHub link", () => {
-    const review = makeReview({
-      timeline: [
-        makeTimelineReview({
-          state: "CHANGES_REQUESTED",
-          body: "please rename this variable",
-          commentCount: 2,
-          url: "https://github.com/octo/purr/pull/7#pullrequestreview-9",
-        }),
-      ],
-    });
-    renderDiffPane(DIFF_WITH_CONTEXT, review);
-    expect(screen.getByText("Changes requested")).toBeTruthy();
-    expect(screen.getByText("please rename this variable")).toBeTruthy();
-    const detail = document.querySelector(".timeline-event-detail")!;
-    expect(detail.textContent).toContain("2 inline comments");
-    const link = screen.getByRole("link", { name: "view on GitHub" });
-    expect(link.getAttribute("href")).toBe(
-      "https://github.com/octo/purr/pull/7#pullrequestreview-9",
-    );
-  });
-
-  it("renders a review dismissal with its message", () => {
-    const review = makeReview({
-      timeline: [
-        {
-          type: "review_dismissed",
-          id: "RDE_1",
-          at: "2026-08-30T05:00:00Z",
-          actor: "maintainer1",
-          dismissalMessage: "superseded by a newer review",
-        },
-      ],
-    });
-    renderDiffPane(DIFF_WITH_CONTEXT, review);
-    expect(screen.getByText("maintainer1")).toBeTruthy();
-    expect(screen.getByText("dismissed a review")).toBeTruthy();
-    expect(screen.getByText("superseded by a newer review")).toBeTruthy();
-  });
-
-  it("names the before/after short SHAs of a force-push", () => {
-    const review = makeReview({ timeline: [makeTimelineForcePush()] });
-    renderDiffPane(DIFF_WITH_CONTEXT, review);
-    expect(screen.getByText("beforeo")).toBeTruthy();
-    expect(screen.getByText("afteroi")).toBeTruthy();
-    const compareLink = screen.getByRole("link", { name: "compare" });
-    expect(compareLink.getAttribute("href")).toBe(
-      "https://github.com/octo/purr/pull/7/files/beforeoid1234..afteroid1234",
-    );
-  });
-
-  it("collapses a commit-push run to a count, expandable to the list", () => {
-    const review = makeReview({
-      timeline: [
-        makeTimelineCommitsPushed({
-          commits: [
-            {
-              oid: "aaa1111",
-              short: "aaa1111",
-              messageHeadline: "first commit",
-              author: "octocat",
-              committedDate: "2026-08-30T02:00:00Z",
-            },
-            {
-              oid: "bbb2222",
-              short: "bbb2222",
-              messageHeadline: "second commit",
-              author: "octocat",
-              committedDate: "2026-08-30T02:01:00Z",
-            },
-          ],
-        }),
-      ],
-    });
-    renderDiffPane(DIFF_WITH_CONTEXT, review);
-    expect(screen.getByText("pushed 2 commits")).toBeTruthy();
-    expect(screen.queryByText("first commit")).toBeNull();
-    fireEvent.click(screen.getByText("show"));
-    expect(screen.getByText("first commit")).toBeTruthy();
-    expect(screen.getByText("second commit")).toBeTruthy();
-    fireEvent.click(screen.getByText("hide"));
-    expect(screen.queryByText("first commit")).toBeNull();
-  });
-
-  it("clicking a commit row selects that commit's scope in purr", () => {
-    const review = makeReview({
-      timeline: [
-        makeTimelineCommitsPushed({
-          commits: [
-            {
-              // A commit the PR still has — `makeSession`'s own commit list.
-              oid: "c1oid",
-              short: "c1oid00",
-              messageHeadline: "clickable commit",
-              author: "octocat",
-              committedDate: "2026-08-30T02:00:00Z",
-            },
-          ],
-        }),
-      ],
-    });
-    renderDiffPane(DIFF_WITH_CONTEXT, review);
-    fireEvent.click(screen.getByText("show"));
-    fireEvent.click(screen.getByText("clickable commit"));
-    expect(useUi.getState().scope).toBe("c1oid");
-  });
-
-  // GitHub keeps timeline commit nodes for commits a later force-push removed.
-  // Selecting one would set a scope with no rail row, no files and a "commit
-  // undefined" header, so those rows link out instead of pretending to scope.
-  it("a commit the PR no longer has links out to GitHub instead of setting a scope", () => {
-    const review = makeReview({
-      timeline: [
-        makeTimelineCommitsPushed({
-          commits: [
-            {
-              oid: "ccc3333",
-              short: "ccc3333",
-              messageHeadline: "force-pushed away",
-              author: "octocat",
-              committedDate: "2026-08-30T02:00:00Z",
-            },
-          ],
-        }),
-      ],
-    });
-    renderDiffPane(DIFF_WITH_CONTEXT, review);
-    fireEvent.click(screen.getByText("show"));
-    const row = screen.getByText("force-pushed away").closest("a");
-    expect(row).not.toBeNull();
-    expect(row?.getAttribute("href")).toBe("https://github.com/octo/purr/commit/ccc3333");
-    expect(row?.getAttribute("title")).toMatch(/force-pushed away/);
-    fireEvent.click(row!);
-    // Still the scope it started on — no blank pane.
-    expect(useUi.getState().scope).not.toBe("ccc3333");
-  });
-
-  it("renders the timeline from a cached (offline) payload just like a fresh one", () => {
-    const review = makeReview({
-      offline: true,
-      timeline: [makeTimelineReview({ state: "APPROVED", body: "" })],
-    });
-    renderDiffPane(DIFF_WITH_CONTEXT, review);
-    expect(screen.getByText("Approved")).toBeTruthy();
-    expect(screen.getByText("reviewer1")).toBeTruthy();
-  });
-});
 
 type FetchSpy = ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<unknown>>>;
 
@@ -2760,5 +2361,73 @@ describe("DiffPane composer in-flight guard", () => {
     expect(commentPosts(spy)).toBe(1);
     release();
     await waitFor(() => expect(useUi.getState().composer).toBeNull());
+  });
+});
+
+// Scroll memory is keyed by what the pane is RENDERING (`pr|panel|contentKey`),
+// not just by the panel: leaving a commit for another scope and coming back
+// restores the place in the file, while genuinely new content (a different
+// file, context or view) still starts at the top.
+const scroller = (): HTMLElement => document.querySelector<HTMLElement>(".diff")!;
+
+describe("DiffPane scroll memory keyed by content", () => {
+  /** Seeds the same file's diff for both the head scope and commit c1oid. */
+  const renderBothScopes = (): void => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(sessionKey(fixtureRef), makeSession());
+    client.setQueryData(reviewKey(fixtureRef), emptyReview);
+    client.setQueryData(labelsKey(fixtureRef), emptyLabels);
+    for (const scope of ["head", "c1oid"]) {
+      client.setQueryData(["diff", prKey, scope, "src/widget.ts", 3, true], DIFF_WITH_CONTEXT);
+      client.setQueryData(["diff", prKey, scope, "README.md", 3, true], DIFF_WITH_CONTEXT);
+    }
+    const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    render(<DiffPane />, { wrapper });
+  };
+
+  beforeEach(() => {
+    resetUi({ scope: "head", path: "src/widget.ts", hideWhitespace: true, booted: true });
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+  });
+
+  afterEach(() => queryClient.clear());
+
+  const scrollTo = (top: number): void => {
+    scroller().scrollTop = top;
+    fireEvent.scroll(scroller(), { target: { scrollTop: top } });
+  };
+
+  it("restores the remembered top when the same content comes back", () => {
+    renderBothScopes();
+    scrollTo(140);
+
+    // Another scope: content the reader hasn't been at, so the top.
+    act(() => switchScope("c1oid"));
+    expect(scroller().scrollTop).toBe(0);
+    scrollTo(60);
+
+    // Back to where they were reading.
+    act(() => switchScope("head"));
+    expect(scroller().scrollTop).toBe(140);
+    act(() => switchScope("c1oid"));
+    expect(scroller().scrollTop).toBe(60);
+  });
+
+  it("starts a different file, and a different context, at the top", () => {
+    renderBothScopes();
+    scrollTo(140);
+    act(() => selectFile("README.md"));
+    expect(scroller().scrollTop).toBe(0);
+    act(() => selectFile("src/widget.ts"));
+    expect(scroller().scrollTop).toBe(140);
+
+    // Same file, re-laid-out: a position from the old context would land the
+    // reader somewhere unrelated.
+    act(() => useUi.setState({ context: 12 }));
+    expect(scroller().scrollTop).toBe(0);
   });
 });

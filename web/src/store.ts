@@ -56,6 +56,7 @@ import {
   setLocation,
   type PanelLayout,
 } from "./lib/panels.ts";
+import { prune, type ScopeLocation } from "./lib/scopeMemory.ts";
 
 export const isSide = (value: string): value is Side => value === "LEFT" || value === "RIGHT";
 
@@ -100,7 +101,7 @@ export const prTabKey = prRefKey;
  * activated again.
  */
 export interface PrSnapshot {
-  scope: string; // 'overview', 'head', a commit oid, or a range 'from..to' (lib/scope.ts)
+  scope: string; // 'head', a commit oid, or a range 'from..to' (lib/scope.ts)
   /** The ACTIVE panel's file — kept in lockstep with `panels` by the actions below. */
   path: string | null;
   /** The ACTIVE panel's folder-view root ("" = whole scope; null = single-file
@@ -108,6 +109,14 @@ export interface PrSnapshot {
   dir: string | null;
   /** The split-panel layout inside this PR tab. */
   panels: PanelLayout;
+  /**
+   * Where each scope was left, keyed by scope string: the panel contents at
+   * the moment we left it (see `lib/scopeMemory.ts`). Written by `switchScope`
+   * on the way out of a scope and read on the way back in, which is what makes
+   * returning to a commit land on the file you were reading there. Panel ids
+   * must match `panels` — `closePanelById` and the refresh path prune.
+   */
+  locations: Readonly<Record<string, ScopeLocation>>;
   filter: string;
   hideReviewed: boolean;
   focusLine: string | null; // "SIDE:number"
@@ -130,6 +139,16 @@ export interface PrSnapshot {
   /** "SIDE:number" of a line to briefly highlight after a Labels-panel jump. */
   flashLine: string | null;
   drawerOpen: boolean;
+  /**
+   * The Conversation pane (`d` / header button): a PR-level right-hand column
+   * beside the dock, NOT a scope — the diff never unmounts to show it. Per
+   * tab, so flipping between PRs remembers each one's own choice; persisted per
+   * PR, and a PR seen for the FIRST time inherits the global
+   * `conversationDefault` (the last value any tab was toggled to), which is how
+   * a preference for reading with the description up follows the reviewer to
+   * the next PR.
+   */
+  conversationOpen: boolean;
   /** The review-inbox panel (`i` / header button) — per-tab, like the drawer. */
   inboxOpen: boolean;
   /** The inbox's cursor: the thread (node id) currently expanded in the queue. */
@@ -155,11 +174,21 @@ export interface PrSnapshot {
   loadedLargeDiffs: ReadonlySet<string>;
 }
 
+/**
+ * The Conversation pane's default open state for a PR seen for the first time:
+ * the last value any tab was toggled to, initially OPEN — reviewers read the
+ * description before the diff. Read per call (not once with the other
+ * `readGlobal()` defaults) so a toggle in one tab is inherited by the next PR
+ * opened in the same session, not only after a relaunch.
+ */
+const conversationDefault = (): boolean => readGlobal().conversationDefault ?? true;
+
 export const freshSnapshot = (): PrSnapshot => ({
   scope: "head",
   path: null,
   dir: null,
   panels: initialLayout(),
+  locations: {},
   filter: "",
   hideReviewed: false,
   focusLine: null,
@@ -171,6 +200,7 @@ export const freshSnapshot = (): PrSnapshot => ({
   labelForm: null,
   flashLine: null,
   drawerOpen: false,
+  conversationOpen: conversationDefault(),
   inboxOpen: false,
   inboxCursor: null,
   inboxFilter: "unresolved",
@@ -186,6 +216,7 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   path: state.path,
   dir: state.dir,
   panels: state.panels,
+  locations: state.locations,
   filter: state.filter,
   hideReviewed: state.hideReviewed,
   focusLine: state.focusLine,
@@ -201,6 +232,7 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   // stashed (and so always restored) as null.
   flashLine: null,
   drawerOpen: state.drawerOpen,
+  conversationOpen: state.conversationOpen,
   inboxOpen: state.inboxOpen,
   inboxCursor: state.inboxCursor,
   inboxFilter: state.inboxFilter,
@@ -377,12 +409,19 @@ const snapshotForNewTab = (key: string): PrSnapshot => {
   const snapshot = freshSnapshot();
   const state = readPr(key);
   const layout = state.layout ? panelLayoutOf(state.layout) : null;
+  const panels = layout ?? snapshot.panels;
   return {
     ...snapshot,
     ...(state.scope !== undefined ? { scope: state.scope } : {}),
+    // Scope memory names panel ids, and the layout it was recorded against may
+    // be gone (one that failed to parse, or one saved before those panels were
+    // closed) — so it is pruned to the layout actually being restored rather
+    // than trusted to agree with it.
+    locations: prune(state.locations ?? {}, null, new Set(panels.panels.map((panel) => panel.id))),
     ...(state.hideReviewed !== undefined ? { hideReviewed: state.hideReviewed } : {}),
     ...(state.inboxFilter !== undefined ? { inboxFilter: state.inboxFilter } : {}),
     ...(state.context !== undefined ? { context: state.context } : {}),
+    ...(state.conversationOpen !== undefined ? { conversationOpen: state.conversationOpen } : {}),
     // The saved layout carries the active panel's own file and folder root, so
     // it wins over the flat `path`/`dir` keys (which are what a tab persisted
     // before its dock ever mounted has).
@@ -640,6 +679,10 @@ export const closePanelById = (id: string): void => {
     if (panels === state.panels) return state;
     return {
       panels,
+      // A closed panel's id can never come back (ids are minted, never reused),
+      // so every scope's memory of it is dead weight — and would otherwise be
+      // restored onto a panel that no longer exists.
+      locations: prune(state.locations, null, new Set(panels.panels.map((panel) => panel.id))),
       path: activePanelPath(panels),
       dir: activePanelDir(panels),
       focusLine: null,
@@ -739,6 +782,21 @@ export const loadLargeDiff = (path: string): void => {
     const next = new Set(state.loadedLargeDiffs);
     next.add(path);
     return { loadedLargeDiffs: next };
+  });
+};
+
+/**
+ * Toggles the Conversation pane for the active tab (header button / `d`), and
+ * records the new value as the global default the NEXT PR inherits.
+ */
+export const toggleConversation = (): void => {
+  useUi.setState((state) => {
+    const conversationOpen = !state.conversationOpen;
+    // The GLOBAL default follows the last toggle; the per-PR value is written by
+    // the persistence subscription at the bottom of this file, like every other
+    // per-PR key.
+    persistGlobal({ conversationDefault: conversationOpen });
+    return { conversationOpen };
   });
 };
 
@@ -853,5 +911,9 @@ useUi.subscribe((state, previous) => {
   if (state.hideReviewed !== previous.hideReviewed) patch.hideReviewed = state.hideReviewed;
   if (state.inboxFilter !== previous.inboxFilter) patch.inboxFilter = state.inboxFilter;
   if (state.context !== previous.context) patch.context = state.context;
+  if (state.conversationOpen !== previous.conversationOpen) {
+    patch.conversationOpen = state.conversationOpen;
+  }
+  if (state.locations !== previous.locations) patch.locations = state.locations;
   if (Object.keys(patch).length > 0) persistPr(pr, patch);
 });

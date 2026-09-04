@@ -43,15 +43,6 @@ export const ContentHead = (): ReactNode => {
   // up rendering a tooltip with it.
   const [pathRef, pathTruncated] = useIsTruncated();
 
-  if (scope === "overview") {
-    return (
-      <div className="content-head">
-        <div>
-          <span className="content-path">Conversation</span>
-        </div>
-      </div>
-    );
-  }
   if ((dir === null && !path) || !session) return <div className="content-head" />;
 
   const file = filesInScope(session, scope).find((entry) => entry.path === path) ?? null;

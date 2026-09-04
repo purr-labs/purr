@@ -2,9 +2,9 @@ import { useState, type MouseEvent, type ReactNode } from "react";
 
 import type { ChecksRollupPayload, LastReviewPayload } from "@purr/api-types";
 
-import { retryScopeView, scopeErrorKey, selectCommit, selectScope } from "../actions.ts";
+import { retryScopeView, scopeErrorKey, selectCommit, switchScope } from "../actions.ts";
 import { rangeViewOf, scopeIndexSpan, sinceScopeOf, type SessionWithRanges } from "../lib/scope.ts";
-import { useReview, useSession } from "../queries.ts";
+import { useSession } from "../queries.ts";
 import { useUi } from "../store.ts";
 import { ChecksIndicator } from "./ChecksIndicator.tsx";
 import { ChurnWidget } from "./ChurnWidget.tsx";
@@ -88,7 +88,7 @@ const SinceReviewEntry = ({
         }`}
         // Unselectable states stay in the rail (they explain themselves) but
         // are not buttons: no click, no pointer.
-        {...(inert ? {} : { onClick: retry ?? (() => selectScope(selectable)) })}
+        {...(inert ? {} : { onClick: retry ?? (() => switchScope(selectable)) })}
       >
         <span className="commit-subject">
           <strong>Since my review</strong> · {short}
@@ -115,7 +115,6 @@ const SinceReviewEntry = ({
 
 export const CommitRail = (): ReactNode => {
   const session = useSession().data;
-  const review = useReview().data;
   const scope = useUi((state) => state.scope);
   // Which commits' full messages are expanded inline — transient UI state,
   // scoped to this rail and never persisted (mirrors GitHub's own toggle).
@@ -138,18 +137,8 @@ export const CommitRail = (): ReactNode => {
   return (
     <nav className="commit-rail">
       <div
-        className={`commit ${scope === "overview" ? "active" : ""}`}
-        onClick={() => selectScope("overview")}
-      >
-        <span className="commit-subject">
-          <strong>Conversation</strong>
-        </span>
-        <span className="commit-badge">{review?.conversation.length ?? 0}</span>
-        <span className="commit-sub">description and PR comments</span>
-      </div>
-      <div
         className={`commit ${scope === "head" ? "active" : ""}`}
-        onClick={() => selectScope("head")}
+        onClick={() => switchScope("head")}
       >
         <span className="commit-subject">
           <strong>All changes</strong>

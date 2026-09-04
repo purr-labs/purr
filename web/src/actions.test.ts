@@ -10,20 +10,24 @@ import {
   retryScopeView,
   scopeErrorKey,
   expandAncestors,
+  jumpToBlameCommit,
   jumpToSearchResult,
   jumpToThread,
   markAllInScope,
   moveCommit,
   moveFile,
+  openFolderView,
   OFFLINE_TOAST,
   refresh,
   replyToThreadFromInbox,
   resolveThreadFromInbox,
   SAVED_OFFLINE_TOAST,
   selectCommit,
-  selectScope,
+  selectFile,
+  switchScope,
   setReviewed,
   setThreadResolved,
+  toggleFolderView,
 } from "./actions.ts";
 import { CONTEXT_STEPS } from "./lib/diff.ts";
 import { commentKey, isInflight } from "./lib/inflight.ts";
@@ -44,7 +48,7 @@ import {
   resetUi,
 } from "./test/fixtures.tsx";
 import type { SessionWithRanges } from "./lib/scope.ts";
-import { openTab, useUi } from "./store.ts";
+import { closePanelById, openSplitPanel, openTab, useUi } from "./store.ts";
 
 const FULL_FILE_CONTEXT = CONTEXT_STEPS[CONTEXT_STEPS.length - 1]!;
 
@@ -194,20 +198,20 @@ describe("expandAncestors", () => {
   });
 });
 
-describe("selectScope in tree mode", () => {
+describe("switchScope in tree mode", () => {
   it("expands a collapsed ancestor when the scope's picked file lands inside it", () => {
-    resetUi({ treeView: true, scope: "overview", path: null, collapsedDirs: new Set(["src"]) });
+    resetUi({ treeView: true, scope: "c1oid", path: null, collapsedDirs: new Set(["src"]) });
     queryClient.setQueryData(
       sessionKey(fixtureRef),
       makeSession({ headFiles: [makeFile("src/a.ts")] }),
     );
-    selectScope("head");
+    switchScope("head");
     expect(useUi.getState().path).toBe("src/a.ts");
     expect(useUi.getState().collapsedDirs.has("src")).toBe(false);
   });
 });
 
-describe("selectScope with a folder view open", () => {
+describe("switchScope with a folder view open", () => {
   beforeEach(() => {
     queryClient.setQueryData(
       sessionKey(fixtureRef),
@@ -253,7 +257,7 @@ describe("selectScope with a folder view open", () => {
   });
 
   it("keeps the document open when the new scope still has files under its root", () => {
-    selectScope("hassrc");
+    switchScope("hassrc");
     expect(useUi.getState().dir).toBe("src");
     expect(useUi.getState().path).toBe("src/b.ts");
   });
@@ -261,13 +265,13 @@ describe("selectScope with a folder view open", () => {
   it("drops to single-file view when the folder root vanishes from the new scope", () => {
     // Pinning current behavior: a scope with nothing under the document's
     // root falls back to the ordinary first-unreviewed single-file pick.
-    selectScope("srcless");
+    switchScope("srcless");
     expect(useUi.getState().dir).toBeNull();
     expect(useUi.getState().path).toBe("docs/readme.md");
   });
 });
 
-describe("selectScope preserves the active file", () => {
+describe("switchScope preserves the active file", () => {
   beforeEach(() => {
     queryClient.setQueryData(
       sessionKey(fixtureRef),
@@ -307,13 +311,13 @@ describe("selectScope preserves the active file", () => {
     // Both src/b.ts and src/c.ts are unreviewed in "hasBC" — a first-unreviewed
     // fallback would land on src/b.ts. The current file, src/c.ts, must win instead.
     resetUi({ scope: "head", path: "src/c.ts" });
-    selectScope("hasBC");
+    switchScope("hasBC");
     expect(useUi.getState().path).toBe("src/c.ts");
   });
 
   it("falls back to the ordinary pick when the current path is absent from the new scope", () => {
     resetUi({ scope: "head", path: "src/c.ts" });
-    selectScope("onlyB");
+    switchScope("onlyB");
     expect(useUi.getState().path).toBe("src/b.ts");
   });
 
@@ -321,13 +325,13 @@ describe("selectScope preserves the active file", () => {
     // src/c.ts matches the scope's files but not the "b" filter, so it's not
     // among the new scope's VISIBLE files and can't be kept.
     resetUi({ scope: "head", path: "src/c.ts", filter: "b" });
-    selectScope("hasBC");
+    switchScope("hasBC");
     expect(useUi.getState().path).toBe("src/b.ts");
   });
 
   it("keeps the current path in folder view too, when it's still under the root", () => {
     resetUi({ scope: "head", dir: "src", path: "src/c.ts" });
-    selectScope("hasBC");
+    switchScope("hasBC");
     expect(useUi.getState().dir).toBe("src");
     expect(useUi.getState().path).toBe("src/c.ts");
   });
@@ -794,7 +798,7 @@ describe("commit-range scope", () => {
       ...rangeSession(),
       ranges: { [RANGE]: loadedRange() },
     });
-    selectScope(RANGE);
+    switchScope(RANGE);
     expect(useUi.getState().path).toBe("src/a.ts");
   });
 
@@ -804,7 +808,7 @@ describe("commit-range scope", () => {
       ...rangeSession(),
       ranges: { [RANGE]: loadedRange() },
     });
-    selectScope(RANGE);
+    switchScope(RANGE);
     expect(useUi.getState().path).toBe("src/b.ts");
   });
 
@@ -818,7 +822,10 @@ describe("commit-range scope", () => {
   });
 
   it("ensureRangeView fetches the view, merges it, and picks a file", async () => {
-    useUi.setState({ scope: RANGE, path: null });
+    // `resetUi`, not a bare `setState`: `path` mirrors the ACTIVE PANEL's file,
+    // and the deferred resolution reads the panel — a mirror set to null with a
+    // panel still pointing somewhere is not a state the app can be in.
+    resetUi({ scope: RANGE, path: null });
     stubFetch({ "/range?from=aaaa11&to=cccc33": loadedRange() });
     ensureRangeView(fixtureRef, RANGE);
     await vi.waitFor(() => expect(useUi.getState().path).toBe("src/b.ts"));
@@ -889,7 +896,7 @@ describe("since-my-review scope", () => {
       sinceSession({ ranges: { [SINCE]: sinceView() } }),
     );
     useUi.setState({ path: "src/b.ts" });
-    selectScope(SINCE);
+    switchScope(SINCE);
     expect(useUi.getState().scope).toBe(SINCE);
     expect(useUi.getState().path).toBe("src/b.ts");
   });
@@ -1429,5 +1436,194 @@ describe("overlapping mutations never revert each other's cache write", () => {
     await posting;
     // The stale snapshot is never adopted as a consolation prize.
     expect(cachedReview()?.threads[0]?.isResolved).toBe(true);
+  });
+});
+
+// `toggleFolderView` used to bail out when the scope was the Conversation,
+// which had no files to make a document out of. Every scope is a diff scope
+// now, so the guard is gone and `f` works from wherever the user is.
+describe("toggleFolderView", () => {
+  beforeEach(() => {
+    queryClient.setQueryData(
+      sessionKey(fixtureRef),
+      makeSession({ headFiles: [makeFile("src/a.ts"), makeFile("src/b.ts")] }),
+    );
+    resetUi({ scope: "head", dir: null, path: "src/a.ts" });
+  });
+
+  afterEach(() => queryClient.clear());
+
+  it("opens the active file's folder as a document, and closes back to that file", () => {
+    toggleFolderView();
+    expect(useUi.getState().dir).toBe("src");
+    expect(useUi.getState().path).toBe("src/a.ts");
+
+    toggleFolderView();
+    expect(useUi.getState().dir).toBeNull();
+    expect(useUi.getState().path).toBe("src/a.ts");
+  });
+
+  it("roots the document at the scope when no file is open", () => {
+    resetUi({ scope: "head", dir: null, path: null });
+    toggleFolderView();
+    expect(useUi.getState().dir).toBe("");
+    expect(useUi.getState().path).toBe("src/a.ts");
+  });
+});
+
+// Per-scope location memory, end to end through the store: the user's own
+// complaint ("I'm looking at the 4th file in a commit, I go elsewhere, and I
+// lost where I was") and the jumps that must not silently drop it.
+describe("switchScope location memory", () => {
+  /** Two commits sharing a 4-file head, so every scope shows the same files. */
+  const memorySession = (): SessionPayload =>
+    makeSession({
+      headFiles: [
+        makeFile("src/one.ts"),
+        makeFile("src/two.ts"),
+        makeFile("src/three.ts"),
+        makeFile("src/four.ts"),
+      ],
+      commits: [rangeCommit("aaaa11", "src/one.ts"), rangeCommit("bbbb22", "src/two.ts")].map(
+        (commit) => ({
+          ...commit,
+          files: [
+            makeFile("src/one.ts"),
+            makeFile("src/two.ts"),
+            makeFile("src/three.ts"),
+            makeFile("src/four.ts"),
+          ],
+        }),
+      ),
+    });
+
+  beforeEach(() => {
+    resetUi({ scope: "head", path: "src/one.ts" });
+    queryClient.setQueryData(sessionKey(fixtureRef), memorySession());
+  });
+
+  afterEach(() => queryClient.clear());
+
+  it("returns to the file a commit was left on, and to the panel that was active", () => {
+    switchScope("aaaa11");
+    selectFile("src/four.ts");
+    // `openSplitPanel` (the store action `openInSplit` wraps) hands back the
+    // new panel's id, which this test needs to name it later.
+    const panel = openSplitPanel("src/two.ts");
+    expect(useUi.getState().path).toBe("src/two.ts");
+
+    // Off to the conversation-free head scope and back.
+    switchScope("head");
+    expect(useUi.getState().scope).toBe("head");
+    switchScope("aaaa11");
+    expect(useUi.getState().panels.active).toBe(panel);
+    expect(useUi.getState().path).toBe("src/two.ts");
+    // The panel that wasn't active kept its own file too.
+    expect(useUi.getState().panels.panels.map((entry) => entry.path)).toEqual([
+      "src/four.ts",
+      "src/two.ts",
+    ]);
+  });
+
+  it("keeps the current file on a FIRST visit — follow a file across commits", () => {
+    selectFile("src/three.ts");
+    switchScope("aaaa11");
+    expect(useUi.getState().path).toBe("src/three.ts");
+    switchScope("bbbb22");
+    expect(useUi.getState().path).toBe("src/three.ts");
+  });
+
+  it("restores a folder view a scope was left in", () => {
+    switchScope("aaaa11");
+    openFolderView("src");
+    expect(useUi.getState().dir).toBe("src");
+    switchScope("head");
+    expect(useUi.getState().dir).toBeNull();
+    switchScope("aaaa11");
+    expect(useUi.getState().dir).toBe("src");
+  });
+
+  it("selecting the scope you are already in changes nothing", () => {
+    switchScope("aaaa11");
+    selectFile("src/four.ts");
+    const before = useUi.getState().panels;
+    switchScope("aaaa11");
+    expect(useUi.getState().panels).toBe(before);
+    expect(useUi.getState().path).toBe("src/four.ts");
+  });
+
+  it("an inbox jump remembers the commit it left, and lands on the thread's file", () => {
+    switchScope("aaaa11");
+    selectFile("src/four.ts");
+    jumpToThread(makeThread({ path: "src/two.ts", line: 3, originalLine: 3 }));
+    // The explicit target wins over anything the head scope remembered.
+    expect(useUi.getState().scope).toBe("head");
+    expect(useUi.getState().path).toBe("src/two.ts");
+    // And the commit it left is still remembered.
+    switchScope("aaaa11");
+    expect(useUi.getState().path).toBe("src/four.ts");
+  });
+
+  it("a search jump does the same", () => {
+    switchScope("bbbb22");
+    selectFile("src/three.ts");
+    jumpToSearchResult(makeSearchResult({ path: "src/one.ts", line: 1 }));
+    expect(useUi.getState().scope).toBe("head");
+    expect(useUi.getState().path).toBe("src/one.ts");
+    switchScope("bbbb22");
+    expect(useUi.getState().path).toBe("src/three.ts");
+  });
+
+  it("a blame-commit jump prefers the file the user is on over that commit's memory", () => {
+    // Leave aaaa11 on src/one.ts, so it has a memory of its own…
+    switchScope("aaaa11");
+    selectFile("src/one.ts");
+    switchScope("head");
+    // …then ask to see THIS file at that commit.
+    selectFile("src/four.ts");
+    jumpToBlameCommit("aaaa11");
+    expect(useUi.getState().scope).toBe("aaaa11");
+    expect(useUi.getState().path).toBe("src/four.ts");
+  });
+
+  it("forgets a scope whose commit a refresh threw away, and keeps the ones it kept", async () => {
+    switchScope("aaaa11");
+    selectFile("src/four.ts");
+    switchScope("bbbb22");
+    selectFile("src/three.ts");
+    switchScope("head");
+    // Each scope was recorded on the way OUT of it, head included.
+    expect(Object.keys(useUi.getState().locations).toSorted()).toEqual([
+      "aaaa11",
+      "bbbb22",
+      "head",
+    ]);
+
+    // A force-push: bbbb22 is gone from the rebuilt session.
+    const rebuilt = {
+      ...memorySession(),
+      commits: memorySession().commits.filter((commit) => commit.oid === "aaaa11"),
+    };
+    stubFetch({ "/refresh": rebuilt, "/review": emptyReview });
+    await refresh();
+
+    expect(Object.keys(useUi.getState().locations).toSorted()).toEqual(["aaaa11", "head"]);
+    switchScope("aaaa11");
+    expect(useUi.getState().path).toBe("src/four.ts");
+  });
+
+  it("forgets a closed panel, so its memory can't be restored onto a panel that is gone", () => {
+    switchScope("aaaa11");
+    const panel = openSplitPanel("src/two.ts");
+    switchScope("head");
+    expect(Object.keys(useUi.getState().locations.aaaa11!.panels)).toContain(panel);
+    closePanelById(panel);
+    expect(Object.keys(useUi.getState().locations.aaaa11!.panels)).not.toContain(panel);
+  });
+
+  it("records nothing for a scope it left with no file open at all", () => {
+    resetUi({ scope: "head", path: null });
+    switchScope("aaaa11");
+    expect(useUi.getState().locations.head).toBeUndefined();
   });
 });

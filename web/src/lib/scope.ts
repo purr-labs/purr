@@ -1,8 +1,8 @@
 // Commit-range scopes, GitHub's "select a span of commits" view. A range
 // scope is the string `from..to` (inclusive endpoints, PR commit order) —
-// scope stays a plain string everywhere ("overview", "head", one oid, or a
-// range), so the store, stash, and hash carry it unchanged; these helpers are
-// the one place the range form is parsed and manipulated.
+// scope stays a plain string everywhere ("head", one oid, or a range), so the
+// store, stash, and hash carry it unchanged; these helpers are the one place
+// the range form is parsed and manipulated.
 
 import type { CommitView, FileView, RangeViewPayload, SessionPayload } from "@purr/api-types";
 
@@ -16,7 +16,7 @@ export interface ScopeRange {
 // hex (real oids are 40-hex — the looser floor keeps fixture oids testable).
 const RANGE_SCOPE = /^([0-9a-f]{4,40})\.\.([0-9a-f]{4,40})$/;
 
-/** Parses a range scope — null for every other scope ("head", "overview", one oid). */
+/** Parses a range scope — null for every other scope ("head", one oid). */
 export const parseRangeScope = (scope: string): ScopeRange | null => {
   const match = RANGE_SCOPE.exec(scope);
   if (!match?.[1] || !match[2]) return null;
@@ -105,11 +105,11 @@ export const rangeFilesOf = (session: SessionWithRanges, scope: string): FileVie
  * `requireKnownRev` accepts the `<oid>^` form for any commit of this PR, so
  * `base` here is always something the route will validate successfully.
  *
- * TOTAL over every scope string, including ones that aren't real diff
- * scopes at all (`"overview"`, most obviously — the Blame panel is mounted
- * unconditionally and its header button stays enabled there). The
- * single-commit branch only fires for a scope that's actually one of this
- * PR's commit oids; anything else (overview, a stale/removed commit, plain
+ * TOTAL over every scope string, including ones that name no diff scope this
+ * session knows (a stale oid after a refresh, a hand-edited deep link) — the
+ * Blame panel is mounted unconditionally and its header button stays enabled
+ * regardless. The single-commit branch only fires for a scope that's actually
+ * one of this PR's commit oids; anything else (a stale/removed commit, plain
  * garbage) falls back to the head span rather than fabricating a bogus
  * `<scope>^` rev — "blame at head" is the sensible reading of "history with
  * no diff scope selected".
@@ -134,7 +134,7 @@ export const scopeRevs = (
  * (either order — normalized to PR order); from a range, the range's `from`
  * anchors and the clicked commit becomes the far edge (clicking before the
  * anchor grows leftward instead, keeping `to`). Clicking the anchor itself
- * collapses back to a single-commit scope. From head/overview (no commit to
+ * collapses back to a single-commit scope. From the head scope (no commit to
  * anchor on), or with any unknown oid, it falls back to plain selection.
  */
 export const extendScopeTo = (

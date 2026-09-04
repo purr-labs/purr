@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrRefPayload } from "@purr/api-types";
 
 import { resetUi } from "./test/fixtures.tsx";
-import { persistPr, readGlobal, type GlobalUiState } from "./lib/uiState.ts";
+import { persistPr, readGlobal, readPr, resetUiState, type GlobalUiState } from "./lib/uiState.ts";
 import {
   beginLineSelection,
   closePanelById,
@@ -17,6 +17,7 @@ import {
   setActivePanelPath,
   setFileSort,
   showLanding,
+  toggleConversation,
   useUi,
   type UiState,
 } from "./store.ts";
@@ -423,5 +424,99 @@ describe("the tab indicator's watermark (lastSeen/markSeen)", () => {
     await expect(import("./store.ts")).resolves.toBeDefined();
     const fresh = await import("./store.ts");
     expect(fresh.useUi.getState().lastSeen).toEqual({});
+  });
+});
+
+// The Conversation pane's state rides the durable ui-state store, so a relaunch
+// on a new port (see lib/uiState.ts) opens the PR with the pane as it was left.
+describe("durable conversation pane", () => {
+  beforeEach(() => {
+    resetUi({ pr: null, tabs: [], stash: {} });
+    // AFTER `resetUi`: moving the active tab writes through the store's own
+    // persistence subscription, and these cases own what is (and isn't) saved —
+    // src/test/setup.ts seeds the pane closed for everyone else.
+    resetUiState();
+  });
+
+  it("round-trips a PR's pane state", () => {
+    persistPr(prA, { conversationOpen: true });
+    openTab(prA);
+    expect(useUi.getState().conversationOpen).toBe(true);
+  });
+
+  it("a PR with no saved pane state inherits the global default, and a toggle moves it", () => {
+    // Nothing saved anywhere: the pane ships open.
+    openTab(prA);
+    expect(useUi.getState().conversationOpen).toBe(true);
+    // The toggle records BOTH: this PR's own value, and the default the next
+    // first-time PR inherits.
+    toggleConversation();
+    expect(readGlobal().conversationDefault).toBe(false);
+    openTab(prB);
+    expect(useUi.getState().conversationOpen).toBe(false);
+    // …and prA kept its own.
+    openTab(prA);
+    expect(useUi.getState().conversationOpen).toBe(false);
+  });
+});
+
+// L3's half of the durable state: the per-scope location memory, which has to
+// agree with the split layout it was recorded against.
+describe("durable scope memory", () => {
+  beforeEach(() => {
+    resetUi({ pr: null, tabs: [], stash: {} });
+    resetUiState();
+  });
+
+  const onePanel = {
+    dock: null,
+    panels: [{ id: "panel-1", path: "a.ts", dir: null }],
+    active: "panel-1",
+  };
+
+  it("round-trips a PR's remembered locations", () => {
+    persistPr(prA, {
+      locations: {
+        c1oid: { active: "panel-1", panels: { "panel-1": { path: "src/four.ts", dir: null } } },
+      },
+      layout: onePanel,
+    });
+    openTab(prA);
+    expect(useUi.getState().locations.c1oid).toEqual({
+      active: "panel-1",
+      panels: { "panel-1": { path: "src/four.ts", dir: null } },
+    });
+  });
+
+  it("prunes a restored location naming a panel the restored layout no longer has", () => {
+    persistPr(prA, {
+      locations: {
+        c1oid: {
+          active: "panel-2",
+          panels: {
+            "panel-1": { path: "a.ts", dir: null },
+            // Saved when a second panel was open; the layout below has one.
+            "panel-2": { path: "b.ts", dir: null },
+          },
+        },
+        // Every panel of this entry is gone, so the entry itself goes.
+        c2oid: { active: "panel-2", panels: { "panel-2": { path: "b.ts", dir: null } } },
+      },
+      layout: onePanel,
+    });
+    openTab(prA);
+    const { locations } = useUi.getState();
+    expect(Object.keys(locations)).toEqual(["c1oid"]);
+    expect(Object.keys(locations.c1oid!.panels)).toEqual(["panel-1"]);
+  });
+
+  it("persists the memory a scope switch records for the active tab", () => {
+    openTab(prA);
+    setActivePanelPath("a.ts");
+    const panel = useUi.getState().panels.active;
+    useUi.setState({
+      locations: { head: { active: panel, panels: { [panel]: { path: "a.ts", dir: null } } } },
+    });
+    expect(readPr(prTabKey(prA)).locations?.head?.panels[panel]?.path).toBe("a.ts");
   });
 });

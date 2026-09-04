@@ -31,7 +31,10 @@ export const SECTIONS: KeySection[] = [
     title: "Navigation",
     keys: [
       ["j / k", "next / previous file"],
-      ["] / [", "next / previous commit (from a range: jump to its last / first commit)"],
+      [
+        "] / [",
+        "next / previous scope — All changes, Since my review, then each commit (from a range: jump to its last / first commit)",
+      ],
       ["⇧click a commit", "select a range of commits, viewed as one combined diff"],
     ],
   },
@@ -71,6 +74,7 @@ export const SECTIONS: KeySection[] = [
   {
     title: "Panels",
     keys: [
+      ["d", "conversation pane — the PR description, comments and timeline, beside the diff"],
       ["s", "search the PR diff or the repo"],
       ["⌘↵ elsewhere", "open the review bar"],
     ],

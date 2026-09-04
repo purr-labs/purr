@@ -1,0 +1,624 @@
+// The PR's Conversation surface: the description, the issue comments and the
+// GitHub timeline interleaved chronologically, and the reply composer.
+//
+// It is PR-LEVEL, not a scope: a right-hand column beside the dock (see
+// `App.tsx`'s `.layout`), so consulting the description never unmounts the
+// diff you were reading. It used to be `scope === "overview"`, rendered inside
+// every diff panel — which discarded the panel's file (and retitled its tab
+// "No file") every time you looked at the description, and rendered the
+// conversation N times in an N-way split.
+//
+// It shares `DiffPane.tsx`'s comment primitives (`CommentBody`, `CommentTime`,
+// `EditControls`, `CommentEditor`, `LocalCommentChip`, `Reactions`), which the
+// thread views use too, so those are imported rather than duplicated.
+
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import type {
+  ConversationCommentPayload,
+  ReviewEventState,
+  TimelineEventPayload,
+} from "@purr/api-types";
+
+import {
+  addConversationComment,
+  deleteConversationComment,
+  selectCommit,
+  updateConversationComment,
+} from "../actions.ts";
+import {
+  CommentBody,
+  CommentEditor,
+  CommentTime,
+  EditControls,
+  LocalCommentChip,
+  Reactions,
+} from "./DiffPane.tsx";
+import { UserHoverTrigger } from "./Hovercard.tsx";
+import { MarkdownEditor } from "./MarkdownEditor.tsx";
+import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
+import { CommentDiscussionIcon } from "./icons.tsx";
+import { Tooltip } from "./Tooltip.tsx";
+import { conversationCommentKey, editCommentKey, useInflight } from "../lib/inflight.ts";
+import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
+import { markdown } from "../markdown.ts";
+import { useReview, useSession } from "../queries.ts";
+import { prTabKey, toggleConversation, useUi } from "../store.ts";
+
+const ConversationComment = ({ comment }: { comment: ConversationCommentPayload }): ReactNode => {
+  const [editing, setEditing] = useState(false);
+  const saving = useInflight(editCommentKey(comment.id));
+  const save = async (body: string): Promise<void> => {
+    if (!body || body === comment.body) {
+      setEditing(false);
+      return;
+    }
+    // Only success closes the editor — see `ThreadComment.save`'s comment:
+    // `updateConversationComment` used to be void and this closed
+    // unconditionally, discarding the revised body on a failed PATCH.
+    if (await updateConversationComment(comment.id, body)) setEditing(false);
+  };
+  return (
+    <div className="comment-card">
+      <header>
+        <span>
+          {comment.author ? (
+            <UserHoverTrigger login={comment.author} className="comment-author">
+              {comment.author}
+            </UserHoverTrigger>
+          ) : (
+            ""
+          )}
+          <LocalCommentChip comment={comment} />
+          <CommentTime createdAt={comment.createdAt} url={comment.url} />
+        </span>
+        <EditControls
+          comment={comment}
+          editing={editing}
+          onEdit={() => setEditing(true)}
+          onDelete={() => deleteConversationComment(comment.id)}
+        />
+      </header>
+      {editing ? (
+        <CommentEditor
+          initial={comment.body}
+          busy={saving}
+          onCancel={() => setEditing(false)}
+          onSave={save}
+        />
+      ) : (
+        <>
+          <CommentBody text={comment.body} url={comment.url} />
+          {/* A local comment has no GitHub node id to react to yet. */}
+          {!comment.local && <Reactions subjectId={comment.id} reactions={comment.reactions} />}
+        </>
+      )}
+    </div>
+  );
+};
+
+/* --------------------------------------------------------- timeline events
+ *
+ * Everything on the PR's GitHub timeline (submitted reviews, force-pushes,
+ * commit pushes, review requests, ready/draft toggles, merge/close/reopen,
+ * title renames) — interleaved chronologically with the issue comments in
+ * `Overview`. Read-only: purr never mutates any of these.
+ */
+
+const REVIEW_STATE_LABEL: Record<ReviewEventState, string> = {
+  APPROVED: "Approved",
+  CHANGES_REQUESTED: "Changes requested",
+  COMMENTED: "Commented",
+  DISMISSED: "Dismissed",
+};
+
+const REVIEW_STATE_CLASS: Record<ReviewEventState, string> = {
+  APPROVED: "review-chip-approved",
+  CHANGES_REQUESTED: "review-chip-changes",
+  COMMENTED: "review-chip-commented",
+  DISMISSED: "review-chip-dismissed",
+};
+
+const REVIEW_STATE_VERB: Record<ReviewEventState, string> = {
+  APPROVED: "approved these changes",
+  CHANGES_REQUESTED: "requested changes",
+  COMMENTED: "reviewed",
+  DISMISSED: "reviewed (later dismissed)",
+};
+
+/** The actor byline shared by every timeline row: a hoverable login, or a neutral fallback. */
+const TimelineActor = ({ actor }: { actor?: string }): ReactNode =>
+  actor ? (
+    <UserHoverTrigger login={actor} className="comment-author">
+      {actor}
+    </UserHoverTrigger>
+  ) : (
+    <span className="comment-author">Someone</span>
+  );
+
+/**
+ * One timeline row's shell: a glyph, then the actor/verb/time summary line,
+ * with any extra content (a review body, an expandable commit list) below.
+ */
+const TimelineRow = ({
+  glyph,
+  summary,
+  children,
+}: {
+  glyph: string;
+  summary: ReactNode;
+  children?: ReactNode;
+}): ReactNode => (
+  <div className="timeline-event">
+    <div className="timeline-event-summary">
+      <span className="timeline-event-glyph" aria-hidden="true">
+        {glyph}
+      </span>
+      {summary}
+    </div>
+    {children}
+  </div>
+);
+
+const TimelineReview = ({
+  event,
+}: {
+  event: TimelineEventPayload & { type: "review" };
+}): ReactNode => (
+  <TimelineRow
+    glyph={event.state === "APPROVED" ? "✓" : event.state === "CHANGES_REQUESTED" ? "✗" : "💬"}
+    summary={
+      <>
+        <TimelineActor actor={event.actor} /> {REVIEW_STATE_VERB[event.state]}
+        <span className={`chip review-chip ${REVIEW_STATE_CLASS[event.state]}`}>
+          {REVIEW_STATE_LABEL[event.state]}
+        </span>
+        <CommentTime createdAt={event.at} url={event.url} />
+      </>
+    }
+  >
+    {event.body && <CommentBody text={event.body} />}
+    {event.commentCount > 0 && (
+      <p className="timeline-event-detail">
+        {event.commentCount} inline comment{event.commentCount === 1 ? "" : "s"}
+        {event.url && (
+          <>
+            {" "}
+            —{" "}
+            <a href={event.url} target="_blank" rel="noreferrer">
+              view on GitHub
+            </a>
+          </>
+        )}
+      </p>
+    )}
+  </TimelineRow>
+);
+
+const TimelineReviewDismissed = ({
+  event,
+}: {
+  event: TimelineEventPayload & { type: "review_dismissed" };
+}): ReactNode => (
+  <TimelineRow
+    glyph="⊘"
+    summary={
+      <>
+        <TimelineActor actor={event.actor} /> dismissed a review
+        <CommentTime createdAt={event.at} url={null} />
+      </>
+    }
+  >
+    {event.dismissalMessage && <p className="timeline-event-detail">{event.dismissalMessage}</p>}
+  </TimelineRow>
+);
+
+const TimelineReviewRequested = ({
+  event,
+}: {
+  event: TimelineEventPayload & { type: "review_requested" };
+}): ReactNode => (
+  <TimelineRow
+    glyph="👤"
+    summary={
+      <>
+        <TimelineActor actor={event.actor} /> requested a review
+        {event.requestedReviewer && <> from {event.requestedReviewer}</>}
+        <CommentTime createdAt={event.at} url={null} />
+      </>
+    }
+  />
+);
+
+const TimelineReviewRequestRemoved = ({
+  event,
+}: {
+  event: TimelineEventPayload & { type: "review_request_removed" };
+}): ReactNode => (
+  <TimelineRow
+    glyph="👤"
+    summary={
+      <>
+        <TimelineActor actor={event.actor} /> removed the review request
+        {event.requestedReviewer && <> for {event.requestedReviewer}</>}
+        <CommentTime createdAt={event.at} url={null} />
+      </>
+    }
+  />
+);
+
+/**
+ * One commit row inside an expanded commits-pushed run — clicking opens it in
+ * the commit rail.
+ *
+ * GitHub keeps the timeline's `PullRequestCommit` nodes for commits a later
+ * force-push removed from the PR, so some of these rows name commits that are
+ * NOT in the PR's commit list. Selecting one would set a scope with no rail
+ * row, no files and a "commit undefined" header, so those rows link out to the
+ * commit on GitHub instead of pretending purr can scope to it.
+ */
+const TimelineCommitRow = ({
+  commit,
+}: {
+  commit: { oid: string; short: string; messageHeadline: string; author?: string };
+}): ReactNode => {
+  const session = useSession().data;
+  const inPr = session?.commits.some((entry) => entry.oid === commit.oid) ?? false;
+  const repoUrl = session?.pr.url.replace(/\/pull\/\d+.*$/, "") ?? null;
+  return (
+    <li className="timeline-commit-row">
+      {inPr || repoUrl === null ? (
+        <button
+          className="btn btn-ghost timeline-commit-link"
+          disabled={!inPr}
+          title={inPr ? undefined : "No longer part of this pull request (force-pushed away)"}
+          onClick={() => selectCommit(commit.oid)}
+        >
+          <code>{commit.short}</code> {commit.messageHeadline}
+        </button>
+      ) : (
+        <a
+          className="btn btn-ghost timeline-commit-link"
+          href={`${repoUrl}/commit/${commit.oid}`}
+          target="_blank"
+          rel="noreferrer"
+          title="No longer part of this pull request (force-pushed away) — view on GitHub"
+        >
+          <code>{commit.short}</code> {commit.messageHeadline}
+        </a>
+      )}
+      {commit.author && <span className="timeline-commit-author">{commit.author}</span>}
+    </li>
+  );
+};
+
+const TimelineCommitsPushed = ({
+  event,
+}: {
+  event: TimelineEventPayload & { type: "commits_pushed" };
+}): ReactNode => {
+  const [expanded, setExpanded] = useState(false);
+  const count = event.commits.length;
+  return (
+    <TimelineRow
+      glyph="↑"
+      summary={
+        <>
+          pushed {count} commit{count === 1 ? "" : "s"}
+          <button className="btn btn-ghost timeline-toggle" onClick={() => setExpanded((v) => !v)}>
+            {expanded ? "hide" : "show"}
+          </button>
+          <CommentTime createdAt={event.at} url={null} />
+        </>
+      }
+    >
+      {expanded && (
+        <ul className="timeline-commit-list">
+          {event.commits.map((commit) => (
+            <TimelineCommitRow key={commit.oid} commit={commit} />
+          ))}
+        </ul>
+      )}
+    </TimelineRow>
+  );
+};
+
+const TimelineForcePushed = ({
+  event,
+}: {
+  event: TimelineEventPayload & { type: "force_pushed" };
+}): ReactNode => {
+  const prUrl = useSession().data?.pr.url;
+  const compareUrl =
+    prUrl && event.beforeCommit && event.afterCommit
+      ? `${prUrl}/files/${event.beforeCommit.oid}..${event.afterCommit.oid}`
+      : undefined;
+  return (
+    <TimelineRow
+      glyph="⤴"
+      summary={
+        <>
+          <TimelineActor actor={event.actor} /> force-pushed
+          {event.beforeCommit && event.afterCommit && (
+            <>
+              {" "}
+              from <code>{event.beforeCommit.short}</code> to <code>{event.afterCommit.short}</code>
+            </>
+          )}
+          {compareUrl && (
+            <>
+              {" "}
+              —{" "}
+              <a href={compareUrl} target="_blank" rel="noreferrer">
+                compare
+              </a>
+            </>
+          )}
+          <CommentTime createdAt={event.at} url={null} />
+        </>
+      }
+    />
+  );
+};
+
+const TimelineSimple = ({
+  glyph,
+  verb,
+  event,
+}: {
+  glyph: string;
+  verb: ReactNode;
+  event: { at: string; actor?: string };
+}): ReactNode => (
+  <TimelineRow
+    glyph={glyph}
+    summary={
+      <>
+        <TimelineActor actor={event.actor} /> {verb}
+        <CommentTime createdAt={event.at} url={null} />
+      </>
+    }
+  />
+);
+
+const TimelineEvent = ({ event }: { event: TimelineEventPayload }): ReactNode => {
+  switch (event.type) {
+    case "review":
+      return <TimelineReview event={event} />;
+    case "review_dismissed":
+      return <TimelineReviewDismissed event={event} />;
+    case "review_requested":
+      return <TimelineReviewRequested event={event} />;
+    case "review_request_removed":
+      return <TimelineReviewRequestRemoved event={event} />;
+    case "commits_pushed":
+      return <TimelineCommitsPushed event={event} />;
+    case "force_pushed":
+      return <TimelineForcePushed event={event} />;
+    case "ready_for_review":
+      return <TimelineSimple glyph="●" verb="marked this ready for review" event={event} />;
+    case "convert_to_draft":
+      return <TimelineSimple glyph="◐" verb="marked this as a draft" event={event} />;
+    case "merged":
+      return (
+        <TimelineSimple glyph="⑂" verb={<>merged into {event.mergeRefName}</>} event={event} />
+      );
+    case "closed":
+      return <TimelineSimple glyph="⊗" verb="closed this pull request" event={event} />;
+    case "reopened":
+      return <TimelineSimple glyph="↺" verb="reopened this pull request" event={event} />;
+    case "renamed_title":
+      return (
+        <TimelineSimple
+          glyph="✎"
+          verb={
+            <>
+              changed the title from <strong>{event.previousTitle}</strong> to{" "}
+              <strong>{event.currentTitle}</strong>
+            </>
+          }
+          event={event}
+        />
+      );
+    default:
+      return null;
+  }
+};
+
+/** One row of `Overview`'s interleaved conversation: either an issue comment or a timeline event. */
+type OverviewRow =
+  | { kind: "comment"; at: number; comment: ConversationCommentPayload }
+  | { kind: "event"; at: number; event: TimelineEventPayload };
+
+/**
+ * Merges issue comments and timeline events into one chronological list —
+ * the Conversation view's whole point: a submitted review or a force-push
+ * reads in its actual place among the comments, not off in its own tab.
+ * Stable sort (`Array.prototype.sort` is spec-guaranteed stable) keeps ties
+ * (rare — same-instant events) in each source's own original order.
+ */
+const overviewRows = (
+  conversation: ConversationCommentPayload[],
+  timeline: TimelineEventPayload[],
+): OverviewRow[] =>
+  [
+    ...conversation.map((comment) => ({
+      kind: "comment" as const,
+      at: Date.parse(comment.createdAt),
+      comment,
+    })),
+    ...timeline.map((event) => ({ kind: "event" as const, at: Date.parse(event.at), event })),
+  ].toSorted((a, b) => a.at - b.at);
+
+const ConversationReply = (): ReactNode => {
+  const mention = useMentionAutocomplete();
+  const attach = useAttachmentPaste(mention.textareaRef);
+  const pr = useUi((state) => state.pr);
+  const busy = useInflight(pr ? conversationCommentKey(pr) : null) || attach.uploading;
+  const send = async (): Promise<void> => {
+    const body = mention.textareaRef.current?.value.trim() ?? "";
+    if (!body) return;
+    // Only clear on success — a failed post leaves the draft in place, exactly
+    // like the sibling `ReplyBox` (`replyToThreadOn`'s own "a failure keeps the
+    // text in place" comment in actions.ts): an hour of careful prose must
+    // survive a 500, not vanish with the error toast. The action reports that
+    // directly; this used to infer it from the cached conversation list growing,
+    // which any overlapping mutation's whole-payload write could fake.
+    if ((await addConversationComment(body)) && mention.textareaRef.current) {
+      mention.textareaRef.current.value = "";
+    }
+  };
+  return (
+    <div className="reply-box conversation-reply">
+      <MarkdownEditor
+        placeholder="Leave a comment on the conversation…"
+        mentionRef={mention.ref}
+        after={mention.popup}
+        {...attach.handlers}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+            // See `CommentEditor`'s onKeyDown for why both keys stop here.
+            event.preventDefault();
+            event.stopPropagation();
+            if (!busy) void send();
+          } else if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            // No open/close state to cancel out of — this composer is always
+            // mounted, unlike its siblings — so Escape just gives up focus
+            // rather than fighting the global keymap's unrelated resets.
+            mention.textareaRef.current?.blur();
+          }
+        }}
+      />
+      <div className="row">
+        <button
+          className="btn btn-primary"
+          disabled={busy}
+          aria-busy={busy || undefined}
+          onClick={() => void send()}
+        >
+          {busy ? "Commenting…" : "Comment"}
+        </button>
+      </div>
+    </div>
+  );
+};
+
+/**
+ * The conversation document itself. Named `Overview` since the days it was a
+ * scope rendered inside every diff panel; `ConversationPane` below is the
+ * pane that hosts it.
+ */
+const Overview = (): ReactNode => {
+  const session = useSession().data;
+  const review = useReview().data;
+  if (!session) return null;
+  return (
+    <div className="overview">
+      <h2>{session.pr.title}</h2>
+      <div
+        className="comment-body"
+        dangerouslySetInnerHTML={{ __html: markdown(session.pr.body ?? "") }}
+      />
+      <hr />
+      {overviewRows(review?.conversation ?? [], review?.timeline ?? []).map((row) =>
+        row.kind === "comment" ? (
+          <ConversationComment key={row.comment.id} comment={row.comment} />
+        ) : (
+          <TimelineEvent key={row.event.id} event={row.event} />
+        ),
+      )}
+      <ConversationReply />
+    </div>
+  );
+};
+
+/**
+ * Conversation scroll positions per PR, so a tab switch (which unmounts the
+ * whole PR view) and a close/reopen of the pane come back where they left off.
+ * Plain module state, exactly like `DiffPane`'s own `scrollMemory`: it must
+ * survive unmounts but never needs to trigger renders. In-session only —
+ * comment lists shift under a refetch, so a stored offset would be a lie.
+ */
+const scrollMemory = new Map<string, number>();
+
+/**
+ * The Conversation pane: a PR-level column to the right of the dock, its own
+ * scroller, resizable from the handle App renders beside it (`width` is that
+ * handle's current value; the pane element is also the rect that drag
+ * measures against, hence `paneRef`).
+ *
+ * `tabIndex={-1}` makes the column itself focusable so opening it can put the
+ * keyboard there — arrow keys and space then scroll the conversation. It holds
+ * no input until the reply box is focused, so the global keymap's own `typing`
+ * check keeps every single-key binding live while the pane has focus.
+ */
+export const ConversationPane = ({
+  width,
+  paneRef,
+}: {
+  width?: number;
+  paneRef?: RefObject<HTMLElement | null>;
+} = {}): ReactNode => {
+  const pr = useUi((state) => state.pr);
+  const key = pr ? prTabKey(pr) : "none";
+  const own = useRef<HTMLElement | null>(null);
+  // One element, two consumers: this component restores its scroll, and App's
+  // resize handle measures its rect.
+  const attach = (node: HTMLElement | null): void => {
+    own.current = node;
+    if (paneRef) paneRef.current = node;
+  };
+  useEffect(() => {
+    if (own.current) own.current.scrollTop = scrollMemory.get(key) ?? 0;
+  }, [key]);
+  return (
+    <aside
+      className="conversation-pane"
+      aria-label="Conversation"
+      tabIndex={-1}
+      ref={attach}
+      style={width === undefined ? undefined : { width: `${width}px` }}
+      onScroll={(event) => scrollMemory.set(key, event.currentTarget.scrollTop)}
+    >
+      <div className="conversation-head">
+        <strong>Conversation</strong>
+        <Tooltip content="Hide the conversation (d)">
+          <button
+            type="button"
+            className="btn btn-ghost"
+            aria-label="Hide the conversation"
+            onClick={toggleConversation}
+          >
+            ×
+          </button>
+        </Tooltip>
+      </div>
+      <Overview />
+    </aside>
+  );
+};
+
+/**
+ * The header's Conversation toggle, badged with the PR's comment count — the
+ * badge the rail's old Conversation row carried. Self-contained (it reads its
+ * own state and owns its own action) so it drops into the header's action
+ * group as a single element.
+ */
+export const ConversationToggle = (): ReactNode => {
+  const open = useUi((state) => state.conversationOpen);
+  const count = useReview().data?.conversation.length ?? 0;
+  return (
+    <Tooltip content="Conversation — the PR description, comments and timeline (d)">
+      <button
+        className="btn btn-icon-btn btn-toggle"
+        aria-pressed={open}
+        aria-label="Conversation"
+        onClick={toggleConversation}
+      >
+        <CommentDiscussionIcon />
+        {count > 0 && <span className="pill">{count}</span>}
+      </button>
+    </Tooltip>
+  );
+};
