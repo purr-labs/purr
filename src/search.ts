@@ -121,6 +121,14 @@ export interface PrSearcherDeps {
   recents: () => SearchResultPr[] | Promise<SearchResultPr[]>;
   /** The shared rate budget. Defaults to the process-wide meter. */
   budget?: Pick<GhBudget, "reserveFor" | "markExhausted">;
+  /**
+   * Identifies WHOSE `involves:@me` set the `yours` tier holds, so a
+   * `gh auth switch` cannot serve one account's PRs to another. Defaults to a
+   * constant: with a single login the key is redundant, and purr does not yet
+   * fetch `viewer { login }` — the browse layer adds a process-cached one and
+   * wires it here, at which point this becomes a real discriminator.
+   */
+  viewerKey?: () => string;
   /** Per-(scope, query) text-hit TTL. */
   ttlMs?: number;
   /** Scope-prefetch TTL. */
@@ -134,6 +142,12 @@ export interface PrSearcherDeps {
 export interface PrSearchInput {
   query: string;
   scope: FinderScope;
+  /**
+   * Aborted when the client goes away (see the route's own controller). A
+   * request parked behind an in-flight search releases its slot rather than
+   * being run for nobody.
+   */
+  signal?: AbortSignal;
 }
 
 export type PrSearcher = (input: PrSearchInput) => Promise<SearchPrsPayload>;
@@ -165,6 +179,18 @@ const TEXT_SEARCH_FIRST = 25;
  */
 const ERROR_TTL_MS = 10_000;
 
+/**
+ * How long the query-INDEPENDENT tiers wait past `resetAt` before they retry.
+ *
+ * Without it, every tier's rate-limited cache entry expires at the same instant,
+ * so the moment a window reopens purr fires two or three calls at once — the
+ * shape of the storm it just got out of, and the worst possible moment for it
+ * (a secondary limit may still be in force). The tier the user is actually
+ * waiting on — the current query's text search — goes first and alone; `yours`
+ * and the scope prefetch follow on a later request.
+ */
+const RECOVERY_STAGGER_MS = 5_000;
+
 /** Statuses that mean "the remote tier did not answer", worth surfacing. */
 const FAILED: ReadonlySet<RemoteSearchStatus> = new Set([
   "rate-limited",
@@ -193,12 +219,21 @@ interface CacheEntry {
   promise: Promise<TierOutcome>;
 }
 
+/**
+ * The one parked slot per scope. `waiters` is a LIST because two requests for
+ * the same query must share one eventual answer instead of displacing each
+ * other — and because a displacement has to resolve every waiter it actually
+ * owns, and only those.
+ */
+interface ParkedSlot {
+  cacheKey: string;
+  run: () => Promise<TierOutcome>;
+  waiters: ((outcome: TierOutcome | PromiseLike<TierOutcome>) => void)[];
+}
+
 interface ScopeQueue {
   busy: boolean;
-  pending: {
-    resolve: (outcome: TierOutcome | PromiseLike<TierOutcome>) => void;
-    run: () => Promise<TierOutcome>;
-  } | null;
+  pending: ParkedSlot | null;
 }
 
 /**
@@ -210,6 +245,7 @@ export const createPrSearcher = ({
   remote,
   recents,
   budget = ghBudget,
+  viewerKey = () => "@me",
   ttlMs = 60_000,
   scopeTtlMs = 60_000,
   yoursTtlMs = 300_000,
@@ -227,12 +263,12 @@ export const createPrSearcher = ({
    * the closed window. A superseded parking slot is never cached; other
    * failures get a short grace period instead of an instant retry.
    */
-  const expiryFor = (outcome: TierOutcome, ttl: number): number | null => {
+  const expiryFor = (outcome: TierOutcome, ttl: number, stagger = 0): number | null => {
     const { status, resetAt } = outcome.state;
     if (status === "superseded") return null;
     if (status === "rate-limited" || status === "budget") {
       const at = resetAt === undefined ? NaN : Date.parse(resetAt);
-      return Number.isNaN(at) ? now() + ERROR_TTL_MS : at;
+      return Number.isNaN(at) ? now() + ERROR_TTL_MS : at + stagger;
     }
     if (status === "offline" || status === "error") return now() + ERROR_TTL_MS;
     return now() + ttl;
@@ -250,28 +286,30 @@ export const createPrSearcher = ({
   };
 
   /**
-   * Single-flight TTL caching: the in-flight promise IS the cache entry, so
-   * concurrent identical requests share one call. The entry's expiry is
-   * rewritten once the outcome is known (see `expiryFor`).
+   * Starts `run` and publishes it as the cache entry for `key`. The in-flight
+   * promise IS the entry, so concurrent identical requests share one call, and
+   * the expiry is rewritten once the outcome is known (see `expiryFor`).
+   *
+   * Only ever called for a call that is ACTUALLY STARTING. A parked slot must
+   * never be published here: it may still be displaced, and a displacement
+   * resolves `superseded` — which a later same-key request sharing the entry
+   * would then receive as its answer, silently losing its remote tier for a
+   * query that is still on screen (and having the client cache that for 60s).
    */
-  const cached = (
+  const startCached = (
     cache: Map<string, CacheEntry>,
     key: string,
     ttl: number,
     run: () => Promise<TierOutcome>,
+    stagger = 0,
   ): Promise<TierOutcome> => {
-    const hit = cache.get(key);
-    if (hit && now() < hit.expiresAt) return hit.promise;
     sweep(cache);
-    const entry: CacheEntry = {
-      expiresAt: now() + ttl,
-      promise: Promise.resolve().then(run),
-    };
+    const entry: CacheEntry = { expiresAt: now() + ttl, promise: Promise.resolve().then(run) };
     cache.set(key, entry);
     void entry.promise.then(
       (outcome) => {
         if (cache.get(key) !== entry) return;
-        const until = expiryFor(outcome, ttl);
+        const until = expiryFor(outcome, ttl, stagger);
         if (until === null) cache.delete(key);
         else entry.expiresAt = until;
       },
@@ -282,43 +320,96 @@ export const createPrSearcher = ({
     return entry.promise;
   };
 
+  /** A fresh cache entry's promise, or null when nothing usable is cached. */
+  const cacheHit = (cache: Map<string, CacheEntry>, key: string): Promise<TierOutcome> | null => {
+    const hit = cache.get(key);
+    return hit && now() < hit.expiresAt ? hit.promise : null;
+  };
+
+  /** Cached-or-start, for the tiers that never park (prefetch, `yours`). */
+  const cached = (
+    cache: Map<string, CacheEntry>,
+    key: string,
+    ttl: number,
+    run: () => Promise<TierOutcome>,
+    stagger = 0,
+  ): Promise<TierOutcome> => cacheHit(cache, key) ?? startCached(cache, key, ttl, run, stagger);
+
+  /** Hands every waiter on a displaced/abandoned slot the same non-answer. */
+  const supersede = (slot: ParkedSlot): void => {
+    for (const waiter of slot.waiters) waiter(SUPERSEDED);
+    slot.waiters.length = 0;
+  };
+
   /**
-   * Latest-wins per scope: one text search in flight, one parked. A third
-   * query displaces the parked one, which resolves `SUPERSEDED` — the whole
-   * point being that abandoned keystrokes never reach gh.
+   * Latest-wins per scope: one text search in flight, one parked. A NEWER query
+   * displaces the parked one, whose waiters get `SUPERSEDED` — the whole point
+   * being that abandoned keystrokes never reach gh.
    */
   const drain = (key: string): void => {
     const queue = queues.get(key);
     if (!queue) return;
     const next = queue.pending;
     queue.pending = null;
-    if (!next) {
+    if (!next || next.waiters.length === 0) {
+      // A slot whose only waiter went away (an unmounted selector) is dropped
+      // rather than run — spending a call on a query nobody is waiting for is
+      // exactly the waste latest-wins exists to prevent.
       queue.busy = false;
       return;
     }
-    const promise = next.run();
-    next.resolve(promise);
+    // Publishing happens HERE, not at park time: the call is starting now.
+    const promise = startCached(textCache, next.cacheKey, ttlMs, next.run);
+    for (const waiter of next.waiters) waiter(promise);
     void promise.then(
       () => drain(key),
       () => drain(key),
     );
   };
 
-  const coalesced = (key: string, run: () => Promise<TierOutcome>): Promise<TierOutcome> => {
-    const queue = queues.get(key) ?? { busy: false, pending: null };
-    queues.set(key, queue);
+  /**
+   * The text tier's gate. A running call is shared through the cache; a query
+   * arriving while one is in flight parks in a slot that belongs to ITS waiters
+   * alone, so a displacement can never answer a live request for a different
+   * query.
+   */
+  const coalesced = (
+    scopeKey: string,
+    cacheKey: string,
+    run: () => Promise<TierOutcome>,
+    signal?: AbortSignal,
+  ): Promise<TierOutcome> => {
+    const queue = queues.get(scopeKey) ?? { busy: false, pending: null };
+    queues.set(scopeKey, queue);
     if (!queue.busy) {
       queue.busy = true;
-      const promise = run();
+      const promise = startCached(textCache, cacheKey, ttlMs, run);
       void promise.then(
-        () => drain(key),
-        () => drain(key),
+        () => drain(scopeKey),
+        () => drain(scopeKey),
       );
       return promise;
     }
+    // Already gone before it even parked — a request aborted during the await
+    // that got us here. `addEventListener` would never fire for it, so the slot
+    // must not be taken out on its behalf at all.
+    if (signal?.aborted === true) return Promise.resolve(SUPERSEDED);
+    // Same query as the parked one: join it instead of displacing it.
+    if (queue.pending?.cacheKey !== cacheKey) {
+      if (queue.pending) supersede(queue.pending);
+      queue.pending = { cacheKey, run, waiters: [] };
+    }
+    const slot = queue.pending;
     return new Promise<TierOutcome>((resolve) => {
-      queue.pending?.resolve(SUPERSEDED);
-      queue.pending = { resolve, run };
+      slot.waiters.push(resolve);
+      // An abandoned request (the selector unmounted, the client aborted)
+      // releases its place. When it was the slot's last waiter, `drain` drops
+      // the slot entirely and no call is ever made for it.
+      signal?.addEventListener("abort", () => {
+        const at = slot.waiters.indexOf(resolve);
+        if (at !== -1) slot.waiters.splice(at, 1);
+        resolve(SUPERSEDED);
+      });
     });
   };
 
@@ -387,17 +478,25 @@ export const createPrSearcher = ({
   const scopePrefetch = (scope: FinderScope): Promise<TierOutcome> | null =>
     scope.kind === "global"
       ? null
-      : cached(scopeCache, formatScopeParam(scope), scopeTtlMs, () =>
-          attempt({ scope, first: SCOPE_PREFETCH_FIRST }, "search"),
+      : cached(
+          scopeCache,
+          formatScopeParam(scope),
+          scopeTtlMs,
+          () => attempt({ scope, first: SCOPE_PREFETCH_FIRST }, "search"),
+          RECOVERY_STAGGER_MS,
         );
 
   /** The viewer's own open PRs in this scope — query-independent, so cached long. */
   const yoursTier = (scope: FinderScope): Promise<TierOutcome> =>
-    cached(yoursCache, formatScopeParam(scope), yoursTtlMs, () =>
-      attempt({ scope, involvement: "involves", first: SCOPE_PREFETCH_FIRST }, "yours"),
+    cached(
+      yoursCache,
+      `${viewerKey()} ${formatScopeParam(scope)}`,
+      yoursTtlMs,
+      () => attempt({ scope, involvement: "involves", first: SCOPE_PREFETCH_FIRST }, "yours"),
+      RECOVERY_STAGGER_MS,
     );
 
-  return async ({ query, scope }) => {
+  return async ({ query, scope, signal }) => {
     const key = formatScopeParam(scope);
     const trimmed = query.trim();
 
@@ -416,18 +515,34 @@ export const createPrSearcher = ({
         return { prs: [], total: 0, state: { status: "skipped" } };
       }
       if (complete) return { prs: [], total: 0, state: { status: "local-complete" } };
-      return cached(textCache, `${key} ${trimmed.toLowerCase()}`, ttlMs, () =>
-        coalesced(key, () => attempt({ scope, text: trimmed, first: TEXT_SEARCH_FIRST }, "search")),
+      const cacheKey = `${key} ${trimmed.toLowerCase()}`;
+      return (
+        cacheHit(textCache, cacheKey) ??
+        coalesced(
+          key,
+          cacheKey,
+          () => attempt({ scope, text: trimmed, first: TEXT_SEARCH_FIRST }, "search"),
+          signal,
+        )
       );
     })();
 
     const prs = mergeSearchPrs(await recents(), yours?.prs ?? [], prefetch?.prs ?? [], text.prs);
 
-    // A failure anywhere in the remote half is more useful to report than the
-    // text tier's own "skipped": the user needs to know the tiers are thin.
-    const failure = [text.state, prefetch?.state, yours?.state].find(
+    // Whose failure the user hears about. The text tier is the one they are
+    // waiting on: if it answered, the search is NOT degraded, even while a
+    // staggered background tier still holds a rate-limited outcome (that is the
+    // normal state for a few seconds after a window reopens). Only when the
+    // text tier did not answer at all does a background failure explain why the
+    // remaining tiers look thin.
+    const background = [prefetch?.state, yours?.state].find(
       (state) => state !== undefined && FAILED.has(state.status),
     );
+    const failure = FAILED.has(text.state.status)
+      ? text.state
+      : text.state.status === "ok"
+        ? undefined
+        : background;
     const remoteState: RemoteSearchState = {
       ...(failure ?? text.state),
       ...(complete ? { complete: true, scopeTotal: prefetch?.total } : {}),

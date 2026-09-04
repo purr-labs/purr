@@ -72,9 +72,6 @@ void test("reserveFor spends against GitHub's reported remaining and holds a res
   budget.record("graphql", { remaining: 210, resetAt: "2026-09-02T01:00:00.000Z" });
   assert.deepEqual(budget.reserveFor("graphql", 1), { ok: true });
   assert.equal(budget.reserveFor("graphql", 50).ok, false);
-
-  // Buckets are independent: the REST search bucket is untouched by graphql.
-  assert.deepEqual(budget.reserveFor("search", 1), { ok: true });
 });
 
 void test("a healthy report re-opens a bucket the reserve had closed", () => {
@@ -99,10 +96,10 @@ void test("an exhausted bucket refuses every call until the clock passes resetAt
     },
   });
 
-  const verdict = await budget.noteFailure("search", REST_403);
+  const verdict = await budget.noteFailure("graphql", REST_403);
   assert.deepEqual(verdict, { kind: "rate-limited", secondary: false });
-  assert.deepEqual(lookups, ["search"], "one free `gh api rate_limit` lookup, for the REST bucket");
-  assert.deepEqual(budget.snapshot("search"), {
+  assert.deepEqual(lookups, ["graphql"], "one free `gh api rate_limit` lookup");
+  assert.deepEqual(budget.snapshot("graphql"), {
     remaining: 0,
     resetAt: "2026-09-02T00:01:00.000Z",
     exhaustedUntil: "2026-09-02T00:01:00.000Z",
@@ -111,18 +108,18 @@ void test("an exhausted bucket refuses every call until the clock passes resetAt
   // No retry until then — this is what kills the storm: every keystroke inside
   // the closed window is refused locally instead of spawning another gh.
   for (let i = 0; i < 10; i++) {
-    assert.deepEqual(budget.reserveFor("search"), {
+    assert.deepEqual(budget.reserveFor("graphql"), {
       ok: false,
       reason: "rate-limited",
       resetAt: "2026-09-02T00:01:00.000Z",
     });
   }
   clock = Date.parse("2026-09-02T00:00:59.999Z");
-  assert.equal(budget.reserveFor("search").ok, false);
+  assert.equal(budget.reserveFor("graphql").ok, false);
 
   clock = Date.parse("2026-09-02T00:01:00.000Z");
-  assert.deepEqual(budget.reserveFor("search"), { ok: true }, "one automatic retry at resetAt");
-  assert.equal(budget.snapshot("search").exhaustedUntil, null);
+  assert.deepEqual(budget.reserveFor("graphql"), { ok: true }, "one automatic retry at resetAt");
+  assert.equal(budget.snapshot("graphql").exhaustedUntil, null);
 });
 
 void test("an in-band resetAt is preferred over a rate_limit lookup", async () => {
@@ -160,10 +157,10 @@ void test("a secondary limit backs off a fixed minute without any lookup", async
 void test("a lookup that fails still closes the bucket for a bounded window", async () => {
   const clock = Date.parse("2026-09-02T00:00:00.000Z");
   const budget = createGhBudget({ now: () => clock, lookupResetAt: async () => null });
-  await budget.noteFailure("search", REST_403);
+  await budget.noteFailure("graphql", REST_403);
   // Unknown reset must never mean "retry immediately".
-  assert.equal(budget.reserveFor("search").ok, false);
-  assert.equal(budget.snapshot("search").exhaustedUntil, "2026-09-02T00:01:00.000Z");
+  assert.equal(budget.reserveFor("graphql").ok, false);
+  assert.equal(budget.snapshot("graphql").exhaustedUntil, "2026-09-02T00:01:00.000Z");
 });
 
 void test("noteFailure leaves a non-rate-limit failure spendable", async () => {

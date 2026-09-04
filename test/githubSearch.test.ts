@@ -139,6 +139,40 @@ void test("prSearchQueryString composes the scope, involvement, state and sort q
   );
 });
 
+void test("a user-typed qualifier is neutralized — the chip is the only thing that sets scope", () => {
+  // CONFIRMED live: GitHub ORs repeated qualifiers, so a typed `repo:` beside
+  // the chip's own WIDENS the search instead of narrowing it (probe:
+  // `repo:cli/cli repo:cli/go-gh` returned rows from both). The finder's own
+  // hard filter then hid the strays, so the user saw "No matches" over an
+  // inflated `issueCount` — and any consumer without that filter (the dashboard)
+  // would simply show PRs the chip excluded.
+  assert.equal(
+    prSearchQueryString({
+      scope: { kind: "repo", owner: "faux-org", repo: "demo" },
+      text: "repo:cli/cli theme",
+    }),
+    'is:pr is:open repo:faux-org/demo sort:updated-desc "repo:cli/cli" theme',
+  );
+  // Every qualifier shape, including a negation and the state/sort ones purr
+  // owns: none of them may come from the user.
+  assert.equal(
+    prSearchQueryString({ scope: { kind: "global" }, text: "-repo:x/y user:me is:closed sort:x" }),
+    'is:pr is:open sort:updated-desc "-repo:x/y" "user:me" "is:closed" "sort:x"',
+  );
+  // An embedded quote is dropped, not escaped: GitHub has no escape syntax
+  // inside a quoted phrase, and an unbalanced quote would corrupt the query.
+  assert.equal(
+    prSearchQueryString({ scope: { kind: "global" }, text: 'repo:"a/b"' }),
+    'is:pr is:open sort:updated-desc "repo:a/b"',
+  );
+  // Ordinary text — including a branch-ish slash and a bare colon-free word —
+  // is untouched, so quoting costs the normal case nothing.
+  assert.equal(
+    prSearchQueryString({ scope: { kind: "global" }, text: "feat/foo theme switcher" }),
+    "is:pr is:open sort:updated-desc feat/foo theme switcher",
+  );
+});
+
 void test("searchPrs sends exactly one graphql call carrying the composed query", async (t) => {
   const gh = installFakeGh(t, { defaultDeny: true });
   gh.respondWhen("search(query:$q", searchResponse([prNode()]));

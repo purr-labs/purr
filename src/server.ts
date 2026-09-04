@@ -1022,7 +1022,12 @@ export interface StartServerOptions {
   open?: boolean;
 }
 
-type RouteHandler = (url: URL, body: unknown) => unknown;
+/**
+ * `signal` is aborted when the client disconnects before its response is sent —
+ * a cancelled fetch, a closed tab, an unmounted component. Handlers that queue
+ * work on the user's behalf use it to drop that work; the rest ignore it.
+ */
+type RouteHandler = (url: URL, body: unknown, signal: AbortSignal) => unknown;
 type PrRouteHandler = (entry: SessionEntry, ref: PrRef, url: URL, body: unknown) => unknown;
 
 interface OpenBody {
@@ -1825,11 +1830,14 @@ export const startServer = async ({
     "GET /api/prs/recent": async (): Promise<RecentPrsPayload> => ({ prs: await recentPrs() }),
 
     // `scope=` is the chip: `repo:owner/name`, `user:owner`, or `all`. An
-    // unrecognized value degrades to a global search rather than 400ing.
-    "GET /api/prs/search": (url) =>
+    // unrecognized value degrades to a global search rather than 400ing. The
+    // signal lets a keystroke the user has already typed past release its
+    // parked slot instead of being searched for nobody.
+    "GET /api/prs/search": (url, _body, signal) =>
       searchPrs({
         query: url.searchParams.get("q") ?? "",
         scope: parseScopeParam(url.searchParams.get("scope")),
+        signal,
       }),
 
     /**
@@ -1914,7 +1922,15 @@ export const startServer = async ({
       const hasBody = ["POST", "PATCH", "PUT", "DELETE"].includes(req.method ?? "");
       const body = hasBody ? await readBody(req) : null;
       const route = routes[`${req.method} ${url.pathname}`];
-      if (route) return sendJson(res, 200, (await route(url, body)) ?? { ok: true });
+      if (route) {
+        // `close` fires on every request, successful or not; only a close with
+        // no response written is an abandoned request.
+        const abandoned = new AbortController();
+        req.on("close", () => {
+          if (!res.writableEnded) abandoned.abort();
+        });
+        return sendJson(res, 200, (await route(url, body, abandoned.signal)) ?? { ok: true });
+      }
       const userMatch = req.method === "GET" ? USER_PATH.exec(url.pathname) : null;
       if (userMatch?.[1]) {
         let login: string;

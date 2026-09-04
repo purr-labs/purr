@@ -390,10 +390,38 @@ const scopeQualifier = (scope: FinderScope): string | null => {
 };
 
 /**
+ * A token the user typed that LOOKS like a GitHub qualifier — `repo:cli/cli`,
+ * `user:x`, `is:closed`, or a negated `-repo:…`.
+ */
+const QUALIFIER_SHAPED = /^-?[A-Za-z][A-Za-z-]*:/;
+
+/**
+ * Neutralizes a user-typed qualifier by quoting it into a literal phrase.
+ *
+ * This is a containment boundary, not cosmetics: GitHub ORs repeated
+ * qualifiers, so a typed `repo:cli/cli` next to the chip's own
+ * `repo:faux-org/demo` WIDENS the search to both repos rather than narrowing
+ * it. Verified live — the union came back, with `issueCount` counting rows from
+ * a repo the chip excluded. The finder then hid those rows locally (its own
+ * hard filter), so the user saw "No matches" over an inflated total; a consumer
+ * without that filter would simply show out-of-scope PRs.
+ *
+ * Quoting keeps the tokens searchable as text (someone looking for a PR that
+ * mentions `repo:` in its title still finds it) while making the chip the only
+ * thing that can set scope. Embedded quotes are dropped rather than escaped —
+ * GitHub has no escape syntax inside a quoted phrase, and an unbalanced quote
+ * would corrupt the whole query.
+ */
+const asLiteralText = (token: string): string =>
+  QUALIFIER_SHAPED.test(token) ? `"${token.replaceAll('"', "")}"` : token;
+
+/**
  * Composes the search query string. `is:pr` always (never issues — see the
  * spec's rejected list), then state, scope, involvement, sort field, then the
- * text tokens. Order is stable so a `(scope, query)` cache key and a test can
- * both rely on it.
+ * user's text as LITERAL terms. Order is stable so a `(scope, query)` cache key
+ * and a test can both rely on it.
+ *
+ * Every qualifier here is one purr chose. Nothing the user types can add one.
  */
 export const prSearchQueryString = ({
   scope,
@@ -407,7 +435,8 @@ export const prSearchQueryString = ({
   if (scoped) qualifiers.push(scoped);
   if (involvement) qualifiers.push(INVOLVEMENT_QUALIFIER[involvement]);
   qualifiers.push(`sort:${sort}`);
-  return [...qualifiers, ...(text ?? "").trim().split(/\s+/).filter(Boolean)].join(" ");
+  const terms = (text ?? "").trim().split(/\s+/).filter(Boolean).map(asLiteralText);
+  return [...qualifiers, ...terms].join(" ");
 };
 
 /**

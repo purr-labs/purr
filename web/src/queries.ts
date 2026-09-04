@@ -430,8 +430,13 @@ export const usePrSearch = (query: string, scope: string): UseQueryResult<Search
     // input must not keep showing (or flagging errors from) the last search.
     placeholderData: query.length > 0 ? keepPreviousData : undefined,
     staleTime: 60_000,
-    queryFn: () =>
+    // TanStack's signal is passed through so an unmounted selector (or a
+    // superseded keystroke) actually CANCELS its request: the server watches the
+    // same abort and releases the query's parked slot rather than searching for
+    // nobody. See `coalesced` in src/search.ts.
+    queryFn: ({ signal }) =>
       api<SearchPrsPayload>(
         `/api/prs/search?q=${encodeURIComponent(query)}&scope=${encodeURIComponent(scope)}`,
+        { signal },
       ),
   });

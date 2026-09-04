@@ -267,6 +267,123 @@ void test("identical concurrent queries share one call; different ones coalesce 
   assert.equal(calls, 2, "two spawns for three queries — the abandoned one cost nothing");
 });
 
+void test("a displaced parking slot never becomes another request's answer", async () => {
+  // The bug this pins: a PARKED promise used to be published as the cache entry
+  // for its query before it was known to run. A later request for the same query
+  // shared that entry, and when a third query displaced the slot BOTH resolved
+  // `superseded` — so a query still on screen silently lost its remote tier, and
+  // the client cached that non-answer for 60s.
+  let calls = 0;
+  const releases: (() => void)[] = [];
+  const search = createPrSearcher({
+    recents: () => [],
+    budget: openBudget(),
+    now: () => 0,
+    remote: async (request) => {
+      if (request.involvement) return { prs: [], total: 0 };
+      calls++;
+      await new Promise<void>((resolve) => releases.push(resolve));
+      return { prs: [result({ title: request.text })], total: 1 };
+    },
+  });
+
+  const first = search({ query: "alpha", scope: GLOBAL });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls, 1, "alpha is in flight");
+
+  const parked = search({ query: "bravo", scope: GLOBAL });
+  const displacing = search({ query: "charlie", scope: GLOBAL });
+  assert.equal((await parked).remote.status, "superseded", "bravo was displaced by charlie");
+
+  // Let alpha finish so charlie starts, then finish charlie too.
+  releases.shift()?.();
+  await new Promise((resolve) => setImmediate(resolve));
+  releases.shift()?.();
+  await Promise.all([first, displacing]);
+
+  // THE ASSERTION: bravo asked again is a real search, not the corpse of the
+  // slot charlie displaced.
+  const revived = search({ query: "bravo", scope: GLOBAL });
+  await new Promise((resolve) => setImmediate(resolve));
+  releases.shift()?.();
+  const answer = await revived;
+  assert.equal(answer.remote.status, "ok", "bravo now gets a real answer");
+  assert.deepEqual(
+    answer.prs.map((pr) => pr.title),
+    ["bravo"],
+  );
+});
+
+void test("two requests for the same parked query share one call instead of displacing it", async () => {
+  let calls = 0;
+  const texts: string[] = [];
+  const releases: (() => void)[] = [];
+  const search = createPrSearcher({
+    recents: () => [],
+    budget: openBudget(),
+    now: () => 0,
+    remote: async (request) => {
+      if (request.involvement) return { prs: [], total: 0 };
+      calls++;
+      texts.push(request.text ?? "");
+      await new Promise<void>((resolve) => releases.push(resolve));
+      return { prs: [result({ title: request.text })], total: 1 };
+    },
+  });
+
+  const first = search({ query: "alpha", scope: GLOBAL });
+  await new Promise((resolve) => setImmediate(resolve));
+  // Two requests for the SAME next query: the second must join the slot, not
+  // evict the first and hand it a non-answer.
+  const twinA = search({ query: "bravo", scope: GLOBAL });
+  const twinB = search({ query: "bravo", scope: GLOBAL });
+  releases.shift()?.();
+  await first;
+  await new Promise((resolve) => setImmediate(resolve));
+  releases.shift()?.();
+  const [a, b] = await Promise.all([twinA, twinB]);
+  assert.equal(a?.remote.status, "ok");
+  assert.equal(b?.remote.status, "ok", "the earlier twin was not superseded");
+  assert.equal(calls, 2, "one call for alpha, one shared call for bravo");
+  assert.deepEqual(texts, ["alpha", "bravo"]);
+});
+
+void test("an aborted request releases its parked slot and is never searched", async () => {
+  // Spec §2.4 rule 3: an unmounted selector must drop its pending slot. Without
+  // this, a query the user has already typed past still reaches gh — the exact
+  // waste latest-wins exists to prevent.
+  let calls = 0;
+  const texts: string[] = [];
+  const releases: (() => void)[] = [];
+  const search = createPrSearcher({
+    recents: () => [],
+    budget: openBudget(),
+    now: () => 0,
+    remote: async (request) => {
+      if (request.involvement) return { prs: [], total: 0 };
+      calls++;
+      texts.push(request.text ?? "");
+      await new Promise<void>((resolve) => releases.push(resolve));
+      return { prs: [], total: 0 };
+    },
+  });
+
+  const first = search({ query: "alpha", scope: GLOBAL });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls, 1);
+
+  const abandoned = new AbortController();
+  const parked = search({ query: "bravo", scope: GLOBAL, signal: abandoned.signal });
+  abandoned.abort();
+  assert.equal((await parked).remote.status, "superseded");
+
+  releases.shift()?.();
+  await first;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(texts, ["alpha"], "bravo was never searched — nobody was waiting for it");
+  assert.equal(calls, 1);
+});
+
 void test("a rate limit is cached until resetAt: no retry until the window reopens", async () => {
   let clock = Date.parse("2026-09-02T00:00:00.000Z");
   const resetAt = "2026-09-02T00:01:00.000Z";
@@ -597,37 +714,158 @@ void test("rate budget: a 403 mid-session spends nothing more until resetAt", as
   const budget = createGhBudget({ now: () => clock });
   const search = graphqlSearcher(budget, () => clock);
 
+  /** Spawns whose composed query is a text search (i.e. not the `yours` tier). */
+  const textSpawns = (): number =>
+    gh.recorded().filter((call) => !graphqlBody(call.stdin).q.includes("involves:@me")).length;
+
   const statuses: string[] = [];
+  // The spawn counts AT THE MOMENT the window closed. Captured inside the loop:
+  // reading them afterwards and comparing them to the final counts asserts
+  // `x === x`, which passes however many calls the closed window let through.
+  let spawnsAtLimit: number | null = null;
+  let textAtLimit = 0;
   for (const prefix of prefixes) {
     clock += 300;
-    statuses.push((await search({ query: prefix, scope: GLOBAL })).remote.status);
+    const status = (await search({ query: prefix, scope: GLOBAL })).remote.status;
+    statuses.push(status);
+    if (status === "rate-limited" && spawnsAtLimit === null) {
+      spawnsAtLimit = gh.recorded().length;
+      textAtLimit = textSpawns();
+    }
   }
 
   const limitedAt = statuses.indexOf("rate-limited");
   assert.notEqual(limitedAt, -1, `expected a rate-limited settle, got ${statuses.join(",")}`);
-  const spawnsAtLimit = gh.recorded().length;
+  assert.ok(spawnsAtLimit !== null);
   assert.deepEqual(
     statuses.slice(limitedAt),
     statuses.slice(limitedAt).map(() => "rate-limited"),
     "every settle after the 403 is rate-limited — nothing pretends to search",
   );
+  const refusedSettles = prefixes.length - limitedAt - 1;
+  assert.ok(refusedSettles >= 10, `only ${refusedSettles} settles inside the window to prove`);
   // resetAt is 600s (from the lookup); the whole rest of the session is inside
   // the closed window, so not one further spawn is allowed.
   assert.equal(
     gh.recorded().length,
     spawnsAtLimit,
-    "ZERO spawns for the rest of the session — the retry storm is gone",
+    `ZERO spawns across ${refusedSettles} settles inside the closed window`,
   );
   assert.ok(clock < 600_000, "the session really did stay inside the closed window");
 
-  // One automatic retry once the window reopens.
+  // EXACTLY one retry of the query the user is waiting on, once the window
+  // reopens. (`yours` also refetches here, but only because jumping the clock to
+  // 600s blew past its ordinary 5-minute TTL — it succeeded before the 403 and
+  // was never a rate-limited entry. The staggered-recovery case, where both
+  // tiers ARE rate-limited, is the next test.)
   clock = 600_000;
   const retried = await search({ query: SESSION_QUERY, scope: GLOBAL });
   assert.equal(retried.remote.status, "ok");
-  assert.equal(gh.recorded().length > spawnsAtLimit, true);
+  assert.equal(textSpawns() - textAtLimit, 1, "one retry of the current query, not a burst");
   t.diagnostic(
     `403 at settle ${limitedAt + 1}: ${spawnsAtLimit} spawns before, ` +
-      `0 during the closed window (${prefixes.length - limitedAt - 1} refused settles), ` +
-      `then ${gh.recorded().length - spawnsAtLimit} after resetAt`,
+      `0 across ${refusedSettles} refused settles, ` +
+      `then 1 text retry at resetAt`,
   );
+});
+
+void test("a reopening window is not greeted with a burst: the current query goes first, alone", async (t) => {
+  // Both tiers rate-limited, so both entries expire off the SAME `resetAt`.
+  // Without the stagger they retry in the same instant — two or three calls at
+  // once, at the worst possible moment (a secondary limit may still be live).
+  const gh = installFakeGh(t, { defaultDeny: true });
+  const RATE_LIMITED =
+    "!error:HTTP 403: API rate limit exceeded for user ID 1. (https://api.github.com/graphql)";
+  // ONE 403 is all it takes: it closes the bucket, so the text tier behind it
+  // is refused by the gate without spending a call of its own. Both tiers end
+  // up holding a rate-limited entry off the same `resetAt` — which is exactly
+  // the burst risk the stagger exists for.
+  gh.respondWhen("search(query:$q", RATE_LIMITED);
+  gh.respond(
+    ...Array.from({ length: 20 }, () => JSON.stringify({ resources: { graphql: { reset: 60 } } })),
+  );
+  for (let i = 0; i < 10; i++) gh.respondWhen("search(query:$q", RESPONSE(1200));
+
+  let clock = 0;
+  const budget = createGhBudget({ now: () => clock });
+  const search = graphqlSearcher(budget, () => clock);
+
+  const limited = await search({ query: "theme", scope: GLOBAL });
+  assert.equal(limited.remote.status, "rate-limited");
+  const searches = (): number =>
+    gh.recorded().filter((call) => graphqlBody(call.stdin).q.startsWith("is:pr")).length;
+  assert.equal(searches(), 1, "the tier behind the 403 was refused by the gate, not sent");
+  const atLimit = searches();
+
+  // resetAt is 60s. At exactly 60s only the text tier may go.
+  clock = 60_000;
+  const recovered = await search({ query: "theme", scope: GLOBAL });
+  assert.equal(recovered.remote.status, "ok", "the query the user waited on answered");
+  assert.equal(searches() - atLimit, 1, "ONE call at the reopening instant");
+
+  // The staggered tier follows on a later request, not in the same breath.
+  clock = 60_000 + 5_001;
+  await search({ query: "theme", scope: GLOBAL });
+  assert.equal(searches() - atLimit, 2, "`yours` follows a beat later");
+});
+
+/* ------------------------------------------------------------------------- */
+
+void test("eviction-after-resetAt holds a repeated query on its own, with the gate wide open", async (t) => {
+  // Mutation cover for `expiryFor`'s rate-limited branch. With the real budget
+  // gate in place that branch is INVISIBLE: the gate refuses everything until
+  // `resetAt`, so deleting the branch (letting the entry expire at the ordinary
+  // 60s TTL) changes no observable behavior and the mutant survives.
+  //
+  // So the gate is disabled here — always grants — leaving cache expiry as the
+  // only thing that can stop a repeat. `resetAt` is 600s out and the TTL is 60s,
+  // and the probe happens at 100s: inside the window, past the TTL. Correct code
+  // makes no call; the mutant refetches.
+  const gh = installFakeGh(t, { defaultDeny: true });
+  // Every search sends the same GraphQL query TEXT (only the `q` variable
+  // differs), so a rule cannot be aimed by content — only by position. The
+  // tiers run in order, so rule 0 answers `yours` and rule 1 answers the text
+  // search, which is the one that must be rate-limited here.
+  gh.respondWhen("search(query:$q", RESPONSE(1200));
+  gh.respondWhen(
+    "search(query:$q",
+    "!error:HTTP 403: API rate limit exceeded for user ID 1. (https://api.github.com/graphql)",
+  );
+  gh.respond(
+    ...Array.from({ length: 20 }, () => JSON.stringify({ resources: { graphql: { reset: 600 } } })),
+  );
+  for (let i = 0; i < 6; i++) gh.respondWhen("search(query:$q", RESPONSE(1200));
+
+  let clock = 0;
+  const openGate = {
+    reserveFor: (): { ok: true } => ({ ok: true }),
+    markExhausted: (): void => {},
+  };
+  const search = createPrSearcher({
+    recents: () => [],
+    budget: openGate,
+    now: () => clock,
+    remote: async (request) => {
+      const { rows, total } = await ghSearchPrs(request);
+      return { prs: rows, total };
+    },
+  });
+
+  const first = await search({ query: "theme", scope: GLOBAL });
+  assert.equal(first.remote.status, "rate-limited");
+  const spawns = gh.recorded().length;
+
+  clock = 100_000; // past the 60s TTL, still 500s inside the closed window
+  const repeat = await search({ query: "theme", scope: GLOBAL });
+  assert.equal(repeat.remote.status, "rate-limited");
+  assert.equal(
+    gh.recorded().length,
+    spawns,
+    "the rate-limited entry lives until resetAt, not until the ordinary TTL",
+  );
+
+  clock = 600_001; // past resetAt
+  const recovered = await search({ query: "theme", scope: GLOBAL });
+  assert.equal(recovered.remote.status, "ok");
+  assert.ok(gh.recorded().length > spawns, "and it does retry once the window reopens");
 });

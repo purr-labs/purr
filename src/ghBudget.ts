@@ -29,17 +29,32 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
-/** The two meters purr can exhaust. `graphql` is shared with every other purr call. */
-export type GhBucket = "graphql" | "search";
+/**
+ * The meter purr can exhaust. Only `graphql` now: `gh search prs` — the sole
+ * spender of GitHub's separate 30-per-minute REST search bucket — is retired,
+ * so a `search` member would be a bucket nothing can ever put a point in.
+ * Kept as a named union rather than collapsed away because the classifier and
+ * the reset lookup are per-bucket by nature, and the REST search bucket comes
+ * back the moment anything speaks that API again.
+ */
+export type GhBucket = "graphql";
 
 /**
- * Points to keep in reserve per bucket. A gated caller is refused while
- * spending would dip below this, so interactive work (session builds, review
- * mutations, polling) still has room after a search-happy typing session.
- * GraphQL's 200 is ~40 session builds' worth of headroom out of 5000; the
- * search bucket's 5 is a fifth of its tiny 30/min window.
+ * Points to keep in reserve. A gated caller is refused while spending would dip
+ * below this, so interactive work (session builds, review mutations, polling)
+ * still has room after a search-happy typing session — ~40 session builds'
+ * worth of headroom out of 5000.
+ *
+ * SCOPE OF THE ACCOUNTING, precisely: only purr's PR-search calls select
+ * `rateLimit { … }` and report here, so `remaining` is GitHub's number as of
+ * the last SEARCH, and purr's other GraphQL traffic (session builds, review
+ * payloads, the poller) spends silently between two searches. The reserve is
+ * therefore a FLOOR that leaves room for that unobserved traffic, not an exact
+ * ledger — which is all the gate needs, since GitHub's own number is
+ * authoritative and arrives with every search. Adding the selection to the
+ * other call sites would tighten it; nothing here assumes they have.
  */
-const RESERVE: Record<GhBucket, number> = { graphql: 200, search: 5 };
+const RESERVE: Record<GhBucket, number> = { graphql: 200 };
 
 /** What GitHub reported about a bucket, in-band or via `gh api rate_limit`. */
 export interface RateLimitReport {
@@ -65,9 +80,10 @@ export interface RateLimitVerdict {
 const SECONDARY = /secondary rate limit|abuse detection mechanism/i;
 
 /**
- * Primary-limit shapes across the two transports:
+ * Primary-limit shapes across the two transports (the REST shapes are still
+ * matched: `gh api rate_limit` and any future REST caller can hit them):
  *
- *   gh search prs / gh api <rest>:
+ *   gh api <rest>:
  *     HTTP 403: API rate limit exceeded for user ID 12345. If you reach out
  *     to GitHub Support … (https://api.github.com/search/issues?…)
  *     HTTP 429: You have exceeded a secondary rate limit…   (also 403 sometimes)
@@ -195,7 +211,6 @@ export const createGhBudget = ({
 }: GhBudgetDeps = {}): GhBudget => {
   const buckets: Record<GhBucket, BucketState> = {
     graphql: { remaining: null, resetAt: null, exhaustedUntil: null },
-    search: { remaining: null, resetAt: null, exhaustedUntil: null },
   };
 
   /** Drops an exhaustion whose `resetAt` the clock has passed. */

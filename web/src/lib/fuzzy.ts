@@ -188,6 +188,35 @@ const dualScore = (query: string, pr: FuzzyPr): number => {
 };
 
 /**
+ * Drops a repo fragment the chip has already made redundant.
+ *
+ * Before the chip existed, `purr/whitespace` meant "repo purr, text
+ * whitespace", and that is what the help screen taught. Under a repo chip the
+ * repo half carries no information — so without this the muscle-memory query
+ * scores ZERO against every candidate and a returning user gets an empty list
+ * for a query that used to work. When the fragment names the chip's own repo it
+ * is simply dropped and the remainder is the query; when it names something
+ * else it is left alone (so `feat/foo` still matches a branch literally, and a
+ * genuinely different repo still gets the "Search in owner/name" row).
+ */
+export const withoutRedundantRepo = (query: string, scope: FinderScope): string => {
+  if (scope.kind !== "repo") return query;
+  const trimmed = query.trim();
+  const lower = trimmed.toLowerCase();
+  const full = `${scope.owner}/${scope.repo}`;
+  // The full pair, exactly as the global scope would have parsed it.
+  if (lower === full) return "";
+  if (lower.startsWith(`${full} `)) return trimmed.slice(full.length + 1);
+  // A fragment before the first slash: it must name THIS repo (by name or by
+  // owner) for the rest to be the query.
+  const slash = lower.indexOf("/");
+  if (slash <= 0) return query;
+  const head = lower.slice(0, slash);
+  const names = scope.repo.startsWith(head) || scope.owner.startsWith(head);
+  return names ? trimmed.slice(slash + 1) : query;
+};
+
+/**
  * Candidates matching `query`, best first; ties keep the input order (the
  * server puts recents first, so equal scores favor them). A blank query
  * returns the input as-is (minus tier ordering, below).
@@ -209,9 +238,10 @@ export const rankPrs = <T extends FuzzyPr>(
   tierOf: (pr: T) => number = () => 0,
   { scope = GLOBAL_SCOPE }: { scope?: FinderScope } = {},
 ): T[] => {
-  const blank = !query.trim();
+  const effective = withoutRedundantRepo(query, scope);
+  const blank = !effective.trim();
   const scoreOf = (pr: T): number =>
-    scope.kind === "global" ? dualScore(query, pr) : scorePr(query, pr, scope.kind);
+    scope.kind === "global" ? dualScore(effective, pr) : scorePr(effective, pr, scope.kind);
   const scored = prs
     .filter((pr) => inScope(scope, pr))
     .map((pr) => ({ pr, tier: tierOf(pr), score: blank ? 1 : scoreOf(pr) }))

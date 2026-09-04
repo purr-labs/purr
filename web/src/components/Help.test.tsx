@@ -16,7 +16,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { BootPayload, ChurnPayload, CommitView } from "@purr/api-types";
+import type { BootPayload, ChurnPayload, CommitView, RecentPr } from "@purr/api-types";
 
 import {
   emptyChurn,
@@ -39,6 +39,7 @@ import { CommitRail } from "./CommitRail.tsx";
 import { DiffPane } from "./DiffPane.tsx";
 import { InboxPanel } from "./InboxPanel.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
+import { PrSelector } from "./PrSelector.tsx";
 import { Help, SECTIONS } from "./Help.tsx";
 
 const emptyChurnPayload: ChurnPayload = emptyChurn;
@@ -496,6 +497,60 @@ describe("Inbox bindings", () => {
       expect(fetchSpy.mock.calls.some(([url]) => url.includes("/review/resolve"))).toBe(true);
     });
     vi.unstubAllGlobals();
+  });
+});
+
+/**
+ * The PR finder's chip keys. Rendered with its own query client, seeded the
+ * way `PrSelector.test.tsx` seeds it: a boot repo (so the chip starts at
+ * `faux-org/demo`) and two recents in different repos (so there is a row in
+ * another repo for Tab to narrow to once the chip is widened).
+ */
+const finderRecents: RecentPr[] = [
+  { owner: "faux-org", repo: "demo", number: 42, title: "Theme switcher", source: "open" },
+  { owner: "other", repo: "tools", number: 5, title: "Fix flaky tests", source: "session" },
+];
+
+const renderFinder = (): void => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+  });
+  client.setQueryData(["recent-prs"], { prs: finderRecents });
+  client.setQueryData(["boot"], { initialPr: null, currentRepo: "faux-org/demo" });
+  render(
+    <QueryClientProvider client={client}>
+      <PrSelector variant="inline" />
+    </QueryClientProvider>,
+  );
+};
+
+const finderInput = (): HTMLInputElement => screen.getByRole("combobox");
+const finderChip = (): string | null =>
+  screen.queryByRole("button", { name: /^Scope:/ })?.textContent ?? null;
+
+describe("Finder bindings", () => {
+  beforeEach(() => resetUi({ pr: null, booted: false }));
+
+  it("⌫ on an empty finder box widens the scope chip: repo → owner → everywhere", () => {
+    covers("⌫");
+    renderFinder();
+    expect(finderChip()).toBe("faux-org/demo");
+    fireEvent.keyDown(finderInput(), { key: "Backspace" });
+    expect(finderChip()).toBe("faux-org");
+    fireEvent.keyDown(finderInput(), { key: "Backspace" });
+    expect(finderChip()).toBeNull();
+  });
+
+  it("⇥ on a highlighted row narrows the chip to that row's repo", () => {
+    covers("⇥");
+    renderFinder();
+    // Widen to global first so a row from another repo is in the list.
+    fireEvent.keyDown(finderInput(), { key: "Backspace" });
+    fireEvent.keyDown(finderInput(), { key: "Backspace" });
+    fireEvent.change(finderInput(), { target: { value: "tools" } });
+    fireEvent.keyDown(finderInput(), { key: "ArrowDown" });
+    fireEvent.keyDown(finderInput(), { key: "Tab" });
+    expect(finderChip()).toBe("other/tools");
   });
 });
 

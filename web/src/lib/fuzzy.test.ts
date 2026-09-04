@@ -289,10 +289,33 @@ describe("rankPrs under a scope chip", () => {
     const branch = pr({ number: 1, title: "Nothing", branch: "feat/foo" });
     const other = pr({ number: 2, title: "Nothing else", branch: "main" });
     expect(rankPrs("feat/foo", [branch, other], undefined, { scope: REPO })).toEqual([branch]);
-    // And the dual scoped parse is OFF: `purr/theme` cannot mean "repo purr,
-    // text theme" here, because the repo is already decided.
+    // A fragment naming ANOTHER repo stays literal too, so it matches nothing
+    // here (the "Search in owner/name" row is what offers that jump).
     const themed = pr({ number: 3, title: "Theme switcher", branch: "b" });
-    expect(rankPrs("purr/theme", [themed], undefined, { scope: REPO })).toEqual([]);
+    expect(rankPrs("cli/theme", [themed], undefined, { scope: REPO })).toEqual([]);
+  });
+
+  it("folds a redundant repo fragment into the query — muscle memory still works", () => {
+    // `purr/whitespace` meant "repo purr, text whitespace" before the chip
+    // existed, and the help screen taught it. Under the chip the repo half is
+    // redundant, but it must not make the query match NOTHING — a returning
+    // user typing what they always typed would get an empty list.
+    const themed = pr({ number: 3, title: "Theme switcher", branch: "b" });
+    const other = pr({ number: 4, title: "Unrelated", branch: "x" });
+    expect(rankPrs("purr/theme", [themed, other], undefined, { scope: REPO })).toEqual([themed]);
+    // The owner half, and the full pair, are folded the same way.
+    expect(rankPrs("faux-org/demo theme", [themed, other], undefined, { scope: REPO })).toEqual([
+      themed,
+    ]);
+    // The bare pair alone means "everything in this repo".
+    expect(rankPrs("faux-org/demo", [themed, other], undefined, { scope: REPO })).toEqual([
+      themed,
+      other,
+    ]);
+    // Untouched where the repo half still carries information.
+    expect(rankPrs("purr/theme", [themed], undefined, { scope: { kind: "global" } })).toEqual([
+      themed,
+    ]);
   });
 
   it("inside an owner the repo NAME still discriminates but the owner does not", () => {

@@ -28,6 +28,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { FinderScope, RemoteSearchState, SearchResultPr } from "@purr/api-types";
 
 import { openPr, openPrFromText } from "../actions.ts";
+import { pushDismissible } from "../lib/dismissStack.ts";
 import {
   initialScope,
   inScope,
@@ -56,6 +57,13 @@ const MAX_RESULTS = 20;
  * per-character one for a fast typist.
  */
 const SEARCH_DEBOUNCE_MS = 300;
+
+/**
+ * Slack past `resetAt` before the automatic retry fires. The server decides
+ * whether the window has reopened using its own clock; arriving a moment late
+ * costs nothing, arriving early costs a refused call and another countdown.
+ */
+const RETRY_GRACE_MS = 500;
 
 const keyOf = (pr: SearchResultPr): string => `${pr.owner}/${pr.repo}#${pr.number}`;
 
@@ -125,7 +133,7 @@ interface ActionRow {
 }
 
 /**
- * The remote statuses that have something to SAY. The other three (`ok`,
+ * The remote statuses that have something to SAY. The other four (`ok`,
  * `local-complete`, `skipped`, `superseded`) are silent by design — a finder
  * that narrates its successes is noise. Membership is checked explicitly
  * rather than by rendering `RemoteStatus` and testing the result, because a
@@ -226,7 +234,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
       remembered,
       bootRepo: currentRepo,
       // "The last active one": recents are server-side MRU.
-      recentRepo: recents.data?.prs[0]
+      recentRepo: recents.data?.prs?.[0]
         ? `${recents.data.prs[0].owner}/${recents.data.prs[0].repo}`
         : null,
     });
@@ -319,10 +327,13 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
    * expense, because the chip IS the repo.
    */
   const scopeRow = useMemo((): ActionRow | null => {
-    if (scope.kind === "repo") return null;
     const first = query.trim().split(/\s+/)[0] ?? "";
     const typed = repoScopeOf(first);
     if (!typed || typed.kind !== "repo") return null;
+    // Under a repo chip, only ANOTHER repo is worth offering — naming the
+    // current one is a no-op, and `withoutRedundantRepo` has already folded
+    // that fragment into the query.
+    if (scope.kind === "repo" && scopeParam(typed) === scopeParam(scope)) return null;
     if (!candidates.merged.some((pr) => inScope(typed, pr))) return null;
     const label = `${typed.owner}/${typed.repo}`;
     return {
@@ -364,6 +375,10 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   }, [variant, selectorOpen, client]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
+    // Mid-composition (an IME candidate window is open) the arrows and Enter
+    // belong to the IME: Enter commits the candidate, the arrows walk it. Acting
+    // on them here would open a PR out from under someone picking a character.
+    if (event.nativeEvent.isComposing) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       if (!rowCount) return;
@@ -379,8 +394,13 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
       chooseScope(widen(scope));
       return;
     }
-    // Tab narrows to the highlighted row's repo — GitHub's "jump into".
-    if (event.key === "Tab" && !event.shiftKey) {
+    // Tab narrows to the highlighted row's repo — GitHub's "jump into". Only
+    // when a row is EXPLICITLY highlighted: `activeIndex` falls back to 0, and
+    // on the landing there is almost always a row, so keying off that would
+    // swallow every forward-Tab (a keyboard trap — nothing after the input
+    // could be reached) and rewrite the scope from a selection the user never
+    // made. With no highlight, Tab is just Tab.
+    if (event.key === "Tab" && !event.shiftKey && activeKey !== null && found !== -1) {
       const selected = results[activeIndex - resultOffset];
       if (selected) {
         event.preventDefault();
@@ -422,6 +442,23 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
       : (remoteData?.remote ?? { status: "skipped" });
   const chipLabel = scopeLabel(scope);
 
+  // The countdown promises a retry; this delivers it. Without it the status line
+  // reaches "retry in 0s" and then nothing happens — `staleTime` is 60s and
+  // there is no interval — so the only way out of degraded mode was to type.
+  // The small grace period keeps the refetch on the far side of the server's own
+  // view of `resetAt`, whose clock is not this one.
+  const retryAt = DEGRADED.has(remote.status) ? remote.resetAt : undefined;
+  useEffect(() => {
+    if (retryAt === undefined) return undefined;
+    const at = Date.parse(retryAt);
+    if (Number.isNaN(at)) return undefined;
+    const timer = setTimeout(
+      () => void client.invalidateQueries({ queryKey: ["pr-search"] }),
+      Math.max(at - Date.now(), 0) + RETRY_GRACE_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [retryAt, client]);
+
   const status = ((): ReactNode => {
     if (opening) return <p className="pr-selector-status">Opening {query.trim()}…</p>;
     if (openError)
@@ -456,6 +493,26 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
     }
     return searching ? <p className="pr-selector-status">Searching…</p> : null;
   })();
+
+  // Every other popover in purr is Escape-dismissible through the shared stack
+  // (WCAG 1.4.13) and closes on an outside click; this one was neither.
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const close = (): void => setMenuOpen(false);
+    // The chip itself counts as inside: it owns the toggle, and closing here
+    // first would let its own click reopen the menu we just dismissed.
+    const onPointerDown = (event: MouseEvent): void => {
+      const target = event.target;
+      if (target instanceof Element && target.closest(".pr-scope-chip, .pr-scope-menu")) return;
+      close();
+    };
+    const untrack = pushDismissible(close);
+    document.addEventListener("mousedown", onPointerDown, true);
+    return () => {
+      untrack();
+      document.removeEventListener("mousedown", onPointerDown, true);
+    };
+  }, [menuOpen]);
 
   const repos = menuRepos(tabs, recents.data?.prs ?? []);
 

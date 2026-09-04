@@ -25,10 +25,9 @@ export const SECTIONS: KeySection[] = [
   {
     title: "Global",
     keys: [
-      [
-        "⌘K",
-        "open another pull request — repo/text scopes the search (purr/whitespace), or paste a PR URL, owner/repo#N, or a number",
-      ],
+      ["⌘K", "open another pull request — or paste a PR URL, owner/repo#N, or a number"],
+      ["⌫", "in the PR finder, on an empty box: widen the scope chip — repo → owner → everywhere"],
+      ["⇥", "in the PR finder, on a highlighted row: narrow the chip to that row's repo"],
       ["?", "this help"],
       ["d", "conversation pane — the PR description, comments and timeline, beside the diff"],
       ["s", "search the PR diff or the repo"],

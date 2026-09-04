@@ -90,6 +90,7 @@ const widenToGlobal = (): void => {
   }
 };
 const chipText = (): string | null => chip()?.textContent ?? null;
+const scopeMenu = (): HTMLElement | null => screen.queryByRole("list", { name: "Choose a scope" });
 const rowTexts = (): string[] =>
   screen.getAllByRole("option").map((option) => option.textContent ?? "");
 
@@ -196,13 +197,30 @@ describe("PrSelector", () => {
       expect(input().value).toBe("th");
     });
 
-    it("Tab on a row narrows to that row's repo and clears the query", () => {
+    it("Tab on a HIGHLIGHTED row narrows to that row's repo and clears the query", () => {
       renderSelector({ global: true });
       type("tools");
       expect(rowTexts()).toHaveLength(1);
+      fireEvent.keyDown(input(), { key: "ArrowDown" }); // highlight it explicitly
       fireEvent.keyDown(input(), { key: "Tab" });
       expect(chipText()).toBe("other/tools");
       expect(input().value).toBe("");
+    });
+
+    it("Tab with nothing highlighted moves focus — the finder is not a keyboard trap", () => {
+      // `activeIndex` falls back to 0, and the landing almost always has a row,
+      // so acting on that would swallow EVERY forward-Tab (nothing after the
+      // input reachable) and rewrite the scope from a selection never made.
+      renderSelector();
+      const chipBefore = chipText();
+      const tab = fireEvent.keyDown(input(), { key: "Tab" });
+      // fireEvent returns false when a handler called preventDefault.
+      expect(tab).toBe(true);
+      expect(chipText()).toBe(chipBefore);
+      // Hovering counts as an explicit highlight, and then Tab does narrow.
+      fireEvent.mouseEnter(screen.getAllByRole("option")[0]!);
+      expect(fireEvent.keyDown(input(), { key: "Tab" })).toBe(false);
+      expect(chipText()).toBe("faux-org/demo");
     });
 
     it("remembers an explicit choice for the next open of the same variant", () => {
@@ -244,6 +262,27 @@ describe("PrSelector", () => {
       renderSelector();
       fireEvent.click(screen.getByRole("button", { name: /Widen scope from faux-org\/demo/ }));
       expect(chipText()).toBe("faux-org");
+    });
+
+    it("dismisses the chip menu on Escape and on an outside click", () => {
+      // Every other popover in purr is Escape-dismissible through the shared
+      // stack (WCAG 1.4.13) and closes on an outside click; this one was
+      // neither, so it could be left stranded over the list.
+      renderSelector();
+      fireEvent.click(chip()!);
+      expect(scopeMenu()).not.toBeNull();
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(scopeMenu()).toBeNull();
+
+      fireEvent.click(chip()!);
+      expect(scopeMenu()).not.toBeNull();
+      fireEvent.mouseDown(document.body);
+      expect(scopeMenu()).toBeNull();
+
+      // A click on the menu itself does NOT dismiss it.
+      fireEvent.click(chip()!);
+      fireEvent.mouseDown(scopeMenu()!);
+      expect(scopeMenu()).not.toBeNull();
     });
 
     it("offers open tabs, recents, the owner and Everywhere in the chip menu", () => {
@@ -301,6 +340,7 @@ describe("PrSelector", () => {
     fireEvent.keyDown(input(), { key: "Backspace" }); // → owner
     fireEvent.keyDown(input(), { key: "Backspace" }); // → global
     type("tools");
+    fireEvent.keyDown(input(), { key: "ArrowDown" }); // highlight the row
     fireEvent.keyDown(input(), { key: "Tab" }); // narrow to other/tools
     expect(chipText()).toBe("other/tools");
 
@@ -337,21 +377,46 @@ describe("PrSelector", () => {
     expect(screen.queryAllByRole("option")).toHaveLength(0);
   });
 
-  it("never fetches remotely for a digits-only query", async () => {
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({}) });
+  it("answers a digits-only query locally; the request it still sends costs no gh call", async () => {
+    // HONESTY NOTE. This test used to assert "never fetches for a digits-only
+    // query" while never advancing the 300ms debounce — so no fetch had happened
+    // yet for ANY query and it passed vacuously. The client deliberately does
+    // ask: gating here would also suppress the scope prefetch and the `yours`
+    // tier, which are what a short query should still show. The rule that
+    // matters — a digits-only query never reaching gh — is enforced server-side,
+    // where the spawning happens, and proved there ("digits-only and
+    // one-character queries never reach gh" in test/search.test.ts).
+    vi.useFakeTimers();
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve({ prs: [], remote: { status: "skipped" } }),
+    });
     vi.stubGlobal("fetch", fetchMock);
     try {
       renderSelector();
       type("42");
+      // Answered from the local tiers instantly, with no round trip at all.
+      expect(rowTexts()[0]).toContain("Open faux-org/demo#42");
+      // No request FOR "42" yet. (The mount already fetched the EMPTY query —
+      // that is the scope prefetch, and it is the point of asking on every
+      // query rather than gating short ones away.)
+      const asked = (): string[] =>
+        fetchMock.mock.calls
+          .map(([url]) => String(url))
+          .filter((url) => url.includes("/api/prs/search"));
+      expect(asked().some((url) => url.includes("q=42"))).toBe(false);
+      expect(asked().some((url) => url.includes("q=&"))).toBe(true);
+
+      settle(); // past the debounce: the request the client does send
       await act(() => Promise.resolve());
-      // The search route is keyed by (scope, query); a digits-only query must
-      // never become one, because GitHub text-searching "42" is pure noise.
-      const searched = fetchMock.mock.calls
-        .map(([url]) => String(url))
-        .filter((url) => url.includes("/api/prs/search"));
-      expect(searched.every((url) => !url.includes("q=42"))).toBe(true);
+      const searched = asked();
+      expect(searched.some((url) => url.includes("q=42"))).toBe(true);
+      // …and it carries the chip, so the server can answer it from the scope
+      // prefetch rather than searching.
+      expect(searched.every((url) => url.includes("scope=repo%3Afaux-org%2Fdemo"))).toBe(true);
     } finally {
       vi.unstubAllGlobals();
+      vi.useRealTimers();
     }
   });
 
@@ -486,6 +551,50 @@ describe("PrSelector", () => {
       const options = screen.getAllByRole("option");
       expect(options).toHaveLength(2); // just the recents, no zoo/zebra
       expect(options.map((option) => option.textContent).join(" ")).not.toContain("zebra");
+    });
+
+    it("retries once by itself when the countdown reaches zero", async () => {
+      // The countdown PROMISED a retry. Without one the line reaches "retry in
+      // 0s" and nothing happens (`staleTime` is 60s, there is no interval), so
+      // the only way out of degraded mode was to type something.
+      vi.setSystemTime(new Date("2026-09-02T00:00:00Z"));
+      const fetchMock = vi.fn().mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve({ prs: [], remote: { status: "ok" } }),
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      try {
+        renderSelector({
+          searchPayloads: {
+            "repo:faux-org/demo theme": {
+              prs: [],
+              remote: { status: "rate-limited", resetAt: "2026-09-02T00:00:10Z" },
+            },
+          },
+        });
+        type("theme");
+        settle();
+        expect(screen.getByRole("status").textContent).toContain("retry in 10s");
+        const searchesFor = (): number =>
+          fetchMock.mock.calls.filter(([url]) => String(url).includes("q=theme")).length;
+        expect(searchesFor()).toBe(0); // the seeded payload answered it
+
+        // Just short of the window: still nothing.
+        await act(async () => {
+          vi.advanceTimersByTime(9_000);
+          await Promise.resolve();
+        });
+        expect(searchesFor()).toBe(0);
+
+        // Past `resetAt` (plus the grace): exactly one refetch, unprompted.
+        await act(async () => {
+          vi.advanceTimersByTime(2_000);
+          await Promise.resolve();
+        });
+        expect(searchesFor()).toBe(1);
+      } finally {
+        vi.unstubAllGlobals();
+      }
     });
 
     it("keeps the chip in degraded mode — narrowing is what helps most", () => {
