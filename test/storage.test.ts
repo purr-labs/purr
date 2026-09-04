@@ -17,6 +17,8 @@ import {
   symlinkSync,
   existsSync,
   statSync,
+  chmodSync,
+  renameSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -38,6 +40,8 @@ import {
   savePolicy,
   saveLastRun,
   loadLastRun,
+  loadLastSweepAt,
+  saveLastSweepAt,
   DEFAULT_POLICY,
   GRACE_FLOOR_MS,
   type StoragePolicy,
@@ -45,6 +49,11 @@ import {
 } from "../src/storage.ts";
 import { save } from "../src/state.ts";
 import type { ReviewState } from "../src/state.ts";
+import { createSessionManager } from "../src/sessions.ts";
+import type { Session } from "../src/review.ts";
+
+/** Not root: `chmod 555` actually restricts, so the permission-failure tests are meaningful. */
+const isRoot = process.getuid?.() === 0;
 
 const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {
   const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
@@ -106,6 +115,25 @@ void test("scanCache never treats an .evicting-* leftover as a candidate", (t) =
   assert.deepEqual(
     inventory.repos.map((e) => e.repo),
     ["r"],
+  );
+});
+
+void test("scanCache counts a leftover's bytes into totalBytes, even though it's never a repo candidate", (t) => {
+  const { cache } = useTempDirs(t);
+  makeClone(cache, "o", "r", daysAgo(1));
+  const stray = join(cache, "repos", "o", ".evicting-stale-1234");
+  mkdirSync(stray, { recursive: true });
+  writeFileSync(join(stray, "junk"), "x".repeat(4096));
+
+  const inventory = scanCache();
+  assert.deepEqual(
+    inventory.repos.map((e) => e.repo),
+    ["r"],
+  );
+  const [entry] = inventory.repos;
+  assert.ok(
+    entry && inventory.totalBytes > entry.bytes,
+    "the leftover's real disk usage must not be silently excluded from the total",
   );
 });
 
@@ -253,6 +281,34 @@ void test("planEvictionAll evicts everything not protected, ignoring idle time a
     plan.keep.map((e) => e.repo),
     ["o/open"],
   );
+  assert.equal(
+    plan.evict[0]?.reason,
+    "all",
+    "an --all eviction is not a verdict about idleness — it must never claim to be",
+  );
+});
+
+void test("planEviction/planEvictionAll treat a protected dir as protected regardless of case — a case-insensitive filesystem's own on-disk spelling can differ", () => {
+  const now = Date.now();
+  const dir = "/cache/repos/o/open";
+  const inventory = {
+    repos: [entry(dir, "o", "open", 100, now - 400 * 24 * 60 * 60 * 1000)],
+    totalBytes: 100,
+  };
+  const differentlyCasedProtected = new Set(["/CACHE/REPOS/O/OPEN"]);
+
+  const plan = planEviction(
+    inventory,
+    { idleDays: 1, maxBytes: 1 },
+    differentlyCasedProtected,
+    now,
+  );
+  assert.deepEqual(plan.evict, []);
+  assert.equal(plan.keep[0]?.reason, "protected");
+
+  const planAll = planEvictionAll(inventory, differentlyCasedProtected);
+  assert.deepEqual(planAll.evict, []);
+  assert.equal(planAll.keep[0]?.reason, "protected");
 });
 
 /* -------------------------------------------------------------- policy */
@@ -337,9 +393,49 @@ void test("assertEvictable throws for a protected dir", (t) => {
   assert.throws(() => assertEvictable(dir, new Set([dir])), NotEvictableError);
 });
 
+void test("assertEvictable throws for a protected dir even when the sets disagree on case", (t) => {
+  const { cache } = useTempDirs(t);
+  const dir = makeClone(cache, "o", "r", daysAgo(1));
+  assert.throws(() => assertEvictable(dir, new Set([dir.toUpperCase()])), NotEvictableError);
+});
+
+void test("assertEvictable throws for a path three levels deep — repos/<owner>/<repo>/<subdir> is not a direct grandchild", (t) => {
+  const { cache } = useTempDirs(t);
+  const dir = makeClone(cache, "o", "r", daysAgo(1));
+  const nested = join(dir, "objects");
+  mkdirSync(nested, { recursive: true });
+  assert.throws(() => assertEvictable(nested, new Set()), NotEvictableError);
+});
+
+void test("assertEvictable throws when the target IS the state dir, even though it also has the repos/<owner>/<repo> shape", (t) => {
+  const { cache } = useTempDirs(t);
+  // A pathological config: PURR_STATE_DIR pointed AT a cache-shaped path.
+  const overlap = join(cache, "repos", "a", "b");
+  mkdirSync(overlap, { recursive: true });
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = overlap;
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previousStateDir;
+  });
+  assert.throws(() => assertEvictable(overlap, new Set()), NotEvictableError);
+});
+
+void test("assertEvictable throws when the target CONTAINS the state dir", (t) => {
+  const { cache } = useTempDirs(t);
+  const dir = join(cache, "repos", "a", "b");
+  const nestedState = join(dir, "nested", "state");
+  mkdirSync(nestedState, { recursive: true });
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = nestedState;
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previousStateDir;
+  });
+  assert.throws(() => assertEvictable(dir, new Set()), NotEvictableError);
+});
+
 /* -------------------------------------------------------------- applyPlan */
 
-void test("applyPlan with a hand-built plan containing a state-dir path deletes nothing", (t) => {
+void test("applyPlan with a hand-built plan containing a state-dir path deletes nothing — the item fails, it doesn't abort the call", (t) => {
   const { state } = useTempDirs(t);
   mkdirSync(state, { recursive: true });
   const path = join(state, "owner__repo__1.json");
@@ -349,8 +445,15 @@ void test("applyPlan with a hand-built plan containing a state-dir path deletes 
     evict: [{ dir: path, repo: "owner/repo", bytes: 10, reason: "idle" }],
     keep: [],
   };
-  assert.throws(() => applyPlan(plan, new Set()), NotEvictableError);
-  assert.ok(existsSync(path), "the throw happens before any rename — nothing was touched");
+  const result = applyPlan(plan, new Set());
+  assert.deepEqual(result.evicted, []);
+  assert.equal(result.failed.length, 1);
+  assert.equal(result.failed[0]?.repo, "owner/repo");
+  assert.match(result.failed[0]?.error ?? "", /not evictable/);
+  assert.ok(
+    existsSync(path),
+    "the guard's own throw happens before any rename — nothing was touched",
+  );
   assert.equal(readFileSync(path, "utf8"), '{"approved":{}}');
 });
 
@@ -368,7 +471,7 @@ void test("applyPlan dry-run reports the plan and touches nothing on disk", (t) 
   const plan: Plan = { evict: [{ dir, repo: "o/idle", bytes: 123, reason: "idle" }], keep: [] };
   const result = applyPlan(plan, new Set(), { dryRun: true });
 
-  assert.deepEqual(result, { evicted: plan.evict, freedBytes: 123, dryRun: true });
+  assert.deepEqual(result, { evicted: plan.evict, failed: [], freedBytes: 123, dryRun: true });
   assert.ok(existsSync(dir), "dry-run must not delete anything");
   assert.equal(statSync(dir).mtimeMs, beforeMtime, "dry-run must not even rename anything");
   assert.equal(
@@ -458,6 +561,92 @@ void test("applyPlan never touches a precious file — only the idle clone under
   assert.deepEqual(loadLastRun()?.evicted, ["o/idle"]);
 });
 
+void test("applyPlan continues past one failing item, evicting the rest and recording lastRun for what succeeded", (t) => {
+  const { cache } = useTempDirs(t);
+  const good = makeClone(cache, "o", "good", daysAgo(40));
+  // A plan item whose dir doesn't exist on disk at all — assertEvictable's
+  // own "does not exist" branch, standing in for "a concurrent process
+  // removed it between scan and apply" (C1's repro).
+  const vanished = join(cache, "repos", "o", "vanished");
+
+  const plan: Plan = {
+    evict: [
+      { dir: vanished, repo: "o/vanished", bytes: 50, reason: "idle" },
+      { dir: good, repo: "o/good", bytes: 100, reason: "idle" },
+    ],
+    keep: [],
+  };
+  const result = applyPlan(plan, new Set());
+
+  assert.deepEqual(
+    result.evicted.map((e) => e.repo),
+    ["o/good"],
+  );
+  assert.deepEqual(
+    result.failed.map((f) => f.repo),
+    ["o/vanished"],
+  );
+  assert.equal(result.freedBytes, 100, "only the successful item's bytes are credited");
+  assert.ok(!existsSync(good), "the item AFTER the failing one still got evicted");
+  assert.deepEqual(
+    loadLastRun()?.evicted,
+    ["o/good"],
+    "lastRun records only what actually freed something",
+  );
+});
+
+void test("applyPlan's rename-then-rm is two phase: a failing rm still leaves the item evicted, staged under .evicting-*", (t) => {
+  const { cache } = useTempDirs(t);
+  const dir = makeClone(cache, "o", "r", daysAgo(40));
+  const inventory = scanCache();
+  const plan = planEviction(inventory, { idleDays: 30, maxBytes: 0 }, new Set());
+  assert.deepEqual(
+    plan.evict.map((e) => e.repo),
+    ["o/r"],
+  );
+
+  let renamedTo: string | undefined;
+  const deps = {
+    rename: (from: string, to: string) => {
+      renamedTo = to;
+      renameSync(from, to); // the real rename, so the on-disk assertions below are real
+    },
+    rm: (): void => {
+      throw new Error("EBUSY: simulated");
+    },
+    now: Date.now,
+    assertEvictable,
+    saveLastRun,
+    saveLastSweepAt,
+  };
+  const result = applyPlan(plan, new Set(), {}, deps);
+
+  assert.deepEqual(
+    result.evicted.map((e) => e.repo),
+    ["o/r"],
+    "a failing rm does not fail the item",
+  );
+  assert.deepEqual(result.failed, []);
+  assert.ok(renamedTo?.includes(".evicting-"), "the rename to the staging name happened");
+  assert.ok(
+    !existsSync(dir),
+    "the ORIGINAL name is gone — a racing resolveRepoDir sees it as missing",
+  );
+  assert.ok(renamedTo && existsSync(renamedTo), "the staged copy is left behind for reapEvicting");
+});
+
+void test("applyPlan writes lastSweepAt on every real run, but lastRun only when something was actually freed", (t) => {
+  useTempDirs(t);
+  const plan: Plan = { evict: [], keep: [] };
+  assert.equal(loadLastRun(), null);
+  assert.equal(loadLastSweepAt(), null);
+
+  const result = applyPlan(plan, new Set());
+  assert.deepEqual(result.evicted, []);
+  assert.equal(loadLastRun(), null, "an empty plan must never fabricate a lastRun");
+  assert.ok(loadLastSweepAt(), "but the sweep DID complete, and that must be recorded");
+});
+
 /* ------------------------------------------------------------- reapEvicting */
 
 void test("reapEvicting removes a stray .evicting-* leftover from a crash", (t) => {
@@ -518,6 +707,97 @@ void test("createStorageJanitor.onCloneComplete is cap-only — idle time alone 
   );
 });
 
+const fakeSession = (dir: string): Session => ({
+  repo: "o/r",
+  // Only identity matters to the manager here; the PR body is never read.
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test double, same convention as test/sessions.test.ts
+  pr: { number: 1 } as Session["pr"],
+  head: "head",
+  base: "base",
+  state: { approved: {}, collapsed: [], labels: [] },
+  dir,
+});
+
+void test("createStorageJanitor.gc re-checks protection FRESH at apply time — never trusts an earlier plan's snapshot", async (t) => {
+  const { cache } = useTempDirs(t);
+  const dir = makeClone(cache, "o", "r", daysAgo(40));
+  const sessions = createSessionManager(() => fakeSession(dir));
+
+  const storage = createStorageJanitor();
+  storage.attachSessions(sessions);
+
+  // Nobody has this open yet: the dry-run plan legitimately includes it.
+  const dry = await storage.gc({ dryRun: true });
+  assert.deepEqual(
+    dry.evicted.map((e) => e.repo),
+    ["o/r"],
+  );
+
+  // A session opens in the gap between the dry-run and the confirmed apply
+  // — exactly the window C7/this test exist to cover.
+  await sessions.open({ owner: "o", repo: "r", number: 1 });
+
+  const applied = await storage.gc({ dryRun: false, repos: dry.evicted.map((e) => e.repo) });
+  assert.deepEqual(
+    applied.evicted,
+    [],
+    "protected NOW — the confirmed list from before must not force it",
+  );
+  assert.ok(existsSync(dir), "never actually touched");
+});
+
+void test("createStorageJanitor.gc restricts eviction to the confirmed repos list — a fresh-plan repo outside it is kept, not evicted", async (t) => {
+  const { cache } = useTempDirs(t);
+  const idleA = makeClone(cache, "o", "a", daysAgo(40));
+  const idleB = makeClone(cache, "o", "b", daysAgo(40));
+
+  const storage = createStorageJanitor();
+  const dry = await storage.gc({ dryRun: true });
+  assert.deepEqual(dry.evicted.map((e) => e.repo).toSorted(), ["o/a", "o/b"]);
+
+  // Only "o/a" was confirmed — "o/b" must survive even though the fresh
+  // plan computed just now would otherwise evict it too.
+  const applied = await storage.gc({ dryRun: false, repos: ["o/a"] });
+  assert.deepEqual(
+    applied.evicted.map((e) => e.repo),
+    ["o/a"],
+  );
+  assert.ok(!existsSync(idleA));
+  assert.ok(existsSync(idleB), "not in the confirmed list — never evicted");
+  assert.ok(
+    applied.kept.some((k) => k.repo === "o/b"),
+    "accounted for in kept, not silently dropped",
+  );
+});
+
+void test("createStorageJanitor.gc reaps .evicting-* leftovers before planning", async (t) => {
+  const { cache } = useTempDirs(t);
+  const stray = join(cache, "repos", "o", ".evicting-stale-1234");
+  mkdirSync(stray, { recursive: true });
+  writeFileSync(join(stray, "junk"), "x");
+
+  const storage = createStorageJanitor();
+  await storage.gc({ dryRun: true });
+  assert.ok(!existsSync(stray), "reaped even on a dry-run gc call");
+});
+
+void test("createStorageJanitor.sweep never rejects, even when the filesystem refuses the eviction", async (t) => {
+  if (isRoot) return; // chmod 555 doesn't restrict root
+  const { cache } = useTempDirs(t);
+  const ownerDir = join(cache, "repos", "o");
+  makeClone(cache, "o", "idle", daysAgo(40));
+  chmodSync(ownerDir, 0o555); // no write permission: rename inside it fails (EACCES)
+  t.after(() => chmodSync(ownerDir, 0o755)); // so useTempDirs' own temp-dir cleanup can remove it
+
+  const storage = createStorageJanitor();
+  const result = await storage.sweep();
+  // Whether the underlying rename failure was caught inside applyPlan
+  // (per-item, landing in `failed`) or by sweep's own outer catch, the one
+  // thing that must be true either way is: it resolved.
+  assert.ok(result, "sweep() resolved instead of rejecting");
+  assert.equal(result.dryRun, false);
+});
+
 /* ------------------------------------------------------------- CLI formatting */
 
 void test("formatBytes renders human sizes", () => {
@@ -540,14 +820,28 @@ void test("parseSize parses --max-size's human units", () => {
 
 void test("formatGcReport reads the same whether dry-run or applied, differing only in tense", () => {
   const evicted = [{ repo: "o/idle", bytes: 100, reason: "idle" }];
-  const dry = formatGcReport({ dryRun: true, evicted, kept: [], freedBytes: 100 });
+  const dry = formatGcReport({ dryRun: true, evicted, kept: [], failed: [], freedBytes: 100 });
   assert.match(dry, /would remove o\/idle/);
   assert.match(dry, /Would free/);
-  const real = formatGcReport({ dryRun: false, evicted, kept: [], freedBytes: 100 });
+  const real = formatGcReport({ dryRun: false, evicted, kept: [], failed: [], freedBytes: 100 });
   assert.match(real, /removed o\/idle/);
   assert.match(real, /Freed/);
   assert.equal(
-    formatGcReport({ dryRun: false, evicted: [], kept: [], freedBytes: 0 }),
+    formatGcReport({ dryRun: false, evicted: [], kept: [], failed: [], freedBytes: 0 }),
     "Nothing removed.",
   );
+});
+
+void test("formatGcReport reports a partial outcome: some evicted, some failed", () => {
+  const result = {
+    dryRun: false,
+    evicted: [{ repo: "o/idle", bytes: 100, reason: "idle" }],
+    kept: [],
+    failed: [{ repo: "o/busy", error: "EBUSY: resource busy" }],
+    freedBytes: 100,
+  };
+  const report = formatGcReport(result);
+  assert.match(report, /removed o\/idle/);
+  assert.match(report, /failed to remove o\/busy: EBUSY: resource busy/);
+  assert.match(report, /1 removed, 1 failed/);
 });

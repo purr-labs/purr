@@ -48,6 +48,7 @@ const FIXTURE_PAYLOAD: StoragePayload = {
   state: { files: 7, bytes: 1024, outboxFiles: 0 },
   policy: { idleDays: 30, maxBytes: 2 * 1024 * 1024 * 1024 },
   lastRun: { at: "2026-09-02T18:59:00.000Z", freedBytes: 83 * 1024 * 1024, evicted: ["cli/cli"] },
+  lastSweepAt: "2026-09-02T18:59:00.000Z",
 };
 
 const jsonResponse = (payload: unknown): { ok: boolean; json: () => Promise<unknown> } => ({
@@ -240,6 +241,7 @@ describe("SettingsModal", () => {
         dryRun: true,
         evicted: [{ repo: "cli/cli", bytes: 84 * 1024 * 1024, reason: "idle" }],
         kept: [],
+        failed: [],
         freedBytes: 84 * 1024 * 1024,
       };
       const gcFetchSpy = vi.fn<FakeFetch>((url, init) => {
@@ -268,8 +270,54 @@ describe("SettingsModal", () => {
       const [, firstInit] = gcCalls()[0]!;
       const [, secondInit] = gcCalls()[1]!;
       expect(jsonBody(firstInit)).toEqual({ dryRun: true });
-      expect(jsonBody(secondInit)).toEqual({});
+      // The apply call is explicit about dryRun (never a bare `{}` — a
+      // missing body would be a silent real apply server-side) and passes
+      // back exactly the confirmed repos from the FIRST call's own result,
+      // never re-deriving them from a fresh plan the user never saw.
+      expect(jsonBody(secondInit)).toEqual({ dryRun: false, repos: ["cli/cli"] });
       expect(confirm).toHaveBeenCalledWith(expect.stringContaining("cli/cli"));
+    });
+
+    it("Clean up now surfaces a partial failure — some removed, some not", async () => {
+      const dryRunResult: GcResult = {
+        dryRun: true,
+        evicted: [
+          { repo: "cli/cli", bytes: 84 * 1024 * 1024, reason: "idle" },
+          { repo: "octo/busy", bytes: 1024, reason: "idle" },
+        ],
+        kept: [],
+        failed: [],
+        freedBytes: 84 * 1024 * 1024 + 1024,
+      };
+      const appliedResult: GcResult = {
+        dryRun: false,
+        evicted: [{ repo: "cli/cli", bytes: 84 * 1024 * 1024, reason: "idle" }],
+        kept: [],
+        failed: [{ repo: "octo/busy", error: "EBUSY: resource busy" }],
+        freedBytes: 84 * 1024 * 1024,
+      };
+      const gcFetchSpy = vi.fn<FakeFetch>((url, init) => {
+        if (url.endsWith("/api/storage/gc")) {
+          const dryRun = isDryRunRequest(jsonBody(init));
+          return Promise.resolve(jsonResponse(dryRun ? dryRunResult : appliedResult));
+        }
+        return Promise.resolve(jsonResponse(url.endsWith("/api/storage") ? FIXTURE_PAYLOAD : {}));
+      });
+      vi.stubGlobal("fetch", gcFetchSpy);
+      vi.stubGlobal(
+        "confirm",
+        vi.fn(() => true),
+      );
+      const alertSpy = vi.fn();
+      vi.stubGlobal("alert", alertSpy);
+
+      useUi.setState({ settingsOpen: true });
+      render(<SettingsModal />);
+      const cleanUpButton = await screen.findByRole("button", { name: "Clean up now" });
+      fireEvent.click(cleanUpButton);
+
+      await waitFor(() => expect(alertSpy).toHaveBeenCalled());
+      expect(alertSpy).toHaveBeenCalledWith(expect.stringContaining("octo/busy"));
     });
 
     it("Clean up now never applies when the dry-run plan is declined", async () => {
@@ -277,6 +325,7 @@ describe("SettingsModal", () => {
         dryRun: true,
         evicted: [{ repo: "cli/cli", bytes: 84 * 1024 * 1024, reason: "idle" }],
         kept: [],
+        failed: [],
         freedBytes: 84 * 1024 * 1024,
       };
       const gcFetchSpy = vi.fn<FakeFetch>((url) =>

@@ -73,8 +73,12 @@ export const Avatar = ({
       // way — a 20px avatar rendered on a retina display shows a blurry
       // upscaled 20px bitmap otherwise. `referrerPolicy="no-referrer"` keeps
       // every avatar load from leaking the purr origin (a `Referer` header)
-      // to github.com on every single render.
-      src={`https://github.com/${login}.png?size=${size * 2}`}
+      // to github.com on every single render. `encodeURIComponent`: a bot
+      // actor's real login carries a literal `[bot]` suffix (`isValidLogin`
+      // above accepts it) — `[`/`]` are not valid URL characters, so this
+      // percent-encodes them explicitly rather than relying on the browser's
+      // own leniency for a malformed URL.
+      src={`https://github.com/${encodeURIComponent(login)}.png?size=${size * 2}`}
       alt=""
       width={size}
       height={size}

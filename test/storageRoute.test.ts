@@ -11,7 +11,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync, utimesSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Server } from "node:http";
+import { request as httpRequest, type Server } from "node:http";
 import type { TestContext } from "node:test";
 
 import { installFakeGh } from "./helpers/fakeGh.ts";
@@ -272,13 +272,18 @@ void test("POST /api/storage/gc removes the idle clone and never the one held by
 
   await openSession(base, gh, headOid);
 
-  const response = await fetch(`${base}/api/storage/gc`, { method: "POST" });
+  const response = await fetch(`${base}/api/storage/gc`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ dryRun: false }),
+  });
   assert.equal(response.status, 200);
   const result = await json<GcResult>(response);
   assert.deepEqual(
     result.evicted.map((e) => e.repo),
     ["idleowner/idlerepo"],
   );
+  assert.deepEqual(result.failed, []);
   assert.ok(result.freedBytes > 0);
 
   assert.ok(!existsSync(idleDir), "the idle, unprotected clone is gone");
@@ -311,4 +316,106 @@ void test("startServer without storage performs no fs access under the cache —
     !existsSync(cacheDir),
     "no route ever called scanCache/mkdirSync against the cache dir — it was never even created",
   );
+});
+
+/**
+ * A raw `node:http` request that connects to the server's real loopback
+ * address but sends WHATEVER `Host`/`Origin` headers the caller asks for —
+ * `fetch()` cannot forge the `Host` header itself, so this is what a DNS-
+ * rebinding attacker's own request actually looks like on the wire: a real
+ * TCP connection to 127.0.0.1, carrying a `Host` header naming a domain THEY
+ * control (which they've pointed at 127.0.0.1 in DNS) that the browser sent
+ * because that's what the page's own origin was.
+ */
+const rawRequest = (
+  port: number,
+  options: { path: string; method: string; host: string; origin?: string; body?: unknown },
+): Promise<{ status: number; body: string }> =>
+  new Promise((resolve, reject) => {
+    const payload = options.body !== undefined ? JSON.stringify(options.body) : undefined;
+    const req = httpRequest(
+      {
+        hostname: "127.0.0.1",
+        port,
+        path: options.path,
+        method: options.method,
+        headers: {
+          Host: options.host,
+          ...(options.origin ? { Origin: options.origin } : {}),
+          ...(payload
+            ? { "content-type": "application/json", "content-length": Buffer.byteLength(payload) }
+            : {}),
+        },
+      },
+      (res) => {
+        let body = "";
+        res.on("data", (chunk: Buffer) => {
+          body += chunk.toString();
+        });
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
+      },
+    );
+    req.on("error", reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+
+void test("a DNS-rebinding-shaped request — real loopback TCP, a non-loopback Host the attacker's DNS pointed here — is rejected before it can evict anything", async (t) => {
+  const { cacheDir } = useTempEnv(t);
+  const idleDir = makeIdleClone(cacheDir, "idleowner", "idlerepo");
+  const { base } = await startTestServer(t, { withStorage: true });
+  const port = Number(new URL(base).port);
+
+  // Host and Origin AGREE with each other — the old guard's whole check —
+  // but agree on an attacker-controlled name, not anything actually local.
+  const evilHost = `evil.test:${port}`;
+  const response = await rawRequest(port, {
+    path: "/api/storage/gc",
+    method: "POST",
+    host: evilHost,
+    origin: `http://${evilHost}`,
+    body: { dryRun: false },
+  });
+  assert.equal(response.status, 403);
+  assert.ok(existsSync(idleDir), "the request must be rejected before it ever reaches the janitor");
+
+  // A real loopback Host (what every legitimate request — the app's own
+  // fetch, curl, the CLI — actually sends) still works.
+  const legit = await rawRequest(port, {
+    path: "/api/boot",
+    method: "GET",
+    host: `127.0.0.1:${port}`,
+  });
+  assert.equal(legit.status, 200);
+});
+
+void test("a non-loopback Host is rejected even with NO Origin header at all", async (t) => {
+  useTempEnv(t);
+  const { base } = await startTestServer(t, { withStorage: true });
+  const port = Number(new URL(base).port);
+
+  const response = await rawRequest(port, {
+    path: "/api/boot",
+    method: "GET",
+    host: `evil.test:${port}`,
+  });
+  assert.equal(response.status, 403);
+});
+
+void test("POST /api/storage/gc requires an explicit dryRun boolean — a missing body is a 400, never a silent real apply", async (t) => {
+  const { cacheDir } = useTempEnv(t);
+  const idleDir = makeIdleClone(cacheDir, "idleowner", "idlerepo");
+  const { base } = await startTestServer(t, { withStorage: true });
+
+  const noBody = await fetch(`${base}/api/storage/gc`, { method: "POST" });
+  assert.equal(noBody.status, 400);
+  assert.ok(existsSync(idleDir), "a missing dryRun must never fall back to a real apply");
+
+  const emptyObject = await fetch(`${base}/api/storage/gc`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  assert.equal(emptyObject.status, 400);
+  assert.ok(existsSync(idleDir));
 });

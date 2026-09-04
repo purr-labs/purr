@@ -13,6 +13,19 @@ const parse = (source: string): HTMLElement => {
 const resolveUrlWithClaudeAsHuman = (login: string): string =>
   login === "claude" ? "https://github.com/claude" : `https://github.com/apps/${login}`;
 
+/** `n` raw `<img>` tags, space-joined — the adversarial shape: back-to-back `&lt;img` opens for `stashHtmlImgTags`' scanner to walk. */
+const imgBody = (n: number): string =>
+  Array.from({ length: n }, (_unused, i) => `<img src="https://x.test/${i}.png" alt="${i}">`).join(
+    " ",
+  );
+
+/** Wall-clock time for `markdown()` alone — never the DOM parse below (jsdom building real `<img>` elements is a TEST HARNESS cost, not this module's). */
+const timeMarkdown = (body: string): number => {
+  const start = performance.now();
+  markdown(body);
+  return performance.now() - start;
+};
+
 describe("escapeHtml", () => {
   it("escapes markup characters, quotes included", () => {
     expect(escapeHtml('<a href="x">&</a>')).toBe("&lt;a href=&quot;x&quot;&gt;&amp;&lt;/a&gt;");
@@ -28,6 +41,31 @@ describe("markdown", () => {
   it("keeps fenced code free of inline markdown processing", () => {
     // Newlines inside restored blocks still become <br>, as in the original renderer.
     expect(markdown("```ts\n**not bold**\n```")).toBe("<pre><code>**not bold**<br></code></pre>");
+  });
+
+  // GitHub API bodies commonly carry `\r\n` (see `lib/suggestions.ts`'s own
+  // doc on suggestion blocks), and every rule below assumes bare `\n` —
+  // `^...$`-anchored rules in particular, since JS regex's `.`/`$` both
+  // treat a bare `\r` as its own line terminator distinct from the line's
+  // content, so a `\r`-terminated line fails to match `^# (.*)$` at all.
+  describe("CRLF/CR line-ending normalization", () => {
+    it("still recognizes a fenced code block written with \\r\\n line endings", () => {
+      expect(markdown("```ts\r\n**not bold**\r\n```")).toBe(
+        "<pre><code>**not bold**<br></code></pre>",
+      );
+    });
+
+    it("still recognizes a heading written with a \\r\\n line ending", () => {
+      expect(markdown("# Title\r\nbody")).toBe("<h1>Title</h1>body");
+    });
+
+    it("still recognizes a list item written with a \\r\\n line ending", () => {
+      expect(markdown("- one\r\n- two")).toBe("<ul><li>one</li><li>two</li></ul>");
+    });
+
+    it("normalizes a lone \\r (old Mac style) the same way", () => {
+      expect(markdown("# Title\rbody")).toBe("<h1>Title</h1>body");
+    });
   });
 
   it("escapes HTML before formatting so markup cannot go live", () => {
@@ -169,14 +207,19 @@ describe("markdown", () => {
   describe("images", () => {
     it("renders an image, not a link with a leading bang", () => {
       expect(markdown("![shot.png](https://x.test/a.png)")).toBe(
-        '<img src="https://x.test/a.png" alt="shot.png" class="comment-image" loading="lazy">',
+        '<img src="https://x.test/a.png" alt="shot.png" class="comment-image" loading="lazy" referrerpolicy="no-referrer">',
       );
     });
 
     it("accepts an empty alt", () => {
       expect(markdown("![](https://x.test/a.png)")).toBe(
-        '<img src="https://x.test/a.png" alt="" class="comment-image" loading="lazy">',
+        '<img src="https://x.test/a.png" alt="" class="comment-image" loading="lazy" referrerpolicy="no-referrer">',
       );
+    });
+
+    it("never leaks the purr origin via a Referer header — src is an arbitrary attacker-chosen host", () => {
+      const img = parse("![a](https://x.test/a.png)").querySelector("img");
+      expect(img?.getAttribute("referrerpolicy")).toBe("no-referrer");
     });
 
     it("still renders a plain link as a link", () => {
@@ -187,7 +230,7 @@ describe("markdown", () => {
 
     it("handles an image and a link in one comment", () => {
       expect(markdown("![a](https://x.test/a.png) see [docs](https://x.test/d)")).toBe(
-        '<img src="https://x.test/a.png" alt="a" class="comment-image" loading="lazy"> see ' +
+        '<img src="https://x.test/a.png" alt="a" class="comment-image" loading="lazy" referrerpolicy="no-referrer"> see ' +
           '<a href="https://x.test/d" target="_blank" rel="noreferrer">docs</a>',
       );
     });
@@ -212,7 +255,7 @@ describe("markdown", () => {
     it("keeps a URL containing balanced parens intact", () => {
       // Stopping at the first `)` truncated the src and spilled the tail as text.
       expect(markdown("![a](https://x.test/Screen_(1).png)")).toBe(
-        '<img src="https://x.test/Screen_(1).png" alt="a" class="comment-image" loading="lazy">',
+        '<img src="https://x.test/Screen_(1).png" alt="a" class="comment-image" loading="lazy" referrerpolicy="no-referrer">',
       );
     });
 
@@ -261,7 +304,7 @@ describe("markdown", () => {
 
       it("renders a mention alt as plain text, with no nested anchor", () => {
         expect(markdown("![@octocat](https://x.test/a.png)")).toBe(
-          '<img src="https://x.test/a.png" alt="@octocat" class="comment-image" loading="lazy">',
+          '<img src="https://x.test/a.png" alt="@octocat" class="comment-image" loading="lazy" referrerpolicy="no-referrer">',
         );
       });
 
@@ -310,6 +353,9 @@ describe("markdown", () => {
       expect(img?.getAttribute("height")).toBe("1019");
       expect(img?.classList.contains("comment-image")).toBe(true);
       expect(img?.getAttribute("loading")).toBe("lazy");
+      // The src is an arbitrary attacker-chosen https:// host — never leak
+      // the purr origin to it via a Referer header.
+      expect(img?.getAttribute("referrerpolicy")).toBe("no-referrer");
     });
 
     it("works without the self-closing slash too", () => {
@@ -347,7 +393,7 @@ describe("markdown", () => {
       expect(img?.getAttribute("src")).toBe("https://x.test/a.png");
       expect(img?.hasAttribute("onload")).toBe(false);
       expect(img?.getAttributeNames().toSorted()).toEqual(
-        ["alt", "class", "loading", "src"].toSorted(),
+        ["alt", "class", "loading", "referrerpolicy", "src"].toSorted(),
       );
     });
 
@@ -414,24 +460,29 @@ describe("markdown", () => {
     });
 
     it("renders every tag in a 10k-tag body without catastrophic backtracking", () => {
-      const body = Array.from(
-        { length: 10_000 },
-        (_unused, i) => `<img src="https://x.test/${i}.png" alt="${i}">`,
-      ).join(" ");
-      // Timed around `markdown()` itself, not the DOM parse below — jsdom
-      // constructing 10,000 real `<img>` elements (and their own load
-      // lifecycle) is a cost of the TEST HARNESS, not of this module's
-      // string transform, and would drown out a regression here.
-      const start = performance.now();
+      const body = imgBody(10_000);
       const rendered = markdown(body);
-      const elapsed = performance.now() - start;
       const host = document.createElement("div");
       host.innerHTML = rendered;
       expect(host.querySelectorAll("img.comment-image")).toHaveLength(10_000);
-      // Generous ceiling: this is a single linear pass, so a healthy result
-      // is low milliseconds; anything near this ceiling would already say
-      // something regressed to quadratic-or-worse behavior.
-      expect(elapsed).toBeLessThan(500);
+
+      // An ABSOLUTE wall-clock bound is load-sensitive by construction (this
+      // suite runs alongside everything else in CI/a shared machine) — a
+      // linear-time pass can still blow past any fixed millisecond ceiling
+      // under contention with no real regression. Instead, compare 10k
+      // tags against 1k tags run in the SAME test (so both see the same
+      // machine load): linear time means ~10x, quadratic-or-worse means
+      // ~100x — asserting well below that (25x) catches a real regression
+      // without being sensitive to how busy the machine happens to be.
+      const t1k = timeMarkdown(imgBody(1_000));
+      const t10k = timeMarkdown(imgBody(10_000));
+      // A floor under `t1k` guards against timer-resolution noise near 0ms
+      // turning a healthy result into a flaky multiplier.
+      expect(t10k).toBeLessThan(Math.max(t1k, 1) * 25);
+      // Generous absolute ceiling as a safety net, not the primary check —
+      // catches a pathological hang the scaling comparison alone wouldn't
+      // (e.g. both times inflated together by an external quadratic cost).
+      expect(t10k).toBeLessThan(5000);
     });
 
     it("renders a mix of markdown images and raw HTML images in one body", () => {
@@ -502,6 +553,24 @@ describe("markdown", () => {
         // No corrupted image is built from the distant, unrelated `>`.
         expect(host.querySelector("img")).toBeNull();
         // Nothing in between was silently dropped.
+        expect(host.textContent).toContain("This paragraph mentions");
+        expect(host.textContent).toContain("quoted words");
+        expect(host.textContent).toContain("ends here");
+        expect(host.textContent).toContain("Rest");
+        expect(host.textContent).toContain("of body");
+      });
+
+      it("the CRLF version of the same swallow bug: a blank line made of \\r\\n\\r\\n aborts the scan too", () => {
+        // GitHub API bodies commonly carry `\r\n` (see `lib/suggestions.ts`'s
+        // own doc on suggestion blocks) — `scanImgTag`'s blank-line abort
+        // checked literal `\n\n` only, so this exact bug re-opened for any
+        // CRLF body until `markdown()` normalizes line endings up front.
+        const host = parse(
+          '<img src="https://x.test/a.png"\r\n\r\n' +
+            'This paragraph mentions "quoted words" and ends here.\r\n\r\n' +
+            "Rest > of body.",
+        );
+        expect(host.querySelector("img")).toBeNull();
         expect(host.textContent).toContain("This paragraph mentions");
         expect(host.textContent).toContain("quoted words");
         expect(host.textContent).toContain("ends here");

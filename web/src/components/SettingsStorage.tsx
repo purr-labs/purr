@@ -44,6 +44,14 @@ const describePlan = (result: GcResult): string => {
   return `Would remove ${items} — freeing ${formatBytes(result.freedBytes)}. Remove?`;
 };
 
+/** After a real apply: how many actually went, and — if any didn't — which ones and why. */
+const describeResult = (result: GcResult): string => {
+  const removed = `${result.evicted.length} repo${result.evicted.length === 1 ? "" : "s"} removed`;
+  if (result.failed.length === 0) return `${removed}.`;
+  const failures = result.failed.map((f) => `${f.repo} (${f.error})`).join(", ");
+  return `${removed}, ${result.failed.length} failed: ${failures}.`;
+};
+
 export const SettingsStorage = (): ReactNode => {
   const client = useQueryClient();
   const { data, isPending, isError } = useQuery({ queryKey: storageKey, queryFn: fetchStorage });
@@ -58,7 +66,12 @@ export const SettingsStorage = (): ReactNode => {
 
   // "Clean up now" always runs the dry-run first and shows what would go
   // BEFORE applying anything (design §5) — a real gc never fires from a
-  // click the user hasn't confirmed the plan for.
+  // click the user hasn't confirmed the plan for. The confirmed repo list
+  // from THIS dry-run is passed back on the apply call (`repos`), so a
+  // repo that becomes newly evictable in the gap between the two requests
+  // is never swept just because the user confirmed a different list a
+  // moment earlier — confirmed plan and applied plan are always the same
+  // set of repos, never more.
   const cleanUpNow = async (): Promise<void> => {
     setCleaning(true);
     try {
@@ -68,8 +81,12 @@ export const SettingsStorage = (): ReactNode => {
         return;
       }
       if (!window.confirm(describePlan(dryRun))) return;
-      await post<GcResult>("/api/storage/gc", {});
+      const applied = await post<GcResult>("/api/storage/gc", {
+        dryRun: false,
+        repos: dryRun.evicted.map((item) => item.repo),
+      });
       await refetch();
+      if (applied.failed.length > 0) window.alert(describeResult(applied));
     } finally {
       setCleaning(false);
     }
@@ -92,9 +109,16 @@ export const SettingsStorage = (): ReactNode => {
     );
   }
 
-  const lastRun = data.lastRun
+  // `lastRun` only ever updates when a sweep actually freed something, so
+  // it's the one worth surfacing when it exists; `lastSweepAt` (every
+  // completed sweep, no-ops included) is the fallback for "the janitor DID
+  // run, it just found nothing to do" — otherwise a server that's been up
+  // for days with a small, fully-idle-free cache would show nothing at all.
+  const cleanedLine = data.lastRun
     ? ` · last cleaned ${relativeTime(data.lastRun.at)} (freed ${formatBytes(data.lastRun.freedBytes)})`
-    : "";
+    : data.lastSweepAt
+      ? ` · last checked ${relativeTime(data.lastSweepAt)} — nothing to clean up`
+      : "";
 
   return (
     <section className="settings-section">
@@ -102,7 +126,7 @@ export const SettingsStorage = (): ReactNode => {
       <p className="settings-hint">
         {data.repos.length} repo{data.repos.length === 1 ? "" : "s"} ·{" "}
         {formatBytes(data.totalBytes)} in {data.cacheDir}
-        {lastRun}
+        {cleanedLine}
       </p>
       <p className="settings-hint">
         Review state: {data.state.files} PR{data.state.files === 1 ? "" : "s"} ·{" "}

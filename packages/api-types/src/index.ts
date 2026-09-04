@@ -1417,7 +1417,7 @@ export interface StorageRepoStatus {
   /** A live or opening session holds this clone — never evictable, whatever the policy says. */
   protected: boolean;
   /** What the CURRENT policy would do to this clone on the next sweep. */
-  evictable: "idle" | "over-cap" | "no";
+  evictable: "idle" | "over-cap" | "all" | "no";
 }
 
 /** The most recently applied plan's outcome, persisted in `storage.json`. */
@@ -1435,7 +1435,16 @@ export interface StoragePayload {
   totalBytes: number;
   state: { files: number; bytes: number; outboxFiles: number };
   policy: StoragePolicy;
+  /**
+   * The most recent run that actually freed something — `null` until the
+   * first one. Deliberately NOT touched by a no-op sweep (nothing evictable
+   * found): overwriting a real, meaningful "freed 83 MB two days ago" with
+   * "freed 0 bytes just now" would erase the ONE thing this field exists to
+   * show. See `lastSweepAt` for "did the janitor run recently at all".
+   */
   lastRun: StorageLastRun | null;
+  /** ISO timestamp of the most recent completed (non-dry-run) sweep attempt, evicted or not — `null` before the first one. */
+  lastSweepAt: string | null;
 }
 
 /** One evicted or kept clone in a `purr gc`/`POST /api/storage/gc` result. */
@@ -1445,11 +1454,23 @@ export interface GcPlanItem {
   reason: string;
 }
 
-/** The `POST /api/storage/gc` response, and what `purr gc` prints. */
+/** One clone `POST /api/storage/gc` tried to remove and couldn't (permissions, a concurrent removal, a busy handle). */
+export interface GcFailure {
+  repo: string;
+  error: string;
+}
+
+/**
+ * The `POST /api/storage/gc` response, and what `purr gc` prints. A
+ * partial outcome — some repos evicted, others failed — is still a 200:
+ * `failed` is how the caller learns which ones, rather than the whole
+ * request 500ing and losing the repos that DID succeed.
+ */
 export interface GcResult {
   dryRun: boolean;
   evicted: GcPlanItem[];
   kept: GcPlanItem[];
+  failed: GcFailure[];
   freedBytes: number;
 }
 

@@ -39,26 +39,46 @@ gc options (report-only unless applied):
   --dry-run         report the plan without removing anything
   --idle-days <n>   override the idle threshold in days (default: 30, saved policy)
   --max-size <s>    override the size cap, e.g. 2G, 512M, 1024 (bytes; default: saved policy)
-  --all             evict every clone with no open session in THIS server, ignoring
-                    idle time, the size cap, and the 24h grace floor — the escape
-                    hatch from the recency-based cross-instance protection
+  --all             evict every clone this command can see, ignoring idle time,
+                    the size cap, and the 24h grace floor entirely. purr gc has
+                    no SessionManager of its own even without --all, so a clone
+                    open in a currently-running purr server is never specially
+                    protected either way — see the README's "Storage lifecycle"
+                    section for that accepted gap
 
 "pr" is a number, URL, or owner/repo#N. Omit it while on a PR branch.`;
 
-const { values: options, positionals } = parseArgs({
-  allowPositionals: true,
-  options: {
-    viewer: { type: "string" },
-    port: { type: "string" },
-    // parseArgs has no --no-<flag> negation, so the opt-out is its own option.
-    "no-open": { type: "boolean", default: false },
-    "dry-run": { type: "boolean", default: false },
-    "idle-days": { type: "string" },
-    "max-size": { type: "string" },
-    all: { type: "boolean", default: false },
-    help: { type: "boolean", short: "h" },
-  },
-});
+const PARSE_OPTIONS = {
+  viewer: { type: "string" },
+  port: { type: "string" },
+  // parseArgs has no --no-<flag> negation, so the opt-out is its own option.
+  "no-open": { type: "boolean", default: false },
+  "dry-run": { type: "boolean", default: false },
+  "idle-days": { type: "string" },
+  "max-size": { type: "string" },
+  all: { type: "boolean", default: false },
+  help: { type: "boolean", short: "h" },
+} as const;
+
+/**
+ * `parseArgs` throws synchronously (a `TypeError`, e.g. `--idle-days -1` —
+ * `-1` looks like a flag, not that option's value, so it's "ambiguous")
+ * for malformed CLI input. This call sits at module top level, entirely
+ * outside the `try { await main() } catch` at the bottom of this file, so
+ * an un-caught throw here used to print node's own multi-line stack trace
+ * instead of the same one-line `purr: <message>` every other bad-input
+ * path in this file reports. Caught and reformatted here so it doesn't.
+ */
+let parsedArgs: ReturnType<
+  typeof parseArgs<{ allowPositionals: true; options: typeof PARSE_OPTIONS }>
+>;
+try {
+  parsedArgs = parseArgs({ allowPositionals: true, options: PARSE_OPTIONS });
+} catch (error) {
+  console.error(`purr: ${error instanceof Error ? error.message : String(error)}`);
+  process.exit(1);
+}
+const { values: options, positionals } = parsedArgs;
 
 const COMMANDS = new Set(["tui", "status", "sync", "list", "gc", "web"]);
 const [first, second] = positionals;

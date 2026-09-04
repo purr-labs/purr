@@ -25,13 +25,20 @@ export const isPrAuthor = (login: string | undefined, prAuthor: string | undefin
 
 /**
  * GitHub usernames: 1-39 characters, alphanumeric or hyphen, no leading,
- * trailing, or consecutive hyphens — mirrors the server's own login
- * validation (`src/userProfile.ts`'s `isValidLogin`/`GITHUB_LOGIN_RE`).
- * `Avatar.tsx` uses this to refuse to build a `github.com/<login>.png` URL
- * out of a login that didn't come from GitHub itself (an anonymized or
- * otherwise adversarial value), falling back to the initials placeholder
- * instead of handing an attacker-controlled string to an `<img src>`.
+ * trailing, or consecutive hyphens, with an optional trailing `[bot]` —
+ * GitHub's own suffix for a GitHub App/bot actor's login (`dependabot[bot]`,
+ * `github-actions[bot]`, `copilot[bot]`, `renovate[bot]`, …). This MUST stay
+ * the same rule as the server's own login validation
+ * (`src/userProfile.ts`'s `isValidLogin`/`GITHUB_LOGIN_RE`) — the two are
+ * tested against the same cases (`author.test.ts`, `test/userProfile.test.ts`)
+ * for exactly that reason. `Avatar.tsx` uses this to refuse to build a
+ * `github.com/<login>.png` URL out of a login that didn't come from GitHub
+ * itself (an anonymized or otherwise adversarial value), falling back to the
+ * initials placeholder instead of handing an attacker-controlled string to
+ * an `<img src>` — before the `[bot]` allowance, that fallback fired for
+ * every real bot author too, since a bot's login legitimately carries the
+ * suffix.
  */
-const GITHUB_LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
+const GITHUB_LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}(\[bot\])?$/;
 
 export const isValidLogin = (login: string): boolean => GITHUB_LOGIN_RE.test(login);

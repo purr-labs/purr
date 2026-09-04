@@ -72,6 +72,20 @@ void test("adds extra logins from <stateDir>/mentionable-bots.txt, one per line,
   );
 });
 
+// `isValidLogin` (src/userProfile.ts) now accepts GitHub's own trailing
+// `[bot]` suffix — widened for `Avatar.tsx`/the hovercard route, but this
+// extras file goes through the exact same function, so a user-added bot
+// whose real login happens to carry the suffix must not get silently
+// dropped as "invalid" either.
+void test("accepts an extras-file login carrying GitHub's own trailing [bot] suffix", (t) => {
+  const dir = isolateState(t);
+  writeFileSync(join(dir, "mentionable-bots.txt"), "custom-app[bot]\n");
+  const bots = loadWellKnownBots();
+  const logins = bots.map((bot) => bot.login);
+  assert.ok(logins.includes("custom-app[bot]"));
+  assert.equal(bots.length, WELL_KNOWN_BOTS.length + 1);
+});
+
 void test("ignores blank lines and #-comment lines in the extras file", (t) => {
   const dir = isolateState(t);
   writeFileSync(

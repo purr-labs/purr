@@ -34,6 +34,7 @@ import {
   openBlame,
   renameLabel,
   replyToThread,
+  retryThreadPlacement,
   setThreadResolved,
   toggleReaction,
   updateComment,
@@ -78,6 +79,7 @@ import {
   fileCommentKey,
   isInflight,
   labelKey,
+  placementRetryKey,
   reactionKey,
   replyKey,
   resolveKey,
@@ -106,7 +108,6 @@ import {
 import { scopeChipLabel } from "../lib/scope.ts";
 import { exactTime, relativeTimeLong } from "../lib/time.ts";
 import {
-  retryThreadPlacementFetches,
   useBlobLines,
   useDiff,
   useLabels,
@@ -1487,8 +1488,8 @@ export const unplacedReasonText = (
     "left-no-line":
       "No line to place it on — GitHub reports this old-side (LEFT) comment without a line number, so there is no row it belongs to; the inbox shows its snippet.",
     "map-failed":
-      "Couldn't be located — the line-map request failed; retry below, or refresh the PR.",
-    "lines-failed": `Couldn't be shown — the request for the context rows around it failed, so ${where} has no row to hang it under yet; retry below, or refresh the PR.`,
+      "Couldn't be located — the line-map request failed; use Retry above, or refresh the PR.",
+    "lines-failed": `Couldn't be shown — the request for the context rows around it failed, so ${where} has no row to hang it under yet; use Retry above, or refresh the PR.`,
     "expand-too-far": `Its line is in ${where}, but showing it would mean expanding more than ${MAX_CONTEXT_LINES} lines of context at once — set Context to "full file" to render every line instead.`,
     "no-blob": `Couldn't be shown — the context rows around it came back empty: ${where}'s version of this file ends before that line, or that version couldn't be read.`,
     "binary-file": `This file is binary in ${where}, so its diff has no lines to hang a comment on.`,
@@ -1513,6 +1514,34 @@ const RETRYABLE: ReadonlySet<UnplacedReason> = new Set<UnplacedReason>([
  */
 const plural = (n: number): string => (n === 1 ? "" : "s");
 
+/**
+ * The "a lookup failed" line, OUTSIDE the collapsed `<details>` and in a live
+ * region: a failed line map or context-row fetch never retries on its own
+ * (both are `staleTime: Infinity`, `retry: false`), so the way out must be
+ * reachable — and announced — without first expanding a block whose summary
+ * doesn't mention it. `useInflight` shares one truth with the action's own
+ * single-flight key, so the button can't be double-fired.
+ */
+const UnplacedRetryLine = ({ failed }: { failed: number }): ReactNode => {
+  const pr = useUi((state) => state.pr);
+  const busy = useInflight(pr ? placementRetryKey(pr) : null);
+  return (
+    <div className="unplaced-failed" role="status" aria-live="polite">
+      <span>
+        {failed} comment thread{plural(failed)} couldn't be located — a lookup request failed.
+      </span>
+      <button
+        type="button"
+        className="btn"
+        disabled={busy}
+        onClick={() => void retryThreadPlacement()}
+      >
+        <ButtonProgress busy={busy} idleLabel="Retry" busyLabel="Retrying…" />
+      </button>
+    </div>
+  );
+};
+
 const UnplacedThreadsBlock = ({
   placements,
   scope,
@@ -1523,54 +1552,49 @@ const UnplacedThreadsBlock = ({
   const session = useSession().data;
   const count = placements.unplaced.length;
   const pending = placements.pending.length;
-  // A failed line map or context-row fetch never retries on its own (both are
-  // `staleTime: Infinity`, `retry: false`), so the block that reports it owns
-  // the way out.
-  const retryable = placements.unplaced.some((thread) => {
+  const failed = placements.unplaced.filter((thread) => {
     const reason = placements.reasons.get(thread.id);
     return reason !== undefined && RETRYABLE.has(reason);
-  });
+  }).length;
   if (count === 0 && pending === 0) return null;
 
   return (
-    <details className="unplaced-threads">
-      <summary>
-        {count > 0 && `${count} comment thread${plural(count)} on lines not in this view`}
-        {count > 0 && pending > 0 && " · "}
-        {pending > 0 && (
-          // A thread whose line map (or context rows) are still loading is in
-          // neither the rows nor this list yet — say so rather than let it
-          // look absent.
-          <span className="unplaced-threads-pending" role="status" aria-live="polite">
-            <Spinner size="sm" />
-            {pending} thread{plural(pending)} still locating…
-          </span>
-        )}
-      </summary>
-      <p className="unplaced-threads-note">
-        These threads' commented code is not part of {scopeNoun(scope, session)}, so there is no row
-        to show them under — each says why. Line numbers are GitHub's (head, or the original commit
-        for outdated threads); nothing is placed on a guessed row.
-      </p>
-      {retryable && (
-        <button type="button" className="btn unplaced-retry" onClick={retryThreadPlacementFetches}>
-          Retry the failed lookups
-        </button>
-      )}
-      {placements.unplaced.map((thread) => (
-        <div key={thread.id} className="unplaced-thread">
-          <div className="unplaced-reason">
-            {unplacedReasonText(
-              placements.reasons.get(thread.id) ?? "not-in-blob",
-              thread,
-              scope,
-              session,
-            )}
+    <>
+      {failed > 0 && <UnplacedRetryLine failed={failed} />}
+      <details className="unplaced-threads">
+        <summary>
+          {count > 0 && `${count} comment thread${plural(count)} on lines not in this view`}
+          {count > 0 && pending > 0 && " · "}
+          {pending > 0 && (
+            // A thread whose line map (or context rows) are still loading is in
+            // neither the rows nor this list yet — say so rather than let it
+            // look absent.
+            <span className="unplaced-threads-pending" role="status" aria-live="polite">
+              <Spinner size="sm" />
+              {pending} thread{plural(pending)} still locating…
+            </span>
+          )}
+        </summary>
+        <p className="unplaced-threads-note">
+          These threads' commented code is not part of {scopeNoun(scope, session)}, so there is no
+          row to show them under — each says why. Line numbers are GitHub's (head, or the original
+          commit for outdated threads); nothing is placed on a guessed row.
+        </p>
+        {placements.unplaced.map((thread) => (
+          <div key={thread.id} className="unplaced-thread">
+            <div className="unplaced-reason">
+              {unplacedReasonText(
+                placements.reasons.get(thread.id) ?? "not-in-blob",
+                thread,
+                scope,
+                session,
+              )}
+            </div>
+            <ThreadCard thread={thread} />
           </div>
-          <ThreadCard thread={thread} />
-        </div>
-      ))}
-    </details>
+        ))}
+      </details>
+    </>
   );
 };
 

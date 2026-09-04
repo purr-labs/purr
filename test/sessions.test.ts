@@ -256,6 +256,30 @@ void test("onCloneComplete fires again after a poisoned cache entry is rebuilt",
   assert.deepEqual(completed, [expected], "the rebuild IS a clone — the hook covers it too");
 });
 
+void test("a failing onCloneComplete never fails the open — the clone already succeeded", async (t) => {
+  withEnv(t, { PURR_CACHE_DIR: "/tmp/cache" });
+  const expected = join("/tmp/cache", "repos", "o", "r");
+  const deps = makeDeps({
+    onCloneComplete: () => {
+      throw new Error("cap sweep blew up: EACCES");
+    },
+  });
+  // Must resolve, not reject — a failing cap-only sweep is never allowed to
+  // fail the PR whose clone just landed (design §3's "fire-and-forget").
+  assert.equal(await resolveRepoDir(REF, deps), expected);
+});
+
+void test("a rejecting (async) onCloneComplete never fails the open either", async (t) => {
+  withEnv(t, { PURR_CACHE_DIR: "/tmp/cache" });
+  const expected = join("/tmp/cache", "repos", "o", "r");
+  const deps = makeDeps({
+    onCloneComplete: async () => {
+      throw new Error("cap sweep blew up, asynchronously this time");
+    },
+  });
+  assert.equal(await resolveRepoDir(REF, deps), expected);
+});
+
 /* --------------------------------------------------------- session manager */
 
 const fakeSession = (ref: PrRef): Session => ({

@@ -2698,10 +2698,19 @@ tr.hunk-head.synthetic td {
   font-size: 12px;
 }
 
-/* The way out of a failed line-map / context-row lookup (neither retries on
-   its own — see `retryThreadPlacementFetches`). */
-.unplaced-retry {
-  margin-bottom: 8px;
+/* The way out of a failed line-map / context-row lookup (neither fetches again
+   on its own — see `retryThreadPlacement`). OUTSIDE the collapsed block, and a
+   live region: a reader must not have to expand a `<details>` whose summary
+   never mentions the failure to find out about it. */
+.unplaced-failed {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 12px;
+  background: var(--bg-sunken);
+  border-bottom: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 12px;
 }
 
 /* Every row inside a placed multi-line thread's range — GitHub shades the
@@ -4319,10 +4328,25 @@ tr.label-flash td {
   background: rgba(0, 0, 0, 0.35);
   cursor: default;
 }
+/* `max-height` + `overflow-y` is the same pairing `.help` uses, and this dialog
+   is the one modal that was missing it: it grew with its content (theme
+   families, color vision, the Storage rows) with nothing to cap it, and the
+   overlay centers it, so on a short window it overflowed EQUALLY off the top
+   and the bottom — measured at 900x380 it was 480px tall with its rect running
+   from -50 to 430, and a wheel over it scrolled nothing, which left the last
+   Storage rows permanently unreachable. Capping the height is also what keeps
+   the overlay's `align-items: center` safe: a flex item that always fits its
+   container can't be centered out of view, so no `safe` keyword is needed here.
+   The 48px inset matches this dialog's own `max-width`. */
 .settings-dialog {
   position: relative;
   width: 420px;
   max-width: calc(100vw - 48px);
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+  /* Reserved so crossing the scroll threshold — which the theme-family grid
+     does as families are added — doesn't reflow the whole form by 15px. */
+  scrollbar-gutter: stable;
   background: var(--bg-raised);
   border: 1px solid var(--border);
   border-radius: 10px;

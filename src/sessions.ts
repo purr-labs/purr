@@ -90,9 +90,11 @@ export interface ResolveDeps {
    * storage janitor's cap-only sweep hook (design §3, "after a clone
    * completes"): the cache's total size can only grow at this one moment,
    * so this is the only place a size-cap sweep needs to fire from without
-   * a timer. Best-effort from the caller's point of view — `resolveRepoDir`
-   * awaits it (so a test can assert ordering), but a rejection here is a
-   * caller bug, not something `resolveRepoDir` should paper over.
+   * a timer. Fire-and-forget from the CALLER's point of view, per the
+   * design: `resolveRepoDir` awaits it only so a test can assert ordering,
+   * but wraps it in a try/catch that only logs (below) — a failing cap
+   * sweep must never fail the open of the PR whose clone JUST landed
+   * successfully. The clone is real; the sweep is best-effort housekeeping.
    */
   onCloneComplete?: (dir: string) => void | Promise<void>;
 }
@@ -139,7 +141,16 @@ export const resolveRepoDir = async (
     deps.remove(dir);
   }
   await deps.clone(repo, dir);
-  await deps.onCloneComplete?.(dir);
+  try {
+    await deps.onCloneComplete?.(dir);
+  } catch (error) {
+    // The open must succeed regardless (see the field's own doc): a
+    // failing cap-only sweep is never allowed to fail the PR whose clone
+    // just landed. Best-effort logging only.
+    console.error(
+      `purr: post-clone sweep failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
   return dir;
 };
 

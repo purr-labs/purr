@@ -706,7 +706,28 @@ describe("PrBrowser toolbar refresh icon", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it("spins only for a user-initiated refresh, never for a background poll", async () => {
-    stubBrowseFetch(() => okPayload([row()]));
+    // The FIRST call (the mount's own fetch) resolves normally; the
+    // SECOND — the background poll's own refetch, triggered below — is
+    // held open with a deferred promise, so its in-flight window is
+    // actually observable instead of skipped past by an `await` that only
+    // checks once it has already settled (the bug this test used to have:
+    // asserting after `client.refetchQueries(...)` resolved passed even
+    // with the icon wired to spin on bare `browse.isFetching`, since by
+    // then `isFetching` was already back to false again).
+    let resolveBackground: ((value: Response) => void) | undefined;
+    let calls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string) => {
+        const url = new URL(path, "http://localhost");
+        if (url.pathname !== "/api/prs/browse") return Promise.resolve(new Response("{}"));
+        calls += 1;
+        if (calls === 1) return Promise.resolve(new Response(JSON.stringify(okPayload([row()]))));
+        return new Promise<Response>((resolve) => {
+          resolveBackground = resolve;
+        });
+      }),
+    );
     const { client } = renderBrowser();
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
 
@@ -714,10 +735,22 @@ describe("PrBrowser toolbar refresh icon", () => {
 
     // A background refetch of the same key (no click on this button) is
     // exactly what the design's poll does every N seconds — it must not
-    // animate chrome the user never asked to move.
-    await act(() => client.refetchQueries({ queryKey: ["pr-browse"] }));
+    // animate chrome the user never asked to move, including WHILE its own
+    // fetch is genuinely in flight, not just once it has already settled.
+    const backgroundRefetch = client.refetchQueries({ queryKey: ["pr-browse"] });
+    await waitFor(() => expect(calls).toBe(2)); // the poll's fetch actually dispatched, and hanging
     expect(refreshButton().className).not.toContain("btn-icon-spinning");
     expect(refreshButton().getAttribute("aria-label")).toBe("Refresh");
+
+    resolveBackground?.(new Response(JSON.stringify(okPayload([row()]))));
+    await act(() => backgroundRefetch);
+    // `refetchQueries()`'s own promise resolving is not quite the same
+    // instant its subscribers (this component's `useQuery`) have re-rendered
+    // off the settled state — react-query batches that notification — so
+    // `disabled` (tied to `browse.isFetching`) needs its own `waitFor`
+    // rather than being assumed synchronous with the promise above.
+    await waitFor(() => expect(refreshButton().hasAttribute("disabled")).toBe(false));
+    expect(refreshButton().className).not.toContain("btn-icon-spinning");
 
     // Hang the next fetch so the click's OWN refetch is observably in
     // flight — this is the case the icon should visibly spin for.

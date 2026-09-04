@@ -64,4 +64,33 @@ describe("Avatar", () => {
     expect(nextImg?.getAttribute("src")).toBe("https://github.com/alice.png?size=40");
     expect(container.querySelector(".avatar-fallback")).toBeNull();
   });
+
+  // A real GitHub App/bot actor's login carries GitHub's own literal
+  // `[bot]` suffix (`dependabot[bot]`, not `dependabot`) — rejecting it in
+  // `isValidLogin` made every one of these render a bare initial everywhere
+  // a login appears (Header, ConversationPane, review rows, Hovercard).
+  // `[`/`]` are not valid URL characters, so the fix percent-encodes the
+  // login when building the `<img src>` — verified live: GitHub's own
+  // avatar redirect resolves `github.com/github-actions%5Bbot%5D.png`.
+  describe("real bot logins carrying GitHub's own [bot] suffix", () => {
+    for (const login of [
+      "dependabot[bot]",
+      "github-actions[bot]",
+      "copilot[bot]",
+      "renovate[bot]",
+    ]) {
+      it(`renders an <img> for ${login}, with the login percent-encoded in src`, () => {
+        const { container } = render(<Avatar login={login} size={20} />);
+        const img = container.querySelector("img");
+        expect(img).not.toBeNull();
+        expect(container.querySelector(".avatar-fallback")).toBeNull();
+        expect(img?.getAttribute("src")).toBe(
+          `https://github.com/${encodeURIComponent(login)}.png?size=40`,
+        );
+        // Sanity: the brackets are actually gone from the URL string.
+        expect(img?.getAttribute("src")).not.toContain("[");
+        expect(img?.getAttribute("src")).not.toContain("]");
+      });
+    }
+  });
 });

@@ -228,5 +228,15 @@ export const deleteBranchKey = (ref: PrRefPayload): string => `deleteBranch:${pr
 
 export const refreshKey = (ref: PrRefPayload): string => `refresh:${prTabKey(ref)}`;
 
+/**
+ * Retrying one PR's failed thread-placement lookups (the unplaced block's
+ * "Retry"). Not a write — the one read gesture in this registry — but the
+ * duplicate it prevents is the same shape: the button sits in a live region
+ * that re-renders as the refetch lands, so a double-click (or Enter plus a
+ * click) would otherwise issue a second round of requests. PR-scoped: two open
+ * tabs retry independently, and every pane of one PR shares the one gesture.
+ */
+export const placementRetryKey = (ref: PrRefPayload): string => `placementRetry:${prTabKey(ref)}`;
+
 /** Opening a PR from free text — keyed by the text, so two different refs can race. */
 export const openPrKey = (text: string): string => `openPr:${text}`;

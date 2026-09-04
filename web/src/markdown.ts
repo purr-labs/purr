@@ -247,6 +247,12 @@ const ANY_MARK_RE = new RegExp(`[${MARKS}]`);
  * means this stays literal escaped text rather than becoming a half-built
  * `<img>`.
  *
+ * The emitted tag always carries `referrerpolicy="no-referrer"` — `src` here
+ * is an arbitrary attacker-chosen `https://` URL (unlike `Avatar.tsx`'s own
+ * `github.com/<login>.png`, which is at least scoped to GitHub's own host),
+ * so loading it must never hand the purr origin to that host via a `Referer`
+ * header.
+ *
  * Refuses outright (same null, same fallback to literal text) if `attrs`
  * contains ANY stash mark — mirroring `IMAGE_RE` (:85), which excludes
  * `MARKS` from its alt/url captures for exactly this reason: a raw `<img>`
@@ -272,7 +278,7 @@ const sanitizeImgAttrs = (attrs: string): string | null => {
   const height = getDigitAttr(attrs, "height");
   const widthAttr = width ? ` width="${width}"` : "";
   const heightAttr = height ? ` height="${height}"` : "";
-  return `<img src="${src}" alt="${alt}"${widthAttr}${heightAttr} class="comment-image" loading="lazy">`;
+  return `<img src="${src}" alt="${alt}"${widthAttr}${heightAttr} class="comment-image" loading="lazy" referrerpolicy="no-referrer">`;
 };
 
 /**
@@ -335,8 +341,19 @@ export const markdown = (
   const blocks: string[] = [];
   // Real input could (implausibly, but possibly) already contain a literal
   // NUL/SOH byte; strip both up front so they can never masquerade as one of
-  // the placeholder markers below.
-  const clean = (text ?? "").replace(STRIP_MARKS_RE, "");
+  // the placeholder markers below. Also normalize `\r\n`/lone `\r` to `\n`
+  // here, ONCE, before any rule below ever sees a line ending — GitHub API
+  // bodies commonly carry `\r\n` (verified: suggestion blocks, `lib/
+  // suggestions.ts`'s own doc), and every rule downstream assumes bare `\n`:
+  // `scanImgTag`'s blank-line-abort checked literal `\n\n` only, so a `\r\n
+  // \r\n` paragraph break didn't count as one, letting an unrelated `>` two
+  // CRLF paragraphs later swallow everything between as one `<img`'s attrs
+  // (the same silent-deletion bug fixed for `\n\n`, just re-opened by the
+  // other common line ending) — and `^...$` anchored rules (headings, list
+  // items) fail to match at all on a `\r`-terminated line, since `.` and `$`
+  // in JS regex both treat `\r` as its own line terminator, not part of the
+  // line's content.
+  const clean = (text ?? "").replace(STRIP_MARKS_RE, "").replace(/\r\n?/g, "\n");
   const fenced = escapeHtml(clean).replace(/```([\s\S]*?)```/g, (_match, code) => {
     blocks.push(code.replace(/^\w*\n/, ""));
     return `${FENCE_MARK}${blocks.length - 1}${FENCE_MARK}`;
@@ -356,9 +373,13 @@ export const markdown = (
   // generated any markup yet, and the emitted tag is stashed immediately so
   // no later rule can reach into it. Comment attachments (src/attachments.ts)
   // are exactly this syntax, as are images GitHub users have always posted.
+  // `referrerpolicy="no-referrer"`, same reasoning as `sanitizeImgAttrs`'s
+  // own raw-`<img>` template: `url` is an arbitrary attacker-chosen host.
   const tags: string[] = [];
   const withImages = stashed.replace(IMAGE_RE, (_match, alt: string, url: string) => {
-    tags.push(`<img src="${url}" alt="${alt}" class="comment-image" loading="lazy">`);
+    tags.push(
+      `<img src="${url}" alt="${alt}" class="comment-image" loading="lazy" referrerpolicy="no-referrer">`,
+    );
     return `${TAG_MARK}${tags.length - 1}${TAG_MARK}`;
   });
   // Raw HTML `<img>` tags (GitHub's pasted-screenshot markup) get the same

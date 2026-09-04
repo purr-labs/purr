@@ -810,7 +810,14 @@ export const spliceContext = <F extends Pick<DiffFile, "hunks">>(
       const span = hunkSpan(last);
       const start = hunkStart(hunk);
       if (start.startNew === span.nextNew && start.startOld === span.nextOld) {
+        const before = hunkLengths(last);
         last.lines.push(...hunk.lines);
+        // A side git left EMPTY named the line before the hunk (`@@ -20,2
+        // +19,0 @@`); now that spliced rows give it content, its start is the
+        // first of them — otherwise the head reads one low on that side, and
+        // `hunkSpan` would mis-place the next merge.
+        if (before.new === 0) last.newStart = span.nextNew;
+        if (before.old === 0) last.oldStart = span.nextOld;
         if (last.synthetic && !hunk.synthetic) {
           last.header = hunk.header;
           delete last.synthetic;

@@ -1127,8 +1127,39 @@ describe("the document is never the scroller (#11)", () => {
       ".conversation-pane",
       ".landing-scroll",
       ".inbox-list",
+      ".settings-dialog",
     ]) {
       expect(ruleBody(selector), selector).toMatch(/scrollbar-gutter:\s*stable/);
     }
+  });
+
+  // The corollary the Settings modal was missing: a fixed overlay's dialog can
+  // no more rely on the document scrolling than anything else can, so a dialog
+  // that grows with its content needs a height cap AND its own scroller.
+  // Measured before this: at 900x380 `.settings-dialog` was 480px tall with its
+  // rect running -50 to 430 (the overlay centers it, so it overflowed off BOTH
+  // ends), and a wheel over it scrolled nothing — the last Storage rows were
+  // unreachable with no way to get to them.
+  it("caps every centered dialog's height and lets it scroll itself", () => {
+    for (const selector of [".settings-dialog", ".help"]) {
+      const dialog = ruleBody(selector);
+      // Against the VIEWPORT, so the cap holds at any window height rather
+      // than at a hard-coded pixel budget.
+      expect(dialog, selector).toMatch(/max-height:\s*calc\(100vh\s*-\s*\d+px\)/);
+      expect(dialog, selector).toMatch(/overflow-y:\s*auto/);
+    }
+  });
+
+  // The other two dialogs, for contrast: neither centers a growing form, and
+  // this pins the reason each is already safe rather than leaving it to luck.
+  it("keeps the finder's dialog top-anchored with the scrolling on its result list", () => {
+    // Top-anchored (not centered), so its header and input are always on
+    // screen however short the window is…
+    expect(ruleBody(".pr-selector-overlay")).toMatch(/align-items:\s*flex-start/);
+    // …and the one part that grows without bound is the result list, which
+    // scrolls itself and is capped in viewport units.
+    const list = ruleBody(".pr-selector-list");
+    expect(list).toMatch(/max-height:\s*\d+vh/);
+    expect(list).toMatch(/overflow:\s*auto/);
   });
 });

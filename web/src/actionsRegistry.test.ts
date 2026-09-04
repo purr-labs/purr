@@ -34,7 +34,12 @@ import {
  * synchronously, before the first await, so one key must appear per call whether
  * or not the inner body then short-circuits.
  */
-/** Every mutation this file exports, with the cheapest call that reaches its key. */
+/**
+ * Every mutation this file exports, with the cheapest call that reaches its key
+ * — plus `retryThreadPlacement`, the one guarded READ gesture (it issues no
+ * write, but a double-click would fire a second round of requests, so it holds
+ * a key like the rest).
+ */
 const MUTATIONS: Array<{ name: string; call: () => unknown }> = [
   { name: "addComment", call: () => actions.addComment({ side: "RIGHT", line: 3, body: "x" }) },
   { name: "addFileComment", call: () => actions.addFileComment("src/widget.ts", "x") },
@@ -77,6 +82,7 @@ const MUTATIONS: Array<{ name: string; call: () => unknown }> = [
       }),
   },
   { name: "deleteHeadBranch", call: () => actions.deleteHeadBranch() },
+  { name: "retryThreadPlacement", call: () => actions.retryThreadPlacement() },
 ];
 
 describe("every exported server write registers an in-flight key", () => {
@@ -134,6 +140,7 @@ describe("every exported server write registers an in-flight key", () => {
         "labelKey",
         "mergeKey",
         "openPrKey",
+        "placementRetryKey",
         "reactionKey",
         "refreshKey",
         "replyKey",

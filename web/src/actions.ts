@@ -50,6 +50,7 @@ import {
   fileCommentKey,
   labelKey,
   openPrKey,
+  placementRetryKey,
   reactionKey,
   refreshKey,
   replyKey,
@@ -93,10 +94,12 @@ import {
   checksKey,
   fetchLineMap,
   fetchReview,
+  invalidatePlacementFetches,
   labelsKey,
   lineMapKey,
   mergeBoxKey,
   prPath,
+  retryFailedPlacementFetches,
   reviewKey,
   sessionKey,
   statusKey,
@@ -2282,13 +2285,12 @@ const refreshPr = async (pr: PrRefPayload): Promise<void> => {
   // leave excerpts slicing the old diff forever).
   await queryClient.invalidateQueries({ queryKey: ["diff"] });
   await queryClient.invalidateQueries({ queryKey: ["excerpt"] });
-  // The two placement lookups the panes cache forever (blobs are immutable,
-  // so `staleTime: Infinity`, `retry: false`): a FAILED one otherwise sticks
-  // for the life of the tab, which is exactly what the unplaced block's
-  // "refresh the PR" points at. Reset, not invalidate — an errored query has
-  // no data to keep, and reset clears the error before refetching.
-  await queryClient.resetQueries({ queryKey: ["linemap"] });
-  await queryClient.resetQueries({ queryKey: ["lines"] });
+  // THIS PR's two placement lookups, which the panes cache forever (blobs are
+  // immutable, so `staleTime: Infinity`, `retry: false`): a FAILED one
+  // otherwise sticks for the life of the tab, which is exactly what the
+  // unplaced block's "refresh the PR" points at. Invalidated, not reset, and
+  // never across other tabs — see `invalidatePlacementFetches`.
+  await invalidatePlacementFetches(pr);
   toast(commentsError ? `Refresh failed: ${commentsError.message}` : "Up to date");
   // An explicit Refresh is "I've seen it" — advance the tab watermark too
   // (design §4.3). The server's own refresh route just reset the poller's
@@ -2324,6 +2326,20 @@ const refreshPr = async (pr: PrRefPayload): Promise<void> => {
 export const refresh = (): Promise<void> => {
   const pr = activePr();
   return runExclusive(refreshKey(pr), () => refreshPr(pr));
+};
+
+/**
+ * Fetches this PR's FAILED thread-placement lookups again — the unplaced
+ * block's "Retry", for the line map or context rows a blip (or a restarted
+ * server) lost. Single-flighted per PR like every other gesture here: the
+ * button lives in a live region that re-renders as results land, so a
+ * double-click would otherwise fire a second round of requests. Successful
+ * ranges are left alone (`retryFailedPlacementFetches`), so nothing already
+ * on a row leaves it.
+ */
+export const retryThreadPlacement = (): Promise<void> => {
+  const pr = activePr();
+  return runExclusive(placementRetryKey(pr), () => retryFailedPlacementFetches(pr));
 };
 
 /**

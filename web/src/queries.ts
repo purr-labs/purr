@@ -1,4 +1,10 @@
-import { useQueries, useQuery, keepPreviousData, type UseQueryResult } from "@tanstack/react-query";
+import {
+  useQueries,
+  useQuery,
+  keepPreviousData,
+  type Query,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import type {
   BlamePayload,
   BlobLinesPayload,
@@ -555,17 +561,47 @@ export const useBlobLines = (
 };
 
 /**
- * Retries the two placement fetches a diff pane cannot recover from on its
- * own: line maps and context-row ranges are cached with `staleTime: Infinity`
- * and `retry: false` (blobs are immutable — one success is forever), so a
- * network blip or a restarted server otherwise strands every thread that
- * needed one until the whole PR is refreshed. `resetQueries` clears the error
- * state and refetches the active ones, which is what the unplaced block's
- * "Retry" offers.
+ * The key prefixes of ONE PR's two placement lookups — line maps and
+ * context-row ranges. Per-PR, deliberately: these are the caches a diff pane
+ * cannot recover from on its own (`staleTime: Infinity`, `retry: false`,
+ * because blobs are immutable and one success is forever), and a bare
+ * `["lines"]` prefix would reach across every open tab, file and pane.
  */
-export const retryThreadPlacementFetches = (): void => {
-  void queryClient.resetQueries({ queryKey: ["linemap"] });
-  void queryClient.resetQueries({ queryKey: ["lines"] });
+const placementPrefixes = (ref: PrRefPayload): (readonly unknown[])[] => [
+  ["linemap", prKey(ref)],
+  ["lines", prKey(ref)],
+];
+
+/** A query sitting on an error — the only kind a retry has anything to fix. */
+const isErrored = (query: Query): boolean => query.state.status === "error";
+
+/**
+ * Refetches ONLY the failed placement lookups of one PR — the unplaced
+ * block's "Retry". Scoped by the error predicate as well as by the PR,
+ * because every SUCCESSFUL range is a row already on screen: clearing those
+ * too would drop rows purr has (a placed thread would briefly un-place) and
+ * re-request immutable data that cannot have changed. `resetQueries` clears
+ * the error state, which is what lets an errored query fetch again at all.
+ */
+export const retryFailedPlacementFetches = async (ref: PrRefPayload): Promise<void> => {
+  await Promise.all(
+    placementPrefixes(ref).map((queryKey) =>
+      queryClient.resetQueries({ queryKey, predicate: isErrored }),
+    ),
+  );
+};
+
+/**
+ * Marks one PR's placement lookups stale so they fetch again — what an
+ * explicit PR refresh does. Invalidate, not reset: the rows on screen are
+ * still correct while the request is in flight, and resetting would blank
+ * them (every placed thread flickering back to "still locating…") for data
+ * that is about to come back identical.
+ */
+export const invalidatePlacementFetches = async (ref: PrRefPayload): Promise<void> => {
+  await Promise.all(
+    placementPrefixes(ref).map((queryKey) => queryClient.invalidateQueries({ queryKey })),
+  );
 };
 
 export const blameKey = (ref: PrRefPayload, path: string, rev: string, from: number, to: number) =>

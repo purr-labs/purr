@@ -932,22 +932,52 @@ const stringifyStderr = (value: unknown): string | undefined => {
 };
 
 /**
+ * Whether `hostname` is one of the addresses that actually mean "this
+ * machine, over loopback" — `localhost`, `127.0.0.0/8`, or `::1`.
+ */
+const isLoopbackHostname = (hostname: string): boolean => {
+  const lower = hostname.toLowerCase();
+  if (lower === "localhost" || lower === "::1" || lower === "[::1]") return true;
+  return /^127(?:\.\d{1,3}){3}$/.test(lower);
+};
+
+/** The bare hostname out of a `Host`-header-shaped `host[:port]` (or `[ipv6]:port`) string, or `null` if it doesn't parse. */
+const hostnameOf = (hostHeader: string): string | null => {
+  try {
+    return new URL(`http://${hostHeader}`).hostname;
+  } catch {
+    return null;
+  }
+};
+
+/**
  * The server binds loopback on a random port, but any web page can still fire
- * no-preflight requests at it. An `Origin` header whose host disagrees with the
- * request's own `Host` header didn't come from this app, so it's rejected.
- * Requests with no `Origin` (same-origin navigations, curl, the CLI) are allowed.
+ * no-preflight requests at it — including via DNS rebinding, where a page
+ * served from a hostname the ATTACKER controls gets that hostname resolved to
+ * 127.0.0.1, and the browser's own `Host`/`Origin` headers then legitimately
+ * agree with each other on that attacker hostname. Comparing `Origin` against
+ * `Host` alone (this guard's previous form) is blind to that exact attack: the
+ * two headers agree with each other, just not with anything actually local. So
+ * BOTH must independently resolve to a loopback address before the
+ * Origin-equals-Host check even runs — that second check is still needed too,
+ * since it's what stops one loopback app on a different port from posting to
+ * this one. Requests with no `Origin` (same-origin navigations, curl, the
+ * CLI) skip only that second check; `Host` itself is never exempt.
  */
 const isSameOrigin = (
   originHeader: string | undefined,
   hostHeader: string | undefined,
 ): boolean => {
+  const hostname = hostHeader ? hostnameOf(hostHeader) : null;
+  if (!hostname || !isLoopbackHostname(hostname)) return false;
   if (!originHeader) return true;
-  if (!hostHeader) return false;
+  let origin: URL;
   try {
-    return new URL(originHeader).host === hostHeader;
+    origin = new URL(originHeader);
   } catch {
     return false;
   }
+  return isLoopbackHostname(origin.hostname) && origin.host === hostHeader;
 };
 
 const serveStatic = async (res: ServerResponse, pathname: string): Promise<void> => {
@@ -1357,17 +1387,24 @@ const asStoragePolicyBody = (body: unknown): StoragePolicy => {
 };
 
 interface GcBody {
-  dryRun?: boolean;
+  dryRun: boolean;
   idleDays?: number;
   maxBytes?: number;
   all?: boolean;
+  repos?: string[];
 }
 
+/**
+ * `dryRun` is REQUIRED, not defaulted: a missing body (an empty POST) used
+ * to fall back to `dryRun ?? false` — a bare `POST /api/storage/gc` with no
+ * body silently ran a REAL apply. Forcing every caller to say which one
+ * they meant makes that impossible; `SettingsStorage.tsx` and `purr gc`'s
+ * HTTP-shaped calls (there are none today, but any future one) must send
+ * `{ dryRun: true }` or `{ dryRun: false }` explicitly.
+ */
 const asGcBody = (body: unknown): GcBody => {
-  if (body === null) return {};
   if (!isRecord(body)) throw new BadRequest("expected an object body");
-  const result: GcBody = {};
-  if (body.dryRun !== undefined) result.dryRun = requireBoolean(body.dryRun, "dryRun");
+  const result: GcBody = { dryRun: requireBoolean(body.dryRun, "dryRun") };
   if (body.idleDays !== undefined) {
     result.idleDays = requireNonNegativeInteger(body.idleDays, "idleDays");
   }
@@ -1375,6 +1412,7 @@ const asGcBody = (body: unknown): GcBody => {
     result.maxBytes = requireNonNegativeInteger(body.maxBytes, "maxBytes");
   }
   if (body.all !== undefined) result.all = requireBoolean(body.all, "all");
+  if (body.repos !== undefined) result.repos = requireStringArray(body.repos, "repos");
   return result;
 };
 

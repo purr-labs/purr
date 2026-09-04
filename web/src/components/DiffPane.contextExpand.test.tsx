@@ -8,7 +8,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import type { ReactElement, ReactNode } from "react";
 import type { BlobLinesPayload, LineMapPayload } from "@purr/api-types";
 
-import { labelsKey, reviewKey, sessionKey } from "../queries.ts";
+import { retryThreadPlacement } from "../actions.ts";
+import { isInflight, placementRetryKey } from "../lib/inflight.ts";
+import { blobLinesKey, labelsKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   emptyLabels,
@@ -134,11 +136,11 @@ const binarySession = {
 
 /**
  * Answers GET .../lines from a 40-line blob ("L<n>", or "c1:L<n>" for C1) and
- * GET .../linemap. `fail.lines` makes the lines route answer 400 the way the
- * real one does for a region wider than its cap (or a restarted server) —
- * flip it back to false to let a retry succeed.
+ * GET .../linemap. Any range named in `fail.ranges` ("17-23") answers 400 the
+ * way the real route does for a region wider than its cap (or a restarted
+ * server); empty the list to let a retry succeed.
  */
-const stubFetch = (requested: string[], fail: { lines: boolean } = { lines: false }): void => {
+const stubFetch = (requested: string[], fail: { ranges: string[] } = { ranges: [] }): void => {
   vi.stubGlobal(
     "fetch",
     vi.fn((url: string) => {
@@ -148,7 +150,7 @@ const stubFetch = (requested: string[], fail: { lines: boolean } = { lines: fals
         const to = Math.min(Number(params.get("to")), 40);
         const rev = params.get("rev") ?? "";
         requested.push(`lines ${rev} ${from}-${to}`);
-        if (fail.lines) {
+        if (fail.ranges.includes(`${from}-${to}`)) {
           return Promise.resolve({
             ok: false,
             status: 400,
@@ -280,7 +282,7 @@ describe("context expansion around a thread on an unchanged line", () => {
 
     it("a FAILED /lines request lists the thread with the failure said out loud, and the Retry actually retries", async () => {
       const requested: string[] = [];
-      const fail = { lines: true };
+      const fail = { ranges: ["17-23"] };
       stubFetch(requested, fail);
       renderScope("head", HEAD_DIFF, [makeThread({ id: "T", line: 20, side: "RIGHT" })]);
       // The region 400s (a restarted server, a blip, or a range wider than the
@@ -293,14 +295,102 @@ describe("context expansion around a thread on an unchanged line", () => {
       expect(document.querySelector(".unplaced-threads-pending")).toBeNull();
       expect(screen.queryByText(/still locating/)).toBeNull();
       // The sentence promises a retry; the button has to deliver one.
-      fail.lines = false;
+      fail.ranges = [];
       await act(async () => {
-        fireEvent.click(screen.getByRole("button", { name: /Retry the failed lookups/ }));
+        fireEvent.click(screen.getByRole("button", { name: "Retry" }));
       });
       await waitFor(() => expect(threadUnder("RIGHT:20")).toContain("a comment"));
       expect(rowText("RIGHT:20")).toContain("L20");
       expect(document.querySelector(".unplaced-threads")).toBeNull();
+      expect(document.querySelector(".unplaced-failed")).toBeNull();
       expect(requested).toEqual(["lines head-sha 17-23", "lines head-sha 17-23"]);
+    });
+
+    it("the failure and its Retry are ANNOUNCED and outside the collapsed block — not buried in it", async () => {
+      const requested: string[] = [];
+      stubFetch(requested, { ranges: ["17-23"] });
+      renderScope("head", HEAD_DIFF, [makeThread({ id: "T", line: 20, side: "RIGHT" })]);
+      const live = await waitFor(() => {
+        const node = document.querySelector(".unplaced-failed");
+        expect(node).not.toBeNull();
+        return node!;
+      });
+      // A screen reader hears the count and finds the way out without having
+      // to open a `<details>` whose summary never mentions a failure.
+      expect(live.getAttribute("role")).toBe("status");
+      expect(live.getAttribute("aria-live")).toBe("polite");
+      expect(live.textContent).toContain("1 comment thread couldn't be located");
+      expect(live.querySelector("button")?.textContent).toContain("Retry");
+      const details = document.querySelector("details.unplaced-threads")!;
+      expect(details.contains(live)).toBe(false);
+      expect(details.hasAttribute("open")).toBe(false);
+    });
+
+    it("Retry re-requests ONLY the failed region — a region that loaded keeps its rows and its thread", async () => {
+      const requested: string[] = [];
+      const fail = { ranges: ["27-33"] };
+      stubFetch(requested, fail);
+      renderScope("head", HEAD_DIFF, [
+        makeThread({ id: "OK", line: 20, side: "RIGHT" }),
+        makeThread({ id: "BAD", line: 30, side: "RIGHT" }),
+      ]);
+      await waitFor(() => expect(threadUnder("RIGHT:20")).toContain("a comment"));
+      await screen.findByText(/the request for the context rows around it failed/);
+      expect(requested).toEqual(["lines head-sha 17-23", "lines head-sha 27-33"]);
+      fail.ranges = [];
+      // Synchronously after the gesture: the loaded region's rows must still be
+      // in hand. Resetting every range (rather than only the errored ones)
+      // discards this one here, un-placing a thread that was already on its row.
+      const loaded = blobLinesKey(fixtureRef, "head-sha", PATH, 17, 23);
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      expect(queryClient.getQueryData(loaded)).toBeDefined();
+      expect(rowText("RIGHT:20")).toContain("L20");
+      expect(threadUnder("RIGHT:20")).toContain("a comment");
+      await waitFor(() => expect(threadUnder("RIGHT:30")).toContain("a comment"));
+      expect(requested).toEqual([
+        "lines head-sha 17-23",
+        "lines head-sha 27-33",
+        "lines head-sha 27-33",
+      ]);
+    });
+
+    it("two overlapping Retries are ONE gesture — the second joins the first, and the button says so", async () => {
+      const requested: string[] = [];
+      const fail = { ranges: ["17-23"] };
+      stubFetch(requested, fail);
+      renderScope("head", HEAD_DIFF, [makeThread({ id: "T", line: 20, side: "RIGHT" })]);
+      await screen.findByText(/the request for the context rows around it failed/);
+      fail.ranges = [];
+      const key = placementRetryKey(fixtureRef);
+      // Issued twice with nothing awaited in between — a double-click, or
+      // Enter-on-focus plus a click. The second must JOIN the first (the
+      // registry's guarantee), not start a second round of requests; disabling
+      // the button alone would not cover the keyboard path.
+      let first: Promise<void> | null = null;
+      await act(async () => {
+        first = retryThreadPlacement();
+        const second = retryThreadPlacement();
+        expect(second).toBe(first);
+        expect(isInflight(key)).toBe(true);
+        await first;
+      });
+      expect(first).not.toBeNull();
+      expect(isInflight(key)).toBe(false);
+      await waitFor(() => expect(threadUnder("RIGHT:20")).toContain("a comment"));
+      expect(requested).toEqual(["lines head-sha 17-23", "lines head-sha 17-23"]);
+    });
+
+    it("the Retry button is disabled while its own gesture runs (same key the action holds)", async () => {
+      const requested: string[] = [];
+      const fail = { ranges: ["17-23"] };
+      stubFetch(requested, fail);
+      renderScope("head", HEAD_DIFF, [makeThread({ id: "T", line: 20, side: "RIGHT" })]);
+      await screen.findByText(/the request for the context rows around it failed/);
+      fail.ranges = [];
+      const button = screen.getByRole("button", { name: "Retry" });
+      fireEvent.click(button);
+      expect(button.hasAttribute("disabled")).toBe(true);
+      await waitFor(() => expect(threadUnder("RIGHT:20")).toContain("a comment"));
     });
 
     it("a LINE thread on a BINARY file is listed as such — no rows are fetched for a blob of bytes", async () => {

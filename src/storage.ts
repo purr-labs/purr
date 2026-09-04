@@ -24,6 +24,7 @@ import { randomUUID } from "node:crypto";
 import { join, dirname, basename, relative, sep } from "node:path";
 
 import type {
+  GcFailure,
   GcPlanItem,
   GcResult,
   StorageLastRun,
@@ -64,6 +65,13 @@ interface StorageFile {
   version: 1;
   policy: StoragePolicy;
   lastRun: LastRun | null;
+  /**
+   * ISO timestamp of the most recent COMPLETED sweep attempt, evicted or
+   * not — distinct from `lastRun`, which only updates when something was
+   * actually freed (a no-op sweep must never overwrite a meaningful "freed
+   * 83 MB two days ago" with "freed nothing just now").
+   */
+  lastSweepAt: string | null;
 }
 
 const storageFilePath = (): string => join(stateDir(), "storage.json");
@@ -95,42 +103,55 @@ const asLastRun = (value: unknown): LastRun | null => {
   return { at, freedBytes, evicted: evicted.filter((e): e is string => typeof e === "string") };
 };
 
+const asLastSweepAt = (value: unknown): string | null => (typeof value === "string" ? value : null);
+
 const loadStorageFile = (): StorageFile => {
   try {
     const parsed: unknown = JSON.parse(readFileSync(storageFilePath(), "utf8"));
     if (isRecord(parsed)) {
-      return { version: 1, policy: asPolicy(parsed.policy), lastRun: asLastRun(parsed.lastRun) };
+      return {
+        version: 1,
+        policy: asPolicy(parsed.policy),
+        lastRun: asLastRun(parsed.lastRun),
+        lastSweepAt: asLastSweepAt(parsed.lastSweepAt),
+      };
     }
   } catch {
     // No file yet, or corrupt — defaults, same discipline as `state.ts#load`.
   }
-  return { version: 1, policy: { ...DEFAULT_POLICY }, lastRun: null };
+  return { version: 1, policy: { ...DEFAULT_POLICY }, lastRun: null, lastSweepAt: null };
+};
+
+const writeStorageFile = (file: StorageFile): void => {
+  mkdirSync(stateDir(), { recursive: true });
+  writeFileSync(storageFilePath(), JSON.stringify(file, null, 2));
 };
 
 /** The current policy, or the defaults when `storage.json` doesn't exist yet or is unreadable. */
 export const loadPolicy = (): StoragePolicy => loadStorageFile().policy;
 
-/** The outcome of the most recently applied plan, or `null` before the first one. */
+/** The outcome of the most recently applied plan that actually freed something, or `null` before the first one. */
 export const loadLastRun = (): LastRun | null => loadStorageFile().lastRun;
 
-/** Writes a new policy, preserving whatever `lastRun` is already recorded. */
+/** When the janitor most recently completed a (non-dry-run) sweep attempt, evicted or not — `null` before the first one. */
+export const loadLastSweepAt = (): string | null => loadStorageFile().lastSweepAt;
+
+/** Writes a new policy, preserving whatever `lastRun`/`lastSweepAt` is already recorded. */
 export const savePolicy = (policy: StoragePolicy): void => {
-  mkdirSync(stateDir(), { recursive: true });
   const current = loadStorageFile();
-  writeFileSync(
-    storageFilePath(),
-    JSON.stringify({ version: 1, policy, lastRun: current.lastRun }, null, 2),
-  );
+  writeStorageFile({ ...current, policy });
 };
 
-/** Writes a new `lastRun`, preserving whatever policy is already recorded. */
+/** Writes a new `lastRun` (something was actually freed), preserving policy/`lastSweepAt`. */
 export const saveLastRun = (lastRun: LastRun): void => {
-  mkdirSync(stateDir(), { recursive: true });
   const current = loadStorageFile();
-  writeFileSync(
-    storageFilePath(),
-    JSON.stringify({ version: 1, policy: current.policy, lastRun }, null, 2),
-  );
+  writeStorageFile({ ...current, lastRun });
+};
+
+/** Writes a new `lastSweepAt`, preserving policy/`lastRun`. Called after every completed sweep, evicted or not. */
+export const saveLastSweepAt = (lastSweepAt: string): void => {
+  const current = loadStorageFile();
+  writeStorageFile({ ...current, lastSweepAt });
 };
 
 /* ------------------------------------------------------------- inventory */
@@ -228,9 +249,10 @@ const lastInteractionByDir = (sessions: SessionSummary[]): Map<string, number> =
 /**
  * Walks `cacheDir()/repos/<owner>/<repo>`. Skips symlinked slots (owned by
  * the user's own clone, never purr's to reclaim) and `.evicting-*`
- * leftovers (mid-deletion or crash debris — never a candidate, never
- * counted). Every real directory two levels under `repos/` is a repo, by
- * construction: it is the exact shape `sessions.ts#cloneCachePath` writes.
+ * leftovers (mid-deletion or crash debris — never a candidate). A leftover's
+ * bytes ARE counted into `totalBytes`, though: until `reapEvicting` catches
+ * up with it, it's still real disk usage, and silently excluding it would
+ * under-report the cache's actual size to the user.
  */
 export const scanCache = (deps: ScanDeps = defaultScanDeps): Inventory => {
   const root = join(deps.cacheDir(), "repos");
@@ -242,7 +264,10 @@ export const scanCache = (deps: ScanDeps = defaultScanDeps): Inventory => {
     const ownerDir = join(root, ownerEntry.name);
     for (const repoEntry of deps.readdir(ownerDir)) {
       if (!repoEntry.isDirectory() || repoEntry.isSymbolicLink()) continue;
-      if (repoEntry.name.startsWith(EVICTING_PREFIX)) continue;
+      if (repoEntry.name.startsWith(EVICTING_PREFIX)) {
+        totalBytes += deps.sizeOfDir(join(ownerDir, repoEntry.name));
+        continue;
+      }
       const dir = join(ownerDir, repoEntry.name);
       const bytes = deps.sizeOfDir(dir);
       const fetchHeadAt = deps.statMtimeMs(join(dir, "FETCH_HEAD"));
@@ -259,8 +284,27 @@ export const scanCache = (deps: ScanDeps = defaultScanDeps): Inventory => {
 
 /* ------------------------------------------------------------------ plan */
 
-export type EvictReason = "idle" | "over-cap";
+export type EvictReason = "idle" | "over-cap" | "all";
 export type KeepReason = "protected" | "grace" | "under-cap";
+
+/**
+ * Membership check with a case-insensitive fallback: on a case-preserving-
+ * but-insensitive filesystem (macOS's default APFS, Windows), two
+ * differently-cased spellings of the same on-disk path are the SAME
+ * directory, but a plain `Set.has` treats them as different strings. Exact
+ * match is tried first (fast, and correct everywhere); the fallback can
+ * only make a candidate MORE protected than a naive check would, never
+ * less — the safe direction for anything upstream of a deletion.
+ */
+const isProtected = (protectedDirs: ReadonlySet<string>, path: string): boolean => {
+  if (protectedDirs.has(path)) return true;
+  if (protectedDirs.size === 0) return false;
+  const lower = path.toLowerCase();
+  for (const dir of protectedDirs) {
+    if (dir.toLowerCase() === lower) return true;
+  }
+  return false;
+};
 
 export interface EvictionItem {
   dir: string;
@@ -304,7 +348,7 @@ export const planEviction = (
   const eligible: RepoEntry[] = [];
 
   for (const entry of inventory.repos) {
-    if (protectedDirs.has(entry.dir)) {
+    if (isProtected(protectedDirs, entry.dir)) {
       decided.set(entry.dir, "protected");
     } else if (now - entry.lastUsedAt < graceFloorMs) {
       decided.set(entry.dir, "grace");
@@ -356,17 +400,19 @@ export const planEviction = (
  * `purr gc --all`: every non-protected clone, regardless of idle time,
  * size cap, or the grace floor — the explicit escape hatch from the
  * recency-based cross-instance protection (§2.4/§3). A live/opening
- * session is still never a candidate.
+ * session is still never a candidate. Labelled `"all"`, not `"idle"`: an
+ * `--all` eviction isn't a verdict about idleness, and the report/UI must
+ * not claim it was.
  */
 export const planEvictionAll = (inventory: Inventory, protectedDirs: ReadonlySet<string>): Plan => {
   const evict: EvictionItem[] = [];
   const keep: KeepItem[] = [];
   for (const entry of inventory.repos) {
     const repo = repoNameOf(entry);
-    if (protectedDirs.has(entry.dir)) {
+    if (isProtected(protectedDirs, entry.dir)) {
       keep.push({ dir: entry.dir, repo, bytes: entry.bytes, reason: "protected" });
     } else {
-      evict.push({ dir: entry.dir, repo, bytes: entry.bytes, reason: "idle" });
+      evict.push({ dir: entry.dir, repo, bytes: entry.bytes, reason: "all" });
     }
   }
   return { evict, keep };
@@ -390,13 +436,51 @@ const defaultAssertDeps: AssertDeps = {
   lstat: lstatSync,
 };
 
+/** Everything `assertEvictable`'s state-dir containment check touches, injectable for tests. */
+export interface AssertStateDeps {
+  stateDir: () => string;
+}
+
+const defaultAssertStateDeps: AssertStateDeps = { stateDir };
+
+/**
+ * Whether `real` (already resolved) equals, contains, or is contained by
+ * `stateDir()` — the extra guard C6 pins: the "direct grandchild of
+ * cacheDir()/repos" shape check below is blind to a pathological config
+ * where `PURR_STATE_DIR` is itself set to (or nested inside/around) a path
+ * that ALSO happens to be a valid `repos/<owner>/<repo>` shape, e.g.
+ * `PURR_STATE_DIR=$CACHE/repos/a/b`. That config is user error, but a path
+ * guard whose whole job is "never touch precious data" must not trust the
+ * cache-shape check alone to rule it out.
+ */
+const overlapsStateDir = (
+  real: string,
+  stateDeps: AssertStateDeps,
+  realpath: (path: string) => string,
+): boolean => {
+  let stateReal: string;
+  try {
+    stateReal = realpath(stateDeps.stateDir());
+  } catch {
+    return false; // the state dir doesn't exist yet — nothing to overlap
+  }
+  if (real === stateReal) return true;
+  const intoState = relative(stateReal, real);
+  const realIsInsideState = intoState !== "" && !intoState.startsWith("..");
+  const intoReal = relative(real, stateReal);
+  const stateIsInsideReal = intoReal !== "" && !intoReal.startsWith("..");
+  return realIsInsideState || stateIsInsideReal;
+};
+
 /**
  * The ONE gate every deletion in this module goes through (§2.5): `path`
  * must resolve to a real, non-symlink, direct grandchild of
- * `cacheDir()/repos` — i.e. exactly the shape `repos/<owner>/<repo>`, never
- * `repos/<owner>` itself, never `cacheDir()` itself, and never anything
- * under the state dir (which isn't even a descendant of the cache root) —
- * and must not be a member of `protectedDirs`. Throws otherwise, BEFORE any
+ * `cacheDir()/repos` — i.e. exactly the shape `repos/<owner>/<repo>`
+ * (`parts.length === 2`, never 1 — `repos/<owner>` — and never 3+ — a
+ * subdirectory of a real clone), never `cacheDir()` itself, and never
+ * anything that equals, contains, or sits inside the state dir (checked
+ * independently of the shape test above — see `overlapsStateDir`) — and
+ * must not be a member of `protectedDirs`. Throws otherwise, BEFORE any
  * rename: this is the invariant the "never touches a precious file" test
  * (test/storage.test.ts) pins.
  */
@@ -404,8 +488,9 @@ export const assertEvictable = (
   path: string,
   protectedDirs: ReadonlySet<string>,
   deps: AssertDeps = defaultAssertDeps,
+  stateDeps: AssertStateDeps = defaultAssertStateDeps,
 ): void => {
-  if (protectedDirs.has(path)) {
+  if (isProtected(protectedDirs, path)) {
     throw new NotEvictableError(`not evictable — a live or opening session holds it: ${path}`);
   }
   let isSymlink: boolean;
@@ -423,6 +508,9 @@ export const assertEvictable = (
     root = deps.realpath(join(deps.cacheDir(), "repos"));
   } catch {
     throw new NotEvictableError(`not evictable — does not exist: ${path}`);
+  }
+  if (overlapsStateDir(real, stateDeps, deps.realpath)) {
+    throw new NotEvictableError(`not evictable — overlaps the state dir: ${path}`);
   }
   const rel = relative(root, real);
   const parts = rel.split(sep);
@@ -450,6 +538,7 @@ export interface ApplyDeps {
   now: () => number;
   assertEvictable: (path: string, protectedDirs: ReadonlySet<string>) => void;
   saveLastRun: (run: LastRun) => void;
+  saveLastSweepAt: (at: string) => void;
 }
 
 const rmRecursive = (dir: string): void => {
@@ -462,24 +551,43 @@ const defaultApplyDeps: ApplyDeps = {
   now: Date.now,
   assertEvictable,
   saveLastRun,
+  saveLastSweepAt,
 };
 
 export interface ApplyResult {
   evicted: EvictionItem[];
+  /** Items `assertEvictable`, the rename, or something else refused — the eviction attempt as a whole failed for THIS one. */
+  failed: GcFailure[];
   freedBytes: number;
   dryRun: boolean;
 }
 
+const errorMessage = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
 /**
- * Applies `plan.evict`: for each item, `assertEvictable` first (so a
- * hand-built plan containing a state-dir or otherwise disallowed path
- * deletes NOTHING for that item — the throw happens before any rename),
- * then rename to `<owner>/.evicting-<repo>-<uuid>` and remove the renamed
- * copy (§2.4) — never `rm` the original name directly, so a racing
- * `resolveRepoDir` sees a missing directory (clone fresh) rather than a
- * half-deleted one. Records `lastRun` in `storage.json` on success.
- * `dryRun` returns the plan's own evict list untouched — no rename, no
- * `rm`, no write to `storage.json` — so the filesystem stays byte-identical.
+ * Applies `plan.evict`, one item at a time, each fully isolated from the
+ * others: a failing `assertEvictable` (a hand-built plan containing a
+ * state-dir path, or a protected/vanished dir — the throw happens BEFORE
+ * any rename) or a failing rename (permissions, a busy handle) lands that
+ * ONE item in `failed` and moves on — it does not abort the rest of the
+ * plan, strand `lastRun` unwritten, or propagate out of this function. A
+ * failing `rm` AFTER a successful rename is different: the item still
+ * counts as evicted (its bytes are freed from purr's own accounting and
+ * the directory is already gone from its old, live name — the `.evicting-*`
+ * leftover is exactly the crash-recovery case `reapEvicting` exists for, not
+ * a reportable failure).
+ *
+ * Renames to `<owner>/.evicting-<repo>-<uuid>` before removing (§2.4) —
+ * never `rm`s the original name directly, so a racing `resolveRepoDir` sees
+ * a missing directory (clone fresh) rather than a half-deleted one.
+ *
+ * `lastRun` in `storage.json` is written ONLY when something was actually
+ * freed (never for an all-failed or empty plan — see `loadLastRun`'s own
+ * doc for why); `lastSweepAt` is written on every completed (non-dry-run)
+ * call regardless. `dryRun` returns the plan's own evict list untouched —
+ * no rename, no `rm`, no write to `storage.json` at all — so the
+ * filesystem stays byte-identical.
  */
 export const applyPlan = (
   plan: Plan,
@@ -490,29 +598,44 @@ export const applyPlan = (
   if (options.dryRun) {
     return {
       evicted: plan.evict,
+      failed: [],
       freedBytes: plan.evict.reduce((sum, item) => sum + item.bytes, 0),
       dryRun: true,
     };
   }
   const evicted: EvictionItem[] = [];
+  const failed: GcFailure[] = [];
   let freedBytes = 0;
   for (const item of plan.evict) {
-    deps.assertEvictable(item.dir, protectedDirs);
-    const staging = join(
-      dirname(item.dir),
-      `${EVICTING_PREFIX}${basename(item.dir)}-${randomUUID()}`,
-    );
-    deps.rename(item.dir, staging);
-    deps.rm(staging);
-    evicted.push(item);
-    freedBytes += item.bytes;
+    try {
+      deps.assertEvictable(item.dir, protectedDirs);
+      const staging = join(
+        dirname(item.dir),
+        `${EVICTING_PREFIX}${basename(item.dir)}-${randomUUID()}`,
+      );
+      deps.rename(item.dir, staging);
+      // The rename committed: this item is evicted regardless of what
+      // happens to `rm` next (see the doc above).
+      evicted.push(item);
+      freedBytes += item.bytes;
+      try {
+        deps.rm(staging);
+      } catch {
+        // Left for `reapEvicting` — not a reportable failure.
+      }
+    } catch (error) {
+      failed.push({ repo: item.repo, error: errorMessage(error) });
+    }
   }
-  deps.saveLastRun({
-    at: new Date(deps.now()).toISOString(),
-    freedBytes,
-    evicted: evicted.map((item) => item.repo),
-  });
-  return { evicted, freedBytes, dryRun: false };
+  deps.saveLastSweepAt(new Date(deps.now()).toISOString());
+  if (evicted.length > 0) {
+    deps.saveLastRun({
+      at: new Date(deps.now()).toISOString(),
+      freedBytes,
+      evicted: evicted.map((item) => item.repo),
+    });
+  }
+  return { evicted, failed, freedBytes, dryRun: false };
 };
 
 /** Everything `reapEvicting` touches, injectable for tests. */
@@ -617,6 +740,18 @@ export interface GcOptions {
   maxBytes?: number;
   /** Bypasses idle/cap thresholds AND the grace floor entirely — `purr gc --all`. */
   all?: boolean;
+  /**
+   * The confirmed subset (`owner/repo` strings) from an earlier `dryRun`
+   * call — Settings' "Clean up now" flow passes back exactly what it
+   * showed the user. When present, ONLY these repos (intersected with
+   * whatever the FRESH plan computed just now actually contains — never a
+   * superset of it) are evicted; every other repo the fresh plan would
+   * have evicted is kept instead. This is what stops "confirmed plan ≠
+   * applied plan" drift between the dry-run round-trip and the real one:
+   * a repo that newly became evictable in the gap is never swept in just
+   * because the user confirmed a DIFFERENT list a moment earlier.
+   */
+  repos?: string[];
 }
 
 const toPlanItem = (item: { repo: string; bytes: number; reason: string }): GcPlanItem => ({
@@ -625,12 +760,40 @@ const toPlanItem = (item: { repo: string; bytes: number; reason: string }): GcPl
   reason: item.reason,
 });
 
-const toGcResult = (plan: Plan, freedBytes: number, dryRun: boolean): GcResult => ({
+const toGcResult = (
+  evicted: EvictionItem[],
+  kept: KeepItem[],
+  failed: GcFailure[],
+  freedBytes: number,
+  dryRun: boolean,
+): GcResult => ({
   dryRun,
-  evicted: plan.evict.map(toPlanItem),
-  kept: plan.keep.map(toPlanItem),
+  evicted: evicted.map(toPlanItem),
+  kept: kept.map(toPlanItem),
+  failed,
   freedBytes,
 });
+
+/**
+ * Narrows `plan.evict` to the confirmed subset (C7's "confirmed ∩ fresh
+ * plan"), moving every excluded-but-still-evictable item into `keep`
+ * instead of silently dropping it — Settings' "N repos, M kept" reporting
+ * (and a human re-reading the response) should be able to account for
+ * every repo the fresh plan itself found evictable, confirmed or not.
+ * `repos` is never used to ADD anything: an item the fresh plan does not
+ * list is never evicted no matter what's in the confirmed set.
+ */
+const restrictToConfirmed = (plan: Plan, repos: string[] | undefined): Plan => {
+  if (!repos) return plan;
+  const confirmed = new Set(repos);
+  const evict: EvictionItem[] = [];
+  const keep: KeepItem[] = [...plan.keep];
+  for (const item of plan.evict) {
+    if (confirmed.has(item.repo)) evict.push(item);
+    else keep.push({ dir: item.dir, repo: item.repo, bytes: item.bytes, reason: "under-cap" });
+  }
+  return { evict, keep };
+};
 
 /**
  * Composes `scanCache`/`planEviction`/`applyPlan` against a `SessionManager`'s
@@ -701,6 +864,7 @@ export const createStorageJanitor = (options: StorageJanitorOptions = {}): Stora
       state: scanState(),
       policy,
       lastRun: loadLastRun(),
+      lastSweepAt: loadLastSweepAt(),
     };
   };
 
@@ -716,28 +880,60 @@ export const createStorageJanitor = (options: StorageJanitorOptions = {}): Stora
     return entry.promise;
   };
 
+  /**
+   * Recomputes the protected set HERE, at apply time — never reuses the
+   * one `gc()`/`onCloneComplete` snapshotted while building the plan a
+   * moment earlier. A session can open (or close) in the gap between
+   * "plan" and "apply", however short; this is what makes THAT window
+   * safe, and it's also half of C7's "confirmed ∩ fresh plan, re-checking
+   * protection at apply time" contract.
+   */
   const runPlan = (plan: Plan, dryRun: boolean): GcResult => {
     const protectedDirs = getProtectedDirs();
     const result = applyPlan(plan, protectedDirs, { dryRun });
     if (!dryRun) invalidate();
-    return toGcResult(plan, result.freedBytes, dryRun);
+    return toGcResult(result.evicted, plan.keep, result.failed, result.freedBytes, dryRun);
   };
 
   const gc = async (gcOptions: GcOptions = {}): Promise<GcResult> => {
+    // Crash debris from a previous run, cleaned up before anything else so
+    // its bytes stop double-counting against the cap and a stray leftover
+    // never lingers just because nobody happened to call this directly.
+    reapEvicting();
     const inventory = scanCache();
     const protectedDirs = getProtectedDirs();
-    if (gcOptions.all) {
-      return runPlan(planEvictionAll(inventory, protectedDirs), gcOptions.dryRun ?? false);
+    const plan = gcOptions.all
+      ? planEvictionAll(inventory, protectedDirs)
+      : planEviction(
+          inventory,
+          {
+            idleDays: gcOptions.idleDays ?? loadPolicy().idleDays,
+            maxBytes: gcOptions.maxBytes ?? loadPolicy().maxBytes,
+          },
+          protectedDirs,
+          now(),
+        );
+    return runPlan(restrictToConfirmed(plan, gcOptions.repos), gcOptions.dryRun ?? false);
+  };
+
+  /**
+   * `sweep()` must never reject (it is invoked from an unref'd `setTimeout`
+   * with no `.catch` at the call site — `bin/purr.ts`'s deferred at-start
+   * sweep — and an unhandled rejection there takes the whole process down
+   * with it, tens of milliseconds after the timer fires, with no chance for
+   * the user to see why). Anything unexpected — a permissions error
+   * `applyPlan` itself didn't already isolate per-item, a corrupt
+   * `storage.json` write, `scanCache` hitting something `readdirSafe`
+   * didn't — is caught, logged once to stderr, and reported as a fully
+   * empty/failed sweep rather than propagating.
+   */
+  const sweep = async (): Promise<GcResult> => {
+    try {
+      return await gc();
+    } catch (error) {
+      console.error(`purr: storage sweep failed: ${errorMessage(error)}`);
+      return { dryRun: false, evicted: [], kept: [], failed: [], freedBytes: 0 };
     }
-    const base = loadPolicy();
-    const policy: StoragePolicy = {
-      idleDays: gcOptions.idleDays ?? base.idleDays,
-      maxBytes: gcOptions.maxBytes ?? base.maxBytes,
-    };
-    return runPlan(
-      planEviction(inventory, policy, protectedDirs, now()),
-      gcOptions.dryRun ?? false,
-    );
   };
 
   return {
@@ -766,7 +962,7 @@ export const createStorageJanitor = (options: StorageJanitorOptions = {}): Stora
       );
       runPlan(plan, false);
     },
-    sweep: () => gc(),
+    sweep,
   };
 };
 
@@ -824,12 +1020,18 @@ export const parseSize = (input: string): number | null => {
  */
 export const formatGcReport = (result: GcResult): string => {
   const verb = result.dryRun ? "would remove" : "removed";
-  if (result.evicted.length === 0) {
-    return result.dryRun ? "Nothing would be removed." : "Nothing removed.";
-  }
   const lines = result.evicted.map(
     (item) => `  ${verb} ${item.repo}  ${formatBytes(item.bytes)}  (${item.reason})`,
   );
+  for (const failure of result.failed) {
+    lines.push(`  failed to remove ${failure.repo}: ${failure.error}`);
+  }
+  if (lines.length === 0) {
+    return result.dryRun ? "Nothing would be removed." : "Nothing removed.";
+  }
+  if (!result.dryRun) {
+    lines.push(`${result.evicted.length} removed, ${result.failed.length} failed.`);
+  }
   lines.push(`${result.dryRun ? "Would free" : "Freed"} ${formatBytes(result.freedBytes)}.`);
   return lines.join("\n");
 };

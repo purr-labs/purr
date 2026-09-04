@@ -665,6 +665,14 @@ export const resyncViewportWidth = (state: ViewportSettle, stable: number): View
   // We just left this width during this same unresolved episode. Going back is
   // the first step of the loop this guard exists to prevent, so stay put — a
   // budget stale by a scrollbar's width beats a shaking one.
+  //
+  // This refusal has no expiry, deliberately: if the ONLY thing that ever fires
+  // again is the observer, and it keeps reporting the width we abandoned, the
+  // budget stays ~15px stale for good. Letting it expire is what would re-open
+  // the ping-pong, so it does not. Nothing else needs it to: any non-flip
+  // observation clears `abandoned` (see `settleViewportWidth`), a real `resize`
+  // resets the whole guard, and with the document unable to scroll at all there
+  // is no scrollbar-sized flip left to get into this state from.
   if (stable === state.abandoned) return state;
   return { committed: stable, lastDelta: state.lastDelta, held: null, abandoned: state.committed };
 };

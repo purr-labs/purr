@@ -385,6 +385,20 @@ describe("zero-length hunk sides (`-U0` diffs): rows stay in order on BOTH sides
     expect(second.hidden).toEqual([]);
   });
 
+  it("merging INTO a hunk from below gives its empty side a real start (the head stops reading one low)", () => {
+    // The deletion hunk is FIRST, so the spliced region joins it from below:
+    // `@@ -20,2 +19,0 @@` had no new-side rows, and git's `+19` names the line
+    // BEFORE it — once new 20 is spliced on, the hunk's new side starts at 20.
+    const thread = makeThread({ id: "T", line: 23, side: "RIGHT" });
+    const first = place([thread], "head", deletedPair, NONE);
+    const regions = contextRegions(deletedPair.hunks, first.hidden);
+    expect(regions).toEqual([{ from: 20, to: 26 }]);
+    const shown = spliceContext(deletedPair, fill(regions));
+    expect(shown.hunks).toHaveLength(1);
+    expect(shown.hunks[0]).toMatchObject({ oldStart: 20, newStart: 20, expanded: true });
+    expect(pairsOf(shown, 0).slice(0, 4)).toEqual(["20/-", "21/-", "22/20", "23/21"]);
+  });
+
   it("a `-U0` INSERTION hunk (no old-side rows) is ordered and merged by the line it follows", () => {
     // `@@ -19,0 +20,2 @@`: new 20-21 added after old 19. New 22 is old 20.
     const inserted = file([

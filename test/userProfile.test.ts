@@ -37,6 +37,26 @@ void test("isValidLogin rejects leading/trailing/consecutive hyphens, bad charac
   assert.ok(!isValidLogin("../../etc/passwd"));
 });
 
+// GitHub's own REST/GraphQL suffix for a GitHub App/bot actor's login. This
+// route (GET /api/user/:login) 400'd on `dependabot[bot]` etc. before this
+// allowance — the hovercard fetch never even reached `gh` for a real bot
+// author. Kept aligned with the web client's own copy, `web/src/lib/
+// author.ts`'s `isValidLogin` (same cases pinned in `author.test.ts`).
+void test("isValidLogin accepts a real bot login's trailing [bot] suffix", () => {
+  assert.ok(isValidLogin("dependabot[bot]"));
+  assert.ok(isValidLogin("github-actions[bot]"));
+  assert.ok(isValidLogin("copilot[bot]"));
+  assert.ok(isValidLogin("renovate[bot]"));
+});
+
+void test("isValidLogin still rejects a bracket anywhere other than a literal trailing [bot]", () => {
+  assert.ok(!isValidLogin("[bot]dependabot"));
+  assert.ok(!isValidLogin("depend[bot]abot"));
+  assert.ok(!isValidLogin("dependabot[bo]"));
+  assert.ok(!isValidLogin("dependabot[bot][bot]"));
+  assert.ok(!isValidLogin("dependabot[BOT]"));
+});
+
 /* ------------------------------------------------------ createUserProfileProvider */
 
 void test("createUserProfileProvider caches a resolved profile per login within the TTL", async () => {
