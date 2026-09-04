@@ -729,9 +729,16 @@ export interface SearchPrsPayload {
   remoteError?: string;
 }
 
-/** The GET /api/boot response: the PR the server pre-opened at launch, if any. */
+/**
+ * The GET /api/boot response: the PR the server pre-opened at launch, if
+ * any, plus gh's resolved base repo for the server's cwd (null outside a
+ * clone) — what a bare PR number scopes to, so the selector can render
+ * "Open owner/repo#N" for a typed `#42` (and render no such row when there
+ * is no repo to scope it to, matching the server's own `parsePrRef`).
+ */
 export interface BootPayload {
   initialPr: PrRefPayload | null;
+  currentRepo: string | null;
 }
 
 /**

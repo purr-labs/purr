@@ -26,7 +26,10 @@ const KEYS: Array<[string, string]> = [
   ["o / ↵", "in the inbox: open the thread's line in the diff (⌘ splits)"],
   ["e", "in the inbox: resolve / unresolve (resolving advances to the next)"],
   ["⌘↵ elsewhere", "open the review bar"],
-  ["⌘K", "open another pull request"],
+  [
+    "⌘K",
+    "open another pull request — repo/text scopes the search (purr/whitespace), or paste a PR URL, owner/repo#N, or a number",
+  ],
   ["?", "this help"],
 ];
 

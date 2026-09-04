@@ -12,6 +12,7 @@ import {
   createPrSearcher,
   createRecentsProvider,
   mergeSearchPrs,
+  remoteQueryPlans,
   searchedToResult,
 } from "../src/search.ts";
 
@@ -233,6 +234,39 @@ void test("a remote failure degrades to recents with remoteError, uncached", asy
   assert.equal(retried.prs.length, 2);
 });
 
+/* ------------------------------------------------------- remoteQueryPlans */
+
+void test("remoteQueryPlans translates the scoped slash grammar into gh terms", () => {
+  // A repo-fragment scope: the remainder is the honest search text (a
+  // fragment can't be qualifier-matched), and owner/name is ALSO tried as a
+  // speculative repo: qualifier — its 422 for a nonexistent repo is dropped.
+  assert.deepEqual(remoteQueryPlans("purr/whitespa tog"), [
+    { terms: ["whitespa", "tog"] },
+    { terms: ["repo:purr/whitespa", "tog"], speculative: true },
+  ]);
+  // A full owner/name scope: same two interpretations; the repo: qualifier
+  // is what actually lands the faux-org/demo results.
+  assert.deepEqual(remoteQueryPlans("faux-org/demo theme"), [
+    { terms: ["purr", "theme"] },
+    { terms: ["repo:faux-org/demo", "theme"], speculative: true },
+  ]);
+  // A lone owner/repo scopes to that repo's PRs.
+  assert.deepEqual(remoteQueryPlans("faux-org/demo"), [
+    { terms: ["purr"] },
+    { terms: ["repo:faux-org/demo"], speculative: true },
+  ]);
+  // A plain query passes through as AND tokens, exactly as before.
+  assert.deepEqual(remoteQueryPlans("  error   handling fix "), [
+    { terms: ["error", "handling", "fix"] },
+  ]);
+  // A slash in a LATER token is literal — plain on both sides of the boundary.
+  assert.deepEqual(remoteQueryPlans("fix feat/foo"), [{ terms: ["fix", "feat/foo"] }]);
+  // Not a two-segment repo (trailing slash / triple segment): content plan only.
+  assert.deepEqual(remoteQueryPlans("purr/"), []);
+  assert.deepEqual(remoteQueryPlans("a/b/c x"), [{ terms: ["b/c", "x"] }]);
+  assert.deepEqual(remoteQueryPlans("   "), []);
+});
+
 /* ------------------------------------------- searchPullRequests via gh fake */
 
 /** A fake `gh` first on PATH, same pattern as test/github.test.ts. */
@@ -275,6 +309,61 @@ void test("searchPullRequests passes the query as separate AND tokens after --",
   const dashDash = args.indexOf("--");
   assert.notEqual(dashDash, -1, "tokens sit behind a -- argv terminator");
   assert.deepEqual(args.slice(dashDash + 1), ["error", "handling", "fix"]);
+});
+
+void test("scoped queries reach gh as translated argv, composed exactly as the server does", async (t) => {
+  // `searchPullRequests(remoteQueryPlans(q))` is the server's own wiring
+  // (src/server.ts). Every non-involves call logs its argv line; a raw
+  // `purr/whitespa` argv here would be a literal term GitHub never matches.
+  const argsLog = join(mkdtempSync(join(tmpdir(), "purr-gh-args-")), "args.log");
+  installFakeGh(
+    t,
+    `case "$*" in *"--involves @me"*) ;; *) echo "$*" >> '${argsLog}';; esac\necho '[]'`,
+  );
+  const argvLines = async (query: string): Promise<string[]> => {
+    writeFileSync(argsLog, "");
+    await searchPullRequests(remoteQueryPlans(query));
+    return readFileSync(argsLog, "utf8").trimEnd().split("\n").toSorted();
+  };
+
+  const PREFIX = "search prs --state open --limit 20 --json";
+
+  const fragment = await argvLines("purr/whitespa tog");
+  assert.equal(fragment.length, 2);
+  assert.ok(
+    fragment.some((line) => line.endsWith("-- whitespa tog")),
+    fragment.join(" | "),
+  );
+  assert.ok(
+    fragment.some((line) => line.endsWith("-- repo:purr/whitespa tog")),
+    fragment.join(" | "),
+  );
+  assert.ok(fragment.every((line) => line.startsWith(PREFIX)));
+
+  const scoped = await argvLines("faux-org/demo theme");
+  assert.equal(scoped.length, 2);
+  assert.ok(scoped.some((line) => line.endsWith("-- repo:faux-org/demo theme")));
+  assert.ok(scoped.some((line) => line.endsWith("-- purr theme")));
+
+  const plain = await argvLines("error handling fix");
+  assert.equal(plain.length, 1);
+  assert.ok(plain[0]?.startsWith(PREFIX));
+  assert.ok(plain[0]?.endsWith("-- error handling fix"));
+});
+
+void test("a speculative repo-qualifier failure never surfaces as a search error", async (t) => {
+  // repo:nonexistent 422s server-side; that answer is "no such repo", not a
+  // broken search — the content interpretation's hits still come back clean.
+  installFakeGh(
+    t,
+    `case "$*" in *"--involves @me"*) echo '[]';; *"repo:"*) echo 'gh: repo not found' >&2; exit 1;; *) echo '${TEXT_HIT}';; esac`,
+  );
+  const { hits, error } = await searchPullRequests(remoteQueryPlans("purr/whitespa tog"));
+  assert.equal(error, undefined, "the speculative failure was swallowed");
+  assert.deepEqual(
+    hits.map((found) => found.number),
+    [2],
+  );
 });
 
 void test("searchPullRequests skips the free-text call for an empty query", async (t) => {

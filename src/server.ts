@@ -32,7 +32,12 @@ import {
   type PrRef,
   type SessionEntry,
 } from "./sessions.ts";
-import { createPrSearcher, createRecentsProvider, searchedToResult } from "./search.ts";
+import {
+  createPrSearcher,
+  createRecentsProvider,
+  remoteQueryPlans,
+  searchedToResult,
+} from "./search.ts";
 import * as diffSearch from "./diffSearch.ts";
 import { createPoller, type PrStatus } from "./poller.ts";
 import type {
@@ -1160,7 +1165,10 @@ export const startServer = async ({
     // Recents ride a 30s single-flight cache: typing must not re-run gh.
     recents: createRecentsProvider(recentPrs),
     remote: async (query) => {
-      const { hits, error } = await github.searchPullRequests(query);
+      // Scoped slash queries translate to real gh terms/qualifiers — see
+      // `remoteQueryPlans`; a raw `purr/whitespa` would be a literal term
+      // GitHub matches nothing with, silently emptying the remote tier.
+      const { hits, error } = await github.searchPullRequests(remoteQueryPlans(query));
       const prs = hits.flatMap((hit) => searchedToResult(hit) ?? []);
       return error === undefined ? { prs } : { prs, error };
     },
@@ -1676,7 +1684,10 @@ export const startServer = async ({
   };
 
   const routes: Record<string, RouteHandler> = {
-    "GET /api/boot": (): BootPayload => ({ initialPr: initial }),
+    "GET /api/boot": async (): Promise<BootPayload> => ({
+      initialPr: initial,
+      currentRepo: await github.currentRepoOrNullAsync(),
+    }),
 
     "GET /api/connectivity": (): ConnectivityPayload => ({
       ...connectivity.snapshot(),
@@ -1721,7 +1732,15 @@ export const startServer = async ({
       const { ref: text } = asOpenBody(body);
       // Bare numbers scope to gh's resolved base repo (upstream in a fork).
       const ref = parsePrRef(text, github.currentRepoOrNull());
-      if (!ref) throw new BadRequest(`cannot parse PR reference: ${text}`);
+      if (!ref) {
+        // A bare number parses fine — it just has nothing to scope to here.
+        // "cannot parse: 42" sent users chasing the wrong problem.
+        throw new BadRequest(
+          /^#?\d+$/.test(text.trim())
+            ? `a bare number needs a repo — run purr inside a clone of it, or paste owner/repo#${text.replace(/\D/g, "")} or the PR URL`
+            : `cannot parse PR reference: ${text}`,
+        );
+      }
       return { ref };
     },
   };

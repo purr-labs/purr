@@ -1,9 +1,9 @@
-// Client-side PR-reference parsing — the same forms `parsePrRef` in
-// src/sessions.ts accepts (`owner/repo#N`, a GitHub PR URL, a bare `#N`/`N`),
-// so the selector can render a pasted ref as an immediate "Open …" row with
-// no search round-trip. A bare number can't resolve its repo here (only the
-// server knows gh's resolved base repo), so it parses to a `bare` result the
-// caller routes through POST /api/pr/open instead.
+// Client-side PR-reference parsing — the same forms (and the same
+// bare-number scoping rule) as `parsePrRef` in src/sessions.ts, so the
+// selector can render a pasted ref as an immediate "Open owner/repo#N" row
+// with no search round-trip. `currentRepo` is gh's resolved base repo from
+// the boot payload: a bare `#N` scopes to it, and with none there is no row
+// to render — exactly when the server itself would refuse the open.
 
 import type { PrRefPayload } from "@purr/api-types";
 
@@ -16,28 +16,27 @@ const REF_PATTERNS: RegExp[] = [
   /^https?:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[/?#].*)?$/, // PR URL
 ];
 
-export type ParsedPrText = { kind: "ref"; ref: PrRefPayload } | { kind: "bare"; number: number };
+const makeRef = (owner: string, repo: string, number: number): PrRefPayload | null =>
+  isValidRepoSegment(owner) && isValidRepoSegment(repo)
+    ? { owner: owner.toLowerCase(), repo: repo.toLowerCase(), number }
+    : null;
 
 /**
- * Parses free text as a PR reference, or null when it isn't one. `ref` is
- * fully qualified and canonical (lowercased, like the server's `makePrRef`);
- * `bare` is a number-only form the server must scope to a repo.
+ * Parses free text as a fully-qualified PR ref, or null when it isn't one
+ * (including a bare number with no `currentRepo` to scope it to).
  */
-export const parsePrText = (input: string): ParsedPrText | null => {
+export const parsePrText = (input: string, currentRepo?: string | null): PrRefPayload | null => {
   const text = input.trim();
-  if (/^#?\d+$/.test(text)) return { kind: "bare", number: Number(text.replace("#", "")) };
+  if (/^#?\d+$/.test(text)) {
+    if (!currentRepo) return null;
+    const [owner, repo] = currentRepo.split("/");
+    if (!owner || !repo) return null;
+    return makeRef(owner, repo, Number(text.replace("#", "")));
+  }
   for (const pattern of REF_PATTERNS) {
     const match = pattern.exec(text);
     if (match?.[1] && match[2] && match[3]) {
-      if (!isValidRepoSegment(match[1]) || !isValidRepoSegment(match[2])) return null;
-      return {
-        kind: "ref",
-        ref: {
-          owner: match[1].toLowerCase(),
-          repo: match[2].toLowerCase(),
-          number: Number(match[3]),
-        },
-      };
+      return makeRef(match[1], match[2], Number(match[3]));
     }
   }
   return null;

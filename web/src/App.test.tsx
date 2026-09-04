@@ -24,11 +24,11 @@ const stubSidebarRect = (): void => {
 /** A second PR (with its own seeded session) for multi-tab scenarios. */
 const otherRef: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
 
-const renderApp = (boot: BootPayload): void => {
+const renderApp = (boot: Omit<BootPayload, "currentRepo"> & Partial<BootPayload>): void => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(["boot"], boot);
+  client.setQueryData(["boot"], { currentRepo: null, ...boot } satisfies BootPayload);
   client.setQueryData(["recent-prs"], { prs: [] });
   client.setQueryData(sessionKey(fixtureRef), makeSession());
   client.setQueryData(reviewKey(fixtureRef), emptyReview);

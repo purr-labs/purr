@@ -140,9 +140,10 @@ export const scorePrScoped = (query: string, pr: FuzzyPr): number => {
 /**
  * A slash query parses BOTH ways and the results merge: scoped (repo before
  * the slash, content after) and plain (the slash is literal text — a branch
- * like `feat/foo`). One score per PR, so the merge cannot duplicate a PR; a
- * scoped hit outranks every plain-only hit via a bonus larger than any
- * achievable plain score.
+ * like `feat/foo`). One score per PR, so the merge cannot duplicate a PR.
+ * The bonus outranks any achievable plain score, so WITHIN a tier a scoped
+ * hit beats every plain-only hit — the hard tiers in `rankPrs` still
+ * dominate: a plain-only open tab sits above a scoped remote hit.
  */
 const SCOPED_BONUS = 100000;
 

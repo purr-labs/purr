@@ -14,6 +14,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import type { SearchResultPr } from "@purr/api-types";
 
 import { openPr, openPrFromText } from "../actions.ts";
@@ -21,7 +22,7 @@ import { rankPrs } from "../lib/fuzzy.ts";
 import { parsePrText } from "../lib/prRef.ts";
 import { relativeTime } from "../lib/time.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
-import { usePrSearch, useRecentPrs } from "../queries.ts";
+import { useBoot, usePrSearch, useRecentPrs } from "../queries.ts";
 import { useUi } from "../store.ts";
 
 const MAX_RESULTS = 20;
@@ -103,6 +104,20 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   const tabs = useUi((state) => state.tabs);
   const debouncedQuery = useDebouncedValue(query.trim(), SEARCH_DEBOUNCE_MS);
   const search = usePrSearch(debouncedQuery);
+  // The boot payload carries gh's resolved base repo (staleTime Infinity —
+  // one cheap fetch, shared with the route's own boot query), which is what
+  // a typed bare `#42` scopes to.
+  const currentRepo = useBoot(true).data?.currentRepo ?? null;
+
+  // Recents are server-side MRU (state-file mtime), but this query would
+  // otherwise be fetched once per page load (staleTime Infinity): a PR
+  // opened and closed since would appear in NO tier until a full reload.
+  // Every (re)appearance of the selector — dialog mount, landing mount, and
+  // an inline ⌘K focus request — refetches the cheap local endpoint.
+  const client = useQueryClient();
+  useEffect(() => {
+    void client.invalidateQueries({ queryKey: ["recent-prs"] });
+  }, [client]);
 
   const openFreeText = (text: string): void => {
     setOpening(true);
@@ -114,29 +129,20 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
       .finally(() => setOpening(false));
   };
 
-  // A parseable PR ref (a pasted URL, owner/repo#N, a bare number) renders an
-  // immediate top row — no search round-trip; the same parse Enter has always
-  // used. A bare number still routes through the server (only it knows gh's
-  // resolved base repo); a qualified ref opens its tab directly.
-  const pasted = useMemo(() => parsePrText(query), [query]);
+  // A parseable PR ref (a pasted URL, owner/repo#N, a bare number scoped to
+  // the boot repo) renders an immediate top row — no search round-trip; the
+  // same parse the server's own Enter path uses. Opening is a plain tab
+  // open: the session builds in the background.
+  const pasted = useMemo(() => parsePrText(query, currentRepo), [query, currentRepo]);
   const pastedRow = useMemo((): OpenRefRow | null => {
     if (!pasted) return null;
-    if (pasted.kind === "ref") {
-      const { owner, repo, number } = pasted.ref;
-      return {
-        key: `open-ref:${owner}/${repo}#${number}`,
-        label: `Open ${owner}/${repo}#${number}`,
-        run: () => openPr(pasted.ref),
-      };
-    }
-    const text = query.trim();
+    const { owner, repo, number } = pasted;
     return {
-      key: `open-ref:#${pasted.number}`,
-      label: `Open #${pasted.number}`,
-      run: () => openFreeText(text),
+      key: `open-ref:${owner}/${repo}#${number}`,
+      label: `Open ${owner}/${repo}#${number}`,
+      run: () => openPr(pasted),
     };
-    // oxlint-disable-next-line exhaustive-deps -- openFreeText is stable per render and captures only setters
-  }, [pasted, query]);
+  }, [pasted]);
 
   // Remote results (and their errors) only exist while there is a live
   // query; a cleared input is recents-only even before the debounce settles.
@@ -151,7 +157,9 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
     );
     const tierOf = (pr: SearchResultPr): number =>
       tabKeys.has(keyOf(pr)) ? TIER_TAB : pr.source === "search" ? TIER_REMOTE : TIER_RECENT;
-    const pastedKey = pasted?.kind === "ref" ? keyOf({ ...pasted.ref, source: "open" }) : null;
+    // Always deduped against the pasted row — a bare `#42` resolves to a full
+    // ref now, so a recents row for the same PR can't render a second time.
+    const pastedKey = pasted ? keyOf({ ...pasted, source: "open" }) : null;
     return rankPrs(query, merged, tierOf)
       .filter((pr) => keyOf(pr) !== pastedKey)
       .slice(0, MAX_RESULTS);
@@ -176,8 +184,11 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
     if (variant === "inline" && selectorOpen) {
       inputRef.current?.focus();
       closeSelector();
+      // The inline selector doesn't remount on ⌘K, so this is its
+      // "reopened" moment — refresh the recents tier here too.
+      void client.invalidateQueries({ queryKey: ["recent-prs"] });
     }
-  }, [variant, selectorOpen]);
+  }, [variant, selectorOpen, client]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -249,7 +260,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
         aria-activedescendant={rowCount ? `${listId}-${activeIndex}` : undefined}
         aria-autocomplete="list"
         aria-label="Open a pull request"
-        placeholder="Search PRs — repo, #number, title, branch…"
+        placeholder="Search PRs — repo/title, #number, branch, URL…"
         value={query}
         onChange={(event) => {
           setQuery(event.target.value);

@@ -6,8 +6,56 @@
 
 import type { SearchPrsPayload, SearchResultPr } from "@purr/api-types";
 
-import type { SearchedPr } from "./github.ts";
+import type { RemoteSearchPlan, SearchedPr } from "./github.ts";
 import { isValidRepoSegment, refKey } from "./sessions.ts";
+
+/**
+ * Translates a selector query into the `gh search prs` term lists the remote
+ * half should run — the server-side boundary of the client's "try both,
+ * scoped wins" slash grammar. GitHub's text search treats `purr/whitespa` as
+ * one literal term, so a raw scoped query used to return nothing and the
+ * remote tier silently vanished for exactly the syntax the feature teaches.
+ *
+ * A query whose FIRST whitespace token contains a slash expands to:
+ *  - the CONTENT interpretation: everything after the first slash as the
+ *    search text (`purr/whitespa tog` → `whitespa tog`). A repo fragment
+ *    cannot be qualifier-matched server-side, so the honest behavior is to
+ *    search the remainder and let the client's scoped scoring do the repo
+ *    filtering — with the caveat that gh only returns what the remainder
+ *    matched.
+ *  - additionally, when that token splits into exactly two valid segments,
+ *    the REPO interpretation: a `repo:owner/name` qualifier plus the rest
+ *    (`faux-org/demo theme` → `repo:faux-org/demo theme`). It is marked
+ *    `speculative`: `owner/name` may just as well be a fragment pair naming
+ *    no real repo (`purr/whitespa`), and GitHub 422s an unknown-repo
+ *    qualifier — that failure means "no such repo", not "search is broken",
+ *    so it must not surface as a remoteError.
+ *
+ * Any other query is a single plain plan of its whitespace tokens (gh ANDs
+ * them). A slash in a LATER token stays literal — the client's scoped parse
+ * splits at the first slash of the first fragment too, so `fix feat/foo` is
+ * a plain query on both sides of the boundary.
+ */
+export const remoteQueryPlans = (query: string): RemoteSearchPlan[] => {
+  const trimmed = query.trim();
+  const tokens = trimmed.split(/\s+/).filter(Boolean);
+  const first = tokens[0];
+  if (!first || !first.includes("/")) return tokens.length ? [{ terms: tokens }] : [];
+  const plans: RemoteSearchPlan[] = [];
+  const contentTerms = trimmed
+    .slice(trimmed.indexOf("/") + 1)
+    .split(/\s+/)
+    .filter(Boolean);
+  if (contentTerms.length) plans.push({ terms: contentTerms });
+  const [owner, name, ...extra] = first.split("/");
+  if (owner && name && !extra.length && isValidRepoSegment(owner) && isValidRepoSegment(name)) {
+    plans.push({
+      terms: [`repo:${first.toLowerCase()}`, ...tokens.slice(1)],
+      speculative: true,
+    });
+  }
+  return plans;
+};
 
 /**
  * Maps a `gh search prs` hit to a selector candidate. Null when the repo name

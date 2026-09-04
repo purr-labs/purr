@@ -92,7 +92,15 @@ export const listSessions = (): SessionSummary[] => {
   if (!existsSync(stateDir())) return [];
   return readdirSync(stateDir())
     .filter((name) => name.endsWith(".json"))
-    .map((name) => ({ name, mtime: statSync(join(stateDir(), name)).mtimeMs }))
+    .flatMap((name) => {
+      // readdir→stat is a TOCTOU window: a state file deleted in between
+      // must drop out of the list, not 500 the recents endpoint.
+      try {
+        return [{ name, mtime: statSync(join(stateDir(), name)).mtimeMs }];
+      } catch {
+        return [];
+      }
+    })
     .toSorted((a, b) => b.mtime - a.mtime)
     .map(({ name }) => {
       const [owner, repo, pr] = name.replace(/\.json$/, "").split("__");

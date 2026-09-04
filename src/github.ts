@@ -334,27 +334,56 @@ const failureMessage = (reason: unknown): string => {
 };
 
 /**
+ * One free-text `gh search prs` call's terms. `speculative` marks a call
+ * whose failure is expected for some inputs (a `repo:` qualifier naming a
+ * repo that doesn't exist — GitHub 422s it) and therefore swallowed rather
+ * than surfaced as a search error. Plans come from `remoteQueryPlans` in
+ * src/search.ts (a value import HERE would cycle github → search → sessions
+ * → github, so the caller composes the two).
+ */
+export interface RemoteSearchPlan {
+  terms: string[];
+  speculative?: boolean;
+}
+
+/**
  * Open PRs matching `query` across every repo gh can see: the user's own PRs
  * (`--involves @me` — no text filter, so the client can fuzzy-match titles
- * and numbers gh's text search would miss) plus gh's free-text search for
- * the query. The query is split into whitespace tokens so gh ANDs the terms
- * (one argv element would be a quoted phrase). Either call may fail (offline,
- * rate limit, a query gh rejects) without sinking the other: whatever
- * succeeded is returned, and any failure is surfaced in `error`. Async so a
- * slow search API never blocks the server.
+ * and numbers gh's text search would miss) plus one free-text search per
+ * plan. A plain string query is a single plan of its whitespace tokens (gh
+ * ANDs separate terms; one argv element would be a quoted phrase) — the
+ * server passes `remoteQueryPlans(query)` instead, so scoped slash queries
+ * reach gh as real qualifiers/terms. Any non-speculative call may fail
+ * (offline, rate limit, a query gh rejects) without sinking the others:
+ * whatever succeeded is returned, and the failure is surfaced in `error`;
+ * a speculative plan's failure is its answer ("no such repo") and is
+ * dropped. Async so a slow search API never blocks the server.
  */
-export const searchPullRequests = async (query: string): Promise<PrSearchResponse> => {
-  const tokens = query.trim().split(/\s+/).filter(Boolean);
-  const calls = [searchPrsCall(["--involves", "@me"])];
-  // `--` stops flag parsing, so no token can become a gh flag.
-  if (tokens.length) calls.push(searchPrsCall(["--", ...tokens]));
-  const settled = await Promise.allSettled(calls);
+export const searchPullRequests = async (
+  query: string | RemoteSearchPlan[],
+): Promise<PrSearchResponse> => {
+  const plans: RemoteSearchPlan[] =
+    typeof query === "string"
+      ? [{ terms: query.trim().split(/\s+/).filter(Boolean) }].filter((plan) => plan.terms.length)
+      : query;
+  const calls = [
+    { speculative: false, promise: searchPrsCall(["--involves", "@me"]) },
+    // `--` stops flag parsing, so no term can become a gh flag.
+    ...plans.map((plan) => ({
+      speculative: plan.speculative === true,
+      promise: searchPrsCall(["--", ...plan.terms]),
+    })),
+  ];
+  const settled = await Promise.allSettled(calls.map((call) => call.promise));
   const hits = settled
     .filter((result) => result.status === "fulfilled")
     .flatMap((result) => result.value);
-  const errors = settled
-    .filter((result) => result.status === "rejected")
-    .map((result) => failureMessage(result.reason));
+  const errors: string[] = [];
+  settled.forEach((result, index) => {
+    if (result.status === "rejected" && calls[index]?.speculative === false) {
+      errors.push(failureMessage(result.reason));
+    }
+  });
   return errors.length ? { hits, error: errors.join("; ") } : { hits };
 };
 

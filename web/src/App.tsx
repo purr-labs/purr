@@ -239,7 +239,14 @@ const useHashSync = (settled: boolean): void => {
   }, [settled, pr, booted, path, dir, scope, view]);
 };
 
-const useKeyboard = (): void => {
+/**
+ * `ready` gates every binding that acts on PR content: on the landing and on
+ * a still-loading tab those surfaces aren't mounted, so a keypress would
+ * silently flip hidden state (`?` opening Help that pops up only once the
+ * session lands, `s` queueing a search panel). ⌘K and Escape stay live —
+ * the selector and dismissal work everywhere.
+ */
+const useKeyboard = (ready: boolean): void => {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       const target = event.target instanceof HTMLElement ? event.target : null;
@@ -271,6 +278,7 @@ const useKeyboard = (): void => {
         if (typing) target?.blur();
         return;
       }
+      if (!ready) return;
       if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
         useUi.setState({ drawerOpen: true });
         return;
@@ -334,7 +342,7 @@ const useKeyboard = (): void => {
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [ready]);
 };
 
 const SIDEBAR_WIDTH_DEFAULT = 320;
@@ -405,7 +413,7 @@ export const App = (): ReactNode => {
   useRangeScope();
   useFileBoot();
   useHashSync(settled);
-  useKeyboard();
+  useKeyboard(pr !== null && session.data !== undefined);
   if (pr === null) {
     // The landing embeds the selector inline, so no dialog stacks on top.
     return settled ? (
