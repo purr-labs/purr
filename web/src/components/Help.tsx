@@ -9,9 +9,10 @@ const KEYS: Array<[string, string]> = [
   ["a", "mark every file in this commit reviewed"],
   ["v", "unified / split"],
   ["w", "hide / show whitespace-only changes"],
+  ["x", "cycle diff context (3 / 12 / all lines)"],
   ["/", "filter files"],
-  ["c", "comment on the focused line"],
-  ["⌘↵", "open submit drawer"],
+  ["c", "comment on the focused line or selected range"],
+  ["⌘↵", "open the review bar"],
   ["⌘K", "open another pull request"],
   ["?", "this help"],
 ];

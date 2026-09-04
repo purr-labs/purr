@@ -1,5 +1,15 @@
+/**
+ * Escapes markup-significant characters. Quotes are included because escaped
+ * text ends up inside generated attribute values (link hrefs): a raw `"` in
+ * `[x](https://a"onclick=…)` would otherwise close the href attribute and
+ * turn the rest into live attributes.
+ */
 export const escapeHtml = (text: string): string =>
-  text.replace(/[&<>]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[char] ?? char);
+  text.replace(
+    /[&<>"']/g,
+    (char) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char] ?? char,
+  );
 
 /**
  * Just enough markdown for PR bodies and comments. Input is escaped first, so

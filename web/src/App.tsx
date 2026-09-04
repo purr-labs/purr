@@ -13,8 +13,9 @@ import {
 } from "./actions.ts";
 import { CommitRail } from "./components/CommitRail.tsx";
 import { ContentHead } from "./components/ContentHead.tsx";
-import { Drawer } from "./components/Drawer.tsx";
+import { openComposer } from "./components/DiffPane.tsx";
 import { FilePane } from "./components/FilePane.tsx";
+import { ReviewBar } from "./components/ReviewBar.tsx";
 import { Header } from "./components/Header.tsx";
 import { Help } from "./components/Help.tsx";
 import { Landing } from "./components/Landing.tsx";
@@ -24,7 +25,7 @@ import { PrTabs } from "./components/PrTabs.tsx";
 import { Toast } from "./components/Toast.tsx";
 import { buildHash, parseHash, samePrRef } from "./lib/hash.ts";
 import { filesInScope, visibleFiles } from "./lib/files.ts";
-import { useBoot as useBootQuery, useComments, useSession } from "./queries.ts";
+import { useBoot as useBootQuery, useReview, useSession } from "./queries.ts";
 import {
   closeTab,
   isSide,
@@ -118,10 +119,13 @@ const usePrRoute = (): boolean => {
  */
 const useFileBoot = (): void => {
   const session = useSession().data;
-  const comments = useComments().data;
+  const review = useReview();
+  // The review query settling (data OR error) is enough to boot — a GitHub
+  // failure must not leave the app stuck before its first file pick.
+  const reviewSettled = review.data !== undefined || review.isError;
   const booted = useUi((state) => state.booted);
   useEffect(() => {
-    if (booted || !session || !comments) return;
+    if (booted || !session || !reviewSettled) return;
     const { scope, filter, hideReviewed, path: restored } = useUi.getState();
     const requested = parseHash(location.hash).file;
     const files = visibleFiles(filesInScope(session, scope), filter, hideReviewed);
@@ -136,7 +140,7 @@ const useFileBoot = (): void => {
     setActivePanelPath(path);
     useUi.setState({ booted: true });
     if (path) expandAncestors(path);
-  }, [booted, session, comments]);
+  }, [booted, session, reviewSettled]);
 };
 
 /** Keeps the location hash in step, so a view can be bookmarked or shared. */
@@ -178,7 +182,12 @@ const useKeyboard = (): void => {
         return;
       }
       if (event.key === "Escape") {
-        useUi.setState({ helpOpen: false, drawerOpen: false, selectorOpen: false });
+        useUi.setState({
+          helpOpen: false,
+          drawerOpen: false,
+          selectorOpen: false,
+          lineSelection: null,
+        });
         if (typing) target?.blur();
         return;
       }
@@ -201,14 +210,19 @@ const useKeyboard = (): void => {
         "/": () => document.getElementById("file-filter")?.focus(),
         "?": () => useUi.setState((state) => ({ helpOpen: !state.helpOpen })),
         c: () => {
-          const { focusLine } = useUi.getState();
+          const { focusLine, lineSelection } = useUi.getState();
+          // An active gutter range selection wins: comment on the range.
+          if (lineSelection) {
+            openComposer(lineSelection.side, lineSelection.head);
+            return;
+          }
           if (!focusLine) {
             toast("Click a line first");
             return;
           }
           const [side, line] = focusLine.split(":");
           if (!side || !isSide(side) || !line) return;
-          useUi.setState({ composer: { side, line: Number(line) } });
+          openComposer(side, Number(line));
         },
       };
       const action = actions[event.key];
@@ -256,7 +270,7 @@ export const App = (): ReactNode => {
           <PrDock key={prTabKey(pr)} prKey={prTabKey(pr)} />
         </section>
       </main>
-      <Drawer />
+      <ReviewBar />
       <Toast />
       <Help />
       {selectorOpen && <PrSelector variant="dialog" />}

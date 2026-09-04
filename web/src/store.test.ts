@@ -3,8 +3,10 @@ import type { PrRefPayload } from "@purr/api-types";
 
 import { resetUi } from "./test/fixtures.tsx";
 import {
+  beginLineSelection,
   closePanelById,
   closeTab,
+  dragLineSelection,
   openSplitPanel,
   openTab,
   prTabKey,
@@ -160,5 +162,51 @@ describe("split panels", () => {
     setActivePanel(first);
     expect(useUi.getState().focusLine).toBeNull();
     expect(second).not.toBe(first);
+  });
+});
+
+describe("gutter line selection scoping", () => {
+  beforeEach(() => resetUi({ path: "a.ts" }));
+
+  it("carries the file it was started in", () => {
+    beginLineSelection("a.ts", "RIGHT", 3, false);
+    dragLineSelection("a.ts", "RIGHT", 6);
+    expect(useUi.getState().lineSelection).toEqual({
+      path: "a.ts",
+      side: "RIGHT",
+      anchor: 3,
+      head: 6,
+    });
+  });
+
+  it("is cleared when the panel selection moves to another file", () => {
+    // A range selected in file A must not overlay (or shape comments in)
+    // file B after j/k or a file-pane click.
+    beginLineSelection("a.ts", "RIGHT", 3, false);
+    setActivePanelPath("b.ts");
+    expect(useUi.getState().lineSelection).toBeNull();
+  });
+
+  it("is cleared when a split opens or the active panel changes", () => {
+    const first = useUi.getState().panels.active;
+    beginLineSelection("a.ts", "RIGHT", 3, false);
+    const second = openSplitPanel("b.ts");
+    expect(useUi.getState().lineSelection).toBeNull();
+
+    beginLineSelection("b.ts", "RIGHT", 4, false);
+    setActivePanel(first);
+    expect(useUi.getState().lineSelection).toBeNull();
+    expect(second).not.toBe(first);
+  });
+
+  it("shift-extends from the focused line only within the same file", () => {
+    useUi.setState({ focusLine: "RIGHT:2" });
+    beginLineSelection("a.ts", "RIGHT", 5, true);
+    expect(useUi.getState().lineSelection).toEqual({
+      path: "a.ts",
+      side: "RIGHT",
+      anchor: 2,
+      head: 5,
+    });
   });
 });

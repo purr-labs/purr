@@ -8,21 +8,23 @@ export type Side = "LEFT" | "RIGHT";
 /** How a file changed relative to its previous revision. */
 export type FileStatus = "added" | "modified" | "removed" | "renamed" | "copied";
 
-/**
- * A pending review comment, not yet submitted to GitHub. `side` is only ever
- * written as a validated `Side` (see the server's request validation), so the
- * wire shape — and this type — treats it as one.
- */
-export interface Draft {
-  id: string;
-  path: string;
-  line: number;
-  side?: Side;
-  body: string;
-}
+/** The eight reaction emojis GitHub supports, by their GraphQL names. */
+export type ReactionContent =
+  | "THUMBS_UP"
+  | "THUMBS_DOWN"
+  | "LAUGH"
+  | "HOORAY"
+  | "CONFUSED"
+  | "HEART"
+  | "ROCKET"
+  | "EYES";
 
-/** Fields of a draft supplied by the caller; `id` is assigned server-side. */
-export type DraftInput = Omit<Draft, "id">;
+/** One reaction emoji's tally on a comment, with the viewer's own state. */
+export interface ReactionGroup {
+  content: ReactionContent;
+  count: number;
+  viewerHasReacted: boolean;
+}
 
 /** One file within a commit or the head diff, carrying its blob and review status. */
 export interface FileView {
@@ -117,35 +119,76 @@ export interface SessionPayload {
   commits: CommitView[];
   headFiles: FileView[];
   summary: ReviewSummary;
-  drafts: Draft[];
-  reviewBody: string;
 }
 
-/** An existing (already-submitted) review comment thread, as returned by GET /api/comments. */
-export interface ReviewComment {
-  id: number;
+/**
+ * One review comment as GitHub holds it — inside a thread, pending (part of
+ * the viewer's unsubmitted review) or published. Ids are GraphQL node ids;
+ * they are what every mutation (edit, delete, react) is keyed by.
+ */
+export interface ReviewCommentPayload {
+  id: string;
+  databaseId: number | null;
+  author?: string;
+  body: string;
+  createdAt: string;
+  /** True while the comment belongs to the viewer's pending review. */
+  pending: boolean;
+  viewerCanUpdate: boolean;
+  viewerCanDelete: boolean;
+  url: string | null;
+  reactions: ReactionGroup[];
+}
+
+/** One GitHub review thread: an anchored root comment plus its replies. */
+export interface ReviewThreadPayload {
+  id: string;
   path: string;
+  /** The anchor line (the END of a multi-line range); null when outdated. */
   line: number | null;
+  /**
+   * The start of a multi-line range. For single-line threads GitHub reports
+   * null or `line` itself (both observed live) — only `startLine !== null &&
+   * startLine !== line` means an actual range.
+   */
+  startLine: number | null;
+  /** The line the thread anchored to when written, for outdated threads. */
+  originalLine: number | null;
   side: Side;
-  body: string;
-  author?: string;
-  createdAt: string;
-  inReplyTo: number | null;
-  url: string;
+  startSide: Side | null;
+  isResolved: boolean;
+  isOutdated: boolean;
+  viewerCanResolve: boolean;
+  viewerCanUnresolve: boolean;
+  comments: ReviewCommentPayload[];
 }
 
-/** A top-level PR conversation comment, as returned by GET /api/comments. */
-export interface IssueComment {
-  id: number;
-  body: string;
+/** A top-level PR conversation (issue) comment. */
+export interface ConversationCommentPayload {
+  id: string;
+  databaseId: number | null;
   author?: string;
+  body: string;
   createdAt: string;
+  reactions: ReactionGroup[];
 }
 
-/** The GET /api/comments response. */
-export interface CommentsPayload {
-  review: ReviewComment[];
-  issue: IssueComment[];
+/** The viewer's unsubmitted (PENDING) review, if any. */
+export interface PendingReviewPayload {
+  id: string;
+  body: string;
+}
+
+/**
+ * The GET /api/pr/.../review response: everything comment-shaped on the PR —
+ * the viewer's pending review, all review threads (pending comments
+ * included), and the conversation. Mutation routes return this same payload,
+ * refetched, so the client cache is always whole-picture consistent.
+ */
+export interface ReviewPayload {
+  pending: PendingReviewPayload | null;
+  threads: ReviewThreadPayload[];
+  conversation: ConversationCommentPayload[];
 }
 
 /** The three review verdicts GitHub accepts for a submitted review. */
@@ -176,12 +219,6 @@ export interface ReviewedBulkResult {
   syncPaths: string[];
 }
 
-/** The POST /api/drafts and POST /api/drafts/delete response. */
-export interface DraftsResult {
-  id?: string;
-  drafts: Draft[];
-}
-
 /** The POST /api/sync response: how many files' Viewed state was pushed to GitHub. */
 export interface SyncViewedResult {
   pushed: number;
@@ -199,7 +236,7 @@ export interface SyncStatusPayload {
   failed: string[];
 }
 
-/** The POST /api/submit response. */
+/** The POST /api/pr/.../review/submit response. */
 export interface SubmitResult {
   url?: string;
   state?: string;

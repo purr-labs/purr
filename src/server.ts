@@ -21,16 +21,18 @@ import {
 import { createPrSearcher, createRecentsProvider, searchedToResult } from "./search.ts";
 import type {
   BootPayload,
-  DraftInput,
   OpenPrResult,
   PrInfo,
+  ReactionContent,
   RecentPr,
   RecentPrsPayload,
+  ReviewPayload,
   ReviewedBulkResult,
   ReviewedResult,
   SessionPayload,
   Side,
   SubmitEvent,
+  SubmitResult,
   SyncStatusPayload,
 } from "@purr/api-types";
 
@@ -111,13 +113,6 @@ const optionalSide = (value: unknown, field: string): Side | undefined => {
   return value;
 };
 
-const requireStringOrNumber = (value: unknown, field: string): string | number => {
-  if (typeof value !== "string" && typeof value !== "number") {
-    throw new BadRequest(`${field} must be a string or number`);
-  }
-  return value;
-};
-
 /** The `context` query param on GET /api/diff, defaulting when absent. */
 const requireContext = (raw: string | null): number => {
   if (raw === null) return 3;
@@ -161,48 +156,139 @@ const asReviewedBulkBody = (body: unknown): ReviewedBulkBody => {
   };
 };
 
-const asDraftInput = (body: unknown): DraftInput => {
+/* ------------------------------------------- native-review request bodies
+ * Exported for direct unit-testing of the route validation.
+ */
+
+/** POST review/comments — a new (possibly multi-line) pending thread. */
+export interface ReviewCommentBody {
+  path: string;
+  line: number;
+  side?: Side;
+  startLine?: number;
+  startSide?: Side;
+  body: string;
+}
+
+export const asReviewCommentBody = (body: unknown): ReviewCommentBody => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
-  return {
+  const parsed: ReviewCommentBody = {
     path: requireString(body.path, "path"),
     line: requirePositiveInteger(body.line, "line"),
     side: optionalSide(body.side, "side"),
+    startSide: optionalSide(body.startSide, "startSide"),
     body: requireString(body.body, "body"),
   };
+  if (body.startLine !== undefined) {
+    parsed.startLine = requirePositiveInteger(body.startLine, "startLine");
+    // GitHub requires a strictly increasing range; equal start/end is a
+    // single-line comment and must be sent without startLine at all.
+    if (parsed.startLine >= parsed.line) {
+      throw new BadRequest("startLine must be less than line");
+    }
+  }
+  return parsed;
 };
 
-interface DraftDeleteBody {
+/** PATCH review/comments — edit one pending (or own) comment by node id. */
+export interface CommentEditBody {
+  id: string;
+  body: string;
+}
+
+export const asCommentEditBody = (body: unknown): CommentEditBody => {
+  if (!isRecord(body)) throw new BadRequest("expected an object body");
+  return { id: requireString(body.id, "id"), body: requireString(body.body, "body") };
+};
+
+/** DELETE review/comments — delete one comment by node id. */
+export interface CommentDeleteBody {
   id: string;
 }
 
-const asDraftDeleteBody = (body: unknown): DraftDeleteBody => {
+export const asCommentDeleteBody = (body: unknown): CommentDeleteBody => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
   return { id: requireString(body.id, "id") };
 };
 
-interface ReviewBodyBody {
-  body?: string;
-}
-
-const asReviewBodyBody = (body: unknown): ReviewBodyBody => {
-  if (!isRecord(body)) throw new BadRequest("expected an object body");
-  return { body: optionalString(body.body, "body") };
-};
-
-interface ReplyBody {
-  commentId: string | number;
+/** POST review/replies — reply to a thread by node id. */
+export interface ThreadReplyBody {
+  threadId: string;
   body: string;
 }
 
-const asReplyBody = (body: unknown): ReplyBody => {
+export const asThreadReplyBody = (body: unknown): ThreadReplyBody => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
   return {
-    commentId: requireStringOrNumber(body.commentId, "commentId"),
+    threadId: requireString(body.threadId, "threadId"),
     body: requireString(body.body, "body"),
   };
 };
 
-interface SubmitBody {
+/** POST review/resolve and review/unresolve. */
+export interface ThreadBody {
+  threadId: string;
+}
+
+export const asThreadBody = (body: unknown): ThreadBody => {
+  if (!isRecord(body)) throw new BadRequest("expected an object body");
+  return { threadId: requireString(body.threadId, "threadId") };
+};
+
+const REACTION_CONTENTS: readonly ReactionContent[] = [
+  "THUMBS_UP",
+  "THUMBS_DOWN",
+  "LAUGH",
+  "HOORAY",
+  "CONFUSED",
+  "HEART",
+  "ROCKET",
+  "EYES",
+];
+
+const requireReaction = (value: unknown, field: string): ReactionContent => {
+  const found = REACTION_CONTENTS.find((content) => content === value);
+  if (found) return found;
+  throw new BadRequest(`${field} must be one of ${REACTION_CONTENTS.join(", ")}`);
+};
+
+/** POST review/reactions — toggle a reaction on any comment by node id. */
+export interface ReactionBody {
+  subjectId: string;
+  content: ReactionContent;
+  remove: boolean;
+}
+
+export const asReactionBody = (body: unknown): ReactionBody => {
+  if (!isRecord(body)) throw new BadRequest("expected an object body");
+  return {
+    subjectId: requireString(body.subjectId, "subjectId"),
+    content: requireReaction(body.content, "content"),
+    remove: body.remove === undefined ? false : requireBoolean(body.remove, "remove"),
+  };
+};
+
+/** POST review/body — the pending review's overall body. */
+export interface ReviewBodyBody {
+  body?: string;
+}
+
+export const asReviewBodyBody = (body: unknown): ReviewBodyBody => {
+  if (!isRecord(body)) throw new BadRequest("expected an object body");
+  return { body: optionalString(body.body, "body") };
+};
+
+/** POST review/conversation — a top-level PR conversation comment. */
+export interface ConversationBody {
+  body: string;
+}
+
+export const asConversationBody = (body: unknown): ConversationBody => {
+  if (!isRecord(body)) throw new BadRequest("expected an object body");
+  return { body: requireString(body.body, "body") };
+};
+
+export interface SubmitBody {
   event: SubmitEvent;
   body?: string;
 }
@@ -214,17 +300,13 @@ const requireSubmitEvent = (value: unknown, field: string): SubmitEvent => {
   return value;
 };
 
-const asSubmitBody = (body: unknown): SubmitBody => {
+export const asSubmitBody = (body: unknown): SubmitBody => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
   return {
     event: requireSubmitEvent(body.event, "event"),
     body: optionalString(body.body, "body"),
   };
 };
-
-/** Type guard for the shape of the review-submission response we rely on. */
-const isReviewResponse = (value: unknown): value is { html_url: string; state: string } =>
-  isRecord(value) && typeof value.html_url === "string" && typeof value.state === "string";
 
 /** `execFileSync` failures carry `stderr` as a string or Buffer; other shapes aren't stringified. */
 const stringifyStderr = (value: unknown): string | undefined => {
@@ -288,9 +370,58 @@ const sessionPayload = ({ session, commitViews }: SessionEntry): SessionPayload 
   commits: commitViews(),
   headFiles: review.headView(session),
   summary: review.summary(session),
-  drafts: session.state.drafts,
-  reviewBody: session.state.reviewBody,
 });
+
+/**
+ * Pending comments cannot exist without a pending review; when the payload
+ * has none, any comment still marked pending is GitHub read-after-write lag
+ * (observed live right after discarding a review). Dropping them keeps the
+ * payload self-consistent. Exported for tests.
+ */
+export const dropStalePendingComments = (payload: ReviewPayload): ReviewPayload => {
+  if (payload.pending) return payload;
+  const threads = payload.threads
+    .map((thread) => ({
+      ...thread,
+      comments: thread.comments.filter((comment) => !comment.pending),
+    }))
+    .filter((thread) => thread.comments.length > 0);
+  return { ...payload, threads };
+};
+
+/**
+ * The whole comment picture for a PR, fetched fresh from GitHub — pending
+ * review, threads, and conversation in parallel. Never cached server-side:
+ * other reviewers change this data at any time, and React Query already
+ * caches it client-side; every mutation route returns this refetched.
+ *
+ * `reconcile` applies `dropStalePendingComments` and is only set on plain
+ * reads and after an explicit discard. Mutation refetches must NOT drop:
+ * right after a comment posts, `reviews(states:[PENDING])` can lag behind
+ * `reviewThreads`, and dropping there would erase the just-created comment
+ * from the response.
+ */
+const reviewPayload = async (session: Session, reconcile = false): Promise<ReviewPayload> => {
+  const [pending, threads, conversation] = await Promise.all([
+    github.getPendingReview(session.repo, session.pr.number),
+    github.listReviewThreads(session.repo, session.pr.number),
+    github.listConversationComments(session.repo, session.pr.number),
+  ]);
+  const payload = { pending, threads, conversation };
+  return reconcile ? dropStalePendingComments(payload) : payload;
+};
+
+/**
+ * GitHub's "Could not edit a review with a missing body" quirk (verified
+ * live): reviews created without a body permanently reject body edits.
+ */
+const isMissingBodyQuirk = (error: unknown): boolean => {
+  const text = [
+    error instanceof Error ? error.message : "",
+    isRecord(error) && "stderr" in error ? (stringifyStderr(error.stderr) ?? "") : "",
+  ].join(" ");
+  return text.includes("missing body");
+};
 
 /**
  * Fires the implicit Viewed push for `changes` off the request path — never
@@ -383,6 +514,26 @@ export const startServer = async ({
   // the launch rather than a later request.
   const initialEntry = initial ? await sessions.open(initial) : null;
 
+  /**
+   * Single-flight per PR for get-or-create of the pending review: two
+   * concurrent comment posts must share one creation, not race get-then-
+   * create into a GitHub 'one pending review per user' failure. Entries
+   * clear on settle so later calls re-check freshly (e.g. after a discard).
+   */
+  const pendingEnsures = new Map<string, Promise<string>>();
+  const ensurePendingReview = (session: Session): Promise<string> => {
+    const key = `${session.repo}#${session.pr.number}`;
+    const inFlight = pendingEnsures.get(key);
+    if (inFlight) return inFlight;
+    const promise = (async () => {
+      const pending = await github.getPendingReview(session.repo, session.pr.number);
+      if (pending) return pending.id;
+      return (await github.createPendingReview(session.pr.id)).id;
+    })().finally(() => pendingEnsures.delete(key));
+    pendingEnsures.set(key, promise);
+    return promise;
+  };
+
   const prRoutes: Record<string, PrRouteHandler> = {
     "GET session": (entry) => sessionPayload(entry),
 
@@ -393,11 +544,6 @@ export const startServer = async ({
         context: requireContext(url.searchParams.get("context")),
         ignoreWhitespace: isWhitespaceHidden(url.searchParams.get("ws")),
       }),
-
-    "GET comments": ({ session }) => ({
-      review: github.reviewComments(session.repo, session.pr.number),
-      issue: github.issueComments(session.repo, session.pr.number),
-    }),
 
     "POST reviewed": (entry, ref, url, body): ReviewedResult => {
       const result = review.setFileReviewed(entry.session, asReviewedBody(body));
@@ -422,34 +568,106 @@ export const startServer = async ({
 
     "GET sync-status": (entry, ref): SyncStatusPayload => viewedSync.syncStatus(refKey(ref)),
 
-    "POST drafts": ({ session }, ref, url, body) => {
-      const id = store.addDraft(session.state, asDraftInput(body));
-      review.persist(session);
-      return { id, drafts: session.state.drafts };
+    "GET review": ({ session }) => reviewPayload(session, true),
+
+    "POST review/comments": async ({ session }, ref, url, body) => {
+      const comment = asReviewCommentBody(body);
+      const reviewId = await ensurePendingReview(session);
+      await github.addReviewThread(reviewId, {
+        path: comment.path,
+        line: comment.line,
+        side: comment.side ?? "RIGHT",
+        // A multi-line thread defaults its start side to the end side.
+        ...(comment.startLine === undefined
+          ? {}
+          : {
+              startLine: comment.startLine,
+              startSide: comment.startSide ?? comment.side ?? "RIGHT",
+            }),
+        body: comment.body,
+      });
+      return reviewPayload(session);
     },
 
-    "POST drafts/delete": ({ session }, ref, url, body) => {
-      store.removeDraft(session.state, asDraftDeleteBody(body).id);
-      review.persist(session);
-      return { drafts: session.state.drafts };
+    "PATCH review/comments": async ({ session }, ref, url, body) => {
+      const { id, body: text } = asCommentEditBody(body);
+      await github.updateReviewComment(id, text);
+      return reviewPayload(session);
     },
 
-    "POST review-body": ({ session }, ref, url, body) => {
-      session.state.reviewBody = asReviewBodyBody(body).body ?? "";
-      review.persist(session);
+    "DELETE review/comments": async ({ session }, ref, url, body) => {
+      await github.deleteReviewComment(asCommentDeleteBody(body).id);
+      return reviewPayload(session);
+    },
+
+    "POST review/replies": async ({ session }, ref, url, body) => {
+      const { threadId, body: text } = asThreadReplyBody(body);
+      // GitHub's semantics: joins the pending review when one exists,
+      // posts immediately otherwise.
+      await github.replyToThread(threadId, text);
+      return reviewPayload(session);
+    },
+
+    "POST review/resolve": async ({ session }, ref, url, body) => {
+      await github.resolveReviewThread(asThreadBody(body).threadId);
+      return reviewPayload(session);
+    },
+
+    "POST review/unresolve": async ({ session }, ref, url, body) => {
+      await github.unresolveReviewThread(asThreadBody(body).threadId);
+      return reviewPayload(session);
+    },
+
+    "POST review/reactions": async (entry, ref, url, body) => {
+      const { subjectId, content, remove } = asReactionBody(body);
+      // The client updates its cache optimistically; no payload refetch here.
+      await (remove
+        ? github.removeReaction(subjectId, content)
+        : github.addReaction(subjectId, content));
       return { ok: true };
     },
 
-    "POST reply": ({ session }, ref, url, body) => {
-      const { commentId, body: replyBody } = asReplyBody(body);
-      return github.replyToComment(session.repo, session.pr.number, commentId, replyBody);
+    "POST review/body": async ({ session }, ref, url, body) => {
+      const text = asReviewBodyBody(body).body ?? "";
+      const pending = await github.getPendingReview(session.repo, session.pr.number);
+      if (!pending) {
+        // Creating WITH the body is the only way it stays editable (GitHub
+        // refuses body edits on reviews created without one).
+        if (text) await github.createPendingReview(session.pr.id, text);
+      } else if (pending.body !== text) {
+        try {
+          await github.updatePendingReviewBody(pending.id, text);
+        } catch (error) {
+          // A pending review created bodyless (e.g. on github.com, or by a
+          // comment) can never take a body via the API. Persistence here is
+          // best-effort — the submit route passes the body along anyway,
+          // which GitHub accepts even on bodyless pending reviews.
+          if (!isMissingBodyQuirk(error)) throw error;
+        }
+      }
+      return reviewPayload(session);
     },
 
-    "POST submit": ({ session }, ref, url, body) => {
-      const response = review.submit(session, asSubmitBody(body));
-      return isReviewResponse(response)
-        ? { url: response.html_url, state: response.state }
-        : { ok: true };
+    "POST review/submit": async ({ session }, ref, url, body): Promise<SubmitResult> => {
+      const { event, body: text } = asSubmitBody(body);
+      // Submitting with no pending review (e.g. a plain Approve) still goes
+      // through a pending review — created and submitted in one request.
+      const reviewId = await ensurePendingReview(session);
+      const result = await github.submitPendingReview(reviewId, event, text);
+      return { state: result.state, url: result.url };
+    },
+
+    "DELETE review": async ({ session }) => {
+      const pending = await github.getPendingReview(session.repo, session.pr.number);
+      if (pending) await github.deletePendingReview(pending.id);
+      // Reconcile: the discarded review's comments can linger in
+      // reviewThreads for a beat (read-after-write lag, observed live).
+      return reviewPayload(session, true);
+    },
+
+    "POST review/conversation": async ({ session }, ref, url, body) => {
+      await github.addConversationComment(session.pr.id, asConversationBody(body).body);
+      return reviewPayload(session);
     },
 
     "POST refresh": async (entry, ref) => {
@@ -480,7 +698,8 @@ export const startServer = async ({
     }
     const url = new URL(req.url ?? "/", "http://localhost");
     try {
-      const body = req.method === "POST" ? await readBody(req) : null;
+      const hasBody = ["POST", "PATCH", "PUT", "DELETE"].includes(req.method ?? "");
+      const body = hasBody ? await readBody(req) : null;
       const route = routes[`${req.method} ${url.pathname}`];
       if (route) return sendJson(res, 200, (await route(url, body)) ?? { ok: true });
       const scoped = parsePrPath(url.pathname);

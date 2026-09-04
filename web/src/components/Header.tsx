@@ -1,15 +1,17 @@
 import type { ReactNode } from "react";
 
 import { refresh } from "../actions.ts";
-import { useSession } from "../queries.ts";
+import { pendingCommentCount } from "../lib/threads.ts";
+import { useReview, useSession } from "../queries.ts";
 import { useUi } from "../store.ts";
 import { ThemeToggle } from "./ThemeToggle.tsx";
 
 export const Header = (): ReactNode => {
   const session = useSession().data;
+  const review = useReview().data;
   const pr = session?.pr;
   const summary = session?.summary;
-  const draftCount = session?.drafts.length ?? 0;
+  const pendingCount = review ? pendingCommentCount(review.threads) : 0;
   const percent = summary?.total ? (summary.reviewed / summary.total) * 100 : 0;
   return (
     <header className="topbar">
@@ -63,8 +65,12 @@ export const Header = (): ReactNode => {
           title="Submit review (⌘↵)"
           onClick={() => useUi.setState({ drawerOpen: true })}
         >
-          Submit review
-          {draftCount > 0 && <span className="pill">{draftCount}</span>}
+          Review
+          {pendingCount > 0 && (
+            <span className="pill" title="Unsubmitted pending comments">
+              {pendingCount}
+            </span>
+          )}
         </button>
       </div>
     </header>

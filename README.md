@@ -82,15 +82,20 @@ and the diff on the right.
 - Unified or split diff, syntax highlighted, with expandable context (3 lines /
   12 lines / whole file).
 - Per-file reviewed checkboxes, a progress bar, and "hide reviewed".
-- Existing review threads render inline on their lines; long ones collapse. Reply
-  to a thread inline (replies post immediately — GitHub has no draft state for them).
-- Click any line to draft a comment. Drafts are stored locally and submitted as
-  one review: Comment, Approve, or Request changes.
+- Review threads render inline on their lines as real GitHub threads: nested
+  replies, resolve/unresolve, and emoji reactions. Resolved threads collapse to
+  a summary row.
+- Click any line (or drag / shift-click gutter line numbers for a range) to add
+  a comment. Comments go into a GitHub-native pending review — visible on
+  github.com too — and are submitted from the review bar: Approve, Comment, or
+  Request changes. Replies join the pending review when one is open; otherwise
+  they post immediately, exactly like on github.com.
 - Deep links: the URL hash carries the file, commit, and view, so a particular
   spot is bookmarkable.
 
 Keys: `j`/`k` files, `[`/`]` commits, `r` reviewed, `a` mark all in scope, `v`
-split/unified, `x` context, `c` comment, `/` filter, `s` sync, `⌘↵` submit, `?` help.
+split/unified, `w` whitespace, `x` context, `c` comment, `/` filter, `⌘↵` review
+bar, `?` help.
 
 ## Terminal UI
 
@@ -138,7 +143,5 @@ rule against a throwaway git repo.
 
 - Commits come from the GitHub API, so a force-push mid-review changes them under
   you; approved blobs still carry over correctly.
-- Comment drafts anchor to head line numbers, so submit before the author pushes
-  again, or re-place them.
-- Suggested changes, review threads on outdated diffs, and CI details are not
-  rendered — use the GitHub tab for those.
+- Suggested changes and CI details are not rendered — use the GitHub tab for
+  those.

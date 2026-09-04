@@ -1,10 +1,10 @@
 import { useQuery, keepPreviousData, type UseQueryResult } from "@tanstack/react-query";
 import type {
   BootPayload,
-  CommentsPayload,
   DiffResponse,
   PrRefPayload,
   RecentPrsPayload,
+  ReviewPayload,
   SearchPrsPayload,
   SessionPayload,
 } from "@purr/api-types";
@@ -19,10 +19,10 @@ export const prPath = ({ owner, repo, number }: PrRefPayload): string =>
 const prKey = ({ owner, repo, number }: PrRefPayload): string => `${owner}/${repo}#${number}`;
 
 export const sessionKey = (ref: PrRefPayload) => ["session", prKey(ref)] as const;
-export const commentsKey = (ref: PrRefPayload) => ["comments", prKey(ref)] as const;
+export const reviewKey = (ref: PrRefPayload) => ["review", prKey(ref)] as const;
 
-export const fetchComments = (ref: PrRefPayload): Promise<CommentsPayload> =>
-  api<CommentsPayload>(`${prPath(ref)}/comments`);
+export const fetchReview = (ref: PrRefPayload): Promise<ReviewPayload> =>
+  api<ReviewPayload>(`${prPath(ref)}/review`);
 
 export const useSession = (): UseQueryResult<SessionPayload> => {
   const pr = useUi((state) => state.pr);
@@ -33,12 +33,20 @@ export const useSession = (): UseQueryResult<SessionPayload> => {
   });
 };
 
-export const useComments = (): UseQueryResult<CommentsPayload> => {
+/**
+ * The PR's native review data: pending review, threads, conversation. A
+ * failure surfaces as the query's error state — components must show it
+ * rather than pretend the PR has no threads (an empty payload would hide a
+ * real pending review, and submitting against it could split the review).
+ * Big payloads stay in React Query's in-memory cache only; nothing here is
+ * persisted client-side.
+ */
+export const useReview = (): UseQueryResult<ReviewPayload> => {
   const pr = useUi((state) => state.pr);
   return useQuery({
-    queryKey: pr ? commentsKey(pr) : ["comments", "none"],
+    queryKey: pr ? reviewKey(pr) : ["review", "none"],
     enabled: pr !== null,
-    queryFn: () => fetchComments(pr!).catch((): CommentsPayload => ({ review: [], issue: [] })),
+    queryFn: () => fetchReview(pr!),
   });
 };
 

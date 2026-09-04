@@ -1,7 +1,16 @@
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 
-import type { IssueComment, ReviewComment, Side } from "@purr/api-types";
+import type {
+  ConversationCommentPayload,
+  PendingReviewPayload,
+  ReactionContent,
+  ReactionGroup,
+  ReviewCommentPayload,
+  ReviewThreadPayload,
+  Side,
+  SubmitEvent,
+} from "@purr/api-types";
 
 const MAX_BUFFER = 64 * 1024 * 1024;
 
@@ -73,41 +82,6 @@ export interface PullRequestListItem {
 }
 
 export type ViewedStatesMap = Record<string, string>;
-
-export interface ReviewDraftComment {
-  path: string;
-  body: string;
-  line: number;
-  side?: string;
-  startLine?: number;
-}
-
-export interface SubmitReviewInput {
-  event: string;
-  body?: string;
-  comments: ReviewDraftComment[];
-  commitId: string;
-}
-
-interface RestComment {
-  id: number;
-  path: string;
-  line?: number;
-  original_line?: number;
-  side?: Side;
-  body: string;
-  user?: { login?: string };
-  created_at: string;
-  in_reply_to_id?: number;
-  html_url: string;
-}
-
-interface RestIssueComment {
-  id: number;
-  body: string;
-  user?: { login?: string };
-  created_at: string;
-}
 
 interface ViewedStatesPage {
   data: {
@@ -371,93 +345,471 @@ export const viewedStates = (repo: string, number: number): ViewedStatesMap => {
   );
 };
 
-/** Existing review threads, so the UI can show conversation alongside drafts. */
-export const reviewComments = (repo: string, number: number): ReviewComment[] =>
-  ghJson<RestComment[][]>(
-    "api",
-    `repos/${repo}/pulls/${number}/comments?per_page=100`,
-    "--paginate",
-    "--slurp",
-  )
-    .flat()
-    .map((comment) => ({
-      id: comment.id,
-      path: comment.path,
-      line: comment.line ?? comment.original_line ?? null,
-      side: comment.side ?? "RIGHT",
-      body: comment.body,
-      author: comment.user?.login,
-      createdAt: comment.created_at,
-      inReplyTo: comment.in_reply_to_id ?? null,
-      url: comment.html_url,
-    }));
+/* --------------------------------------------------- native review support
+ *
+ * Everything below speaks GitHub's own review model over GraphQL: the
+ * viewer's PENDING review, review threads (multi-line capable), replies,
+ * resolve state, reactions, and conversation comments. purr keeps no comment
+ * state of its own — these calls ARE the model.
+ */
 
-export const issueComments = (repo: string, number: number): IssueComment[] =>
-  ghJson<RestIssueComment[][]>(
-    "api",
-    `repos/${repo}/issues/${number}/comments?per_page=100`,
-    "--paginate",
-    "--slurp",
-  )
-    .flat()
-    .map((comment) => ({
-      id: comment.id,
-      body: comment.body,
-      author: comment.user?.login,
-      createdAt: comment.created_at,
-    }));
-
-export const replyToComment = (
-  repo: string,
-  number: number,
-  commentId: number | string,
-  body: string,
-): unknown =>
-  JSON.parse(
-    execFileSync(
-      "gh",
-      [
-        "api",
-        "--method",
-        "POST",
-        `repos/${repo}/pulls/${number}/comments/${commentId}/replies`,
-        "-f",
-        `body=${body}`,
-      ],
-      { encoding: "utf8", maxBuffer: MAX_BUFFER },
-    ),
-  );
+type GraphQLVariable = string | number | boolean;
 
 /**
- * Submits drafts as one GitHub review. `event` is COMMENT, APPROVE, or
- * REQUEST_CHANGES; comments anchor to the head commit's line numbers.
+ * Runs a GraphQL query/mutation through `gh api graphql`, async. Variables
+ * ride gh's typed `-F` flag (numbers and booleans) or raw `-f` (strings);
+ * `undefined` variables are omitted, which GraphQL treats as "not provided" —
+ * how optional input fields like `startLine` stay off single-line threads.
  */
-export const submitReview = (
+const ghGraphqlAsync = async <T>(
+  query: string,
+  variables: Record<string, GraphQLVariable | undefined>,
+  extraArgs: string[] = [],
+): Promise<T> => {
+  const args = ["api", "graphql", ...extraArgs, "-f", `query=${query}`];
+  for (const [key, value] of Object.entries(variables)) {
+    if (value === undefined) continue;
+    args.push(typeof value === "string" ? "-f" : "-F", `${key}=${value}`);
+  }
+  return ghJsonAsync<T>(...args);
+};
+
+/**
+ * GraphQL with the whole request as a JSON body on stdin (`--input -`) —
+ * for structured variables (arrays, nested objects) that gh's flat `-f`/`-F`
+ * flags cannot express, e.g. `AddPullRequestReviewInput.threads`.
+ * `JSON.stringify` drops `undefined` members, so optional input fields are
+ * simply absent, matching the flag-based helper's semantics.
+ */
+const ghGraphqlStdinAsync = async <T>(
+  query: string,
+  variables: Record<string, unknown>,
+): Promise<T> => {
+  const pending = execFileAsync("gh", ["api", "graphql", "--input", "-"], {
+    maxBuffer: MAX_BUFFER,
+  });
+  pending.child.stdin?.end(JSON.stringify({ query, variables }));
+  const { stdout } = await pending;
+  // oxlint-disable-next-line no-unsafe-type-assertion -- same trust boundary as `ghJson`
+  return JSON.parse(stdout) as T;
+};
+
+const splitRepo = (repo: string): { owner: string; name: string } => {
+  const [owner, name] = repo.split("/");
+  if (!owner || !name) throw new Error(`not an owner/repo name: ${repo}`);
+  return { owner, name };
+};
+
+interface WireActor {
+  login?: string;
+}
+
+interface WireReactionGroup {
+  content: ReactionContent;
+  viewerHasReacted: boolean;
+  reactors: { totalCount: number };
+}
+
+interface WireReviewComment {
+  id: string;
+  databaseId: number | null;
+  body: string;
+  createdAt: string;
+  url: string | null;
+  state: string;
+  viewerCanUpdate: boolean;
+  viewerCanDelete: boolean;
+  author: WireActor | null;
+  reactionGroups: WireReactionGroup[];
+}
+
+interface WireReviewThread {
+  id: string;
+  isResolved: boolean;
+  isOutdated: boolean;
+  path: string;
+  line: number | null;
+  startLine: number | null;
+  originalLine: number | null;
+  diffSide: Side;
+  startDiffSide: Side | null;
+  viewerCanResolve: boolean;
+  viewerCanUnresolve: boolean;
+  comments: { nodes: WireReviewComment[] };
+}
+
+interface WireConversationComment {
+  id: string;
+  databaseId: number | null;
+  body: string;
+  createdAt: string;
+  author: WireActor | null;
+  reactionGroups: WireReactionGroup[];
+}
+
+const mapReactions = (groups: WireReactionGroup[]): ReactionGroup[] =>
+  groups.map((group) => ({
+    content: group.content,
+    count: group.reactors.totalCount,
+    viewerHasReacted: group.viewerHasReacted,
+  }));
+
+const mapComment = (comment: WireReviewComment): ReviewCommentPayload => ({
+  id: comment.id,
+  databaseId: comment.databaseId,
+  author: comment.author?.login,
+  body: comment.body,
+  createdAt: comment.createdAt,
+  pending: comment.state === "PENDING",
+  viewerCanUpdate: comment.viewerCanUpdate,
+  viewerCanDelete: comment.viewerCanDelete,
+  url: comment.url,
+  reactions: mapReactions(comment.reactionGroups),
+});
+
+const REACTION_FIELDS = "reactionGroups{content viewerHasReacted reactors{totalCount}}";
+
+const THREADS_QUERY = `query($owner:String!,$name:String!,$number:Int!,$endCursor:String){
+  repository(owner:$owner,name:$name){
+    pullRequest(number:$number){
+      reviewThreads(first:50,after:$endCursor){
+        pageInfo{hasNextPage endCursor}
+        nodes{
+          id isResolved isOutdated path line startLine originalLine
+          diffSide startDiffSide viewerCanResolve viewerCanUnresolve
+          comments(first:100){nodes{
+            id databaseId body createdAt url state viewerCanUpdate viewerCanDelete
+            author{login} ${REACTION_FIELDS}
+          }}
+        }
+      }
+    }
+  }
+}`;
+
+interface ThreadsPage {
+  data: {
+    repository: {
+      pullRequest: {
+        reviewThreads: {
+          nodes: WireReviewThread[];
+        };
+      };
+    };
+  };
+}
+
+/** Every review thread on the PR, the viewer's pending comments included. */
+export const listReviewThreads = async (
   repo: string,
   number: number,
-  { event, body, comments, commitId }: SubmitReviewInput,
-): unknown => {
-  const payload = {
-    event,
-    body: body || undefined,
-    commit_id: commitId,
-    comments: comments.map((comment) => ({
-      path: comment.path,
-      body: comment.body,
-      line: comment.line,
-      side: comment.side ?? "RIGHT",
-      ...(comment.startLine ? { start_line: comment.startLine, start_side: comment.side } : {}),
-    })),
+): Promise<ReviewThreadPayload[]> => {
+  const { owner, name } = splitRepo(repo);
+  // --paginate follows `$endCursor` until pageInfo runs dry; --slurp wraps
+  // the pages in one array, so 100+ threads come back whole.
+  const pages = await ghGraphqlAsync<ThreadsPage[]>(THREADS_QUERY, { owner, name, number }, [
+    "--paginate",
+    "--slurp",
+  ]);
+  return pages
+    .flatMap((page) => page.data.repository.pullRequest.reviewThreads.nodes)
+    .map((thread) => ({
+      id: thread.id,
+      path: thread.path,
+      line: thread.line,
+      startLine: thread.startLine,
+      originalLine: thread.originalLine,
+      side: thread.diffSide,
+      startSide: thread.startDiffSide,
+      isResolved: thread.isResolved,
+      isOutdated: thread.isOutdated,
+      viewerCanResolve: thread.viewerCanResolve,
+      viewerCanUnresolve: thread.viewerCanUnresolve,
+      comments: thread.comments.nodes.map(mapComment),
+    }));
+};
+
+const CONVERSATION_QUERY = `query($owner:String!,$name:String!,$number:Int!,$endCursor:String){
+  repository(owner:$owner,name:$name){
+    pullRequest(number:$number){
+      comments(first:100,after:$endCursor){
+        pageInfo{hasNextPage endCursor}
+        nodes{id databaseId body createdAt author{login} ${REACTION_FIELDS}}
+      }
+    }
+  }
+}`;
+
+interface ConversationPage {
+  data: {
+    repository: {
+      pullRequest: {
+        comments: { nodes: WireConversationComment[] };
+      };
+    };
   };
-  return JSON.parse(
-    execFileSync(
-      "gh",
-      ["api", "--method", "POST", `repos/${repo}/pulls/${number}/reviews`, "--input", "-"],
-      {
-        encoding: "utf8",
-        input: JSON.stringify(payload),
-        maxBuffer: MAX_BUFFER,
-      },
-    ),
+}
+
+/** The PR's top-level conversation (issue) comments, with reactions. */
+export const listConversationComments = async (
+  repo: string,
+  number: number,
+): Promise<ConversationCommentPayload[]> => {
+  const { owner, name } = splitRepo(repo);
+  const pages = await ghGraphqlAsync<ConversationPage[]>(
+    CONVERSATION_QUERY,
+    { owner, name, number },
+    ["--paginate", "--slurp"],
+  );
+  return pages
+    .flatMap((page) => page.data.repository.pullRequest.comments.nodes)
+    .map((comment) => ({
+      id: comment.id,
+      databaseId: comment.databaseId,
+      author: comment.author?.login,
+      body: comment.body,
+      createdAt: comment.createdAt,
+      reactions: mapReactions(comment.reactionGroups),
+    }));
+};
+
+const PENDING_QUERY = `query($owner:String!,$name:String!,$number:Int!){
+  repository(owner:$owner,name:$name){
+    pullRequest(number:$number){
+      reviews(states:[PENDING],first:1){nodes{id body}}
+    }
+  }
+}`;
+
+interface PendingPage {
+  data: {
+    repository: {
+      pullRequest: { reviews: { nodes: { id: string; body: string }[] } };
+    };
+  };
+}
+
+/**
+ * The viewer's PENDING review, or null. Pending reviews are only visible to
+ * their author, so `reviews(states:[PENDING])` can only ever return ours.
+ */
+export const getPendingReview = async (
+  repo: string,
+  number: number,
+): Promise<PendingReviewPayload | null> => {
+  const { owner, name } = splitRepo(repo);
+  const page = await ghGraphqlAsync<PendingPage>(PENDING_QUERY, { owner, name, number });
+  return page.data.repository.pullRequest.reviews.nodes[0] ?? null;
+};
+
+/**
+ * Starts a pending review (no event) on the PR; returns it. `body`, when
+ * non-empty, is set at creation — which matters: GitHub refuses to edit the
+ * body of a review created without one ("Could not edit a review with a
+ * missing body", verified live), so creating with the body is the only way
+ * to make it editable later.
+ */
+export const createPendingReview = async (
+  pullRequestId: string,
+  body?: string,
+): Promise<PendingReviewPayload> => {
+  const result = await ghGraphqlAsync<{
+    data: { addPullRequestReview: { pullRequestReview: { id: string; body: string } } };
+  }>(
+    `mutation($pullRequestId:ID!,$body:String){
+      addPullRequestReview(input:{pullRequestId:$pullRequestId,body:$body}){
+        pullRequestReview{id body}
+      }
+    }`,
+    { pullRequestId, body: body || undefined },
+  );
+  return result.data.addPullRequestReview.pullRequestReview;
+};
+
+/** Discards a pending review, its comments included. */
+export const deletePendingReview = async (reviewId: string): Promise<void> => {
+  await ghGraphqlAsync(
+    `mutation($reviewId:ID!){
+      deletePullRequestReview(input:{pullRequestReviewId:$reviewId}){
+        pullRequestReview{id}
+      }
+    }`,
+    { reviewId },
+  );
+};
+
+/** Sets the pending review's overall body. */
+export const updatePendingReviewBody = async (reviewId: string, body: string): Promise<void> => {
+  await ghGraphqlAsync(
+    `mutation($reviewId:ID!,$body:String!){
+      updatePullRequestReview(input:{pullRequestReviewId:$reviewId,body:$body}){
+        pullRequestReview{id}
+      }
+    }`,
+    { reviewId, body },
+  );
+};
+
+/** Submits the pending review with a verdict; returns its final state and URL. */
+export const submitPendingReview = async (
+  reviewId: string,
+  event: SubmitEvent,
+  body?: string,
+): Promise<{ state: string; url: string }> => {
+  const result = await ghGraphqlAsync<{
+    data: { submitPullRequestReview: { pullRequestReview: { state: string; url: string } } };
+  }>(
+    `mutation($reviewId:ID!,$event:PullRequestReviewEvent!,$body:String){
+      submitPullRequestReview(input:{pullRequestReviewId:$reviewId,event:$event,body:$body}){
+        pullRequestReview{state url}
+      }
+    }`,
+    { reviewId, event, body },
+  );
+  return result.data.submitPullRequestReview.pullRequestReview;
+};
+
+/**
+ * Creates a pending review with its body AND all of `threads` in ONE
+ * mutation (`AddPullRequestReviewInput.threads`, verified live). Atomic:
+ * a failure posts nothing, which is what makes the local-draft migration
+ * retry-safe when no pending review exists yet.
+ */
+export const createPendingReviewWithThreads = async (
+  pullRequestId: string,
+  body: string,
+  threads: AddReviewThreadInput[],
+): Promise<PendingReviewPayload> => {
+  const result = await ghGraphqlStdinAsync<{
+    data: { addPullRequestReview: { pullRequestReview: { id: string; body: string } } };
+  }>(
+    `mutation($input: AddPullRequestReviewInput!){
+      addPullRequestReview(input:$input){
+        pullRequestReview{id body}
+      }
+    }`,
+    { input: { pullRequestId, body: body || undefined, threads } },
+  );
+  return result.data.addPullRequestReview.pullRequestReview;
+};
+
+/** A new (possibly multi-line) thread joining the given pending review. */
+export interface AddReviewThreadInput {
+  path: string;
+  line: number;
+  side: Side;
+  startLine?: number;
+  startSide?: Side;
+  body: string;
+}
+
+/**
+ * Opens a new review thread attached to the pending review. `startLine` and
+ * `startSide`, when given, make it a multi-line thread ending at `line`.
+ */
+export const addReviewThread = async (
+  reviewId: string,
+  { path, line, side, startLine, startSide, body }: AddReviewThreadInput,
+): Promise<string> => {
+  const result = await ghGraphqlAsync<{
+    data: { addPullRequestReviewThread: { thread: { id: string } } };
+  }>(
+    `mutation($reviewId:ID!,$path:String!,$line:Int!,$side:DiffSide!,$startLine:Int,$startSide:DiffSide,$body:String!){
+      addPullRequestReviewThread(input:{pullRequestReviewId:$reviewId,path:$path,line:$line,side:$side,startLine:$startLine,startSide:$startSide,body:$body}){
+        thread{id}
+      }
+    }`,
+    { reviewId, path, line, side, startLine, startSide, body },
+  );
+  return result.data.addPullRequestReviewThread.thread.id;
+};
+
+/** Edits one review comment (pending or published, where permitted). */
+export const updateReviewComment = async (commentId: string, body: string): Promise<void> => {
+  await ghGraphqlAsync(
+    `mutation($commentId:ID!,$body:String!){
+      updatePullRequestReviewComment(input:{pullRequestReviewCommentId:$commentId,body:$body}){
+        pullRequestReviewComment{id}
+      }
+    }`,
+    { commentId, body },
+  );
+};
+
+/** Deletes one review comment. */
+export const deleteReviewComment = async (commentId: string): Promise<void> => {
+  await ghGraphqlAsync(
+    `mutation($commentId:ID!){
+      deletePullRequestReviewComment(input:{id:$commentId}){
+        clientMutationId
+      }
+    }`,
+    { commentId },
+  );
+};
+
+/**
+ * Replies to a review thread. GitHub's own semantics apply (verified live):
+ * with a pending review open the reply joins it (state PENDING); without
+ * one it posts immediately as a single-comment COMMENTED review.
+ */
+export const replyToThread = async (threadId: string, body: string): Promise<void> => {
+  await ghGraphqlAsync(
+    `mutation($threadId:ID!,$body:String!){
+      addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$threadId,body:$body}){
+        comment{id}
+      }
+    }`,
+    { threadId, body },
+  );
+};
+
+export const resolveReviewThread = async (threadId: string): Promise<void> => {
+  await ghGraphqlAsync(
+    `mutation($threadId:ID!){
+      resolveReviewThread(input:{threadId:$threadId}){thread{id isResolved}}
+    }`,
+    { threadId },
+  );
+};
+
+export const unresolveReviewThread = async (threadId: string): Promise<void> => {
+  await ghGraphqlAsync(
+    `mutation($threadId:ID!){
+      unresolveReviewThread(input:{threadId:$threadId}){thread{id isResolved}}
+    }`,
+    { threadId },
+  );
+};
+
+/** Adds one of the eight reactions to any reactable (review or issue comment). */
+export const addReaction = async (subjectId: string, content: ReactionContent): Promise<void> => {
+  await ghGraphqlAsync(
+    `mutation($subjectId:ID!,$content:ReactionContent!){
+      addReaction(input:{subjectId:$subjectId,content:$content}){reaction{content}}
+    }`,
+    { subjectId, content },
+  );
+};
+
+export const removeReaction = async (
+  subjectId: string,
+  content: ReactionContent,
+): Promise<void> => {
+  await ghGraphqlAsync(
+    `mutation($subjectId:ID!,$content:ReactionContent!){
+      removeReaction(input:{subjectId:$subjectId,content:$content}){reaction{content}}
+    }`,
+    { subjectId, content },
+  );
+};
+
+/** Posts a top-level conversation comment; `subjectId` is the PR's node id. */
+export const addConversationComment = async (subjectId: string, body: string): Promise<void> => {
+  await ghGraphqlAsync(
+    `mutation($subjectId:ID!,$body:String!){
+      addComment(input:{subjectId:$subjectId,body:$body}){commentEdge{node{id}}}
+    }`,
+    { subjectId, body },
   );
 };

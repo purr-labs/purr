@@ -3,6 +3,7 @@ import type { PrRefPayload, Side } from "@purr/api-types";
 
 import { isViewMode, parseHash, type ViewMode } from "./lib/hash.ts";
 import { loadPanelLayout } from "./lib/layoutStorage.ts";
+import { extendSelection, startSelection, type LineSelection } from "./lib/lineSelection.ts";
 import {
   activatePanel,
   activePanelPath,
@@ -17,7 +18,10 @@ export const isSide = (value: string): value is Side => value === "LEFT" || valu
 
 export interface ComposerTarget {
   side: Side;
+  /** The anchor (END) line of the comment. */
   line: number;
+  /** Present for a multi-line comment: the range starts here (< line). */
+  startLine?: number;
 }
 
 /** The stable key one PR tab is stashed and deduplicated under. */
@@ -41,7 +45,10 @@ export interface PrSnapshot {
   focusLine: string | null; // "SIDE:number"
   context: number;
   composer: ComposerTarget | null;
-  replyTo: number | null;
+  /** The review thread (node id) an open reply box belongs to. */
+  replyTo: string | null;
+  /** An in-progress gutter line-range selection (multi-line comments). */
+  lineSelection: LineSelection | null;
   drawerOpen: boolean;
   /** True once the initial session load has picked a file. */
   booted: boolean;
@@ -62,6 +69,7 @@ export const freshSnapshot = (): PrSnapshot => ({
   context: 3,
   composer: null,
   replyTo: null,
+  lineSelection: null,
   drawerOpen: false,
   booted: false,
   collapsedDirs: new Set(),
@@ -77,6 +85,7 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   context: state.context,
   composer: state.composer,
   replyTo: state.replyTo,
+  lineSelection: state.lineSelection,
   drawerOpen: state.drawerOpen,
   booted: state.booted,
   collapsedDirs: state.collapsedDirs,
@@ -214,13 +223,20 @@ export const setActivePanelPath = (path: string | null): void => {
     path,
     focusLine: null,
     composer: null,
+    lineSelection: null,
   }));
 };
 
 /** Opens `path` in a new split panel next to the active one, and activates it. */
 export const openSplitPanel = (path: string | null): string => {
   const panels = openSplit(useUi.getState().panels, path);
-  useUi.setState({ panels, path: activePanelPath(panels), focusLine: null, composer: null });
+  useUi.setState({
+    panels,
+    path: activePanelPath(panels),
+    focusLine: null,
+    composer: null,
+    lineSelection: null,
+  });
   return panels.active;
 };
 
@@ -229,7 +245,13 @@ export const setActivePanel = (id: string): void => {
   useUi.setState((state) => {
     const panels = activatePanel(state.panels, id);
     if (panels === state.panels) return state;
-    return { panels, path: activePanelPath(panels), focusLine: null, composer: null };
+    return {
+      panels,
+      path: activePanelPath(panels),
+      focusLine: null,
+      composer: null,
+      lineSelection: null,
+    };
   });
 };
 
@@ -237,13 +259,58 @@ export const closePanelById = (id: string): void => {
   useUi.setState((state) => {
     const panels = closePanel(state.panels, id);
     if (panels === state.panels) return state;
-    return { panels, path: activePanelPath(panels), focusLine: null, composer: null };
+    return {
+      panels,
+      path: activePanelPath(panels),
+      focusLine: null,
+      composer: null,
+      lineSelection: null,
+    };
   });
 };
 
 /** Replaces the whole panel layout — used when a serialized layout is restored. */
 export const adoptPanelLayout = (panels: PanelLayout): void => {
   useUi.setState({ panels, path: activePanelPath(panels) });
+};
+
+/* ------------------------------------------------------ line selection */
+
+/**
+ * Gutter mousedown: starts a selection at one line of one file, or — with
+ * shift held — extends the current one (falling back to the focused line as
+ * the anchor when the focus is in the same file and side).
+ */
+export const beginLineSelection = (
+  path: string,
+  side: Side,
+  line: number,
+  extend: boolean,
+): void => {
+  useUi.setState((state) => {
+    if (!extend) {
+      return { lineSelection: startSelection(path, side, line), focusLine: `${side}:${line}` };
+    }
+    const anchor =
+      state.lineSelection ??
+      (state.path === path && state.focusLine?.startsWith(`${side}:`)
+        ? startSelection(path, side, Number(state.focusLine.slice(side.length + 1)))
+        : null);
+    return { lineSelection: extendSelection(anchor, path, side, line) };
+  });
+};
+
+/** Gutter drag: extends the in-progress selection to the hovered line. */
+export const dragLineSelection = (path: string, side: Side, line: number): void => {
+  useUi.setState((state) =>
+    state.lineSelection
+      ? { lineSelection: extendSelection(state.lineSelection, path, side, line) }
+      : state,
+  );
+};
+
+export const clearLineSelection = (): void => {
+  useUi.setState((state) => (state.lineSelection ? { lineSelection: null } : state));
 };
 
 /* ------------------------------------------------------------ globals */

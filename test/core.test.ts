@@ -101,7 +101,7 @@ rename to moved.ts
 /* ------------------------------------------------------- blob-keyed verdict */
 
 void test("approval is keyed by blob, so a later rewrite clears it", () => {
-  const state: ReviewState = { approved: {}, drafts: [], reviewBody: "", collapsed: [] };
+  const state: ReviewState = { approved: {}, collapsed: [] };
   approve(state, "a.ts", "blob-v1");
 
   assert.equal(isApproved(state, "a.ts", "blob-v1"), true);
@@ -151,7 +151,7 @@ void test("sessions round-trip through the resolved state dir", (t) => {
 
   assert.deepEqual(listSessions(), [], "a fresh dir has no sessions");
 
-  const state: ReviewState = { approved: {}, drafts: [], reviewBody: "", collapsed: [] };
+  const state: ReviewState = { approved: {}, collapsed: [] };
   approve(state, "src/a.ts", "blob-v1");
   save("owner/repo", 42, state);
 
@@ -163,7 +163,7 @@ void test("case-variant repo names map to one state file", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "purr-state-"));
   withEnv(t, { PURR_STATE_DIR: dir });
 
-  const state: ReviewState = { approved: {}, drafts: [], reviewBody: "", collapsed: [] };
+  const state: ReviewState = { approved: {}, collapsed: [] };
   approve(state, "src/a.ts", "blob-v1");
   save("Faux-Org/Demo", 1, state);
 
@@ -220,7 +220,7 @@ void test("a file reviewed at an earlier commit stays reviewed only if untouched
     ["src/churn.ts", "src/stable.ts"],
   );
 
-  const state: ReviewState = { approved: {}, drafts: [], reviewBody: "", collapsed: [] };
+  const state: ReviewState = { approved: {}, collapsed: [] };
   const atFirst = blobsAt(first, ["src/stable.ts", "src/churn.ts"]);
   approve(state, "src/stable.ts", atFirst["src/stable.ts"] ?? ABSENT_BLOB);
   approve(state, "src/churn.ts", atFirst["src/churn.ts"] ?? ABSENT_BLOB);
@@ -350,7 +350,7 @@ void test("diffFor flags whitespaceOnly only when hiding whitespace emptied an o
     pr: {} as import("../src/review.ts").Session["pr"],
     head,
     base,
-    state: { approved: {}, drafts: [], reviewBody: "", collapsed: [] },
+    state: { approved: {}, collapsed: [] },
     dir: root,
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   } as import("../src/review.ts").Session;

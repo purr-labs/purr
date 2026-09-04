@@ -2,13 +2,14 @@ import { useMemo, type ReactNode } from "react";
 
 import { openInSplit, selectFile, setReviewed } from "../actions.ts";
 import { filesInScope, statusLetter, visibleFiles, withDirLabels } from "../lib/files.ts";
+import { commentCountFor } from "../lib/threads.ts";
 import { buildTree, visibleRows, type FileNode, type TreeRow } from "../lib/tree.ts";
-import { useComments, useSession } from "../queries.ts";
+import { useReview, useSession } from "../queries.ts";
 import { setTreeView, toggleDir, useUi } from "../store.ts";
 
 export const FilePane = (): ReactNode => {
   const session = useSession().data;
-  const comments = useComments().data;
+  const review = useReview().data;
   const scope = useUi((state) => state.scope);
   const path = useUi((state) => state.path);
   const filter = useUi((state) => state.filter);
@@ -24,8 +25,7 @@ export const FilePane = (): ReactNode => {
     [tree, collapsedDirs, filter],
   );
   const commentCount = (filePath: string): number =>
-    (comments?.review.filter((comment) => comment.path === filePath).length ?? 0) +
-    (session?.drafts.filter((draft) => draft.path === filePath).length ?? 0);
+    review ? commentCountFor(review.threads, filePath) : 0;
 
   const fileRow = (file: (typeof files)[number], indent = 0): ReactNode => (
     <li

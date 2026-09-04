@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrRefPayload, SessionPayload } from "@purr/api-types";
 
 import {
-  addDraft,
+  addComment,
   expandAncestors,
   markAllInScope,
   moveFile,
@@ -11,9 +11,9 @@ import {
   selectScope,
   setReviewed,
 } from "./actions.ts";
-import { sessionKey } from "./queries.ts";
+import { reviewKey, sessionKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
-import { fixtureRef, makeFile, makeSession, resetUi } from "./test/fixtures.tsx";
+import { emptyReview, fixtureRef, makeFile, makeSession, resetUi } from "./test/fixtures.tsx";
 import { openTab, useUi } from "./store.ts";
 
 describe("moveFile in tree mode", () => {
@@ -106,7 +106,7 @@ describe("refresh in tree mode", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn((url: string) => {
-        const body = url.includes("/comments") ? { review: [], issue: [] } : refreshedSession;
+        const body = url.includes("/review") ? emptyReview : refreshedSession;
         return Promise.resolve({ ok: true, json: () => Promise.resolve(body) });
       }),
     );
@@ -312,18 +312,41 @@ describe("mid-flight tab switch", () => {
     expect(useUi.getState().path).toBeNull();
   });
 
-  it("does not clear the new tab's composer when another tab's draft resolves", async () => {
-    const release = deferredFetch({ drafts: [] });
+  it("does not clear the new tab's composer when another tab's comment resolves", async () => {
+    const release = deferredFetch(emptyReview);
 
-    const pending = addDraft({ side: "RIGHT", line: 3, body: "hi" });
+    const pending = addComment({ side: "RIGHT", line: 3, body: "hi" });
     openTab(otherRef);
     useUi.setState({ composer: { side: "RIGHT", line: 9 } });
     release();
     await pending;
 
-    // The draft landed on the originating PR's session…
-    expect(queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))?.drafts).toEqual([]);
+    // The refetched review payload landed on the originating PR's cache…
+    expect(queryClient.getQueryData(reviewKey(fixtureRef))).toEqual(emptyReview);
     // …and the composer open in the NEW tab was left alone.
     expect(useUi.getState().composer).toEqual({ side: "RIGHT", line: 9 });
+  });
+});
+
+describe("mutation failure surfacing", () => {
+  beforeEach(() => {
+    resetUi({ path: "src/widget.ts", composer: { side: "RIGHT", line: 3 } });
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("a failed comment post toasts the error and keeps the composer open", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: false,
+        json: () => Promise.resolve({ error: "pull request review thread path is invalid" }),
+      }),
+    );
+    await addComment({ side: "RIGHT", line: 3, body: "hello" });
+    expect(useUi.getState().toast).toMatch(/Comment failed: .*path is invalid/);
+    // The composer (and the user's text with it) survives the failure.
+    expect(useUi.getState().composer).toEqual({ side: "RIGHT", line: 3 });
   });
 });

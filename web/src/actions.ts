@@ -4,11 +4,11 @@
 // the zustand store, so these are plain functions rather than hooks.
 
 import type {
-  CommentsPayload,
-  DraftsResult,
   FileView,
   OpenPrResult,
   PrRefPayload,
+  ReactionContent,
+  ReviewPayload,
   ReviewedBulkResult,
   ReviewedResult,
   SessionPayload,
@@ -18,11 +18,12 @@ import type {
   SyncStatusPayload,
 } from "@purr/api-types";
 
-import { api, post } from "./api.ts";
+import { api, post, send } from "./api.ts";
 import { nextContext } from "./lib/diff.ts";
 import { filesInScope, visibleFiles } from "./lib/files.ts";
+import { toggleReactionInPayload, viewerHasReaction } from "./lib/reactions.ts";
 import { ancestorDirKeys, buildTree, visibleFilesInTree } from "./lib/tree.ts";
-import { commentsKey, fetchComments, prPath, sessionKey } from "./queries.ts";
+import { fetchReview, prPath, reviewKey, sessionKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import {
   openSplitPanel,
@@ -60,6 +61,10 @@ const isActive = (ref: PrRefPayload): boolean => {
 
 const prUrl = (ref: PrRefPayload, tail: string): string => `${prPath(ref)}${tail}`;
 
+/** The human-readable text of a failed request, for error toasts. */
+const message = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
 const getSessionFor = (ref: PrRefPayload): SessionPayload | undefined =>
   queryClient.getQueryData(sessionKey(ref));
 
@@ -72,9 +77,12 @@ const setSessionFor = (ref: PrRefPayload, session: SessionPayload): void => {
   queryClient.setQueryData(sessionKey(ref), session);
 };
 
-const setCommentsFor = (ref: PrRefPayload, comments: CommentsPayload): void => {
-  queryClient.setQueryData(commentsKey(ref), comments);
+const setReviewFor = (ref: PrRefPayload, review: ReviewPayload): void => {
+  queryClient.setQueryData(reviewKey(ref), review);
 };
+
+const getReviewFor = (ref: PrRefPayload): ReviewPayload | undefined =>
+  queryClient.getQueryData(reviewKey(ref));
 
 const scopeFiles = (): FileView[] => {
   const session = getSession();
@@ -157,7 +165,7 @@ export const openInSplit = (path: string): void => {
 };
 
 export const selectScope = (scope: string): void => {
-  useUi.setState({ scope, composer: null });
+  useUi.setState({ scope, composer: null, lineSelection: null });
   if (scope === "overview") {
     setActivePanelPath(null);
     return;
@@ -270,43 +278,125 @@ export const markAllInScope = async (): Promise<void> => {
   checkSyncStatus(syncStatusUrl, result.syncPaths);
 };
 
-/* ---------------------------------------------------------------- drafts */
+/* ------------------------------------------------------- native comments */
 
-export const addDraft = async ({
+/**
+ * Posts a new (possibly multi-line) comment into the pending review — the
+ * server creates the pending review on first use. Every mutation here gets
+ * the whole refetched review payload back, so the cache stays GitHub-true.
+ */
+export const addComment = async ({
   side,
   line,
+  startLine,
   body,
 }: {
   side: Side;
   line: number;
+  startLine?: number;
   body: string;
 }): Promise<void> => {
   const pr = activePr();
-  const { drafts } = await post<DraftsResult>(prUrl(pr, "/drafts"), {
-    path: useUi.getState().path,
-    side,
-    line,
-    body,
-  });
-  const session = getSessionFor(pr);
-  if (session) setSessionFor(pr, { ...session, drafts });
-  if (isActive(pr)) useUi.setState({ composer: null });
+  try {
+    const review = await post<ReviewPayload>(prUrl(pr, "/review/comments"), {
+      path: useUi.getState().path,
+      side,
+      line,
+      ...(startLine === undefined ? {} : { startLine, startSide: side }),
+      body,
+    });
+    setReviewFor(pr, review);
+    // Only success closes the composer — a failure keeps the text in place.
+    if (isActive(pr)) useUi.setState({ composer: null, lineSelection: null });
+  } catch (error) {
+    toast(`Comment failed: ${message(error)}`);
+  }
 };
 
-export const deleteDraft = async (id: string): Promise<void> => {
+export const updateComment = async (id: string, body: string): Promise<void> => {
   const pr = activePr();
-  const { drafts } = await post<DraftsResult>(prUrl(pr, "/drafts/delete"), { id });
-  const session = getSessionFor(pr);
-  if (session) setSessionFor(pr, { ...session, drafts });
+  try {
+    setReviewFor(
+      pr,
+      await send<ReviewPayload>("PATCH", prUrl(pr, "/review/comments"), { id, body }),
+    );
+  } catch (error) {
+    toast(`Edit failed: ${message(error)}`);
+  }
 };
 
-export const reply = async (commentId: number, body: string): Promise<void> => {
+export const deleteComment = async (id: string): Promise<void> => {
   const pr = activePr();
-  // Replies post immediately; GitHub has no draft state for them.
-  await post(prUrl(pr, "/reply"), { commentId, body });
-  setCommentsFor(pr, await fetchComments(pr));
-  if (isActive(pr)) useUi.setState({ replyTo: null });
-  toast("Reply posted");
+  try {
+    setReviewFor(pr, await send<ReviewPayload>("DELETE", prUrl(pr, "/review/comments"), { id }));
+  } catch (error) {
+    toast(`Delete failed: ${message(error)}`);
+  }
+};
+
+/**
+ * Replies to a thread. GitHub's semantics: the reply joins an open pending
+ * review, or posts immediately when there is none — the refetched payload
+ * tells which happened.
+ */
+export const replyToThread = async (threadId: string, body: string): Promise<void> => {
+  const pr = activePr();
+  try {
+    const review = await post<ReviewPayload>(prUrl(pr, "/review/replies"), { threadId, body });
+    setReviewFor(pr, review);
+    // Only success closes the reply box — a failure keeps the text in place.
+    if (isActive(pr)) useUi.setState({ replyTo: null });
+    toast(review.pending ? "Reply added to pending review" : "Reply posted");
+  } catch (error) {
+    toast(`Reply failed: ${message(error)}`);
+  }
+};
+
+export const setThreadResolved = async (threadId: string, resolved: boolean): Promise<void> => {
+  const pr = activePr();
+  const tail = resolved ? "/review/resolve" : "/review/unresolve";
+  try {
+    setReviewFor(pr, await post<ReviewPayload>(prUrl(pr, tail), { threadId }));
+  } catch (error) {
+    toast(`${resolved ? "Resolve" : "Unresolve"} failed: ${message(error)}`);
+  }
+};
+
+/**
+ * Toggles the viewer's reaction on any comment, optimistically: the cache
+ * flips immediately, the request follows, and a failure refetches the truth.
+ */
+export const toggleReaction = async (
+  subjectId: string,
+  content: ReactionContent,
+): Promise<void> => {
+  const pr = activePr();
+  const cached = getReviewFor(pr);
+  if (!cached) return;
+  const remove = viewerHasReaction(
+    [...cached.threads.flatMap((thread) => thread.comments), ...cached.conversation].find(
+      (comment) => comment.id === subjectId,
+    )?.reactions ?? [],
+    content,
+  );
+  setReviewFor(pr, toggleReactionInPayload(cached, subjectId, content));
+  try {
+    await post(prUrl(pr, "/review/reactions"), { subjectId, content, remove });
+  } catch (error) {
+    setReviewFor(pr, await fetchReview(pr));
+    toast(`Reaction failed: ${message(error)}`);
+  }
+};
+
+export const addConversationComment = async (body: string): Promise<void> => {
+  const pr = activePr();
+  try {
+    setReviewFor(pr, await post<ReviewPayload>(prUrl(pr, "/review/conversation"), { body }));
+    if (isActive(pr)) useUi.setState({ replyTo: null });
+    toast("Comment posted");
+  } catch (error) {
+    toast(`Comment failed: ${message(error)}`);
+  }
 };
 
 /* ------------------------------------------------------------ whole-PR ops */
@@ -315,11 +405,11 @@ export const refresh = async (): Promise<void> => {
   const pr = activePr();
   toast("Refreshing…");
   setSessionFor(pr, await post<SessionPayload>(prUrl(pr, "/refresh")));
-  // A comments failure keeps the previously loaded comments and is reported,
-  // never silently swapped for an empty list.
+  // A review-data failure keeps the previously loaded threads and is
+  // reported, never silently swapped for an empty payload.
   let commentsError: Error | null = null;
   try {
-    setCommentsFor(pr, await fetchComments(pr));
+    setReviewFor(pr, await fetchReview(pr));
   } catch (error) {
     commentsError = error instanceof Error ? error : new Error(String(error));
   }
@@ -336,24 +426,30 @@ export const refresh = async (): Promise<void> => {
   toast(commentsError ? `Refresh failed: ${commentsError.message}` : "Up to date");
 };
 
+/** Saves the pending review's overall body (creating the review if needed). */
 export const setReviewBody = async (body: string): Promise<void> => {
   const pr = activePr();
-  await post(prUrl(pr, "/review-body"), { body });
-  const session = getSessionFor(pr);
-  if (session) setSessionFor(pr, { ...session, reviewBody: body });
+  try {
+    setReviewFor(pr, await post<ReviewPayload>(prUrl(pr, "/review/body"), { body }));
+  } catch (error) {
+    toast(`Saving the review body failed: ${message(error)}`);
+  }
 };
 
 export const submitReview = async (event: SubmitEvent, body: string): Promise<void> => {
   const pr = activePr();
-  try {
-    const result = await post<SubmitResult>(prUrl(pr, "/submit"), { event, body });
-    toast(`Review submitted (${result.state?.toLowerCase() ?? "ok"})`);
-    if (isActive(pr)) useUi.setState({ drawerOpen: false });
-    setSessionFor(pr, await api<SessionPayload>(prUrl(pr, "/session")));
-    setCommentsFor(pr, await fetchComments(pr));
-  } catch (error) {
-    toast(`Submit failed: ${error instanceof Error ? error.message : String(error)}`);
-  }
+  const result = await post<SubmitResult>(prUrl(pr, "/review/submit"), { event, body });
+  toast(`Review submitted (${result.state?.toLowerCase() ?? "ok"})`);
+  if (isActive(pr)) useUi.setState({ drawerOpen: false });
+  setReviewFor(pr, await fetchReview(pr));
+  setSessionFor(pr, await api<SessionPayload>(prUrl(pr, "/session")));
+};
+
+/** Discards the pending review — every unsubmitted comment with it. */
+export const discardReview = async (): Promise<void> => {
+  const pr = activePr();
+  setReviewFor(pr, await send<ReviewPayload>("DELETE", prUrl(pr, "/review")));
+  toast("Pending review discarded");
 };
 
 /* --------------------------------------------------------------- view ops */

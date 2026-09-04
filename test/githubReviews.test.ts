@@ -1,0 +1,419 @@
+// The native-review GraphQL surface, tested against an args-recording fake
+// `gh`: every helper's exact query/mutation text and variable flags are
+// asserted, since those argv arrays ARE the contract with GitHub.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import * as github from "../src/github.ts";
+import { installFakeGh, type FakeGh } from "./helpers/fakeGh.ts";
+
+const onlyCall = (gh: FakeGh): string[] => {
+  const calls = gh.calls();
+  assert.equal(calls.length, 1, "expected exactly one gh call");
+  return calls[0]!;
+};
+
+void test("getPendingReview queries the viewer's PENDING review by repo and number", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: { reviews: { nodes: [{ id: "PRR_1", body: "wip" }] } },
+        },
+      },
+    }),
+  );
+  const pending = await github.getPendingReview("octo/widgets", 7);
+  assert.deepEqual(pending, { id: "PRR_1", body: "wip" });
+  const call = onlyCall(gh);
+  assert.deepEqual(call.slice(0, 3), ["api", "graphql", "-f"]);
+  assert.match(call[3]!, /reviews\(states:\[PENDING\],first:1\)\{nodes\{id body\}\}/);
+  assert.deepEqual(call.slice(4), ["-f", "owner=octo", "-f", "name=widgets", "-F", "number=7"]);
+});
+
+void test("getPendingReview is null when no pending review exists", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes: [] } } } } }));
+  assert.equal(await github.getPendingReview("octo/widgets", 7), null);
+});
+
+void test("createPendingReview adds an event-less review on the PR node", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(
+    JSON.stringify({
+      data: { addPullRequestReview: { pullRequestReview: { id: "PRR_new", body: "" } } },
+    }),
+  );
+  const created = await github.createPendingReview("PR_node");
+  assert.deepEqual(created, { id: "PRR_new", body: "" });
+  const call = onlyCall(gh);
+  assert.match(
+    call[3]!,
+    /addPullRequestReview\(input:\{pullRequestId:\$pullRequestId,body:\$body\}\)/,
+  );
+  assert.ok(!call[3]!.includes("event"), "a pending review is created with NO event");
+  assert.deepEqual(call.slice(4), ["-f", "pullRequestId=PR_node"], "no body variable when absent");
+});
+
+void test("createPendingReview carries a non-empty body at creation (GitHub can't add one later)", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(
+    JSON.stringify({
+      data: { addPullRequestReview: { pullRequestReview: { id: "PRR_new", body: "overall" } } },
+    }),
+  );
+  await github.createPendingReview("PR_node", "overall");
+  assert.deepEqual(onlyCall(gh).slice(4), ["-f", "pullRequestId=PR_node", "-f", "body=overall"]);
+});
+
+void test("deletePendingReview discards by review node id", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond("{}");
+  await github.deletePendingReview("PRR_1");
+  const call = onlyCall(gh);
+  assert.match(call[3]!, /deletePullRequestReview\(input:\{pullRequestReviewId:\$reviewId\}\)/);
+  assert.deepEqual(call.slice(4), ["-f", "reviewId=PRR_1"]);
+});
+
+void test("submitPendingReview submits with event and body", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(
+    JSON.stringify({
+      data: {
+        submitPullRequestReview: {
+          pullRequestReview: { state: "APPROVED", url: "https://x/pr/1#r1" },
+        },
+      },
+    }),
+  );
+  const result = await github.submitPendingReview("PRR_1", "APPROVE", "ship it");
+  assert.deepEqual(result, { state: "APPROVED", url: "https://x/pr/1#r1" });
+  const call = onlyCall(gh);
+  assert.match(
+    call[3]!,
+    /submitPullRequestReview\(input:\{pullRequestReviewId:\$reviewId,event:\$event,body:\$body\}\)/,
+  );
+  assert.deepEqual(call.slice(4), [
+    "-f",
+    "reviewId=PRR_1",
+    "-f",
+    "event=APPROVE",
+    "-f",
+    "body=ship it",
+  ]);
+});
+
+void test("submitPendingReview omits an absent body variable entirely", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(
+    JSON.stringify({
+      data: { submitPullRequestReview: { pullRequestReview: { state: "COMMENTED", url: "u" } } },
+    }),
+  );
+  await github.submitPendingReview("PRR_1", "COMMENT");
+  assert.deepEqual(onlyCall(gh).slice(4), ["-f", "reviewId=PRR_1", "-f", "event=COMMENT"]);
+});
+
+void test("updatePendingReviewBody edits the review body", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond("{}");
+  await github.updatePendingReviewBody("PRR_1", "overall thoughts");
+  const call = onlyCall(gh);
+  assert.match(
+    call[3]!,
+    /updatePullRequestReview\(input:\{pullRequestReviewId:\$reviewId,body:\$body\}\)/,
+  );
+  assert.deepEqual(call.slice(4), ["-f", "reviewId=PRR_1", "-f", "body=overall thoughts"]);
+});
+
+void test("addReviewThread posts a single-line thread without start variables", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(
+    JSON.stringify({ data: { addPullRequestReviewThread: { thread: { id: "PRRT_1" } } } }),
+  );
+  const id = await github.addReviewThread("PRR_1", {
+    path: "src/a.ts",
+    line: 12,
+    side: "RIGHT",
+    body: "hmm",
+  });
+  assert.equal(id, "PRRT_1");
+  const call = onlyCall(gh);
+  assert.match(
+    call[3]!,
+    /addPullRequestReviewThread\(input:\{pullRequestReviewId:\$reviewId,path:\$path,line:\$line,side:\$side,startLine:\$startLine,startSide:\$startSide,body:\$body\}\)/,
+  );
+  assert.deepEqual(call.slice(4), [
+    "-f",
+    "reviewId=PRR_1",
+    "-f",
+    "path=src/a.ts",
+    "-F",
+    "line=12",
+    "-f",
+    "side=RIGHT",
+    "-f",
+    "body=hmm",
+  ]);
+});
+
+void test("addReviewThread posts a multi-line thread with startLine and startSide", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(
+    JSON.stringify({ data: { addPullRequestReviewThread: { thread: { id: "PRRT_2" } } } }),
+  );
+  await github.addReviewThread("PRR_1", {
+    path: "src/a.ts",
+    line: 14,
+    side: "RIGHT",
+    startLine: 10,
+    startSide: "RIGHT",
+    body: "range comment",
+  });
+  assert.deepEqual(onlyCall(gh).slice(4), [
+    "-f",
+    "reviewId=PRR_1",
+    "-f",
+    "path=src/a.ts",
+    "-F",
+    "line=14",
+    "-f",
+    "side=RIGHT",
+    "-F",
+    "startLine=10",
+    "-f",
+    "startSide=RIGHT",
+    "-f",
+    "body=range comment",
+  ]);
+});
+
+void test("updateReviewComment and deleteReviewComment target one comment node", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond("{}", "{}");
+  await github.updateReviewComment("PRRC_1", "fixed wording");
+  await github.deleteReviewComment("PRRC_1");
+  const [update, remove] = gh.calls();
+  assert.match(
+    update![3]!,
+    /updatePullRequestReviewComment\(input:\{pullRequestReviewCommentId:\$commentId,body:\$body\}\)/,
+  );
+  assert.deepEqual(update!.slice(4), ["-f", "commentId=PRRC_1", "-f", "body=fixed wording"]);
+  assert.match(remove![3]!, /deletePullRequestReviewComment\(input:\{id:\$commentId\}\)/);
+  assert.deepEqual(remove!.slice(4), ["-f", "commentId=PRRC_1"]);
+});
+
+void test("replyToThread replies by thread node id (GitHub decides pending vs immediate)", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond("{}");
+  await github.replyToThread("PRRT_1", "good point");
+  const call = onlyCall(gh);
+  assert.match(
+    call[3]!,
+    /addPullRequestReviewThreadReply\(input:\{pullRequestReviewThreadId:\$threadId,body:\$body\}\)/,
+  );
+  assert.deepEqual(call.slice(4), ["-f", "threadId=PRRT_1", "-f", "body=good point"]);
+});
+
+void test("resolve and unresolve mutate by thread id", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond("{}", "{}");
+  await github.resolveReviewThread("PRRT_1");
+  await github.unresolveReviewThread("PRRT_1");
+  const [resolve, unresolve] = gh.calls();
+  assert.match(resolve![3]!, /resolveReviewThread\(input:\{threadId:\$threadId\}\)/);
+  assert.match(unresolve![3]!, /unresolveReviewThread\(input:\{threadId:\$threadId\}\)/);
+  assert.deepEqual(resolve!.slice(4), ["-f", "threadId=PRRT_1"]);
+  assert.deepEqual(unresolve!.slice(4), ["-f", "threadId=PRRT_1"]);
+});
+
+void test("addReaction and removeReaction take a subject id and content", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond("{}", "{}");
+  await github.addReaction("PRRC_1", "ROCKET");
+  await github.removeReaction("IC_1", "EYES");
+  const [add, remove] = gh.calls();
+  assert.match(add![3]!, /addReaction\(input:\{subjectId:\$subjectId,content:\$content\}\)/);
+  assert.deepEqual(add!.slice(4), ["-f", "subjectId=PRRC_1", "-f", "content=ROCKET"]);
+  assert.match(remove![3]!, /removeReaction\(input:\{subjectId:\$subjectId,content:\$content\}\)/);
+  assert.deepEqual(remove!.slice(4), ["-f", "subjectId=IC_1", "-f", "content=EYES"]);
+});
+
+void test("addConversationComment posts to the PR node", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond("{}");
+  await github.addConversationComment("PR_node", "top-level note");
+  const call = onlyCall(gh);
+  assert.match(call[3]!, /addComment\(input:\{subjectId:\$subjectId,body:\$body\}\)/);
+  assert.deepEqual(call.slice(4), ["-f", "subjectId=PR_node", "-f", "body=top-level note"]);
+});
+
+const THREAD_NODE = {
+  id: "PRRT_9",
+  isResolved: false,
+  isOutdated: false,
+  path: "src/a.ts",
+  line: 14,
+  startLine: 10,
+  originalLine: 14,
+  diffSide: "RIGHT",
+  startDiffSide: "RIGHT",
+  viewerCanResolve: true,
+  viewerCanUnresolve: false,
+  comments: {
+    nodes: [
+      {
+        id: "PRRC_9",
+        databaseId: 99,
+        body: "pending note",
+        createdAt: "2026-08-31T00:00:00Z",
+        url: "https://x",
+        state: "PENDING",
+        viewerCanUpdate: true,
+        viewerCanDelete: true,
+        author: { login: "octocat" },
+        reactionGroups: [
+          { content: "ROCKET", viewerHasReacted: true, reactors: { totalCount: 2 } },
+        ],
+      },
+    ],
+  },
+};
+
+void test("listReviewThreads paginates and maps GitHub's wire shape to the payload", async (t) => {
+  const gh = installFakeGh(t);
+  // --slurp yields an array of pages; two pages prove the flattening.
+  gh.respond(
+    JSON.stringify([
+      { data: { repository: { pullRequest: { reviewThreads: { nodes: [THREAD_NODE] } } } } },
+      { data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } },
+    ]),
+  );
+  const threads = await github.listReviewThreads("octo/widgets", 7);
+  assert.deepEqual(threads, [
+    {
+      id: "PRRT_9",
+      path: "src/a.ts",
+      line: 14,
+      startLine: 10,
+      originalLine: 14,
+      side: "RIGHT",
+      startSide: "RIGHT",
+      isResolved: false,
+      isOutdated: false,
+      viewerCanResolve: true,
+      viewerCanUnresolve: false,
+      comments: [
+        {
+          id: "PRRC_9",
+          databaseId: 99,
+          author: "octocat",
+          body: "pending note",
+          createdAt: "2026-08-31T00:00:00Z",
+          pending: true,
+          viewerCanUpdate: true,
+          viewerCanDelete: true,
+          url: "https://x",
+          reactions: [{ content: "ROCKET", count: 2, viewerHasReacted: true }],
+        },
+      ],
+    },
+  ]);
+  const call = onlyCall(gh);
+  assert.deepEqual(call.slice(0, 4), ["api", "graphql", "--paginate", "--slurp"]);
+  assert.match(call[5]!, /reviewThreads\(first:50,after:\$endCursor\)/);
+  assert.match(call[5]!, /pageInfo\{hasNextPage endCursor\}/);
+  assert.deepEqual(call.slice(6), ["-f", "owner=octo", "-f", "name=widgets", "-F", "number=7"]);
+});
+
+void test("listConversationComments paginates the PR conversation with reactions", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(
+    JSON.stringify([
+      {
+        data: {
+          repository: {
+            pullRequest: {
+              comments: {
+                nodes: [
+                  {
+                    id: "IC_1",
+                    databaseId: 5,
+                    body: "hello",
+                    createdAt: "2026-08-31T00:00:00Z",
+                    author: { login: "octocat" },
+                    reactionGroups: [
+                      { content: "EYES", viewerHasReacted: false, reactors: { totalCount: 1 } },
+                    ],
+                  },
+                ],
+              },
+            },
+          },
+        },
+      },
+    ]),
+  );
+  const comments = await github.listConversationComments("octo/widgets", 7);
+  assert.deepEqual(comments, [
+    {
+      id: "IC_1",
+      databaseId: 5,
+      author: "octocat",
+      body: "hello",
+      createdAt: "2026-08-31T00:00:00Z",
+      reactions: [{ content: "EYES", count: 1, viewerHasReacted: false }],
+    },
+  ]);
+  const call = onlyCall(gh);
+  assert.deepEqual(call.slice(0, 4), ["api", "graphql", "--paginate", "--slurp"]);
+  assert.match(call[5]!, /comments\(first:100,after:\$endCursor\)/);
+});
+
+void test("a gh failure rejects with the underlying error", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond("!error");
+  await assert.rejects(github.resolveReviewThread("PRRT_1"));
+});
+
+void test("createPendingReviewWithThreads sends ONE atomic mutation as a JSON stdin body", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(
+    JSON.stringify({
+      data: { addPullRequestReview: { pullRequestReview: { id: "PRR_atomic", body: "b" } } },
+    }),
+  );
+  const created = await github.createPendingReviewWithThreads("PR_node", "b", [
+    { path: "a.ts", line: 3, side: "RIGHT", body: "one" },
+    { path: "b.ts", line: 9, side: "RIGHT", startLine: 4, startSide: "RIGHT", body: "range" },
+  ]);
+  assert.deepEqual(created, { id: "PRR_atomic", body: "b" });
+  const [call] = gh.recorded();
+  assert.deepEqual(call!.args, ["api", "graphql", "--input", "-"]);
+  const request = JSON.parse(call!.stdin!);
+  assert.match(request.query, /addPullRequestReview\(input:\$input\)/);
+  assert.deepEqual(request.variables.input, {
+    pullRequestId: "PR_node",
+    body: "b",
+    threads: [
+      { path: "a.ts", line: 3, side: "RIGHT", body: "one" },
+      { path: "b.ts", line: 9, side: "RIGHT", startLine: 4, startSide: "RIGHT", body: "range" },
+    ],
+  });
+});
+
+void test("createPendingReviewWithThreads omits an empty body from the input", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(
+    JSON.stringify({
+      data: { addPullRequestReview: { pullRequestReview: { id: "PRR_atomic", body: "" } } },
+    }),
+  );
+  await github.createPendingReviewWithThreads("PR_node", "", [
+    { path: "a.ts", line: 3, side: "RIGHT", body: "one" },
+  ]);
+  const request = JSON.parse(gh.recorded()[0]!.stdin!);
+  assert.equal("body" in request.variables.input, false);
+});

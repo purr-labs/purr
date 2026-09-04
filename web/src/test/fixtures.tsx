@@ -1,10 +1,17 @@
 import type { ReactElement, ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, type RenderResult } from "@testing-library/react";
-import type { CommentsPayload, FileView, PrRefPayload, SessionPayload } from "@purr/api-types";
+import type {
+  FileView,
+  PrRefPayload,
+  ReviewCommentPayload,
+  ReviewPayload,
+  ReviewThreadPayload,
+  SessionPayload,
+} from "@purr/api-types";
 
 import { initialLayout, setActivePath } from "../lib/panels.ts";
-import { commentsKey, sessionKey } from "../queries.ts";
+import { reviewKey, sessionKey } from "../queries.ts";
 import { useUi, type UiState } from "../store.ts";
 
 export const makeFile = (path: string, overrides: Partial<FileView> = {}): FileView => ({
@@ -47,12 +54,47 @@ export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPay
   ],
   headFiles: [makeFile("src/widget.ts"), makeFile("README.md", { reviewed: true })],
   summary: { total: 2, reviewed: 1, remaining: 1 },
-  drafts: [],
-  reviewBody: "",
   ...overrides,
 });
 
-export const emptyComments: CommentsPayload = { review: [], issue: [] };
+export const makeComment = (
+  overrides: Partial<ReviewCommentPayload> = {},
+): ReviewCommentPayload => ({
+  id: "PRRC_1",
+  databaseId: 1,
+  author: "octocat",
+  body: "a comment",
+  createdAt: "2026-08-30T00:00:00Z",
+  pending: false,
+  viewerCanUpdate: false,
+  viewerCanDelete: false,
+  url: "https://github.com/octo/purr/pull/7#discussion_r1",
+  reactions: [],
+  ...overrides,
+});
+
+export const makeThread = (overrides: Partial<ReviewThreadPayload> = {}): ReviewThreadPayload => ({
+  id: "PRRT_1",
+  path: "src/widget.ts",
+  line: 3,
+  startLine: null,
+  originalLine: 3,
+  side: "RIGHT",
+  startSide: null,
+  isResolved: false,
+  isOutdated: false,
+  viewerCanResolve: true,
+  viewerCanUnresolve: true,
+  comments: [makeComment()],
+  ...overrides,
+});
+
+export const emptyReview: ReviewPayload = { pending: null, threads: [], conversation: [] };
+
+export const makeReview = (overrides: Partial<ReviewPayload> = {}): ReviewPayload => ({
+  ...emptyReview,
+  ...overrides,
+});
 
 /** The ref matching `makeSession()`'s repo and PR number. */
 export const fixtureRef: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
@@ -71,6 +113,7 @@ const initialUi = (): Partial<UiState> => ({
   context: 3,
   composer: null,
   replyTo: null,
+  lineSelection: null,
   drawerOpen: false,
   helpOpen: false,
   selectorOpen: false,
@@ -100,14 +143,14 @@ export const renderWithData = (
   ui: ReactElement,
   {
     session = makeSession(),
-    comments = emptyComments,
-  }: { session?: SessionPayload; comments?: CommentsPayload } = {},
+    review = emptyReview,
+  }: { session?: SessionPayload; review?: ReviewPayload } = {},
 ): RenderResult => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
   client.setQueryData(sessionKey(fixtureRef), session);
-  client.setQueryData(commentsKey(fixtureRef), comments);
+  client.setQueryData(reviewKey(fixtureRef), review);
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );

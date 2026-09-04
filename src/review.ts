@@ -48,12 +48,6 @@ export interface SetFileReviewedOptions {
   reviewed: boolean;
 }
 
-/** Options for submitting the session's drafts as a GitHub review. */
-export interface SubmitOptions {
-  event: string;
-  body?: string;
-}
-
 const buildSession = (repo: string, pr: github.PullRequest, dir: string): Session => {
   const { head, base } = git.fetchPullRequest(pr, dir);
   const state = store.load(repo, pr.number);
@@ -226,16 +220,64 @@ export const syncViewed = (session: Session): SyncViewedResult => {
   return { pushed: changes.length, total: files.length };
 };
 
-export const submit = (session: Session, { event, body }: SubmitOptions): unknown => {
-  const drafts = session.state.drafts;
-  const response = github.submitReview(session.repo, session.pr.number, {
-    event,
-    body: body ?? session.state.reviewBody,
-    commitId: session.head,
-    comments: drafts,
-  });
-  session.state.drafts = [];
-  session.state.reviewBody = "";
-  persist(session);
-  return response;
+/** A legacy local draft as the pending-review thread it becomes. */
+const asThread = (draft: store.LegacyDraft): github.AddReviewThreadInput => ({
+  path: draft.path,
+  line: draft.line,
+  side: draft.side === "LEFT" ? "LEFT" : "RIGHT",
+  body: draft.body,
+});
+
+/**
+ * Migrates drafts written by a pre-native-reviews purr into a GitHub pending
+ * review: each local draft becomes a pending single-line thread (the old
+ * model had no multi-line drafts), and a saved review body becomes the
+ * pending review's body. Runs on session open; a GitHub failure keeps the
+ * local drafts for the next open and never fails the open itself.
+ */
+export const migrateLocalDrafts = async (session: Session): Promise<void> => {
+  const legacy = store.legacyLocalDrafts(session.state);
+  if (!legacy) return;
+  try {
+    const existing = await github.getPendingReview(session.repo, session.pr.number);
+    if (!existing) {
+      // No pending review yet: body + every draft go up in ONE atomic
+      // mutation — a failure posts nothing, so a retry can't duplicate.
+      await github.createPendingReviewWithThreads(
+        session.pr.id,
+        legacy.reviewBody,
+        legacy.drafts.map(asThread),
+      );
+    } else {
+      // Joining an existing pending review has no atomic batch mutation, so
+      // each draft is cleared (and persisted) the moment it posts — a
+      // mid-way failure keeps only the drafts that never made it up.
+      if (legacy.reviewBody) {
+        try {
+          await github.updatePendingReviewBody(existing.id, legacy.reviewBody);
+        } catch {
+          // A bodyless pending review permanently rejects body edits; the
+          // drafts still migrate, and the body is unrecoverable either way.
+          console.log(
+            `could not carry the saved review body onto the existing pending review (${session.repo}#${session.pr.number})`,
+          );
+        }
+      }
+      for (const draft of legacy.drafts) {
+        await github.addReviewThread(existing.id, asThread(draft));
+        store.clearLegacyLocalDraft(session.state, draft);
+        persist(session);
+      }
+    }
+    store.clearLegacyLocalDrafts(session.state);
+    persist(session);
+    console.log(
+      `migrated ${legacy.drafts.length} local drafts to a GitHub pending review (${session.repo}#${session.pr.number})`,
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.log(
+      `could not migrate local drafts for ${session.repo}#${session.pr.number} (kept locally): ${message}`,
+    );
+  }
 };

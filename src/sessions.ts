@@ -148,12 +148,17 @@ export interface SessionManager {
   openRefs: () => PrRef[];
 }
 
-const defaultOpen = async (ref: PrRef): Promise<Session> =>
-  review.openSessionFor({
+const defaultOpen = async (ref: PrRef): Promise<Session> => {
+  const session = review.openSessionFor({
     repo: `${ref.owner}/${ref.repo}`,
     number: ref.number,
     dir: await resolveRepoDir(ref),
   });
+  // Drafts saved by a pre-native-reviews purr become a GitHub pending review
+  // on first open; failure keeps them local and never fails the open.
+  await review.migrateLocalDrafts(session);
+  return session;
+};
 
 interface ManagedEntry {
   entry: SessionEntry;

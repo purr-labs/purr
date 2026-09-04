@@ -1,12 +1,12 @@
 import type { ReactNode } from "react";
 
 import { selectScope } from "../actions.ts";
-import { useComments, useSession } from "../queries.ts";
+import { useReview, useSession } from "../queries.ts";
 import { useUi } from "../store.ts";
 
 export const CommitRail = (): ReactNode => {
   const session = useSession().data;
-  const comments = useComments().data;
+  const review = useReview().data;
   const scope = useUi((state) => state.scope);
   if (!session) return <nav className="commit-rail" />;
   const { commits, summary } = session;
@@ -20,7 +20,7 @@ export const CommitRail = (): ReactNode => {
         <span className="commit-subject">
           <strong>Conversation</strong>
         </span>
-        <span className="commit-badge">{comments?.issue.length ?? 0}</span>
+        <span className="commit-badge">{review?.conversation.length ?? 0}</span>
         <span className="commit-sub">description and PR comments</span>
       </div>
       <div

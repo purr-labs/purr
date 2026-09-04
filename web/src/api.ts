@@ -8,5 +8,9 @@ export const api = async <T = unknown>(path: string, options?: RequestInit): Pro
   return payload;
 };
 
+/** A JSON-bodied request with an explicit method (POST, PATCH, DELETE…). */
+export const send = <T = unknown>(method: string, path: string, body?: unknown): Promise<T> =>
+  api<T>(path, { method, body: JSON.stringify(body ?? {}) });
+
 export const post = <T = unknown>(path: string, body?: unknown): Promise<T> =>
-  api<T>(path, { method: "POST", body: JSON.stringify(body ?? {}) });
+  send<T>("POST", path, body);

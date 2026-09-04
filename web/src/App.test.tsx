@@ -4,9 +4,9 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { BootPayload, PrRefPayload } from "@purr/api-types";
 
 import { openInSplit, openPr } from "./actions.ts";
-import { emptyComments, fixtureRef, makeSession, resetUi } from "./test/fixtures.tsx";
+import { emptyReview, fixtureRef, makeSession, resetUi } from "./test/fixtures.tsx";
 import { parseHash } from "./lib/hash.ts";
-import { commentsKey, sessionKey } from "./queries.ts";
+import { reviewKey, sessionKey } from "./queries.ts";
 import { closeTab, setActivePanel, useUi } from "./store.ts";
 import { App } from "./App.tsx";
 
@@ -20,9 +20,9 @@ const renderApp = (boot: BootPayload): void => {
   client.setQueryData(["boot"], boot);
   client.setQueryData(["recent-prs"], { prs: [] });
   client.setQueryData(sessionKey(fixtureRef), makeSession());
-  client.setQueryData(commentsKey(fixtureRef), emptyComments);
+  client.setQueryData(reviewKey(fixtureRef), emptyReview);
   client.setQueryData(sessionKey(otherRef), makeSession({ repo: "octo/widgets" }));
-  client.setQueryData(commentsKey(otherRef), emptyComments);
+  client.setQueryData(reviewKey(otherRef), emptyReview);
   render(
     <QueryClientProvider client={client}>
       <App />

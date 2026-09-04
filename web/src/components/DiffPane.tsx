@@ -1,16 +1,37 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
-import type { DiffFile, DiffLine, Draft, ReviewComment, Side } from "@purr/api-types";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type {
+  ConversationCommentPayload,
+  DiffFile,
+  DiffLine,
+  ReactionGroup,
+  ReviewCommentPayload,
+  ReviewThreadPayload,
+  Side,
+} from "@purr/api-types";
 
-import { addDraft, deleteDraft, reply } from "../actions.ts";
+import {
+  addComment,
+  addConversationComment,
+  deleteComment,
+  replyToThread,
+  setThreadResolved,
+  toggleReaction,
+  updateComment,
+} from "../actions.ts";
 import { highlight, languageFor } from "../highlight.ts";
 import { markdown } from "../markdown.ts";
 import { splitPairs } from "../lib/diff.ts";
-import { useComments, useDiff, useSession } from "../queries.ts";
-import { prTabKey, useUi, type ComposerTarget } from "../store.ts";
-
-type PublishedComment = ReviewComment & { isDraft?: false };
-type DraftComment = Draft & { isDraft: true };
-type DisplayComment = PublishedComment | DraftComment;
+import { inSelection, selectionAnchor } from "../lib/lineSelection.ts";
+import { REACTION_CONTENTS, REACTION_EMOJI } from "../lib/reactions.ts";
+import { groupThreads, threadsAt } from "../lib/threads.ts";
+import { useDiff, useReview, useSession } from "../queries.ts";
+import {
+  beginLineSelection,
+  dragLineSelection,
+  prTabKey,
+  useUi,
+  type ComposerTarget,
+} from "../store.ts";
 
 const LONG_COMMENT = 600;
 
@@ -27,9 +48,124 @@ const CommentBody = ({ text }: { text: string }): ReactNode =>
   );
 
 const closeReply = (): void => useUi.setState({ replyTo: null });
-const closeComposer = (): void => useUi.setState({ composer: null });
+const closeComposer = (): void => useUi.setState({ composer: null, lineSelection: null });
 
-const ReplyBox = ({ commentId }: { commentId: number }): ReactNode => {
+/* ------------------------------------------------------------- reactions */
+
+/**
+ * One comment's reaction chips (groups with any weight) plus the picker
+ * offering all eight; both toggle the viewer's reaction optimistically.
+ */
+const Reactions = ({
+  subjectId,
+  reactions,
+}: {
+  subjectId: string;
+  reactions: ReactionGroup[];
+}): ReactNode => {
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const visible = reactions.filter((group) => group.count > 0 || group.viewerHasReacted);
+  return (
+    <div className="reactions">
+      {visible.map((group) => (
+        <button
+          key={group.content}
+          className={`reaction-chip ${group.viewerHasReacted ? "mine" : ""}`}
+          title={group.content.toLowerCase()}
+          onClick={() => void toggleReaction(subjectId, group.content)}
+        >
+          {REACTION_EMOJI[group.content]} {group.count}
+        </button>
+      ))}
+      <button
+        className="reaction-chip reaction-add"
+        title="Add reaction"
+        onClick={() => setPickerOpen((open) => !open)}
+      >
+        {pickerOpen ? "×" : "☺+"}
+      </button>
+      {pickerOpen && (
+        <span className="reaction-picker">
+          {REACTION_CONTENTS.map((content) => (
+            <button
+              key={content}
+              className="reaction-chip"
+              title={content.toLowerCase()}
+              onClick={() => {
+                setPickerOpen(false);
+                void toggleReaction(subjectId, content);
+              }}
+            >
+              {REACTION_EMOJI[content]}
+            </button>
+          ))}
+        </span>
+      )}
+    </div>
+  );
+};
+
+/* --------------------------------------------------------------- threads */
+
+/** One comment inside a thread: pending ones are editable and deletable. */
+const ThreadComment = ({
+  comment,
+  isReply,
+}: {
+  comment: ReviewCommentPayload;
+  isReply: boolean;
+}): ReactNode => {
+  const [editing, setEditing] = useState(false);
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  const save = (): void => {
+    const body = textarea.current?.value.trim() ?? "";
+    setEditing(false);
+    if (body && body !== comment.body) void updateComment(comment.id, body);
+  };
+  return (
+    <div className={`comment-card ${comment.pending ? "draft" : ""} ${isReply ? "reply" : ""}`}>
+      <header>
+        <span>
+          {comment.author ?? ""}
+          {comment.pending && <span className="chip pending-chip">pending</span>}
+        </span>
+        <span className="row">
+          {comment.viewerCanUpdate && !editing && (
+            <button className="btn btn-ghost" onClick={() => setEditing(true)}>
+              Edit
+            </button>
+          )}
+          {comment.viewerCanDelete && (
+            <button className="btn btn-ghost" onClick={() => void deleteComment(comment.id)}>
+              Delete
+            </button>
+          )}
+        </span>
+      </header>
+      {editing ? (
+        <>
+          <textarea defaultValue={comment.body} autoFocus ref={textarea} />
+          <div className="row">
+            <button className="btn" onClick={() => setEditing(false)}>
+              Cancel
+            </button>
+            <button className="btn btn-primary" onClick={save}>
+              Save
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <CommentBody text={comment.body} />
+          {/* GitHub rejects reactions on pending comments, so no affordance. */}
+          {!comment.pending && <Reactions subjectId={comment.id} reactions={comment.reactions} />}
+        </>
+      )}
+    </div>
+  );
+};
+
+const ReplyBox = ({ threadId }: { threadId: string }): ReactNode => {
   const textarea = useRef<HTMLTextAreaElement>(null);
   const send = (): void => {
     const body = textarea.current?.value.trim() ?? "";
@@ -37,7 +173,7 @@ const ReplyBox = ({ commentId }: { commentId: number }): ReactNode => {
       closeReply();
       return;
     }
-    void reply(commentId, body);
+    void replyToThread(threadId, body);
   };
   return (
     <div className="reply-box">
@@ -54,55 +190,107 @@ const ReplyBox = ({ commentId }: { commentId: number }): ReactNode => {
   );
 };
 
-const CommentCard = ({ comment }: { comment: DisplayComment }): ReactNode => {
+/** A thread's location label, e.g. `lines 4–9` for a multi-line range. */
+const threadRange = (thread: ReviewThreadPayload): string => {
+  const line = thread.line ?? thread.originalLine;
+  if (line === null) return "";
+  return thread.startLine !== null && thread.startLine !== line
+    ? `lines ${thread.startLine}–${line}`
+    : `line ${line}`;
+};
+
+/**
+ * One review thread: root comment plus nested replies, resolve control, and
+ * outdated marker. Resolved threads collapse to an expandable summary row.
+ */
+const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
   const replyTo = useUi((state) => state.replyTo);
-  return (
-    <div className={`comment-card ${comment.isDraft ? "draft" : ""}`}>
-      <header>
-        <span>{comment.isDraft ? "Pending draft" : (comment.author ?? "")}</span>
-        {comment.isDraft ? (
-          <button className="btn btn-ghost" onClick={() => void deleteDraft(comment.id)}>
-            Discard
-          </button>
-        ) : (
-          <button className="btn btn-ghost" onClick={() => useUi.setState({ replyTo: comment.id })}>
+  const [root, ...replies] = thread.comments;
+  const body = (
+    <>
+      {root && <ThreadComment comment={root} isReply={false} />}
+      {replies.map((comment) => (
+        <ThreadComment key={comment.id} comment={comment} isReply />
+      ))}
+      {replyTo === thread.id ? (
+        <ReplyBox threadId={thread.id} />
+      ) : (
+        <div className="row thread-actions">
+          <button className="btn btn-ghost" onClick={() => useUi.setState({ replyTo: thread.id })}>
             Reply
           </button>
-        )}
-      </header>
-      <CommentBody text={comment.body} />
-      {!comment.isDraft && replyTo === comment.id && <ReplyBox commentId={comment.id} />}
+          {thread.isResolved && thread.viewerCanUnresolve && (
+            <button
+              className="btn btn-ghost"
+              onClick={() => void setThreadResolved(thread.id, false)}
+            >
+              Unresolve
+            </button>
+          )}
+          {!thread.isResolved && thread.viewerCanResolve && (
+            <button
+              className="btn btn-ghost"
+              onClick={() => void setThreadResolved(thread.id, true)}
+            >
+              Resolve
+            </button>
+          )}
+        </div>
+      )}
+    </>
+  );
+  const badges = (
+    <>
+      {thread.isOutdated && <span className="chip outdated-chip">outdated</span>}
+      {thread.startLine !== null && thread.startLine !== thread.line && (
+        <span className="chip">{threadRange(thread)}</span>
+      )}
+    </>
+  );
+  if (thread.isResolved) {
+    return (
+      <details className="thread resolved">
+        <summary>
+          Resolved — {root?.author ?? ""}: {(root?.body ?? "").slice(0, 80)} {badges}
+        </summary>
+        {body}
+      </details>
+    );
+  }
+  return (
+    <div className="thread">
+      {(thread.isOutdated || (thread.startLine !== null && thread.startLine !== thread.line)) && (
+        <div className="thread-head">{badges}</div>
+      )}
+      {body}
     </div>
   );
 };
 
-const CommentRow = ({
-  comments,
+const ThreadsRow = ({
+  threads,
   columns,
 }: {
-  comments: DisplayComment[];
+  threads: ReviewThreadPayload[];
   columns: number;
 }): ReactNode =>
-  comments.length === 0 ? null : (
+  threads.length === 0 ? null : (
     <tr className="comment-row">
       <td colSpan={columns}>
-        {comments.map((comment) => (
-          <CommentCard
-            key={`${comment.isDraft ? "draft" : "published"}:${comment.id}`}
-            comment={comment}
-          />
+        {threads.map((thread) => (
+          <ThreadCard key={thread.id} thread={thread} />
         ))}
       </td>
     </tr>
   );
 
+/* -------------------------------------------------------------- composer */
+
 const ComposerRow = ({
-  side,
-  line,
+  target,
   columns,
 }: {
-  side: Side;
-  line: number;
+  target: ComposerTarget;
   columns: number;
 }): ReactNode => {
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -112,14 +300,23 @@ const ComposerRow = ({
       closeComposer();
       return;
     }
-    void addDraft({ side, line, body });
+    void addComment({
+      side: target.side,
+      line: target.line,
+      ...(target.startLine === undefined ? {} : { startLine: target.startLine }),
+      body,
+    });
   };
+  const location =
+    target.startLine === undefined
+      ? `line ${target.line}`
+      : `lines ${target.startLine}–${target.line}`;
   return (
     <tr className="comment-row composer">
       <td colSpan={columns}>
         <div className="comment-card draft">
           <header>
-            <span>New comment on line {line}</span>
+            <span>New comment on {location}</span>
           </header>
           <textarea
             placeholder="Leave a comment…"
@@ -135,7 +332,7 @@ const ComposerRow = ({
               Cancel
             </button>
             <button className="btn btn-primary" onClick={save}>
-              Add draft
+              Add review comment
             </button>
           </div>
         </div>
@@ -144,26 +341,30 @@ const ComposerRow = ({
   );
 };
 
-/** All comments (published + drafts) anchored to one side+line of a file. */
-const useCommentsFor = (path: string): ((side: Side, line: number) => DisplayComment[]) => {
-  const session = useSession().data;
-  const comments = useComments().data;
-  const published: PublishedComment[] = (comments?.review ?? []).filter(
-    (comment) => comment.path === path,
-  );
-  const drafts: DraftComment[] = (session?.drafts ?? [])
-    .filter((draft) => draft.path === path)
-    .map((draft) => ({ ...draft, isDraft: true as const }));
-  const all = [...published, ...drafts];
-  return (side, line) =>
-    all.filter((comment) => (comment.side ?? "RIGHT") === side && comment.line === line);
+/** The threads of one file, grouped by their `side:line` anchor. */
+const useThreadGroups = (path: string): Map<string, ReviewThreadPayload[]> => {
+  const review = useReview().data;
+  const threads = review?.threads;
+  return useMemo(() => groupThreads(threads ?? [], path), [threads, path]);
 };
 
 const focusOn = (side: Side, line: number): void =>
   useUi.setState({ focusLine: `${side}:${line}` });
 
-const openComposer = (side: Side, line: number): void =>
-  useUi.setState({ composer: { side, line } });
+/**
+ * Opens the composer at a line of the ACTIVE file. A gutter range selection
+ * covering that side+line — in the SAME file — turns it into a multi-line
+ * comment for the selected range; a leftover selection from another file is
+ * ignored (comments post to the active file's path).
+ */
+export const openComposer = (side: Side, line: number): void => {
+  const { lineSelection, path } = useUi.getState();
+  const target: ComposerTarget =
+    lineSelection && path !== null && inSelection(lineSelection, path, side, line)
+      ? { ...selectionAnchor(lineSelection) }
+      : { side, line };
+  useUi.setState({ composer: target });
+};
 
 const CommentButton = ({ side, line }: { side: Side; line: number }): ReactNode => (
   <button
@@ -176,6 +377,44 @@ const CommentButton = ({ side, line }: { side: Side; line: number }): ReactNode 
     +
   </button>
 );
+
+/**
+ * A gutter line-number cell. Mousedown starts a range selection (shift
+ * extends), dragging across cells with the button held grows it, and the
+ * highlight class shows the in-progress range.
+ */
+const GutterCell = ({
+  path,
+  side,
+  line,
+  display = line,
+}: {
+  path: string;
+  side: Side;
+  /** The comment anchor this cell stands for. */
+  line: number | null;
+  /** What the cell shows; defaults to the anchor line. */
+  display?: number | null;
+}): ReactNode => {
+  const selected = useUi(
+    (state) => line !== null && inSelection(state.lineSelection, path, side, line),
+  );
+  if (line === null || display === null) return <td className="num" />;
+  return (
+    <td
+      className={`num ${selected ? "range-selected" : ""}`}
+      onMouseDown={(event) => {
+        event.preventDefault(); // no text selection while dragging the gutter
+        beginLineSelection(path, side, line, event.shiftKey);
+      }}
+      onMouseEnter={(event) => {
+        if (event.buttons === 1) dragLineSelection(path, side, line);
+      }}
+    >
+      {display}
+    </td>
+  );
+};
 
 const HunkHead = ({
   hunk,
@@ -204,7 +443,8 @@ const UnifiedRows = ({
   // panel showing the same file must not mirror them.
   const focusLine = useUi((state) => (active ? state.focusLine : null));
   const composer = useUi((state) => (active ? state.composer : null));
-  const commentsFor = useCommentsFor(file.displayPath ?? "");
+  const path = file.displayPath ?? "";
+  const groups = useThreadGroups(path);
   return file.hunks.map((hunk, hunkIndex) => (
     <Fragment key={hunkIndex}>
       <HunkHead hunk={hunk} columns={3} />
@@ -213,6 +453,26 @@ const UnifiedRows = ({
         const number = line.type === "del" ? line.oldNumber : line.newNumber;
         const marker = line.type === "add" ? "+" : line.type === "del" ? "−" : " ";
         const focused = number !== null && focusLine === `${side}:${number}`;
+        // A unified context row stands for BOTH sides of the line: existing
+        // LEFT-side threads must render here (they have no other home in
+        // unified view), and the composer matches whichever side it targets.
+        // NEW comments from a context row are normalized to RIGHT — both
+        // gutter cells anchor RIGHT:newNumber (GitHub's unified behavior).
+        const composerOpen =
+          composer !== null &&
+          ((line.newNumber !== null &&
+            composer.side === "RIGHT" &&
+            composer.line === line.newNumber) ||
+            (line.oldNumber !== null &&
+              line.type !== "add" &&
+              composer.side === "LEFT" &&
+              composer.line === line.oldNumber));
+        const threads = [
+          ...(line.oldNumber === null || line.type === "add"
+            ? []
+            : threadsAt(groups, "LEFT", line.oldNumber)),
+          ...(line.newNumber === null ? [] : threadsAt(groups, "RIGHT", line.newNumber)),
+        ];
         return (
           <Fragment key={lineIndex}>
             <tr
@@ -221,18 +481,21 @@ const UnifiedRows = ({
                 if (number !== null) focusOn(side, number);
               }}
             >
-              <td className="num">{line.oldNumber ?? ""}</td>
-              <td className="num">{line.newNumber ?? ""}</td>
+              <GutterCell
+                path={path}
+                side={line.type === "context" ? "RIGHT" : "LEFT"}
+                line={line.type === "context" ? line.newNumber : line.oldNumber}
+                display={line.oldNumber}
+              />
+              <GutterCell path={path} side="RIGHT" line={line.newNumber} />
               <td className="code">
                 {number !== null && <CommentButton side={side} line={number} />}
                 <span className="marker">{marker}</span>
                 <span dangerouslySetInnerHTML={{ __html: highlight(line.text, language) }} />
               </td>
             </tr>
-            {number !== null && composer?.side === side && composer.line === number && (
-              <ComposerRow side={side} line={number} columns={3} />
-            )}
-            {number !== null && <CommentRow comments={commentsFor(side, number)} columns={3} />}
+            {composerOpen && <ComposerRow target={composer} columns={3} />}
+            <ThreadsRow threads={threads} columns={3} />
           </Fragment>
         );
       })}
@@ -241,10 +504,12 @@ const UnifiedRows = ({
 };
 
 const SplitCell = ({
+  path,
   line,
   language,
   side,
 }: {
+  path: string;
   line: DiffLine | null;
   language: string | null;
   side: Side;
@@ -260,7 +525,7 @@ const SplitCell = ({
   const number = side === "LEFT" ? line.oldNumber : line.newNumber;
   return (
     <>
-      <td className="num">{number ?? ""}</td>
+      <GutterCell path={path} side={side} line={number} />
       <td className="code">
         {number !== null && <CommentButton side={side} line={number} />}
         <span dangerouslySetInnerHTML={{ __html: highlight(line.text, language) }} />
@@ -294,7 +559,8 @@ const SplitRows = ({
 }): ReactNode => {
   const focusLine = useUi((state) => (active ? state.focusLine : null));
   const composer = useUi((state) => (active ? state.composer : null));
-  const commentsFor = useCommentsFor(file.displayPath ?? "");
+  const path = file.displayPath ?? "";
+  const groups = useThreadGroups(path);
   return file.hunks.map((hunk, hunkIndex) => (
     <Fragment key={hunkIndex}>
       <HunkHead hunk={hunk} columns={4} />
@@ -308,8 +574,13 @@ const SplitRows = ({
                 ? "del"
                 : "mixed";
         const anchor = right?.newNumber ?? null;
+        const leftAnchor = left?.oldNumber ?? null;
         const focused = anchor !== null && focusLine === `RIGHT:${anchor}`;
         const open = composerInPair(composer, left, right);
+        const threads = [
+          ...(leftAnchor === null ? [] : threadsAt(groups, "LEFT", leftAnchor)),
+          ...(anchor === null ? [] : threadsAt(groups, "RIGHT", anchor)),
+        ];
         return (
           <Fragment key={pairIndex}>
             <tr
@@ -318,11 +589,11 @@ const SplitRows = ({
                 if (anchor !== null) focusOn("RIGHT", anchor);
               }}
             >
-              <SplitCell line={left} language={language} side="LEFT" />
-              <SplitCell line={right} language={language} side="RIGHT" />
+              <SplitCell path={path} line={left} language={language} side="LEFT" />
+              <SplitCell path={path} line={right} language={language} side="RIGHT" />
             </tr>
-            {open && <ComposerRow side={open.side} line={open.line} columns={4} />}
-            {anchor !== null && <CommentRow comments={commentsFor("RIGHT", anchor)} columns={4} />}
+            {open && <ComposerRow target={open} columns={4} />}
+            <ThreadsRow threads={threads} columns={4} />
           </Fragment>
         );
       })}
@@ -330,9 +601,40 @@ const SplitRows = ({
   ));
 };
 
+/* -------------------------------------------------------------- overview */
+
+const ConversationComment = ({ comment }: { comment: ConversationCommentPayload }): ReactNode => (
+  <div className="comment-card" key={comment.id}>
+    <header>
+      <span>{comment.author ?? ""}</span>
+    </header>
+    <CommentBody text={comment.body} />
+    <Reactions subjectId={comment.id} reactions={comment.reactions} />
+  </div>
+);
+
+const ConversationReply = (): ReactNode => {
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  const send = (): void => {
+    const body = textarea.current?.value.trim() ?? "";
+    if (body) void addConversationComment(body);
+    if (textarea.current) textarea.current.value = "";
+  };
+  return (
+    <div className="reply-box conversation-reply">
+      <textarea placeholder="Leave a comment on the conversation…" ref={textarea} />
+      <div className="row">
+        <button className="btn btn-primary" onClick={send}>
+          Comment
+        </button>
+      </div>
+    </div>
+  );
+};
+
 const Overview = (): ReactNode => {
   const session = useSession().data;
-  const comments = useComments().data;
+  const review = useReview().data;
   if (!session) return null;
   return (
     <div className="overview">
@@ -342,14 +644,10 @@ const Overview = (): ReactNode => {
         dangerouslySetInnerHTML={{ __html: markdown(session.pr.body ?? "") }}
       />
       <hr />
-      {(comments?.issue ?? []).map((comment) => (
-        <div className="comment-card" key={comment.id}>
-          <header>
-            <span>{comment.author ?? ""}</span>
-          </header>
-          <CommentBody text={comment.body} />
-        </div>
+      {(review?.conversation ?? []).map((comment) => (
+        <ConversationComment key={comment.id} comment={comment} />
       ))}
+      <ConversationReply />
     </div>
   );
 };
@@ -394,7 +692,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   const whitespaceOnly = !diff.isPlaceholderData && (diff.data?.whitespaceOnly ?? false);
 
   // A new file/scope/context/view starts reading from the top.
-  const contentKey = `${scope} ${path} ${context} ${view} ${file ? "y" : "n"}`;
+  const contentKey = `${scope} ${path} ${context} ${view} ${file ? "y" : "n"}`;
   const [scrollKey, setScrollKey] = useState(contentKey);
   useEffect(() => {
     if (scrollKey === contentKey) return;
