@@ -964,7 +964,11 @@ export const resolveHeadAnchor = (
   // lines, so the POST can fire within the click's own tick (the composer's
   // in-flight guard is keyed on the click, and the request must be observable
   // right after it). Only a real translation returns a promise.
-  if (!session || scope === "head") return asIs;
+  if (scope === "head") return asIs;
+  // A non-head scope with no session in hand cannot be translated — refusing
+  // is the honest answer; posting the untranslated number would be exactly
+  // the wrong-line anchor this exists to prevent.
+  if (!session) return null;
   const headPath = headPathOf(session, scope, scopePath);
   const from = composerBlob(session, scope, file, target.side);
   if (!from) return null;
@@ -1097,7 +1101,36 @@ export const addFileComment = (
   mode: CommentMode = "review",
 ): Promise<boolean> => {
   const pr = activePr();
-  return runExclusive(fileCommentKey(pr, path), () => addFileCommentTo(pr, path, body, mode));
+  return runExclusive(fileCommentKey(pr, path), () => {
+    const headPath = fileHeadPath(pr, path);
+    if (headPath === null) {
+      toast(NOT_AT_HEAD_FILE_TOAST);
+      return Promise.resolve(false);
+    }
+    return addFileCommentTo(pr, headPath, body, mode);
+  });
+};
+
+/** The refusal shown when a scope-local file has no counterpart in the PR's current diff. */
+export const NOT_AT_HEAD_FILE_TOAST =
+  "This file isn't part of the PR's current diff — comment on it from All changes";
+
+/**
+ * The HEAD path GitHub knows a file by, for a file-level comment drafted on
+ * the ACTIVE scope's `scopePath`: the same name at head, or — in a scope
+ * before a later rename — the renamed-to name (`headPathOf`). Null when the
+ * file is not in the PR's base..head diff at all (touched by an earlier commit
+ * and gone or reverted by head): GitHub's `subject_type: file` lookup at head
+ * would fail, so the composer refuses instead of posting into "Comment
+ * failed". Same session-missing rule as `resolveHeadAnchor`.
+ */
+const fileHeadPath = (pr: PrRefPayload, scopePath: string): string | null => {
+  const { scope } = useUi.getState();
+  if (scope === "head") return scopePath;
+  const session = queryClient.getQueryData<SessionPayload>(sessionKey(pr));
+  if (!session) return null;
+  const headPath = headPathOf(session, scope, scopePath);
+  return session.headFiles.some((file) => file.path === headPath) ? headPath : null;
 };
 
 /**

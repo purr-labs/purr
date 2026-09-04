@@ -121,6 +121,13 @@ export const knownBlob = (
  * back through the renames of every commit AFTER that rev (in PR order). The
  * head path itself for the head and since scopes, and for a rev the session
  * does not know.
+ *
+ * Accepted gap: a "rename" git's `-M` similarity detection does not report
+ * (the per-commit name-status shows an add + a delete, e.g. a move that also
+ * rewrote most of the file) is invisible here, exactly as it is to GitHub's
+ * own file list — the two names are treated as two files, and a thread on
+ * the new name is not carried onto the old one's earlier-scope diff (it lands
+ * in that scope's unplaced block for the new name, never on a wrong row).
  */
 export const pathAtScope = (session: AnchorSession, scope: string, headPath: string): string => {
   const { head } = scopeRevs(session, scope);

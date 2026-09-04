@@ -358,10 +358,13 @@ export const lineMapFromDiff = (text: string): LineMapPayload => {
  * could substitute something else is pinned off: `--no-ext-diff` (a
  * `diff.external` in the user's gitconfig would print its own format, or
  * nothing), `--no-textconv` (a textconv driver would number the CONVERTED
- * text), and `--text` (a blob with a NUL byte is "binary" to git and prints
- * no hunks, while the path-level diff the pane shows may honour a `diff`
- * attribute and have real ones). `lineMapFromDiff` then fails closed on any
- * remaining "no hunks" output rather than mapping every line to itself.
+ * text), and `--text` ONLY where a `diff` attribute declares the file text (a
+ * blob with a NUL byte is "binary" to git and prints no hunks, while the
+ * path-level diff the pane shows honours the attribute and has real ones).
+ * A pair git itself calls binary, with no such attribute, is `absent` — the
+ * diff of a PNG has no meaningful line map — and `lineMapFromDiff` fails
+ * closed on any remaining "no hunks" output rather than mapping every line to
+ * itself.
  */
 export const lineMap = (
   fromRev: string,
@@ -374,6 +377,14 @@ export const lineMap = (
   const toBlob = blobAt(toRev, toPath, dir);
   if (fromBlob === ABSENT_BLOB || toBlob === ABSENT_BLOB) return { status: "absent", hunks: [] };
   if (fromBlob === toBlob) return { status: "same", hunks: [] };
+  // `--text` is only legitimate where the repo itself declares the file text
+  // (a `diff` attribute — the pane's path-level diff honours it, so its rows
+  // are lines). Otherwise git's own binary sniff decides: a genuinely binary
+  // pair (an image, an archive) has no meaningful line map, and forcing a
+  // byte diff would split it on stray 0x0A bytes into dozens of garbage
+  // hunks that `lineMapFromDiff` would happily call `mapped`.
+  const forcedText = diffAttrForcesText(fromPath, dir) || diffAttrForcesText(toPath, dir);
+  if (!forcedText && blobsAreBinary(fromBlob, toBlob, dir)) return { status: "absent", hunks: [] };
   const text =
     gitOrNull(
       ...inDir(dir, [
@@ -382,13 +393,33 @@ export const lineMap = (
         "--no-color",
         "--no-ext-diff",
         "--no-textconv",
-        "--text",
+        ...(forcedText ? ["--text"] : []),
         fromBlob,
         toBlob,
       ]),
     ) ?? "";
   return lineMapFromDiff(text);
 };
+
+/**
+ * Whether a `diff` attribute (`*.dat diff` in .gitattributes) declares `path`
+ * text — `set`, as opposed to unset, unspecified, or a driver name (a driver
+ * means textconv/external output, which is not this blob's lines). Read from
+ * the clone's working tree/index; a bare auto-clone has neither, so this
+ * answers false there and a NUL-bearing blob stays `absent` — failing closed.
+ */
+const diffAttrForcesText = (path: string, dir?: string): boolean =>
+  gitOrNull(...inDir(dir, ["check-attr", "diff", "--", path]))
+    ?.trim()
+    .endsWith(": diff: set") ?? false;
+
+/** Git's own verdict on a blob pair: `--numstat` prints `-\t-` for binary. */
+const blobsAreBinary = (fromBlob: string, toBlob: string, dir?: string): boolean =>
+  (
+    gitOrNull(
+      ...inDir(dir, ["diff", "--numstat", "--no-ext-diff", "--no-textconv", fromBlob, toBlob]),
+    ) ?? ""
+  ).startsWith("-\t-\t");
 
 export const fileContentAt = (rev: string, path: string, dir?: string): string =>
   gitOrNull(...inDir(dir, ["show", `${rev}:${path}`])) ?? "";

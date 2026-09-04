@@ -39,6 +39,12 @@ import { DiffPane, openComposer } from "./DiffPane.tsx";
 /** `queries.ts`'s `prKey` isn't exported; the diff query key mirrors it directly. */
 const prKey = "octo/purr#7";
 
+/** A recorded `fetch` call aimed at the review-comments route (edits, deletes,
+ * posts) — as opposed to the tab layout's debounced persistence, which also
+ * goes through `fetch` and can interleave with the call under test. */
+const isReviewCommentCall = (call: unknown[]): boolean =>
+  String(call[0]).includes("/review/comments");
+
 interface DeferredUpload {
   promise: Promise<string>;
   resolve: (url: string) => void;
@@ -805,8 +811,10 @@ describe("DiffPane comment editing", () => {
     const ready = screen.getByRole("button", { name: "Save" });
     expect(ready.hasAttribute("disabled")).toBe(false);
     fireEvent.click(ready);
-    await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
-    const sent = String(fetchSpy.mock.calls[0]?.[1]?.body);
+    // The edit's PATCH specifically — the tab layout's debounced persistence
+    // also goes through `fetch` and can land first, so `calls[0]` is not it.
+    await waitFor(() => expect(fetchSpy.mock.calls.some(isReviewCommentCall)).toBe(true));
+    const sent = String(fetchSpy.mock.calls.find(isReviewCommentCall)?.[1]?.body);
     expect(sent).toContain("https://x.test/a.png");
     expect(sent).not.toContain("Uploading");
   });

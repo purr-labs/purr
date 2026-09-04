@@ -8,11 +8,11 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 import type { LineMapPayload, ReviewPayload } from "@purr/api-types";
 
-import { NOT_AT_HEAD_TOAST } from "../actions.ts";
+import { NOT_AT_HEAD_FILE_TOAST, NOT_AT_HEAD_TOAST } from "../actions.ts";
 import { labelsKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import {
@@ -25,7 +25,7 @@ import {
   makeThread,
   resetUi,
 } from "../test/fixtures.tsx";
-import { useUi } from "../store.ts";
+import { openFileComposer, useUi } from "../store.ts";
 import { DiffPane } from "./DiffPane.tsx";
 
 const prKey = "octo/purr#7";
@@ -106,6 +106,13 @@ interface Posted {
   body: Record<string, unknown>;
 }
 
+/** The JSON body of a stubbed request — our own `JSON.stringify` output. */
+const parseBody = (init?: RequestInit): Record<string, unknown> => {
+  const raw = typeof init?.body === "string" ? init.body : "{}";
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test-side parse of our own JSON body
+  return JSON.parse(raw) as Record<string, unknown>;
+};
+
 /**
  * A fetch stub for the two requests this flow makes: the line map (answered by
  * DIRECTION — `from=` tells which way) and the comment POST, which answers
@@ -121,11 +128,7 @@ const stubFetch = (posted: Posted[]): void => {
         return Promise.resolve({ ok: true, json: () => Promise.resolve(payload) });
       }
       if (url.endsWith("/review/comments") && init?.method === "POST") {
-        // oxlint-disable-next-line no-unsafe-type-assertion -- test-side parse of our own JSON body
-        const body = JSON.parse(typeof init.body === "string" ? init.body : "{}") as Record<
-          string,
-          unknown
-        >;
+        const body = parseBody(init);
         posted.push({ url, body });
         const review: ReviewPayload = makeReview({
           threads: [
@@ -215,5 +218,140 @@ describe("composer posts head line numbers from a commit scope", () => {
     // The composer stays open with the draft, so nothing typed is lost.
     expect(screen.getByPlaceholderText("Leave a comment…")).toBe(textarea);
     expect(useUi.getState().composer).toEqual({ side: "RIGHT", line: 6 });
+  });
+});
+
+/* ------------------------------------------------- file-level composer */
+
+const C2 = "c2oid";
+const OLD = "src/old.ts";
+const NEW = "src/new.ts";
+
+const commitView = (oid: string, files: ReturnType<typeof makeFile>[]) => ({
+  oid,
+  short: oid,
+  author: "octocat",
+  date: "2026-08-30",
+  subject: oid,
+  body: "",
+  files,
+  reviewedCount: 0,
+  checks: null,
+  churn: {
+    handwritten: { additions: 0, deletions: 0 },
+    generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
+    suffixes: [],
+  },
+});
+
+/** C1 adds src/old.ts and src/gone.ts; C2 renames old→new and deletes gone. Head = C2. */
+const renameSession = makeSession({
+  base: "base-sha",
+  head: "head-sha",
+  commits: [
+    commitView(C1, [
+      makeFile(OLD, { status: "added", blob: "b-old" }),
+      makeFile("src/gone.ts", { status: "added", blob: "b-gone" }),
+    ]),
+    commitView(C2, [
+      makeFile(NEW, { status: "renamed", oldPath: OLD, blob: "b-old" }),
+      makeFile("src/gone.ts", { status: "removed", blob: "absent" }),
+    ]),
+  ],
+  // At head the PR adds src/new.ts; src/gone.ts is not in base..head at all.
+  headFiles: [makeFile(NEW, { status: "added", oldPath: NEW, blob: "b-old" })],
+});
+
+const c1DiffFor = (path: string) => ({
+  whitespaceOnly: false,
+  files: [
+    {
+      oldPath: null,
+      path,
+      displayPath: path,
+      status: "added",
+      binary: false,
+      additions: 1,
+      deletions: 0,
+      hunks: [
+        {
+          header: "",
+          oldStart: 0,
+          newStart: 1,
+          lines: [{ type: "add", oldNumber: null, newNumber: 1, text: "hello" }],
+        },
+      ],
+    },
+  ],
+});
+
+const stubPostCapture = (posted: Posted[]): void => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((url: string, init?: RequestInit) => {
+      if (url.endsWith("/review/comments") && init?.method === "POST") {
+        posted.push({ url, body: parseBody(init) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) });
+    }),
+  );
+};
+
+const renderFileInC1 = (path: string): void => {
+  queryClient.setQueryData(sessionKey(fixtureRef), renameSession);
+  queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+  queryClient.setQueryData(labelsKey(fixtureRef), emptyLabels);
+  queryClient.setQueryData(["diff", prKey, C1, path, 3, true], c1DiffFor(path));
+  render(<DiffPane />, { wrapper });
+};
+
+describe("file-level composer posts the HEAD path from a commit scope", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  it("from the pre-rename scope, a file comment on src/old.ts posts under src/new.ts", async () => {
+    resetUi({ scope: C1, path: OLD, hideWhitespace: true, booted: true, view: "unified" });
+    const posted: Posted[] = [];
+    stubPostCapture(posted);
+    renderFileInC1(OLD);
+    await screen.findByText("hello");
+    act(() => openFileComposer(OLD));
+    fireEvent.change(screen.getByPlaceholderText("Leave a comment on the whole file…"), {
+      target: { value: "whole-file note from C1" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
+    await waitFor(() => expect(posted).toHaveLength(1));
+    expect(posted[0]!.body).toEqual({
+      path: NEW,
+      subjectType: "FILE",
+      body: "whole-file note from C1",
+      mode: "review",
+    });
+    await waitFor(() => expect(useUi.getState().fileComposerPath).toBeNull());
+  });
+
+  it("refuses a file that is not in the PR's current diff at all — no POST, toast, draft kept", async () => {
+    resetUi({
+      scope: C1,
+      path: "src/gone.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+    const posted: Posted[] = [];
+    stubPostCapture(posted);
+    renderFileInC1("src/gone.ts");
+    await screen.findByText("hello");
+    act(() => openFileComposer("src/gone.ts"));
+    fireEvent.change(screen.getByPlaceholderText("Leave a comment on the whole file…"), {
+      target: { value: "on a file head no longer has" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
+    await waitFor(() => expect(useUi.getState().toast).toBe(NOT_AT_HEAD_FILE_TOAST));
+    expect(posted).toEqual([]);
+    expect(useUi.getState().fileComposerPath).toBe("src/gone.ts");
   });
 });
