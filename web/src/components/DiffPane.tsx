@@ -18,9 +18,11 @@ import type {
   DiffFile,
   DiffLine,
   LabelPayload,
+  PrRefPayload,
   ReactionGroup,
   ReviewCommentPayload,
   ReviewEventState,
+  ReviewPayload,
   ReviewThreadPayload,
   Side,
   TimelineEventPayload,
@@ -98,7 +100,8 @@ import {
   threadsAt,
 } from "../lib/threads.ts";
 import { exactTime, relativeTimeLong } from "../lib/time.ts";
-import { useDiff, useLabels, useReview, useSession } from "../queries.ts";
+import { reviewKey, useDiff, useLabels, useReview, useSession } from "../queries.ts";
+import { queryClient } from "../queryClient.ts";
 import {
   beginLineSelection,
   closeFileComposer,
@@ -557,6 +560,29 @@ export const CommentEditor = ({
         after={mention.popup}
         {...attach.handlers}
         suggestion={anchor?.lines}
+        onKeyDown={(event) => {
+          // Mirrors each button's own `disabled` condition exactly, so the
+          // keyboard path can never do something the button underneath it
+          // currently can't. `preventDefault`/`stopPropagation` on BOTH keys
+          // (not just the one that fires an action): without it, either key
+          // still bubbles to the global keymap (`App.tsx`'s `useKeyboard`),
+          // whose OWN ⌘↵/Escape handling runs before its `if (typing) return`
+          // guard — so a plain ⌘↵ here would also pop open the review
+          // drawer over whatever was just saved, and Escape would also reset
+          // unrelated panels (Labels, Search, the inbox…) as a side effect of
+          // backing out of an edit.
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!busy && !attach.uploading) {
+              onSave(mention.textareaRef.current?.value.trim() ?? "");
+            }
+          } else if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!busy) onCancel();
+          }
+        }}
       />
       <div className="row">
         <button className="btn" onClick={onCancel} disabled={busy}>
@@ -692,6 +718,22 @@ const ReplyBox = ({ threadId }: { threadId: string }): ReactNode => {
         after={mention.popup}
         {...attach.handlers}
         suggestion={anchor?.lines}
+        onKeyDown={(event) => {
+          // See `CommentEditor`'s onKeyDown comment: without stopping both
+          // keys here, ⌘↵ would also pop open the review drawer over this
+          // reply, and Escape would also reset unrelated panels — neither
+          // key should do anything beyond what its own button already does.
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!busy) send();
+          } else if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            // Cancel has no `disabled` state (unlike Reply) — Escape matches it.
+            closeReply();
+          }
+        }}
       />
       <div className="row">
         <button className="btn" onClick={closeReply}>
@@ -920,8 +962,20 @@ const ComposerRow = ({
             {...attach.handlers}
             suggestion={anchor?.lines}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) void save("review");
-              if (event.key === "Escape") closeComposer();
+              // Both keys stop here (not just the one that does something):
+              // left unstopped, ⌘↵ ALSO pops open the review drawer (its
+              // global, unscoped meaning — see `App.tsx`'s `useKeyboard`)
+              // over whatever just posted, and Escape ALSO resets unrelated
+              // panels — see `CommentEditor`'s onKeyDown for the same note.
+              if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (!busy) void save("review");
+              } else if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                if (!busy) closeComposer();
+              }
             }}
           />
           {rangeGap && (
@@ -1016,8 +1070,16 @@ const FileComposer = ({ path }: { path: string }): ReactNode => {
         after={mention.popup}
         {...attach.handlers}
         onKeyDown={(event) => {
-          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) void save("review");
-          if (event.key === "Escape") closeFileComposer();
+          // See `ComposerRow`'s onKeyDown for why both keys stop here.
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!busy) void save("review");
+          } else if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!busy) closeFileComposer();
+          }
         }}
       />
       <div className="row">
@@ -2447,15 +2509,38 @@ const overviewRows = (
     ...timeline.map((event) => ({ kind: "event" as const, at: Date.parse(event.at), event })),
   ].toSorted((a, b) => a.at - b.at);
 
+/** `review.conversation`'s length in the same cache `addConversationComment`
+ * itself writes to (the query-client singleton, not whatever client happens
+ * to wrap the component under test — see `send`'s comment below). */
+const conversationLength = (pr: PrRefPayload | null): number =>
+  (pr ? queryClient.getQueryData<ReviewPayload>(reviewKey(pr)) : undefined)?.conversation.length ??
+  0;
+
 const ConversationReply = (): ReactNode => {
   const mention = useMentionAutocomplete();
   const attach = useAttachmentPaste(mention.textareaRef);
   const pr = useUi((state) => state.pr);
   const busy = useInflight(pr ? conversationCommentKey(pr) : null) || attach.uploading;
-  const send = (): void => {
+  const send = async (): Promise<void> => {
     const body = mention.textareaRef.current?.value.trim() ?? "";
-    if (body) void addConversationComment(body);
-    if (mention.textareaRef.current) mention.textareaRef.current.value = "";
+    if (!body) return;
+    // `addConversationComment` has no success/failure return value to gate
+    // on (unlike `addFileComment`/`replyToThread`) — it swallows its own
+    // error into a toast, so the promise always resolves either way. The one
+    // side effect a SUCCESSFUL post is guaranteed to have is the cached
+    // review's conversation list growing by one; a failure never touches the
+    // cache at all. `conversationCommentKey` single-flights this exact call
+    // per PR, so nothing else can grow that count out from under this
+    // specific send between the snapshot and the check.
+    const before = conversationLength(pr);
+    await addConversationComment(body);
+    // Only clear on success — a failed post leaves the draft in place,
+    // exactly like the sibling `ReplyBox` (`replyToThreadOn`'s own "a
+    // failure keeps the text in place" comment in actions.ts): an hour of
+    // careful prose must survive a 500, not vanish with the error toast.
+    if (conversationLength(pr) > before && mention.textareaRef.current) {
+      mention.textareaRef.current.value = "";
+    }
   };
   return (
     <div className="reply-box conversation-reply">
@@ -2464,13 +2549,28 @@ const ConversationReply = (): ReactNode => {
         mentionRef={mention.ref}
         after={mention.popup}
         {...attach.handlers}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+            // See `CommentEditor`'s onKeyDown for why both keys stop here.
+            event.preventDefault();
+            event.stopPropagation();
+            if (!busy) void send();
+          } else if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            // No open/close state to cancel out of — this composer is always
+            // mounted, unlike its siblings — so Escape just gives up focus
+            // rather than fighting the global keymap's unrelated resets.
+            mention.textareaRef.current?.blur();
+          }
+        }}
       />
       <div className="row">
         <button
           className="btn btn-primary"
           disabled={busy}
           aria-busy={busy || undefined}
-          onClick={send}
+          onClick={() => void send()}
         >
           {busy ? "Commenting…" : "Comment"}
         </button>
@@ -2534,10 +2634,17 @@ const splitCodeWidth = (percent: number): string =>
  * `SplitColgroup` switches to plain `px` widths computed from that measurement
  * — every later ratio change is then a plain-px reassignment, which browsers
  * do relayout. Until the first measurement lands (an async `ResizeObserver`
- * callback, or jsdom's no-op stand-in — see `test/setup.ts` — which never
- * fires), it falls back to the original `calc()` string; that fallback is
+ * callback), it falls back to the original `calc()` string; that fallback is
  * only ever a STATIC first paint, never a later reassignment, so it isn't
  * exposed to the bug.
+ *
+ * No `typeof ResizeObserver === "undefined"` fallback: every real browser
+ * this app targets has had it for years, and `test/setup.ts` installs a
+ * no-op stand-in for jsdom unconditionally (every test file gets it via
+ * `setupFiles`) — a branch for its absence is unreachable in both, and if it
+ * WERE ever reached, `node.getBoundingClientRect().width` is always exactly
+ * `0` in jsdom, which would zero out `tableWidthPx` and, via `SplitColgroup`,
+ * the code columns themselves.
  */
 const useSplitTableWidth = (): {
   tableRef: (node: HTMLTableElement | null) => void;
@@ -2550,10 +2657,6 @@ const useSplitTableWidth = (): {
       stopObserving.current?.();
       stopObserving.current = null;
       if (!node) return;
-      if (typeof ResizeObserver === "undefined") {
-        setTableWidthPx(node.getBoundingClientRect().width);
-        return;
-      }
       const observer = new ResizeObserver((entries) => {
         const width = entries[0]?.contentRect.width;
         if (width !== undefined) setTableWidthPx(width);

@@ -17,7 +17,7 @@ const KEYS: Array<[string, string]> = [
   ["drag / ⇧click line numbers", "select a range of lines for a multi-line comment"],
   [
     "⌘↵ in a comment box",
-    "start a review (or add to the pending one) — Add single comment posts immediately",
+    "submit it — the line/file composer adds to (or starts) a pending review; Add single comment posts immediately; a reply, an edit, or the conversation box posts right away",
   ],
   ["l", "label the focused line"],
   ["s", "search the PR diff or the repo"],
@@ -25,7 +25,7 @@ const KEYS: Array<[string, string]> = [
   ["n / p", "in the inbox: next / previous thread"],
   ["o / ↵", "in the inbox: open the thread's line in the diff (⌘ splits)"],
   ["e", "in the inbox: resolve / unresolve (resolving advances to the next)"],
-  ["⌘↵", "open the review bar"],
+  ["⌘↵ elsewhere", "open the review bar"],
   ["⌘K", "open another pull request"],
   ["?", "this help"],
 ];

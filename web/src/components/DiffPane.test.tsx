@@ -766,6 +766,57 @@ describe("DiffPane comment editing", () => {
     expect(screen.getByText("a comment")).toBeTruthy();
     expect(fetchSpy).not.toHaveBeenCalled();
   });
+
+  // SHOULD-FIX 3: `CommentEditor` (shared by the diff view AND the review
+  // bar's pending-comment rows) had no `onKeyDown` at all — ⌘↵ fell through
+  // to the global keymap (`App.tsx`'s `useKeyboard`, which runs BEFORE its
+  // own `if (typing) return`) and popped the review drawer open instead of
+  // saving; Escape didn't cancel either.
+  it("⌘↵ saves the edit and does not also open the review bar", async () => {
+    const fetchSpy = stubReviewFetch();
+    const review = makeReview({
+      threads: [
+        makeThread({
+          line: 8,
+          originalLine: 8,
+          comments: [makeComment({ id: "PRRC_pub", pending: false, viewerCanUpdate: true })],
+        }),
+      ],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    fireEvent.click(screen.getByText("Edit"));
+    const textarea = document.querySelector<HTMLTextAreaElement>(".comment-card textarea")!;
+    fireEvent.change(textarea, { target: { value: "sharper wording" } });
+    fireEvent.keyDown(textarea, { key: "Enter", metaKey: true });
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining("/review/comments"),
+        expect.objectContaining({ method: "PATCH" }),
+      ),
+    );
+    expect(useUi.getState().drawerOpen).toBe(false);
+  });
+
+  it("Escape cancels the edit and does not also open the review bar", () => {
+    const fetchSpy = stubReviewFetch();
+    const review = makeReview({
+      threads: [
+        makeThread({
+          line: 8,
+          originalLine: 8,
+          comments: [makeComment({ pending: false, viewerCanUpdate: true })],
+        }),
+      ],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    fireEvent.click(screen.getByText("Edit"));
+    const textarea = document.querySelector<HTMLTextAreaElement>(".comment-card textarea")!;
+    fireEvent.change(textarea, { target: { value: "abandoned edit" } });
+    fireEvent.keyDown(textarea, { key: "Escape" });
+    expect(screen.getByText("a comment")).toBeTruthy(); // back to the read view, unsaved
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(useUi.getState().drawerOpen).toBe(false);
+  });
 });
 
 /** Stubs `navigator.clipboard.writeText` so copy-link tests can assert on it. */
@@ -1090,6 +1141,155 @@ describe("DiffPane conversation comment editing", () => {
         }),
       ),
     );
+  });
+});
+
+// SHOULD-FIX 3: `ReplyBox` had no `onKeyDown` at all — same bug as
+// `CommentEditor`'s (see that describe block): ⌘↵ fell through to the
+// global keymap and popped the review drawer open instead of replying, and
+// Escape didn't close the reply box.
+describe("DiffPane thread reply composer", () => {
+  beforeEach(() =>
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    }),
+  );
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("⌘↵ sends the reply and does not also open the review bar", async () => {
+    const fetchSpy = stubReviewFetch();
+    renderDiffPane(
+      DIFF_WITH_CONTEXT,
+      makeReview({ threads: [makeThread({ line: 8, originalLine: 8 })] }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    const textarea = screen.getByPlaceholderText("Reply…");
+    fireEvent.change(textarea, { target: { value: "sounds good" } });
+    fireEvent.keyDown(textarea, { key: "Enter", metaKey: true });
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining("/review/replies"),
+        expect.anything(),
+      ),
+    );
+    expect(useUi.getState().drawerOpen).toBe(false);
+  });
+
+  it("Escape closes the reply box and does not also open the review bar", () => {
+    const fetchSpy = stubReviewFetch();
+    renderDiffPane(
+      DIFF_WITH_CONTEXT,
+      makeReview({ threads: [makeThread({ line: 8, originalLine: 8 })] }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    const textarea = screen.getByPlaceholderText("Reply…");
+    fireEvent.change(textarea, { target: { value: "never mind" } });
+    fireEvent.keyDown(textarea, { key: "Escape" });
+    expect(screen.queryByPlaceholderText("Reply…")).toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(useUi.getState().drawerOpen).toBe(false);
+  });
+});
+
+/** A fetch stub answering `/review/conversation` POSTs with a 500 — the
+ * SHOULD-FIX 2 repro: post fails, and (before the fix) the draft vanished
+ * with it regardless. */
+const stubFailingConversationPost = (): ReturnType<typeof vi.fn> => {
+  const fetchSpy = vi.fn(() =>
+    Promise.resolve({ ok: false, json: () => Promise.resolve({ error: "kaboom" }) }),
+  );
+  vi.stubGlobal("fetch", fetchSpy);
+  return fetchSpy;
+};
+
+const conversationTextarea = (): HTMLTextAreaElement => {
+  const node = screen.getByPlaceholderText("Leave a comment on the conversation…");
+  if (!(node instanceof HTMLTextAreaElement)) throw new Error("expected a textarea");
+  return node;
+};
+
+describe("DiffPane conversation reply composer", () => {
+  beforeEach(() => {
+    resetUi({ scope: "overview", path: null, booted: true });
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  // SHOULD-FIX 2: `send()` used to clear the textarea synchronously
+  // regardless of outcome, while `addConversationComment` only toasts on
+  // failure (it never rejects, never signals failure to its caller) — an
+  // hour of careful prose was gone the moment the POST failed.
+  it("a failed post keeps the typed text, exactly like the sibling ReplyBox", async () => {
+    const fetchSpy = stubFailingConversationPost();
+    const review = makeReview({ conversation: [] });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    queryClient.setQueryData(reviewKey(fixtureRef), review);
+    const textarea = conversationTextarea();
+    fireEvent.change(textarea, { target: { value: "an hour of careful prose" } });
+    fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
+    await waitFor(() => expect(useUi.getState().toast).toMatch(/Comment failed/i));
+    expect(textarea.value).toBe("an hour of careful prose");
+  });
+
+  it("a successful post clears the textarea", async () => {
+    const review = makeReview({ conversation: [] });
+    const posted = makeReview({
+      conversation: [makeConversationComment({ id: "IC_new", body: "ship it" })],
+    });
+    const fetchSpy = vi.fn(() =>
+      Promise.resolve({ ok: true, json: () => Promise.resolve(posted) }),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    queryClient.setQueryData(reviewKey(fixtureRef), review);
+    const textarea = conversationTextarea();
+    fireEvent.change(textarea, { target: { value: "ship it" } });
+    fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
+    await waitFor(() => expect(textarea.value).toBe(""));
+  });
+
+  it("⌘↵ posts the conversation comment and does not also open the review bar", async () => {
+    const review = makeReview({ conversation: [] });
+    const posted = makeReview({
+      conversation: [makeConversationComment({ id: "IC_new", body: "via keyboard" })],
+    });
+    const fetchSpy = vi.fn(() =>
+      Promise.resolve({ ok: true, json: () => Promise.resolve(posted) }),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    queryClient.setQueryData(reviewKey(fixtureRef), review);
+    const textarea = conversationTextarea();
+    fireEvent.change(textarea, { target: { value: "via keyboard" } });
+    fireEvent.keyDown(textarea, { key: "Enter", metaKey: true });
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
+    expect(useUi.getState().drawerOpen).toBe(false);
+  });
+
+  it("Escape blurs the textarea instead of falling through to the global keymap", () => {
+    const review = makeReview({ conversation: [] });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    queryClient.setQueryData(reviewKey(fixtureRef), review);
+    const textarea = conversationTextarea();
+    textarea.focus();
+    expect(document.activeElement).toBe(textarea);
+    fireEvent.keyDown(textarea, { key: "Escape" });
+    expect(document.activeElement).not.toBe(textarea);
+    // The global keymap's own Escape (App.tsx) would otherwise also reset
+    // an unrelated panel — this box has no such state, but the drawer is the
+    // one observable stand-in every other composer's test checks too.
+    expect(useUi.getState().drawerOpen).toBe(false);
   });
 });
 
