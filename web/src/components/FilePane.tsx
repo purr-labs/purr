@@ -8,7 +8,13 @@ import {
   setReviewed,
 } from "../actions.ts";
 import { isMiddleClick, isSplitClick } from "../lib/clicks.ts";
-import { filesInScope, statusLetter, visibleFiles, withDirLabels } from "../lib/files.ts";
+import {
+  filesInScope,
+  statusLetter,
+  visibleFiles,
+  withDirLabels,
+  type SortDirection,
+} from "../lib/files.ts";
 import { commentCountFor } from "../lib/threads.ts";
 import {
   buildTree,
@@ -21,6 +27,12 @@ import {
 import { useReview, useSession } from "../queries.ts";
 import { setFileSort, setTreeView, toggleDir, useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
+
+/** A sort option's spoken direction, appended to its accessible name only while it's the
+ * active option (e.g. "Diff size, descending") — an inactive option has no direction yet,
+ * so its name stays plain. */
+const directionWord: Record<SortDirection, string> = { asc: "ascending", desc: "descending" };
+const directionArrow: Record<SortDirection, string> = { asc: "↑", desc: "↓" };
 
 /**
  * A folder's "mark viewed" checkbox: checked when every file the folder's
@@ -58,13 +70,17 @@ export const FilePane = (): ReactNode => {
   const hideReviewed = useUi((state) => state.hideReviewed);
   const treeView = useUi((state) => state.treeView);
   const fileSort = useUi((state) => state.fileSort);
+  const fileSortDirection = useUi((state) => state.fileSortDirection);
   const collapsedDirs = useUi((state) => state.collapsedDirs);
 
   const files = session
-    ? visibleFiles(filesInScope(session, scope), filter, hideReviewed, fileSort)
+    ? visibleFiles(filesInScope(session, scope), filter, hideReviewed, fileSort, fileSortDirection)
     : [];
   const rows = withDirLabels(files);
-  const tree = useMemo(() => buildTree(files, fileSort), [files, fileSort]);
+  const tree = useMemo(
+    () => buildTree(files, fileSort, fileSortDirection),
+    [files, fileSort, fileSortDirection],
+  );
   const treeRows = useMemo(
     () => visibleRows(tree, collapsedDirs, filter !== ""),
     [tree, collapsedDirs, filter],
@@ -155,10 +171,37 @@ export const FilePane = (): ReactNode => {
 
   const empty = treeView ? treeRows.length === 0 : rows.length === 0;
 
+  /** Each sort option's own name plus, only while it's the active one, its current
+   * direction word — the arrow glyph is decorative (aria-hidden) so this text alone
+   * carries the accessible name ("Diff size, descending"). */
+  const sortOptionLabel = (label: string, active: boolean): string =>
+    active ? `${label}, ${directionWord[fileSortDirection]}` : label;
+
+  const sortButton = (mode: "path" | "size", label: string, title: string): ReactNode => {
+    const active = fileSort === mode;
+    return (
+      <button
+        type="button"
+        className="tree-toggle-btn btn-toggle"
+        aria-pressed={active}
+        aria-label={sortOptionLabel(label, active)}
+        title={title}
+        onClick={() => setFileSort(mode)}
+      >
+        {label}
+        {active && (
+          <span className="sort-arrow" aria-hidden="true">
+            {directionArrow[fileSortDirection]}
+          </span>
+        )}
+      </button>
+    );
+  };
+
   return (
     <div className="file-pane">
       <div className="file-filter">
-        <div className="file-filter-row">
+        <div className="file-filter-row file-filter-search">
           <input
             id="file-filter"
             type="search"
@@ -166,6 +209,8 @@ export const FilePane = (): ReactNode => {
             value={filter}
             onChange={(event) => useUi.setState({ filter: event.target.value })}
           />
+        </div>
+        <div className="file-filter-row file-filter-controls">
           <div className="tree-toggle" role="group" aria-label="File list view">
             <button
               type="button"
@@ -187,25 +232,18 @@ export const FilePane = (): ReactNode => {
             </button>
           </div>
           <div className="tree-toggle" role="group" aria-label="File sort order">
-            <button
-              type="button"
-              className="tree-toggle-btn btn-toggle"
-              aria-pressed={fileSort === "path"}
-              title="Sort by path"
-              onClick={() => setFileSort("path")}
-            >
-              Path
-            </button>
-            <button
-              type="button"
-              className="tree-toggle-btn btn-toggle"
-              aria-pressed={fileSort === "size"}
-              title="Sort by diff size, largest first"
-              onClick={() => setFileSort("size")}
-            >
-              Diff size
-            </button>
+            {sortButton("path", "Path", "Sort by path — click again to reverse")}
+            {sortButton("size", "Diff size", "Sort by diff size — click again to reverse")}
           </div>
+          <button
+            type="button"
+            className="btn btn-toggle toggle-hide"
+            aria-pressed={hideReviewed}
+            title="Hide files already marked reviewed"
+            onClick={() => useUi.setState((state) => ({ hideReviewed: !state.hideReviewed }))}
+          >
+            Hide reviewed
+          </button>
           <button
             type="button"
             className="btn view-all"
@@ -215,24 +253,16 @@ export const FilePane = (): ReactNode => {
             View all
           </button>
         </div>
-        <button
-          type="button"
-          className="btn btn-toggle toggle-hide"
-          aria-pressed={hideReviewed}
-          title="Hide files already marked reviewed"
-          onClick={() => useUi.setState((state) => ({ hideReviewed: !state.hideReviewed }))}
-        >
-          Hide reviewed
-        </button>
       </div>
       <ul className="file-list">
         {empty && scope !== "overview" && <li className="dir-label">no files match</li>}
         {treeView
           ? treeRows.map((row) => treeRow(row))
-          : rows.map((row, index) =>
+          : rows.map((row) =>
               row.kind === "dir" ? (
-                // Index keys: the same directory can label several runs of files.
-                <li key={`dir:${index}`} className="dir-label" title={row.dir}>
+                // One section per directory now (see `withDirLabels`) — the dir path is
+                // a stable, unique key.
+                <li key={`dir:${row.dir}`} className="dir-label" title={row.dir}>
                   {row.dir || "/"}
                 </li>
               ) : (

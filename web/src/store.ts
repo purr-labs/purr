@@ -1,7 +1,13 @@
 import { create } from "zustand";
 import type { PrRefPayload, SearchMode, Side } from "@purr/api-types";
 
-import { isFileSortMode, type FileSortMode } from "./lib/files.ts";
+import {
+  defaultSortDirection,
+  isFileSortMode,
+  isSortDirection,
+  type FileSortMode,
+  type SortDirection,
+} from "./lib/files.ts";
 import { isViewMode, parseHash, type ViewMode } from "./lib/hash.ts";
 import { loadPanelLayout } from "./lib/layoutStorage.ts";
 import { extendSelection, startSelection, type LineSelection } from "./lib/lineSelection.ts";
@@ -151,8 +157,11 @@ export interface UiState extends PrSnapshot {
   wrap: boolean;
   /** Flat vs collapsible directory tree for the file pane; persisted, applies globally. */
   treeView: boolean;
-  /** File pane sort: path (default) or diff size descending; persisted, applies globally. */
+  /** File pane sort: path (default) or diff size; persisted, applies globally. */
   fileSort: FileSortMode;
+  /** Which way `fileSort` runs (ascending/descending); persisted, applies globally — see
+   * `setFileSort`. */
+  fileSortDirection: SortDirection;
   /**
    * Files with an open inline comment EDITOR, counted per path (a thread can
    * hold several editable comments). Edit drafts live in uncontrolled
@@ -181,6 +190,14 @@ const initialTreeView = (): boolean => localStorage.getItem("purr.filetree") ===
 const initialFileSort = (): FileSortMode => {
   const saved = localStorage.getItem("purr.filesort");
   return saved && isFileSortMode(saved) ? saved : "path";
+};
+
+/** No pre-direction install ever ran a mode in anything but its default direction (path
+ * ascending, size descending), so an absent/invalid "purr.filesortdir" migrates silently
+ * to that mode's default — the direction it was already behaving as. */
+const initialFileSortDirection = (fileSort: FileSortMode): SortDirection => {
+  const saved = localStorage.getItem("purr.filesortdir");
+  return saved && isSortDirection(saved) ? saved : defaultSortDirection(fileSort);
 };
 
 /** Mirrors the server's own default/cap (`src/diffSearch.ts`) for the `ctx` param. */
@@ -241,6 +258,7 @@ export const useUi = create<UiState>(() => ({
   wrap: initialWrap(),
   treeView: initialTreeView(),
   fileSort: initialFileSort(),
+  fileSortDirection: initialFileSortDirection(initialFileSort()),
   editingPaths: new Map(),
 }));
 
@@ -516,9 +534,23 @@ export const setTreeView = (treeView: boolean): void => {
   localStorage.setItem("purr.filetree", treeView ? "1" : "0");
 };
 
+/**
+ * Clicking a sort option: picking the ALREADY-active mode toggles its direction (asc ↔
+ * desc); picking the other mode switches to it in its sensible default direction (path
+ * ascending, size descending — see `defaultSortDirection`). Both mode and direction
+ * persist.
+ */
 export const setFileSort = (fileSort: FileSortMode): void => {
-  useUi.setState({ fileSort });
+  const { fileSort: current, fileSortDirection: currentDirection } = useUi.getState();
+  const fileSortDirection: SortDirection =
+    current === fileSort
+      ? currentDirection === "asc"
+        ? "desc"
+        : "asc"
+      : defaultSortDirection(fileSort);
+  useUi.setState({ fileSort, fileSortDirection });
   localStorage.setItem("purr.filesort", fileSort);
+  localStorage.setItem("purr.filesortdir", fileSortDirection);
 };
 
 export const setSearchMode = (searchMode: SearchMode): void => {

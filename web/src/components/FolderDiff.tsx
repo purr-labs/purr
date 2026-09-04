@@ -16,7 +16,7 @@ import type { FileView } from "@purr/api-types";
 
 import { activateSection, openInSplit, setReviewed } from "../actions.ts";
 import { isMiddleClick, isSplitClick } from "../lib/clicks.ts";
-import { statusLetter, filesInScope, visibleFiles } from "../lib/files.ts";
+import { statusLetter, filesInScope, flatFileOrder, visibleFiles } from "../lib/files.ts";
 import { filesUnderDir, folderViewLabel } from "../lib/folderView.ts";
 import { estimateSectionHeight, nearIndices, OVERSCAN_PX } from "../lib/sectionVirtualizer.ts";
 import { useReview, useSession } from "../queries.ts";
@@ -102,6 +102,7 @@ export const FolderDiff = ({
   const filter = useUi((state) => state.filter);
   const hideReviewed = useUi((state) => state.hideReviewed);
   const fileSort = useUi((state) => state.fileSort);
+  const fileSortDirection = useUi((state) => state.fileSortDirection);
   // This PANEL's own active section — an inactive panel must not highlight
   // (or pin) the active panel's file.
   const activePath = useUi((state) =>
@@ -112,15 +113,28 @@ export const FolderDiff = ({
   const replyTo = useUi((state) => (active ? state.replyTo : null));
   const review = useReview().data;
 
+  // `flatFileOrder` groups by directory the same way the sidebar's flat view and j/k
+  // (`orderedVisible` in actions.ts) do, so a folder-view document's section order agrees
+  // with both — otherwise size-sort's interleaving (reachable trivially via "View all")
+  // would show sections in an order j/k doesn't scroll monotonically through. (Tree mode
+  // already diverges from this pre-existing — out of scope here.)
   const files = useMemo(
     () =>
       session
         ? filesUnderDir(
-            visibleFiles(filesInScope(session, scope), filter, hideReviewed, fileSort),
+            flatFileOrder(
+              visibleFiles(
+                filesInScope(session, scope),
+                filter,
+                hideReviewed,
+                fileSort,
+                fileSortDirection,
+              ),
+            ),
             dir,
           )
         : [],
-    [session, scope, filter, hideReviewed, fileSort, dir],
+    [session, scope, filter, hideReviewed, fileSort, fileSortDirection, dir],
   );
 
   const wrap = useRef<HTMLDivElement>(null);

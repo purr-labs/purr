@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrRefPayload } from "@purr/api-types";
 
 import { resetUi } from "./test/fixtures.tsx";
@@ -12,6 +12,7 @@ import {
   prTabKey,
   setActivePanel,
   setActivePanelPath,
+  setFileSort,
   showLanding,
   useUi,
 } from "./store.ts";
@@ -208,5 +209,56 @@ describe("gutter line selection scoping", () => {
       anchor: 2,
       head: 5,
     });
+  });
+});
+
+describe("setFileSort", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetUi();
+  });
+
+  it("switching to the other (inactive) mode picks that mode's default direction", () => {
+    expect(useUi.getState().fileSort).toBe("path");
+    setFileSort("size");
+    expect(useUi.getState().fileSort).toBe("size");
+    expect(useUi.getState().fileSortDirection).toBe("desc");
+    expect(localStorage.getItem("purr.filesort")).toBe("size");
+    expect(localStorage.getItem("purr.filesortdir")).toBe("desc");
+  });
+
+  it("clicking the already-active mode toggles its direction instead of switching mode", () => {
+    setFileSort("size"); // path -> size, defaults to desc
+    setFileSort("size"); // size is already active -> toggles to asc
+    expect(useUi.getState().fileSort).toBe("size");
+    expect(useUi.getState().fileSortDirection).toBe("asc");
+    expect(localStorage.getItem("purr.filesortdir")).toBe("asc");
+    setFileSort("size"); // toggles back to desc
+    expect(useUi.getState().fileSortDirection).toBe("desc");
+  });
+
+  it("switching back to a mode you left resets to that mode's default direction, not the last-used one", () => {
+    setFileSort("path"); // path already active -> toggles to desc
+    expect(useUi.getState().fileSortDirection).toBe("desc");
+    setFileSort("size"); // switch away
+    setFileSort("path"); // switch back -> default asc, not the desc it was left at
+    expect(useUi.getState().fileSortDirection).toBe("asc");
+  });
+
+  it("migrates a pre-direction 'purr.filesort' value: an absent/invalid direction key defaults to that mode's own default", async () => {
+    localStorage.setItem("purr.filesort", "size");
+    localStorage.removeItem("purr.filesortdir");
+    vi.resetModules();
+    const fresh = await import("./store.ts");
+    expect(fresh.useUi.getState().fileSort).toBe("size");
+    expect(fresh.useUi.getState().fileSortDirection).toBe("desc");
+  });
+
+  it("an invalid persisted direction value also falls back to the mode's default", async () => {
+    localStorage.setItem("purr.filesort", "path");
+    localStorage.setItem("purr.filesortdir", "sideways");
+    vi.resetModules();
+    const fresh = await import("./store.ts");
+    expect(fresh.useUi.getState().fileSortDirection).toBe("asc");
   });
 });

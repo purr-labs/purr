@@ -72,26 +72,49 @@ export const matchesPathQuery = (path: string, query: string): boolean => {
   return true;
 };
 
-/** Path order (server/session order, the default) vs diff size (additions+deletions,
- * descending). Persisted — see `setFileSort` in store.ts. */
+/** Path order (server/session order, the default) vs diff size (additions+deletions).
+ * Persisted — see `setFileSort` in store.ts. */
 export type FileSortMode = "path" | "size";
 
 export const isFileSortMode = (value: string): value is FileSortMode =>
   value === "path" || value === "size";
 
+/** Ascending or descending — which way `sortMode` runs. Persisted alongside the mode
+ * (see `setFileSort`/`fileSortDirection` in store.ts). */
+export type SortDirection = "asc" | "desc";
+
+export const isSortDirection = (value: string): value is SortDirection =>
+  value === "asc" || value === "desc";
+
+/** Each mode's sensible starting direction when first switched to: path starts ascending
+ * (the incoming/server order, treated as A→Z), diff size starts descending (biggest churn
+ * first) — this is also what a pre-direction "purr.filesort" value migrates to, since it's
+ * the only direction that mode ever ran in before. */
+export const defaultSortDirection = (sortMode: FileSortMode): SortDirection =>
+  sortMode === "size" ? "desc" : "asc";
+
 const diffSize = (file: FileView): number => file.additions + file.deletions;
 
-/** Sorts by diff size descending, ties broken by keeping `files`' incoming relative order
- * (`toSorted` is a stable sort) — "path" mode is a no-op, since path order is whatever
- * order the files already came in. */
-export const sortFiles = (files: FileView[], sortMode: FileSortMode): FileView[] =>
-  sortMode === "size" ? files.toSorted((a, b) => diffSize(b) - diffSize(a)) : files;
+/** Sorts by diff size (ties broken by keeping `files`' incoming relative order — `toSorted`
+ * is a stable sort), or by path — "path" mode leaves order untouched in its default
+ * ("asc") direction, since path order is whatever order the files already came in; "desc"
+ * reverses that incoming order. */
+export const sortFiles = (
+  files: FileView[],
+  sortMode: FileSortMode,
+  direction: SortDirection = defaultSortDirection(sortMode),
+): FileView[] => {
+  if (sortMode === "path") return direction === "desc" ? files.toReversed() : files;
+  const sign = direction === "asc" ? 1 : -1;
+  return files.toSorted((a, b) => sign * (diffSize(a) - diffSize(b)));
+};
 
 export const visibleFiles = (
   files: FileView[],
   filter: string,
   hideReviewed: boolean,
   sortMode: FileSortMode = "path",
+  direction: SortDirection = defaultSortDirection(sortMode),
 ): FileView[] =>
   sortFiles(
     files.filter((file) => {
@@ -99,6 +122,7 @@ export const visibleFiles = (
       return matchesPathQuery(file.path, filter);
     }),
     sortMode,
+    direction,
   );
 
 export const directoryOf = (path: string): string => {
@@ -108,13 +132,45 @@ export const directoryOf = (path: string): string => {
 
 export type FileRow = { kind: "dir"; dir: string } | { kind: "file"; file: FileView };
 
-/** Interleaves directory labels: one before each run of files sharing a directory. */
+/**
+ * Groups `files` into one section per directory — a header followed by that directory's
+ * files — regardless of how the incoming order interleaves directories. Section order
+ * follows each directory's FIRST appearance in `files`; since `files` already carries the
+ * caller's chosen sort (see `sortFiles`), a directory's first appearance is its
+ * best-ranked file under that sort, so e.g. size-sort still surfaces the hottest directory
+ * first. Files stay in their incoming relative order within a section.
+ *
+ * In path-sort order, a directory's files are already contiguous, so every directory's
+ * first appearance coincides with its only run — this grouping is then a no-op and
+ * reproduces the exact same interleaved-labels output. Size sort (or any order that
+ * scatters a directory's files into more than one run) is where grouping actually
+ * differs: previously each run got its own header, so e.g. root ("/") could appear
+ * several times; now every file under a directory lands under that directory's one
+ * section.
+ */
 export const withDirLabels = (files: FileView[]): FileRow[] => {
-  let lastDir: string | null = null;
-  return files.flatMap((file): FileRow[] => {
+  const order: string[] = [];
+  const groups = new Map<string, FileView[]>();
+  for (const file of files) {
     const dir = directoryOf(file.path);
-    const header: FileRow[] = dir === lastDir ? [] : [{ kind: "dir", dir }];
-    lastDir = dir;
-    return [...header, { kind: "file", file }];
-  });
+    let group = groups.get(dir);
+    if (!group) {
+      group = [];
+      groups.set(dir, group);
+      order.push(dir);
+    }
+    group.push(file);
+  }
+  return order.flatMap((dir): FileRow[] => [
+    { kind: "dir", dir },
+    ...(groups.get(dir) ?? []).map((file): FileRow => ({ kind: "file", file })),
+  ]);
 };
+
+/** The file order flat-view rendering actually produces — `withDirLabels`' sectioned
+ * order, files only (headers dropped). j/k navigation in flat mode uses this (see
+ * `orderedVisible` in actions.ts) so keyboard traversal always matches what's on screen,
+ * even though it differs from `files`' raw sort order whenever grouping reorders (size
+ * sort scattering a directory's files into more than one run — see `withDirLabels`). */
+export const flatFileOrder = (files: FileView[]): FileView[] =>
+  withDirLabels(files).flatMap((row) => (row.kind === "file" ? [row.file] : []));

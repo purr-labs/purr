@@ -24,7 +24,7 @@ import type {
 
 import { api, post, send } from "./api.ts";
 import { CONTEXT_STEPS, nextContext } from "./lib/diff.ts";
-import { directoryOf, filesInScope, visibleFiles } from "./lib/files.ts";
+import { directoryOf, filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
 import { filesUnderDir, underDir } from "./lib/folderView.ts";
 import { toggleReactionInPayload, viewerHasReaction } from "./lib/reactions.ts";
 import { isSearchResultOpenable } from "./lib/search.ts";
@@ -111,22 +111,28 @@ const scopeFiles = (): FileView[] => {
 };
 
 const currentVisible = (): FileView[] => {
-  const { filter, hideReviewed, fileSort } = useUi.getState();
-  return visibleFiles(scopeFiles(), filter, hideReviewed, fileSort);
+  const { filter, hideReviewed, fileSort, fileSortDirection } = useUi.getState();
+  return visibleFiles(scopeFiles(), filter, hideReviewed, fileSort, fileSortDirection);
 };
 
 /**
  * The order j/k should traverse: tree mode skips files inside a collapsed directory (they
- * aren't visible); flat mode is unchanged. Filtering ignores collapse state in both — same
- * as the tree pane's rendering, so navigation always matches what's on screen. `fileSort`
- * (path vs diff size) is applied inside `currentVisible`, then carried into `buildTree` so
- * tree mode's directory ordering and per-directory file order agree with it too.
+ * aren't visible); flat mode groups by directory the same way the file pane renders it
+ * (see `flatFileOrder`), so navigation always matches what's on screen even when the sort
+ * scatters a directory's files into more than one run. Filtering ignores collapse state in
+ * both. `fileSort`/`fileSortDirection` are applied inside `currentVisible`, then carried
+ * into `buildTree` so tree mode's directory ordering and per-directory file order agree
+ * with it too.
  */
 const orderedVisible = (): FileView[] => {
-  const { treeView, collapsedDirs, filter, fileSort } = useUi.getState();
+  const { treeView, collapsedDirs, filter, fileSort, fileSortDirection } = useUi.getState();
   const files = currentVisible();
-  if (!treeView) return files;
-  return visibleFilesInTree(buildTree(files, fileSort), collapsedDirs, filter !== "");
+  if (!treeView) return flatFileOrder(files);
+  return visibleFilesInTree(
+    buildTree(files, fileSort, fileSortDirection),
+    collapsedDirs,
+    filter !== "",
+  );
 };
 
 /**
@@ -137,7 +143,8 @@ const orderedVisible = (): FileView[] => {
  * needs opening.
  */
 export const expandAncestors = (path: string): void => {
-  const keys = ancestorDirKeys(buildTree(currentVisible(), useUi.getState().fileSort), path);
+  const { fileSort, fileSortDirection } = useUi.getState();
+  const keys = ancestorDirKeys(buildTree(currentVisible(), fileSort, fileSortDirection), path);
   if (!keys || keys.length === 0) return;
   useUi.setState((state) => {
     if (!keys.some((key) => state.collapsedDirs.has(key))) return state;

@@ -358,6 +358,89 @@ describe("FilePane", () => {
   });
 });
 
+describe("FilePane header layout", () => {
+  beforeEach(() => resetUi());
+
+  it("puts the filter input alone on the first row, and the toggles/sort/view-all on the second", () => {
+    renderWithData(<FilePane />);
+    const searchRow = document.querySelector(".file-filter-search")!;
+    const controlsRow = document.querySelector(".file-filter-controls")!;
+    expect(searchRow.querySelector("#file-filter")).toBeTruthy();
+    expect(controlsRow.contains(screen.getByTitle("Flat file list"))).toBe(true);
+    expect(controlsRow.contains(screen.getByTitle("Collapsible directory tree"))).toBe(true);
+    expect(controlsRow.contains(screen.getByText("Hide reviewed"))).toBe(true);
+    expect(controlsRow.contains(screen.getByText("View all"))).toBe(true);
+    // Not on the search row.
+    expect(searchRow.contains(screen.getByText("View all"))).toBe(false);
+  });
+});
+
+describe("FilePane sort direction", () => {
+  beforeEach(() => resetUi());
+
+  it("shows no arrow on the inactive option and an ascending arrow on the default-active Path option", () => {
+    renderWithData(<FilePane />);
+    const pathBtn = screen.getByRole("button", { name: "Path, ascending" });
+    expect(pathBtn.textContent).toContain("↑");
+    const sizeBtn = screen.getByRole("button", { name: "Diff size" });
+    expect(sizeBtn.textContent).not.toContain("↑");
+    expect(sizeBtn.textContent).not.toContain("↓");
+    expect(pathBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(sizeBtn.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("clicking the inactive (Diff size) option switches to it in its default descending direction", () => {
+    renderWithData(<FilePane />);
+    fireEvent.click(screen.getByRole("button", { name: "Diff size" }));
+    expect(useUi.getState().fileSort).toBe("size");
+    expect(useUi.getState().fileSortDirection).toBe("desc");
+    const sizeBtn = screen.getByRole("button", { name: "Diff size, descending" });
+    expect(sizeBtn.textContent).toContain("↓");
+    expect(sizeBtn.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("clicking the already-active option toggles its direction in place, without switching mode", () => {
+    renderWithData(<FilePane />);
+    // Path starts active/ascending; clicking it again toggles to descending.
+    fireEvent.click(screen.getByRole("button", { name: "Path, ascending" }));
+    expect(useUi.getState().fileSort).toBe("path");
+    expect(useUi.getState().fileSortDirection).toBe("desc");
+    const pathBtn = screen.getByRole("button", { name: "Path, descending" });
+    expect(pathBtn.textContent).toContain("↓");
+  });
+
+  it("persists the sort direction across the standard localStorage key", () => {
+    renderWithData(<FilePane />);
+    fireEvent.click(screen.getByRole("button", { name: "Diff size" }));
+    expect(localStorage.getItem("purr.filesort")).toBe("size");
+    expect(localStorage.getItem("purr.filesortdir")).toBe("desc");
+    fireEvent.click(screen.getByRole("button", { name: "Diff size, descending" }));
+    expect(localStorage.getItem("purr.filesortdir")).toBe("asc");
+  });
+});
+
+describe("FilePane flat-view directory grouping", () => {
+  it("groups a directory's files into one section even when size-sort interleaves them with another directory", () => {
+    const session = makeSession({
+      headFiles: [
+        makeFile("hot/big.ts", { additions: 100 }),
+        makeFile("cold/small.ts", { additions: 1 }),
+        makeFile("hot/also-big.ts", { additions: 90 }),
+      ],
+    });
+    resetUi({ fileSort: "size", fileSortDirection: "desc" });
+    renderWithData(<FilePane />, { session });
+    const labels = [...document.querySelectorAll(".dir-label")].map((node) => node.textContent);
+    // "hot" appears exactly once, ahead of "cold" (its best-ranked file leads).
+    expect(labels).toEqual(["hot", "cold"]);
+    // j/k order (file rows in the list) follows the same grouped order.
+    const fileNames = [...document.querySelectorAll(".file .file-name")].map(
+      (node) => node.textContent,
+    );
+    expect(fileNames).toEqual(["big.ts", "also-big.ts", "small.ts"]);
+  });
+});
+
 describe("FilePane view-all affordance", () => {
   beforeEach(() => resetUi());
 

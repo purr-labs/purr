@@ -28,7 +28,7 @@ import { PrTabs } from "./components/PrTabs.tsx";
 import { SearchPanel } from "./components/SearchPanel.tsx";
 import { Toast } from "./components/Toast.tsx";
 import { buildHash, parseHash, samePrRef } from "./lib/hash.ts";
-import { filesInScope, visibleFiles } from "./lib/files.ts";
+import { filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
 import { filesUnderDir, underDir } from "./lib/folderView.ts";
 import { parseRangeScope, rangeViewOf } from "./lib/scope.ts";
 import { useBoot as useBootQuery, useReview, useSession } from "./queries.ts";
@@ -156,6 +156,7 @@ const useFileBoot = (): void => {
       filter,
       hideReviewed,
       fileSort,
+      fileSortDirection,
       path: restored,
       dir: restoredDir,
     } = useUi.getState();
@@ -164,7 +165,9 @@ const useFileBoot = (): void => {
     // `dir=` resolve against the range's real file list instead of an empty one.
     if (parseRangeScope(scope) && rangeViewOf(session, scope) === undefined) return;
     const { file: requested, dir: requestedDir } = parseHash(location.hash);
-    const files = visibleFiles(filesInScope(session, scope), filter, hideReviewed, fileSort);
+    const files = flatFileOrder(
+      visibleFiles(filesInScope(session, scope), filter, hideReviewed, fileSort, fileSortDirection),
+    );
     const valid = (candidate: string | null): string | null =>
       candidate !== null && files.some((file) => file.path === candidate) ? candidate : null;
     // Folder view: the hash's `dir=` wins; a hash with only `file=` (an old

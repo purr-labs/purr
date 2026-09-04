@@ -110,6 +110,28 @@ describe("moveFile with fileSort 'size'", () => {
     moveFile(-1);
     expect(useUi.getState().path).toBe("big-dir/big.ts");
   });
+
+  it("follows the grouped-by-directory flat render order, not the raw interleaved sort order", () => {
+    // Regression for the flat-view duplicate-section bug: size sort's raw order
+    // interleaves "hot" and "cold" (hot/big, cold/small, hot/also-big); the file pane
+    // renders one contiguous section per directory, so j/k must too.
+    resetUi({ treeView: false, fileSort: "size", path: "hot/big.ts" });
+    queryClient.setQueryData(
+      sessionKey(fixtureRef),
+      makeSession({
+        headFiles: [
+          makeFile("hot/big.ts", { additions: 100, deletions: 0 }),
+          makeFile("cold/small.ts", { additions: 1, deletions: 0 }),
+          makeFile("hot/also-big.ts", { additions: 90, deletions: 0 }),
+        ],
+      }),
+    );
+    // Grouped render order: hot/big.ts, hot/also-big.ts, cold/small.ts.
+    moveFile(1);
+    expect(useUi.getState().path).toBe("hot/also-big.ts");
+    moveFile(1);
+    expect(useUi.getState().path).toBe("cold/small.ts");
+  });
 });
 
 describe("expandAncestors", () => {

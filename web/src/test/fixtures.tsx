@@ -18,6 +18,7 @@ import type {
   SessionPayload,
 } from "@purr/api-types";
 
+import { defaultSortDirection } from "../lib/files.ts";
 import { initialLayout, setActiveLocation } from "../lib/panels.ts";
 import { labelsKey, mentionableKey, reviewKey, sessionKey, statusKey } from "../queries.ts";
 import { useUi, type UiState } from "../store.ts";
@@ -211,12 +212,20 @@ const initialUi = (): Partial<UiState> => ({
   hideWhitespace: false,
   wrap: true,
   treeView: false,
+  fileSort: "path",
+  fileSortDirection: "asc",
   collapsedDirs: new Set(),
   editingPaths: new Map(),
 });
 
 export const resetUi = (overrides: Partial<UiState> = {}): void => {
   const state = { ...initialUi(), ...overrides };
+  // A test that overrides `fileSort` without also overriding `fileSortDirection` gets
+  // that mode's own default direction, so it behaves like a real mode switch rather than
+  // silently inheriting whatever direction an earlier test left on the shared store.
+  if (overrides.fileSort !== undefined && overrides.fileSortDirection === undefined) {
+    state.fileSortDirection = defaultSortDirection(overrides.fileSort);
+  }
   // `path`/`dir` mirror the active panel's location; keep the invariant for
   // tests that set them directly without building a panel layout.
   if ((state.path !== undefined || state.dir !== undefined) && overrides.panels === undefined) {

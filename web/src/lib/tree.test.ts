@@ -198,6 +198,37 @@ describe("buildTree", () => {
     ]);
   });
 
+  it("reverses sibling directory order in 'path' mode when direction is 'desc'", () => {
+    const tree = buildTree([file("aaa/x.ts"), file("zzz/y.ts"), file("mmm/z.ts")], "path", "desc");
+    expect(tree.map((node) => asDir(node).key)).toEqual(["zzz", "mmm", "aaa"]);
+  });
+
+  it("orders sibling directories ascending by churn total in 'size' mode when direction is 'asc'", () => {
+    const tree = buildTree(
+      [
+        file("aaa/small.ts", false, { additions: 1, deletions: 0 }),
+        file("zzz/big.ts", false, { additions: 100, deletions: 0 }),
+        file("mmm/medium.ts", false, { additions: 10, deletions: 0 }),
+      ],
+      "size",
+      "asc",
+    );
+    expect(tree.map((node) => asDir(node).key)).toEqual(["aaa", "mmm", "zzz"]);
+  });
+
+  it("omitted direction defaults to 'size' descending / 'path' ascending, matching pre-direction behavior", () => {
+    const sizeTree = buildTree(
+      [
+        file("aaa/small.ts", false, { additions: 1 }),
+        file("zzz/big.ts", false, { additions: 100 }),
+      ],
+      "size",
+    );
+    expect(sizeTree.map((node) => asDir(node).key)).toEqual(["zzz", "aaa"]);
+    const pathTree = buildTree([file("zzz/x.ts"), file("aaa/y.ts")]);
+    expect(pathTree.map((node) => asDir(node).key)).toEqual(["aaa", "zzz"]);
+  });
+
   it("orders a folder's generated files by descending churn, across subdirectories", () => {
     const tree = buildTree([
       file("app/dist/small.min.js", false, { additions: 2, deletions: 0, generated: true }),

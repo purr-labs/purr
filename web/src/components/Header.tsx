@@ -104,10 +104,10 @@ export const Header = (): ReactNode => {
         </button>
         <button
           className="btn"
-          title="Open another PR (⌘K)"
+          title="Switch to another PR (⌘K)"
           onClick={() => useUi.setState({ selectorOpen: true })}
         >
-          Open PR
+          Switch PR
         </button>
         <button className="btn" title={refreshTitle(status)} onClick={() => void refresh()}>
           Refresh

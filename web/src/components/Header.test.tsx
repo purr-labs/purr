@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { PrRefPayload } from "@purr/api-types";
 
 import {
@@ -57,6 +57,17 @@ describe("Header", () => {
   it("has no manual Sync button — implicit sync replaced it", () => {
     renderWithData(<Header />);
     expect(screen.queryByRole("button", { name: /sync/i })).toBeNull();
+  });
+
+  // "Open PR" read like "create a new PR" — it actually opens the ⌘K PR selector to
+  // switch to a different one already on GitHub.
+  it("labels the PR-selector button 'Switch PR', keeping the ⌘K hint in its title", () => {
+    renderWithData(<Header />);
+    expect(screen.queryByRole("button", { name: "Open PR" })).toBeNull();
+    const button = screen.getByRole("button", { name: "Switch PR" });
+    expect(button.title).toContain("⌘K");
+    fireEvent.click(button);
+    expect(useUi.getState().selectorOpen).toBe(true);
   });
 
   // Pins the momentary-action convention: Refresh never carries a

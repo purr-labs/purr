@@ -542,3 +542,61 @@ describe("folder view j/k section navigation", () => {
     expect(useUi.getState().dir).toBe("src");
   });
 });
+
+// Two directories ("hot"/"cold") whose files interleave under size sort — the fixture
+// for the "folder view section order agrees with j/k under size sort" regression below.
+const interleavedSession = (): SessionPayload =>
+  makeSession({
+    headFiles: [
+      makeFile("hot/big.ts", { additions: 100, deletions: 0 }),
+      makeFile("cold/small.ts", { additions: 1, deletions: 0 }),
+      makeFile("hot/also-big.ts", { additions: 90, deletions: 0 }),
+    ],
+  });
+
+describe("folder view section order agrees with j/k under size sort", () => {
+  // Regression: FolderDiff used to render sections straight from the raw sort order
+  // (`visibleFiles`), not the grouped-by-directory order the sidebar and j/k
+  // (`orderedVisible`/`flatFileOrder`) actually use — size sort interleaving two
+  // directories ("hot"/"cold") made the document's section order diverge from j/k, so
+  // scrolling non-monotonically. "View all" (`dir: ""`) reaches this trivially, since
+  // it spans every directory.
+  beforeEach(() => {
+    queryClient.setQueryData(sessionKey(fixtureRef), interleavedSession());
+    resetUi({
+      scope: "head",
+      dir: "",
+      path: "hot/big.ts",
+      fileSort: "size",
+      fileSortDirection: "desc",
+      hideWhitespace: true,
+      booted: true,
+    });
+  });
+
+  afterEach(() => queryClient.clear());
+
+  it("renders sections in the grouped (by-directory) order, not the raw interleaved sort order", () => {
+    queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+    queryClient.setQueryData(labelsKey(fixtureRef), emptyLabels);
+    seedDiff("hot/big.ts");
+    seedDiff("cold/small.ts");
+    seedDiff("hot/also-big.ts");
+    render(<DiffPane />, { wrapper });
+    const paths = [...document.querySelectorAll("[data-section-path]")].map((node) =>
+      node.getAttribute("data-section-path"),
+    );
+    // Grouped order: both "hot" files together (its best-ranked file leads), then "cold" —
+    // matching orderedVisible/flatFileOrder, not the raw big/small/also-big sort order.
+    expect(paths).toEqual(["hot/big.ts", "hot/also-big.ts", "cold/small.ts"]);
+  });
+
+  it("j/k traverses the SAME order the document renders — scrolling monotonically", () => {
+    moveFile(1);
+    expect(useUi.getState().path).toBe("hot/also-big.ts");
+    moveFile(1);
+    expect(useUi.getState().path).toBe("cold/small.ts");
+    moveFile(1); // clamped — last file in the grouped order
+    expect(useUi.getState().path).toBe("cold/small.ts");
+  });
+});

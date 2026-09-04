@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { FileView } from "@purr/api-types";
 
-import { directoryOf, matchesPathQuery, sortFiles, visibleFiles, withDirLabels } from "./files.ts";
+import {
+  defaultSortDirection,
+  directoryOf,
+  flatFileOrder,
+  matchesPathQuery,
+  sortFiles,
+  visibleFiles,
+  withDirLabels,
+} from "./files.ts";
 
 const file = (path: string, reviewed = false, overrides: Partial<FileView> = {}): FileView => ({
   status: "modified",
@@ -159,6 +167,66 @@ describe("sortFiles", () => {
       "smallest.ts",
     ]);
   });
+
+  it("defaults size to descending and path to ascending", () => {
+    expect(defaultSortDirection("size")).toBe("desc");
+    expect(defaultSortDirection("path")).toBe("asc");
+  });
+
+  it("reverses path order when direction is 'desc'", () => {
+    const files = [file("a.ts"), file("b.ts"), file("c.ts")];
+    expect(sortFiles(files, "path", "asc").map((entry) => entry.path)).toEqual([
+      "a.ts",
+      "b.ts",
+      "c.ts",
+    ]);
+    expect(sortFiles(files, "path", "desc").map((entry) => entry.path)).toEqual([
+      "c.ts",
+      "b.ts",
+      "a.ts",
+    ]);
+  });
+
+  it("flips size order when direction is 'asc', ties still keeping original relative order", () => {
+    const small = file("small.ts", false, { additions: 1 });
+    const big = file("big.ts", false, { additions: 10 });
+    const tiedA = file("tied-a.ts", false, { additions: 5 });
+    const tiedB = file("tied-b.ts", false, { additions: 5 });
+    const sorted = sortFiles([tiedA, big, tiedB, small], "size", "asc");
+    expect(sorted.map((entry) => entry.path)).toEqual([
+      "small.ts",
+      "tied-a.ts",
+      "tied-b.ts",
+      "big.ts",
+    ]);
+  });
+
+  it("size mode's default (omitted) direction stays descending, matching pre-direction behavior", () => {
+    const files = [file("a.ts", false, { additions: 1 }), file("b.ts", false, { additions: 5 })];
+    expect(sortFiles(files, "size").map((entry) => entry.path)).toEqual(["b.ts", "a.ts"]);
+  });
+});
+
+describe("flatFileOrder", () => {
+  it("matches the incoming order under path sort, where directories are already contiguous", () => {
+    const files = [file("a/x.ts"), file("a/y.ts"), file("b/z.ts")];
+    expect(flatFileOrder(files).map((entry) => entry.path)).toEqual(["a/x.ts", "a/y.ts", "b/z.ts"]);
+  });
+
+  it("follows the grouped (by-directory) render order, not the raw interleaved sort order", () => {
+    const files = [
+      file("hot/big.ts", false, { additions: 100 }),
+      file("cold/small.ts", false, { additions: 1 }),
+      file("hot/also-big.ts", false, { additions: 90 }),
+    ];
+    // Raw size-sort order interleaves hot/cold/hot; the grouped render (and so j/k) keeps
+    // both hot/ files together, ordered by hot's first (best-ranked) appearance.
+    expect(flatFileOrder(files).map((entry) => entry.path)).toEqual([
+      "hot/big.ts",
+      "hot/also-big.ts",
+      "cold/small.ts",
+    ]);
+  });
 });
 
 describe("withDirLabels", () => {
@@ -173,8 +241,38 @@ describe("withDirLabels", () => {
     ]);
   });
 
-  it("repeats a label when a directory reappears after another", () => {
+  it("groups a directory's files into ONE section, even when another directory's files interleave between them", () => {
+    // Regression: interleaved runs (e.g. under size sort) used to get a header per run,
+    // so the same directory could appear more than once.
     const rows = withDirLabels([file("a/x.ts"), file("b/y.ts"), file("a/z.ts")]);
-    expect(rows.filter((row) => row.kind === "dir")).toHaveLength(3);
+    expect(rows.map((row) => (row.kind === "dir" ? `[${row.dir}]` : row.file.path))).toEqual([
+      "[a]",
+      "a/x.ts",
+      "a/z.ts",
+      "[b]",
+      "b/y.ts",
+    ]);
+  });
+
+  it("orders sections by each directory's first appearance, so size-sort's hottest directory still leads", () => {
+    const rows = withDirLabels([
+      file("hot/big.ts", false, { additions: 100 }),
+      file("cold/small.ts", false, { additions: 1 }),
+      file("hot/also-big.ts", false, { additions: 90 }),
+    ]);
+    expect(rows.filter((row) => row.kind === "dir").map((row) => row.dir)).toEqual(["hot", "cold"]);
+  });
+
+  it("is a no-op under path order, where a directory's files are already contiguous — pins the pre-fix output exactly", () => {
+    const rows = withDirLabels([file("a/x.ts"), file("a/y.ts"), file("b/z.ts"), file("README.md")]);
+    expect(rows.map((row) => (row.kind === "dir" ? `[${row.dir}]` : row.file.path))).toEqual([
+      "[a]",
+      "a/x.ts",
+      "a/y.ts",
+      "[b]",
+      "b/z.ts",
+      "[]",
+      "README.md",
+    ]);
   });
 });

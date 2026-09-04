@@ -385,9 +385,18 @@ body {
   gap: 6px;
 }
 
-/* Opens the whole scope as one folder-view document. */
+/* Row 1: the filter input alone, full width. Row 2 (.file-filter-controls): flat/tree,
+   sort, hide-reviewed, and view-all — wraps if the pane gets too narrow for one line. */
+.file-filter-controls {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+/* Opens the whole scope as one folder-view document — pinned to the controls row's
+   trailing edge. */
 .btn.view-all {
   flex: none;
+  margin-left: auto;
   padding: 4px 8px;
   font-size: 11px;
   white-space: nowrap;
@@ -430,6 +439,12 @@ body {
 
 .tree-toggle-btn:hover {
   color: var(--text);
+}
+
+/* The active sort option's direction glyph (↑/↓) — decorative, aria-hidden; the
+   accessible name carries the direction as text (see FilePane.tsx). */
+.sort-arrow {
+  margin-left: 3px;
 }
 
 /* "Hide reviewed" is a binary toggle rendered as a .btn (see FilePane.tsx)
