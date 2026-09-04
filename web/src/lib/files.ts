@@ -1,5 +1,7 @@
 import type { FileStatus, FileView, SessionPayload } from "@purr/api-types";
 
+import { isSubsequence } from "./fuzzy.ts";
+
 export const statusLetter: Record<FileStatus, string> = {
   added: "A",
   removed: "D",
@@ -15,6 +17,57 @@ export const filesInScope = (session: SessionPayload, scope: string): FileView[]
   return session.commits.find((commit) => commit.oid === scope)?.files ?? [];
 };
 
+/**
+ * Fuzzy path-shard matching: `query` splits on whitespace and `/` into shards, which
+ * must match the path's `/`-segments IN ORDER (each shard substring-matches a segment
+ * at the same-or-later depth than the previous shard) — like GitHub/VS Code, order is
+ * required, not just presence. The last shard gets one extra leniency: against the
+ * filename (the final segment) only, a subsequence match is also accepted, so partial
+ * abbreviations like "Actions.tsx" → "ac" or "a" keep working.
+ *
+ * A query with no `/` or space (a single shard) skips segment-alignment entirely and
+ * subsequence-matches the whole lowercased path — this covers plain substrings
+ * ("common", "actions") as well as loose scatter queries, and is also what a trailing
+ * "/" collapses to once the empty trailing shard is dropped.
+ *
+ * Examples for "src/common/Actions.tsx": "s c a", "s/c/a", and "s/comm/ac" all match;
+ * "actions common" (reversed order) does not.
+ */
+export const matchesPathQuery = (path: string, query: string): boolean => {
+  const trimmed = query.trim();
+  if (!trimmed) return true;
+  const lowerPath = path.toLowerCase();
+  const shards = trimmed
+    .toLowerCase()
+    .split(/[\s/]+/)
+    .filter(Boolean);
+  if (shards.length === 0) return true;
+  const firstShard = shards[0];
+  if (shards.length === 1 && firstShard !== undefined) return isSubsequence(firstShard, lowerPath);
+
+  const segments = lowerPath.split("/");
+  let segIndex = 0;
+  for (let i = 0; i < shards.length; i++) {
+    const shard = shards[i];
+    if (shard === undefined) continue;
+    const isLastShard = i === shards.length - 1;
+    let matched = false;
+    for (; segIndex < segments.length; segIndex++) {
+      const segment = segments[segIndex];
+      if (segment === undefined) continue;
+      const isFilename = segIndex === segments.length - 1;
+      if (segment.includes(shard) || (isLastShard && isFilename && isSubsequence(shard, segment))) {
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) return false;
+    // Don't advance segIndex past the matched segment: the next shard may match the
+    // same segment too (same-depth alignment is allowed, only backward isn't).
+  }
+  return true;
+};
+
 export const visibleFiles = (
   files: FileView[],
   filter: string,
@@ -22,8 +75,7 @@ export const visibleFiles = (
 ): FileView[] =>
   files.filter((file) => {
     if (hideReviewed && file.reviewed) return false;
-    if (!filter) return true;
-    return file.path.toLowerCase().includes(filter.toLowerCase());
+    return matchesPathQuery(file.path, filter);
   });
 
 export const directoryOf = (path: string): string => {

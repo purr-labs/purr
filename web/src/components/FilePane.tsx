@@ -96,7 +96,7 @@ export const FilePane = (): ReactNode => {
           <input
             id="file-filter"
             type="search"
-            placeholder="Filter files (/)"
+            placeholder="Filter files (s/c/a)"
             value={filter}
             onChange={(event) => useUi.setState({ filter: event.target.value })}
           />

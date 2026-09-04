@@ -32,6 +32,36 @@ describe("FilePane", () => {
     expect(screen.getByText("no files match")).toBeTruthy();
   });
 
+  it("fuzzy-matches path shards in flat mode", () => {
+    const session = makeSession({
+      headFiles: [
+        makeFile("src/common/Actions.tsx"),
+        makeFile("src/common/Reducer.ts"),
+        makeFile("README.md"),
+      ],
+    });
+    resetUi({ filter: "s/c/a" });
+    renderWithData(<FilePane />, { session });
+    expect(screen.getByText("Actions.tsx")).toBeTruthy();
+    expect(screen.queryByText("Reducer.ts")).toBeNull();
+    expect(screen.queryByText("README.md")).toBeNull();
+  });
+
+  it("fuzzy-matches path shards in tree mode and keeps the matching ancestor dir visible", () => {
+    const session = makeSession({
+      headFiles: [
+        makeFile("src/common/Actions.tsx"),
+        makeFile("src/common/Reducer.ts"),
+        makeFile("README.md"),
+      ],
+    });
+    resetUi({ treeView: true, filter: "s/comm/ac" });
+    renderWithData(<FilePane />, { session });
+    expect(screen.getByText("src/common")).toBeTruthy();
+    expect(screen.getByText("Actions.tsx")).toBeTruthy();
+    expect(screen.queryByText("Reducer.ts")).toBeNull();
+  });
+
   it("clicking the Tree button switches to tree mode and persists it", () => {
     renderWithData(<FilePane />);
     fireEvent.click(screen.getByTitle("Collapsible directory tree"));

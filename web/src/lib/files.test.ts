@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { FileView } from "@purr/api-types";
 
-import { directoryOf, visibleFiles, withDirLabels } from "./files.ts";
+import { directoryOf, matchesPathQuery, visibleFiles, withDirLabels } from "./files.ts";
 
 const file = (path: string, reviewed = false): FileView => ({
   status: "modified",
@@ -18,6 +18,77 @@ describe("directoryOf", () => {
 
   it("returns the joined parent directories", () => {
     expect(directoryOf("src/lib/files.ts")).toBe("src/lib");
+  });
+});
+
+describe("matchesPathQuery", () => {
+  const path = "src/common/Actions.tsx";
+
+  it("matches an empty query", () => {
+    expect(matchesPathQuery(path, "")).toBe(true);
+    expect(matchesPathQuery(path, "   ")).toBe(true);
+  });
+
+  it.each(["s c a", "s/c/a", "s/comm/ac"])("matches the user's example %s", (query) => {
+    expect(matchesPathQuery(path, query)).toBe(true);
+  });
+
+  it("matches a plain substring anywhere in the path, case-insensitively", () => {
+    expect(matchesPathQuery(path, "actions")).toBe(true);
+    expect(matchesPathQuery(path, "COMMON")).toBe(true);
+    expect(matchesPathQuery(path, "Actions.tsx")).toBe(true);
+  });
+
+  it("matches a no-separator query loosely (subsequence) across the whole path", () => {
+    expect(matchesPathQuery(path, "srccommonactions")).toBe(true);
+    expect(matchesPathQuery(path, "scact")).toBe(true);
+  });
+
+  it("requires shards to match segments in order, not merely present", () => {
+    // "actions" only occurs in the filename, which is after "common" — reversing
+    // the shards means the second one has nowhere left (later-or-same depth) to match.
+    expect(matchesPathQuery(path, "actions common")).toBe(false);
+  });
+
+  it("requires shards to align to non-decreasing segment depth", () => {
+    expect(matchesPathQuery("alpha/beta/gamma.ts", "beta alpha")).toBe(false);
+    expect(matchesPathQuery("alpha/beta/gamma.ts", "alpha beta")).toBe(true);
+  });
+
+  it("allows the last shard to also match the filename via subsequence, not just substring", () => {
+    expect(matchesPathQuery(path, "s/c/a")).toBe(true); // "a" is a subsequence of "Actions.tsx"
+    expect(matchesPathQuery(path, "common ac")).toBe(true);
+  });
+
+  it("allows two shards to align to the same segment depth", () => {
+    expect(matchesPathQuery(path, "src src")).toBe(true);
+    expect(matchesPathQuery("src/src/foo.ts", "src/src")).toBe(true);
+  });
+
+  it("handles a query for the filename alone", () => {
+    expect(matchesPathQuery(path, "Actions.tsx")).toBe(true);
+    expect(matchesPathQuery(path, "actions.tsx")).toBe(true);
+  });
+
+  it("handles deep paths with several segments", () => {
+    const deep = "a/b/c/d/Widget.tsx";
+    expect(matchesPathQuery(deep, "a b c d w")).toBe(true);
+    expect(matchesPathQuery(deep, "a/b/c/d/widget")).toBe(true);
+    expect(matchesPathQuery(deep, "d a")).toBe(false);
+  });
+
+  it("collapses a trailing slash to its single shard", () => {
+    expect(matchesPathQuery(path, "src/")).toBe(true);
+    expect(matchesPathQuery(path, "common/")).toBe(true);
+  });
+
+  it("treats repeated whitespace or slashes as one separator", () => {
+    expect(matchesPathQuery(path, "s//c  a")).toBe(true);
+  });
+
+  it("does not match a shard absent from the path", () => {
+    expect(matchesPathQuery(path, "s/z")).toBe(false);
+    expect(matchesPathQuery(path, "nope")).toBe(false);
   });
 });
 

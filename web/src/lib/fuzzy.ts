@@ -11,8 +11,9 @@ export interface FuzzyPr {
   branch?: string;
 }
 
-/** True when every character of `needle` appears in `hay` in order. */
-const isSubsequence = (needle: string, hay: string): boolean => {
+/** True when every character of `needle` appears in `hay` in order. Shared with
+ * the file-path matcher (lib/files.ts), which uses it for loose leaf-segment matching. */
+export const isSubsequence = (needle: string, hay: string): boolean => {
   let at = 0;
   for (const char of needle) {
     at = hay.indexOf(char, at);
