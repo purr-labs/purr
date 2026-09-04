@@ -1719,3 +1719,95 @@ tr.label-flash td {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* User hovercards (GitHub-style): the header author, a comment author, or an
+   @mention link inside rendered markdown. Positioned `fixed` off the
+   trigger's own bounding rect, same approach as `.mention-popup` above. */
+.pr-author,
+.comment-author {
+  cursor: default;
+  border-bottom: 1px dotted transparent;
+}
+.pr-author:hover,
+.comment-author:hover,
+.pr-author:focus-visible,
+.comment-author:focus-visible {
+  border-bottom-color: var(--text-muted);
+}
+
+.hovercard {
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 10px 12px;
+  min-width: 220px;
+  max-width: 300px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-raised);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  white-space: normal;
+}
+
+.hovercard-status {
+  color: var(--text-muted);
+}
+
+.hovercard-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.hovercard-avatar {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.hovercard-avatar-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-sunken);
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-weight: 600;
+}
+
+.hovercard-identity {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.hovercard-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hovercard-login {
+  font-family: var(--mono);
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hovercard-bio {
+  color: var(--text);
+}
+
+.hovercard-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--text-muted);
+  font-size: 12px;
+}

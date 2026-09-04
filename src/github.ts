@@ -11,6 +11,7 @@ import type {
   ReviewThreadPayload,
   Side,
   SubmitEvent,
+  UserProfilePayload,
 } from "@purr/api-types";
 
 const MAX_BUFFER = 64 * 1024 * 1024;
@@ -1048,4 +1049,45 @@ export const listMentionableUsers = async (
     name: node.name ?? undefined,
     avatarUrl: node.avatarUrl,
   }));
+};
+
+interface WireUserProfile {
+  login: string;
+  name: string | null;
+  bio: string | null;
+  company: string | null;
+  location: string | null;
+  avatarUrl: string;
+}
+
+interface UserProfilePage {
+  data: { user: WireUserProfile | null };
+}
+
+/**
+ * GitHub-hovercard-ish fields off `user(login:)` — name, bio, company,
+ * location, avatarUrl. Deliberately excludes anything that would need extra
+ * OAuth scopes or a per-repo query (e.g. contribution counts, a user's PRs
+ * in this repo): the CLI's own token is unpredictable in scope, and this
+ * endpoint should degrade gracefully rather than fail on a narrower grant.
+ */
+const USER_PROFILE_QUERY = `query($login:String!){
+  user(login:$login){
+    login name bio company location avatarUrl
+  }
+}`;
+
+/** A GitHub user's public profile, or null when no such login exists. */
+export const getUserProfile = async (login: string): Promise<UserProfilePayload | null> => {
+  const page = await ghGraphqlAsync<UserProfilePage>(USER_PROFILE_QUERY, { login });
+  const node = page.data.user;
+  if (!node) return null;
+  return {
+    login: node.login,
+    name: node.name ?? undefined,
+    bio: node.bio ?? undefined,
+    company: node.company ?? undefined,
+    location: node.location ?? undefined,
+    avatarUrl: node.avatarUrl,
+  };
 };

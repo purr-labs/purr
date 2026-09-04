@@ -71,9 +71,10 @@ const MAX_CACHE_ENTRIES = 200;
  * riding out the TTL (a failed remote lookup shouldn't keep failing for
  * `ttlMs`); an actual rejection always evicts too, regardless of
  * `shouldEvict`. Expired entries are swept on insert and the cache is
- * capped, so it never grows unbounded.
+ * capped, so it never grows unbounded. Exported for reuse by other
+ * single-value-per-key caches (e.g. `src/userProfile.ts`'s hovercard cache).
  */
-const createTtlCache = <V>(ttlMs: number, now: () => number) => {
+export const createTtlCache = <V>(ttlMs: number, now: () => number) => {
   const cache = new Map<string, { at: number; promise: Promise<V> }>();
 
   const get = (

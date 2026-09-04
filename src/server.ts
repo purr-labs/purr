@@ -8,6 +8,7 @@ import type { Session } from "./review.ts";
 import { parseRangeScope, resolveRange, type CommitRange } from "./range.ts";
 import * as github from "./github.ts";
 import { createMentionableProvider } from "./mentions.ts";
+import { createUserProfileProvider, isValidLogin } from "./userProfile.ts";
 import * as store from "./state.ts";
 import * as viewedSync from "./viewedSync.ts";
 import type { ViewedChange } from "./viewedSync.ts";
@@ -41,6 +42,7 @@ import type {
   SubmitEvent,
   SubmitResult,
   SyncStatusPayload,
+  UserProfilePayload,
 } from "@purr/api-types";
 
 const WEB_ROOT = fileURLToPath(new URL("../web/dist/", import.meta.url));
@@ -551,6 +553,9 @@ const isMissingBodyQuirk = (error: unknown): boolean => {
   return text.includes("missing body");
 };
 
+/** `/api/user/:login` — the hovercard route shape, not PR-scoped. */
+const USER_PATH = /^\/api\/user\/([^/]+)$/;
+
 /** `/api/pr/:owner/:repo/:number/<tail>` — the PR-scoped route shape. */
 const PR_PATH = /^\/api\/pr\/([\w.-]+)\/([\w.-]+)\/(\d+)\/(.+)$/;
 
@@ -674,6 +679,11 @@ export const startServer = async ({
       })
       .catch(() => {});
   };
+
+  // Per-login 10-minute cache — a hovercard hover fires this fetch on
+  // intent-delay, and the same author's card can be re-opened many times in
+  // one review session.
+  const userProfile = createUserProfileProvider({ fetch: github.getUserProfile });
 
   const searchPrs = createPrSearcher({
     // Recents ride a 30s single-flight cache: typing must not re-run gh.
@@ -972,6 +982,23 @@ export const startServer = async ({
       const body = hasBody ? await readBody(req) : null;
       const route = routes[`${req.method} ${url.pathname}`];
       if (route) return sendJson(res, 200, (await route(url, body)) ?? { ok: true });
+      const userMatch = req.method === "GET" ? USER_PATH.exec(url.pathname) : null;
+      if (userMatch?.[1]) {
+        let login: string;
+        try {
+          // Malformed percent-encoding (e.g. `%zz`) throws a URIError, not a
+          // validation failure purr defines — mapped to the same 400 an
+          // invalid-charset login gets, rather than an uncaught 500.
+          login = decodeURIComponent(userMatch[1]);
+        } catch {
+          throw new BadRequest("login must be a valid GitHub username");
+        }
+        if (!isValidLogin(login)) throw new BadRequest("login must be a valid GitHub username");
+        const profile: UserProfilePayload | { error: string } = (await userProfile(login)) ?? {
+          error: `no such user: ${login}`,
+        };
+        return sendJson(res, "error" in profile ? 404 : 200, profile);
+      }
       const scoped = parsePrPath(url.pathname);
       // Every PR-scoped request opens (or reuses) its session, then reports
       // that access to the poller — marking the PR hot, and, on a fresh open

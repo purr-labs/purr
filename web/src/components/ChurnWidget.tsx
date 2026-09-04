@@ -36,11 +36,17 @@ export const useChurnTooltip = (): {
 
   useEffect(() => {
     if (!open) return undefined;
+    // Capture phase + stopPropagation: one Escape closes only the tooltip,
+    // never also the drawer/panels behind it (the global keymap is a
+    // bubble-phase document listener and would otherwise see it too).
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
     };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
   }, [open]);
 
   return {

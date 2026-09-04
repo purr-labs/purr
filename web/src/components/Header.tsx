@@ -5,6 +5,7 @@ import { pendingCommentCount } from "../lib/threads.ts";
 import { useLabels, useReview, useSession, useStatus } from "../queries.ts";
 import { prTabKey, toast, useUi } from "../store.ts";
 import { ChurnIndicator } from "./ChurnIndicator.tsx";
+import { UserHoverTrigger } from "./Hovercard.tsx";
 import { ThemeToggle } from "./ThemeToggle.tsx";
 
 /** The Refresh button's title, differentiating new commits from other PR activity. */
@@ -52,7 +53,13 @@ export const Header = (): ReactNode => {
         <div className="pr-meta">
           {pr && (
             <>
-              <span>{pr.author ?? "unknown"}</span>
+              {pr.author ? (
+                <UserHoverTrigger login={pr.author} className="pr-author">
+                  {pr.author}
+                </UserHoverTrigger>
+              ) : (
+                <span>unknown</span>
+              )}
               <span className="chip">
                 {pr.headRefName} → {pr.baseRefName}
               </span>

@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentPropsWithoutRef,
   type ReactNode,
 } from "react";
 import type {
@@ -35,6 +36,7 @@ import {
 } from "../actions.ts";
 import { highlight, languageFor } from "../highlight.ts";
 import { FolderDiff } from "./FolderDiff.tsx";
+import { useMentionHovercards, UserHoverTrigger, type MentionHovercards } from "./Hovercard.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { markdown } from "../markdown.ts";
 import { splitPairs } from "../lib/diff.ts";
@@ -61,17 +63,52 @@ import {
 
 const LONG_COMMENT = 600;
 
-const CommentBody = ({ text }: { text: string }): ReactNode =>
-  text.length <= LONG_COMMENT ? (
-    <div className="comment-body" dangerouslySetInnerHTML={{ __html: markdown(text) }} />
+/**
+ * The rendered-markdown element itself, split out so its
+ * `dangerouslySetInnerHTML` object is memoized on `text`: an inline
+ * `{ __html: ... }` literal is a fresh object every render, and React resets
+ * `innerHTML` (tearing down and rebuilding every child node) whenever that
+ * object's reference changes — even when the string itself is identical.
+ * Left inline, that reset would fire on every render `CommentBody` gets for
+ * ANY reason (e.g. its own hovercard's open/close state), destroying and
+ * recreating every `a.mention-link` anchor underneath and breaking the
+ * hover/focus continuity `useMentionHovercards` depends on.
+ */
+const RenderedMarkdown = ({
+  text,
+  containerRef,
+  ...rest
+}: {
+  text: string;
+  containerRef: MentionHovercards["containerRef"];
+} & Omit<ComponentPropsWithoutRef<"div">, "ref" | "dangerouslySetInnerHTML">): ReactNode => {
+  const html = useMemo(() => ({ __html: markdown(text) }), [text]);
+  return <div ref={containerRef} dangerouslySetInnerHTML={html} {...rest} />;
+};
+
+/**
+ * Renders a comment body's markdown, plus a delegated hovercard for any
+ * `a.mention-link` inside it (see `Hovercard.tsx`'s `useMentionHovercards` —
+ * those anchors are raw HTML, so they need one container-level listener
+ * rather than a per-mention React handler).
+ */
+const CommentBody = ({ text }: { text: string }): ReactNode => {
+  const { containerRef, hovercard } = useMentionHovercards();
+  return text.length <= LONG_COMMENT ? (
+    <>
+      <RenderedMarkdown text={text} containerRef={containerRef} className="comment-body" />
+      {hovercard}
+    </>
   ) : (
     <details className="comment-body">
       <summary>
         {text.slice(0, 180)}… <em>show all</em>
       </summary>
-      <div dangerouslySetInnerHTML={{ __html: markdown(text) }} />
+      <RenderedMarkdown text={text} containerRef={containerRef} />
+      {hovercard}
     </details>
   );
+};
 
 const closeReply = (): void => useUi.setState({ replyTo: null });
 const closeComposer = (): void => useUi.setState({ composer: null, lineSelection: null });
@@ -197,11 +234,17 @@ const DeleteButton = ({ onDelete }: { onDelete: () => void }): ReactNode => {
   const [confirming, setConfirming] = useState(false);
   useEffect(() => {
     if (!confirming) return undefined;
+    // Capture phase + stopPropagation: Escape disarms only the confirm,
+    // never also the drawer/panels behind it (the global keymap is a
+    // bubble-phase document listener and would otherwise see it too).
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") setConfirming(false);
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setConfirming(false);
     };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
   }, [confirming]);
   if (!confirming) {
     return (
@@ -330,7 +373,13 @@ const ThreadComment = ({
     <div className={`comment-card ${comment.pending ? "draft" : ""} ${isReply ? "reply" : ""}`}>
       <header>
         <span>
-          {comment.author ?? ""}
+          {comment.author ? (
+            <UserHoverTrigger login={comment.author} className="comment-author">
+              {comment.author}
+            </UserHoverTrigger>
+          ) : (
+            ""
+          )}
           {comment.pending && <span className="chip pending-chip">pending</span>}
           <CommentTime createdAt={comment.createdAt} url={comment.url} pending={comment.pending} />
         </span>
@@ -1082,7 +1131,13 @@ const ConversationComment = ({ comment }: { comment: ConversationCommentPayload 
     <div className="comment-card">
       <header>
         <span>
-          {comment.author ?? ""}
+          {comment.author ? (
+            <UserHoverTrigger login={comment.author} className="comment-author">
+              {comment.author}
+            </UserHoverTrigger>
+          ) : (
+            ""
+          )}
           <CommentTime createdAt={comment.createdAt} url={comment.url} />
         </span>
         <EditControls

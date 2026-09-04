@@ -1,0 +1,218 @@
+import { useMemo, type ReactElement, type ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import type { UserProfilePayload } from "@purr/api-types";
+
+import { userProfileKey } from "../queries.ts";
+import { UserHoverTrigger, useMentionHovercards } from "./Hovercard.tsx";
+
+const OCTOCAT: UserProfilePayload = {
+  login: "octocat",
+  name: "The Octocat",
+  avatarUrl: "https://avatars.example/octocat.png",
+  bio: "Building purr",
+  company: "@github",
+  location: "San Francisco",
+};
+
+/** A query client with `octocat`'s profile pre-seeded, so no real fetch ever fires. */
+const clientWith = (profiles: UserProfilePayload[] = [OCTOCAT]): QueryClient => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+  });
+  for (const profile of profiles) client.setQueryData(userProfileKey(profile.login), profile);
+  return client;
+};
+
+const renderWithClient = (ui: ReactElement, client = clientWith()) =>
+  render(ui, {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("UserHoverTrigger", () => {
+  it("does not render the card until hovered or focused", () => {
+    renderWithClient(<UserHoverTrigger login="octocat">octocat</UserHoverTrigger>);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("opens on hover only after the intent delay elapses", async () => {
+    renderWithClient(<UserHoverTrigger login="octocat">octocat</UserHoverTrigger>);
+    fireEvent.mouseEnter(screen.getByText("octocat"));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(299);
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+  });
+
+  it("a quick hover that leaves before the delay never opens the card", async () => {
+    renderWithClient(<UserHoverTrigger login="octocat">octocat</UserHoverTrigger>);
+    const trigger = screen.getByText("octocat");
+    fireEvent.mouseEnter(trigger);
+    act(() => {
+      vi.advanceTimersByTime(100);
+    });
+    fireEvent.mouseLeave(trigger);
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("opens immediately on keyboard focus, with no intent delay", () => {
+    renderWithClient(<UserHoverTrigger login="octocat">octocat</UserHoverTrigger>);
+    fireEvent.focus(screen.getByText("octocat"));
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+  });
+
+  it("renders the profile's avatar, name, login, and bio-ish fields", async () => {
+    renderWithClient(<UserHoverTrigger login="octocat">octocat</UserHoverTrigger>);
+    fireEvent.focus(screen.getByText("octocat"));
+    const card = screen.getByRole("tooltip");
+    expect(card.textContent).toContain("The Octocat");
+    expect(card.textContent).toContain("@octocat");
+    expect(card.textContent).toContain("Building purr");
+    expect(card.textContent).toContain("@github");
+    expect(card.textContent).toContain("San Francisco");
+    const avatar = card.querySelector("img.hovercard-avatar");
+    expect(avatar).toBeTruthy();
+    expect(avatar?.getAttribute("loading")).toBe("lazy");
+    expect(avatar?.getAttribute("src")).toBe(OCTOCAT.avatarUrl);
+  });
+
+  it("falls back to an initial when the avatar image fails to load", () => {
+    renderWithClient(<UserHoverTrigger login="octocat">octocat</UserHoverTrigger>);
+    fireEvent.focus(screen.getByText("octocat"));
+    const card = screen.getByRole("tooltip");
+    const avatar = card.querySelector("img.hovercard-avatar");
+    expect(avatar).toBeTruthy();
+    fireEvent.error(avatar!);
+    expect(card.querySelector("img.hovercard-avatar")).toBeNull();
+    expect(card.querySelector(".hovercard-avatar-fallback")?.textContent).toBe("O");
+  });
+
+  it("dismisses on Escape without requiring the pointer to move away", () => {
+    renderWithClient(<UserHoverTrigger login="octocat">octocat</UserHoverTrigger>);
+    fireEvent.focus(screen.getByText("octocat"));
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("closes on mouseleave after the grace gap, unless re-entered first", async () => {
+    renderWithClient(<UserHoverTrigger login="octocat">octocat</UserHoverTrigger>);
+    const trigger = screen.getByText("octocat");
+    fireEvent.focus(trigger);
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    fireEvent.blur(trigger);
+    act(() => {
+      vi.advanceTimersByTime(199);
+    });
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+});
+
+const MENTION_HTML = 'hi <a class="mention-link" href="https://github.com/octocat">@octocat</a>!';
+
+/**
+ * A minimal harness standing in for `CommentBody`/`RenderedMarkdown`:
+ * rendered markdown with a mention link, hover/focus delegated to the
+ * container by the hook. The `dangerouslySetInnerHTML` object is memoized
+ * for the same reason `RenderedMarkdown` memoizes it in the real component —
+ * an inline object literal is a fresh reference every render, and React
+ * resets (tears down and rebuilds) `innerHTML` whenever that reference
+ * changes, which would destroy the mention anchor the moment this
+ * component re-renders for its own hover state.
+ */
+const MentionHarness = (): ReactNode => {
+  const { containerRef, hovercard } = useMentionHovercards();
+  const html = useMemo(() => ({ __html: MENTION_HTML }), []);
+  return (
+    <div>
+      <div ref={containerRef} dangerouslySetInnerHTML={html} />
+      {hovercard}
+    </div>
+  );
+};
+
+describe("useMentionHovercards", () => {
+  it("opens a hovercard for a mention link on hover, after the intent delay", async () => {
+    renderWithClient(<MentionHarness />);
+    const mention = screen.getByText("@octocat");
+    fireEvent.mouseOver(mention);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    const card = screen.getByRole("tooltip");
+    expect(card.textContent).toContain("The Octocat");
+  });
+
+  it("opens immediately when the mention link receives focus", () => {
+    renderWithClient(<MentionHarness />);
+    fireEvent.focusIn(screen.getByText("@octocat"));
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+  });
+
+  it("ignores hover/focus on plain (non-mention) content in the same container", async () => {
+    const client = clientWith();
+    render(
+      <QueryClientProvider client={client}>
+        <MentionHarnessWithPlainText />
+      </QueryClientProvider>,
+    );
+    fireEvent.mouseOver(screen.getByText("plain text"));
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("closes on mouseout after the grace gap", async () => {
+    renderWithClient(<MentionHarness />);
+    const mention = screen.getByText("@octocat");
+    fireEvent.mouseOver(mention);
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    fireEvent.mouseOut(mention);
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+});
+
+const MentionHarnessWithPlainText = (): ReactNode => {
+  const { containerRef, hovercard } = useMentionHovercards();
+  return (
+    <div>
+      <div ref={containerRef}>
+        <span>plain text</span>
+      </div>
+      {hovercard}
+    </div>
+  );
+};

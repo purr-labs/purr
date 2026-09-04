@@ -22,12 +22,17 @@ export const escapeHtml = (text: string): string =>
  * simply fails the charset and stays plain, escaped text; (2) an `@mention`
  * inside a code span or fenced block is inert too, since that text is a
  * stashed placeholder at this point, not the real characters.
+ *
+ * The `mention-link` class is the hovercard layer's hook: `CommentBody`
+ * delegates hover/focus on rendered comment bodies to any `a.mention-link`
+ * it finds, since these anchors live inside `dangerouslySetInnerHTML` and so
+ * can never carry a React handler directly.
  */
 const linkifyMentions = (text: string): string =>
   text.replace(
     /(^|[^\w@])@([A-Za-z0-9-]+)/g,
     (_match, before: string, login: string) =>
-      `${before}<a href="https://github.com/${login}" target="_blank" rel="noreferrer">@${login}</a>`,
+      `${before}<a href="https://github.com/${login}" class="mention-link" target="_blank" rel="noreferrer">@${login}</a>`,
   );
 
 /**

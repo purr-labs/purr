@@ -10,6 +10,7 @@ import type {
   ReviewPayload,
   SearchPrsPayload,
   SessionPayload,
+  UserProfilePayload,
 } from "@purr/api-types";
 
 import { api } from "./api.ts";
@@ -133,6 +134,22 @@ export const useMentionable = (
     },
   });
 };
+
+export const userProfileKey = (login: string) => ["user-profile", login.toLowerCase()] as const;
+
+/**
+ * A GitHub user's hovercard profile, keyed by login (case-insensitively, to
+ * share one cache entry no matter which comment/PR surfaced the name).
+ * `staleTime` mirrors the server's own ~10-minute cache — re-hovering the
+ * same author within it just hits React Query's cache, never a request.
+ */
+export const useUserProfile = (login: string | null): UseQueryResult<UserProfilePayload> =>
+  useQuery({
+    queryKey: userProfileKey(login ?? ""),
+    enabled: login !== null && login.length > 0,
+    staleTime: 10 * 60_000,
+    queryFn: () => api<UserProfilePayload>(`/api/user/${encodeURIComponent(login!)}`),
+  });
 
 /** The PR the server pre-opened at launch (the no-arg fast path). */
 export const useBoot = (enabled: boolean): UseQueryResult<BootPayload> =>

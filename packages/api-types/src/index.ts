@@ -427,6 +427,21 @@ export interface MentionablePayload {
 }
 
 /**
+ * The GET /api/user/:login response: a GitHub-hovercard-ish profile — just
+ * the fields `user(login:)` exposes with no extra OAuth scopes (name, bio,
+ * company, location, avatarUrl). All optional fields are best-effort: GitHub
+ * itself allows any of them to be unset on a profile.
+ */
+export interface UserProfilePayload {
+  login: string;
+  name?: string;
+  avatarUrl: string;
+  bio?: string;
+  company?: string;
+  location?: string;
+}
+
+/**
  * The GET /api/pr/.../status response: the poller's last known drift versus
  * the baseline captured when the session was last (re)built. `headMoved`
  * (new commits) implies `changed`; `changed` alone can also mean comments or

@@ -45,19 +45,19 @@ describe("markdown", () => {
 
   it("links a bare @mention to the user's GitHub profile", () => {
     expect(markdown("cc @octocat please")).toBe(
-      'cc <a href="https://github.com/octocat" target="_blank" rel="noreferrer">@octocat</a> please',
+      'cc <a href="https://github.com/octocat" class="mention-link" target="_blank" rel="noreferrer">@octocat</a> please',
     );
   });
 
   it("links a @mention at the very start of the text", () => {
     expect(markdown("@octocat thanks")).toBe(
-      '<a href="https://github.com/octocat" target="_blank" rel="noreferrer">@octocat</a> thanks',
+      '<a href="https://github.com/octocat" class="mention-link" target="_blank" rel="noreferrer">@octocat</a> thanks',
     );
   });
 
   it("links a hyphenated login", () => {
     expect(markdown("cc @some-user")).toBe(
-      'cc <a href="https://github.com/some-user" target="_blank" rel="noreferrer">@some-user</a>',
+      'cc <a href="https://github.com/some-user" class="mention-link" target="_blank" rel="noreferrer">@some-user</a>',
     );
   });
 
@@ -98,8 +98,8 @@ describe("markdown", () => {
 
   it("links multiple mentions in the same comment", () => {
     expect(markdown("@alice and @bob")).toBe(
-      '<a href="https://github.com/alice" target="_blank" rel="noreferrer">@alice</a> and ' +
-        '<a href="https://github.com/bob" target="_blank" rel="noreferrer">@bob</a>',
+      '<a href="https://github.com/alice" class="mention-link" target="_blank" rel="noreferrer">@alice</a> and ' +
+        '<a href="https://github.com/bob" class="mention-link" target="_blank" rel="noreferrer">@bob</a>',
     );
   });
 });
