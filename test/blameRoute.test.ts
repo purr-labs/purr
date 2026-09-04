@@ -7,12 +7,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "node:http";
 
 import { installFakeGh } from "./helpers/fakeGh.ts";
+import { tmpDir } from "./helpers/tmp.ts";
 import { startServer, requireKnownRev, requireKnownPath, requireLineRange } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import type { BlamePayload, HistoryPayload } from "@purr/api-types";
@@ -177,7 +177,7 @@ const prJson = (midOid: string, headOid: string): string =>
 const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
 
 void test("GET .../blame and GET .../history: success, and validation of path/rev/range", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "purr-blame-route-"));
+  const root = tmpDir(t, "purr-blame-route-");
   const stateDir = join(root, "state");
   mkdirSync(stateDir);
   const previousStateDir = process.env.PURR_STATE_DIR;

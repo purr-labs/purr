@@ -7,9 +7,9 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { tmpDir } from "./helpers/tmp.ts";
 import { execFileSync } from "node:child_process";
 
 import { parseRangeScope, resolveRange } from "../src/range.ts";
@@ -34,7 +34,7 @@ const withEnv = (t: TestContext, values: Record<string, string | undefined>): vo
 
 /** Isolates every test's `persist()` call from the real state dir. */
 const isolateState = (t: TestContext): void => {
-  withEnv(t, { PURR_STATE_DIR: mkdtempSync(join(tmpdir(), "purr-range-state-")) });
+  withEnv(t, { PURR_STATE_DIR: tmpDir(t, "purr-range-state-") });
 };
 
 const shell = (cwd: string, command: string): string =>
@@ -46,8 +46,8 @@ const shell = (cwd: string, command: string): string =>
  * from any single commit's, b.ts's blob at c2 differs from head (c3 moved
  * it), and c2..c3's combined b.ts churn collapses the intermediate rewrite.
  */
-const buildFixture = () => {
-  const root = mkdtempSync(join(tmpdir(), "purr-range-"));
+const buildFixture = (t: TestContext) => {
+  const root = tmpDir(t, "purr-range-");
   const commit = (message: string) =>
     shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
   const oid = () => shell(root, "git rev-parse HEAD").trim();
@@ -112,7 +112,7 @@ void test("resolveRange normalizes a reversed pair and rejects unknown oids", ()
 
 void test("rangeView of the middle span lists exactly that span's files", (t) => {
   isolateState(t);
-  const { root, base, c1, c2, c3 } = buildFixture();
+  const { root, base, c1, c2, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
   // c1..c2 = everything those two commits introduced: a.ts, b.ts, c.ts.
   const view = rangeView(session, { from: c1, to: c2 });
@@ -134,7 +134,7 @@ void test("rangeView of the middle span lists exactly that span's files", (t) =>
 
 void test("rangeView resolves blobs at the range's END commit, like a single-commit scope", (t) => {
   isolateState(t);
-  const { root, base, c1, c2, c3 } = buildFixture();
+  const { root, base, c1, c2, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
   const view = rangeView(session, { from: c1, to: c2 });
   const b = view.files.find((file) => file.path === "b.ts");
@@ -145,7 +145,7 @@ void test("rangeView resolves blobs at the range's END commit, like a single-com
 
 void test("reviewed state in a range view keys by the blob at `to`", (t) => {
   isolateState(t);
-  const { root, base, c1, c2, c3 } = buildFixture();
+  const { root, base, c1, c2, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
   // Approving at commit c2 marks the same blob the c1..c2 range shows.
   setFileReviewed(session, { path: "b.ts", commit: c2, reviewed: true });
@@ -158,7 +158,7 @@ void test("reviewed state in a range view keys by the blob at `to`", (t) => {
 
 void test("range churn is the span's combined diff, collapsing intermediate rewrites", (t) => {
   isolateState(t);
-  const { root, base, c1, c2, c3 } = buildFixture();
+  const { root, base, c1, c2, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
   const view = rangeView(session, { from: c2, to: c3 });
   const b = view.files.find((file) => file.path === "b.ts");
@@ -175,7 +175,7 @@ void test("range churn is the span's combined diff, collapsing intermediate rewr
 
 void test("diffFor with a range produces the combined from^..to diff", (t) => {
   isolateState(t);
-  const { root, base, c1, c2, c3 } = buildFixture();
+  const { root, base, c1, c2, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
   const combined = diffFor(session, { range: { from: c1, to: c2 } });
   assert.deepEqual(

@@ -11,12 +11,15 @@ import { availableViewers } from "../src/viewers.ts";
 import { listSessions, stateDir } from "../src/state.ts";
 import type { Session } from "../src/review.ts";
 import {
+  HISTORY_POLICIES,
   createStorageJanitor,
   formatBytes,
   formatGcReport,
+  isHistoryPolicy,
   parseSize,
   scanCache,
 } from "../src/storage.ts";
+import { createDeepener } from "../src/deepen.ts";
 
 const USAGE = `purr — commit-by-commit PR review with blob-keyed reviewed state
 
@@ -35,6 +38,13 @@ options:
   --no-open         do not launch a browser
   --no-merge        refuse to merge from purr (same as PURR_NO_MERGE=1): the
                     merge box renders read-only and POST .../merge answers 403
+  --history <mode>  how much repo history to download, for this run only (same
+                    as PURR_HISTORY): eager (full clone up front, the old
+                    behaviour), after-open (default: open off the PR's own
+                    commits, download the rest in the background), on-demand
+                    (download the first time blame or file history needs it),
+                    never (only when asked). The saved default lives in
+                    Settings -> Storage.
   -h, --help
 
 gc options (report-only unless applied):
@@ -56,6 +66,7 @@ const PARSE_OPTIONS = {
   // parseArgs has no --no-<flag> negation, so each opt-out is its own option.
   "no-open": { type: "boolean", default: false },
   "no-merge": { type: "boolean", default: false },
+  history: { type: "string" },
   "dry-run": { type: "boolean", default: false },
   "idle-days": { type: "string" },
   "max-size": { type: "string" },
@@ -188,9 +199,9 @@ const main = async () => {
     case "tui":
       return runTui({ target, viewer: options.viewer });
     case "status":
-      return printStatus(review.openSession(target));
+      return printStatus(await review.openSession(target));
     case "sync": {
-      const result = review.syncViewed(review.openSession(target));
+      const result = review.syncViewed(await review.openSession(target));
       return console.log(`Pushed ${result.pushed} change(s) across ${result.total} files.`);
     }
     default: {
@@ -201,12 +212,32 @@ const main = async () => {
       // disagree, and a request-time read keeps working for a user who exports the
       // variable in a wrapper script instead.
       if (options["no-merge"]) process.env.PURR_NO_MERGE = "1";
+      // Same shape as --no-merge: the flag sets the env var one predicate
+      // (`storage.effectiveHistoryPolicy`) already reads, rather than becoming
+      // a second, parallel way to say the same thing.
+      if (options.history !== undefined) {
+        if (!isHistoryPolicy(options.history)) {
+          throw new Error(
+            `--history must be one of ${HISTORY_POLICIES.join(", ")}, got: ${options.history}`,
+          );
+        }
+        process.env.PURR_HISTORY = options.history;
+      }
       const storage = createStorageJanitor();
+      // Each needs the other: the job fires the janitor's cap-only sweep when
+      // it completes (that is when the bytes land), and the janitor needs the
+      // job's in-flight dirs in its protected set and its per-repo state for
+      // the inventory rows. So the janitor is built first and told about the
+      // deepener immediately after.
+      const deepen = createDeepener({ onCloneComplete: (dir) => storage.onCloneComplete(dir) });
+      storage.attachDeepen(() => deepen.activeDirs());
+      storage.attachCloneState((dir, repo) => deepen.state(dir, repo));
       const server = await startServer({
         initial: target !== undefined ? resolveTargetRef(target) : inferRef(),
         port: options.port ? Number(options.port) : 0,
         open: !options["no-open"],
         storage,
+        deepen,
       });
       // Deferred, UNREF'd, and scheduled from HERE — never inside
       // `startServer` — so it never delays `listen` or the initial open,

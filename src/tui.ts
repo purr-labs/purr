@@ -89,7 +89,7 @@ interface KeypressKey {
 }
 
 export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions): Promise<void> => {
-  const session = review.openSession(target);
+  const session = await review.openSession(target);
   const commits = review.commitViews(session);
   let viewer = resolveViewer(requestedViewer);
 

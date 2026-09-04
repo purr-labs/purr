@@ -10,6 +10,7 @@ import type {
   BlamePayload,
   BlobLinesPayload,
   BootPayload,
+  ClonePayload,
   BrowsePayload,
   ConnectivityPayload,
   DiffResponse,
@@ -35,7 +36,7 @@ import type {
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { api } from "./api.ts";
+import { api, post } from "./api.ts";
 import { deriveCourt, type CourtVerdict } from "./lib/court.ts";
 import { buildParticipantKinds, resolveMentionUrl } from "./lib/mentionLinks.ts";
 import { parsePrRefKey, prRefKey } from "./lib/prRef.ts";
@@ -820,6 +821,54 @@ export const invalidatePlacementFetches = async (ref: PrRefPayload): Promise<voi
   await Promise.all(
     placementPrefixes(ref).map((queryKey) => queryClient.invalidateQueries({ queryKey })),
   );
+};
+
+export const cloneKey = (repo: string) => ["clone", repo] as const;
+
+/** How often a RUNNING download is re-polled. Nothing polls when none is. */
+const CLONE_POLL_INTERVAL_MS = 1_000;
+
+/**
+ * The open PR's clone: how much of its history is downloaded, and how far a
+ * running download has got. Deliberately repo-scoped, not PR-scoped — the
+ * route it reads never opens a session or creates a clone, so a poll can
+ * never trigger work.
+ *
+ * `enabled` is the whole cost story: a complete clone makes ZERO requests,
+ * and only a clone with a job actually running is polled, once a second, for
+ * a few hundred bytes served out of memory.
+ */
+export const useClone = (repo: string | null, enabled: boolean): UseQueryResult<ClonePayload> => {
+  const ready = enabled && repo !== null && repo !== "";
+  return useQuery({
+    queryKey: ready ? cloneKey(repo) : ["clone", "none"],
+    enabled: ready,
+    queryFn: () => api<ClonePayload>(`/api/storage/clone/${repo!}`),
+    refetchInterval: (query) =>
+      query.state.data?.state === "deepening" ? CLONE_POLL_INTERVAL_MS : false,
+    // A 404 (`clone_missing`) and a 503 (`deepen_disabled`) are both permanent
+    // verdicts about this server, not transient failures worth retrying at 1 Hz.
+    retry: false,
+  });
+};
+
+/** Starts (or retries) the background download of `repo`'s full history. */
+export const startCloneDeepen = async (repo: string): Promise<void> => {
+  await post<ClonePayload>(`/api/storage/clone/${repo}/deepen`);
+  await queryClient.invalidateQueries({ queryKey: cloneKey(repo) });
+};
+
+/**
+ * Marks THIS PR's blame and file-history results stale. Called when a clone
+ * transitions to `full`: every annotated answer computed while the clone was
+ * shallow is now knowably improvable, and an open Blame panel should repaint
+ * exact data rather than keep showing `≤ sha` rows until the user reopens it.
+ */
+export const invalidateHistoryDependentQueries = async (ref: PrRefPayload): Promise<void> => {
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: ["blame", prKey(ref)] }),
+    queryClient.invalidateQueries({ queryKey: ["history", prKey(ref)] }),
+  ]);
 };
 
 export const blameKey = (ref: PrRefPayload, path: string, rev: string, from: number, to: number) =>

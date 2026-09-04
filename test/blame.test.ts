@@ -4,11 +4,12 @@
 // and history are pure local git; no fake gh needed).
 
 import { test } from "node:test";
+import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { tmpDir } from "./helpers/tmp.ts";
 
 import {
   BlameError,
@@ -30,8 +31,8 @@ const shell = (cwd: string, command: string): string =>
  * line, a rename (old.ts -> new.ts) with a further edit after it, a binary
  * file, and a root commit — everything the parser test list asks for.
  */
-const buildFixture = (): { root: string; head: string; rootCommit: string } => {
-  const root = mkdtempSync(join(tmpdir(), "purr-blame-"));
+const buildFixture = (t: TestContext): { root: string; head: string; rootCommit: string } => {
+  const root = tmpDir(t, "purr-blame-");
   shell(root, "git init -q -b main");
   shell(root, "git config user.email t@t");
   shell(root, "git config user.name t");
@@ -123,7 +124,7 @@ void test("parseBlamePorcelain: throws on a malformed header rather than silentl
 /* ------------------------------------------------------------- blameLines */
 
 void test("blameLines: a requested line range matches real `git blame` output", (t) => {
-  const { root, head } = buildFixture();
+  const { root, head } = buildFixture(t);
   t.after(() => {});
   const lines = blameLines(head, "new.ts", 1, 3, root);
   assert.equal(lines.length, 3);
@@ -147,7 +148,7 @@ void test("blameLines: a requested line range matches real `git blame` output", 
  * right path" half of that story).
  */
 void test("blameLines: blaming a renamed file's OLD path at the rename commit's parent rev works", (t) => {
-  const { root, head } = buildFixture();
+  const { root, head } = buildFixture(t);
   t.after(() => {});
   // `head` = "edit after rename" (captured before `buildFixture` adds the
   // trailing binary commit, so `HEAD` itself has since moved past it — the
@@ -160,7 +161,7 @@ void test("blameLines: blaming a renamed file's OLD path at the rename commit's 
 });
 
 void test("blameLines: -L bounds the spawn to the requested range, not the whole file", (t) => {
-  const { root, head } = buildFixture();
+  const { root, head } = buildFixture(t);
   t.after(() => {});
   const lines = blameLines(head, "a.ts", 2, 2, root);
   assert.equal(lines.length, 1);
@@ -169,13 +170,13 @@ void test("blameLines: -L bounds the spawn to the requested range, not the whole
 });
 
 void test("blameLines: a missing path throws BlameError", (t) => {
-  const { root, head } = buildFixture();
+  const { root, head } = buildFixture(t);
   t.after(() => {});
   assert.throws(() => blameLines(head, "nope.ts", 1, 1, root), BlameError);
 });
 
 void test("blameLines: a binary file still blames its owning commit (git itself doesn't refuse)", (t) => {
-  const { root, head } = buildFixture();
+  const { root, head } = buildFixture(t);
   t.after(() => {});
   const binHead = shell(root, "git rev-parse HEAD").trim();
   assert.notEqual(binHead, head); // sanity: the binary commit is really the tip
@@ -187,7 +188,7 @@ void test("blameLines: a binary file still blames its owning commit (git itself 
 /* ------------------------------------------------------------- fileHistory */
 
 void test("fileHistory: rename-aware, oldest-first is not assumed — just check membership + previousPath", (t) => {
-  const { root, head } = buildFixture();
+  const { root, head } = buildFixture(t);
   t.after(() => {});
   const { commits: entries, truncated } = fileHistory(head, "new.ts", root);
   assert.equal(truncated, false);
@@ -205,7 +206,7 @@ void test("fileHistory: rename-aware, oldest-first is not assumed — just check
 });
 
 void test("fileHistory: a file added mid-PR has history starting at its add commit", (t) => {
-  const { root, head } = buildFixture();
+  const { root, head } = buildFixture(t);
   t.after(() => {});
   const { commits: entries } = fileHistory(head, "a.ts", root);
   assert.deepEqual(
@@ -215,7 +216,7 @@ void test("fileHistory: a file added mid-PR has history starting at its add comm
 });
 
 void test("fileHistory: a bad rev throws HistoryError", (t) => {
-  const { root } = buildFixture();
+  const { root } = buildFixture(t);
   t.after(() => {});
   assert.throws(() => fileHistory("not-a-rev", "a.ts", root), HistoryError);
 });
@@ -232,7 +233,7 @@ void test("fileHistory: a bad rev throws HistoryError", (t) => {
  * so no field can ever contain the delimiter.
  */
 void test("fileHistory: a commit subject containing the old \\x01/\\x1f delimiter bytes doesn't corrupt the parse", (t) => {
-  const root = mkdtempSync(join(tmpdir(), "purr-blame-hostile-"));
+  const root = tmpDir(t, "purr-blame-hostile-");
   shell(root, "git init -q -b main");
   shell(root, "git config user.email t@t");
   shell(root, "git config user.name t");
@@ -250,7 +251,7 @@ void test("fileHistory: a commit subject containing the old \\x01/\\x1f delimite
 });
 
 void test("fileHistory: well under MAX_HISTORY_COMMITS reports truncated: false", (t) => {
-  const root = mkdtempSync(join(tmpdir(), "purr-blame-few-"));
+  const root = tmpDir(t, "purr-blame-few-");
   shell(root, "git init -q -b main");
   shell(root, "git config user.email t@t");
   shell(root, "git config user.name t");
@@ -270,7 +271,7 @@ void test("fileHistory: well under MAX_HISTORY_COMMITS reports truncated: false"
 });
 
 void test("fileHistory: more than MAX_HISTORY_COMMITS caps the list and reports truncated: true", (t) => {
-  const root = mkdtempSync(join(tmpdir(), "purr-blame-many-"));
+  const root = tmpDir(t, "purr-blame-many-");
   shell(root, "git init -q -b main");
   shell(root, "git config user.email t@t");
   shell(root, "git config user.name t");
@@ -306,7 +307,7 @@ const fakeSession = (dir: string, base: string, head: string): Session => ({
 });
 
 void test("review.blameFor caches by (path, rev, range): a second call is memoized", (t) => {
-  const { root, head } = buildFixture();
+  const { root, head } = buildFixture(t);
   t.after(() => {});
   const session = fakeSession(root, head, head);
   const first = blameFor(session, { path: "a.ts", rev: head, from: 1, to: 1 });
@@ -317,7 +318,7 @@ void test("review.blameFor caches by (path, rev, range): a second call is memoiz
 });
 
 void test("review.historyFor caches by (path, rev)", (t) => {
-  const { root, head } = buildFixture();
+  const { root, head } = buildFixture(t);
   t.after(() => {});
   const session = fakeSession(root, head, head);
   const first = historyFor(session, "new.ts", head);
@@ -326,7 +327,7 @@ void test("review.historyFor caches by (path, rev)", (t) => {
 });
 
 void test("review.isKnownPath accepts head files, commit-only files, oldPath, and rejects strangers", (t) => {
-  const { root, head, rootCommit } = buildFixture();
+  const { root, head, rootCommit } = buildFixture(t);
   t.after(() => {});
   const session = fakeSession(root, rootCommit, head);
   // Fake a minimal head view by stubbing headView's git dependency: use the

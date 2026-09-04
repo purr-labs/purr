@@ -1,8 +1,7 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, chmodSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync, chmodSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { execFileSync } from "node:child_process";
 
@@ -10,6 +9,7 @@ import { execFileSync } from "node:child_process";
 // `repo view` cases; the shared helper is here only for the one test that needs
 // argv RECORDING (to prove zero calls were made).
 import { installFakeGh as installRecordingGh } from "./helpers/fakeGh.ts";
+import { tmpDir } from "./helpers/tmp.ts";
 import {
   currentRepoOrNull,
   mergePullRequest,
@@ -35,7 +35,7 @@ const withEnv = (t: TestContext, values: Record<string, string | undefined>): vo
 
 /** A fake `gh` answering `repo view --json nameWithOwner`, first on PATH. */
 const installFakeGh = (t: TestContext, script: string): void => {
-  const bin = mkdtempSync(join(tmpdir(), "purr-fake-gh-"));
+  const bin = tmpDir(t, "purr-fake-gh-");
   writeFileSync(join(bin, "gh"), `#!/bin/sh\n${script}\n`);
   chmodSync(join(bin, "gh"), 0o755);
   withEnv(t, { PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` });
@@ -45,7 +45,7 @@ void test("cwd repo resolution follows gh's base-repo pick, not the origin remot
   // A fork clone: origin points at the fork, but gh resolves the base repo
   // (preferring the upstream remote). Bare PR numbers and /api/prs/recent
   // must scope to what gh says — psf/requests — never to the origin URL.
-  const root = mkdtempSync(join(tmpdir(), "purr-fork-"));
+  const root = tmpDir(t, "purr-fork-");
   execFileSync("git", ["-C", root, "init", "-q"]);
   execFileSync("git", [
     "-C",

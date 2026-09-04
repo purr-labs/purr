@@ -1,8 +1,7 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 
@@ -20,6 +19,7 @@ import type { Session } from "../src/review.ts";
 import type { StatusCheckRollupItem } from "../src/github.ts";
 import * as connectivity from "../src/connectivity.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
+import { tmpDir } from "./helpers/tmp.ts";
 import { listSessions, load, save } from "../src/state.ts";
 
 const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {
@@ -44,8 +44,8 @@ const shell = (cwd: string, command: string): string =>
  * rewritten by every commit. That gives every test below both a file whose
  * commit-scope blob equals its head blob, and one where it doesn't.
  */
-const buildFixture = () => {
-  const root = mkdtempSync(join(tmpdir(), "purr-review-"));
+const buildFixture = (t: TestContext) => {
+  const root = tmpDir(t, "purr-review-");
   const commit = (message: string) =>
     shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
 
@@ -93,12 +93,12 @@ const fakeSessionWithCommits = (
 
 /** Isolates every test's `persist()` call from the real state dir. */
 const isolateState = (t: TestContext): void => {
-  withEnv(t, { PURR_STATE_DIR: mkdtempSync(join(tmpdir(), "purr-review-state-")) });
+  withEnv(t, { PURR_STATE_DIR: tmpDir(t, "purr-review-state-") });
 };
 
 void test("marking a file reviewed at head flips headChanged true", (t) => {
   isolateState(t);
-  const { root, base, head } = buildFixture();
+  const { root, base, head } = buildFixture(t);
   const session = fakeSession(root, base, head);
   const result = setFileReviewed(session, { path: "stable.ts", reviewed: true });
   assert.equal(result.headChanged, true);
@@ -106,7 +106,7 @@ void test("marking a file reviewed at head flips headChanged true", (t) => {
 
 void test("re-marking an already head-reviewed file reports no head change", (t) => {
   isolateState(t);
-  const { root, base, head } = buildFixture();
+  const { root, base, head } = buildFixture(t);
   const session = fakeSession(root, base, head);
   setFileReviewed(session, { path: "stable.ts", reviewed: true });
   const again = setFileReviewed(session, { path: "stable.ts", reviewed: true });
@@ -115,7 +115,7 @@ void test("re-marking an already head-reviewed file reports no head change", (t)
 
 void test("marking reviewed at a commit a later commit rewrites leaves head-status untouched", (t) => {
   isolateState(t);
-  const { root, base, first, head } = buildFixture();
+  const { root, base, first, head } = buildFixture(t);
   const session = fakeSession(root, base, head);
   // churn.ts's blob at `first` differs from its blob at `head` — "second" rewrites it.
   const result = setFileReviewed(session, { path: "churn.ts", commit: first, reviewed: true });
@@ -124,7 +124,7 @@ void test("marking reviewed at a commit a later commit rewrites leaves head-stat
 
 void test("marking reviewed at a commit whose file is untouched afterward flips head status", (t) => {
   isolateState(t);
-  const { root, base, first, head } = buildFixture();
+  const { root, base, first, head } = buildFixture(t);
   const session = fakeSession(root, base, head);
   // stable.ts isn't touched by "second", so its blob at `first` equals its blob at head.
   const result = setFileReviewed(session, { path: "stable.ts", commit: first, reviewed: true });
@@ -133,7 +133,7 @@ void test("marking reviewed at a commit whose file is untouched afterward flips 
 
 void test("unmarking a head-reviewed file flips headChanged back to true", (t) => {
   isolateState(t);
-  const { root, base, head } = buildFixture();
+  const { root, base, head } = buildFixture(t);
   const session = fakeSession(root, base, head);
   setFileReviewed(session, { path: "stable.ts", reviewed: true });
   const result = setFileReviewed(session, { path: "stable.ts", reviewed: false });
@@ -142,7 +142,7 @@ void test("unmarking a head-reviewed file flips headChanged back to true", (t) =
 
 void test("unmarking a file whose commit-scope blob was never the head blob reports no head change", (t) => {
   isolateState(t);
-  const { root, base, first, head } = buildFixture();
+  const { root, base, first, head } = buildFixture(t);
   const session = fakeSession(root, base, head);
   setFileReviewed(session, { path: "churn.ts", commit: first, reviewed: true }); // headChanged: false
   const result = setFileReviewed(session, { path: "churn.ts", commit: first, reviewed: false });
@@ -151,7 +151,7 @@ void test("unmarking a file whose commit-scope blob was never the head blob repo
 
 void test("a bulk-style loop over several paths reports headChanged independently per path", (t) => {
   isolateState(t);
-  const { root, base, first, head } = buildFixture();
+  const { root, base, first, head } = buildFixture(t);
   const session = fakeSession(root, base, head);
   const results = [
     setFileReviewed(session, { path: "stable.ts", commit: first, reviewed: true }),
@@ -181,7 +181,7 @@ void test("a bulk-style loop over several paths reports headChanged independentl
  */
 void test("churnBreakdown's payload is the same cached object across a reviewed-state change", (t) => {
   isolateState(t);
-  const { root, base, head } = buildFixture();
+  const { root, base, head } = buildFixture(t);
   const session = fakeSession(root, base, head);
   const before = churnBreakdown(session);
   setFileReviewed(session, { path: "stable.ts", reviewed: true });
@@ -195,7 +195,7 @@ void test("churnBreakdown's payload is the same cached object across a reviewed-
 
 void test("summary still reflects a reviewed-state change even though the head shape is cached", (t) => {
   isolateState(t);
-  const { root, base, head } = buildFixture();
+  const { root, base, head } = buildFixture(t);
   const session = fakeSession(root, base, head);
   const before = summary(session);
   const result = setFileReviewed(session, { path: "stable.ts", reviewed: true });
@@ -207,7 +207,7 @@ void test("summary still reflects a reviewed-state change even though the head s
 
 void test("headView's non-reviewed fields (additions/deletions/generated) are stable across a reviewed toggle", (t) => {
   isolateState(t);
-  const { root, base, head } = buildFixture();
+  const { root, base, head } = buildFixture(t);
   const session = fakeSession(root, base, head);
   const before = headView(session).find((file) => file.path === "churn.ts");
   setFileReviewed(session, { path: "stable.ts", reviewed: true });
@@ -221,7 +221,7 @@ void test("headView's non-reviewed fields (additions/deletions/generated) are st
 
 void test("toggleFile mirrors setFileReviewed's headChanged semantics", (t) => {
   isolateState(t);
-  const { root, base, head } = buildFixture();
+  const { root, base, head } = buildFixture(t);
   const session = fakeSession(root, base, head);
   const first = toggleFile(session, { path: "stable.ts" });
   assert.equal(first.reviewed, true);
@@ -237,8 +237,8 @@ void test("toggleFile mirrors setFileReviewed's headChanged semantics", (t) => {
  * override flips it: `override.ts` matches no built-in pattern but is
  * declared `linguist-generated=true`.
  */
-const buildChurnFixture = () => {
-  const root = mkdtempSync(join(tmpdir(), "purr-churn-"));
+const buildChurnFixture = (t: TestContext) => {
+  const root = tmpDir(t, "purr-churn-");
   const commit = (message: string) =>
     shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
   shell(root, "git init -q -b main");
@@ -260,7 +260,7 @@ const buildChurnFixture = () => {
 
 void test("churnBreakdown splits hand-written from generated files", (t) => {
   isolateState(t);
-  const { root, base, head } = buildChurnFixture();
+  const { root, base, head } = buildChurnFixture(t);
   const session = fakeSession(root, base, head);
   const churn = churnBreakdown(session);
   assert.deepEqual(churn.handwritten, { additions: 1, deletions: 0 });
@@ -280,7 +280,7 @@ void test("churnBreakdown splits hand-written from generated files", (t) => {
 
 void test("churnBreakdown: a linguist-generated=false override wins over a built-in match", (t) => {
   isolateState(t);
-  const { root, base } = buildChurnFixture();
+  const { root, base } = buildChurnFixture(t);
   // Force the lockfile back to hand-written via an explicit override, added
   // *after* the range's commits — checkAttrGenerated reads it at `head`.
   writeFileSync(
@@ -304,7 +304,7 @@ void test("churnBreakdown: a linguist-generated=false override wins over a built
 
 void test("churnBreakdown caps generated.files at 50 while totalFiles reports the true count", (t) => {
   isolateState(t);
-  const root = mkdtempSync(join(tmpdir(), "purr-churn-cap-"));
+  const root = tmpDir(t, "purr-churn-cap-");
   const commit = (message: string) =>
     shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
   shell(root, "git init -q -b main");
@@ -334,8 +334,8 @@ void test("churnBreakdown caps generated.files at 50 while totalFiles reports th
  * churn bug that reused the head (or the other commit's) split would show up
  * as a mismatch here.
  */
-const buildCommitChurnFixture = () => {
-  const root = mkdtempSync(join(tmpdir(), "purr-commit-churn-"));
+const buildCommitChurnFixture = (t: TestContext) => {
+  const root = tmpDir(t, "purr-commit-churn-");
   const commit = (message: string) =>
     shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
   shell(root, "git init -q -b main");
@@ -363,7 +363,7 @@ const buildCommitChurnFixture = () => {
 
 void test("commitViews splits each commit's OWN churn hand-written vs generated", (t) => {
   isolateState(t);
-  const { root, base, first, second } = buildCommitChurnFixture();
+  const { root, base, first, second } = buildCommitChurnFixture(t);
   const session = fakeSessionWithCommits(root, base, second, [{ oid: first }, { oid: second }]);
   const [firstView, secondView] = commitViews(session);
   if (!firstView || !secondView) throw new Error("expected two commit views");
@@ -395,7 +395,7 @@ void test("commitViews splits each commit's OWN churn hand-written vs generated"
 
 void test("commitViews' per-file churn matches each commit's own diff, not the cumulative range", (t) => {
   isolateState(t);
-  const { root, base, first, second } = buildCommitChurnFixture();
+  const { root, base, first, second } = buildCommitChurnFixture(t);
   const session = fakeSessionWithCommits(root, base, second, [{ oid: first }, { oid: second }]);
   const [firstView, secondView] = commitViews(session);
   if (!firstView || !secondView) throw new Error("expected two commit views");
@@ -413,7 +413,7 @@ void test("commitViews' per-file churn matches each commit's own diff, not the c
 
 void test("commitViews' checks is null for every commit when nothing was ever fetched", (t) => {
   isolateState(t);
-  const { root, base, first, second } = buildCommitChurnFixture();
+  const { root, base, first, second } = buildCommitChurnFixture(t);
   const session = fakeSessionWithCommits(root, base, second, [{ oid: first }, { oid: second }]);
   // `commitChecks` left undefined — the "built offline, never resolved" case.
   const [firstView, secondView] = commitViews(session);
@@ -423,7 +423,7 @@ void test("commitViews' checks is null for every commit when nothing was ever fe
 
 void test("commitViews' checks normalizes a mixed-state commit through the SAME logic as the header chip", (t) => {
   isolateState(t);
-  const { root, base, first, second } = buildCommitChurnFixture();
+  const { root, base, first, second } = buildCommitChurnFixture(t);
   const session = fakeSessionWithCommits(root, base, second, [{ oid: first }, { oid: second }]);
   const mixed: StatusCheckRollupItem[] = [
     {
@@ -458,7 +458,7 @@ void test("commitViews' checks normalizes a mixed-state commit through the SAME 
 
 void test("commitViews' checks carries every context it's given, honestly — no second truncation on top of the query's own first:100 cap", (t) => {
   isolateState(t);
-  const { root, base, first, second } = buildCommitChurnFixture();
+  const { root, base, first, second } = buildCommitChurnFixture(t);
   const session = fakeSessionWithCommits(root, base, second, [{ oid: first }, { oid: second }]);
   // Simulates the query's own cap already having been applied upstream
   // (`first:100`) — this many distinct contexts must all still show up; the
@@ -480,7 +480,7 @@ void test("attachCommitChecks is a no-op while offline, carrying the previous ma
   connectivity.resetForTests();
   connectivity.reportGhFailure(new Error("dial tcp: lookup api.github.com: no such host"));
   t.after(() => connectivity.resetForTests());
-  const { root, base, second } = buildCommitChurnFixture();
+  const { root, base, second } = buildCommitChurnFixture(t);
   const session = fakeSession(root, base, second);
   const previous = new Map([["abc", null]]) as Session["commitChecks"];
   await attachCommitChecks(session, previous);
@@ -489,7 +489,7 @@ void test("attachCommitChecks is a no-op while offline, carrying the previous ma
 
 void test("headView enriches each file with its own additions/deletions/generated flag", (t) => {
   isolateState(t);
-  const { root, base, second } = buildCommitChurnFixture();
+  const { root, base, second } = buildCommitChurnFixture(t);
   const session = fakeSession(root, base, second);
   const files = headView(session);
   const app = files.find((f) => f.path === "app.ts");
@@ -516,10 +516,10 @@ void test("headView enriches each file with its own additions/deletions/generate
  * PR's title differing between the two opens is under direct control.
  */
 
-void test("reopening a PR whose title changed upstream does not promote it in recents", (t) => {
+void test("reopening a PR whose title changed upstream does not promote it in recents", async (t) => {
   isolateState(t);
   const gh = installFakeGh(t);
-  const root = mkdtempSync(join(tmpdir(), "purr-review-mtime-"));
+  const root = tmpDir(t, "purr-review-mtime-");
   const originDir = join(root, "github.com", "octo", "smoke.git");
   mkdirSync(originDir, { recursive: true });
   execFileSync("git", ["init", "-q", "--bare", originDir]);
@@ -573,7 +573,7 @@ void test("reopening a PR whose title changed upstream does not promote it in re
     });
 
   gh.respond(prJson("Original title"));
-  openSessionFor({ repo: "octo/smoke", number: 1, dir: cloneDir });
+  await openSessionFor({ repo: "octo/smoke", number: 1, dir: cloneDir });
   const afterFirstOpen = load("octo/smoke", 1);
   assert.equal(afterFirstOpen.title, "Original title");
   const stampAfterFirstOpen = afterFirstOpen.lastInteractionAt;
@@ -596,7 +596,7 @@ void test("reopening a PR whose title changed upstream does not promote it in re
   // Reopen with a DIFFERENT title — the exact shape of a PR renamed
   // upstream between two opens. Metadata updates; recents order must not.
   gh.respond(prJson("Renamed upstream"));
-  openSessionFor({ repo: "octo/smoke", number: 1, dir: cloneDir });
+  await openSessionFor({ repo: "octo/smoke", number: 1, dir: cloneDir });
   const afterSecondOpen = load("octo/smoke", 1);
   assert.equal(afterSecondOpen.title, "Renamed upstream", "the title itself still refreshes");
   assert.equal(

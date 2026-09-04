@@ -9,12 +9,18 @@
 // flag to thread through.
 import { useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { GcResult, StoragePayload, StoragePolicy } from "@purr/api-types";
+import type {
+  GcResult,
+  HistoryPolicy,
+  StoragePayload,
+  StoragePolicy,
+  StorageRepoStatus,
+} from "@purr/api-types";
 
 import { api, post, send } from "../api.ts";
 import { relativeTime } from "../lib/time.ts";
 import { formatBytes } from "../lib/storageFormat.ts";
-import { LoadingLine } from "./Spinner.tsx";
+import { LoadingLine, Spinner } from "./Spinner.tsx";
 
 export const storageKey = ["storage"] as const;
 
@@ -26,6 +32,22 @@ const IDLE_DAYS_OPTIONS: Array<{ value: number; label: string }> = [
   { value: 90, label: "90" },
   { value: 0, label: "never" },
 ];
+
+const HISTORY_OPTIONS: Array<{ value: HistoryPolicy; label: string }> = [
+  { value: "eager", label: "Up front" },
+  { value: "after-open", label: "After opening" },
+  { value: "on-demand", label: "When needed" },
+  { value: "never", label: "Never" },
+];
+
+/**
+ * How often the inventory refetches while ANY repo is downloading history —
+ * and only then, and only while this modal is mounted (`SettingsModal` renders
+ * nothing when closed, which is what makes "only while open" true with no flag
+ * to thread through). 2 s, not the panel's 1 s: this payload walks the cache
+ * tree, so it is the expensive one.
+ */
+const DEEPENING_POLL_INTERVAL_MS = 2_000;
 
 const GB = 1024 * 1024 * 1024;
 const MAX_BYTES_OPTIONS: Array<{ value: number; label: string }> = [
@@ -52,9 +74,70 @@ const describeResult = (result: GcResult): string => {
   return `${removed}, ${result.failed.length} failed: ${failures}.`;
 };
 
+/**
+ * One repo in the cache: its size, how much of its history is downloaded, and
+ * the one action that state affords. `Download now` and `Retry` are the SAME
+ * request — `POST …/deepen` is idempotent and works under every policy, so the
+ * button never needs to know why the history is missing.
+ */
+const RepoRow = ({
+  repo,
+  onChanged,
+}: {
+  repo: StorageRepoStatus;
+  onChanged: () => Promise<unknown>;
+}): ReactNode => {
+  const [busy, setBusy] = useState(false);
+  const download = async (): Promise<void> => {
+    setBusy(true);
+    try {
+      await post(`/api/storage/clone/${repo.repo}/deepen`);
+      await onChanged();
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <li className="settings-storage-repo">
+      <span className="settings-storage-repo-name">{repo.repo}</span>
+      <span className="settings-storage-repo-bytes">{formatBytes(repo.bytes)}</span>
+      <span className="settings-storage-repo-state">
+        {repo.history === "deepening" ? (
+          <>
+            <Spinner size="sm" />
+            downloading history
+            {repo.deepenPercent === null ? "" : ` · ${repo.deepenPercent}%`}
+          </>
+        ) : repo.history === "failed" ? (
+          <span className="settings-storage-repo-failed">⚠ download failed</span>
+        ) : (
+          repo.history
+        )}
+      </span>
+      {(repo.history === "shallow" || repo.history === "failed") && (
+        <button
+          type="button"
+          className="btn btn-ghost"
+          disabled={busy}
+          onClick={() => void download()}
+        >
+          {repo.history === "failed" ? "Retry" : "Download now"}
+        </button>
+      )}
+    </li>
+  );
+};
+
 export const SettingsStorage = (): ReactNode => {
   const client = useQueryClient();
-  const { data, isPending, isError } = useQuery({ queryKey: storageKey, queryFn: fetchStorage });
+  const { data, isPending, isError } = useQuery({
+    queryKey: storageKey,
+    queryFn: fetchStorage,
+    refetchInterval: (query) =>
+      query.state.data?.repos.some((repo) => repo.history === "deepening")
+        ? DEEPENING_POLL_INTERVAL_MS
+        : false,
+  });
   const [cleaning, setCleaning] = useState(false);
 
   const refetch = (): Promise<unknown> => client.invalidateQueries({ queryKey: storageKey });
@@ -166,6 +249,35 @@ export const SettingsStorage = (): ReactNode => {
           ))}
         </div>
       </div>
+
+      <div className="settings-storage-row">
+        <span>Full history</span>
+        <div className="tree-toggle" role="group" aria-label="Full history">
+          {HISTORY_OPTIONS.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              className="tree-toggle-btn btn-toggle"
+              aria-pressed={data.policy.history === option.value}
+              onClick={() => void setPolicy({ ...data.policy, history: option.value })}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <p className="settings-hint">
+        Shallow first: opening a PR fetches only its commits; the rest of the repo's history (for
+        blame and file history) downloads afterwards.
+      </p>
+
+      {data.repos.length > 0 && (
+        <ul className="settings-storage-repos">
+          {data.repos.map((repo) => (
+            <RepoRow key={repo.repo} repo={repo} onChanged={refetch} />
+          ))}
+        </ul>
+      )}
 
       <button type="button" className="btn" disabled={cleaning} onClick={() => void cleanUpNow()}>
         Clean up now

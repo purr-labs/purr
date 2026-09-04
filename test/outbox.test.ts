@@ -4,9 +4,9 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { tmpDir } from "./helpers/tmp.ts";
 
 import {
   addEntry,
@@ -30,7 +30,7 @@ import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import type { ReviewPayload, ReviewThreadPayload } from "@purr/api-types";
 
 const useTempStateDir = (t: TestContext): string => {
-  const dir = mkdtempSync(join(tmpdir(), "purr-outbox-"));
+  const dir = tmpDir(t, "purr-outbox-");
   const previous = process.env.PURR_STATE_DIR;
   process.env.PURR_STATE_DIR = dir;
   t.after(() => {

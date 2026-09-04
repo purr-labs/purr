@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, mkdirSync, utimesSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync, mkdirSync, utimesSync } from "node:fs";
 import { join } from "node:path";
+import { tmpDir } from "./helpers/tmp.ts";
 import { execFileSync } from "node:child_process";
 
 import {
@@ -152,7 +152,7 @@ void test("PURR_STATE_DIR overrides XDG_STATE_HOME outright", (t) => {
 });
 
 void test("sessions round-trip through the resolved state dir", (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "purr-state-"));
+  const dir = tmpDir(t, "purr-state-");
   withEnv(t, { PURR_STATE_DIR: dir });
 
   assert.deepEqual(listSessions(), [], "a fresh dir has no sessions");
@@ -176,7 +176,7 @@ void test("sessions round-trip through the resolved state dir", (t) => {
 // `mergeRecentPrs` has something to fall back to for a PR whose repo isn't
 // the cwd's, or that has since fallen out of `gh pr list`.
 void test("listSessions surfaces a session's recorded title", (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "purr-state-"));
+  const dir = tmpDir(t, "purr-state-");
   withEnv(t, { PURR_STATE_DIR: dir });
 
   const state: ReviewState = { approved: {}, collapsed: [], labels: [], title: "Fix the thing" };
@@ -191,7 +191,7 @@ void test("listSessions surfaces a session's recorded title", (t) => {
 });
 
 void test("listSessions omits title honestly when the state file predates recording one", (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "purr-state-"));
+  const dir = tmpDir(t, "purr-state-");
   withEnv(t, { PURR_STATE_DIR: dir });
 
   const state: ReviewState = { approved: {}, collapsed: [], labels: [] };
@@ -208,7 +208,7 @@ void test("listSessions omits title honestly when the state file predates record
  * bound on when that title was true (design §3.4/§11).
  */
 void test("savedIdentity reports a state file's title, dated by its mtime", (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "purr-state-"));
+  const dir = tmpDir(t, "purr-state-");
   withEnv(t, { PURR_STATE_DIR: dir });
   save("owner/repo", 42, { approved: {}, collapsed: [], labels: [], title: "Fix the thing" });
   // A distinctly old mtime, so "the file's own time" is distinguishable from "now".
@@ -224,7 +224,7 @@ void test("savedIdentity reports a state file's title, dated by its mtime", (t) 
 });
 
 void test("savedIdentity is null for no file, no title, and unreadable JSON", (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "purr-state-"));
+  const dir = tmpDir(t, "purr-state-");
   withEnv(t, { PURR_STATE_DIR: dir });
   assert.equal(savedIdentity("owner/repo", 1), null, "no state file at all");
   save("owner/repo", 2, { approved: {}, collapsed: [], labels: [] });
@@ -236,7 +236,7 @@ void test("savedIdentity is null for no file, no title, and unreadable JSON", (t
 });
 
 void test("case-variant repo names map to one state file", (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "purr-state-"));
+  const dir = tmpDir(t, "purr-state-");
   withEnv(t, { PURR_STATE_DIR: dir });
 
   const state: ReviewState = { approved: {}, collapsed: [], labels: [] };
@@ -259,7 +259,7 @@ void test("case-variant repo names map to one state file", (t) => {
 });
 
 void test("listSessions orders by last interaction, most recent first", (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "purr-state-"));
+  const dir = tmpDir(t, "purr-state-");
   withEnv(t, { PURR_STATE_DIR: dir });
 
   const state: ReviewState = { approved: {}, collapsed: [], labels: [] };
@@ -288,8 +288,8 @@ void test("listSessions orders by last interaction, most recent first", (t) => {
 const shell = (cwd: string, command: string): string =>
   execFileSync("/bin/sh", ["-c", command], { cwd, encoding: "utf8" });
 
-const buildFixture = () => {
-  const root = mkdtempSync(join(tmpdir(), "purr-"));
+const buildFixture = (t: TestContext) => {
+  const root = tmpDir(t, "purr-");
   mkdirSync(join(root, "src"));
   const commit = (message: string) =>
     shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
@@ -313,7 +313,7 @@ const buildFixture = () => {
 };
 
 void test("a file reviewed at an earlier commit stays reviewed only if untouched later", (t) => {
-  const { root, base, first, head } = buildFixture();
+  const { root, base, first, head } = buildFixture(t);
   const cwd = process.cwd();
   process.chdir(root);
   t.after(() => process.chdir(cwd));
@@ -352,7 +352,7 @@ void test("a file reviewed at an earlier commit stays reviewed only if untouched
 });
 
 void test("blobsAt reports missing paths rather than throwing", (t) => {
-  const { root, head } = buildFixture();
+  const { root, head } = buildFixture(t);
   const cwd = process.cwd();
   process.chdir(root);
   t.after(() => process.chdir(cwd));
@@ -361,7 +361,7 @@ void test("blobsAt reports missing paths rather than throwing", (t) => {
 });
 
 void test("commitMeta tolerates an empty subject rather than throwing", (t) => {
-  const { root, head } = buildFixture();
+  const { root, head } = buildFixture(t);
   const cwd = process.cwd();
   process.chdir(root);
   t.after(() => process.chdir(cwd));
@@ -380,7 +380,7 @@ void test("commitMeta tolerates an empty subject rather than throwing", (t) => {
 });
 
 void test("commitMeta captures a multi-line body separately from the subject", (t) => {
-  const { root } = buildFixture();
+  const { root } = buildFixture(t);
   const cwd = process.cwd();
   process.chdir(root);
   t.after(() => process.chdir(cwd));
@@ -403,7 +403,7 @@ with a blank line inside it'`,
 });
 
 void test("rawDiff scopes to a single commit", (t) => {
-  const { root, base, head, first } = buildFixture();
+  const { root, base, head, first } = buildFixture(t);
   const cwd = process.cwd();
   process.chdir(root);
   t.after(() => process.chdir(cwd));
@@ -425,22 +425,22 @@ void test("rawDiff scopes to a single commit", (t) => {
 
 /* ------------------------------------------------------------------ grepAtRev */
 
-void test("grepAtRev finds a fixed-string match at a rev", () => {
-  const { root, head } = buildFixture();
+void test("grepAtRev finds a fixed-string match at a rev", (t) => {
+  const { root, head } = buildFixture(t);
   const result = grepAtRev(head, "churn", { dir: root });
   assert.equal(result.status, 0);
   assert.match(result.stdout, /churn\.ts/);
 });
 
-void test("grepAtRev reports a clean no-match as status 1, with empty output — not an error", () => {
-  const { root, head } = buildFixture();
+void test("grepAtRev reports a clean no-match as status 1, with empty output — not an error", (t) => {
+  const { root, head } = buildFixture(t);
   const result = grepAtRev(head, "zzz_definitely_absent_zzz", { dir: root });
   assert.equal(result.status, 1);
   assert.equal(result.stdout, "");
 });
 
-void test("grepAtRev supports -E regex mode", () => {
-  const { root, head } = buildFixture();
+void test("grepAtRev supports -E regex mode", (t) => {
+  const { root, head } = buildFixture(t);
   const result = grepAtRev(head, "chur[nm]", { regex: true, dir: root });
   assert.equal(result.status, 0);
   assert.match(result.stdout, /churn\.ts/);
@@ -470,8 +470,8 @@ void test("grepAtRev's spawn-failure handling: GrepSpawnError is exported for ca
 /* ------------------------------------------------------ whitespace toggle */
 
 /** A fixture whose only change is a re-indent — a real change, but whitespace-only. */
-const buildWhitespaceFixture = () => {
-  const root = mkdtempSync(join(tmpdir(), "purr-ws-"));
+const buildWhitespaceFixture = (t: TestContext) => {
+  const root = tmpDir(t, "purr-ws-");
   const commit = (message: string) =>
     shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
 
@@ -490,7 +490,7 @@ const buildWhitespaceFixture = () => {
 };
 
 void test("rawDiff -w drops a whitespace-only change entirely", (t) => {
-  const { root, base, head } = buildWhitespaceFixture();
+  const { root, base, head } = buildWhitespaceFixture(t);
   const cwd = process.cwd();
   process.chdir(root);
   t.after(() => process.chdir(cwd));
@@ -505,7 +505,7 @@ void test("rawDiff -w drops a whitespace-only change entirely", (t) => {
 });
 
 void test("rawDiff -w leaves a genuinely unchanged file's empty diff empty", (t) => {
-  const { root, base, head } = buildWhitespaceFixture();
+  const { root, base, head } = buildWhitespaceFixture(t);
   const cwd = process.cwd();
   process.chdir(root);
   t.after(() => process.chdir(cwd));
@@ -516,8 +516,8 @@ void test("rawDiff -w leaves a genuinely unchanged file's empty diff empty", (t)
 
 /* --------------------------------------------- gitOrNull: gone vs. empty */
 
-void test("gitOrNull tells 'the repo dir is gone' apart from 'git ran and found nothing'", () => {
-  const { root, base, first, head } = buildFixture();
+void test("gitOrNull tells 'the repo dir is gone' apart from 'git ran and found nothing'", (t) => {
+  const { root, base, first, head } = buildFixture(t);
 
   // A real, ordinary "nothing here" answer against a HEALTHY repo — an
   // unknown revision is exactly the kind of failure gitOrNull must keep
@@ -541,8 +541,8 @@ void test("gitOrNull tells 'the repo dir is gone' apart from 'git ran and found 
   assert.throws(() => fileContentAt(head, "src/stable.ts", root), RepoMissingError);
 });
 
-void test("diffFor flags whitespaceOnly only when hiding whitespace emptied an otherwise-real diff", async () => {
-  const { root, base, head } = buildWhitespaceFixture();
+void test("diffFor flags whitespaceOnly only when hiding whitespace emptied an otherwise-real diff", async (t) => {
+  const { root, base, head } = buildWhitespaceFixture(t);
   const { diffFor } = await import("../src/review.ts");
   const fakeSession = {
     repo: "o/r",

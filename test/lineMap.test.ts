@@ -4,9 +4,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { tmpDir } from "./helpers/tmp.ts";
 
 import { lineMap, parseHunkRanges } from "../src/git.ts";
 
@@ -38,8 +38,8 @@ void test("parseHunkRanges: reads -U0 hunk headers, defaulting omitted counts to
 const git = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
 
-void test("lineMap: same blob, absent blob, and the -U0 regions between two revisions of a file", () => {
-  const dir = mkdtempSync(join(tmpdir(), "purr-linemap-"));
+void test("lineMap: same blob, absent blob, and the -U0 regions between two revisions of a file", (t) => {
+  const dir = tmpDir(t, "purr-linemap-");
   execFileSync("git", ["init", "-q", dir]);
   git(dir, "config", "user.email", "s@s");
   git(dir, "config", "user.name", "smoke");

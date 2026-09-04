@@ -16,9 +16,9 @@
 // test, where order is trivially deterministic.
 
 import type { TestContext } from "node:test";
-import { mkdtempSync, writeFileSync, chmodSync, readFileSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync, chmodSync, readFileSync, readdirSync } from "node:fs";
 import { delimiter, join } from "node:path";
+import { tmpDir } from "./tmp.ts";
 
 export interface RecordedCall {
   args: string[];
@@ -104,7 +104,7 @@ export const installFakeGh = (
   t: TestContext,
   { defaultDeny = false }: FakeGhOptions = {},
 ): FakeGh => {
-  const dir = mkdtempSync(join(tmpdir(), "purr-fake-gh-"));
+  const dir = tmpDir(t, "purr-fake-gh-");
   const responses = join(dir, "responses.json");
   const rules = join(dir, "rules.json");
   writeFileSync(responses, "[]");

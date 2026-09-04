@@ -2,9 +2,9 @@
 // review from (cwd → saved session path → bare auto-clone cache), and caching
 // one open Session per `owner/repo#number`.
 
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, realpathSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 
 import * as git from "./git.ts";
 import * as github from "./github.ts";
@@ -13,7 +13,7 @@ import * as review from "./review.ts";
 import type { Session } from "./review.ts";
 import * as store from "./state.ts";
 import type { SessionSummary } from "./state.ts";
-import type { CommitView, PrRefPayload, RecentPr } from "@purr/api-types";
+import type { CommitView, HistoryPolicy, PrRefPayload, RecentPr } from "@purr/api-types";
 
 /** A fully-qualified PR reference — the key everything here is scoped by. */
 export type PrRef = PrRefPayload;
@@ -75,6 +75,26 @@ export const cacheDir = (): string =>
 /** Where the bare auto-clone of `owner/repo` lives. */
 export const cloneCachePath = ({ owner, repo }: Pick<PrRef, "owner" | "repo">): string =>
   join(cacheDir(), "repos", owner, repo);
+
+/**
+ * Whether `dir` is a clone purr itself created — i.e. it resolves to
+ * something under `cacheDir()/repos`. The same containment test
+ * `storage.ts#assertEvictable` performs, and for the same reason: purr only
+ * ever deletes, or runs a background fetch job in, a directory it owns. A
+ * cwd clone, a saved `repoPath`, and a cache slot the user symlinked to their
+ * own clone all answer false.
+ */
+export const isManagedCloneDir = (dir: string): boolean => {
+  try {
+    const real = realpathSync(dir);
+    const root = realpathSync(join(cacheDir(), "repos"));
+    const rel = relative(root, real);
+    return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+  } catch {
+    // Either doesn't exist yet — in which case nothing purr owns is there.
+    return false;
+  }
+};
 
 /** Everything `resolveRepoDir` touches, injectable so tests need no git or gh. */
 export interface ResolveDeps {
@@ -187,27 +207,79 @@ export interface SessionManager {
  * in `SessionManager.open`), so a clone is protected from the moment its
  * open was REQUESTED, before any bytes land. `sessions.ts#storage.ts §2.4`.
  */
-export const protectedCacheDirs = (manager: SessionManager): Set<string> =>
-  new Set(manager.openRefs().map(cloneCachePath));
+export const protectedCacheDirs = (
+  manager: SessionManager,
+  /**
+   * Dirs with a deepen job in flight (`Deepener.activeDirs()`), unioned in.
+   * A parameter rather than an import so this leaf never depends on the job:
+   * every step rewrites `FETCH_HEAD` too, so the 24h grace floor already
+   * protects a deepening clone from ANOTHER process's sweep — this covers
+   * THIS process's own, which can see its jobs.
+   */
+  activeDeepenDirs: ReadonlySet<string> = new Set(),
+): Set<string> => new Set([...manager.openRefs().map(cloneCachePath), ...activeDeepenDirs]);
+
+/** Everything `createOpenFn` needs beyond the defaults. */
+export interface OpenFnOptions {
+  /** The storage janitor's cap-only sweep, for the branch where bytes actually land. */
+  onCloneComplete?: (dir: string) => void | Promise<void>;
+  /**
+   * Present ⇒ the shallow fast path exists at all. Structurally typed (rather
+   * than `Deepener`) so this leaf never imports the job: `src/deepen.ts`
+   * imports `src/storage.ts`, which imports this module.
+   */
+  deepen?: { ensure: (dir: string, repo: string) => unknown };
+  /**
+   * Read at CALL time, once per open, so a policy change in Settings takes
+   * effect on the very next open with nothing to invalidate.
+   */
+  historyPolicy?: () => HistoryPolicy;
+  /**
+   * The url `initCacheClone` writes into a new cache clone's
+   * `remote.origin.url`. Defaults to `https://<host>/<repo>.git`; overridden
+   * by route tests, which point it at a filesystem remote so the fast path can
+   * be exercised end to end with no network.
+   */
+  cloneRemoteUrl?: (repo: string) => string;
+}
 
 /**
- * Builds the `openFn` a `SessionManager` uses to build a session, with an
- * optional storage-janitor hook wired into `resolveRepoDir`'s clone branch
- * (design §3, "after a clone completes" — the cap-only sweep). Exported so
- * `bin/purr.ts`/`server.ts` can wire the real janitor in; `defaultOpen`
- * below is just `createOpenFn()` with no hook, preserving today's behavior
- * for every caller that doesn't need one.
+ * Builds the `openFn` a `SessionManager` uses to build a session: which clone
+ * to review from, how to CREATE that clone when it doesn't exist yet, and
+ * whether to start downloading the rest of its history afterwards.
+ *
+ * `createOpenFn()` with no options is exactly the pre-feature behaviour — a
+ * full `gh repo clone --bare`, no job, no policy read — which is what
+ * `defaultOpen` and every server started without a `Deepener` get.
  */
 export const createOpenFn =
-  (onCloneComplete?: (dir: string) => void | Promise<void>) =>
+  ({ onCloneComplete, deepen, historyPolicy, cloneRemoteUrl }: OpenFnOptions = {}) =>
   async (ref: PrRef, previous?: Session): Promise<Session> => {
-    const session = review.openSessionFor({
-      repo: `${ref.owner}/${ref.repo}`,
+    const repo = `${ref.owner}/${ref.repo}`;
+    // No `Deepener` ⇒ no shallow path at all, whatever `storage.json` says:
+    // a shallow clone nothing can ever deepen would be a downgrade, not a
+    // feature.
+    const policy: HistoryPolicy = deepen ? (historyPolicy?.() ?? "after-open") : "eager";
+    const eager = policy === "eager";
+    const dir = await resolveRepoDir(ref, {
+      ...defaultResolveDeps,
+      // The fast phase: an empty bare repo (milliseconds) that
+      // `fetchPullRequest` then fills with just this PR's commits, instead of
+      // the whole repository up front.
+      clone: eager
+        ? defaultResolveDeps.clone
+        : (cloneRepo, cloneDir) =>
+            git.initCacheClone(cloneRepo, cloneDir, cloneRemoteUrl?.(cloneRepo)),
+      // The cap-only sweep exists for the moment bytes land. Under the shallow
+      // path that is when the DEEPEN JOB finishes, not here — an `init` writes
+      // a config file and nothing else.
+      ...(eager && onCloneComplete ? { onCloneComplete } : {}),
+    });
+    const session = await review.openSessionFor({
+      repo,
       number: ref.number,
-      dir: await resolveRepoDir(
-        ref,
-        onCloneComplete ? { ...defaultResolveDeps, onCloneComplete } : defaultResolveDeps,
-      ),
+      dir,
+      managed: isManagedCloneDir(dir),
     });
     // Drafts saved by a pre-native-reviews purr become a GitHub pending
     // review on first open; failure keeps them local and never fails the open.
@@ -221,6 +293,19 @@ export const createOpenFn =
       review.attachLastReview(session, previous?.lastReview, previous?.viewerLogin),
       review.attachCommitChecks(session, previous?.commitChecks),
     ]);
+    // The `after-open` trigger, fired HERE — after every git spawn the build
+    // needs has run and the session is about to be served — so the first
+    // step's lock never delays the open and its network use starts only once
+    // the first paint's data is out. `ensure` is synchronous and idempotent:
+    // it returns the already-running job on the second PR of the same repo.
+    if (
+      deepen &&
+      policy === "after-open" &&
+      session.clone?.managed &&
+      session.clone.history === "shallow"
+    ) {
+      deepen.ensure(session.dir, repo);
+    }
     return session;
   };
 

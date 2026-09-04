@@ -86,6 +86,7 @@ const bootApp = async (
     initialPr: options.initialPr ?? null,
     currentRepo: null,
     viewer: null,
+    historyPolicy: "eager",
   } satisfies BootPayload);
   client.setQueryData(["recent-prs"], { prs: [] });
   if (options.seedSessions !== false) {

@@ -6,12 +6,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "node:http";
 
 import { installFakeGh } from "./helpers/fakeGh.ts";
+import { tmpDir } from "./helpers/tmp.ts";
 import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity, isOnline } from "../src/connectivity.ts";
 import type { ReviewPayload } from "@purr/api-types";
@@ -81,7 +81,7 @@ const prJson = (headOid: string): string =>
 const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
 
 void test("a failed timeline fetch degrades to [] and keeps the rest of /review", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "purr-timeline-degrade-"));
+  const root = tmpDir(t, "purr-timeline-degrade-");
   const stateDir = join(root, "state");
   mkdirSync(stateDir);
   const previousStateDir = process.env.PURR_STATE_DIR;

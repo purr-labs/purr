@@ -12,10 +12,77 @@ import type { HistoryEntry, Side } from "@purr/api-types";
 import { closeBlame, jumpToBlameCommit } from "../actions.ts";
 import { scopeRevs } from "../lib/scope.ts";
 import { exactTime, relativeTimeLong } from "../lib/time.ts";
-import { useBlame, useHistory, useSession } from "../queries.ts";
+import { startCloneDeepen, useBlame, useClone, useHistory, useSession } from "../queries.ts";
 import { useUi } from "../store.ts";
+import { deepenLabel } from "./HistoryIndicator.tsx";
 import { LoadingLine } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+
+/**
+ * The panel's one banner slot, above the results: what the clone's own state
+ * means for what is shown below it. Absent for a complete clone (the normal
+ * case), so the panel looks exactly as it always did.
+ *
+ * Deliberately NOT a refusal. Most lines of most PRs are exact even on a
+ * shallow clone, and refusing to blame would make the panel useless for the
+ * several minutes a download takes — or forever, under `When needed`/`Never`.
+ * The annotation says how far the answer can be trusted; the button is the
+ * affordance, and it is absent for a clone purr did not create.
+ */
+const CloneBanner = (): ReactNode => {
+  const session = useSession().data;
+  const clone = session?.clone;
+  const repo = session?.repo ?? null;
+  const query = useClone(repo, clone?.managed === true && clone.history === "shallow");
+  const state = query.data?.state ?? clone?.history ?? "full";
+  // Same rule as the header chip: the route is live where the session snapshot
+  // is from build time, so a download that completed while the panel stayed
+  // open takes the banner away rather than leaving a stale warning up.
+  if (!clone || clone.history === "full" || state === "full") return null;
+  const download = (): void => {
+    if (repo) void startCloneDeepen(repo);
+  };
+
+  if (state === "deepening" && query.data) {
+    return (
+      <LoadingLine
+        className="blame-clone-banner"
+        size="sm"
+        text={`Downloading full history… ${deepenLabel(query.data)}`}
+      />
+    );
+  }
+  if (state === "failed" && query.data) {
+    return (
+      <div className="blame-clone-banner blame-clone-failed">
+        <span>{query.data.error}</span>
+        <button type="button" className="btn btn-ghost" onClick={download}>
+          Retry
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="blame-clone-banner">
+      <span>Only this PR's commits are downloaded — blame may point at an older commit.</span>
+      {clone.managed && (
+        <button type="button" className="btn btn-ghost" onClick={download}>
+          Download full history
+        </button>
+      )}
+    </div>
+  );
+};
+
+/**
+ * The `≤ sha` form for a line attributed to a shallow root: the true commit is
+ * that one or an OLDER one that has not been downloaded. The `≤` is the whole
+ * point — a bare sha there would be a confident wrong answer — and it rides
+ * `CommitRef`'s own tooltip rather than a nested one of its own, since a
+ * tooltip inside a tooltip trigger loses to the outer one anyway
+ * (`lib/tooltipNesting.ts`: topmost trigger wins).
+ */
+const SHALLOW_LINE_TOOLTIP = "This line's true commit is this one or older — not downloaded yet";
 
 /**
  * One commit reference, rendered as either an in-panel scope jump (the
@@ -29,27 +96,33 @@ const CommitRef = ({
   short,
   repo,
   inPr,
+  label,
+  tooltip,
 }: {
   oid: string;
   short: string;
   repo: string;
   inPr: boolean;
+  /** Overrides the visible text — the `≤ sha` form for a shallow-root line. */
+  label?: ReactNode;
+  /** Overrides the tooltip — what the `≤` means, when there is one. */
+  tooltip?: string;
 }): ReactNode =>
   inPr ? (
-    <Tooltip content="Select this commit in the rail">
+    <Tooltip content={tooltip ?? "Select this commit in the rail"}>
       <button className="blame-commit-link" onClick={() => jumpToBlameCommit(oid)}>
-        {short}
+        {label ?? short}
       </button>
     </Tooltip>
   ) : (
-    <Tooltip content="Outside this PR — open on GitHub (no diff rendered here)">
+    <Tooltip content={tooltip ?? "Outside this PR — open on GitHub (no diff rendered here)"}>
       <a
         className="blame-commit-link"
         href={`https://github.com/${repo}/commit/${oid}`}
         target="_blank"
         rel="noreferrer"
       >
-        {short}
+        {label ?? short}
       </a>
     </Tooltip>
   );
@@ -109,7 +182,15 @@ const BlameSection = ({
           oid={blamed.oid}
           short={blamed.short}
           repo={repo}
+          // A shallow root is never one of the PR's own commits, so the
+          // in-PR/out-of-PR split is unaffected by the annotation.
           inPr={prCommitOids.has(blamed.oid)}
+          {...(blamed.shallow
+            ? {
+                label: <span className="blame-shallow-sha">≤ {blamed.short}</span>,
+                tooltip: SHALLOW_LINE_TOOLTIP,
+              }
+            : {})}
         />
         <span className="blame-line-author">{blamed.author}</span>
         <Timestamp iso={blamed.authorTime} />
@@ -180,6 +261,11 @@ const HistorySection = ({
           <HistoryRow key={entry.oid} entry={entry} repo={repo} prCommitOids={prCommitOids} />
         ))}
       </ul>
+      {query.data?.history === "shallow" && (
+        <div className="blame-history-more blame-history-shallow">
+          Older history not downloaded yet
+        </div>
+      )}
       {query.data?.truncated && (
         <a
           className="blame-history-more"
@@ -210,6 +296,7 @@ export const BlamePanel = (): ReactNode => {
         </button>
       </header>
       <div className="blame-path">{target.path}</div>
+      <CloneBanner />
       <BlameSection
         path={target.path}
         side={target.side}

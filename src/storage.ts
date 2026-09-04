@@ -24,9 +24,11 @@ import { randomUUID } from "node:crypto";
 import { join, dirname, basename, relative, sep } from "node:path";
 
 import type {
+  ClonePayload,
   GcFailure,
   GcPlanItem,
   GcResult,
+  HistoryPolicy,
   StorageLastRun,
   StoragePayload,
   StoragePolicy,
@@ -41,12 +43,39 @@ import type { SessionSummary } from "./state.ts";
 /** The wire shape (see `@purr/api-types`) IS the policy shape — no server-only fields to add. */
 export type { StoragePolicy };
 
+/**
+ * The only part of the policy eviction reads. `history` is a policy about
+ * DOWNLOADING, not about reclaiming, and no eviction rule may ever consult it
+ * — spelling that out in the type is what keeps the two from creeping into
+ * each other, and it keeps every caller that only has thresholds (a `purr gc`
+ * override, the cap-only sweep) from having to invent a `history` value.
+ */
+export type EvictionPolicy = Pick<StoragePolicy, "idleDays" | "maxBytes">;
+
 /* --------------------------------------------------------------- policy */
 
 export const DEFAULT_POLICY: StoragePolicy = {
   idleDays: 30,
   maxBytes: 2 * 1024 * 1024 * 1024,
+  // The ask, literally: shallow first, then fetch the full depth in the
+  // background. The size cap already bounds disk (a deepen that crosses it
+  // triggers the cap-only sweep of OTHER clones), so disk is not a reason to
+  // default lazier; and `on-demand` would make the first Blame click on every
+  // new repo start a multi-minute download the user then waits on.
+  history: "after-open",
 };
+
+export const HISTORY_POLICIES: readonly HistoryPolicy[] = [
+  "eager",
+  "after-open",
+  "on-demand",
+  "never",
+];
+
+const HISTORY_POLICY_NAMES: ReadonlySet<string> = new Set(HISTORY_POLICIES);
+
+export const isHistoryPolicy = (value: unknown): value is HistoryPolicy =>
+  typeof value === "string" && HISTORY_POLICY_NAMES.has(value);
 
 /**
  * Nothing used inside this window is ever evicted (§2.2's grace floor),
@@ -81,7 +110,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 const asPolicy = (value: unknown): StoragePolicy => {
   if (!isRecord(value)) return { ...DEFAULT_POLICY };
-  const { idleDays, maxBytes } = value;
+  const { idleDays, maxBytes, history } = value;
   return {
     idleDays:
       typeof idleDays === "number" && Number.isFinite(idleDays)
@@ -91,6 +120,10 @@ const asPolicy = (value: unknown): StoragePolicy => {
       typeof maxBytes === "number" && Number.isFinite(maxBytes)
         ? maxBytes
         : DEFAULT_POLICY.maxBytes,
+    // A `storage.json` written before this feature has no `history` key at
+    // all; `version` stays 1 because the file has always been read
+    // forward-tolerantly, key by key.
+    history: isHistoryPolicy(history) ? history : DEFAULT_POLICY.history,
   };
 };
 
@@ -129,6 +162,34 @@ const writeStorageFile = (file: StorageFile): void => {
 
 /** The current policy, or the defaults when `storage.json` doesn't exist yet or is unreadable. */
 export const loadPolicy = (): StoragePolicy => loadStorageFile().policy;
+
+/** One stderr line per bad `PURR_HISTORY`, not one per read. */
+let warnedAboutHistoryEnv = false;
+
+/**
+ * The history policy in force for this run: `PURR_HISTORY` (what
+ * `purr --history <mode>` sets) beats `storage.json`, which beats the default.
+ * ONE predicate, read at call time, so the flag and the variable can never
+ * disagree and a user who exports the variable in a wrapper script keeps
+ * working — the same shape `--no-merge`/`PURR_NO_MERGE` already uses.
+ *
+ * An unrecognised value is ignored with one stderr line rather than being an
+ * error: a typo in an environment variable must not stop purr from opening a
+ * PR.
+ */
+export const effectiveHistoryPolicy = (): HistoryPolicy => {
+  const override = process.env.PURR_HISTORY;
+  if (override) {
+    if (isHistoryPolicy(override)) return override;
+    if (!warnedAboutHistoryEnv) {
+      warnedAboutHistoryEnv = true;
+      console.error(
+        `purr: ignoring PURR_HISTORY=${override} — expected one of ${HISTORY_POLICIES.join(", ")}`,
+      );
+    }
+  }
+  return loadPolicy().history;
+};
 
 /** The outcome of the most recently applied plan that actually freed something, or `null` before the first one. */
 export const loadLastRun = (): LastRun | null => loadStorageFile().lastRun;
@@ -204,12 +265,15 @@ const statMtimeMsSafe = (path: string): number | null => {
 };
 
 /**
- * Recursive allocated-byte size. Symlinked entries count their own directory
+ * Recursive allocated-byte size (`st_blocks * 512`, what `du` reports).
+ * Exported for the deepen job, which reports a clone'"'"'s size on the clone
+ * payload and must measure it exactly the way the inventory does.
+ * Symlinked entries count their own directory
  * entry only (never followed) — a slot the user linked to a real clone owns
  * that clone, and following the link would double-count or read outside the
  * cache entirely.
  */
-const sizeOfDir = (dir: string): number => {
+export const sizeOfDir = (dir: string): number => {
   let total = 0;
   for (const entry of readdirSafe(dir)) {
     const path = join(dir, entry.name);
@@ -337,7 +401,7 @@ const repoNameOf = (entry: RepoEntry): string => `${entry.owner}/${entry.repo}`;
  */
 export const planEviction = (
   inventory: Inventory,
-  policy: StoragePolicy,
+  policy: EvictionPolicy,
   protectedDirs: ReadonlySet<string>,
   now: number = Date.now(),
   graceFloorMs: number = GRACE_FLOOR_MS,
@@ -872,6 +936,17 @@ const restrictToConfirmed = (plan: Plan, repos: string[] | undefined): Plan => {
 export interface StorageJanitor {
   /** Called once by `startServer`, right after it builds its own `SessionManager`. */
   attachSessions: (sessions: SessionManager) => void;
+  /**
+   * Called once by whoever owns both this janitor and the `Deepener` — a
+   * getter, not the set, so it is read at plan AND apply time like the
+   * session set is. Not a constructor argument for the same reason
+   * `attachSessions` isn't: the deepener needs THIS object's
+   * `onCloneComplete`, so one of the two has to be wired after the other
+   * exists.
+   */
+  attachDeepen: (activeDirs: () => ReadonlySet<string>) => void;
+  /** A per-repo clone state for the inventory rows — set by whoever owns the `Deepener`. */
+  attachCloneState: (state: (dir: string, repo: string) => ClonePayload) => void;
   payload: () => Promise<StoragePayload>;
   setPolicy: (policy: StoragePolicy) => StoragePolicy;
   gc: (options?: GcOptions) => Promise<GcResult>;
@@ -892,9 +967,11 @@ export const createStorageJanitor = (options: StorageJanitorOptions = {}): Stora
   const ttlMs = options.payloadTtlMs ?? 60_000;
   let cached: { at: number; promise: Promise<StoragePayload> } | null = null;
   let sessions: SessionManager | null = null;
+  let activeDeepenDirs: (() => ReadonlySet<string>) | null = null;
+  let cloneState: ((dir: string, repo: string) => ClonePayload) | null = null;
 
   const getProtectedDirs = (): ReadonlySet<string> =>
-    sessions ? protectedCacheDirs(sessions) : new Set();
+    sessions ? protectedCacheDirs(sessions, activeDeepenDirs?.() ?? new Set()) : new Set();
 
   const buildPayload = (): StoragePayload => {
     const inventory = scanCache();
@@ -903,13 +980,22 @@ export const createStorageJanitor = (options: StorageJanitorOptions = {}): Stora
     const plan = planEviction(inventory, policy, protectedDirs, now());
     const evictReason = new Map(plan.evict.map((item) => [item.dir, item.reason]));
     const keepReason = new Map(plan.keep.map((item) => [item.dir, item.reason]));
-    const repos: StorageRepoStatus[] = inventory.repos.map((entry) => ({
-      repo: `${entry.owner}/${entry.repo}`,
-      bytes: entry.bytes,
-      lastUsedAt: new Date(entry.lastUsedAt).toISOString(),
-      protected: keepReason.get(entry.dir) === "protected",
-      evictable: evictReason.get(entry.dir) ?? "no",
-    }));
+    const repos: StorageRepoStatus[] = inventory.repos.map((entry) => {
+      const repo = `${entry.owner}/${entry.repo}`;
+      // `null` when no `Deepener` was wired in: the routes that could report a
+      // clone's history state are 503 in that case anyway, so the rows say
+      // what is verifiable without one.
+      const clone = cloneState?.(entry.dir, repo) ?? null;
+      return {
+        repo,
+        bytes: entry.bytes,
+        lastUsedAt: new Date(entry.lastUsedAt).toISOString(),
+        protected: keepReason.get(entry.dir) === "protected",
+        evictable: evictReason.get(entry.dir) ?? "no",
+        history: clone?.state ?? "full",
+        deepenPercent: clone?.progress?.percent ?? null,
+      };
+    });
     return {
       cacheDir: cacheDir(),
       stateDir: stateDir(),
@@ -997,6 +1083,12 @@ export const createStorageJanitor = (options: StorageJanitorOptions = {}): Stora
   return {
     attachSessions: (manager) => {
       sessions = manager;
+    },
+    attachDeepen: (activeDirs) => {
+      activeDeepenDirs = activeDirs;
+    },
+    attachCloneState: (state) => {
+      cloneState = state;
     },
     payload,
     setPolicy: (policy) => {

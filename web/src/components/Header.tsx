@@ -14,6 +14,7 @@ import { prTabKey, toast, toggleInbox, useUi } from "../store.ts";
 import { AssigneeStrip } from "./AssigneeStrip.tsx";
 import { ChecksIndicator } from "./ChecksIndicator.tsx";
 import { ChurnIndicator } from "./ChurnIndicator.tsx";
+import { HistoryIndicator } from "./HistoryIndicator.tsx";
 import { ConversationToggle } from "./ConversationPane.tsx";
 import { CourtIndicator } from "./CourtIndicator.tsx";
 import { HeaderSettingsSlot } from "./HeaderSettingsSlot.tsx";
@@ -230,6 +231,9 @@ export const Header = (): ReactNode => {
                 {pr.headRefName} → {pr.baseRefName}
               </span>
               {session?.churn && <ChurnIndicator churn={session.churn} />}
+              {/* Hidden entirely for a complete clone, which is the normal
+                  case — see `HistoryIndicator`'s own doc. */}
+              <HistoryIndicator />
               <ChecksIndicator rollup={checks?.checks ?? pr.checks} />
               <ReviewStatusPill
                 review={checks?.review ?? pr.review}

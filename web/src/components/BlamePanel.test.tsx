@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
-import type { BlamePayload, HistoryPayload, Side } from "@purr/api-types";
+import type { BlamePayload, ClonePayload, HistoryPayload, Side } from "@purr/api-types";
 
 import { sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
@@ -50,6 +50,7 @@ const blamePayload = (overrides: Partial<BlamePayload> = {}): BlamePayload => ({
       summary: "add widget core",
     },
   ],
+  history: "full",
   ...overrides,
 });
 
@@ -74,6 +75,7 @@ const historyPayload = (overrides: Partial<HistoryPayload> = {}): HistoryPayload
     },
   ],
   truncated: false,
+  history: "full",
   ...overrides,
 });
 
@@ -308,5 +310,189 @@ describe("BlamePanel", () => {
     const link = screen.getByRole("link", { name: "before1" });
     expect(link.getAttribute("href")).toBe("https://github.com/octo/purr/commit/before-pr-oid");
     expect(link.getAttribute("target")).toBe("_blank");
+  });
+});
+
+/* --------------------------------------- the shallow-clone annotations */
+
+const shallowSession = makeSession({
+  ...session,
+  clone: { managed: true, history: "shallow" },
+});
+
+const clonePayload = (overrides: Partial<ClonePayload> = {}): ClonePayload => ({
+  repo: "octo/purr",
+  state: "shallow",
+  progress: null,
+  error: null,
+  failure: null,
+  bytes: 15 * 1024 * 1024,
+  updatedAt: "2026-09-03T00:00:00.000Z",
+  ...overrides,
+});
+
+/**
+ * `routedFetch` plus the clone route, which the banner reads. Any POST is
+ * recorded in `requests` too, so a test can assert Download/Retry fired once.
+ */
+const routedFetchWithClone = (
+  requests: string[],
+  clone: ClonePayload,
+  blame: BlamePayload = blamePayload(),
+  history: HistoryPayload = historyPayload(),
+) =>
+  vi.fn((url: string, init?: RequestInit) => {
+    requests.push(`${init?.method ?? "GET"} ${url}`);
+    if (url.includes("/api/storage/clone")) {
+      return Promise.resolve({ ok: true, json: () => Promise.resolve(clone) });
+    }
+    if (url.includes("/blame")) {
+      return Promise.resolve({ ok: true, json: () => Promise.resolve(blame) });
+    }
+    return Promise.resolve({ ok: true, json: () => Promise.resolve(history) });
+  });
+
+describe("BlamePanel on a shallow clone", () => {
+  it("renders no banner at all for a complete clone", async () => {
+    open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", routedFetch(requests));
+    const { container } = renderWithData(<BlamePanel />, { session });
+    await waitFor(() => expect(screen.getByText("add widget core")).toBeTruthy());
+    expect(container.querySelector(".blame-clone-banner")).toBeNull();
+    expect(requests.some((request) => request.includes("/api/storage/clone"))).toBe(false);
+  });
+
+  it("drops the banner once the LIVE clone route says full, whatever the session snapshot says", async () => {
+    open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+    vi.stubGlobal("fetch", routedFetchWithClone([], clonePayload({ state: "full" })));
+    const { container } = renderWithData(<BlamePanel />, { session: shallowSession });
+    await waitFor(() => expect(screen.getByText("add widget core")).toBeTruthy());
+    expect(container.querySelector(".blame-clone-banner")).toBeNull();
+  });
+
+  it("marks a shallow-root line `≤ sha` with the uncertainty tooltip, and leaves exact lines alone", async () => {
+    open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+    vi.stubGlobal(
+      "fetch",
+      routedFetchWithClone(
+        [],
+        clonePayload(),
+        blamePayload({
+          history: "shallow",
+          lines: [
+            {
+              line: 4,
+              oid: "3d5911c0000000000000000000000000000000aa",
+              short: "3d5911c",
+              author: "Old Author",
+              authorTime: "2024-01-01T00:00:00.000Z",
+              summary: "some ancient commit",
+              shallow: true,
+            },
+          ],
+        }),
+      ),
+    );
+    renderWithData(<BlamePanel />, { session: shallowSession });
+    const sha = await waitFor(() => screen.getByText("≤ 3d5911c"));
+    // Hover the LINK, which is the tooltip's trigger — React's mouseEnter does
+    // not bubble from the inner span.
+    const trigger = sha.closest(".blame-commit-link");
+    expect(trigger).toBeTruthy();
+    // Focus opens immediately; hover is behind a 400 ms delay (useTooltip).
+    fireEvent.focus(trigger!);
+    expect(screen.getByRole("tooltip").textContent).toContain(
+      "This line's true commit is this one or older",
+    );
+  });
+
+  it("shows the download percentage in the banner while a job runs", async () => {
+    open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+    vi.stubGlobal(
+      "fetch",
+      routedFetchWithClone(
+        [],
+        clonePayload({
+          state: "deepening",
+          progress: {
+            phase: "receiving",
+            percent: 43,
+            commitsLocal: 12_041,
+            commitsTotal: 28_000,
+            objectsDone: 1,
+            objectsTotal: 2,
+            bytesReceived: 0,
+            step: 1,
+            startedAt: "2026-09-03T00:00:00.000Z",
+          },
+        }),
+      ),
+    );
+    renderWithData(<BlamePanel />, { session: shallowSession });
+    await waitFor(() => expect(screen.getByText("Downloading full history… 43%")).toBeTruthy());
+  });
+
+  it("offers Download full history on a managed shallow clone, and POSTs it once", async () => {
+    open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", routedFetchWithClone(requests, clonePayload()));
+    renderWithData(<BlamePanel />, { session: shallowSession });
+    const button = await waitFor(() =>
+      screen.getByRole("button", { name: "Download full history" }),
+    );
+    fireEvent.click(button);
+    await waitFor(() =>
+      expect(
+        requests.filter((request) => request === "POST /api/storage/clone/octo/purr/deepen").length,
+      ).toBe(1),
+    );
+  });
+
+  it("offers no button for a clone purr did not create, but still says the blame is uncertain", async () => {
+    open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+    vi.stubGlobal("fetch", routedFetch([]));
+    const { container } = renderWithData(<BlamePanel />, {
+      session: makeSession({ ...session, clone: { managed: false, history: "shallow" } }),
+    });
+    await waitFor(() => expect(container.querySelector(".blame-clone-banner")).toBeTruthy());
+    expect(screen.getByText(/Only this PR's commits are downloaded/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Download full history" })).toBeNull();
+  });
+
+  it("shows the failure copy and a Retry that POSTs the same route", async () => {
+    open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+    const requests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      routedFetchWithClone(
+        requests,
+        clonePayload({
+          state: "failed",
+          failure: "disk",
+          error: "Not enough disk space to download the full history.",
+        }),
+      ),
+    );
+    renderWithData(<BlamePanel />, { session: shallowSession });
+    const retry = await waitFor(() => screen.getByRole("button", { name: "Retry" }));
+    expect(screen.getByText(/Not enough disk space/)).toBeTruthy();
+    fireEvent.click(retry);
+    await waitFor(() => expect(requests).toContain("POST /api/storage/clone/octo/purr/deepen"));
+  });
+
+  it("says so in the history footer when the list ends at a shallow root", async () => {
+    open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+    vi.stubGlobal(
+      "fetch",
+      routedFetchWithClone(
+        [],
+        clonePayload(),
+        blamePayload(),
+        historyPayload({ history: "shallow" }),
+      ),
+    );
+    renderWithData(<BlamePanel />, { session: shallowSession });
+    await waitFor(() => expect(screen.getByText("Older history not downloaded yet")).toBeTruthy());
   });
 });

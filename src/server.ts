@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,6 +30,7 @@ import * as uiStateStore from "./uiState.ts";
 import * as viewedSync from "./viewedSync.ts";
 import type { ViewedChange } from "./viewedSync.ts";
 import {
+  cloneCachePath,
   createOpenFn,
   createSessionManager,
   isValidRepoSegment,
@@ -45,6 +47,13 @@ import { createPrIdentityProvider } from "./prIdentity.ts";
 import * as diffSearch from "./diffSearch.ts";
 import { createPoller, type PrStatus } from "./poller.ts";
 import type { StorageJanitor, GcOptions } from "./storage.ts";
+import {
+  HISTORY_POLICIES,
+  effectiveHistoryPolicy,
+  isHistoryPolicy,
+  loadPolicy,
+} from "./storage.ts";
+import type { Deepener } from "./deepen.ts";
 import type {
   AttachmentPayload,
   AttachmentRequest,
@@ -1114,6 +1123,10 @@ const sessionPayload = ({ session, commitViews }: SessionEntry): SessionPayload 
   // Same lookup, same `undefined`-reads-as-null convention: the reviewer
   // pill falls back to its viewer-less wording.
   viewerLogin: session.viewerLogin ?? null,
+  // A session built by hand (a test double) carries no snapshot; read that as
+  // an unmanaged, complete clone — the state that offers no download action
+  // and annotates nothing.
+  clone: session.clone ?? { managed: false, history: "full" },
 });
 
 /**
@@ -1476,6 +1489,25 @@ export interface StartServerOptions {
    * from in here (design §3).
    */
   storage?: StorageJanitor;
+  /**
+   * Wires up the background history download: `GET/POST
+   * /api/storage/clone/:owner/:repo`, and (from the next layer) the shallow
+   * fast path itself. `undefined` — the default, and what every test that
+   * doesn't ask for one gets — means the clone routes 503
+   * `deepen_disabled`, `createOpenFn` keeps using `gh repo clone --bare`, and
+   * `fetchPullRequest` keeps taking its full-clone branch on the complete
+   * clones the route-test fleet builds. So the fleet is behaviourally
+   * unchanged without one. `bin/purr.ts` always passes one.
+   */
+  deepen?: Deepener;
+  /**
+   * The url written into a NEW cache clone's `remote.origin.url` under the
+   * shallow path. Defaults to `https://<host>/<owner>/<repo>.git`; route tests
+   * point it at a filesystem remote so the whole fast path runs with no
+   * network and no `gh` in any fetch. Ignored entirely under `eager`, which
+   * clones through gh exactly as before.
+   */
+  cloneRemoteUrl?: (repo: string) => string;
 }
 
 /**
@@ -1504,11 +1536,21 @@ const requireNonNegativeInteger = (value: unknown, field: string): number => {
   return number;
 };
 
-const asStoragePolicyBody = (body: unknown): StoragePolicy => {
+/**
+ * `history` is OPTIONAL on the wire and validated against the four literals:
+ * a client that only means to change a threshold (or one written before this
+ * field existed) leaves the current value alone rather than resetting it to a
+ * default it never asked for.
+ */
+const asStoragePolicyBody = (body: unknown, current: StoragePolicy): StoragePolicy => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
+  if (body.history !== undefined && !isHistoryPolicy(body.history)) {
+    throw new BadRequest(`history must be one of ${HISTORY_POLICIES.join(", ")}`);
+  }
   return {
     idleDays: requireNonNegativeInteger(body.idleDays, "idleDays"),
     maxBytes: requireNonNegativeInteger(body.maxBytes, "maxBytes"),
+    history: body.history === undefined ? current.history : body.history,
   };
 };
 
@@ -1548,6 +1590,20 @@ class StorageDisabledError extends Error {
     super("storage lifecycle management is disabled for this server");
   }
 }
+
+/** The two clone routes 503 with this when no `Deepener` was wired in. */
+class DeepenDisabledError extends Error {
+  constructor() {
+    super("background history download is disabled for this server");
+  }
+}
+
+/**
+ * `GET /api/storage/clone/:owner/:repo` and `POST …/deepen`. Deliberately
+ * NOT PR-scoped: this is what the UI polls once a second while a download
+ * runs, and a poll must never be able to open a session or start a clone.
+ */
+const CLONE_PATH = /^\/api\/storage\/clone\/([\w.-]+)\/([\w.-]+)(\/deepen)?$/;
 
 /**
  * Validates a POST /api/attachments body. The repo is validated with the same
@@ -1707,12 +1763,20 @@ export const startServer = async ({
   port = 0,
   open = true,
   storage,
+  deepen,
+  cloneRemoteUrl,
 }: StartServerOptions): Promise<Server> => {
   // The cap-only post-clone sweep (design §3) only exists to wire up when a
   // janitor was actually handed in — `createOpenFn()` with no argument (the
   // default `defaultOpen` inside sessions.ts) is exactly today's behavior.
   const sessions = createSessionManager(
-    storage && createOpenFn((dir) => storage.onCloneComplete(dir)),
+    storage || deepen
+      ? createOpenFn({
+          ...(storage ? { onCloneComplete: (dir: string) => storage.onCloneComplete(dir) } : {}),
+          ...(deepen ? { deepen, historyPolicy: effectiveHistoryPolicy } : {}),
+          ...(cloneRemoteUrl ? { cloneRemoteUrl } : {}),
+        })
+      : undefined,
   );
   // Storage's own methods read this reference lazily (at call time), so
   // attaching it here — before `sessions.open` can run for the very first
@@ -2031,6 +2095,22 @@ export const startServer = async ({
     return offlineReviewPayload(session);
   };
 
+  /**
+   * The `on-demand` trigger: the first blame or file-history request against a
+   * managed shallow clone starts the download. Under `after-open` the job is
+   * already running and `ensure` is a no-op; under `never` nothing starts here
+   * at all — only an explicit `POST …/deepen` does.
+   *
+   * Fired BEFORE the git call, and never awaited: blame and history are served
+   * from whatever depth the clone has right now, annotated, rather than made to
+   * wait minutes for a download.
+   */
+  const ensureHistoryOnDemand = (session: Session): void => {
+    if (!deepen || !session.clone?.managed || session.clone.history !== "shallow") return;
+    if (effectiveHistoryPolicy() !== "on-demand") return;
+    deepen.ensure(session.dir, session.repo);
+  };
+
   const prRoutes: Record<string, PrRouteHandler> = {
     "GET session": (entry) => sessionPayload(entry),
 
@@ -2066,6 +2146,7 @@ export const startServer = async ({
 
     "GET blame": (entry, ref, url): BlamePayload => {
       const path = requireKnownPath(entry, url.searchParams.get("path"));
+      ensureHistoryOnDemand(entry.session);
       const rev = requireKnownRev(entry.session, url.searchParams.get("rev"));
       const { from, to } = requireLineRange(
         url.searchParams.get("from"),
@@ -2110,6 +2191,7 @@ export const startServer = async ({
 
     "GET history": (entry, ref, url): HistoryPayload => {
       const path = requireKnownPath(entry, url.searchParams.get("path"));
+      ensureHistoryOnDemand(entry.session);
       const rev = requireKnownRev(entry.session, url.searchParams.get("rev"));
       try {
         return review.historyFor(entry.session, path, rev);
@@ -2767,6 +2849,9 @@ export const startServer = async ({
       initialPr: initial,
       currentRepo: await github.currentRepoOrNullAsync(),
       viewer: await viewerLogin(),
+      // No background downloads wired in ⇒ every clone really is eager, which
+      // is what the opening view's copy should say.
+      historyPolicy: deepen ? effectiveHistoryPolicy() : "eager",
     }),
 
     "GET /api/connectivity": (): ConnectivityPayload => ({
@@ -2952,7 +3037,7 @@ export const startServer = async ({
 
     "PUT /api/storage/policy": async (_url, body): Promise<StoragePolicy> => {
       if (!storage) throw new StorageDisabledError();
-      return storage.setPolicy(asStoragePolicyBody(body));
+      return storage.setPolicy(asStoragePolicyBody(body, loadPolicy()));
     },
 
     /**
@@ -3001,6 +3086,30 @@ export const startServer = async ({
           error: `no such user: ${login}`,
         };
         return sendJson(res, "error" in profile ? 404 : 200, profile);
+      }
+      const cloneMatch =
+        req.method === "GET" || req.method === "POST" ? CLONE_PATH.exec(url.pathname) : null;
+      if (cloneMatch?.[1] && cloneMatch[2]) {
+        const [, owner, name, deepenTail] = cloneMatch;
+        if (!isValidRepoSegment(owner) || !isValidRepoSegment(name)) {
+          throw new BadRequest(`invalid repo: ${owner}/${name}`);
+        }
+        // `GET` reads, `POST …/deepen` acts — anything else is not a route.
+        const wantsDeepen = deepenTail !== undefined;
+        if ((req.method === "POST") !== wantsDeepen) return await serveStatic(res, url.pathname);
+        if (!deepen) throw new DeepenDisabledError();
+        const ref = { owner: owner.toLowerCase(), repo: name.toLowerCase(), number: 0 };
+        const dir = cloneCachePath(ref);
+        const repo = `${ref.owner}/${ref.repo}`;
+        // 404, never a clone: the cache dir either exists or this repo has
+        // never been opened on this machine, and a poll must not create it.
+        if (!existsSync(dir)) {
+          return sendJson(res, 404, {
+            error: `no cached clone for ${repo}`,
+            code: "clone_missing",
+          });
+        }
+        return sendJson(res, 200, wantsDeepen ? deepen.ensure(dir, repo) : deepen.state(dir, repo));
       }
       const uiStatePrMatch = req.method === "PUT" ? UI_STATE_PR_PATH.exec(url.pathname) : null;
       if (uiStatePrMatch?.[1] && uiStatePrMatch[2] && uiStatePrMatch[3]) {
@@ -3135,6 +3244,12 @@ export const startServer = async ({
       if (error instanceof StorageDisabledError) {
         return sendJson(res, 503, { error: message });
       }
+      // Same shape, its own `code`: the client distinguishes "this server has
+      // no janitor" from "this server runs no background downloads", and
+      // neither is transient, so neither is `offline: true`.
+      if (error instanceof DeepenDisabledError) {
+        return sendJson(res, 503, { error: message, code: "deepen_disabled" });
+      }
       // The PR (or its ref) is gone: a verdict on what was asked for, not on the
       // connection or the server. A 404 keeps the client from reading it as
       // transient and offering a retry that can never succeed.
@@ -3160,6 +3275,9 @@ export const startServer = async ({
   // Never leak the poller's intervals past the server they were started for
   // (tests close and discard many servers over a run).
   server.on("close", poller.stop);
+  // Never leave a git child writing into a cache dir the NEXT purr instance's
+  // at-start sweep might rename out from under it (design §3.4.6).
+  if (deepen) server.on("close", () => deepen.stopAll());
   server.on("close", unsubscribeReplay);
   await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", () => resolve()));
   const serverAddress = server.address();

@@ -5,8 +5,7 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { migrateLocalDrafts } from "../src/review.ts";
@@ -14,9 +13,10 @@ import type { Session } from "../src/review.ts";
 import { load, legacyLocalDrafts, clearLegacyLocalDrafts, stateDir } from "../src/state.ts";
 import type { ReviewState } from "../src/state.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
+import { tmpDir } from "./helpers/tmp.ts";
 
 const withStateDir = (t: TestContext): string => {
-  const dir = mkdtempSync(join(tmpdir(), "purr-migrate-"));
+  const dir = tmpDir(t, "purr-migrate-");
   const previous = process.env.PURR_STATE_DIR;
   process.env.PURR_STATE_DIR = dir;
   t.after(() => {

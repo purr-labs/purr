@@ -14,8 +14,7 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { PrIdentitiesPayload } from "@purr/api-types";
@@ -24,6 +23,7 @@ import * as connectivity from "../src/connectivity.ts";
 import { ghBudget } from "../src/ghBudget.ts";
 import { startServer } from "../src/server.ts";
 import { installFakeGh, type RecordedCall } from "./helpers/fakeGh.ts";
+import { tmpDir } from "./helpers/tmp.ts";
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
 const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
@@ -40,7 +40,7 @@ const withHealthyBudget = (t: TestContext): void => {
 /** A throwaway state dir, so a `savedIdentity` fixture never touches the real
  * one (and so a test that writes none genuinely has no fallback to find). */
 const useTempStateDir = (t: TestContext): string => {
-  const dir = mkdtempSync(join(tmpdir(), "purr-identity-route-"));
+  const dir = tmpDir(t, "purr-identity-route-");
   mkdirSync(dir, { recursive: true });
   const previous = process.env.PURR_STATE_DIR;
   process.env.PURR_STATE_DIR = dir;

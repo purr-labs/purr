@@ -7,12 +7,12 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 
 import { installFakeGh } from "./helpers/fakeGh.ts";
+import { tmpDir } from "./helpers/tmp.ts";
 import {
   isOnline,
   reportGhFailure,
@@ -43,7 +43,7 @@ const withEnv = (t: TestContext, values: Record<string, string | undefined>): vo
 
 /** Isolates every test's `persist()` call from the real state dir. */
 const isolateState = (t: TestContext): void => {
-  withEnv(t, { PURR_STATE_DIR: mkdtempSync(join(tmpdir(), "purr-since-state-")) });
+  withEnv(t, { PURR_STATE_DIR: tmpDir(t, "purr-since-state-") });
 };
 
 const shell = (cwd: string, command: string): string =>
@@ -55,8 +55,8 @@ const shell = (cwd: string, command: string): string =>
  * `orphan` — a commit built on c1 and then abandoned, standing in for a
  * force-pushed-away review commit whose nearest surviving ancestor is c1.
  */
-const buildFixture = () => {
-  const root = mkdtempSync(join(tmpdir(), "purr-since-"));
+const buildFixture = (t: TestContext) => {
+  const root = tmpDir(t, "purr-since-");
   const commit = (message: string) =>
     shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
   const oid = (rev = "HEAD") => shell(root, `git rev-parse ${rev}`).trim();
@@ -292,7 +292,7 @@ void test("a single-commit scope is validated against the PR's commits too", () 
 
 void test("resolveLastReview anchors on the reviewed commit when it is still a PR commit", (t) => {
   isolateState(t);
-  const { root, base, c1, c2, c3 } = buildFixture();
+  const { root, base, c1, c2, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
   const resolved = resolveLastReview(session, {
     oid: c1,
@@ -308,14 +308,14 @@ void test("resolveLastReview anchors on the reviewed commit when it is still a P
 
 void test("resolveLastReview with no prior review is null (feature absent, not an error)", (t) => {
   isolateState(t);
-  const { root, base, c1, c3 } = buildFixture();
+  const { root, base, c1, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c3 }]);
   assert.equal(resolveLastReview(session, null), null);
 });
 
 void test("a review submitted at head is at-head — nothing new since it", (t) => {
   isolateState(t);
-  const { root, base, c1, c2, c3 } = buildFixture();
+  const { root, base, c1, c2, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
   const resolved = resolveLastReview(session, {
     oid: c3,
@@ -330,7 +330,7 @@ void test("a review submitted at head is at-head — nothing new since it", (t) 
 
 void test("a force-pushed-away review commit falls back to its nearest surviving ancestor", (t) => {
   isolateState(t);
-  const { root, base, c1, c2, c3, orphan } = buildFixture();
+  const { root, base, c1, c2, c3, orphan } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
   const resolved = resolveLastReview(session, {
     oid: orphan,
@@ -351,7 +351,7 @@ void test("a force-pushed-away review commit falls back to its nearest surviving
 // and the rail, checking atHead first, told the reviewer nothing had changed.
 void test("a force-push that DROPS the reviewed commits is 'dropped', never 'nothing changed'", (t) => {
   isolateState(t);
-  const { root, base, c1, c2, c3 } = buildFixture();
+  const { root, base, c1, c2, c3 } = buildFixture(t);
   // PR was c1,c2,c3 and the viewer reviewed c3; the author force-pushed back
   // to c2, so the PR is now c1,c2 and head is c2.
   const session = fakeSession(root, base, c2, [{ oid: c1 }, { oid: c2 }]);
@@ -370,7 +370,7 @@ void test("a force-push that DROPS the reviewed commits is 'dropped', never 'not
 
 void test("a rebase onto a moved base anchors on the PR base — coarse but honest", (t) => {
   isolateState(t);
-  const { root, base, c2, c3, orphan } = buildFixture();
+  const { root, base, c2, c3, orphan } = buildFixture(t);
   // c1 is no longer a PR commit, so the merge base (c1) names nothing the PR
   // knows — the shape of a rebase onto an updated base, where the merge base
   // is an upstream commit. `base..head` is "all changes", which is the honest
@@ -388,7 +388,7 @@ void test("a rebase onto a moved base anchors on the PR base — coarse but hone
 
 void test("a review commit whose object isn't even fetchable also anchors on the base", (t) => {
   isolateState(t);
-  const { root, base, c1, c2, c3 } = buildFixture();
+  const { root, base, c1, c2, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
   const resolved = resolveLastReview(session, {
     oid: "d".repeat(40),
@@ -407,7 +407,7 @@ void test("attachLastReview never calls gh while offline, and re-resolves what i
   resetConnectivity();
   t.after(() => resetConnectivity());
   const gh = installFakeGh(t);
-  const { root, base, c1, c2, c3 } = buildFixture();
+  const { root, base, c1, c2, c3 } = buildFixture(t);
   // Take the tracker offline the way any failed gh call does.
   reportGhFailure(new Error("dial tcp: lookup api.github.com: no such host"));
   assert.equal(isOnline(), false);
@@ -436,7 +436,7 @@ void test("attachLastReview re-resolves a carried anchor the new history no long
   resetConnectivity();
   t.after(() => resetConnectivity());
   installFakeGh(t).respond("!error:kaboom"); // an API failure, not a network one
-  const { root, base, c1, c2, c3 } = buildFixture();
+  const { root, base, c1, c2, c3 } = buildFixture(t);
   // The PR was force-pushed back to c2 while gh was failing; the carried
   // payload's `sinceOid` (c3) is no longer a PR commit, and handing it to the
   // client would 400 every `/range?since=` it triggers.
@@ -458,7 +458,7 @@ void test("attachLastReview re-resolves a carried anchor the new history no long
 
 void test("the since scope's file list is exactly git diff <reviewedOid>..<head>", (t) => {
   isolateState(t);
-  const { root, base, c1, c2, c3 } = buildFixture();
+  const { root, base, c1, c2, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
   const range = resolveSince(session.pr.commits, session.head, c1);
   assert.ok(range);
@@ -484,7 +484,7 @@ void test("the since scope's file list is exactly git diff <reviewedOid>..<head>
 
 void test("since-scope blobs resolve at head, so files reviewed there stay reviewed", (t) => {
   isolateState(t);
-  const { root, base, c1, c2, c3 } = buildFixture();
+  const { root, base, c1, c2, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
   const range = resolveSince(session.pr.commits, session.head, c1);
   assert.ok(range);

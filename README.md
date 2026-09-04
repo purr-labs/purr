@@ -566,6 +566,54 @@ overrides the cache root outright (parallel to `PURR_STATE_DIR`); `PURR_GC=0`
 disables the at-start deferred sweep (the on-demand paths still work).
 `purr list` prints the cache dir, repo count, and total size on its own line.
 
+#### Large repos
+
+Opening a PR does not clone the repository. purr creates an empty bare repo and
+runs one `git fetch --depth=<commits + 1> origin pull/N/head` — the PR's own
+commits, their parents, and nothing else. Measured against `cli/cli#14315`:
+**14.8 MB in 1.6 s**, where the full bare clone it replaces is **81 MB in
+5.3 s**. Everything the review shows is exact off that: the diff, the per-commit
+views, the file list, churn, thread placement, diff search. The base to diff
+against is GitHub's own merge base (`gh pr view --json baseRefOid`), because a
+depth-limited clone cannot compute one locally however much it fetches.
+
+The two things that DO need more history are **blame** and **file history**, so
+the rest of the repo downloads in the background once the session has been
+served. While it runs, both are still answered — annotated, not refused:
+
+- a blame line attributed to the clone's shallow boundary renders `≤ 3d5911c`,
+  meaning "this commit or an older one that isn't downloaded yet";
+- a file history that ends at the boundary says "Older history not downloaded
+  yet";
+- the header shows a progress chip and the Blame panel a progress line, both of
+  which disappear — and both panels repaint exact data — the moment the
+  download finishes.
+
+`Settings → Storage → Full history` chooses when that download happens, and
+`--history <mode>` / `PURR_HISTORY` override it for one run:
+
+| mode                         | what it does                                                                                               |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `eager` / Up front           | purr's pre-shallow behaviour: a full `gh repo clone --bare` before the first paint. The kill switch.       |
+| `after-open` / After opening | **Default.** Open off the PR's commits; download the rest right after the session is served.               |
+| `on-demand` / When needed    | Download the first time blame or file history is asked for.                                                |
+| `never` / Never              | Only when asked — the header chip, the Blame panel's button, or the per-repo **Download now** in Settings. |
+
+The download is a sequence of `git fetch --deepen` steps, so each step's pack is
+committed as it lands: a killed server, a lost connection, or a refresh that
+needs the clone costs at most one step, and the next open resumes from wherever
+the clone got to — the clone's own `shallow` file is the only bookkeeping. After
+eight steps (or as soon as a step stops removing shallow boundaries) it finishes
+with a single `--unshallow`, because stepping stops paying on a repo with many
+branches: measured against `rails/rails` (603 branches), twelve steps had
+received 735 MB for a repository whose whole history is 282 MB.
+
+Settings → Storage lists every cached repo with its size and history state, and
+a **Download now** / **Retry** button on any that is shallow or failed. purr
+never runs a download in a clone it did not create: if you review from your own
+`--depth`-limited checkout, blame is annotated exactly the same way and left
+alone.
+
 ## Layout
 
 | Path                                     | What                                                                                                  |
@@ -576,6 +624,8 @@ disables the at-start deferred sweep (the on-demand paths still work).
 | `src/github.ts`                          | `gh` wrappers: PR data, viewed state, reviews, replies                                                |
 | `src/review.ts`                          | the shared model both UIs drive                                                                       |
 | `src/sessions.ts`                        | per-PR session manager and the bare auto-clone cache                                                  |
+| `src/deepen.ts`                          | the background history download, see [Large repos](#large-repos)                                      |
+| `src/fetchQueue.ts`                      | one mutex per clone, so a session fetch and a deepen step never collide                               |
 | `src/server.ts`                          | local HTTP API + static files                                                                         |
 | `src/viewedSync.ts`                      | implicit GitHub Viewed pushes (per-path ordering, retry)                                              |
 | `src/connectivity.ts`                    | GitHub-reachability tracking (network vs API gh failures)                                             |
@@ -646,6 +696,23 @@ rule against a throwaway git repo.
   to add: GitHub gives teams no login, and purr keys reviewers by login.
 - Blame answers up to 2000 lines at a time and file history up to 200 commits
   (with a link to the full history on GitHub).
+- On a clone whose history is still downloading (see [Large repos](#large-repos)),
+  blame and file history are approximate at the boundary and say so — a `≤ sha`
+  row means "this commit or an older one". Everything else in the review is
+  exact. The same annotation appears, permanently, if you review from your own
+  shallow checkout: purr never deepens a clone it did not create.
+- The base purr diffs against on a depth-limited clone is GitHub's
+  `baseRefOid` — GitHub's own merge base, as of GitHub's last recomputation,
+  rather than a locally proved one. It matched the REST compare endpoint on a
+  fork PR 49 commits behind; where the two could ever disagree, purr shows
+  GitHub's answer, which is what a reviewer compares against. Full clones keep
+  using the local `git merge-base`.
+- The download's percentage is an estimate (commits fetched against the default
+  branch's commit count, or the current step's object count), clamped at 99 —
+  the clone reporting `full` is the only signal that it finished. Stepped
+  fetches also leave one pack per step until git's own `gc --auto` repacks, so
+  a just-completed clone can be larger than a single `git clone` of the same
+  repo.
 - Offline mode assumes the PR was already opened: building a session needs
   `gh pr view` and a git fetch, so opening a NEW PR (or restarting the server
   and reopening one) waits for GitHub to be reachable again. The comment

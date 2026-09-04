@@ -9,7 +9,7 @@ import {
   within,
   type RenderResult,
 } from "@testing-library/react";
-import type { GcResult, StoragePayload } from "@purr/api-types";
+import type { GcResult, StoragePayload, StorageRepoStatus } from "@purr/api-types";
 
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { setColorVisionPref, useColorVision } from "../colorVision.ts";
@@ -35,6 +35,8 @@ const FIXTURE_PAYLOAD: StoragePayload = {
       lastUsedAt: null,
       protected: false,
       evictable: "idle",
+      history: "full",
+      deepenPercent: null,
     },
     {
       repo: "octo/purr",
@@ -42,11 +44,13 @@ const FIXTURE_PAYLOAD: StoragePayload = {
       lastUsedAt: null,
       protected: true,
       evictable: "no",
+      history: "full",
+      deepenPercent: null,
     },
   ],
   totalBytes: 86 * 1024 * 1024,
   state: { files: 7, bytes: 1024, outboxFiles: 0 },
-  policy: { idleDays: 30, maxBytes: 2 * 1024 * 1024 * 1024 },
+  policy: { idleDays: 30, maxBytes: 2 * 1024 * 1024 * 1024, history: "after-open" },
   lastRun: { at: "2026-09-02T18:59:00.000Z", freedBytes: 83 * 1024 * 1024, evicted: ["cli/cli"] },
   lastSweepAt: "2026-09-02T18:59:00.000Z",
 };
@@ -144,7 +148,11 @@ describe("SettingsModal", () => {
     expect(focusables.length).toBeGreaterThan(1);
     const first = focusables[0]!;
     const last = focusables[focusables.length - 1]!;
+    // Still last: the new Full history row sits ABOVE it, and neither fixture
+    // repo is shallow, so no row contributes a Download now/Retry button.
     expect(last.textContent).toBe("Clean up now");
+    // …and the new policy row IS part of the walk.
+    expect(focusables.some((button) => button.textContent === "After opening")).toBe(true);
 
     first.focus();
     fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true });
@@ -238,7 +246,11 @@ describe("SettingsModal", () => {
       await waitFor(() => expect(putCalls()).toHaveLength(1));
       const [url, init] = putCalls()[0]!;
       expect(url).toContain("/api/storage/policy");
-      expect(jsonBody(init)).toEqual({ idleDays: 90, maxBytes: 2 * 1024 * 1024 * 1024 });
+      expect(jsonBody(init)).toEqual({
+        idleDays: 90,
+        maxBytes: 2 * 1024 * 1024 * 1024,
+        history: "after-open",
+      });
     });
 
     it("Clean up now issues a dry-run first, confirms, then applies", async () => {
@@ -358,6 +370,124 @@ describe("SettingsModal", () => {
       await waitFor(() => expect(confirm).toHaveBeenCalled());
       const gcCalls = gcFetchSpy.mock.calls.filter(([url]) => url.endsWith("/api/storage/gc"));
       expect(gcCalls).toHaveLength(1); // declining the plan must never fire the real gc
+    });
+  });
+
+  describe("Storage section: the Full history policy row and the per-repo list", () => {
+    const shallowPayload = (overrides: Partial<StorageRepoStatus> = {}): StoragePayload => ({
+      ...FIXTURE_PAYLOAD,
+      repos: [
+        {
+          repo: "acme/legacy",
+          bytes: 15 * 1024 * 1024,
+          lastUsedAt: null,
+          protected: false,
+          evictable: "no",
+          history: "shallow",
+          deepenPercent: null,
+          ...overrides,
+        },
+      ],
+    });
+
+    const serve = (payload: StoragePayload): void => {
+      fetchSpy = vi.fn<FakeFetch>((url) =>
+        Promise.resolve(jsonResponse(url.endsWith("/api/storage") ? payload : {})),
+      );
+      vi.stubGlobal("fetch", fetchSpy);
+    };
+
+    it("PUTs the whole policy with the chosen history mode, exactly once per click", async () => {
+      useUi.setState({ activeModal: "settings" });
+      render(<SettingsModal />);
+      const putCalls = (): FetchCall[] =>
+        fetchSpy.mock.calls.filter(([, init]) => init?.method === "PUT");
+      const row = within(await screen.findByRole("group", { name: "Full history" }));
+      // The saved value is reflected, not guessed.
+      expect(row.getByRole("button", { name: "After opening" }).getAttribute("aria-pressed")).toBe(
+        "true",
+      );
+      fireEvent.click(row.getByRole("button", { name: "When needed" }));
+
+      await waitFor(() => expect(putCalls().length).toBe(1));
+      const [url, init] = putCalls()[0]!;
+      expect(url).toContain("/api/storage/policy");
+      expect(jsonBody(init)).toEqual({
+        idleDays: 30,
+        maxBytes: 2 * 1024 * 1024 * 1024,
+        history: "on-demand",
+      });
+    });
+
+    it("shows a downloading row with its percentage and refetches every 2s while the modal is open", async () => {
+      vi.useFakeTimers();
+      try {
+        serve(shallowPayload({ history: "deepening", deepenPercent: 43 }));
+        useUi.setState({ activeModal: "settings" });
+        const view = render(<SettingsModal />);
+        await vi.waitFor(() => expect(screen.getByText(/downloading history/)).toBeTruthy());
+        expect(screen.getByText(/· 43%/)).toBeTruthy();
+        const inventoryCalls = (): number =>
+          fetchSpy.mock.calls.filter(([url]) => url.endsWith("/api/storage")).length;
+        const before = inventoryCalls();
+
+        await vi.advanceTimersByTimeAsync(2_100);
+        expect(inventoryCalls()).toBeGreaterThan(before);
+        const afterOnePoll = inventoryCalls();
+
+        // Closed, the whole section unmounts — so the poll stops with it.
+        view.unmount();
+        await vi.advanceTimersByTimeAsync(6_000);
+        expect(inventoryCalls()).toBe(afterOnePoll);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("a shallow row's Download now POSTs the clone route and refetches the inventory", async () => {
+      serve(shallowPayload());
+      useUi.setState({ activeModal: "settings" });
+      render(<SettingsModal />);
+      const button = await screen.findByRole("button", { name: "Download now" });
+      fireEvent.click(button);
+      await waitFor(() =>
+        expect(
+          fetchSpy.mock.calls.filter(
+            ([url, init]) =>
+              url === "/api/storage/clone/acme/legacy/deepen" && init?.method === "POST",
+          ).length,
+        ).toBe(1),
+      );
+      // The row is re-read after the action, so the state it shows is the
+      // server's, never an optimistic guess.
+      await waitFor(() =>
+        expect(
+          fetchSpy.mock.calls.filter(([url]) => url.endsWith("/api/storage")).length,
+        ).toBeGreaterThan(1),
+      );
+    });
+
+    it("a failed row offers Retry — the same request, under a different name", async () => {
+      serve(shallowPayload({ history: "failed" }));
+      useUi.setState({ activeModal: "settings" });
+      render(<SettingsModal />);
+      const button = await screen.findByRole("button", { name: "Retry" });
+      expect(screen.getByText(/download failed/)).toBeTruthy();
+      fireEvent.click(button);
+      await waitFor(() =>
+        expect(
+          fetchSpy.mock.calls.some(([url]) => url === "/api/storage/clone/acme/legacy/deepen"),
+        ).toBe(true),
+      );
+    });
+
+    it("a complete row offers no download action at all", async () => {
+      serve(shallowPayload({ history: "full" }));
+      useUi.setState({ activeModal: "settings" });
+      render(<SettingsModal />);
+      await screen.findByText("acme/legacy");
+      expect(screen.queryByRole("button", { name: "Download now" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     });
   });
 });

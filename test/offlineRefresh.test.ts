@@ -14,12 +14,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "node:http";
 
 import { installFakeGh } from "./helpers/fakeGh.ts";
+import { tmpDir } from "./helpers/tmp.ts";
 import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import type { ConnectivityPayload, ReviewPayload, SessionPayload } from "@purr/api-types";
@@ -98,7 +98,7 @@ const NETWORK_STDERR = "dial tcp: lookup api.github.com: no such host";
 const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
 
 void test("refresh during undetected connectivity loss keeps the session; comments still outbox", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "purr-offline-refresh-"));
+  const root = tmpDir(t, "purr-offline-refresh-");
   const stateDir = join(root, "state");
   mkdirSync(stateDir);
   const previousStateDir = process.env.PURR_STATE_DIR;

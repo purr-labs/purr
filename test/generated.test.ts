@@ -1,8 +1,9 @@
 import { test } from "node:test";
+import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { tmpDir } from "./helpers/tmp.ts";
 import { execFileSync } from "node:child_process";
 
 import { checkAttrGenerated } from "../src/git.ts";
@@ -166,8 +167,8 @@ const shell = (cwd: string, command: string): string =>
   execFileSync("/bin/sh", ["-c", command], { cwd, encoding: "utf8" });
 
 /** A repo with a `.gitattributes` marking one file generated=true and overriding another to false. */
-const buildAttrFixture = (): { root: string; rev: string } => {
-  const root = mkdtempSync(join(tmpdir(), "purr-generated-"));
+const buildAttrFixture = (t: TestContext): { root: string; rev: string } => {
+  const root = tmpDir(t, "purr-generated-");
   const commit = (message: string) =>
     shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
   shell(root, "git init -q -b main");
@@ -191,8 +192,8 @@ const buildAttrFixture = (): { root: string; rev: string } => {
   return { root, rev };
 };
 
-void test("checkAttrGenerated: reads linguist-generated from .gitattributes at the given rev", () => {
-  const { root, rev } = buildAttrFixture();
+void test("checkAttrGenerated: reads linguist-generated from .gitattributes at the given rev", (t) => {
+  const { root, rev } = buildAttrFixture(t);
   const values = checkAttrGenerated(
     rev,
     ["hand.ts", "schema.ts", "pnpm-lock.yaml", "db/schema.rb"],
@@ -205,9 +206,9 @@ void test("checkAttrGenerated: reads linguist-generated from .gitattributes at t
   assert.equal(values["db/schema.rb"], false);
 });
 
-void test("checkAttrGenerated: works against a bare clone via --source", () => {
-  const { root, rev } = buildAttrFixture();
-  const bare = mkdtempSync(join(tmpdir(), "purr-generated-bare-"));
+void test("checkAttrGenerated: works against a bare clone via --source", (t) => {
+  const { root, rev } = buildAttrFixture(t);
+  const bare = tmpDir(t, "purr-generated-bare-");
   shell(root, `git clone -q --bare . ${bare}`);
   const values = checkAttrGenerated(rev, ["hand.ts", "schema.ts", "pnpm-lock.yaml"], bare);
   assert.equal(values["hand.ts"], undefined);
@@ -228,8 +229,8 @@ void test("isGeneratedFile: a gitattributes override wins over a new (shape-4) b
  * `=true`/`=false` value. `git check-attr` reports these as the literal
  * strings `set`/`unset`, not `true`/`false`.
  */
-const buildBooleanSpellingFixture = (): { root: string; rev: string } => {
-  const root = mkdtempSync(join(tmpdir(), "purr-generated-bool-"));
+const buildBooleanSpellingFixture = (t: TestContext): { root: string; rev: string } => {
+  const root = tmpDir(t, "purr-generated-bool-");
   const commit = (message: string) =>
     shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
   shell(root, "git init -q -b main");
@@ -244,15 +245,15 @@ const buildBooleanSpellingFixture = (): { root: string; rev: string } => {
   return { root, rev };
 };
 
-void test("checkAttrGenerated: recognizes the documented set/unset boolean spellings", () => {
-  const { root, rev } = buildBooleanSpellingFixture();
+void test("checkAttrGenerated: recognizes the documented set/unset boolean spellings", (t) => {
+  const { root, rev } = buildBooleanSpellingFixture(t);
   const values = checkAttrGenerated(rev, ["set.ts", "unset.ts"], root);
   assert.equal(values["set.ts"], true);
   assert.equal(values["unset.ts"], false);
 });
 
-void test("checkAttrGenerated: an interior empty attribute value doesn't shift later triplets", () => {
-  const root = mkdtempSync(join(tmpdir(), "purr-generated-empty-"));
+void test("checkAttrGenerated: an interior empty attribute value doesn't shift later triplets", (t) => {
+  const root = tmpDir(t, "purr-generated-empty-");
   const commit = (message: string) =>
     shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
   shell(root, "git init -q -b main");

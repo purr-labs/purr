@@ -455,6 +455,13 @@ export interface LastReviewPayload {
 }
 
 /**
+ * How much of a repository's history a clone holds, as reported on a
+ * per-request payload. The clone-level state machine (which adds
+ * `deepening`/`failed`) is `CloneHistoryState`, in the storage section.
+ */
+export type CloneHistoryScope = "full" | "shallow";
+
+/**
  * One `git blame`-d line, resolved against `BlamePayload.rev`. `short` is
  * always 7 hex chars (see `src/git.ts#BlameLine`'s doc); `previousPath` is
  * set only when this line's own history crosses a rename between its blamed
@@ -468,6 +475,13 @@ export interface BlameLine {
   authorTime: string;
   summary: string;
   previousPath?: string;
+  /**
+   * The line is attributed to a shallow root: its true commit is this one
+   * or an OLDER one that has not been downloaded yet. Never set on a
+   * complete clone (whose own root commit is a blame boundary too), and
+   * never on a line the PR itself wrote.
+   */
+  shallow?: true;
 }
 
 /** The GET .../blame response: one file's blame over an inclusive line range. */
@@ -477,6 +491,12 @@ export interface BlamePayload {
   from: number;
   to: number;
   lines: BlameLine[];
+  /**
+   * How much history the clone this blame ran in has. `shallow` means some
+   * lines may carry `shallow: true` — the panel says so rather than
+   * refusing to show blame at all while the download runs.
+   */
+  history: CloneHistoryScope;
 }
 
 /** One commit in a file's rename-aware history (`git log --follow`). */
@@ -498,6 +518,23 @@ export interface HistoryPayload {
   path: string;
   commits: HistoryEntry[];
   truncated: boolean;
+  /**
+   * `shallow`: the list ENDS at a shallow root — older commits exist
+   * upstream and are not downloaded, and rename tracking stops there.
+   */
+  history: CloneHistoryScope;
+}
+
+/**
+ * The clone snapshot every session carries. `managed` means the directory is
+ * purr's OWN cache clone — the only kind purr will ever run a fetch job
+ * against, so it is also what decides whether the UI offers a "download the
+ * full history" action at all. A user's own shallow clone reports
+ * `{ managed: false, history: "shallow" }`: annotated, never touched.
+ */
+export interface SessionClonePayload {
+  managed: boolean;
+  history: CloneHistoryScope;
 }
 
 /** The GET /api/session (and POST /api/refresh) response. */
@@ -523,6 +560,7 @@ export interface SessionPayload {
    * header's reviewer pill then falls back to its viewer-less wording.
    */
   viewerLogin: string | null;
+  clone: SessionClonePayload;
 }
 
 /**
@@ -1121,6 +1159,13 @@ export interface BootPayload {
   initialPr: PrRefPayload | null;
   currentRepo: string | null;
   viewer: string | null;
+  /**
+   * The history policy in force for this run (`PURR_HISTORY`/`--history` over
+   * `storage.json`) — what the opening view needs to know to say "fetching
+   * this PR's commits" instead of "cloning the repo". `eager` under a server
+   * with no background downloads wired in at all.
+   */
+  historyPolicy: HistoryPolicy;
 }
 
 /**
@@ -1472,10 +1517,72 @@ export interface SearchResponse {
  * live/opening session and never one used in the last 24h.
  */
 
+/**
+ * How much history a CLONE has, as a state machine. `deepening` and `failed`
+ * describe purr's own background download and therefore only ever apply to a
+ * clone purr created (its own cache); a user's own clone is only ever `full`
+ * or `shallow`, because purr never runs a fetch job in a directory it did not
+ * create.
+ */
+export type CloneHistoryState = "full" | "shallow" | "deepening" | "failed";
+
+/**
+ * The laziness setting. `eager` is purr's pre-feature behaviour — a full
+ * `gh repo clone --bare` up front — kept as the kill switch. Every other
+ * value opens off a depth-limited fetch of just the PR's commits and differs
+ * only in WHEN the rest of the history downloads: right after the first open,
+ * the first time blame/history needs it, or never (unless asked).
+ */
+export type HistoryPolicy = "eager" | "after-open" | "on-demand" | "never";
+
 /** Idle-eviction and size-cap knobs. `0` means "never"/"unlimited" respectively. */
 export interface StoragePolicy {
   idleDays: number;
   maxBytes: number;
+  /** Absent in a `storage.json` written before this feature — read as `after-open`. */
+  history: HistoryPolicy;
+}
+
+/** Why a deepen step failed, which decides both the retry policy and the UI's copy. */
+export type DeepenFailure = "network" | "disk" | "auth" | "busy" | "gone" | "unknown";
+
+/** A running deepen job's progress. In memory only — nothing here is persisted. */
+export interface DeepenProgress {
+  /** git's own phase, off its stderr; `between-steps` while the job holds no fetch. */
+  phase: "counting" | "compressing" | "receiving" | "resolving" | "between-steps";
+  /**
+   * Whole-job estimate, 0–99 while running — never 100, because `full` is the
+   * completion signal — or null when the denominator is unknown (the one
+   * GraphQL commit-count call failed).
+   */
+  percent: number | null;
+  /** `git rev-list --count --all` after the last completed step. */
+  commitsLocal: number;
+  /** Commits on the default branch, from GraphQL; null when that call failed. */
+  commitsTotal: number | null;
+  /** The CURRENT step's `Receiving objects` counters, for a sub-step bar. */
+  objectsDone: number;
+  objectsTotal: number;
+  /** Cumulative bytes git reported receiving across every step so far. */
+  bytesReceived: number;
+  /** How many steps have been attempted, 1-based. */
+  step: number;
+  startedAt: string;
+}
+
+/** `GET /api/storage/clone/:owner/:repo`, and a per-repo row's detail in `GET /api/storage`. */
+export interface ClonePayload {
+  repo: string;
+  state: CloneHistoryState;
+  /** Non-null if and only if `state` is `deepening`. */
+  progress: DeepenProgress | null;
+  /** Non-null if and only if `state` is `failed`. */
+  error: string | null;
+  /** Why it failed — the UI's copy and retry affordance key. */
+  failure: DeepenFailure | null;
+  bytes: number;
+  /** When the job last finished a step or failed — the UI's "as of" for a stale card. */
+  updatedAt: string | null;
 }
 
 /** One clone in `GET /api/storage`'s inventory, with the CURRENT policy's verdict on it. */
@@ -1487,6 +1594,10 @@ export interface StorageRepoStatus {
   protected: boolean;
   /** What the CURRENT policy would do to this clone on the next sweep. */
   evictable: "idle" | "over-cap" | "all" | "no";
+  /** How much of this repo's history is downloaded. */
+  history: CloneHistoryState;
+  /** The running download's whole-job estimate, or null when nothing is running (or the total is unknown). */
+  deepenPercent: number | null;
 }
 
 /** The most recently applied plan's outcome, persisted in `storage.json`. */

@@ -1,8 +1,9 @@
 import { test } from "node:test";
+import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { tmpDir } from "./helpers/tmp.ts";
 import { execFileSync } from "node:child_process";
 
 import {
@@ -176,8 +177,8 @@ const shell = (cwd: string, command: string): string =>
  * hunks); `untouched.ts` never changes (so it's only reachable via repo-mode
  * grep, not diff/context mode) — together they distinguish the three modes.
  */
-const buildFixture = () => {
-  const root = mkdtempSync(join(tmpdir(), "purr-diffsearch-"));
+const buildFixture = (t: TestContext) => {
+  const root = tmpDir(t, "purr-diffsearch-");
   const commit = (message: string) =>
     shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
 
@@ -194,8 +195,8 @@ const buildFixture = () => {
   return { root, base, head };
 };
 
-void test("runSearch mode=diff finds only the changed line, scoped to base..head", () => {
-  const { root, base, head } = buildFixture();
+void test("runSearch mode=diff finds only the changed line, scoped to base..head", (t) => {
+  const { root, base, head } = buildFixture(t);
   const { results, truncated } = runSearch(
     { base, head, dir: root },
     { q: "before", mode: "diff", ctx: null },
@@ -207,8 +208,8 @@ void test("runSearch mode=diff finds only the changed line, scoped to base..head
   );
 });
 
-void test("runSearch mode=context also reaches an adjacent unchanged line", () => {
-  const { root, base, head } = buildFixture();
+void test("runSearch mode=context also reaches an adjacent unchanged line", (t) => {
+  const { root, base, head } = buildFixture(t);
   const { results } = runSearch(
     { base, head, dir: root },
     { q: "keepme", mode: "context", ctx: "3" },
@@ -219,8 +220,8 @@ void test("runSearch mode=context also reaches an adjacent unchanged line", () =
   );
 });
 
-void test("runSearch mode=repo finds a match git grep sees, even in an untouched file", () => {
-  const { root, base, head } = buildFixture();
+void test("runSearch mode=repo finds a match git grep sees, even in an untouched file", (t) => {
+  const { root, base, head } = buildFixture(t);
   const { results } = runSearch(
     { base, head, dir: root },
     { q: "REPO_ONLY_TOKEN", mode: "repo", ctx: null },
@@ -231,8 +232,8 @@ void test("runSearch mode=repo finds a match git grep sees, even in an untouched
   );
 });
 
-void test("runSearch mode=repo supports a /regex/ query", () => {
-  const { root, base, head } = buildFixture();
+void test("runSearch mode=repo supports a /regex/ query", (t) => {
+  const { root, base, head } = buildFixture(t);
   const { results } = runSearch(
     { base, head, dir: root },
     { q: "/REPO_.*_TOKEN/", mode: "repo", ctx: null },
@@ -248,8 +249,8 @@ void test("runSearch mode=repo supports a /regex/ query", () => {
  * "REPO_ONLY_TOKEN" has no "d" in it — so before the ERE translation this
  * silently returned ZERO results rather than erroring or matching "42".
  */
-void test("runSearch mode=repo translates \\d so /\\d+/ matches, instead of silently finding nothing", () => {
-  const { root, base, head } = buildFixture();
+void test("runSearch mode=repo translates \\d so /\\d+/ matches, instead of silently finding nothing", (t) => {
+  const { root, base, head } = buildFixture(t);
   // `touched.ts` also has incidental digits ("const after = 1;", "= 2;"),
   // which is fine — the point is that `untouched.ts`'s "42" is reachable too,
   // which it wouldn't be if `\d` were passed straight through to `git grep`.
@@ -267,24 +268,24 @@ void test("runSearch mode=repo translates \\d so /\\d+/ matches, instead of sile
   );
 });
 
-void test("runSearch mode=repo on an invalid POSIX ERE throws a SearchQueryError, not a crash", () => {
-  const { root, base, head } = buildFixture();
+void test("runSearch mode=repo on an invalid POSIX ERE throws a SearchQueryError, not a crash", (t) => {
+  const { root, base, head } = buildFixture(t);
   assert.throws(
     () => runSearch({ base, head, dir: root }, { q: "/(unclosed/", mode: "repo", ctx: null }),
     SearchQueryError,
   );
 });
 
-void test("runSearch rejects bad params before touching git", () => {
-  const { root, base, head } = buildFixture();
+void test("runSearch rejects bad params before touching git", (t) => {
+  const { root, base, head } = buildFixture(t);
   const scope = { base, head, dir: root };
   assert.throws(() => runSearch(scope, { q: null, mode: "diff", ctx: null }), SearchQueryError);
   assert.throws(() => runSearch(scope, { q: "x", mode: "bogus", ctx: null }), SearchQueryError);
   assert.throws(() => runSearch(scope, { q: "x", mode: "diff", ctx: "-1" }), SearchQueryError);
 });
 
-void test("runSearch caps results at MAX_RESULTS and flags truncation", () => {
-  const root = mkdtempSync(join(tmpdir(), "purr-diffsearch-cap-"));
+void test("runSearch caps results at MAX_RESULTS and flags truncation", (t) => {
+  const root = tmpDir(t, "purr-diffsearch-cap-");
   const commit = (message: string) =>
     shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
   shell(root, "git init -q -b main");

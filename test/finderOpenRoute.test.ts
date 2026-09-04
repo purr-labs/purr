@@ -12,15 +12,13 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 
 import type { RecentPrsPayload, SearchPrsPayload } from "@purr/api-types";
 
 import { ghBudget } from "../src/ghBudget.ts";
 import { startServer } from "../src/server.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
+import { tmpDir } from "./helpers/tmp.ts";
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
 const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
@@ -32,7 +30,7 @@ const json = async <T>(response: Response): Promise<T> => (await response.json()
  */
 const withEmptyStateDir = (t: TestContext): void => {
   const previous = process.env.PURR_STATE_DIR;
-  process.env.PURR_STATE_DIR = mkdtempSync(join(tmpdir(), "purr-finder-open-"));
+  process.env.PURR_STATE_DIR = tmpDir(t, "purr-finder-open-");
   t.after(() => {
     process.env.PURR_STATE_DIR = previous;
   });

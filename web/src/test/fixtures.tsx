@@ -174,6 +174,7 @@ export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPay
   // Unresolved viewer by default (a session built offline) — the reviewer
   // pill's count wording; tests opt into a known viewer explicitly.
   viewerLogin: null,
+  clone: { managed: false, history: "full" },
   ...overrides,
 });
 

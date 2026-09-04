@@ -14,9 +14,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { tmpDir } from "./helpers/tmp.ts";
 import type { Server } from "node:http";
 
 import { startServer } from "../src/server.ts";
@@ -158,7 +158,7 @@ process.stdout.write("{}");
 const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
 
 void test("a poll tick firing WHILE the mutation's own gh call is still in flight never logs a spurious event", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "purr-own-mutation-race-"));
+  const root = tmpDir(t, "purr-own-mutation-race-");
   const stateDir = join(root, "state");
   const binDir = join(root, "bin");
   mkdirSync(stateDir);
@@ -363,7 +363,7 @@ void test("a poll tick during a MERGE never logs a spurious OPEN→MERGED state 
   // upstream drift, which toasts and tab-dots the user for their own merge. Same
   // real-timers, slow-gh, fast-poll construction as the reviewer-request case above,
   // because fake timers plus a live HTTP server proved unreliable here.
-  const root = mkdtempSync(join(tmpdir(), "purr-merge-race-"));
+  const root = tmpDir(t, "purr-merge-race-");
   const stateDir = join(root, "state");
   const binDir = join(root, "bin");
   mkdirSync(stateDir);

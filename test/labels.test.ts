@@ -4,9 +4,9 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { tmpDir } from "./helpers/tmp.ts";
 import { execFileSync } from "node:child_process";
 
 import { addLabel, removeLabel, updateLabel } from "../src/state.ts";
@@ -174,7 +174,7 @@ const withEnv = (t: TestContext, values: Record<string, string | undefined>): vo
 };
 
 const isolateState = (t: TestContext): void => {
-  withEnv(t, { PURR_STATE_DIR: mkdtempSync(join(tmpdir(), "purr-labels-state-")) });
+  withEnv(t, { PURR_STATE_DIR: tmpDir(t, "purr-labels-state-") });
 };
 
 /**
@@ -183,8 +183,10 @@ const isolateState = (t: TestContext): void => {
  * commit still equals its head blob, and one where a later commit moved it
  * on to a different blob.
  */
-const buildFixture = (): { root: string; base: string; first: string; head: string } => {
-  const root = mkdtempSync(join(tmpdir(), "purr-labels-"));
+const buildFixture = (
+  t: TestContext,
+): { root: string; base: string; first: string; head: string } => {
+  const root = tmpDir(t, "purr-labels-");
   const commit = (message: string): string => {
     shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
     return shell(root, "git rev-parse HEAD").trim();
@@ -225,7 +227,7 @@ const blobAt = (root: string, rev: string, path: string): string =>
 
 void test("resolveLabels resolves a label whose blob is still the head blob", (t) => {
   isolateState(t);
-  const { root, base, first, head } = buildFixture();
+  const { root, base, first, head } = buildFixture(t);
   const state = freshState();
   // churn.ts is part of the base..head diff (it changed); a label on its
   // current (head) blob must resolve there rather than falling back to an
@@ -244,7 +246,7 @@ void test("resolveLabels resolves a label whose blob is still the head blob", (t
 
 void test("resolveLabels falls back to the commit where a since-rewritten blob still lives", (t) => {
   isolateState(t);
-  const { root, base, first, head } = buildFixture();
+  const { root, base, first, head } = buildFixture(t);
   const state = freshState();
   addLabel(state, {
     blobSha: blobAt(root, first, "churn.ts"),
@@ -259,7 +261,7 @@ void test("resolveLabels falls back to the commit where a since-rewritten blob s
 
 void test("resolveLabels marks a label stale when its blob matches no known commit", (t) => {
   isolateState(t);
-  const { root, base, first, head } = buildFixture();
+  const { root, base, first, head } = buildFixture(t);
   const state = freshState();
   addLabel(state, {
     blobSha: "0000000000000000000000000000000000000000",

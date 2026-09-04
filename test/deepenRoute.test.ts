@@ -1,0 +1,316 @@
+// The clone routes and the storage integration (design §6, tests 23–25):
+// 404 for a repo with no cache dir, 503 without a `Deepener`, a running job
+// joining the janitor's protected set, and `storage.json`'s new `history` key
+// round-tripping through `PUT /api/storage/policy` / `PURR_HISTORY`.
+//
+// The fake `gh` is DEFAULT-DENY throughout: none of these routes may spawn gh
+// at all (a 1 s poll that could is a poll that can clone a repo).
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Server } from "node:http";
+import type { TestContext } from "node:test";
+
+import { installFakeGh } from "./helpers/fakeGh.ts";
+import { initShallowClone, makeScratchRemote } from "./helpers/scratchRemote.ts";
+import { tmpDir } from "./helpers/tmp.ts";
+import { startServer } from "../src/server.ts";
+import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
+import { cloneCachePath } from "../src/sessions.ts";
+import type { SessionManager } from "../src/sessions.ts";
+import { createDeepener } from "../src/deepen.ts";
+import type { Deepener } from "../src/deepen.ts";
+import {
+  DEFAULT_POLICY,
+  assertEvictable,
+  createStorageJanitor,
+  effectiveHistoryPolicy,
+  loadPolicy,
+  planEviction,
+  savePolicy,
+  scanCache,
+} from "../src/storage.ts";
+import { fetchPullRequest } from "../src/git.ts";
+import type { ClonePayload, StoragePolicy } from "@purr/api-types";
+
+// oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
+const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
+
+const daysAgo = (days: number): Date => new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+
+const useTempEnv = (t: TestContext): { root: string; stateDir: string; cacheDir: string } => {
+  const root = tmpDir(t, "purr-deepen-route-");
+  const stateDir = join(root, "state");
+  const cacheDir = join(root, "cache");
+  mkdirSync(stateDir, { recursive: true });
+  const previous = {
+    state: process.env.PURR_STATE_DIR,
+    cache: process.env.PURR_CACHE_DIR,
+    history: process.env.PURR_HISTORY,
+  };
+  process.env.PURR_STATE_DIR = stateDir;
+  process.env.PURR_CACHE_DIR = cacheDir;
+  delete process.env.PURR_HISTORY;
+  resetConnectivity();
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previous.state;
+    process.env.PURR_CACHE_DIR = previous.cache;
+    if (previous.history === undefined) delete process.env.PURR_HISTORY;
+    else process.env.PURR_HISTORY = previous.history;
+    resetConnectivity();
+  });
+  return { root, stateDir, cacheDir };
+};
+
+const startTestServer = async (
+  t: TestContext,
+  options: { deepen?: Deepener; storage?: ReturnType<typeof createStorageJanitor> } = {},
+): Promise<string> => {
+  const server: Server = await startServer({ initial: null, port: 0, open: false, ...options });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  return `http://127.0.0.1:${address.port}`;
+};
+
+/* ----------------------------------------------------------------- test 23 */
+
+void test("GET /api/storage/clone: 404 clone_missing for an unknown repo, and no gh call at all", async (t) => {
+  useTempEnv(t);
+  const gh = installFakeGh(t, { defaultDeny: true });
+  const deepen = createDeepener({ commitsTotal: () => Promise.resolve(null) });
+  const base = await startTestServer(t, { deepen });
+
+  const missing = await fetch(`${base}/api/storage/clone/octo/never-opened`);
+  assert.equal(missing.status, 404);
+  assert.equal((await json<{ code: string }>(missing)).code, "clone_missing");
+
+  // POST is the same verdict — Download now on a repo with no clone is not a
+  // reason to clone one.
+  const posted = await fetch(`${base}/api/storage/clone/octo/never-opened/deepen`, {
+    method: "POST",
+  });
+  assert.equal(posted.status, 404);
+
+  // A leading `-` segment matches the path regex but is refused before it can
+  // reach a path join (or, in any other route, git/gh argv, where it would
+  // parse as a flag) — 400, not a 404 that would look like a missing clone.
+  const flagShaped = await fetch(`${base}/api/storage/clone/octo/-rf`);
+  assert.equal(flagShaped.status, 400);
+  // `..` never even reaches the route: `new URL` normalises the path away.
+  const traversal = await fetch(`${base}/api/storage/clone/octo/..`);
+  assert.equal(traversal.status, 404);
+
+  assert.deepEqual(gh.calls(), [], "a clone poll must never spawn gh");
+});
+
+void test("without a Deepener the clone routes 503 deepen_disabled", async (t) => {
+  useTempEnv(t);
+  const gh = installFakeGh(t, { defaultDeny: true });
+  const base = await startTestServer(t);
+
+  const read = await fetch(`${base}/api/storage/clone/octo/anything`);
+  assert.equal(read.status, 503);
+  assert.equal((await json<{ code: string }>(read)).code, "deepen_disabled");
+  const write = await fetch(`${base}/api/storage/clone/octo/anything/deepen`, { method: "POST" });
+  assert.equal(write.status, 503);
+  assert.equal((await json<{ code: string }>(write)).code, "deepen_disabled");
+  assert.deepEqual(gh.calls(), []);
+});
+
+void test("GET /api/storage/clone reports a real shallow clone, and POST starts a job that finishes", async (t) => {
+  const { root } = useTempEnv(t);
+  const gh = installFakeGh(t, { defaultDeny: true });
+  const fixture = makeScratchRemote(join(root, "remote"), { baseCommits: 20, prCommits: 3 });
+  const dir = cloneCachePath({ owner: fixture.owner, repo: fixture.repo });
+  mkdirSync(join(dir, ".."), { recursive: true });
+  initShallowClone(fixture, dir);
+  await fetchPullRequest(
+    {
+      number: fixture.number,
+      baseRefName: "main",
+      commits: fixture.prCommits.map((oid) => ({ oid })),
+      baseRefOid: fixture.mergeBase,
+    },
+    dir,
+  );
+
+  const deepen = createDeepener({ commitsTotal: () => Promise.resolve(21) });
+  const base = await startTestServer(t, { deepen });
+  const path = `${base}/api/storage/clone/${fixture.owner}/${fixture.repo}`;
+
+  const before = await json<ClonePayload>(await fetch(path));
+  assert.equal(before.state, "shallow");
+  assert.equal(before.progress, null);
+  assert.ok(before.bytes > 0);
+
+  const started = await json<ClonePayload>(await fetch(`${path}/deepen`, { method: "POST" }));
+  assert.equal(started.state, "deepening");
+  assert.ok(started.progress);
+
+  // Poll exactly the way the UI does, until it is complete.
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const now = await json<ClonePayload>(await fetch(path));
+    if (now.state === "full") break;
+    assert.equal(now.state, "deepening", `unexpected state: ${JSON.stringify(now)}`);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  const done = await json<ClonePayload>(await fetch(path));
+  assert.equal(done.state, "full");
+  assert.equal(done.progress, null);
+  // A second POST on a complete clone is a no-op, not a new job.
+  const again = await json<ClonePayload>(await fetch(`${path}/deepen`, { method: "POST" }));
+  assert.equal(again.state, "full");
+  assert.deepEqual(gh.calls(), [], "the whole exchange needed no gh call");
+});
+
+/* ----------------------------------------------------------------- test 24 */
+
+void test("a dir with a job in flight is protected from eviction, however idle it looks", async (t) => {
+  const { root, cacheDir } = useTempEnv(t);
+  const fixture = makeScratchRemote(join(root, "remote"), { baseCommits: 8, prCommits: 2 });
+  const dir = cloneCachePath({ owner: fixture.owner, repo: fixture.repo });
+  mkdirSync(join(dir, ".."), { recursive: true });
+  initShallowClone(fixture, dir);
+  // Really shallow, not merely empty: `ensure` starts no job on a clone that
+  // is not depth-limited, so the depth fetch has to have happened first.
+  await fetchPullRequest(
+    {
+      number: fixture.number,
+      baseRefName: "main",
+      commits: fixture.prCommits.map((oid) => ({ oid })),
+      baseRefOid: fixture.mergeBase,
+    },
+    dir,
+  );
+  // Idle by every clock: a FETCH_HEAD aged well past any TTL and grace floor.
+  const fetchHead = join(dir, "FETCH_HEAD");
+  const old = daysAgo(400);
+  utimesSync(fetchHead, old, old);
+  utimesSync(dir, old, old);
+
+  // A job in flight, held open by a step that never settles.
+  const deepen = createDeepener({
+    commitsTotal: () => Promise.resolve(9),
+    spawn: () => ({ done: new Promise(() => {}), kill: () => {} }),
+  });
+  t.after(() => deepen.stopAll());
+  deepen.ensure(dir, `${fixture.owner}/${fixture.repo}`);
+  const active = deepen.activeDirs();
+  assert.deepEqual(active, new Set([dir]));
+
+  const inventory = scanCache();
+  assert.ok(
+    inventory.repos.some((entry) => entry.dir === dir),
+    `${dir} not in ${cacheDir}`,
+  );
+  const plan = planEviction(inventory, { idleDays: 1, maxBytes: 1 }, active);
+  assert.deepEqual(plan.evict, [], "nothing is evictable while its download runs");
+  assert.equal(plan.keep.find((item) => item.dir === dir)?.reason, "protected");
+  assert.throws(() => assertEvictable(dir, active), /live or opening session/);
+
+  // And without the job in the protected set it WOULD have gone — the
+  // assertion above is about the job, not about the fixture being unevictable.
+  const unprotected = planEviction(inventory, { idleDays: 1, maxBytes: 1 }, new Set());
+  assert.deepEqual(
+    unprotected.evict.map((item) => item.dir),
+    [dir],
+  );
+
+  // The same thing through the JANITOR, which is what actually composes the
+  // protected set: no session holds this clone, so the deepen dirs are the
+  // only thing standing between it and a real sweep.
+  savePolicy({ idleDays: 1, maxBytes: 1, history: "after-open" });
+  const noSessions: SessionManager = {
+    open: () => Promise.reject(new Error("not used")),
+    rebuild: () => Promise.reject(new Error("not used")),
+    invalidate: () => {},
+    invalidateViews: () => {},
+    openRefs: () => [],
+  };
+
+  const withoutDeepen = createStorageJanitor();
+  withoutDeepen.attachSessions(noSessions);
+  assert.deepEqual(
+    (await withoutDeepen.gc({ dryRun: true })).evicted.map((item) => item.repo),
+    [`${fixture.owner}/${fixture.repo}`],
+    "with nothing attached, the janitor would sweep it",
+  );
+
+  const withDeepen = createStorageJanitor();
+  withDeepen.attachSessions(noSessions);
+  withDeepen.attachDeepen(() => deepen.activeDirs());
+  const planned = await withDeepen.gc({ dryRun: true });
+  assert.deepEqual(planned.evicted, [], "the running job protects it through the janitor too");
+  assert.equal(
+    planned.kept.find((item) => item.repo === `${fixture.owner}/${fixture.repo}`)?.reason,
+    "protected",
+  );
+});
+
+/* ----------------------------------------------------------------- test 25 */
+
+void test("storage.json: history round-trips, a pre-feature file reads as after-open, PURR_HISTORY wins", async (t) => {
+  const { stateDir } = useTempEnv(t);
+  installFakeGh(t, { defaultDeny: true });
+
+  // A file written before this feature existed — no `history` key at all.
+  writeFileSync(
+    join(stateDir, "storage.json"),
+    JSON.stringify({
+      version: 1,
+      policy: { idleDays: 7, maxBytes: 1024 },
+      lastRun: null,
+      lastSweepAt: null,
+    }),
+  );
+  assert.equal(loadPolicy().history, "after-open");
+  assert.equal(loadPolicy().idleDays, 7, "the keys it DOES have are untouched");
+  assert.equal(effectiveHistoryPolicy(), "after-open");
+
+  // The env override wins over the file, and an unrecognised value is ignored.
+  savePolicy({ idleDays: 7, maxBytes: 1024, history: "on-demand" });
+  assert.equal(effectiveHistoryPolicy(), "on-demand");
+  process.env.PURR_HISTORY = "never";
+  assert.equal(effectiveHistoryPolicy(), "never");
+  process.env.PURR_HISTORY = "sometimes";
+  assert.equal(effectiveHistoryPolicy(), "on-demand", "a typo falls back to the saved value");
+  delete process.env.PURR_HISTORY;
+
+  // Through the route: `history` persists, and a body that omits it leaves the
+  // saved value alone rather than resetting it.
+  const storage = createStorageJanitor();
+  const base = await startTestServer(t, { storage });
+  const put = async (body: unknown): Promise<StoragePolicy> =>
+    json<StoragePolicy>(
+      await fetch(`${base}/api/storage/policy`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    );
+
+  assert.deepEqual(await put({ idleDays: 30, maxBytes: 2048, history: "eager" }), {
+    idleDays: 30,
+    maxBytes: 2048,
+    history: "eager",
+  });
+  assert.equal(loadPolicy().history, "eager");
+  assert.deepEqual(await put({ idleDays: 90, maxBytes: 4096 }), {
+    idleDays: 90,
+    maxBytes: 4096,
+    history: "eager",
+  });
+
+  // A value outside the four literals is a 400, never a silent write.
+  const bad = await fetch(`${base}/api/storage/policy`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ idleDays: 30, maxBytes: 2048, history: "whenever" }),
+  });
+  assert.equal(bad.status, 400);
+  assert.equal(loadPolicy().history, "eager");
+  assert.equal(DEFAULT_POLICY.history, "after-open");
+});

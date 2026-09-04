@@ -9,12 +9,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "node:http";
 
 import { installFakeGh } from "./helpers/fakeGh.ts";
+import { tmpDir } from "./helpers/tmp.ts";
 import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity, reportGhFailure } from "../src/connectivity.ts";
 import type { PrChecksPayload } from "@purr/api-types";
@@ -90,7 +90,7 @@ interface Fixture {
 
 /** Opens the scratch PR's session against a fresh server, one gh call answered generically. */
 const openFixture = async (t: import("node:test").TestContext): Promise<Fixture> => {
-  const root = mkdtempSync(join(tmpdir(), "purr-reviewers-assignees-route-"));
+  const root = tmpDir(t, "purr-reviewers-assignees-route-");
   const stateDir = join(root, "state");
   mkdirSync(stateDir);
   const previousStateDir = process.env.PURR_STATE_DIR;

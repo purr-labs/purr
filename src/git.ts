@@ -1,5 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 
+import { fetchQueue } from "./fetchQueue.ts";
+import type { FetchQueue } from "./fetchQueue.ts";
 import { ABSENT_BLOB } from "./state.ts";
 import type { DiffFile, DiffHunk, FileStatus, LineMapHunk, LineMapPayload } from "@purr/api-types";
 
@@ -10,12 +14,26 @@ export interface PullRequestRef {
   number: number;
   baseRefName: string;
   commits: { oid: string }[];
+  /**
+   * GitHub's own merge base for this PR (`gh pr view --json baseRefOid`) —
+   * NOT the base branch's tip. A depth-limited clone cannot compute a
+   * merge base locally whatever it fetches (design §2 B/C/D), so this is
+   * the only correct base for the shallow branch of `fetchPullRequest`.
+   * Optional because a `gh` too old to emit the field leaves it out, which
+   * falls back to the (approximate) `<firstCommit>^` base.
+   */
+  baseRefOid?: string;
 }
+
+/** How much of a clone's history is present locally. */
+export type CloneHistory = "full" | "shallow";
 
 /** The shas to diff between, for a fetched PR. */
 export interface PullRequestRange {
   head: string;
   base: string;
+  /** Whether the clone these shas live in is depth-limited (design §3.1). */
+  history: CloneHistory;
 }
 
 /** Metadata for a single commit. */
@@ -106,23 +124,273 @@ export const remoteRepoOf = (dir: string): string | null => {
   return match ? `${match[1]}/${match[2]}` : null;
 };
 
-/** Fetches the PR head and its base branch, returning the shas to diff between. */
-export const fetchPullRequest = (
-  { number, baseRefName, commits }: PullRequestRef,
-  dir?: string,
+/* ------------------------------------------------------- shallow primitives
+ *
+ * See docs/superpowers/specs/2026-09-03-shallow-clone-deepen-design.md.
+ * `git rev-parse --is-shallow-repository` is the SINGLE source of truth for
+ * "this clone is depth-limited" — no marker file is written anywhere, so
+ * there is nothing to migrate and nothing that can drift (§3.7).
+ */
+
+/** True when `dir` is a shallow clone (`git rev-parse --is-shallow-repository`). */
+export const isShallowRepository = (dir?: string): boolean =>
+  gitOrNull(...inDir(dir, ["rev-parse", "--is-shallow-repository"]))?.trim() === "true";
+
+/** `full` or `shallow` for a clone — the wire-shaped form of `isShallowRepository`. */
+export const cloneHistoryOf = (dir?: string): CloneHistory =>
+  isShallowRepository(dir) ? "shallow" : "full";
+
+/**
+ * Absolute path of the clone's `shallow` file, whether or not it exists.
+ * `--git-path` answers relative to the process's cwd, which `-C dir` has
+ * already moved to `dir` — so a relative answer is relative to `dir`.
+ */
+const shallowFilePath = (dir?: string): string | null => {
+  const path = gitOrNull(...inDir(dir, ["rev-parse", "--git-path", "shallow"]))?.trim();
+  if (!path) return null;
+  return isAbsolute(path) ? path : join(dir ?? process.cwd(), path);
+};
+
+/**
+ * The oids of the clone's shallow roots — commits whose parents have been
+ * grafted away. Empty on a complete clone (no `shallow` file at all).
+ *
+ * This is the set that makes blame's `boundary` marker meaningful: a
+ * COMPLETE repo's root commit is a boundary too (verified), so `boundary`
+ * alone says nothing about missing history. A line is only
+ * shallow-uncertain when it is a boundary AND its commit is one of these.
+ */
+export const shallowRoots = (dir?: string): Set<string> => {
+  const path = shallowFilePath(dir);
+  if (path === null) return new Set();
+  try {
+    return new Set(
+      readFileSync(path, "utf8")
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line !== ""),
+    );
+  } catch {
+    // No `shallow` file — a complete clone, or one that has never fetched.
+    return new Set();
+  }
+};
+
+/**
+ * Whether every fetch into `dir` must carry `--depth`. True for a shallow
+ * clone, and ALSO for a freshly `git init`ed one, which is not shallow yet
+ * — it is empty — and where a plain fetch of `pull/N/head` would walk all
+ * the way to the root commit (design §2 E). False for a complete clone,
+ * where a `--depth` fetch would make it shallow (§2 N) — the one direction
+ * this predicate exists to prevent.
+ */
+export const depthLimited = (dir?: string): boolean => {
+  if (isShallowRepository(dir)) return true;
+  const fetchHead = gitOrNull(...inDir(dir, ["rev-parse", "--verify", "--quiet", "FETCH_HEAD"]));
+  if (fetchHead?.trim()) return false;
+  return (gitOrNull(...inDir(dir, ["rev-list", "-n1", "--all"])) ?? "").trim() === "";
+};
+
+/** The https URL purr writes into a cache clone's `remote.origin.url`. */
+export const remoteUrlFor = (repo: string): string =>
+  `https://${process.env.GH_HOST || "github.com"}/${repo}.git`;
+
+/**
+ * Creates the empty bare clone the shallow fast path fetches into — a few
+ * milliseconds, where `gh repo clone --bare` is the whole repository.
+ *
+ * The resulting `config` is byte-for-byte the shape `gh repo clone --bare`
+ * writes (a url and no fetch refspec — verified), which is what keeps both
+ * `remoteRepoOf` and the storage design's "branch refs never move" invariant
+ * working unchanged. `git remote add` would additionally write
+ * `fetch = +refs/heads/*:refs/remotes/origin/*` and is deliberately not used.
+ *
+ * The two `credential.helper` lines are the local-config equivalent of what
+ * gh's own `AuthenticatedCommand` injects per command: the empty value resets
+ * any inherited helper list, so no OTHER helper the user configured globally
+ * is ever asked for github.com credentials from inside purr's own clone, and
+ * `!gh auth git-credential` then gives purr's later fetches gh's token. The
+ * user's own clones (cwd, saved paths) are never touched.
+ */
+export const initCacheClone = (repo: string, dir: string, url = remoteUrlFor(repo)): void => {
+  git("init", "-q", "--bare", dir);
+  git("-C", dir, "config", "remote.origin.url", url);
+  git("-C", dir, "config", "--add", "credential.helper", "");
+  git("-C", dir, "config", "--add", "credential.helper", "!gh auth git-credential");
+};
+
+/**
+ * Every git spawn `fetchPullRequest` makes, injectable so a test can assert
+ * on the exact argv (the "a complete clone never sees `--depth`" pin, and
+ * the presence check's escalation order) without faking git itself.
+ */
+export interface GitRunner {
+  /** `git <args>`; throws on a non-zero exit. */
+  run: (args: string[]) => string;
+  /** `git <args>`; null on a non-zero exit. */
+  tryRun: (args: string[]) => string | null;
+  /** `git <args>` with `input` on stdin; stdout regardless of exit status. */
+  runWithInput: (args: string[], input: string) => string;
+}
+
+export const defaultGitRunner: GitRunner = {
+  run: (args) => git(...args),
+  tryRun: (args) => gitOrNull(...args),
+  runWithInput: (args, input) =>
+    spawnSync("git", args, { encoding: "utf8", input, maxBuffer: MAX_BUFFER }).stdout ?? "",
+};
+
+/** A full-length oid `cat-file --batch-check` reported as a present commit or tag. */
+const BATCH_CHECK_PRESENT = /^([0-9a-f]{40}|[0-9a-f]{64}) (?:commit|tag) \d+$/;
+
+/**
+ * Which of `oids` the clone actually has, in ONE `cat-file --batch-check`
+ * (a `rev-parse` per commit would multiply this by however many commits the
+ * PR has — up to GitHub's cap of 250).
+ */
+const presentObjects = (oids: string[], runner: GitRunner, dir?: string): Set<string> => {
+  if (oids.length === 0) return new Set();
+  const output = runner.runWithInput(
+    inDir(dir, ["cat-file", "--batch-check"]),
+    `${oids.join("\n")}\n`,
+  );
+  const present = new Set<string>();
+  for (const line of output.split("\n")) {
+    const match = BATCH_CHECK_PRESENT.exec(line.trim());
+    if (match?.[1]) present.add(match[1]);
+  }
+  return present;
+};
+
+/**
+ * The shallow branch's presence check (design §3.1 step 4): every PR commit
+ * must be present AND not be a shallow root. A root has had its parents
+ * grafted away, so `git show <root>` would diff it against an empty tree and
+ * silently report every line of every file as added — a wrong diff that
+ * looks like a real one, which is exactly why this check exists.
+ */
+const unusablePrCommits = (
+  oids: string[],
+  runner: GitRunner,
+  dir: string | undefined,
+): string[] => {
+  const present = presentObjects(oids, runner, dir);
+  const roots = shallowRoots(dir);
+  return oids.filter((oid) => !present.has(oid) || roots.has(oid));
+};
+
+/**
+ * The depth-limited fetch (design §3.1). `--depth=<commits + 1>` is
+ * provably enough for every PR commit AND every PR commit's parent — which
+ * includes the fork point and, for a PR that merged its base branch in, the
+ * merged-in base tip that IS the merge base: gh's `commits` is
+ * `rev-list base..head`, so every PR commit is within `commits - 1` parent
+ * steps of head and every parent within `commits`, and `--depth=k` includes
+ * everything within `k - 1` steps along EVERY parent path.
+ *
+ * It is also the only safe fetch shape here: a plain fetch of new commits
+ * into a shallow clone walks to the root commit, because the protocol
+ * excludes only what the client "has" and a shallow have is cut at its root
+ * (§2 E).
+ */
+const fetchPullRequestShallow = (
+  { number, commits, baseRefOid }: PullRequestRef,
+  dir: string | undefined,
+  runner: GitRunner,
 ): PullRequestRange => {
-  git(...inDir(dir, ["fetch", "--quiet", "origin", `pull/${number}/head`]));
-  const head = git(...inDir(dir, ["rev-parse", "FETCH_HEAD"]));
+  const [firstCommit] = commits;
+  if (!firstCommit) throw new Error(`pull request #${number} has no commits`);
+  const ref = `pull/${number}/head`;
+  const depth = commits.length + 1;
+  runner.run(inDir(dir, ["fetch", "--quiet", `--depth=${depth}`, "origin", ref]));
+  const head = runner.run(inDir(dir, ["rev-parse", "FETCH_HEAD"])).trim();
+
+  const oids = commits.map((entry) => entry.oid);
+  // The one case that reaches the escalation below: GitHub caps `commits` at
+  // 250, so `depth` under-counts a longer PR. `--deepen` first (cheap, one
+  // more window), then the full history behind this one ref — slow but
+  // correct, and only ever for a PR that is slow everywhere.
+  if (unusablePrCommits(oids, runner, dir).length > 0) {
+    runner.tryRun(inDir(dir, ["fetch", "--quiet", `--deepen=${depth}`, "origin", ref]));
+    if (unusablePrCommits(oids, runner, dir).length > 0) {
+      runner.tryRun(inDir(dir, ["fetch", "--quiet", "--unshallow", "origin", ref]));
+    }
+  }
+
+  // `baseRefOid` can lag a head push by a moment, and a stale one can sit
+  // outside the depth window — both are one fetch BY SHA away (§2 F/P2).
+  let base = "";
+  if (baseRefOid) {
+    if (!presentObjects([baseRefOid], runner, dir).has(baseRefOid)) {
+      runner.tryRun(inDir(dir, ["fetch", "--quiet", "--depth=1", "origin", baseRefOid]));
+    }
+    if (presentObjects([baseRefOid], runner, dir).has(baseRefOid)) base = baseRefOid;
+  }
+  return {
+    head,
+    // Last resort, as today: approximate for a PR that merged its base in
+    // (it diffs from the fork point, so the base branch's own commits show
+    // up as the PR's changes — design §4.3).
+    base: base || runner.run(inDir(dir, ["rev-parse", `${firstCommit.oid}^`])).trim(),
+    // `--unshallow` above can have completed the clone; report what IS.
+    history: cloneHistoryOf(dir),
+  };
+};
+
+const fetchPullRequestFull = (
+  pr: PullRequestRef,
+  dir: string | undefined,
+  runner: GitRunner,
+): PullRequestRange => {
+  const { number, baseRefName, commits } = pr;
+  runner.run(inDir(dir, ["fetch", "--quiet", "origin", `pull/${number}/head`]));
+  const head = runner.run(inDir(dir, ["rev-parse", "FETCH_HEAD"]));
   const [firstCommit] = commits;
   if (!firstCommit) throw new Error(`pull request #${number} has no commits`);
   const firstParent = `${firstCommit.oid}^`;
   const baseFetched =
-    gitOrNull(...inDir(dir, ["fetch", "--quiet", "origin", baseRefName])) !== null;
+    runner.tryRun(inDir(dir, ["fetch", "--quiet", "origin", baseRefName])) !== null;
   const mergeBase = baseFetched
-    ? gitOrNull(...inDir(dir, ["merge-base", "FETCH_HEAD", head]))
+    ? runner.tryRun(inDir(dir, ["merge-base", "FETCH_HEAD", head]))
     : null;
-  return { head, base: mergeBase?.trim() || git(...inDir(dir, ["rev-parse", firstParent])) };
+  return {
+    head,
+    base: mergeBase?.trim() || runner.run(inDir(dir, ["rev-parse", firstParent])),
+    history: "full",
+  };
 };
+
+/**
+ * Fetches the PR head and its base branch, returning the shas to diff
+ * between. Two branches, chosen by `depthLimited` on every call:
+ *
+ * - a complete clone (the cwd, a saved path, a pre-feature cache clone)
+ *   takes exactly the sequence it always did — a plain fetch, a plain base
+ *   fetch, a local `merge-base`. A `--depth` here would turn it INTO a
+ *   shallow clone, so this branch must never grow one.
+ * - a shallow or freshly-init'ed clone takes the depth-limited path, with
+ *   GitHub's `baseRefOid` as the merge base (`git merge-base` cannot
+ *   compute one there, whatever is fetched — design §2 B/C/D).
+ *
+ * Async, and holding the clone's queue lock across the fetch(es) AND the
+ * `rev-parse FETCH_HEAD` that reads their result: a background deepen step
+ * writes `FETCH_HEAD` too, and git makes two concurrent fetches in one repo
+ * FAIL rather than wait (`shallow.lock`). See `src/fetchQueue.ts`. The
+ * `depthLimited` probe stays outside the lock — it is a read, and the branch
+ * it picks is re-derived from the clone's own state on every call, so it can
+ * never be stale in a way that matters.
+ */
+export const fetchPullRequest = (
+  pr: PullRequestRef,
+  dir?: string,
+  runner: GitRunner = defaultGitRunner,
+  queue: FetchQueue = fetchQueue,
+): Promise<PullRequestRange> =>
+  queue.runExclusive(dir ?? process.cwd(), {}, () =>
+    depthLimited(dir)
+      ? fetchPullRequestShallow(pr, dir, runner)
+      : fetchPullRequestFull(pr, dir, runner),
+  );
 
 /**
  * The best common ancestor of two revs, or null when either is unknown
@@ -550,6 +818,14 @@ export interface BlameLine {
    * follows the rename on its own.
    */
   previousPath?: string;
+  /**
+   * The line is attributed to a SHALLOW ROOT: its true author is this commit
+   * or an older one that has not been downloaded. Set only when the
+   * porcelain record carries `boundary` AND the commit is in the clone's
+   * `shallow` file — a complete repo's root commit is a boundary too
+   * (verified), so `boundary` on its own is not a shallow signal.
+   */
+  shallow?: true;
 }
 
 /**
@@ -577,7 +853,12 @@ const BLAME_HEADER = /^([0-9a-f]{40}|[0-9a-f]{64}) (\d+) (\d+)(?: \d+)?$/;
  * consumes but discards (the caller already has the file's text via the
  * diff or file-content routes).
  */
-export const parseBlamePorcelain = (raw: string, requestedPath: string): BlameLine[] => {
+export const parseBlamePorcelain = (
+  raw: string,
+  requestedPath: string,
+  /** The clone's shallow roots — see `BlameLine.shallow`. Empty for a complete clone. */
+  roots: ReadonlySet<string> = new Set(),
+): BlameLine[] => {
   const lines = raw.split("\n");
   const result: BlameLine[] = [];
   let index = 0;
@@ -602,6 +883,7 @@ export const parseBlamePorcelain = (raw: string, requestedPath: string): BlameLi
     let authorTimeEpoch: number | null = null;
     let summary = "";
     let filename = requestedPath;
+    let boundary = false;
     for (; index < lines.length; index++) {
       const line = lines[index];
       if (line === undefined || line.startsWith("\t")) {
@@ -613,9 +895,12 @@ export const parseBlamePorcelain = (raw: string, requestedPath: string): BlameLi
         authorTimeEpoch = Number(line.slice("author-time ".length));
       } else if (line.startsWith("summary ")) summary = line.slice("summary ".length);
       else if (line.startsWith("filename ")) filename = line.slice("filename ".length);
-      // author-mail, author-tz, committer*, previous, and boundary are all
-      // read (to advance past them) but not surfaced — none of them has a
-      // consumer today.
+      // `boundary` is a BARE marker line (no value) — git emits it for any
+      // commit whose parents blame will not walk into: a shallow root, and
+      // also a complete repo's own root commit.
+      else if (line === "boundary") boundary = true;
+      // author-mail, author-tz, committer* and previous are all read (to
+      // advance past them) but not surfaced — none has a consumer today.
     }
     if (authorTimeEpoch === null || Number.isNaN(authorTimeEpoch)) {
       throw new BlameError(`malformed git blame porcelain record for ${oid}: missing author-time`);
@@ -628,6 +913,7 @@ export const parseBlamePorcelain = (raw: string, requestedPath: string): BlameLi
       authorTime: new Date(authorTimeEpoch * 1000).toISOString(),
       summary,
       ...(filename !== requestedPath ? { previousPath: filename } : {}),
+      ...(boundary && roots.has(oid) ? { shallow: true as const } : {}),
     });
   }
   return result;
@@ -655,7 +941,7 @@ export const blameLines = (
     const detail = (result.stderr || "").trim();
     throw new BlameError(detail || `git blame failed for ${path} at ${rev} (lines ${from}-${to})`);
   }
-  return parseBlamePorcelain(result.stdout ?? "", path);
+  return parseBlamePorcelain(result.stdout ?? "", path, shallowRoots(dir));
 };
 
 /** One commit in a file's rename-aware history, from `git log --follow`. */
@@ -691,6 +977,13 @@ export const MAX_HISTORY_COMMITS = 200;
 export interface HistoryResult {
   commits: HistoryEntry[];
   truncated: boolean;
+  /**
+   * `shallow` when the OLDEST commit returned is a shallow root: older
+   * commits exist upstream and have not been downloaded, and rename
+   * tracking cannot follow past that point (there is nothing to follow
+   * into). The list is served either way — annotated, never refused.
+   */
+  history: CloneHistory;
 }
 
 // A NUL-only, no-`--name-status` format: every field is its own %x00-terminated
@@ -850,7 +1143,13 @@ export const fileHistory = (rev: string, path: string, dir?: string): HistoryRes
   const paths = parseHistoryPaths(pathResult.stdout ?? "", path);
   const commits = metas.map((meta) => ({ ...meta, ...(paths.get(meta.oid) ?? { path }) }));
   const truncated = commits.length > MAX_HISTORY_COMMITS;
-  return { commits: truncated ? commits.slice(0, MAX_HISTORY_COMMITS) : commits, truncated };
+  const returned = truncated ? commits.slice(0, MAX_HISTORY_COMMITS) : commits;
+  const oldest = returned[returned.length - 1];
+  return {
+    commits: returned,
+    truncated,
+    history: oldest && shallowRoots(dir).has(oldest.oid) ? "shallow" : "full",
+  };
 };
 
 const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;

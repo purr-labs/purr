@@ -4440,6 +4440,96 @@ tr.label-flash td {
   color: var(--text);
 }
 
+/* ---------- the per-repo cache list + its history state
+   (SettingsStorage.tsx's RepoRow) ---------- */
+
+.settings-storage-repos {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.settings-storage-repo {
+  display: grid;
+  grid-template-columns: 1fr auto auto auto;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.settings-storage-repo-name {
+  font-family: var(--mono);
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.settings-storage-repo-bytes {
+  font-variant-numeric: tabular-nums;
+}
+.settings-storage-repo-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.settings-storage-repo-failed {
+  color: var(--yellow, var(--text-muted));
+}
+
+/* ---------- the header's clone-history chip (HistoryIndicator.tsx) ---------- */
+
+.history-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  background: none;
+  border: none;
+  padding: 0;
+}
+button.history-indicator {
+  cursor: pointer;
+}
+button.history-indicator:hover {
+  color: var(--text);
+}
+.history-failed {
+  color: var(--yellow, var(--text-muted));
+}
+
+/* ---------- the Blame panel's clone banner + its `<= sha` rows ---------- */
+
+.blame-clone-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 0 0 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+  background: var(--bg-subtle, transparent);
+}
+.blame-clone-failed {
+  color: var(--yellow, var(--text-muted));
+}
+.blame-shallow-sha {
+  font-family: var(--mono);
+  /* The `<=` carries the meaning, so it must never be the thing that gets
+     visually dropped when the row is tight. */
+  white-space: nowrap;
+}
+.blame-history-shallow {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
 /* ---------- theme family picker (ThemePicker.tsx, inside the Theme
    settings-section, below ThemeToggle) ---------- */
 

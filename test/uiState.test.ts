@@ -18,28 +18,21 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import {
-  existsSync,
-  mkdtempSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { chmodSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import type { TestContext } from "node:test";
 
 import { startServer } from "../src/server.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
+import { tmpDir } from "./helpers/tmp.ts";
 import { isSubjectMissingError } from "../src/server.ts";
 import * as store from "../src/state.ts";
 import * as uiState from "../src/uiState.ts";
 
 /** A throwaway `PURR_STATE_DIR`, restored after the test. */
 const useTempStateDir = (t: TestContext): string => {
-  const dir = mkdtempSync(join(tmpdir(), "purr-ui-state-"));
+  const dir = tmpDir(t, "purr-ui-state-");
   const previous = process.env.PURR_STATE_DIR;
   process.env.PURR_STATE_DIR = dir;
   t.after(() => {
@@ -54,7 +47,7 @@ const useTempStateDir = (t: TestContext): string => {
  * happily could hide a session build behind a passing assertion.
  */
 const denyGh = (t: TestContext): { calls: () => string[][] } => {
-  const dir = mkdtempSync(join(tmpdir(), "purr-deny-gh-"));
+  const dir = tmpDir(t, "purr-deny-gh-");
   writeFileSync(
     join(dir, "gh"),
     `#!/usr/bin/env node

@@ -8,10 +8,9 @@
 // chunked request with "Bad Content-Length").
 
 import { test } from "node:test";
+import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 
 import {
   ALLOWED_CONTENT_TYPES,
@@ -34,6 +33,7 @@ import {
 } from "../src/connectivity.ts";
 import { uploadUserAttachmentAsync } from "../src/github.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
+import { tmpDir } from "./helpers/tmp.ts";
 
 const PNG = Buffer.from(
   "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6300010000050001",
@@ -220,8 +220,8 @@ void test("uploadUserAttachmentAsync posts the bytes as a file and returns the a
  * attachment for any other repo (`isKnownAttachmentRepo`), and an offline test
  * must still exercise the OFFLINE path rather than that 400.
  */
-const withSavedSession = (t: { after: (fn: () => void) => void }): void => {
-  const dir = mkdtempSync(join(tmpdir(), "purr-attach-state-"));
+const withSavedSession = (t: TestContext): void => {
+  const dir = tmpDir(t, "purr-attach-state-");
   const previous = process.env.PURR_STATE_DIR;
   process.env.PURR_STATE_DIR = dir;
   t.after(() => {

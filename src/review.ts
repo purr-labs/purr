@@ -26,6 +26,7 @@ import type {
   LineMapPayload,
   RangeViewPayload,
   ReviewSummary,
+  SessionClonePayload,
   SyncViewedResult,
 } from "@purr/api-types";
 
@@ -43,7 +44,7 @@ export interface Session {
    * commits — the "changes since my last review" scope's anchor. `null` means
    * "asked, and there is none"; `undefined` means "never successfully asked"
    * (the session was built offline), which is why this is assigned after the
-   * synchronous build rather than inside it (see `src/sessions.ts`).
+   * build rather than inside it (see `src/sessions.ts`).
    */
   lastReview?: LastReviewPayload | null;
   /**
@@ -65,6 +66,14 @@ export interface Session {
    * distinguishable here for testing.
    */
   commitChecks?: Map<string, StatusCheckRollupItem[] | null>;
+  /**
+   * What `dir` is: purr's own cache clone or somebody else's, and how much
+   * history it holds as of this build. Optional only so a test can build a
+   * Session by hand; `sessionPayload` reads a missing value as the
+   * conservative "an unmanaged, complete clone", which offers no download
+   * action and annotates nothing.
+   */
+  clone?: SessionClonePayload;
 }
 
 /** Options for producing a diff scoped to the session. */
@@ -95,10 +104,15 @@ export interface SetFileReviewedOptions {
   reviewed: boolean;
 }
 
-const buildSession = (repo: string, pr: github.PullRequest, dir: string): Session => {
-  const { head, base } = git.fetchPullRequest(pr, dir);
+const buildSession = async (
+  repo: string,
+  pr: github.PullRequest,
+  dir: string,
+  managed: boolean,
+): Promise<Session> => {
+  const { head, base, history } = await git.fetchPullRequest(pr, dir);
   const state = store.load(repo, pr.number);
-  const session: Session = { repo, pr, head, base, state, dir };
+  const session: Session = { repo, pr, head, base, state, dir, clone: { managed, history } };
   // Record the clone path (so a later `purr` from anywhere can reuse it) and
   // the PR's current title — the ONLY place purr ever learns a PR's title
   // for a repo that isn't the cwd's, so it's also the only place a saved
@@ -126,12 +140,14 @@ const buildSession = (repo: string, pr: github.PullRequest, dir: string): Sessio
 };
 
 /** Opens a PR resolved from the cwd's repo (the classic `purr [pr]` path). */
-export const openSession = (target?: string): Session => {
+export const openSession = (target?: string): Promise<Session> => {
   const pr = github.pullRequest(target);
   const repo = github.currentRepo();
   // Record the clone's toplevel, not a possibly-transient subdirectory.
   const dir = git.gitOrNull("rev-parse", "--show-toplevel")?.trim() || process.cwd();
-  return buildSession(repo, pr, dir);
+  // The cwd is the user's own clone by construction — never purr's cache, so
+  // never a directory purr will run a fetch job in.
+  return buildSession(repo, pr, dir, false);
 };
 
 /** Options for opening a PR against an explicit repo and clone directory. */
@@ -139,11 +155,24 @@ export interface OpenSessionForOptions {
   repo: string;
   number: number;
   dir: string;
+  /**
+   * Whether `dir` is purr's own cache clone. Decided by the CALLER
+   * (`sessions.ts`, which owns the cache layout) rather than probed here, so
+   * this module never needs to know where the cache lives. Defaults to false:
+   * the conservative answer, and the right one for every caller that passes an
+   * explicit path it found some other way.
+   */
+  managed?: boolean;
 }
 
 /** Opens a PR by explicit `owner/repo` + number against a known clone. */
-export const openSessionFor = ({ repo, number, dir }: OpenSessionForOptions): Session =>
-  buildSession(repo, github.pullRequestFor(repo, number), dir);
+export const openSessionFor = ({
+  repo,
+  number,
+  dir,
+  managed = false,
+}: OpenSessionForOptions): Promise<Session> =>
+  buildSession(repo, github.pullRequestFor(repo, number), dir, managed);
 
 /**
  * Persists a session's state AND stamps `lastInteractionAt` — the explicit
@@ -647,6 +676,8 @@ export interface BlameResult {
   from: number;
   to: number;
   lines: git.BlameLine[];
+  /** The clone's own history state — see `BlamePayload.history`. */
+  history: git.CloneHistory;
 }
 
 /**
@@ -695,7 +726,7 @@ export const blameFor = (session: Session, options: BlameOptions): BlameResult =
   const cached = cache.get(key);
   if (cached) return cached;
   const lines = git.blameLines(options.rev, options.path, options.from, options.to, session.dir);
-  const result: BlameResult = { ...options, lines };
+  const result: BlameResult = { ...options, lines, history: git.cloneHistoryOf(session.dir) };
   capInsert(cache, key, result, MAX_CACHED_BLAMES);
   return result;
 };
@@ -788,6 +819,8 @@ export interface HistoryResult {
    * (`commits` is capped there) — the panel points at GitHub's own commits
    * view instead of rendering an unbounded list. */
   truncated: boolean;
+  /** `shallow` when the list ends at a shallow root — see `HistoryPayload.history`. */
+  history: git.CloneHistory;
 }
 
 /** The most (path, rev) histories kept per session — much smaller than
@@ -805,8 +838,8 @@ export const historyFor = (session: Session, path: string, rev: string): History
   const key = `${rev}\x1f${path}`;
   const cached = cache.get(key);
   if (cached) return cached;
-  const { commits, truncated } = git.fileHistory(rev, path, session.dir);
-  const result: HistoryResult = { path, commits, truncated };
+  const { commits, truncated, history } = git.fileHistory(rev, path, session.dir);
+  const result: HistoryResult = { path, commits, truncated, history };
   capInsert(cache, key, result, MAX_CACHED_HISTORIES);
   return result;
 };

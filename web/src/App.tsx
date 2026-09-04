@@ -841,13 +841,20 @@ export const SessionLoadingView = ({
     const timer = window.setTimeout(() => setPastDelay(true), CLONE_HINT_DELAY_MS);
     return () => window.clearTimeout(timer);
   }, [pr.owner, pr.repo, pr.number]);
+  // Under `eager` the first open really is a whole-repository clone, and
+  // "cloning the repo" is the honest thing to say. Under every other policy it
+  // is a fetch of just this PR's commits — usually a second or two even on a
+  // large repo — with the rest arriving afterwards.
+  const eager = useBootQuery(true).data?.historyPolicy === "eager";
   return (
     <main className="pr-loading" aria-busy="true">
       <LoadingLine text={`Opening ${pr.owner}/${pr.repo}#${pr.number}…`} size="md" />
       <p className="pr-loading-hint">
-        {pastDelay
-          ? "Cloning the repo — first open of a repo can take a minute."
-          : "First open of a repo may clone it in the background."}
+        {eager
+          ? pastDelay
+            ? "Cloning the repo — first open of a repo can take a minute."
+            : "First open of a repo may clone it in the background."
+          : "Fetching this PR's commits — the repo's full history downloads afterwards."}
       </p>
     </main>
   );

@@ -5,9 +5,9 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { tmpDir } from "./helpers/tmp.ts";
 
 import { loadWellKnownBots, WELL_KNOWN_BOTS } from "../src/wellKnownBots.ts";
 
@@ -26,7 +26,7 @@ const withEnv = (t: TestContext, values: Record<string, string | undefined>): vo
 };
 
 const isolateState = (t: TestContext): string => {
-  const dir = mkdtempSync(join(tmpdir(), "purr-wellknownbots-state-"));
+  const dir = tmpDir(t, "purr-wellknownbots-state-");
   withEnv(t, { PURR_STATE_DIR: dir });
   return dir;
 };

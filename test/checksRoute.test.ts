@@ -9,12 +9,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "node:http";
 
 import { installFakeGh } from "./helpers/fakeGh.ts";
+import { tmpDir } from "./helpers/tmp.ts";
 import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import type { PrChecksPayload, SessionPayload } from "@purr/api-types";
@@ -109,7 +109,7 @@ const prJson = (headOid: string): string =>
 const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
 
 void test("GET session/checks carry the rollup and stale reviewer; re-requesting refreshes both", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "purr-checks-route-"));
+  const root = tmpDir(t, "purr-checks-route-");
   const stateDir = join(root, "state");
   mkdirSync(stateDir);
   const previousStateDir = process.env.PURR_STATE_DIR;
@@ -258,7 +258,7 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
 });
 
 void test("POST review/reviewers/request 503s offline, without calling requestReview", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "purr-checks-route-offline-"));
+  const root = tmpDir(t, "purr-checks-route-offline-");
   const stateDir = join(root, "state");
   mkdirSync(stateDir);
   const previousStateDir = process.env.PURR_STATE_DIR;

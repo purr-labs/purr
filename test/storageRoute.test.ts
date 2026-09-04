@@ -8,13 +8,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync, utimesSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync, utimesSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { request as httpRequest, type Server } from "node:http";
 import type { TestContext } from "node:test";
 
 import { installFakeGh } from "./helpers/fakeGh.ts";
+import { tmpDir } from "./helpers/tmp.ts";
 import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { cloneCachePath } from "../src/sessions.ts";
@@ -28,7 +28,7 @@ const daysAgo = (n: number): Date => new Date(Date.now() - n * 24 * 60 * 60 * 10
 
 /** A throwaway PURR_STATE_DIR + PURR_CACHE_DIR, restored after the test. */
 const useTempEnv = (t: TestContext): { root: string; stateDir: string; cacheDir: string } => {
-  const root = mkdtempSync(join(tmpdir(), "purr-storage-route-"));
+  const root = tmpDir(t, "purr-storage-route-");
   const stateDir = join(root, "state");
   const cacheDir = join(root, "cache");
   mkdirSync(stateDir, { recursive: true });
@@ -229,7 +229,7 @@ void test("PUT /api/storage/policy round-trips and a subsequent GET reflects it"
   useTempEnv(t);
   const { base } = await startTestServer(t, { withStorage: true });
 
-  const policy: StoragePolicy = { idleDays: 7, maxBytes: 1234 };
+  const policy: StoragePolicy = { idleDays: 7, maxBytes: 1234, history: "on-demand" };
   const putResponse = await fetch(`${base}/api/storage/policy`, {
     method: "PUT",
     headers: { "content-type": "application/json" },

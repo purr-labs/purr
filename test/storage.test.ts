@@ -8,7 +8,6 @@ import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import {
-  mkdtempSync,
   mkdirSync,
   writeFileSync,
   readFileSync,
@@ -21,8 +20,8 @@ import {
   renameSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
-import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { tmpDir } from "./helpers/tmp.ts";
 
 import {
   scanCache,
@@ -71,8 +70,8 @@ const withEnv = (t: TestContext, values: Record<string, string | undefined>): vo
 
 /** A throwaway PURR_CACHE_DIR + PURR_STATE_DIR, restored after the test. */
 const useTempDirs = (t: TestContext): { cache: string; state: string } => {
-  const cache = mkdtempSync(join(tmpdir(), "purr-cache-"));
-  const state = mkdtempSync(join(tmpdir(), "purr-state-"));
+  const cache = tmpDir(t, "purr-cache-");
+  const state = tmpDir(t, "purr-state-");
   withEnv(t, { PURR_CACHE_DIR: cache, PURR_STATE_DIR: state });
   return { cache, state };
 };
@@ -139,7 +138,7 @@ void test("scanCache counts a leftover's bytes into totalBytes, even though it's
 
 void test("scanCache never follows a symlinked slot — the user owns that clone", (t) => {
   const { cache } = useTempDirs(t);
-  const real = mkdtempSync(join(tmpdir(), "purr-real-clone-"));
+  const real = tmpDir(t, "purr-real-clone-");
   writeFileSync(join(real, "FETCH_HEAD"), "deadbeef\n");
   mkdirSync(join(cache, "repos", "o"), { recursive: true });
   symlinkSync(real, join(cache, "repos", "o", "linked"));
@@ -372,7 +371,7 @@ void test("loadPolicy defaults when storage.json doesn't exist yet", (t) => {
 
 void test("savePolicy round-trips and preserves a previously written lastRun", (t) => {
   useTempDirs(t);
-  const policy: StoragePolicy = { idleDays: 7, maxBytes: 1024 };
+  const policy: StoragePolicy = { idleDays: 7, maxBytes: 1024, history: "on-demand" };
   savePolicy(policy);
   assert.deepEqual(loadPolicy(), policy);
 
@@ -386,7 +385,7 @@ void test("savePolicy round-trips and preserves a previously written lastRun", (
   assert.deepEqual(loadPolicy(), policy);
 
   // And writing a new policy afterwards must not clobber that lastRun.
-  savePolicy({ idleDays: 90, maxBytes: 2048 });
+  savePolicy({ idleDays: 90, maxBytes: 2048, history: "never" });
   assert.deepEqual(loadLastRun(), {
     at: "2026-09-02T00:00:00.000Z",
     freedBytes: 42,
@@ -431,7 +430,7 @@ void test("assertEvictable throws for repos/<owner> — a parent, not a direct g
 
 void test("assertEvictable throws for a symlink", (t) => {
   const { cache } = useTempDirs(t);
-  const real = mkdtempSync(join(tmpdir(), "purr-real-clone-"));
+  const real = tmpDir(t, "purr-real-clone-");
   mkdirSync(join(cache, "repos", "o"), { recursive: true });
   const link = join(cache, "repos", "o", "linked");
   symlinkSync(real, link);
@@ -485,7 +484,7 @@ void test("assertEvictable throws when the target CONTAINS the state dir", (t) =
 });
 
 void test("N2: PURR_CACHE_DIR nested INSIDE PURR_STATE_DIR — a real clone under cacheDir()/repos is still evictable", (t) => {
-  const stateRoot = mkdtempSync(join(tmpdir(), "purr-state-"));
+  const stateRoot = tmpDir(t, "purr-state-");
   const cacheRoot = join(stateRoot, "cache"); // the cache lives INSIDE the state dir
   withEnv(t, { PURR_STATE_DIR: stateRoot, PURR_CACHE_DIR: cacheRoot });
   const dir = makeClone(cacheRoot, "o", "r", daysAgo(1));
@@ -498,7 +497,7 @@ void test("N2: PURR_CACHE_DIR nested INSIDE PURR_STATE_DIR — a real clone unde
 });
 
 void test("N2: with the cache nested inside the state dir, a precious file OUTSIDE cacheDir()/repos is still refused", (t) => {
-  const stateRoot = mkdtempSync(join(tmpdir(), "purr-state-"));
+  const stateRoot = tmpDir(t, "purr-state-");
   const cacheRoot = join(stateRoot, "cache");
   withEnv(t, { PURR_STATE_DIR: stateRoot, PURR_CACHE_DIR: cacheRoot });
   // `repos/` must exist so assertEvictable's shape check reaches the
@@ -613,7 +612,7 @@ void test("applyPlan never touches a precious file — only the idle clone under
   const before = hashTree(state);
 
   const inventory = scanCache();
-  const policy: StoragePolicy = { idleDays: 30, maxBytes: 0 };
+  const policy: StoragePolicy = { idleDays: 30, maxBytes: 0, history: "after-open" };
   const protectedDirs = new Set([protectedDir]);
   const plan = planEviction(inventory, policy, protectedDirs);
   assert.deepEqual(
@@ -760,7 +759,13 @@ void test("reapEvicting isolates an unreapable leftover — reports it failed, n
   mkdirSync(stray, { recursive: true });
   writeFileSync(join(stray, "junk"), "x");
   chmodSync(brokenOwnerDir, 0o555); // rm inside it fails (EACCES)
-  t.after(() => chmodSync(brokenOwnerDir, 0o755));
+  t.after(() => {
+    // `useTempDirs`'s own tmpDir cleanup may already have removed this tree
+    // by the time this hook runs — `t.after` hooks run in REGISTRATION
+    // order, and `useTempDirs` registers its cleanup first — so restoring
+    // permissions on an already-gone path would otherwise throw ENOENT here.
+    if (existsSync(brokenOwnerDir)) chmodSync(brokenOwnerDir, 0o755);
+  });
 
   const okStray = join(cache, "repos", "ok", ".evicting-fine-5678");
   mkdirSync(okStray, { recursive: true });
@@ -782,7 +787,13 @@ void test("createStorageJanitor.gc reports an unreapable leftover as failed (rea
   mkdirSync(stray, { recursive: true });
   writeFileSync(join(stray, "junk"), "x");
   chmodSync(brokenOwnerDir, 0o555);
-  t.after(() => chmodSync(brokenOwnerDir, 0o755));
+  t.after(() => {
+    // `useTempDirs`'s own tmpDir cleanup may already have removed this tree
+    // by the time this hook runs — `t.after` hooks run in REGISTRATION
+    // order, and `useTempDirs` registers its cleanup first — so restoring
+    // permissions on an already-gone path would otherwise throw ENOENT here.
+    if (existsSync(brokenOwnerDir)) chmodSync(brokenOwnerDir, 0o755);
+  });
 
   const idleDir = makeClone(cache, "ok", "idle", daysAgo(40));
 
@@ -813,9 +824,9 @@ void test("createStorageJanitor: payload/setPolicy/gc all work with no SessionMa
   assert.deepEqual(before.policy, DEFAULT_POLICY);
   assert.equal(before.repos.find((r) => r.repo === "o/idle")?.evictable, "idle");
 
-  const updated = storage.setPolicy({ idleDays: 7, maxBytes: 999 });
-  assert.deepEqual(updated, { idleDays: 7, maxBytes: 999 });
-  assert.deepEqual(loadPolicy(), { idleDays: 7, maxBytes: 999 });
+  const updated = storage.setPolicy({ idleDays: 7, maxBytes: 999, history: "after-open" });
+  assert.deepEqual(updated, { idleDays: 7, maxBytes: 999, history: "after-open" });
+  assert.deepEqual(loadPolicy(), { idleDays: 7, maxBytes: 999, history: "after-open" });
 
   const dry = await storage.gc({ dryRun: true });
   assert.deepEqual(
@@ -837,7 +848,7 @@ void test("createStorageJanitor.onCloneComplete is cap-only — idle time alone 
   // Idle by TIME, but under any reasonable size cap — onCloneComplete must
   // leave it alone; only planEviction's cap rule may fire through this hook.
   const idleButSmallDir = makeClone(cache, "o", "idle", daysAgo(400));
-  savePolicy({ idleDays: 30, maxBytes: 1_000_000_000 });
+  savePolicy({ idleDays: 30, maxBytes: 1_000_000_000, history: "after-open" });
 
   const storage = createStorageJanitor();
   await storage.onCloneComplete(idleButSmallDir);
@@ -853,8 +864,15 @@ void test("N3: onCloneComplete logs one stderr line per failed eviction — its 
   const brokenOwnerDir = join(cache, "repos", "broken");
   const stuckDir = makeClone(cache, "broken", "stuck", daysAgo(40));
   chmodSync(brokenOwnerDir, 0o555); // rename inside it fails (EACCES)
-  t.after(() => chmodSync(brokenOwnerDir, 0o755));
-  savePolicy({ idleDays: 30, maxBytes: 1 }); // tiny cap: the cap rule must try to evict it
+  t.after(() => {
+    // `useTempDirs`'s own tmpDir cleanup may already have removed this tree
+    // by the time this hook runs — `t.after` hooks run in REGISTRATION
+    // order, and `useTempDirs` registers its cleanup first — so restoring
+    // permissions on an already-gone path would otherwise throw ENOENT here.
+    if (existsSync(brokenOwnerDir)) chmodSync(brokenOwnerDir, 0o755);
+  });
+  // tiny cap: the cap rule must try to evict it
+  savePolicy({ idleDays: 30, maxBytes: 1, history: "after-open" });
 
   const errors: string[] = [];
   const originalError = console.error;
@@ -955,7 +973,11 @@ void test("createStorageJanitor.sweep never rejects, even when the filesystem re
   const ownerDir = join(cache, "repos", "o");
   makeClone(cache, "o", "idle", daysAgo(40));
   chmodSync(ownerDir, 0o555); // no write permission: rename inside it fails (EACCES)
-  t.after(() => chmodSync(ownerDir, 0o755)); // so useTempDirs' own temp-dir cleanup can remove it
+  t.after(() => {
+    // See the comment on the identical pattern above: tmpDir's own cleanup
+    // (registered first, by useTempDirs) may already have removed this tree.
+    if (existsSync(ownerDir)) chmodSync(ownerDir, 0o755);
+  });
 
   const storage = createStorageJanitor();
   const result = await storage.sweep();
@@ -977,7 +999,9 @@ void test("Survivor pin: sweep() still resolves and logs when gc() ITSELF throws
   // applyPlan's per-item isolation intact) would make this test fail where
   // the rename-failure version above would not.
   chmodSync(state, 0o555);
-  t.after(() => chmodSync(state, 0o755));
+  t.after(() => {
+    if (existsSync(state)) chmodSync(state, 0o755);
+  });
 
   const errors: string[] = [];
   const originalError = console.error;

@@ -85,7 +85,7 @@ const busyAnnouncers = (): NodeListOf<Element> =>
   document.querySelectorAll('[role="status"].visually-hidden');
 
 const renderApp = (
-  boot: Omit<BootPayload, "currentRepo" | "viewer"> & Partial<BootPayload>,
+  boot: Omit<BootPayload, "currentRepo" | "viewer" | "historyPolicy"> & Partial<BootPayload>,
   /** The fixture PR's review — a case that needs threads (the inbox) passes its own. */
   review: ReviewPayload = emptyReview,
   /** Seeds `GET .../merge` for the fixture PR — omit and the merge box (the
@@ -95,7 +95,12 @@ const renderApp = (
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(["boot"], { currentRepo: null, viewer: null, ...boot } satisfies BootPayload);
+  client.setQueryData(["boot"], {
+    currentRepo: null,
+    viewer: null,
+    historyPolicy: "eager",
+    ...boot,
+  } satisfies BootPayload);
   client.setQueryData(["recent-prs"], { prs: [] });
   client.setQueryData(sessionKey(fixtureRef), makeSession());
   client.setQueryData(reviewKey(fixtureRef), review);
@@ -126,6 +131,7 @@ const renderAppNoSessions = (): void => {
     initialPr: null,
     currentRepo: null,
     viewer: null,
+    historyPolicy: "eager",
   } satisfies BootPayload);
   client.setQueryData(["recent-prs"], { prs: [] });
   client.setQueryData(connectivityKey, onlineConnectivity);
@@ -209,9 +215,49 @@ describe("non-blocking open", () => {
   });
 });
 
+/**
+ * The hint's wording depends on the run's history policy, which rides
+ * `/api/boot` — so this view needs a client with that seeded. `eager` is the
+ * policy under which a first open really IS a whole-repository clone.
+ */
+const renderLoading = (
+  historyPolicy: BootPayload["historyPolicy"] = "eager",
+  pr = { owner: "slow", repo: "repo", number: 1 },
+): ReturnType<typeof render> => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+  });
+  client.setQueryData(["boot"], {
+    initialPr: null,
+    currentRepo: null,
+    viewer: null,
+    historyPolicy,
+  } satisfies BootPayload);
+  return render(
+    <QueryClientProvider client={client}>
+      <SessionLoadingView pr={pr} />
+    </QueryClientProvider>,
+  );
+};
+
 describe("SessionLoadingView (the cold-clone hint)", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
+
+  it("under the shallow default, names the PR fetch rather than a clone", () => {
+    renderLoading("after-open");
+    expect(
+      screen.getByText(
+        /Fetching this PR's commits — the repo's full history downloads afterwards\./,
+      ),
+    ).toBeDefined();
+    // The elapsed-time escalation is an `eager`-only story: there is no
+    // minute-long clone to warn about when the open is one depth-limited fetch.
+    act(() => {
+      vi.advanceTimersByTime(10_000);
+    });
+    expect(screen.queryByText(/Cloning the repo/)).toBeNull();
+  });
 
   it("starts with the generic hint and swaps to naming the clone after 5s", () => {
     // The server exposes no build-progress stage for a session that is
@@ -219,7 +265,7 @@ describe("SessionLoadingView (the cold-clone hint)", () => {
     // time is the only signal available, so a build still running 5s in
     // gets a more specific hint instead of the same generic line for the
     // whole duration of a potentially minute-long cold clone.
-    render(<SessionLoadingView pr={{ owner: "slow", repo: "repo", number: 1 }} />);
+    renderLoading();
     expect(screen.getByText(/Opening slow\/repo#1…/)).toBeDefined();
     expect(screen.getByText(/First open of a repo may clone it in the background\./)).toBeDefined();
     expect(screen.queryByText(/Cloning the repo/)).toBeNull();
@@ -239,21 +285,36 @@ describe("SessionLoadingView (the cold-clone hint)", () => {
   });
 
   it("resets the delay when the tab switches to a DIFFERENT still-building PR", () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(["boot"], {
+      initialPr: null,
+      currentRepo: null,
+      viewer: null,
+      historyPolicy: "eager",
+    } satisfies BootPayload);
     const { rerender } = render(
-      <SessionLoadingView pr={{ owner: "slow", repo: "repo", number: 1 }} />,
+      <QueryClientProvider client={client}>
+        <SessionLoadingView pr={{ owner: "slow", repo: "repo", number: 1 }} />
+      </QueryClientProvider>,
     );
     act(() => {
       vi.advanceTimersByTime(5000);
     });
     expect(screen.getByText(/Cloning the repo/)).toBeDefined();
 
-    rerender(<SessionLoadingView pr={{ owner: "slow", repo: "repo", number: 2 }} />);
+    rerender(
+      <QueryClientProvider client={client}>
+        <SessionLoadingView pr={{ owner: "slow", repo: "repo", number: 2 }} />
+      </QueryClientProvider>,
+    );
     expect(screen.getByText(/First open of a repo may clone/)).toBeDefined();
     expect(screen.queryByText(/Cloning the repo/)).toBeNull();
   });
 
   it("announces the opening text as a single live status region", () => {
-    render(<SessionLoadingView pr={{ owner: "slow", repo: "repo", number: 1 }} />);
+    renderLoading();
     const status = screen.getByRole("status");
     expect(status.getAttribute("aria-live")).toBe("polite");
     expect(status.textContent).toBe("Opening slow/repo#1…");
@@ -1739,6 +1800,7 @@ const renderAppColdCache = (): void => {
     initialPr: null,
     currentRepo: null,
     viewer: null,
+    historyPolicy: "eager",
   } satisfies BootPayload);
   client.setQueryData(["recent-prs"], { prs: [] });
   client.setQueryData(connectivityKey, onlineConnectivity);

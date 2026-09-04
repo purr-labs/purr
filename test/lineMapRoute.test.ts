@@ -6,12 +6,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "node:http";
 
 import { installFakeGh } from "./helpers/fakeGh.ts";
+import { tmpDir } from "./helpers/tmp.ts";
 import { lineMap, lineMapFromDiff } from "../src/git.ts";
 import { blobLinesFor } from "../src/review.ts";
 import type { Session } from "../src/review.ts";
@@ -22,8 +22,8 @@ import type { BlobLinesPayload, LineMapPayload } from "@purr/api-types";
 // The LIVE implementation the GET .../lines route calls (`review.blobLinesFor`):
 // there is no second copy of the split/clip rule any more — `git.blobLineArray`
 // is the shared split it slices.
-void test("blobLinesFor: a 1-based inclusive slice, clipped at the file's end, empty past it or for a missing file", () => {
-  const dir = mkdtempSync(join(tmpdir(), "purr-bloblines-"));
+void test("blobLinesFor: a 1-based inclusive slice, clipped at the file's end, empty past it or for a missing file", (t) => {
+  const dir = tmpDir(t, "purr-bloblines-");
   execFileSync("git", ["init", "-q", dir]);
   git(dir, "config", "user.email", "s@s");
   git(dir, "config", "user.name", "smoke");
@@ -73,8 +73,8 @@ void test("lineMapFromDiff fails CLOSED: differing blobs with no hunks are `abse
   assert.equal(lineMapFromDiff("@@ -1 +1 @@\n-a\n+b\n").status, "mapped");
 });
 
-void test("lineMap: a text file with a NUL byte (a `diff` attribute makes the pane's diff textual) still yields real hunks", () => {
-  const dir = mkdtempSync(join(tmpdir(), "purr-linemap-nul-"));
+void test("lineMap: a text file with a NUL byte (a `diff` attribute makes the pane's diff textual) still yields real hunks", (t) => {
+  const dir = tmpDir(t, "purr-linemap-nul-");
   execFileSync("git", ["init", "-q", dir]);
   git(dir, "config", "user.email", "s@s");
   git(dir, "config", "user.name", "smoke");
@@ -95,8 +95,8 @@ void test("lineMap: a text file with a NUL byte (a `diff` attribute makes the pa
   });
 });
 
-void test("lineMap: a `diff.external` driver in git config is bypassed, not trusted", () => {
-  const dir = mkdtempSync(join(tmpdir(), "purr-linemap-ext-"));
+void test("lineMap: a `diff.external` driver in git config is bypassed, not trusted", (t) => {
+  const dir = tmpDir(t, "purr-linemap-ext-");
   execFileSync("git", ["init", "-q", dir]);
   git(dir, "config", "user.email", "s@s");
   git(dir, "config", "user.name", "smoke");
@@ -132,8 +132,8 @@ const pngLike = (seed: number): Buffer => {
   return Buffer.from(bytes);
 };
 
-void test("lineMap: a genuinely binary pair (no `diff` attribute) is `absent`, never byte-diff garbage hunks", () => {
-  const dir = mkdtempSync(join(tmpdir(), "purr-linemap-bin-"));
+void test("lineMap: a genuinely binary pair (no `diff` attribute) is `absent`, never byte-diff garbage hunks", (t) => {
+  const dir = tmpDir(t, "purr-linemap-bin-");
   execFileSync("git", ["init", "-q", dir]);
   git(dir, "config", "user.email", "s@s");
   git(dir, "config", "user.name", "smoke");
@@ -238,7 +238,7 @@ const prJson = (midOid: string, headOid: string): string =>
 const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
 
 void test("GET .../linemap: maps between PR blobs; rejects unknown revs/paths (400) and a foreign Origin (403)", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "purr-linemap-route-"));
+  const root = tmpDir(t, "purr-linemap-route-");
   const stateDir = join(root, "state");
   mkdirSync(stateDir);
   const previousStateDir = process.env.PURR_STATE_DIR;

@@ -111,6 +111,16 @@ export interface PullRequest {
   /** Null for a deleted/ghost account — verified live: `gh pr view --json author` returns `{"author":null}` for one. */
   author: GhUser | null;
   baseRefName: string;
+  /**
+   * GitHub's own merge base for the PR — NOT the base branch's tip
+   * (verified: for a fork PR 49 commits behind, this matched the REST
+   * compare endpoint's `merge_base_commit`, not `trunk`). Rides the
+   * `gh pr view` call purr already makes, and is the ONLY correct base a
+   * depth-limited clone can use (`git merge-base` cannot compute one there).
+   * Optional: a `gh` too old to emit the field omits it, which falls back to
+   * `fetchPullRequest`'s approximate `<firstCommit>^` base.
+   */
+  baseRefOid?: string;
   headRefName: string;
   headRefOid: string;
   isDraft: boolean;
@@ -330,6 +340,9 @@ const PR_FIELDS = [
   "url",
   "author",
   "baseRefName",
+  // GitHub's merge base for the PR — free on this call, and the shallow
+  // clone path's only correct base (see `PullRequest.baseRefOid`).
+  "baseRefOid",
   "headRefName",
   "headRefOid",
   "isDraft",
@@ -1319,6 +1332,40 @@ const splitRepo = (repo: string): { owner: string; name: string } => {
   const [owner, name] = repo.split("/");
   if (!owner || !name) throw new Error(`not an owner/repo name: ${repo}`);
   return { owner, name };
+};
+
+const DEFAULT_BRANCH_COMMITS_QUERY = `query($owner:String!,$name:String!){
+  repository(owner:$owner,name:$name){
+    defaultBranchRef{ target{ ... on Commit { history(first:0){ totalCount } } } }
+  }
+}`;
+
+/**
+ * How many commits the repo's default branch has — the deepen job's progress
+ * DENOMINATOR, fetched once per job (`history(first:0)` asks for the count and
+ * no nodes, so this is one cheap call).
+ *
+ * Null on any failure or a repo with no default branch: the job then reports
+ * an indeterminate percentage and nothing else changes. Deliberately not
+ * thrown — a progress bar is never worth failing a download for.
+ *
+ * It is only a denominator for the DEFAULT branch, while the job's numerator
+ * counts commits across all branches, which is why the percentage is clamped
+ * at 99 rather than allowed to reach 100 (`full` is the completion signal).
+ */
+export const defaultBranchCommitCount = async (repo: string): Promise<number | null> => {
+  const { owner, name } = splitRepo(repo);
+  try {
+    const page = await ghGraphqlAsync<{
+      data?: {
+        repository?: { defaultBranchRef?: { target?: { history?: { totalCount?: number } } } };
+      };
+    }>(DEFAULT_BRANCH_COMMITS_QUERY, { owner, name });
+    const total = page.data?.repository?.defaultBranchRef?.target?.history?.totalCount;
+    return typeof total === "number" && total > 0 ? total : null;
+  } catch {
+    return null;
+  }
 };
 
 interface WireActor {
