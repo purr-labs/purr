@@ -903,6 +903,34 @@ export const asSubmitBody = (body: unknown): SubmitBody => {
   };
 };
 
+const sameLogin = (a: string | null | undefined, b: string | null | undefined): boolean =>
+  a != null && b != null && a.toLowerCase() === b.toLowerCase();
+
+/**
+ * Why the given review event is unavailable, or null when allowed. GitHub answers
+ * self-approval / self-request-changes with HTTP 422, so the API rejects it upfront
+ * with a clear explanation before any pending review is created or submitted.
+ *
+ * This MUST stay the same rule as the client's eventBlockedReason (web/src/lib/selfReview.ts).
+ * An unknown viewer leaves all events enabled. A bot author is never the viewer.
+ */
+export const eventBlockedReason = (
+  viewerLogin: string | null | undefined,
+  authorLogin: string | undefined,
+  event: SubmitEvent,
+  authorIsBot?: boolean,
+): string | null => {
+  if (event === "COMMENT") return null;
+  if (authorIsBot) return null;
+  if (!viewerLogin || !authorLogin) return null;
+  if (sameLogin(viewerLogin, authorLogin)) {
+    return `GitHub does not allow ${
+      event === "APPROVE" ? "approving" : "requesting changes on"
+    } your own pull request. Leave a comment review instead.`;
+  }
+  return null;
+};
+
 /** POST .../labels — a new line label. */
 export interface LabelCreateBody {
   blobSha: string;
@@ -2445,6 +2473,33 @@ export const startServer = async ({
     "POST review/submit": async ({ session }, ref, url, body): Promise<SubmitResult> => {
       requireOnline();
       const { event, body: text } = asSubmitBody(body);
+      let viewer = session.viewerLogin;
+      let blocked = eventBlockedReason(
+        viewer,
+        session.pr.author?.login,
+        event,
+        session.pr.author?.is_bot,
+      );
+      if (blocked !== null) {
+        // If session.viewerLogin was carried from an earlier lookup, re-check
+        // live viewer login in case of `gh auth switch` before refusing with 400.
+        try {
+          const liveViewer = await viewerLogin();
+          if (liveViewer !== null && liveViewer !== viewer) {
+            session.viewerLogin = liveViewer;
+            viewer = liveViewer;
+            blocked = eventBlockedReason(
+              viewer,
+              session.pr.author?.login,
+              event,
+              session.pr.author?.is_bot,
+            );
+          }
+        } catch {
+          // ignore lookup error, stick with original blocked verdict
+        }
+      }
+      if (blocked !== null) throw new BadRequest(blocked);
       // Submitting with no pending review (e.g. a plain Approve) still goes
       // through a pending review — created and submitted in one request.
       const reviewId = await ensurePendingReview(session);
@@ -3235,7 +3290,11 @@ export const startServer = async ({
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const detail =
-        isRecord(error) && "stderr" in error ? stringifyStderr(error.stderr) : undefined;
+        isRecord(error) && "stderr" in error
+          ? github.isGhError(error)
+            ? github.describeGhFailure(error)
+            : stringifyStderr(error.stderr)
+          : undefined;
       // Validation failures FIRST: a BadRequest whose message happens to echo
       // a network-looking string (e.g. user input quoting gh stderr) is still
       // the client's 400, never an offline 503.

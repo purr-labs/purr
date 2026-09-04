@@ -3,7 +3,13 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
+import { installFakeGh } from "./helpers/fakeGh.ts";
+import { tmpDir } from "./helpers/tmp.ts";
+import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import {
   asCommentDeleteBody,
   asCommentEditBody,
@@ -15,6 +21,8 @@ import {
   asSubmitBody,
   asThreadBody,
   asThreadReplyBody,
+  eventBlockedReason,
+  startServer,
 } from "../src/server.ts";
 
 void test("asReviewCommentBody accepts a single-line comment", () => {
@@ -340,4 +348,149 @@ void test("isRecentPendingDiscard is a non-consuming TTL: repeated reads inside 
   assert.equal(isRecentPendingDiscard("octo/repo#4", 1_000 + PENDING_DISCARD_WINDOW_MS), true);
   assert.equal(isRecentPendingDiscard("octo/repo#4", 1_000 + PENDING_DISCARD_WINDOW_MS + 1), false);
   assert.equal(isRecentPendingDiscard("octo/repo#5"), false);
+});
+
+void test("eventBlockedReason: blocks self-approval and self-change-request", () => {
+  assert.equal(eventBlockedReason("octocat", "octocat", "COMMENT"), null);
+  assert.equal(
+    eventBlockedReason("octocat", "octocat", "APPROVE"),
+    "GitHub does not allow approving your own pull request. Leave a comment review instead.",
+  );
+  assert.equal(
+    eventBlockedReason("octocat", "octocat", "REQUEST_CHANGES"),
+    "GitHub does not allow requesting changes on your own pull request. Leave a comment review instead.",
+  );
+  // Case-insensitive comparison
+  assert.equal(
+    eventBlockedReason("OctoCat", "octocat", "APPROVE"),
+    "GitHub does not allow approving your own pull request. Leave a comment review instead.",
+  );
+  // Different user
+  assert.equal(eventBlockedReason("reviewer-bob", "octocat", "APPROVE"), null);
+  assert.equal(eventBlockedReason("reviewer-bob", "octocat", "REQUEST_CHANGES"), null);
+  // Offline session / unknown viewer or author
+  assert.equal(eventBlockedReason(null, "octocat", "APPROVE"), null);
+  assert.equal(eventBlockedReason(undefined, "octocat", "APPROVE"), null);
+  assert.equal(eventBlockedReason("octocat", undefined, "APPROVE"), null);
+});
+
+void test("eventBlockedReason: never blocks when author is a bot even if logins match", () => {
+  assert.equal(eventBlockedReason("dependabot", "dependabot", "APPROVE", true), null);
+  assert.equal(eventBlockedReason("dependabot", "dependabot", "REQUEST_CHANGES", true), null);
+});
+
+const makeScratchRepos = (root: string): { cloneDir: string; headOid: string } => {
+  const originDir = join(root, "github.com", "octo", "smoke.git");
+  mkdirSync(originDir, { recursive: true });
+  execFileSync("git", ["init", "-q", "--bare", originDir]);
+  const cloneDir = join(root, "clone");
+  execFileSync("git", ["clone", "-q", originDir, cloneDir], {
+    stdio: ["ignore", "ignore", "ignore"],
+  });
+  execFileSync("git", ["-C", cloneDir, "config", "user.email", "s@s"]);
+  execFileSync("git", ["-C", cloneDir, "config", "user.name", "smoke"]);
+  writeFileSync(join(cloneDir, "file.txt"), "base\n");
+  execFileSync("git", ["-C", cloneDir, "add", "."]);
+  execFileSync("git", ["-C", cloneDir, "commit", "-qm", "base"]);
+  const baseOid = execFileSync("git", ["-C", cloneDir, "rev-parse", "HEAD"], {
+    encoding: "utf8",
+  }).trim();
+  writeFileSync(join(cloneDir, "file.txt"), "changed\n");
+  execFileSync("git", ["-C", cloneDir, "commit", "-aqm", "pr change"]);
+  const headOid = execFileSync("git", ["-C", cloneDir, "rev-parse", "HEAD"], {
+    encoding: "utf8",
+  }).trim();
+  execFileSync("git", ["-C", cloneDir, "push", "-q", "origin", `${baseOid}:refs/heads/main`]);
+  execFileSync("git", ["-C", cloneDir, "push", "-q", "origin", `${headOid}:refs/pull/1/head`]);
+  execFileSync("git", ["-C", cloneDir, "checkout", "-qB", "main", baseOid]);
+  return { cloneDir, headOid };
+};
+
+void test("POST review/submit rejects self-approval with 400 before creating pending review", async (t) => {
+  const root = tmpDir(t, "purr-submit-self-review-");
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = stateDir;
+  resetConnectivity();
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previousStateDir;
+    resetConnectivity();
+  });
+
+  const { cloneDir, headOid } = makeScratchRepos(root);
+  writeFileSync(
+    join(stateDir, "octo__smoke__1.json"),
+    JSON.stringify({ approved: {}, collapsed: [], labels: [], repoPath: cloneDir }),
+  );
+
+  const gh = installFakeGh(t);
+  const server = await startServer({ initial: null, port: 0, open: false });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`;
+  const pr = `${base}/api/pr/octo/smoke/1`;
+
+  // Respond to session boot: author = "smoke", viewer = "smoke"
+  gh.respond(
+    JSON.stringify({
+      id: "PR_smoke1",
+      number: 1,
+      title: "PR 1",
+      body: "",
+      url: "https://github.com/octo/smoke/pull/1",
+      author: { login: "smoke" },
+      baseRefName: "main",
+      headRefName: "feature",
+      headRefOid: headOid,
+      isDraft: false,
+      state: "OPEN",
+      additions: 1,
+      deletions: 1,
+      changedFiles: 1,
+      commits: [
+        {
+          oid: headOid,
+          messageHeadline: "c1",
+          authoredDate: "2026-09-01T00:00:00Z",
+          committedDate: "2026-09-01T00:00:00Z",
+          authors: [{ login: "smoke" }],
+        },
+      ],
+      files: [{ path: "file.txt", additions: 1, deletions: 1 }],
+      reviewDecision: null,
+      statusCheckRollup: [],
+      reviewRequests: [],
+      latestReviews: [],
+      assignees: [],
+      updatedAt: "2026-09-01T00:00:00Z",
+    }),
+    JSON.stringify({
+      data: {
+        viewer: { login: "smoke" },
+        repository: { pullRequest: { reviews: { nodes: [] } } },
+      },
+    }), // viewerLastReview -> viewerLogin: smoke
+    "{}", // commitChecks
+  );
+
+  const sessionRes = await fetch(`${pr}/session`);
+  assert.equal(sessionRes.status, 200);
+
+  // POST review/submit with APPROVE: should reject with 400
+  const submitRes = await fetch(`${pr}/review/submit`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ event: "APPROVE", body: "self approval attempt" }),
+  });
+  assert.equal(submitRes.status, 400);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test-side trust boundary for server JSON response
+  const submitBody = (await submitRes.json()) as { error?: string };
+  assert.match(submitBody.error ?? "", /GitHub does not allow approving your own pull request/);
+
+  // Assert ensurePendingReview / submitPullRequestReview never ran
+  const calls = gh.calls();
+  assert.ok(!calls.some((c) => c.some((arg) => arg.includes("submitPullRequestReview"))));
+  assert.ok(!calls.some((c) => c.some((arg) => arg.includes("addPullRequestReview"))));
 });

@@ -703,4 +703,63 @@ describe("ReviewBar", () => {
       }
     });
   });
+
+  describe("self-review event blocking", () => {
+    it("disables Approve and Request changes when viewer is author", () => {
+      const session = makeSession({
+        viewerLogin: "octocat",
+        pr: {
+          ...makeSession().pr,
+          author: "octocat",
+        },
+      });
+      renderWithData(<ReviewBar />, { session, review: pendingReview() });
+      const approve = screen.getByRole("button", { name: "Approve" });
+      const requestChanges = screen.getByRole("button", { name: "Request changes" });
+      const comment = screen.getByRole("button", { name: "Comment" });
+
+      expect(approve.hasAttribute("disabled")).toBe(true);
+      expect(requestChanges.hasAttribute("disabled")).toBe(true);
+      expect(comment.hasAttribute("disabled")).toBe(false);
+
+      const wrap = approve.closest(".tooltip-disabled-wrap");
+      expect(wrap).toBeTruthy();
+      fireEvent.focus(wrap!);
+      expect(screen.getByRole("tooltip").textContent).toContain(
+        "GitHub does not allow approving your own pull request",
+      );
+    });
+
+    it("keeps all review events enabled when viewer is not author", () => {
+      const session = makeSession({
+        viewerLogin: "reviewer-bob",
+        pr: {
+          ...makeSession().pr,
+          author: "octocat",
+        },
+      });
+      renderWithData(<ReviewBar />, { session, review: pendingReview() });
+      expect(screen.getByRole("button", { name: "Approve" }).hasAttribute("disabled")).toBe(false);
+      expect(screen.getByRole("button", { name: "Request changes" }).hasAttribute("disabled")).toBe(
+        false,
+      );
+      expect(screen.getByRole("button", { name: "Comment" }).hasAttribute("disabled")).toBe(false);
+    });
+
+    it("keeps all review events enabled when viewer is null (offline)", () => {
+      const session = makeSession({
+        viewerLogin: null,
+        pr: {
+          ...makeSession().pr,
+          author: "octocat",
+        },
+      });
+      renderWithData(<ReviewBar />, { session, review: pendingReview() });
+      expect(screen.getByRole("button", { name: "Approve" }).hasAttribute("disabled")).toBe(false);
+      expect(screen.getByRole("button", { name: "Request changes" }).hasAttribute("disabled")).toBe(
+        false,
+      );
+      expect(screen.getByRole("button", { name: "Comment" }).hasAttribute("disabled")).toBe(false);
+    });
+  });
 });

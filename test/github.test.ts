@@ -12,9 +12,14 @@ import { installFakeGh as installRecordingGh } from "./helpers/fakeGh.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import {
   currentRepoOrNull,
+  describeGhFailure,
+  firstJsonObject,
+  isGhError,
   mergePullRequest,
   pullRequestFor,
   pullRequestStatusFor,
+  viewedStates,
+  viewedStatesAsync,
 } from "../src/github.ts";
 import { remoteRepoOf } from "../src/git.ts";
 import { deriveLifecycle } from "../src/reviewState.ts";
@@ -392,3 +397,236 @@ for (const expectedHeadOid of NO_HEAD_PIN) {
     assert.equal(gh.calls().length, 0, "gh was spawned for a merge with no head pin");
   });
 }
+
+void test("viewedStates uses $endCursor for pagination and flattens paginated files", (t) => {
+  const gh = installRecordingGh(t);
+  gh.respond(
+    JSON.stringify([
+      {
+        data: {
+          repository: {
+            pullRequest: {
+              files: {
+                nodes: [{ path: "a.ts", viewerViewedState: "VIEWED" }],
+                pageInfo: { hasNextPage: true, endCursor: "cur_1" },
+              },
+            },
+          },
+        },
+      },
+      {
+        data: {
+          repository: {
+            pullRequest: {
+              files: {
+                nodes: [{ path: "b.ts", viewerViewedState: "UNVIEWED" }],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+          },
+        },
+      },
+    ]),
+  );
+  const result = viewedStates("owner/repo", 42);
+  const calls = gh.calls();
+  assert.equal(calls.length, 1);
+  const call = calls[0]!;
+  assert.ok(call.includes("--paginate"));
+  assert.ok(call.includes("--slurp"));
+  const queryArg = call.find((arg) => arg.startsWith("query="))!;
+  assert.match(queryArg, /\$endCursor:String/);
+  assert.match(queryArg, /files\(first:100,after:\$endCursor\)/);
+  assert.match(queryArg, /pageInfo\{hasNextPage endCursor\}/);
+  const pageInfoPos = queryArg.indexOf("pageInfo{hasNextPage endCursor}");
+  const nodesPos = queryArg.indexOf("nodes{path viewerViewedState}");
+  assert.ok(pageInfoPos !== -1 && nodesPos !== -1 && pageInfoPos < nodesPos);
+  // -f (string) rather than -F (typed/numeric) for owner and name so numeric names parse as String!
+  assert.ok(call.includes("-f") && call.includes("owner=owner"));
+  assert.ok(call.includes("-f") && call.includes("name=repo"));
+  assert.deepEqual(result, { "a.ts": "VIEWED", "b.ts": "UNVIEWED" });
+});
+
+void test("viewedStatesAsync uses $endCursor and flattens paginated files", async (t) => {
+  const gh = installRecordingGh(t);
+  gh.respond(
+    JSON.stringify([
+      {
+        data: {
+          repository: {
+            pullRequest: {
+              files: {
+                nodes: [{ path: "a.ts", viewerViewedState: "VIEWED" }],
+                pageInfo: { hasNextPage: true, endCursor: "cur_1" },
+              },
+            },
+          },
+        },
+      },
+      {
+        data: {
+          repository: {
+            pullRequest: {
+              files: {
+                nodes: [{ path: "b.ts", viewerViewedState: "UNVIEWED" }],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+          },
+        },
+      },
+    ]),
+  );
+  const result = await viewedStatesAsync("owner/repo", 42);
+  const calls = gh.calls();
+  assert.equal(calls.length, 1);
+  const call = calls[0]!;
+  assert.ok(call.includes("--paginate"));
+  assert.ok(call.includes("--slurp"));
+  const queryArg = call.find((arg) => arg.startsWith("query="))!;
+  assert.match(queryArg, /\$endCursor:String/);
+  assert.match(queryArg, /files\(first:100,after:\$endCursor\)/);
+  assert.match(queryArg, /pageInfo\{hasNextPage endCursor\}/);
+  const pageInfoPos = queryArg.indexOf("pageInfo{hasNextPage endCursor}");
+  const nodesPos = queryArg.indexOf("nodes{path viewerViewedState}");
+  assert.ok(pageInfoPos !== -1 && nodesPos !== -1 && pageInfoPos < nodesPos);
+  assert.ok(call.includes("-f") && call.includes("owner=owner"));
+  assert.ok(call.includes("-f") && call.includes("name=repo"));
+  assert.deepEqual(result, { "a.ts": "VIEWED", "b.ts": "UNVIEWED" });
+});
+
+void test("firstJsonObject scans balanced JSON and ignores preamble noise", () => {
+  assert.deepEqual(firstJsonObject('warning: {oops}\n{"message":"ok"}'), { message: "ok" });
+  assert.deepEqual(firstJsonObject('{"a":1}\n{"b":2}'), { a: 1 });
+  assert.deepEqual(firstJsonObject('prefix {"text": "brackets {inside} string"} suffix'), {
+    text: "brackets {inside} string",
+  });
+  assert.equal(firstJsonObject("no json here at all {broken"), null);
+});
+
+void test("describeGhFailure extracts message and error message from gh 422", () => {
+  const err = {
+    isGhError: true,
+    stdout: JSON.stringify({
+      message: "Validation Failed",
+      errors: [
+        { resource: "PullRequestReview", code: "custom", message: "line must be part of the diff" },
+      ],
+      documentation_url: "https://docs.github.com/rest",
+    }),
+    stderr: "gh: Validation Failed (HTTP 422)\n",
+  };
+  assert.equal(
+    describeGhFailure(err),
+    "gh: Validation Failed (HTTP 422) — Validation Failed — line must be part of the diff",
+  );
+});
+
+void test("describeGhFailure extracts field and code when error has no message", () => {
+  const err = {
+    isGhError: true,
+    stdout: JSON.stringify({
+      message: "Validation Failed",
+      errors: [{ resource: "Search", field: "q", code: "missing" }],
+      documentation_url: "https://docs.github.com/rest",
+    }),
+    stderr: "gh: Validation Failed (HTTP 422)\n",
+  };
+  assert.equal(
+    describeGhFailure(err),
+    "gh: Validation Failed (HTTP 422) — Validation Failed — q: missing",
+  );
+});
+
+void test("describeGhFailure handles errors returned as a plain string", () => {
+  const err = {
+    isGhError: true,
+    stdout: JSON.stringify({
+      message: "Validation Failed",
+      errors: "line must be part of the diff",
+    }),
+    stderr: "gh: Validation Failed (HTTP 422)\n",
+  };
+  assert.equal(
+    describeGhFailure(err),
+    "gh: Validation Failed (HTTP 422) — Validation Failed — line must be part of the diff",
+  );
+});
+
+void test("describeGhFailure caps error fields to 3 items and adds overflow count", () => {
+  const err = {
+    isGhError: true,
+    stdout: JSON.stringify({
+      message: "Validation Failed",
+      errors: [
+        { message: "err 1" },
+        { message: "err 2" },
+        { message: "err 3" },
+        { message: "err 4" },
+        { message: "err 5" },
+      ],
+    }),
+    stderr: "gh: Validation Failed (HTTP 422)\n",
+  };
+  assert.equal(
+    describeGhFailure(err),
+    "gh: Validation Failed (HTTP 422) — Validation Failed — err 1 — err 2 — err 3 — and 2 more",
+  );
+});
+
+void test("describeGhFailure never inspects stdout for non-gh errors (git repo content protection)", () => {
+  const gitErr = {
+    // A git failure with repository content on stdout that looks like a GitHub error
+    stdout: JSON.stringify({
+      message: "spoofed error from repo file",
+      errors: [{ message: "attacker payload" }],
+    }),
+    stderr: "fatal: bad object 0123456789\n",
+  };
+  assert.equal(isGhError(gitErr), false);
+  assert.equal(describeGhFailure(gitErr), "fatal: bad object 0123456789");
+});
+
+void test("describeGhFailure appends documentation_url when no field errors exist", () => {
+  const err = {
+    isGhError: true,
+    stdout: JSON.stringify({
+      message: "Not Found",
+      documentation_url: "https://docs.github.com/rest/repos",
+    }),
+    stderr: "gh: Not Found (HTTP 404)\n",
+  };
+  assert.equal(
+    describeGhFailure(err),
+    "gh: Not Found (HTTP 404) — Not Found — see https://docs.github.com/rest/repos",
+  );
+});
+
+void test("describeGhFailure with plain stderr falls back to stderr", () => {
+  const err = {
+    isGhError: true,
+    stdout: "",
+    stderr: "gh: Unprocessable Entity (HTTP 422)\n",
+  };
+  assert.equal(describeGhFailure(err), "gh: Unprocessable Entity (HTTP 422)");
+});
+
+void test("describeGhFailure falls back to Error.message", () => {
+  assert.equal(describeGhFailure(new Error("network timeout")), "network timeout");
+});
+
+void test("describeGhFailure with truncate: false does not cap length so rate-limit classifiers see full response", () => {
+  const longError = "a".repeat(400) + " exceeded a secondary rate limit";
+  const err = {
+    isGhError: true,
+    stdout: "",
+    stderr: `gh: ${longError}\n`,
+  };
+  const msg = describeGhFailure(err, { truncate: false });
+  assert.ok(msg.includes("exceeded a secondary rate limit"));
+  assert.ok(msg.length > 400);
+
+  // Default truncate caps length to 300
+  const capped = describeGhFailure(err);
+  assert.ok(capped.length <= 300);
+});

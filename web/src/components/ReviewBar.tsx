@@ -22,7 +22,8 @@ import {
   useInflight,
 } from "../lib/inflight.ts";
 import { commentSnippet, pendingComments, type PendingComment } from "../lib/threads.ts";
-import { useReview } from "../queries.ts";
+import { eventBlockedReason } from "../lib/selfReview.ts";
+import { useReview, useSession } from "../queries.ts";
 import { toast, useUi } from "../store.ts";
 import { CommentEditor, DeleteButton } from "./DiffPane.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
@@ -150,6 +151,7 @@ export const ReviewBar = (): ReactNode => {
   const pr = useUi((state) => state.pr);
   const query = useReview();
   const review = query.data;
+  const session = useSession().data;
   /** WHICH event's submission is in flight — local state, since the registry's
    * per-PR submit key can't say which of the three buttons started it. Whether
    * one is in flight at all comes from the registry (below), which is what also
@@ -303,16 +305,29 @@ export const ReviewBar = (): ReactNode => {
       <div className="drawer-actions">
         {EVENTS.map((entry) => {
           const eventBusy = submitting === entry.value;
-          return (
+          const blocked = eventBlockedReason(
+            session?.viewerLogin,
+            session?.pr.author,
+            entry.value,
+            session?.pr.authorIsBot,
+          );
+          const button = (
             <button
               key={entry.value}
               className={`btn ${entry.value === "APPROVE" ? "btn-primary" : ""}`}
-              disabled={busy}
+              disabled={busy || blocked !== null}
               aria-busy={eventBusy || undefined}
               onClick={() => void submit(entry.value)}
             >
               <ButtonProgress busy={eventBusy} idleLabel={entry.label} busyLabel="Submitting…" />
             </button>
+          );
+          return blocked !== null ? (
+            <Tooltip key={entry.value} content={blocked}>
+              {button}
+            </Tooltip>
+          ) : (
+            button
           );
         })}
         <button

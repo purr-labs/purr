@@ -212,6 +212,9 @@ interface ViewedStatesPage {
   };
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
 /**
  * Every gh invocation below reports its outcome to the connectivity tracker
  * (src/connectivity.ts): a success marks GitHub reachable, a failure is
@@ -224,6 +227,7 @@ const tracked = async <T>(promise: Promise<T>): Promise<T> => {
     reportGhSuccess();
     return value;
   } catch (error) {
+    if (isRecord(error)) error.isGhError = true;
     reportGhFailure(error);
     throw error;
   }
@@ -235,6 +239,7 @@ const gh = (...args: string[]): string => {
     reportGhSuccess();
     return stdout;
   } catch (error) {
+    if (isRecord(error)) error.isGhError = true;
     reportGhFailure(error);
     throw error;
   }
@@ -515,19 +520,162 @@ export const cloneBare = async (repo: string, dir: string): Promise<void> => {
  * docs/superpowers/specs/2026-09-02-pr-browse-design.md §1.4.
  */
 
-/** gh failures carry the useful text on stderr; fall back to the Error message. */
-const failureMessage = (reason: unknown): string => {
-  if (
-    typeof reason === "object" &&
-    reason !== null &&
-    "stderr" in reason &&
-    typeof reason.stderr === "string" &&
-    reason.stderr.trim()
-  ) {
-    return reason.stderr.trim();
+const MAX_JSON_SCAN_BYTES = 16 * 1024;
+const MAX_JSON_PARSE_ATTEMPTS = 10;
+
+/** Finds the first valid JSON object in `text`, scanning balanced { ... } spans. */
+export const firstJsonObject = (text: string): Record<string, unknown> | null => {
+  const sample = text.length > MAX_JSON_SCAN_BYTES ? text.slice(0, MAX_JSON_SCAN_BYTES) : text;
+  let start = -1;
+  let attempts = 0;
+  while ((start = sample.indexOf("{", start + 1)) !== -1) {
+    if (++attempts > MAX_JSON_PARSE_ATTEMPTS) break;
+    let depth = 0;
+    let inString = false;
+    let escape = false;
+    for (let i = start; i < sample.length; i++) {
+      const char = sample[i];
+      if (escape) {
+        escape = false;
+        continue;
+      }
+      if (char === "\\") {
+        if (inString) escape = true;
+        continue;
+      }
+      if (char === '"') {
+        inString = !inString;
+        continue;
+      }
+      if (inString) continue;
+      if (char === "{") {
+        depth++;
+      } else if (char === "}") {
+        depth--;
+        if (depth === 0) {
+          try {
+            const parsed: unknown = JSON.parse(sample.slice(start, i + 1));
+            if (isRecord(parsed)) return parsed;
+          } catch {
+            // Invalid JSON, continue scanning
+          }
+          break;
+        }
+      }
+    }
+  }
+  return null;
+};
+
+const MAX_FIELD_MESSAGES = 3;
+const MAX_DETAIL_LENGTH = 300;
+
+/** GitHub nests the useful part of a 422 in `errors[].message`, string elements, or field/code. */
+const fieldMessages = (errors: unknown): string[] => {
+  if (typeof errors === "string" && errors.trim()) return [errors.trim()];
+  if (!Array.isArray(errors)) return [];
+  return errors.flatMap((entry: unknown) => {
+    if (typeof entry === "string" && entry.trim()) return [entry.trim()];
+    if (!isRecord(entry)) return [];
+    const { message, field, code } = entry;
+    if (typeof message === "string" && message.trim()) return [message.trim()];
+    if (typeof field === "string" && typeof code === "string") return [`${field}: ${code}`];
+    return [];
+  });
+};
+
+const stringOrBuffer = (value: unknown): string => {
+  if (typeof value === "string") return value;
+  if (value instanceof Uint8Array) return Buffer.from(value).toString("utf8");
+  return "";
+};
+
+/**
+ * Whether `reason` is an error produced by a `gh` child process invocation.
+ * Git child process failures (which carry repository file contents on stdout)
+ * are NEVER treated as gh errors.
+ */
+export const isGhError = (reason: unknown): boolean => {
+  if (!isRecord(reason)) return false;
+  if (reason.isGhError === true) return true;
+  const stderr = stringOrBuffer(reason.stderr);
+  return stderr.startsWith("gh:") || stderr.includes("GraphQL:") || stderr.includes("(HTTP ");
+};
+
+export interface DescribeGhFailureOptions {
+  truncate?: boolean;
+}
+
+/**
+ * Builds the most specific message the failure affords: GitHub's own
+ * explanation when stdout or stderr carried a JSON response body, else whatever
+ * stderr printed, falling back to the Error message or String(reason).
+ *
+ * For non-gh errors (e.g. git), neither stdout nor stderr is scanned for JSON so
+ * repository content can never spoof error messages.
+ */
+export const describeGhFailure = (
+  reason: unknown,
+  { truncate = true }: DescribeGhFailureOptions = {},
+): string => {
+  const isGh = isGhError(reason);
+  const stderr = stringOrBuffer(isRecord(reason) ? reason.stderr : "").trim();
+  if (!isGh) {
+    return stderr || (reason instanceof Error ? reason.message : String(reason));
+  }
+
+  const stdout = stringOrBuffer(isRecord(reason) ? reason.stdout : "");
+  // Inspect stdout first (where gh places JSON API error bodies), then stderr.
+  const body = firstJsonObject(stdout) ?? firstJsonObject(stderr);
+  const bodyMessage = typeof body?.message === "string" ? body.message.trim() : "";
+  const fields = fieldMessages(body?.errors);
+  const documentation =
+    typeof body?.documentation_url === "string" ? body.documentation_url.trim() : "";
+
+  // Preserve stderr status line if distinct from bodyMessage so classifiers
+  // and error logs maintain full fidelity.
+  const summary = stderr || bodyMessage;
+  const parts: string[] = [];
+  if (summary) parts.push(summary);
+  if (bodyMessage && bodyMessage !== summary) parts.push(bodyMessage);
+
+  // Deduplicate fields against summary and bodyMessage before computing overflow
+  const uniqueFields: string[] = [];
+  for (const f of fields) {
+    if (f !== summary && f !== bodyMessage && !uniqueFields.includes(f)) {
+      uniqueFields.push(f);
+    }
+  }
+
+  if (uniqueFields.length > MAX_FIELD_MESSAGES) {
+    parts.push(...uniqueFields.slice(0, MAX_FIELD_MESSAGES));
+    parts.push(`and ${uniqueFields.length - MAX_FIELD_MESSAGES} more`);
+  } else {
+    parts.push(...uniqueFields);
+  }
+
+  if (uniqueFields.length === 0 && documentation && parts.length > 0) {
+    parts.push(`see ${documentation}`);
+  }
+
+  if (parts.length > 0) {
+    const full = parts.join(" — ");
+    if (truncate && full.length > MAX_DETAIL_LENGTH) {
+      const slice = Array.from(full)
+        .slice(0, MAX_DETAIL_LENGTH - 1)
+        .join("");
+      return `${slice}…`;
+    }
+    return full;
   }
   return reason instanceof Error ? reason.message : String(reason);
 };
+
+/**
+ * gh failures carry the useful text on stderr/stdout; fall back to the Error message.
+ * Does not truncate so budget classifiers see full responses.
+ */
+const failureMessage = (reason: unknown): string => describeGhFailure(reason, { truncate: false });
 
 /**
  * A rate limit is not an error to report and retry — it is a window to wait
@@ -911,7 +1059,11 @@ const parseGraphqlBody = (stdout: string): unknown => {
 /** Turns a not-an-answer into the caller's error, having first told the budget
  * about it (with the response's OWN `resetAt` when it carried one, so a rate
  * limit closes the bucket until the real reopening time). */
-const failGraphql = async (message: string, resetAt: string | undefined): Promise<never> => {
+const failGraphql = async (
+  message: string,
+  resetAt: string | undefined,
+  cause?: unknown,
+): Promise<never> => {
   const verdict = await ghBudget.noteFailure("graphql", message, resetAt);
   if (verdict) {
     throw new RateLimitedError(message, {
@@ -919,7 +1071,11 @@ const failGraphql = async (message: string, resetAt: string | undefined): Promis
       secondary: verdict.secondary,
     });
   }
-  throw new Error(message);
+  const error = new Error(message, { cause });
+  if (isRecord(cause) && "stderr" in cause) {
+    Object.assign(error, { stderr: cause.stderr });
+  }
+  throw error;
 };
 
 /**
@@ -963,7 +1119,7 @@ const runGhGraphql = async <T extends WireGraphqlBody>(
     } else {
       const rate = partial === null ? undefined : readRateLimit(partial);
       if (rate) ghBudget.record("graphql", rate);
-      return failGraphql(failureMessage(error), rate?.resetAt);
+      return failGraphql(failureMessage(error), rate?.resetAt, error);
     }
   }
   const rateLimit = readRateLimit(parsed);
@@ -1121,12 +1277,12 @@ export const setViewedAsync = async (
   );
 };
 
-const VIEWED_STATES_QUERY = `query($owner:String!,$name:String!,$number:Int!,$cursor:String){
+const VIEWED_STATES_QUERY = `query($owner:String!,$name:String!,$number:Int!,$endCursor:String){
     repository(owner:$owner,name:$name){
       pullRequest(number:$number){
-        files(first:100,after:$cursor){
-          nodes{path viewerViewedState}
+        files(first:100,after:$endCursor){
           pageInfo{hasNextPage endCursor}
+          nodes{path viewerViewedState}
         }
       }
     }
@@ -1140,9 +1296,9 @@ const viewedStatesArgs = (repo: string, number: number): string[] => {
     "--paginate",
     "-f",
     `query=${VIEWED_STATES_QUERY}`,
-    "-F",
+    "-f",
     `owner=${owner}`,
-    "-F",
+    "-f",
     `name=${name}`,
     "-F",
     `number=${number}`,

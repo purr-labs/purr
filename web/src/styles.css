@@ -3270,7 +3270,8 @@ td.num {
   gap: 4px;
   align-items: center;
 }
-.drawer-actions .btn {
+.drawer-actions .btn,
+.drawer-actions > .tooltip-disabled-wrap {
   margin-left: auto;
 }
 
