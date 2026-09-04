@@ -6,6 +6,7 @@ import type {
   FileView,
   LabelPayload,
   LabelsPayload,
+  MentionablePayload,
   PrRefPayload,
   PrStatusPayload,
   ReviewCommentPayload,
@@ -15,7 +16,7 @@ import type {
 } from "@purr/api-types";
 
 import { initialLayout, setActivePath } from "../lib/panels.ts";
-import { labelsKey, reviewKey, sessionKey, statusKey } from "../queries.ts";
+import { labelsKey, mentionableKey, reviewKey, sessionKey, statusKey } from "../queries.ts";
 import { useUi, type UiState } from "../store.ts";
 
 export const makeFile = (path: string, overrides: Partial<FileView> = {}): FileView => ({
@@ -190,6 +191,8 @@ export const resetUi = (overrides: Partial<UiState> = {}): void => {
 };
 
 /** Renders `ui` inside a query-client provider seeded with fake server data. */
+export const emptyMentionable: MentionablePayload = { users: [] };
+
 export const renderWithData = (
   ui: ReactElement,
   {
@@ -197,11 +200,14 @@ export const renderWithData = (
     review = emptyReview,
     labels,
     status = unchangedStatus,
+    mentionable,
   }: {
     session?: SessionPayload;
     review?: ReviewPayload;
     labels?: LabelsPayload;
     status?: PrStatusPayload;
+    /** Seeds the base (unfiltered) @-mention candidate pool. */
+    mentionable?: MentionablePayload;
   } = {},
 ): RenderResult => {
   const client = new QueryClient({
@@ -211,6 +217,7 @@ export const renderWithData = (
   client.setQueryData(reviewKey(fixtureRef), review);
   client.setQueryData(statusKey(fixtureRef), status);
   if (labels) client.setQueryData(labelsKey(fixtureRef), labels);
+  if (mentionable) client.setQueryData(mentionableKey(fixtureRef, ""), mentionable);
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );

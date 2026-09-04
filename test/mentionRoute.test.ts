@@ -1,0 +1,141 @@
+// `mentionParticipants` (src/server.ts): the PR author plus every
+// thread/conversation comment's author, derived from the same gh calls the
+// review payload already makes — this is the "participants" half of the
+// `GET .../mentionable` route (the repo-wide half is `github.listMentionableUsers`,
+// tested in test/githubReviews.test.ts; the merge/cache/degrade behavior is
+// tested in isolation in test/mentions.test.ts).
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import { mentionParticipants } from "../src/server.ts";
+import type { Session } from "../src/review.ts";
+import { installFakeGh, type FakeGh } from "./helpers/fakeGh.ts";
+
+const noReactions = { reactionGroups: [] };
+
+/** A session double carrying only the fields `mentionParticipants` and the review-payload calls read. */
+const fakeSession = (): Session =>
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test double, only repo/pr.number/pr.author are read
+  ({
+    repo: "octo/widgets",
+    pr: { number: 7, author: { login: "pr-author" } },
+    head: "abc",
+    base: "base",
+    state: { approved: {}, collapsed: [], labels: [] },
+    dir: "/tmp/does-not-matter",
+  }) as unknown as Session;
+
+/**
+ * `reviewPayload` fires its three gh calls concurrently (`Promise.all`), so
+ * which physical process the OS schedules first is not deterministic —
+ * FIFO-queued responses could land on the wrong call. `respondWhen` pins each
+ * response to its query by content instead, so this is safe regardless of
+ * scheduling order.
+ */
+const respondReviewPayload = (
+  gh: FakeGh,
+  {
+    threadAuthors = [] as string[],
+    conversationAuthors = [] as string[],
+  }: { threadAuthors?: string[]; conversationAuthors?: string[] } = {},
+): void => {
+  gh.respondWhen(
+    "reviews(states:[PENDING]",
+    JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes: [] } } } } }),
+  );
+  gh.respondWhen(
+    "reviewThreads(first:50,after:$endCursor)",
+    JSON.stringify([
+      {
+        data: {
+          repository: {
+            pullRequest: {
+              reviewThreads: {
+                nodes: threadAuthors.map((login, i) => ({
+                  id: `T${i}`,
+                  isResolved: false,
+                  isOutdated: false,
+                  path: "a.ts",
+                  line: 1,
+                  startLine: null,
+                  originalLine: 1,
+                  diffSide: "RIGHT",
+                  startDiffSide: null,
+                  viewerCanResolve: true,
+                  viewerCanUnresolve: false,
+                  comments: {
+                    nodes: [
+                      {
+                        id: `C${i}`,
+                        databaseId: i,
+                        body: "hi",
+                        createdAt: "2026-01-01T00:00:00Z",
+                        url: null,
+                        state: "COMMENTED",
+                        viewerCanUpdate: false,
+                        viewerCanDelete: false,
+                        author: { login },
+                        ...noReactions,
+                      },
+                    ],
+                  },
+                })),
+              },
+            },
+          },
+        },
+      },
+    ]),
+  );
+  gh.respondWhen(
+    "comments(first:100,after:$endCursor)",
+    JSON.stringify([
+      {
+        data: {
+          repository: {
+            pullRequest: {
+              comments: {
+                nodes: conversationAuthors.map((login, i) => ({
+                  id: `IC${i}`,
+                  databaseId: i,
+                  body: "hey",
+                  createdAt: "2026-01-01T00:00:00Z",
+                  viewerCanUpdate: false,
+                  viewerCanDelete: false,
+                  author: { login },
+                  ...noReactions,
+                })),
+              },
+            },
+          },
+        },
+      },
+    ]),
+  );
+};
+
+void test("mentionParticipants returns just the author when there is no other activity", async (t) => {
+  const gh = installFakeGh(t);
+  respondReviewPayload(gh);
+  assert.deepEqual(await mentionParticipants(fakeSession()), [{ login: "pr-author" }]);
+});
+
+void test("mentionParticipants adds thread and conversation commenters, deduped and author-excluded", async (t) => {
+  const gh = installFakeGh(t);
+  respondReviewPayload(gh, {
+    threadAuthors: ["alice", "bob", "alice"],
+    conversationAuthors: ["bob", "pr-author"],
+  });
+  const users = await mentionParticipants(fakeSession());
+  assert.deepEqual(users, [{ login: "pr-author" }, { login: "alice" }, { login: "bob" }]);
+});
+
+void test("mentionParticipants degrades to just the author when the review payload fetch fails", async (t) => {
+  const gh = installFakeGh(t);
+  // All three of `reviewPayload`'s concurrent calls fail — whichever one gets
+  // scheduled first, the outcome (degrade to author-only) must be the same.
+  gh.respond("!error", "!error", "!error");
+  const users = await mentionParticipants(fakeSession());
+  assert.deepEqual(users, [{ login: "pr-author" }]);
+});

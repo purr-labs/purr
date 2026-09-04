@@ -3,6 +3,7 @@ import { promisify } from "node:util";
 
 import type {
   ConversationCommentPayload,
+  MentionableUser,
   PendingReviewPayload,
   ReactionContent,
   ReactionGroup,
@@ -984,4 +985,56 @@ export const addConversationComment = async (subjectId: string, body: string): P
     }`,
     { subjectId, body },
   );
+};
+
+interface WireMentionableUser {
+  login: string;
+  name: string | null;
+  avatarUrl: string;
+}
+
+interface MentionableUsersPage {
+  data: {
+    repository: {
+      mentionableUsers: { nodes: WireMentionableUser[] };
+    } | null;
+  };
+}
+
+/**
+ * `mentionableUsers` lives on `Repository`, not `PullRequest` (verified via
+ * introspection) — it is repo-wide, not scoped to who has touched this PR;
+ * `query` narrows it server-side to the typed fragment. `first:100` mirrors
+ * the cap the @-autocomplete popup itself applies client-side.
+ */
+const MENTIONABLE_QUERY = `query($owner:String!,$name:String!,$q:String){
+  repository(owner:$owner,name:$name){
+    mentionableUsers(first:100,query:$q){
+      nodes{login name avatarUrl}
+    }
+  }
+}`;
+
+/**
+ * Repo-wide mentionable users (collaborators, past commenters across the
+ * repo, org members — GitHub's own mention-suggestion set), optionally
+ * narrowed by `query`. Callers merge this with PR-local participants (author,
+ * thread/conversation commenters) for the full @-autocomplete candidate set.
+ */
+export const listMentionableUsers = async (
+  repo: string,
+  query: string,
+): Promise<MentionableUser[]> => {
+  const { owner, name } = splitRepo(repo);
+  const page = await ghGraphqlAsync<MentionableUsersPage>(MENTIONABLE_QUERY, {
+    owner,
+    name,
+    q: query || undefined,
+  });
+  const nodes = page.data.repository?.mentionableUsers.nodes ?? [];
+  return nodes.map((node) => ({
+    login: node.login,
+    name: node.name ?? undefined,
+    avatarUrl: node.avatarUrl,
+  }));
 };

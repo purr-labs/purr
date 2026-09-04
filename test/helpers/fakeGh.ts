@@ -1,8 +1,22 @@
 // An args-recording fake `gh` for node:test: records every invocation's argv
 // and answers from a queue of canned stdout payloads.
+//
+// Callers that fire several gh calls concurrently (e.g. `Promise.all`, as
+// `reviewPayload` does) spawn multiple fake-gh processes at once, and there is
+// no guarantee about which one's process the OS schedules first — so plain
+// call-order (FIFO) queuing cannot reliably pin a specific response to a
+// specific logical query. `respondWhen` answers by content instead: it
+// matches a substring against the invocation's GraphQL query text, so each
+// concurrent call gets the response for what it actually asked, regardless of
+// scheduling order. Both queues are also safe under concurrent claims: each
+// gh process claims its slot via an exclusive (`wx`) file create — atomic at
+// the OS level — rather than a JS-level read-modify-write.
+//
+// `respond` (plain FIFO) still exists for the common case of one gh call per
+// test, where order is trivially deterministic.
 
 import type { TestContext } from "node:test";
-import { mkdtempSync, writeFileSync, chmodSync, readFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync, chmodSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
@@ -17,34 +31,90 @@ export interface FakeGh {
   calls: () => string[][];
   /** Every gh invocation with its captured stdin (for `--input -` calls). */
   recorded: () => RecordedCall[];
-  /** Queues stdout payloads, consumed one per gh call. `"!error"` fails the call. */
+  /**
+   * Queues stdout payloads, consumed FIFO by calls that don't match any
+   * `respondWhen` rule. `"!error"` fails the call. Fine for one gh call per
+   * test; concurrent calls should use `respondWhen` instead, since FIFO order
+   * across concurrently-spawned processes is not deterministic.
+   */
   respond: (...payloads: string[]) => void;
+  /**
+   * Answers only calls whose GraphQL query text (from `-f query=...` or the
+   * `--input -` stdin body) contains `match`. Rules are tried in the order
+   * registered and each is consumed at most once — register one per expected
+   * concurrent call.
+   */
+  respondWhen: (match: string, payload: string) => void;
 }
 
 /**
  * Installs a fake `gh` first on PATH that records each call's argv and
- * answers from a queue of canned responses; uninstalled after the test.
+ * answers from canned responses (content-matched and/or FIFO); uninstalled
+ * after the test.
  */
 export const installFakeGh = (t: TestContext): FakeGh => {
   const dir = mkdtempSync(join(tmpdir(), "purr-fake-gh-"));
-  const log = join(dir, "calls.json");
   const responses = join(dir, "responses.json");
-  writeFileSync(log, "[]");
+  const rules = join(dir, "rules.json");
   writeFileSync(responses, "[]");
+  writeFileSync(rules, "[]");
   writeFileSync(
     join(dir, "gh"),
     `#!/usr/bin/env node
 const fs = require("node:fs");
-const calls = JSON.parse(fs.readFileSync(${JSON.stringify(log)}, "utf8"));
+const path = require("node:path");
+const dir = ${JSON.stringify(dir)};
 const args = process.argv.slice(2);
 // Only --input calls have a body on stdin; reading otherwise would block
 // forever on the parent's never-closed pipe.
 const stdin = args.includes("--input") ? fs.readFileSync(0, "utf8") : undefined;
-calls.push(stdin === undefined ? { args } : { args, stdin });
-fs.writeFileSync(${JSON.stringify(log)}, JSON.stringify(calls));
-const queue = JSON.parse(fs.readFileSync(${JSON.stringify(responses)}, "utf8"));
-const next = queue.shift();
-fs.writeFileSync(${JSON.stringify(responses)}, JSON.stringify(queue));
+
+// Atomically claims a slot: an exclusive create is either the process's own
+// (success) or already someone else's (EEXIST) — never ambiguous, so no
+// shared counter or queue ever needs a racy read-modify-write.
+const claim = (name) => {
+  try {
+    fs.writeFileSync(path.join(dir, name), "", { flag: "wx" });
+    return true;
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    return false;
+  }
+};
+
+let index = 0;
+while (!claim(\`claim-\${index}\`)) index++;
+fs.writeFileSync(
+  path.join(dir, \`call-\${index}.json\`),
+  JSON.stringify(stdin === undefined ? { args } : { args, stdin }),
+);
+
+const queryArg = args.find((a) => typeof a === "string" && a.startsWith("query="));
+let queryText = queryArg ? queryArg.slice("query=".length) : undefined;
+if (queryText === undefined && stdin !== undefined) {
+  try {
+    queryText = JSON.parse(stdin).query;
+  } catch {
+    // stdin wasn't the expected {query, variables} shape; fall through to FIFO.
+  }
+}
+
+let next;
+let matched = false;
+if (queryText !== undefined) {
+  const allRules = JSON.parse(fs.readFileSync(${JSON.stringify(rules)}, "utf8"));
+  for (let i = 0; i < allRules.length; i++) {
+    if (!queryText.includes(allRules[i].match)) continue;
+    if (!claim(\`claim-rule-\${i}\`)) continue; // already consumed by a concurrent sibling
+    next = allRules[i].payload;
+    matched = true;
+    break;
+  }
+}
+if (!matched) {
+  const queue = JSON.parse(fs.readFileSync(${JSON.stringify(responses)}, "utf8"));
+  next = queue[index];
+}
 if (next === "!error") { process.stderr.write("gh: kaboom"); process.exit(1); }
 process.stdout.write(next ?? "{}");
 `,
@@ -55,8 +125,12 @@ process.stdout.write(next ?? "{}");
   t.after(() => {
     process.env.PATH = previousPath;
   });
-  // oxlint-disable-next-line no-unsafe-type-assertion -- the fake itself wrote this JSON
-  const recorded = (): RecordedCall[] => JSON.parse(readFileSync(log, "utf8")) as RecordedCall[];
+  const recorded = (): RecordedCall[] =>
+    readdirSync(dir)
+      .filter((name) => name.startsWith("call-"))
+      .toSorted((a, b) => Number(a.slice(5, -5)) - Number(b.slice(5, -5)))
+      // oxlint-disable-next-line no-unsafe-type-assertion -- the fake itself wrote this JSON
+      .map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")) as RecordedCall);
   return {
     recorded,
     calls: () => recorded().map((call) => call.args),
@@ -64,6 +138,14 @@ process.stdout.write(next ?? "{}");
       // oxlint-disable-next-line no-unsafe-type-assertion -- the fake itself wrote this JSON
       const queue = JSON.parse(readFileSync(responses, "utf8")) as string[];
       writeFileSync(responses, JSON.stringify([...queue, ...payloads]));
+    },
+    respondWhen: (match, payload) => {
+      // oxlint-disable-next-line no-unsafe-type-assertion -- the fake itself wrote this JSON
+      const allRules = JSON.parse(readFileSync(rules, "utf8")) as {
+        match: string;
+        payload: string;
+      }[];
+      writeFileSync(rules, JSON.stringify([...allRules, { match, payload }]));
     },
   };
 };

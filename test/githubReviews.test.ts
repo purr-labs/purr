@@ -588,3 +588,54 @@ void test("createPendingReviewWithThreads omits an empty body from the input", a
   const request = JSON.parse(gh.recorded()[0]!.stdin!);
   assert.equal("body" in request.variables.input, false);
 });
+
+/* ------------------------------------------------------- listMentionableUsers */
+
+void test("listMentionableUsers queries repository.mentionableUsers with the search string", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(
+    JSON.stringify({
+      data: {
+        repository: {
+          mentionableUsers: {
+            nodes: [
+              { login: "octocat", name: null, avatarUrl: "https://x/o.png" },
+              { login: "someone", name: "Some One", avatarUrl: "https://x/s.png" },
+            ],
+          },
+        },
+      },
+    }),
+  );
+  const users = await github.listMentionableUsers("octo/widgets", "om");
+  assert.deepEqual(users, [
+    { login: "octocat", name: undefined, avatarUrl: "https://x/o.png" },
+    { login: "someone", name: "Some One", avatarUrl: "https://x/s.png" },
+  ]);
+  const call = onlyCall(gh);
+  assert.deepEqual(call.slice(0, 3), ["api", "graphql", "-f"]);
+  assert.match(
+    call[3]!,
+    /mentionableUsers\(first:100,query:\$q\)\{\s*nodes\{login name avatarUrl\}/,
+  );
+  assert.match(call[3]!, /repository\(owner:\$owner,name:\$name\)/);
+  assert.ok(
+    !call[3]!.includes("pullRequest("),
+    "mentionableUsers is scoped to the repo, not the PR",
+  );
+  assert.deepEqual(call.slice(4), ["-f", "owner=octo", "-f", "name=widgets", "-f", "q=om"]);
+});
+
+void test("listMentionableUsers omits the query variable entirely for an empty search", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(JSON.stringify({ data: { repository: { mentionableUsers: { nodes: [] } } } }));
+  await github.listMentionableUsers("octo/widgets", "");
+  const call = onlyCall(gh);
+  assert.ok(!call.includes("q="), "an empty query is 'not provided', not an empty-string filter");
+});
+
+void test("listMentionableUsers tolerates a repository-less response", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(JSON.stringify({ data: { repository: null } }));
+  assert.deepEqual(await github.listMentionableUsers("octo/widgets", ""), []);
+});

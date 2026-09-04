@@ -25,6 +25,7 @@ import {
   updateConversationComment,
 } from "../actions.ts";
 import { highlight, languageFor } from "../highlight.ts";
+import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { markdown } from "../markdown.ts";
 import { splitPairs } from "../lib/diff.ts";
 import { filesInScope } from "../lib/files.ts";
@@ -195,17 +196,18 @@ const CommentEditor = ({
   onCancel: () => void;
   onSave: (body: string) => void;
 }): ReactNode => {
-  const textarea = useRef<HTMLTextAreaElement>(null);
+  const mention = useMentionAutocomplete();
   return (
     <>
-      <textarea defaultValue={initial} autoFocus ref={textarea} />
+      <textarea defaultValue={initial} autoFocus ref={mention.ref} />
+      {mention.popup}
       <div className="row">
         <button className="btn" onClick={onCancel}>
           Cancel
         </button>
         <button
           className="btn btn-primary"
-          onClick={() => onSave(textarea.current?.value.trim() ?? "")}
+          onClick={() => onSave(mention.textareaRef.current?.value.trim() ?? "")}
         >
           Save
         </button>
@@ -255,9 +257,9 @@ const ThreadComment = ({
 };
 
 const ReplyBox = ({ threadId }: { threadId: string }): ReactNode => {
-  const textarea = useRef<HTMLTextAreaElement>(null);
+  const mention = useMentionAutocomplete();
   const send = (): void => {
-    const body = textarea.current?.value.trim() ?? "";
+    const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) {
       closeReply();
       return;
@@ -266,7 +268,8 @@ const ReplyBox = ({ threadId }: { threadId: string }): ReactNode => {
   };
   return (
     <div className="reply-box">
-      <textarea placeholder="Reply…" autoFocus ref={textarea} />
+      <textarea placeholder="Reply…" autoFocus ref={mention.ref} />
+      {mention.popup}
       <div className="row">
         <button className="btn" onClick={closeReply}>
           Cancel
@@ -387,9 +390,9 @@ const ComposerRow = ({
   target: ComposerTarget;
   columns: number;
 }): ReactNode => {
-  const textarea = useRef<HTMLTextAreaElement>(null);
+  const mention = useMentionAutocomplete();
   const save = (): void => {
-    const body = textarea.current?.value.trim() ?? "";
+    const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) {
       closeComposer();
       return;
@@ -415,12 +418,13 @@ const ComposerRow = ({
           <textarea
             placeholder="Leave a comment…"
             autoFocus
-            ref={textarea}
+            ref={mention.ref}
             onKeyDown={(event) => {
               if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) save();
               if (event.key === "Escape") closeComposer();
             }}
           />
+          {mention.popup}
           <div className="row">
             <button className="btn" onClick={closeComposer}>
               Cancel
@@ -988,15 +992,16 @@ const ConversationComment = ({ comment }: { comment: ConversationCommentPayload 
 };
 
 const ConversationReply = (): ReactNode => {
-  const textarea = useRef<HTMLTextAreaElement>(null);
+  const mention = useMentionAutocomplete();
   const send = (): void => {
-    const body = textarea.current?.value.trim() ?? "";
+    const body = mention.textareaRef.current?.value.trim() ?? "";
     if (body) void addConversationComment(body);
-    if (textarea.current) textarea.current.value = "";
+    if (mention.textareaRef.current) mention.textareaRef.current.value = "";
   };
   return (
     <div className="reply-box conversation-reply">
-      <textarea placeholder="Leave a comment on the conversation…" ref={textarea} />
+      <textarea placeholder="Leave a comment on the conversation…" ref={mention.ref} />
+      {mention.popup}
       <div className="row">
         <button className="btn btn-primary" onClick={send}>
           Comment

@@ -1477,3 +1477,42 @@ tr.label-flash td {
   --dv-separator-border: var(--border);
   --dv-paneview-header-border-color: var(--border);
 }
+
+/* @-mention autocomplete popup — anchored to the textarea's bottom edge via
+   position: fixed, so it renders above whatever container the composer is
+   in without needing a positioned ancestor. */
+.mention-popup {
+  z-index: 60;
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 4px;
+  min-width: 200px;
+  max-width: 320px;
+  max-height: 220px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
+}
+.mention-option {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.mention-option.active {
+  background: var(--bg-sunken);
+}
+.mention-login {
+  font-family: var(--mono);
+}
+.mention-name {
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

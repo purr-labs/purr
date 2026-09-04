@@ -3,6 +3,7 @@ import type {
   BootPayload,
   DiffResponse,
   LabelsPayload,
+  MentionablePayload,
   PrRefPayload,
   PrStatusPayload,
   RecentPrsPayload,
@@ -101,6 +102,34 @@ export const useDiff = (path: string | null): UseQueryResult<DiffResponse> => {
       if (scope !== "head") params.set("commit", scope);
       if (hideWhitespace) params.set("ws", "hide");
       return api<DiffResponse>(`${prPath(pr!)}/diff?${params}`);
+    },
+  });
+};
+
+export const mentionableKey = (ref: PrRefPayload, query: string) =>
+  ["mentionable", prKey(ref), query] as const;
+
+/**
+ * @-mention candidates for the active PR: participants (author, commenters)
+ * merged with the repo's mentionable users, narrowed by `query`. `query` is
+ * only ever the popup's typed fragment (never the full textarea value), so
+ * it produces a handful of distinct keys per PR — no separate debouncing
+ * here, callers debounce before calling this (see `MentionAutocomplete.tsx`).
+ * `staleTime` mirrors the server's own cache TTL: re-asking within it would
+ * just hit the server's cache anyway.
+ */
+export const useMentionable = (
+  query: string,
+  enabled: boolean,
+): UseQueryResult<MentionablePayload> => {
+  const pr = useUi((state) => state.pr);
+  return useQuery({
+    queryKey: pr ? mentionableKey(pr, query) : (["mentionable", "none", query] as const),
+    enabled: enabled && pr !== null,
+    staleTime: 5 * 60_000,
+    queryFn: () => {
+      const params = query ? `?q=${encodeURIComponent(query)}` : "";
+      return api<MentionablePayload>(`${prPath(pr!)}/mentionable${params}`);
     },
   });
 };

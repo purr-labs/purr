@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import * as review from "./review.ts";
 import type { Session } from "./review.ts";
 import * as github from "./github.ts";
+import { createMentionableProvider } from "./mentions.ts";
 import * as store from "./state.ts";
 import * as viewedSync from "./viewedSync.ts";
 import type { ViewedChange } from "./viewedSync.ts";
@@ -23,6 +24,8 @@ import { createPoller, type PrStatus } from "./poller.ts";
 import type {
   BootPayload,
   LabelsPayload,
+  MentionablePayload,
+  MentionableUser,
   OpenPrResult,
   PrInfo,
   PrStatusPayload,
@@ -479,6 +482,29 @@ const reviewPayload = async (session: Session, reconcile = false): Promise<Revie
 };
 
 /**
+ * PR-local mention candidates: the author plus every thread/conversation
+ * comment's author — cheaply derived from the same data the review payload
+ * already fetches, rather than a separate gh round-trip. Never rejects (the
+ * `MentionableDeps.participants` contract): a failed review fetch degrades to
+ * just the author.
+ */
+export const mentionParticipants = async (session: Session): Promise<MentionableUser[]> => {
+  const author: MentionableUser[] = [{ login: session.pr.author.login }];
+  try {
+    const payload = await reviewPayload(session);
+    const commenters = new Set<string>();
+    for (const thread of payload.threads) {
+      for (const comment of thread.comments) if (comment.author) commenters.add(comment.author);
+    }
+    for (const comment of payload.conversation) if (comment.author) commenters.add(comment.author);
+    commenters.delete(session.pr.author.login);
+    return [...author, ...[...commenters].map((login) => ({ login }))];
+  } catch {
+    return author;
+  }
+};
+
+/**
  * GitHub's "Could not edit a review with a missing body" quirk (verified
  * live): reviews created without a body permanently reject body edits.
  */
@@ -622,6 +648,15 @@ export const startServer = async ({
       const prs = hits.flatMap((hit) => searchedToResult(hit) ?? []);
       return error === undefined ? { prs } : { prs, error };
     },
+  });
+
+  // Per-(PR,query) 5-minute cache: the @-autocomplete popup fires on every
+  // typed fragment, and gh's mentionableUsers round-trip is too slow to pay
+  // per keystroke.
+  const mentionable = createMentionableProvider<Session>({
+    key: (session) => `${session.repo}#${session.pr.number}`,
+    participants: mentionParticipants,
+    remote: (session, query) => github.listMentionableUsers(session.repo, query),
   });
   // Pre-opening before listen keeps today's behavior: a broken PR ref fails
   // the launch rather than a later request.
@@ -833,6 +868,9 @@ export const startServer = async ({
     },
 
     "GET status": (entry, ref): PrStatusPayload => poller.status(ref),
+
+    "GET mentionable": ({ session }, ref, url): Promise<MentionablePayload> =>
+      mentionable(session, url.searchParams.get("q") ?? ""),
 
     "GET labels": (entry): LabelsPayload => ({
       labels: review.resolveLabels(entry.session, entry.commitViews()),

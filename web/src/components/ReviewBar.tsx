@@ -2,13 +2,14 @@
 // comments, its overall body, and submission as Approve / Comment / Request
 // changes — plus discarding the whole pending review.
 
-import { useRef, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { SubmitEvent } from "@purr/api-types";
 
 import { discardReview, setReviewBody, submitReview } from "../actions.ts";
 import { pendingCommentCount } from "../lib/threads.ts";
 import { useReview } from "../queries.ts";
 import { toast, useUi } from "../store.ts";
+import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 
 const EVENTS: Array<{ value: SubmitEvent; label: string }> = [
   { value: "APPROVE", label: "Approve" },
@@ -25,7 +26,7 @@ export const ReviewBar = (): ReactNode => {
   /** Which event's submission is in flight (Discard rides `discarding`). */
   const [submitting, setSubmitting] = useState<SubmitEvent | null>(null);
   const [discarding, setDiscarding] = useState(false);
-  const body = useRef<HTMLTextAreaElement>(null);
+  const mention = useMentionAutocomplete();
   if (!open) return null;
 
   // Review data failed to load: pending state is UNKNOWN. Submitting here
@@ -63,7 +64,7 @@ export const ReviewBar = (): ReactNode => {
   const submit = async (event: SubmitEvent): Promise<void> => {
     setSubmitting(event);
     try {
-      await submitReview(event, body.current?.value ?? "");
+      await submitReview(event, mention.textareaRef.current?.value ?? "");
     } catch (error) {
       toast(`Submit failed: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
@@ -75,7 +76,7 @@ export const ReviewBar = (): ReactNode => {
     setDiscarding(true);
     try {
       await discardReview();
-      if (body.current) body.current.value = "";
+      if (mention.textareaRef.current) mention.textareaRef.current.value = "";
     } catch (error) {
       toast(`Discard failed: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
@@ -104,7 +105,7 @@ export const ReviewBar = (): ReactNode => {
       <textarea
         placeholder="Overall comment…"
         defaultValue={review.pending?.body ?? ""}
-        ref={body}
+        ref={mention.ref}
         onBlur={(blurEvent) => {
           // `change`-event semantics: only post when the value actually changed.
           if (blurEvent.target.value !== (review.pending?.body ?? "")) {
@@ -112,6 +113,7 @@ export const ReviewBar = (): ReactNode => {
           }
         }}
       />
+      {mention.popup}
       <div className="drawer-actions">
         {EVENTS.map((entry) => (
           <button

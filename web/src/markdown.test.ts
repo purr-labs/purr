@@ -42,4 +42,64 @@ describe("markdown", () => {
     expect(host.querySelector("[onclick]")).toBeNull();
     expect(host.querySelector("a")?.getAttributeNames()).toEqual(["href", "target", "rel"]);
   });
+
+  it("links a bare @mention to the user's GitHub profile", () => {
+    expect(markdown("cc @octocat please")).toBe(
+      'cc <a href="https://github.com/octocat" target="_blank" rel="noreferrer">@octocat</a> please',
+    );
+  });
+
+  it("links a @mention at the very start of the text", () => {
+    expect(markdown("@octocat thanks")).toBe(
+      '<a href="https://github.com/octocat" target="_blank" rel="noreferrer">@octocat</a> thanks',
+    );
+  });
+
+  it("links a hyphenated login", () => {
+    expect(markdown("cc @some-user")).toBe(
+      'cc <a href="https://github.com/some-user" target="_blank" rel="noreferrer">@some-user</a>',
+    );
+  });
+
+  it("does not linkify an email-like mid-word @", () => {
+    expect(markdown("contact foo@bar.com")).toBe("contact foo@bar.com");
+  });
+
+  it("does not linkify inside a fenced code block", () => {
+    expect(markdown("```\n@octocat\n```")).toBe("<pre><code>@octocat<br></code></pre>");
+  });
+
+  it("does not linkify inside an inline code span", () => {
+    expect(markdown("see `@octocat` there")).toBe("see <code>@octocat</code> there");
+  });
+
+  it("stays inert for an XSS attempt shaped like a username", () => {
+    // Everything but [A-Za-z0-9-] is outside the allowed login charset, so a
+    // hostile "username" simply never matches — it survives only as the
+    // plain, already-escaped text `@"><script>` would become.
+    const rendered = markdown('@"><script>alert(1)</script>');
+    expect(rendered).not.toContain("<script>");
+    const host = document.createElement("div");
+    host.innerHTML = rendered;
+    expect(host.querySelector("script")).toBeNull();
+  });
+
+  it("strips literal control-character bytes that could collide with internal placeholder markers", () => {
+    // escapeHtml only escapes markup-significant characters — a NUL/SOH byte
+    // in real input would otherwise survive it and could be mistaken for one
+    // of the fence/inline-code stash markers (see FENCE_MARK/CODE_MARK),
+    // corrupting the restore (e.g. rendering a stray `undefined` from an
+    // out-of-range `blocks[]` lookup).
+    const nul = String.fromCharCode(0);
+    const soh = String.fromCharCode(1);
+    expect(markdown(`hello ${nul}0${nul} world`)).toBe("hello 0 world");
+    expect(markdown(`hi ${soh}0${soh} there`)).toBe("hi 0 there");
+  });
+
+  it("links multiple mentions in the same comment", () => {
+    expect(markdown("@alice and @bob")).toBe(
+      '<a href="https://github.com/alice" target="_blank" rel="noreferrer">@alice</a> and ' +
+        '<a href="https://github.com/bob" target="_blank" rel="noreferrer">@bob</a>',
+    );
+  });
 });

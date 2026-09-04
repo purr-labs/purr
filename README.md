@@ -90,6 +90,11 @@ and the diff on the right.
   github.com too — and are submitted from the review bar: Approve, Comment, or
   Request changes. Replies join the pending review when one is open; otherwise
   they post immediately, exactly like on github.com.
+- Typing `@` in any comment box (new/range comments, replies, edits, the review
+  bar's overall comment, conversation replies) pops a suggestion list of the
+  PR's author/commenters plus the repo's mentionable users; arrow keys/Enter or
+  Tab/click accept, Escape dismisses. Rendered `@mentions` link to the user's
+  GitHub profile.
 - Deep links: the URL hash carries the PR, file, commit, and view, so a
   particular spot is bookmarkable.
 - Multiple PRs open as tabs, each keeping its own scope, file, and scroll
@@ -157,6 +162,7 @@ restart", which is exactly what review progress is — so `state`, not `data`.
 | `src/viewedSync.ts`            | implicit GitHub Viewed pushes (per-path ordering, retry)                                     |
 | `src/poller.ts`                | upstream-change poller behind the refresh indicator                                          |
 | `src/generated.ts`             | generated-file detection for the churn breakdown                                             |
+| `src/mentions.ts`              | @-mention candidate merge/cache behind `GET .../mentionable`                                 |
 | `src/tui.ts`, `src/viewers.ts` | terminal UI and diff-viewer plugins                                                          |
 | `web/`                         | the browser UI (React + Vite; `pnpm install` or `pnpm build:web` builds it into `web/dist/`) |
 | `packages/api-types`           | shared wire types between `src/server.ts` and `web/src/` (types only, `import type` only)    |

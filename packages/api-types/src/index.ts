@@ -370,6 +370,29 @@ export interface LabelsPayload {
 }
 
 /**
+ * One @-mentionable user: a PR participant (author, commenter, reviewer) or a
+ * repo-wide mentionable collaborator. `name` and `avatarUrl` are best-effort —
+ * gh's `mentionableUsers` connection always has them, but participants
+ * synthesized from review/conversation authors only ever carry `login`.
+ */
+export interface MentionableUser {
+  login: string;
+  name?: string;
+  avatarUrl?: string;
+}
+
+/**
+ * The GET .../mentionable response: candidates for the @-autocomplete popup,
+ * merged and deduped from PR participants and the repo's mentionable users.
+ * `error` is set when the repo-wide GraphQL lookup failed — `users` still
+ * degrades to participants-only rather than an empty list.
+ */
+export interface MentionablePayload {
+  users: MentionableUser[];
+  error?: string;
+}
+
+/**
  * The GET /api/pr/.../status response: the poller's last known drift versus
  * the baseline captured when the session was last (re)built. `headMoved`
  * (new commits) implies `changed`; `changed` alone can also mean comments or

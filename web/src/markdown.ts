@@ -1,7 +1,7 @@
 /**
  * Escapes markup-significant characters. Quotes are included because escaped
  * text ends up inside generated attribute values (link hrefs): a raw `"` in
- * `[x](https://a"onclick=…)` would otherwise close the href attribute and
+ * `[x](https://a"onclick=alert(1)//)` would otherwise close the href attribute and
  * turn the rest into live attributes.
  */
 export const escapeHtml = (text: string): string =>
@@ -12,18 +12,60 @@ export const escapeHtml = (text: string): string =>
   );
 
 /**
+ * Links a bare `@login` to its GitHub profile -- but only text that looks
+ * like an actual mention: the character right before `@` must not be a word
+ * character (rules out mid-word hits and email-like `foo@bar.com`), and the
+ * login itself is restricted to GitHub's own alphabet, `[A-Za-z0-9-]`. Run on
+ * already-`escapeHtml`'d, fence/inline-code-stashed text (see `markdown`
+ * below), so: (1) a login can never smuggle markup -- every character it's
+ * allowed to contain is inert HTML, so a `"><script>`-shaped "username"
+ * simply fails the charset and stays plain, escaped text; (2) an `@mention`
+ * inside a code span or fenced block is inert too, since that text is a
+ * stashed placeholder at this point, not the real characters.
+ */
+const linkifyMentions = (text: string): string =>
+  text.replace(
+    /(^|[^\w@])@([A-Za-z0-9-]+)/g,
+    (_match, before: string, login: string) =>
+      `${before}<a href="https://github.com/${login}" target="_blank" rel="noreferrer">@${login}</a>`,
+  );
+
+/**
+ * Placeholder markers for stashed fenced/inline code (see `markdown` below).
+ * Built with `fromCharCode` rather than literal escapes so the two control
+ * characters never appear as raw bytes in this source file. Both are safe
+ * placeholders ONLY because `markdown` strips them from the real input
+ * first (below) — `escapeHtml` does not touch control characters, so a
+ * hostile comment body containing a literal NUL/SOH byte could otherwise
+ * collide with these markers and corrupt the stash/restore.
+ */
+const FENCE_MARK = String.fromCharCode(0); // NUL
+const CODE_MARK = String.fromCharCode(1); // SOH
+const STRIP_MARKS_RE = new RegExp(`[${FENCE_MARK}${CODE_MARK}]`, "g");
+
+/**
  * Just enough markdown for PR bodies and comments. Input is escaped first, so
  * the replacements below can never introduce live markup.
  */
 export const markdown = (text: string | null | undefined): string => {
   const blocks: string[] = [];
-  const stashed = escapeHtml(text ?? "").replace(/```([\s\S]*?)```/g, (_match, code) => {
+  // Real input could (implausibly, but possibly) already contain a literal
+  // NUL/SOH byte; strip both up front so they can never masquerade as one of
+  // the placeholder markers below.
+  const clean = (text ?? "").replace(STRIP_MARKS_RE, "");
+  const fenced = escapeHtml(clean).replace(/```([\s\S]*?)```/g, (_match, code) => {
     blocks.push(code.replace(/^\w*\n/, ""));
-    // NUL cannot survive escapeHtml on real input, so it is a safe placeholder.
-    return `\u0000${blocks.length - 1}\u0000`;
+    return `${FENCE_MARK}${blocks.length - 1}${FENCE_MARK}`;
   });
-  const inline = stashed
-    .replace(/`([^`\n]+)`/g, "<code>$1</code>")
+  // Inline code is stashed the same way, and BEFORE mentions/other inline
+  // markup are processed — an `@user` (or `**bold**`) inside a code span
+  // must render as literal text, not a link or markup.
+  const inlineCode: string[] = [];
+  const stashed = fenced.replace(/`([^`\n]+)`/g, (_match, code) => {
+    inlineCode.push(code);
+    return `${CODE_MARK}${inlineCode.length - 1}${CODE_MARK}`;
+  });
+  const inline = linkifyMentions(stashed)
     .replace(/^###### (.*)$/gm, "<h6>$1</h6>")
     .replace(/^##### (.*)$/gm, "<h5>$1</h5>")
     .replace(/^#### (.*)$/gm, "<h4>$1</h4>")
@@ -42,13 +84,12 @@ export const markdown = (text: string | null | undefined): string => {
       /(^|[\s(])(https?:\/\/[^\s)<]+)/g,
       '$1<a href="$2" target="_blank" rel="noreferrer">$2</a>',
     );
+  const codeMarkRe = new RegExp(`${CODE_MARK}(\\d+)${CODE_MARK}`, "g");
+  const fenceMarkRe = new RegExp(`${FENCE_MARK}(\\d+)${FENCE_MARK}`, "g");
   return (
     inline
-      .replace(
-        // oxlint-disable-next-line no-control-regex -- NUL is the intentional placeholder stashed above.
-        /\u0000(\d+)\u0000/g,
-        (_match, index) => `<pre><code>${blocks[Number(index)]}</code></pre>`,
-      )
+      .replace(codeMarkRe, (_match, index) => `<code>${inlineCode[Number(index)]}</code>`)
+      .replace(fenceMarkRe, (_match, index) => `<pre><code>${blocks[Number(index)]}</code></pre>`)
       .replace(/\n{2,}/g, "<br><br>")
       .replace(/\n/g, "<br>")
       // Block tags bring their own spacing; a <br> hugging one just adds a gap.
