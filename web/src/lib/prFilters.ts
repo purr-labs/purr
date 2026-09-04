@@ -10,7 +10,7 @@
 
 import type { BrowsePrRow } from "@purr/api-types";
 
-import { deriveCourtForRow } from "./browseCourt.ts";
+import { deriveCourtForRow, effectiveReviewDecision } from "./browseCourt.ts";
 
 export type RefinementId =
   | "waitingOnYou"
@@ -51,16 +51,23 @@ export interface RefinementContext {
   staleDays: StaleDays;
 }
 
+// `reviewRequired`/`noReview` are the two refinements that legitimately DO
+// read the raw `reviewDecision` field: `reviewRequired` means GitHub's own
+// branch-protection verdict, which has no reviewer-derived equivalent (and
+// happens to be the one raw-field case that reads correctly on an
+// unprotected repo too — it simply never appears there); `noReview`
+// degrades to "no actual reviews" via its OWN `latestReviews.length === 0`
+// check regardless of whatever `reviewDecision` says.
 const isReadyToMerge = (pr: BrowsePrRow): boolean =>
-  pr.reviewDecision === "APPROVED" &&
+  effectiveReviewDecision(pr) === "APPROVED" &&
   pr.checks === "SUCCESS" &&
   !pr.isDraft &&
   pr.mergeable === "MERGEABLE";
 
 const PREDICATES: Record<RefinementId, (pr: BrowsePrRow, ctx: RefinementContext) => boolean> = {
   waitingOnYou: (pr, ctx) => deriveCourtForRow(pr, ctx.viewer).yours,
-  approved: (pr) => pr.reviewDecision === "APPROVED",
-  changesRequested: (pr) => pr.reviewDecision === "CHANGES_REQUESTED",
+  approved: (pr) => effectiveReviewDecision(pr) === "APPROVED",
+  changesRequested: (pr) => effectiveReviewDecision(pr) === "CHANGES_REQUESTED",
   reviewRequired: (pr) => pr.reviewDecision === "REVIEW_REQUIRED",
   noReview: (pr) => pr.reviewDecision === null && pr.latestReviews.length === 0,
   draft: (pr) => pr.isDraft,

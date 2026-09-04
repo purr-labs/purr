@@ -3910,7 +3910,8 @@ tr.label-flash td {
   color: var(--text-muted);
   margin: 4px 0;
 }
-.pr-browser-clear-refinements {
+.pr-browser-clear-refinements,
+.pr-browser-widen-link {
   border: none;
   background: none;
   color: var(--accent);
@@ -3940,10 +3941,33 @@ tr.label-flash td {
   margin: 4px 0 0;
 }
 
+/* F15: the one overflow container the table never had — on a narrow
+   viewport this scrolls horizontally instead of pushing the row-actions
+   column off-screen with no way back to it. */
+.pr-browser-table-scroll {
+  overflow-x: auto;
+}
 .pr-browser-table {
   width: 100%;
   border-collapse: collapse;
   font-size: 13px;
+  /* F15: fixed layout is what makes `.pr-browser-title-text`'s ellipsis
+     possible at all — an auto layout sizes every column to its content,
+     so a long title just grows the column instead of truncating. */
+  table-layout: fixed;
+}
+.pr-browser-col-narrow {
+  width: 36px;
+}
+.pr-browser-col-repo,
+.pr-browser-col-author {
+  width: 110px;
+}
+.pr-browser-col-date {
+  width: 70px;
+}
+.pr-browser-col-actions {
+  width: 56px;
 }
 .pr-browser-table th {
   text-align: left;
@@ -4006,6 +4030,19 @@ tr.label-flash td {
 .pr-browser-title {
   min-width: 0;
 }
+.pr-browser-title-text {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+.pr-browser-state-badge {
+  color: var(--text-muted);
+  text-transform: uppercase;
+  font-size: 9px;
+}
 .pr-browser-open-tab-glyph {
   color: var(--accent);
   margin-right: 4px;
@@ -4057,6 +4094,22 @@ tr.label-flash td {
 .pr-browser-row-actions button:hover {
   color: var(--text);
   border-color: var(--text-muted);
+}
+
+/* F15: no responsive story at all previously — 12 nowrap columns with no
+   breakpoint meant the row-actions column went off-screen around 1024px.
+   Dropping Author/Created (the two lowest-priority columns; the same
+   information is one hovercard/tooltip away) buys back enough width that
+   the common 1024px case doesn't need to fall back to horizontal scroll at
+   all — `.pr-browser-table-scroll`'s overflow-x remains the fallback for
+   anything narrower still. */
+@media (max-width: 1024px) {
+  .pr-browser-author,
+  .pr-browser-th-author,
+  .pr-browser-created,
+  .pr-browser-th-created {
+    display: none;
+  }
 }
 
 /* The tab strip's "Browse" affordance (design §3.1) — same box as the "+"

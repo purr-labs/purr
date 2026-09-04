@@ -39,6 +39,7 @@ const row = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => ({
   state: "OPEN",
   closedAt: null,
   mergedAt: null,
+  baseRefName: "main",
   commentsCount: 0,
   labels: [],
   reviewRequests: [],
@@ -213,6 +214,44 @@ void test("the reserve gate refuses before spawning, and says why", async () => 
     remote: { status: "budget", resetAt: "2026-09-02T01:00:00.000Z", remaining: 150 },
   });
   assert.equal(calls, 0);
+});
+
+void test("a budget refusal backs off briefly and re-checks the meter, not the full GraphQL hour window (F4)", async () => {
+  let clock = Date.parse("2026-09-02T00:00:00.000Z");
+  const budget = createGhBudget({ now: () => clock });
+  // 150 remaining is below the reserve floor — refused as "budget" (purr's
+  // own headroom), not a real GitHub rate limit; the resetAt attached here
+  // is only the CURRENT hour window's, not specific to this refusal — the
+  // bug this test pins is caching against THAT, up to 60 minutes away.
+  budget.record("graphql", { remaining: 150, resetAt: "2026-09-02T01:00:00.000Z" });
+  let calls = 0;
+  const browse = createPrBrowser({
+    now: () => clock,
+    budget,
+    remote: async () => {
+      calls++;
+      return { rows: [], total: 0 };
+    },
+  });
+
+  const first = await browse({ ...REQUEST_BASE, scope: GLOBAL });
+  assert.equal(first.remote.status, "budget");
+  assert.equal(calls, 0);
+
+  clock += 10_000; // short of the backoff — still cached
+  const second = await browse({ ...REQUEST_BASE, scope: GLOBAL });
+  assert.equal(second.remote.status, "budget");
+  assert.equal(calls, 0, "still inside the short backoff — no re-check yet");
+
+  clock += 25_000; // 35s total: past a ≤60s backoff, nowhere near the hour window
+  budget.record("graphql", { remaining: 4900, resetAt: "2026-09-02T01:00:00.000Z" });
+  const third = await browse({ ...REQUEST_BASE, scope: GLOBAL });
+  assert.equal(
+    third.remote.status,
+    "ok",
+    "the meter recovered well before the cached hour window would have closed",
+  );
+  assert.equal(calls, 1);
 });
 
 void test("a rate limit is cached until resetAt — no retry inside the closed window", async () => {

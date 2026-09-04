@@ -10,7 +10,17 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { BrowsePayload, BrowsePrRow } from "@purr/api-types";
 
-import { resetUi } from "../test/fixtures.tsx";
+import {
+  makeComment,
+  makeReview,
+  makeReviewer,
+  makeReviewState,
+  makeSession,
+  makeThread,
+  resetUi,
+} from "../test/fixtures.tsx";
+import { persistGlobal } from "../lib/uiState.ts";
+import { reviewKey, sessionKey } from "../queries.ts";
 import { useUi } from "../store.ts";
 import { PrBrowser } from "./PrBrowser.tsx";
 
@@ -30,6 +40,7 @@ const row = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => ({
   state: "OPEN",
   closedAt: null,
   mergedAt: null,
+  baseRefName: "main",
   commentsCount: 0,
   labels: [],
   reviewRequests: [],
@@ -112,17 +123,29 @@ describe("PrBrowser", () => {
     expect(new URL(calls[1]!, "http://localhost").searchParams.get("filter")).toBe("author");
   });
 
-  it("a refinement toggle never refetches — it's a local predicate only", async () => {
-    const { calls } = stubBrowseFetch(() => okPayload([row({ isDraft: true })]));
+  it("a refinement toggle never refetches, and actually narrows the table — not a no-op either way", async () => {
+    // Coverage gap named by the adversarial review: the previous version of
+    // this test declined to assert WHICH of "narrows to the row" or "hides
+    // it" happened, so a predicate mutated to its own inverse (matching PRs
+    // hidden, non-matching ones kept) would have passed just as silently as
+    // the correct behavior — only the network-call count was pinned.
+    const { calls } = stubBrowseFetch(() =>
+      okPayload([row({ isDraft: true }), row({ number: 2, title: "Not a draft", isDraft: false })]),
+    );
     renderBrowser();
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+    expect(screen.getByText("Not a draft")).toBeDefined();
     expect(calls).toHaveLength(1);
 
     fireEvent.click(screen.getByRole("button", { name: "Draft" }));
-    // The refinement narrows to the (still-draft) row, or hides it — either
-    // way, no SECOND network call: refinements are pure local predicates.
+    // No SECOND network call: refinements are pure local predicates.
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(calls).toHaveLength(1);
+    // The draft row stays (it MATCHES); the non-draft row is hidden (it
+    // doesn't) — the actual narrowing effect, not just "something happened
+    // or didn't".
+    expect(screen.getByText("Fix the bug")).toBeDefined();
+    expect(screen.queryByText("Not a draft")).toBeNull();
   });
 
   it("Enter opens the active row non-blocking (activates the tab)", async () => {
@@ -130,10 +153,57 @@ describe("PrBrowser", () => {
     const { container } = renderBrowser();
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
 
+    // F6: the container claims focus on mount specifically so the keyboard
+    // layer is live without an explicit click first — asserting that here
+    // (rather than dispatching the event straight at `.pr-browser`
+    // regardless of what's actually focused, which would pass even if the
+    // container had no `tabIndex` at all) is what proves the fix, not just
+    // that the handler function itself does the right thing once called.
     const browser = container.querySelector(".pr-browser");
     expect(browser).not.toBeNull();
-    fireEvent.keyDown(browser!, { key: "Enter" });
+    expect(document.activeElement).toBe(browser);
+    fireEvent.keyDown(document.activeElement!, { key: "Enter" });
     expect(useUi.getState().pr).toEqual({ owner: "octo", repo: "purr", number: 1 });
+  });
+
+  it("a modifier held with a shortcut key is ignored, not treated as the shortcut (F7)", async () => {
+    const { calls } = stubBrowseFetch(() => okPayload([row()]));
+    const { container } = renderBrowser();
+    await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+    const browser = container.querySelector(".pr-browser");
+
+    // Ctrl+1 must NOT switch the filter (and spend a fetch) — a bare "1"
+    // does; this pins that the modifier alone changes the outcome.
+    fireEvent.keyDown(browser!, { key: "1", ctrlKey: true });
+    expect(calls).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Created" })).toHaveProperty("ariaPressed", "false");
+
+    // Cmd+O must NOT open the row on GitHub.
+    const openSpy = vi.fn();
+    vi.stubGlobal("open", openSpy);
+    fireEvent.keyDown(browser!, { key: "o", metaKey: true });
+    expect(openSpy).not.toHaveBeenCalled();
+
+    // A bare "1" (no modifier) still works — the guard is modifier-specific.
+    fireEvent.keyDown(browser!, { key: "1" });
+    expect(calls).toHaveLength(2);
+  });
+
+  it("a persisted unresolved refinement doesn't empty the table under a filter where its button is disabled (F8)", async () => {
+    // Simulates a relaunch: "Unresolved" was toggled on under Created in a
+    // PRIOR session and persisted, but the default filter on THIS load is
+    // Involved, where the button is disabled (`unresolvedThreads` is only
+    // ever fetched under Created) — the row below never carries the field.
+    persistGlobal({ browseRefinements: ["unresolved"] });
+    stubBrowseFetch(() => okPayload([row()]));
+    renderBrowser();
+    // Before the fix, the stale `unresolved: true` still applied under
+    // Involved: `(pr.unresolvedThreads ?? 0) > 0` failed for every row
+    // (the field was never fetched here), silently emptying the table
+    // behind a disabled button.
+    await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+    const unresolvedButton = screen.getByRole("button", { name: "Unresolved" });
+    expect(unresolvedButton).toHaveProperty("disabled", true);
   });
 
   it("⌘-click opens in the background and keeps the landing", async () => {
@@ -168,24 +238,150 @@ describe("PrBrowser", () => {
     expect(screen.getByText(/involved/i)).toBeDefined();
   });
 
-  it("a rate-limited/degraded fetch keeps the last good rows and shows a banner", async () => {
+  it("a group header's colSpan matches the real column count, not off by one (F11)", async () => {
+    stubBrowseFetch(() =>
+      okPayload([
+        row({ number: 1, repo: "one", title: "In repo one" }),
+        row({ number: 2, repo: "two", title: "In repo two" }),
+      ]),
+    );
+    renderBrowser();
+    await waitFor(() => expect(screen.getByText("In repo one")).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: "Group by repo" }));
+    const headerRow = await waitFor(() => {
+      const found = document.querySelector(".pr-browser-group-header");
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    const headerCell = headerRow.querySelector("td");
+    expect(headerCell).not.toBeNull();
+    expect(["octo/one", "octo/two"]).toContain(headerCell?.textContent);
+    // The real header row: Court, Repo, #, Title, Author, role, Rev, CI,
+    // 💬, Created, Updated, Actions — 12 in this (non-repo) scope.
+    expect(headerCell).toHaveProperty("colSpan", 12);
+  });
+
+  it("an empty result from the SEARCH TEXT names the search, not refinements, and 'clear' actually clears it (F12)", async () => {
+    stubBrowseFetch(() => okPayload([row({ title: "Fix the bug" })]));
+    renderBrowser();
+    await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+
+    fireEvent.change(screen.getByLabelText("Filter visible pull requests"), {
+      target: { value: "nothing matches this" },
+    });
+    await waitFor(() => expect(screen.queryByText("Fix the bug")).toBeNull());
+    expect(screen.getByText(/No pull requests match/)).toBeDefined();
+    expect(screen.getByText(/nothing matches this/)).toBeDefined();
+    // NOT the refinements message — no active refinement is what hid this.
+    expect(screen.queryByText(/hidden by refinements/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "clear search" }));
+    await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+  });
+
+  it("an empty result from REFINEMENTS names refinements, singular when it's exactly one row (F12)", async () => {
+    stubBrowseFetch(() => okPayload([row({ title: "Fix the bug", isDraft: false })]));
+    renderBrowser();
+    await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+
+    fireEvent.click(screen.getByRole("button", { name: "Draft" }));
+    await waitFor(() => expect(screen.queryByText("Fix the bug")).toBeNull());
+    expect(screen.getByText("1 pull request hidden by refinements —")).toBeDefined();
+
+    fireEvent.click(screen.getByRole("button", { name: "clear" }));
+    await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+  });
+
+  it("a rate-limited/degraded fetch of the SAME key keeps its own last good rows and shows a banner", async () => {
     let degradeNext = false;
     const { calls } = stubBrowseFetch((filter) => {
       if (filter === "involves" && !degradeNext) return okPayload([row({ title: "Still here" })]);
       return { rows: [], total: 0, viewer: "octo", remote: { status: "rate-limited" } };
     });
-    renderBrowser();
+    const { client } = renderBrowser();
     await waitFor(() => expect(screen.getByText("Still here")).toBeDefined());
 
     degradeNext = true;
-    fireEvent.click(screen.getByRole("button", { name: "Created" }));
-    // Wait for the SETTLED (not merely dispatched) degraded fetch: the
-    // banner only renders once the new key's response has actually landed.
+    // A BACKGROUND refresh of the SAME key (still Involved, no filter
+    // click) degrades — this is the legitimate case `lastGoodRows` exists
+    // for: purr already knows this row, show it rather than blank the
+    // table on a transient failure.
+    await act(() => client.refetchQueries({ queryKey: ["pr-browse"] }));
     await waitFor(() => expect(screen.getByRole("status")).toBeDefined());
     expect(calls).toHaveLength(2);
-    // The NEW key's fetch degraded, but the row from the earlier good fetch
-    // stays on screen — "purr already knows this", not a blank table.
     expect(screen.getByText("Still here")).toBeDefined();
+  });
+
+  it("a rate-limited banner shows a live countdown from resetAt, not a static message (F17)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    stubBrowseFetch(() => ({
+      rows: [],
+      total: 0,
+      viewer: "octo",
+      remote: { status: "rate-limited", resetAt: new Date(Date.now() + 45_000).toISOString() },
+    }));
+    renderBrowser();
+    await waitFor(() => expect(screen.getByRole("status")).toBeDefined());
+    expect(screen.getByText(/retry in 45s/)).toBeDefined();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(screen.getByText(/retry in 35s/)).toBeDefined();
+    vi.useRealTimers();
+  });
+
+  it("hovering a row never moves the keyboard cursor — only a click does (F17)", async () => {
+    stubBrowseFetch(() => okPayload([row({ title: "Row A" }), row({ number: 2, title: "Row B" })]));
+    const { container } = renderBrowser();
+    await waitFor(() => expect(screen.getByText("Row A")).toBeDefined());
+
+    const rows = container.querySelectorAll("tr.pr-browser-row");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.className).toContain("active");
+
+    fireEvent.mouseEnter(rows[1]!);
+    // Still row 0 — hover alone must not have moved the cursor.
+    expect(rows[0]?.className).toContain("active");
+    expect(rows[1]?.className).not.toContain("active");
+  });
+
+  it("an empty result under a narrow scope offers a widen link (F17)", async () => {
+    stubBrowseFetch(() => okPayload([]));
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(["boot"], {
+      initialPr: null,
+      currentRepo: "faux-org/demo",
+      viewer: "octo",
+    });
+    client.setQueryData(["recent-prs"], { prs: [] });
+    render(
+      <QueryClientProvider client={client}>
+        <PrBrowser />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(screen.queryByText("Loading…")).toBeNull());
+    expect(screen.getByRole("button", { name: /Widen to/ })).toBeDefined();
+  });
+
+  it("switching filters into a NEW key's degraded fetch does NOT leak the previous key's rows (F5)", async () => {
+    const { calls } = stubBrowseFetch((filter) => {
+      if (filter === "involves") return okPayload([row({ title: "Involved's own row" })]);
+      // Created's FIRST-EVER fetch degrades — it never had a success of its
+      // own to fall back on. Under the old (unkeyed) `lastGoodRows` bug,
+      // Involved's row (the last ANY-key success) would leak through under
+      // Created's pressed button instead of the table going empty.
+      return { rows: [], total: 0, viewer: "octo", remote: { status: "rate-limited" } };
+    });
+    renderBrowser();
+    await waitFor(() => expect(screen.getByText("Involved's own row")).toBeDefined());
+
+    fireEvent.click(screen.getByRole("button", { name: "Created" }));
+    await waitFor(() => expect(screen.getByRole("status")).toBeDefined());
+    expect(calls).toHaveLength(2);
+    expect(screen.queryByText("Involved's own row")).toBeNull();
   });
 
   it("with no signed-in viewer, the court column and Waiting-on-you disable rather than crash", async () => {
@@ -194,6 +390,94 @@ describe("PrBrowser", () => {
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
     const waitingOnYou = screen.getByRole("button", { name: "Waiting on you" });
     expect(waitingOnYou).toHaveProperty("disabled", true);
+  });
+
+  it("an open-tab row reuses the header's full-fidelity court verdict instead of disagreeing with it (item 6)", async () => {
+    // The exact live-confirmed scenario (final-batch review, item 6): a PR
+    // whose latest review is a STALE changes-requested — thread-blind, that
+    // reads as R6 ("pushed after ... requested changes", reviewers' court).
+    // But there's ALSO a real unresolved thread awaiting the author (R5,
+    // author's court) — a rule that can only fire with real thread data,
+    // which `browseCourt.ts`'s adapter never has. Two different verdicts
+    // for the SAME PR would show up on screen (the header vs. this row)
+    // without the fix.
+    const openTabRef = { owner: "octo", repo: "purr", number: 7 };
+    stubBrowseFetch(() =>
+      okPayload([
+        row({
+          ...openTabRef,
+          title: "Open tab PR",
+          latestReviews: [
+            {
+              author: "reviewer1",
+              state: "CHANGES_REQUESTED",
+              submittedAt: "2026-08-01T00:00:00Z",
+            },
+          ],
+          lastCommitAt: "2026-08-05T00:00:00Z", // after the review — stale
+        }),
+        row({
+          number: 8,
+          title: "Not a tab PR",
+          latestReviews: [
+            {
+              author: "reviewer1",
+              state: "CHANGES_REQUESTED",
+              submittedAt: "2026-08-01T00:00:00Z",
+            },
+          ],
+          lastCommitAt: "2026-08-05T00:00:00Z",
+        }),
+      ]),
+    );
+    resetUi({ pr: null, tabs: [openTabRef] });
+    const { client } = renderBrowser();
+
+    const baseSession = makeSession();
+    client.setQueryData(sessionKey(openTabRef), {
+      ...baseSession,
+      pr: {
+        ...baseSession.pr,
+        number: 7,
+        review: makeReviewState({
+          reviewers: [
+            makeReviewer({
+              state: "CHANGES_REQUESTED",
+              stale: true,
+              submittedAt: "2026-08-01T00:00:00Z",
+            }),
+          ],
+        }),
+      },
+    });
+    client.setQueryData(
+      reviewKey(openTabRef),
+      makeReview({
+        threads: [makeThread({ comments: [makeComment({ author: "alice", body: "please fix" })] })],
+      }),
+    );
+
+    await waitFor(() => expect(screen.getByText("Open tab PR")).toBeDefined());
+    const openTabDot = screen
+      .getByText("Open tab PR")
+      .closest("tr")
+      ?.querySelector(".pr-browser-court");
+    const otherDot = screen
+      .getByText("Not a tab PR")
+      .closest("tr")
+      ?.querySelector(".pr-browser-court");
+
+    // The open tab: full-fidelity R5 (thread data available), never
+    // presented as thread-blind.
+    await waitFor(() => {
+      expect(openTabDot?.getAttribute("aria-label")).toContain("unresolved thread");
+    });
+    expect(openTabDot?.getAttribute("aria-label")).not.toContain("without thread data");
+
+    // The row with no cached session/review: the best `browseCourt.ts` can
+    // do (R6, thread-blind) — and its tooltip says so honestly.
+    expect(otherDot?.getAttribute("aria-label")).toContain("requested changes");
+    expect(otherDot?.getAttribute("aria-label")).toContain("without thread data");
   });
 
   it("the Recently closed toggle changes the fetch key (state=closed, recentlyClosed=1)", async () => {
@@ -209,6 +493,73 @@ describe("PrBrowser", () => {
     const url = new URL(calls[1]!, "http://localhost");
     expect(url.searchParams.get("state")).toBe("closed");
     expect(url.searchParams.get("recentlyClosed")).toBe("1");
+  });
+
+  it("a recently-closed row carries a merged/closed badge, not just an open one left bare (F15)", async () => {
+    stubBrowseFetch(() =>
+      okPayload([
+        row({ number: 1, title: "Merged one", state: "MERGED", mergedAt: "2026-08-30T00:00:00Z" }),
+        row({ number: 2, title: "Closed one", state: "CLOSED", closedAt: "2026-08-30T00:00:00Z" }),
+        row({ number: 3, title: "Open one", state: "OPEN" }),
+      ]),
+    );
+    renderBrowser();
+    await waitFor(() => expect(screen.getByText("Merged one")).toBeDefined());
+
+    const mergedRow = screen.getByText("Merged one").closest("tr");
+    const closedRow = screen.getByText("Closed one").closest("tr");
+    const openRow = screen.getByText("Open one").closest("tr");
+    expect(mergedRow?.textContent).toContain("merged");
+    expect(closedRow?.textContent).toContain("closed");
+    // An OPEN row gets no lifecycle badge at all — nothing to say.
+    expect(openRow?.querySelector(".pr-browser-state-badge")).toBeNull();
+  });
+
+  it("a merged/closed row's court dot renders nobody's court, and never as yours (coverage gap)", async () => {
+    // `deriveCourtForRow`'s `nobody` side (R1 merged, R2 closed) had 12 pure
+    // `deriveCourt`/`deriveCourtForRow` unit tests but ZERO coverage of the
+    // actual wiring into this component — a mutation that broke the
+    // side/dot styling specifically for merged/closed rows (as opposed to
+    // the author/reviewers sides other tests here DO exercise) could have
+    // shipped unnoticed.
+    stubBrowseFetch(() =>
+      okPayload([
+        row({
+          number: 1,
+          title: "Merged one",
+          author: "octo", // the viewer — proves `yours` stays false regardless
+          state: "MERGED",
+          mergedAt: "2026-08-30T00:00:00Z",
+          mergedByLogin: "carol",
+        }),
+        row({ number: 2, title: "Closed one", state: "CLOSED", closedAt: "2026-08-30T00:00:00Z" }),
+      ]),
+    );
+    renderBrowser();
+    await waitFor(() => expect(screen.getByText("Merged one")).toBeDefined());
+
+    const mergedDot = screen
+      .getByText("Merged one")
+      .closest("tr")
+      ?.querySelector(".pr-browser-court");
+    const closedDot = screen
+      .getByText("Closed one")
+      .closest("tr")
+      ?.querySelector(".pr-browser-court");
+
+    expect(mergedDot?.className).toContain("pr-browser-court-nobody");
+    expect(mergedDot?.className).not.toContain("pr-browser-court-yours");
+    expect(mergedDot?.getAttribute("aria-label")).toContain("Merged by carol");
+
+    expect(closedDot?.className).toContain("pr-browser-court-nobody");
+    expect(closedDot?.className).not.toContain("pr-browser-court-yours");
+    expect(closedDot?.getAttribute("aria-label")).toContain("Closed");
+
+    // "Waiting on you" must never match a nobody's-court row, even though
+    // the viewer is literally the merged PR's own author.
+    fireEvent.click(screen.getByRole("button", { name: "Waiting on you" }));
+    await waitFor(() => expect(screen.queryByText("Merged one")).toBeNull());
+    expect(screen.queryByText("Closed one")).toBeNull();
   });
 
   it("load more fetches the next page with the cursor and appends its rows", async () => {

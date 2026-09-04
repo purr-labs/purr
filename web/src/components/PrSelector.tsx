@@ -45,7 +45,7 @@ import {
 import { rankPrs } from "../lib/fuzzy.ts";
 import { setLandingScope, useLandingScope } from "../lib/landingScope.ts";
 import { parsePrText } from "../lib/prRef.ts";
-import { relativeTime } from "../lib/time.ts";
+import { relativeTime, secondsUntil } from "../lib/time.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
 import { useBoot, usePrSearch, useRecentPrs } from "../queries.ts";
 import { useUi } from "../store.ts";
@@ -147,15 +147,6 @@ const DEGRADED: ReadonlySet<RemoteSearchState["status"]> = new Set([
   "offline",
   "error",
 ]);
-
-/** Seconds until `resetAt`, or null when it has passed / is unknown. */
-const secondsUntil = (resetAt: string | undefined, nowMs: number): number | null => {
-  if (resetAt === undefined) return null;
-  const at = Date.parse(resetAt);
-  if (Number.isNaN(at)) return null;
-  const seconds = Math.ceil((at - nowMs) / 1000);
-  return seconds > 0 ? seconds : null;
-};
 
 /**
  * The degraded-mode status line. Rate limits get a LIVE countdown, because the

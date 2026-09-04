@@ -258,6 +258,7 @@ void test("searchPrs maps every field the two surfaces need from one response", 
       state: "OPEN",
       closedAt: null,
       mergedAt: null,
+      baseRefName: "",
       commentsCount: 3,
       labels: [{ name: "ui", color: "ff0000" }],
       reviewRequests: [
@@ -321,27 +322,48 @@ void test("searchPrs tolerates a sparse node — missing nested connections are 
   assert.equal(row?.mergeable, "UNKNOWN", "an unknown mergeability is UNKNOWN, not a crash");
   assert.deepEqual(row?.latestReviews, []);
   assert.equal(row?.lastCommitAt, null);
-  assert.equal(row?.lastCommentBy, undefined, "no comments means no last-comment fields at all");
-  assert.equal(row?.lastCommentAt, undefined);
 });
 
-void test("searchPrs maps the last comment's author/time — courtOf's 'who spoke last' input", async (t) => {
+void test("searchPrs dedupes CONCURRENT calls with the identical signature to one gh spawn (F9)", async (t) => {
   const gh = installFakeGh(t, { defaultDeny: true });
-  gh.respondWhen(
-    "search(query:$q",
-    searchResponse([
-      prNode({
-        comments: {
-          totalCount: 4,
-          nodes: [{ author: { login: "reviewer" }, createdAt: "2026-08-30T12:00:00Z" }],
-        },
-      }),
-    ]),
-  );
+  gh.respondWhen("search(query:$q", searchResponse([prNode()]));
+
+  // The exact scenario F9 named: the finder's `yours` tier and the
+  // dashboard's default `Involved` filter build the byte-identical
+  // request and fire at once on Landing — two independent callers, same
+  // signature, overlapping in flight.
+  const request = { scope: { kind: "global" as const }, involvement: "involves" as const };
+  const [a, b] = await Promise.all([searchPrs(request), searchPrs({ ...request })]);
+
+  assert.equal(gh.recorded().length, 1, "one spawn serves both concurrent callers");
+  assert.deepEqual(a, b);
+});
+
+void test("searchPrs does NOT dedupe a call that starts after the first one settled", async (t) => {
+  const gh = installFakeGh(t, { defaultDeny: true });
+  gh.respondWhen("search(query:$q", searchResponse([prNode()]));
+  gh.respondWhen("search(query:$q", searchResponse([prNode()]));
+
+  const request = { scope: { kind: "global" as const }, involvement: "involves" as const };
+  await searchPrs(request);
+  await searchPrs({ ...request });
+
+  // The in-flight dedup is not a second result cache — each caller's OWN
+  // cache (search.ts's `yoursCache`, browse.ts's own `cache`) still decides
+  // staleness; a call that starts once the first has already settled must
+  // spawn its own gh call, not silently reuse a stale settled promise.
+  assert.equal(gh.recorded().length, 2);
+});
+
+void test("searchPrs maps commentsCount from the comments connection's totalCount", async (t) => {
+  const gh = installFakeGh(t, { defaultDeny: true });
+  gh.respondWhen("search(query:$q", searchResponse([prNode({ comments: { totalCount: 4 } })]));
   const [row] = (await searchPrs({ scope: { kind: "global" } })).rows;
-  assert.equal(row?.commentsCount, 4, "totalCount survives even though the connection is last:1");
-  assert.equal(row?.lastCommentBy, "reviewer");
-  assert.equal(row?.lastCommentAt, "2026-08-30T12:00:00Z");
+  // F14: the search query used to select `comments(last:1){totalCount
+  // nodes{...}}` for a `lastCommentBy`/`lastCommentAt` pair nothing ever
+  // read (dead weight: a nested `nodes` selection isn't free the way a
+  // bare `totalCount` is) — dropped down to `comments{totalCount}`.
+  assert.equal(row?.commentsCount, 4);
 });
 
 void test("searchPrs maps a merged PR's lifecycle — deriveCourt's cheap inputs", async (t) => {

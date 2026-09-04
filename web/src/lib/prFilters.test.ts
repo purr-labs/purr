@@ -25,6 +25,7 @@ const row = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => ({
   state: "OPEN",
   closedAt: null,
   mergedAt: null,
+  baseRefName: "main",
   commentsCount: 0,
   labels: [],
   reviewRequests: [],
@@ -41,16 +42,34 @@ const ctx = (overrides: Partial<RefinementContext> = {}): RefinementContext => (
   ...overrides,
 });
 
+// F2: "Approved"/"Changes requested"/"Ready to merge" derive from
+// `latestReviews` now (`effectiveReviewDecision`), NOT the raw
+// `reviewDecision` field — which is `""` -> `null` unconditionally on any
+// repo without required-reviewer branch protection, regardless of actual
+// review activity (verified live on purr's own repo). Every case below sets
+// `reviewDecision: null` explicitly, simulating exactly that repo, to prove
+// the refinements still work where the raw field cannot.
+const approvedBy = (login: string): BrowsePrRow["latestReviews"] => [
+  { author: login, state: "APPROVED", submittedAt: "2026-08-01T00:00:00Z" },
+];
+const changesRequestedBy = (login: string): BrowsePrRow["latestReviews"] => [
+  { author: login, state: "CHANGES_REQUESTED", submittedAt: "2026-08-01T00:00:00Z" },
+];
+
 describe("matchesRefinements", () => {
   it("matches everything with an empty active set", () => {
     expect(matchesRefinements(row(), new Set(), ctx())).toBe(true);
   });
 
   const cases: [RefinementId, Partial<BrowsePrRow>, boolean][] = [
-    ["approved", { reviewDecision: "APPROVED" }, true],
+    ["approved", { reviewDecision: null, latestReviews: approvedBy("alice") }, true],
     ["approved", { reviewDecision: "REVIEW_REQUIRED" }, false],
-    ["changesRequested", { reviewDecision: "CHANGES_REQUESTED" }, true],
-    ["changesRequested", { reviewDecision: "APPROVED" }, false],
+    [
+      "changesRequested",
+      { reviewDecision: null, latestReviews: changesRequestedBy("alice") },
+      true,
+    ],
+    ["changesRequested", { reviewDecision: null, latestReviews: approvedBy("alice") }, false],
     ["reviewRequired", { reviewDecision: "REVIEW_REQUIRED" }, true],
     ["noReview", { reviewDecision: null, latestReviews: [] }, true],
     [
@@ -65,15 +84,31 @@ describe("matchesRefinements", () => {
     ["draft", { isDraft: false }, false],
     [
       "readyToMerge",
-      { reviewDecision: "APPROVED", checks: "SUCCESS", mergeable: "MERGEABLE", isDraft: false },
+      {
+        reviewDecision: null,
+        latestReviews: approvedBy("alice"),
+        checks: "SUCCESS",
+        mergeable: "MERGEABLE",
+        isDraft: false,
+      },
       true,
     ],
     [
       "readyToMerge",
-      { reviewDecision: "APPROVED", checks: "SUCCESS", mergeable: "MERGEABLE", isDraft: true },
+      {
+        reviewDecision: null,
+        latestReviews: approvedBy("alice"),
+        checks: "SUCCESS",
+        mergeable: "MERGEABLE",
+        isDraft: true,
+      },
       false,
     ],
-    ["readyToMerge", { reviewDecision: "APPROVED", checks: "FAILURE" }, false],
+    [
+      "readyToMerge",
+      { reviewDecision: null, latestReviews: approvedBy("alice"), checks: "FAILURE" },
+      false,
+    ],
     ["unresolved", { unresolvedThreads: 3 }, true],
     ["unresolved", { unresolvedThreads: 0 }, false],
     ["unresolved", {}, false],
@@ -107,7 +142,7 @@ describe("matchesRefinements", () => {
   });
 
   it("ANDs several active refinements", () => {
-    const pr = row({ reviewDecision: "APPROVED", isDraft: true });
+    const pr = row({ reviewDecision: null, latestReviews: approvedBy("alice"), isDraft: true });
     expect(matchesRefinements(pr, new Set(["approved", "draft"]), ctx())).toBe(true);
     expect(matchesRefinements(pr, new Set(["approved", "changesRequested"]), ctx())).toBe(false);
   });

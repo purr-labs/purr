@@ -1,4 +1,18 @@
 /**
+ * Seconds until `resetAt`, or null when it has passed / is unknown — the
+ * live-countdown building block `PrSelector.tsx`'s own degraded status line
+ * uses, and `PrBrowser.tsx`'s degraded banner (F17) shares rather than
+ * re-deriving so the two surfaces' countdowns can't drift apart.
+ */
+export const secondsUntil = (resetAt: string | undefined, nowMs: number): number | null => {
+  if (resetAt === undefined) return null;
+  const at = Date.parse(resetAt);
+  if (Number.isNaN(at)) return null;
+  const seconds = Math.ceil((at - nowMs) / 1000);
+  return seconds > 0 ? seconds : null;
+};
+
+/**
  * "3m ago"-style relative time for selector rows. Empty for unparseable
  * input.
  *

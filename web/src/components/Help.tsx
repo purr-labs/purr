@@ -79,6 +79,18 @@ export const SECTIONS: KeySection[] = [
       ["e", "resolve / unresolve (resolving advances to the next)"],
     ],
   },
+  {
+    title: "PR dashboard",
+    keys: [
+      ["/ in the dashboard", "focus the dashboard's search box"],
+      ["j / k in the dashboard", "next / previous row"],
+      ["1-6", "switch involvement filter (Created, Assigned, …)"],
+      ["g r", "toggle group by repo"],
+      ["y", "copy a link to the active row"],
+      ["o", "open the active row on GitHub"],
+      ["↵", "open the active row (⇧ opens it in the background)"],
+    ],
+  },
 ];
 
 export const Help = (): ReactNode => {

@@ -19,6 +19,7 @@ const row = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => ({
   state: "OPEN",
   closedAt: null,
   mergedAt: null,
+  baseRefName: "main",
   commentsCount: 0,
   labels: [],
   reviewRequests: [],
@@ -53,22 +54,37 @@ describe("sortRows", () => {
     expect(rows).toEqual(original);
   });
 
-  it("checks: failing first, unknown last, regardless of direction's OTHER meaning", () => {
+  // F3: `checks`/`court` are RANKINGS with a real best/worst end, unlike
+  // `updated`/`created`'s plain chronology — the design's own default
+  // (`desc`) must show the most-urgent row FIRST (failing before green,
+  // yours before nobody's), not have that priority inverted by a blanket
+  // array reversal. `unknown` is a genuine outlier: it sorts after every
+  // KNOWN state in BOTH directions, never jumping to the top just because
+  // the direction flipped.
+  it("checks: failing first under the default desc — not green (F3)", () => {
     const rows = [
       row({ number: 1, checks: "SUCCESS" }),
       row({ number: 2, checks: "FAILURE" }),
       row({ number: 3, checks: null }),
       row({ number: 4, checks: "PENDING" }),
     ];
-    expect(sortRows(rows, "checks", "asc", null).map((r) => r.number)).toEqual([2, 4, 1, 3]);
-    // "desc" is the same comparator reversed, not a second hand-written order.
-    expect(sortRows(rows, "checks", "desc", null).map((r) => r.number)).toEqual([3, 1, 4, 2]);
+    expect(sortRows(rows, "checks", "desc", null).map((r) => r.number)).toEqual([2, 4, 1, 3]);
+    // asc is the mirror image on the KNOWN states — success first, pending,
+    // then failing — but unknown STAYS last, not first: direction flips
+    // which known state leads, never whether unknown leads.
+    expect(sortRows(rows, "checks", "asc", null).map((r) => r.number)).toEqual([1, 4, 2, 3]);
   });
 
-  it("court: yours first, then whoever ELSE's court it is, ties by updatedAt", () => {
-    // Under the real `deriveCourt` model (adopted via `browseCourtAdapter`),
-    // an ordinary OPEN PR is always "author" or "reviewers" court — there is
-    // no third "uninvolved" side; "yours" is the orthogonal flag that says
+  it("checks: two unknowns tie-break by PR number, in either direction", () => {
+    const rows = [row({ number: 5, checks: null }), row({ number: 2, checks: null })];
+    expect(sortRows(rows, "checks", "desc", null).map((r) => r.number)).toEqual([2, 5]);
+    expect(sortRows(rows, "checks", "asc", null).map((r) => r.number)).toEqual([2, 5]);
+  });
+
+  it("court: yours first under the default desc, then author before reviewers before nobody (F3)", () => {
+    // Under the real `deriveCourt` model (adopted via `browseCourt.ts`), an
+    // ordinary OPEN PR is always "author" or "reviewers" court — there is no
+    // third "uninvolved" side; "yours" is the orthogonal flag that says
     // whether the viewer happens to BE that side. A bystander and an
     // already-acted reviewer can therefore land on the SAME side (both
     // "author", here) and tie-break by date, which is exactly what this
@@ -96,18 +112,23 @@ describe("sortRows", () => {
         updatedAt: "2026-08-05T00:00:00Z",
       }),
     ];
-    // Row 2 ranks first (yours). Rows 1 and 3 tie on side ("author") and
-    // break by updatedAt ascending: row 1 (08-01) before row 3 (08-05).
-    expect(sortRows(rows, "court", "asc", "viewer").map((r) => r.number)).toEqual([2, 1, 3]);
+    // Row 2 ranks first (yours) under the default desc. Rows 1 and 3 tie on
+    // side ("author") and break by updatedAt most-recent-first: row 3
+    // (08-05) before row 1 (08-01).
+    expect(sortRows(rows, "court", "desc", "viewer").map((r) => r.number)).toEqual([2, 3, 1]);
+    // asc is the mirror image: nobody's-then-reviewers'-then-author's court
+    // leads, "yours" sorts LAST — never above nobody's just because it's
+    // "asc". Ties break oldest-first instead.
+    expect(sortRows(rows, "court", "asc", "viewer").map((r) => r.number)).toEqual([1, 3, 2]);
   });
 
-  it("court ties break by updatedAt, most-recent-first stays consistent under the flip", () => {
+  it("court ties break by updatedAt, most-recent-first under desc, oldest-first under asc", () => {
     const rows = [
       row({ number: 1, updatedAt: "2026-08-01T00:00:00Z" }),
       row({ number: 2, updatedAt: "2026-08-20T00:00:00Z" }),
     ];
-    // Both "none" for this viewer — the tiebreak is updatedAt ascending, then
-    // reversed for desc, exactly like the plain "updated" sort would.
+    // Both land on the same side ("author", R11 — no reviewers requested) for
+    // this viewer, so this is purely the tie-break, exercised both ways.
     expect(sortRows(rows, "court", "asc", "nobody").map((r) => r.number)).toEqual([1, 2]);
     expect(sortRows(rows, "court", "desc", "nobody").map((r) => r.number)).toEqual([2, 1]);
   });

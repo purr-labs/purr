@@ -16,7 +16,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { BootPayload, ChurnPayload, CommitView, RecentPr } from "@purr/api-types";
+import type {
+  BootPayload,
+  BrowsePayload,
+  BrowsePrRow,
+  ChurnPayload,
+  CommitView,
+  RecentPr,
+} from "@purr/api-types";
 
 import {
   emptyChurn,
@@ -39,6 +46,7 @@ import { CommitRail } from "./CommitRail.tsx";
 import { DiffPane } from "./DiffPane.tsx";
 import { InboxPanel } from "./InboxPanel.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
+import { PrBrowser } from "./PrBrowser.tsx";
 import { PrSelector } from "./PrSelector.tsx";
 import { Help, SECTIONS } from "./Help.tsx";
 
@@ -561,6 +569,168 @@ describe("Finder bindings", () => {
     fireEvent.keyDown(finderInput(), { key: "ArrowDown" });
     fireEvent.keyDown(finderInput(), { key: "Tab" });
     expect(finderChip()).toBe("other/tools");
+  });
+});
+
+/** Same fixture shape as `PrBrowser.test.tsx`'s own local `row` — not
+ * imported from there (that file doesn't export it), same reasoning as
+ * `renderApp` above. */
+const browserRow = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => ({
+  owner: "octo",
+  repo: "purr",
+  number: 1,
+  source: "search",
+  title: "Fix the bug",
+  createdAt: "2026-08-01T00:00:00Z",
+  updatedAt: "2026-08-30T00:00:00Z",
+  isDraft: false,
+  headRefName: "fix-bug",
+  reviewDecision: null,
+  checks: null,
+  mergeable: "UNKNOWN",
+  state: "OPEN",
+  closedAt: null,
+  mergedAt: null,
+  baseRefName: "main",
+  commentsCount: 0,
+  labels: [],
+  reviewRequests: [],
+  latestReviews: [],
+  lastCommitAt: null,
+  ...overrides,
+});
+
+const stubBrowseFetch = (rows: BrowsePrRow[]): { calls: string[] } => {
+  const calls: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((path: string) => {
+      const url = new URL(path, "http://localhost");
+      if (url.pathname !== "/api/prs/browse") return Promise.resolve(new Response("{}"));
+      calls.push(path);
+      const payload: BrowsePayload = {
+        rows,
+        total: rows.length,
+        viewer: "octo",
+        remote: { status: "ok" },
+      };
+      return Promise.resolve(new Response(JSON.stringify(payload)));
+    }),
+  );
+  return { calls };
+};
+
+const renderBrowser = (): { container: HTMLElement } => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+  });
+  client.setQueryData(["boot"], { initialPr: null, currentRepo: null, viewer: "octo" });
+  client.setQueryData(["recent-prs"], { prs: [] });
+  const { container } = render(
+    <QueryClientProvider client={client}>
+      <PrBrowser />
+    </QueryClientProvider>,
+  );
+  return { container };
+};
+
+const dashboardOf = (container: HTMLElement): HTMLElement => {
+  const dashboard = container.querySelector<HTMLElement>(".pr-browser");
+  if (!dashboard) throw new Error("PR dashboard not rendered");
+  return dashboard;
+};
+
+describe("PR dashboard bindings", () => {
+  beforeEach(() => resetUi({ pr: null, tabs: [] }));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("/ in the dashboard focuses its search box", async () => {
+    covers("/ in the dashboard");
+    stubBrowseFetch([browserRow()]);
+    const { container } = renderBrowser();
+    await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+    fireEvent.keyDown(dashboardOf(container), { key: "/" });
+    expect(document.activeElement).toBe(screen.getByLabelText("Filter visible pull requests"));
+  });
+
+  it("j / k in the dashboard move the active row", async () => {
+    covers("j / k in the dashboard");
+    // Distinct `updatedAt` so the default sort (updated, desc) has a
+    // deterministic starting order — Row A newest, so it's active first.
+    stubBrowseFetch([
+      browserRow({ number: 1, title: "Row A", updatedAt: "2026-08-30T00:00:00Z" }),
+      browserRow({ number: 2, title: "Row B", updatedAt: "2026-08-29T00:00:00Z" }),
+    ]);
+    const { container } = renderBrowser();
+    await waitFor(() => expect(screen.getByText("Row A")).toBeDefined());
+    const dashboard = dashboardOf(container);
+    fireEvent.keyDown(dashboard, { key: "j" });
+    expect(screen.getByText("Row B").closest("tr")?.className).toContain("active");
+    fireEvent.keyDown(dashboard, { key: "k" });
+    expect(screen.getByText("Row A").closest("tr")?.className).toContain("active");
+  });
+
+  it("1-6 switch the involvement filter", async () => {
+    covers("1-6");
+    const { calls } = stubBrowseFetch([browserRow()]);
+    const { container } = renderBrowser();
+    await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+    fireEvent.keyDown(dashboardOf(container), { key: "2" });
+    await waitFor(() => expect(calls.length).toBeGreaterThan(1));
+    expect(screen.getByRole("button", { name: "Assigned" })).toHaveProperty("ariaPressed", "true");
+  });
+
+  it("g r toggles group by repo", async () => {
+    covers("g r");
+    stubBrowseFetch([
+      browserRow({ owner: "a", repo: "one", title: "In repo one" }),
+      browserRow({ number: 2, owner: "b", repo: "two", title: "In repo two" }),
+    ]);
+    const { container } = renderBrowser();
+    await waitFor(() => expect(screen.getByText("In repo one")).toBeDefined());
+    expect(container.querySelector(".pr-browser-group-header")).toBeNull();
+    const dashboard = dashboardOf(container);
+    fireEvent.keyDown(dashboard, { key: "g" });
+    fireEvent.keyDown(dashboard, { key: "r" });
+    expect(container.querySelector(".pr-browser-group-header")).not.toBeNull();
+  });
+
+  it("y copies a link to the active row", async () => {
+    covers("y");
+    stubBrowseFetch([browserRow()]);
+    const { container } = renderBrowser();
+    await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    fireEvent.keyDown(dashboardOf(container), { key: "y" });
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith("https://github.com/octo/purr/pull/1"),
+    );
+    Reflect.deleteProperty(navigator, "clipboard");
+  });
+
+  it("o opens the active row on GitHub", async () => {
+    covers("o");
+    stubBrowseFetch([browserRow()]);
+    const { container } = renderBrowser();
+    await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+    const openSpy = vi.fn();
+    vi.stubGlobal("open", openSpy);
+    fireEvent.keyDown(dashboardOf(container), { key: "o" });
+    expect(openSpy).toHaveBeenCalledWith(
+      "https://github.com/octo/purr/pull/1",
+      "_blank",
+      "noopener",
+    );
+  });
+
+  it("↵ opens the active row (activates the tab)", async () => {
+    covers("↵");
+    stubBrowseFetch([browserRow()]);
+    const { container } = renderBrowser();
+    await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+    fireEvent.keyDown(dashboardOf(container), { key: "Enter" });
+    expect(useUi.getState().pr).toEqual({ owner: "octo", repo: "purr", number: 1 });
   });
 });
 

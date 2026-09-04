@@ -14,6 +14,7 @@ const BASE: CourtInputs = {
   state: "OPEN",
   closedAt: null,
   mergedAt: null,
+  baseRefName: "main",
   reviewRequests: [],
   latestReviews: [],
   lastCommitAt: null,
@@ -36,6 +37,51 @@ describe("deriveCourtForRow", () => {
     expect(verdict.side).toBe("nobody");
     expect(verdict.reason).toBe("merged");
     expect(verdict.why).toContain("reviewer1");
+  });
+
+  it("names the real base branch in a merged row's text — never a blank 'into' (F13)", () => {
+    const verdict = deriveCourtForRow(
+      {
+        ...BASE,
+        state: "MERGED",
+        mergedAt: "2026-09-01T00:00:00Z",
+        mergedByLogin: "carol",
+        baseRefName: "main",
+      },
+      "octo",
+    );
+    expect(verdict.why).toContain("Merged by carol into main");
+    expect(verdict.why).not.toContain("  "); // no double space from an empty `into`
+  });
+
+  it("falls back to a named placeholder, never an empty string, when baseRefName is unset", () => {
+    const verdict = deriveCourtForRow(
+      { ...BASE, state: "MERGED", mergedAt: "2026-09-01T00:00:00Z", baseRefName: "" },
+      "octo",
+    );
+    expect(verdict.why).toContain("into the base branch");
+    expect(verdict.why).not.toContain("into  ");
+  });
+
+  it("a team-only review request still registers as R7 (requested), not R11 (F10)", () => {
+    const pr: CourtInputs = {
+      ...BASE,
+      reviewRequests: [{ team: "core", asCodeOwner: false }],
+    };
+    const verdict = deriveCourtForRow(pr, "octo");
+    expect(verdict.reason).toBe("requested");
+    expect(verdict.side).toBe("reviewers");
+  });
+
+  it("a team-only request never resolves to 'yours' — no membership lookup available (documented gap #3)", () => {
+    const pr: CourtInputs = {
+      ...BASE,
+      reviewRequests: [{ team: "core", asCodeOwner: false }],
+    };
+    // Even a viewer literally named "core" (an edge case, not a real team
+    // member) must not accidentally match the synthetic "team:core" token.
+    expect(deriveCourtForRow(pr, "core").yours).toBe(false);
+    expect(deriveCourtForRow(pr, "octo").yours).toBe(false);
   });
 
   it("maps a closed (not merged) row to R2", () => {
@@ -144,6 +190,31 @@ describe("deriveCourtForRow", () => {
     };
     expect(deriveCourtForRow(pr, "octo").reason).not.toBe("threads_await_author");
     expect(deriveCourtForRow(pr, "octo").reason).not.toBe("threads_await_reviewers");
+  });
+
+  it("a DISMISSED review never wins the `latest` slot over a live reviewer (F18)", () => {
+    // The dismissed review is the NEWER of the two by submittedAt — if it
+    // won `latest`, its own `stale: false` (no push since) would report as
+    // the "fresh" verdict; the live COMMENTED review is actually the STALE
+    // one (a push landed after it), which must be what steers R10a/R10b.
+    const pr: CourtInputs = {
+      ...BASE,
+      latestReviews: [
+        { author: "alice", state: "COMMENTED", submittedAt: "2026-08-01T00:00:00Z" },
+        { author: "bob", state: "DISMISSED", submittedAt: "2026-08-10T00:00:00Z" },
+      ],
+      lastCommitAt: "2026-08-05T00:00:00Z", // after alice's review, before bob's dismissal
+    };
+    const verdict = deriveCourtForRow(pr, "octo");
+    // R10b ("pushed_after_comments") — alice's COMMENTED review is what
+    // `latest` resolves to, and it's stale (the push landed after it). If
+    // bob's DISMISSED review had won `latest` instead (it's the NEWER
+    // submittedAt), it would report `stale: false` (nothing pushed after
+    // Aug 10th) and produce R10a ("commented") instead — a live reviewer's
+    // real staleness masked by a dismissed one's irrelevant timestamp.
+    expect(verdict.reason).toBe("pushed_after_comments");
+    expect(verdict.side).toBe("reviewers");
+    expect(verdict.who).toEqual(["alice"]);
   });
 
   it("a dismissed-only review falls through to R12", () => {

@@ -41,12 +41,27 @@
 //    — neither one changes court's practical accuracy for the vast
 //    majority of rows, and both were verified, not assumed, before adopting.
 
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import type { BrowsePayload, BrowsePrRow, FinderScope, PrInvolvement } from "@purr/api-types";
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
+import type {
+  BrowsePayload,
+  BrowsePrRow,
+  FinderScope,
+  PrInvolvement,
+  RemoteSearchState,
+} from "@purr/api-types";
 
 import { openPr, openPrBackground } from "../actions.ts";
 import { api } from "../api.ts";
-import { deriveCourtForRow } from "../lib/browseCourt.ts";
+import { Tooltip } from "./Tooltip.tsx";
+import { deriveCourtForRow, effectiveReviewDecision } from "../lib/browseCourt.ts";
 import type { CourtVerdict } from "../lib/court.ts";
 import { isSortDirection, type SortDirection } from "../lib/files.ts";
 import {
@@ -74,10 +89,17 @@ import {
 import { DEFAULT_INVOLVEMENT, INVOLVEMENT_BUTTONS } from "../lib/prInvolvement.ts";
 import { prRefKey } from "../lib/prRef.ts";
 import { isSortField, sortRows, type SortField } from "../lib/prSort.ts";
-import { relativeTime } from "../lib/time.ts";
+import { relativeTime, secondsUntil } from "../lib/time.ts";
 import { persistGlobal, readGlobal } from "../lib/uiState.ts";
 import { browseRefetchInterval, useVisibleAndFocused } from "../lib/useBrowseRefresh.ts";
-import { browseUrl, useBoot, useBrowsePrs, useRecentPrs, type BrowseParams } from "../queries.ts";
+import {
+  browseUrl,
+  useBoot,
+  useBrowsePrs,
+  useOpenTabCourtVerdicts,
+  useRecentPrs,
+  type BrowseParams,
+} from "../queries.ts";
 import { toast, useUi } from "../store.ts";
 
 /** Statuses the design's degraded-mode banner covers (§3.7 / §2.7's vocabulary). */
@@ -108,6 +130,49 @@ const openOnGithub = (pr: BrowsePrRow): void => {
   window.open(prUrl(pr), "_blank", "noopener");
 };
 
+const pluralPr = (n: number): string => `${n} pull request${n === 1 ? "" : "s"}`;
+
+/**
+ * The degraded-fetch banner (design §3.5/§3.7). F17: this used to render a
+ * static "refresh in a moment" whenever `resetAt` was present, instead of
+ * the live countdown the spec actually promises — mirrors
+ * `PrSelector.tsx`'s own `RemoteStatus` (same `secondsUntil` helper, so the
+ * two surfaces' countdowns can't drift apart). Module-scope for the same
+ * reason `Row` is: a component defined inside `PrBrowser`'s body would get
+ * remounted (and its own `setInterval` restarted) on every parent render.
+ */
+const DegradedBanner = ({ remote }: { remote: RemoteSearchState }): ReactNode => {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const limited = remote.status === "rate-limited" || remote.status === "budget";
+  useEffect(() => {
+    if (!limited || remote.resetAt === undefined) return undefined;
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [limited, remote.resetAt]);
+
+  if (limited) {
+    const seconds = secondsUntil(remote.resetAt, nowMs);
+    return (
+      <p className="pr-browser-banner pr-browser-banner-warn" role="status">
+        GitHub rate-limited{seconds === null ? "" : ` — retry in ${seconds}s`}. Showing what purr
+        already has.
+      </p>
+    );
+  }
+  if (remote.status === "offline") {
+    return (
+      <p className="pr-browser-banner pr-browser-banner-warn" role="status">
+        Offline — showing what purr already has.
+      </p>
+    );
+  }
+  return (
+    <p className="pr-browser-banner pr-browser-banner-error" role="alert">
+      {remote.message ?? "Search failed"} — showing what purr already has.
+    </p>
+  );
+};
+
 /** A row carries a lot more than a ref (title, checks, reviews…); `openTab`
  * stores whatever it's handed as `pr`, so this is what keeps the store's
  * active-PR ref a plain `{owner, repo, number}` rather than a whole row —
@@ -130,14 +195,35 @@ const onRowClick = (pr: BrowsePrRow, event: { metaKey: boolean; ctrlKey: boolean
   else openPr(refOf(pr));
 };
 
-/** ✓ approved / ✎ changes requested / ○ required / – none (design §3.4). */
-const REV_GLYPH: Record<string, string> = {
+/**
+ * ✓ approved / ✎ changes requested / 💬 commented / ○ requested-or-required
+ * / – none (design §3.4, extended). Reads the REVIEWER-DERIVED decision
+ * (`effectiveReviewDecision`), not the raw `BrowsePrRow.reviewDecision` —
+ * that field is GitHub's branch-protection verdict, `""` -> `null`
+ * UNCONDITIONALLY on any repo without required-reviewer protection,
+ * regardless of how many people actually approved or requested changes
+ * (verified live on purr's own repo — F2). `REVIEW_REQUIRED` is the one
+ * exception: it IS the raw field, read directly, because it is exactly the
+ * branch-protection signal with no reviewer-derived equivalent — and the
+ * one case that already reads correctly on an unprotected repo (it simply
+ * never appears there).
+ */
+const REV_GLYPH: Record<ReturnType<typeof effectiveReviewDecision>, string> = {
   APPROVED: "✓",
   CHANGES_REQUESTED: "✎",
-  REVIEW_REQUIRED: "○",
+  COMMENTED: "💬",
+  REQUESTED: "○",
+  NONE: "–",
 };
-const revGlyph = (decision: BrowsePrRow["reviewDecision"]): string =>
-  decision === null ? "–" : (REV_GLYPH[decision] ?? "–");
+
+const revGlyph = (pr: BrowsePrRow): string =>
+  pr.reviewDecision === "REVIEW_REQUIRED" ? "○" : REV_GLYPH[effectiveReviewDecision(pr)];
+
+const revTitle = (pr: BrowsePrRow): string => {
+  if (pr.reviewDecision === "REVIEW_REQUIRED") return "REVIEW_REQUIRED";
+  const decision = effectiveReviewDecision(pr);
+  return decision === "NONE" ? "no review" : decision;
+};
 
 /** Own compact glyph — `ChecksIndicator` expects the full per-check rollup
  * payload the search API doesn't return, only the head commit's aggregate
@@ -154,26 +240,47 @@ const ChecksGlyph = ({ checks }: { checks: BrowsePrRow["checks"] }): ReactNode =
   const entry = checks === null ? null : CHECKS_GLYPH[checks];
   if (!entry) return <span className="pr-browser-checks-unknown">–</span>;
   return (
-    <span className={entry.className} title={checks ?? undefined}>
-      {entry.glyph}
-    </span>
+    // The repo convention is the rich `Tooltip`, not a native `title` —
+    // see the README's "no browser titles".
+    <Tooltip content={checks}>
+      <span className={entry.className}>{entry.glyph}</span>
+    </Tooltip>
   );
 };
 
 /** Filled when it's the viewer's own move (`verdict.yours`), hollow
  * otherwise; the class also carries `side` for author/reviewers/nobody
  * styling. Tooltip is `deriveCourt`'s own `headline`+`why` — the real
- * heuristic's prose, not a re-derived string. */
-const CourtDot = ({ verdict }: { verdict: CourtVerdict }): ReactNode => {
+ * heuristic's prose, not a re-derived string. `threadBlind` (item 6,
+ * final-batch review) says so explicitly when this verdict came from
+ * `browseCourt.ts`'s adapter (no per-row thread data) rather than the
+ * header's own full-fidelity session+review payload — so this dot never
+ * reads as equally authoritative as a verdict that actually had thread
+ * data to work with. */
+const CourtDot = ({
+  verdict,
+  threadBlind,
+}: {
+  verdict: CourtVerdict;
+  threadBlind: boolean;
+}): ReactNode => {
   const label = verdict.headline ? `${verdict.headline} — ${verdict.why}` : verdict.why;
+  const tooltip = threadBlind ? `${label} (without thread data)` : label;
   return (
-    <span
-      className={`pr-browser-court pr-browser-court-${verdict.side}${verdict.yours ? " pr-browser-court-yours" : ""}`}
-      title={label}
-      aria-label={label}
-    >
-      ●
-    </span>
+    // The repo convention is the rich `Tooltip`, not a native `title`. No
+    // `tabIndex` here (unlike `Header.tsx`'s single court/state chip): this
+    // glyph repeats up to 100 times per page, and each row is already
+    // keyboard-reachable via j/k, not Tab — adding a tab stop per row would
+    // make Tab-only navigation of the page impractical. `aria-label` still
+    // carries the same text to a screen reader without needing focus.
+    <Tooltip content={tooltip}>
+      <span
+        className={`pr-browser-court pr-browser-court-${verdict.side}${verdict.yours ? " pr-browser-court-yours" : ""}`}
+        aria-label={tooltip}
+      >
+        ●
+      </span>
+    </Tooltip>
   );
 };
 
@@ -209,6 +316,7 @@ const Row = ({
   filter,
   repoColumnVisible,
   isOpenTab,
+  fullFidelityVerdict,
   onSelect,
 }: {
   pr: BrowsePrRow;
@@ -218,19 +326,33 @@ const Row = ({
   filter: PrInvolvement;
   repoColumnVisible: boolean;
   isOpenTab: boolean;
+  /** The header's own full-fidelity verdict, when this row is ALSO an open
+   * tab with a session+review payload already cached (item 6, final-batch
+   * review) — `undefined` otherwise, in which case `deriveCourtForRow`'s
+   * thread-blind adapter is the best this row can do, and `CourtDot` says
+   * so in its tooltip rather than presenting it as equally authoritative. */
+  fullFidelityVerdict: CourtVerdict | undefined;
   onSelect: (key: string) => void;
 }): ReactNode => {
-  const verdict = deriveCourtForRow(pr, viewer);
+  const verdict = fullFidelityVerdict ?? deriveCourtForRow(pr, viewer);
   const role = yourRole(pr, viewer, filter);
   return (
     <tr
       className={index === activeIndex ? "pr-browser-row active" : "pr-browser-row"}
       aria-selected={index === activeIndex}
-      onMouseEnter={() => onSelect(keyOf(pr))}
-      onClick={(event) => onRowClick(pr, event)}
+      // F17: `onMouseEnter` used to move the KEYBOARD cursor to whatever row
+      // the mouse happened to pass over — casually moving the mouse (no
+      // click) silently redirected what Enter/y/o would act on next. Pure
+      // hover styling already exists in CSS (`.pr-browser-row:hover`), so
+      // there is nothing left needing this handler; `onSelect` now fires
+      // only from an explicit click.
+      onClick={(event) => {
+        onSelect(keyOf(pr));
+        onRowClick(pr, event);
+      }}
     >
       <td>
-        <CourtDot verdict={verdict} />
+        <CourtDot verdict={verdict} threadBlind={fullFidelityVerdict === undefined} />
       </td>
       {repoColumnVisible && (
         <td className="pr-browser-repo">
@@ -240,7 +362,24 @@ const Row = ({
       <td className="pr-browser-number">#{pr.number}</td>
       <td className="pr-browser-title">
         {isOpenTab && <span className="pr-browser-open-tab-glyph">●</span>}
-        {pr.title}
+        {/* F15: the title text alone gets the ellipsis treatment — the
+         * glyph/chips beside it stay full-size regardless of how long the
+         * title is, rather than the whole cell (and everything in it)
+         * getting clipped together. The repo convention is the rich
+         * `Tooltip`, not a native `title`; unlike `Header.tsx`'s own
+         * truncation-aware title, this always shows on hover rather than
+         * measuring actual overflow per row — a deliberate simplification
+         * for a column repeated up to 100 times per page. No `tabIndex`
+         * either, for the same reason `CourtDot` skips it — see its own
+         * comment. */}
+        <Tooltip content={pr.title}>
+          <span className="pr-browser-title-text">{pr.title}</span>
+        </Tooltip>
+        {pr.state !== "OPEN" && (
+          <span className="chip pr-browser-state-badge">
+            {pr.state === "MERGED" ? "merged" : "closed"}
+          </span>
+        )}
         {pr.isDraft && <span className="chip">draft</span>}
         {pr.labels.map((label) => (
           <span key={label.name} className="chip" style={{ background: `#${label.color}22` }}>
@@ -250,9 +389,9 @@ const Row = ({
       </td>
       <td className="pr-browser-author">{pr.author ?? ""}</td>
       <td className="pr-browser-role">{role}</td>
-      <td className="pr-browser-rev" title={pr.reviewDecision ?? "no review"}>
-        {revGlyph(pr.reviewDecision)}
-      </td>
+      <Tooltip content={revTitle(pr)}>
+        <td className="pr-browser-rev">{revGlyph(pr)}</td>
+      </Tooltip>
       <td>
         <ChecksGlyph checks={pr.checks} />
       </td>
@@ -325,7 +464,22 @@ export const PrBrowser = (): ReactNode => {
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [lastGoodRows, setLastGoodRows] = useState<BrowsePrRow[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
   const pendingG = useRef(false);
+
+  // F6: the keyboard layer (`onKeyDown` below) lives on this DIV, but a
+  // keydown event only ever reaches a listener if the event's TARGET is
+  // the element itself or one of its descendants — a div with no
+  // `tabIndex` is never a valid focus target, so until the user clicked
+  // something focusable INSIDE the table (a row, the search box), every
+  // keystroke's target was `document.body` and never bubbled in at all.
+  // `tabIndex={-1}` makes the container programmatically focusable
+  // (without adding it to the Tab order — there's nothing to visibly focus
+  // ON, it's a capture zone) and this effect claims focus once on mount,
+  // so `/`, `j`/`k`, `1`-`6` etc. all work the instant the dashboard opens.
+  useEffect(() => {
+    containerRef.current?.focus();
+  }, []);
 
   // SHARED with the finder's inline selector (`PrSelector.tsx` variant=
   // "inline") — one chip, per the design, via `lib/landingScope.ts`: an
@@ -434,6 +588,13 @@ export const PrBrowser = (): ReactNode => {
   useEffect(() => {
     setExtraRows([]);
     setNextCursor(undefined);
+    // F5: `lastGoodRows` degrade-fallback was NOT keyed by the fetch — a
+    // filter/scope/state/sort switch that then degrades before its first
+    // success showed the PREVIOUS key's stale rows under the NEW button
+    // (e.g. Created's rows under Involved's pressed state). Clearing it in
+    // the same effect that already resets "load more" for a key change
+    // keeps both invariants next to each other instead of drifting apart.
+    setLastGoodRows([]);
   }, [
     browseParams.scope,
     browseParams.filter,
@@ -463,10 +624,26 @@ export const PrBrowser = (): ReactNode => {
     [searchText, rows, scope],
   );
   const refinementCtx: RefinementContext = { viewer, now: Date.now(), staleDays: prefs.staleDays };
+  // F8: `prefs.refinements` PERSISTS across filter switches and relaunches,
+  // but "Unresolved"'s own button is only enabled under the Created
+  // filter (`unresolvedAvailable` above) — a stale `unresolved: true` from
+  // a previous session applied unconditionally under every OTHER filter
+  // too, where `unresolvedThreads` was never fetched for a row, so the
+  // predicate (`(pr.unresolvedThreads ?? 0) > 0`) failed for every row: an
+  // empty table behind a disabled button, with no visible refinement chip
+  // to explain why. Drop it from the ACTIVE set whenever its button isn't
+  // enabled, without touching the persisted preference itself — flipping
+  // back to Created still shows it toggled on.
+  const activeRefinements = useMemo(() => {
+    if (unresolvedAvailable || !prefs.refinements.has("unresolved")) return prefs.refinements;
+    const next = new Set(prefs.refinements);
+    next.delete("unresolved");
+    return next;
+  }, [prefs.refinements, unresolvedAvailable]);
   const refined = useMemo(
-    () => applyRefinements(textFiltered, prefs.refinements, refinementCtx),
+    () => applyRefinements(textFiltered, activeRefinements, refinementCtx),
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- refinementCtx is a fresh object every render; its own fields are the real deps
-    [textFiltered, prefs.refinements, viewer, prefs.staleDays],
+    [textFiltered, activeRefinements, viewer, prefs.staleDays],
   );
   const sorted = useMemo(
     () => sortRows(refined, prefs.sortField, prefs.sortDirection, viewer),
@@ -475,10 +652,22 @@ export const PrBrowser = (): ReactNode => {
   const groups = prefs.groupByRepoOn && scope.kind !== "repo" ? groupByRepo(sorted) : null;
 
   const rowKeys = useMemo(() => sorted.map(keyOf), [sorted]);
-  const activeIndex = activeKey === null ? 0 : Math.max(rowKeys.indexOf(activeKey), 0);
-  const activeRow = sorted[activeIndex] ?? null;
+  // F17: a refetch that drops the previously active row (merged out of an
+  // "open" filter, say) used to clamp the missing index to 0 — snapping
+  // the keyboard cursor to the TOP row as if the user had pressed Home, not
+  // just losing track of where they were. `-1` (no `Row` ever matches it)
+  // is a deliberately unforced "nothing's active right now" instead;
+  // `activeKey === null` (never selected yet) is the one case that still
+  // defaults to row 0, so Enter works immediately on a fresh table.
+  const activeIndex = activeKey === null ? 0 : rowKeys.indexOf(activeKey);
+  const activeRow = activeIndex >= 0 ? (sorted[activeIndex] ?? null) : null;
 
   const openTabKeys = useMemo(() => new Set(tabs.map(prRefKey)), [tabs]);
+  // Item 6 (final-batch review): reuse the header's own full-fidelity
+  // verdict for any row that's ALSO an open tab with a session+review
+  // payload already cached — see the hook's own doc for why two DIFFERENT
+  // verdicts for the same PR on one screen is the bug this closes.
+  const fullFidelityVerdicts = useOpenTabCourtVerdicts(tabs, viewer);
 
   const scopeLabelText = scopeLabel(scope);
   const filterLabel = INVOLVEMENT_BUTTONS.find((button) => button.id === prefs.filter)?.label ?? "";
@@ -490,6 +679,18 @@ export const PrBrowser = (): ReactNode => {
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    // F7: every shortcut below is a BARE key ("o", "1", "y", …) — with no
+    // modifier check, a held Ctrl/Alt/Meta turned an unrelated OS/browser
+    // chord into a purr action instead (Ctrl+O opened GitHub, Ctrl+1 both
+    // switched the filter AND spent a fetch, ⌘K moved the row cursor).
+    // `Enter`'s own Shift-to-open-background is the one deliberate
+    // exception, handled inside its own branch below.
+    if (
+      (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) &&
+      event.key !== "Enter"
+    ) {
+      return;
+    }
     const typingInSearch = event.target === inputRef.current;
     if (event.key === "g" && !typingInSearch) {
       pendingG.current = true;
@@ -546,7 +747,10 @@ export const PrBrowser = (): ReactNode => {
 
   const repos = menuRepos(tabs, recents.data?.prs ?? []);
 
-  const columns = scope.kind === "repo" ? 10 : 11;
+  // F11: off by one in both branches — the real `<thead>` row (below) has
+  // Court, #, Title, Author, role, Rev, CI, 💬, Created, Updated, Actions
+  // (11 always) plus Repo (a 12th) whenever it's visible.
+  const columns = scope.kind === "repo" ? 11 : 12;
   const repoColumnVisible = scope.kind !== "repo";
 
   const renderRow = (pr: BrowsePrRow, index: number): ReactNode => (
@@ -559,6 +763,7 @@ export const PrBrowser = (): ReactNode => {
       filter={prefs.filter}
       repoColumnVisible={repoColumnVisible}
       isOpenTab={openTabKeys.has(keyOf(pr))}
+      fullFidelityVerdict={fullFidelityVerdicts.get(keyOf(pr))}
       onSelect={setActiveKey}
     />
   );
@@ -567,7 +772,10 @@ export const PrBrowser = (): ReactNode => {
     if (groups) {
       let index = 0;
       return groups.map(([repoKey, groupRows]) => (
-        <>
+        // F16: was a bare `<>` — unkeyed, so React had no stable identity
+        // for a whole group across a re-order (a sort-field flip moving a
+        // repo's position in `groups`), only for the `tr`s inside it.
+        <Fragment key={repoKey}>
           <tr key={`${repoKey}-header`} className="pr-browser-group-header">
             <td colSpan={columns}>{repoKey}</td>
           </tr>
@@ -576,7 +784,7 @@ export const PrBrowser = (): ReactNode => {
             index += 1;
             return renderRow(pr, rowIndex);
           })}
-        </>
+        </Fragment>
       ));
     }
     return sorted.map((pr, index) => renderRow(pr, index));
@@ -587,33 +795,25 @@ export const PrBrowser = (): ReactNode => {
     return `No ${filterLabel.toLowerCase()} pull requests ${where}.`;
   };
 
-  const bannerFor = (): ReactNode => {
-    if (!browse.data || !degraded) return null;
-    const { status, resetAt, message } = browse.data.remote;
-    if (status === "rate-limited" || status === "budget") {
-      return (
-        <p className="pr-browser-banner pr-browser-banner-warn" role="status">
-          GitHub rate-limited{resetAt ? ` — refresh in a moment` : ""}. Showing what purr already
-          has.
-        </p>
-      );
-    }
-    if (status === "offline") {
-      return (
-        <p className="pr-browser-banner pr-browser-banner-warn" role="status">
-          Offline — showing what purr already has.
-        </p>
-      );
-    }
+  // F17: a zero-row result under a NARROW scope offered no way out other
+  // than the search bar's own Backspace-to-widen shortcut — spelled out
+  // here as a visible link, mirroring the scope chip's own "×" widen.
+  const widenLink = (): ReactNode => {
+    if (scope.kind === "global") return null;
+    const next = widen(scope);
+    const label = next.kind === "global" ? "everywhere" : `owner ${next.owner}`;
     return (
-      <p className="pr-browser-banner pr-browser-banner-error" role="alert">
-        {message ?? "Search failed"} — showing what purr already has.
-      </p>
+      <>
+        {" "}
+        <button type="button" className="pr-browser-widen-link" onClick={() => chooseScope(next)}>
+          Widen to {label}
+        </button>
+      </>
     );
   };
 
   return (
-    <div className="pr-browser" onKeyDown={onKeyDown}>
+    <div className="pr-browser" ref={containerRef} tabIndex={-1} onKeyDown={onKeyDown}>
       <div className="pr-browser-searchbar">
         {scopeLabelText !== null && (
           <span className="pr-scope-chip">
@@ -711,24 +911,30 @@ export const PrBrowser = (): ReactNode => {
           const disabled =
             (refinement.id === "waitingOnYou" && viewer === null) ||
             (refinement.id === "unresolved" && !unresolvedAvailable);
-          return (
+          const reason =
+            refinement.id === "unresolved" && !unresolvedAvailable
+              ? "Only counted for the Created filter (an opt-in extra fetch)"
+              : disabled
+                ? "No signed-in viewer"
+                : undefined;
+          const button = (
             <button
-              key={refinement.id}
               type="button"
               className="btn btn-toggle"
               aria-pressed={prefs.refinements.has(refinement.id)}
               disabled={disabled}
-              title={
-                refinement.id === "unresolved" && !unresolvedAvailable
-                  ? "Only counted for the Created filter (an opt-in extra fetch)"
-                  : disabled
-                    ? "No signed-in viewer"
-                    : undefined
-              }
               onClick={() => toggleRefinement(refinement.id)}
             >
               {refinement.label}
             </button>
+          );
+          // The repo convention is the rich `Tooltip`, not a native `title`
+          // — only wrapped when there's actually a reason to show (a bare
+          // enabled button needs no tooltip at all).
+          return (
+            <span key={refinement.id}>
+              {reason === undefined ? button : <Tooltip content={reason}>{button}</Tooltip>}
+            </span>
           );
         })}
         {prefs.refinements.has("stale") && (
@@ -784,48 +990,105 @@ export const PrBrowser = (): ReactNode => {
         </label>
       </div>
 
-      {bannerFor()}
+      {browse.data && degraded && <DegradedBanner remote={browse.data.remote} />}
 
       {browse.isPending ? (
         <p className="pr-browser-status">Loading…</p>
       ) : sorted.length === 0 ? (
         <p className="pr-browser-status">
-          {rows.length === 0
-            ? emptyMessage()
-            : `${rows.length} pull requests hidden by refinements — `}
-          {rows.length > 0 && (
-            <button
-              type="button"
-              className="pr-browser-clear-refinements"
-              onClick={() => {
-                setPrefs((prev) => ({ ...prev, refinements: new Set() }));
-                persistGlobal({ browseRefinements: [] });
-              }}
-            >
-              clear
-            </button>
-          )}
+          {(() => {
+            // F12: this used to always blame "refinements" (with a `clear`
+            // that only ever cleared REFINEMENTS) whenever `rows.length` was
+            // nonzero, even when the SEARCH TEXT — filtered in first, via
+            // `textFiltered` — was what actually hid everything; that
+            // "clear" was then a no-op against the real cause, and the
+            // refinements branch never pluralized its own count correctly
+            // either ("1 pull requests"). Distinguish which stage actually
+            // emptied the table and offer the matching clear action.
+            if (rows.length === 0) {
+              return (
+                <>
+                  {emptyMessage()}
+                  {widenLink()}
+                </>
+              );
+            }
+            if (textFiltered.length === 0) {
+              return (
+                <>
+                  No pull requests match “{searchText}”.{" "}
+                  <button
+                    type="button"
+                    className="pr-browser-clear-refinements"
+                    onClick={() => setSearchText("")}
+                  >
+                    clear search
+                  </button>
+                </>
+              );
+            }
+            return (
+              <>
+                {pluralPr(textFiltered.length)} hidden by refinements —{" "}
+                <button
+                  type="button"
+                  className="pr-browser-clear-refinements"
+                  onClick={() => {
+                    setPrefs((prev) => ({ ...prev, refinements: new Set() }));
+                    persistGlobal({ browseRefinements: [] });
+                  }}
+                >
+                  clear
+                </button>
+              </>
+            );
+          })()}
         </p>
       ) : (
-        <table className="pr-browser-table">
-          <thead>
-            <tr>
-              <th aria-label="Court" />
-              {scope.kind !== "repo" && <th>Repo</th>}
-              <th>#</th>
-              <th>Title</th>
-              <th>Author</th>
-              <th aria-label="Your role" />
-              <th aria-label="Review">Rev</th>
-              <th aria-label="Checks">CI</th>
-              <th aria-label="Comments">💬</th>
-              <th>Created</th>
-              <th>Updated</th>
-              <th aria-label="Actions" />
-            </tr>
-          </thead>
-          <tbody>{tableBody}</tbody>
-        </table>
+        // F15: no overflow container at all meant a narrow viewport (e.g.
+        // 1024px, 12 nowrap columns) just pushed the row-actions column off
+        // the right edge, unreachable — not merely requiring a scroll, but
+        // invisible outright, since nothing here scrolled.
+        <div className="pr-browser-table-scroll">
+          <table className="pr-browser-table">
+            {/* F15: `table-layout: fixed` (below) sizes columns off the
+             * FIRST row of cells, which for a table with no per-`<th>`
+             * width would just split evenly — a `<colgroup>` gives the
+             * narrow columns a fixed width and lets Title (the one column
+             * with no width set) absorb whatever's left. */}
+            <colgroup>
+              <col className="pr-browser-col-narrow" />
+              {repoColumnVisible && <col className="pr-browser-col-repo" />}
+              <col className="pr-browser-col-narrow" />
+              <col />
+              <col className="pr-browser-col-author" />
+              <col className="pr-browser-col-narrow" />
+              <col className="pr-browser-col-narrow" />
+              <col className="pr-browser-col-narrow" />
+              <col className="pr-browser-col-narrow" />
+              <col className="pr-browser-col-date" />
+              <col className="pr-browser-col-date" />
+              <col className="pr-browser-col-actions" />
+            </colgroup>
+            <thead>
+              <tr>
+                <th aria-label="Court" />
+                {scope.kind !== "repo" && <th>Repo</th>}
+                <th>#</th>
+                <th>Title</th>
+                <th className="pr-browser-th-author">Author</th>
+                <th aria-label="Your role" />
+                <th aria-label="Review">Rev</th>
+                <th aria-label="Checks">CI</th>
+                <th aria-label="Comments">💬</th>
+                <th className="pr-browser-th-created">Created</th>
+                <th>Updated</th>
+                <th aria-label="Actions" />
+              </tr>
+            </thead>
+            <tbody>{tableBody}</tbody>
+          </table>
+        </div>
       )}
       {browse.data && browse.data.total > rows.length && !degraded && (
         <p className="pr-browser-footer">

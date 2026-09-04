@@ -120,6 +120,19 @@ const REPO_SCOPE_PAGE_SIZE = 100;
  * not stuck for the full 60s cache TTL either. */
 const ERROR_TTL_MS = 10_000;
 
+/**
+ * A `budget` refusal (F4) is PURR'S OWN reserve headroom saying no
+ * (`GhBudget.reserveFor`'s `RESERVE[bucket]` floor) — not GitHub's actual
+ * rate limit. The only `resetAt` a refusal carries is the current GraphQL
+ * HOUR window's, from the LAST recorded report; caching the refusal until
+ * then (as `rate-limited` legitimately does) would wedge this key for up to
+ * 60 minutes even if `remaining` recovers well before that — a later report
+ * lowering the reserve floor's bite, or another surface's calls simply
+ * finishing, both go unnoticed until the wedge itself expires. A short
+ * backoff re-checks the meter soon instead.
+ */
+const BUDGET_BACKOFF_MS = 30_000;
+
 const cacheKey = (request: PrBrowseRequest): string =>
   [
     formatScopeParam(request.scope),
@@ -151,7 +164,10 @@ export const createPrBrowser = ({
 
   const expiryFor = (outcome: PrBrowseOutcome): number => {
     const { status, resetAt } = outcome.remote;
-    if (status === "rate-limited" || status === "budget") {
+    // `budget` is purr's own refusal, not GitHub's — see `BUDGET_BACKOFF_MS`'s
+    // doc (F4): never honor the GraphQL hour window for this one.
+    if (status === "budget") return now() + BUDGET_BACKOFF_MS;
+    if (status === "rate-limited") {
       const at = resetAt === undefined ? NaN : Date.parse(resetAt);
       return Number.isNaN(at) ? now() + ERROR_TTL_MS : at;
     }

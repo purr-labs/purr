@@ -34,6 +34,7 @@ import {
   type PrRef,
   type SessionEntry,
 } from "./sessions.ts";
+import { ghBudget } from "./ghBudget.ts";
 import { createPrSearcher, createRecentsProvider, parseScopeParam } from "./search.ts";
 import { createPrBrowser, parseFilterParam, parseSortParam, parseStateParam } from "./browse.ts";
 import * as diffSearch from "./diffSearch.ts";
@@ -1361,13 +1362,41 @@ export const startServer = async ({
   // A synchronous snapshot for `createPrSearcher`'s `viewerKey` (search.ts),
   // which is called PER REQUEST and cannot await — it reads whatever this
   // holds at that moment, defaulting to search.ts's own "@me" until the
-  // eager resolution below lands, then tracking the real login (or reverting
-  // to "@me" if a later lookup comes back null, e.g. `gh auth logout`).
+  // FIRST lazy lookup below (triggered by a route, never eagerly at server
+  // start — see `viewerLogin`'s own doc, F1/Round 2) resolves, then tracking
+  // the real login (or reverting to "@me" if a later lookup comes back
+  // null, e.g. `gh auth logout`).
   let viewerLoginSync: string | null = null;
+  // When a null result may be retried (ms epoch), or null while no backoff is
+  // active. Without this, every request that finds no cached promise — every
+  // one, once a lookup has failed once, since a null result resets the
+  // promise below — re-spawns the `gh` call, into a window that may still be
+  // closed (F1: probed at 3 requests -> 3 viewer spawns). Prefers the shared
+  // budget's own `resetAt` when THIS failure closed the bucket (a rate
+  // limit); a fixed short backoff otherwise (unauthenticated/offline, which
+  // the budget knows nothing about and reports no `resetAt` for).
+  let viewerLoginRetryAt: number | null = null;
+  const VIEWER_LOGIN_BACKOFF_MS = 60_000;
   const viewerLogin = (): Promise<string | null> => {
+    if (
+      viewerLoginPromise === null &&
+      viewerLoginRetryAt !== null &&
+      Date.now() < viewerLoginRetryAt
+    ) {
+      return Promise.resolve(null);
+    }
     viewerLoginPromise ??= github.getViewerLogin().then((login) => {
       viewerLoginSync = login;
-      if (login === null) viewerLoginPromise = null;
+      if (login === null) {
+        viewerLoginPromise = null;
+        const budgetResetAt = ghBudget.snapshot("graphql").resetAt;
+        const resetAtMs = budgetResetAt === null ? NaN : Date.parse(budgetResetAt);
+        viewerLoginRetryAt = Number.isNaN(resetAtMs)
+          ? Date.now() + VIEWER_LOGIN_BACKOFF_MS
+          : resetAtMs;
+      } else {
+        viewerLoginRetryAt = null;
+      }
       return login;
     });
     return viewerLoginPromise;

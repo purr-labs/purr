@@ -33,6 +33,17 @@
 //     proxy that agrees with the real comparison in every case except a
 //     force-push that doesn't advance the timestamp, which does not happen
 //     in practice with GitHub's own commit dates.
+//  3. TEAM REQUESTS ARE COUNTED BUT NEVER ATTRIBUTED TO THE VIEWER. A
+//     team-only review request (`reviewRequests` entries with no `login`,
+//     only `team`) becomes a synthetic `"team:<slug>"` pseudo-login (see
+//     `teamPseudoLogin`) so the ask still registers (R7 fires instead of
+//     the PR wrongly reading as "no reviewers requested" — R11), but it can
+//     never resolve to "yours": the design's own §3.6 promises a team
+//     request counts as "you" specifically under the Review-requested
+//     filter, where GitHub has already resolved membership server-side —
+//     this pure adapter has no active filter to consult and no team-
+//     membership lookup of its own, so it cannot tell whether the viewer is
+//     on that team, in any filter.
 //
 // Everything else `deriveCourt` reads (`reviewers`, `awaiting`, `dismissed`,
 // `latest`, `prState`, `isDraft`, `author`, `viewerLogin`) is built from
@@ -45,6 +56,7 @@ import type {
   BrowsePrRow,
   LatestReviewPayload,
   PrLifecyclePayload,
+  ReviewerState,
   ReviewerStatusPayload,
   ReviewStatePayload,
 } from "@purr/api-types";
@@ -62,6 +74,7 @@ export type CourtInputs = Pick<
   | "closedAt"
   | "mergedAt"
   | "mergedByLogin"
+  | "baseRefName"
   | "reviewRequests"
   | "latestReviews"
   | "lastCommitAt"
@@ -85,10 +98,42 @@ const isStale = (submittedAt: string, lastCommitAt: string | null): boolean =>
  * them accurately would need data this row doesn't have, and `deriveCourt`
  * never reads them, so an inert value is honest rather than a guess.
  */
+/**
+ * A team-only request (`team`, no `login`) as a synthetic pseudo-login,
+ * `"team:<slug>"` — GAP #3 (see the module doc): §3.6 promises a team
+ * request counts as "you" under the Review-requested filter specifically
+ * (GitHub already resolved membership server-side for THAT query), but this
+ * pure adapter has no active filter to consult and no team-membership
+ * lookup, so it can never attribute a team to the viewer. What it CAN do —
+ * and now does, where it previously dropped the request outright — is
+ * still count the ask: R7 ("review requested, no review yet") fires with a
+ * synthetic name rather than a PR with an outstanding team request
+ * silently falling through to R11 ("no reviewers requested yet"), which is
+ * a wrong verdict, not just an imprecise one.
+ */
+const teamPseudoLogin = (slug: string): string => `team:${slug}`;
+
+/**
+ * Mirrors `src/reviewState.ts`'s own `LATEST_REVIEW_STATES` (fixed there for
+ * F12/F13 of the review-state layer's adversarial review, `54bd372`): a
+ * DISMISSED review must never win the `latest` slot below — §1.5 says a
+ * dismissed review never affects the verdict, but picking `latest` purely by
+ * newest `submittedAt` let one win it anyway, steering `deriveCourt`'s
+ * R10a/R10b split via its own `stale` flag for an unrelated live reviewer
+ * (F18 here). Duplicated rather than imported: `src/reviewState.ts` is
+ * server-only (built around `gh`) and `@purr/api-types` is types-only by its
+ * own header comment, so there is no module either side of the web/server
+ * boundary can reach — this is the same selection rule, pinned by a test on
+ * each side, not a parallel reinvention.
+ */
+const LATEST_REVIEW_STATES = new Set<ReviewerState>(["APPROVED", "CHANGES_REQUESTED", "COMMENTED"]);
+
 const toReviewState = (pr: CourtInputs): ReviewStatePayload => {
-  const requestedLogins = pr.reviewRequests.flatMap((request) =>
-    request.login ? [request.login] : [],
-  );
+  const requestedLogins = pr.reviewRequests.flatMap((request) => {
+    if (request.login) return [request.login];
+    if (request.team) return [teamPseudoLogin(request.team)];
+    return [];
+  });
 
   const reviewers: ReviewerStatusPayload[] = [
     // `ReviewerStatusPayload.previousState` was removed (F3 of the
@@ -126,11 +171,12 @@ const toReviewState = (pr: CourtInputs): ReviewStatePayload => {
     .filter((reviewer) => reviewer.state === "DISMISSED")
     .map((reviewer) => reviewer.login);
 
-  // The temporally-latest SUBMITTED (non-REQUESTED) review overall — what
+  // The temporally-latest SUBMITTED (non-REQUESTED, non-DISMISSED — see
+  // `LATEST_REVIEW_STATES`'s doc, F18) review overall — what
   // `review.latest?.stale` gates R10a/R10b on.
   const submitted = reviewers.filter(
     (reviewer): reviewer is ReviewerStatusPayload & { submittedAt: string } =>
-      reviewer.submittedAt !== null,
+      reviewer.submittedAt !== null && LATEST_REVIEW_STATES.has(reviewer.state),
   );
   const latestReviewer = submitted.toSorted(
     (a, b) => Date.parse(b.submittedAt) - Date.parse(a.submittedAt),
@@ -168,7 +214,17 @@ const toReviewState = (pr: CourtInputs): ReviewStatePayload => {
 const toLifecycle = (pr: CourtInputs): PrLifecyclePayload => ({
   merged:
     pr.state === "MERGED"
-      ? { by: pr.mergedByLogin ?? null, at: pr.mergedAt ?? "", commitOid: null, into: "" }
+      ? {
+          by: pr.mergedByLogin ?? null,
+          at: pr.mergedAt ?? "",
+          commitOid: null,
+          // `deriveCourt`'s own `merged?.into ?? "the base branch"` fallback
+          // only catches null/undefined, never an empty string — so an
+          // empty `into` here would render as "Merged by carol into  · 3d
+          // ago" (F13). Guaranteeing a non-empty value AT THE ADAPTER makes
+          // that fallback moot rather than relying on it.
+          into: pr.baseRefName || "the base branch",
+        }
       : null,
   closedAt: pr.closedAt,
 });
@@ -185,7 +241,7 @@ const toDeriveCourtInput = (pr: CourtInputs, viewerLogin: string | null): Derive
 
 /**
  * `deriveCourt`, fed the best-effort input a dashboard row can support (see
- * the module doc for the two accepted gaps). `viewerLogin: null` (no
+ * the module doc for the three accepted gaps). `viewerLogin: null` (no
  * signed-in viewer) needs no special case: `deriveCourt`'s own `isYours`
  * only ever returns true for a non-null login match, so `verdict.yours` is
  * always false — the court is still shown (whose turn, objectively), it
@@ -193,3 +249,41 @@ const toDeriveCourtInput = (pr: CourtInputs, viewerLogin: string | null): Derive
  */
 export const deriveCourtForRow = (pr: CourtInputs, viewerLogin: string | null): CourtVerdict =>
   deriveCourt(toDeriveCourtInput(pr, viewerLogin));
+
+/**
+ * The four-way "what does GitHub's OWN `reviewDecision` field say" purr's
+ * refinements/columns actually need, derived from `latestReviews`/
+ * `reviewRequests` the SAME way `toReviewState` above does (REQUESTED
+ * overrides a stale prior review) — NOT from `BrowsePrRow.reviewDecision`
+ * itself. That raw field is GitHub's branch-protection-derived verdict:
+ * on a repo with no required-reviewers protection (purr's own repo, e.g.)
+ * it is `""` -> `null` UNCONDITIONALLY, regardless of how many people
+ * actually approved or requested changes (verified live). Every dashboard
+ * consumer that means "what did reviewers actually say" — the Approved/
+ * Changes-requested refinements, Ready-to-merge, the Rev column — must
+ * derive it from the reviewer list purr already has, mirroring
+ * `src/reviewState.ts`'s own `deriveReviewState` priority (changes
+ * requested beats approved beats commented beats requested beats none).
+ * `REVIEW_REQUIRED` is deliberately NOT reproduced here: it is GitHub's
+ * branch-protection signal, not a reviewer-derived one, and it happens to
+ * be exactly the one raw-field case that reads correctly on an unprotected
+ * repo too (it's simply never present there) — see `prFilters.ts`'s
+ * `reviewRequired` predicate, still reading the raw field on purpose.
+ */
+export type EffectiveReviewDecision =
+  | "APPROVED"
+  | "CHANGES_REQUESTED"
+  | "COMMENTED"
+  | "REQUESTED"
+  | "NONE";
+
+export const effectiveReviewDecision = (pr: CourtInputs): EffectiveReviewDecision => {
+  const { reviewers } = toReviewState(pr);
+  if (reviewers.some((reviewer) => reviewer.state === "CHANGES_REQUESTED")) {
+    return "CHANGES_REQUESTED";
+  }
+  if (reviewers.some((reviewer) => reviewer.state === "APPROVED")) return "APPROVED";
+  if (reviewers.some((reviewer) => reviewer.state === "COMMENTED")) return "COMMENTED";
+  if (reviewers.some((reviewer) => reviewer.state === "REQUESTED")) return "REQUESTED";
+  return "NONE";
+};

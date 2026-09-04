@@ -965,16 +965,20 @@ export interface BrowsePrRow extends SearchResultPr {
   mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
   /**
    * `deriveCourt`'s (lib/court.ts) lifecycle inputs, cheap to fetch (plain
-   * scalars / a single relation, not a nested connection) — `PrLifecyclePayload`'s
-   * fuller merge attribution (`commitOid`, `into`) is NOT included; the
-   * dashboard's adapter (lib/browseCourtAdapter.ts) fills those with nulls,
-   * which only affects display text `deriveCourt` builds for a merged row,
-   * never which side/verdict it derives.
+   * scalars / a single relation, not a nested connection). `commitOid`
+   * (the merge commit's SHA) is the one `PrLifecyclePayload` field NOT
+   * fetched here — the dashboard's adapter (lib/browseCourt.ts) fills it
+   * with null, which only affects display text `deriveCourt` builds for a
+   * merged row, never which side/verdict it derives.
    */
   state: PrGithubState;
   closedAt: string | null;
   mergedAt: string | null;
   mergedByLogin?: string;
+  /** The base branch a merged row merged INTO — `baseRefName`, another
+   * cheap scalar, fetched specifically so `deriveCourt`'s merged-row text
+   * names a real branch instead of falling back to an empty string. */
+  baseRefName: string;
   commentsCount: number;
   labels: { name: string; color: string }[];
   /** Logins/teams currently asked to review; a team request has no login. */
@@ -983,14 +987,6 @@ export interface BrowsePrRow extends SearchResultPr {
   latestReviews: { author: string; state: string; submittedAt: string }[];
   /** The head commit's date — did the branch move after the last review? */
   lastCommitAt: string | null;
-  /**
-   * The most recent conversation comment's author/time — `courtOf`'s "who
-   * spoke last" input. Absent when the PR has no comments; free to fetch
-   * (the same `comments` connection `commentsCount` already rides on, just
-   * with `last:1` added — no second connection, unlike `unresolvedThreads`).
-   */
-  lastCommentBy?: string;
-  lastCommentAt?: string;
   /**
    * Unresolved review-thread count, capped at 20 (`"20+"`-worthy — the UI
    * shows a `+` suffix when it hits the cap). OPT-IN: `reviewThreads` is a

@@ -26,6 +26,8 @@ import type {
 import { useMemo } from "react";
 
 import { api } from "./api.ts";
+import { deriveCourt, type CourtVerdict } from "./lib/court.ts";
+import { prRefKey } from "./lib/prRef.ts";
 import type { BlobRef, LineMapLookup } from "./lib/threadPlacement.ts";
 import { effectiveContext, useUi } from "./store.ts";
 
@@ -289,6 +291,80 @@ export const useLineMaps = (requests: readonly { from: BlobRef; to: BlobRef }[])
     // `results` is a fresh array every render; its data/error states are what matter.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, [requests, ...results.map((result) => result.data ?? result.isError)]);
+};
+
+/**
+ * The FULL-FIDELITY `deriveCourt` verdict for whichever of `refs` already
+ * have a session AND a review payload sitting in the query cache — i.e.
+ * PRs that are (or were) open tabs, since only `useSession`/`useReview`
+ * ever populate those keys, and only for a PR that's actually been routed
+ * to at least once (see `useRoutedPr`'s own doc).
+ *
+ * Why this exists: the PR dashboard's own row court dot (`browseCourt.ts`'s
+ * `deriveCourtForRow`) is built from a lighter search-row shape with NO
+ * per-row thread data (an accepted, documented gap) — so for a PR that's
+ * ALSO open as a tab, the header's chip (built from the real session +
+ * review payloads, full thread data included) and the dashboard's row
+ * could show two DIFFERENT verdicts for the very same PR on the very same
+ * screen (final-batch review, item 6 — confirmed live: header "smoke's
+ * court" (R5) vs. dashboard row "reviewer1's court — pushed after changes
+ * requested" (R6), same PR). Reusing the header's own inputs for any row
+ * this cache already has them for removes the disagreement outright,
+ * rather than just documenting it as another gap.
+ *
+ * `enabled: false` on every query here is deliberate: this NEVER fetches on
+ * its own (that would defeat the "cost stays inside the tab's own budget"
+ * design) — it only reads whatever `useSession`/`useReview` already put in
+ * the cache while that tab was actually open, reactively (a cache update
+ * while the dashboard is visible re-renders this too).
+ */
+export const useOpenTabCourtVerdicts = (
+  refs: readonly PrRefPayload[],
+  viewerLogin: string | null,
+): ReadonlyMap<string, CourtVerdict> => {
+  const sessions = useQueries({
+    queries: refs.map((ref) => ({
+      queryKey: sessionKey(ref),
+      enabled: false,
+      queryFn: () => Promise.reject(new Error("never fetched — cache read only")),
+    })),
+  });
+  const reviews = useQueries({
+    queries: refs.map((ref) => ({
+      queryKey: reviewKey(ref),
+      enabled: false,
+      queryFn: () => Promise.reject(new Error("never fetched — cache read only")),
+    })),
+  });
+  return useMemo(() => {
+    const verdicts = new Map<string, CourtVerdict>();
+    refs.forEach((ref, index) => {
+      const session = sessions[index]?.data as SessionPayload | undefined;
+      const review = reviews[index]?.data as ReviewPayload | undefined;
+      if (!session || !review) return;
+      verdicts.set(
+        prRefKey(ref),
+        deriveCourt({
+          review: session.pr.review,
+          prState: session.pr.state,
+          isDraft: session.pr.isDraft,
+          lifecycle: session.pr.lifecycle,
+          threads: review.threads,
+          author: session.pr.author ?? "",
+          viewerLogin,
+        }),
+      );
+    });
+    return verdicts;
+    // `sessions`/`reviews` are fresh arrays every render; their own data is
+    // what matters, same convention as `useLineMaps` above.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    refs,
+    viewerLogin,
+    ...sessions.map((result) => result.data),
+    ...reviews.map((result) => result.data),
+  ]);
 };
 
 /** One line map, fetched directly — the composer's head-anchor translation uses this through `queryClient.fetchQuery`. */

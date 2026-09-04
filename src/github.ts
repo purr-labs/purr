@@ -250,25 +250,40 @@ export const currentRepoOrNullAsync = async (): Promise<string | null> => {
 /**
  * The authenticated viewer's login, for `BootPayload.viewer` and the
  * dashboard's `courtOf` heuristic. Null on ANY failure (unauthenticated,
- * offline, an unexpected shape) rather than throwing — a request path that
- * needs `viewer` degrades to the "auth broken" empty state (§3.7 of the
- * design doc) instead of 500ing. The caller (server.ts) is what memoizes
- * this for the process's lifetime; this function itself is a plain
- * unmetered-relative-to-search 1-point GraphQL call every time it runs.
+ * offline, a budget refusal, an unexpected shape) rather than throwing — a
+ * request path that needs `viewer` degrades to the "auth broken" empty
+ * state (§3.7 of the design doc) instead of 500ing.
+ *
+ * Budget-gated and metered like every other purr GraphQL call, found
+ * missing on review (F1): a refusal returns null WITHOUT spawning, and a
+ * successful lookup selects the in-band `rateLimit` and reports it, so this
+ * call is no longer invisible to the meter every other search call feeds.
+ * The caller (server.ts) is what memoizes a SUCCESSFUL login for the
+ * process's lifetime and backs off after a null one — this function alone
+ * would still re-spawn on every call, same as `searchPrs` would without its
+ * own caller-side cache.
  */
 export const getViewerLogin = async (): Promise<string | null> => {
   // Gated like every other discretionary call: when the bucket is exhausted or
   // below its reserve, purr would rather not know who the viewer is than spend
   // the last points learning it. Null is already this function's "don't know"
   // answer, and every caller handles it.
-  if (!ghBudget.reserveFor("graphql", 1).ok) return null;
+  const reservation = ghBudget.reserveFor("graphql", 1);
+  if (!reservation.ok) return null;
   try {
-    const page = await ghGraphqlAsync<{ data?: { viewer?: { login?: string } } }>(
-      "query{viewer{login}}",
-      {},
-    );
+    const page = await ghGraphqlAsync<{
+      data?: {
+        viewer?: { login?: string };
+        rateLimit?: { remaining?: number; resetAt?: string };
+      };
+    }>("query{viewer{login} rateLimit{remaining resetAt}}", {});
+    const rate = page.data?.rateLimit;
+    if (typeof rate?.remaining === "number" && typeof rate.resetAt === "string") {
+      ghBudget.record("graphql", { remaining: rate.remaining, resetAt: rate.resetAt });
+    }
     return page.data?.viewer?.login ?? null;
-  } catch {
+  } catch (error) {
+    await ghBudget.noteFailure("graphql", failureMessage(error));
     return null;
   }
 };
@@ -613,10 +628,10 @@ const prSearchQuery = (
       __typename
       ... on PullRequest {
         number title isDraft createdAt updatedAt headRefName reviewDecision mergeable
-        state closedAt mergedAt mergedBy{login}
+        state closedAt mergedAt mergedBy{login} baseRefName
         author{login avatarUrl}
         repository{nameWithOwner}
-        comments(last:1){totalCount nodes{author{login} createdAt}}
+        comments{totalCount}
         labels(first:5){nodes{name color}}
         reviewRequests(first:10){nodes{asCodeOwner requestedReviewer{__typename ... on User{login} ... on Team{slug}}}}
         latestReviews(first:10){nodes{state submittedAt author{login}}}
@@ -640,19 +655,17 @@ interface WireSearchNode {
   mergeable?: string | null;
   /** `courtOf`'s lifecycle inputs — cheap scalars/single-relations, unlike
    * the full merge-attribution `PrLifecyclePayload` normally carries (no
-   * `commitOid`/`into` here; the dashboard's adapter fills those in null). */
+   * `commitOid` here; the dashboard's adapter fills that in null). */
   state?: string;
   closedAt?: string | null;
   mergedAt?: string | null;
   mergedBy?: { login?: string } | null;
+  /** `into` for a merged row's court text ("merged … into main") — also a
+   * cheap scalar. */
+  baseRefName?: string;
   author?: { login?: string; avatarUrl?: string } | null;
   repository?: { nameWithOwner?: string };
-  comments?: {
-    totalCount?: number;
-    /** `last:1` — just enough for `courtOf`'s "who spoke last" input, at
-     * no extra cost: it's the same connection `totalCount` already rides on. */
-    nodes?: ({ author?: { login?: string } | null; createdAt?: string } | null)[];
-  };
+  comments?: { totalCount?: number };
   labels?: { nodes?: ({ name?: string; color?: string } | null)[] };
   reviewRequests?: {
     nodes?: ({
@@ -744,6 +757,7 @@ const searchNodeToRow = (node: WireSearchNode | null): BrowsePrRow | null => {
     state: oneOf<BrowsePrRow["state"]>(PR_STATES, node.state) ?? "OPEN",
     closedAt: node.closedAt ?? null,
     mergedAt: node.mergedAt ?? null,
+    baseRefName: node.baseRefName ?? "",
     ...(node.mergedBy?.login ? { mergedByLogin: node.mergedBy.login } : {}),
     commentsCount: node.comments?.totalCount ?? 0,
     labels: (node.labels?.nodes ?? []).flatMap((label) =>
@@ -777,12 +791,6 @@ const searchNodeToRow = (node: WireSearchNode | null): BrowsePrRow | null => {
           ).length,
         }
       : {}),
-    ...(node.comments?.nodes?.[0]?.author?.login
-      ? {
-          lastCommentBy: node.comments.nodes[0].author.login,
-          lastCommentAt: node.comments.nodes[0].createdAt ?? "",
-        }
-      : {}),
   };
 };
 
@@ -801,7 +809,7 @@ const MAX_SEARCH_PAGE = 100;
  * `resetAt` (the caller must NOT retry), anything else throws with gh's
  * stderr (the caller may). Success records the in-band budget report.
  */
-export const searchPrs = async (request: PrSearchRequest): Promise<PrSearchResult> => {
+const runSearch = async (request: PrSearchRequest): Promise<PrSearchResult> => {
   const first = Math.min(Math.max(request.first ?? 25, 1), MAX_SEARCH_PAGE);
   const body = JSON.stringify({
     query: prSearchQuery(request.withUnresolvedThreads === true),
@@ -858,6 +866,49 @@ export const searchPrs = async (request: PrSearchRequest): Promise<PrSearchResul
     ...(pageInfo?.hasNextPage === true && pageInfo.endCursor ? { cursor: pageInfo.endCursor } : {}),
     ...(rateLimit ? { rateLimit } : {}),
   };
+};
+
+/** In-flight PR searches by request signature — see `searchPrs`'s own doc (F9). */
+const inflightSearches = new Map<string, Promise<PrSearchResult>>();
+
+/** Exactly the request fields that vary the outbound GraphQL body, joined
+ * into one key — the same signature two calls need to be the byte-identical
+ * request `runSearch` would otherwise spawn twice. */
+const searchKey = (request: PrSearchRequest): string =>
+  [
+    prSearchQueryString(request),
+    Math.min(Math.max(request.first ?? 25, 1), MAX_SEARCH_PAGE),
+    request.after ?? "",
+    request.withUnresolvedThreads === true ? "threads" : "-",
+  ].join("|");
+
+/**
+ * `runSearch`, deduped across CONCURRENT identical requests (F9 of the
+ * dashboard's adversarial review): the finder's `yours` tier and the
+ * dashboard's default `Involved` filter build the byte-identical query
+ * whenever they're scoped the same way (verified live), and both mount on
+ * Landing at once — each with its OWN independent cache (`search.ts`'s
+ * `yoursCache`, `browse.ts`'s own `cache`), both cold on first load.
+ * Neither module's cache can see the other's request, so the two raced to
+ * spawn before either warmed up: two `gh` calls for one query, on a single
+ * landing, where the design's own cost model counts one.
+ *
+ * This is an IN-FLIGHT dedup, not a second result cache: `inflightSearches`
+ * only ever holds a PENDING promise, removed the instant it settles
+ * (success or failure) — it shares the one call two simultaneous askers
+ * happen to overlap on, and otherwise stays out of the way. It does not
+ * touch either caller's own staleness/refresh semantics; their own caches
+ * still decide when to call this again after that.
+ */
+export const searchPrs = (request: PrSearchRequest): Promise<PrSearchResult> => {
+  const key = searchKey(request);
+  const pending = inflightSearches.get(key);
+  if (pending) return pending;
+  const promise = runSearch(request).finally(() => {
+    if (inflightSearches.get(key) === promise) inflightSearches.delete(key);
+  });
+  inflightSearches.set(key, promise);
+  return promise;
 };
 
 const PR_LIST_FIELDS =
