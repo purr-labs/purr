@@ -23,6 +23,7 @@ void test("asReviewCommentBody accepts a single-line comment", () => {
     side: "RIGHT",
     startSide: undefined,
     body: "hi",
+    mode: undefined,
   });
 });
 
@@ -37,6 +38,25 @@ void test("asReviewCommentBody accepts a multi-line range with startLine < line"
   });
   assert.equal(parsed.startLine, 4);
   assert.equal(parsed.line, 9);
+});
+
+void test("asReviewCommentBody defaults mode to undefined and accepts single or review", () => {
+  assert.equal(
+    asReviewCommentBody({ path: "a", line: 3, body: "x" }).mode,
+    undefined, // the route itself defaults an absent mode to "review"
+  );
+  assert.equal(
+    asReviewCommentBody({ path: "a", line: 3, body: "x", mode: "single" }).mode,
+    "single",
+  );
+  assert.equal(
+    asReviewCommentBody({ path: "a", line: 3, body: "x", mode: "review" }).mode,
+    "review",
+  );
+  assert.throws(
+    () => asReviewCommentBody({ path: "a", line: 3, body: "x", mode: "pending" }),
+    /mode must be single or review/,
+  );
 });
 
 void test("asReviewCommentBody rejects a range that does not increase", () => {

@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { stateDir } from "./state.ts";
 import { isNetworkError } from "./connectivity.ts";
 import type {
+  CommentMode,
   ConversationCommentPayload,
   OutboxSyncResult,
   ReviewCommentPayload,
@@ -33,6 +34,14 @@ export interface OutboxCommentInput {
   startLine?: number;
   startSide?: Side;
   body: string;
+  /** Defaults to "review" (unset predates this field — same online default). */
+  mode?: CommentMode;
+  /**
+   * The PR head oid the comment was drafted against — only set (and only
+   * needed) for `mode: "single"`, whose REST replay requires a commit sha
+   * that GraphQL's line-anchored `addReviewThread` never needed.
+   */
+  commitId?: string;
 }
 
 interface OutboxEntryBase {
@@ -222,7 +231,9 @@ const syntheticThread = (entry: OutboxEntry & { kind: "comment" }): ReviewThread
   // Nothing exists on GitHub to resolve yet.
   viewerCanResolve: false,
   viewerCanUnresolve: false,
-  comments: [syntheticComment(entry, entry.comment.body, true)],
+  // A single comment never joins a pending review, on replay or otherwise —
+  // only the (default) "review" mode's synthetic comment counts as pending.
+  comments: [syntheticComment(entry, entry.comment.body, entry.comment.mode !== "single")],
   commentsTruncated: false,
 });
 
@@ -308,6 +319,20 @@ export interface ReplayDeps {
       body: string;
     },
   ) => Promise<unknown>;
+  /** REST create-review-comment: posts one comment immediately, no pending review involved. */
+  addSingleComment: (
+    repo: string,
+    number: number,
+    commitId: string,
+    input: {
+      path: string;
+      line: number;
+      side: Side;
+      startLine?: number;
+      startSide?: Side;
+      body: string;
+    },
+  ) => Promise<unknown>;
   replyToThread: (threadId: string, body: string) => Promise<void>;
   addConversationComment: (subjectId: string, body: string) => Promise<void>;
 }
@@ -321,19 +346,35 @@ const dispatchEntry = async (
   deps: ReplayDeps,
 ): Promise<void> => {
   if (entry.kind === "comment") {
-    const reviewId = await deps.ensurePendingReview(
-      outbox.repo,
-      outbox.number,
-      outbox.pullRequestId,
-    );
-    const { path, line, side, startLine, startSide, body } = entry.comment;
-    await deps.addReviewThread(reviewId, {
-      path,
-      line,
-      side,
-      ...(startLine === undefined ? {} : { startLine, startSide: startSide ?? side }),
-      body,
-    });
+    const { path, line, side, startLine, startSide, body, mode, commitId } = entry.comment;
+    if (mode === "single") {
+      // Always set alongside `mode: "single"` (see `OutboxCommentInput`) —
+      // enforced here rather than guessed, so a future caller that forgets
+      // it fails loudly instead of replaying against a stale/empty sha.
+      if (commitId === undefined) {
+        throw new Error("outbox: a single-comment entry is missing its commitId");
+      }
+      await deps.addSingleComment(outbox.repo, outbox.number, commitId, {
+        path,
+        line,
+        side,
+        ...(startLine === undefined ? {} : { startLine, startSide: startSide ?? side }),
+        body,
+      });
+    } else {
+      const reviewId = await deps.ensurePendingReview(
+        outbox.repo,
+        outbox.number,
+        outbox.pullRequestId,
+      );
+      await deps.addReviewThread(reviewId, {
+        path,
+        line,
+        side,
+        ...(startLine === undefined ? {} : { startLine, startSide: startSide ?? side }),
+        body,
+      });
+    }
   } else if (entry.kind === "reply") {
     await deps.replyToThread(entry.threadId, entry.body);
   } else {

@@ -5,6 +5,15 @@
 /** Which side of a diff a comment or draft anchors to. */
 export type Side = "LEFT" | "RIGHT";
 
+/**
+ * How a new review comment posts, mirroring GitHub's own composer choice:
+ * "single" posts immediately as its own one-comment review, independent of
+ * any pending review; "review" joins (creating if needed) the viewer's
+ * pending review, same as before this mode existed. Only meaningful on the
+ * request; POST review/comments' response shape is unchanged.
+ */
+export type CommentMode = "single" | "review";
+
 /** How a file changed relative to its previous revision. */
 export type FileStatus = "added" | "modified" | "removed" | "renamed" | "copied";
 

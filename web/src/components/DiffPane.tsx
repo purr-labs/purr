@@ -12,6 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import type {
+  CommentMode,
   ConversationCommentPayload,
   DiffFile,
   DiffLine,
@@ -651,18 +652,34 @@ const ComposerRow = ({
   columns: number;
 }): ReactNode => {
   const mention = useMentionAutocomplete();
-  const save = (): void => {
+  const hasPendingReview = useReview().data?.pending != null;
+  // Single-flight per composer instance: a slow post plus an impatient
+  // double-click must never fire the mutation twice. `submittingRef` guards
+  // synchronously (state updates land a tick late); `busy` only drives the
+  // disabled/label UI.
+  const submittingRef = useRef(false);
+  const [busy, setBusy] = useState<CommentMode | null>(null);
+  const save = async (mode: CommentMode): Promise<void> => {
+    if (submittingRef.current) return;
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) {
       closeComposer();
       return;
     }
-    void addComment({
-      side: target.side,
-      line: target.line,
-      ...(target.startLine === undefined ? {} : { startLine: target.startLine }),
-      body,
-    });
+    submittingRef.current = true;
+    setBusy(mode);
+    try {
+      await addComment({
+        side: target.side,
+        line: target.line,
+        ...(target.startLine === undefined ? {} : { startLine: target.startLine }),
+        body,
+        mode,
+      });
+    } finally {
+      submittingRef.current = false;
+      setBusy(null);
+    }
   };
   const location =
     target.startLine === undefined
@@ -681,17 +698,30 @@ const ComposerRow = ({
             mentionRef={mention.ref}
             after={mention.popup}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) save();
+              if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) void save("review");
               if (event.key === "Escape") closeComposer();
             }}
           />
           <div className="row">
-            <button className="btn" onClick={closeComposer}>
+            <button className="btn" onClick={closeComposer} disabled={busy !== null}>
               Cancel
             </button>
-            <button className="btn btn-primary" onClick={save}>
-              Add review comment
+            <button className="btn" onClick={() => void save("single")} disabled={busy !== null}>
+              {busy === "single" ? "Posting…" : "Add single comment"}
             </button>
+            <Tooltip content="⌘↵">
+              <button
+                className="btn btn-primary"
+                onClick={() => void save("review")}
+                disabled={busy !== null}
+              >
+                {busy === "review"
+                  ? "Posting…"
+                  : hasPendingReview
+                    ? "Add review comment"
+                    : "Start a review"}
+              </button>
+            </Tooltip>
           </div>
         </div>
       </td>

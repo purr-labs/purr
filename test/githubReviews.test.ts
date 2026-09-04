@@ -190,6 +190,63 @@ void test("addReviewThread posts a multi-line thread with startLine and startSid
   ]);
 });
 
+void test("createSingleComment posts a single-line comment via REST, no reviewId involved", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(JSON.stringify({ node_id: "PRRC_single1" }));
+  const id = await github.createSingleComment("octo/widgets", 42, "headsha1", {
+    path: "src/a.ts",
+    line: 12,
+    side: "RIGHT",
+    body: "hmm",
+  });
+  assert.equal(id, "PRRC_single1");
+  assert.deepEqual(onlyCall(gh), [
+    "api",
+    "repos/octo/widgets/pulls/42/comments",
+    "-f",
+    "body=hmm",
+    "-f",
+    "commit_id=headsha1",
+    "-f",
+    "path=src/a.ts",
+    "-F",
+    "line=12",
+    "-f",
+    "side=RIGHT",
+  ]);
+});
+
+void test("createSingleComment posts a multi-line comment with start_line and start_side", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(JSON.stringify({ node_id: "PRRC_single2" }));
+  await github.createSingleComment("octo/widgets", 42, "headsha1", {
+    path: "src/a.ts",
+    line: 14,
+    side: "RIGHT",
+    startLine: 10,
+    startSide: "RIGHT",
+    body: "range comment",
+  });
+  assert.deepEqual(onlyCall(gh), [
+    "api",
+    "repos/octo/widgets/pulls/42/comments",
+    "-f",
+    "body=range comment",
+    "-f",
+    "commit_id=headsha1",
+    "-f",
+    "path=src/a.ts",
+    "-F",
+    "line=14",
+    "-f",
+    "side=RIGHT",
+    "-F",
+    "start_line=10",
+    "-f",
+    "start_side=RIGHT",
+  ]);
+});
+
 void test("updateReviewComment and deleteReviewComment target one comment node", async (t) => {
   const gh = installFakeGh(t);
   gh.respond("{}", "{}");

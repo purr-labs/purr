@@ -28,6 +28,7 @@ import * as diffSearch from "./diffSearch.ts";
 import { createPoller, type PrStatus } from "./poller.ts";
 import type {
   BootPayload,
+  CommentMode,
   ConnectivityPayload,
   LabelsPayload,
   MentionablePayload,
@@ -150,6 +151,14 @@ const requireSide = (value: unknown, field: string): Side => {
   return value;
 };
 
+const optionalCommentMode = (value: unknown, field: string): CommentMode | undefined => {
+  if (value === undefined) return undefined;
+  if (value !== "single" && value !== "review") {
+    throw new BadRequest(`${field} must be single or review`);
+  }
+  return value;
+};
+
 /** Label names are trimmed, then bounded to keep chips and the panel readable. */
 const MAX_LABEL_NAME = 50;
 
@@ -252,7 +261,13 @@ const asReviewedBulkBody = (body: unknown): ReviewedBulkBody => {
  * Exported for direct unit-testing of the route validation.
  */
 
-/** POST review/comments — a new (possibly multi-line) pending thread. */
+/**
+ * POST review/comments — a new (possibly multi-line) comment. `mode`
+ * mirrors GitHub's own composer choice: "review" (the default) joins the
+ * viewer's pending review, same as before this field existed; "single"
+ * posts immediately as its own one-comment review, independent of any
+ * pending review.
+ */
 export interface ReviewCommentBody {
   path: string;
   line: number;
@@ -260,6 +275,7 @@ export interface ReviewCommentBody {
   startLine?: number;
   startSide?: Side;
   body: string;
+  mode?: CommentMode;
 }
 
 export const asReviewCommentBody = (body: unknown): ReviewCommentBody => {
@@ -270,6 +286,7 @@ export const asReviewCommentBody = (body: unknown): ReviewCommentBody => {
     side: optionalSide(body.side, "side"),
     startSide: optionalSide(body.startSide, "startSide"),
     body: requireString(body.body, "body"),
+    mode: optionalCommentMode(body.mode, "mode"),
   };
   if (body.startLine !== undefined) {
     parsed.startLine = requirePositiveInteger(body.startLine, "startLine");
@@ -874,6 +891,7 @@ export const startServer = async ({
   const replayDeps: outbox.ReplayDeps = {
     ensurePendingReview: ensurePendingReviewFor,
     addReviewThread: github.addReviewThread,
+    addSingleComment: github.createSingleComment,
     replyToThread: github.replyToThread,
     addConversationComment: github.addConversationComment,
   };
@@ -943,6 +961,7 @@ export const startServer = async ({
 
     "POST review/comments": async ({ session }, ref, url, body) => {
       const comment = asReviewCommentBody(body);
+      const mode = comment.mode ?? "review";
       // Normalized once, shared verbatim by the online mutation and the
       // outbox entry — a replayed comment must be the same thread the online
       // path would have opened.
@@ -958,13 +977,27 @@ export const startServer = async ({
               startSide: comment.startSide ?? comment.side ?? "RIGHT",
             }),
         body: comment.body,
+        mode,
+        // A single comment's REST replay needs a commit sha GraphQL's
+        // line-anchored addReviewThread never did — captured now, at the
+        // same head the diff was shown against when the comment was drafted.
+        ...(mode === "single" ? { commitId: session.pr.headRefOid } : {}),
       };
       if (!connectivity.isOnline()) {
         return acceptIntoOutbox(session, { kind: "comment", comment: input });
       }
       try {
-        const reviewId = await ensurePendingReview(session);
-        await github.addReviewThread(reviewId, input);
+        if (mode === "single") {
+          await github.createSingleComment(
+            session.repo,
+            session.pr.number,
+            session.pr.headRefOid,
+            input,
+          );
+        } else {
+          const reviewId = await ensurePendingReview(session);
+          await github.addReviewThread(reviewId, input);
+        }
       } catch (error) {
         // We only just found out we're offline: keep the comment anyway.
         if (connectivity.isNetworkError(error)) {

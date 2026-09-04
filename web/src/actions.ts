@@ -4,6 +4,7 @@
 // the zustand store, so these are plain functions rather than hooks.
 
 import type {
+  CommentMode,
   FileView,
   LabelPayload,
   LabelsPayload,
@@ -532,20 +533,25 @@ export const markAllInScope = async (): Promise<void> => {
 /* ------------------------------------------------------- native comments */
 
 /**
- * Posts a new (possibly multi-line) comment into the pending review — the
- * server creates the pending review on first use. Every mutation here gets
- * the whole refetched review payload back, so the cache stays GitHub-true.
+ * Posts a new (possibly multi-line) comment. `mode` mirrors GitHub's own
+ * composer choice — "review" (the default) joins the pending review, created
+ * on first use; "single" posts immediately as its own one-comment review,
+ * independent of any pending review (GitHub's "Add single comment"). Every
+ * mutation here gets the whole refetched review payload back, so the cache
+ * stays GitHub-true.
  */
 export const addComment = async ({
   side,
   line,
   startLine,
   body,
+  mode = "review",
 }: {
   side: Side;
   line: number;
   startLine?: number;
   body: string;
+  mode?: CommentMode;
 }): Promise<void> => {
   const pr = activePr();
   try {
@@ -555,6 +561,7 @@ export const addComment = async ({
       line,
       ...(startLine === undefined ? {} : { startLine, startSide: side }),
       body,
+      mode,
     });
     setReviewFor(pr, review);
     // Only success closes the composer — a failure keeps the text in place.
@@ -562,6 +569,7 @@ export const addComment = async ({
     // Accepted into the server's offline outbox rather than posted: it
     // renders with the pending-sync chip and syncs on reconnect — say so.
     if (review.offline) toast(SAVED_OFFLINE_TOAST);
+    else if (mode === "single") toast("Comment posted");
   } catch (error) {
     failureToast("Comment failed", error);
   }

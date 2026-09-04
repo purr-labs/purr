@@ -185,6 +185,26 @@ void test("mergeOutbox renders queued comments as local pending threads", (t) =>
   assert.equal(EMPTY.threads.length, 0);
 });
 
+void test("mergeOutbox renders a queued single comment as NOT pending — it never joins a review", (t) => {
+  useTempStateDir(t);
+  addEntry(REPO, PR, PR_ID, {
+    kind: "comment",
+    comment: {
+      path: "src/a.ts",
+      line: 9,
+      side: "RIGHT",
+      body: "single note",
+      mode: "single",
+      commitId: "headsha1",
+    },
+  });
+  const merged = mergeOutbox(EMPTY, loadOutbox(REPO, PR));
+  const comment = merged.threads[0]!.comments[0]!;
+  assert.equal(comment.local, true);
+  assert.equal(comment.pending, false);
+  assert.equal(comment.body, "single note");
+});
+
 void test("mergeOutbox appends replies to their thread and conversation comments to the conversation", (t) => {
   useTempStateDir(t);
   addEntry(REPO, PR, PR_ID, { kind: "reply", threadId: "T1", body: "local reply" });
@@ -223,7 +243,7 @@ interface RecordingDeps extends ReplayDeps {
 
 const recordingDeps = (
   overrides: Partial<
-    Record<"comment" | "reply" | "conversation", (body: string) => Promise<void>>
+    Record<"comment" | "single" | "reply" | "conversation", (body: string) => Promise<void>>
   > = {},
 ): RecordingDeps => {
   const log: string[] = [];
@@ -236,6 +256,10 @@ const recordingDeps = (
     addReviewThread: async (reviewId, input) => {
       await overrides.comment?.(input.body);
       log.push(`comment ${reviewId} ${input.path}:${input.line} ${input.body}`);
+    },
+    addSingleComment: async (repo, number, commitId, input) => {
+      await overrides.single?.(input.body);
+      log.push(`single ${repo}#${number}@${commitId} ${input.path}:${input.line} ${input.body}`);
     },
     replyToThread: async (threadId, body) => {
       await overrides.reply?.(body);
@@ -271,6 +295,27 @@ void test("replayOutbox dispatches in order through the normal mutations and dro
     "reply T1 two",
     `conv ${PR_ID} three`,
   ]);
+  assert.equal(loadOutbox(REPO, PR), null);
+});
+
+void test("replayOutbox dispatches a single-comment entry through addSingleComment, never touching ensurePendingReview", async (t) => {
+  useTempStateDir(t);
+  addEntry(REPO, PR, PR_ID, {
+    kind: "comment",
+    comment: {
+      path: "src/a.ts",
+      line: 5,
+      side: "RIGHT",
+      body: "single",
+      mode: "single",
+      commitId: "headsha1",
+    },
+  });
+
+  const deps = recordingDeps();
+  const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps);
+  assert.deepEqual(outcome, { synced: 1, failed: 0, aborted: false });
+  assert.deepEqual(deps.log, [`single ${REPO}#${PR}@headsha1 src/a.ts:5 single`]);
   assert.equal(loadOutbox(REPO, PR), null);
 });
 

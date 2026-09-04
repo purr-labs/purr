@@ -918,6 +918,60 @@ export const addReviewThread = async (
   return result.data.addPullRequestReviewThread.thread.id;
 };
 
+/** A new (possibly multi-line) single comment, independent of any pending review. */
+export interface CreateSingleCommentInput {
+  path: string;
+  line: number;
+  side: Side;
+  startLine?: number;
+  startSide?: Side;
+  body: string;
+}
+
+/** The REST "create a review comment" response fields purr actually uses. */
+interface RestReviewComment {
+  node_id: string;
+}
+
+/**
+ * Posts ONE review comment immediately, matching github.com's "Add single
+ * comment" button: GraphQL's `addPullRequestReviewThread` only ever joins a
+ * pending review, so there is no GraphQL equivalent — REST's `POST
+ * .../pulls/{number}/comments` is the one API that creates and submits a
+ * one-comment review in a single call, whether or not the viewer already has
+ * a pending review open (verified live: GitHub keeps the two independent,
+ * same as this call does — it never touches `reviewId`). `commitId` anchors
+ * the comment the same way `line`/`side` do in the GraphQL path: the head oid
+ * the diff was shown against when the comment was drafted.
+ */
+export const createSingleComment = async (
+  repo: string,
+  number: number,
+  commitId: string,
+  { path, line, side, startLine, startSide, body }: CreateSingleCommentInput,
+): Promise<string> => {
+  const { owner, name } = splitRepo(repo);
+  const args = [
+    "api",
+    `repos/${owner}/${name}/pulls/${number}/comments`,
+    "-f",
+    `body=${body}`,
+    "-f",
+    `commit_id=${commitId}`,
+    "-f",
+    `path=${path}`,
+    "-F",
+    `line=${line}`,
+    "-f",
+    `side=${side}`,
+  ];
+  if (startLine !== undefined) {
+    args.push("-F", `start_line=${startLine}`, "-f", `start_side=${startSide ?? side}`);
+  }
+  const result = await ghJsonAsync<RestReviewComment>(...args);
+  return result.node_id;
+};
+
 /** Edits one review comment (pending or published, where permitted). */
 export const updateReviewComment = async (commentId: string, body: string): Promise<void> => {
   await ghGraphqlAsync(

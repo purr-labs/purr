@@ -590,6 +590,112 @@ describe("DiffPane comment affordances", () => {
   });
 });
 
+/** The POST review/comments request body shape, for asserting what the composer sent. */
+interface ReviewCommentRequest {
+  mode: string;
+  body: string;
+}
+
+const isReviewCommentRequest = (value: unknown): value is ReviewCommentRequest =>
+  typeof value === "object" &&
+  value !== null &&
+  "mode" in value &&
+  typeof value.mode === "string" &&
+  "body" in value &&
+  typeof value.body === "string";
+
+/** Parses a fetch call's POST review/comments JSON body — sent via `JSON.stringify`. */
+const jsonCommentBody = (init: RequestInit | undefined): ReviewCommentRequest => {
+  if (typeof init?.body !== "string") throw new Error("expected a JSON string body");
+  const parsed: unknown = JSON.parse(init.body);
+  if (!isReviewCommentRequest(parsed)) throw new Error("expected a review-comment request body");
+  return parsed;
+};
+
+describe("DiffPane single-comment composer", () => {
+  beforeEach(() =>
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    }),
+  );
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("offers 'Add single comment' and 'Start a review' when there is no pending review", () => {
+    renderDiffPane(DIFF_WITH_CONTEXT, makeReview({ pending: null }));
+    act(() => openComposer("RIGHT", 7));
+    expect(screen.getByRole("button", { name: "Add single comment" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Start a review" })).toBeTruthy();
+  });
+
+  it("flips the review button's label to 'Add review comment' once a pending review exists", () => {
+    renderDiffPane(DIFF_WITH_CONTEXT, makeReview({ pending: { id: "PRR_1", body: "" } }));
+    act(() => openComposer("RIGHT", 7));
+    expect(screen.getByRole("button", { name: "Add review comment" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Start a review" })).toBeNull();
+    // Single comment stays offered — GitHub keeps the two independent even
+    // with a pending review open.
+    expect(screen.getByRole("button", { name: "Add single comment" })).toBeTruthy();
+  });
+
+  it("clicking 'Add single comment' posts mode: single, regardless of any pending review", async () => {
+    renderDiffPane(DIFF_WITH_CONTEXT, makeReview({ pending: { id: "PRR_1", body: "" } }));
+    act(() => openComposer("RIGHT", 7));
+    const fetchSpy = vi
+      .fn()
+      .mockResolvedValue({ ok: true, json: () => Promise.resolve(emptyReview) });
+    vi.stubGlobal("fetch", fetchSpy);
+    fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), {
+      target: { value: "single note" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add single comment" }));
+    await waitFor(() => expect(useUi.getState().composer).toBeNull());
+    const sent = jsonCommentBody(fetchSpy.mock.calls[0]?.[1]);
+    expect(sent.mode).toBe("single");
+    expect(sent.body).toBe("single note");
+  });
+
+  it("⌘↵ still defaults to a review comment, unchanged by the new single-comment button", async () => {
+    renderDiffPane(DIFF_WITH_CONTEXT);
+    act(() => openComposer("RIGHT", 7));
+    const fetchSpy = vi
+      .fn()
+      .mockResolvedValue({ ok: true, json: () => Promise.resolve(emptyReview) });
+    vi.stubGlobal("fetch", fetchSpy);
+    const textarea = screen.getByPlaceholderText("Leave a comment…");
+    fireEvent.change(textarea, { target: { value: "review note" } });
+    fireEvent.keyDown(textarea, { key: "Enter", metaKey: true });
+    await waitFor(() => expect(useUi.getState().composer).toBeNull());
+    expect(jsonCommentBody(fetchSpy.mock.calls[0]?.[1]).mode).toBe("review");
+  });
+
+  it("ignores a repeat click while the first submit is still in flight", async () => {
+    renderDiffPane(DIFF_WITH_CONTEXT);
+    act(() => openComposer("RIGHT", 7));
+    let resolveFetch!: (value: unknown) => void;
+    const fetchSpy = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveFetch = resolve;
+        }),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+    fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), {
+      target: { value: "slow note" },
+    });
+    const button = screen.getByRole("button", { name: "Start a review" });
+    fireEvent.click(button);
+    fireEvent.click(button); // an impatient double-click
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    resolveFetch({ ok: true, json: () => Promise.resolve(emptyReview) });
+    await waitFor(() => expect(useUi.getState().composer).toBeNull());
+  });
+});
+
 describe("DiffPane conversation comment editing", () => {
   beforeEach(() => {
     resetUi({ scope: "overview", path: null, booted: true });
