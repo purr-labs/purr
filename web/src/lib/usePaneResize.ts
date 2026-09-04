@@ -91,9 +91,11 @@ export interface UsePaneResizeResult {
  * Shared drag-to-resize mechanics for the sidebar-width and commit-rail/
  * file-pane-split divider handles (see `App.tsx`) — pointer-capture drag
  * along one axis, clamped to [min, max], double-click reset to
- * `defaultValue`, persisted to localStorage as a global display pref, and
- * keyboard arrows for accessibility (a `separator` SHOULD be operable
- * without a pointer — WAI-ARIA). Modeled on `DiffPane.tsx`'s
+ * `defaultValue`, persisted through the caller's `persist` callback as a global
+ * display pref (the durable ui-state store — see lib/uiState.ts; this hook
+ * itself touches no storage), and keyboard arrows for accessibility (a
+ * `separator` SHOULD be operable without a pointer — WAI-ARIA). Modeled on
+ * `DiffPane.tsx`'s
  * `SplitResizeHandle`: the pointer-capture drag, clamping, dblclick reset,
  * and persistence are otherwise identical between a pixel-width divider and a
  * percentage-height divider, so only the "pointer position -> raw value"

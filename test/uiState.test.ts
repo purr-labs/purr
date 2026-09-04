@@ -18,13 +18,21 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { chmodSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import type { TestContext } from "node:test";
 
 import { startServer } from "../src/server.ts";
+import * as store from "../src/state.ts";
 import * as uiState from "../src/uiState.ts";
 
 /** A throwaway `PURR_STATE_DIR`, restored after the test. */
@@ -96,6 +104,17 @@ const putJson = (
     body: JSON.stringify(body),
   });
 
+/** The `rejected` map of a write outcome, or `{}` when everything was stored. */
+const rejectionsOf = async (response: Response): Promise<Record<string, string>> => {
+  const payload: unknown = await response.json();
+  if (typeof payload !== "object" || payload === null || !("rejected" in payload)) return {};
+  const { rejected } = payload;
+  if (typeof rejected !== "object" || rejected === null) return {};
+  const out: Record<string, string> = {};
+  for (const [key, reason] of Object.entries(rejected)) out[key] = String(reason);
+  return out;
+};
+
 /** The `error` field of a rejection body, as a string. */
 const errorOf = async (response: Response): Promise<string> => {
   const payload: unknown = await response.json();
@@ -113,10 +132,10 @@ const getState = async (base: string): Promise<uiState.UiStateBuckets> => {
 
 /* ------------------------------------------------------------------ routes */
 
-void test("GET /api/ui-state on a fresh state dir returns two empty buckets", async (t) => {
+void test("GET /api/ui-state on a fresh state dir returns empty buckets", async (t) => {
   useTempStateDir(t);
   const base = await startTestServer(t);
-  assert.deepEqual(await getState(base), { global: {}, prs: {} });
+  assert.deepEqual(await getState(base), { global: {}, prs: {}, session: {} });
 });
 
 void test("PUT global shallow-merges: a patch never drops the keys it doesn't name", async (t) => {
@@ -193,7 +212,7 @@ void test("the server's own bookkeeping stays out of the API payload", async (t)
   await putJson(base, "/api/ui-state/pr/octo/purr/7", { scope: "head" });
 
   // `touched` (the eviction clock) is in the FILE...
-  const stored: unknown = JSON.parse(readFileSync(join(dir, "ui-state.json"), "utf8"));
+  const stored: unknown = JSON.parse(readFileSync(join(dir, "ui", "ui-state.json"), "utf8"));
   assert.ok(
     typeof stored === "object" && stored !== null && "touched" in stored,
     "the file records when each PR bucket was last written",
@@ -207,14 +226,16 @@ void test("the server's own bookkeeping stays out of the API payload", async (t)
 void test("state survives a server restart — the point of the whole store", async (t) => {
   useTempStateDir(t);
   const first = await startTestServer(t);
-  await putJson(first, "/api/ui-state/global", { view: "split", tabs: [{ owner: "o" }] });
+  await putJson(first, "/api/ui-state/global", { view: "split" });
+  await putJson(first, "/api/ui-state/session", { activeTab: "octo/purr#7" });
   await putJson(first, "/api/ui-state/pr/octo/purr/7", { path: "src/a.ts" });
 
   // A second server on a DIFFERENT port — the relaunch that loses localStorage.
   const second = await startTestServer(t);
   assert.notEqual(first, second);
   const state = await getState(second);
-  assert.deepEqual(state.global, { view: "split", tabs: [{ owner: "o" }] });
+  assert.deepEqual(state.global, { view: "split" });
+  assert.deepEqual(state.session, { activeTab: "octo/purr#7" });
   assert.deepEqual(state.prs["octo/purr#7"], { path: "src/a.ts" });
 });
 
@@ -230,29 +251,67 @@ void test("PUT global rejects a non-object body with 400", async (t) => {
   }
 });
 
-void test("PUT rejects a key that isn't a plain identifier", async (t) => {
+void test("PUT refuses a key that isn't a plain identifier, and stores nothing for it", async (t) => {
   useTempStateDir(t);
   const base = await startTestServer(t);
   for (const key of ["__proto__", "a.b", "with space", "9lives", "", "_private"]) {
     const response = await putJson(base, "/api/ui-state/global", { [key]: 1 });
-    assert.equal(response.status, 400, `key ${JSON.stringify(key)} must be a 400`);
+    // 200: the request was understood. The key is named in `rejected`, not stored.
+    assert.equal(response.status, 200, `key ${JSON.stringify(key)} must not 400`);
+    const outcome = await rejectionsOf(response);
+    assert.ok(outcome[key], `key ${JSON.stringify(key)} must be reported as rejected`);
   }
-  // ...and the rejected patch left nothing behind.
-  assert.deepEqual((await getState(base)).global, {});
+  assert.deepEqual((await getState(base)).global, {}, "and none of them were stored");
 });
 
-void test("PUT rejects an oversized single value, and the whole patch with it", async (t) => {
+/**
+ * THE REPRO for "one bad key destroys its siblings": the client coalesces a
+ * debounce window into ONE patch, so an oversized `layout` used to take the
+ * `path` beside it down with it — the user's file position lost, silently.
+ */
+void test("an oversized value is refused WITHOUT taking its siblings down", async (t) => {
   useTempStateDir(t);
   const base = await startTestServer(t);
   const huge = "x".repeat(uiState.MAX_VALUE_BYTES + 1);
-  const response = await putJson(base, "/api/ui-state/global", { view: "split", layout: huge });
-  assert.equal(response.status, 400);
-  assert.match(await errorOf(response), /^ui-state value for layout is too large/);
-  assert.deepEqual(
-    (await getState(base)).global,
-    {},
-    "a rejected patch is applied atomically: not at all",
-  );
+
+  const response = await putJson(base, "/api/ui-state/pr/octo/purr/7", {
+    path: "src/a.ts",
+    scope: "c1oid",
+    layout: huge,
+  });
+  assert.equal(response.status, 200);
+
+  // The good keys are stored...
+  assert.deepEqual((await getState(base)).prs["octo/purr#7"], {
+    path: "src/a.ts",
+    scope: "c1oid",
+  });
+  // ...and the bad one is reported, so the client can say so instead of retrying
+  // it forever.
+  const rejected = await rejectionsOf(response);
+  assert.deepEqual(Object.keys(rejected), ["layout"]);
+  assert.match(rejected.layout!, /^ui-state value for layout is too large/);
+});
+
+void test("a value that would blow the BUCKET cap is dropped, largest first, siblings kept", async (t) => {
+  useTempStateDir(t);
+  const base = await startTestServer(t);
+  // Fill most of the bucket, then send a patch whose big key cannot fit but
+  // whose small one can.
+  const chunk = "x".repeat(uiState.MAX_VALUE_BYTES - 1024);
+  // Four ~127KB values sit just under the 512KB bucket cap; a fifth cannot fit.
+  for (let index = 0; index < 4; index++) {
+    assert.equal(
+      (await putJson(base, "/api/ui-state/global", { [`big${index}`]: chunk })).status,
+      200,
+    );
+  }
+  const response = await putJson(base, "/api/ui-state/global", { view: "split", big9: chunk });
+  assert.equal(response.status, 200);
+  const stored = (await getState(base)).global;
+  assert.equal(stored.view, "split", "the small sibling survives");
+  assert.ok(!("big9" in stored), "the key that did not fit is dropped");
+  assert.ok((await rejectionsOf(response)).big9, "and reported");
 });
 
 void test("PUT rejects a patch with too many keys", async (t) => {
@@ -266,7 +325,7 @@ void test("PUT rejects a patch with too many keys", async (t) => {
   assert.match(await errorOf(response), /too many keys/);
 });
 
-void test("PUT rejects a patch whose total size blows the body cap", async (t) => {
+void test("PUT rejects a patch whose total size blows MAX_PATCH_BYTES", async (t) => {
   useTempStateDir(t);
   const base = await startTestServer(t);
   // Each value is individually legal; together they are not.
@@ -282,15 +341,17 @@ void test("PUT rejects a patch whose total size blows the body cap", async (t) =
 void test("a bucket cannot grow past its key cap across many small patches", async (t) => {
   useTempStateDir(t);
   const base = await startTestServer(t);
-  let rejected = 0;
+  let refused = 0;
   for (let index = 0; index <= uiState.MAX_BUCKET_KEYS; index++) {
     const response = await putJson(base, "/api/ui-state/global", { [`key${index}`]: index });
-    if (response.status === 400) {
-      assert.match(await errorOf(response), /global ui-state has too many keys/);
-      rejected++;
+    assert.equal(response.status, 200);
+    const rejected = await rejectionsOf(response);
+    if (Object.keys(rejected).length > 0) {
+      assert.match(Object.values(rejected)[0]!, /global ui-state has too many keys/);
+      refused++;
     }
   }
-  assert.equal(rejected, 1, "exactly the patch that would exceed the cap is refused");
+  assert.equal(refused, 1, "exactly the key that would exceed the cap is refused");
   assert.equal(Object.keys((await getState(base)).global).length, uiState.MAX_BUCKET_KEYS);
 });
 
@@ -338,20 +399,21 @@ void test("save leaves no temp file behind, and the file is always complete JSON
   for (let index = 0; index < 20; index++) {
     await putJson(base, "/api/ui-state/global", { [`key${index}`]: index });
   }
-  const files = readdirSync(dir);
-  assert.deepEqual(files, ["ui-state.json"], "temp files are renamed, never left in the state dir");
+  const files = readdirSync(join(dir, "ui"));
+  assert.deepEqual(files, ["ui-state.json"], "temp files are renamed, never left behind");
   // Complete and parseable — a torn write would fail here.
-  const parsed: unknown = JSON.parse(readFileSync(join(dir, "ui-state.json"), "utf8"));
+  const parsed: unknown = JSON.parse(readFileSync(join(dir, "ui", "ui-state.json"), "utf8"));
   assert.ok(typeof parsed === "object" && parsed !== null && "global" in parsed);
 });
 
 void test("a torn/foreign file in place of the store degrades to empty rather than 500ing", async (t) => {
   const dir = useTempStateDir(t);
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "ui-state.json"), '{"global":{"view":"spl');
+  mkdirSync(join(dir, "ui"), { recursive: true });
+  writeFileSync(join(dir, "ui", "ui-state.json"), '{"global":{"view":"spl');
   const base = await startTestServer(t);
 
-  assert.deepEqual(await getState(base), { global: {}, prs: {} });
+  assert.deepEqual(await getState(base), { global: {}, prs: {}, session: {} });
   // ...and the next write repairs it.
   assert.equal((await putJson(base, "/api/ui-state/global", { view: "split" })).status, 200);
   assert.deepEqual((await getState(base)).global, { view: "split" });
@@ -360,12 +422,17 @@ void test("a torn/foreign file in place of the store degrades to empty rather th
 void test("a well-formed file with garbage buckets keeps only what is shaped right", async (t) => {
   const dir = useTempStateDir(t);
   mkdirSync(dir, { recursive: true });
+  mkdirSync(join(dir, "ui"), { recursive: true });
   writeFileSync(
-    join(dir, "ui-state.json"),
+    join(dir, "ui", "ui-state.json"),
     JSON.stringify({ global: [1, 2], prs: { "o/r#1": "nope", "o/r#2": { scope: "head" } } }),
   );
   const base = await startTestServer(t);
-  assert.deepEqual(await getState(base), { global: {}, prs: { "o/r#2": { scope: "head" } } });
+  assert.deepEqual(await getState(base), {
+    global: {},
+    prs: { "o/r#2": { scope: "head" } },
+    session: {},
+  });
 });
 
 /* ------------------------------------------------------------ model: eviction */
@@ -375,12 +442,12 @@ void test("the least-recently-written PR buckets are evicted past the cap", (t) 
   const state = uiState.load();
   for (let index = 0; index < uiState.MAX_PR_ENTRIES + 5; index++) {
     const result = uiState.patchPr(state, `o/r#${index}`, { scope: "head" });
-    assert.ok(result.ok);
+    assert.deepEqual(result.rejected, {});
     // `touched` is a millisecond clock; force a distinct, increasing order.
     state.touched[`o/r#${index}`] = 1000 + index;
   }
   // One more write, to run the eviction with the forced ordering in place.
-  assert.ok(uiState.patchPr(state, "o/r#fresh", { scope: "head" }).ok);
+  uiState.patchPr(state, "o/r#fresh", { scope: "head" });
 
   const keys = Object.keys(state.prs);
   assert.equal(keys.length, uiState.MAX_PR_ENTRIES);
@@ -405,7 +472,234 @@ void test("null is a storable value, not a delete sentinel", async (t) => {
   const base = await startTestServer(t);
   // `activeTab: null` means "on the landing" — it has to round-trip as null,
   // not vanish, or a relaunch would reopen the tab the user had left.
-  await putJson(base, "/api/ui-state/global", { activeTab: "o/r#1" });
-  await putJson(base, "/api/ui-state/global", { activeTab: null });
-  assert.deepEqual((await getState(base)).global, { activeTab: null });
+  await putJson(base, "/api/ui-state/session", { activeTab: "o/r#1" });
+  await putJson(base, "/api/ui-state/session", { activeTab: null });
+  assert.deepEqual((await getState(base)).session, { activeTab: null });
+});
+
+/* ------------------------------------------------ per-instance tab strips (S4) */
+
+/** Runs `body` with `PURR_INSTANCE_KEY` set, so one process can act as two instances. */
+const asInstance = async (key: string, body: () => Promise<void>): Promise<void> => {
+  const previous = process.env.PURR_INSTANCE_KEY;
+  process.env.PURR_INSTANCE_KEY = key;
+  try {
+    await body();
+  } finally {
+    if (previous === undefined) delete process.env.PURR_INSTANCE_KEY;
+    else process.env.PURR_INSTANCE_KEY = previous;
+  }
+};
+
+void test("two concurrent instances keep their own tab strips", async (t) => {
+  useTempStateDir(t);
+  const base = await startTestServer(t);
+
+  await asInstance("/work/repo-a", async () => {
+    await putJson(base, "/api/ui-state/session", { tabs: [{ owner: "o", repo: "a", number: 1 }] });
+  });
+  await asInstance("/work/repo-b", async () => {
+    await putJson(base, "/api/ui-state/session", { tabs: [{ owner: "o", repo: "b", number: 2 }] });
+  });
+
+  // Neither instance's strip was clobbered by the other's write.
+  await asInstance("/work/repo-a", async () => {
+    assert.deepEqual((await getState(base)).session, {
+      tabs: [{ owner: "o", repo: "a", number: 1 }],
+    });
+  });
+  await asInstance("/work/repo-b", async () => {
+    assert.deepEqual((await getState(base)).session, {
+      tabs: [{ owner: "o", repo: "b", number: 2 }],
+    });
+  });
+});
+
+void test("display prefs stay SHARED across instances — last writer wins, by design", async (t) => {
+  useTempStateDir(t);
+  const base = await startTestServer(t);
+  await asInstance("/work/repo-a", async () => {
+    await putJson(base, "/api/ui-state/global", { theme: "dark", wrap: false });
+  });
+  await asInstance("/work/repo-b", async () => {
+    // Set the theme in the other window; the first window's `wrap` is untouched.
+    await putJson(base, "/api/ui-state/global", { theme: "light" });
+    assert.deepEqual((await getState(base)).global, { theme: "light", wrap: false });
+  });
+  await asInstance("/work/repo-a", async () => {
+    assert.deepEqual((await getState(base)).global, { theme: "light", wrap: false });
+  });
+});
+
+void test("a pre-per-instance file's global tabs are adopted as this instance's session", async (t) => {
+  const dir = useTempStateDir(t);
+  mkdirSync(join(dir, "ui"), { recursive: true });
+  // Exactly what the earlier version wrote: the strip in the SHARED bucket.
+  writeFileSync(
+    join(dir, "ui", "ui-state.json"),
+    JSON.stringify({
+      version: 1,
+      global: { view: "split", tabs: [{ owner: "o", repo: "r", number: 1 }], activeTab: "o/r#1" },
+      prs: {},
+      touched: {},
+    }),
+  );
+  const base = await startTestServer(t);
+  await asInstance("/work/only", async () => {
+    const state = await getState(base);
+    // The strip survives the upgrade, as this instance's own...
+    assert.deepEqual(state.session, {
+      tabs: [{ owner: "o", repo: "r", number: 1 }],
+      activeTab: "o/r#1",
+    });
+    // ...and is gone from the shared bucket, so the two cannot disagree.
+    assert.deepEqual(state.global, { view: "split" });
+  });
+});
+
+/* ------------------------------------------------------ eviction pins open tabs */
+
+void test("eviction never drops a PR bucket belonging to an OPEN tab", (t) => {
+  useTempStateDir(t);
+  const state = uiState.load();
+  // One PR is open in a tab but has NOT been written this session — exactly the
+  // state a tab restored into the strip at boot and not yet clicked is in.
+  const openKey = "o/r#1";
+  uiState.patchPr(state, openKey, { path: "kept.ts" });
+  state.touched[openKey] = 1; // the oldest thing in the store
+  uiState.patchSession(state, { tabs: [{ owner: "o", repo: "r", number: 1 }] });
+
+  for (let index = 0; index < uiState.MAX_PR_ENTRIES + 5; index++) {
+    uiState.patchPr(state, `o/r#${1000 + index}`, { scope: "head" });
+    state.touched[`o/r#${1000 + index}`] = 2000 + index;
+  }
+  uiState.patchPr(state, "o/r#9999", { scope: "head" });
+
+  assert.ok(
+    openKey in state.prs,
+    "an open tab's file and split layout must survive, however old its bucket",
+  );
+  assert.deepEqual(state.prs[openKey], { path: "kept.ts" });
+});
+
+void test("session buckets are themselves capped", (t) => {
+  useTempStateDir(t);
+  const state = uiState.load();
+  for (let index = 0; index < uiState.MAX_SESSIONS + 3; index++) {
+    process.env.PURR_INSTANCE_KEY = `/work/repo-${index}`;
+    uiState.patchSession(state, { activeTab: `o/r#${index}` });
+    state.sessionTouched[`/work/repo-${index}`] = 1000 + index;
+  }
+  delete process.env.PURR_INSTANCE_KEY;
+  assert.equal(Object.keys(state.sessions).length, uiState.MAX_SESSIONS);
+  assert.ok(!("/work/repo-0" in state.sessions), "the least recently used instance is dropped");
+});
+
+/* ------------------------------------------------- the shared state directory */
+
+void test("the UI-state file never becomes a phantom PR in the recents list", async (t) => {
+  const dir = useTempStateDir(t);
+  const base = await startTestServer(t);
+
+  // One real saved session, plus a UI-state flush. Before the fix the UI-state
+  // file was `<stateDir>/ui-state.json`, which `listSessions` reverse-parsed
+  // into `{ repo: "ui-state/undefined", pr: NaN }` — and ranked FIRST, because it
+  // is rewritten on every flush and so always has the newest mtime.
+  store.save("octo/purr", 7, { approved: {}, collapsed: [], labels: [] });
+  await putJson(base, "/api/ui-state/global", { view: "split" });
+  await putJson(base, "/api/ui-state/pr/octo/purr/7", { path: "a.ts" });
+
+  assert.deepEqual(
+    store.listSessions().map((entry) => `${entry.repo}#${entry.pr}`),
+    ["octo/purr#7"],
+    "only the real session file may be reported",
+  );
+  // ...and it really did write something, so this is not vacuous.
+  assert.deepEqual((await getState(base)).global, { view: "split" });
+  assert.ok(existsSync(join(dir, "ui", "ui-state.json")), "UI state lives under ui/");
+  assert.ok(!existsSync(join(dir, "ui-state.json")), "and not in the session namespace");
+});
+
+void test("an outbox file is not reported as a session either", (t) => {
+  const dir = useTempStateDir(t);
+  mkdirSync(dir, { recursive: true });
+  store.save("octo/purr", 7, { approved: {}, collapsed: [], labels: [] });
+  // Same misparse class: `Number("7.outbox")` is NaN.
+  writeFileSync(join(dir, "octo__purr__7.outbox.json"), JSON.stringify({ entries: [] }));
+  assert.deepEqual(
+    store.listSessions().map((entry) => entry.repo),
+    ["octo/purr"],
+  );
+});
+
+void test("only owner__repo__N.json is treated as a session file", (t) => {
+  const dir = useTempStateDir(t);
+  mkdirSync(dir, { recursive: true });
+  for (const name of [
+    "ui-state.json",
+    "notes.json",
+    "octo__purr.json",
+    "octo__purr__.json",
+    "octo__purr__abc.json",
+    "octo__purr__7.outbox.json",
+  ]) {
+    writeFileSync(join(dir, name), "{}");
+  }
+  assert.deepEqual(store.listSessions(), [], "none of these name a PR");
+  // The positive form still works.
+  writeFileSync(join(dir, "octo__purr__7.json"), "{}");
+  assert.deepEqual(
+    store.listSessions().map((entry) => `${entry.repo}#${entry.pr}`),
+    ["octo/purr#7"],
+  );
+});
+
+void test("state saved by the pre-move version is migrated out of the session namespace", async (t) => {
+  const dir = useTempStateDir(t);
+  mkdirSync(dir, { recursive: true });
+  // Exactly what the earlier version wrote, in the old place.
+  writeFileSync(
+    join(dir, "ui-state.json"),
+    JSON.stringify({
+      version: 1,
+      global: { view: "split" },
+      prs: { "octo/purr#7": { path: "a.ts" } },
+      touched: {},
+    }),
+  );
+  const base = await startTestServer(t);
+
+  // Read straight through from the legacy path — no state is lost on upgrade.
+  const before = await getState(base);
+  assert.deepEqual(before.global, { view: "split" });
+  assert.deepEqual(before.prs["octo/purr#7"], { path: "a.ts" });
+
+  // The first write migrates it and removes the old file.
+  await putJson(base, "/api/ui-state/global", { wrap: false });
+  assert.ok(existsSync(join(dir, "ui", "ui-state.json")));
+  assert.ok(!existsSync(join(dir, "ui-state.json")), "the legacy copy is removed, not left behind");
+  assert.deepEqual((await getState(base)).global, { view: "split", wrap: false });
+  assert.deepEqual(store.listSessions(), [], "and it never showed up as a session");
+});
+
+void test("save reaps temp files a killed earlier save left behind", async (t) => {
+  const dir = useTempStateDir(t);
+  const uiPath = join(dir, "ui");
+  mkdirSync(uiPath, { recursive: true });
+  writeFileSync(join(uiPath, ".ui-state.999.abc.tmp"), "{ half-written");
+  const base = await startTestServer(t);
+  await putJson(base, "/api/ui-state/global", { view: "split" });
+  assert.deepEqual(readdirSync(uiPath), ["ui-state.json"]);
+});
+
+void test("the per-PR route bounds the PR number rather than minting a bucket per digit run", async (t) => {
+  useTempStateDir(t);
+  const base = await startTestServer(t);
+  for (const number of ["0", "0000", "1234567890", "1".repeat(40)]) {
+    const response = await putJson(base, `/api/ui-state/pr/octo/purr/${number}`, { path: "a.ts" });
+    assert.notEqual(response.status, 200, `#${number} must not mint a bucket`);
+  }
+  assert.deepEqual((await getState(base)).prs, {});
+  // A real number still works.
+  assert.equal((await putJson(base, "/api/ui-state/pr/octo/purr/7", { path: "a.ts" })).status, 200);
 });

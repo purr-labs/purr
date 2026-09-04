@@ -8,17 +8,66 @@ export class OfflineError extends Error {}
 export const isOfflineError = (error: unknown): error is OfflineError =>
   error instanceof OfflineError;
 
+/**
+ * The local purr server itself did not answer — it is restarting, or the browser
+ * has no network at all. Distinguished from every other failure because it says
+ * NOTHING about the request: a bare `fetch` rejection is indistinguishable from
+ * a real "this PR cannot be opened" once it has been flattened into a generic
+ * Error, and callers that react by discarding state need to tell them apart.
+ */
+export class NetworkError extends Error {}
+
+/**
+ * A non-ok response from purr's own server, with the status kept so callers can
+ * tell "what you asked for is impossible" from "the thing this depends on failed".
+ */
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+/**
+ * Whether a failure is transient — something upstream is unreachable or refusing
+ * us — rather than a verdict on the thing being requested. Callers that destroy
+ * state on failure (closing a PR tab, say) must not act on a transient one:
+ * retrying is the right answer, not forgetting.
+ *
+ * ANY 5xx from purr's own server counts, and that breadth is deliberate. purr
+ * validates requests itself and answers a genuinely bad PR ref with a 400 or 404;
+ * it only reaches a 500 when a `gh`/git call it depends on failed in a way it did
+ * not recognise. `connectivity.ts` classifies stderr against a fixed list of
+ * network-shaped strings, so the failures NOT on that list — an expired token, a
+ * rate limit, a 502 from GitHub's edge — used to arrive as a generic 500 and be
+ * read as "this PR cannot be opened". Every open tab then hit the same systemic
+ * failure in turn, and the whole strip was closed and the empty result persisted.
+ * "GitHub answered but rejected us" is no more a verdict on a PR than "GitHub is
+ * unreachable" is.
+ */
+export const isTransientError = (error: unknown): boolean =>
+  error instanceof OfflineError ||
+  error instanceof NetworkError ||
+  (error instanceof ApiError && error.status >= 500);
+
 export const api = async <T = unknown>(path: string, options?: RequestInit): Promise<T> => {
-  const response = await fetch(path, {
-    ...options,
-    headers: options?.body ? { "content-type": "application/json" } : undefined,
-  });
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      ...options,
+      headers: options?.body ? { "content-type": "application/json" } : undefined,
+    });
+  } catch (cause) {
+    throw new NetworkError("purr is not responding", { cause });
+  }
   const payload = await response.json();
   if (!response.ok) {
     if (response.status === 503 && payload.offline === true) {
       throw new OfflineError(payload.error || "You're offline");
     }
-    throw new Error(payload.detail || payload.error || "request failed");
+    throw new ApiError(payload.detail || payload.error || "request failed", response.status);
   }
   return payload;
 };

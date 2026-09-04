@@ -39,8 +39,10 @@ import {
   isSearchMode,
   persistGlobal,
   persistPr,
+  persistSession,
   readGlobal,
   readPr,
+  readSession,
   type PrUiState,
 } from "./lib/uiState.ts";
 import { extendSelection, startSelection, type LineSelection } from "./lib/lineSelection.ts";
@@ -248,6 +250,14 @@ export interface UiState extends PrSnapshot {
   pr: PrRefPayload | null;
   /** Every open PR tab, in strip order. `pr` is always one of these (or null). */
   tabs: readonly PrRefPayload[];
+  /**
+   * Whether the top-level route is final. False only during boot, and only when
+   * an active tab was RESTORED from the saved session: `purr <pr>` outranks it,
+   * and that answer arrives asynchronously from `GET /api/boot`. Until then `pr`
+   * is provisional, so no PR-scoped query may fire against it — see
+   * `useRoutedPr` in queries.ts.
+   */
+  routeSettled: boolean;
   /** Inactive tabs' UI state, keyed by `prTabKey`. */
   stash: Readonly<Record<string, PrSnapshot>>;
   view: ViewMode;
@@ -403,7 +413,10 @@ const snapshotForNewTab = (key: string): PrSnapshot => {
  */
 
 const linkedPr = hashLocation.pr;
-const savedTabs = saved.tabs ?? [];
+// The strip is THIS instance's own (see `SessionUiState`), so two purr windows
+// running at once no longer overwrite each other's tabs.
+const savedSession = readSession();
+const savedTabs = savedSession.tabs ?? [];
 
 const initialTabs: readonly PrRefPayload[] =
   linkedPr && !savedTabs.some((tab) => prTabKey(tab) === prTabKey(linkedPr))
@@ -412,7 +425,9 @@ const initialTabs: readonly PrRefPayload[] =
 
 /** The saved active tab, but only if it is still one of the restored tabs. */
 const savedActive =
-  initialTabs.find((tab) => saved.activeTab != null && prTabKey(tab) === saved.activeTab) ?? null;
+  initialTabs.find(
+    (tab) => savedSession.activeTab != null && prTabKey(tab) === savedSession.activeTab,
+  ) ?? null;
 
 const initialPr: PrRefPayload | null = linkedPr ?? savedActive;
 
@@ -449,6 +464,12 @@ const initialLastSeen = (): Readonly<Record<string, LastSeenMark>> => {
 export const useUi = create<UiState>(() => ({
   pr: initialPr,
   tabs: initialTabs,
+  // A restored active tab is PROVISIONAL until `GET /api/boot` says whether
+  // `purr <pr>` named a different PR (see `usePrRoute`). Every PR-scoped query
+  // waits for this, or the restored tab's session — and its cold clone, a
+  // synchronous git call on the server — would start for a PR the CLI is about
+  // to override.
+  routeSettled: !restoredActiveTab,
   stash: {},
   // A deep link or a restored tab brings that PR's saved scope, file, folder
   // view and split layout back with it.
@@ -879,7 +900,7 @@ export const toggleDir = (key: string): void => {
  */
 useUi.subscribe((state, previous) => {
   if (state.tabs !== previous.tabs || state.pr !== previous.pr) {
-    persistGlobal({
+    persistSession({
       tabs: state.tabs,
       activeTab: state.pr ? prTabKey(state.pr) : null,
     });

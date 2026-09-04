@@ -42,8 +42,19 @@ export const checksKey = (ref: PrRefPayload) => ["pr-checks", prKey(ref)] as con
 export const fetchReview = (ref: PrRefPayload): Promise<ReviewPayload> =>
   api<ReviewPayload>(`${prPath(ref)}/review`);
 
+/**
+ * The open PR, but only once the top-level route is FINAL. Every PR-scoped query
+ * reads the ref through here, which is the single choke point that keeps a
+ * provisionally-restored tab from firing requests: each of these routes opens (or
+ * builds) a session on the server, and a cold build shells out to git
+ * synchronously — so starting one for a PR that `purr <pr>` is about to override
+ * blocked the server's event loop cloning the wrong repository.
+ */
+const useRoutedPr = (): PrRefPayload | null =>
+  useUi((state) => (state.routeSettled ? state.pr : null));
+
 export const useSession = (): UseQueryResult<SessionPayload> => {
-  const pr = useUi((state) => state.pr);
+  const pr = useRoutedPr();
   return useQuery({
     queryKey: pr ? sessionKey(pr) : ["session", "none"],
     enabled: pr !== null,
@@ -60,7 +71,7 @@ export const useSession = (): UseQueryResult<SessionPayload> => {
  * persisted client-side.
  */
 export const useReview = (): UseQueryResult<ReviewPayload> => {
-  const pr = useUi((state) => state.pr);
+  const pr = useRoutedPr();
   return useQuery({
     queryKey: pr ? reviewKey(pr) : ["review", "none"],
     enabled: pr !== null,
@@ -70,7 +81,7 @@ export const useReview = (): UseQueryResult<ReviewPayload> => {
 
 /** Every purr-local label in the PR, resolved fresh against head/known commits. */
 export const useLabels = (): UseQueryResult<LabelsPayload> => {
-  const pr = useUi((state) => state.pr);
+  const pr = useRoutedPr();
   return useQuery({
     queryKey: pr ? labelsKey(pr) : ["labels", "none"],
     enabled: pr !== null,
@@ -88,7 +99,7 @@ const STATUS_POLL_INTERVAL_MS = 30_000;
  * switched to, at which point it refetches immediately.
  */
 export const useStatus = (): UseQueryResult<PrStatusPayload> => {
-  const pr = useUi((state) => state.pr);
+  const pr = useRoutedPr();
   return useQuery({
     queryKey: pr ? statusKey(pr) : ["pr-status", "none"],
     enabled: pr !== null,
@@ -107,7 +118,7 @@ export const useStatus = (): UseQueryResult<PrStatusPayload> => {
  * landed and fall back to the session's for the very first paint.
  */
 export const useChecks = (): UseQueryResult<PrChecksPayload> => {
-  const pr = useUi((state) => state.pr);
+  const pr = useRoutedPr();
   return useQuery({
     queryKey: pr ? checksKey(pr) : ["pr-checks", "none"],
     enabled: pr !== null,
@@ -394,13 +405,23 @@ export const useUserProfile = (login: string | null): UseQueryResult<UserProfile
     queryFn: () => api<UserProfilePayload>(`/api/user/${encodeURIComponent(login!)}`),
   });
 
+/**
+ * How long the boot answer may hold the first paint. This call gates the whole
+ * route (`usePrRoute`), so a server that accepts the connection and then stalls
+ * used to leave a restored tab on "Opening…" indefinitely — no error, no retry,
+ * nothing to click. Past the deadline the fetch aborts, the query errors, and the
+ * route settles as "no CLI PR", which is the same answer an unreachable boot
+ * endpoint deserves.
+ */
+export const BOOT_TIMEOUT_MS = 4000;
+
 /** The PR the server pre-opened at launch (the no-arg fast path). */
 export const useBoot = (enabled: boolean): UseQueryResult<BootPayload> =>
   useQuery({
     queryKey: ["boot"],
     enabled,
     staleTime: Infinity,
-    queryFn: () => api<BootPayload>("/api/boot"),
+    queryFn: () => api<BootPayload>("/api/boot", { signal: AbortSignal.timeout(BOOT_TIMEOUT_MS) }),
   });
 
 /** Saved purr sessions plus the cwd repo's open PRs, for the landing list. */

@@ -282,16 +282,34 @@ restart", which is exactly what review progress is — so `state`, not `data`.
 
 ### Durable UI state
 
-The browser UI's own view state lives in the same directory, in one
-`ui-state.json`: the open PR tabs and which was active, and per PR the scope,
-the file, the folder view, and the split layout — plus the app-wide display
-prefs (theme, unified/split, wrap, whitespace, tree/flat, file sort, sidebar and
-rail sizes, search mode and context). Close purr, reopen it, and you are back
-where you were.
+The browser UI's own view state lives in `ui/ui-state.json` under that same
+directory: the open PR tabs and which was active, and per PR the scope, the file,
+the folder view, and the split layout — plus the app-wide display prefs (theme,
+colour-vision palette, unified/split, wrap, whitespace, tree/flat, file sort,
+sidebar and rail sizes, search mode and context). Close purr, reopen it, and you
+are back where you were. (It sits in its own subdirectory because the top level of
+the state dir is a namespace keyed `owner__repo__N.json`, and anything else there
+gets reverse-parsed into a phantom PR by the recents list.)
+
+The three buckets are scoped differently, on purpose:
+
+| Bucket    | Scope                         | Holds                                  |
+| --------- | ----------------------------- | -------------------------------------- |
+| `global`  | shared by every instance      | display prefs — last writer wins       |
+| `session` | one per purr instance (`cwd`) | the open-tab strip and the active tab  |
+| `prs`     | one per PR                    | scope, file, folder view, split layout |
+
+Running several instances at once is what the random-port design is for (one per
+repo or worktree), so the tab strip must not be shared — each would otherwise
+overwrite the other's on every tab change. Merging the strips would be worse
+still: each window would sprout tabs the user never opened there. Display prefs
+genuinely are app-wide, so those stay shared — change the theme in one window and
+the other picks it up on its next launch.
 
 **The convention.** Any UI state that should survive a relaunch is declared in
 `web/src/lib/uiState.ts`'s schema and written through it (`persistGlobal` /
-`persistPr`); localStorage is only for the pre-paint theme mirror.
+`persistSession` / `persistPr`); localStorage is only for the pre-paint theme and
+colour-vision mirrors.
 
 That is a rule rather than a preference because the obvious implementation is
 broken: purr binds a **random port** by default, and localStorage is keyed by
@@ -308,6 +326,12 @@ Adding a persisted key means declaring it in that schema and reading it where
 the state is initialised. Nothing on the server changes: it treats top-level keys
 as opaque, size-capped JSON. On the first boot with an empty store, any values
 still in localStorage are imported once.
+
+A debounce window's changes are coalesced into one PUT, so the server validates
+PER KEY: the keys that pass are stored and the rest come back in a `rejected` map
+(status 200 — the request was processed), which the client reports once per
+(bucket, reason). One value over its size cap therefore costs only itself, never
+the unrelated keys that happened to travel with it.
 
 Deliberately NOT persisted, because restoring them would be noise rather than
 continuity: the file-pane filter text, collapsed directories, expanded

@@ -27,6 +27,7 @@ import type {
 import { defaultSortDirection } from "../lib/files.ts";
 import { resetActionLatches } from "../actions.ts";
 import { resetInflight } from "../lib/inflight.ts";
+import { clearPendingUiWrites } from "../lib/uiState.ts";
 import { initialLayout, setActiveLocation } from "../lib/panels.ts";
 import {
   checksKey,
@@ -318,6 +319,9 @@ export const fixtureRef: PrRefPayload = { owner: "octo", repo: "purr", number: 7
 const initialUi = (): Partial<UiState> => ({
   pr: fixtureRef,
   tabs: [fixtureRef],
+  // Tests render into an already-decided route; only a real boot with a restored
+  // active tab starts unsettled (see `routeSettled` in store.ts).
+  routeSettled: true,
   stash: {},
   scope: "head",
   path: null,
@@ -362,6 +366,11 @@ const initialUi = (): Partial<UiState> => ({
   fileSort: "path",
   fileSortDirection: "asc",
   collapsedDirs: new Set(),
+  // Both of these are shallow-merged like everything else here, so omitting them
+  // let one test's state leak into the next: a settings modal left open, or a
+  // large diff another test had expanded still counting as loaded.
+  loadedLargeDiffs: new Set(),
+  settingsOpen: false,
   editingPaths: new Map(),
   lastSeen: {},
 });
@@ -395,6 +404,14 @@ export const resetUi = (overrides: Partial<UiState> = {}): void => {
     state.tabs = overrides.pr ? [overrides.pr] : [];
   }
   useUi.setState(state);
+  // AFTER the write, never before: `setState` fires the store's persistence
+  // subscription (store.ts), and `state` always carries a fresh `tabs` array —
+  // so resetting the UI queues a durable patch as a side effect. Cancelling it
+  // here is what stops every test from starting with a live pending flush.
+  //
+  // Pending writes only, NOT the cache: setup.ts seeds the cache for every test
+  // (the Conversation pane closed), and wiping it here would silently undo that.
+  clearPendingUiWrites();
 };
 
 /** Renders `ui` inside a query-client provider seeded with fake server data. */

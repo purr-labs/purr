@@ -6,9 +6,9 @@
  * THE CONVENTION
  *
  *   Any UI state that should survive a relaunch is declared in this module's
- *   schema (`GlobalUiState` / `PrUiState`) and written through it with
- *   `persistGlobal` / `persistPr`. localStorage is only for the pre-paint theme
- *   mirror.
+ *   schema (`GlobalUiState` / `SessionUiState` / `PrUiState`) and written
+ *   through it with `persistGlobal` / `persistSession` / `persistPr`.
+ *   localStorage is only for the pre-paint theme mirror.
  *
  * WHY, because the obvious choice is wrong: `purr` binds a RANDOM port by
  * default (`bin/purr.ts`, `--port 0`), and localStorage is keyed by ORIGIN. A
@@ -16,13 +16,14 @@
  * thing the previous session stored — which is exactly the state "pick up where
  * I left off" is made of. So the store is SERVER-side, in the XDG state dir
  * next to the review state (see src/uiState.ts): `GET /api/ui-state` once at
- * boot, `PUT /api/ui-state/global` and `PUT /api/ui-state/pr/:owner/:repo/:n`
- * for debounced shallow patches.
+ * boot, and `PUT /api/ui-state/global`, `PUT /api/ui-state/session` and
+ * `PUT /api/ui-state/pr/:owner/:repo/:n` for debounced shallow patches.
  *
- * The one exception is the theme, which is ALSO mirrored to localStorage —
- * `index.html`'s inline snippet must paint `data-theme` before any module
- * loads, and it cannot await a fetch. The server value is the truth; boot
- * re-mirrors it (see theme.ts).
+ * The two exceptions are the theme and the colour-vision pref, which are ALSO
+ * mirrored to localStorage — `index.html`'s inline snippet must paint
+ * `data-theme`/`data-color-vision` before any module loads, and it cannot await
+ * a fetch. The server value is the truth; boot re-mirrors it (see theme.ts and
+ * colorVision.ts).
  *
  * HOW TO ADD A KEY: declare it in `GlobalUiState` or `PrUiState` below, read it
  * where the state is initialised, and call `persistGlobal`/`persistPr` where it
@@ -39,6 +40,7 @@
 import type { PrRefPayload, SearchMode, UiStatePayload } from "@purr/api-types";
 
 import type { LastSeenMark } from "./activity.ts";
+import { isColorVisionPref, type ColorVisionPref } from "./colorVision.ts";
 import { isFileSortMode, isSortDirection, type FileSortMode, type SortDirection } from "./files.ts";
 import { isViewMode, type ViewMode } from "./hash.ts";
 import { INBOX_FILTERS, type InboxFilter } from "./inbox.ts";
@@ -53,6 +55,9 @@ import { isThemePref, type ThemePref } from "./theme.ts";
 export interface GlobalUiState {
   /** Also mirrored to localStorage for the pre-paint snippet; this is the truth. */
   theme: ThemePref;
+  /** Colour-blind diff palette. Mirrored to localStorage like `theme`, for the
+   * same reason: the pre-paint snippet cannot await a fetch. */
+  colorVision: ColorVisionPref;
   view: ViewMode;
   hideWhitespace: boolean;
   wrap: boolean;
@@ -74,10 +79,6 @@ export interface GlobalUiState {
    * wins for a PR that has its own.
    */
   conversationDefault: boolean;
-  /** Every open PR tab, in strip order — restored at boot. */
-  tabs: readonly PrRefPayload[];
-  /** `prRefKey` of the tab that was active, or null (the landing). */
-  activeTab: string | null;
   /**
    * The PR finder's remembered scope chip, per selector variant (`inline` is
    * the landing's search box, `dialog` the Cmd-K palette — they are used for
@@ -87,8 +88,26 @@ export interface GlobalUiState {
    * choice is stored — the derived initial scope is not a choice.
    */
   finderScope: Partial<Record<"inline" | "dialog", string>>;
-  /** Set once by the one-time localStorage import, so it never runs twice. */
-  localStorageImported: boolean;
+}
+
+/**
+ * THIS purr instance's session — the open-tab strip. Separate from `GlobalUiState`
+ * because it must NOT be shared: running several instances at once (one per repo
+ * or worktree) is what the random-port design is for, and they would otherwise
+ * overwrite each other's strip on every tab change. The server scopes this bucket
+ * by its own working directory, so the client never names the instance; see
+ * `instanceKey` in src/uiState.ts for why per-instance strips rather than a merge.
+ *
+ * Everything else stays in `global` on purpose: the display prefs above —
+ * including the Conversation pane's width/default and the finder's scope chip —
+ * genuinely are app-wide, and changing one in this window SHOULD reach the other
+ * on its next launch. Only the WORKING SET is per-window.
+ */
+export interface SessionUiState {
+  /** Every open PR tab, in strip order — restored at boot. */
+  tabs: readonly PrRefPayload[];
+  /** `prRefKey` of the tab that was active, or null (the landing). */
+  activeTab: string | null;
 }
 
 /**
@@ -144,7 +163,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 /* ----------------------------------------------------------- the cache */
 
-const EMPTY: UiStatePayload = { global: {}, prs: {} };
+const EMPTY: UiStatePayload = { global: {}, prs: {}, session: {} };
 
 // The whole store, fetched ONCE at boot (see `loadUiState`) and thereafter
 // updated optimistically by the persist calls below. Synchronous reads matter:
@@ -228,6 +247,7 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   const raw = cache.global;
   const out: Partial<GlobalUiState> = {};
   set(out, "theme", asGuarded(raw.theme, isThemePref));
+  set(out, "colorVision", asGuarded(raw.colorVision, isColorVisionPref));
   set(out, "view", asGuarded(raw.view, isViewMode));
   set(out, "hideWhitespace", asBoolean(raw.hideWhitespace));
   set(out, "wrap", asBoolean(raw.wrap));
@@ -240,10 +260,16 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   set(out, "searchCtx", asFiniteNumber(raw.searchCtx));
   set(out, "conversationWidth", asFiniteNumber(raw.conversationWidth));
   set(out, "conversationDefault", asBoolean(raw.conversationDefault));
+  set(out, "finderScope", asFinderScopes(raw.finderScope));
+  return out;
+};
+
+/** The validated session state for THIS instance. */
+export const readSession = (): Partial<SessionUiState> => {
+  const raw = cache.session;
+  const out: Partial<SessionUiState> = {};
   set(out, "tabs", asTabs(raw.tabs));
   set(out, "activeTab", asNullableString(raw.activeTab));
-  set(out, "finderScope", asFinderScopes(raw.finderScope));
-  set(out, "localStorageImported", asBoolean(raw.localStorageImported));
   return out;
 };
 
@@ -279,55 +305,262 @@ export const readPr = (key: string): Partial<PrUiState> => {
 /* ------------------------------------------------------------- the writes */
 
 const DEBOUNCE_MS = 300;
+/** Ceiling on how long a pending patch may be held by a re-armed debounce. */
+const MAX_WAIT_MS = 2000;
+/** How long the boot read may block the first paint before defaults win. */
+const LOAD_TIMEOUT_MS = 2000;
 
 let timer: ReturnType<typeof setTimeout> | undefined;
+/** When the oldest currently-pending patch was queued (for `MAX_WAIT_MS`). */
+let oldestPendingAt: number | null = null;
 let pendingGlobal: Record<string, unknown> | null = null;
+let pendingSession: Record<string, unknown> | null = null;
 const pendingPrs = new Map<string, Record<string, unknown>>();
 // PUTs are chained rather than fired in parallel: each is a read-modify-write
 // of one file, so the LAST patch for a key must be the one that lands.
 let chain: Promise<void> = Promise.resolve();
 
-const put = async (path: string, patch: unknown, keepalive: boolean): Promise<void> => {
-  try {
-    await fetch(path, {
-      method: "PUT",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(patch),
-      keepalive,
-    });
-  } catch {
-    // Losing a UI-state write must never surface: the app is fully functional
-    // without persistence, and the next change re-sends the whole coalesced
-    // patch anyway (the optimistic cache already holds it).
-  }
+/**
+ * How a patch reaches the server. A seam, not indirection for its own sake:
+ * this module is a BACKGROUND WRITER on a timer, and every other test in the
+ * suite installs its own `fetch` mock to count and inspect requests. A pending
+ * debounce armed by one test's store mutation would otherwise fire mid-way
+ * through an unrelated test and land in ITS mock — which is exactly the flake
+ * that made `DiffPane`'s upload assertions read the wrong request body. The
+ * vitest setup therefore DISABLES the transport for every test, and the handful
+ * of tests that are about persistence turn it back on deliberately.
+ *
+ * Only the writes go through here. The boot GET does not: it is never
+ * spontaneous — a test that wants it calls `loadUiState` itself — so it cannot
+ * race anything.
+ */
+export type UiStateTransport = (
+  path: string,
+  body: string,
+  keepalive: boolean,
+) => Promise<Response>;
+
+const fetchTransport: UiStateTransport = (path, body, keepalive) =>
+  fetch(path, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body,
+    keepalive,
+  });
+
+let transport: UiStateTransport | null = fetchTransport;
+
+/**
+ * Swaps the write transport. `null` disables persistence outright: patches still
+ * land in the read cache (so `readGlobal`/`readPr` stay truthful), but no request
+ * is made and NO TIMER IS ARMED — nothing can fire later, in another test.
+ */
+export const setUiStateTransport = (next: UiStateTransport | null): void => {
+  transport = next;
+};
+
+/** Restores the real `fetch` transport — what production always uses. */
+export const restoreUiStateTransport = (): void => {
+  transport = fetchTransport;
 };
 
 /**
- * Sends every coalesced patch. `keepalive` is for the page-teardown flush,
- * where an ordinary fetch would be cancelled as the document goes away.
+ * Chrome and Safari cap the TOTAL body size of all in-flight `keepalive`
+ * requests at 64KiB, and reject anything over it outright. A single Dockview
+ * geometry blob for a heavily split PR can exceed that on its own (the server
+ * allows values up to 128KB), so the teardown path has to notice.
+ */
+const KEEPALIVE_MAX_BYTES = 64 * 1024;
+
+/** Reports a persistence failure to the user; wired to `toast` in main.tsx. */
+let reportError: ((message: string) => void) | null = null;
+/** `bucket|reason` pairs already reported, so each distinct problem is told once. */
+let reported = new Set<string>();
+
+export const setUiStateErrorReporter = (report: ((message: string) => void) | null): void => {
+  reportError = report;
+};
+
+/**
+ * Reports each distinct problem once — keyed by (bucket, reason), not once per
+ * session. A rejected key is re-sent on every subsequent change, so reporting
+ * every attempt would toast on every keystroke; but collapsing to a single
+ * lifetime report meant a LATER, unrelated failure (a different bucket, or a
+ * different reason in the same one) was silent, and the user was told nothing
+ * about the second thing that stopped being saved.
+ */
+const reportFailure = (bucket: string, reason: string, message: string): void => {
+  const seen = `${bucket}|${reason}`;
+  if (reported.has(seen)) return;
+  reported.add(seen);
+  reportError?.(message);
+};
+
+/** One coalesced patch, ready to send, and how to put it back if the send fails. */
+interface QueuedPut {
+  path: string;
+  patch: Record<string, unknown>;
+  /**
+   * Returns the patch to the BOTTOM of its pending bucket, so a newer value
+   * queued for the same key while this request was in flight still wins.
+   */
+  requeue: () => void;
+}
+
+/**
+ * The keys a 200 response says it refused. The server applies a patch PER KEY, so
+ * a success can still carry rejections — that is the whole point of the shape: an
+ * oversized `layout` must not cost the `path` coalesced beside it.
+ */
+const rejectedKeys = async (response: Response): Promise<Record<string, string>> => {
+  try {
+    const payload: unknown = await response.json();
+    if (typeof payload !== "object" || payload === null || !("rejected" in payload)) return {};
+    const { rejected } = payload;
+    if (typeof rejected !== "object" || rejected === null) return {};
+    const out: Record<string, string> = {};
+    for (const [key, reason] of Object.entries(rejected)) out[key] = String(reason);
+    return out;
+  } catch {
+    // A response without a JSON body is a success with nothing to report.
+    return {};
+  }
+};
+
+const put = async (queued: QueuedPut, keepalive: boolean): Promise<void> => {
+  if (!transport) return;
+  const body = JSON.stringify(queued.patch);
+  const oversized = new TextEncoder().encode(body).byteLength > KEEPALIVE_MAX_BYTES;
+  // Over the keepalive cap, `keepalive: true` guarantees rejection; an ordinary
+  // request at least starts, and may well complete before the document goes.
+  try {
+    const response = await transport(queued.path, body, keepalive && !oversized);
+    if (response.ok) {
+      // Partial success: everything not named here was stored. Nothing is
+      // requeued — the server has judged these VALUES, and resending them
+      // unchanged can only fail again — but the user is told, once per reason.
+      for (const [key, reason] of Object.entries(await rejectedKeys(response))) {
+        reportFailure(
+          queued.path,
+          reason,
+          `purr could not save "${key}" (${reason}). That part of your view may ` +
+            `not come back on the next launch.`,
+        );
+      }
+      return;
+    }
+    // A 4xx is a verdict on the whole BODY — not an object, or past the
+    // whole-patch caps — and retrying it unchanged can only fail again, so it is
+    // dropped and reported. Anything else (5xx, and the network failure below) is
+    // transient: keep it queued and let the next change carry it.
+    if (response.status >= 400 && response.status < 500) {
+      reportFailure(
+        queued.path,
+        `http-${response.status}`,
+        `purr could not save your view state (the server rejected it: HTTP ${response.status}). ` +
+          `Tabs and layout may not come back on the next launch.`,
+      );
+      return;
+    }
+    queued.requeue();
+  } catch {
+    // The server is restarting, or the browser is offline. Routine, and purr has
+    // its own offline indicator — requeue silently and try again on the next
+    // change rather than toasting about something that fixes itself.
+    queued.requeue();
+  }
+};
+
+/** Drains every pending bucket into send-ordered requests. */
+const drainPending = (): QueuedPut[] => {
+  const queued: QueuedPut[] = [];
+  const global = pendingGlobal;
+  pendingGlobal = null;
+  if (global) {
+    queued.push({
+      path: "/api/ui-state/global",
+      patch: global,
+      requeue: () => {
+        pendingGlobal = { ...global, ...pendingGlobal };
+      },
+    });
+  }
+  const session = pendingSession;
+  pendingSession = null;
+  if (session) {
+    queued.push({
+      path: "/api/ui-state/session",
+      patch: session,
+      requeue: () => {
+        pendingSession = { ...session, ...pendingSession };
+      },
+    });
+  }
+  for (const [key, patch] of pendingPrs) {
+    const ref = parsePrRefKey(key);
+    if (!ref) continue;
+    queued.push({
+      path: `/api/ui-state/pr/${ref.owner}/${ref.repo}/${ref.number}`,
+      patch,
+      requeue: () => {
+        pendingPrs.set(key, { ...patch, ...pendingPrs.get(key) });
+      },
+    });
+  }
+  pendingPrs.clear();
+  return queued;
+};
+
+/**
+ * Sends every coalesced patch.
+ *
+ * `keepalive` is the page-teardown flush, and it takes a different path on
+ * purpose. Requests are normally CHAINED — each is a read-modify-write of one
+ * file, so the last patch for a key must be the one that lands — but chaining
+ * starts request N+1 only once N has resolved, and `keepalive` protects only
+ * requests the browser has already STARTED. On `pagehide` that meant every PUT
+ * after the first never left at all: the per-PR layout was routinely lost while
+ * the global patch ahead of it survived. So teardown fires everything at once,
+ * before awaiting anything, and bypasses the chain. The trade-off is that a
+ * teardown patch can overtake a chained request already in flight for the same
+ * path; over that few-hundred-millisecond window, getting the writes out matters
+ * more than their mutual order.
  */
 export const flushUiState = async (keepalive = false): Promise<void> => {
   clearTimeout(timer);
   timer = undefined;
-  const global = pendingGlobal;
-  pendingGlobal = null;
-  const prs = [...pendingPrs.entries()];
-  pendingPrs.clear();
-  if (!global && prs.length === 0) return chain;
+  oldestPendingAt = null;
+  const queued = drainPending();
+  if (queued.length === 0) return chain;
+  if (keepalive) {
+    // Every request is initiated before the first await — that is the point.
+    await Promise.all(queued.map((entry) => put(entry, true)));
+    return;
+  }
   chain = chain.then(async () => {
-    if (global) await put("/api/ui-state/global", global, keepalive);
-    for (const [key, patch] of prs) {
-      const ref = parsePrRefKey(key);
-      if (!ref) continue;
-      await put(`/api/ui-state/pr/${ref.owner}/${ref.repo}/${ref.number}`, patch, keepalive);
-    }
+    for (const entry of queued) await put(entry, false);
   });
   return chain;
 };
 
 const schedule = (): void => {
+  // With no transport there is nothing to schedule — and, more to the point,
+  // no timer left armed to fire inside somebody else's test.
+  if (!transport) {
+    pendingGlobal = null;
+    pendingSession = null;
+    pendingPrs.clear();
+    oldestPendingAt = null;
+    return;
+  }
+  oldestPendingAt ??= Date.now();
   clearTimeout(timer);
-  timer = setTimeout(() => void flushUiState(), DEBOUNCE_MS);
+  // A plain debounce never fires while changes keep arriving, and they do arrive
+  // continuously here — a held j/k, a divider drag, a scroll-driven section
+  // switch. `MAX_WAIT_MS` bounds the total delay so a user who keeps moving still
+  // gets their place saved, instead of only when they pause.
+  const delay = Math.max(0, Math.min(DEBOUNCE_MS, MAX_WAIT_MS - (Date.now() - oldestPendingAt)));
+  timer = setTimeout(() => void flushUiState(), delay);
 };
 
 /**
@@ -338,6 +571,13 @@ const schedule = (): void => {
 export const persistGlobal = (patch: Partial<GlobalUiState>): void => {
   cache = { ...cache, global: { ...cache.global, ...patch } };
   pendingGlobal = { ...pendingGlobal, ...patch };
+  schedule();
+};
+
+/** Records a patch for THIS instance's session (the open-tab strip). */
+export const persistSession = (patch: Partial<SessionUiState>): void => {
+  cache = { ...cache, session: { ...cache.session, ...patch } };
+  pendingSession = { ...pendingSession, ...patch };
   schedule();
 };
 
@@ -392,6 +632,7 @@ const legacyNumber = (key: string): number | undefined => {
 const legacyGlobal = (): Partial<GlobalUiState> => {
   const out: Partial<GlobalUiState> = {};
   set(out, "theme", asGuarded(legacyItem("purr.theme"), isThemePref));
+  set(out, "colorVision", asGuarded(legacyItem("purr.colorVision"), isColorVisionPref));
   set(out, "view", asGuarded(legacyItem("purr.view"), isViewMode));
   // "1"/"0" flags, with the same defaults their old readers used: whitespace
   // and tree view default OFF, wrap defaults ON.
@@ -430,14 +671,20 @@ const legacyLayouts = (): Map<string, SavedLayout> => {
 };
 
 /**
- * Imports the legacy localStorage state, once. Runs only when the server store
- * has nothing at all AND the import has not been recorded — `localStorageImported`
- * is written even when there was nothing to find, so this never re-runs.
+ * Imports the legacy localStorage state when the server store is empty.
+ *
+ * There is no "already imported" marker: the guard is simply that the server
+ * bucket is empty, and importing anything at all makes it non-empty, so a
+ * successful import cannot repeat. With nothing to import this writes nothing
+ * and runs again on the next boot — a scan of a dozen localStorage keys, which
+ * costs nothing and needs no bookkeeping to suppress. (An earlier version wrote
+ * a `localStorageImported` flag that nothing ever read, and documented an AND
+ * condition it did not implement.)
  */
 const importLegacyState = (): void => {
   const global = legacyGlobal();
   const layouts = legacyLayouts();
-  persistGlobal({ ...global, localStorageImported: true });
+  if (Object.keys(global).length > 0) persistGlobal(global);
   for (const [key, layout] of layouts) {
     const ref = parsePrRefKey(key);
     if (ref) persistPr(ref, { layout });
@@ -447,22 +694,44 @@ const importLegacyState = (): void => {
 /* -------------------------------------------------------------- the boot */
 
 /**
+ * Cancels every queued write and the timer holding them, WITHOUT touching the
+ * cache. That distinction matters: `resetUi` (test/fixtures.tsx) has to undo the
+ * write its own `setState` provoked — the store's persistence subscription queues
+ * a patch because `resetUi` always hands it a fresh `tabs` array — but it must
+ * NOT discard what `resetUiState`'s seed put there, which is how the vitest setup
+ * states a starting pref (the Conversation pane closed, say). Clearing both used
+ * to be the same call, and wiping the cache silently defeated that seed.
+ */
+export const clearPendingUiWrites = (): void => {
+  clearTimeout(timer);
+  timer = undefined;
+  oldestPendingAt = null;
+  pendingGlobal = null;
+  pendingSession = null;
+  pendingPrs.clear();
+};
+
+/**
  * Drops the cache and every pending write, sending nothing. `loadUiState` starts
  * from here, and the vitest setup calls it between cases so one test's writes
  * can't be read — or flushed, on a debounce timer — inside the next one.
  *
- * `seed` replaces the cache outright, WITHOUT scheduling a write: a test (or the
- * vitest setup) can state a starting pref without a debounced `fetch` firing in
- * the middle of an unrelated case. Values are still validated on read, exactly
- * like a fetched payload.
+ * `seed` replaces the cache, WITHOUT scheduling a write: a test (or the vitest
+ * setup) can state a starting pref without a debounced `fetch` firing in the
+ * middle of an unrelated case. It is a PARTIAL payload — unnamed buckets start
+ * empty — and values are still validated on read, exactly like a fetched one.
+ *
+ * Deliberately does NOT touch the transport: the setup owns that, and re-disabling
+ * it on every `beforeEach` is what makes a test's opt-in automatically expire.
  */
-export const resetUiState = (seed?: UiStatePayload): void => {
-  clearTimeout(timer);
-  timer = undefined;
-  pendingGlobal = null;
-  pendingPrs.clear();
+export const resetUiState = (seed?: Partial<UiStatePayload>): void => {
+  clearPendingUiWrites();
   chain = Promise.resolve();
-  cache = seed ?? EMPTY;
+  // A PARTIAL seed: callers name only the buckets they care about, and the rest
+  // start empty. (`session` in particular was added after the first callers were
+  // written, and none of them have a reason to seed a tab strip.)
+  cache = seed ? { ...EMPTY, ...seed } : EMPTY;
+  reported = new Set();
 };
 
 /**
@@ -477,20 +746,27 @@ export const resetUiState = (seed?: UiStatePayload): void => {
 export const loadUiState = async (): Promise<void> => {
   resetUiState();
   try {
-    const response = await fetch("/api/ui-state");
+    // Time-boxed: this call gates the FIRST PAINT, so a server that accepts the
+    // connection and then stalls would otherwise leave a blank page up
+    // indefinitely with no way out. Past the deadline we paint defaults, which is
+    // what a store with nothing saved does anyway.
+    const response = await fetch("/api/ui-state", {
+      signal: AbortSignal.timeout(LOAD_TIMEOUT_MS),
+    });
     if (response.ok) {
       const payload: unknown = await response.json();
       // Only the two buckets are checked here; every FIELD inside them is
       // re-validated by `readGlobal`/`readPr` at the point of use.
       if (isRecord(payload)) {
         const global = isRecord(payload.global) ? payload.global : {};
+        const session = isRecord(payload.session) ? payload.session : {};
         const prs: Record<string, Record<string, unknown>> = {};
         if (isRecord(payload.prs)) {
           for (const [key, bucket] of Object.entries(payload.prs)) {
             if (isRecord(bucket)) prs[key] = bucket;
           }
         }
-        cache = { global, prs };
+        cache = { global, prs, session };
       }
     }
   } catch {
@@ -498,20 +774,32 @@ export const loadUiState = async (): Promise<void> => {
     // still gets its chance.
   }
   if (Object.keys(cache.global).length === 0) importLegacyState();
-  // Flush the import synchronously-ish rather than on the debounce, so a user
-  // who closes the tab immediately still keeps their migrated prefs.
-  if (pendingGlobal) await flushUiState();
+  // Fired, not awaited: the import must not hold up the first paint, and the
+  // request is already on its way by the time this returns. Awaiting it put a
+  // whole network round-trip in front of the app for no benefit.
+  if (pendingGlobal) void flushUiState();
 };
+
+let flushInstalled = false;
 
 /**
  * Flushes on page teardown. `pagehide` is the reliable one (it fires for
  * bfcache and for real unloads); `visibilitychange` to hidden covers the mobile
  * /background-tab path where `pagehide` may never come. Both are cheap no-ops
  * when nothing is pending.
+ *
+ * Idempotent, and deliberately NOT undone by `resetUiState`: a second set of
+ * listeners would flush everything twice on the way out.
  */
 export const installUiStateFlush = (): void => {
-  addEventListener("pagehide", () => void flushUiState(true));
-  addEventListener("visibilitychange", () => {
+  if (flushInstalled) return;
+  flushInstalled = true;
+  window.addEventListener("pagehide", () => void flushUiState(true));
+  // On `document`, not `window`: `visibilitychange` is a DOCUMENT event. Real
+  // browsers dispatch it so it bubbles to the window, so listening there happened
+  // to work — but it is the wrong target, and anything dispatching a plain
+  // (non-bubbling) event at the document would never reach it.
+  document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") void flushUiState(true);
   });
 };

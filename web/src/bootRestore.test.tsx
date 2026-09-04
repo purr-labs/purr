@@ -21,6 +21,16 @@ const prC: PrRefPayload = { owner: "octo", repo: "gadgets", number: 9 };
 
 const key = ({ owner, repo, number }: PrRefPayload): string => `${owner}/${repo}#${number}`;
 
+/**
+ * Each `bootApp` case re-imports the whole module graph (`vi.resetModules`) AND
+ * renders the app, which on a loaded machine legitimately exceeds vitest's 5s
+ * default — it then fails as a timeout rather than on any assertion.
+ */
+const BOOT_APP_TIMEOUT_MS = 60_000;
+
+/** Room for the real `BOOT_TIMEOUT_MS` abort to fire before `waitFor` gives up. */
+const BOOT_SETTLE_TIMEOUT_MS = 15_000;
+
 type Store = typeof import("./store.ts");
 
 /**
@@ -28,8 +38,14 @@ type Store = typeof import("./store.ts");
  * URL, then returns the freshly evaluated store — the state it comes back with
  * IS the state a relaunched purr would paint.
  */
-const bootStore = async (served: UiStatePayload, hash = ""): Promise<Store> => {
+const bootStore = async (served: Partial<UiStatePayload>, hash = ""): Promise<Store> => {
   location.hash = hash;
+  // Let the `hashchange` that assignment may have queued fire BEFORE the fresh
+  // App mounts and starts listening. Clearing a hash an earlier test left behind
+  // otherwise delivers "the URL now names no PR" to the app under test, whose
+  // `useHashRoute` dutifully calls `showLanding()` — and the restored tab is
+  // deactivated for reasons that have nothing to do with the test.
+  await new Promise((resolve) => setTimeout(resolve, 0));
   vi.resetModules();
   vi.stubGlobal(
     "fetch",
@@ -49,7 +65,7 @@ const bootStore = async (served: UiStatePayload, hash = ""): Promise<Store> => {
  * standing in for whatever `purr <pr>` pre-opened (the `GET /api/boot` answer).
  */
 const bootApp = async (
-  served: UiStatePayload,
+  served: Partial<UiStatePayload>,
   options: { hash?: string; initialPr?: PrRefPayload | null } = {},
 ): Promise<Store> => {
   const store = await bootStore(served, options.hash);
@@ -78,7 +94,8 @@ const bootApp = async (
 
 /** A saved session: two tabs open, the second one active, sitting on a file. */
 const savedTwoTabs: UiStatePayload = {
-  global: { tabs: [prA, prB], activeTab: key(prB) },
+  global: {},
+  session: { tabs: [prA, prB], activeTab: key(prB) },
   prs: {
     [key(prA)]: { scope: "c1oid", path: "src/widget.ts", dir: null },
     [key(prB)]: { scope: "head", path: "README.md", dir: null, hideReviewed: true },
@@ -111,7 +128,8 @@ describe("restoring the saved session", () => {
 
   it("restores the saved split layout, including which panel had focus", async () => {
     const { useUi } = await bootStore({
-      global: { tabs: [prA], activeTab: key(prA) },
+      global: {},
+      session: { tabs: [prA], activeTab: key(prA) },
       prs: {
         [key(prA)]: {
           layout: {
@@ -134,7 +152,8 @@ describe("restoring the saved session", () => {
 
   it("restores the folder view a tab was left in", async () => {
     const { useUi } = await bootStore({
-      global: { tabs: [prA], activeTab: key(prA) },
+      global: {},
+      session: { tabs: [prA], activeTab: key(prA) },
       prs: { [key(prA)]: { path: "src/widget.ts", dir: "src" } },
     });
     expect(useUi.getState().dir).toBe("src");
@@ -143,7 +162,8 @@ describe("restoring the saved session", () => {
 
   it("restores the tab strip with NO active tab when the session ended on the landing", async () => {
     const { useUi } = await bootStore({
-      global: { tabs: [prA, prB], activeTab: null },
+      global: {},
+      session: { tabs: [prA, prB], activeTab: null },
       prs: {},
     });
     expect(useUi.getState().tabs).toEqual([prA, prB]);
@@ -152,7 +172,8 @@ describe("restoring the saved session", () => {
 
   it("drops a saved active tab that is no longer in the saved strip", async () => {
     const { useUi } = await bootStore({
-      global: { tabs: [prA], activeTab: key(prB) },
+      global: {},
+      session: { tabs: [prA], activeTab: key(prB) },
       prs: {},
     });
     expect(useUi.getState().tabs).toEqual([prA]);
@@ -160,16 +181,31 @@ describe("restoring the saved session", () => {
   });
 
   it("starts clean when nothing is saved", async () => {
-    const { useUi, restoredActiveTab } = await bootStore({ global: {}, prs: {} });
+    const { useUi, restoredActiveTab } = await bootStore({ global: {}, prs: {}, session: {} });
     expect(useUi.getState().tabs).toEqual([]);
     expect(useUi.getState().pr).toBeNull();
     expect(restoredActiveTab).toBe(false);
+  });
+
+  it("takes the strip from THIS instance's session, not the shared global bucket", async () => {
+    // Two purr instances used to share `global.tabs` and overwrite each other on
+    // every tab change. The server hands each one its own `session` bucket; a
+    // strip left in `global` by an older purr is migrated there server-side, so
+    // the client only ever reads `session`.
+    const { useUi } = await bootStore({
+      global: { tabs: [prC], activeTab: key(prC) },
+      prs: {},
+      session: { tabs: [prA, prB], activeTab: key(prA) },
+    });
+    expect(useUi.getState().tabs).toEqual([prA, prB]);
+    expect(useUi.getState().pr).toEqual(prA);
   });
 
   it("restores global display prefs alongside the session", async () => {
     const { useUi } = await bootStore({
       global: { view: "split", wrap: false, treeView: true, searchCtx: 9 },
       prs: {},
+      session: {},
     });
     const state = useUi.getState();
     expect(state.view).toBe("split");
@@ -208,27 +244,186 @@ describe("what wins the active tab", () => {
     expect(restoredActiveTab).toBe(true);
   });
 
-  it("`purr <pr>` wins over the restored active tab, keeping every saved tab open", async () => {
-    const { useUi } = await bootApp(savedTwoTabs, { initialPr: prC });
-    await waitFor(() => expect(useUi.getState().pr).toEqual(prC));
-    expect(useUi.getState().tabs).toEqual([prA, prB, prC]);
-  });
+  it(
+    "`purr <pr>` wins over the restored active tab, keeping every saved tab open",
+    async () => {
+      const { useUi } = await bootApp(savedTwoTabs, { initialPr: prC });
+      await waitFor(() => expect(useUi.getState().pr).toEqual(prC));
+      expect(useUi.getState().tabs).toEqual([prA, prB, prC]);
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
 
-  it("with no `purr <pr>` argument, the restored tab stays active", async () => {
-    const { useUi } = await bootApp(savedTwoTabs, { initialPr: null });
-    // `getAllByText`: this boot has no saved `conversationDefault`, so the
-    // Conversation pane opens with the PR view and renders the PR title beside
-    // the header's own copy of it.
-    await waitFor(() => expect(screen.getAllByText("Add widgets").length).toBeGreaterThan(0));
-    expect(useUi.getState().pr).toEqual(prB);
-    expect(useUi.getState().tabs).toEqual([prA, prB]);
-  });
+  it(
+    "with no `purr <pr>` argument, the restored tab stays active",
+    async () => {
+      const { useUi } = await bootApp(savedTwoTabs, { initialPr: null });
+      // `getAllByText`: this boot has no saved `conversationDefault`, so the
+      // Conversation pane opens with the PR view and renders the PR title beside
+      // the header's own copy of it.
+      await waitFor(() => expect(screen.getAllByText("Add widgets").length).toBeGreaterThan(0));
+      expect(useUi.getState().pr).toEqual(prB);
+      expect(useUi.getState().tabs).toEqual([prA, prB]);
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
 
-  it("`purr <pr>` naming an ALREADY-saved tab just activates it", async () => {
-    const { useUi } = await bootApp(savedTwoTabs, { initialPr: prA });
-    await waitFor(() => expect(useUi.getState().pr).toEqual(prA));
-    expect(useUi.getState().tabs).toEqual([prA, prB]);
-    expect(useUi.getState().path).toBe("src/widget.ts");
+  it(
+    "`purr <pr>` naming an ALREADY-saved tab just activates it",
+    async () => {
+      const { useUi } = await bootApp(savedTwoTabs, { initialPr: prA });
+      await waitFor(() => expect(useUi.getState().pr).toEqual(prA));
+      expect(useUi.getState().tabs).toEqual([prA, prB]);
+      expect(useUi.getState().path).toBe("src/widget.ts");
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
+  /**
+   * A boot that fails, or accepts the connection and then never answers, must not
+   * wedge the app. `usePrRoute` waits for `boot.isError || boot.data`, so before
+   * `BOOT_TIMEOUT_MS` a stalled boot left `routeSettled` false and the restored tab
+   * on "Opening…" forever — no error, no Try again, nothing to click.
+   */
+  it.each([
+    // A stall that honours the abort signal, exactly as `fetch` does — the
+    // request only ends because the time-box aborts it.
+    [
+      "hangs",
+      (signal?: AbortSignal | null) =>
+        new Promise<Response>((_resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        }),
+    ],
+    ["500s", () => Promise.resolve(new Response("{}", { status: 500 }))],
+  ])(
+    "settles the route on its saved tabs when /api/boot %s",
+    async (_label, bootAnswer) => {
+      const store = await bootStore(savedTwoTabs);
+      expect(store.useUi.getState().routeSettled).toBe(false);
+
+      const { App } = await import("./App.tsx");
+      const { emptyReview, makeSession } = await import("./test/fixtures.tsx");
+      const { reviewKey } = await import("./queries.ts");
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+      });
+      client.setQueryData(["recent-prs"], { prs: [] });
+      for (const ref of [prA, prB, prC]) client.setQueryData(reviewKey(ref), emptyReview);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((path: string, options?: RequestInit) =>
+          path === "/api/boot"
+            ? bootAnswer(options?.signal)
+            : Promise.resolve(new Response(JSON.stringify(makeSession()))),
+        ),
+      );
+      render(
+        <QueryClientProvider client={client}>
+          <App />
+        </QueryClientProvider>,
+      );
+
+      // The route settles on the restored tab rather than waiting forever, and the
+      // PR actually opens.
+      await waitFor(() => expect(store.useUi.getState().routeSettled).toBe(true), {
+        timeout: BOOT_SETTLE_TIMEOUT_MS,
+      });
+      expect(store.useUi.getState().pr).toEqual(prB);
+      expect(store.useUi.getState().tabs).toEqual([prA, prB]);
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
+  it(
+    "passes an abort signal to /api/boot, so a stall cannot outlast the time-box",
+    async () => {
+      const { BOOT_TIMEOUT_MS } = await import("./queries.ts");
+      expect(BOOT_TIMEOUT_MS).toBeGreaterThan(0);
+      const signals: (AbortSignal | null | undefined)[] = [];
+      await bootStore(savedTwoTabs);
+      const { App } = await import("./App.tsx");
+      const { emptyReview } = await import("./test/fixtures.tsx");
+      const { reviewKey } = await import("./queries.ts");
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+      });
+      client.setQueryData(["recent-prs"], { prs: [] });
+      for (const ref of [prA, prB, prC]) client.setQueryData(reviewKey(ref), emptyReview);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((path: string, options?: RequestInit) => {
+          if (path === "/api/boot") signals.push(options?.signal);
+          return Promise.resolve(new Response(JSON.stringify({ initialPr: null })));
+        }),
+      );
+      render(
+        <QueryClientProvider client={client}>
+          <App />
+        </QueryClientProvider>,
+      );
+      await waitFor(() => expect(signals.length).toBeGreaterThan(0));
+      expect(signals[0]).toBeInstanceOf(AbortSignal);
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
+  /**
+   * The restored tab is PROVISIONAL until `GET /api/boot` says whether the CLI
+   * named a different PR. Requesting its session first is not merely wasted work:
+   * every PR-scoped route builds a session, and a cold build shells out to git
+   * synchronously — so purr would block its own event loop cloning a repository
+   * it is about to abandon.
+   */
+  it("requests no PR-scoped data for a restored tab until /api/boot has answered", async () => {
+    const requested: string[] = [];
+    const store = await bootStore(savedTwoTabs);
+    expect(store.restoredActiveTab).toBe(true);
+    expect(store.useUi.getState().routeSettled).toBe(false);
+
+    const { App } = await import("./App.tsx");
+    const { makeSession } = await import("./test/fixtures.tsx");
+    const { reviewKey } = await import("./queries.ts");
+    const { emptyReview } = await import("./test/fixtures.tsx");
+
+    // The boot query is answered manually, so the gap between "restored" and
+    // "boot answered" can be observed instead of raced.
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(["recent-prs"], { prs: [] });
+    for (const ref of [prA, prB, prC]) client.setQueryData(reviewKey(ref), emptyReview);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string) => {
+        requested.push(path);
+        if (path === "/api/boot") {
+          return Promise.resolve(
+            new Response(JSON.stringify({ initialPr: prC, currentRepo: null })),
+          );
+        }
+        return Promise.resolve(new Response(JSON.stringify(makeSession())));
+      }),
+    );
+    render(
+      <QueryClientProvider client={client}>
+        <App />
+      </QueryClientProvider>,
+    );
+
+    // Before anything settles, /api/boot is the ONLY thing asked for — no
+    // session for the restored tab prB.
+    expect(requested.filter((path) => path.includes("/api/pr/"))).toEqual([]);
+
+    // Once the CLI's PR wins, its session (and only its) is fetched.
+    await waitFor(() => expect(store.useUi.getState().pr).toEqual(prC));
+    await waitFor(() =>
+      expect(requested.some((path) => path.includes("/api/pr/octo/gadgets/9/session"))).toBe(true),
+    );
+    expect(
+      requested.some((path) => path.includes("/api/pr/octo/widgets/3/session")),
+      "the provisional tab's session must never have been requested",
+    ).toBe(false);
   });
 });
 
@@ -240,7 +435,7 @@ describe("what wins the active tab", () => {
 describe("restoring the navigation model's state", () => {
   it("brings the Conversation pane back open for the PR that had it open", async () => {
     const { useUi } = await bootStore({
-      global: { tabs: [prA], activeTab: key(prA) },
+      session: { tabs: [prA], activeTab: key(prA) },
       prs: { [key(prA)]: { conversationOpen: true } },
     });
     expect(useUi.getState().conversationOpen).toBe(true);
@@ -248,7 +443,8 @@ describe("restoring the navigation model's state", () => {
 
   it("brings it back CLOSED for a PR that closed it, whatever the global default", async () => {
     const { useUi } = await bootStore({
-      global: { tabs: [prA], activeTab: key(prA), conversationDefault: true },
+      global: { conversationDefault: true },
+      session: { tabs: [prA], activeTab: key(prA) },
       prs: { [key(prA)]: { conversationOpen: false } },
     });
     expect(useUi.getState().conversationOpen).toBe(false);
@@ -256,7 +452,8 @@ describe("restoring the navigation model's state", () => {
 
   it("falls back to the global default for a PR with no saved pane state", async () => {
     const { useUi } = await bootStore({
-      global: { tabs: [prA], activeTab: key(prA), conversationDefault: false },
+      global: { conversationDefault: false },
+      session: { tabs: [prA], activeTab: key(prA) },
       prs: { [key(prA)]: { scope: "head" } },
     });
     expect(useUi.getState().conversationOpen).toBe(false);
@@ -264,7 +461,7 @@ describe("restoring the navigation model's state", () => {
 
   it("restores the per-scope location memory, pruned to the restored layout", async () => {
     const { useUi } = await bootStore({
-      global: { tabs: [prA], activeTab: key(prA) },
+      session: { tabs: [prA], activeTab: key(prA) },
       prs: {
         [key(prA)]: {
           layout: {

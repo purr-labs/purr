@@ -19,7 +19,14 @@ import type { PrRefPayload } from "@purr/api-types";
 import { panelLayoutOf, type SavedLayout } from "../lib/layoutStorage.ts";
 import { newPanelId } from "../lib/panels.ts";
 import { prRefKey } from "../lib/prRef.ts";
-import { flushUiState, loadUiState, persistPr, readPr, resetUiState } from "../lib/uiState.ts";
+import {
+  flushUiState,
+  loadUiState,
+  persistPr,
+  readPr,
+  resetUiState,
+  restoreUiStateTransport,
+} from "../lib/uiState.ts";
 
 const ref: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
 const key = prRefKey(ref);
@@ -44,6 +51,7 @@ const widths = (api: DockviewApi): number[] => api.groups.map((group) => group.w
 let sent: unknown[] = [];
 
 const stubFetch = (served: unknown): void => {
+  restoreUiStateTransport();
   vi.stubGlobal(
     "fetch",
     vi.fn((path: string, options?: RequestInit) => {

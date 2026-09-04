@@ -14,9 +14,15 @@ import {
   loadUiState,
   persistGlobal,
   persistPr,
+  persistSession,
   readGlobal,
+  readSession,
   readPr,
+  installUiStateFlush,
   resetUiState,
+  restoreUiStateTransport,
+  setUiStateErrorReporter,
+  setUiStateTransport,
 } from "./uiState.ts";
 
 interface Recorded {
@@ -24,6 +30,7 @@ interface Recorded {
   method: string;
   body: unknown;
   keepalive: boolean;
+  signal: AbortSignal | null | undefined;
 }
 
 let calls: Recorded[] = [];
@@ -40,6 +47,7 @@ const stubFetch = (): void => {
         method: options?.method ?? "GET",
         body: typeof options?.body === "string" ? JSON.parse(options.body) : undefined,
         keepalive: options?.keepalive ?? false,
+        signal: options?.signal,
       });
       if (served === null) return Promise.reject(new Error("network down"));
       return Promise.resolve(new Response(JSON.stringify(served)));
@@ -49,11 +57,30 @@ const stubFetch = (): void => {
 
 const puts = (): Recorded[] => calls.filter((call) => call.method === "PUT");
 
+/** A Dockview-blob stand-in past the server's per-value cap. */
+const HUGE_LAYOUT = {
+  dock: null,
+  panels: [{ id: "panel-1", path: "x".repeat(200), dir: null }],
+  active: "panel-1",
+};
+
+/** A promise plus its resolver, for holding a request open in the middle of a test. */
+const deferred = (): { promise: Promise<void>; release: () => void } => {
+  const resolvers: (() => void)[] = [];
+  const promise = new Promise<void>((resolve) => resolvers.push(resolve));
+  return { promise, release: () => resolvers.forEach((resolve) => resolve()) };
+};
+
 beforeEach(() => {
   served = { global: {}, prs: {} };
   vi.useFakeTimers();
   stubFetch();
   resetUiState();
+  // setup.ts disables the write transport for every test in the suite (see
+  // test/persistenceIsolation.test.ts for why). This file is the one that is
+  // ABOUT the writes, so it opts back in; the setup disables it again for
+  // whatever runs next.
+  restoreUiStateTransport();
 });
 
 afterEach(() => {
@@ -79,6 +106,12 @@ describe("loadUiState", () => {
     served = null;
     await expect(loadUiState()).resolves.toBeUndefined();
     expect(readGlobal().view).toBeUndefined();
+  });
+
+  it("passes an abort signal, so a stalled server cannot hold the first paint forever", async () => {
+    await loadUiState();
+    const get = calls.find((call) => call.method === "GET");
+    expect(get?.signal).toBeInstanceOf(AbortSignal);
   });
 
   it("drops pending writes, so a reload cannot flush the previous session's patches", async () => {
@@ -114,15 +147,17 @@ describe("validated reads", () => {
   });
 
   it("keeps null apart from absent: `activeTab: null` is the landing", async () => {
-    served = { global: { activeTab: null }, prs: {} };
+    served = { global: {}, prs: {}, session: { activeTab: null } };
     await loadUiState();
-    expect(readGlobal().activeTab).toBeNull();
-    expect("activeTab" in readGlobal()).toBe(true);
+    expect(readSession().activeTab).toBeNull();
+    expect("activeTab" in readSession()).toBe(true);
   });
 
   it("drops malformed tab entries and deduplicates the rest, preserving order", async () => {
     served = {
-      global: {
+      global: {},
+      prs: {},
+      session: {
         tabs: [
           { owner: "octo", repo: "purr", number: 7 },
           { owner: "octo", repo: "purr" }, // no number
@@ -131,10 +166,9 @@ describe("validated reads", () => {
           "nope",
         ],
       },
-      prs: {},
     };
     await loadUiState();
-    expect(readGlobal().tabs).toEqual([
+    expect(readSession().tabs).toEqual([
       { owner: "octo", repo: "purr", number: 7 },
       { owner: "octo", repo: "widgets", number: 3 },
     ]);
@@ -236,14 +270,26 @@ describe("debounce and coalescing", () => {
     expect(puts()[1]?.body).toEqual({ path: "b.ts" });
   });
 
-  it("sends the global patch before the per-PR ones in a mixed flush", async () => {
+  it("sends global, then session, then the per-PR patches in a mixed flush", async () => {
     persistPr({ owner: "octo", repo: "purr", number: 7 }, { scope: "c1oid" });
-    persistGlobal({ activeTab: "octo/purr#7" });
+    persistSession({ activeTab: "octo/purr#7" });
+    persistGlobal({ view: "split" });
     await vi.advanceTimersByTimeAsync(300);
     expect(puts().map((call) => call.path)).toEqual([
       "/api/ui-state/global",
+      "/api/ui-state/session",
       "/api/ui-state/pr/octo/purr/7",
     ]);
+  });
+
+  it("keeps the session bucket apart from the shared global one", async () => {
+    persistSession({ activeTab: "octo/purr#7" });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(puts()).toHaveLength(1);
+    expect(puts()[0]).toMatchObject({
+      path: "/api/ui-state/session",
+      body: { activeTab: "octo/purr#7" },
+    });
   });
 
   it("a failing PUT is swallowed and never blocks the next one", async () => {
@@ -281,18 +327,270 @@ describe("flushUiState", () => {
     expect(puts()[0]?.keepalive).toBe(true);
   });
 
-  it("flushes on pagehide and on visibilitychange to hidden", async () => {
-    // `installUiStateFlush` is called once at boot by main.tsx, so its listeners
-    // are wired here directly rather than re-installing them per test.
+  it("installUiStateFlush really flushes on a dispatched pagehide", async () => {
+    installUiStateFlush();
+    persistGlobal({ view: "split" });
+    expect(puts()).toEqual([]);
+
+    // The handler initiates the request synchronously, so no timer may be
+    // advanced here — advancing one would let the ordinary 300ms debounce
+    // fire first and the assertion would be about the wrong flush.
+    window.dispatchEvent(new Event("pagehide"));
+    expect(puts()).toHaveLength(1);
+    expect(puts()[0]).toMatchObject({ path: "/api/ui-state/global", keepalive: true });
+  });
+
+  it("installUiStateFlush really flushes on visibilitychange to hidden", async () => {
+    installUiStateFlush();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    try {
+      persistPr({ owner: "octo", repo: "purr", number: 7 }, { path: "a.ts" });
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(puts()).toHaveLength(1);
+      expect(puts()[0]).toMatchObject({ path: "/api/ui-state/pr/octo/purr/7", keepalive: true });
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
+  it("ignores a visibilitychange that is not to hidden", async () => {
+    installUiStateFlush();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    try {
+      persistGlobal({ view: "split" });
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(50);
+      expect(puts()).toEqual([]);
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
+  it("STARTS every teardown request before awaiting any of them", async () => {
+    // `keepalive` only protects a request the browser has already begun. The
+    // chained path starts request N+1 after N resolves, so on pagehide every PUT
+    // after the first never left — the per-PR layout was routinely lost while the
+    // global patch ahead of it survived.
+    const started: string[] = [];
+    const held = deferred();
+    setUiStateTransport(async (path) => {
+      started.push(path);
+      await held.promise;
+      return new Response("{}");
+    });
+
+    persistGlobal({ view: "split" });
+    persistPr({ owner: "octo", repo: "purr", number: 7 }, { path: "a.ts" });
+    persistPr({ owner: "octo", repo: "widgets", number: 3 }, { path: "b.ts" });
+    const flushed = flushUiState(true);
+
+    // All three are in flight while the first is still unresolved.
+    await vi.waitFor(() => expect(started).toHaveLength(3));
+    expect(started).toEqual([
+      "/api/ui-state/global",
+      "/api/ui-state/pr/octo/purr/7",
+      "/api/ui-state/pr/octo/widgets/3",
+    ]);
+    held.release();
+    await flushed;
+  });
+
+  it("skips keepalive for a body over the 64KiB cap, rather than guaranteeing rejection", async () => {
+    const seen: { path: string; keepalive: boolean; bytes: number }[] = [];
+    setUiStateTransport((path, body, keepalive) => {
+      seen.push({ path, keepalive, bytes: body.length });
+      return Promise.resolve(new Response("{}"));
+    });
+    // The server allows values up to 128KB; browsers reject keepalive bodies over 64KiB.
+    persistPr(
+      { owner: "octo", repo: "purr", number: 7 },
+      {
+        scope: "x".repeat(70 * 1024),
+      },
+    );
     persistGlobal({ view: "split" });
     await flushUiState(true);
-    const sentOnHide = puts().length;
-    expect(sentOnHide).toBe(1);
 
-    persistPr({ owner: "octo", repo: "purr", number: 7 }, { path: "a.ts" });
-    await flushUiState(true);
-    expect(puts()).toHaveLength(2);
-    expect(puts()[1]).toMatchObject({ path: "/api/ui-state/pr/octo/purr/7", keepalive: true });
+    const global = seen.find((entry) => entry.path === "/api/ui-state/global");
+    const layout = seen.find((entry) => entry.path.includes("/pr/"));
+    expect(global?.keepalive).toBe(true); // small enough — still protected
+    expect(layout?.keepalive).toBe(false); // oversized — sent as an ordinary request
+    expect(layout?.bytes).toBeGreaterThan(64 * 1024);
+  });
+});
+
+describe("failed writes", () => {
+  it("keeps a patch queued when the server is unreachable, and re-sends it later", async () => {
+    let fail = true;
+    const paths: string[] = [];
+    setUiStateTransport((path) => {
+      paths.push(path);
+      return fail ? Promise.reject(new Error("down")) : Promise.resolve(new Response("{}"));
+    });
+
+    persistGlobal({ view: "split" });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(paths).toEqual(["/api/ui-state/global"]);
+
+    // The lost patch is still pending, so the next change carries BOTH values.
+    fail = false;
+    const bodies: unknown[] = [];
+    setUiStateTransport((path, body) => {
+      paths.push(path);
+      bodies.push(JSON.parse(body));
+      return Promise.resolve(new Response("{}"));
+    });
+    persistGlobal({ wrap: false });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(bodies).toEqual([{ view: "split", wrap: false }]);
+  });
+
+  it("a newer value queued during a failed send still wins over the retried one", async () => {
+    const held = deferred();
+    const bodies: unknown[] = [];
+    setUiStateTransport(async (_path, body) => {
+      bodies.push(JSON.parse(body));
+      await held.promise;
+      throw new Error("down");
+    });
+    persistGlobal({ view: "split" });
+    await vi.advanceTimersByTimeAsync(300);
+    // While that request is in flight and doomed, the user changes the same key.
+    persistGlobal({ view: "unified" });
+    held.release();
+    await vi.advanceTimersByTimeAsync(300);
+    // The requeued (older) patch must not clobber the newer value.
+    expect(bodies.at(-1)).toEqual({ view: "unified" });
+  });
+
+  /**
+   * THE REPRO for "one bad key destroys its siblings". The client coalesces a
+   * debounce window into ONE PUT, so an oversized `layout` and a good `path` travel
+   * together; the server now judges each key and applies what it can, and the
+   * client must keep the accepted ones and report only what was refused.
+   */
+  it("keeps the accepted keys of a partially-rejected patch, and reports the rest", async () => {
+    const messages: string[] = [];
+    setUiStateErrorReporter((message) => messages.push(message));
+    const bodies: unknown[] = [];
+    setUiStateTransport((_path, body) => {
+      bodies.push(JSON.parse(body));
+      // A partial success, exactly as the server answers it: 200, with the key it
+      // refused named in `rejected`.
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({ pr: { path: "a.ts" }, rejected: { layout: "value too large" } }),
+        ),
+      );
+    });
+    try {
+      const ref = { owner: "octo", repo: "purr", number: 7 };
+      persistPr(ref, { layout: HUGE_LAYOUT });
+      persistPr(ref, { path: "a.ts" });
+      await vi.advanceTimersByTimeAsync(300);
+
+      // One PUT carrying both keys...
+      expect(bodies).toHaveLength(1);
+      expect(bodies[0]).toMatchObject({ path: "a.ts" });
+
+      // ...the refused key is reported...
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toContain("layout");
+
+      // ...and NOTHING is requeued, so the next change carries only itself. The
+      // accepted `path` was stored, and the rejected `layout` cannot be fixed by
+      // resending it unchanged.
+      persistPr(ref, { scope: "head" });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(bodies).toHaveLength(2);
+      expect(bodies[1]).toEqual({ scope: "head" });
+    } finally {
+      setUiStateErrorReporter(null);
+    }
+  });
+
+  it("reports a second, different failure instead of going quiet after the first", async () => {
+    const messages: string[] = [];
+    setUiStateErrorReporter((message) => messages.push(message));
+    setUiStateTransport((path) =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            rejected:
+              path === "/api/ui-state/global"
+                ? { view: "bad view" }
+                : { layout: "value too large" },
+          }),
+        ),
+      ),
+    );
+    try {
+      persistGlobal({ view: "split" });
+      await vi.advanceTimersByTimeAsync(300);
+      persistPr({ owner: "octo", repo: "purr", number: 7 }, { layout: HUGE_LAYOUT });
+      await vi.advanceTimersByTimeAsync(300);
+      // Two distinct (bucket, reason) pairs: a once-per-SESSION latch would have
+      // swallowed the second and left the user unaware their layout is not saved.
+      expect(messages).toHaveLength(2);
+
+      // The same problem again stays quiet, though.
+      persistGlobal({ view: "unified" });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(messages).toHaveLength(2);
+    } finally {
+      setUiStateErrorReporter(null);
+    }
+  });
+
+  it("drops a 4xx-rejected patch and reports it exactly once", async () => {
+    const messages: string[] = [];
+    setUiStateErrorReporter((message) => messages.push(message));
+    const bodies: unknown[] = [];
+    setUiStateTransport((_path, body) => {
+      bodies.push(JSON.parse(body));
+      return Promise.resolve(new Response("{}", { status: 400 }));
+    });
+    try {
+      persistGlobal({ view: "split" });
+      await vi.advanceTimersByTimeAsync(300);
+      persistGlobal({ wrap: false });
+      await vi.advanceTimersByTimeAsync(300);
+
+      // Retrying a patch the server has judged unacceptable can only fail again,
+      // so it is dropped rather than requeued...
+      expect(bodies).toEqual([{ view: "split" }, { wrap: false }]);
+      // ...and the user is told once, not on every keystroke.
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toContain("could not save your view state");
+    } finally {
+      setUiStateErrorReporter(null);
+    }
+  });
+
+  it("requeues a 5xx, which is transient, instead of dropping it", async () => {
+    const bodies: unknown[] = [];
+    setUiStateTransport((_path, body) => {
+      bodies.push(JSON.parse(body));
+      return Promise.resolve(new Response("{}", { status: 503 }));
+    });
+    persistGlobal({ view: "split" });
+    await vi.advanceTimersByTimeAsync(300);
+    persistGlobal({ wrap: false });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(bodies).toEqual([{ view: "split" }, { view: "split", wrap: false }]);
+  });
+});
+
+describe("the debounce has a ceiling", () => {
+  it("flushes at MAX_WAIT_MS even while changes keep arriving", async () => {
+    // A held j/k or a divider drag re-arms a plain debounce forever, so the
+    // user's place would only ever be saved once they stopped moving.
+    for (let tick = 0; tick < 12; tick++) {
+      persistGlobal({ searchCtx: tick });
+      await vi.advanceTimersByTimeAsync(200); // always inside the 300ms debounce
+    }
+    expect(puts().length).toBeGreaterThan(0);
+    expect(puts().length).toBeLessThan(4); // still coalescing, not one per change
   });
 });
 
@@ -332,7 +630,6 @@ describe("the one-time localStorage import", () => {
       railHeight: 55,
       searchMode: "repo",
       searchCtx: 7,
-      localStorageImported: true,
     });
     expect(readPr("octo/purr#7").layout).toMatchObject({ active: "panel-1" });
 
@@ -348,32 +645,40 @@ describe("the one-time localStorage import", () => {
     served = { global: { view: "unified" }, prs: {} };
     await loadUiState();
     expect(readGlobal().view).toBe("unified");
-    expect(readGlobal().localStorageImported).toBeUndefined();
     expect(puts()).toEqual([]);
   });
 
-  it("records the import even with nothing to import, so it never runs twice", async () => {
+  it("writes nothing at all when there is nothing to import", async () => {
     await loadUiState();
-    expect(readGlobal().localStorageImported).toBe(true);
-    expect(puts()[0]?.body).toEqual({ localStorageImported: true });
+    await vi.advanceTimersByTimeAsync(400);
+    expect(puts()).toEqual([]);
+  });
 
-    // The next boot sees a non-empty store and imports nothing — even if a
-    // legacy key showed up in between.
-    served = { global: { localStorageImported: true }, prs: {} };
+  it("cannot run twice, because importing anything makes the store non-empty", async () => {
     localStorage.setItem("purr.view", "split");
     await loadUiState();
-    expect(readGlobal().view).toBeUndefined();
+    expect(readGlobal().view).toBe("split");
+
+    // The next boot reads back what the import wrote, so the guard (an empty
+    // global bucket) no longer holds — even with a legacy key still sitting there.
+    served = { global: { view: "split" }, prs: {} };
+    localStorage.setItem("purr.wrap", "0");
+    await loadUiState();
+    expect(readGlobal().wrap).toBeUndefined();
   });
 
   it("skips absent numeric prefs rather than importing them as 0", async () => {
     localStorage.setItem("purr.view", "split");
+    localStorage.setItem("purr.searchCtx", "0"); // a real 0 still imports
     await loadUiState();
+    expect(readGlobal().searchCtx).toBe(0);
     // `Number(null)` is 0, and a 0px sidebar is not a preference anyone set.
     expect(readGlobal().sidebarWidth).toBeUndefined();
     expect(readGlobal().railHeight).toBeUndefined();
   });
 
   it("ignores a legacy layout key that isn't a PR ref, or whose value is corrupt", async () => {
+    localStorage.setItem("purr.view", "split"); // something real to import
     localStorage.setItem("purr.layout.not-a-ref", JSON.stringify({ panels: [], active: "x" }));
     localStorage.setItem("purr.layout.octo/purr#7", "{not json");
     await loadUiState();

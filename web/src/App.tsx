@@ -14,6 +14,7 @@ import {
   toggleView,
   toggleWhitespace,
 } from "./actions.ts";
+import { isTransientError } from "./api.ts";
 import { BlamePanel } from "./components/BlamePanel.tsx";
 import { CommitRail } from "./components/CommitRail.tsx";
 import { ContentHead } from "./components/ContentHead.tsx";
@@ -82,22 +83,55 @@ const useHashRoute = (): void => {
 };
 
 /**
- * The escape hatch for an unopenable PR — a bad `#pr=` edit, or a ref whose
- * gh fetch/clone fails: once the session query errors with nothing cached,
- * fall back to the landing with a toast instead of a dead screen. The hash
- * is replaced, not pushed — bouncing off a broken PR is not a navigation.
+ * The escape hatch for a PR that genuinely CANNOT be opened — a bad `#pr=` edit,
+ * a deleted PR, a ref gh rejects: once the session query errors with nothing
+ * cached, fall back to the landing with a toast instead of a dead screen. The
+ * hash is replaced, not pushed — bouncing off a broken PR is not a navigation.
+ *
+ * A TRANSIENT failure is explicitly excluded, and that exclusion is the whole
+ * reason this hook is careful. Relaunching purr while GitHub (or purr's own
+ * server) is unreachable used to close the active restored tab, which activated
+ * its neighbour, whose session failed for the same reason, which closed that
+ * too — cascading through the entire restored strip until `tabs` was empty. The
+ * store's persistence subscription then wrote that empty strip to durable
+ * storage, so the saved session was destroyed: reconnecting and relaunching gave
+ * you the landing and nothing else. Being offline must never be read as a verdict
+ * on a PR. The tab stays, and renders a retry (see `PrUnavailable` below).
+ *
+ * Belt and braces on top of that, and INDEPENDENT of the classification: at most
+ * ONE tab is closed per pass. Closing a tab activates its neighbour, so if that
+ * neighbour's session fails too, the failure is systemic wearing a per-PR
+ * disguise — no classification is ever going to be perfect, and the cost of
+ * getting it wrong is the whole strip. The rest stay as retryable tabs, and the
+ * latch reopens as soon as any session succeeds, so a genuinely bad deep link
+ * later in the session still bounces.
+ *
+ * A ref is also only ever escaped once, so a reopen that fails again cannot loop.
  */
 const useSessionErrorEscape = (): void => {
   const pr = useUi((state) => state.pr);
   const session = useSession();
   const failed = pr !== null && session.isError && session.data === undefined;
+  const transient = isTransientError(session.error);
   const message = session.error?.message ?? "unknown error";
+  const escaped = useRef(new Set<string>());
+  const closedInPass = useRef(false);
+  // Any session that loads means the app is functional again, which ends the pass.
+  const recovered = session.data !== undefined;
   useEffect(() => {
-    if (!failed || !pr) return;
+    if (recovered) closedInPass.current = false;
+  }, [recovered]);
+  useEffect(() => {
+    if (!failed || !pr || transient) return;
+    const key = prTabKey(pr);
+    if (escaped.current.has(key)) return;
+    if (closedInPass.current) return;
+    escaped.current.add(key);
+    closedInPass.current = true;
     toast(`Could not open ${pr.owner}/${pr.repo}#${pr.number}: ${message}`);
     history.replaceState(null, "", " ");
     closeTab(pr);
-  }, [failed, pr, message]);
+  }, [failed, transient, pr, message]);
 };
 
 /**
@@ -124,22 +158,39 @@ const usePrRoute = (): boolean => {
   if (pr !== null && !restoredActiveTab) applied.current = true;
   const boot = useBootQuery(!applied.current);
   const initialPr = boot.data?.initialPr ?? null;
+  const settled =
+    applied.current || boot.isError || (boot.data !== undefined && initialPr === null);
   useEffect(() => {
     if (applied.current || boot.data === undefined) return;
     applied.current = true;
     if (initialPr) openPr(initialPr);
   }, [boot.data, initialPr]);
+  // A boot that fails or times out (see `BOOT_TIMEOUT_MS`) must not wedge the
+  // app: the route settles as "no CLI PR" and whatever was restored stands. Said
+  // out loud, because silently ignoring the launch argument would otherwise look
+  // like purr had forgotten it.
+  useEffect(() => {
+    if (applied.current || !boot.isError) return;
+    applied.current = true;
+    toast("Could not ask purr which PR it opened — showing your saved tabs.");
+  }, [boot.isError]);
+  // Publishing it to the store is what actually gates the PR-scoped queries
+  // (`useRoutedPr` in queries.ts). A restored tab is provisional until the boot
+  // answer lands, and until then its session — a synchronous git clone on the
+  // server, for a repo `purr <pr>` may be about to override — must not be
+  // requested.
+  useEffect(() => {
+    if (settled) useUi.setState({ routeSettled: true });
+  }, [settled]);
   // Settled once the route was answered (a deep link, the boot answer applied,
   // or a closed last tab landing here), the boot answer is in and named no PR,
   // or the boot call failed and whatever is restored is all there is to show.
   // While the boot query is still deciding, nothing renders — so neither the
   // landing nor a restored tab flashes before the fast path gets its say.
-  return (
-    applied.current ||
-    boot.isError ||
-    (boot.data !== undefined && initialPr === null) ||
-    pr !== null
-  );
+  //
+  // Deliberately NOT `|| pr !== null`: that reported a restored tab as settled
+  // immediately, which is exactly the premature-session bug above.
+  return settled;
 };
 
 /**
@@ -509,11 +560,38 @@ export const App = (): ReactNode => {
       </>
     ) : null;
   }
+  // A tab whose session could not be built stays open and offers a retry. For a
+  // TRANSIENT failure this is the whole answer — the tab must not be closed (see
+  // `useSessionErrorEscape`), and reconnecting plus one click recovers it. For a
+  // permanent one the escape hatch closes the tab a tick later, so this shows
+  // for a frame; it is also the fallback if that hatch has already fired for
+  // this ref, which beats a spinner that never resolves.
+  if (session.data === undefined && session.isError) {
+    return (
+      <>
+        <PrTabs />
+        <main className="pr-loading" role="alert">
+          <p>
+            Could not open {pr.owner}/{pr.repo}#{pr.number}
+          </p>
+          <p className="pr-loading-hint">
+            {isTransientError(session.error)
+              ? "GitHub is unreachable. Your open tabs are safe — retry once you are back online."
+              : (session.error?.message ?? "unknown error")}
+          </p>
+          <button type="button" className="btn" onClick={() => void session.refetch()}>
+            Try again
+          </button>
+        </main>
+        <Toast />
+        {selectorOpen && <PrSelector variant="dialog" />}
+      </>
+    );
+  }
   // A tab whose session is still building (a cold auto-clone can take tens of
   // seconds) shows a lightweight loading view instead of empty PR chrome —
   // the tab strip stays fully interactive, so other tabs (and ⌘K) keep
-  // working while the build runs. A failed build is `useSessionErrorEscape`'s
-  // job: toast + close tab, which routes back to whatever else is open.
+  // working while the build runs.
   if (session.data === undefined) {
     return (
       <>

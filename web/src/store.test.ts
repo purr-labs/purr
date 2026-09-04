@@ -2,7 +2,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrRefPayload } from "@purr/api-types";
 
 import { resetUi } from "./test/fixtures.tsx";
-import { persistPr, readGlobal, readPr, resetUiState, type GlobalUiState } from "./lib/uiState.ts";
+import {
+  persistPr,
+  readGlobal,
+  readPr,
+  readSession,
+  resetUiState,
+  type GlobalUiState,
+} from "./lib/uiState.ts";
 import {
   beginLineSelection,
   closePanelById,
@@ -126,16 +133,16 @@ describe("PR tabs", () => {
   it("persists the tab strip and the active tab; closing the last tab clears both", () => {
     openTab(prA);
     openTab(prB);
-    expect(readGlobal().tabs).toEqual([prA, prB]);
-    expect(readGlobal().activeTab).toBe(prTabKey(prB));
+    expect(readSession().tabs).toEqual([prA, prB]);
+    expect(readSession().activeTab).toBe(prTabKey(prB));
 
     closeTab(prB);
-    expect(readGlobal().tabs).toEqual([prA]);
-    expect(readGlobal().activeTab).toBe(prTabKey(prA));
+    expect(readSession().tabs).toEqual([prA]);
+    expect(readSession().activeTab).toBe(prTabKey(prA));
 
     closeTab(prA);
-    expect(readGlobal().tabs).toEqual([]);
-    expect(readGlobal().activeTab).toBeNull();
+    expect(readSession().tabs).toEqual([]);
+    expect(readSession().activeTab).toBeNull();
   });
 
   it("closing the active tab activates its neighbour at that neighbour's PERSISTED place", () => {
@@ -153,8 +160,8 @@ describe("PR tabs", () => {
   it("navigating to the landing persists a null active tab, keeping the strip", () => {
     openTab(prA);
     showLanding();
-    expect(readGlobal().tabs).toEqual([prA]);
-    expect(readGlobal().activeTab).toBeNull();
+    expect(readSession().tabs).toEqual([prA]);
+    expect(readSession().activeTab).toBeNull();
   });
 
   it("closing the active tab activates its neighbor with its state intact", () => {
@@ -399,7 +406,7 @@ describe("the tab indicator's watermark (lastSeen/markSeen)", () => {
     const uiState = await import("./lib/uiState.ts");
     // `initialTabs` (store.ts) only seeds `lastSeen` for tabs it knows about
     // at boot, so the restored tab strip has to include both.
-    uiState.persistGlobal({ tabs: [prA, prB] });
+    uiState.persistSession({ tabs: [prA, prB] });
     uiState.persistPr(prA, { lastSeen: { seenAt: "s0", updatedAt: "t1", headOid: "aaa" } });
     uiState.persistPr(prB, { lastSeen: { seenAt: "s0", updatedAt: "t2", headOid: "bbb" } });
     const fresh = await import("./store.ts");
@@ -416,7 +423,7 @@ describe("the tab indicator's watermark (lastSeen/markSeen)", () => {
   it("a tab that was open but has no persisted mark boots with none, not a thrown error", async () => {
     vi.resetModules();
     const uiState = await import("./lib/uiState.ts");
-    uiState.persistGlobal({ tabs: [prA] }); // never persisted a lastSeen for prA
+    uiState.persistSession({ tabs: [prA] }); // never persisted a lastSeen for prA
     const fresh = await import("./store.ts");
     expect(fresh.useUi.getState().lastSeen[prTabKey(prA)]).toBeUndefined();
   });

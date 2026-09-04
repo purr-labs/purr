@@ -122,6 +122,23 @@ export const save = (repo: string, pr: number, state: ReviewState): void => {
 };
 
 /**
+ * The exact filename `fileFor` writes: `owner__repo__<number>.json`. The scan
+ * below MUST match on this rather than on ".json", because the state dir is a
+ * SHARED directory — purr also keeps `<pr>.outbox.json` files there, and used to
+ * keep `ui-state.json` — and every non-matching name reverse-parsed into a
+ * session summary invents a PR. `"ui-state".split("__")` yielded
+ * `owner="ui-state"`, `repo=undefined`, `pr=NaN`, which `isValidRepoSegment`
+ * happily accepted and the PR selector rendered as a top recents row
+ * (`ui-state/undefined#`) — top, because that file is rewritten on every UI-state
+ * flush and so was always the newest thing in the directory. An outbox file
+ * misparses the same way (`pr = Number("7.outbox")` = NaN).
+ *
+ * A shared directory needs a POSITIVE filter: anything new dropped in here is
+ * then ignored by default instead of becoming a phantom PR.
+ */
+const SESSION_FILE = /^[\w.-]+__[\w.-]+__\d+\.json$/;
+
+/**
  * Saved sessions, most recently used first. Recency is each file's explicit
  * `lastInteractionAt` (a viewed toggle, a label, a session save — see
  * `review.ts#persist`) when present, falling back to the file's own mtime
@@ -135,7 +152,7 @@ export const save = (repo: string, pr: number, state: ReviewState): void => {
 export const listSessions = (): SessionSummary[] => {
   if (!existsSync(stateDir())) return [];
   return readdirSync(stateDir())
-    .filter((name) => name.endsWith(".json"))
+    .filter((name) => SESSION_FILE.test(name))
     .flatMap((name) => {
       const path = join(stateDir(), name);
       // readdir→stat is a TOCTOU window: a state file deleted in between

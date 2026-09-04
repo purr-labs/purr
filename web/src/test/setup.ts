@@ -3,7 +3,7 @@
 import { afterEach, beforeEach } from "vitest";
 import { cleanup } from "@testing-library/react";
 
-import { resetUiState } from "../lib/uiState.ts";
+import { resetUiState, setUiStateTransport } from "../lib/uiState.ts";
 
 // Pin the test runner's timezone before anything touches Date/Intl — several
 // tests (e.g. lib/time.test.ts's exactTime assertions) assert a literal GMT
@@ -12,18 +12,33 @@ process.env.TZ = "UTC";
 
 afterEach(cleanup);
 
-// The durable UI-state cache (lib/uiState.ts) is module state that outlives a
-// single test, and its writes are debounced — so without this, one case's
-// persisted prefs would be readable in the next, and a pending flush could fire
-// its `fetch` in the middle of an unrelated test that mocks `fetch`.
+// The durable UI-state store (lib/uiState.ts) is a module-level BACKGROUND
+// WRITER: state changes queue a patch on a ~300ms debounce. Three things follow,
+// and all of them are handled here for every test in the suite.
 //
-// Seeded (rather than merely cleared) with the Conversation pane CLOSED: it
-// ships open, and it renders the PR title — so with it open `getByText(prTitle)`
-// matches the header AND the pane, in every test that renders the whole app. The
-// seed covers tabs opened mid-test, which read the persisted default;
-// `resetUi`'s own `conversationOpen: false` covers the active tab. `App.test.tsx`
-// seeds the real default explicitly and asserts it.
-beforeEach(() => resetUiState({ global: { conversationDefault: false }, prs: {} }));
+//  - its cache outlives a single test, so one case's persisted prefs would
+//    otherwise be readable in the next one;
+//  - a pending flush would otherwise fire its `fetch` in the middle of a LATER
+//    test — landing in that test's own fetch mock and corrupting its
+//    assertions. (This really happened: `resetUi` hands the store a fresh
+//    `tabs` array, the store's persistence subscription queues a patch, and any
+//    test body that ran longer than the debounce saw a stray
+//    `PUT /api/ui-state/global` as its first recorded request.)
+//  - the Conversation pane ships OPEN and renders the PR title, so with it open
+//    `getByText(prTitle)` matches the header AND the pane in every test that
+//    renders the whole app.
+//
+// So: seed the cache with the pane closed AND disable the write transport before
+// every test. The seed covers tabs opened mid-test, which read the persisted
+// default; `resetUi`'s own `conversationOpen: false` covers the active tab, and
+// `App.test.tsx` seeds the real default explicitly and asserts it. A test that is
+// actually about persistence re-enables the transport with
+// `restoreUiStateTransport()` (or installs its own), and this `beforeEach`
+// disables it again for whatever runs next.
+beforeEach(() => {
+  resetUiState({ global: { conversationDefault: false }, prs: {} });
+  setUiStateTransport(null);
+});
 
 // jsdom has no ResizeObserver; Dockview requires one. A no-op stand-in is
 // enough — layout geometry is meaningless in jsdom anyway.

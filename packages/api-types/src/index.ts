@@ -930,20 +930,51 @@ export interface OpenPrResult {
  */
 export type UiStateBucket = Record<string, unknown>;
 
-/** The GET /api/ui-state response: app-wide state, and per-PR state keyed `owner/repo#number`. */
+/**
+ * The GET /api/ui-state response: app-wide state, per-PR state keyed
+ * `owner/repo#number`, and THIS instance's own session (the open-tab strip).
+ *
+ * `session` is resolved server-side from the instance's working directory, so the
+ * client never names it: two purr instances running at once (the random-port
+ * design's whole point) get their own strips, while sharing display prefs.
+ */
 export interface UiStatePayload {
   global: UiStateBucket;
   prs: Record<string, UiStateBucket>;
+  session: UiStateBucket;
+}
+
+/**
+ * What a UI-state PUT did. The client coalesces a debounce window's worth of
+ * changes into ONE patch, so a body is normally several unrelated keys; the
+ * server therefore validates PER KEY and applies the ones that pass, rather than
+ * refusing the body and silently losing the innocent siblings of one bad value.
+ *
+ * Status stays 200: the request was understood and processed. `rejected` names
+ * the keys that were not stored and why, so the client can report them instead of
+ * retrying them forever. (Not 207 — that is WebDAV Multi-Status and means nothing
+ * to a JSON client, which has to read the body either way.) A body that is not an
+ * object at all, or is over the whole-patch caps, is still a 400: that describes a
+ * runaway request, not one bad field.
+ */
+export interface UiStateWriteOutcome {
+  /** Keys refused, mapped to the reason. Absent/empty when everything was stored. */
+  rejected?: Record<string, string>;
 }
 
 /** The PUT /api/ui-state/global response: the bucket after the shallow merge. */
-export interface UiStateGlobalResult {
+export interface UiStateGlobalResult extends UiStateWriteOutcome {
   global: UiStateBucket;
 }
 
 /** The PUT /api/ui-state/pr/:owner/:repo/:number response: that PR's merged bucket. */
-export interface UiStatePrResult {
+export interface UiStatePrResult extends UiStateWriteOutcome {
   pr: UiStateBucket;
+}
+
+/** The PUT /api/ui-state/session response: this instance's merged session bucket. */
+export interface UiStateSessionResult extends UiStateWriteOutcome {
+  session: UiStateBucket;
 }
 
 /**

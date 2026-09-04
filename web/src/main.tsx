@@ -7,7 +7,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import "dockview/dist/styles/dockview.css";
 import "./styles.css";
 
-import { installUiStateFlush, loadUiState } from "./lib/uiState.ts";
+import { installUiStateFlush, loadUiState, setUiStateErrorReporter } from "./lib/uiState.ts";
 import { queryClient } from "./queryClient.ts";
 
 const container = document.getElementById("root");
@@ -30,11 +30,17 @@ if (!container) throw new Error("missing element #root");
 const start = async (): Promise<void> => {
   await loadUiState();
   installUiStateFlush();
-  const [{ App }, { initTheme }, { initColorVision }] = await Promise.all([
+  const [{ App }, { initTheme }, { initColorVision }, { toast }] = await Promise.all([
     import("./App.tsx"),
     import("./theme.ts"),
     import("./colorVision.ts"),
+    import("./store.ts"),
   ]);
+  // A patch the server REJECTS (a value over its size cap, say) would otherwise
+  // fail silently forever, and the user would only discover their layout was
+  // never saved on the next launch. Reported once per session — see
+  // `reportFailure`.
+  setUiStateErrorReporter(toast);
   // Applies the persisted/system theme and injects the matching hljs
   // stylesheet before the app renders — see theme.ts and the no-flash inline
   // snippet in index.html, which sets `data-theme` even earlier.

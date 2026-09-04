@@ -68,6 +68,7 @@ import type {
   UiStateGlobalResult,
   UiStatePayload,
   UiStatePrResult,
+  UiStateSessionResult,
   UserProfilePayload,
 } from "@purr/api-types";
 
@@ -690,10 +691,22 @@ export const asLabelPatchBody = (body: unknown): LabelPatchBody => {
  * in src/uiState.ts so it is testable without HTTP; this maps its refusal to the
  * same 400 every other malformed body gets.
  */
-const asUiStatePatch = (body: unknown): uiStateStore.UiBucket => {
+const asUiStatePatch = (body: unknown): uiStateStore.PatchCheck & { ok: true } => {
   const checked = uiStateStore.validatePatch(body);
+  // Only a FATAL problem 400s — a non-object body, or one over the whole-patch
+  // caps. Individual bad keys ride along in `checked.rejected` and are reported
+  // to the client without costing their siblings (see `validatePatch`).
   if (!checked.ok) throw new BadRequest(checked.error);
-  return checked.patch;
+  return checked;
+};
+
+/** The `rejected` map for a response, omitted entirely when nothing was refused. */
+const rejectedKeys = (
+  ...maps: readonly Record<string, string>[]
+): { rejected?: Record<string, string> } => {
+  const rejected: Record<string, string> = {};
+  for (const map of maps) for (const [key, reason] of Object.entries(map)) rejected[key] = reason;
+  return Object.keys(rejected).length === 0 ? {} : { rejected };
 };
 
 /** `execFileSync` failures carry `stderr` as a string or Buffer; other shapes aren't stringified. */
@@ -1000,7 +1013,10 @@ export const MAX_ACTIVITY_KEYS = 64;
  * is must be instant and must work with GitHub unreachable, so this route
  * never touches a session — it only writes a JSON bucket.
  */
-const UI_STATE_PR_PATH = /^\/api\/ui-state\/pr\/([\w.-]+)\/([\w.-]+)\/(\d+)$/;
+// `\d{1,9}` rather than `\d+`: the number becomes a bucket KEY, and an
+// unbounded run of digits lets `1e21`-scale or 500-digit values in, each
+// minting its own permanent entry. Nine digits is far past any real PR.
+const UI_STATE_PR_PATH = /^\/api\/ui-state\/pr\/([\w.-]+)\/([\w.-]+)\/([1-9]\d{0,8})$/;
 
 export interface PrPathMatch {
   ref: PrRef;
@@ -1835,10 +1851,24 @@ export const startServer = async ({
 
     "PUT /api/ui-state/global": (_url, body): UiStateGlobalResult => {
       const state = uiStateStore.load();
-      const result = uiStateStore.patchGlobal(state, asUiStatePatch(body));
-      if (!result.ok) throw new BadRequest(result.error);
+      const checked = asUiStatePatch(body);
+      const result = uiStateStore.patchGlobal(state, checked.patch);
       uiStateStore.save(state);
-      return { global: result.bucket };
+      return { global: result.bucket, ...rejectedKeys(checked.rejected, result.rejected) };
+    },
+
+    /**
+     * THIS instance's session — the open-tab strip. Scoped server-side by working
+     * directory (see `instanceKey`), so two purr instances running at once keep
+     * their own strips instead of overwriting each other's, while still sharing
+     * the display prefs in `global`.
+     */
+    "PUT /api/ui-state/session": (_url, body): UiStateSessionResult => {
+      const state = uiStateStore.load();
+      const checked = asUiStatePatch(body);
+      const result = uiStateStore.patchSession(state, checked.patch);
+      uiStateStore.save(state);
+      return { session: result.bucket, ...rejectedKeys(checked.rejected, result.rejected) };
     },
 
     "GET /api/prs/recent": async (): Promise<RecentPrsPayload> => ({ prs: await recentPrs() }),
@@ -1981,10 +2011,13 @@ export const startServer = async ({
         }
         const state = uiStateStore.load();
         const key = uiStateStore.prKey(owner, repo, Number(number));
-        const result = uiStateStore.patchPr(state, key, asUiStatePatch(body));
-        if (!result.ok) throw new BadRequest(result.error);
+        const checked = asUiStatePatch(body);
+        const result = uiStateStore.patchPr(state, key, checked.patch);
         uiStateStore.save(state);
-        const payload: UiStatePrResult = { pr: result.bucket };
+        const payload: UiStatePrResult = {
+          pr: result.bucket,
+          ...rejectedKeys(checked.rejected, result.rejected),
+        };
         return sendJson(res, 200, payload);
       }
       const scoped = parsePrPath(url.pathname);

@@ -6,25 +6,40 @@
 // loads — so there is no flash on first paint; `initColorVision`
 // re-derives the same value (a no-op in the common case).
 //
-// TODO(uiState): a sibling change is adding server-side UI-state
-// persistence (web/src/lib/uiState.ts, GET/PUT /api/ui-state) because the
-// dev server's port is random per launch, so localStorage is lost on every
-// relaunch. Until that lands, this persists exactly like theme.ts does
-// today (localStorage here + the pre-paint mirror in index.html). Swapping
-// to the server store is meant to be a single call each: replace the
-// `localStorage.getItem`/`setItem` pair below with `uiState`'s read/write,
-// keeping `applyDom`/the exported API unchanged.
+// The pref is persisted in the durable ui-state store like every other one
+// (see lib/uiState.ts), and — like the theme, and for the same reason — is ALSO
+// mirrored to localStorage: the inline snippet runs before any fetch could
+// resolve, so it needs a synchronous local copy. The server value is the truth,
+// and `initColorVision` re-mirrors it, which is what repairs the mirror after a
+// relaunch on a new port (where localStorage is empty).
 
 import { create } from "zustand";
 
 import { isColorVisionPref, type ColorVisionPref } from "./lib/colorVision.ts";
+import { persistGlobal, readGlobal } from "./lib/uiState.ts";
 
 export const COLOR_VISION_STORAGE_KEY = "purr.colorVision";
 
+/** The mirror, for the pre-paint snippet only — never the source of truth. */
+const mirrorPref = (pref: ColorVisionPref): void => {
+  try {
+    localStorage.setItem(COLOR_VISION_STORAGE_KEY, pref);
+  } catch {
+    // A blocked/full localStorage costs a first-paint flash, nothing else.
+  }
+};
+
+/**
+ * The persisted pref: the ui-state store first, then the localStorage mirror
+ * (all a first boot on a brand new port has until the mirror is rewritten),
+ * then "default".
+ */
 const readStoredPref = (): ColorVisionPref => {
-  const saved =
+  const stored = readGlobal().colorVision;
+  if (stored) return stored;
+  const mirrored =
     typeof localStorage !== "undefined" ? localStorage.getItem(COLOR_VISION_STORAGE_KEY) : null;
-  return saved && isColorVisionPref(saved) ? saved : "default";
+  return mirrored && isColorVisionPref(mirrored) ? mirrored : "default";
 };
 
 interface ColorVisionState {
@@ -48,10 +63,15 @@ export const initColorVision = (): void => {
   const pref = readStoredPref();
   useColorVision.setState({ pref });
   applyDom(pref);
+  // Re-mirror unconditionally: on a relaunch the server has the pref and
+  // localStorage (a fresh origin) does not, so this is the write that makes the
+  // NEXT load paint the right palette before first paint.
+  mirrorPref(pref);
 };
 
 export const setColorVisionPref = (pref: ColorVisionPref): void => {
-  localStorage.setItem(COLOR_VISION_STORAGE_KEY, pref);
+  persistGlobal({ colorVision: pref });
+  mirrorPref(pref);
   useColorVision.setState({ pref });
   applyDom(pref);
 };

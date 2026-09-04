@@ -1,13 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { BootPayload, PrRefPayload } from "@purr/api-types";
+import type { BootPayload, LabelsPayload, PrRefPayload } from "@purr/api-types";
 
 import { openInSplit, openPr } from "./actions.ts";
-import { emptyReview, fixtureRef, makeSession, resetUi } from "./test/fixtures.tsx";
+import {
+  emptyReview,
+  fixtureRef,
+  makeSession,
+  onlineConnectivity,
+  resetUi,
+  unchangedStatus,
+} from "./test/fixtures.tsx";
 import { parseHash } from "./lib/hash.ts";
-import { readGlobal, resetUiState } from "./lib/uiState.ts";
-import { reviewKey, sessionKey } from "./queries.ts";
+import { persistGlobal, readGlobal, resetUiState, restoreUiStateTransport } from "./lib/uiState.ts";
+import { connectivityKey, labelsKey, reviewKey, sessionKey, statusKey } from "./queries.ts";
 import { closeTab, setActivePanel, useUi } from "./store.ts";
 import { App } from "./App.tsx";
 
@@ -35,6 +42,31 @@ const renderApp = (boot: Omit<BootPayload, "currentRepo"> & Partial<BootPayload>
   client.setQueryData(reviewKey(fixtureRef), emptyReview);
   client.setQueryData(sessionKey(otherRef), makeSession({ repo: "octo/widgets" }));
   client.setQueryData(reviewKey(otherRef), emptyReview);
+  render(
+    <QueryClientProvider client={client}>
+      <App />
+    </QueryClientProvider>,
+  );
+};
+
+/**
+ * Renders the app with everything seeded EXCEPT the PRs' sessions, so the session
+ * query is the only one that reaches the network — its failure is what these
+ * tests are about, and a successful retry then has exactly one endpoint to
+ * satisfy rather than the whole header's worth.
+ */
+const renderAppNoSessions = (): void => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+  });
+  client.setQueryData(["boot"], { initialPr: null, currentRepo: null } satisfies BootPayload);
+  client.setQueryData(["recent-prs"], { prs: [] });
+  client.setQueryData(connectivityKey, onlineConnectivity);
+  for (const ref of [fixtureRef, otherRef]) {
+    client.setQueryData(reviewKey(ref), emptyReview);
+    client.setQueryData(labelsKey(ref), { labels: [] } satisfies LabelsPayload);
+    client.setQueryData(statusKey(ref), unchangedStatus);
+  }
   render(
     <QueryClientProvider client={client}>
       <App />
@@ -283,14 +315,191 @@ describe("hash navigation", () => {
   });
 
   it("falls back to the landing with a toast when a PR cannot be opened", async () => {
-    // No session is seeded for this ref, and the fetch behind it fails.
-    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("gh exploded")));
+    // A PERMANENT failure, reported the way the server reports one: a 4xx with a
+    // body. purr answers a ref it cannot resolve with a 400/404; a 5xx means a
+    // `gh`/git call it depends on failed, which is transient — as is a bare fetch
+    // rejection (the server itself not answering). Both are covered below.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve(
+          new Response(JSON.stringify({ error: "no such pull request" }), {
+            status: 404,
+            headers: { "content-type": "application/json" },
+          }),
+        ),
+      ),
+    );
     try {
       resetUi({ pr: { owner: "bad", repo: "repo", number: 1 }, booted: false });
       renderApp({ initialPr: null });
       await waitFor(() => expect(useUi.getState().pr).toBeNull());
-      expect(screen.getByText(/Could not open bad\/repo#1/).textContent).toContain("gh exploded");
+      expect(screen.getByText(/Could not open bad\/repo#1/).textContent).toContain(
+        "no such pull request",
+      );
       expect(screen.getByText(/No pull request open/)).toBeDefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+/** A 503 + `offline: true` — exactly what every guarded server route returns. */
+const offlineResponse = (): Response =>
+  new Response(JSON.stringify({ error: "You're offline — GitHub is unreachable", offline: true }), {
+    status: 503,
+    headers: { "content-type": "application/json" },
+  });
+
+/** A JSON error response with a chosen status — how purr reports a real failure. */
+const errorResponse = (status: number, error: string): Response =>
+  new Response(JSON.stringify({ error }), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+
+/** A recorded PUT body as a plain record — UI-state patches are always JSON objects. */
+const asPatch = (body: string): Record<string, unknown> => {
+  const parsed: unknown = JSON.parse(body);
+  return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+    ? { ...parsed }
+    : {};
+};
+
+/**
+ * Relaunching while GitHub (or purr's own server) is unreachable used to close
+ * the active restored tab, activate its neighbour, fail that one for the same
+ * reason, and cascade until `tabs` was empty — at which point the store's
+ * persistence subscription wrote the empty strip to durable storage and the saved
+ * session was gone for good. Being offline is not a verdict on a PR.
+ */
+describe("an unreachable GitHub never destroys the tab strip", () => {
+  it("keeps every restored tab open, and persists no empty strip", async () => {
+    restoreUiStateTransport();
+    const writes: Record<string, unknown>[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_path: string, options?: RequestInit) => {
+        if (options?.method === "PUT") {
+          if (typeof options.body === "string") writes.push(asPatch(options.body));
+          return Promise.resolve(new Response("{}"));
+        }
+        return Promise.resolve(offlineResponse());
+      }),
+    );
+    try {
+      // Two tabs restored from the saved session; neither has a seeded session.
+      resetUi({ pr: otherRef, tabs: [fixtureRef, otherRef], booted: false });
+      renderAppNoSessions();
+      await waitFor(() => expect(screen.getByRole("alert")).toBeDefined());
+
+      // Both tabs are still there, and the active one is still the active one.
+      expect(useUi.getState().tabs).toEqual([fixtureRef, otherRef]);
+      expect(useUi.getState().pr).toEqual(otherRef);
+      expect(screen.getByText(/GitHub is unreachable/)).toBeDefined();
+
+      // Give the debounce every chance to write something.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+      });
+      const emptied = writes.filter(
+        (patch) => Array.isArray(patch.tabs) && patch.tabs.length === 0,
+      );
+      expect(emptied).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("offers a retry that recovers the tab once GitHub is back", async () => {
+    let online = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve(online ? new Response(JSON.stringify(makeSession())) : offlineResponse()),
+      ),
+    );
+    try {
+      resetUi({ pr: fixtureRef, tabs: [fixtureRef], booted: false });
+      renderAppNoSessions();
+      await waitFor(() => expect(screen.getByRole("alert")).toBeDefined());
+
+      online = true;
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      // The PR opens for real: its title comes from the now-succeeding session.
+      await waitFor(() => expect(screen.getByText("Add widgets")).toBeDefined());
+      expect(useUi.getState().tabs).toEqual([fixtureRef]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  /**
+   * `gh` failing with an expired token or a rate limit is not a network error, so
+   * `connectivity.ts` does not classify it and the route answers a generic 500.
+   * Read as permanent, that closed the active tab, activated the neighbour, hit
+   * the same failure, and cascaded through the strip — B2 again, via "GitHub
+   * answered but rejected us" instead of "GitHub is unreachable".
+   */
+  it.each([
+    ["an expired token", "gh: Bad credentials (HTTP 401)"],
+    ["a rate limit", "gh: API rate limit exceeded for user"],
+    ["a GitHub edge failure", "gh: Server Error (HTTP 502)"],
+  ])("keeps the strip intact when a 500 carries %s", async (_label, message) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(errorResponse(500, message))),
+    );
+    try {
+      resetUi({ pr: otherRef, tabs: [fixtureRef, otherRef], booted: false });
+      renderAppNoSessions();
+      await waitFor(() => expect(screen.getByRole("alert")).toBeDefined());
+      expect(useUi.getState().tabs).toEqual([fixtureRef, otherRef]);
+      expect(useUi.getState().pr).toEqual(otherRef);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  /**
+   * The mixed case the re-review found untested: one saved tab is genuinely
+   * unopenable while the other is fine. Exactly one tab may close, and the
+   * healthy one must survive — which is also what proves the cascade guard is not
+   * simply "never close anything".
+   */
+  it("closes at most ONE tab per pass, leaving the rest retryable", async () => {
+    // Both refs fail permanently (a 4xx), so only the one-per-pass latch can
+    // stop the second close.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(errorResponse(400, "no such pull request"))),
+    );
+    try {
+      resetUi({ pr: otherRef, tabs: [fixtureRef, otherRef], booted: false });
+      renderAppNoSessions();
+      // The active tab closes; its neighbour activates and fails too, and must
+      // NOT be closed — the strip never empties.
+      await waitFor(() => expect(useUi.getState().tabs).toEqual([fixtureRef]));
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      });
+      expect(useUi.getState().tabs).toEqual([fixtureRef]);
+      expect(useUi.getState().pr).toEqual(fixtureRef);
+      expect(screen.getByRole("alert")).toBeDefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("a permanent failure still closes the tab — the cascade guard is not a blanket", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(errorResponse(400, "no such pull request"))),
+    );
+    try {
+      resetUi({ pr: otherRef, tabs: [fixtureRef, otherRef], booted: false });
+      renderAppNoSessions();
+      await waitFor(() => expect(useUi.getState().tabs).toEqual([fixtureRef]));
     } finally {
       vi.unstubAllGlobals();
     }
@@ -378,14 +587,22 @@ describe("sidebar resize handles", () => {
     fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
     expect(readGlobal().sidebarWidth).toBe(450);
 
-    // Remount, as a fresh app boot would (a real reload, or reopening the
-    // tab): the width the last drag left it at should still be in effect,
-    // not the 320px default.
+    // Remount, as a fresh app boot would (a real reload, or a relaunch): the
+    // persisted width should be in effect, not the 320px default.
+    //
+    // The persisted value is re-seeded explicitly because `resetUi` also clears
+    // the durable cache (see test/persistenceIsolation.test.ts — leaving it
+    // populated is how UI-state writes leaked into other tests). That is a
+    // faithful stand-in for a real boot, where `loadUiState` fills the cache
+    // from the server before anything mounts; relying on the drag above to leave
+    // it behind was only ever testing cache residue.
     cleanup();
     resetUi({ pr: fixtureRef, booted: true });
+    persistGlobal({ sidebarWidth: 450, railHeight: 55 });
     renderApp({ initialPr: fixtureRef });
     await waitFor(() => expect(screen.getByText("Add widgets")).toBeDefined());
     expect(sidebarWidthVar()).toBe("450px");
+    expect(railHeightVar()).toBe("55%");
   });
 });
 

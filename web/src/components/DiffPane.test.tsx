@@ -1851,6 +1851,11 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
     expect(leftAfter).not.toBe(leftBefore);
   });
 
+  // The 20s ceiling this case already carried was not enough. It renders 6000 lines
+  // in jsdom, which it has to — `PLAIN_RENDER_LINES` is 5000 and the windowed path
+  // only engages above it, so the work cannot be trimmed — and under a loaded
+  // machine it passed 20s and failed as a TIMEOUT, never on an assertion. Raised
+  // rather than trimmed, because the render size IS the thing under test.
   it("stays on the plain-px path across windowed (chunked) large-diff rendering", () => {
     // Diff churn is well under COLLAPSE_LINES so this file isn't gated —
     // only the rendered-line count (well over PLAIN_RENDER_LINES) triggers
@@ -1896,7 +1901,7 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
     const [, leftAfterDrag] = colWidths();
     expect(leftAfterDrag).not.toContain("calc");
     expect(leftAfterDrag).not.toBe(leftMeasured);
-  }, 20000);
+  }, 90_000);
 
   it("re-measures its own table fresh once a gated large diff is loaded", () => {
     // Churn above COLLAPSE_LINES gates the file behind "Load diff" — no
