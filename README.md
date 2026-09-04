@@ -191,6 +191,18 @@ the PR's conversation as a column beside the diff rather than in place of it.
 - A settings cogwheel (`⌘,`) holds the theme control and a color-vision
   palette that swaps the red/green diff and status colors for blue/orange
   (GitHub's own colorblind convention), checked against WCAG AA.
+- The landing page is a PR dashboard: six involvement filters (created,
+  assigned, review requested, mentioned, involved, reviewed by you) that map
+  one-to-one to GitHub's own search qualifiers, then local refinements over
+  the fetched rows — approved / changes requested / commented, draft, waiting
+  on you (the same whose-court heuristic as the header), stale, ready to
+  merge, unresolved threads on your PRs — with recent-activity and creation
+  sorts, group-by-repo, a recently-closed toggle, load more, and a background
+  refresh that only runs while the page is visible, focused and the GitHub
+  budget is comfortable. Rows open non-blocking, like everything else. Under a
+  repo chip it costs one GitHub call per filter switch and nothing for
+  refinements or sort direction; rate-limited, it shows what it has with a
+  live countdown.
 - Deep links: the URL hash carries the PR, file, commit, and view, so a
   particular spot is bookmarkable. A folder view adds `dir=` (with `dir=/` for
   the whole scope) alongside `file=`, which keeps naming the active section —
