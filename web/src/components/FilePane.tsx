@@ -169,7 +169,7 @@ export const FilePane = (): ReactNode => {
           <div className="tree-toggle" role="group" aria-label="File list view">
             <button
               type="button"
-              className={`tree-toggle-btn${!treeView ? " active" : ""}`}
+              className="tree-toggle-btn btn-toggle"
               aria-pressed={!treeView}
               title="Flat file list"
               onClick={() => setTreeView(false)}
@@ -178,7 +178,7 @@ export const FilePane = (): ReactNode => {
             </button>
             <button
               type="button"
-              className={`tree-toggle-btn${treeView ? " active" : ""}`}
+              className="tree-toggle-btn btn-toggle"
               aria-pressed={treeView}
               title="Collapsible directory tree"
               onClick={() => setTreeView(true)}
@@ -189,7 +189,7 @@ export const FilePane = (): ReactNode => {
           <div className="tree-toggle" role="group" aria-label="File sort order">
             <button
               type="button"
-              className={`tree-toggle-btn${fileSort === "path" ? " active" : ""}`}
+              className="tree-toggle-btn btn-toggle"
               aria-pressed={fileSort === "path"}
               title="Sort by path"
               onClick={() => setFileSort("path")}
@@ -198,7 +198,7 @@ export const FilePane = (): ReactNode => {
             </button>
             <button
               type="button"
-              className={`tree-toggle-btn${fileSort === "size" ? " active" : ""}`}
+              className="tree-toggle-btn btn-toggle"
               aria-pressed={fileSort === "size"}
               title="Sort by diff size, largest first"
               onClick={() => setFileSort("size")}
@@ -215,14 +215,15 @@ export const FilePane = (): ReactNode => {
             View all
           </button>
         </div>
-        <label className="toggle-hide">
-          <input
-            type="checkbox"
-            checked={hideReviewed}
-            onChange={(event) => useUi.setState({ hideReviewed: event.target.checked })}
-          />
+        <button
+          type="button"
+          className="btn btn-toggle toggle-hide"
+          aria-pressed={hideReviewed}
+          title="Hide files already marked reviewed"
+          onClick={() => useUi.setState((state) => ({ hideReviewed: !state.hideReviewed }))}
+        >
           Hide reviewed
-        </label>
+        </button>
       </div>
       <ul className="file-list">
         {empty && scope !== "overview" && <li className="dir-label">no files match</li>}

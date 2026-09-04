@@ -73,7 +73,7 @@ export const ContentHead = (): ReactNode => {
       <div className="content-actions">
         <button
           type="button"
-          className={`btn${dir !== null ? " active" : ""}`}
+          className="btn btn-toggle"
           title={
             dir !== null
               ? "Back to one file at a time (f)"
@@ -82,7 +82,7 @@ export const ContentHead = (): ReactNode => {
           aria-pressed={dir !== null}
           onClick={toggleFolderView}
         >
-          {dir !== null ? "Single file" : "Folder view"}
+          Folder view
         </button>
         {path && (
           <button
@@ -96,17 +96,19 @@ export const ContentHead = (): ReactNode => {
         <button className="btn" title="Cycle diff context (x)" onClick={cycleContext}>
           Context: {contextLabel(context)}
         </button>
-        <button className="btn" onClick={toggleView}>
-          {view === "unified" ? "Split view" : "Unified view"}
+        <button
+          type="button"
+          className="btn btn-toggle"
+          title={view === "unified" ? "Show side-by-side diff (v)" : "Show unified diff (v)"}
+          aria-pressed={view === "split"}
+          onClick={toggleView}
+        >
+          Split view
         </button>
         <button
           type="button"
-          className={`btn${wrap ? " active" : ""}`}
-          title={
-            wrap
-              ? "Stop wrapping long lines (scroll each side horizontally instead)"
-              : "Wrap long lines"
-          }
+          className="btn btn-toggle"
+          title="Wrap long lines (off: each side scrolls horizontally)"
           aria-pressed={wrap}
           onClick={toggleWrap}
         >
@@ -114,7 +116,7 @@ export const ContentHead = (): ReactNode => {
         </button>
         <button
           type="button"
-          className={`btn${hideWhitespace ? " active" : ""}`}
+          className="btn btn-toggle"
           title="Hide whitespace-only changes (w)"
           aria-pressed={hideWhitespace}
           onClick={toggleWhitespace}

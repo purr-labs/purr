@@ -18,7 +18,7 @@ export const ThemeToggle = (): ReactNode => {
         <button
           key={option.pref}
           type="button"
-          className={`theme-toggle-btn${pref === option.pref ? " active" : ""}`}
+          className="theme-toggle-btn btn-toggle"
           title={option.title}
           aria-label={option.ariaLabel}
           aria-pressed={pref === option.pref}

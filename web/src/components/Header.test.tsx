@@ -59,6 +59,16 @@ describe("Header", () => {
     expect(screen.queryByRole("button", { name: /sync/i })).toBeNull();
   });
 
+  // Pins the momentary-action convention: Refresh never carries a
+  // persistent pressed/active state — the dot badge (asserted elsewhere)
+  // is the only affordance for "there's something new", not a fill.
+  it("the Refresh button never carries aria-pressed, even with a pending change badge", () => {
+    renderWithData(<Header />, { status: makeStatus({ changed: true, headMoved: true }) });
+    const refreshButton = screen.getByRole("button", { name: "Refresh" });
+    expect(refreshButton.hasAttribute("aria-pressed")).toBe(false);
+    expect(refreshButton.className).not.toContain("btn-toggle");
+  });
+
   it("shows no refresh badge while the PR is unchanged", () => {
     renderWithData(<Header />, { status: makeStatus({ changed: false }) });
     const refreshButton = screen.getByRole("button", { name: "Refresh" });

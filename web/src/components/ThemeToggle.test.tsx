@@ -29,4 +29,19 @@ describe("ThemeToggle", () => {
     expect(useTheme.getState().pref).toBe("system");
     expect(localStorage.getItem("purr.theme")).toBe("system");
   });
+
+  // Pins the segmented-control convention: every option is always visible,
+  // and at any given time exactly one carries aria-pressed="true" (the
+  // accent-filled current selection) — never zero, never more than one.
+  it("keeps exactly one option pressed at a time, for every preference", () => {
+    for (const pref of ["light", "dark", "system"] as const) {
+      setThemePref(pref);
+      const view = render(<ThemeToggle />);
+      const pressed = view
+        .getAllByRole("button")
+        .filter((button) => button.getAttribute("aria-pressed") === "true");
+      expect(pressed).toHaveLength(1);
+      view.unmount();
+    }
+  });
 });

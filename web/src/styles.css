@@ -201,7 +201,13 @@ body {
   color: var(--text-muted);
 }
 
-.btn.active {
+/* Shared pressed-state styling for every toggle-shaped control — segmented
+   options (theme, flat/tree, path/size), binary feature toggles
+   (whitespace, folder view, hide-reviewed), and open/closed panel buttons
+   (Labels, Search) — driven by aria-pressed rather than parallel .active
+   classes, so the "is this currently on?" look is one rule everywhere. */
+.btn-toggle[aria-pressed="true"],
+.btn-toggle[aria-pressed="true"]:hover {
   background: var(--accent);
   border-color: transparent;
   color: var(--accent-fg);
@@ -232,11 +238,6 @@ body {
 
 .theme-toggle-btn:hover {
   color: var(--text);
-}
-
-.theme-toggle-btn.active {
-  background: var(--accent);
-  color: var(--accent-fg);
 }
 
 .pill {
@@ -431,13 +432,10 @@ body {
   color: var(--text);
 }
 
-.tree-toggle-btn.active {
-  background: var(--accent);
-  color: var(--accent-fg);
-}
-
+/* "Hide reviewed" is a binary toggle rendered as a .btn (see FilePane.tsx)
+   so it shares .btn-toggle's pressed-state fill instead of a native
+   checkbox, matching the other feature toggles. */
 .toggle-hide {
-  color: var(--text-muted);
   display: flex;
   gap: 6px;
   align-items: center;
@@ -1647,6 +1645,16 @@ tr.label-flash td {
   display: flex;
   align-items: center;
   gap: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+/* Native radios keep radiogroup semantics (screen readers, arrow-key nav)
+   but still get the same accent fill as the button-based segmented
+   controls when selected, for a consistent "current choice is blue" look. */
+.search-mode-option:has(input:checked) {
+  background: var(--accent);
+  color: var(--accent-fg);
 }
 
 .search-ctx {

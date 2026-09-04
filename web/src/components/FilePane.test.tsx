@@ -144,6 +144,23 @@ describe("FilePane", () => {
     expect(useUi.getState().path).toBe("README.md");
   });
 
+  // Pins the binary-toggle convention: a single button whose aria-pressed
+  // tracks the feature's on/off state, with a constant label ("Hide
+  // reviewed" never flips to e.g. "Show reviewed").
+  it("the Hide reviewed toggle's aria-pressed reflects hideReviewed state", () => {
+    renderWithData(<FilePane />);
+    const button = screen.getByText("Hide reviewed");
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+
+    fireEvent.click(button);
+    expect(useUi.getState().hideReviewed).toBe(true);
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.click(button);
+    expect(useUi.getState().hideReviewed).toBe(false);
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+  });
+
   it("clicking the Tree button switches to tree mode and persists it", () => {
     renderWithData(<FilePane />);
     fireEvent.click(screen.getByTitle("Collapsible directory tree"));

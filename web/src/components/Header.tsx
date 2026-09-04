@@ -21,6 +21,8 @@ export const Header = (): ReactNode => {
   const labels = useLabels().data;
   const status = useStatus().data;
   const activeRef = useUi((state) => state.pr);
+  const labelsPanelOpen = useUi((state) => state.labelsPanelOpen);
+  const searchPanelOpen = useUi((state) => state.searchPanelOpen);
   const pr = session?.pr;
   const summary = session?.summary;
   const pendingCount = review ? pendingCommentCount(review.threads) : 0;
@@ -84,16 +86,18 @@ export const Header = (): ReactNode => {
         </div>
         <ThemeToggle />
         <button
-          className="btn"
+          className="btn btn-toggle"
           title="Labels"
+          aria-pressed={labelsPanelOpen}
           onClick={() => useUi.setState((state) => ({ labelsPanelOpen: !state.labelsPanelOpen }))}
         >
           Labels
           {labelCount > 0 && <span className="pill">{labelCount}</span>}
         </button>
         <button
-          className="btn"
+          className="btn btn-toggle"
           title="Search the PR diff or repo (s)"
+          aria-pressed={searchPanelOpen}
           onClick={() => useUi.setState((state) => ({ searchPanelOpen: !state.searchPanelOpen }))}
         >
           Search

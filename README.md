@@ -80,8 +80,15 @@ Three panes, in the shape of a desktop client: a commit rail on the left (plus
 and the diff on the right.
 
 - Unified or split diff, syntax highlighted, with expandable context (3 lines /
-  12 lines / whole file).
-- Per-file reviewed checkboxes, a progress bar, and "hide reviewed".
+  12 lines / whole file). Changed lines carry GitHub-style intraline emphasis:
+  the exact words that changed get a darker tone, so a single added comma
+  reads as THE change (fully-rewritten lines skip the marks, like GitHub).
+  Split view's halves are always equal width; drag the divider to rebalance
+  (double-click resets), and a Wrap toggle switches between wrapped lines and
+  horizontal scrolling per side.
+- Per-file reviewed checkboxes, a progress bar, and "hide reviewed". In tree
+  mode every directory has its own checkbox — checked, unchecked, or
+  indeterminate — that marks or unmarks the whole visible subtree at once.
 - Review threads render inline on their lines as real GitHub threads: nested
   replies, resolve/unresolve, and emoji reactions. Resolved threads collapse to
   a summary row.

@@ -45,9 +45,7 @@ describe("ContentHead wrap toggle", () => {
 
   it("is on by default and flips off on click, persisting the choice", () => {
     renderWithData(<ContentHead />);
-    const button = screen.getByTitle(
-      "Stop wrapping long lines (scroll each side horizontally instead)",
-    );
+    const button = screen.getByTitle("Wrap long lines (off: each side scrolls horizontally)");
     expect(button.getAttribute("aria-pressed")).toBe("true");
 
     fireEvent.click(button);
@@ -82,7 +80,9 @@ describe("ContentHead folder-view toggle", () => {
     resetUi({ scope: "head", dir: "src", path: "src/widget.ts" });
     renderWithData(<ContentHead />);
     expect(screen.getByText("src")).toBeTruthy();
-    const button = screen.getByText("Single file");
+    // The button's label is the constant feature name ("Folder view") in
+    // both states — only aria-pressed reflects whether it's currently on.
+    const button = screen.getByText("Folder view");
     expect(button.getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(button);
     expect(useUi.getState().dir).toBeNull();
