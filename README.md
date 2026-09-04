@@ -130,6 +130,12 @@ with the merge box at the foot of it (`m` goes straight there).
   user-attachment; a placeholder marks the spot until the URL lands. Submitting
   is blocked while an upload is in flight, so a comment can never post with a
   half-finished attachment in it.
+- Comments and the PR description render exactly like GitHub, including a
+  pasted screenshot: GitHub's own web editor writes a resized paste as a raw
+  `<img>` tag, and purr's markdown renderer recognizes and re-emits it as a
+  real image instead of showing the literal tag as text. Every login that
+  appears anywhere — comment headers, timeline rows, the PR header, reviewer/
+  assignee rows, the description byline — carries a small avatar next to it.
 - Every state-changing action is single-flight: double-clicking Done, Resolve,
   Submit, or a composer's post button sends exactly one request, and the button
   says what it is doing. Resolve/unresolve applies optimistically and rolls
@@ -222,14 +228,24 @@ with the merge box at the foot of it (`m` goes straight there).
   renders on a row only when that row's blob is the commented blob, or a git
   line map carries the line across unchanged. In a commit or range whose
   numbering differs from the head diff, threads that cannot be placed honestly
-  are listed in a "not in this view" block instead of guessed. The composer
-  does the reverse: from a commit scope it translates the clicked row to its
-  head line before posting, and refuses when the line no longer survives.
+  are listed in a "not in this view" block instead of guessed. A thread that
+  DOES place but lands on an unchanged line outside the visible context isn't
+  stranded either: like GitHub, purr fetches a few rows of that scope's blob
+  around it and splices them in as their own hunk, so the row exists to place
+  it on. The composer does the reverse: from a commit scope it translates the
+  clicked row to its head line before posting, and refuses when the line no
+  longer survives.
 - PR tabs grow a dot when something happened on that PR since you last looked
   at it — new commits, a review, a review request, checks flipping, a merge —
-  colored by the most important unseen event, with the details in its tooltip.
-  Looking at the tab clears it.
-- The PR finder (`⌘K`, or the landing page's box) searches under a scope chip,
+  colored by the most important unseen event. Looking at the tab clears it.
+  Hovering or focusing any tab pops an at-a-glance card instead of a bare
+  title: state chip, author, branches, churn/files/reviewed progress, the
+  review verdict and whose court it's in, checks and unresolved-thread
+  counts, and last activity, plus the unseen-event lines above as its tail —
+  built entirely from what's already cached client-side, so it costs no
+  request even for a tab you've never opened.
+- The PR finder (`⌘K`, the tab strip's `+`, or the landing page's search
+  button) opens as the same dialog everywhere and searches under a scope chip,
   like GitHub's command palette: it starts at the current repo; Backspace on
   an empty box widens to the owner, then to all of GitHub; Tab on a highlighted
   row narrows to that row's repo. Searching costs one GitHub GraphQL call per
@@ -305,6 +321,12 @@ with the merge box at the foot of it (`m` goes straight there).
   chip and can be edited or deleted). Actions that can't work offline —
   submit, discard, resolve, reactions, refresh — say "You're offline" instead
   of erroring.
+- Every in-flight fetch says so: a spinner on the button doing the work (with
+  its label kept, so the button's width never changes), a shared loading line
+  wherever a whole panel is still loading (the single-file diff, a fetched
+  range/since file list, the finder's remote tier streaming in, a cold-clone
+  session build), and skeleton rows on first paint for the dashboard and
+  inbox — nothing is left to guess whether it's still working or just empty.
 - The refresh button grows a dot when the PR changed upstream (new commits vs
   other activity, told apart in the tooltip); hovering the +/− churn numbers
   breaks them down into hand-written vs generated changes (lockfiles,
@@ -350,7 +372,8 @@ with the merge box at the foot of it (`m` goes straight there).
 Keys: `j`/`k` files (or folder-view sections), `[`/`]` commits, `r` reviewed,
 `a` mark all in scope, `v` split/unified, `f` single file/folder view, `s`
 search, `w` whitespace, `x` context, `c` comment, `l` label line, `/` filter,
-`⌘K` PR selector, `⌘↵` review bar, `?` help. Single-key bindings ignore
+`d` conversation pane, `m` merge box, `i` review inbox, `⌘K` PR selector,
+`⌘,` settings, `⌘↵` review bar, `?` help. Single-key bindings ignore
 ⌘/Ctrl/⌥ chords (⌘C copies; AltGr-typed characters still work).
 
 ## Terminal UI
@@ -512,31 +535,44 @@ disables the at-start deferred sweep (the on-demand paths still work).
 
 ## Layout
 
-| Path                             | What                                                                                                  |
-| -------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `src/state.ts`                   | blob-keyed store, see [State](#state)                                                                 |
-| `src/uiState.ts`                 | durable UI-state store + its routes, see [Durable UI state](#durable-ui-state)                        |
-| `src/git.ts`                     | git plumbing and the unified-diff parser                                                              |
-| `src/github.ts`                  | `gh` wrappers: PR data, viewed state, reviews, replies                                                |
-| `src/review.ts`                  | the shared model both UIs drive                                                                       |
-| `src/sessions.ts`                | per-PR session manager and the bare auto-clone cache                                                  |
-| `src/server.ts`                  | local HTTP API + static files                                                                         |
-| `src/viewedSync.ts`              | implicit GitHub Viewed pushes (per-path ordering, retry)                                              |
-| `src/connectivity.ts`            | GitHub-reachability tracking (network vs API gh failures)                                             |
-| `src/outbox.ts`                  | offline comment outbox: persistence, payload merge, replay                                            |
-| `src/poller.ts`                  | upstream-change poller behind the refresh indicator                                                   |
-| `src/generated.ts`               | generated-file detection for the churn breakdown                                                      |
-| `src/checks.ts`                  | CI-checks rollup for the header and the commit rail                                                   |
-| `src/reviewState.ts`             | derived review state (who approved / requested changes / is awaited), lifecycle                       |
-| `src/search.ts`, `src/browse.ts` | the PR finder's scope-aware searcher and the dashboard's data source (one GraphQL call each)          |
-| `src/ghBudget.ts`                | the shared rate-budget meter both of those spend against                                              |
-| `src/uiState.ts`                 | server-side durable UI state (`ui/ui-state.json`), see [State](#state)                                |
-| `src/attachments.ts`             | comment image uploads (decoded-size cap, name sanitizing)                                             |
-| `src/mentions.ts`                | @-mention candidate merge/cache behind `GET .../mentionable`                                          |
-| `src/wellKnownBots.ts`           | the always-offered `@copilot`/`@claude`/… list, see [Extra mentionable bots](#extra-mentionable-bots) |
-| `src/tui.ts`, `src/viewers.ts`   | terminal UI and diff-viewer plugins                                                                   |
-| `web/`                           | the browser UI (React + Vite; `pnpm install` or `pnpm build:web` builds it into `web/dist/`)          |
-| `packages/api-types`             | shared wire types between `src/server.ts` and `web/src/` (types only, `import type` only)             |
+| Path                                     | What                                                                                                  |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `src/state.ts`                           | blob-keyed store, see [State](#state)                                                                 |
+| `src/uiState.ts`                         | durable UI-state store + its routes, see [Durable UI state](#durable-ui-state)                        |
+| `src/git.ts`                             | git plumbing and the unified-diff parser                                                              |
+| `src/github.ts`                          | `gh` wrappers: PR data, viewed state, reviews, replies                                                |
+| `src/review.ts`                          | the shared model both UIs drive                                                                       |
+| `src/sessions.ts`                        | per-PR session manager and the bare auto-clone cache                                                  |
+| `src/server.ts`                          | local HTTP API + static files                                                                         |
+| `src/viewedSync.ts`                      | implicit GitHub Viewed pushes (per-path ordering, retry)                                              |
+| `src/connectivity.ts`                    | GitHub-reachability tracking (network vs API gh failures)                                             |
+| `src/outbox.ts`                          | offline comment outbox: persistence, payload merge, replay                                            |
+| `src/poller.ts`                          | upstream-change poller behind the refresh indicator                                                   |
+| `src/generated.ts`                       | generated-file detection for the churn breakdown                                                      |
+| `src/checks.ts`                          | CI-checks rollup for the header and the commit rail                                                   |
+| `src/reviewState.ts`                     | derived review state (who approved / requested changes / is awaited), lifecycle                       |
+| `src/search.ts`, `src/browse.ts`         | the PR finder's scope-aware searcher and the dashboard's data source (one GraphQL call each)          |
+| `src/ghBudget.ts`                        | the shared rate-budget meter both of those spend against                                              |
+| `src/attachments.ts`                     | comment image uploads (decoded-size cap, name sanitizing)                                             |
+| `src/mentions.ts`                        | @-mention candidate merge/cache behind `GET .../mentionable`                                          |
+| `src/wellKnownBots.ts`                   | the always-offered `@copilot`/`@claude`/… list, see [Extra mentionable bots](#extra-mentionable-bots) |
+| `src/storage.ts`                         | cache inventory, eviction plan/apply, `purr gc`'s report, see [Storage lifecycle](#storage-lifecycle) |
+| `src/mergeBox.ts`                        | the pure merge-gate derivation, shared by the read route and the write route's fresh recheck          |
+| `src/mergeErrors.ts`                     | maps GitHub's merge refusal messages to purr's error codes                                            |
+| `src/tui.ts`, `src/viewers.ts`           | terminal UI and diff-viewer plugins                                                                   |
+| `web/`                                   | the browser UI (React + Vite; `pnpm install` or `pnpm build:web` builds it into `web/dist/`)          |
+| `web/src/lib/mergeBox.ts`                | the merge box's client view-model (states no opinion the server's own gate hasn't already stated)     |
+| `web/src/lib/mergeCopy.ts`               | GitHub's merge-box strings, transcribed, as pure functions of the server's copy keys                  |
+| `web/src/lib/tabCard.ts`                 | the tab-hover card's pure model, cache-only — no fetch on hover                                       |
+| `web/src/lib/threadPlacement.ts`         | thread-to-row placement by content, and the context-expansion splice                                  |
+| `web/src/components/MergeBox.tsx`        | the Conversation pane's sticky merge-box footer                                                       |
+| `web/src/components/TabCard.tsx`         | the PR tab's at-a-glance hover card                                                                   |
+| `web/src/components/ScopeMenu.tsx`       | the shared repo/owner/global scope-chip menu (finder and dashboard)                                   |
+| `web/src/components/PersonPicker.tsx`    | the reviewer/assignee popover's add-candidate picker                                                  |
+| `web/src/components/SettingsStorage.tsx` | Settings → Storage section                                                                            |
+| `web/src/components/Spinner.tsx`         | shared `Spinner`/`LoadingLine`/`ButtonProgress` loading primitives                                    |
+| `web/src/components/Avatar.tsx`          | the shared avatar-by-login component                                                                  |
+| `packages/api-types`                     | shared wire types between `src/server.ts` and `web/src/` (types only, `import type` only)             |
 
 `pnpm test` runs the suite, including an end-to-end check of the reviewed-state
 rule against a throwaway git repo.
