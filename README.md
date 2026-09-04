@@ -106,6 +106,24 @@ and the diff on the right.
   github.com too — and are submitted from the review bar: Approve, Comment, or
   Request changes. Replies join the pending review when one is open; otherwise
   they post immediately, exactly like on github.com.
+- Every comment box is a Write/Preview editor with GitHub's formatting toolbar
+  (bold, italic, code, link, quote, list, and "Suggest a change"); ⌘↵ submits
+  and Escape cancels from either tab.
+- Two ways to post, same as github.com: "Add single comment" posts immediately
+  as its own one-comment review, "Start a review" / "Add review comment" joins
+  the pending one.
+- Comment on a whole file, not just a line: the file's header carries an
+  "add a comment on this file" button, and file-level threads render above the
+  first hunk. They also appear in the review inbox, labelled `(file)` — with no
+  excerpt, since they anchor to no line.
+- Paste or drag-and-drop an image into any comment box to upload it as a GitHub
+  user-attachment; a placeholder marks the spot until the URL lands. Submitting
+  is blocked while an upload is in flight, so a comment can never post with a
+  half-finished attachment in it.
+- Every state-changing action is single-flight: double-clicking Done, Resolve,
+  Submit, or a composer's post button sends exactly one request, and the button
+  says what it is doing. Resolve/unresolve applies optimistically and rolls
+  back if the request fails, so a slow GitHub API doesn't feel like a dead UI.
 - Typing `@` in any comment box (new/range comments, replies, edits, the review
   bar's overall comment, conversation replies) pops a suggestion list of the
   PR's author/commenters plus the repo's mentionable users; arrow keys/Enter or
@@ -118,6 +136,24 @@ and the diff on the right.
   has a "Suggest a change" button that inserts the fence prefilled with the
   commented range's current text; Preview shows it as the same mini diff.
   Committing a suggestion stays on github.com (see Known gaps).
+- "Since my review" in the commit rail diffs everything that landed after the
+  last review you submitted — the scope tracks the PR's head, so a shared link
+  keeps meaning "since my review" as new commits arrive. When there is nothing
+  to show it says which: nothing new since your review, or (after a force-push)
+  that the commit you reviewed was pushed away, or that your review predates a
+  rebase so the diff is the whole PR. It never reports "no changes" for a
+  branch that was rewritten.
+- The Conversation view interleaves review submissions, pushes, and
+  force-pushes with the comments, so the discussion reads in order. Commits a
+  later force-push removed link out to GitHub rather than opening a diff that
+  no longer exists.
+- Blame and history are local git, so they answer instantly and work offline:
+  the gutter's `B` button blames that line (author, commit, when, subject) and
+  the header's History button lists the file's commits, following renames. An
+  in-PR commit selects its scope; anything older links to GitHub.
+- The header shows the PR's CI checks rollup and its reviewers, and can
+  re-request a review. purr never mutates the PR itself — no merging,
+  relabelling, draft toggling, or editing the description.
 - Deep links: the URL hash carries the PR, file, commit, and view, so a
   particular spot is bookmarkable. A folder view adds `dir=` (with `dir=/` for
   the whole scope) alongside `file=`, which keeps naming the active section —
@@ -259,6 +295,8 @@ restart", which is exactly what review progress is — so `state`, not `data`.
 | `src/outbox.ts`                | offline comment outbox: persistence, payload merge, replay                                   |
 | `src/poller.ts`                | upstream-change poller behind the refresh indicator                                          |
 | `src/generated.ts`             | generated-file detection for the churn breakdown                                             |
+| `src/checks.ts`                | CI-checks rollup and reviewer mapping for the header                                         |
+| `src/attachments.ts`           | comment image uploads (decoded-size cap, name sanitizing)                                    |
 | `src/mentions.ts`              | @-mention candidate merge/cache behind `GET .../mentionable`                                 |
 | `src/tui.ts`, `src/viewers.ts` | terminal UI and diff-viewer plugins                                                          |
 | `web/`                         | the browser UI (React + Vite; `pnpm install` or `pnpm build:web` builds it into `web/dist/`) |
@@ -273,8 +311,16 @@ rule against a throwaway git repo.
   you; approved blobs still carry over correctly.
 - Suggested changes render and can be authored, but purr cannot COMMIT one:
   GitHub has no public API for applying a suggestion, so each block links the
-  comment on github.com, where the button lives. CI details are not rendered
-  either — use the GitHub tab for those.
+  comment on github.com, where the button lives. Nor will purr prefill a
+  suggestion for a selection spanning two hunks — a suggestion replaces every
+  line of its range, including the ones off screen, so it says why instead.
+- The checks chip summarizes the rollup and its hover lists each check with a
+  link out, but logs and annotations stay on GitHub.
+- purr is review-only by design: it will not merge, relabel, toggle draft,
+  edit the PR description, or hide comments. Re-requesting a review is the one
+  exception, since that is a review action rather than a PR edit.
+- Blame answers up to 2000 lines at a time and file history up to 200 commits
+  (with a link to the full history on GitHub).
 - Offline mode assumes the PR was already opened: building a session needs
   `gh pr view` and a git fetch, so opening a NEW PR (or restarting the server
   and reopening one) waits for GitHub to be reachable again. The comment

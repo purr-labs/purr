@@ -227,6 +227,17 @@ const tallDiff = (path: string) => ({
   ],
 });
 
+/*
+ * These three are the suite's slowest synchronous renders (~380–500ms each,
+ * against 7–49ms for their neighbours): 260 rows in two chunks, rendered
+ * whole with no `await` anywhere and no nondeterministic input — the seed is
+ * jsdom's constant `window.innerHeight`, and the describe installs its own
+ * inert IntersectionObserver. So the only way they can fail is by running out
+ * of clock, which is what they did (~1 full-suite run in 4 on a loaded
+ * machine, always `Test timed out`, never an assertion). Given a per-test
+ * ceiling they are deterministic; the sibling chunked test in DiffPane.test.tsx
+ * already carries one for the same reason.
+ */
 describe("windowed row chunks", () => {
   beforeEach(() => {
     vi.stubGlobal("IntersectionObserver", InertObserver);
@@ -245,7 +256,7 @@ describe("windowed row chunks", () => {
     expect(screen.queryByText("line 250")).toBeNull();
     const placeholder = document.querySelector<HTMLElement>(".row-chunk-placeholder tr");
     expect(Number.parseInt(placeholder!.style.height, 10)).toBeGreaterThan(0);
-  });
+  }, 20000);
 
   it("force-mounts the chunk holding a flash target (jump-to-line)", () => {
     seed("big.ts", tallDiff("big.ts"));
@@ -260,7 +271,7 @@ describe("windowed row chunks", () => {
     act(() => useUi.setState({ flashLine: null }));
     expect(screen.queryByText("line 250")).toBeTruthy();
     expect(document.querySelectorAll(".row-chunk-placeholder").length).toBe(0);
-  });
+  }, 20000);
 
   it("force-mounts the chunk holding the composer target", () => {
     seed("big.ts", tallDiff("big.ts"));
@@ -271,7 +282,7 @@ describe("windowed row chunks", () => {
     act(() => useUi.setState({ composer: { side: "RIGHT", line: 230 } }));
     expect(screen.queryByText("line 230")).toBeTruthy();
     expect(document.querySelector(".comment-row.composer textarea")).toBeTruthy();
-  });
+  }, 20000);
 });
 
 describe("plain rendering past the huge threshold", () => {
