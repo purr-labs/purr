@@ -56,6 +56,35 @@ describe("intraline emphasis theme tokens", () => {
   });
 });
 
+// The header redesign (feature: header-v2): title/path shrink with an
+// ellipsis, the action-button groups never do, and the theme switcher moved
+// into row 1's settings slot beside the title. These pin the CSS, not the
+// component markup — `Header.test.tsx`/`ContentHead.test.tsx` cover behavior.
+describe("header-v2 layout", () => {
+  it("shrinks the PR title with an ellipsis on one line, not a wrap", () => {
+    const title = ruleBody(".pr-title");
+    expect(title).toMatch(/text-overflow:\s*ellipsis/);
+    expect(title).toMatch(/white-space:\s*nowrap/);
+    expect(title).toMatch(/min-width:\s*0/);
+  });
+
+  it("keeps row 1 (status chip + title + settings slot) on a single line", () => {
+    expect(ruleBody(".topbar-identity")).toMatch(/flex-wrap:\s*nowrap/);
+  });
+
+  it("never shrinks the icon-button group, so a long title yields before a button does", () => {
+    expect(ruleBody(".btn-icon-btn")).toMatch(/flex:\s*none/);
+  });
+
+  it("shrinks the content-head path with an ellipsis, but never the action buttons", () => {
+    const path = ruleBody(".content-path");
+    expect(path).toMatch(/text-overflow:\s*ellipsis/);
+    expect(path).toMatch(/white-space:\s*nowrap/);
+    expect(path).toMatch(/min-width:\s*0/);
+    expect(ruleBody(".content-actions")).toMatch(/flex:\s*none/);
+  });
+});
+
 // The inbox queue is a scrolling column flexbox — flex children shrink by
 // default, which squashed a long queue's cards into thin lines instead of
 // scrolling. These pin the three declarations that make it scroll properly.

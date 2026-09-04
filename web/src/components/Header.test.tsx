@@ -414,47 +414,73 @@ describe("headMoved toast", () => {
   });
 });
 
-describe("Header's History button (NIT (a))", () => {
+// History moved into `ContentHead` (next to Folder view) — it only ever
+// works with an active file/folder in view, which the header can't gate on
+// as directly as the content pane can. See `ContentHead.test.tsx` for its
+// coverage now.
+describe("Header no longer has a History button", () => {
   beforeEach(() => resetUi());
 
-  it("is disabled with no active file", () => {
-    resetUi({ path: null });
-    renderWithData(<Header />);
-    const button = screen.getByRole("button", { name: "History" });
-    expect(button.hasAttribute("disabled")).toBe(true);
-  });
-
-  it("toggles the Blame panel closed on a second click, rather than staying stuck open", () => {
+  it("has no History button — it moved to ContentHead, next to Folder view", () => {
     resetUi({ path: "src/widget.ts" });
     renderWithData(<Header />);
-    const button = screen.getByRole("button", { name: "History" });
+    expect(screen.queryByRole("button", { name: "History" })).toBeNull();
+  });
+});
 
-    fireEvent.click(button);
-    expect(useUi.getState().blamePanelOpen).toBe(true);
-    expect(useUi.getState().blameTarget).toEqual({
-      path: "src/widget.ts",
-      side: null,
-      line: null,
-    });
+describe("Header row 1 — title ellipsis + the settings slot", () => {
+  beforeEach(() => resetUi());
 
-    // The bug: an onClick that only ever opens makes a second click on an
-    // already-open panel look like a no-op — Labels/Search both toggle.
-    fireEvent.click(button);
-    expect(useUi.getState().blamePanelOpen).toBe(false);
+  it("hovering/focusing the title reveals the full title in a rich tooltip", () => {
+    renderWithData(<Header />);
+    const link = screen.getByRole("link", { name: /#7.*Add widgets/ });
+    expect(tooltipTextOf(link)).toBe("Add widgets");
   });
 
-  it("opening History closes the other overlay panels (NIT (d))", () => {
-    resetUi({
-      path: "src/widget.ts",
-      labelsPanelOpen: true,
-      searchPanelOpen: true,
-      inboxOpen: true,
-    });
+  it("renders the theme switcher in the row-1 settings slot, beside the title", () => {
+    const { container } = renderWithData(<Header />);
+    const row1 = container.querySelector(".topbar-identity");
+    expect(row1).toBeTruthy();
+    expect(row1?.querySelector(".theme-toggle")).toBeTruthy();
+  });
+});
+
+describe("Header's icon buttons — Inbox / Labels / Search / Refresh", () => {
+  beforeEach(() => resetUi());
+
+  it.each([
+    ["Inbox", "Review inbox — respond to feedback thread by thread (i)"],
+    ["Labels", "Labels"],
+    ["Search", "Search the PR diff or repo (s)"],
+    ["Refresh", "Re-fetch the PR (R)"],
+  ])("the %s button has an aria-label and a tooltip explaining it", (name, tooltip) => {
     renderWithData(<Header />);
-    fireEvent.click(screen.getByRole("button", { name: "History" }));
-    expect(useUi.getState().blamePanelOpen).toBe(true);
-    expect(useUi.getState().labelsPanelOpen).toBe(false);
-    expect(useUi.getState().searchPanelOpen).toBe(false);
-    expect(useUi.getState().inboxOpen).toBe(false);
+    const button = screen.getByRole("button", { name });
+    expect(button.getAttribute("aria-label")).toBe(name);
+    expect(tooltipTextOf(button)).toBe(tooltip);
+  });
+
+  it("Inbox and Labels keep their aria-pressed toggle state as icon buttons", () => {
+    renderWithData(<Header />);
+    const inbox = screen.getByRole("button", { name: "Inbox" });
+    const labels = screen.getByRole("button", { name: "Labels" });
+    expect(inbox.className).toContain("btn-toggle");
+    expect(labels.className).toContain("btn-toggle");
+    expect(inbox.getAttribute("aria-pressed")).toBe("false");
+    expect(labels.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(inbox);
+    expect(useUi.getState().inboxOpen).toBe(true);
+    expect(screen.getByRole("button", { name: "Inbox" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("keeps the inbox unresolved-count badge and the refresh dot on the icon buttons", () => {
+    renderWithData(<Header />, {
+      status: makeStatus({ changed: true, headMoved: true }),
+      review: makeReview({ threads: [makeThread()] }),
+    });
+    const inbox = screen.getByRole("button", { name: "Inbox" });
+    expect(inbox.querySelector(".pill")?.textContent).toBe("1");
+    const refreshButton = screen.getByRole("button", { name: "Refresh" });
+    expect(refreshButton.querySelector(".refresh-dot")).toBeTruthy();
   });
 });

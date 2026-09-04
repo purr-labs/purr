@@ -4,6 +4,7 @@ import {
   cycleContext,
   openInSplit,
   setReviewed,
+  toggleFileHistory,
   toggleFolderView,
   toggleView,
   toggleWhitespace,
@@ -17,6 +18,7 @@ import { scopeChipLabel, rangeViewOf } from "../lib/scope.ts";
 import { useSession } from "../queries.ts";
 import { openFileComposer, useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
+import { HistoryIcon } from "./icons.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 export const ContentHead = (): ReactNode => {
@@ -28,6 +30,7 @@ export const ContentHead = (): ReactNode => {
   const context = useUi((state) => state.context);
   const hideWhitespace = useUi((state) => state.hideWhitespace);
   const wrap = useUi((state) => state.wrap);
+  const blamePanelOpen = useUi((state) => state.blamePanelOpen);
   const activeRef = useUi((state) => state.pr);
   // Keyed by the file, so this checkbox and the file pane's row for the same file
   // go inert together — and the second of two rapid toggles is swallowed rather
@@ -52,32 +55,49 @@ export const ContentHead = (): ReactNode => {
     scope === "head"
       ? "cumulative"
       : (spanLabel ?? `commit ${session.commits.find((commit) => commit.oid === scope)?.short}`);
+  // Full, untruncated text for the path/folder label's tooltip — the label
+  // itself shrinks with an ellipsis (see `.content-path` in styles.css), so
+  // hovering (or focusing, once it's an actual affordance elsewhere) is the
+  // only way to read a deeply nested path in full.
+  const pathTooltipText = dir !== null ? folderViewLabel(dir) : (path ?? "");
   return (
     <div className="content-head">
-      <div>
-        {dir !== null ? (
-          <>
-            <span className="content-path">{folderViewLabel(dir)}</span>{" "}
-            <span className="chip">folder view</span>{" "}
-          </>
-        ) : (
-          <span className="content-path">{path}</span>
-        )}{" "}
-        <span className="chip">{scopeLabel}</span>{" "}
+      <div className="content-path-row">
+        <Tooltip content={pathTooltipText}>
+          <span className="content-path">{dir !== null ? folderViewLabel(dir) : path}</span>
+        </Tooltip>
+        {dir !== null && <span className="chip">folder view</span>}
+        <span className="chip">{scopeLabel}</span>
         {rangeChurn !== null && (
-          <>
-            <ChurnWidget
-              additions={rangeChurn.handwritten.additions + rangeChurn.generated.additions}
-              deletions={rangeChurn.handwritten.deletions + rangeChurn.generated.deletions}
-              breakdown={rangeChurn}
-            />{" "}
-          </>
+          <ChurnWidget
+            additions={rangeChurn.handwritten.additions + rangeChurn.generated.additions}
+            deletions={rangeChurn.handwritten.deletions + rangeChurn.generated.deletions}
+            breakdown={rangeChurn}
+          />
         )}
         {dir === null && file?.status === "renamed" && (
           <span className="chip">from {file.oldPath}</span>
         )}
       </div>
       <div className="content-actions">
+        <Tooltip
+          content={
+            path
+              ? "This file's history (or click a line's B gutter icon for its blame)"
+              : "Open a file first"
+          }
+        >
+          <button
+            type="button"
+            className="btn btn-icon-btn btn-toggle"
+            aria-pressed={blamePanelOpen}
+            aria-label="History"
+            disabled={!path}
+            onClick={() => path && toggleFileHistory(path)}
+          >
+            <HistoryIcon />
+          </button>
+        </Tooltip>
         <Tooltip
           content={
             dir !== null

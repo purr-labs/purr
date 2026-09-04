@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { fireEvent, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, screen } from "@testing-library/react";
 
 import {
   emptyChurn,
@@ -14,6 +14,122 @@ import { sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { ContentHead } from "./ContentHead.tsx";
+
+/** Focus opens the shared tooltip primitive instantly (no hover-intent
+ * delay), so this reads a trigger's tooltip content without needing fake
+ * timers — same helper as `Header.test.tsx`'s. */
+const tooltipTextOf = (trigger: HTMLElement): string | null => {
+  fireEvent.focus(trigger);
+  const text = screen.getByRole("tooltip").textContent;
+  fireEvent.blur(trigger);
+  return text;
+};
+
+describe("ContentHead's History button (moved here from Header)", () => {
+  beforeEach(() => resetUi({ scope: "head" }));
+
+  it("is disabled with no active file", () => {
+    resetUi({ scope: "head", path: null });
+    renderWithData(<ContentHead />);
+    // No active file AND no folder view means ContentHead renders nothing
+    // (see the early return for `(dir === null && !path)`) — nothing to gate.
+    expect(screen.queryByRole("button", { name: "History" })).toBeNull();
+  });
+
+  it("is disabled while a folder is in view but no single file is active", () => {
+    resetUi({ scope: "head", path: null, dir: "src" });
+    renderWithData(<ContentHead />);
+    const button = screen.getByRole("button", { name: "History" });
+    expect(button.hasAttribute("disabled")).toBe(true);
+  });
+
+  it("is enabled next to Folder view once a file is active, with a tooltip and aria-label", () => {
+    resetUi({ scope: "head", path: "src/widget.ts" });
+    renderWithData(<ContentHead />);
+    const history = screen.getByRole("button", { name: "History" });
+    const folderView = screen.getByRole("button", { name: "Folder view" });
+    expect(history.hasAttribute("disabled")).toBe(false);
+    expect(history.getAttribute("aria-label")).toBe("History");
+    expect(tooltipTextOf(history)).toBe(
+      "This file's history (or click a line's B gutter icon for its blame)",
+    );
+    // Adjacent in the DOM — "next to Folder view". Both buttons are enabled
+    // here, so `<Tooltip>` clones its props straight onto each `<button>`
+    // rather than wrapping it in an extra span (see `Tooltip.tsx`'s
+    // disabled-only wrapping branch) — the two buttons are plain siblings.
+    expect(history.nextElementSibling).toBe(folderView);
+  });
+
+  it("toggles the Blame panel closed on a second click, rather than staying stuck open", () => {
+    resetUi({ scope: "head", path: "src/widget.ts" });
+    renderWithData(<ContentHead />);
+    const button = screen.getByRole("button", { name: "History" });
+
+    fireEvent.click(button);
+    expect(useUi.getState().blamePanelOpen).toBe(true);
+    expect(useUi.getState().blameTarget).toEqual({
+      path: "src/widget.ts",
+      side: null,
+      line: null,
+    });
+
+    fireEvent.click(button);
+    expect(useUi.getState().blamePanelOpen).toBe(false);
+  });
+
+  it("opening History closes the other overlay panels", () => {
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      labelsPanelOpen: true,
+      searchPanelOpen: true,
+      inboxOpen: true,
+    });
+    renderWithData(<ContentHead />);
+    fireEvent.click(screen.getByRole("button", { name: "History" }));
+    expect(useUi.getState().blamePanelOpen).toBe(true);
+    expect(useUi.getState().labelsPanelOpen).toBe(false);
+    expect(useUi.getState().searchPanelOpen).toBe(false);
+    expect(useUi.getState().inboxOpen).toBe(false);
+  });
+});
+
+// The path/folder label is a plain `<span>` — decorative info, not an
+// interactive affordance — so per `Tooltip.tsx`'s opt-in `tabIndex` doc its
+// tooltip is hover-only: mouseenter, then the ~400ms intent delay, rather
+// than an instant `fireEvent.focus` (same pattern as `CommitRail.test.tsx`'s
+// commit-subject tooltip).
+const hoverTooltipTextOf = (trigger: HTMLElement): string => {
+  vi.useFakeTimers();
+  try {
+    fireEvent.mouseEnter(trigger);
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    return screen.getByRole("tooltip").textContent ?? "";
+  } finally {
+    vi.useRealTimers();
+  }
+};
+
+describe("ContentHead path tooltip", () => {
+  beforeEach(() => resetUi({ scope: "head" }));
+
+  it("shows the full file path in a tooltip on the (ellipsis-shrinkable) path label", () => {
+    resetUi({ scope: "head", path: "src/very/deeply/nested/widget.ts" });
+    renderWithData(<ContentHead />);
+    const label = screen.getByText("src/very/deeply/nested/widget.ts");
+    expect(label.className).toContain("content-path");
+    expect(hoverTooltipTextOf(label)).toBe("src/very/deeply/nested/widget.ts");
+  });
+
+  it("shows the full folder path in a tooltip when in folder view", () => {
+    resetUi({ scope: "head", dir: "src/deep", path: "src/deep/widget.ts" });
+    renderWithData(<ContentHead />);
+    const label = screen.getByText("src/deep");
+    expect(hoverTooltipTextOf(label)).toBe("src/deep");
+  });
+});
 
 describe("ContentHead whitespace toggle", () => {
   beforeEach(() => {

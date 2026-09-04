@@ -106,21 +106,42 @@ body {
   flex: none;
 }
 
+/* Row 1: status chip + title, single line, no wrap — the title is the only
+   thing here that shrinks (see `.pr-title`); the chip and the settings slot
+   (theme switcher today) are `flex: none` so they never get squeezed. */
 .topbar-identity {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 8px;
   min-width: 0;
 }
 
+/* Row 2 (the "Inbox line"): author/branch/status meta on the left, progress
+   + actions on the right, each its own wrapping group so a narrow window
+   reflows one side without disturbing the other. */
+.topbar-row2 {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+}
+
 /* The title + number ARE the "open on GitHub" affordance (a link, new tab)
-   — no separate chip. Long titles wrap rather than truncate. */
+   — no separate chip. It shrinks with an ellipsis rather than wrapping —
+   row 1 is a single line — and the full title is always available via the
+   rich `<Tooltip>` wrapping it (no native `title`, which would double up). */
 .pr-title {
-  display: inline;
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   font-size: 15px;
   font-weight: 600;
-  min-width: 0;
   color: var(--text);
   text-decoration: none;
 }
@@ -135,6 +156,8 @@ a.pr-title:focus-visible .pr-title-text {
   margin-right: 6px;
 }
 
+/* Row 2's left group — deliberately a plain flex container (nothing more):
+   other work drops self-contained status indicators straight into it. */
 .pr-meta {
   display: flex;
   gap: 8px;
@@ -275,6 +298,23 @@ input[type="checkbox"]:disabled {
 
 .btn:disabled:hover {
   border-color: var(--border);
+}
+
+/* Icon-only header buttons (Inbox, Labels, Search, Refresh, History): same
+   `.btn`/`.btn-toggle` box, just tighter/square since there's no label text
+   — the icon carries the meaning, the tooltip + `aria-label` carry the
+   words. `flex: none` keeps them from ever shrinking in a wrapping row. */
+.btn-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 5px 8px;
+  flex: none;
+}
+
+.btn-icon {
+  flex: none;
 }
 
 /* The refresh-indicator badge: a subtle dot, not a number — the tooltip carries the detail. */
@@ -1096,6 +1136,7 @@ a.checks-popover-name:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: nowrap;
   gap: 12px;
   padding: 8px 14px;
   border-bottom: 1px solid var(--border);
@@ -1103,15 +1144,42 @@ a.checks-popover-name:hover {
   flex: none;
 }
 
+/* The path/folder label + its chips — the ONLY thing in this bar that
+   shrinks (see `.content-path`'s ellipsis); the action buttons never do
+   (`.content-actions` is `flex: none`), so a deep path loses characters
+   before a single button loses pixels. */
+.content-path-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  flex: 1 1 auto;
+}
+
+/* Only the path label itself (`.content-path`, flex: 1 1 auto above)
+   shrinks; its trailing chips/churn widget hold their size. */
+.content-path-row > .chip,
+.content-path-row > .churn-widget {
+  flex: none;
+}
+
 .content-path {
   font-family: var(--mono);
   font-size: 12px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .content-actions {
   display: flex;
   align-items: center;
+  flex-wrap: nowrap;
   gap: 8px;
+  flex: none;
 }
 
 .diff {
