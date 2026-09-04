@@ -779,6 +779,19 @@ tr:hover .line-actions {
   justify-content: flex-start !important;
 }
 
+/* A drained-short thread says so instead of silently ending early. */
+.thread-truncated {
+  color: var(--text-muted);
+  font-size: 12px;
+  font-style: italic;
+  margin: 4px 0;
+}
+
+/* The armed second step of a comment delete. */
+.btn.delete-confirm {
+  color: var(--red);
+}
+
 .thread.resolved {
   border-left-color: var(--green);
   padding-left: 6px;

@@ -15,12 +15,14 @@ import {
   addConversationComment,
   createLabel,
   deleteComment,
+  deleteConversationComment,
   deleteLabel,
   renameLabel,
   replyToThread,
   setThreadResolved,
   toggleReaction,
   updateComment,
+  updateConversationComment,
 } from "../actions.ts";
 import { highlight, languageFor } from "../highlight.ts";
 import { markdown } from "../markdown.ts";
@@ -117,7 +119,102 @@ const Reactions = ({
 
 /* --------------------------------------------------------------- threads */
 
-/** One comment inside a thread: pending ones are editable and deletable. */
+/**
+ * Deleting a comment is irreversible, so the button asks twice: the first
+ * click arms it ("Delete?"), the second fires. Escape (or the Cancel button)
+ * disarms — same dismissal conventions as the label-chip popover.
+ */
+const DeleteButton = ({ onDelete }: { onDelete: () => void }): ReactNode => {
+  const [confirming, setConfirming] = useState(false);
+  useEffect(() => {
+    if (!confirming) return undefined;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") setConfirming(false);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [confirming]);
+  if (!confirming) {
+    return (
+      <button className="btn btn-ghost" onClick={() => setConfirming(true)}>
+        Delete
+      </button>
+    );
+  }
+  return (
+    <>
+      <button className="btn btn-ghost" onClick={() => setConfirming(false)}>
+        Cancel
+      </button>
+      <button
+        className="btn btn-ghost delete-confirm"
+        onClick={() => {
+          setConfirming(false);
+          onDelete();
+        }}
+      >
+        Delete?
+      </button>
+    </>
+  );
+};
+
+/**
+ * The Edit/Delete affordances shared by review and conversation comments —
+ * shown wherever GitHub allows the action (`viewerCanUpdate`/`viewerCanDelete`
+ * mirror github.com: own comments, plus whatever admin rights grant).
+ */
+const EditControls = ({
+  comment,
+  editing,
+  onEdit,
+  onDelete,
+}: {
+  comment: { viewerCanUpdate: boolean; viewerCanDelete: boolean };
+  editing: boolean;
+  onEdit: () => void;
+  onDelete: () => void;
+}): ReactNode => (
+  <span className="row">
+    {comment.viewerCanUpdate && !editing && (
+      <button className="btn btn-ghost" onClick={onEdit}>
+        Edit
+      </button>
+    )}
+    {comment.viewerCanDelete && <DeleteButton onDelete={onDelete} />}
+  </span>
+);
+
+/** The inline comment editor: textarea prefilled with the body, save/cancel. */
+const CommentEditor = ({
+  initial,
+  onCancel,
+  onSave,
+}: {
+  initial: string;
+  onCancel: () => void;
+  onSave: (body: string) => void;
+}): ReactNode => {
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  return (
+    <>
+      <textarea defaultValue={initial} autoFocus ref={textarea} />
+      <div className="row">
+        <button className="btn" onClick={onCancel}>
+          Cancel
+        </button>
+        <button
+          className="btn btn-primary"
+          onClick={() => onSave(textarea.current?.value.trim() ?? "")}
+        >
+          Save
+        </button>
+      </div>
+    </>
+  );
+};
+
+/** One comment inside a thread, editable/deletable where GitHub allows it. */
 const ThreadComment = ({
   comment,
   isReply,
@@ -126,9 +223,7 @@ const ThreadComment = ({
   isReply: boolean;
 }): ReactNode => {
   const [editing, setEditing] = useState(false);
-  const textarea = useRef<HTMLTextAreaElement>(null);
-  const save = (): void => {
-    const body = textarea.current?.value.trim() ?? "";
+  const save = (body: string): void => {
     setEditing(false);
     if (body && body !== comment.body) void updateComment(comment.id, body);
   };
@@ -139,31 +234,15 @@ const ThreadComment = ({
           {comment.author ?? ""}
           {comment.pending && <span className="chip pending-chip">pending</span>}
         </span>
-        <span className="row">
-          {comment.viewerCanUpdate && !editing && (
-            <button className="btn btn-ghost" onClick={() => setEditing(true)}>
-              Edit
-            </button>
-          )}
-          {comment.viewerCanDelete && (
-            <button className="btn btn-ghost" onClick={() => void deleteComment(comment.id)}>
-              Delete
-            </button>
-          )}
-        </span>
+        <EditControls
+          comment={comment}
+          editing={editing}
+          onEdit={() => setEditing(true)}
+          onDelete={() => void deleteComment(comment.id)}
+        />
       </header>
       {editing ? (
-        <>
-          <textarea defaultValue={comment.body} autoFocus ref={textarea} />
-          <div className="row">
-            <button className="btn" onClick={() => setEditing(false)}>
-              Cancel
-            </button>
-            <button className="btn btn-primary" onClick={save}>
-              Save
-            </button>
-          </div>
-        </>
+        <CommentEditor initial={comment.body} onCancel={() => setEditing(false)} onSave={save} />
       ) : (
         <>
           <CommentBody text={comment.body} />
@@ -222,6 +301,11 @@ const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
       {replies.map((comment) => (
         <ThreadComment key={comment.id} comment={comment} isReply />
       ))}
+      {thread.commentsTruncated && (
+        <div className="thread-truncated">
+          Some comments could not be loaded — see this thread on GitHub for the rest.
+        </div>
+      )}
       {replyTo === thread.id ? (
         <ReplyBox threadId={thread.id} />
       ) : (
@@ -874,15 +958,34 @@ const SplitRows = ({
 
 /* -------------------------------------------------------------- overview */
 
-const ConversationComment = ({ comment }: { comment: ConversationCommentPayload }): ReactNode => (
-  <div className="comment-card" key={comment.id}>
-    <header>
-      <span>{comment.author ?? ""}</span>
-    </header>
-    <CommentBody text={comment.body} />
-    <Reactions subjectId={comment.id} reactions={comment.reactions} />
-  </div>
-);
+const ConversationComment = ({ comment }: { comment: ConversationCommentPayload }): ReactNode => {
+  const [editing, setEditing] = useState(false);
+  const save = (body: string): void => {
+    setEditing(false);
+    if (body && body !== comment.body) void updateConversationComment(comment.id, body);
+  };
+  return (
+    <div className="comment-card">
+      <header>
+        <span>{comment.author ?? ""}</span>
+        <EditControls
+          comment={comment}
+          editing={editing}
+          onEdit={() => setEditing(true)}
+          onDelete={() => void deleteConversationComment(comment.id)}
+        />
+      </header>
+      {editing ? (
+        <CommentEditor initial={comment.body} onCancel={() => setEditing(false)} onSave={save} />
+      ) : (
+        <>
+          <CommentBody text={comment.body} />
+          <Reactions subjectId={comment.id} reactions={comment.reactions} />
+        </>
+      )}
+    </div>
+  );
+};
 
 const ConversationReply = (): ReactNode => {
   const textarea = useRef<HTMLTextAreaElement>(null);

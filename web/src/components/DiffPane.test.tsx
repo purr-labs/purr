@@ -13,6 +13,7 @@ import {
   emptyReview,
   fixtureRef,
   makeComment,
+  makeConversationComment,
   makeLabel,
   makeLabels,
   makeReview,
@@ -316,5 +317,279 @@ describe("DiffPane label chip popover dismissal", () => {
     expect(popover).toBeTruthy();
     if (popover) fireEvent.pointerDown(popover);
     expect(document.querySelector(".label-popover")).toBeTruthy();
+  });
+});
+
+/** A fetch stub answering any review mutation with an empty review payload. */
+const stubReviewFetch = (): ReturnType<typeof vi.fn> => {
+  const fetchSpy = vi.fn(() =>
+    Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) }),
+  );
+  vi.stubGlobal("fetch", fetchSpy);
+  return fetchSpy;
+};
+
+describe("DiffPane comment editing", () => {
+  beforeEach(() => {
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+    // The edit actions read the active PR's review off the actions module's
+    // own query-client singleton, same as `createLabel` above.
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  it("offers Edit and Delete on a PUBLISHED review comment the viewer may update", () => {
+    const review = makeReview({
+      threads: [
+        makeThread({
+          line: 8,
+          originalLine: 8,
+          comments: [makeComment({ pending: false, viewerCanUpdate: true, viewerCanDelete: true })],
+        }),
+      ],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    expect(screen.getByText("Edit")).toBeTruthy();
+    expect(screen.getByText("Delete")).toBeTruthy();
+  });
+
+  it("offers neither on a comment the viewer may not touch", () => {
+    const review = makeReview({
+      threads: [
+        makeThread({
+          line: 8,
+          originalLine: 8,
+          comments: [
+            makeComment({ pending: false, viewerCanUpdate: false, viewerCanDelete: false }),
+          ],
+        }),
+      ],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    expect(screen.queryByText("Edit")).toBeNull();
+    expect(screen.queryByText("Delete")).toBeNull();
+  });
+
+  it("saving an edited review comment PATCHes review/comments with the new body", async () => {
+    const fetchSpy = stubReviewFetch();
+    const review = makeReview({
+      threads: [
+        makeThread({
+          line: 8,
+          originalLine: 8,
+          comments: [makeComment({ id: "PRRC_pub", pending: false, viewerCanUpdate: true })],
+        }),
+      ],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    queryClient.setQueryData(reviewKey(fixtureRef), review);
+    fireEvent.click(screen.getByText("Edit"));
+    const textarea = document.querySelector<HTMLTextAreaElement>(".comment-card textarea");
+    expect(textarea?.value).toBe("a comment");
+    fireEvent.change(textarea!, { target: { value: "sharper wording" } });
+    fireEvent.click(screen.getByText("Save"));
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining("/review/comments"),
+        expect.objectContaining({
+          method: "PATCH",
+          body: JSON.stringify({ id: "PRRC_pub", body: "sharper wording" }),
+        }),
+      ),
+    );
+  });
+
+  it("cancelling an edit restores the comment without any request", () => {
+    const fetchSpy = stubReviewFetch();
+    const review = makeReview({
+      threads: [
+        makeThread({
+          line: 8,
+          originalLine: 8,
+          comments: [makeComment({ pending: false, viewerCanUpdate: true })],
+        }),
+      ],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    fireEvent.click(screen.getByText("Edit"));
+    fireEvent.click(screen.getByText("Cancel"));
+    expect(screen.getByText("a comment")).toBeTruthy();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("DiffPane conversation comment editing", () => {
+  beforeEach(() => {
+    resetUi({ scope: "overview", path: null, booted: true });
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  it("offers Edit/Delete iff the viewer's permissions allow them", () => {
+    const review = makeReview({
+      conversation: [
+        makeConversationComment({ id: "IC_yes", viewerCanUpdate: true, viewerCanDelete: false }),
+        makeConversationComment({ id: "IC_no", body: "not yours" }),
+      ],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    expect(screen.getAllByText("Edit")).toHaveLength(1);
+    expect(screen.queryByText("Delete")).toBeNull();
+  });
+
+  it("saving an edited conversation comment PATCHes review/conversation", async () => {
+    const fetchSpy = stubReviewFetch();
+    const review = makeReview({
+      conversation: [makeConversationComment({ id: "IC_mine", viewerCanUpdate: true })],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    fireEvent.click(screen.getByText("Edit"));
+    const textarea = document.querySelector<HTMLTextAreaElement>(".comment-card textarea");
+    expect(textarea?.value).toBe("a conversation comment");
+    fireEvent.change(textarea!, { target: { value: "amended" } });
+    fireEvent.click(screen.getByText("Save"));
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining("/review/conversation"),
+        expect.objectContaining({
+          method: "PATCH",
+          body: JSON.stringify({ id: "IC_mine", body: "amended" }),
+        }),
+      ),
+    );
+  });
+
+  it("deleting a conversation comment sends DELETE review/conversation after confirming", async () => {
+    const fetchSpy = stubReviewFetch();
+    const review = makeReview({
+      conversation: [makeConversationComment({ id: "IC_gone", viewerCanDelete: true })],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    fireEvent.click(screen.getByText("Delete"));
+    fireEvent.click(screen.getByText("Delete?"));
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining("/review/conversation"),
+        expect.objectContaining({
+          method: "DELETE",
+          body: JSON.stringify({ id: "IC_gone" }),
+        }),
+      ),
+    );
+  });
+});
+
+/** One published thread comment the viewer may delete. */
+const deletableReview = (): ReviewPayload =>
+  makeReview({
+    threads: [
+      makeThread({
+        line: 8,
+        originalLine: 8,
+        comments: [makeComment({ id: "PRRC_del", pending: false, viewerCanDelete: true })],
+      }),
+    ],
+  });
+
+describe("DiffPane delete confirmation", () => {
+  beforeEach(() => {
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  it("one click only arms the button — nothing is deleted yet", () => {
+    const fetchSpy = stubReviewFetch();
+    renderDiffPane(DIFF_WITH_CONTEXT, deletableReview());
+    fireEvent.click(screen.getByText("Delete"));
+    expect(screen.getByText("Delete?")).toBeTruthy();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("confirming the armed button deletes", async () => {
+    const fetchSpy = stubReviewFetch();
+    renderDiffPane(DIFF_WITH_CONTEXT, deletableReview());
+    fireEvent.click(screen.getByText("Delete"));
+    fireEvent.click(screen.getByText("Delete?"));
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining("/review/comments"),
+        expect.objectContaining({
+          method: "DELETE",
+          body: JSON.stringify({ id: "PRRC_del" }),
+        }),
+      ),
+    );
+  });
+
+  it("Escape disarms the confirmation without deleting", () => {
+    const fetchSpy = stubReviewFetch();
+    renderDiffPane(DIFF_WITH_CONTEXT, deletableReview());
+    fireEvent.click(screen.getByText("Delete"));
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByText("Delete?")).toBeNull();
+    expect(screen.getByText("Delete")).toBeTruthy();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("Cancel disarms the confirmation without deleting", () => {
+    const fetchSpy = stubReviewFetch();
+    renderDiffPane(DIFF_WITH_CONTEXT, deletableReview());
+    fireEvent.click(screen.getByText("Delete"));
+    fireEvent.click(screen.getByText("Cancel"));
+    expect(screen.queryByText("Delete?")).toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("DiffPane truncated thread notice", () => {
+  beforeEach(() => {
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+  });
+
+  it("renders the notice on a thread whose comment drain came up short", () => {
+    const review = makeReview({
+      threads: [makeThread({ line: 8, originalLine: 8, commentsTruncated: true })],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    expect(screen.getByText(/Some comments could not be loaded/)).toBeTruthy();
+  });
+
+  it("renders no notice on a fully drained thread", () => {
+    const review = makeReview({
+      threads: [makeThread({ line: 8, originalLine: 8 })],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    expect(screen.queryByText(/Some comments could not be loaded/)).toBeNull();
   });
 });

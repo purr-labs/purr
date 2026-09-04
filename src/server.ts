@@ -704,12 +704,19 @@ export const startServer = async ({
 
     "PATCH review/comments": async ({ session }, ref, url, body) => {
       const { id, body: text } = asCommentEditBody(body);
+      // Works on pending AND published comments (verified live) — GitHub
+      // itself rejects edits the viewer isn't allowed, and that rejection is
+      // surfaced as the error response; purr can't know the viewer better
+      // than gh's own auth does. Editing a published comment bumps the PR's
+      // `updatedAt` (a pending one doesn't), so acknowledge best-effort.
       await github.updateReviewComment(id, text);
+      await acknowledgeOwnUpdate(ref);
       return reviewPayload(session);
     },
 
     "DELETE review/comments": async ({ session }, ref, url, body) => {
       await github.deleteReviewComment(asCommentDeleteBody(body).id);
+      await acknowledgeOwnUpdate(ref);
       return reviewPayload(session);
     },
 
@@ -786,6 +793,22 @@ export const startServer = async ({
 
     "POST review/conversation": async ({ session }, ref, url, body) => {
       await github.addConversationComment(session.pr.id, asConversationBody(body).body);
+      await acknowledgeOwnUpdate(ref);
+      return reviewPayload(session);
+    },
+
+    "PATCH review/conversation": async ({ session }, ref, url, body) => {
+      const { id, body: text } = asCommentEditBody(body);
+      // Same trust model as PATCH review/comments: GitHub enforces who may
+      // edit (mirrored client-side by `viewerCanUpdate`); its rejection is
+      // the error surface.
+      await github.updateIssueComment(id, text);
+      await acknowledgeOwnUpdate(ref);
+      return reviewPayload(session);
+    },
+
+    "DELETE review/conversation": async ({ session }, ref, url, body) => {
+      await github.deleteIssueComment(asCommentDeleteBody(body).id);
       await acknowledgeOwnUpdate(ref);
       return reviewPayload(session);
     },

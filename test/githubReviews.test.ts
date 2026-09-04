@@ -279,8 +279,39 @@ const THREAD_NODE = {
         ],
       },
     ],
+    pageInfo: { hasNextPage: false, endCursor: "CUR_1" },
   },
 };
+
+/** A minimal wire comment for the multi-page drain tests. */
+const wireComment = (id: string): Record<string, unknown> => ({
+  id,
+  databaseId: null,
+  body: `body of ${id}`,
+  createdAt: "2026-08-31T00:00:00Z",
+  url: null,
+  state: "SUBMITTED",
+  viewerCanUpdate: false,
+  viewerCanDelete: false,
+  author: { login: "octocat" },
+  reactionGroups: [],
+});
+
+/** A one-thread `--slurp` page whose comments connection is handed in. */
+const threadsPage = (comments: unknown): string =>
+  JSON.stringify([
+    {
+      data: {
+        repository: {
+          pullRequest: { reviewThreads: { nodes: [{ ...THREAD_NODE, comments }] } },
+        },
+      },
+    },
+  ]);
+
+/** A `node(id:)` follow-up page for the per-thread comment drain. */
+const commentsPage = (nodes: unknown[], pageInfo: unknown): string =>
+  JSON.stringify({ data: { node: { comments: { nodes, pageInfo } } } });
 
 void test("listReviewThreads paginates and maps GitHub's wire shape to the payload", async (t) => {
   const gh = installFakeGh(t);
@@ -305,6 +336,7 @@ void test("listReviewThreads paginates and maps GitHub's wire shape to the paylo
       isOutdated: false,
       viewerCanResolve: true,
       viewerCanUnresolve: false,
+      commentsTruncated: false,
       comments: [
         {
           id: "PRRC_9",
@@ -325,7 +357,123 @@ void test("listReviewThreads paginates and maps GitHub's wire shape to the paylo
   assert.deepEqual(call.slice(0, 4), ["api", "graphql", "--paginate", "--slurp"]);
   assert.match(call[5]!, /reviewThreads\(first:50,after:\$endCursor\)/);
   assert.match(call[5]!, /pageInfo\{hasNextPage endCursor\}/);
+  // The nested comments connection carries its own pageInfo (the overflow
+  // signal for the per-thread drain) — AFTER the outer connection's, which
+  // gh's --paginate must keep finding first.
+  assert.match(call[5]!, /comments\(first:100\)\{nodes\{/);
+  const outerPageInfo = call[5]!.indexOf("pageInfo{hasNextPage endCursor}");
+  const commentsConnection = call[5]!.indexOf("comments(first:100)");
+  assert.ok(outerPageInfo >= 0 && outerPageInfo < commentsConnection);
+  assert.equal(call[5]!.split("pageInfo{hasNextPage endCursor}").length, 3, "two pageInfos");
   assert.deepEqual(call.slice(6), ["-f", "owner=octo", "-f", "name=widgets", "-F", "number=7"]);
+});
+
+void test("listReviewThreads drains a 100+-comment thread with node(id:) follow-ups, in order", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(
+    threadsPage({
+      nodes: [wireComment("c1"), wireComment("c2")],
+      pageInfo: { hasNextPage: true, endCursor: "CUR_page1" },
+    }),
+    commentsPage([wireComment("c3")], { hasNextPage: true, endCursor: "CUR_page2" }),
+    commentsPage([wireComment("c4"), wireComment("c5")], { hasNextPage: false, endCursor: null }),
+  );
+  const threads = await github.listReviewThreads("octo/widgets", 7);
+  assert.equal(threads.length, 1);
+  assert.deepEqual(
+    threads[0]!.comments.map((comment) => comment.id),
+    ["c1", "c2", "c3", "c4", "c5"],
+    "pages reassemble in GitHub's order",
+  );
+  assert.equal(threads[0]!.commentsTruncated, false, "a full drain is not truncated");
+  const calls = gh.calls();
+  assert.equal(calls.length, 3, "one sweep + two drain pages");
+  const [, drain1, drain2] = calls;
+  // The drain query targets the thread node and shares the sweep's comment fields.
+  assert.match(drain1![3]!, /node\(id:\$threadId\)/);
+  assert.match(drain1![3]!, /\.\.\. on PullRequestReviewThread/);
+  assert.match(drain1![3]!, /comments\(first:100,after:\$endCursor\)/);
+  assert.match(
+    drain1![3]!,
+    /id databaseId body createdAt url state viewerCanUpdate viewerCanDelete/,
+  );
+  assert.deepEqual(drain1!.slice(4), ["-f", "threadId=PRRT_9", "-f", "endCursor=CUR_page1"]);
+  assert.deepEqual(drain2!.slice(4), ["-f", "threadId=PRRT_9", "-f", "endCursor=CUR_page2"]);
+});
+
+void test("listReviewThreads stops draining at the safety cap and logs", async (t) => {
+  const gh = installFakeGh(t);
+  const logged = t.mock.method(console, "error", () => {});
+  const hundred = Array.from({ length: 100 }, (_, index) => wireComment(`c${index}`));
+  gh.respond(
+    threadsPage({ nodes: hundred, pageInfo: { hasNextPage: true, endCursor: "CUR" } }),
+    // 19 more full pages reach 2000 with hasNextPage still (wrongly) true.
+    ...Array.from({ length: 19 }, () =>
+      commentsPage(hundred, { hasNextPage: true, endCursor: "CUR" }),
+    ),
+  );
+  const threads = await github.listReviewThreads("octo/widgets", 7);
+  assert.equal(threads[0]!.comments.length, 2000, "capped exactly, not looping forever");
+  assert.equal(threads[0]!.commentsTruncated, true, "the payload says the thread is incomplete");
+  assert.equal(gh.calls().length, 20, "no request past the cap");
+  assert.equal(logged.mock.callCount(), 1);
+  assert.match(String(logged.mock.calls[0]!.arguments[0]), /truncating to the cap/);
+});
+
+void test("an over-full final page never leaks comments past the cap", async (t) => {
+  const gh = installFakeGh(t);
+  t.mock.method(console, "error", () => {});
+  // 1950 up front, then a 100-comment page lands at 2050 — sliced back to 2000.
+  const bulk = Array.from({ length: 1950 }, (_, index) => wireComment(`c${index}`));
+  const hundred = Array.from({ length: 100 }, (_, index) => wireComment(`d${index}`));
+  gh.respond(
+    threadsPage({ nodes: bulk, pageInfo: { hasNextPage: true, endCursor: "CUR" } }),
+    commentsPage(hundred, { hasNextPage: true, endCursor: "CUR" }),
+  );
+  const threads = await github.listReviewThreads("octo/widgets", 7);
+  assert.equal(threads[0]!.comments.length, 2000, "sliced to the cap, not 2050");
+  assert.equal(threads[0]!.commentsTruncated, true);
+});
+
+void test("a failed drain page keeps the comments already fetched and logs", async (t) => {
+  const gh = installFakeGh(t);
+  const logged = t.mock.method(console, "error", () => {});
+  gh.respond(
+    threadsPage({
+      nodes: [wireComment("c1")],
+      pageInfo: { hasNextPage: true, endCursor: "CUR_page1" },
+    }),
+    "!error",
+  );
+  const threads = await github.listReviewThreads("octo/widgets", 7);
+  assert.deepEqual(
+    threads[0]!.comments.map((comment) => comment.id),
+    ["c1"],
+    "page 1 survives the page-2 failure",
+  );
+  assert.equal(threads[0]!.commentsTruncated, true, "the payload says the thread is incomplete");
+  assert.equal(logged.mock.callCount(), 1);
+  assert.match(String(logged.mock.calls[0]!.arguments[0]), /fetching more comments/);
+});
+
+void test("a thread vanishing mid-drain keeps page 1, marks truncation, and logs", async (t) => {
+  const gh = installFakeGh(t);
+  const logged = t.mock.method(console, "error", () => {});
+  gh.respond(
+    threadsPage({
+      nodes: [wireComment("c1")],
+      pageInfo: { hasNextPage: true, endCursor: "CUR_page1" },
+    }),
+    JSON.stringify({ data: { node: null } }),
+  );
+  const threads = await github.listReviewThreads("octo/widgets", 7);
+  assert.deepEqual(
+    threads[0]!.comments.map((comment) => comment.id),
+    ["c1"],
+  );
+  assert.equal(threads[0]!.commentsTruncated, true);
+  assert.equal(logged.mock.callCount(), 1);
+  assert.match(String(logged.mock.calls[0]!.arguments[0]), /vanished mid-drain/);
 });
 
 void test("listConversationComments paginates the PR conversation with reactions", async (t) => {
@@ -343,6 +491,8 @@ void test("listConversationComments paginates the PR conversation with reactions
                     databaseId: 5,
                     body: "hello",
                     createdAt: "2026-08-31T00:00:00Z",
+                    viewerCanUpdate: true,
+                    viewerCanDelete: false,
                     author: { login: "octocat" },
                     reactionGroups: [
                       { content: "EYES", viewerHasReacted: false, reactors: { totalCount: 1 } },
@@ -364,12 +514,33 @@ void test("listConversationComments paginates the PR conversation with reactions
       author: "octocat",
       body: "hello",
       createdAt: "2026-08-31T00:00:00Z",
+      viewerCanUpdate: true,
+      viewerCanDelete: false,
       reactions: [{ content: "EYES", count: 1, viewerHasReacted: false }],
     },
   ]);
   const call = onlyCall(gh);
   assert.deepEqual(call.slice(0, 4), ["api", "graphql", "--paginate", "--slurp"]);
   assert.match(call[5]!, /comments\(first:100,after:\$endCursor\)/);
+  assert.match(call[5]!, /viewerCanUpdate viewerCanDelete/, "edit permissions ride the query");
+});
+
+void test("updateIssueComment edits a conversation comment by node id", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond("{}");
+  await github.updateIssueComment("IC_1", "edited");
+  const call = onlyCall(gh);
+  assert.match(call[3]!, /updateIssueComment\(input:\{id:\$commentId,body:\$body\}\)/);
+  assert.deepEqual(call.slice(4), ["-f", "commentId=IC_1", "-f", "body=edited"]);
+});
+
+void test("deleteIssueComment deletes a conversation comment by node id", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond("{}");
+  await github.deleteIssueComment("IC_1");
+  const call = onlyCall(gh);
+  assert.match(call[3]!, /deleteIssueComment\(input:\{id:\$commentId\}\)/);
+  assert.deepEqual(call.slice(4), ["-f", "commentId=IC_1"]);
 });
 
 void test("a gh failure rejects with the underlying error", async (t) => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { makeComment, makeReview, makeThread } from "../test/fixtures.tsx";
+import { makeComment, makeConversationComment, makeReview, makeThread } from "../test/fixtures.tsx";
 import { toggleReactionInGroups, toggleReactionInPayload, viewerHasReaction } from "./reactions.ts";
 
 describe("reaction toggling (the optimistic cache update)", () => {
@@ -34,16 +34,7 @@ describe("reaction toggling (the optimistic cache update)", () => {
           ],
         }),
       ],
-      conversation: [
-        {
-          id: "ic1",
-          databaseId: 1,
-          author: "octocat",
-          body: "hello",
-          createdAt: "2026-08-30T00:00:00Z",
-          reactions: [],
-        },
-      ],
+      conversation: [makeConversationComment({ id: "ic1", databaseId: 1, body: "hello" })],
     });
 
     const toggled = toggleReactionInPayload(payload, "c2", "LAUGH");

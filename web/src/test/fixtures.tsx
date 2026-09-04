@@ -2,6 +2,7 @@ import type { ReactElement, ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, type RenderResult } from "@testing-library/react";
 import type {
+  ConversationCommentPayload,
   FileView,
   LabelPayload,
   LabelsPayload,
@@ -93,6 +94,21 @@ export const makeThread = (overrides: Partial<ReviewThreadPayload> = {}): Review
   viewerCanResolve: true,
   viewerCanUnresolve: true,
   comments: [makeComment()],
+  commentsTruncated: false,
+  ...overrides,
+});
+
+export const makeConversationComment = (
+  overrides: Partial<ConversationCommentPayload> = {},
+): ConversationCommentPayload => ({
+  id: "IC_1",
+  databaseId: 10,
+  author: "octocat",
+  body: "a conversation comment",
+  createdAt: "2026-08-30T00:00:00Z",
+  viewerCanUpdate: false,
+  viewerCanDelete: false,
+  reactions: [],
   ...overrides,
 });
 

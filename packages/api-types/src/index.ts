@@ -183,6 +183,12 @@ export interface ReviewThreadPayload {
   viewerCanResolve: boolean;
   viewerCanUnresolve: boolean;
   comments: ReviewCommentPayload[];
+  /**
+   * True when `comments` is known-incomplete: the per-thread pagination drain
+   * hit its safety cap or failed partway. The UI says so instead of silently
+   * showing a shorter thread than github.com.
+   */
+  commentsTruncated: boolean;
 }
 
 /** A top-level PR conversation (issue) comment. */
@@ -192,6 +198,8 @@ export interface ConversationCommentPayload {
   author?: string;
   body: string;
   createdAt: string;
+  viewerCanUpdate: boolean;
+  viewerCanDelete: boolean;
   reactions: ReactionGroup[];
 }
 

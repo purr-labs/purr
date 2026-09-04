@@ -427,6 +427,32 @@ export const addConversationComment = async (body: string): Promise<void> => {
   }
 };
 
+/** Edits a conversation (issue) comment — offered only when `viewerCanUpdate`. */
+export const updateConversationComment = async (id: string, body: string): Promise<void> => {
+  const pr = activePr();
+  try {
+    setReviewFor(
+      pr,
+      await send<ReviewPayload>("PATCH", prUrl(pr, "/review/conversation"), { id, body }),
+    );
+  } catch (error) {
+    toast(`Edit failed: ${message(error)}`);
+  }
+};
+
+/** Deletes a conversation (issue) comment — offered only when `viewerCanDelete`. */
+export const deleteConversationComment = async (id: string): Promise<void> => {
+  const pr = activePr();
+  try {
+    setReviewFor(
+      pr,
+      await send<ReviewPayload>("DELETE", prUrl(pr, "/review/conversation"), { id }),
+    );
+  } catch (error) {
+    toast(`Delete failed: ${message(error)}`);
+  }
+};
+
 /* --------------------------------------------------------------- labels */
 
 /**

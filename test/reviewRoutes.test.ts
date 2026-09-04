@@ -121,6 +121,7 @@ void test("dropStalePendingComments removes pending comments when no pending rev
     isOutdated: false,
     viewerCanResolve: true,
     viewerCanUnresolve: true,
+    commentsTruncated: false,
     comments: [
       {
         id: "c1",

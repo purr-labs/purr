@@ -462,6 +462,17 @@ interface WireReviewComment {
   reactionGroups: WireReactionGroup[];
 }
 
+interface WirePageInfo {
+  hasNextPage: boolean;
+  endCursor: string | null;
+}
+
+interface WireCommentConnection {
+  nodes: WireReviewComment[];
+  /** Absent only in pre-pagination responses; treated as "single page". */
+  pageInfo?: WirePageInfo;
+}
+
 interface WireReviewThread {
   id: string;
   isResolved: boolean;
@@ -474,7 +485,7 @@ interface WireReviewThread {
   startDiffSide: Side | null;
   viewerCanResolve: boolean;
   viewerCanUnresolve: boolean;
-  comments: { nodes: WireReviewComment[] };
+  comments: WireCommentConnection;
 }
 
 interface WireConversationComment {
@@ -482,6 +493,8 @@ interface WireConversationComment {
   databaseId: number | null;
   body: string;
   createdAt: string;
+  viewerCanUpdate: boolean;
+  viewerCanDelete: boolean;
   author: WireActor | null;
   reactionGroups: WireReactionGroup[];
 }
@@ -508,6 +521,18 @@ const mapComment = (comment: WireReviewComment): ReviewCommentPayload => ({
 
 const REACTION_FIELDS = "reactionGroups{content viewerHasReacted reactors{totalCount}}";
 
+/**
+ * One review comment's fields, shared verbatim by the thread sweep and the
+ * per-thread drain queries below — a single spelling so the two can't drift.
+ */
+const REVIEW_COMMENT_FIELDS = `id databaseId body createdAt url state viewerCanUpdate viewerCanDelete
+            author{login} ${REACTION_FIELDS}`;
+
+// The `reviewThreads` pageInfo MUST stay selected before `nodes`: gh's
+// --paginate takes the first complete pageInfo in the response document
+// (cli/cli pkg/cmd/api/pagination.go findEndCursor), and GraphQL preserves
+// selection order — so the outer connection's cursor, not a nested comment
+// page's, is what gh follows.
 const THREADS_QUERY = `query($owner:String!,$name:String!,$number:Int!,$endCursor:String){
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
@@ -517,10 +542,22 @@ const THREADS_QUERY = `query($owner:String!,$name:String!,$number:Int!,$endCurso
           id isResolved isOutdated path line startLine originalLine
           diffSide startDiffSide viewerCanResolve viewerCanUnresolve
           comments(first:100){nodes{
-            id databaseId body createdAt url state viewerCanUpdate viewerCanDelete
-            author{login} ${REACTION_FIELDS}
-          }}
+            ${REVIEW_COMMENT_FIELDS}
+          } pageInfo{hasNextPage endCursor}}
         }
+      }
+    }
+  }
+}`;
+
+/** The per-thread follow-up for threads whose comments overflow one page. */
+const THREAD_COMMENTS_QUERY = `query($threadId:ID!,$endCursor:String!){
+  node(id:$threadId){
+    ... on PullRequestReviewThread {
+      comments(first:100,after:$endCursor){
+        nodes{
+          ${REVIEW_COMMENT_FIELDS}
+        } pageInfo{hasNextPage endCursor}
       }
     }
   }
@@ -538,6 +575,69 @@ interface ThreadsPage {
   };
 }
 
+interface ThreadCommentsPage {
+  data: { node: { comments: WireCommentConnection } | null };
+}
+
+/**
+ * Safety cap on the per-thread comment drain: no plausible thread holds more,
+ * and a cap beats looping forever if the API ever misreports `hasNextPage`.
+ */
+const MAX_THREAD_COMMENTS = 2000;
+
+/** A drained thread's comments, with the drain's completeness on record. */
+interface DrainedComments {
+  comments: WireReviewComment[];
+  /** True when the thread has comments this drain could not deliver (cap or failure). */
+  truncated: boolean;
+}
+
+/**
+ * All of one thread's comments: the first page from the sweep plus, for the
+ * rare thread with more, follow-up pages by node id until `hasNextPage` runs
+ * dry (github.com shows every comment; purr must match). Degrades softly —
+ * a failed or capped drain logs, marks the result truncated, and returns
+ * what it has, never sinking the whole review payload over one oversized
+ * thread's tail.
+ */
+const drainThreadComments = async (thread: WireReviewThread): Promise<DrainedComments> => {
+  const comments = [...thread.comments.nodes];
+  // Older fixtures/responses without pageInfo mean "one page" — `?.` keeps them whole.
+  let pageInfo: WirePageInfo | undefined = thread.comments.pageInfo;
+  while (pageInfo?.hasNextPage && pageInfo.endCursor) {
+    if (comments.length >= MAX_THREAD_COMMENTS) {
+      console.error(
+        `purr: review thread ${thread.id} has more than ${MAX_THREAD_COMMENTS} comments; truncating to the cap`,
+      );
+      // The cap is exact: a final over-full page never leaks past it.
+      return { comments: comments.slice(0, MAX_THREAD_COMMENTS), truncated: true };
+    }
+    try {
+      const page = await ghGraphqlAsync<ThreadCommentsPage>(THREAD_COMMENTS_QUERY, {
+        threadId: thread.id,
+        endCursor: pageInfo.endCursor,
+      });
+      const connection = page.data.node?.comments;
+      if (!connection) {
+        // node(id:) answered but not with a review thread — deleted mid-drain
+        // or an API oddity; either way the remainder is unreachable.
+        console.error(
+          `purr: thread ${thread.id} vanished mid-drain; showing the first ${comments.length} comments`,
+        );
+        return { comments, truncated: true };
+      }
+      comments.push(...connection.nodes);
+      pageInfo = connection.pageInfo;
+    } catch (error) {
+      console.error(
+        `purr: fetching more comments for thread ${thread.id} failed; showing the first ${comments.length} (${failureMessage(error)})`,
+      );
+      return { comments, truncated: true };
+    }
+  }
+  return { comments, truncated: false };
+};
+
 /** Every review thread on the PR, the viewer's pending comments included. */
 export const listReviewThreads = async (
   repo: string,
@@ -550,9 +650,13 @@ export const listReviewThreads = async (
     "--paginate",
     "--slurp",
   ]);
-  return pages
-    .flatMap((page) => page.data.repository.pullRequest.reviewThreads.nodes)
-    .map((thread) => ({
+  const threads = pages.flatMap((page) => page.data.repository.pullRequest.reviewThreads.nodes);
+  const payloads: ReviewThreadPayload[] = [];
+  // Serial on purpose: overflowing threads are rare, and one request at a
+  // time is the politest way to drain the odd 100+-comment monster.
+  for (const thread of threads) {
+    const drained = await drainThreadComments(thread);
+    payloads.push({
       id: thread.id,
       path: thread.path,
       line: thread.line,
@@ -564,8 +668,11 @@ export const listReviewThreads = async (
       isOutdated: thread.isOutdated,
       viewerCanResolve: thread.viewerCanResolve,
       viewerCanUnresolve: thread.viewerCanUnresolve,
-      comments: thread.comments.nodes.map(mapComment),
-    }));
+      comments: drained.comments.map(mapComment),
+      commentsTruncated: drained.truncated,
+    });
+  }
+  return payloads;
 };
 
 const CONVERSATION_QUERY = `query($owner:String!,$name:String!,$number:Int!,$endCursor:String){
@@ -573,7 +680,7 @@ const CONVERSATION_QUERY = `query($owner:String!,$name:String!,$number:Int!,$end
     pullRequest(number:$number){
       comments(first:100,after:$endCursor){
         pageInfo{hasNextPage endCursor}
-        nodes{id databaseId body createdAt author{login} ${REACTION_FIELDS}}
+        nodes{id databaseId body createdAt viewerCanUpdate viewerCanDelete author{login} ${REACTION_FIELDS}}
       }
     }
   }
@@ -608,6 +715,8 @@ export const listConversationComments = async (
       author: comment.author?.login,
       body: comment.body,
       createdAt: comment.createdAt,
+      viewerCanUpdate: comment.viewerCanUpdate,
+      viewerCanDelete: comment.viewerCanDelete,
       reactions: mapReactions(comment.reactionGroups),
     }));
 };
@@ -840,6 +949,30 @@ export const removeReaction = async (
       removeReaction(input:{subjectId:$subjectId,content:$content}){reaction{content}}
     }`,
     { subjectId, content },
+  );
+};
+
+/** Edits one conversation (issue) comment, where GitHub permits (`viewerCanUpdate`). */
+export const updateIssueComment = async (commentId: string, body: string): Promise<void> => {
+  await ghGraphqlAsync(
+    `mutation($commentId:ID!,$body:String!){
+      updateIssueComment(input:{id:$commentId,body:$body}){
+        issueComment{id}
+      }
+    }`,
+    { commentId, body },
+  );
+};
+
+/** Deletes one conversation (issue) comment, where GitHub permits (`viewerCanDelete`). */
+export const deleteIssueComment = async (commentId: string): Promise<void> => {
+  await ghGraphqlAsync(
+    `mutation($commentId:ID!){
+      deleteIssueComment(input:{id:$commentId}){
+        clientMutationId
+      }
+    }`,
+    { commentId },
   );
 };
 
