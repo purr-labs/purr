@@ -20,8 +20,10 @@ import type {
   LabelPayload,
   ReactionGroup,
   ReviewCommentPayload,
+  ReviewEventState,
   ReviewThreadPayload,
   Side,
+  TimelineEventPayload,
 } from "@purr/api-types";
 
 import {
@@ -33,6 +35,7 @@ import {
   deleteLabel,
   renameLabel,
   replyToThread,
+  selectCommit,
   setThreadResolved,
   toggleReaction,
   updateComment,
@@ -1681,6 +1684,328 @@ const ConversationComment = ({ comment }: { comment: ConversationCommentPayload 
   );
 };
 
+/* --------------------------------------------------------- timeline events
+ *
+ * Everything on the PR's GitHub timeline (submitted reviews, force-pushes,
+ * commit pushes, review requests, ready/draft toggles, merge/close/reopen,
+ * title renames) — interleaved chronologically with the issue comments in
+ * `Overview`. Read-only: purr never mutates any of these.
+ */
+
+const REVIEW_STATE_LABEL: Record<ReviewEventState, string> = {
+  APPROVED: "Approved",
+  CHANGES_REQUESTED: "Changes requested",
+  COMMENTED: "Commented",
+  DISMISSED: "Dismissed",
+};
+
+const REVIEW_STATE_CLASS: Record<ReviewEventState, string> = {
+  APPROVED: "review-chip-approved",
+  CHANGES_REQUESTED: "review-chip-changes",
+  COMMENTED: "review-chip-commented",
+  DISMISSED: "review-chip-dismissed",
+};
+
+const REVIEW_STATE_VERB: Record<ReviewEventState, string> = {
+  APPROVED: "approved these changes",
+  CHANGES_REQUESTED: "requested changes",
+  COMMENTED: "reviewed",
+  DISMISSED: "reviewed (later dismissed)",
+};
+
+/** The actor byline shared by every timeline row: a hoverable login, or a neutral fallback. */
+const TimelineActor = ({ actor }: { actor?: string }): ReactNode =>
+  actor ? (
+    <UserHoverTrigger login={actor} className="comment-author">
+      {actor}
+    </UserHoverTrigger>
+  ) : (
+    <span className="comment-author">Someone</span>
+  );
+
+/**
+ * One timeline row's shell: a glyph, then the actor/verb/time summary line,
+ * with any extra content (a review body, an expandable commit list) below.
+ */
+const TimelineRow = ({
+  glyph,
+  summary,
+  children,
+}: {
+  glyph: string;
+  summary: ReactNode;
+  children?: ReactNode;
+}): ReactNode => (
+  <div className="timeline-event">
+    <div className="timeline-event-summary">
+      <span className="timeline-event-glyph" aria-hidden="true">
+        {glyph}
+      </span>
+      {summary}
+    </div>
+    {children}
+  </div>
+);
+
+const TimelineReview = ({
+  event,
+}: {
+  event: TimelineEventPayload & { type: "review" };
+}): ReactNode => (
+  <TimelineRow
+    glyph={event.state === "APPROVED" ? "✓" : event.state === "CHANGES_REQUESTED" ? "✗" : "💬"}
+    summary={
+      <>
+        <TimelineActor actor={event.actor} /> {REVIEW_STATE_VERB[event.state]}
+        <span className={`chip review-chip ${REVIEW_STATE_CLASS[event.state]}`}>
+          {REVIEW_STATE_LABEL[event.state]}
+        </span>
+        <CommentTime createdAt={event.at} url={event.url} />
+      </>
+    }
+  >
+    {event.body && <CommentBody text={event.body} />}
+    {event.commentCount > 0 && (
+      <p className="timeline-event-detail">
+        {event.commentCount} inline comment{event.commentCount === 1 ? "" : "s"}
+        {event.url && (
+          <>
+            {" "}
+            —{" "}
+            <a href={event.url} target="_blank" rel="noreferrer">
+              view on GitHub
+            </a>
+          </>
+        )}
+      </p>
+    )}
+  </TimelineRow>
+);
+
+const TimelineReviewDismissed = ({
+  event,
+}: {
+  event: TimelineEventPayload & { type: "review_dismissed" };
+}): ReactNode => (
+  <TimelineRow
+    glyph="⊘"
+    summary={
+      <>
+        <TimelineActor actor={event.actor} /> dismissed a review
+        <CommentTime createdAt={event.at} url={null} />
+      </>
+    }
+  >
+    {event.dismissalMessage && <p className="timeline-event-detail">{event.dismissalMessage}</p>}
+  </TimelineRow>
+);
+
+const TimelineReviewRequested = ({
+  event,
+}: {
+  event: TimelineEventPayload & { type: "review_requested" };
+}): ReactNode => (
+  <TimelineRow
+    glyph="👤"
+    summary={
+      <>
+        <TimelineActor actor={event.actor} /> requested a review
+        {event.requestedReviewer && <> from {event.requestedReviewer}</>}
+        <CommentTime createdAt={event.at} url={null} />
+      </>
+    }
+  />
+);
+
+const TimelineReviewRequestRemoved = ({
+  event,
+}: {
+  event: TimelineEventPayload & { type: "review_request_removed" };
+}): ReactNode => (
+  <TimelineRow
+    glyph="👤"
+    summary={
+      <>
+        <TimelineActor actor={event.actor} /> removed the review request
+        {event.requestedReviewer && <> for {event.requestedReviewer}</>}
+        <CommentTime createdAt={event.at} url={null} />
+      </>
+    }
+  />
+);
+
+/** One commit row inside an expanded commits-pushed run — clicking opens it in the commit rail. */
+const TimelineCommitRow = ({
+  commit,
+}: {
+  commit: { oid: string; short: string; messageHeadline: string; author?: string };
+}): ReactNode => (
+  <li className="timeline-commit-row">
+    <button className="btn btn-ghost timeline-commit-link" onClick={() => selectCommit(commit.oid)}>
+      <code>{commit.short}</code> {commit.messageHeadline}
+    </button>
+    {commit.author && <span className="timeline-commit-author">{commit.author}</span>}
+  </li>
+);
+
+const TimelineCommitsPushed = ({
+  event,
+}: {
+  event: TimelineEventPayload & { type: "commits_pushed" };
+}): ReactNode => {
+  const [expanded, setExpanded] = useState(false);
+  const count = event.commits.length;
+  return (
+    <TimelineRow
+      glyph="↑"
+      summary={
+        <>
+          pushed {count} commit{count === 1 ? "" : "s"}
+          <button className="btn btn-ghost timeline-toggle" onClick={() => setExpanded((v) => !v)}>
+            {expanded ? "hide" : "show"}
+          </button>
+          <CommentTime createdAt={event.at} url={null} />
+        </>
+      }
+    >
+      {expanded && (
+        <ul className="timeline-commit-list">
+          {event.commits.map((commit) => (
+            <TimelineCommitRow key={commit.oid} commit={commit} />
+          ))}
+        </ul>
+      )}
+    </TimelineRow>
+  );
+};
+
+const TimelineForcePushed = ({
+  event,
+}: {
+  event: TimelineEventPayload & { type: "force_pushed" };
+}): ReactNode => {
+  const prUrl = useSession().data?.pr.url;
+  const compareUrl =
+    prUrl && event.beforeCommit && event.afterCommit
+      ? `${prUrl}/files/${event.beforeCommit.oid}..${event.afterCommit.oid}`
+      : undefined;
+  return (
+    <TimelineRow
+      glyph="⤴"
+      summary={
+        <>
+          <TimelineActor actor={event.actor} /> force-pushed
+          {event.beforeCommit && event.afterCommit && (
+            <>
+              {" "}
+              from <code>{event.beforeCommit.short}</code> to <code>{event.afterCommit.short}</code>
+            </>
+          )}
+          {compareUrl && (
+            <>
+              {" "}
+              —{" "}
+              <a href={compareUrl} target="_blank" rel="noreferrer">
+                compare
+              </a>
+            </>
+          )}
+          <CommentTime createdAt={event.at} url={null} />
+        </>
+      }
+    />
+  );
+};
+
+const TimelineSimple = ({
+  glyph,
+  verb,
+  event,
+}: {
+  glyph: string;
+  verb: ReactNode;
+  event: { at: string; actor?: string };
+}): ReactNode => (
+  <TimelineRow
+    glyph={glyph}
+    summary={
+      <>
+        <TimelineActor actor={event.actor} /> {verb}
+        <CommentTime createdAt={event.at} url={null} />
+      </>
+    }
+  />
+);
+
+const TimelineEvent = ({ event }: { event: TimelineEventPayload }): ReactNode => {
+  switch (event.type) {
+    case "review":
+      return <TimelineReview event={event} />;
+    case "review_dismissed":
+      return <TimelineReviewDismissed event={event} />;
+    case "review_requested":
+      return <TimelineReviewRequested event={event} />;
+    case "review_request_removed":
+      return <TimelineReviewRequestRemoved event={event} />;
+    case "commits_pushed":
+      return <TimelineCommitsPushed event={event} />;
+    case "force_pushed":
+      return <TimelineForcePushed event={event} />;
+    case "ready_for_review":
+      return <TimelineSimple glyph="●" verb="marked this ready for review" event={event} />;
+    case "convert_to_draft":
+      return <TimelineSimple glyph="◐" verb="marked this as a draft" event={event} />;
+    case "merged":
+      return (
+        <TimelineSimple glyph="⑂" verb={<>merged into {event.mergeRefName}</>} event={event} />
+      );
+    case "closed":
+      return <TimelineSimple glyph="⊗" verb="closed this pull request" event={event} />;
+    case "reopened":
+      return <TimelineSimple glyph="↺" verb="reopened this pull request" event={event} />;
+    case "renamed_title":
+      return (
+        <TimelineSimple
+          glyph="✎"
+          verb={
+            <>
+              changed the title from <strong>{event.previousTitle}</strong> to{" "}
+              <strong>{event.currentTitle}</strong>
+            </>
+          }
+          event={event}
+        />
+      );
+    default:
+      return null;
+  }
+};
+
+/** One row of `Overview`'s interleaved conversation: either an issue comment or a timeline event. */
+type OverviewRow =
+  | { kind: "comment"; at: number; comment: ConversationCommentPayload }
+  | { kind: "event"; at: number; event: TimelineEventPayload };
+
+/**
+ * Merges issue comments and timeline events into one chronological list —
+ * the Conversation view's whole point: a submitted review or a force-push
+ * reads in its actual place among the comments, not off in its own tab.
+ * Stable sort (`Array.prototype.sort` is spec-guaranteed stable) keeps ties
+ * (rare — same-instant events) in each source's own original order.
+ */
+const overviewRows = (
+  conversation: ConversationCommentPayload[],
+  timeline: TimelineEventPayload[],
+): OverviewRow[] =>
+  [
+    ...conversation.map((comment) => ({
+      kind: "comment" as const,
+      at: Date.parse(comment.createdAt),
+      comment,
+    })),
+    ...timeline.map((event) => ({ kind: "event" as const, at: Date.parse(event.at), event })),
+  ].toSorted((a, b) => a.at - b.at);
+
 const ConversationReply = (): ReactNode => {
   const mention = useMentionAutocomplete();
   const attach = useAttachmentPaste(mention.textareaRef);
@@ -1718,9 +2043,13 @@ const Overview = (): ReactNode => {
         dangerouslySetInnerHTML={{ __html: markdown(session.pr.body ?? "") }}
       />
       <hr />
-      {(review?.conversation ?? []).map((comment) => (
-        <ConversationComment key={comment.id} comment={comment} />
-      ))}
+      {overviewRows(review?.conversation ?? [], review?.timeline ?? []).map((row) =>
+        row.kind === "comment" ? (
+          <ConversationComment key={row.comment.id} comment={row.comment} />
+        ) : (
+          <TimelineEvent key={row.event.id} event={row.event} />
+        ),
+      )}
       <ConversationReply />
     </div>
   );

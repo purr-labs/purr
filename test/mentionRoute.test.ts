@@ -89,6 +89,18 @@ const respondReviewPayload = (
     ]),
   );
   gh.respondWhen(
+    "timelineItems(first:100,after:$endCursor",
+    JSON.stringify([
+      {
+        data: {
+          repository: {
+            pullRequest: { timelineItems: { nodes: [] } },
+          },
+        },
+      },
+    ]),
+  );
+  gh.respondWhen(
     "comments(first:100,after:$endCursor)",
     JSON.stringify([
       {

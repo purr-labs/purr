@@ -13,9 +13,12 @@ import type {
   ReactionContent,
   ReactionGroup,
   ReviewCommentPayload,
+  ReviewEventState,
   ReviewThreadPayload,
   Side,
   SubmitEvent,
+  TimelineCommitEntry,
+  TimelineEventPayload,
   UserProfilePayload,
 } from "@purr/api-types";
 
@@ -768,6 +771,314 @@ export const listConversationComments = async (
       viewerCanDelete: comment.viewerCanDelete,
       reactions: mapReactions(comment.reactionGroups),
     }));
+};
+
+/* ------------------------------------------------------------------ timeline
+ *
+ * The GitHub timeline: submitted reviews, force-pushes, commit pushes,
+ * review requests, ready/draft toggles, merge/close/reopen, title renames.
+ * Read-only, interleaved with the conversation in the Conversation view —
+ * see packages/api-types's `TimelineEventPayload` doc comment.
+ */
+
+interface WireActorOrTeam {
+  login?: string;
+  name?: string;
+}
+
+interface WireCommit {
+  oid: string;
+  abbreviatedOid: string;
+  messageHeadline: string;
+  committedDate: string;
+  author: { user: WireActor | null; name: string | null } | null;
+}
+
+interface WireCommitRef {
+  oid: string;
+  abbreviatedOid: string;
+}
+
+/** One raw `timelineItems` node, as wide as the union of every fragment's fields. */
+interface WireTimelineNode {
+  __typename: string;
+  id: string;
+  // PullRequestReview
+  state?: string;
+  body?: string;
+  url?: string;
+  submittedAt?: string;
+  author?: WireActor | null;
+  comments?: { totalCount: number };
+  // *Event (createdAt-bearing)
+  createdAt?: string;
+  actor?: WireActor | null;
+  // ReviewDismissedEvent
+  dismissalMessage?: string | null;
+  // Review(Request|RequestRemoved)Event
+  requestedReviewer?: WireActorOrTeam | null;
+  // PullRequestCommit
+  commit?: WireCommit;
+  // HeadRefForcePushedEvent
+  beforeCommit?: WireCommitRef | null;
+  afterCommit?: WireCommitRef | null;
+  // MergedEvent
+  mergeRefName?: string;
+  // RenamedTitleEvent
+  previousTitle?: string;
+  currentTitle?: string;
+}
+
+interface WireTimelinePage {
+  data: {
+    repository: {
+      pullRequest: {
+        timelineItems: {
+          nodes: WireTimelineNode[];
+        };
+      };
+    };
+  };
+}
+
+// Every itemType this query asks for. Kept as one constant so the query
+// string and any future filtering agree by construction.
+const TIMELINE_ITEM_TYPES = [
+  "PULL_REQUEST_REVIEW",
+  "REVIEW_DISMISSED_EVENT",
+  "REVIEW_REQUESTED_EVENT",
+  "REVIEW_REQUEST_REMOVED_EVENT",
+  "PULL_REQUEST_COMMIT",
+  "HEAD_REF_FORCE_PUSHED_EVENT",
+  "READY_FOR_REVIEW_EVENT",
+  "CONVERT_TO_DRAFT_EVENT",
+  "MERGED_EVENT",
+  "CLOSED_EVENT",
+  "REOPENED_EVENT",
+  "RENAMED_TITLE_EVENT",
+].join(",");
+
+// Same pageInfo-before-nodes ordering as THREADS_QUERY (see its comment
+// above): gh's --paginate follows the first complete pageInfo it finds, and
+// GraphQL preserves selection order, so pageInfo must be selected before
+// `nodes` for the outer `timelineItems` connection's cursor to be the one gh
+// follows.
+const TIMELINE_QUERY = `query($owner:String!,$name:String!,$number:Int!,$endCursor:String){
+  repository(owner:$owner,name:$name){
+    pullRequest(number:$number){
+      timelineItems(first:100,after:$endCursor,itemTypes:[${TIMELINE_ITEM_TYPES}]){
+        pageInfo{hasNextPage endCursor}
+        nodes{
+          __typename
+          ... on PullRequestReview{
+            id state body url submittedAt author{login} comments{totalCount}
+          }
+          ... on ReviewDismissedEvent{
+            id createdAt actor{login} dismissalMessage
+          }
+          ... on ReviewRequestedEvent{
+            id createdAt actor{login} requestedReviewer{ ... on User{login} ... on Team{name} }
+          }
+          ... on ReviewRequestRemovedEvent{
+            id createdAt actor{login} requestedReviewer{ ... on User{login} ... on Team{name} }
+          }
+          ... on PullRequestCommit{
+            id commit{oid abbreviatedOid messageHeadline committedDate author{user{login} name}}
+          }
+          ... on HeadRefForcePushedEvent{
+            id createdAt actor{login} beforeCommit{oid abbreviatedOid} afterCommit{oid abbreviatedOid}
+          }
+          ... on ReadyForReviewEvent{ id createdAt actor{login} }
+          ... on ConvertToDraftEvent{ id createdAt actor{login} }
+          ... on MergedEvent{ id createdAt actor{login} mergeRefName }
+          ... on ClosedEvent{ id createdAt actor{login} }
+          ... on ReopenedEvent{ id createdAt actor{login} }
+          ... on RenamedTitleEvent{ id createdAt actor{login} previousTitle currentTitle }
+        }
+      }
+    }
+  }
+}`;
+
+/** `... on User{login} ... on Team{name}` resolved to one display string. */
+const reviewerName = (reviewer: WireActorOrTeam | null | undefined): string | undefined =>
+  reviewer?.login ?? reviewer?.name ?? undefined;
+
+/** One `PullRequestCommit` node's commit, mapped to the grouped-run entry shape. */
+const mapCommitEntry = (commit: WireCommit): TimelineCommitEntry => ({
+  oid: commit.oid,
+  short: commit.abbreviatedOid,
+  messageHeadline: commit.messageHeadline,
+  author: commit.author?.user?.login ?? commit.author?.name ?? undefined,
+  committedDate: commit.committedDate,
+});
+
+/**
+ * Maps one non-commit timeline node to its typed event, or `undefined` for a
+ * `__typename` this query didn't ask for (or a malformed node missing the
+ * fields its own fragment guarantees) — skipped rather than thrown, so one
+ * odd node can't sink the whole timeline.
+ */
+const REVIEW_EVENT_STATES: readonly ReviewEventState[] = [
+  "APPROVED",
+  "CHANGES_REQUESTED",
+  "COMMENTED",
+  "DISMISSED",
+];
+
+const isReviewEventState = (state: string): state is ReviewEventState =>
+  (REVIEW_EVENT_STATES as readonly string[]).includes(state);
+
+const mapTimelineNode = (node: WireTimelineNode): TimelineEventPayload | undefined => {
+  // oxlint-disable-next-line no-underscore-dangle -- GraphQL's own field, not our naming choice
+  switch (node.__typename) {
+    case "PullRequestReview":
+      if (!node.state || !node.submittedAt || !isReviewEventState(node.state)) return undefined;
+      return {
+        type: "review",
+        id: node.id,
+        at: node.submittedAt,
+        actor: node.author?.login,
+        state: node.state,
+        body: node.body ?? "",
+        url: sanitizeCommentUrl(node.url ?? null),
+        commentCount: node.comments?.totalCount ?? 0,
+      };
+    case "ReviewDismissedEvent":
+      if (!node.createdAt) return undefined;
+      return {
+        type: "review_dismissed",
+        id: node.id,
+        at: node.createdAt,
+        actor: node.actor?.login,
+        dismissalMessage: node.dismissalMessage ?? null,
+      };
+    case "ReviewRequestedEvent":
+      if (!node.createdAt) return undefined;
+      return {
+        type: "review_requested",
+        id: node.id,
+        at: node.createdAt,
+        actor: node.actor?.login,
+        requestedReviewer: reviewerName(node.requestedReviewer),
+      };
+    case "ReviewRequestRemovedEvent":
+      if (!node.createdAt) return undefined;
+      return {
+        type: "review_request_removed",
+        id: node.id,
+        at: node.createdAt,
+        actor: node.actor?.login,
+        requestedReviewer: reviewerName(node.requestedReviewer),
+      };
+    case "HeadRefForcePushedEvent":
+      if (!node.createdAt) return undefined;
+      return {
+        type: "force_pushed",
+        id: node.id,
+        at: node.createdAt,
+        actor: node.actor?.login,
+        beforeCommit: node.beforeCommit
+          ? { oid: node.beforeCommit.oid, short: node.beforeCommit.abbreviatedOid }
+          : null,
+        afterCommit: node.afterCommit
+          ? { oid: node.afterCommit.oid, short: node.afterCommit.abbreviatedOid }
+          : null,
+      };
+    case "ReadyForReviewEvent":
+      if (!node.createdAt) return undefined;
+      return {
+        type: "ready_for_review",
+        id: node.id,
+        at: node.createdAt,
+        actor: node.actor?.login,
+      };
+    case "ConvertToDraftEvent":
+      if (!node.createdAt) return undefined;
+      return {
+        type: "convert_to_draft",
+        id: node.id,
+        at: node.createdAt,
+        actor: node.actor?.login,
+      };
+    case "MergedEvent":
+      if (!node.createdAt) return undefined;
+      return {
+        type: "merged",
+        id: node.id,
+        at: node.createdAt,
+        actor: node.actor?.login,
+        mergeRefName: node.mergeRefName ?? "",
+      };
+    case "ClosedEvent":
+      if (!node.createdAt) return undefined;
+      return { type: "closed", id: node.id, at: node.createdAt, actor: node.actor?.login };
+    case "ReopenedEvent":
+      if (!node.createdAt) return undefined;
+      return { type: "reopened", id: node.id, at: node.createdAt, actor: node.actor?.login };
+    case "RenamedTitleEvent":
+      if (!node.createdAt) return undefined;
+      return {
+        type: "renamed_title",
+        id: node.id,
+        at: node.createdAt,
+        actor: node.actor?.login,
+        previousTitle: node.previousTitle ?? "",
+        currentTitle: node.currentTitle ?? "",
+      };
+    default:
+      return undefined;
+  }
+};
+
+/**
+ * Collapses consecutive `PullRequestCommit` nodes into one `commits_pushed`
+ * run — a 30-commit push should read as one row, not thirty. Non-commit
+ * nodes map individually via `mapTimelineNode`, breaking any run they
+ * interrupt. `at` is the run's LAST commit's `committedDate` (its
+ * chronological position among the surrounding events); `id` is synthesized
+ * from the first commit's oid, since a grouped run has no GitHub node id of
+ * its own.
+ */
+const groupTimelineNodes = (nodes: WireTimelineNode[]): TimelineEventPayload[] => {
+  const events: TimelineEventPayload[] = [];
+  let run: TimelineCommitEntry[] = [];
+  const flushRun = (): void => {
+    if (!run.length) return;
+    events.push({
+      type: "commits_pushed",
+      id: `commits:${run[0]!.oid}`,
+      at: run[run.length - 1]!.committedDate,
+      commits: run,
+    });
+    run = [];
+  };
+  for (const node of nodes) {
+    // oxlint-disable-next-line no-underscore-dangle -- GraphQL's own field, not our naming choice
+    if (node.__typename === "PullRequestCommit") {
+      if (node.commit) run.push(mapCommitEntry(node.commit));
+      continue;
+    }
+    flushRun();
+    const mapped = mapTimelineNode(node);
+    if (mapped) events.push(mapped);
+  }
+  flushRun();
+  return events;
+};
+
+/** Every timeline event on the PR (see `TimelineEventPayload`), oldest first. */
+export const listTimeline = async (
+  repo: string,
+  number: number,
+): Promise<TimelineEventPayload[]> => {
+  const { owner, name } = splitRepo(repo);
+  const pages = await ghGraphqlAsync<WireTimelinePage[]>(TIMELINE_QUERY, { owner, name, number }, [
+    "--paginate",
+    "--slurp",
+  ]);
+  const nodes = pages.flatMap((page) => page.data.repository.pullRequest.timelineItems.nodes);
+  return groupTimelineNodes(nodes);
 };
 
 const PENDING_QUERY = `query($owner:String!,$name:String!,$number:Int!){

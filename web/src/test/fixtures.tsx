@@ -17,6 +17,7 @@ import type {
   SearchResponse,
   SearchResult,
   SessionPayload,
+  TimelineEventPayload,
 } from "@purr/api-types";
 
 import { defaultSortDirection } from "../lib/files.ts";
@@ -139,10 +140,62 @@ export const makeConversationComment = (
   ...overrides,
 });
 
-export const emptyReview: ReviewPayload = { pending: null, threads: [], conversation: [] };
+export const emptyReview: ReviewPayload = {
+  pending: null,
+  threads: [],
+  conversation: [],
+  timeline: [],
+};
 
 export const makeReview = (overrides: Partial<ReviewPayload> = {}): ReviewPayload => ({
   ...emptyReview,
+  ...overrides,
+});
+
+/** A submitted-review timeline event, for interleaving/rendering tests. */
+export const makeTimelineReview = (
+  overrides: Partial<TimelineEventPayload & { type: "review" }> = {},
+): TimelineEventPayload => ({
+  type: "review",
+  id: "PRR_timeline_1",
+  at: "2026-08-30T01:00:00Z",
+  actor: "reviewer1",
+  state: "APPROVED",
+  body: "",
+  url: "https://github.com/octo/purr/pull/7#pullrequestreview-1",
+  commentCount: 0,
+  ...overrides,
+});
+
+/** A grouped commit-push run, for the collapsed/expand rendering tests. */
+export const makeTimelineCommitsPushed = (
+  overrides: Partial<TimelineEventPayload & { type: "commits_pushed" }> = {},
+): TimelineEventPayload => ({
+  type: "commits_pushed",
+  id: "commits:c1",
+  at: "2026-08-30T02:00:00Z",
+  commits: [
+    {
+      oid: "c1oid1234",
+      short: "c1oid12",
+      messageHeadline: "first commit",
+      author: "octocat",
+      committedDate: "2026-08-30T02:00:00Z",
+    },
+  ],
+  ...overrides,
+});
+
+/** A force-push timeline event, for the before/after SHA rendering tests. */
+export const makeTimelineForcePush = (
+  overrides: Partial<TimelineEventPayload & { type: "force_pushed" }> = {},
+): TimelineEventPayload => ({
+  type: "force_pushed",
+  id: "HRFP_timeline_1",
+  at: "2026-08-30T03:00:00Z",
+  actor: "octocat",
+  beforeCommit: { oid: "beforeoid1234", short: "beforeo" },
+  afterCommit: { oid: "afteroid1234", short: "afteroi" },
   ...overrides,
 });
 

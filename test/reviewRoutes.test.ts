@@ -175,6 +175,7 @@ void test("dropStalePendingComments removes pending comments when no pending rev
     pending: null,
     threads: [thread, stale],
     conversation: [],
+    timeline: [],
   });
   assert.deepEqual(
     cleaned.threads.map((entry) => [entry.id, entry.comments.map((comment) => comment.id)]),
@@ -186,6 +187,7 @@ void test("dropStalePendingComments removes pending comments when no pending rev
     pending: { id: "PRR_1", body: "" },
     threads: [thread, stale],
     conversation: [],
+    timeline: [],
   });
   assert.equal(kept.threads.length, 2);
 });
@@ -220,7 +222,7 @@ void test("reconcilePendingComments only strips within a recent own-discard wind
       },
     ],
   };
-  const payload = { pending: null, threads: [thread], conversation: [] };
+  const payload = { pending: null, threads: [thread], conversation: [], timeline: [] };
 
   // No discard evidence at all: a plain GET racing another client's pending
   // review must not strip anything — this is the reported regression.

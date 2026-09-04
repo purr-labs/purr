@@ -28,6 +28,9 @@ import {
   makeFile,
   makeSession,
   makeThread,
+  makeTimelineCommitsPushed,
+  makeTimelineForcePush,
+  makeTimelineReview,
   resetUi,
 } from "../test/fixtures.tsx";
 import { openLabelForm, useUi } from "../store.ts";
@@ -1798,3 +1801,153 @@ describe.each(["unified", "split"] as const)(
     });
   },
 );
+describe("DiffPane timeline events", () => {
+  beforeEach(() => {
+    resetUi({ scope: "overview", path: null, booted: true });
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+  });
+
+  afterEach(() => {
+    queryClient.clear();
+  });
+
+  it("interleaves timeline events with conversation comments in chronological order", () => {
+    const review = makeReview({
+      conversation: [
+        makeConversationComment({
+          id: "IC_early",
+          body: "first comment",
+          createdAt: "2026-08-30T00:00:00Z",
+        }),
+        makeConversationComment({
+          id: "IC_late",
+          body: "last comment",
+          createdAt: "2026-08-30T04:00:00Z",
+        }),
+      ],
+      timeline: [makeTimelineReview({ id: "PRR_mid", at: "2026-08-30T02:00:00Z", body: "" })],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    const rows = document.querySelectorAll(".overview .comment-card, .overview .timeline-event");
+    const order = Array.from(rows).map((row) =>
+      row.classList.contains("timeline-event") ? "event" : "comment",
+    );
+    expect(order).toEqual(["comment", "event", "comment"]);
+  });
+
+  it("renders a review-with-body through CommentBody, with its state chip and a GitHub link", () => {
+    const review = makeReview({
+      timeline: [
+        makeTimelineReview({
+          state: "CHANGES_REQUESTED",
+          body: "please rename this variable",
+          commentCount: 2,
+          url: "https://github.com/octo/purr/pull/7#pullrequestreview-9",
+        }),
+      ],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    expect(screen.getByText("Changes requested")).toBeTruthy();
+    expect(screen.getByText("please rename this variable")).toBeTruthy();
+    const detail = document.querySelector(".timeline-event-detail")!;
+    expect(detail.textContent).toContain("2 inline comments");
+    const link = screen.getByRole("link", { name: "view on GitHub" });
+    expect(link.getAttribute("href")).toBe(
+      "https://github.com/octo/purr/pull/7#pullrequestreview-9",
+    );
+  });
+
+  it("renders a review dismissal with its message", () => {
+    const review = makeReview({
+      timeline: [
+        {
+          type: "review_dismissed",
+          id: "RDE_1",
+          at: "2026-08-30T05:00:00Z",
+          actor: "maintainer1",
+          dismissalMessage: "superseded by a newer review",
+        },
+      ],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    expect(screen.getByText("maintainer1")).toBeTruthy();
+    expect(screen.getByText("dismissed a review")).toBeTruthy();
+    expect(screen.getByText("superseded by a newer review")).toBeTruthy();
+  });
+
+  it("names the before/after short SHAs of a force-push", () => {
+    const review = makeReview({ timeline: [makeTimelineForcePush()] });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    expect(screen.getByText("beforeo")).toBeTruthy();
+    expect(screen.getByText("afteroi")).toBeTruthy();
+    const compareLink = screen.getByRole("link", { name: "compare" });
+    expect(compareLink.getAttribute("href")).toBe(
+      "https://github.com/octo/purr/pull/7/files/beforeoid1234..afteroid1234",
+    );
+  });
+
+  it("collapses a commit-push run to a count, expandable to the list", () => {
+    const review = makeReview({
+      timeline: [
+        makeTimelineCommitsPushed({
+          commits: [
+            {
+              oid: "aaa1111",
+              short: "aaa1111",
+              messageHeadline: "first commit",
+              author: "octocat",
+              committedDate: "2026-08-30T02:00:00Z",
+            },
+            {
+              oid: "bbb2222",
+              short: "bbb2222",
+              messageHeadline: "second commit",
+              author: "octocat",
+              committedDate: "2026-08-30T02:01:00Z",
+            },
+          ],
+        }),
+      ],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    expect(screen.getByText("pushed 2 commits")).toBeTruthy();
+    expect(screen.queryByText("first commit")).toBeNull();
+    fireEvent.click(screen.getByText("show"));
+    expect(screen.getByText("first commit")).toBeTruthy();
+    expect(screen.getByText("second commit")).toBeTruthy();
+    fireEvent.click(screen.getByText("hide"));
+    expect(screen.queryByText("first commit")).toBeNull();
+  });
+
+  it("clicking a commit row selects that commit's scope in purr", () => {
+    const review = makeReview({
+      timeline: [
+        makeTimelineCommitsPushed({
+          commits: [
+            {
+              oid: "ccc3333",
+              short: "ccc3333",
+              messageHeadline: "clickable commit",
+              author: "octocat",
+              committedDate: "2026-08-30T02:00:00Z",
+            },
+          ],
+        }),
+      ],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    fireEvent.click(screen.getByText("show"));
+    fireEvent.click(screen.getByText("clickable commit"));
+    expect(useUi.getState().scope).toBe("ccc3333");
+  });
+
+  it("renders the timeline from a cached (offline) payload just like a fresh one", () => {
+    const review = makeReview({
+      offline: true,
+      timeline: [makeTimelineReview({ state: "APPROVED", body: "" })],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    expect(screen.getByText("Approved")).toBeTruthy();
+    expect(screen.getByText("reviewer1")).toBeTruthy();
+  });
+});

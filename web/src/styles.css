@@ -1332,6 +1332,88 @@ tr:hover .line-actions {
   padding: 1px 4px;
 }
 
+/* One row of the Conversation view's interleaved GitHub timeline (submitted
+   reviews, pushes, force-pushes, ready/draft, merge/close/reopen, renames). */
+.timeline-event {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border-muted);
+  font-size: 13px;
+}
+
+.timeline-event-summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  color: var(--text-muted);
+}
+
+.timeline-event-summary .comment-author {
+  color: var(--text);
+}
+
+.timeline-event-glyph {
+  display: inline-block;
+  width: 16px;
+  text-align: center;
+}
+
+.timeline-event .comment-body {
+  margin: 6px 0 0 20px;
+}
+
+.timeline-event-detail {
+  margin: 4px 0 0 20px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.review-chip {
+  margin-left: 2px;
+}
+
+.review-chip-approved {
+  color: var(--green);
+  border-color: var(--green);
+}
+
+.review-chip-changes {
+  color: var(--red);
+  border-color: var(--red);
+}
+
+.review-chip-dismissed {
+  color: var(--text-muted);
+}
+
+.timeline-toggle {
+  padding: 0 4px;
+  font-size: 11px;
+}
+
+.timeline-commit-list {
+  margin: 6px 0 0 20px;
+  padding: 0;
+  list-style: none;
+}
+
+.timeline-commit-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.timeline-commit-link {
+  font-size: 12px;
+  padding: 0;
+}
+
+.timeline-commit-author {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
 td.num.range-selected {
   background: color-mix(in srgb, var(--accent) 28%, transparent);
   color: var(--text);

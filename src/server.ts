@@ -634,7 +634,7 @@ const prKey = (session: Session): string => `${session.repo}#${session.pr.number
  * can lag behind `reviewThreads`, and dropping there would erase the
  * just-created comment from the response.
  */
-const EMPTY_REVIEW: ReviewPayload = { pending: null, threads: [], conversation: [] };
+const EMPTY_REVIEW: ReviewPayload = { pending: null, threads: [], conversation: [], timeline: [] };
 
 /**
  * The last successfully fetched review payload per PR — NOT a read cache
@@ -666,12 +666,13 @@ const reviewPayload = async (session: Session, reconcile = false): Promise<Revie
   if (!connectivity.isOnline()) return offlineReviewPayload(session);
   let payload: ReviewPayload;
   try {
-    const [pending, threads, conversation] = await Promise.all([
+    const [pending, threads, conversation, timeline] = await Promise.all([
       github.getPendingReview(session.repo, session.pr.number),
       github.listReviewThreads(session.repo, session.pr.number),
       github.listConversationComments(session.repo, session.pr.number),
+      github.listTimeline(session.repo, session.pr.number),
     ]);
-    payload = { pending, threads, conversation };
+    payload = { pending, threads, conversation, timeline };
   } catch (error) {
     // The failed gh call has already reported itself (github.ts's seam), so
     // a network failure has flipped the tracker offline by now.

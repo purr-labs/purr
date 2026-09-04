@@ -51,7 +51,7 @@ const queueComment = (body = "a comment"): ReturnType<typeof addEntry> =>
     comment: { path: "src/a.ts", line: 5, side: "RIGHT", body },
   });
 
-const EMPTY: ReviewPayload = { pending: null, threads: [], conversation: [] };
+const EMPTY: ReviewPayload = { pending: null, threads: [], conversation: [], timeline: [] };
 
 /** A minimal real thread for reply-merging, GitHub-shaped. */
 const realThread = (id: string): ReviewThreadPayload => ({
@@ -209,7 +209,12 @@ void test("mergeOutbox appends replies to their thread and conversation comments
   useTempStateDir(t);
   addEntry(REPO, PR, PR_ID, { kind: "reply", threadId: "T1", body: "local reply" });
   addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "local conv" });
-  const payload: ReviewPayload = { pending: null, threads: [realThread("T1")], conversation: [] };
+  const payload: ReviewPayload = {
+    pending: null,
+    threads: [realThread("T1")],
+    conversation: [],
+    timeline: [],
+  };
   const merged = mergeOutbox(payload, loadOutbox(REPO, PR));
 
   const thread = merged.threads.find((candidate) => candidate.id === "T1")!;

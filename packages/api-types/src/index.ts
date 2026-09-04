@@ -287,16 +287,144 @@ export interface PendingReviewPayload {
   body: string;
 }
 
+/** Fields every timeline event shares — the sort key (`at`) and who did it. */
+interface TimelineEventBase {
+  /** GraphQL node id (or a synthesized id for grouped commit-push runs). */
+  id: string;
+  /** ISO instant this event happened — the sole chronological-interleaving key. */
+  at: string;
+  actor?: string;
+}
+
+/** GitHub's four review-submission verdicts (`PENDING` never appears here — reviews are always submitted by the time the timeline shows them). */
+export type ReviewEventState = "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED";
+
+/** A submitted PullRequestReview: verdict, body, and how many inline comments it carried. */
+export interface TimelineReviewEvent extends TimelineEventBase {
+  type: "review";
+  state: ReviewEventState;
+  body: string;
+  url: string | null;
+  commentCount: number;
+}
+
+/** A previously-submitted review dismissed by a maintainer. */
+export interface TimelineReviewDismissedEvent extends TimelineEventBase {
+  type: "review_dismissed";
+  dismissalMessage: string | null;
+}
+
+/** A reviewer (or team) requested on the PR. */
+export interface TimelineReviewRequestedEvent extends TimelineEventBase {
+  type: "review_requested";
+  requestedReviewer?: string;
+}
+
+/** A previously-requested reviewer (or team) removed from the PR. */
+export interface TimelineReviewRequestRemovedEvent extends TimelineEventBase {
+  type: "review_request_removed";
+  requestedReviewer?: string;
+}
+
+/** One commit within a grouped commit-push run. */
+export interface TimelineCommitEntry {
+  oid: string;
+  short: string;
+  messageHeadline: string;
+  author?: string;
+  committedDate: string;
+}
+
+/**
+ * One or more consecutive `PullRequestCommit` timeline items collapsed into a
+ * single run — GitHub emits one item per commit, but a 30-commit push should
+ * read as one "pushed 30 commits" row, not thirty. `at` is the LAST commit's
+ * `committedDate` (the run's own chronological position); `commits` keeps
+ * GitHub's own order (oldest first) for the expanded list.
+ */
+export interface TimelineCommitsPushedEvent extends TimelineEventBase {
+  type: "commits_pushed";
+  commits: TimelineCommitEntry[];
+}
+
+/** A short commit reference for before/after force-push rows. */
+export interface TimelineCommitRef {
+  oid: string;
+  short: string;
+}
+
+/** A force-push that rewrote the PR's head ref. */
+export interface TimelineForcePushEvent extends TimelineEventBase {
+  type: "force_pushed";
+  beforeCommit: TimelineCommitRef | null;
+  afterCommit: TimelineCommitRef | null;
+}
+
+/** Draft → ready for review. */
+export interface TimelineReadyForReviewEvent extends TimelineEventBase {
+  type: "ready_for_review";
+}
+
+/** Ready for review → converted back to draft. */
+export interface TimelineConvertToDraftEvent extends TimelineEventBase {
+  type: "convert_to_draft";
+}
+
+/** The PR merged. */
+export interface TimelineMergedEvent extends TimelineEventBase {
+  type: "merged";
+  mergeRefName: string;
+}
+
+/** The PR closed without merging. */
+export interface TimelineClosedEvent extends TimelineEventBase {
+  type: "closed";
+}
+
+/** A previously closed PR reopened. */
+export interface TimelineReopenedEvent extends TimelineEventBase {
+  type: "reopened";
+}
+
+/** The PR's title was edited. */
+export interface TimelineRenamedTitleEvent extends TimelineEventBase {
+  type: "renamed_title";
+  previousTitle: string;
+  currentTitle: string;
+}
+
+/**
+ * One event on the PR's GitHub timeline — everything the Conversation view
+ * interleaves with issue comments, chronologically, by `at`. Read-only: purr
+ * never mutates any of these (see `src/github.ts`'s `listTimeline`).
+ */
+export type TimelineEventPayload =
+  | TimelineReviewEvent
+  | TimelineReviewDismissedEvent
+  | TimelineReviewRequestedEvent
+  | TimelineReviewRequestRemovedEvent
+  | TimelineCommitsPushedEvent
+  | TimelineForcePushEvent
+  | TimelineReadyForReviewEvent
+  | TimelineConvertToDraftEvent
+  | TimelineMergedEvent
+  | TimelineClosedEvent
+  | TimelineReopenedEvent
+  | TimelineRenamedTitleEvent;
+
 /**
  * The GET /api/pr/.../review response: everything comment-shaped on the PR —
  * the viewer's pending review, all review threads (pending comments
- * included), and the conversation. Mutation routes return this same payload,
- * refetched, so the client cache is always whole-picture consistent.
+ * included), the conversation, and the GitHub timeline (submitted reviews,
+ * force-pushes, commit pushes, ready/draft toggles, merge/close/reopen,
+ * title renames). Mutation routes return this same payload, refetched, so
+ * the client cache is always whole-picture consistent.
  */
 export interface ReviewPayload {
   pending: PendingReviewPayload | null;
   threads: ReviewThreadPayload[];
   conversation: ConversationCommentPayload[];
+  timeline: TimelineEventPayload[];
   /**
    * True when GitHub was unreachable and this payload is the last
    * successfully fetched one (or empty when none was ever fetched), with any
