@@ -67,6 +67,50 @@ describe("moveFile in tree mode", () => {
   });
 });
 
+describe("moveFile with fileSort 'size'", () => {
+  it("traverses descending-diff-size order in flat mode, not session order", () => {
+    resetUi({ treeView: false, fileSort: "size", path: "src/small.ts" });
+    queryClient.setQueryData(
+      sessionKey(fixtureRef),
+      makeSession({
+        headFiles: [
+          makeFile("src/small.ts", { additions: 1, deletions: 0 }),
+          makeFile("src/big.ts", { additions: 50, deletions: 0 }),
+          makeFile("src/medium.ts", { additions: 10, deletions: 0 }),
+        ],
+      }),
+    );
+    // Size order is big (50), medium (10), small (1) — j from small.ts (the
+    // last in that order) should be a no-op (clamped at the end).
+    moveFile(1);
+    expect(useUi.getState().path).toBe("src/small.ts");
+    // k from small.ts moves to the previous-largest file, medium.ts.
+    moveFile(-1);
+    expect(useUi.getState().path).toBe("src/medium.ts");
+  });
+
+  it("orders directories by churn total, and files within a directory by size, in tree mode", () => {
+    resetUi({ treeView: true, fileSort: "size", path: "small-dir/tiny.ts" });
+    queryClient.setQueryData(
+      sessionKey(fixtureRef),
+      makeSession({
+        headFiles: [
+          // "small-dir" (churn 1) sorts after "big-dir" (churn 60) in size mode.
+          makeFile("small-dir/tiny.ts", { additions: 1, deletions: 0 }),
+          makeFile("big-dir/small.ts", { additions: 10, deletions: 0 }),
+          makeFile("big-dir/big.ts", { additions: 50, deletions: 0 }),
+        ],
+      }),
+    );
+    // Traversal order is big-dir/big.ts, big-dir/small.ts, small-dir/tiny.ts —
+    // k from small-dir/tiny.ts lands on the previous file, big-dir/small.ts.
+    moveFile(-1);
+    expect(useUi.getState().path).toBe("big-dir/small.ts");
+    moveFile(-1);
+    expect(useUi.getState().path).toBe("big-dir/big.ts");
+  });
+});
+
 describe("expandAncestors", () => {
   beforeEach(() => {
     resetUi({ treeView: true, path: null });

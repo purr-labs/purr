@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { FileView } from "@purr/api-types";
 
-import { directoryOf, matchesPathQuery, visibleFiles, withDirLabels } from "./files.ts";
+import { directoryOf, matchesPathQuery, sortFiles, visibleFiles, withDirLabels } from "./files.ts";
 
-const file = (path: string, reviewed = false): FileView => ({
+const file = (path: string, reviewed = false, overrides: Partial<FileView> = {}): FileView => ({
   status: "modified",
   oldPath: path,
   path,
@@ -12,6 +12,7 @@ const file = (path: string, reviewed = false): FileView => ({
   additions: 0,
   deletions: 0,
   generated: false,
+  ...overrides,
 });
 
 describe("directoryOf", () => {
@@ -109,6 +110,53 @@ describe("visibleFiles", () => {
     expect(visibleFiles(files, "", true).map((entry) => entry.path)).toEqual([
       "src/b.ts",
       "web/c.ts",
+    ]);
+  });
+
+  it("defaults to path order (the incoming order), unaffected by sort mode omission", () => {
+    expect(visibleFiles(files, "", false).map((entry) => entry.path)).toEqual([
+      "src/a.ts",
+      "src/b.ts",
+      "web/c.ts",
+    ]);
+  });
+
+  it("sorts by diff size descending when asked, filter and hide-reviewed still applying", () => {
+    const sized = [
+      file("a.ts", false, { additions: 1, deletions: 0 }),
+      file("b.ts", true, { additions: 10, deletions: 0 }),
+      file("c.ts", false, { additions: 5, deletions: 2 }),
+    ];
+    expect(visibleFiles(sized, "", false, "size").map((entry) => entry.path)).toEqual([
+      "b.ts",
+      "c.ts",
+      "a.ts",
+    ]);
+    // hide-reviewed drops b.ts before the sort runs, so c.ts leads.
+    expect(visibleFiles(sized, "", true, "size").map((entry) => entry.path)).toEqual([
+      "c.ts",
+      "a.ts",
+    ]);
+  });
+});
+
+describe("sortFiles", () => {
+  it("leaves path-mode order untouched", () => {
+    const files = [file("z.ts", false, { additions: 1 }), file("a.ts", false, { additions: 9 })];
+    expect(sortFiles(files, "path")).toEqual(files);
+  });
+
+  it("sorts by additions+deletions descending, breaking ties by keeping the original order", () => {
+    const tied = file("tied-first.ts", false, { additions: 3, deletions: 2 });
+    const alsoTied = file("tied-second.ts", false, { additions: 4, deletions: 1 });
+    const biggest = file("biggest.ts", false, { additions: 10, deletions: 0 });
+    const smallest = file("smallest.ts", false, { additions: 0, deletions: 1 });
+    const sorted = sortFiles([tied, biggest, alsoTied, smallest], "size");
+    expect(sorted.map((entry) => entry.path)).toEqual([
+      "biggest.ts",
+      "tied-first.ts",
+      "tied-second.ts",
+      "smallest.ts",
     ]);
   });
 });

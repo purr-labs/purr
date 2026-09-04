@@ -6,7 +6,7 @@ import { filesInScope, statusLetter, visibleFiles, withDirLabels } from "../lib/
 import { commentCountFor } from "../lib/threads.ts";
 import { buildTree, visibleRows, type FileNode, type TreeRow } from "../lib/tree.ts";
 import { useReview, useSession } from "../queries.ts";
-import { setTreeView, toggleDir, useUi } from "../store.ts";
+import { setFileSort, setTreeView, toggleDir, useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 
 export const FilePane = (): ReactNode => {
@@ -17,11 +17,14 @@ export const FilePane = (): ReactNode => {
   const filter = useUi((state) => state.filter);
   const hideReviewed = useUi((state) => state.hideReviewed);
   const treeView = useUi((state) => state.treeView);
+  const fileSort = useUi((state) => state.fileSort);
   const collapsedDirs = useUi((state) => state.collapsedDirs);
 
-  const files = session ? visibleFiles(filesInScope(session, scope), filter, hideReviewed) : [];
+  const files = session
+    ? visibleFiles(filesInScope(session, scope), filter, hideReviewed, fileSort)
+    : [];
   const rows = withDirLabels(files);
-  const tree = useMemo(() => buildTree(files), [files]);
+  const tree = useMemo(() => buildTree(files, fileSort), [files, fileSort]);
   const treeRows = useMemo(
     () => visibleRows(tree, collapsedDirs, filter !== ""),
     [tree, collapsedDirs, filter],
@@ -141,6 +144,26 @@ export const FilePane = (): ReactNode => {
               onClick={() => setTreeView(true)}
             >
               Tree
+            </button>
+          </div>
+          <div className="tree-toggle" role="group" aria-label="File sort order">
+            <button
+              type="button"
+              className={`tree-toggle-btn${fileSort === "path" ? " active" : ""}`}
+              aria-pressed={fileSort === "path"}
+              title="Sort by path"
+              onClick={() => setFileSort("path")}
+            >
+              Path
+            </button>
+            <button
+              type="button"
+              className={`tree-toggle-btn${fileSort === "size" ? " active" : ""}`}
+              aria-pressed={fileSort === "size"}
+              title="Sort by diff size, largest first"
+              onClick={() => setFileSort("size")}
+            >
+              Diff size
             </button>
           </div>
           <button

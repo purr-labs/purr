@@ -72,15 +72,34 @@ export const matchesPathQuery = (path: string, query: string): boolean => {
   return true;
 };
 
+/** Path order (server/session order, the default) vs diff size (additions+deletions,
+ * descending). Persisted — see `setFileSort` in store.ts. */
+export type FileSortMode = "path" | "size";
+
+export const isFileSortMode = (value: string): value is FileSortMode =>
+  value === "path" || value === "size";
+
+const diffSize = (file: FileView): number => file.additions + file.deletions;
+
+/** Sorts by diff size descending, ties broken by keeping `files`' incoming relative order
+ * (`toSorted` is a stable sort) — "path" mode is a no-op, since path order is whatever
+ * order the files already came in. */
+export const sortFiles = (files: FileView[], sortMode: FileSortMode): FileView[] =>
+  sortMode === "size" ? files.toSorted((a, b) => diffSize(b) - diffSize(a)) : files;
+
 export const visibleFiles = (
   files: FileView[],
   filter: string,
   hideReviewed: boolean,
+  sortMode: FileSortMode = "path",
 ): FileView[] =>
-  files.filter((file) => {
-    if (hideReviewed && file.reviewed) return false;
-    return matchesPathQuery(file.path, filter);
-  });
+  sortFiles(
+    files.filter((file) => {
+      if (hideReviewed && file.reviewed) return false;
+      return matchesPathQuery(file.path, filter);
+    }),
+    sortMode,
+  );
 
 export const directoryOf = (path: string): string => {
   const parts = path.split("/");

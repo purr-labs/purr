@@ -6,6 +6,7 @@
 
 import type { ChurnFileEntry, ChurnPayload, FileView } from "@purr/api-types";
 
+import type { FileSortMode } from "./files.ts";
 import { aggregateSuffixes } from "./suffix.ts";
 
 export interface DirNode {
@@ -151,12 +152,22 @@ const aggregateChurn = (children: TreeNode[]): ChurnPayload => {
   return { handwritten, generated: { ...generatedTotals, files }, suffixes };
 };
 
+/** A directory's own churn total (handwritten + generated, additions + deletions) — what
+ * "size" sort ranks sibling directories by. */
+const churnTotal = (churn: ChurnPayload): number =>
+  churn.handwritten.additions +
+  churn.handwritten.deletions +
+  churn.generated.additions +
+  churn.generated.deletions;
+
 /**
- * Builds one directory level's children: subdirectories (alphabetical, with single-child
- * chains compressed into one node — "a/b/c" style, like GitHub/VS Code) followed by that
- * directory's own files, in the order they were given.
+ * Builds one directory level's children: subdirectories, with single-child chains
+ * compressed into one node ("a/b/c" style, like GitHub/VS Code), followed by that
+ * directory's own files (already in the caller's chosen order — see `buildTree`).
+ * Sibling directories order alphabetically in "path" mode, or by descending churn
+ * total (ties broken alphabetically) in "size" mode, matching how files are ranked.
  */
-const buildChildren = (raw: RawDir, prefix: string): TreeNode[] => {
+const buildChildren = (raw: RawDir, prefix: string, sortMode: FileSortMode): TreeNode[] => {
   const dirEntries = [...raw.dirs.entries()].toSorted(([a], [b]) => a.localeCompare(b));
   const dirNodes: DirNode[] = dirEntries.map(([name, first]) => {
     let label = name;
@@ -169,17 +180,26 @@ const buildChildren = (raw: RawDir, prefix: string): TreeNode[] => {
       node = childNode;
     }
     const key = prefix ? `${prefix}/${label}` : label;
-    const children = buildChildren(node, key);
+    const children = buildChildren(node, key, sortMode);
     const { fileCount, reviewedCount } = aggregate(children);
     const churn = aggregateChurn(children);
     return { kind: "dir", key, label, children, fileCount, reviewedCount, churn };
   });
+  const orderedDirNodes =
+    sortMode === "size"
+      ? dirNodes.toSorted(
+          (a, b) => churnTotal(b.churn) - churnTotal(a.churn) || a.key.localeCompare(b.key),
+        )
+      : dirNodes;
   const fileNodes: FileNode[] = raw.files.map((file) => ({ kind: "file", file }));
-  return [...dirNodes, ...fileNodes];
+  return [...orderedDirNodes, ...fileNodes];
 };
 
-/** Builds the collapsible-tree view of `files`. */
-export const buildTree = (files: FileView[]): TreeNode[] => buildChildren(rawTree(files), "");
+/** Builds the collapsible-tree view of `files` — pass the same `sortMode` used to produce
+ * `files` (see `sortFiles`/`visibleFiles`) so per-directory file order and sibling
+ * directory order agree with the flat view's ranking. */
+export const buildTree = (files: FileView[], sortMode: FileSortMode = "path"): TreeNode[] =>
+  buildChildren(rawTree(files), "", sortMode);
 
 export interface TreeRow {
   depth: number;

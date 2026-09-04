@@ -101,6 +101,7 @@ export const FolderDiff = ({
   const scope = useUi((state) => state.scope);
   const filter = useUi((state) => state.filter);
   const hideReviewed = useUi((state) => state.hideReviewed);
+  const fileSort = useUi((state) => state.fileSort);
   // This PANEL's own active section — an inactive panel must not highlight
   // (or pin) the active panel's file.
   const activePath = useUi((state) =>
@@ -114,9 +115,12 @@ export const FolderDiff = ({
   const files = useMemo(
     () =>
       session
-        ? filesUnderDir(visibleFiles(filesInScope(session, scope), filter, hideReviewed), dir)
+        ? filesUnderDir(
+            visibleFiles(filesInScope(session, scope), filter, hideReviewed, fileSort),
+            dir,
+          )
         : [],
-    [session, scope, filter, hideReviewed, dir],
+    [session, scope, filter, hideReviewed, fileSort, dir],
   );
 
   const wrap = useRef<HTMLDivElement>(null);

@@ -148,6 +148,55 @@ describe("buildTree", () => {
     ]);
   });
 
+  it("keeps directories alphabetical (default 'path' sort mode)", () => {
+    const tree = buildTree([
+      file("zzz/small.ts", false, { additions: 1, deletions: 0 }),
+      file("aaa/big.ts", false, { additions: 100, deletions: 0 }),
+    ]);
+    expect(tree.map((node) => asDir(node).key)).toEqual(["aaa", "zzz"]);
+  });
+
+  it("orders sibling directories by descending churn total in 'size' sort mode", () => {
+    const tree = buildTree(
+      [
+        file("aaa/small.ts", false, { additions: 1, deletions: 0 }),
+        file("zzz/big.ts", false, { additions: 100, deletions: 0 }),
+        file("mmm/medium.ts", false, { additions: 10, deletions: 0 }),
+      ],
+      "size",
+    );
+    expect(tree.map((node) => asDir(node).key)).toEqual(["zzz", "mmm", "aaa"]);
+  });
+
+  it("breaks a churn tie between sibling directories alphabetically in 'size' mode", () => {
+    const tree = buildTree(
+      [
+        file("bbb/x.ts", false, { additions: 5, deletions: 0 }),
+        file("aaa/y.ts", false, { additions: 5, deletions: 0 }),
+      ],
+      "size",
+    );
+    expect(tree.map((node) => asDir(node).key)).toEqual(["aaa", "bbb"]);
+  });
+
+  it("keeps files within a directory in the order they were given (caller pre-sorts by size)", () => {
+    // `buildTree` doesn't re-sort files itself — the caller (`sortFiles`/`visibleFiles`)
+    // hands it files already in size order, and per-directory order falls out of that
+    // because a stable global sort restricted to one directory is still sorted.
+    const tree = buildTree(
+      [
+        file("src/biggest.ts", false, { additions: 100, deletions: 0 }),
+        file("src/smallest.ts", false, { additions: 1, deletions: 0 }),
+      ],
+      "size",
+    );
+    const src = asDir(tree[0]!);
+    expect(src.children.map((n) => (n.kind === "file" ? n.file.path : n.key))).toEqual([
+      "src/biggest.ts",
+      "src/smallest.ts",
+    ]);
+  });
+
   it("orders a folder's generated files by descending churn, across subdirectories", () => {
     const tree = buildTree([
       file("app/dist/small.min.js", false, { additions: 2, deletions: 0, generated: true }),

@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type { PrRefPayload, SearchMode, Side } from "@purr/api-types";
 
+import { isFileSortMode, type FileSortMode } from "./lib/files.ts";
 import { isViewMode, parseHash, type ViewMode } from "./lib/hash.ts";
 import { loadPanelLayout } from "./lib/layoutStorage.ts";
 import { extendSelection, startSelection, type LineSelection } from "./lib/lineSelection.ts";
@@ -144,6 +145,8 @@ export interface UiState extends PrSnapshot {
   hideWhitespace: boolean;
   /** Flat vs collapsible directory tree for the file pane; persisted, applies globally. */
   treeView: boolean;
+  /** File pane sort: path (default) or diff size descending; persisted, applies globally. */
+  fileSort: FileSortMode;
   /**
    * Files with an open inline comment EDITOR, counted per path (a thread can
    * hold several editable comments). Edit drafts live in uncontrolled
@@ -165,6 +168,11 @@ const initialView = (): ViewMode => {
 const initialHideWhitespace = (): boolean => localStorage.getItem("purr.whitespace") === "1";
 
 const initialTreeView = (): boolean => localStorage.getItem("purr.filetree") === "1";
+
+const initialFileSort = (): FileSortMode => {
+  const saved = localStorage.getItem("purr.filesort");
+  return saved && isFileSortMode(saved) ? saved : "path";
+};
 
 /** Mirrors the server's own default/cap (`src/diffSearch.ts`) for the `ctx` param. */
 const SEARCH_DEFAULT_CTX = 3;
@@ -222,6 +230,7 @@ export const useUi = create<UiState>(() => ({
   toast: null,
   hideWhitespace: initialHideWhitespace(),
   treeView: initialTreeView(),
+  fileSort: initialFileSort(),
   editingPaths: new Map(),
 }));
 
@@ -490,6 +499,11 @@ export const setHideWhitespace = (hideWhitespace: boolean): void => {
 export const setTreeView = (treeView: boolean): void => {
   useUi.setState({ treeView });
   localStorage.setItem("purr.filetree", treeView ? "1" : "0");
+};
+
+export const setFileSort = (fileSort: FileSortMode): void => {
+  useUi.setState({ fileSort });
+  localStorage.setItem("purr.filesort", fileSort);
 };
 
 export const setSearchMode = (searchMode: SearchMode): void => {

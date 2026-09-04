@@ -147,11 +147,29 @@ and the diff on the right.
   `N commits: a1b2c3d..e4f5a6b` with the range's own churn breakdown, and the
   hash carries `commit=from..to` so range views deep-link. `[`/`]` collapse a
   range to its first/last commit; a plain click returns to one commit.
+- Search (`s`) in three modes: the PR's changed lines, changed lines plus
+  nearby context (the adjacency is a number you set inline), or the whole
+  repo at the PR head (`git grep`). Plain text by default, `/regex/` for
+  patterns (repo mode runs git's POSIX ERE; common escapes like `\d` are
+  translated). Results group by file with the match highlighted; Enter or a
+  click jumps to the line — widening the diff context when the target is an
+  unchanged line — and results outside the diff say so instead of dead-ending.
+- Files sort by path (default) or by diff size, in both flat and tree modes;
+  keyboard order follows whichever is shown. Comments carry GitHub-style
+  relative timestamps (exact time on hover, permalink once published), a
+  Copy link action, and an explained `Outdated` chip; hovering any author or
+  @mention shows a GitHub-style profile hovercard. The churn tooltips gained
+  a "By file type" section — files and changed lines per suffix. The review
+  drawer lists every pending comment (click to jump) so submitting shows
+  exactly what's about to go out. Anywhere a file is shown — file rows,
+  labels, folder-view section headers — ⌘/ctrl-click or middle-click opens
+  it in a split panel.
 
 Keys: `j`/`k` files (or folder-view sections), `[`/`]` commits, `r` reviewed,
-`a` mark all in scope, `v` split/unified, `f` single file/folder view, `w`
-whitespace, `x` context, `c` comment, `l` label line, `/` filter, `⌘K` PR
-selector, `⌘↵` review bar, `?` help.
+`a` mark all in scope, `v` split/unified, `f` single file/folder view, `s`
+search, `w` whitespace, `x` context, `c` comment, `l` label line, `/` filter,
+`⌘K` PR selector, `⌘↵` review bar, `?` help. Single-key bindings ignore
+⌘/Ctrl/⌥ chords (⌘C copies; AltGr-typed characters still work).
 
 ## Terminal UI
 

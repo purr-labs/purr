@@ -151,13 +151,20 @@ const useFileBoot = (): void => {
   const booted = useUi((state) => state.booted);
   useEffect(() => {
     if (booted || !session || !reviewSettled) return;
-    const { scope, filter, hideReviewed, path: restored, dir: restoredDir } = useUi.getState();
+    const {
+      scope,
+      filter,
+      hideReviewed,
+      fileSort,
+      path: restored,
+      dir: restoredDir,
+    } = useUi.getState();
     // A range-scope deep link boots once its view has loaded (`useRangeScope`
     // fetches it; the merge re-fires this effect), so the hash's `file=` and
     // `dir=` resolve against the range's real file list instead of an empty one.
     if (parseRangeScope(scope) && rangeViewOf(session, scope) === undefined) return;
     const { file: requested, dir: requestedDir } = parseHash(location.hash);
-    const files = visibleFiles(filesInScope(session, scope), filter, hideReviewed);
+    const files = visibleFiles(filesInScope(session, scope), filter, hideReviewed, fileSort);
     const valid = (candidate: string | null): string | null =>
       candidate !== null && files.some((file) => file.path === candidate) ? candidate : null;
     // Folder view: the hash's `dir=` wins; a hash with only `file=` (an old
