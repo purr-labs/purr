@@ -1671,21 +1671,98 @@ const splitCodeWidth = (percent: number): string =>
   `calc((100% - ${2 * GUTTER_WIDTH}px) * ${percent / 100})`;
 
 /**
+ * Tracks a split table's live rendered width via `ResizeObserver`, and hands
+ * back a callback ref to plant on the `<table>`.
+ *
+ * Why this exists: `SplitColgroup` used to size the two code `<col>`s with a
+ * `calc()` string alone (recomputed from `ratio` on every drag frame). That
+ * works for the FIRST paint, but real browsers (confirmed in Chrome) do not
+ * re-run the fixed-table-layout column-width algorithm when an existing
+ * `<col>`'s `width` is reassigned to a NEW `calc()` value — the column
+ * silently keeps its previously resolved width. Reassigning to a plain
+ * length (`px` or bare `%`) DOES re-trigger it. That's the actual "the
+ * divider moved but the columns didn't resize" bug: the handle's own `left`
+ * is a plain `calc()` on a normal block element (unaffected — this quirk is
+ * specific to table column sizing), so IT visibly tracked the drag, while the
+ * colgroup silently didn't. Once this hook has measured the table for real,
+ * `SplitColgroup` switches to plain `px` widths computed from that measurement
+ * — every later ratio change is then a plain-px reassignment, which browsers
+ * do relayout. Until the first measurement lands (an async `ResizeObserver`
+ * callback, or jsdom's no-op stand-in — see `test/setup.ts` — which never
+ * fires), it falls back to the original `calc()` string; that fallback is
+ * only ever a STATIC first paint, never a later reassignment, so it isn't
+ * exposed to the bug.
+ */
+const useSplitTableWidth = (): {
+  tableRef: (node: HTMLTableElement | null) => void;
+  tableWidthPx: number | null;
+} => {
+  const [tableWidthPx, setTableWidthPx] = useState<number | null>(null);
+  const stopObserving = useRef<(() => void) | null>(null);
+  const tableRef = useMemo(
+    () => (node: HTMLTableElement | null) => {
+      stopObserving.current?.();
+      stopObserving.current = null;
+      if (!node) return;
+      if (typeof ResizeObserver === "undefined") {
+        setTableWidthPx(node.getBoundingClientRect().width);
+        return;
+      }
+      const observer = new ResizeObserver((entries) => {
+        const width = entries[0]?.contentRect.width;
+        if (width !== undefined) setTableWidthPx(width);
+      });
+      observer.observe(node);
+      stopObserving.current = () => observer.disconnect();
+    },
+    [],
+  );
+  useEffect(() => () => stopObserving.current?.(), []);
+  return { tableRef, tableWidthPx };
+};
+
+/**
  * Split view's four columns — two fixed-width gutters and two code columns
  * sized by `ratio` (left's share, 0–100; right gets the remainder) — so the
  * two halves are equal by default and stay put regardless of how long an
  * unbreakable line on either side is. Without this, table-layout's default
  * `auto` sizing lets one long line balloon its whole column (and, because the
  * OTHER column then starves for width, wraps its own lines far taller).
+ *
+ * Once the table's real width has been measured (`tableWidthPx`, from
+ * `useSplitTableWidth`), the code columns are sized in plain px derived from
+ * it instead of a `calc()` string — see that hook's comment for why a later
+ * `calc()` reassignment alone doesn't reliably resize a fixed-layout table's
+ * columns in real browsers.
  */
-const SplitColgroup = ({ ratio }: { ratio: number }): ReactNode => (
-  <colgroup>
-    <col style={{ width: GUTTER_WIDTH }} />
-    <col style={{ width: splitCodeWidth(ratio) }} />
-    <col style={{ width: GUTTER_WIDTH }} />
-    <col style={{ width: splitCodeWidth(100 - ratio) }} />
-  </colgroup>
-);
+const SplitColgroup = ({
+  ratio,
+  tableWidthPx,
+}: {
+  ratio: number;
+  tableWidthPx: number | null;
+}): ReactNode => {
+  if (tableWidthPx !== null) {
+    const codeTotal = Math.max(0, tableWidthPx - 2 * GUTTER_WIDTH);
+    const leftPx = codeTotal * (ratio / 100);
+    return (
+      <colgroup>
+        <col style={{ width: GUTTER_WIDTH }} />
+        <col style={{ width: leftPx }} />
+        <col style={{ width: GUTTER_WIDTH }} />
+        <col style={{ width: codeTotal - leftPx }} />
+      </colgroup>
+    );
+  }
+  return (
+    <colgroup>
+      <col style={{ width: GUTTER_WIDTH }} />
+      <col style={{ width: splitCodeWidth(ratio) }} />
+      <col style={{ width: GUTTER_WIDTH }} />
+      <col style={{ width: splitCodeWidth(100 - ratio) }} />
+    </colgroup>
+  );
+};
 
 /** Unified view's three columns — two fixed gutters, one flexible code column. */
 const UnifiedColgroup = (): ReactNode => (
@@ -1831,6 +1908,11 @@ export const FileDiffBody = ({
   // Not persisted — a lightweight per-pane, per-file preference (see
   // `SplitResizeHandle`); resets to 50/50 whenever this body remounts.
   const [splitRatio, setSplitRatio] = useState(50);
+  // Called unconditionally (rules of hooks) even though the table itself is
+  // reached by only some of the early returns below — the gated-then-loaded
+  // path in particular remounts the table fresh once `loadLargeDiff` lifts
+  // the gate, and this hook's callback ref re-measures it from scratch then.
+  const { tableRef, tableWidthPx } = useSplitTableWidth();
   // A gated (collapsed) file never even fetches its diff — the fetch, parse,
   // and render all wait for an explicit "Load diff" (or a jump into the file).
   const gate = useLargeDiffGate(path);
@@ -1864,8 +1946,12 @@ export const FileDiffBody = ({
         {plain && (
           <div className="plain-render-note">Syntax highlighting disabled for this large diff</div>
         )}
-        <table className={`diff-table${wrap ? "" : " nowrap"}`}>
-          {view === "split" ? <SplitColgroup ratio={splitRatio} /> : <UnifiedColgroup />}
+        <table ref={tableRef} className={`diff-table${wrap ? "" : " nowrap"}`}>
+          {view === "split" ? (
+            <SplitColgroup ratio={splitRatio} tableWidthPx={tableWidthPx} />
+          ) : (
+            <UnifiedColgroup />
+          )}
           {view === "split" ? (
             <SplitRows
               file={file}

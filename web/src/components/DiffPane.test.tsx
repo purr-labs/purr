@@ -10,7 +10,7 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
-import type { ReviewPayload } from "@purr/api-types";
+import type { ReviewPayload, SessionPayload } from "@purr/api-types";
 
 import type { LabelsPayload } from "@purr/api-types";
 
@@ -25,6 +25,7 @@ import {
   makeLabel,
   makeLabels,
   makeReview,
+  makeFile,
   makeSession,
   makeThread,
   resetUi,
@@ -39,11 +40,12 @@ const renderDiffPane = (
   diffData: unknown,
   review: ReviewPayload = emptyReview,
   labels: LabelsPayload = emptyLabels,
+  session: SessionPayload = makeSession(),
 ): RenderResult => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(sessionKey(fixtureRef), makeSession());
+  client.setQueryData(sessionKey(fixtureRef), session);
   client.setQueryData(reviewKey(fixtureRef), review);
   client.setQueryData(labelsKey(fixtureRef), labels);
   client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diffData);
@@ -1257,6 +1259,219 @@ describe("DiffPane split resize handle", () => {
     expect(Array.from(composerCell.children).some((child) => child.matches(".comment-card"))).toBe(
       true,
     );
+  });
+});
+
+/**
+ * A minimal `ResizeObserver` stub — jsdom has none (see `test/setup.ts`'s
+ * always-no-op stand-in) — that hands the test direct control over when a
+ * "measured" callback fires, with a real `contentRect.width` payload (unlike
+ * `ChurnWidget.test.tsx`'s stub, `useSplitTableWidth` reads the entry, not
+ * just re-measures via `getBoundingClientRect`).
+ */
+class FakeResizeObserver {
+  static instances: FakeResizeObserver[] = [];
+  callback: (entries: { contentRect: { width: number } }[]) => void;
+  constructor(callback: (entries: { contentRect: { width: number } }[]) => void) {
+    this.callback = callback;
+    FakeResizeObserver.instances.push(this);
+  }
+  observe(): void {}
+  unobserve(): void {}
+  disconnect(): void {}
+}
+
+const fireMeasurement = (widthPx: number): void => {
+  expect(FakeResizeObserver.instances.length).toBeGreaterThan(0);
+  act(() => {
+    for (const instance of FakeResizeObserver.instances) {
+      instance.callback([{ contentRect: { width: widthPx } }]);
+    }
+  });
+};
+
+/**
+ * Regression coverage for the real bug: real browsers (confirmed live in
+ * Chrome) don't reliably re-run fixed-table-layout column sizing when an
+ * existing `<col>`'s `width` is reassigned to a NEW `calc()` string — only a
+ * later assignment to a plain length (`px`/bare `%`) reliably re-triggers it.
+ * That's "the split divider visibly moves but the two code columns don't
+ * resize" — the handle's own `left` is a plain `calc()` on an ordinary block
+ * element (a DIFFERENT code path, unaffected), so it tracked the drag fine
+ * while the colgroup silently didn't.
+ *
+ * jsdom never lays out a real table, so these tests can't reproduce the
+ * broken relayout itself — they pin the STRING the fix produces instead:
+ * once the table's real width is "measured" (a stubbed `ResizeObserver`
+ * firing, standing in for the real one `useSplitTableWidth` uses), every
+ * later ratio change must land as a plain `px` width, never `calc()`, in
+ * every rendering mode the bug's matrix covered.
+ */
+describe("DiffPane split resize handle — measured-width px path (the real relayout bug)", () => {
+  beforeEach(() => {
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "split",
+      wrap: true,
+    });
+  });
+
+  afterEach(() => {
+    FakeResizeObserver.instances = [];
+    vi.unstubAllGlobals();
+  });
+
+  it("switches the code columns to plain px (never calc()) once the table's width is measured, and updates them on drag", () => {
+    renderDiffPane(LOPSIDED_DIFF);
+    stubTableRect();
+    // Before any measurement: falls back to the original calc() — a STATIC
+    // first paint, never a later reassignment, so it isn't exposed to the
+    // bug (see the hook's own comment in DiffPane.tsx).
+    const [, leftBefore] = colWidths();
+    expect(leftBefore).toContain("calc");
+
+    fireMeasurement(1000); // table is 1000px wide once really measured
+    const [, leftMeasured, , rightMeasured] = colWidths();
+    expect(leftMeasured).not.toContain("calc");
+    expect(rightMeasured).not.toContain("calc");
+    // codeTotal = 1000 - 2*56 = 888, split 50/50.
+    expect(leftMeasured).toBe("444px");
+    expect(rightMeasured).toBe("444px");
+
+    const handle = document.querySelector(".split-resize-handle")!;
+    fireEvent.pointerDown(handle, { clientX: 500, pointerId: 1 });
+    fireEvent(document, new PointerEvent("pointermove", { clientX: 800 }));
+    fireEvent(document, new PointerEvent("pointerup", {}));
+
+    const [, leftAfterDrag, , rightAfterDrag] = colWidths();
+    expect(leftAfterDrag).not.toContain("calc");
+    expect(leftAfterDrag).not.toBe(leftMeasured);
+    expect(leftAfterDrag).not.toBe(rightAfterDrag);
+  });
+
+  it("keeps the plain-px path in nowrap mode too — resizing isn't just masked by nowrap's per-cell scroll", () => {
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "split",
+      wrap: false,
+    });
+    renderDiffPane(LOPSIDED_DIFF);
+    stubTableRect();
+    fireMeasurement(1000);
+    const [, leftBefore] = colWidths();
+
+    const handle = document.querySelector(".split-resize-handle")!;
+    fireEvent.pointerDown(handle, { clientX: 500, pointerId: 1 });
+    fireEvent(document, new PointerEvent("pointermove", { clientX: 900 }));
+    fireEvent(document, new PointerEvent("pointerup", {}));
+
+    const [, leftAfter] = colWidths();
+    expect(leftAfter).not.toContain("calc");
+    expect(leftAfter).not.toBe(leftBefore);
+  });
+
+  it("stays on the plain-px path across windowed (chunked) large-diff rendering", () => {
+    // Diff churn is well under COLLAPSE_LINES so this file isn't gated —
+    // only the rendered-line count (well over PLAIN_RENDER_LINES) triggers
+    // plain/windowed rendering (see lib/largeDiff.ts).
+    const lines = [];
+    for (let index = 0; index < 3000; index++) {
+      lines.push({ type: "del", oldNumber: index + 1, newNumber: null, text: `old ${index}` });
+      lines.push({ type: "add", oldNumber: null, newNumber: index + 1, text: `new ${index}` });
+    }
+    const hugeDiff = {
+      whitespaceOnly: false,
+      files: [
+        {
+          oldPath: "src/widget.ts",
+          path: "src/widget.ts",
+          displayPath: "src/widget.ts",
+          status: "modified",
+          binary: false,
+          additions: 3000,
+          deletions: 3000,
+          hunks: [{ header: "", oldStart: 1, newStart: 1, lines }],
+        },
+      ],
+    };
+    renderDiffPane(hugeDiff);
+    stubTableRect();
+    // The colgroup is still the table's first child, ahead of every
+    // windowed chunk's own <tbody> — a <colgroup> that landed after even one
+    // <tbody> would be dropped by the browser's HTML parser entirely.
+    const table = document.querySelector("table.diff-table")!;
+    expect(table.children[0]!.tagName).toBe("COLGROUP");
+    expect(table.querySelectorAll("tbody").length).toBeGreaterThan(1);
+
+    fireMeasurement(1000);
+    const [, leftMeasured] = colWidths();
+    expect(leftMeasured).toBe("444px");
+
+    const handle = document.querySelector(".split-resize-handle")!;
+    fireEvent.pointerDown(handle, { clientX: 500, pointerId: 1 });
+    fireEvent(document, new PointerEvent("pointermove", { clientX: 800 }));
+    fireEvent(document, new PointerEvent("pointerup", {}));
+
+    const [, leftAfterDrag] = colWidths();
+    expect(leftAfterDrag).not.toContain("calc");
+    expect(leftAfterDrag).not.toBe(leftMeasured);
+  }, 20000);
+
+  it("re-measures its own table fresh once a gated large diff is loaded", () => {
+    // Churn above COLLAPSE_LINES gates the file behind "Load diff" — no
+    // table (and so no measurement) exists until that button is clicked.
+    const gatedDiff = {
+      whitespaceOnly: false,
+      files: [
+        {
+          oldPath: "src/widget.ts",
+          path: "src/widget.ts",
+          displayPath: "src/widget.ts",
+          status: "modified",
+          binary: false,
+          additions: 500,
+          deletions: 0,
+          hunks: [
+            {
+              header: "",
+              oldStart: 1,
+              newStart: 1,
+              lines: [{ type: "add", oldNumber: null, newNumber: 1, text: "x".repeat(400) }],
+            },
+          ],
+        },
+      ],
+    };
+    const gatedSession = makeSession({
+      headFiles: [makeFile("src/widget.ts", { additions: 500, deletions: 0 })],
+    });
+    renderDiffPane(gatedDiff, emptyReview, emptyLabels, gatedSession);
+    expect(document.querySelector("table.diff-table")).toBeNull();
+    expect(FakeResizeObserver.instances).toHaveLength(0);
+
+    fireEvent.click(screen.getByText("Load diff"));
+    expect(document.querySelector("table.diff-table")).toBeTruthy();
+    stubTableRect();
+    fireMeasurement(1000);
+
+    const [, leftMeasured] = colWidths();
+    expect(leftMeasured).toBe("444px");
+
+    const handle = document.querySelector(".split-resize-handle")!;
+    fireEvent.pointerDown(handle, { clientX: 500, pointerId: 1 });
+    fireEvent(document, new PointerEvent("pointermove", { clientX: 800 }));
+    fireEvent(document, new PointerEvent("pointerup", {}));
+
+    const [, leftAfterDrag] = colWidths();
+    expect(leftAfterDrag).not.toContain("calc");
+    expect(leftAfterDrag).not.toBe(leftMeasured);
   });
 });
 

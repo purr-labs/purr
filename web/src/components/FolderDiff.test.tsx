@@ -87,6 +87,10 @@ const renderFolder = (review: ReviewPayload = emptyReview): void => {
   render(<DiffPane />, { wrapper });
 };
 
+/** A split-view table's own resizable left code column. */
+const codeCol = (table: HTMLTableElement): HTMLElement =>
+  table.querySelector<HTMLElement>("colgroup col:nth-child(2)")!;
+
 const sectionFor = (path: string): HTMLElement => {
   const section = document.querySelector<HTMLElement>(`[data-section-path="${path}"]`);
   expect(section, path).toBeTruthy();
@@ -605,5 +609,85 @@ describe("folder view section order agrees with j/k under size sort", () => {
     expect(useUi.getState().path).toBe("cold/small.ts");
     moveFile(1); // clamped — last file in the grouped order
     expect(useUi.getState().path).toBe("cold/small.ts");
+  });
+});
+
+/**
+ * A minimal `ResizeObserver` stub — jsdom has none — giving the test direct
+ * control over when a section's table reports itself "measured", with a real
+ * `contentRect.width` payload. See `DiffPane.test.tsx`'s matching stub for
+ * why: real browsers don't reliably resize a fixed-layout table's columns
+ * when an existing `<col>`'s width is reassigned to a NEW `calc()` string
+ * (only a plain length reassignment reliably does) — `useSplitTableWidth`
+ * switches split view's colgroup to plain px once it has a real measurement,
+ * and this is what stands in for that measurement in a folder-view section.
+ */
+class FakeResizeObserver {
+  static instances: FakeResizeObserver[] = [];
+  callback: (entries: { contentRect: { width: number } }[]) => void;
+  constructor(callback: (entries: { contentRect: { width: number } }[]) => void) {
+    this.callback = callback;
+    FakeResizeObserver.instances.push(this);
+  }
+  observe(): void {}
+  unobserve(): void {}
+  disconnect(): void {}
+}
+
+describe("FolderDiff split resize handle — measured-width px path, per section", () => {
+  beforeEach(() => {
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+    resetUi({
+      scope: "head",
+      dir: "src",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "split",
+      loadedLargeDiffs: new Set(["src/huge.ts"]),
+    });
+  });
+
+  afterEach(() => {
+    FakeResizeObserver.instances = [];
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  it("resizes only the dragged section's own colgroup — an untouched section's stays put", () => {
+    renderFolder();
+    const widgetTable =
+      sectionFor("src/widget.ts").querySelector<HTMLTableElement>("table.diff-table")!;
+    const otherTable =
+      sectionFor("src/other.ts").querySelector<HTMLTableElement>("table.diff-table")!;
+    expect(widgetTable).toBeTruthy();
+    expect(otherTable).toBeTruthy();
+    vi.spyOn(widgetTable, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1000, 100));
+    vi.spyOn(otherTable, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1000, 100));
+
+    // Each section's FileDiffBody owns its own useSplitTableWidth instance —
+    // as many FakeResizeObserver instances as mounted split tables.
+    expect(FakeResizeObserver.instances.length).toBeGreaterThanOrEqual(2);
+    act(() => {
+      for (const instance of FakeResizeObserver.instances) {
+        instance.callback([{ contentRect: { width: 1000 } }]);
+      }
+    });
+
+    const widgetColBefore = codeCol(widgetTable).style.width;
+    const otherColBefore = codeCol(otherTable).style.width;
+    expect(widgetColBefore).toBe("444px"); // (1000 - 112) / 2
+    expect(otherColBefore).not.toContain("calc"); // measured — plain px, not calc()
+
+    const widgetHandle =
+      sectionFor("src/widget.ts").querySelector<HTMLElement>(".split-resize-handle")!;
+    fireEvent.pointerDown(widgetHandle, { clientX: 500, pointerId: 1 });
+    fireEvent(document, new PointerEvent("pointermove", { clientX: 800 }));
+    fireEvent(document, new PointerEvent("pointerup", {}));
+
+    expect(codeCol(widgetTable).style.width).not.toContain("calc");
+    expect(codeCol(widgetTable).style.width).not.toBe(widgetColBefore);
+    // The section that wasn't dragged is untouched.
+    expect(codeCol(otherTable).style.width).toBe(otherColBefore);
   });
 });
