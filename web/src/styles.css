@@ -176,6 +176,12 @@ body {
   color: var(--text-muted);
 }
 
+.btn.active {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--accent-fg);
+}
+
 .theme-toggle {
   display: flex;
   border: 1px solid var(--border);

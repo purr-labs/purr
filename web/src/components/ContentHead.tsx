@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import { cycleContext, setReviewed, toggleView } from "../actions.ts";
+import { cycleContext, setReviewed, toggleView, toggleWhitespace } from "../actions.ts";
 import { contextLabel } from "../lib/diff.ts";
 import { filesInScope } from "../lib/files.ts";
 import { useSession } from "../queries.ts";
@@ -12,6 +12,7 @@ export const ContentHead = (): ReactNode => {
   const path = useUi((state) => state.path);
   const view = useUi((state) => state.view);
   const context = useUi((state) => state.context);
+  const hideWhitespace = useUi((state) => state.hideWhitespace);
 
   if (scope === "overview") {
     return (
@@ -41,6 +42,15 @@ export const ContentHead = (): ReactNode => {
         </button>
         <button className="btn" onClick={toggleView}>
           {view === "unified" ? "Split view" : "Unified view"}
+        </button>
+        <button
+          type="button"
+          className={`btn${hideWhitespace ? " active" : ""}`}
+          title="Hide whitespace-only changes (w)"
+          aria-pressed={hideWhitespace}
+          onClick={toggleWhitespace}
+        >
+          Whitespace
         </button>
         <label className="toggle-hide">
           <input

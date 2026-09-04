@@ -72,6 +72,7 @@ const initialUi: Partial<UiState> = {
   selectorOpen: false,
   toast: null,
   booted: true,
+  hideWhitespace: false,
 };
 
 export const resetUi = (overrides: Partial<UiState> = {}): void => {

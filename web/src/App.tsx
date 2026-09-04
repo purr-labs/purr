@@ -9,6 +9,7 @@ import {
   syncViewed,
   toggleReviewed,
   toggleView,
+  toggleWhitespace,
 } from "./actions.ts";
 import { CommitRail } from "./components/CommitRail.tsx";
 import { ContentHead } from "./components/ContentHead.tsx";
@@ -169,6 +170,7 @@ const useKeyboard = (): void => {
         r: toggleReviewed,
         a: markAllInScope,
         v: toggleView,
+        w: toggleWhitespace,
         s: syncViewed,
         x: cycleContext,
         "/": () => document.getElementById("file-filter")?.focus(),

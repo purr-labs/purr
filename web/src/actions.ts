@@ -22,7 +22,7 @@ import { nextContext } from "./lib/diff.ts";
 import { filesInScope, visibleFiles } from "./lib/files.ts";
 import { commentsKey, fetchComments, prPath, sessionKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
-import { setView, toast, useUi } from "./store.ts";
+import { setHideWhitespace, setView, toast, useUi } from "./store.ts";
 
 /** Every action here mutates the PR the store points at; none run without one. */
 const activePr = (): PrRefPayload => {
@@ -259,4 +259,8 @@ export const cycleContext = (): void => {
 
 export const toggleView = (): void => {
   setView(useUi.getState().view === "unified" ? "split" : "unified");
+};
+
+export const toggleWhitespace = (): void => {
+  setHideWhitespace(!useUi.getState().hideWhitespace);
 };

@@ -292,3 +292,83 @@ void test("rawDiff scopes to a single commit", (t) => {
     ["src/churn.ts"],
   );
 });
+
+/* ------------------------------------------------------ whitespace toggle */
+
+/** A fixture whose only change is a re-indent — a real change, but whitespace-only. */
+const buildWhitespaceFixture = () => {
+  const root = mkdtempSync(join(tmpdir(), "purr-ws-"));
+  const commit = (message: string) =>
+    shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
+
+  shell(root, "git init -q -b main");
+  writeFileSync(join(root, "a.ts"), "function f() {\n    return 1;\n}\n");
+  writeFileSync(join(root, "b.ts"), "export const untouched = 1;\n");
+  commit("base");
+  const base = shell(root, "git rev-parse HEAD").trim();
+
+  // Only the indentation of the return line changes — `-w` sees no diff.
+  writeFileSync(join(root, "a.ts"), "function f() {\n        return 1;\n}\n");
+  commit("reindent");
+  const head = shell(root, "git rev-parse HEAD").trim();
+
+  return { root, base, head };
+};
+
+void test("rawDiff -w drops a whitespace-only change entirely", (t) => {
+  const { root, base, head } = buildWhitespaceFixture();
+  const cwd = process.cwd();
+  process.chdir(root);
+  t.after(() => process.chdir(cwd));
+
+  const withWhitespace = parseDiff(rawDiff({ base, head, path: "a.ts" }));
+  assert.equal(withWhitespace.length, 1, "the reindent shows up as a normal change");
+
+  const ignoringWhitespace = parseDiff(
+    rawDiff({ base, head, path: "a.ts", ignoreWhitespace: true }),
+  );
+  assert.deepEqual(ignoringWhitespace, [], "-w hides the file entirely: no textual diff remains");
+});
+
+void test("rawDiff -w leaves a genuinely unchanged file's empty diff empty", (t) => {
+  const { root, base, head } = buildWhitespaceFixture();
+  const cwd = process.cwd();
+  process.chdir(root);
+  t.after(() => process.chdir(cwd));
+
+  assert.deepEqual(parseDiff(rawDiff({ base, head, path: "b.ts" })), []);
+  assert.deepEqual(parseDiff(rawDiff({ base, head, path: "b.ts", ignoreWhitespace: true })), []);
+});
+
+void test("diffFor flags whitespaceOnly only when hiding whitespace emptied an otherwise-real diff", async () => {
+  const { root, base, head } = buildWhitespaceFixture();
+  const { diffFor } = await import("../src/review.ts");
+  const fakeSession = {
+    repo: "o/r",
+    // Only base/head/dir are read by diffFor.
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    pr: {} as import("../src/review.ts").Session["pr"],
+    head,
+    base,
+    state: { approved: {}, drafts: [], reviewBody: "", collapsed: [] },
+    dir: root,
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+  } as import("../src/review.ts").Session;
+
+  const hidden = diffFor(fakeSession, { path: "a.ts", ignoreWhitespace: true });
+  assert.deepEqual(hidden.files, []);
+  assert.equal(hidden.whitespaceOnly, true, "the reindent is real, but entirely whitespace");
+
+  const shown = diffFor(fakeSession, { path: "a.ts", ignoreWhitespace: false });
+  assert.equal(shown.files.length, 1);
+  assert.equal(shown.whitespaceOnly, false);
+
+  const untouched = diffFor(fakeSession, { path: "b.ts", ignoreWhitespace: true });
+  assert.deepEqual(untouched.files, []);
+  assert.equal(untouched.whitespaceOnly, false, "no changes at all, not whitespace hidden");
+
+  // Toggling back and forth on the same session never leaks state between
+  // the two variants — each call recomputes from its own git invocation.
+  assert.deepEqual(diffFor(fakeSession, { path: "a.ts", ignoreWhitespace: true }).files, []);
+  assert.equal(diffFor(fakeSession, { path: "a.ts", ignoreWhitespace: false }).files.length, 1);
+});

@@ -123,6 +123,9 @@ const requireContext = (raw: string | null): number => {
   return value;
 };
 
+/** The `ws` query param on GET /api/diff: `ws=hide` requests the `-w` variant. */
+const isWhitespaceHidden = (raw: string | null): boolean => raw === "hide";
+
 interface ReviewedBody {
   path: string;
   commit?: string;
@@ -371,6 +374,7 @@ export const startServer = async ({
         commit: url.searchParams.get("commit") || undefined,
         path: url.searchParams.get("path") || undefined,
         context: requireContext(url.searchParams.get("context")),
+        ignoreWhitespace: isWhitespaceHidden(url.searchParams.get("ws")),
       }),
 
     "GET comments": ({ session }) => ({

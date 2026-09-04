@@ -8,6 +8,7 @@ const KEYS: Array<[string, string]> = [
   ["r", "toggle reviewed"],
   ["a", "mark every file in this commit reviewed"],
   ["v", "unified / split"],
+  ["w", "hide / show whitespace-only changes"],
   ["/", "filter files"],
   ["s", "sync viewed state"],
   ["c", "comment on the focused line"],

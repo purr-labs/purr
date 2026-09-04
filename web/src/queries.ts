@@ -2,7 +2,7 @@ import { useQuery, keepPreviousData, type UseQueryResult } from "@tanstack/react
 import type {
   BootPayload,
   CommentsPayload,
-  DiffFile,
+  DiffResponse,
   PrRefPayload,
   RecentPrsPayload,
   SearchPrsPayload,
@@ -42,20 +42,24 @@ export const useComments = (): UseQueryResult<CommentsPayload> => {
   });
 };
 
-export const useDiff = (): UseQueryResult<DiffFile[]> => {
+export const useDiff = (): UseQueryResult<DiffResponse> => {
   const pr = useUi((state) => state.pr);
   const scope = useUi((state) => state.scope);
   const path = useUi((state) => state.path);
   const context = useUi((state) => state.context);
   const booted = useUi((state) => state.booted);
+  const hideWhitespace = useUi((state) => state.hideWhitespace);
   return useQuery({
-    queryKey: ["diff", pr ? prKey(pr) : "none", scope, path, context],
+    // `hideWhitespace` in the key keeps the two variants cached separately,
+    // so toggling never evicts or refetches the other one.
+    queryKey: ["diff", pr ? prKey(pr) : "none", scope, path, context, hideWhitespace],
     enabled: pr !== null && booted && path !== null && scope !== "overview",
     placeholderData: keepPreviousData,
     queryFn: () => {
       const params = new URLSearchParams({ path: path!, context: String(context) });
       if (scope !== "head") params.set("commit", scope);
-      return api<DiffFile[]>(`${prPath(pr!)}/diff?${params}`);
+      if (hideWhitespace) params.set("ws", "hide");
+      return api<DiffResponse>(`${prPath(pr!)}/diff?${params}`);
     },
   });
 };

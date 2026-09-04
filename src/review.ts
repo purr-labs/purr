@@ -8,6 +8,7 @@ import * as store from "./state.ts";
 import type { ReviewState } from "./state.ts";
 import type {
   CommitView,
+  DiffResponse,
   FileReviewResult,
   FileView,
   ReviewSummary,
@@ -30,6 +31,8 @@ export interface DiffForOptions {
   commit?: string;
   path?: string;
   context?: number;
+  /** Hides whitespace-only changes (`git diff -w`); cached separately from the default. */
+  ignoreWhitespace?: boolean;
 }
 
 /** Options for flipping a file's reviewed state. */
@@ -127,8 +130,18 @@ export const summary = (session: Session): ReviewSummary => {
   return { total: files.length, reviewed, remaining: files.length - reviewed };
 };
 
-export const diffFor = (session: Session, { commit, path, context }: DiffForOptions) =>
-  git.parseDiff(
+/**
+ * The file's diff, honoring the whitespace toggle. When hiding whitespace
+ * empties out an otherwise-changed file, `whitespaceOnly` is set so the
+ * caller can show "only whitespace changes" instead of a bare empty diff —
+ * distinct from a file with genuinely no textual diff (e.g. binary).
+ * Detecting that only costs a second `git diff` in that one rare case.
+ */
+export const diffFor = (
+  session: Session,
+  { commit, path, context, ignoreWhitespace }: DiffForOptions,
+): DiffResponse => {
+  const files = git.parseDiff(
     git.rawDiff({
       base: session.base,
       head: session.head,
@@ -136,8 +149,25 @@ export const diffFor = (session: Session, { commit, path, context }: DiffForOpti
       path,
       context,
       dir: session.dir,
+      ignoreWhitespace,
     }),
   );
+  const whitespaceOnly =
+    ignoreWhitespace === true &&
+    files.length === 0 &&
+    path !== undefined &&
+    git.parseDiff(
+      git.rawDiff({
+        base: session.base,
+        head: session.head,
+        commit,
+        path,
+        context,
+        dir: session.dir,
+      }),
+    ).length > 0;
+  return { files, whitespaceOnly };
+};
 
 export const toggleFile = (
   session: Session,

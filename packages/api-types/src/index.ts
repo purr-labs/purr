@@ -69,7 +69,7 @@ export interface DiffHunk {
   lines: DiffLine[];
 }
 
-/** One file's worth of parsed diff, with resolved line numbers — the GET /api/diff response. */
+/** One file's worth of parsed diff, with resolved line numbers. */
 export interface DiffFile {
   oldPath: string | null;
   path: string | null;
@@ -79,6 +79,17 @@ export interface DiffFile {
   displayPath: string | null;
   additions: number;
   deletions: number;
+}
+
+/**
+ * The GET /api/diff response. `whitespaceOnly` is set when the whitespace
+ * toggle (`ws=hide`) hid every change the file has — the file's status still
+ * comes from name-status, so it stays in the file list, but the diff pane
+ * has nothing textual to show.
+ */
+export interface DiffResponse {
+  files: DiffFile[];
+  whitespaceOnly: boolean;
 }
 
 /** The subset of PR metadata the client reads, as sent within `SessionPayload`. */

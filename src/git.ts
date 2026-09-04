@@ -45,6 +45,8 @@ export interface RawDiffOptions {
   path?: string;
   context?: number;
   dir?: string;
+  /** Runs `git diff -w`, dropping whitespace-only changes from the output. */
+  ignoreWhitespace?: boolean;
 }
 
 /**
@@ -169,9 +171,19 @@ export const filesInRange = (base: string, head: string, dir?: string): FileChan
  * Raw unified diff text. `commit` diffs a single commit against its parent;
  * omit it for the cumulative range.
  */
-export const rawDiff = ({ base, head, commit, path, context = 3, dir }: RawDiffOptions): string => {
+export const rawDiff = ({
+  base,
+  head,
+  commit,
+  path,
+  context = 3,
+  dir,
+  ignoreWhitespace,
+}: RawDiffOptions): string => {
   const range = commit ? [`${commit}^`, commit] : [base, head];
-  const args = ["diff", `--unified=${context}`, "-M", "--no-color", ...range];
+  const args = ["diff", `--unified=${context}`, "-M", "--no-color"];
+  if (ignoreWhitespace) args.push("-w");
+  args.push(...range);
   if (path) args.push("--", path);
   return gitOrNull(...inDir(dir, args)) ?? "";
 };

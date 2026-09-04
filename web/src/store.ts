@@ -32,6 +32,8 @@ export interface UiState {
   toast: string | null;
   /** True once the initial session load has picked a file. */
   booted: boolean;
+  /** Hides whitespace-only diff changes (server-side `git diff -w`); persisted, applies globally. */
+  hideWhitespace: boolean;
 }
 
 const initialView = (): ViewMode => {
@@ -40,6 +42,8 @@ const initialView = (): ViewMode => {
   const saved = localStorage.getItem("purr.view");
   return saved && isViewMode(saved) ? saved : "unified";
 };
+
+const initialHideWhitespace = (): boolean => localStorage.getItem("purr.whitespace") === "1";
 
 export const useUi = create<UiState>(() => ({
   pr: parseHash(location.hash).pr,
@@ -57,6 +61,7 @@ export const useUi = create<UiState>(() => ({
   selectorOpen: false,
   toast: null,
   booted: false,
+  hideWhitespace: initialHideWhitespace(),
 }));
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
@@ -70,4 +75,9 @@ export const toast = (message: string): void => {
 export const setView = (view: ViewMode): void => {
   useUi.setState({ view });
   localStorage.setItem("purr.view", view);
+};
+
+export const setHideWhitespace = (hideWhitespace: boolean): void => {
+  useUi.setState({ hideWhitespace });
+  localStorage.setItem("purr.whitespace", hideWhitespace ? "1" : "0");
 };

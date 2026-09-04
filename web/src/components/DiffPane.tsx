@@ -355,8 +355,11 @@ export const DiffPane = (): ReactNode => {
   // (keepPreviousData). Rendering that under the new file's header would show
   // the wrong hunks, so mismatched placeholder data never falls back to [0].
   const file =
-    diff.data?.find((entry) => entry.displayPath === path) ??
-    (diff.isPlaceholderData ? null : (diff.data?.[0] ?? null));
+    diff.data?.files.find((entry) => entry.displayPath === path) ??
+    (diff.isPlaceholderData ? null : (diff.data?.files[0] ?? null));
+  // Same guard as `file`: a stale placeholder's flag belongs to the previous
+  // file, not this one.
+  const whitespaceOnly = !diff.isPlaceholderData && (diff.data?.whitespaceOnly ?? false);
 
   // A new file/scope/context/view starts reading from the top.
   const contentKey = `${scope} ${path} ${context} ${view} ${file ? "y" : "n"}`;
@@ -379,7 +382,10 @@ export const DiffPane = (): ReactNode => {
     if (scope === "overview") return <Overview />;
     if (!path) return <div className="empty">Select a file</div>;
     if (diff.isPending || (diff.isPlaceholderData && !file)) return null;
-    if (!file) return <div className="empty">No textual diff for this file</div>;
+    if (!file) {
+      if (whitespaceOnly) return <div className="empty">Only whitespace changes (hidden)</div>;
+      return <div className="empty">No textual diff for this file</div>;
+    }
     if (file.binary) return <div className="empty">Binary file</div>;
     const language = languageFor(path);
     return (
