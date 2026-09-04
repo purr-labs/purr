@@ -5,8 +5,8 @@
 import { useState, type ReactNode } from "react";
 import type { SubmitEvent } from "@purr/api-types";
 
-import { discardReview, setReviewBody, submitReview } from "../actions.ts";
-import { pendingCommentCount } from "../lib/threads.ts";
+import { discardReview, jumpToPendingComment, setReviewBody, submitReview } from "../actions.ts";
+import { commentSnippet, pendingComments } from "../lib/threads.ts";
 import { useReview } from "../queries.ts";
 import { toast, useUi } from "../store.ts";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
@@ -57,7 +57,8 @@ export const ReviewBar = (): ReactNode => {
     );
   }
 
-  const pendingCount = pendingCommentCount(review.threads);
+  const pending = pendingComments(review.threads);
+  const pendingCount = pending.length;
   const hasPending = review.pending !== null || pendingCount > 0;
   const busy = submitting !== null || discarding;
 
@@ -101,6 +102,42 @@ export const ReviewBar = (): ReactNode => {
       </div>
       {!hasPending && (
         <div className="loc">No pending review — comments in the diff start one.</div>
+      )}
+      {pending.length > 0 && (
+        <ul className="review-bar-pending" aria-label="Pending comments">
+          {pending.map((comment) => {
+            const { line } = comment;
+            if (line === null) {
+              // No resolvable anchor (see threadAnchorLine) — nothing to
+              // jump to, but still counted (and shown) so this list never
+              // silently disagrees with the header's pending count.
+              return (
+                <li key={comment.id}>
+                  <div className="review-bar-pending-item review-bar-pending-item-unanchored">
+                    <span className="review-bar-pending-loc">{comment.path} (no line anchor)</span>
+                    <span className="review-bar-pending-snippet">
+                      {commentSnippet(comment.body)}
+                    </span>
+                  </div>
+                </li>
+              );
+            }
+            return (
+              <li key={comment.id}>
+                <button
+                  type="button"
+                  className="review-bar-pending-item"
+                  onClick={() => jumpToPendingComment(comment.path, comment.side, line)}
+                >
+                  <span className="review-bar-pending-loc">
+                    {comment.path}:{line}
+                  </span>
+                  <span className="review-bar-pending-snippet">{commentSnippet(comment.body)}</span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
       )}
       <textarea
         placeholder="Overall comment…"

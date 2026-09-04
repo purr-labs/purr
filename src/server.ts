@@ -497,16 +497,85 @@ export const dropStalePendingComments = (payload: ReviewPayload): ReviewPayload 
 };
 
 /**
+ * `payload.pending: null` alongside still-pending-flagged comments is
+ * ambiguous: it's either our own discard's read-after-write lag, or it's a
+ * plain GET racing GitHub's `reviews(states:[PENDING])` propagation window
+ * right after ANOTHER client (e.g. a second tab) created the pending review.
+ * Only the former should strip comments — the latter would wipe genuinely
+ * pending comments from that reader's view. `recordPendingDiscard` marks the
+ * former; `dropStalePendingComments` only applies within
+ * `PENDING_DISCARD_WINDOW_MS` of that mark.
+ *
+ * The mark is a non-consuming TTL, not consume-on-use: a concurrent GET
+ * racing the DELETE handler's OWN refetch would otherwise consume the mark
+ * first and let the discarder's own refetch pass lagging pending comments
+ * through untouched. `dropStalePendingComments` already no-ops whenever
+ * `payload.pending` is non-null, so the residual double-race a TTL leaves
+ * (two reads inside the window, one seeing a since-recreated pending review)
+ * is strictly narrower than the race consuming would reintroduce.
+ */
+export const PENDING_DISCARD_WINDOW_MS = 30_000;
+
+/**
+ * One entry per PR the user has discarded a pending review on — bounded in
+ * practice: an entry is pruned by `isRecentPendingDiscard` as soon as it's
+ * read past the window, and any actively-reviewed PR is read constantly.
+ */
+const pendingDiscards = new Map<string, number>();
+
+/** Records that WE just discarded the pending review for `key` (a PR). */
+export const recordPendingDiscard = (key: string, now: number = Date.now()): void => {
+  pendingDiscards.set(key, now);
+};
+
+/**
+ * Whether `key` had a discard recorded within the last
+ * `PENDING_DISCARD_WINDOW_MS`. Non-consuming (the mark stays until it
+ * expires): a concurrent GET must not steal the evidence out from under
+ * another read of the same PR — see the TTL-vs-consume note above. Prunes
+ * the entry once expired. Exported for tests.
+ */
+export const isRecentPendingDiscard = (key: string, now: number = Date.now()): boolean => {
+  const at = pendingDiscards.get(key);
+  if (at === undefined) return false;
+  if (now - at > PENDING_DISCARD_WINDOW_MS) {
+    pendingDiscards.delete(key);
+    return false;
+  }
+  return true;
+};
+
+/**
+ * Applies `dropStalePendingComments` only when `key`'s own recent discard is
+ * still evidenced (see above); otherwise returns `payload` untouched, since
+ * that's just GitHub's propagation lag rather than our discard's lag.
+ * Exported for tests.
+ */
+export const reconcilePendingComments = (
+  payload: ReviewPayload,
+  key: string,
+  now: number = Date.now(),
+): ReviewPayload =>
+  isRecentPendingDiscard(key, now) ? dropStalePendingComments(payload) : payload;
+
+/** Per-PR key for pending-review discard bookkeeping. */
+const prKey = (session: Session): string => `${session.repo}#${session.pr.number}`;
+
+/**
  * The whole comment picture for a PR, fetched fresh from GitHub — pending
  * review, threads, and conversation in parallel. Never cached server-side:
  * other reviewers change this data at any time, and React Query already
  * caches it client-side; every mutation route returns this refetched.
  *
- * `reconcile` applies `dropStalePendingComments` and is only set on plain
- * reads and after an explicit discard. Mutation refetches must NOT drop:
- * right after a comment posts, `reviews(states:[PENDING])` can lag behind
- * `reviewThreads`, and dropping there would erase the just-created comment
- * from the response.
+ * `reconcile` attempts `reconcilePendingComments` and is only set on plain
+ * reads and after an explicit discard; it only actually strips anything when
+ * there's evidence of OUR OWN recent discard (see `recordPendingDiscard`) —
+ * otherwise a `pending: null` payload passes through untouched, since
+ * without that evidence it's indistinguishable from another client's
+ * in-flight pending review still propagating. Mutation refetches pass
+ * `reconcile: false`: right after a comment posts, `reviews(states:[PENDING])`
+ * can lag behind `reviewThreads`, and dropping there would erase the
+ * just-created comment from the response.
  */
 const reviewPayload = async (session: Session, reconcile = false): Promise<ReviewPayload> => {
   const [pending, threads, conversation] = await Promise.all([
@@ -515,7 +584,7 @@ const reviewPayload = async (session: Session, reconcile = false): Promise<Revie
     github.listConversationComments(session.repo, session.pr.number),
   ]);
   const payload = { pending, threads, conversation };
-  return reconcile ? dropStalePendingComments(payload) : payload;
+  return reconcile ? reconcilePendingComments(payload, prKey(session)) : payload;
 };
 
 /**
@@ -872,8 +941,12 @@ export const startServer = async ({
     "DELETE review": async ({ session }) => {
       const pending = await github.getPendingReview(session.repo, session.pr.number);
       if (pending) await github.deletePendingReview(pending.id);
-      // Reconcile: the discarded review's comments can linger in
-      // reviewThreads for a beat (read-after-write lag, observed live).
+      // Record OUR OWN discard so the immediate reconcile below (and only
+      // it, within PENDING_DISCARD_WINDOW_MS) strips the discarded review's
+      // comments if they linger in reviewThreads for a beat (read-after-
+      // write lag, observed live) — without this evidence, a later plain GET
+      // racing another client's pending review must not strip anything.
+      recordPendingDiscard(prKey(session));
       return reviewPayload(session, true);
     },
 

@@ -694,8 +694,18 @@ export const deleteLabel = async (id: string): Promise<void> => {
   }
 };
 
-/** How long a Labels-panel jump's target-line highlight stays visible. */
-const LABEL_FLASH_MS = 1500;
+/** How long a jump's target-line highlight stays visible. */
+const JUMP_FLASH_MS = 1500;
+
+/** Focuses `side:line` and briefly flashes it — shared by every jump-to-line action. */
+const focusAndFlash = (side: Side, line: number): void => {
+  focusOn(side, line);
+  const key = `${side}:${line}`;
+  useUi.setState({ flashLine: key });
+  setTimeout(() => {
+    if (useUi.getState().flashLine === key) useUi.setState({ flashLine: null });
+  }, JUMP_FLASH_MS);
+};
 
 /**
  * Jumps to a label from anywhere: prefers staying in the CURRENTLY open
@@ -732,12 +742,27 @@ export const jumpToLabel = (label: LabelPayload, options: { split?: boolean } = 
   if (options.split) openSplitPanel(path);
   else setActivePanelPath(path);
   expandAncestors(path);
-  focusOn(label.side, label.line);
-  const key = `${label.side}:${label.line}`;
-  useUi.setState({ flashLine: key });
-  setTimeout(() => {
-    if (useUi.getState().flashLine === key) useUi.setState({ flashLine: null });
-  }, LABEL_FLASH_MS);
+  focusAndFlash(label.side, label.line);
+};
+
+/**
+ * Jumps to a pending comment from the ReviewBar drawer: opens the file in
+ * single-file view (no scope switch needed — pending comments always anchor
+ * to the CURRENT diff, unlike labels which can point at older blobs) and
+ * focuses+flashes its line. GH-like: the drawer sits over the diff, so
+ * jumping out of it closes it.
+ *
+ * Uses `setActivePanelPath` rather than `selectFile`, exiting folder view
+ * unconditionally (same as `jumpToLabel` above): the single-file view is
+ * the predictable flash/scroll target — a folder-view jump would depend on
+ * the target section being mounted (virtualization) and on the flash row
+ * being unique across sections.
+ */
+export const jumpToPendingComment = (path: string, side: Side, line: number): void => {
+  useUi.setState({ drawerOpen: false });
+  setActivePanelPath(path);
+  expandAncestors(path);
+  focusAndFlash(side, line);
 };
 
 /* ------------------------------------------------------------ whole-PR ops */

@@ -169,3 +169,80 @@ void test("dropStalePendingComments removes pending comments when no pending rev
   });
   assert.equal(kept.threads.length, 2);
 });
+
+void test("reconcilePendingComments only strips within a recent own-discard window", async () => {
+  const { reconcilePendingComments, recordPendingDiscard, PENDING_DISCARD_WINDOW_MS } =
+    await import("../src/server.ts");
+  const thread = {
+    id: "T1",
+    path: "a.ts",
+    line: 3,
+    startLine: null,
+    originalLine: 3,
+    side: "RIGHT" as const,
+    startSide: null,
+    isResolved: false,
+    isOutdated: false,
+    viewerCanResolve: true,
+    viewerCanUnresolve: true,
+    commentsTruncated: false,
+    comments: [
+      {
+        id: "c2",
+        databaseId: 2,
+        body: "stale pending",
+        createdAt: "t",
+        pending: true,
+        viewerCanUpdate: true,
+        viewerCanDelete: true,
+        url: null,
+        reactions: [],
+      },
+    ],
+  };
+  const payload = { pending: null, threads: [thread], conversation: [] };
+
+  // No discard evidence at all: a plain GET racing another client's pending
+  // review must not strip anything — this is the reported regression.
+  const noEvidence = reconcilePendingComments(payload, "octo/repo#1", 1_000);
+  assert.equal(noEvidence.threads.length, 1);
+
+  // A recorded discard, read immediately after (the DELETE .../review
+  // handler's own refetch): strips the lagging pending comment.
+  recordPendingDiscard("octo/repo#2", 1_000);
+  const immediate = reconcilePendingComments(payload, "octo/repo#2", 1_000);
+  assert.equal(immediate.threads.length, 0);
+
+  // Non-consuming TTL: a second read still inside the window (e.g. a
+  // concurrent GET racing the DELETE handler's own refetch) reuses the same
+  // evidence rather than losing it to whichever read happened first — a
+  // consume-on-use design would let that race pass lagging pending comments
+  // through to the discarder's own refetch.
+  const secondRead = reconcilePendingComments(payload, "octo/repo#2", 1_000);
+  assert.equal(secondRead.threads.length, 0);
+
+  // Outside the window, expired evidence restores normal (non-stripping)
+  // behavior.
+  recordPendingDiscard("octo/repo#3", 1_000);
+  const expired = reconcilePendingComments(
+    payload,
+    "octo/repo#3",
+    1_000 + PENDING_DISCARD_WINDOW_MS + 1,
+  );
+  assert.equal(expired.threads.length, 1);
+
+  // And once expired, the entry is pruned — a later read at the SAME PR key
+  // (window elapsed) still behaves as "no evidence", not a stale hit.
+  const afterExpiry = reconcilePendingComments(payload, "octo/repo#3", 1_000);
+  assert.equal(afterExpiry.threads.length, 1);
+});
+
+void test("isRecentPendingDiscard is a non-consuming TTL: repeated reads inside the window all hit", async () => {
+  const { isRecentPendingDiscard, recordPendingDiscard, PENDING_DISCARD_WINDOW_MS } =
+    await import("../src/server.ts");
+  recordPendingDiscard("octo/repo#4", 1_000);
+  assert.equal(isRecentPendingDiscard("octo/repo#4", 1_000), true);
+  assert.equal(isRecentPendingDiscard("octo/repo#4", 1_000 + PENDING_DISCARD_WINDOW_MS), true);
+  assert.equal(isRecentPendingDiscard("octo/repo#4", 1_000 + PENDING_DISCARD_WINDOW_MS + 1), false);
+  assert.equal(isRecentPendingDiscard("octo/repo#5"), false);
+});

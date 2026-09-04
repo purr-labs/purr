@@ -48,6 +48,105 @@ describe("ReviewBar", () => {
     ).toBe(false);
   });
 
+  it("with a pending review: lists each pending comment, path:line first then a snippet", () => {
+    const review = makeReview({
+      pending: { id: "PRR_1", body: "" },
+      threads: [
+        makeThread({
+          path: "src/widget.ts",
+          line: 3,
+          comments: [makeComment({ id: "c1", pending: true, body: "**bold** point here" })],
+        }),
+        makeThread({
+          id: "PRRT_2",
+          path: "README.md",
+          line: 9,
+          comments: [makeComment({ id: "c2", pending: true, body: "a".repeat(100) })],
+        }),
+      ],
+    });
+    renderWithData(<ReviewBar />, { review });
+    const list = screen.getByLabelText("Pending comments");
+    const rows = list.querySelectorAll("li");
+    expect(rows).toHaveLength(2);
+    // File order then line: README.md sorts before src/widget.ts.
+    expect(rows[0]?.textContent).toContain("README.md:9");
+    expect(rows[1]?.textContent).toContain("src/widget.ts:3");
+    // Markdown-stripped and truncated.
+    expect(rows[1]?.textContent).toContain("bold point here");
+    expect(rows[0]?.textContent?.length).toBeLessThan(120);
+  });
+
+  it("an anchor-less pending comment renders as an unclickable row, still counted", () => {
+    const review = makeReview({
+      pending: { id: "PRR_1", body: "" },
+      threads: [
+        makeThread({
+          path: "README.md",
+          line: null,
+          originalLine: null,
+          side: "RIGHT",
+          comments: [makeComment({ id: "c1", pending: true, body: "stray" })],
+        }),
+      ],
+    });
+    renderWithData(<ReviewBar />, { review });
+    // Counted in the header pill, matching pendingCommentCount.
+    expect(screen.getByTitle("Unsubmitted review comments").textContent).toBe("1");
+    const list = screen.getByLabelText("Pending comments");
+    expect(list.querySelectorAll("li")).toHaveLength(1);
+    expect(list.textContent).toContain("README.md (no line anchor)");
+    expect(list.textContent).toContain("stray");
+    // No button — nothing to jump to.
+    expect(screen.queryByRole("button", { name: /README\.md/ })).toBeNull();
+  });
+
+  it("clicking a pending comment jumps to its file/line and closes the drawer", async () => {
+    const review = makeReview({
+      pending: { id: "PRR_1", body: "" },
+      threads: [
+        makeThread({
+          path: "src/widget.ts",
+          line: 3,
+          side: "RIGHT",
+          comments: [makeComment({ id: "c1", pending: true, body: "look here" })],
+        }),
+      ],
+    });
+    renderWithData(<ReviewBar />, { review });
+    fireEvent.click(screen.getByRole("button", { name: /src\/widget\.ts:3/ }));
+    const { useUi } = await import("../store.ts");
+    expect(useUi.getState().drawerOpen).toBe(false);
+    expect(useUi.getState().path).toBe("src/widget.ts");
+    expect(useUi.getState().flashLine).toBe("RIGHT:3");
+  });
+
+  it("clicking a pending comment exits folder view — the flash-scroll target only exists in single-file view", async () => {
+    // Folder view: `dir` open with the comment's file inside it. A jump that
+    // stayed in folder view (e.g. via `selectFile`) would leave DiffPane's
+    // flash-scroll effect gated off (`file` is null in folder view) and
+    // FolderDiff only scrolls section headers — the flash would never be
+    // visible.
+    resetUi({ drawerOpen: true, dir: "src", path: "src/widget.ts" });
+    const review = makeReview({
+      pending: { id: "PRR_1", body: "" },
+      threads: [
+        makeThread({
+          path: "src/widget.ts",
+          line: 3,
+          side: "RIGHT",
+          comments: [makeComment({ id: "c1", pending: true, body: "look here" })],
+        }),
+      ],
+    });
+    renderWithData(<ReviewBar />, { review });
+    fireEvent.click(screen.getByRole("button", { name: /src\/widget\.ts:3/ }));
+    const { useUi } = await import("../store.ts");
+    expect(useUi.getState().dir).toBeNull();
+    expect(useUi.getState().path).toBe("src/widget.ts");
+    expect(useUi.getState().flashLine).toBe("RIGHT:3");
+  });
+
   it("while submitting: only the clicked button says so, but every action disables", async () => {
     // A fetch that never resolves keeps the bar in its submitting state.
     vi.stubGlobal(

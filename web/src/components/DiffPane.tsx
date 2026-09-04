@@ -1314,10 +1314,10 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     if (saved && saved.path === viewedKey) container.current.scrollTop = saved.top;
   }, [hasContent, viewedKey, memoryKey]);
 
-  // A Labels-panel jump (`jumpToLabel`) sets `flashLine` after switching to
-  // this line's file/scope; once that line's row has actually rendered,
-  // scroll it into view. Only the active panel reacts — an inactive split
-  // showing the same file must not steal the scroll.
+  // A jump (`jumpToLabel`, `jumpToPendingComment`) sets `flashLine` after
+  // switching to this line's file/scope; once that line's row has actually
+  // rendered, scroll it into view. Only the active panel reacts — an
+  // inactive split showing the same file must not steal the scroll.
   const flashLine = useUi((state) => (active ? state.flashLine : null));
   useEffect(() => {
     if (!flashLine || !active || !file || !container.current) return;
@@ -1329,7 +1329,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       `[data-line-key="${flashLine}"], [data-left-key="${flashLine}"], [data-right-key="${flashLine}"]`,
     );
     if (target) target.scrollIntoView({ block: "center" });
-    else toast("Label target not visible");
+    else toast("Target line not visible");
   }, [flashLine, active, file]);
 
   const body = (): ReactNode => {

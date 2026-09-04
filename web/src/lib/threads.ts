@@ -49,6 +49,72 @@ export const pendingCommentCount = (threads: ReviewThreadPayload[]): number =>
     0,
   );
 
+/** One pending comment, flattened out of its thread for display/jumping. */
+export interface PendingComment {
+  id: string;
+  path: string;
+  side: Side;
+  /** Null when the thread has no resolvable anchor (see `threadAnchorLine`) — unjumpable. */
+  line: number | null;
+  body: string;
+}
+
+/**
+ * Every pending comment across all threads, flattened with their thread's
+ * path/side and anchor line (see `threadAnchorLine` — outdated threads still
+ * land somewhere sensible), ordered by file then line. This is what the
+ * ReviewBar drawer lists so submitting shows exactly what's about to go out,
+ * not just a count — it must always agree with `pendingCommentCount` (the
+ * header badge), so anchor-less comments are INCLUDED here too (with
+ * `line: null`) rather than dropped, unlike `groupThreads`, which drops them
+ * because nothing in the diff can host them.
+ */
+export const pendingComments = (threads: ReviewThreadPayload[]): PendingComment[] => {
+  const flattened: PendingComment[] = [];
+  for (const thread of threads) {
+    const line = threadAnchorLine(thread);
+    for (const comment of thread.comments) {
+      if (!comment.pending) continue;
+      flattened.push({
+        id: comment.id,
+        path: thread.path,
+        side: thread.side,
+        line,
+        body: comment.body,
+      });
+    }
+  }
+  return flattened.toSorted(
+    (a, b) => a.path.localeCompare(b.path) || (a.line ?? Infinity) - (b.line ?? Infinity),
+  );
+};
+
+/**
+ * A short, markdown-stripped, single-line preview of a comment body for the
+ * ReviewBar's pending-comments list: strips the light markdown `markdown()`
+ * understands down to plain text, collapses whitespace, and truncates to
+ * `max` characters.
+ */
+export const commentSnippet = (body: string, max = 80): string => {
+  const plain = body
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`([^`\n]+)`/g, "$1")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/^\s*[-*>#]+\s*/gm, "")
+    .replace(/[*_~]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  // `Array.from` splits on code points rather than UTF-16 units, so slicing
+  // here can never sever a surrogate pair (e.g. an emoji) in two the way
+  // `plain.slice` could.
+  const chars = Array.from(plain);
+  if (chars.length <= max) return plain;
+  return `${chars
+    .slice(0, max - 1)
+    .join("")
+    .trimEnd()}…`;
+};
+
 /** Comment count per path — the file pane's 💬 badge. */
 export const commentCountFor = (threads: ReviewThreadPayload[], path: string): number =>
   threads

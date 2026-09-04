@@ -3,7 +3,9 @@ import { describe, expect, it } from "vitest";
 import { makeComment, makeThread } from "../test/fixtures.tsx";
 import {
   commentCountFor,
+  commentSnippet,
   groupThreads,
+  pendingComments,
   pendingCommentCount,
   threadAnchorLine,
   threadsAt,
@@ -59,5 +61,78 @@ describe("thread grouping", () => {
     expect(commentCountFor(threads, "a.ts")).toBe(2);
     expect(commentCountFor(threads, "b.ts")).toBe(1);
     expect(commentCountFor(threads, "c.ts")).toBe(0);
+  });
+
+  it("flattens pending comments with their thread's path/side/line, ordered by file then line", () => {
+    const threads = [
+      makeThread({
+        id: "T1",
+        path: "src/widget.ts",
+        line: 9,
+        side: "RIGHT",
+        comments: [
+          makeComment({ id: "c1", pending: true }),
+          makeComment({ id: "c2", pending: false }),
+        ],
+      }),
+      makeThread({
+        id: "T2",
+        path: "src/widget.ts",
+        line: 3,
+        side: "LEFT",
+        comments: [makeComment({ id: "c3", pending: true })],
+      }),
+      makeThread({
+        id: "T3",
+        path: "README.md",
+        line: 1,
+        side: "RIGHT",
+        comments: [makeComment({ id: "c4", pending: true })],
+      }),
+      // Outdated with no resolvable anchor: the pending comment is still
+      // INCLUDED (with line: null) — pendingComments must never disagree
+      // with pendingCommentCount (the header badge), which counts every
+      // pending comment regardless of anchor. It sorts after every anchored
+      // comment for the same path.
+      makeThread({
+        id: "T4",
+        path: "README.md",
+        line: null,
+        originalLine: null,
+        side: "RIGHT",
+        comments: [makeComment({ id: "c5", pending: true })],
+      }),
+    ];
+    expect(pendingComments(threads)).toEqual([
+      { id: "c4", path: "README.md", side: "RIGHT", line: 1, body: "a comment" },
+      { id: "c5", path: "README.md", side: "RIGHT", line: null, body: "a comment" },
+      { id: "c3", path: "src/widget.ts", side: "LEFT", line: 3, body: "a comment" },
+      { id: "c1", path: "src/widget.ts", side: "RIGHT", line: 9, body: "a comment" },
+    ]);
+    expect(pendingComments([])).toEqual([]);
+  });
+
+  it("strips markdown and truncates for the ReviewBar's snippet", () => {
+    expect(commentSnippet("**bold** and _italic_ and `code`")).toBe("bold and italic and code");
+    expect(commentSnippet("[a link](https://example.com) works")).toBe("a link works");
+    expect(commentSnippet("# heading\n- one\n- two")).toBe("heading one two");
+    const long = "x".repeat(100);
+    const snippet = commentSnippet(long);
+    expect(snippet.length).toBe(80);
+    expect(snippet.endsWith("…")).toBe(true);
+    expect(commentSnippet("short")).toBe("short");
+  });
+
+  it("truncates on code points, never splitting a surrogate pair", () => {
+    // 🎉 is one code point but two UTF-16 units — placed right at a naive
+    // slice(0, max - 1) boundary, a plain `.slice` would cut it in half and
+    // emit an unpaired surrogate.
+    const body = `${"x".repeat(79)}🎉${"y".repeat(20)}`;
+    const snippet = commentSnippet(body);
+    expect(snippet).toBe(`${"x".repeat(79)}…`);
+    // No lone surrogate half anywhere in the result.
+    expect(
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:[^\uD800-\uDBFF]|^)[\uDC00-\uDFFF]/.test(snippet),
+    ).toBe(false);
   });
 });
