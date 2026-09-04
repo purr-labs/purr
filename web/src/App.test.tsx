@@ -264,6 +264,28 @@ describe("selector shortcut", () => {
     expect(useUi.getState().selectorOpen).toBe(true);
     expect(document.querySelector(".pr-selector-overlay")).not.toBeNull();
   });
+
+  /**
+   * Live review (F2): the dialog had no focus-restore at all — closing it
+   * (Escape, here) dropped focus to `<body>` instead of back to whatever
+   * opened it, which for a keyboard user is losing your place on the page.
+   */
+  it("restores focus to the toolbar search button once the dialog closes", async () => {
+    renderApp({ initialPr: null });
+    await waitFor(() => expect(onLanding()).toBeDefined());
+    const searchButton = screen.getByRole("button", { name: "Open a pull request" });
+    searchButton.focus();
+    expect(document.activeElement).toBe(searchButton);
+    fireEvent.click(searchButton);
+    expect(useUi.getState().selectorOpen).toBe(true);
+    // Focus moved INTO the dialog (the input's own `autoFocus`).
+    expect(document.activeElement).toBe(
+      screen.getByRole("combobox", { name: "Open a pull request" }),
+    );
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(useUi.getState().selectorOpen).toBe(false);
+    expect(document.activeElement).toBe(searchButton);
+  });
 });
 
 describe("settings shortcut", () => {
@@ -280,6 +302,42 @@ describe("settings shortcut", () => {
     expect(useUi.getState().settingsOpen).toBe(true);
     fireEvent.keyDown(document.body, { key: ",", metaKey: true });
     expect(useUi.getState().settingsOpen).toBe(false);
+  });
+});
+
+/**
+ * Live review (F1, verified live): `App.tsx`'s `pr === null` branch never
+ * mounted `<SettingsModal/>` at all, so the cogwheel's `onClick` set
+ * `settingsOpen` and nothing rendered — a dead button. `⌘,` was ALSO dead
+ * there because `useKeyboard(ready)` had it gated behind `ready`, which is
+ * `false` on the landing. Neither is PR-content, so both now live above
+ * that gate; `?`/Help gets the same fix for the same reason.
+ */
+describe("Settings and Help work with no PR open", () => {
+  beforeEach(() => resetUi({ pr: null, booted: false, settingsOpen: false, helpOpen: false }));
+
+  it("the landing's cogwheel opens the Settings dialog", async () => {
+    renderApp({ initialPr: null });
+    await waitFor(() => expect(onLanding()).toBeDefined());
+    expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBeDefined();
+  });
+
+  it("⌘, opens the Settings dialog from the landing", async () => {
+    renderApp({ initialPr: null });
+    await waitFor(() => expect(onLanding()).toBeDefined());
+    fireEvent.keyDown(document.body, { key: ",", metaKey: true });
+    expect(useUi.getState().settingsOpen).toBe(true);
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBeDefined();
+  });
+
+  it("? opens Help from the landing", async () => {
+    renderApp({ initialPr: null });
+    await waitFor(() => expect(onLanding()).toBeDefined());
+    fireEvent.keyDown(document.body, { key: "?", shiftKey: true });
+    expect(useUi.getState().helpOpen).toBe(true);
+    expect(screen.getByText("Keyboard")).toBeDefined();
   });
 });
 

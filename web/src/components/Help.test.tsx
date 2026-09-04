@@ -644,7 +644,7 @@ describe("PR dashboard bindings", () => {
   beforeEach(() => resetUi({ pr: null, tabs: [] }));
   afterEach(() => vi.unstubAllGlobals());
 
-  it("/ in the dashboard focuses its search box", async () => {
+  it("/ in the dashboard focuses its filter box", async () => {
     covers("/ in the dashboard");
     stubBrowseFetch([browserRow()]);
     const { container } = renderBrowser();

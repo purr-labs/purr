@@ -357,11 +357,14 @@ const useHashSync = (settled: boolean): void => {
 };
 
 /**
- * `ready` gates every binding that acts on PR content: on the landing and on
- * a still-loading tab those surfaces aren't mounted, so a keypress would
- * silently flip hidden state (`?` opening Help that pops up only once the
- * session lands, `s` queueing a search panel). ⌘K and Escape stay live —
- * the selector and dismissal work everywhere.
+ * `ready` gates only bindings that act on PR CONTENT — a still-loading tab
+ * has no file list, no focused line, no conversation to toggle, so `s`
+ * queueing a search panel (or `j`/`r`/`c`/… below) would silently flip
+ * hidden state for a surface that isn't mounted. ⌘K, Escape, ⌘, (Settings),
+ * and `?` (Help) stay live everywhere, landing included — none of them
+ * touches PR content, and `App.tsx` mounts `<SettingsModal/>`/`<Help/>` on
+ * every branch, not just the full PR view, specifically so these four have
+ * something to open.
  */
 const useKeyboard = (ready: boolean): void => {
   useEffect(() => {
@@ -395,15 +398,10 @@ const useKeyboard = (ready: boolean): void => {
         if (typing) target?.blur();
         return;
       }
-      if (!ready) return;
-      if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-        useUi.setState({ drawerOpen: true });
-        return;
-      }
-      // ⌘,/Ctrl+, opens Settings — unclaimed in this keymap (unlike ⌘K/⌘↵,
-      // it's a plain toggle with no in-context use, so it's gated by
-      // `ready` like the single-key bindings below rather than living
-      // above the `ready` check next to ⌘K/Escape).
+      // ⌘,/Ctrl+, opens Settings — a plain app-wide toggle with no PR-content
+      // dependency (theme, color vision), so it lives at this top tier next
+      // to ⌘K/Escape, not gated by `ready` — Settings must open from the
+      // landing exactly as it does from inside a PR (F1, live review).
       if (
         (event.metaKey || event.ctrlKey) &&
         !event.shiftKey &&
@@ -414,12 +412,27 @@ const useKeyboard = (ready: boolean): void => {
         useUi.setState((state) => ({ settingsOpen: !state.settingsOpen }));
         return;
       }
+      // "?" opens Help — same reasoning as ⌘, above (F1): Help documents
+      // bindings that work with no PR open (⌘K, ⌘,, itself), so it must be
+      // reachable with no PR open too. Still respects `typing` (an actual
+      // "?" character typed into a text field is not a request for help) and
+      // the modifier guard the single-key bindings below share.
+      if (event.key === "?" && !typing && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        event.preventDefault();
+        useUi.setState((state) => ({ helpOpen: !state.helpOpen }));
+        return;
+      }
+      if (!ready) return;
+      if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+        useUi.setState({ drawerOpen: true });
+        return;
+      }
       if (typing) return;
-      // The single-key bindings below (j/k/r/a/v/w/x/l/f/c/d/[]/// and ?) must
-      // leave modified keystrokes to the browser/OS — ⌘C (copy), Ctrl+C,
-      // ⌥-prefixed combos, etc. Only a bare keypress (shiftKey allowed, since
-      // "?" is shift+/ and is matched on `event.key`, not the physical key)
-      // dispatches an action. AltGraph is exempt: on layouts where "[" or "]"
+      // The single-key bindings below (j/k/r/a/v/w/x/l/f/c/d/[]//) must leave
+      // modified keystrokes to the browser/OS — ⌘C (copy), Ctrl+C,
+      // ⌥-prefixed combos, etc. Only a bare keypress (shiftKey allowed —
+      // matched on `event.key`, not the physical key) dispatches an action.
+      // AltGraph is exempt: on layouts where "[" or "]"
       // are AltGr/Option combos, the produced character is the binding, and
       // the reported ctrl/alt flags are an artifact of how the layout types it.
       const altGraph = event.getModifierState?.("AltGraph") ?? false;
@@ -442,7 +455,6 @@ const useKeyboard = (ready: boolean): void => {
         // "d" for discussion: every letter with a better mnemonic is taken
         // ("c" comments, "o" is the inbox's own open-in-diff key).
         d: toggleConversation,
-        "?": () => useUi.setState((state) => ({ helpOpen: !state.helpOpen })),
         c: () => {
           const { focusLine, lineSelection } = useUi.getState();
           // An active gutter range selection wins: comment on the range.
@@ -781,12 +793,16 @@ export const App = (): ReactNode => {
     // The landing is the dashboard now; the finder is never embedded in it —
     // ⌘K, the tab strip's "+", and the dashboard toolbar's own search button
     // all just set `selectorOpen`, mounting the exact same dialog a PR view
-    // does.
+    // does. `Help`/`SettingsModal` are mounted here too (a live-review fix,
+    // F1): both are app-wide, not PR-content, and the cogwheel/`⌘,`/`?` all
+    // need something to render into on a page with no PR open.
     return settled ? (
       <>
         <PrTabs />
         <Landing />
         <Toast />
+        <Help />
+        <SettingsModal />
         {selectorOpen && <PrSelector variant="dialog" />}
       </>
     ) : null;

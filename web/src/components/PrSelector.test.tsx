@@ -50,9 +50,15 @@ interface RenderOptions {
  * The default scope is derived: with `currentRepo` set, the chip starts at that
  * repo (boot's repo beats the MRU recents repo), so most tests here are
  * implicitly at `repo:faux-org/demo` — which is the real default.
+ *
+ * `variant` defaults to `dialog` — the only variant the live app ever mounts
+ * (see `PrSelector.tsx`'s own doc) — so the suite's weight sits on the
+ * shipped path. `inline` stays available, explicitly, for the handful of
+ * cases that are specifically ABOUT the difference between the two (its own
+ * separate `landingScope` memory, its Tab handling with no focus trap).
  */
 const renderSelector = ({
-  variant = "inline",
+  variant = "dialog",
   searchPayloads = {},
   currentRepo = "faux-org/demo",
   recentPrs = recents,
@@ -218,11 +224,15 @@ describe("PrSelector", () => {
       expect(input().value).toBe("");
     });
 
-    it("Tab with nothing highlighted moves focus — the finder is not a keyboard trap", () => {
+    it("Tab with nothing highlighted moves focus — inline is not a keyboard trap", () => {
       // `activeIndex` falls back to 0, and the landing almost always has a row,
       // so acting on that would swallow EVERY forward-Tab (nothing after the
       // input reachable) and rewrite the scope from a selection never made.
-      renderSelector();
+      // `inline`, EXPLICITLY: `dialog` legitimately IS a keyboard trap now (a
+      // real modal, see the focus-trap tests below) — this case is about the
+      // OTHER variant, which is a plain page section Tab must move through
+      // normally.
+      renderSelector({ variant: "inline" });
       const chipBefore = chipText();
       const tab = fireEvent.keyDown(input(), { key: "Tab" });
       // fireEvent returns false when a handler called preventDefault.
@@ -235,12 +245,15 @@ describe("PrSelector", () => {
     });
 
     it("remembers an explicit choice for the next open of the same variant", () => {
-      renderSelector();
+      // `inline`, EXPLICITLY: this is specifically about `inline`'s SHARED
+      // `landingScope` memory, contrasted with `dialog`'s own separate one
+      // below — the point is lost if the default variant flips under it.
+      renderSelector({ variant: "inline" });
       fireEvent.keyDown(input(), { key: "Backspace" }); // → owner
       expect(chipText()).toBe("faux-org");
       // A remembered owner scope beats boot's repo next time…
       cleanup();
-      renderSelector();
+      renderSelector({ variant: "inline" });
       expect(chipText()).toBe("faux-org");
       // …but not the dialog variant, which has its own memory and its own PR.
       cleanup();
@@ -874,8 +887,34 @@ describe("PrSelector", () => {
     expect(useUi.getState().selectorOpen).toBe(false);
   });
 
+  it("the dialog variant carries real dialog semantics — inline does not", () => {
+    // Live review (F2): the dialog had no `role="dialog"`/`aria-modal` at
+    // all — a screen reader had no way to tell it apart from page content.
+    renderSelector({ variant: "dialog" });
+    expect(screen.getByRole("dialog", { name: "Open a pull request" })).toBeDefined();
+    cleanup();
+    renderSelector({ variant: "inline" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("the dialog variant traps Tab inside the box instead of letting it escape", () => {
+    // Live review (F2): Tab/Shift+Tab had no trap at all, so either could
+    // walk focus out of the dialog onto whatever the backdrop covers.
+    renderSelector({ variant: "dialog" });
+    expect(document.activeElement).toBe(input()); // autoFocus moved it in
+    // Nothing is highlighted, so the chip's OWN Tab-narrows-a-row feature
+    // (tested above, under `inline`) does not claim this keypress — it
+    // reaches the trap instead, which wraps forward from the LAST focusable
+    // (the input) to the FIRST (the chip's name button), not out of the box.
+    fireEvent.keyDown(input(), { key: "Tab" });
+    expect(document.activeElement).toBe(chip());
+    // …and Shift+Tab wraps the other way, from the first back to the last.
+    fireEvent.keyDown(chip()!, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(input());
+  });
+
   it("consumes a selector-open request as focus when inline", () => {
-    renderSelector();
+    renderSelector({ variant: "inline" });
     input().blur();
     act(() => useUi.setState({ selectorOpen: true }));
     expect(document.activeElement).toBe(input());

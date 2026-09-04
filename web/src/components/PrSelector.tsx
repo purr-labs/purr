@@ -60,6 +60,19 @@ import { LoadingLine } from "./Spinner.tsx";
 const MAX_RESULTS = 20;
 
 /**
+ * Every element the `dialog` variant's focus trap cares about — same
+ * contract as `SettingsModal.tsx`'s own `FOCUSABLE`/`focusableIn` (kept as a
+ * separate copy rather than a shared import: two small self-contained
+ * modals, not a dependency worth introducing for four lines).
+ */
+const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
+
+const focusableIn = (root: HTMLElement): HTMLElement[] =>
+  [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
+    (node) => !node.hasAttribute("disabled"),
+  );
+
+/**
  * 300 ms, up from 250: every settled query is a potential gh call, and the
  * extra 50 ms is the difference between a word-boundary settle and a
  * per-character one for a fast typist.
@@ -225,6 +238,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   const setChosenScope = variant === "inline" ? setLandingScope : setLocalChosenScope;
   const inputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLUListElement>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
   const listId = useId();
 
   const recents = useRecentPrs();
@@ -372,8 +386,11 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   const activeIndex = found === -1 ? 0 : found;
   const resultOffset = actionRows.length;
 
-  // On the landing the selector is always visible, so a ⌘K "open" request is
-  // consumed as a focus request instead of stacking a dialog on top.
+  // Only meaningful where `inline` is actually mounted — nowhere in the live
+  // app anymore (see the file's own doc), but `PrSelector.test.tsx`/
+  // `Help.test.tsx` render it directly and reuse `selectorOpen` as their
+  // "reopened" signal, so a ⌘K there is a focus request rather than
+  // stacking a dialog on top of itself.
   const selectorOpen = useUi((state) => state.selectorOpen);
   useEffect(() => {
     if (variant === "inline" && selectorOpen) {
@@ -384,6 +401,69 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
       void client.invalidateQueries({ queryKey: ["recent-prs"] });
     }
   }, [variant, selectorOpen, client]);
+
+  /**
+   * The opener, captured via a LAZY `useState` initializer rather than
+   * inside the effect below: that initializer runs during THIS component's
+   * first render, before React commits it — which is before the input's own
+   * `autoFocus` steals focus into the dialog. Capturing it inside the effect
+   * instead (a passive effect, which fires AFTER commit) would read back the
+   * input itself, having already lost the real opener — the exact ordering
+   * bug that would have shipped here without the note.
+   */
+  const [previouslyFocused] = useState<Element | null>(() =>
+    variant === "dialog" ? document.activeElement : null,
+  );
+
+  /**
+   * The `dialog` variant's modal contract — the same one `SettingsModal.tsx`
+   * keeps (see its own doc): focus moves in on open (already covered by the
+   * input's `autoFocus`), Tab/Shift+Tab cycle within the box instead of
+   * escaping to whatever is behind the backdrop, and focus RESTORES to
+   * whatever had it before once the dialog closes — Escape, a backdrop
+   * click, and opening a PR (`openTab` sets `selectorOpen: false`) all
+   * unmount this component the same way, so one mount/unmount effect covers
+   * every close path without a separate handler per trigger.
+   *
+   * `event.defaultPrevented` is checked first: the input's OWN `onKeyDown`
+   * already claims a plain Tab as "narrow the chip to the highlighted row"
+   * (see `onKeyDown` below) and calls `preventDefault` for it — were this
+   * trap to act on that SAME keypress too, it would additionally yank focus
+   * off the input onto the chip button the instant the scope narrowed,
+   * fighting the feature it's supposed to leave alone. Only an
+   * un-claimed Tab (nothing highlighted, or Shift+Tab, which the chip
+   * feature never touches) reaches the wrap-around logic.
+   */
+  useEffect(() => {
+    if (variant !== "dialog") return undefined;
+    // Typed `Event`, not the file's own `KeyboardEvent` import (React's
+    // SYNTHETIC event type, imported above for the input's own `onKeyDown`)
+    // — this listener is native `document.addEventListener`, so narrowing
+    // with `instanceof KeyboardEvent` here resolves to the global DOM
+    // constructor (the type-only import never touches the value namespace).
+    const onTabTrap = (event: Event): void => {
+      if (!(event instanceof KeyboardEvent)) return;
+      if (event.key !== "Tab" || event.defaultPrevented) return;
+      const root = boxRef.current;
+      if (!root) return;
+      const nodes = focusableIn(root);
+      if (nodes.length === 0) return;
+      const first = nodes[0];
+      const last = nodes[nodes.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last?.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first?.focus();
+      }
+    };
+    document.addEventListener("keydown", onTabTrap);
+    return () => {
+      document.removeEventListener("keydown", onTabTrap);
+      if (previouslyFocused instanceof HTMLElement) previouslyFocused.focus();
+    };
+  }, [variant]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
     // Mid-composition (an IME candidate window is open) the arrows and Enter
@@ -601,7 +681,19 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   }, [tabs, recents.data, scope]);
 
   const box = (
-    <div className={`pr-selector pr-selector-${variant}`}>
+    <div
+      className={`pr-selector pr-selector-${variant}`}
+      ref={boxRef}
+      // `role="dialog"`/`aria-modal`/`aria-label` only for the overlay
+      // variant — `inline` is a plain page section, not a dialog, same
+      // distinction `SettingsModal.tsx` draws between its dialog and a bare
+      // panel like `Help.tsx`. No `aria-labelledby`: there is no visible
+      // heading here (chip + input IS the whole UI), so a label is the
+      // right call over inventing one.
+      {...(variant === "dialog"
+        ? ({ role: "dialog", "aria-modal": true, "aria-label": "Open a pull request" } as const)
+        : {})}
+    >
       <div className="pr-selector-field">
         {chipLabel !== null && (
           <span className="pr-scope-chip">

@@ -82,7 +82,7 @@ export const SECTIONS: KeySection[] = [
   {
     title: "PR dashboard",
     keys: [
-      ["/ in the dashboard", "focus the dashboard's search box"],
+      ["/ in the dashboard", "focus the dashboard's filter box"],
       ["j / k in the dashboard", "next / previous row"],
       ["1-6", "switch involvement filter (Created, Assigned, …)"],
       ["g r", "toggle group by repo"],

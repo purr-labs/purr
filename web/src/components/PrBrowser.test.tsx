@@ -392,6 +392,28 @@ describe("PrBrowser", () => {
     expect(screen.getByRole("button", { name: /Widen to/ })).toBeDefined();
   });
 
+  /**
+   * Live review (F3): at global scope the chip renders NOTHING (there is no
+   * label to show), and `widenLink` only ever widens — the only way to
+   * narrow was Tab on a highlighted row inside the ⌘K modal, which is real
+   * but undiscoverable without already knowing it. This is the visible
+   * stand-in for the chip: same menu, reached the same way.
+   */
+  it("offers a discoverable way to narrow FROM global scope", async () => {
+    stubBrowseFetch(() => okPayload([row()]));
+    const { container } = renderBrowser();
+    await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+    // No chip at all at global scope — the plain "Scope: …" query would fail.
+    expect(screen.queryByRole("button", { name: /^Scope:/ })).toBeNull();
+    const narrow = screen.getByRole("button", { name: "Search in a repo or owner" });
+    expect(narrow.textContent).toContain("Search in owner/repo…");
+    fireEvent.click(narrow);
+    // The same scope menu the chip's own name button opens elsewhere —
+    // "Everywhere" is always in it, a no-op here but proof it's the real menu.
+    expect(container.querySelector(".pr-scope-menu")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Everywhere" })).toBeDefined();
+  });
+
   it("switching filters into a NEW key's degraded fetch does NOT leak the previous key's rows (F5)", async () => {
     const { calls } = stubBrowseFetch((filter) => {
       if (filter === "involves") return okPayload([row({ title: "Involved's own row" })]);

@@ -4052,6 +4052,18 @@ tr.label-flash td {
 .pr-scope-chip-widen:hover {
   color: var(--text) !important;
 }
+/* The global-scope stand-in for the chip (PrBrowser.tsx): same chip shape,
+   but a single plain button (no widen "×" — there's nothing to widen FROM
+   global) and a muted color so it reads as an affordance, not an active
+   filter. */
+.pr-scope-chip-search {
+  padding: 3px 10px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.pr-scope-chip-search:hover {
+  color: var(--text);
+}
 .pr-scope-menu {
   list-style: none;
   margin: 0;

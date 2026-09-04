@@ -6,7 +6,7 @@
 // DEVIATIONS from the design doc, concrete and listed here (see also the
 // task report):
 //
-//  1. The search box is a PLAIN local-only fuzzy filter over the rows
+//  1. The local filter box is a PLAIN local-only fuzzy filter over the rows
 //     already fetched (via `rankPrs`, the same ranker the finder uses) — it
 //     does NOT additionally stream in a separate remote text-search tier
 //     merged into the table. The design's §3.1 ("streams the remote tier in
@@ -826,7 +826,7 @@ export const PrBrowser = (): ReactNode => {
           settings cogwheel, and the fetch/refresh state on the right. */}
       <div className="pr-browser-toolbar">
         <div className="pr-browser-toolbar-left">
-          {scopeLabelText !== null && (
+          {scopeLabelText !== null ? (
             <span className="pr-scope-chip">
               <button
                 type="button"
@@ -846,6 +846,24 @@ export const PrBrowser = (): ReactNode => {
                 ×
               </button>
             </span>
+          ) : (
+            // The chip itself has nothing to show at global scope, but
+            // narrowing FROM global still needs a visible way in — the widen
+            // link only ever widens, and the modal's Tab-narrows-a-row
+            // shortcut (Help.tsx) is real but undiscoverable without opening
+            // it first. Same menu the chip's own name button opens, once
+            // there IS a scope (`menuRepos`'s tabs/recents list, plus
+            // "Everywhere" — see the `<ul className="pr-scope-menu">` below,
+            // unconditional on `menuOpen` regardless of which button raised it).
+            <button
+              type="button"
+              className="pr-scope-chip pr-scope-chip-search"
+              aria-label="Search in a repo or owner"
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen(!menuOpen)}
+            >
+              Search in owner/repo…
+            </button>
           )}
           <div className="pr-browser-filters" role="group" aria-label="Involvement">
             {INVOLVEMENT_BUTTONS.map((button) => (
