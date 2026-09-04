@@ -229,4 +229,51 @@ describe("PrTabs — tab indicator", () => {
     expect(tooltip.textContent).toContain("octo/widgets#3");
     expect(tooltip.textContent).toContain("carol requested changes");
   });
+
+  it("a relaunch shows zero dots on restored tabs, even though every mark carries a real prior headOid — until a real head move happens", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-09-02T12:00:00Z"));
+    // Marks persisted from BEFORE the relaunch — real headOids, real
+    // updatedAt, seen well in the past.
+    markSeen("octo/purr#7", {
+      seenAt: "2026-09-01T00:00:00Z",
+      updatedAt: "2026-09-01T00:00:00Z",
+      headOid: "aaa",
+    });
+    markSeen("octo/widgets#3", {
+      seenAt: "2026-09-01T00:00:00Z",
+      updatedAt: "2026-09-01T00:00:00Z",
+      headOid: "bbb",
+    });
+
+    // The relaunch: the poller has never observed either PR yet — GET
+    // /api/activity answers both with the empty, untracked shape.
+    const untracked = emptyPayload({ headOid: "", updatedAt: "", events: [] });
+    const { client } = renderTabs([prA, prB], {
+      "octo/purr#7": untracked,
+      "octo/widgets#3": untracked,
+    });
+
+    expect(dotOf("purr#7")).toBeNull();
+    expect(dotOf("widgets#3")).toBeNull();
+
+    // The poller now genuinely observes widgets#3 (its tab was visited, or
+    // its own PR-scoped routes fired) and reports a REAL head move.
+    const newHeadAt = "2026-09-02T12:00:05Z";
+    await act(async () => {
+      client.setQueryData(activityKey([prA, prB]), {
+        "octo/purr#7": untracked,
+        "octo/widgets#3": emptyPayload({
+          headOid: "ccc",
+          updatedAt: newHeadAt,
+          events: [{ type: "commits", at: newHeadAt, from: "bbb", to: "ccc" }],
+        }),
+      });
+      vi.advanceTimersByTime(1);
+      await Promise.resolve();
+    });
+
+    expect(dotOf("purr#7")).toBeNull();
+    expect(dotOf("widgets#3")).not.toBeNull();
+  });
 });

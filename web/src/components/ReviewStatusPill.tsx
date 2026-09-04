@@ -14,6 +14,7 @@ import {
 import { useTooltip } from "../lib/useTooltip.ts";
 import { useUi } from "../store.ts";
 import { PersonPicker } from "./PersonPicker.tsx";
+import { Tooltip } from "./Tooltip.tsx";
 
 const STATE_GLYPH: Record<ReviewerState, string> = {
   REQUESTED: "…",
@@ -216,9 +217,9 @@ const ReviewerRow = ({
           <>
             {" "}
             ·{" "}
-            <span title={exactTime(reviewer.submittedAt)}>
-              {relativeTime(reviewer.submittedAt)}
-            </span>
+            <Tooltip content={exactTime(reviewer.submittedAt)}>
+              <span>{relativeTime(reviewer.submittedAt)}</span>
+            </Tooltip>
           </>
         )}
         {reviewer.stale ? " · stale" : ""}
@@ -236,17 +237,18 @@ const ReviewerRow = ({
         </button>
       )}
       {removable && (
-        <button
-          type="button"
-          className="reviewer-remove-btn"
-          disabled={removePending}
-          aria-busy={removePending || undefined}
-          aria-label={`Remove the review request for ${reviewer.login}`}
-          title="Remove this pending review request"
-          onClick={() => void removeReviewer(reviewer.login)}
-        >
-          {removePending ? "…" : "×"}
-        </button>
+        <Tooltip content="Remove this pending review request">
+          <button
+            type="button"
+            className="reviewer-remove-btn"
+            disabled={removePending}
+            aria-busy={removePending || undefined}
+            aria-label={`Remove the review request for ${reviewer.login}`}
+            onClick={() => void removeReviewer(reviewer.login)}
+          >
+            {removePending ? "…" : "×"}
+          </button>
+        </Tooltip>
       )}
     </li>
   );

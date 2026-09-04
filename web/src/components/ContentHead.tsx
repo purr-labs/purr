@@ -17,7 +17,7 @@ import { reviewedKey, useInflight } from "../lib/inflight.ts";
 import { scopeChipLabel, rangeViewOf } from "../lib/scope.ts";
 import { useIsTruncated } from "../lib/useIsTruncated.ts";
 import { useSession } from "../queries.ts";
-import { openFileComposer, useUi } from "../store.ts";
+import { effectiveContext, openFileComposer, useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 import { HistoryIcon } from "./icons.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -28,7 +28,7 @@ export const ContentHead = (): ReactNode => {
   const path = useUi((state) => state.path);
   const dir = useUi((state) => state.dir);
   const view = useUi((state) => state.view);
-  const context = useUi((state) => state.context);
+  const context = useUi(effectiveContext);
   const hideWhitespace = useUi((state) => state.hideWhitespace);
   const wrap = useUi((state) => state.wrap);
   const blamePanelOpen = useUi((state) => state.blamePanelOpen);

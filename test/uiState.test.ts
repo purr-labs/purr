@@ -32,6 +32,8 @@ import { delimiter, join } from "node:path";
 import type { TestContext } from "node:test";
 
 import { startServer } from "../src/server.ts";
+import { installFakeGh } from "./helpers/fakeGh.ts";
+import { isSubjectMissingError } from "../src/server.ts";
 import * as store from "../src/state.ts";
 import * as uiState from "../src/uiState.ts";
 
@@ -702,4 +704,96 @@ void test("the per-PR route bounds the PR number rather than minting a bucket pe
   assert.deepEqual((await getState(base)).prs, {});
   // A real number still works.
   assert.equal((await putJson(base, "/api/ui-state/pr/octo/purr/7", { path: "a.ts" })).status, 200);
+});
+
+/* ------------------------------------- "this PR is gone" is not "GitHub is down" */
+
+/**
+ * Everything `connectivity.ts` classifies as `api` used to become a generic 500,
+ * and the client (rightly) reads 5xx as transient — so a DELETED PR rendered
+ * "GitHub is unreachable, retry once you're back online" and sat there forever.
+ * A subject-missing failure has to answer 404 with the real message.
+ */
+void test("a failure naming a missing ref/PR is a 404, not a 500", () => {
+  const cases = [
+    "fatal: couldn't find remote ref refs/pull/7/head",
+    "GraphQL: Could not resolve to a PullRequest with the number of 7.",
+    "GraphQL: Could not resolve to a Repository with the name 'octo/gone'.",
+    "fatal: bad object 0000000",
+    "error: pathspec 'nope' did not match any file(s) known to git",
+  ];
+  for (const stderr of cases) {
+    assert.equal(isSubjectMissingError({ stderr }), true, stderr);
+  }
+  // ...and it reads the message too, not only stderr.
+  assert.equal(isSubjectMissingError(new Error("couldn't find remote ref refs/pull/9/head")), true);
+});
+
+void test("an unreachable-GitHub or systemic failure is NOT reclassified as missing", () => {
+  const transient = [
+    "fatal: unable to access 'https://github.com/': Could not resolve host: github.com",
+    "error connecting to api.github.com",
+    "gh: API rate limit exceeded for user",
+    "gh: Bad credentials (HTTP 401)",
+    'Post "https://api.github.com/graphql": i/o timeout',
+  ];
+  for (const stderr of transient) {
+    assert.equal(isSubjectMissingError({ stderr }), false, stderr);
+  }
+});
+
+void test("a network-shaped failure still wins over the missing-subject check", (t) => {
+  useTempStateDir(t);
+  // Both shapes at once: unreachable is the more useful verdict, and the offline
+  // path must keep priority so the retry affordance still appears.
+  assert.equal(
+    isSubjectMissingError({ stderr: "could not resolve host: github.com" }),
+    false,
+    "a DNS failure names no missing subject",
+  );
+});
+
+void test("a session build that fails on a missing ref answers 404 through the route", async (t) => {
+  useTempStateDir(t);
+  const gh = installFakeGh(t);
+  // What `gh pr view` / `git fetch` say when the PR is gone.
+  gh.respond("!error:fatal: couldn't find remote ref refs/pull/7/head");
+  const base = await startTestServer(t);
+
+  const response = await fetch(`${base}/api/pr/octo/smoke/7/session`);
+  assert.equal(response.status, 404, "a gone PR is a verdict on the PR, not a server fault");
+  assert.match(await errorOf(response), /couldn't find remote ref/);
+});
+
+void test("a session build that fails on an unreachable GitHub still answers 503", async (t) => {
+  useTempStateDir(t);
+  const gh = installFakeGh(t);
+  gh.respond(
+    "!error:fatal: unable to access 'https://github.com/': Could not resolve host: github.com",
+  );
+  const base = await startTestServer(t);
+
+  const response = await fetch(`${base}/api/pr/octo/smoke/7/session`);
+  assert.equal(
+    response.status,
+    503,
+    "unreachable keeps priority — the retry affordance depends on it",
+  );
+  const payload: unknown = await response.json();
+  assert.ok(
+    typeof payload === "object" &&
+      payload !== null &&
+      "offline" in payload &&
+      payload.offline === true,
+  );
+});
+
+void test("a systemic gh failure is still a 500, so the client reads it as transient", async (t) => {
+  useTempStateDir(t);
+  const gh = installFakeGh(t);
+  gh.respond("!error:gh: Bad credentials (HTTP 401)");
+  const base = await startTestServer(t);
+
+  const response = await fetch(`${base}/api/pr/octo/smoke/7/session`);
+  assert.equal(response.status, 500, "an expired token is not a verdict on the PR");
 });

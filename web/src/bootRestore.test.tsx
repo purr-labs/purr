@@ -480,6 +480,61 @@ describe("restoring the navigation model's state", () => {
     expect(locations.c1oid!.panels["panel-1"]).toEqual({ path: "src/four.ts", dir: null });
   });
 
+  /**
+   * An inbox/search jump widens the rendered context to the full file so its
+   * target line exists to scroll to. That used to be written to `context`, which
+   * IS persisted — so one jump left `ui-state.json` holding `context: 100000` and
+   * every later relaunch opened at "Context: full file". The widening is now an
+   * override that no one persists.
+   */
+  it("never persists a jump's context widening as the durable pref", async () => {
+    const store = await bootStore({
+      session: { tabs: [prA], activeTab: key(prA) },
+      prs: { [key(prA)]: { scope: "head", context: 5 } },
+    });
+    expect(store.useUi.getState().context).toBe(5);
+
+    const { jumpToThread } = await import("./actions.ts");
+    const { makeThread } = await import("./test/fixtures.tsx");
+    const { effectiveContext } = store;
+    store.useUi.setState({ booted: true, path: "src/widget.ts" });
+    jumpToThread(makeThread({ id: "T_x", path: "src/widget.ts", line: 5, originalLine: 5 }));
+
+    // Widened on screen...
+    expect(effectiveContext(store.useUi.getState())).toBeGreaterThan(5);
+    // ...but the pref, which is the only thing written, is untouched.
+    expect(store.useUi.getState().context).toBe(5);
+
+    const uiState = await import("./lib/uiState.ts");
+    expect(uiState.readPr(key(prA)).context).toBe(5);
+  });
+
+  /**
+   * The finder chip is a working-set choice that OUTRANKS the boot repo, so
+   * sharing it let the window open on repo A decide where the window open on repo
+   * B started. It belongs in the per-instance session bucket, beside the tab strip.
+   */
+  it("takes the finder chip from the per-instance session, not the shared bucket", async () => {
+    await bootStore({
+      // What another instance chose, and what THIS one did.
+      global: { finderScope: { inline: "repo:someone/elses" } },
+      session: { finderScope: { inline: "repo:octo/mine" } },
+      prs: {},
+    });
+    const { loadRememberedScope } = await import("./lib/finderScope.ts");
+    expect(loadRememberedScope("inline")).toEqual({ kind: "repo", owner: "octo", repo: "mine" });
+  });
+
+  it("remembers a finder chip into the session bucket, leaving `global` alone", async () => {
+    await bootStore({ global: {}, session: {}, prs: {} });
+    const { rememberScope } = await import("./lib/finderScope.ts");
+    const uiState = await import("./lib/uiState.ts");
+    rememberScope("inline", { kind: "repo", owner: "octo", repo: "mine" });
+    expect(uiState.readSession().finderScope).toEqual({ inline: "repo:octo/mine" });
+    // Nothing lands in the bucket every other instance reads.
+    expect(uiState.readGlobal()).not.toHaveProperty("finderScope");
+  });
+
   it("restores the pane's width as a global pref", async () => {
     await bootStore({ global: { conversationWidth: 512 }, prs: {} });
     const uiState = await import("./lib/uiState.ts");

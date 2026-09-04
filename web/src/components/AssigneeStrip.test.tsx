@@ -108,13 +108,18 @@ describe("AssigneeStrip", () => {
       );
       vi.stubGlobal("fetch", spy);
       const { container } = renderOpen([{ login: "octocat" }]);
-      const button = container.querySelector<HTMLButtonElement>(".reviewer-remove-btn")!;
-      fireEvent.click(button);
-      fireEvent.click(button);
-      await waitFor(() => expect(button.disabled).toBe(true));
+      // Re-queried on each read rather than held across the async
+      // transition: wrapping the trigger in `<Tooltip>` (see AssigneeRow)
+      // clones the element on every render, and a stale reference to an
+      // earlier render's node can silently stop reflecting live DOM state.
+      const button = (): HTMLButtonElement =>
+        container.querySelector<HTMLButtonElement>(".reviewer-remove-btn")!;
+      fireEvent.click(button());
+      fireEvent.click(button());
+      await waitFor(() => expect(button().disabled).toBe(true));
       expect(spy.mock.calls.filter(([url]) => url.endsWith("/review/assignees"))).toHaveLength(1);
       unblock();
-      await waitFor(() => expect(button.disabled).toBe(false));
+      await waitFor(() => expect(button().disabled).toBe(false));
     });
 
     it("writes the refreshed assignees into the checks cache and toasts on success", async () => {

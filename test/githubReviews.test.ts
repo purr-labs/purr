@@ -355,11 +355,14 @@ void test("requestReview resolves the login to a user id, then requests with uni
   const [lookup, mutate] = gh.recorded();
   // The lookup is a plain flagged query (`-f`), the mutation an `--input -`
   // JSON body (array-typed `userIds` doesn't fit the flat `-f`/`-F` flags).
+  // Every QUERY document also carries the budget meter's `rateLimit` selection
+  // (free — same request); the mutation does not, since `rateLimit` is a field
+  // on `Query`. See `withRateLimit` in src/github.ts.
   assert.deepEqual(lookup!.args, [
     "api",
     "graphql",
     "-f",
-    "query=query($login:String!){user(login:$login){id}}",
+    "query=query($login:String!){user(login:$login){id} rateLimit { cost remaining resetAt } }",
     "-f",
     "login=alice",
   ]);
@@ -426,7 +429,7 @@ void test("addAssignee resolves the login to a user id, then adds via GraphQL", 
     "api",
     "graphql",
     "-f",
-    "query=query($login:String!){user(login:$login){id}}",
+    "query=query($login:String!){user(login:$login){id} rateLimit { cost remaining resetAt } }",
     "-f",
     "login=bob",
   ]);

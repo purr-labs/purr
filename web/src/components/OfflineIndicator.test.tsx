@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import type { ConnectivityPayload } from "@purr/api-types";
@@ -6,6 +6,7 @@ import type { ReactElement, ReactNode } from "react";
 
 import { makeConnectivity, resetUi } from "../test/fixtures.tsx";
 import { connectivityKey } from "../queries.ts";
+import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { OfflineIndicator } from "./OfflineIndicator.tsx";
 
@@ -13,6 +14,7 @@ import { OfflineIndicator } from "./OfflineIndicator.tsx";
  * that updates it in place (what a later poll observing a change does). */
 const renderIndicator = (
   initial: ConnectivityPayload,
+  variant: "pr" | "landing" = "pr",
 ): { setConnectivity: (payload: ConnectivityPayload) => Promise<void> } => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
@@ -21,7 +23,7 @@ const renderIndicator = (
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
-  render(<OfflineIndicator />, { wrapper });
+  render(<OfflineIndicator variant={variant} />, { wrapper });
   return {
     // Async: React Query batches observer notifications through a setTimeout
     // tick, so the re-render (and its transition effects) land only after a
@@ -115,5 +117,64 @@ describe("OfflineIndicator", () => {
       makeConnectivity({ lastSync: { synced: 5, failed: 0, at: "2026-08-31T00:00:00Z" } }),
     );
     expect(useUi.getState().toast).toBeNull();
+  });
+});
+
+/**
+ * Reconnect used to invalidate `["review"]` alone, so `pr-search` and `pr-browse`
+ * kept their offline answers for a full 60s `staleTime` — the landing went on
+ * saying "Offline — showing what purr already has" long after purr was back, with
+ * nothing to click.
+ */
+describe("OfflineIndicator reconnect refresh", () => {
+  beforeEach(() => resetUi());
+
+  it("invalidates every connectivity-dependent family when purr comes back", async () => {
+    const invalidated: unknown[] = [];
+    const spy = vi
+      .spyOn(queryClient, "invalidateQueries")
+      .mockImplementation((filters?: { queryKey?: unknown }) => {
+        invalidated.push(filters?.queryKey);
+        return Promise.resolve();
+      });
+    try {
+      // Offline first: the refresh fires on the TRANSITION, not the first reading.
+      const { setConnectivity } = renderIndicator(makeConnectivity({ online: false }));
+      invalidated.length = 0;
+      await setConnectivity(makeConnectivity({ online: true }));
+
+      const families = invalidated.map((key) => (Array.isArray(key) ? key[0] : key));
+      for (const family of [
+        "review",
+        "labels",
+        "pr-status",
+        "pr-checks",
+        "activity",
+        "pr-search",
+        "pr-browse",
+        "recent-prs",
+      ]) {
+        expect(families, `${family} must be re-asked on reconnect`).toContain(family);
+      }
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("re-asks nothing while it stays offline", async () => {
+    const spy = vi.spyOn(queryClient, "invalidateQueries").mockResolvedValue(undefined);
+    try {
+      const { setConnectivity } = renderIndicator(makeConnectivity({ online: false }));
+      spy.mockClear();
+      await setConnectivity(makeConnectivity({ online: false, outboxCount: 2 }));
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("shows an offline chip on the landing, which had none", () => {
+    renderIndicator(makeConnectivity({ online: false }), "landing");
+    expect(screen.getByRole("status").textContent).toContain("Offline");
   });
 });

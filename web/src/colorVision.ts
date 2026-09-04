@@ -23,6 +23,7 @@ export const COLOR_VISION_STORAGE_KEY = "purr.colorVision";
 /** The mirror, for the pre-paint snippet only — never the source of truth. */
 const mirrorPref = (pref: ColorVisionPref): void => {
   try {
+    if (localStorage.getItem(COLOR_VISION_STORAGE_KEY) === pref) return;
     localStorage.setItem(COLOR_VISION_STORAGE_KEY, pref);
   } catch {
     // A blocked/full localStorage costs a first-paint flash, nothing else.

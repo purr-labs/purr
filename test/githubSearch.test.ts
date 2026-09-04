@@ -6,7 +6,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { prSearchQueryString, RateLimitedError, searchPrs } from "../src/github.ts";
+import {
+  getViewerLogin,
+  prSearchQueryString,
+  RateLimitedError,
+  searchPrs,
+  withRateLimit,
+} from "../src/github.ts";
 import { ghBudget } from "../src/ghBudget.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
 
@@ -483,6 +489,88 @@ void test("a GraphQL validation error surfaces its message, not an empty result"
     JSON.stringify({ errors: [{ message: "Field 'nope' doesn't exist" }] }),
   );
   await assert.rejects(searchPrs({ scope: { kind: "global" }, text: "x" }), /nope/);
+});
+
+/* ------------------------------------ metering EVERY graphql call, not just search */
+
+void test("withRateLimit meters query documents and leaves everything else alone", () => {
+  // Free coverage: the selection rides the SAME request, and `rateLimit` costs
+  // no points of its own.
+  assert.equal(
+    withRateLimit("query{viewer{login}}"),
+    "query{viewer{login} rateLimit { cost remaining resetAt } }",
+  );
+  assert.equal(
+    withRateLimit("query($n:Int!){repository{pullRequest(number:$n){title}}}"),
+    "query($n:Int!){repository{pullRequest(number:$n){title}} rateLimit { cost remaining resetAt } }",
+  );
+  // A multi-line document, which is how purr actually writes them.
+  assert.match(
+    withRateLimit("query($o:String!){\n  repository(owner:$o){ name }\n}\n"),
+    /rateLimit \{ cost remaining resetAt \} \}$/,
+  );
+
+  // A MUTATION must be left alone: `rateLimit` is a field on `Query`, so
+  // appending it there is a validation error, not a metric.
+  const mutation = "mutation($input: AddCommentInput!){ addComment(input:$input){ id } }";
+  assert.equal(withRateLimit(mutation), mutation);
+  // Already metered (the search document) — not doubled.
+  const metered = "query{ search(query:$q){ issueCount } rateLimit { remaining } }";
+  assert.equal(withRateLimit(metered), metered);
+  // Anything whose final `}` is not the operation's close is left untouched
+  // rather than guessed at.
+  const trailing = "query{ viewer { login } } fragment F on PullRequest { id }";
+  assert.equal(withRateLimit(trailing), trailing);
+});
+
+void test("a non-search graphql call reports its remaining budget to the meter", async (t) => {
+  // The seam this closes: `remaining` used to move only when SEARCH ran, so the
+  // reserve gate and the dashboard's "pause below 500" were reading a number
+  // that ignored session builds, timelines, threads and every mutation.
+  const gh = installFakeGh(t, { defaultDeny: true });
+  gh.respondWhen(
+    "viewer",
+    JSON.stringify({
+      data: {
+        viewer: { login: "octocat" },
+        rateLimit: { cost: 1, remaining: 1234, resetAt: "2026-09-02T03:00:00Z" },
+      },
+    }),
+  );
+  ghBudget.record("graphql", { remaining: 5000, resetAt: "2026-09-02T03:00:00Z" });
+
+  assert.equal(await getViewerLogin(), "octocat");
+  assert.equal(
+    ghBudget.snapshot("graphql").remaining,
+    1234,
+    "the viewer lookup's own rateLimit landed in the meter",
+  );
+});
+
+void test("a 403 on ANY graphql call closes the bucket for every caller", async (t) => {
+  const gh = installFakeGh(t, { defaultDeny: true });
+  // A session-shaped call, not a search, fails with the rate-limit stderr.
+  gh.respondWhen("viewer", "!error:HTTP 403: API rate limit exceeded for user ID 1.");
+  gh.respond("(unused)", JSON.stringify({ resources: { graphql: { reset: 4102444800 } } }));
+  ghBudget.record("graphql", { remaining: 5000, resetAt: "2026-09-02T03:00:00Z" });
+
+  // `getViewerLogin` swallows its own errors (null is its "don't know"), but the
+  // meter must still have learned.
+  assert.equal(await getViewerLogin(), null);
+  assert.equal(
+    ghBudget.reserveFor("graphql").ok,
+    false,
+    "a rate limit hit by a non-search call stops the searcher walking into it too",
+  );
+  ghBudget.record("graphql", { remaining: 5000, resetAt: "2026-09-02T03:00:00Z" });
+});
+
+void test("the viewer lookup is gated: an exhausted bucket spends nothing on it", async (t) => {
+  const gh = installFakeGh(t, { defaultDeny: true });
+  ghBudget.markExhausted("graphql", "2100-01-01T00:00:00Z");
+  assert.equal(await getViewerLogin(), null, "null is already this function's don't-know answer");
+  assert.equal(gh.recorded().length, 0, "and no call was made to find out");
+  ghBudget.record("graphql", { remaining: 5000, resetAt: "2026-09-02T03:00:00Z" });
 });
 
 /* ------------------------------------------- the fake's own default-deny rule */

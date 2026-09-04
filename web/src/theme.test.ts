@@ -43,6 +43,12 @@ describe("theme", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    // The append-spy test below (`vi.spyOn(document.head, "append")`)
+    // never restores it manually — without this, the mocked
+    // implementation (and its closed-over `seenAtAppendTime` from that
+    // one test) would leak into every test that runs after it in this
+    // file, since `document` is shared jsdom state, not per-test.
+    vi.restoreAllMocks();
   });
 
   it("resolves the stored pref against the system preference and applies data-theme", () => {

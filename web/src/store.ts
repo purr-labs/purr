@@ -131,6 +131,16 @@ export interface PrSnapshot {
   hideReviewed: boolean;
   focusLine: string | null; // "SIDE:number"
   context: number;
+  /**
+   * A TRANSIENT widening of `context`, or null. A jump (inbox, search) needs the
+   * whole file rendered so its target line exists to scroll to, but that is the
+   * jump's requirement, not a preference the user expressed — and writing it to
+   * `context` persisted it, so one inbox jump left the durable pref at "full
+   * file" and every later relaunch opened that way. Readers take
+   * `effectiveContext`; only `context` is persisted, and `cycleContext` clears
+   * this because an explicit choice replaces a borrowed one.
+   */
+  contextOverride: number | null;
   composer: ComposerTarget | null;
   /**
    * The path a whole-file comment composer (GitHub's file-level threads) is
@@ -219,6 +229,7 @@ export const freshSnapshot = (): PrSnapshot => ({
   hideReviewed: false,
   focusLine: null,
   context: 3,
+  contextOverride: null,
   composer: null,
   fileComposerPath: null,
   replyTo: null,
@@ -248,6 +259,7 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   hideReviewed: state.hideReviewed,
   focusLine: state.focusLine,
   context: state.context,
+  contextOverride: state.contextOverride,
   composer: state.composer,
   fileComposerPath: state.fileComposerPath,
   replyTo: state.replyTo,
@@ -635,6 +647,13 @@ export const markSeen = (key: string, mark: LastSeenMark): void => {
   const ref = parsePrRefKey(key);
   if (ref) persistPr(ref, { lastSeen: mark });
 };
+
+/**
+ * The context the diff should RENDER with: a jump's transient widening if one is
+ * in force, else the user's own setting. Everything that renders or fetches a
+ * diff reads this; only `context` is persisted (see `contextOverride`).
+ */
+export const effectiveContext = (state: UiState): number => state.contextOverride ?? state.context;
 
 /* ------------------------------------------------------------ panels */
 

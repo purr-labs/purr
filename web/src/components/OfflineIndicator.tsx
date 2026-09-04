@@ -10,7 +10,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
-import { connectivityKey, useConnectivity } from "../queries.ts";
+import { CONNECTIVITY_DEPENDENT_KEYS, connectivityKey, useConnectivity } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { toast } from "../store.ts";
 import { Tooltip } from "./Tooltip.tsx";
@@ -56,7 +56,18 @@ const useBrowserOnline = (): boolean => {
 
 const plural = (count: number): string => (count === 1 ? "" : "s");
 
-export const OfflineIndicator = (): ReactNode => {
+/**
+ * The offline chip, and the reconnect refresh behind it.
+ *
+ * `variant="landing"` is the same state on the dashboard, which had no indicator
+ * at all: its PR table and search box are the two surfaces MOST likely to be
+ * showing stale offline results, and they were the two with nothing to say so.
+ */
+export const OfflineIndicator = ({
+  variant = "pr",
+}: {
+  variant?: "pr" | "landing";
+} = {}): ReactNode => {
   const connectivity = useConnectivity().data;
   const browserOnline = useBrowserOnline();
   // No data yet (first load) counts as online — no flash of a false chip.
@@ -74,6 +85,12 @@ export const OfflineIndicator = (): ReactNode => {
       toast("You're offline — comments will be saved locally and synced later");
     } else {
       toast(outboxCount > 0 ? "Back online — syncing…" : "Back online");
+      // Re-ask everything whose answer depended on GitHub being reachable. Without
+      // this the landing's table and search box kept their offline results for
+      // their full 60s staleTime after purr was demonstrably back.
+      for (const queryKey of CONNECTIVITY_DEPENDENT_KEYS) {
+        void queryClient.invalidateQueries({ queryKey });
+      }
     }
   }, [offline, outboxCount]);
 
@@ -100,8 +117,12 @@ export const OfflineIndicator = (): ReactNode => {
   }, [lastSync]);
 
   if (!offline) return null;
+  const tooltip =
+    variant === "landing"
+      ? "GitHub is unreachable — this list is what purr already has; it refreshes itself when you're back online"
+      : "GitHub is unreachable — reviewing keeps working; comments are saved locally and synced when you're back online";
   return (
-    <Tooltip content="GitHub is unreachable — reviewing keeps working; comments are saved locally and synced when you're back online">
+    <Tooltip content={tooltip}>
       <span className="chip offline-chip" role="status">
         <CloudOffIcon /> Offline
         {outboxCount > 0 && <span className="offline-chip-count">{outboxCount} pending</span>}

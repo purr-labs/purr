@@ -99,6 +99,7 @@ import { activePanelPath } from "./lib/panels.ts";
 import {
   adoptPanelLayout,
   closeLabelForm,
+  effectiveContext,
   fileDraftKey,
   focusOn,
   lineDraftKey,
@@ -1969,9 +1970,9 @@ export const jumpToSearchResult = (result: SearchResult, { split = false } = {})
   useUi.setState({ searchPanelOpen: false });
   switchScope("head");
   if (result.kind !== "add" && result.kind !== "del") {
-    useUi.setState((state) =>
-      state.context === FULL_FILE_CONTEXT ? state : { context: FULL_FILE_CONTEXT },
-    );
+    // An OVERRIDE, not the pref: the jump needs the target line rendered; the
+    // user did not ask to read every file at full context from now on.
+    useUi.setState({ contextOverride: FULL_FILE_CONTEXT });
   }
   if (split) openInSplit(result.path);
   else selectFile(result.path);
@@ -2015,9 +2016,8 @@ export const jumpToThread = (
     );
   }
   switchScope("head");
-  useUi.setState((state) =>
-    state.context === FULL_FILE_CONTEXT ? state : { context: FULL_FILE_CONTEXT },
-  );
+  // As in `jumpToSearchResult`: a transient widening, never the durable pref.
+  useUi.setState({ contextOverride: FULL_FILE_CONTEXT });
   if (options.split) openSplitPanel(thread.path);
   else setActivePanelPath(thread.path);
   expandAncestors(thread.path);
@@ -2260,7 +2260,13 @@ export const discardReview = (): Promise<void> => {
 /* --------------------------------------------------------------- view ops */
 
 export const cycleContext = (): void => {
-  useUi.setState((state) => ({ context: nextContext(state.context) }));
+  // Cycles from whatever is on screen, and drops any jump-imposed widening:
+  // pressing `x` is the user stating a preference, which is exactly what
+  // `contextOverride` is not.
+  useUi.setState((state) => ({
+    context: nextContext(effectiveContext(state)),
+    contextOverride: null,
+  }));
 };
 
 export const toggleView = (): void => {

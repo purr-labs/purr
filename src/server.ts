@@ -555,7 +555,12 @@ export interface ReviewerRequestBody {
 
 export const asReviewerRequestBody = (body: unknown): ReviewerRequestBody => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
-  return { login: requireString(body.login, "login") };
+  const login = requireString(body.login, "login");
+  // Same format check `asLoginBody` (below) applies to the newer add/remove
+  // routes — without it, a malformed login skipped straight to `gh`
+  // (`github.requestReview`'s `user(login:)` lookup) instead of 400ing here.
+  if (!isValidLogin(login)) throw new BadRequest("login must be a valid GitHub username");
+  return { login };
 };
 
 /**
@@ -710,6 +715,49 @@ const rejectedKeys = (
   const rejected: Record<string, string> = {};
   for (const map of maps) for (const [key, reason] of Object.entries(map)) rejected[key] = reason;
   return Object.keys(rejected).length === 0 ? {} : { rejected };
+};
+
+/**
+ * Failure texts that name the SUBJECT as the problem, not the connection: the PR
+ * or its ref is gone, or GitHub will not resolve it.
+ *
+ * These need their own status because the client cannot tell them apart from a
+ * server fault otherwise. `connectivity.ts` classifies gh/git stderr as `network`
+ * or `api`, and everything `api` fell through to a generic 500 — so a deleted PR
+ * (`git fetch` answering "couldn't find remote ref", or gh answering "Could not
+ * resolve to a PullRequest") looked exactly like an expired token or a GitHub 502.
+ * The client treats 5xx as transient, correctly, which meant a deleted PR rendered
+ * "GitHub is unreachable — retry once you're back online" and sat there forever:
+ * the escape hatch never fired, and the Try again button could never work.
+ *
+ * A 404 says what is true — this PR cannot be opened — and carries the real git/gh
+ * message, so the client closes the tab and reports the actual reason.
+ */
+const SUBJECT_MISSING_PATTERNS = [
+  "couldn't find remote ref",
+  "could not find remote ref",
+  "could not resolve to a pullrequest",
+  "could not resolve to a repository",
+  "could not resolve to a user",
+  "no pull requests found",
+  "unknown revision or path not in the working tree",
+  "did not match any file(s) known to git",
+  "not a valid object name",
+  "bad object",
+];
+
+/**
+ * Whether a gh/git failure says the thing being asked for does not exist, rather
+ * than that GitHub could not be reached. Exported for tests.
+ */
+export const isSubjectMissingError = (error: unknown): boolean => {
+  const text = [
+    isRecord(error) && "stderr" in error ? (stringifyStderr(error.stderr) ?? "") : "",
+    error instanceof Error ? error.message : "",
+  ]
+    .join("\n")
+    .toLowerCase();
+  return SUBJECT_MISSING_PATTERNS.some((pattern) => text.includes(pattern));
 };
 
 /** `execFileSync` failures carry `stderr` as a string or Buffer; other shapes aren't stringified. */
@@ -1222,13 +1270,6 @@ export const startServer = async ({
    * badge for a beat — it must never fail the mutation's own response.
    */
   const acknowledgeOwnUpdate = async (ref: PrRef): Promise<void> => {
-    // Serializes this refetch against the independent `setInterval` poll
-    // tick (see `Poller.beginOwnMutation`'s doc, and the race it closes in
-    // `pollOnce`): every mutation route calls this IMMEDIATELY after its own
-    // `gh` mutation succeeds, so the flag is up for the refetch below (the
-    // dominant width of the window — a whole extra `gh` round-trip) and
-    // paired in a `finally` so a failed refetch still releases it.
-    poller.beginOwnMutation(ref);
     try {
       const status = await github.pullRequestStatusFor(`${ref.owner}/${ref.repo}`, ref.number);
       // The same refetch already carries fresh checks/review/lifecycle
@@ -1258,6 +1299,28 @@ export const startServer = async ({
       });
     } catch {
       // best-effort; see the comment above.
+    }
+  };
+
+  /**
+   * Runs `mutate` — purr's own `gh` mutation, ending with its
+   * `acknowledgeOwnUpdate` refetch — with the own-mutation-in-flight flag up
+   * for the mutation's WHOLE span, not just the refetch afterward. Raising
+   * the flag only inside `acknowledgeOwnUpdate` (as this used to) left a gap
+   * from the moment the mutating `gh` process is spawned to the moment it
+   * resolves: a scheduled poll tick that observed the change GitHub had
+   * already applied, before our own process's response even came back
+   * locally, would diff it as upstream drift — and since only `activity`
+   * events are excluded from the active-PR toast, the user got toasted for
+   * their own action. Every mutation route wraps its `gh` call plus its
+   * `acknowledgeOwnUpdate` in this. `finally` releases the flag even when
+   * `mutate` throws (an offline fallback, a real gh error) — see
+   * `Poller.beginOwnMutation`'s own doc for the ring-purge this pairs with.
+   */
+  const withOwnMutation = async <T>(ref: PrRef, mutate: () => Promise<T>): Promise<T> => {
+    poller.beginOwnMutation(ref);
+    try {
+      return await mutate();
     } finally {
       poller.endOwnMutation(ref);
     }
@@ -1323,9 +1386,16 @@ export const startServer = async ({
   // holds AT THE MOMENT it's asked — "@me" until some request happens to
   // resolve it, same as search.ts's own default.
 
+  /**
+   * Recents ride a 30s single-flight cache: typing must not re-run gh. The
+   * `GET /api/prs/recent` route shares THIS provider rather than calling
+   * `recentPrs` again — the finder opens by firing both endpoints at once, so an
+   * uncached route doubled every open's `gh repo view` + `gh pr list`.
+   */
+  const cachedRecents = createRecentsProvider(recentPrs);
+
   const searchPrs = createPrSearcher({
-    // Recents ride a 30s single-flight cache: typing must not re-run gh.
-    recents: createRecentsProvider(recentPrs),
+    recents: cachedRecents,
     // The `yours` tier's cache key gains this so a `gh auth switch` mid-run
     // cannot serve one account's open PRs to another (search.ts's own doc).
     viewerKey: () => viewerLoginSync ?? "@me",
@@ -1589,8 +1659,10 @@ export const startServer = async ({
       // surfaced as the error response; purr can't know the viewer better
       // than gh's own auth does. Editing a published comment bumps the PR's
       // `updatedAt` (a pending one doesn't), so acknowledge best-effort.
-      await github.updateReviewComment(id, text);
-      await acknowledgeOwnUpdate(ref);
+      await withOwnMutation(ref, async () => {
+        await github.updateReviewComment(id, text);
+        await acknowledgeOwnUpdate(ref);
+      });
       return reviewPayload(session);
     },
 
@@ -1605,8 +1677,10 @@ export const startServer = async ({
         return reviewPayload(session);
       }
       requireOnline();
-      await github.deleteReviewComment(id);
-      await acknowledgeOwnUpdate(ref);
+      await withOwnMutation(ref, async () => {
+        await github.deleteReviewComment(id);
+        await acknowledgeOwnUpdate(ref);
+      });
       return reviewPayload(session);
     },
 
@@ -1621,33 +1695,40 @@ export const startServer = async ({
       if (!connectivity.isOnline()) {
         return acceptIntoOutbox(session, { kind: "reply", threadId, body: text });
       }
-      try {
-        // GitHub's semantics: joins the pending review when one exists,
-        // posts immediately otherwise. Either way, acknowledging afterward is
-        // safe — joining a pending review never bumps `updatedAt`, so the
-        // refetch below just observes the same value it already tracked.
-        await github.replyToThread(threadId, text);
-      } catch (error) {
-        if (connectivity.isNetworkError(error)) {
-          return acceptIntoOutbox(session, { kind: "reply", threadId, body: text });
+      return withOwnMutation(ref, async () => {
+        try {
+          // GitHub's semantics: joins the pending review when one exists,
+          // posts immediately otherwise. Either way, acknowledging afterward
+          // is safe — joining a pending review never bumps `updatedAt`, so
+          // the refetch below just observes the same value it already
+          // tracked.
+          await github.replyToThread(threadId, text);
+        } catch (error) {
+          if (connectivity.isNetworkError(error)) {
+            return acceptIntoOutbox(session, { kind: "reply", threadId, body: text });
+          }
+          throw error;
         }
-        throw error;
-      }
-      await acknowledgeOwnUpdate(ref);
-      return reviewPayload(session);
+        await acknowledgeOwnUpdate(ref);
+        return reviewPayload(session);
+      });
     },
 
     "POST review/resolve": async ({ session }, ref, url, body) => {
       requireOnline();
-      await github.resolveReviewThread(asThreadBody(body).threadId);
-      await acknowledgeOwnUpdate(ref);
+      await withOwnMutation(ref, async () => {
+        await github.resolveReviewThread(asThreadBody(body).threadId);
+        await acknowledgeOwnUpdate(ref);
+      });
       return reviewPayload(session);
     },
 
     "POST review/unresolve": async ({ session }, ref, url, body) => {
       requireOnline();
-      await github.unresolveReviewThread(asThreadBody(body).threadId);
-      await acknowledgeOwnUpdate(ref);
+      await withOwnMutation(ref, async () => {
+        await github.unresolveReviewThread(asThreadBody(body).threadId);
+        await acknowledgeOwnUpdate(ref);
+      });
       return reviewPayload(session);
     },
 
@@ -1689,8 +1770,11 @@ export const startServer = async ({
       // Submitting with no pending review (e.g. a plain Approve) still goes
       // through a pending review — created and submitted in one request.
       const reviewId = await ensurePendingReview(session);
-      const result = await github.submitPendingReview(reviewId, event, text);
-      await acknowledgeOwnUpdate(ref);
+      const result = await withOwnMutation(ref, async () => {
+        const submitted = await github.submitPendingReview(reviewId, event, text);
+        await acknowledgeOwnUpdate(ref);
+        return submitted;
+      });
       // The review just submitted IS now the viewer's last one, so the
       // "since my review" anchor is stale the moment this returns. Re-resolve
       // it here (best-effort inside `attachLastReview`) rather than leaving
@@ -1717,16 +1801,18 @@ export const startServer = async ({
       if (!connectivity.isOnline()) {
         return acceptIntoOutbox(session, { kind: "conversation", body: text });
       }
-      try {
-        await github.addConversationComment(session.pr.id, text);
-      } catch (error) {
-        if (connectivity.isNetworkError(error)) {
-          return acceptIntoOutbox(session, { kind: "conversation", body: text });
+      return withOwnMutation(ref, async () => {
+        try {
+          await github.addConversationComment(session.pr.id, text);
+        } catch (error) {
+          if (connectivity.isNetworkError(error)) {
+            return acceptIntoOutbox(session, { kind: "conversation", body: text });
+          }
+          throw error;
         }
-        throw error;
-      }
-      await acknowledgeOwnUpdate(ref);
-      return reviewPayload(session);
+        await acknowledgeOwnUpdate(ref);
+        return reviewPayload(session);
+      });
     },
 
     "PATCH review/conversation": async ({ session }, ref, url, body) => {
@@ -1745,8 +1831,10 @@ export const startServer = async ({
       // Same trust model as PATCH review/comments: GitHub enforces who may
       // edit (mirrored client-side by `viewerCanUpdate`); its rejection is
       // the error surface.
-      await github.updateIssueComment(id, text);
-      await acknowledgeOwnUpdate(ref);
+      await withOwnMutation(ref, async () => {
+        await github.updateIssueComment(id, text);
+        await acknowledgeOwnUpdate(ref);
+      });
       return reviewPayload(session);
     },
 
@@ -1759,8 +1847,10 @@ export const startServer = async ({
         return reviewPayload(session);
       }
       requireOnline();
-      await github.deleteIssueComment(id);
-      await acknowledgeOwnUpdate(ref);
+      await withOwnMutation(ref, async () => {
+        await github.deleteIssueComment(id);
+        await acknowledgeOwnUpdate(ref);
+      });
       return reviewPayload(session);
     },
 
@@ -1828,9 +1918,12 @@ export const startServer = async ({
       url,
       body,
     ): Promise<PrChecksPayload> => {
+      const { login } = asReviewerRequestBody(body);
       requireOnline();
-      await github.requestReview(session.pr.id, asReviewerRequestBody(body).login);
-      await acknowledgeOwnUpdate(ref);
+      await withOwnMutation(ref, async () => {
+        await github.requestReview(session.pr.id, login);
+        await acknowledgeOwnUpdate(ref);
+      });
       return poller.checks(ref);
     },
 
@@ -1847,8 +1940,10 @@ export const startServer = async ({
     "POST review/reviewers": async ({ session }, ref, url, body): Promise<PrChecksPayload> => {
       const { login } = asLoginBody(body);
       requireOnline();
-      await github.requestReview(session.pr.id, login);
-      await acknowledgeOwnUpdate(ref);
+      await withOwnMutation(ref, async () => {
+        await github.requestReview(session.pr.id, login);
+        await acknowledgeOwnUpdate(ref);
+      });
       return poller.checks(ref);
     },
 
@@ -1861,8 +1956,10 @@ export const startServer = async ({
     "DELETE review/reviewers": async ({ session }, ref, url, body): Promise<PrChecksPayload> => {
       const { login } = asLoginBody(body);
       requireOnline();
-      await github.removeReviewRequest(session.repo, session.pr.number, login);
-      await acknowledgeOwnUpdate(ref);
+      await withOwnMutation(ref, async () => {
+        await github.removeReviewRequest(session.repo, session.pr.number, login);
+        await acknowledgeOwnUpdate(ref);
+      });
       return poller.checks(ref);
     },
 
@@ -1870,8 +1967,10 @@ export const startServer = async ({
     "POST review/assignees": async ({ session }, ref, url, body): Promise<PrChecksPayload> => {
       const { login } = asLoginBody(body);
       requireOnline();
-      await github.addAssignee(session.pr.id, login);
-      await acknowledgeOwnUpdate(ref);
+      await withOwnMutation(ref, async () => {
+        await github.addAssignee(session.pr.id, login);
+        await acknowledgeOwnUpdate(ref);
+      });
       return poller.checks(ref);
     },
 
@@ -1879,8 +1978,10 @@ export const startServer = async ({
     "DELETE review/assignees": async ({ session }, ref, url, body): Promise<PrChecksPayload> => {
       const { login } = asLoginBody(body);
       requireOnline();
-      await github.removeAssignee(session.pr.id, login);
-      await acknowledgeOwnUpdate(ref);
+      await withOwnMutation(ref, async () => {
+        await github.removeAssignee(session.pr.id, login);
+        await acknowledgeOwnUpdate(ref);
+      });
       return poller.checks(ref);
     },
 
@@ -1962,7 +2063,12 @@ export const startServer = async ({
       return { session: result.bucket, ...rejectedKeys(checked.rejected, result.rejected) };
     },
 
-    "GET /api/prs/recent": async (): Promise<RecentPrsPayload> => ({ prs: await recentPrs() }),
+    // Shares the searcher's 30s cache (see `cachedRecents`): the finder opens by
+    // hitting this route AND the search route together, and an uncached call here
+    // spent a second `gh repo view` + `gh pr list` for the identical answer.
+    "GET /api/prs/recent": async (): Promise<RecentPrsPayload> => ({
+      prs: await cachedRecents(),
+    }),
 
     // `scope=` is the chip: `repo:owner/name`, `user:owner`, or `all`. An
     // unrecognized value degrades to a global search rather than 400ing. The
@@ -2197,6 +2303,12 @@ export const startServer = async ({
       // 503 with one message, so every "you're offline" toast reads the same.
       if (error instanceof OfflineError || connectivity.isNetworkError(error)) {
         return sendJson(res, 503, { error: OFFLINE_MESSAGE, offline: true });
+      }
+      // The PR (or its ref) is gone: a verdict on what was asked for, not on the
+      // connection or the server. A 404 keeps the client from reading it as
+      // transient and offering a retry that can never succeed.
+      if (isSubjectMissingError(error)) {
+        return sendJson(res, 404, { error: message, detail });
       }
       sendJson(res, 500, { error: message, detail });
     }

@@ -162,9 +162,10 @@ the PR's conversation as a column beside the diff rather than in place of it.
   merged / closed / draft — merged says who merged it into what and when), the
   CI checks rollup with per-check links, one review pill that names who
   approved, who requested changes and who is still awaited (a review that
-  predates a later push is marked stale), a whose-court chip that says who the
-  ball is with and why, and pills for reviewers and assignees. Reviewers and
-  assignees can be added and removed from their popovers; a pending review
+  predates a later push is marked stale) — its popover also lists and manages
+  reviewers — a whose-court chip that says who the ball is with and why, and an
+  assignees pill. Reviewers and assignees can be added and removed from those
+  popovers; a pending review
   request can be re-requested. Those are the only PR mutations purr makes.
 - Each commit in the rail carries its own CI glyph, so you can see which
   commit broke which check without leaving purr.
@@ -345,7 +346,8 @@ the other picks it up on its next launch.
 **The convention.** Any UI state that should survive a relaunch is declared in
 `web/src/lib/uiState.ts`'s schema and written through it (`persistGlobal` /
 `persistSession` / `persistPr`); localStorage is only for the pre-paint theme and
-colour-vision mirrors.
+colour-vision mirrors. A write whose value already matches what is stored is
+dropped before it becomes a request.
 
 That is a rule rather than a preference because the obvious implementation is
 broken: purr binds a **random port** by default, and localStorage is keyed by
@@ -376,26 +378,30 @@ inbox cursor, in-progress composers and line selections.
 
 ## Layout
 
-| Path                           | What                                                                                         |
-| ------------------------------ | -------------------------------------------------------------------------------------------- |
-| `src/state.ts`                 | blob-keyed store, see [State](#state)                                                        |
-| `src/uiState.ts`               | durable UI-state store + its routes, see [Durable UI state](#durable-ui-state)               |
-| `src/git.ts`                   | git plumbing and the unified-diff parser                                                     |
-| `src/github.ts`                | `gh` wrappers: PR data, viewed state, reviews, replies                                       |
-| `src/review.ts`                | the shared model both UIs drive                                                              |
-| `src/sessions.ts`              | per-PR session manager and the bare auto-clone cache                                         |
-| `src/server.ts`                | local HTTP API + static files                                                                |
-| `src/viewedSync.ts`            | implicit GitHub Viewed pushes (per-path ordering, retry)                                     |
-| `src/connectivity.ts`          | GitHub-reachability tracking (network vs API gh failures)                                    |
-| `src/outbox.ts`                | offline comment outbox: persistence, payload merge, replay                                   |
-| `src/poller.ts`                | upstream-change poller behind the refresh indicator                                          |
-| `src/generated.ts`             | generated-file detection for the churn breakdown                                             |
-| `src/checks.ts`                | CI-checks rollup and reviewer mapping for the header                                         |
-| `src/attachments.ts`           | comment image uploads (decoded-size cap, name sanitizing)                                    |
-| `src/mentions.ts`              | @-mention candidate merge/cache behind `GET .../mentionable`                                 |
-| `src/tui.ts`, `src/viewers.ts` | terminal UI and diff-viewer plugins                                                          |
-| `web/`                         | the browser UI (React + Vite; `pnpm install` or `pnpm build:web` builds it into `web/dist/`) |
-| `packages/api-types`           | shared wire types between `src/server.ts` and `web/src/` (types only, `import type` only)    |
+| Path                             | What                                                                                         |
+| -------------------------------- | -------------------------------------------------------------------------------------------- |
+| `src/state.ts`                   | blob-keyed store, see [State](#state)                                                        |
+| `src/uiState.ts`                 | durable UI-state store + its routes, see [Durable UI state](#durable-ui-state)               |
+| `src/git.ts`                     | git plumbing and the unified-diff parser                                                     |
+| `src/github.ts`                  | `gh` wrappers: PR data, viewed state, reviews, replies                                       |
+| `src/review.ts`                  | the shared model both UIs drive                                                              |
+| `src/sessions.ts`                | per-PR session manager and the bare auto-clone cache                                         |
+| `src/server.ts`                  | local HTTP API + static files                                                                |
+| `src/viewedSync.ts`              | implicit GitHub Viewed pushes (per-path ordering, retry)                                     |
+| `src/connectivity.ts`            | GitHub-reachability tracking (network vs API gh failures)                                    |
+| `src/outbox.ts`                  | offline comment outbox: persistence, payload merge, replay                                   |
+| `src/poller.ts`                  | upstream-change poller behind the refresh indicator                                          |
+| `src/generated.ts`               | generated-file detection for the churn breakdown                                             |
+| `src/checks.ts`                  | CI-checks rollup for the header and the commit rail                                          |
+| `src/reviewState.ts`             | derived review state (who approved / requested changes / is awaited), lifecycle              |
+| `src/search.ts`, `src/browse.ts` | the PR finder's scope-aware searcher and the dashboard's data source (one GraphQL call each) |
+| `src/ghBudget.ts`                | the shared rate-budget meter both of those spend against                                     |
+| `src/uiState.ts`                 | server-side durable UI state (`ui/ui-state.json`), see [State](#state)                       |
+| `src/attachments.ts`             | comment image uploads (decoded-size cap, name sanitizing)                                    |
+| `src/mentions.ts`                | @-mention candidate merge/cache behind `GET .../mentionable`                                 |
+| `src/tui.ts`, `src/viewers.ts`   | terminal UI and diff-viewer plugins                                                          |
+| `web/`                           | the browser UI (React + Vite; `pnpm install` or `pnpm build:web` builds it into `web/dist/`) |
+| `packages/api-types`             | shared wire types between `src/server.ts` and `web/src/` (types only, `import type` only)    |
 
 `pnpm test` runs the suite, including an end-to-end check of the reviewed-state
 rule against a throwaway git repo.

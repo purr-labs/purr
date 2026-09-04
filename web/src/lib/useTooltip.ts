@@ -98,6 +98,8 @@ export interface UseTooltipResult {
     onMouseLeave: () => void;
     onFocus: () => void;
     onBlur: () => void;
+    /** See `onPointerDown` below: a POINTER activation dismisses the tip. */
+    onPointerDown: (event: { pointerType?: string }) => void;
   };
 }
 
@@ -175,6 +177,28 @@ export const useTooltip = (options: UseTooltipOptions = {}): UseTooltipResult =>
     setOpen(false);
   }, []);
   const onBlur = close;
+
+  /**
+   * A mouse/touch activation of the trigger dismisses its tooltip: the user has
+   * read the tip and acted on it, and a tip that outlives the click goes on to
+   * eat the next Escape (the shared dismiss stack peels the topmost layer, and
+   * that is the tooltip) — which is how "Escape didn't close the inbox after I
+   * clicked Jump to diff" happened. It also often goes stale on the spot: half
+   * these triggers are toggles whose tip describes the state that just changed.
+   *
+   * Pointer only. Keyboard activation (Enter/Space) fires `click` too, but the
+   * trigger keeps FOCUS afterwards, and a focused trigger is required to show
+   * its description (WCAG 1.4.13) — so that path deliberately leaves it open.
+   */
+  const onPointerDown = useCallback(
+    (event: { pointerType?: string }) => {
+      // A synthesised click (`element.click()`, some assistive tech) reports an
+      // empty `pointerType`; treat only a real pointer as one.
+      if (event.pointerType === "") return;
+      close();
+    },
+    [close],
+  );
 
   // A pending hover-intent timer must never fire past unmount (a trigger
   // removed mid-hover).
@@ -282,6 +306,7 @@ export const useTooltip = (options: UseTooltipOptions = {}): UseTooltipResult =>
       onMouseLeave,
       onFocus: openNow,
       onBlur,
+      onPointerDown,
     },
   };
 };

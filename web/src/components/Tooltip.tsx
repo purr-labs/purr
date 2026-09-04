@@ -3,6 +3,7 @@ import {
   isValidElement,
   type ReactElement,
   type ReactNode,
+  type PointerEvent as ReactPointerEvent,
   type Ref,
   type RefCallback,
   type SyntheticEvent,
@@ -27,6 +28,7 @@ interface TriggerHandlerProps {
   onMouseLeave?: (event: SyntheticEvent) => void;
   onFocus?: (event: SyntheticEvent) => void;
   onBlur?: (event: SyntheticEvent) => void;
+  onPointerDown?: (event: ReactPointerEvent<HTMLElement>) => void;
   ref?: Ref<HTMLElement>;
   disabled?: boolean;
   tabIndex?: number;
@@ -152,6 +154,16 @@ export const Tooltip = ({ content, children }: TooltipProps): ReactNode => {
   const disabled = childProps.disabled === true;
   const focusable = !disabled && isNativelyFocusable(children);
 
+  /**
+   * A pointer activation dismisses the tip (see `useTooltip`'s `onPointerDown`),
+   * without swallowing whatever the trigger already did with the event — the
+   * resize handles, for one, start their drag here.
+   */
+  const onPointerDown = (event: ReactPointerEvent<HTMLElement>): void => {
+    childProps.onPointerDown?.(event);
+    triggerProps.onPointerDown(event);
+  };
+
   const onMouseEnter = (event: SyntheticEvent): void => {
     if (isNestedTriggerEvent(event)) return;
     triggerProps.onMouseEnter();
@@ -218,6 +230,7 @@ export const Tooltip = ({ content, children }: TooltipProps): ReactNode => {
     "aria-describedby": describedBy,
     onMouseEnter,
     onMouseLeave,
+    onPointerDown,
     ...(focusable ? { onFocus, onBlur, tabIndex: childProps.tabIndex ?? 0 } : {}),
   } as Partial<TriggerHandlerProps>);
 

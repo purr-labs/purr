@@ -76,6 +76,30 @@ describe("hasUnseenActivity", () => {
     const p = payload({ events: [] });
     expect(hasUnseenActivity(p, mark())).toBe(false);
   });
+
+  it("an empty headOid (the poller has never observed this PR) is 'no information', never a change", () => {
+    // A fresh server restart, or a restored tab whose PR-scoped routes
+    // haven't fired since boot: `GET /api/activity` answers an untracked
+    // ref with headOid "" (see Poller.activity's empty shape). A mark left
+    // over from before the restart carries a real, non-empty headOid — the
+    // bug this guards: every such mark used to read as "changed" until the
+    // tab was visited once.
+    const p = payload({ headOid: "", updatedAt: "", events: [] });
+    expect(
+      hasUnseenActivity(p, mark({ headOid: "abc123", updatedAt: "2026-09-01T00:00:00Z" })),
+    ).toBe(false);
+  });
+
+  it("a REAL head move (a non-empty, genuinely different headOid) still counts as unseen", () => {
+    // Once the poller actually observes the PR again (the tab was visited,
+    // or its own PR-scoped routes fired), a real head move must still light
+    // the dot — the empty-headOid guard only suppresses the "no information
+    // yet" case, never a genuine change.
+    const p = payload({ headOid: "def456", updatedAt: "2026-09-02T00:00:00Z", events: [] });
+    expect(
+      hasUnseenActivity(p, mark({ headOid: "abc123", updatedAt: "2026-09-01T00:00:00Z" })),
+    ).toBe(true);
+  });
 });
 
 describe("dotKind priority", () => {

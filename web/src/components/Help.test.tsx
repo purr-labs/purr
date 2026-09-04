@@ -194,6 +194,14 @@ describe("Global bindings", () => {
     expect(useUi.getState().selectorOpen).toBe(true);
   });
 
+  it("⌘, opens the settings modal", async () => {
+    covers("⌘,");
+    await bootApp();
+    expect(useUi.getState().settingsOpen).toBe(false);
+    fireEvent.keyDown(document.body, { key: ",", metaKey: true });
+    expect(useUi.getState().settingsOpen).toBe(true);
+  });
+
   it("? toggles the help modal", async () => {
     covers("?");
     await bootApp();

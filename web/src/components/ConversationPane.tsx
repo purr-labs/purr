@@ -267,6 +267,8 @@ const TimelineReviewRequestRemoved = ({
  * row, no files and a "commit undefined" header, so those rows link out to the
  * commit on GitHub instead of pretending purr can scope to it.
  */
+const GONE_FROM_PR = "No longer part of this pull request (force-pushed away)";
+
 const TimelineCommitRow = ({
   commit,
 }: {
@@ -275,27 +277,44 @@ const TimelineCommitRow = ({
   const session = useSession().data;
   const inPr = session?.commits.some((entry) => entry.oid === commit.oid) ?? false;
   const repoUrl = session?.pr.url.replace(/\/pull\/\d+.*$/, "") ?? null;
+  // A commit the PR still has is a scope to select; one it doesn't is a link out
+  // to GitHub — unless the repo URL is unknown, when all that is left is an inert
+  // row saying why.
+  const linkOut = !inPr && repoUrl !== null;
+  const label = (
+    <>
+      <code>{commit.short}</code> {commit.messageHeadline}
+    </>
+  );
+  const control = linkOut ? (
+    <a
+      className="btn btn-ghost timeline-commit-link"
+      href={`${repoUrl}/commit/${commit.oid}`}
+      target="_blank"
+      rel="noreferrer"
+    >
+      {label}
+    </a>
+  ) : (
+    <button
+      className="btn btn-ghost timeline-commit-link"
+      disabled={!inPr}
+      onClick={() => selectCommit(commit.oid)}
+    >
+      {label}
+    </button>
+  );
   return (
     <li className="timeline-commit-row">
-      {inPr || repoUrl === null ? (
-        <button
-          className="btn btn-ghost timeline-commit-link"
-          disabled={!inPr}
-          title={inPr ? undefined : "No longer part of this pull request (force-pushed away)"}
-          onClick={() => selectCommit(commit.oid)}
-        >
-          <code>{commit.short}</code> {commit.messageHeadline}
-        </button>
+      {/* The app's own tooltip, never a native `title` (see README): hover-intent
+          delayed, styled, and — for the disabled button — hoverable at all, which
+          a disabled control's own events are not. */}
+      {inPr ? (
+        control
       ) : (
-        <a
-          className="btn btn-ghost timeline-commit-link"
-          href={`${repoUrl}/commit/${commit.oid}`}
-          target="_blank"
-          rel="noreferrer"
-          title="No longer part of this pull request (force-pushed away) — view on GitHub"
-        >
-          <code>{commit.short}</code> {commit.messageHeadline}
-        </a>
+        <Tooltip content={linkOut ? `${GONE_FROM_PR} — view on GitHub` : GONE_FROM_PR}>
+          {control}
+        </Tooltip>
       )}
       {commit.author && <span className="timeline-commit-author">{commit.author}</span>}
     </li>

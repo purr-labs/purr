@@ -431,6 +431,24 @@ void test("a rate limit is cached until resetAt: no retry until the window reope
   assert.equal(calls, 2);
 });
 
+void test("offline spends nothing: no tier spawns a doomed process", async () => {
+  // purr already KNOWS whether gh can reach GitHub — every gh call reports in.
+  // Without consulting that, one keystroke fired three processes and waited out
+  // their DNS timeouts to rediscover it, three times.
+  const { resetForTests, reportGhFailure } = await import("../src/connectivity.ts");
+  resetForTests();
+  reportGhFailure({ stderr: "dial tcp: lookup api.github.com: no such host" });
+  try {
+    const { search, asked } = stubSearcher({ recents: [result({ source: "open" })] });
+    const payload = await search({ query: "theme", scope: PURR });
+    assert.equal(payload.remote.status, "offline");
+    assert.equal(asked.length, 0, "not one tier tried");
+    assert.equal(payload.prs.length, 1, "and the local tiers still answer");
+  } finally {
+    resetForTests();
+  }
+});
+
 void test("the reserve gate refuses before GitHub has to, and says so", async () => {
   const budget = openBudget();
   budget.record("graphql", { remaining: 150, resetAt: "2026-09-02T01:00:00.000Z" });

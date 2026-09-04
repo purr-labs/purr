@@ -1,13 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { BootPayload, LabelsPayload, PrRefPayload } from "@purr/api-types";
+import type { BootPayload, LabelsPayload, PrRefPayload, ReviewPayload } from "@purr/api-types";
 
 import { openInSplit, openPr } from "./actions.ts";
 import {
   emptyReview,
   fixtureRef,
+  makeComment,
+  makeReview,
   makeSession,
+  makeThread,
   onlineConnectivity,
   resetUi,
   unchangedStatus,
@@ -15,6 +18,7 @@ import {
 import { parseHash } from "./lib/hash.ts";
 import { persistGlobal, readGlobal, resetUiState, restoreUiStateTransport } from "./lib/uiState.ts";
 import { connectivityKey, labelsKey, reviewKey, sessionKey, statusKey } from "./queries.ts";
+import { queryClient } from "./queryClient.ts";
 import { closeTab, setActivePanel, useUi } from "./store.ts";
 import { App, columnBudget } from "./App.tsx";
 
@@ -34,6 +38,8 @@ const otherRef: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
 
 const renderApp = (
   boot: Omit<BootPayload, "currentRepo" | "viewer"> & Partial<BootPayload>,
+  /** The fixture PR's review — a case that needs threads (the inbox) passes its own. */
+  review: ReviewPayload = emptyReview,
 ): void => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
@@ -41,7 +47,10 @@ const renderApp = (
   client.setQueryData(["boot"], { currentRepo: null, viewer: null, ...boot } satisfies BootPayload);
   client.setQueryData(["recent-prs"], { prs: [] });
   client.setQueryData(sessionKey(fixtureRef), makeSession());
-  client.setQueryData(reviewKey(fixtureRef), emptyReview);
+  client.setQueryData(reviewKey(fixtureRef), review);
+  // The actions read the app-wide client; components render from the provider's.
+  queryClient.setQueryData(reviewKey(fixtureRef), review);
+  queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
   client.setQueryData(sessionKey(otherRef), makeSession({ repo: "octo/widgets" }));
   client.setQueryData(reviewKey(otherRef), emptyReview);
   render(
@@ -499,6 +508,52 @@ describe("an unreachable GitHub never destroys the tab strip", () => {
     }
   });
 
+  /**
+   * The other half of the 5xx rule: a DELETED PR must not render as "GitHub is
+   * unreachable". purr now answers a missing ref/PR with a 404 carrying the real
+   * git message (see `isSubjectMissingError`), so the escape hatch fires and the
+   * user is told what actually happened instead of being offered a retry that can
+   * never succeed.
+   */
+  it("closes the tab with the real message when the PR is gone", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve(errorResponse(404, "fatal: couldn't find remote ref refs/pull/3/head")),
+      ),
+    );
+    try {
+      resetUi({ pr: otherRef, tabs: [fixtureRef, otherRef], booted: false });
+      renderAppNoSessions();
+      await waitFor(() => expect(useUi.getState().tabs).toEqual([fixtureRef]));
+      expect(screen.getByText(/Could not open octo\/widgets#3/).textContent).toContain(
+        "couldn't find remote ref",
+      );
+      // NOT the offline wording — that was the bug.
+      expect(screen.queryByText(/GitHub is unreachable/)).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("a gh timeout stays retryable rather than closing anything", async () => {
+    // The server classifies this as network-shaped and answers 503 + offline.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(offlineResponse())),
+    );
+    try {
+      resetUi({ pr: otherRef, tabs: [fixtureRef, otherRef], booted: false });
+      renderAppNoSessions();
+      await waitFor(() => expect(screen.getByRole("alert")).toBeDefined());
+      expect(screen.getByText(/GitHub is unreachable/)).toBeDefined();
+      expect(screen.getByRole("button", { name: "Try again" })).toBeDefined();
+      expect(useUi.getState().tabs).toEqual([fixtureRef, otherRef]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("a permanent failure still closes the tab — the cascade guard is not a blanket", async () => {
     vi.stubGlobal(
       "fetch",
@@ -933,5 +988,56 @@ describe("conversation pane, shipped default", () => {
     act(() => openPr(fixtureRef));
     await waitFor(() => expect(useUi.getState().conversationOpen).toBe(true));
     expect(document.activeElement).toBe(document.body);
+  });
+});
+
+// Reported from real use: "after an inbox jump-to-diff, Escape did not close the
+// inbox". It was real, and it was the JUMP BUTTON'S OWN TOOLTIP — still open
+// after the click, and therefore the topmost entry on the shared dismiss stack,
+// which consumed the Escape (see Tooltip.test.tsx for the mechanism). A keyboard
+// jump never had it, because no tooltip opens on `o`.
+/** A review with one unresolved thread — enough for the inbox to have a cursor. */
+const withThread = (): ReviewPayload =>
+  makeReview({
+    threads: [
+      makeThread({
+        id: "T_jump",
+        path: "src/widget.ts",
+        line: 8,
+        originalLine: 8,
+        comments: [makeComment({ id: "C_jump", body: "rename this please" })],
+      }),
+    ],
+  });
+
+describe("Escape after an inbox jump", () => {
+  beforeEach(() => resetUi({ pr: fixtureRef, booted: true, inboxOpen: true }));
+
+  it("closes the inbox on the FIRST Escape after clicking Jump to diff", async () => {
+    renderApp({ initialPr: fixtureRef }, withThread());
+    await waitFor(() => expect(document.querySelector(".inbox-panel")).not.toBeNull());
+    fireEvent.click(screen.getByText(/rename this/));
+    const jump = screen.getByRole("button", { name: "Jump to diff" });
+    // A real mouse click is pointerdown then click; the pointerdown is what
+    // dismisses the tip.
+    fireEvent.focus(jump);
+    fireEvent.pointerDown(jump, { pointerType: "mouse" });
+    fireEvent.click(jump);
+    expect(useUi.getState().inboxOpen).toBe(true);
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(useUi.getState().inboxOpen).toBe(false);
+  });
+
+  it("closes the inbox on the first Escape after a keyboard jump too", async () => {
+    renderApp({ initialPr: fixtureRef }, withThread());
+    await waitFor(() => expect(document.querySelector(".inbox-panel")).not.toBeNull());
+    const panel = document.querySelector<HTMLElement>(".inbox-panel")!;
+    fireEvent.keyDown(panel, { key: "n" });
+    fireEvent.keyDown(panel, { key: "o" });
+    expect(useUi.getState().inboxOpen).toBe(true);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(useUi.getState().inboxOpen).toBe(false);
   });
 });

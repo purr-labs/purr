@@ -6,6 +6,7 @@ import {
   addComment,
   addConversationComment,
   addReviewer,
+  cycleContext,
   bulkSetReviewed,
   ensureRangeView,
   retryScopeView,
@@ -56,6 +57,7 @@ import {
 import type { SessionWithRanges } from "./lib/scope.ts";
 import {
   closePanelById,
+  effectiveContext,
   fileDraftKey,
   lineDraftKey,
   openSplitPanel,
@@ -1020,19 +1022,41 @@ describe("jumpToSearchResult", () => {
   });
 
   it("widens the diff context to the full file for a context-kind result", () => {
+    const chosen = useUi.getState().context;
     jumpToSearchResult(
       makeSearchResult({ path: "src/widget.ts", line: 9, side: "RIGHT", kind: "context" }),
     );
-    expect(useUi.getState().context).toBe(FULL_FILE_CONTEXT);
+    // Widened for the jump, but as an OVERRIDE — the user's own pref is what gets
+    // persisted, and it must be exactly as they left it.
+    expect(effectiveContext(useUi.getState())).toBe(FULL_FILE_CONTEXT);
+    expect(useUi.getState().context).toBe(chosen);
     expect(useUi.getState().path).toBe("src/widget.ts");
     expect(useUi.getState().focusLine).toBe("RIGHT:9");
   });
 
   it("widens the diff context for a repo-kind result whose file IS in the head diff", () => {
+    const chosen = useUi.getState().context;
     jumpToSearchResult(
       makeSearchResult({ path: "src/widget.ts", line: 12, side: undefined, kind: "repo" }),
     );
-    expect(useUi.getState().context).toBe(FULL_FILE_CONTEXT);
+    expect(effectiveContext(useUi.getState())).toBe(FULL_FILE_CONTEXT);
+    expect(useUi.getState().context).toBe(chosen);
+  });
+
+  it("a jump's widening never becomes the durable pref, and `x` takes it back", () => {
+    resetUi({ context: 5 });
+    jumpToSearchResult(
+      makeSearchResult({ path: "src/widget.ts", line: 9, side: "RIGHT", kind: "context" }),
+    );
+    expect(effectiveContext(useUi.getState())).toBe(FULL_FILE_CONTEXT);
+    // Only `context` is persisted, so this is what a relaunch restores.
+    expect(useUi.getState().context).toBe(5);
+
+    // `x` is an explicit choice: it cycles from what is on screen and drops the
+    // borrowed widening, so the next file is not silently full-context.
+    cycleContext();
+    expect(useUi.getState().contextOverride).toBeNull();
+    expect(effectiveContext(useUi.getState())).toBe(useUi.getState().context);
   });
 
   it("leaves the diff context untouched for an add/del-kind result — always rendered regardless", () => {
@@ -1229,7 +1253,8 @@ describe("review inbox actions", () => {
     jumpToThread(thread);
     const state = useUi.getState();
     expect(state.scope).toBe("head");
-    expect(state.context).toBe(FULL_FILE_CONTEXT);
+    expect(effectiveContext(state)).toBe(FULL_FILE_CONTEXT);
+    expect(state.contextOverride).toBe(FULL_FILE_CONTEXT);
     expect(state.path).toBe("src/widget.ts");
     expect(state.focusLine).toBe("RIGHT:5");
     expect(state.flashLine).toBe("RIGHT:5");

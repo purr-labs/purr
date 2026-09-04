@@ -45,14 +45,18 @@ export type GhBucket = "graphql";
  * still has room after a search-happy typing session — ~40 session builds'
  * worth of headroom out of 5000.
  *
- * SCOPE OF THE ACCOUNTING, precisely: only purr's PR-search calls select
- * `rateLimit { … }` and report here, so `remaining` is GitHub's number as of
- * the last SEARCH, and purr's other GraphQL traffic (session builds, review
- * payloads, the poller) spends silently between two searches. The reserve is
- * therefore a FLOOR that leaves room for that unobserved traffic, not an exact
+ * SCOPE OF THE ACCOUNTING, precisely: every purr GraphQL call that goes through
+ * the shared helpers reports here — `withRateLimit` in src/github.ts appends the
+ * selection to each query document, so session builds, thread and timeline
+ * reads, the viewer lookup and PR search all keep `remaining` current, and any
+ * of their failures closes the bucket for the others.
+ *
+ * The one gap left is deliberate: `rateLimit` is a field on `Query`, so a
+ * MUTATION document cannot select it. A review mutation's spend is therefore
+ * invisible until the next query reports (its failures are still classified).
+ * That is why the reserve is a FLOOR with room to spare rather than an exact
  * ledger — which is all the gate needs, since GitHub's own number is
- * authoritative and arrives with every search. Adding the selection to the
- * other call sites would tighten it; nothing here assumes they have.
+ * authoritative and arrives with every query.
  */
 const RESERVE: Record<GhBucket, number> = { graphql: 200 };
 

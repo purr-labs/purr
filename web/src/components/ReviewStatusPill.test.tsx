@@ -577,10 +577,16 @@ describe("ReviewStatusPill", () => {
       const button = removeButton(container);
       fireEvent.click(button);
       fireEvent.click(button);
-      await waitFor(() => expect(button.disabled).toBe(true));
+      // Re-queried, not the original `button` reference: disabling this
+      // button now toggles `<Tooltip>`'s own disabled-vs-enabled branch
+      // (it wraps a disabled trigger in a `tooltip-disabled-wrap` span,
+      // since a disabled element can't fire hover/focus itself — see
+      // `Tooltip.tsx`'s doc), which unmounts and remounts the `<button>`
+      // rather than just toggling its `disabled` attribute in place.
+      await waitFor(() => expect(removeButton(container).disabled).toBe(true));
       expect(spy.mock.calls.filter(([url]) => url.endsWith("/review/reviewers"))).toHaveLength(1);
       unblock();
-      await waitFor(() => expect(button.disabled).toBe(false));
+      await waitFor(() => expect(removeButton(container).disabled).toBe(false));
     });
   });
 

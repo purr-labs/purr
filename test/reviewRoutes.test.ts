@@ -150,6 +150,16 @@ void test("asReviewerRequestBody requires a login string", () => {
   assert.throws(() => asReviewerRequestBody(null), /object body/);
 });
 
+void test("asReviewerRequestBody rejects a malformed login, same as asLoginBody", () => {
+  // Was missing entirely — a syntactically-valid-string-but-not-a-real-login
+  // (spaces, punctuation) skipped straight past this validator to `gh`
+  // instead of 400ing here, unlike the newer `asLoginBody` beside it.
+  assert.throws(
+    () => asReviewerRequestBody({ login: "not a login!" }),
+    /login must be a valid GitHub username/,
+  );
+});
+
 void test("asReactionBody accepts only GitHub's eight reactions", () => {
   assert.deepEqual(asReactionBody({ subjectId: "C", content: "ROCKET" }), {
     subjectId: "C",

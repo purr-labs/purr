@@ -7,6 +7,7 @@
 
 import type { ReactNode } from "react";
 
+import { OfflineIndicator } from "./OfflineIndicator.tsx";
 import { PrBrowser } from "./PrBrowser.tsx";
 import { PrSelector } from "./PrSelector.tsx";
 import { ThemeToggle } from "./ThemeToggle.tsx";
@@ -15,6 +16,9 @@ export const Landing = (): ReactNode => (
   <main className="landing landing-browse">
     <div className="landing-head">
       <h1>purr</h1>
+      {/* The dashboard's table and search box are the surfaces most likely to be
+          showing stale offline results, and had nothing that said so. */}
+      <OfflineIndicator variant="landing" />
       <ThemeToggle />
     </div>
     {/* Kept as a screen-reader-visible status line rather than dropped: it's

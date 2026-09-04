@@ -351,6 +351,16 @@ interface TrackedPr {
    * `endOwnMutation` re-arm diffing while the second is still in flight.
    */
   mutating: number;
+  /**
+   * `Date.now()` when `mutating` first went 0→1 (the WHOLE window's start,
+   * not each nested `beginOwnMutation`) — null while `mutating` is 0.
+   * `acknowledgeOwnUpdate` uses this to purge any event that slipped into
+   * the ring with an `at` inside the window despite the guard above (belt
+   * and suspenders for a race this narrow: JS's single-threaded microtask
+   * ordering makes it exceedingly unlikely in practice, but not provably
+   * impossible against every ordering).
+   */
+  mutationStartedAt: number | null;
 }
 
 export const createPoller = (deps: PollerDeps): Poller => {
@@ -425,6 +435,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
       errored: false,
       events: [],
       mutating: 0,
+      mutationStartedAt: null,
     });
   };
 
@@ -455,12 +466,16 @@ export const createPoller = (deps: PollerDeps): Poller => {
 
     beginOwnMutation: (ref) => {
       const state = tracked.get(refKey(ref));
-      if (state) state.mutating += 1;
+      if (!state) return;
+      if (state.mutating === 0) state.mutationStartedAt = Date.now();
+      state.mutating += 1;
     },
 
     endOwnMutation: (ref) => {
       const state = tracked.get(refKey(ref));
-      if (state && state.mutating > 0) state.mutating -= 1;
+      if (!state || state.mutating === 0) return;
+      state.mutating -= 1;
+      if (state.mutating === 0) state.mutationStartedAt = null;
     },
 
     acknowledgeOwnUpdate: (ref, updatedAt, extra) => {
@@ -468,6 +483,15 @@ export const createPoller = (deps: PollerDeps): Poller => {
       if (!state) return;
       state.baseline = { ...state.baseline, updatedAt };
       state.latest = { ...state.latest, updatedAt, ...extra };
+      // Belt-and-suspenders (see `mutationStartedAt`'s doc): drop any event
+      // that landed in the ring at or after the mutation window's start —
+      // it can only be an artifact of this same mutation, never independent
+      // upstream activity, since `pollOnce` already skips diffing entirely
+      // while `mutating > 0`.
+      const { mutationStartedAt } = state;
+      if (mutationStartedAt !== null) {
+        state.events = state.events.filter((event) => Date.parse(event.at) < mutationStartedAt);
+      }
     },
 
     currentHeadOid: async (ref) => {

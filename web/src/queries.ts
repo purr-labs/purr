@@ -27,7 +27,7 @@ import { useMemo } from "react";
 
 import { api } from "./api.ts";
 import type { BlobRef, LineMapLookup } from "./lib/threadPlacement.ts";
-import { useUi } from "./store.ts";
+import { effectiveContext, useUi } from "./store.ts";
 
 /** The path prefix every PR-scoped API route lives under. */
 export const prPath = ({ owner, repo, number }: PrRefPayload): string =>
@@ -172,6 +172,32 @@ const CONNECTIVITY_POLL_INTERVAL_MS = 10_000;
 
 export const connectivityKey = ["connectivity"] as const;
 
+/**
+ * Every query family whose CONTENT depends on GitHub being reachable, and which
+ * therefore has to be re-asked the moment purr reconnects.
+ *
+ * Reconnect used to invalidate `["review"]` alone. Everything else kept the
+ * answer it got while offline — and `pr-search` and `pr-browse` hold theirs for a
+ * 60s `staleTime`, so the landing went on reporting "Offline — showing what purr
+ * already has" for the best part of a minute after `/api/connectivity` said
+ * online, with no way to force a refresh.
+ *
+ * Deliberately NOT here: `session` (rebuilding one is expensive and the diff it
+ * holds does not go stale from a reconnect — `POST refresh` is the explicit path),
+ * `diff`/`blame`/`linemap` (content-addressed by blob, so an offline answer is
+ * still correct), and `boot` (a launch fact, not a GitHub read).
+ */
+export const CONNECTIVITY_DEPENDENT_KEYS = [
+  ["review"],
+  ["labels"],
+  ["pr-status"],
+  ["pr-checks"],
+  ["activity"],
+  ["pr-search"],
+  ["pr-browse"],
+  ["recent-prs"],
+] as const;
+
 /** Whether `gh` can reach GitHub, plus the offline outbox's sync state. */
 export const useConnectivity = (): UseQueryResult<ConnectivityPayload> =>
   useQuery({
@@ -184,7 +210,7 @@ export const useConnectivity = (): UseQueryResult<ConnectivityPayload> =>
 export const useDiff = (path: string | null): UseQueryResult<DiffResponse> => {
   const pr = useUi((state) => state.pr);
   const scope = useUi((state) => state.scope);
-  const context = useUi((state) => state.context);
+  const context = useUi(effectiveContext);
   const booted = useUi((state) => state.booted);
   const hideWhitespace = useUi((state) => state.hideWhitespace);
   return useQuery({

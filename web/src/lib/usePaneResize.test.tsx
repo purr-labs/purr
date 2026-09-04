@@ -51,7 +51,15 @@ const readValue = (): number =>
 beforeEach(() => {
   persisted = [];
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  // `document` is shared by every test in this file, and the cleanup suite below
+  // spies on its `addEventListener`/`removeEventListener`. Those spies call
+  // through, so nothing breaks visibly — but left un-restored, every later test
+  // runs against a wrapped `document` whose call log keeps growing, and a second
+  // `spyOn` for the same method stacks on top of the first.
+  vi.restoreAllMocks();
+});
 
 describe("usePaneResize — pointer drag", () => {
   it("maps a pointer position to a value via fromPointer", () => {

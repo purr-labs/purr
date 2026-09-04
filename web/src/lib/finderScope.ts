@@ -16,7 +16,7 @@
 
 import type { FinderScope, PrRefPayload } from "@purr/api-types";
 
-import { persistGlobal, readGlobal } from "./uiState.ts";
+import { persistSession, readSession } from "./uiState.ts";
 
 /** Mirrors `isValidRepoSegment` in src/repoName.ts — the server's own rule. */
 const isValidRepoSegment = (segment: string): boolean =>
@@ -140,9 +140,15 @@ export type FinderVariant = "inline" | "dialog";
  *
  * `global` is never a remembered choice, only the FALLBACK: storing it would
  * stop boot's repo and the last active repo from ever applying again.
+ *
+ * The chip lives in the per-instance SESSION bucket, not the shared `global` one —
+ * see `SessionUiState.finderScope` in lib/uiState.ts for the reasoning (short
+ * version: it is a working-set choice that outranks the boot repo, so sharing it
+ * let one window hijack another's starting repo). Hence `readSession` /
+ * `persistSession` below; please keep it there.
  */
 export const loadRememberedScope = (variant: FinderVariant): FinderScope | null => {
-  const value = readGlobal().finderScope?.[variant];
+  const value = readSession().finderScope?.[variant];
   if (value === undefined) return null;
   const scope = parseScopeParam(value);
   return scope.kind === "global" ? null : scope;
@@ -150,8 +156,8 @@ export const loadRememberedScope = (variant: FinderVariant): FinderScope | null 
 
 /** Remembers an EXPLICIT choice only — a derived initial scope is not a choice. */
 export const rememberScope = (variant: FinderVariant, scope: FinderScope): void => {
-  persistGlobal({
-    finderScope: { ...readGlobal().finderScope, [variant]: scopeParam(scope) },
+  persistSession({
+    finderScope: { ...readSession().finderScope, [variant]: scopeParam(scope) },
   });
 };
 

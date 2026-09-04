@@ -11,6 +11,7 @@ import {
 import { useTooltip } from "../lib/useTooltip.ts";
 import { useUi } from "../store.ts";
 import { PersonPicker } from "./PersonPicker.tsx";
+import { Tooltip } from "./Tooltip.tsx";
 
 /**
  * The single pill's text — `octocat`, `octocat + 2`, or `Assign` when
@@ -46,17 +47,18 @@ const AssigneeRow = ({
     <li className="assignee-row">
       <span className="assignee-row-login">{assignee.login}</span>
       {!locked && (
-        <button
-          type="button"
-          className="reviewer-remove-btn"
-          disabled={pending}
-          aria-busy={pending || undefined}
-          aria-label={`Unassign ${assignee.login}`}
-          title="Unassign"
-          onClick={() => void removeAssignee(assignee.login)}
-        >
-          {pending ? "…" : "×"}
-        </button>
+        <Tooltip content="Unassign">
+          <button
+            type="button"
+            className="reviewer-remove-btn"
+            disabled={pending}
+            aria-busy={pending || undefined}
+            aria-label={`Unassign ${assignee.login}`}
+            onClick={() => void removeAssignee(assignee.login)}
+          >
+            {pending ? "…" : "×"}
+          </button>
+        </Tooltip>
       )}
     </li>
   );

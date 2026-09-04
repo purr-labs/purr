@@ -257,6 +257,11 @@ export const currentRepoOrNullAsync = async (): Promise<string | null> => {
  * unmetered-relative-to-search 1-point GraphQL call every time it runs.
  */
 export const getViewerLogin = async (): Promise<string | null> => {
+  // Gated like every other discretionary call: when the bucket is exhausted or
+  // below its reserve, purr would rather not know who the viewer is than spend
+  // the last points learning it. Null is already this function's "don't know"
+  // answer, and every caller handles it.
+  if (!ghBudget.reserveFor("graphql", 1).ok) return null;
   try {
     const page = await ghGraphqlAsync<{ data?: { viewer?: { login?: string } } }>(
       "query{viewer{login}}",
@@ -978,6 +983,87 @@ export const viewedStatesAsync = async (repo: string, number: number): Promise<V
 
 type GraphQLVariable = string | number | boolean;
 
+/* ------------------------------------------------- metering EVERY graphql call
+ *
+ * The budget meter used to see only PR search, because search was the one call
+ * site that selected `rateLimit`. Everything else purr does over GraphQL —
+ * building a session, fetching threads and timelines, resolving the viewer,
+ * every review mutation — spent from the same 5000/hr bucket invisibly. So
+ * `remaining` lagged reality by however much the rest of the app had spent, and
+ * the gates that read it (the finder's reserve, the dashboard's "pause the
+ * refresh below 500") were deciding on a number only one caller ever moved.
+ *
+ * Both shared helpers now report. Two halves, because they fail differently:
+ * successes carry `rateLimit` in the same response for free, and failures have
+ * to be classified so a 403 anywhere closes the bucket for everyone.
+ */
+
+/** ` rateLimit { … }`, appended to a QUERY document. */
+const RATE_LIMIT_SELECTION = " rateLimit { cost remaining resetAt }";
+
+/**
+ * Adds the `rateLimit` selection to a query document, costing nothing (same
+ * request, and the field itself is free).
+ *
+ * Deliberately conservative, because getting this wrong breaks a core feature
+ * rather than a metric: only documents that START with `query` are touched
+ * (`rateLimit` lives on `Query`, so appending it to a `mutation` document would
+ * be a validation error), only when the document does not already select it, and
+ * only when the final `}` really is the operation's closing brace — nothing but
+ * whitespace may follow it. purr's documents are single operations with no
+ * trailing fragments, so all of them qualify; anything that does not is left
+ * exactly as it was and simply goes unmetered.
+ */
+export const withRateLimit = (query: string): string => {
+  if (!query.trimStart().startsWith("query")) return query;
+  if (query.includes("rateLimit")) return query;
+  const trimmed = query.trimEnd();
+  // Find where the FIRST top-level block closes, by depth — not the last `}` in
+  // the document. They differ exactly when something follows the operation (a
+  // fragment), and appending into that would be silently invalid GraphQL.
+  let depth = 0;
+  for (let at = 0; at < trimmed.length; at++) {
+    const char = trimmed[at];
+    if (char === "{") depth++;
+    else if (char === "}") {
+      depth--;
+      if (depth > 0) continue;
+      // Only when the operation IS the whole document is the tail ours to edit.
+      return at === trimmed.length - 1 ? `${trimmed.slice(0, at)}${RATE_LIMIT_SELECTION} }` : query;
+    }
+  }
+  return query;
+};
+
+interface WireRateLimited {
+  data?: { rateLimit?: { remaining?: number; resetAt?: string } };
+}
+
+/**
+ * Records the `rateLimit` a response carried, if any. `--slurp` pagination
+ * answers with an ARRAY of pages; the last one holds the most recent numbers.
+ */
+const reportRateLimit = (payload: unknown): void => {
+  const page = Array.isArray(payload) ? payload.at(-1) : payload;
+  if (typeof page !== "object" || page === null) return;
+  // oxlint-disable-next-line no-unsafe-type-assertion -- same trust boundary as `ghJson`
+  const rate = (page as WireRateLimited).data?.rateLimit;
+  if (typeof rate?.remaining === "number" && typeof rate.resetAt === "string") {
+    ghBudget.record("graphql", { remaining: rate.remaining, resetAt: rate.resetAt });
+  }
+};
+
+/**
+ * Classifies a failed GraphQL call into the meter, so a rate limit hit by ANY
+ * call site — a session build, a mutation — stops the others from walking into
+ * the same closed window. Rethrows unchanged: this is metering, not handling,
+ * and every existing caller's error contract stays exactly as it was.
+ */
+const reportGraphqlFailure = async (error: unknown): Promise<never> => {
+  await ghBudget.noteFailure("graphql", failureMessage(error));
+  throw error;
+};
+
 /**
  * Runs a GraphQL query/mutation through `gh api graphql`, async. Variables
  * ride gh's typed `-F` flag (numbers and booleans) or raw `-f` (strings);
@@ -989,12 +1075,14 @@ const ghGraphqlAsync = async <T>(
   variables: Record<string, GraphQLVariable | undefined>,
   extraArgs: string[] = [],
 ): Promise<T> => {
-  const args = ["api", "graphql", ...extraArgs, "-f", `query=${query}`];
+  const args = ["api", "graphql", ...extraArgs, "-f", `query=${withRateLimit(query)}`];
   for (const [key, value] of Object.entries(variables)) {
     if (value === undefined) continue;
     args.push(typeof value === "string" ? "-f" : "-F", `${key}=${value}`);
   }
-  return ghJsonAsync<T>(...args);
+  const payload = await ghJsonAsync<T>(...args).catch(reportGraphqlFailure);
+  reportRateLimit(payload);
+  return payload;
 };
 
 /**
@@ -1011,10 +1099,12 @@ const ghGraphqlStdinAsync = async <T>(
   const pending = execFileAsync("gh", ["api", "graphql", "--input", "-"], {
     maxBuffer: MAX_BUFFER,
   });
-  pending.child.stdin?.end(JSON.stringify({ query, variables }));
-  const { stdout } = await tracked(pending);
+  pending.child.stdin?.end(JSON.stringify({ query: withRateLimit(query), variables }));
+  const { stdout } = await tracked(pending).catch(reportGraphqlFailure);
   // oxlint-disable-next-line no-unsafe-type-assertion -- same trust boundary as `ghJson`
-  return JSON.parse(stdout) as T;
+  const payload = JSON.parse(stdout) as T;
+  reportRateLimit(payload);
+  return payload;
 };
 
 const splitRepo = (repo: string): { owner: string; name: string } => {

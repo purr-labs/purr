@@ -39,7 +39,7 @@ import type {
   SearchResultPr,
 } from "@purr/api-types";
 
-import { isNetworkError } from "./connectivity.ts";
+import { isNetworkError, isOnline } from "./connectivity.ts";
 import { ghBudget, type GhBudget } from "./ghBudget.ts";
 import { RateLimitedError } from "./github.ts";
 import { isValidRepoSegment } from "./repoName.ts";
@@ -422,6 +422,11 @@ export const createPrSearcher = ({
     request: RemoteSearchRequest,
     source: SearchResultPr["source"],
   ): Promise<TierOutcome> => {
+    // Offline is known BEFORE spending anything: purr already tracks whether
+    // gh can reach GitHub (every gh call reports in), so the three tiers of a
+    // single keystroke used to spawn three doomed processes and wait out their
+    // DNS timeouts to rediscover it. The connectivity poller owns the retry.
+    if (!isOnline()) return { prs: [], total: 0, state: { status: "offline" } };
     const reservation = budget.reserveFor("graphql", 1);
     if (!reservation.ok) {
       return {
@@ -558,11 +563,15 @@ export const createPrSearcher = ({
  * neither re-runs gh per keystroke nor ever awaits more than one load at a
  * time. Failures are not cached — the next request retries.
  */
-export const createRecentsProvider = (
-  load: () => Promise<SearchResultPr[]>,
+export const createRecentsProvider = <T extends SearchResultPr>(
+  load: () => Promise<T[]>,
   { ttlMs = 30_000, now = Date.now }: { ttlMs?: number; now?: () => number } = {},
-): (() => Promise<SearchResultPr[]>) => {
-  let cachedEntry: { at: number; promise: Promise<SearchResultPr[]> } | null = null;
+): (() => Promise<T[]>) => {
+  // Generic in the element type so the ONE provider can serve both consumers
+  // without either losing precision: the searcher widens its rows to
+  // `SearchResultPr`, while `GET /api/prs/recent` still promises `RecentPr[]`
+  // (whose `source` cannot be `"search"`).
+  let cachedEntry: { at: number; promise: Promise<T[]> } | null = null;
   return () => {
     if (cachedEntry && now() - cachedEntry.at < ttlMs) return cachedEntry.promise;
     const entry = { at: now(), promise: Promise.resolve().then(load) };

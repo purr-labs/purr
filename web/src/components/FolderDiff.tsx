@@ -22,7 +22,7 @@ import { reviewedKey, useInflight } from "../lib/inflight.ts";
 import { collapseReason } from "../lib/largeDiff.ts";
 import { nearIndices, OVERSCAN_PX, sectionHeightEstimate } from "../lib/sectionVirtualizer.ts";
 import { useReview, useSession } from "../queries.ts";
-import { openFileComposer, useUi } from "../store.ts";
+import { effectiveContext, openFileComposer, useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 import { FileDiffBody } from "./DiffPane.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -198,7 +198,7 @@ export const FolderDiff = ({
   // measurement replaces it as soon as a section has been seen). Drop stale
   // measurements whenever any of those change.
   const view = useUi((state) => state.view);
-  const context = useUi((state) => state.context);
+  const context = useUi(effectiveContext);
   const hideWhitespace = useUi((state) => state.hideWhitespace);
   const wrapEnabled = useUi((state) => state.wrap);
   const measureKey = `${view} ${context} ${hideWhitespace} ${wrapEnabled}`;

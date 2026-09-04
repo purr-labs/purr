@@ -15,7 +15,7 @@ import {
   scopeRepo,
   widen,
 } from "./finderScope.ts";
-import { persistGlobal, readGlobal } from "./uiState.ts";
+import { persistSession, readSession } from "./uiState.ts";
 
 const PURR: FinderScope = { kind: "repo", owner: "faux-org", repo: "demo" };
 const OWNER: FinderScope = { kind: "owner", owner: "faux-org" };
@@ -147,10 +147,10 @@ describe("remembering an explicit choice", () => {
     rememberScope("inline", PURR);
     // The stored value is what the server's own `scope=` parser accepts, so
     // there is exactly one spelling of a scope across client and server.
-    expect(readGlobal().finderScope).toEqual({ inline: "repo:faux-org/demo" });
+    expect(readSession().finderScope).toEqual({ inline: "repo:faux-org/demo" });
     // A second variant patches the same key rather than replacing it.
     rememberScope("dialog", OWNER);
-    expect(readGlobal().finderScope).toEqual({
+    expect(readSession().finderScope).toEqual({
       inline: "repo:faux-org/demo",
       dialog: "user:faux-org",
     });
@@ -171,7 +171,7 @@ describe("remembering an explicit choice", () => {
     // The state file is hand-editable, so a garbage value has to degrade rather
     // than propagate: `null` here means "nothing remembered", and
     // `initialScope` then applies boot's repo exactly as if nothing was stored.
-    persistGlobal({ finderScope: { inline: "repo:../etc/passwd" } });
+    persistSession({ finderScope: { inline: "repo:../etc/passwd" } });
     expect(loadRememberedScope("inline")).toBeNull();
     expect(initialScope({ remembered: loadRememberedScope("inline"), bootRepo: "o/r" })).toEqual({
       kind: "repo",

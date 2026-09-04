@@ -1,22 +1,32 @@
-/** "3m ago"-style relative time for selector rows. Empty for unparseable input. */
+/**
+ * "3m ago"-style relative time for selector rows. Empty for unparseable
+ * input.
+ *
+ * Rounds at every step, same as `relativeTimeLong` below — each unit is
+ * derived by rounding the PREVIOUS (smaller) unit's already-rounded value,
+ * not by re-dividing the raw second count per unit. The two used to
+ * disagree at exactly this kind of boundary: the old per-unit `Math.floor`
+ * here read a 36h-old review as "1d ago" while `relativeTimeLong`'s
+ * cascading `Math.round` read the SAME instant as "2 days ago" (confirmed
+ * live — GitHub itself rounds, e.g. a 36h-old comment reads "2 days ago" on
+ * github.com too). Unified on rounding; see `time.test.ts`'s boundary
+ * table (23h/36h/47h) for where floor and round used to diverge.
+ */
 export const relativeTime = (iso: string, now: number = Date.now()): string => {
   const then = Date.parse(iso);
   if (Number.isNaN(then)) return "";
   const seconds = Math.round((now - then) / 1000);
   if (seconds < 45) return "just now";
-  const steps: Array<[label: string, size: number]> = [
-    ["m", 60],
-    ["h", 60 * 60],
-    ["d", 60 * 60 * 24],
-    ["mo", 60 * 60 * 24 * 30],
-    ["y", 60 * 60 * 24 * 365],
-  ];
-  let best = "just now";
-  for (const [label, size] of steps) {
-    if (seconds < size) break;
-    best = `${Math.floor(seconds / size)}${label} ago`;
-  }
-  return best;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.round(hours / 24);
+  if (days < 30) return `${days}d ago`;
+  const months = Math.round(days / 30);
+  if (months < 12) return `${months}mo ago`;
+  const years = Math.round(months / 12);
+  return `${years}y ago`;
 };
 
 /**

@@ -103,6 +103,7 @@ import {
   closeFileComposer,
   closeLabelForm,
   dragLineSelection,
+  effectiveContext,
   fileDraftKey,
   focusOn,
   lineDraftKey,
@@ -2773,7 +2774,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   );
   const active = useUi((state) => (panelId ? state.panels.active === panelId : true));
   const view = useUi((state) => state.view);
-  const context = useUi((state) => state.context);
+  const context = useUi(effectiveContext);
   const booted = useUi((state) => state.booted);
   // In folder view the sections fetch their own diffs; this query only feeds
   // the single-file scroll gating below. A gated (collapsed) large diff is

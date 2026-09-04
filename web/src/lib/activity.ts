@@ -45,6 +45,17 @@ export const hasUnseenActivity = (
 ): boolean => {
   if (!mark) return false;
   if (payload.events.some((event) => event.at > mark.seenAt)) return true;
+  // An empty `headOid` means the poller has never observed this PR at all —
+  // a fresh server restart (the ring is gone AND the poller hasn't re-tracked
+  // it yet), or a restored tab whose PR-scoped routes haven't fired since —
+  // see `Poller.activity`'s own empty-shape doc in src/poller.ts. That's "no
+  // information yet", not a head move: treating it as changed lit a phantom
+  // "· new" dot on every restored inactive tab, for every mark that ever
+  // carried a real headOid, until the tab was visited once (which finally
+  // re-tracks it via its own session request). `updatedAt` doesn't need the
+  // same guard: an empty string always sorts BEFORE any real ISO timestamp,
+  // so `payload.updatedAt > mark.updatedAt` is already false in this case.
+  if (payload.headOid === "") return false;
   return payload.updatedAt > mark.updatedAt || payload.headOid !== mark.headOid;
 };
 

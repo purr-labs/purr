@@ -35,6 +35,7 @@ const systemPrefersDark = (): boolean => prefersDarkQuery()?.matches ?? false;
 /** The mirror, for the pre-paint snippet only — never the source of truth. */
 const mirrorPref = (pref: ThemePref): void => {
   try {
+    if (localStorage.getItem(THEME_STORAGE_KEY) === pref) return;
     localStorage.setItem(THEME_STORAGE_KEY, pref);
   } catch {
     // A blocked/full localStorage costs a first-paint flash, nothing else.

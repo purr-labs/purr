@@ -67,6 +67,58 @@ describe("Tooltip", () => {
     expect(screen.getByRole("button").hasAttribute("title")).toBe(false);
   });
 
+  // A tooltip that outlives the click on its own trigger goes on to eat the next
+  // Escape: the shared dismiss stack peels the topmost layer, and that is the
+  // tooltip — which is how "Escape didn't close the inbox after I clicked Jump to
+  // diff" happened (see App.test.tsx for that end of it).
+  describe("a pointer activation dismisses the tip", () => {
+    it("closes on pointerdown, the first half of a real mouse click", () => {
+      render(
+        <Tooltip content="Hint">
+          <button>Trigger</button>
+        </Tooltip>,
+      );
+      const trigger = screen.getByRole("button");
+      fireEvent.mouseEnter(trigger);
+      fireEvent.focus(trigger);
+      expect(screen.getByRole("tooltip")).toBeTruthy();
+
+      fireEvent.pointerDown(trigger, { pointerType: "mouse" });
+      fireEvent.click(trigger);
+      expect(screen.queryByRole("tooltip")).toBeNull();
+    });
+
+    it("KEEPS the tip for a keyboard activation, which leaves the trigger focused", () => {
+      render(
+        <Tooltip content="Hint">
+          <button>Trigger</button>
+        </Tooltip>,
+      );
+      const trigger = screen.getByRole("button");
+      fireEvent.focus(trigger);
+      expect(screen.getByRole("tooltip")).toBeTruthy();
+      // Enter/Space fire `click` with no pointerdown; a focused trigger must
+      // still describe itself (WCAG 1.4.13).
+      fireEvent.keyDown(trigger, { key: "Enter" });
+      fireEvent.click(trigger);
+      expect(screen.getByRole("tooltip")).toBeTruthy();
+    });
+
+    it("does not swallow the trigger's own pointerdown handler", () => {
+      const onPointerDown = vi.fn();
+      render(
+        <Tooltip content="Hint">
+          <button onPointerDown={onPointerDown}>Trigger</button>
+        </Tooltip>,
+      );
+      const trigger = screen.getByRole("button");
+      fireEvent.mouseEnter(trigger);
+      fireEvent.pointerDown(trigger, { pointerType: "mouse" });
+      expect(onPointerDown).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("tooltip")).toBeNull();
+    });
+  });
+
   describe("hover-intent delay", () => {
     beforeEach(() => vi.useFakeTimers());
     afterEach(() => vi.useRealTimers());

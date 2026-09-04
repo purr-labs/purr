@@ -383,6 +383,9 @@ const initialUi = (): Partial<UiState> => ({
   // next test's rail rendering.
   scopeErrors: new Set<string>(),
   context: 3,
+  // Session-only, and shallow-merged like everything here: a jump's widening left
+  // behind would silently change the next test's rendered context.
+  contextOverride: null,
   composer: null,
   fileComposerPath: null,
   replyTo: null,

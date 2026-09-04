@@ -1118,3 +1118,67 @@ void test("beginOwnMutation/endOwnMutation are no-ops for an untracked ref", () 
   assert.doesNotThrow(() => poller.endOwnMutation(REF));
   poller.stop();
 });
+
+/* -------------------------------------- acknowledgeOwnUpdate's ring purge */
+
+void test("acknowledgeOwnUpdate leaves events from BEFORE the mutation window untouched", async (t) => {
+  enableTimers(t);
+  const { fetchStatus, push } = queuedFetch();
+  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
+
+  // A genuine, unrelated upstream event lands well BEFORE any mutation starts.
+  push({ headOid: "bbb", updatedAt: "t1" });
+  t.mock.timers.tick(1000);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(poller.activity(REF).events.length, 1, "the earlier push was logged");
+
+  // A mutation begins some time later...
+  t.mock.timers.tick(500);
+  poller.beginOwnMutation(REF);
+  // ...and its own acknowledge reconciles.
+  poller.acknowledgeOwnUpdate(REF, "t2");
+  poller.endOwnMutation(REF);
+
+  // The purge only ever drops events at/after the mutation's OWN start — the
+  // earlier, genuinely-independent event must survive.
+  assert.equal(
+    poller.activity(REF).events.length,
+    1,
+    "a pre-mutation event must not be swept up by the reconciliation's purge",
+  );
+  poller.stop();
+});
+
+void test("mutationStartedAt resets to null after endOwnMutation, so a LATER unrelated acknowledgeOwnUpdate purges nothing", async (t) => {
+  enableTimers(t);
+  const { fetchStatus, push } = queuedFetch();
+  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
+
+  // A first mutation, begun and ended cleanly.
+  poller.beginOwnMutation(REF);
+  poller.acknowledgeOwnUpdate(REF, "t1");
+  poller.endOwnMutation(REF);
+
+  // A genuinely independent upstream event lands afterward, with no
+  // mutation in flight.
+  push({ headOid: "bbb", updatedAt: "t2" });
+  t.mock.timers.tick(1000);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(poller.activity(REF).events.length, 1);
+
+  // A SECOND, unrelated acknowledgeOwnUpdate call (e.g. a reply on a
+  // different thread) must not purge the event above just because it also
+  // happens to invoke the reconciliation path — `mutationStartedAt` was
+  // cleared back to null when the first mutation's window closed.
+  poller.acknowledgeOwnUpdate(REF, "t3");
+  assert.equal(
+    poller.activity(REF).events.length,
+    1,
+    "acknowledgeOwnUpdate outside any mutation window purges nothing",
+  );
+  poller.stop();
+});

@@ -36,6 +36,14 @@ interface RenderOptions {
    * the chip points at it.
    */
   global?: boolean;
+  /**
+   * A React `onKeyDown` on an ANCESTOR element — exactly how `PrBrowser` wraps
+   * the finder (`<div className="pr-browser" onKeyDown={…}>`). Needed to test
+   * that the menu's keys do not reach it; a native DOM listener would not model
+   * it, since React delegates at its root and synthetic `stopPropagation`
+   * legitimately cannot stop listeners above that.
+   */
+  onOuterKeyDown?: (event: unknown) => void;
 }
 
 /**
@@ -49,6 +57,7 @@ const renderSelector = ({
   currentRepo = "faux-org/demo",
   recentPrs = recents,
   global: startGlobal = false,
+  onOuterKeyDown,
 }: RenderOptions = {}): void => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
@@ -64,7 +73,9 @@ const renderSelector = ({
   }
   render(
     <QueryClientProvider client={client}>
-      <PrSelector variant={variant} />
+      <div onKeyDown={onOuterKeyDown}>
+        <PrSelector variant={variant} />
+      </div>
     </QueryClientProvider>,
   );
   if (startGlobal) widenToGlobal();
@@ -264,6 +275,53 @@ describe("PrSelector", () => {
       expect(chipText()).toBe("faux-org");
     });
 
+    it("is operable from the keyboard: focus lands in it, arrows walk it, Enter acts", () => {
+      // The items were `<button>`s wired to onMouseDown only — and keyboard
+      // activation synthesizes a CLICK, never a mousedown, so every choice was
+      // mouse-only.
+      renderSelector();
+      fireEvent.click(chip()!);
+      const items = (): HTMLElement[] =>
+        [...(scopeMenu()?.querySelectorAll("button") ?? [])] as HTMLElement[];
+
+      // Opening focuses the first choice, so the list is discoverable at all.
+      expect(document.activeElement).toBe(items()[0]);
+
+      // The arrows walk the items, and wrap.
+      fireEvent.keyDown(scopeMenu()!, { key: "ArrowDown" });
+      expect(document.activeElement).toBe(items()[1]);
+      fireEvent.keyDown(scopeMenu()!, { key: "ArrowUp" });
+      expect(document.activeElement).toBe(items()[0]);
+      fireEvent.keyDown(scopeMenu()!, { key: "ArrowUp" });
+      expect(document.activeElement).toBe(items().at(-1));
+
+      // "Everywhere" is last; activating it from the keyboard changes the scope.
+      expect(document.activeElement?.textContent).toBe("Everywhere");
+      fireEvent.click(document.activeElement!); // what Enter/Space synthesize
+      expect(chip()).toBeNull();
+      // …and focus comes back to the input rather than being left nowhere.
+      expect(document.activeElement).toBe(input());
+    });
+
+    it("does not let an Enter inside the menu reach a global handler", () => {
+      // CONFIRMED live on the dashboard: an Enter on the focused "Everywhere"
+      // item bubbled to the row handler and OPENED a pull request instead of
+      // changing the scope.
+      const outer = vi.fn();
+      renderSelector({ onOuterKeyDown: outer });
+      fireEvent.click(chip()!);
+      fireEvent.keyDown(scopeMenu()!, { key: "Enter" });
+      expect(outer).not.toHaveBeenCalled();
+      // The arrows are stopped for the same reason — inside the menu they drive
+      // the menu, not whatever list is behind it.
+      fireEvent.keyDown(scopeMenu()!, { key: "ArrowDown" });
+      expect(outer).not.toHaveBeenCalled();
+      // A key the menu does NOT claim still reaches the ancestor, so this is a
+      // targeted stop and not a swallow-everything.
+      fireEvent.keyDown(scopeMenu()!, { key: "g" });
+      expect(outer).toHaveBeenCalledTimes(1);
+    });
+
     it("dismisses the chip menu on Escape and on an outside click", () => {
       // Every other popover in purr is Escape-dismissible through the shared
       // stack (WCAG 1.4.13) and closes on an outside click; this one was
@@ -294,7 +352,7 @@ describe("PrSelector", () => {
       expect(labels).toContain("other/tools");
       expect(labels).toContain("faux-org (all repos)");
       expect(labels).toContain("Everywhere");
-      fireEvent.mouseDown(screen.getByRole("button", { name: "Everywhere" }));
+      fireEvent.click(screen.getByRole("button", { name: "Everywhere" }));
       expect(chip()).toBeNull();
     });
   });

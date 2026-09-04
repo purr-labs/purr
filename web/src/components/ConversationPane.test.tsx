@@ -478,7 +478,10 @@ describe("ConversationPane timeline events", () => {
     const row = screen.getByText("force-pushed away").closest("a");
     expect(row).not.toBeNull();
     expect(row?.getAttribute("href")).toBe("https://github.com/octo/purr/commit/ccc3333");
-    expect(row?.getAttribute("title")).toMatch(/force-pushed away/);
+    // The app's own tooltip, not a native `title` (README: "no browser titles").
+    expect(row?.getAttribute("title")).toBeNull();
+    fireEvent.focus(row!);
+    expect(screen.getByRole("tooltip").textContent).toMatch(/force-pushed away/);
     fireEvent.click(row!);
     // Still the scope it started on — no blank pane.
     expect(useUi.getState().scope).not.toBe("ccc3333");

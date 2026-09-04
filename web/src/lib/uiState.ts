@@ -8,7 +8,9 @@
  *   Any UI state that should survive a relaunch is declared in this module's
  *   schema (`GlobalUiState` / `SessionUiState` / `PrUiState`) and written
  *   through it with `persistGlobal` / `persistSession` / `persistPr`.
- *   localStorage is only for the pre-paint theme mirror.
+ *   localStorage is only for the pre-paint mirrors — the theme and the
+ *   colour-vision palette, the two things `index.html`'s inline snippet has to
+ *   paint before any module can load.
  *
  * WHY, because the obvious choice is wrong: `purr` binds a RANDOM port by
  * default (`bin/purr.ts`, `--port 0`), and localStorage is keyed by ORIGIN. A
@@ -83,22 +85,6 @@ export interface GlobalUiState {
    */
   conversationDefault: boolean;
   /**
-   * The PR finder's remembered scope chip, per selector variant (`inline` is
-   * the landing's search box, `dialog` the Cmd-K palette — they are used for
-   * different things, so one shared memory would fight itself). Values are
-   * the `scope=` wire form (`repo:owner/name` | `user:owner`);
-   * `lib/finderScope.ts` re-parses them, so an unusable one simply does not
-   * apply. Only an EXPLICIT choice is stored — the derived initial scope is
-   * not a choice.
-   *
-   * The PR dashboard (`PrBrowser.tsx`) shares THIS SAME chip with the
-   * landing's inline finder, live — see `lib/landingScope.ts` — rather than
-   * remembering its own under a third variant: the design's own model is one
-   * chip, and a change in either surface must be visible in the other
-   * without a reload.
-   */
-  finderScope: Partial<Record<"inline" | "dialog", string>>;
-  /**
    * The PR dashboard's own filter/sort/refinement choices (design §3,
    * `PrBrowser.tsx`) — everything the design calls out as persisted EXCEPT
    * the scope chip (above, shared with the finder) and the search box's
@@ -122,8 +108,8 @@ export interface GlobalUiState {
  * by its own working directory, so the client never names the instance; see
  * `instanceKey` in src/uiState.ts for why per-instance strips rather than a merge.
  *
- * Everything else stays in `global` on purpose: the display prefs above —
- * including the Conversation pane's width/default and the finder's scope chip —
+ * Everything else stays in `global` on purpose: the display prefs there — theme,
+ * wrap, the Conversation pane's width/default, the dashboard's filter and sort —
  * genuinely are app-wide, and changing one in this window SHOULD reach the other
  * on its next launch. Only the WORKING SET is per-window.
  */
@@ -132,6 +118,28 @@ export interface SessionUiState {
   tabs: readonly PrRefPayload[];
   /** `prRefKey` of the tab that was active, or null (the landing). */
   activeTab: string | null;
+  /**
+   * The PR finder's remembered scope chip, per selector variant (`inline` is the
+   * landing's search box, `dialog` the Cmd-K palette — they are used for different
+   * things, so one shared memory would fight itself). Values are the `scope=` wire
+   * form (`repo:owner/name` | `user:owner`); `lib/finderScope.ts` re-parses them,
+   * so an unusable one simply does not apply. Only an EXPLICIT choice is stored —
+   * the derived initial scope is not a choice.
+   *
+   * The PR dashboard (`PrBrowser.tsx`) shares THIS SAME chip with the landing's
+   * inline finder, live — see `lib/landingScope.ts` — rather than remembering its
+   * own under a third variant: the design's model is one chip, and a change in
+   * either surface must show in the other without a reload.
+   *
+   * IN THE SESSION BUCKET, NOT `global` — the one thing to know before moving it.
+   * "Which repo am I browsing" is a working-set choice, exactly like the tab strip
+   * beside it, and it OUTRANKS the boot repo in `finderScope.ts`'s ranking. Shared,
+   * that meant choosing a chip in the window open on repo A made the window open on
+   * repo B start on A's repo — precisely the cross-instance hijack per-instance
+   * sessions exist to prevent. The dashboard's own filter/sort DO stay in `global`:
+   * those are preferences about how to read a list, not about which list.
+   */
+  finderScope: Partial<Record<"inline" | "dialog", string>>;
 }
 
 /**
@@ -254,9 +262,9 @@ const asTabs = (value: unknown): readonly PrRefPayload[] | undefined => {
  */
 const asFinderScopes = (
   value: unknown,
-): Partial<Record<"inline" | "dialog" | "dashboard", string>> | undefined => {
+): Partial<Record<"inline" | "dialog", string>> | undefined => {
   if (!isRecord(value)) return undefined;
-  const out: Partial<Record<"inline" | "dialog" | "dashboard", string>> = {};
+  const out: Partial<Record<"inline" | "dialog", string>> = {};
   if (typeof value.inline === "string") out.inline = value.inline;
   if (typeof value.dialog === "string") out.dialog = value.dialog;
   return out;
@@ -301,7 +309,6 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   set(out, "searchCtx", asFiniteNumber(raw.searchCtx));
   set(out, "conversationWidth", asFiniteNumber(raw.conversationWidth));
   set(out, "conversationDefault", asBoolean(raw.conversationDefault));
-  set(out, "finderScope", asFinderScopes(raw.finderScope));
   set(out, "browseFilter", asGuarded(raw.browseFilter, isPrInvolvement));
   set(out, "browseState", asGuarded(raw.browseState, isBrowseState));
   set(out, "browseSortField", asGuarded(raw.browseSortField, isSortField));
@@ -318,6 +325,7 @@ export const readSession = (): Partial<SessionUiState> => {
   const out: Partial<SessionUiState> = {};
   set(out, "tabs", asTabs(raw.tabs));
   set(out, "activeTab", asNullableString(raw.activeTab));
+  set(out, "finderScope", asFinderScopes(raw.finderScope));
   return out;
 };
 
@@ -617,23 +625,51 @@ const schedule = (): void => {
  * per key with anything else pending.
  */
 export const persistGlobal = (patch: Partial<GlobalUiState>): void => {
-  cache = { ...cache, global: { ...cache.global, ...patch } };
-  pendingGlobal = { ...pendingGlobal, ...patch };
+  const changed = changedOnly(cache.global, patch);
+  if (Object.keys(changed).length === 0) return;
+  cache = { ...cache, global: { ...cache.global, ...changed } };
+  pendingGlobal = { ...pendingGlobal, ...changed };
   schedule();
+};
+
+/**
+ * The keys of `patch` that would actually CHANGE `bucket`.
+ *
+ * Every boot re-derives some prefs and writes them back — the theme in
+ * particular, because `initTheme` re-mirrors it and the legacy import then has a
+ * value to carry — so a fresh launch produced a PUT that stored exactly what was
+ * already there. Comparing first keeps the debounce, the request, and the atomic
+ * file rewrite for changes that are real. Compared by JSON because the values are
+ * JSON by construction, and the only large one (`layout`) is stringified for the
+ * request anyway.
+ */
+const changedOnly = (
+  bucket: Record<string, unknown>,
+  patch: Record<string, unknown>,
+): Record<string, unknown> => {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(patch)) {
+    if (JSON.stringify(bucket[key]) !== JSON.stringify(value)) out[key] = value;
+  }
+  return out;
 };
 
 /** Records a patch for THIS instance's session (the open-tab strip). */
 export const persistSession = (patch: Partial<SessionUiState>): void => {
-  cache = { ...cache, session: { ...cache.session, ...patch } };
-  pendingSession = { ...pendingSession, ...patch };
+  const changed = changedOnly(cache.session, patch);
+  if (Object.keys(changed).length === 0) return;
+  cache = { ...cache, session: { ...cache.session, ...changed } };
+  pendingSession = { ...pendingSession, ...changed };
   schedule();
 };
 
 /** Records a patch for one PR's state. Debounced and coalesced like `persistGlobal`. */
 export const persistPr = (ref: PrRefPayload, patch: Partial<PrUiState>): void => {
   const key = prRefKey(ref);
-  cache = { ...cache, prs: { ...cache.prs, [key]: { ...cache.prs[key], ...patch } } };
-  pendingPrs.set(key, { ...pendingPrs.get(key), ...patch });
+  const changed = changedOnly(cache.prs[key] ?? {}, patch);
+  if (Object.keys(changed).length === 0) return;
+  cache = { ...cache, prs: { ...cache.prs, [key]: { ...cache.prs[key], ...changed } } };
+  pendingPrs.set(key, { ...pendingPrs.get(key), ...changed });
   schedule();
 };
 

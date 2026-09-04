@@ -136,6 +136,12 @@ for (const [method, path] of [
   ["DELETE", "review/reviewers"],
   ["POST", "review/assignees"],
   ["DELETE", "review/assignees"],
+  // The older re-request route — `asReviewerRequestBody` skipped
+  // `isValidLogin` (unlike `asLoginBody`, used by the four routes above),
+  // so a malformed login reached `gh` instead of 400ing here. Same fixture,
+  // same two assertions: validated before requireOnline, and no gh call at
+  // all when offline.
+  ["POST", "review/reviewers/request"],
 ] as const) {
   void test(`${method} .../${path} 400s a malformed login BEFORE checking connectivity`, async (t) => {
     const { pr } = await openFixture(t);

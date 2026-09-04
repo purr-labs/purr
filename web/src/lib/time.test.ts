@@ -21,6 +21,32 @@ describe("relativeTime", () => {
   });
 });
 
+/**
+ * `relativeTime` used to FLOOR each unit independently off the raw second
+ * count, while `relativeTimeLong` ROUNDS, cascading each unit off the
+ * previous one already rounded — so the exact same review instant read
+ * "1d ago" in the pill popover and "2 days ago" on the comment card
+ * (confirmed live). Both are unified on rounding now; this table pins the
+ * three boundaries where the two diverged: 23h (no day-rollover, both
+ * agree on 23), 36h and 47h (both cross into "2 days" once rounded, where
+ * the old flooring `relativeTime` stayed at "1d ago").
+ */
+describe("relativeTime and relativeTimeLong agree at the day boundaries (unified rounding)", () => {
+  const now = Date.parse("2026-09-03T00:00:00Z");
+  const hoursAgoIso = (hours: number): string =>
+    new Date(now - hours * 60 * 60 * 1000).toISOString();
+
+  it.each([
+    [23, "23h ago", "23 hours ago"],
+    [36, "2d ago", "2 days ago"],
+    [47, "2d ago", "2 days ago"],
+  ] as const)("%dh ago reads %j short and %j long", (hours, expectedShort, expectedLong) => {
+    const iso = hoursAgoIso(hours);
+    expect(relativeTime(iso, now)).toBe(expectedShort);
+    expect(relativeTimeLong(iso, now)).toBe(expectedLong);
+  });
+});
+
 describe("relativeTimeLong", () => {
   const now = Date.parse("2026-08-31T12:00:00Z");
   const at = (iso: string): string => relativeTimeLong(iso, now);

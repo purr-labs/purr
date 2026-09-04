@@ -222,6 +222,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   const chosenScope = variant === "inline" ? sharedChosenScope : localChosenScope;
   const setChosenScope = variant === "inline" ? setLandingScope : setLocalChosenScope;
   const inputRef = useRef<HTMLInputElement>(null);
+  const menuRef = useRef<HTMLUListElement>(null);
   const listId = useId();
 
   const recents = useRecentPrs();
@@ -502,11 +503,38 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
     return searching ? <p className="pr-selector-status">Searching…</p> : null;
   })();
 
+  /**
+   * Moves DOM focus between the menu's buttons. The menu is a real focus
+   * container, not a list of things only a mouse can reach: opening it focuses
+   * the first item, the arrows walk them, and Enter/Space activate natively.
+   */
+  const moveMenuFocus = (delta: number): void => {
+    const items = [...(menuRef.current?.querySelectorAll("button") ?? [])];
+    if (items.length === 0) return;
+    const at = items.findIndex((item) => item === document.activeElement);
+    const next =
+      at === -1
+        ? items[delta > 0 ? 0 : items.length - 1]
+        : items[(at + delta + items.length) % items.length];
+    next?.focus();
+  };
+
+  // Focus follows the menu open, so a keyboard user lands ON the choices rather
+  // than having to guess that they exist.
+  useEffect(() => {
+    if (menuOpen) menuRef.current?.querySelector("button")?.focus();
+  }, [menuOpen]);
+
   // Every other popover in purr is Escape-dismissible through the shared stack
-  // (WCAG 1.4.13) and closes on an outside click; this one was neither.
+  // (WCAG 1.4.13) and closes on an outside click.
   useEffect(() => {
     if (!menuOpen) return undefined;
-    const close = (): void => setMenuOpen(false);
+    // Dismissing returns focus where it came from — the input — rather than
+    // leaving it on a button that no longer exists.
+    const close = (): void => {
+      setMenuOpen(false);
+      inputRef.current?.focus();
+    };
     // The chip itself counts as inside: it owns the toggle, and closing here
     // first would let its own click reopen the menu we just dismissed.
     const onPointerDown = (event: MouseEvent): void => {
@@ -522,7 +550,37 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
     };
   }, [menuOpen]);
 
-  const repos = menuRepos(tabs, recents.data?.prs ?? []);
+  /**
+   * The chip menu's choices, as data: the repos of open tabs and recents (MRU,
+   * capped), the current owner, and everywhere. One list so the keyboard walk
+   * and the render agree on what the items ARE.
+   */
+  const menuChoices = useMemo(() => {
+    const choices = menuRepos(tabs, recents.data?.prs ?? []).map((name) => ({
+      key: `repo:${name}`,
+      label: name,
+      run: () => {
+        const next = repoScopeOf(name);
+        if (next) chooseScope(next);
+      },
+    }));
+    if (scope.kind === "repo") {
+      choices.push({
+        key: `owner:${scope.owner}`,
+        label: `${scope.owner} (all repos)`,
+        run: () => chooseScope({ kind: "owner", owner: scope.owner }),
+      });
+    }
+    choices.push({
+      key: "global",
+      label: "Everywhere",
+      run: () => chooseScope({ kind: "global" }),
+    });
+    return choices;
+    // `chooseScope` is stable enough for this: it closes over setState setters
+    // and refs only.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabs, recents.data, scope]);
 
   const box = (
     <div className={`pr-selector pr-selector-${variant}`}>
@@ -575,45 +633,42 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
         />
       </div>
       {menuOpen && (
-        <ul className="pr-scope-menu" aria-label="Choose a scope">
-          {repos.map((name) => (
-            <li key={name}>
+        <ul
+          className="pr-scope-menu"
+          aria-label="Choose a scope"
+          ref={menuRef}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+              event.preventDefault();
+              event.stopPropagation();
+              moveMenuFocus(event.key === "ArrowDown" ? 1 : -1);
+              return;
+            }
+            // Enter/Space are the button's own activation; stopping them HERE is
+            // what keeps them from ALSO reaching a global handler. On the
+            // dashboard, an Enter on the focused "Everywhere" item bubbled to the
+            // row handler and opened a pull request instead of changing scope.
+            if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+          }}
+        >
+          {menuChoices.map((choice) => (
+            <li key={choice.key}>
               <button
                 type="button"
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  const next = repoScopeOf(name);
-                  if (next) chooseScope(next);
+                // The action is on CLICK, not mousedown: keyboard activation
+                // synthesizes a click and never a mousedown, so a mousedown-only
+                // handler made every item mouse-only. mousedown still suppresses
+                // the focus shift so the input does not blur under a pointer.
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  choice.run();
                 }}
               >
-                {name}
+                {choice.label}
               </button>
             </li>
           ))}
-          {scope.kind === "repo" && (
-            <li>
-              <button
-                type="button"
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  chooseScope({ kind: "owner", owner: scope.owner });
-                }}
-              >
-                {scope.owner} (all repos)
-              </button>
-            </li>
-          )}
-          <li>
-            <button
-              type="button"
-              onMouseDown={(event) => {
-                event.preventDefault();
-                chooseScope({ kind: "global" });
-              }}
-            >
-              Everywhere
-            </button>
-          </li>
         </ul>
       )}
       {status}

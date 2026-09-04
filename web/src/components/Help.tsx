@@ -29,6 +29,7 @@ export const SECTIONS: KeySection[] = [
       ["⌫", "in the PR finder, on an empty box: widen the scope chip — repo → owner → everywhere"],
       ["⇥", "in the PR finder, on a highlighted row: narrow the chip to that row's repo"],
       ["?", "this help"],
+      ["⌘,", "settings — theme and color vision"],
       ["d", "conversation pane — the PR description, comments and timeline, beside the diff"],
       ["s", "search the PR diff or the repo"],
       ["⌘↵ elsewhere", "open the review bar"],
