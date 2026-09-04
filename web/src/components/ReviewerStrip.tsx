@@ -86,9 +86,17 @@ const isPendingRequest = (reviewer: ReviewerStatusPayload): boolean =>
 const ReviewerRow = ({
   reviewer,
   viewerLogin,
+  locked,
 }: {
   reviewer: ReviewerStatusPayload;
   viewerLogin: string | null;
+  /** True on a MERGED/CLOSED PR, or while the viewer is unknown — GitHub
+   * 422s a reviewer-request mutation on a PR that's no longer open, and an
+   * unknown viewer can't safely be told apart from the reviewer they'd be
+   * acting on (see `ReviewerStrip`'s doc). Every action is withheld, not
+   * just disabled-looking — same convention `requestable` already used for
+   * the unknown-viewer half of this. */
+  locked: boolean;
 }): ReactNode => {
   const pr = useUi((state) => state.pr);
   const requestPending = useInflight(pr ? reviewerKey(pr, reviewer.login) : null);
@@ -99,8 +107,11 @@ const ReviewerRow = ({
   // (GitHub 422s a self-re-request). The rows stay informative read-only;
   // the buttons come back when a refresh resolves the viewer.
   const requestable =
-    viewerLogin !== null && hasCompletedReview(reviewer) && reviewer.login !== viewerLogin;
-  const removable = isPendingRequest(reviewer);
+    !locked &&
+    viewerLogin !== null &&
+    hasCompletedReview(reviewer) &&
+    reviewer.login !== viewerLogin;
+  const removable = !locked && isPendingRequest(reviewer);
   return (
     <li className={`reviewer-row reviewer-row-${reviewer.state.toLowerCase()}`}>
       <span className="reviewer-row-glyph" aria-hidden="true">
@@ -146,15 +157,21 @@ const ReviewerRow = ({
 /**
  * The popover's own "Add reviewer…" row: a typeahead over the repo's
  * mentionable users (see `PersonPicker.tsx`), excluding anyone already a
- * reviewer (requested or completed) and the viewer themself (GitHub 422s a
- * self-request, same restriction the re-request button already honors).
+ * reviewer (requested or completed), the viewer themself (GitHub 422s a
+ * self-request, same restriction the re-request button already honors), and
+ * the PR's own author — GitHub rejects requesting a review from the author
+ * server-side too, and without this exclusion a non-author viewer picking
+ * the author from the list got nothing but a generic "Add reviewer failed"
+ * toast, no clue why.
  */
 const AddReviewerRow = ({
   reviewers,
   viewerLogin,
+  authorLogin,
 }: {
   reviewers: readonly ReviewerStatusPayload[];
   viewerLogin: string | null;
+  authorLogin: string | null;
 }): ReactNode => {
   const pr = useUi((state) => state.pr);
   const [pickedLogin, setPickedLogin] = useState<string | null>(null);
@@ -162,8 +179,9 @@ const AddReviewerRow = ({
   const exclude = useMemo(() => {
     const logins = reviewers.map((reviewer) => reviewer.login.toLowerCase());
     if (viewerLogin) logins.push(viewerLogin.toLowerCase());
+    if (authorLogin) logins.push(authorLogin.toLowerCase());
     return new Set(logins);
-  }, [reviewers, viewerLogin]);
+  }, [reviewers, viewerLogin, authorLogin]);
   return (
     <li className="reviewer-add-row">
       <PersonPicker
@@ -204,9 +222,17 @@ const AddReviewerRow = ({
 export const ReviewerStrip = ({
   reviewers,
   viewerLogin = null,
+  authorLogin = null,
+  locked = false,
 }: {
   reviewers: ReviewerStatusPayload[];
   viewerLogin?: string | null;
+  /** The PR author's login, excluded from the "Add reviewer…" typeahead —
+   * see `AddReviewerRow`'s doc. */
+  authorLogin?: string | null;
+  /** MERGED/CLOSED PR, or an unknown viewer — see `ReviewerRow`'s doc.
+   * Withholds every add/remove/re-request affordance; rows stay read-only. */
+  locked?: boolean;
 }): ReactNode => {
   // Instant open, same as ChecksIndicator: the pill is deliberately terse,
   // so its hover IS the point of the interaction rather than an aside.
@@ -252,9 +278,20 @@ export const ReviewerStrip = ({
           >
             <ul className="reviewer-popover-list">
               {reviewers.map((reviewer) => (
-                <ReviewerRow key={reviewer.login} reviewer={reviewer} viewerLogin={viewerLogin} />
+                <ReviewerRow
+                  key={reviewer.login}
+                  reviewer={reviewer}
+                  viewerLogin={viewerLogin}
+                  locked={locked}
+                />
               ))}
-              <AddReviewerRow reviewers={reviewers} viewerLogin={viewerLogin} />
+              {!locked && (
+                <AddReviewerRow
+                  reviewers={reviewers}
+                  viewerLogin={viewerLogin}
+                  authorLogin={authorLogin}
+                />
+              )}
             </ul>
           </span>
         )}

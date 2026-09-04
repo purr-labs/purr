@@ -233,6 +233,91 @@ describe("Header — checks chip and reviewer strip", () => {
     // be reachable from somewhere.
     expect(container.querySelector(".reviewer-pill")!.textContent).toBe("Add reviewer");
   });
+
+  it("locks reviewer/assignee add-remove-request on a MERGED PR — GitHub 422s those mutations once it's no longer open", () => {
+    const session = makeSession({
+      viewerLogin: "octouser",
+      pr: {
+        ...makeSession().pr,
+        state: "MERGED",
+        reviewers: [makeReviewer({ login: "alice", state: "APPROVED" })],
+        assignees: [{ login: "bob" }],
+      },
+    });
+    const { container } = renderWithData(<Header />, { session });
+    const reviewerPill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+    fireEvent.focus(reviewerPill);
+    const reviewerPopover = container.querySelector(".reviewer-popover")!;
+    expect(reviewerPopover.textContent).toContain("alice");
+    expect(reviewerPopover.querySelector(".reviewer-request-btn")).toBeNull();
+    expect(reviewerPopover.querySelector(".person-picker-input")).toBeNull();
+
+    const assigneePill = container.querySelector<HTMLElement>(".assignee-pill")!;
+    fireEvent.focus(assigneePill);
+    const assigneePopover = container.querySelector(".assignee-popover")!;
+    expect(assigneePopover.textContent).toContain("bob");
+    expect(assigneePopover.querySelector(".reviewer-remove-btn")).toBeNull();
+    expect(assigneePopover.querySelector(".person-picker-input")).toBeNull();
+  });
+
+  it("locks reviewer/assignee add-remove-request while the viewer is unknown (session built offline)", () => {
+    const session = makeSession({
+      viewerLogin: null,
+      pr: {
+        ...makeSession().pr,
+        reviewers: [makeReviewer({ login: "alice", state: "APPROVED" })],
+        assignees: [{ login: "bob" }],
+      },
+    });
+    const { container } = renderWithData(<Header />, { session });
+    const reviewerPill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+    fireEvent.focus(reviewerPill);
+    const reviewerPopover = container.querySelector(".reviewer-popover")!;
+    expect(reviewerPopover.querySelector(".reviewer-request-btn")).toBeNull();
+    expect(reviewerPopover.querySelector(".person-picker-input")).toBeNull();
+  });
+
+  it("does NOT lock a normal OPEN PR with a known viewer", () => {
+    const session = makeSession({
+      viewerLogin: "octouser",
+      pr: {
+        ...makeSession().pr,
+        state: "OPEN",
+        reviewers: [makeReviewer({ login: "alice", state: "APPROVED" })],
+      },
+    });
+    const { container } = renderWithData(<Header />, { session });
+    const reviewerPill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+    fireEvent.focus(reviewerPill);
+    const reviewerPopover = container.querySelector(".reviewer-popover")!;
+    expect(reviewerPopover.querySelector(".reviewer-request-btn")).toBeTruthy();
+    expect(reviewerPopover.querySelector(".person-picker-input")).toBeTruthy();
+  });
+
+  it("excludes the PR author from the reviewer typeahead", () => {
+    const session = makeSession({
+      viewerLogin: "octouser",
+      pr: { ...makeSession().pr, author: "octocat", reviewers: [] },
+    });
+    const { container } = renderWithData(<Header />, {
+      session,
+      mentionable: {
+        users: [
+          { login: "octocat", name: "The Author" },
+          { login: "dana", name: "Dana" },
+        ],
+      },
+    });
+    const reviewerPill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+    fireEvent.focus(reviewerPill);
+    const reviewerPopover = container.querySelector(".reviewer-popover")!;
+    const input = reviewerPopover.querySelector<HTMLInputElement>(".person-picker-input")!;
+    fireEvent.focus(input);
+    const logins = [...reviewerPopover.querySelectorAll(".person-picker-login")].map(
+      (el) => el.textContent,
+    );
+    expect(logins).toEqual(["@dana"]);
+  });
 });
 
 describe("Header — PR status chip", () => {

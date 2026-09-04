@@ -1885,7 +1885,20 @@ const resolveUserId = async (login: string): Promise<string> => {
     login,
   });
   const userId = page.data.user?.id;
-  if (!userId) throw new Error(`no such GitHub user: ${login}`);
+  // `user(login:)` only ever resolves GitHub's `User` type — never a Bot,
+  // Mannequin, or Organization, even though all three can be legitimate
+  // @-mention/participant candidates the picker offers (a PR frequently has
+  // a bot commenter, e.g. `dependabot[bot]` or a Copilot review bot — see
+  // `mentionParticipants` in server.ts, which has no type info to filter
+  // those out client-side without an extra `gh` call per candidate). A null
+  // answer here is therefore ambiguous between "no such login at all" and
+  // "exists, but isn't a User" — the message below covers both honestly
+  // rather than claiming a specific cause it can't actually distinguish.
+  if (!userId) {
+    throw new Error(
+      `no such GitHub user: ${login} (bots, apps, and organizations can't be requested as reviewers/assignees this way)`,
+    );
+  }
   return userId;
 };
 
@@ -2012,8 +2025,8 @@ const COMMIT_CHECKS_QUERY = `query($owner:String!,$name:String!,$number:Int!){
               contexts(first:100){
                 nodes{
                   __typename
-                  ... on CheckRun{ name conclusion status detailsUrl }
-                  ... on StatusContext{ context state targetUrl }
+                  ... on CheckRun{ name conclusion status detailsUrl startedAt completedAt }
+                  ... on StatusContext{ context state targetUrl createdAt }
                 }
               }
             }

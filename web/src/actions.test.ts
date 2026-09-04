@@ -5,6 +5,7 @@ import type { PrChecksPayload, PrRefPayload, ReviewPayload, SessionPayload } fro
 import {
   addComment,
   addConversationComment,
+  addReviewer,
   bulkSetReviewed,
   ensureRangeView,
   retryScopeView,
@@ -65,6 +66,13 @@ const cachedReview = (): ReviewPayload | undefined =>
 type FetchSpyWithInit = ReturnType<
   typeof vi.fn<(url: string, init?: RequestInit) => Promise<unknown>>
 >;
+
+/** A JSON request body's `login` field, for tests that route a mocked fetch
+ * by which login a mutation targeted. No cast needed: `JSON.parse` returns
+ * `any`, and assigning `any` to this function's declared return type is
+ * exactly what the return-type annotation is for. */
+const parsedBody = (init?: RequestInit): { login?: string } =>
+  typeof init?.body === "string" ? JSON.parse(init.body) : {};
 
 describe("moveFile in tree mode", () => {
   beforeEach(() => {
@@ -1625,5 +1633,130 @@ describe("switchScope location memory", () => {
     resetUi({ scope: "head", path: null });
     switchScope("aaaa11");
     expect(useUi.getState().locations.head).toBeUndefined();
+  });
+});
+
+/** The checks payload currently in the shared client, for cache assertions
+ * (mirrors `cachedReview` above, for the second full-snapshot cache). */
+const cachedChecks = (): PrChecksPayload | undefined =>
+  queryClient.getQueryData(checksKey(fixtureRef));
+
+/**
+ * Pins finding #5 from the reviewers/assignees review: `addReviewer`,
+ * `removeReviewer`, `addAssignee`, `removeAssignee` each hold a PER-LOGIN
+ * single-flight key, so two of them for DIFFERENT logins are allowed to run
+ * concurrently — and each one's response is a WHOLE `PrChecksPayload`
+ * snapshot. Same class of bug as the review-cache race above
+ * ("overlapping mutations never revert each other's cache write"), same fix
+ * (`adoptChecks`/`rollbackChecks` in actions.ts, versioned the same way
+ * `adoptReview` versions the review cache).
+ */
+describe("overlapping reviewer/assignee mutations never revert each other's cache write (checks cache)", () => {
+  beforeEach(() => {
+    resetUi({ pr: fixtureRef });
+    queryClient.setQueryData(checksKey(fixtureRef), makeChecksPayload({ reviewers: [] }));
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  const bothRequested: PrChecksPayload = makeChecksPayload({
+    reviewers: [
+      { login: "alice", state: "REQUESTED", reviewedCommitOid: null, stale: false },
+      { login: "bob", state: "REQUESTED", reviewedCommitOid: null, stale: false },
+    ],
+  });
+
+  it("a slow add(alice) response landing AFTER a fast add(bob) refetches the truth instead of reverting bob", async () => {
+    let unblockAlice!: () => void;
+    const aliceHeld = new Promise<void>((resolve) => {
+      unblockAlice = resolve;
+    });
+    // What the server would have answered alice's request with, had it
+    // computed the snapshot before bob's mutation landed — stale by the
+    // time it actually arrives.
+    const aliceOnlyStale: PrChecksPayload = makeChecksPayload({
+      reviewers: [{ login: "alice", state: "REQUESTED", reviewedCommitOid: null, stale: false }],
+    });
+    const spy = vi.fn((url: string, init?: RequestInit) => {
+      const { login } = parsedBody(init);
+      if (url.endsWith("/review/reviewers") && login === "alice") {
+        return aliceHeld.then(() => ({ ok: true, json: () => Promise.resolve(aliceOnlyStale) }));
+      }
+      if (url.endsWith("/review/reviewers") && login === "bob") {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(bothRequested) });
+      }
+      if (url.endsWith("/checks")) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(bothRequested) });
+      }
+      return Promise.resolve({ ok: false, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal("fetch", spy);
+
+    const addingAlice = addReviewer("alice");
+    await addReviewer("bob");
+    expect(cachedChecks()?.reviewers.map((r) => r.login)).toEqual(["alice", "bob"]);
+
+    unblockAlice();
+    await addingAlice;
+
+    // Bob must not have transiently vanished because alice's older snapshot
+    // landed last.
+    expect(
+      cachedChecks()
+        ?.reviewers.map((r) => r.login)
+        .toSorted(),
+    ).toEqual(["alice", "bob"]);
+    // Exactly one reconciling GET .../checks — the conflict, not every call.
+    expect(spy.mock.calls.filter(([url]) => url.endsWith("/checks"))).toHaveLength(1);
+  });
+
+  it("adopts the response directly when nothing else wrote in the meantime (the common case)", async () => {
+    const payload = makeChecksPayload({
+      reviewers: [{ login: "alice", state: "REQUESTED", reviewedCommitOid: null, stale: false }],
+    });
+    const spy = vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve(payload) }));
+    vi.stubGlobal("fetch", spy);
+    await addReviewer("alice");
+    expect(cachedChecks()?.reviewers.map((r) => r.login)).toEqual(["alice"]);
+    // No reconciling GET needed — one POST is the whole story.
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it("a failed add(alice) never rolls back a write that landed after alice's own optimistic patch", async () => {
+    let unblockAlice!: () => void;
+    const aliceHeld = new Promise<void>((resolve) => {
+      unblockAlice = resolve;
+    });
+    const spy = vi.fn((url: string, init?: RequestInit) => {
+      const { login } = parsedBody(init);
+      if (url.endsWith("/review/reviewers") && login === "alice") {
+        return aliceHeld.then(() => ({
+          ok: false,
+          json: () => Promise.resolve({ error: "boom" }),
+        }));
+      }
+      if (url.endsWith("/review/reviewers") && login === "bob") {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(bothRequested) });
+      }
+      return Promise.resolve({ ok: false, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal("fetch", spy);
+
+    const addingAlice = addReviewer("alice");
+    await addReviewer("bob");
+    expect(cachedChecks()?.reviewers.map((r) => r.login)).toEqual(["alice", "bob"]);
+
+    unblockAlice();
+    await addingAlice;
+
+    // Alice's failed request rolls back nothing: bob's successful write
+    // landed after alice's own optimistic patch, so a rollback to
+    // "before alice's patch" (which is also before bob's) would have
+    // erased bob too.
+    expect(
+      cachedChecks()
+        ?.reviewers.map((r) => r.login)
+        .toSorted(),
+    ).toEqual(["alice", "bob"]);
   });
 });

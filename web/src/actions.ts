@@ -267,14 +267,15 @@ const adoptReview = async (
 /**
  * Test-only: drops every module-level latch in this file, for the same reason
  * `resetInflight` exists — one test's leftovers must not decide another test's
- * behavior. `reviewWrites` would make a later test's response look stale (and so
- * trigger a phantom refetch); `rangeFetches` would make a scope refuse to fetch
- * because a previous test "already was" fetching it; `staleToastedEpoch` would
- * swallow a stale-viewed toast a later test asserts on. All three are latent
- * today only because no two tests happen to collide yet.
+ * behavior. `reviewWrites`/`checksWrites` would make a later test's response
+ * look stale (and so trigger a phantom refetch); `rangeFetches` would make a
+ * scope refuse to fetch because a previous test "already was" fetching it;
+ * `staleToastedEpoch` would swallow a stale-viewed toast a later test asserts
+ * on. All four are latent today only because no two tests happen to collide yet.
  */
 export const resetActionLatches = (): void => {
   reviewWrites.clear();
+  checksWrites.clear();
   rangeFetches.clear();
   staleToastedEpoch.clear();
 };
@@ -1230,7 +1231,7 @@ export const setThreadResolved = (threadId: string, resolved: boolean): Promise<
 const requestReviewerOn = async (pr: PrRefPayload, login: string): Promise<void> => {
   try {
     const result = await post<PrChecksPayload>(prUrl(pr, "/review/reviewers/request"), { login });
-    queryClient.setQueryData(checksKey(pr), result);
+    setChecksFor(pr, result);
     toast(`Review re-requested from ${login}`);
   } catch (error) {
     failureToast("Re-request review failed", error);
@@ -1259,13 +1260,90 @@ export const requestReviewerAgain = (login: string): Promise<void> => {
 };
 
 /**
+ * How many times each PR's checks cache (`PrChecksPayload` — the header's
+ * chip/reviewer-pill/assignee-pill data source) has been written, ever —
+ * the exact same discipline as `reviewWrites`/`setReviewFor`/`adoptReview`
+ * above, applied to this second full-snapshot cache (see that trio's doc for
+ * the rationale in full). It exists for the same reason: `addReviewer`,
+ * `removeReviewer`, `addAssignee`, and `removeAssignee` hold FOUR DIFFERENT
+ * single-flight keys (one per login, per direction), so two of them for
+ * different logins are allowed to run concurrently — and each one's response
+ * is a WHOLE `PrChecksPayload` snapshot taken server-side when THAT mutation
+ * ran. Without ordering, add(alice) and add(bob) racing to completion in the
+ * wrong order lets bob's slightly-older snapshot (taken before alice's write
+ * landed) overwrite alice's, making alice transiently vanish from the
+ * reviewer pill until the next 30s poll. Every write to this cache —
+ * optimistic patches included, not just adopted server responses — goes
+ * through `setChecksFor`, so this counts them all, same as `reviewWrites`.
+ */
+const checksWrites = new Map<string, number>();
+
+/** The PR's checks-cache write count — captured before a request, checked after. */
+const checksWriteSeq = (ref: PrRefPayload): number => checksWrites.get(prTabKey(ref)) ?? 0;
+
+const setChecksFor = (ref: PrRefPayload, checks: PrChecksPayload): void => {
+  queryClient.setQueryData(checksKey(ref), checks);
+  checksWrites.set(prTabKey(ref), checksWriteSeq(ref) + 1);
+};
+
+/**
+ * Adopts a reviewer/assignee mutation's response as the checks cache —
+ * unless another write landed while the request was in flight (`since` is
+ * the write count captured just after this mutation's OWN optimistic patch;
+ * see the call sites below and `adoptReview`'s doc for why "after our own
+ * patch" is the right moment to capture it). Mirrors `adoptReview` exactly:
+ * a full snapshot has no principled field-by-field merge against a newer
+ * one, so a stale response is discarded in favor of one fresh GET rather
+ * than adopted or merged. The cost is bounded — only genuinely overlapping
+ * mutations (different logins, racing) ever pay it.
+ */
+const adoptChecks = async (
+  ref: PrRefPayload,
+  since: number,
+  checks: PrChecksPayload,
+): Promise<void> => {
+  if (checksWriteSeq(ref) === since) {
+    setChecksFor(ref, checks);
+    return;
+  }
+  try {
+    setChecksFor(ref, await api<PrChecksPayload>(`${prPath(ref)}/checks`));
+  } catch {
+    // Keep whatever the newer write left; the next poll reconciles.
+  }
+};
+
+/**
+ * Rolls an optimistic checks-cache patch back to `previous` on a failed
+ * mutation — but ONLY if nothing else has written the cache since this
+ * mutation's own optimistic patch (`since`, captured the same way `at` is
+ * for `adoptChecks`). If something else DID write meanwhile, that write is
+ * real server truth from a different, successful mutation — rolling back to
+ * `previous` (a snapshot from BEFORE even this mutation's own patch) would
+ * silently erase it, the exact bug class this whole scheme exists to avoid.
+ * There's nothing to re-read in that case either: unlike `adoptChecks`,
+ * a failure carries no new truth to reconcile in, so the cache is simply
+ * left as the other mutation's write left it.
+ */
+const rollbackChecks = (
+  ref: PrRefPayload,
+  since: number,
+  previous: PrChecksPayload | undefined,
+): void => {
+  if (!previous || checksWriteSeq(ref) !== since) return;
+  setChecksFor(ref, previous);
+};
+
+/**
  * Optimistically patches the cached `PrChecksPayload` (the header's chip/
  * strip/pill data source — see `queries.ts`'s `useChecks`) and returns the
  * PREVIOUS value for rollback, or `undefined` when there's nothing cached
  * yet to patch (the very first render, before `useChecks` has ever
  * resolved) — in that case the optimistic step is simply skipped; the
  * eventual server response still lands normally. "Where safe" means exactly
- * this: only when a value to roll back TO actually exists.
+ * this: only when a value to roll back TO actually exists. Goes through
+ * `setChecksFor`, not a raw cache write, so this provisional write
+ * participates in the same ordering `adoptChecks`/`rollbackChecks` enforce.
  */
 const patchChecks = (
   pr: PrRefPayload,
@@ -1273,7 +1351,7 @@ const patchChecks = (
 ): PrChecksPayload | undefined => {
   const current = queryClient.getQueryData<PrChecksPayload>(checksKey(pr));
   if (!current) return undefined;
-  queryClient.setQueryData(checksKey(pr), patch(current));
+  setChecksFor(pr, patch(current));
   return current;
 };
 
@@ -1287,12 +1365,16 @@ const addReviewerOn = async (pr: PrRefPayload, login: string): Promise<void> => 
           { login, state: "REQUESTED", reviewedCommitOid: null, stale: false },
         ],
   }));
+  // Captured AFTER the optimistic patch above (same reasoning as
+  // `setThreadResolvedFor`'s `at`): that patch is this mutation's own
+  // provisional write, so it must not read as a competing one.
+  const at = checksWriteSeq(pr);
   try {
     const result = await post<PrChecksPayload>(prUrl(pr, "/review/reviewers"), { login });
-    queryClient.setQueryData(checksKey(pr), result);
+    await adoptChecks(pr, at, result);
     toast(`Requested a review from ${login}`);
   } catch (error) {
-    if (previous) queryClient.setQueryData(checksKey(pr), previous);
+    rollbackChecks(pr, at, previous);
     failureToast("Add reviewer failed", error);
   }
 };
@@ -1314,14 +1396,15 @@ const removeReviewerOn = async (pr: PrRefPayload, login: string): Promise<void> 
     ...current,
     reviewers: current.reviewers.filter((reviewer) => reviewer.login !== login),
   }));
+  const at = checksWriteSeq(pr);
   try {
     const result = await send<PrChecksPayload>("DELETE", prUrl(pr, "/review/reviewers"), {
       login,
     });
-    queryClient.setQueryData(checksKey(pr), result);
+    await adoptChecks(pr, at, result);
     toast(`Removed the review request for ${login}`);
   } catch (error) {
-    if (previous) queryClient.setQueryData(checksKey(pr), previous);
+    rollbackChecks(pr, at, previous);
     failureToast("Remove reviewer failed", error);
   }
 };
@@ -1344,12 +1427,13 @@ const addAssigneeOn = async (pr: PrRefPayload, login: string): Promise<void> => 
       ? current.assignees
       : [...(current.assignees ?? []), { login }],
   }));
+  const at = checksWriteSeq(pr);
   try {
     const result = await post<PrChecksPayload>(prUrl(pr, "/review/assignees"), { login });
-    queryClient.setQueryData(checksKey(pr), result);
+    await adoptChecks(pr, at, result);
     toast(`Assigned ${login}`);
   } catch (error) {
-    if (previous) queryClient.setQueryData(checksKey(pr), previous);
+    rollbackChecks(pr, at, previous);
     failureToast("Assign failed", error);
   }
 };
@@ -1365,14 +1449,15 @@ const removeAssigneeOn = async (pr: PrRefPayload, login: string): Promise<void> 
     ...current,
     assignees: (current.assignees ?? []).filter((assignee) => assignee.login !== login),
   }));
+  const at = checksWriteSeq(pr);
   try {
     const result = await send<PrChecksPayload>("DELETE", prUrl(pr, "/review/assignees"), {
       login,
     });
-    queryClient.setQueryData(checksKey(pr), result);
+    await adoptChecks(pr, at, result);
     toast(`Unassigned ${login}`);
   } catch (error) {
-    if (previous) queryClient.setQueryData(checksKey(pr), previous);
+    rollbackChecks(pr, at, previous);
     failureToast("Unassign failed", error);
   }
 };
@@ -1921,7 +2006,11 @@ const refreshPr = async (pr: PrRefPayload): Promise<void> => {
     prState: refreshed.pr.state,
     isDraft: refreshed.pr.isDraft,
   };
-  queryClient.setQueryData(checksKey(pr), refreshedChecks);
+  // Through `setChecksFor`, not a raw cache write: a refresh racing an
+  // in-flight add/remove reviewer/assignee mutation must count as a write
+  // too, so that mutation's `adoptChecks`/`rollbackChecks` (see their doc)
+  // correctly detects this newer snapshot and re-reads instead of clobbering it.
+  setChecksFor(pr, refreshedChecks);
   void queryClient.invalidateQueries({ queryKey: checksKey(pr) });
   // A review-data failure keeps the previously loaded threads and is
   // reported, never silently swapped for an empty payload.

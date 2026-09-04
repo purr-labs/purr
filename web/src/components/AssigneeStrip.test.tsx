@@ -174,4 +174,25 @@ describe("AssigneeStrip", () => {
       expect(logins).toEqual(["@dana"]);
     });
   });
+
+  describe("locked — MERGED/CLOSED PR or an unknown viewer withholds add/remove", () => {
+    it("shows no remove or Add-assignee affordance when locked, but keeps the rows read-only", () => {
+      const { container } = render(
+        <AssigneeStrip assignees={[{ login: "octocat" }, { login: "alice" }]} locked />,
+      );
+      const popover = openPopover(container);
+      const rows = [...popover.querySelectorAll(".assignee-row")];
+      expect(rows).toHaveLength(2);
+      expect(rows[0]!.textContent).toContain("octocat");
+      expect(popover.querySelector(".reviewer-remove-btn")).toBeNull();
+      expect(popover.querySelector(".person-picker-input")).toBeNull();
+    });
+
+    it("still shows the normal actions when NOT locked, for contrast", () => {
+      const { container } = render(<AssigneeStrip assignees={[{ login: "octocat" }]} />);
+      const popover = openPopover(container);
+      expect(popover.querySelector(".reviewer-remove-btn")).toBeTruthy();
+      expect(popover.querySelector(".person-picker-input")).toBeTruthy();
+    });
+  });
 });

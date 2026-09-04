@@ -29,25 +29,35 @@ export const assigneePillLabel = (assignees: readonly AssigneePayload[]): string
 /**
  * One popover row: the assignee's login plus a remove ("×") — unlike a
  * reviewer, GitHub's Assignees has no submitted/pending distinction to
- * honor, so every row is removable.
+ * honor, so every row is removable, EXCEPT while `locked` (a MERGED/CLOSED
+ * PR — GitHub 422s an assignee mutation on one — or an unknown viewer, same
+ * policy `ReviewerRow` uses).
  */
-const AssigneeRow = ({ assignee }: { assignee: AssigneePayload }): ReactNode => {
+const AssigneeRow = ({
+  assignee,
+  locked,
+}: {
+  assignee: AssigneePayload;
+  locked: boolean;
+}): ReactNode => {
   const pr = useUi((state) => state.pr);
   const pending = useInflight(pr ? assigneeKey(pr, assignee.login) : null);
   return (
     <li className="assignee-row">
       <span className="assignee-row-login">{assignee.login}</span>
-      <button
-        type="button"
-        className="reviewer-remove-btn"
-        disabled={pending}
-        aria-busy={pending || undefined}
-        aria-label={`Unassign ${assignee.login}`}
-        title="Unassign"
-        onClick={() => void removeAssignee(assignee.login)}
-      >
-        {pending ? "…" : "×"}
-      </button>
+      {!locked && (
+        <button
+          type="button"
+          className="reviewer-remove-btn"
+          disabled={pending}
+          aria-busy={pending || undefined}
+          aria-label={`Unassign ${assignee.login}`}
+          title="Unassign"
+          onClick={() => void removeAssignee(assignee.login)}
+        >
+          {pending ? "…" : "×"}
+        </button>
+      )}
     </li>
   );
 };
@@ -82,7 +92,15 @@ const AddAssigneeRow = ({ assignees }: { assignees: readonly AssigneePayload[] }
  * management is a sanctioned mutation this layer adds, same standing as
  * reviewer management (see the design doc's v2.6 addendum).
  */
-export const AssigneeStrip = ({ assignees }: { assignees: AssigneePayload[] }): ReactNode => {
+export const AssigneeStrip = ({
+  assignees,
+  locked = false,
+}: {
+  assignees: AssigneePayload[];
+  /** MERGED/CLOSED PR, or an unknown viewer — see `AssigneeRow`'s doc.
+   * Withholds add/remove; rows stay read-only. */
+  locked?: boolean;
+}): ReactNode => {
   const { open, id, position, triggerRef, tooltipRef, triggerProps, close } = useTooltip({
     hoverDelayMs: 0,
   });
@@ -117,9 +135,9 @@ export const AssigneeStrip = ({ assignees }: { assignees: AssigneePayload[] }): 
           >
             <ul className="assignee-popover-list">
               {assignees.map((assignee) => (
-                <AssigneeRow key={assignee.login} assignee={assignee} />
+                <AssigneeRow key={assignee.login} assignee={assignee} locked={locked} />
               ))}
-              <AddAssigneeRow assignees={assignees} />
+              {!locked && <AddAssigneeRow assignees={assignees} />}
             </ul>
           </span>
         )}

@@ -510,5 +510,88 @@ describe("ReviewerStrip", () => {
       );
       expect(logins).toEqual(["@dana"]);
     });
+
+    it("never offers the PR author as a candidate — GitHub rejects author-as-reviewer server-side", () => {
+      // Before this exclusion, a non-author viewer who picked the author
+      // from this list got nothing but a generic "Add reviewer failed: ..."
+      // toast with no clue why: GitHub 422s the request, and purr's own
+      // validation never checked for it client-side.
+      queryClient.setQueryData(mentionableKey(fixtureRef, ""), {
+        users: [
+          { login: "author-user", name: "The Author" },
+          { login: "dana", name: "Dana" },
+        ],
+      });
+      const { container } = render(
+        <ReviewerStrip reviewers={[]} viewerLogin="octouser" authorLogin="author-user" />,
+      );
+      const popover = openPopover(container);
+      const input = popover.querySelector<HTMLInputElement>(".person-picker-input")!;
+      fireEvent.focus(input);
+      const logins = [...popover.querySelectorAll(".person-picker-login")].map(
+        (el) => el.textContent,
+      );
+      expect(logins).toEqual(["@dana"]);
+    });
+
+    it("excludes the author case-insensitively", () => {
+      queryClient.setQueryData(mentionableKey(fixtureRef, ""), {
+        users: [
+          { login: "Author-User", name: "The Author" },
+          { login: "dana", name: "Dana" },
+        ],
+      });
+      const { container } = render(
+        <ReviewerStrip reviewers={[]} viewerLogin="octouser" authorLogin="author-user" />,
+      );
+      const popover = openPopover(container);
+      const input = popover.querySelector<HTMLInputElement>(".person-picker-input")!;
+      fireEvent.focus(input);
+      const logins = [...popover.querySelectorAll(".person-picker-login")].map(
+        (el) => el.textContent,
+      );
+      expect(logins).toEqual(["@dana"]);
+    });
+  });
+
+  describe("locked — MERGED/CLOSED PR or an unknown viewer withholds every action", () => {
+    it("shows no re-request, remove, or Add-reviewer affordance when locked, but keeps the rows read-only", () => {
+      const { container } = render(
+        <ReviewerStrip
+          reviewers={[
+            reviewer({ login: "alice", state: "APPROVED" }),
+            reviewer({ login: "bob", state: "REQUESTED" }),
+          ]}
+          viewerLogin="octouser"
+          locked
+        />,
+      );
+      const popover = openPopover(container);
+      // The rows themselves are still there, informative...
+      const rows = [...popover.querySelectorAll(".reviewer-row")];
+      expect(rows).toHaveLength(2);
+      expect(rows[0]!.textContent).toContain("alice");
+      expect(rows[1]!.textContent).toContain("bob");
+      // ...but every action is gone, not merely disabled-looking.
+      expect(popover.querySelector(".reviewer-request-btn")).toBeNull();
+      expect(popover.querySelector(".reviewer-remove-btn")).toBeNull();
+      expect(popover.querySelector(".person-picker-input")).toBeNull();
+    });
+
+    it("still shows the normal actions when NOT locked, for contrast", () => {
+      const { container } = render(
+        <ReviewerStrip
+          reviewers={[
+            reviewer({ login: "alice", state: "APPROVED" }),
+            reviewer({ login: "bob", state: "REQUESTED" }),
+          ]}
+          viewerLogin="octouser"
+        />,
+      );
+      const popover = openPopover(container);
+      expect(popover.querySelector(".reviewer-request-btn")).toBeTruthy();
+      expect(popover.querySelector(".reviewer-remove-btn")).toBeTruthy();
+      expect(popover.querySelector(".person-picker-input")).toBeTruthy();
+    });
   });
 });

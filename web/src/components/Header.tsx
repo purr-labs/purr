@@ -101,6 +101,16 @@ export const Header = (): ReactNode => {
   const stateChip = pr
     ? prStatusChip(checks?.prState ?? pr.state, checks?.isDraft ?? pr.isDraft)
     : null;
+  // Shared by the reviewer/assignee strips below: GitHub 422s a reviewer-
+  // request or assignee mutation on a PR that's no longer OPEN, and an
+  // unknown viewer (session built offline — `session.viewerLogin` never
+  // resolved) can't safely be told apart from the reviewer/assignee they'd
+  // be acting on. Same policy the re-request button already applied to
+  // itself; this extends it to add/remove too, and to assignees.
+  const viewerLogin = session?.viewerLogin ?? null;
+  const effectivePrState = pr ? (checks?.prState ?? pr.state) : null;
+  const reviewManagementLocked =
+    viewerLogin === null || effectivePrState === "MERGED" || effectivePrState === "CLOSED";
   const refreshLabel = refreshing ? "Refreshing…" : "Refresh";
   // Gates the title tooltip to actually-truncated titles only (see the hook's doc).
   const [titleRef, titleTruncated] = useIsTruncated();
@@ -157,9 +167,14 @@ export const Header = (): ReactNode => {
               <ChecksIndicator rollup={checks?.checks ?? pr.checks} />
               <ReviewerStrip
                 reviewers={checks?.reviewers ?? pr.reviewers}
-                viewerLogin={session?.viewerLogin ?? null}
+                viewerLogin={viewerLogin}
+                authorLogin={pr.author ?? null}
+                locked={reviewManagementLocked}
               />
-              <AssigneeStrip assignees={checks?.assignees ?? pr.assignees} />
+              <AssigneeStrip
+                assignees={checks?.assignees ?? pr.assignees}
+                locked={reviewManagementLocked}
+              />
             </>
           )}
           <OfflineIndicator />

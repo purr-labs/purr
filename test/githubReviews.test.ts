@@ -6,6 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import * as github from "../src/github.ts";
+import { computeChecksRollup } from "../src/checks.ts";
 import { installFakeGh, type FakeGh } from "./helpers/fakeGh.ts";
 
 const onlyCall = (gh: FakeGh): string[] => {
@@ -379,6 +380,21 @@ void test("requestReview rejects when the login resolves to no GitHub user", asy
   assert.equal(gh.calls().length, 1, "the mutation never fires without a resolved id");
 });
 
+void test("requestReview's failure is honest about the common cause: a bot/app participant, not a real user", async (t) => {
+  // `user(login:)` only resolves GitHub's `User` type — never a Bot, which
+  // is exactly what a PR's own comment authors (dependabot, a review bot)
+  // can be, and purr's `/mentionable` participants merge those logins in
+  // with no type info to filter them out first (see `mentionParticipants`
+  // in server.ts). The message names that specifically, rather than
+  // reading as a plain "typo'd the login" error.
+  const gh = installFakeGh(t);
+  gh.respond(JSON.stringify({ data: { user: null } }));
+  await assert.rejects(
+    github.requestReview("PR_1", "copilot-pull-request-reviewer"),
+    /bots, apps, and organizations can't be requested as reviewers\/assignees/,
+  );
+});
+
 void test("removeReviewRequest deletes exactly the named reviewer via REST, never GraphQL", async (t) => {
   const gh = installFakeGh(t);
   gh.respond("{}");
@@ -509,6 +525,74 @@ void test("commitChecksRollups keys each commit's raw contexts by oid", async (t
   const queryArg = call.find((a) => a.startsWith("query="));
   assert.match(queryArg!, /commits\(first:100\)/);
   assert.match(queryArg!, /contexts\(first:100\)/);
+});
+
+void test("commitChecksRollups' query asks for the duration-bearing fields, and a completed check's timestamps survive to computeChecksRollup", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    oid: "c1",
+                    statusCheckRollup: {
+                      contexts: {
+                        nodes: [
+                          {
+                            __typename: "CheckRun",
+                            name: "lint",
+                            status: "COMPLETED",
+                            conclusion: "SUCCESS",
+                            detailsUrl: "https://github.com/o/r/actions/runs/1",
+                            startedAt: "2026-09-01T00:00:00Z",
+                            completedAt: "2026-09-01T00:00:45Z",
+                          },
+                          {
+                            __typename: "StatusContext",
+                            context: "ci/legacy",
+                            state: "SUCCESS",
+                            targetUrl: null,
+                            createdAt: "2026-09-01T00:00:10Z",
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    }),
+  );
+  const map = await github.commitChecksRollups("octo/widgets", 7);
+  const call = onlyCall(gh);
+  const queryArg = call.find((a) => a.startsWith("query="))!;
+  // The regression this pins: the query used to select only
+  // `name conclusion status detailsUrl` for CheckRun (and `context state
+  // targetUrl` for StatusContext), never the timestamps `normalizeCheck`
+  // needs to compute a duration — every commit check rendered "running…"
+  // forever, even for a check that finished days ago.
+  assert.match(queryArg, /CheckRun\{[^}]*startedAt[^}]*completedAt/);
+  assert.match(queryArg, /StatusContext\{[^}]*createdAt/);
+  const rollup = computeChecksRollup(map.get("c1")!);
+  const lint = rollup.checks.find((c) => c.name === "lint")!;
+  assert.equal(lint.startedAt, "2026-09-01T00:00:00Z");
+  assert.equal(lint.completedAt, "2026-09-01T00:00:45Z");
+  // A completed check's duration (client-side `checkDuration`, tested in
+  // ChecksIndicator.test.tsx) is `completedAt - startedAt` in seconds — 45s
+  // here. `checkDuration` reads `completedAt` first: null there (the bug
+  // this test pins) always renders "running\u2026" regardless of startedAt.
+  const durationMs = new Date(lint.completedAt).getTime() - new Date(lint.startedAt).getTime();
+  assert.equal(durationMs, 45_000);
+  const legacy = rollup.checks.find((c) => c.name === "ci/legacy")!;
+  assert.equal(legacy.startedAt, "2026-09-01T00:00:10Z");
+  assert.equal(legacy.completedAt, "2026-09-01T00:00:10Z");
 });
 
 void test("commitChecksRollups honestly reflects whatever the query returns — no extra local truncation", async (t) => {
