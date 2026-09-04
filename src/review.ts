@@ -3,10 +3,12 @@
 
 import * as git from "./git.ts";
 import * as github from "./github.ts";
+import { isGeneratedFile } from "./generated.ts";
 import type { PullRequest } from "./github.ts";
 import * as store from "./state.ts";
 import type { ReviewState } from "./state.ts";
 import type {
+  ChurnPayload,
   CommitView,
   DiffResponse,
   FileReviewResult,
@@ -150,6 +152,57 @@ export const resolveLabels = (session: Session, commits: CommitView[]): LabelPay
     }
     return { ...label, resolved: null };
   });
+};
+
+/** The most generated-file entries `churnBreakdown` puts in the payload. */
+const MAX_CHURN_FILES = 50;
+
+/**
+ * The head diff's churn, split into hand-written and generated files —
+ * feature 11's data source for the header's rich hover tooltip. Generated
+ * status per file is `.gitattributes`' `linguist-generated` (read at
+ * session head, so it works against a bare auto-clone) when set, falling
+ * back to the built-in pattern list. Generated files are returned in
+ * descending total-churn order, capped at `MAX_CHURN_FILES` (`totalFiles`
+ * carries the uncapped count so the client's "+N more" stays accurate); the
+ * client further caps how many of those it displays in the tooltip itself.
+ */
+export const churnBreakdown = ({ base, head, dir }: Session): ChurnPayload => {
+  const files = git.numstatInRange(base, head, dir);
+  const attrs = git.checkAttrGenerated(
+    head,
+    files.map((file) => file.path),
+    dir,
+  );
+  const handwritten = { additions: 0, deletions: 0 };
+  const generatedFiles: { path: string; additions: number; deletions: number }[] = [];
+  for (const file of files) {
+    if (isGeneratedFile(file.path, attrs[file.path])) {
+      generatedFiles.push(file);
+    } else {
+      handwritten.additions += file.additions;
+      handwritten.deletions += file.deletions;
+    }
+  }
+  generatedFiles.sort(
+    (a, b) =>
+      b.additions + b.deletions - (a.additions + a.deletions) || a.path.localeCompare(b.path),
+  );
+  const generated = generatedFiles.reduce(
+    (sum, file) => ({
+      additions: sum.additions + file.additions,
+      deletions: sum.deletions + file.deletions,
+    }),
+    { additions: 0, deletions: 0 },
+  );
+  return {
+    handwritten,
+    generated: {
+      ...generated,
+      totalFiles: generatedFiles.length,
+      files: generatedFiles.slice(0, MAX_CHURN_FILES),
+    },
+  };
 };
 
 export const summary = (session: Session): ReviewSummary => {

@@ -167,6 +167,96 @@ export const filesInCommit = (sha: string, dir?: string): FileChange[] =>
 export const filesInRange = (base: string, head: string, dir?: string): FileChange[] =>
   parseNameStatus(git(...inDir(dir, ["diff", "--name-status", "-z", "-M", base, head])));
 
+/** One file's line-level churn, from `git diff --numstat`. */
+export interface FileNumstat {
+  path: string;
+  additions: number;
+  deletions: number;
+}
+
+/**
+ * `--numstat -z` emits `add\tdel\tpath\0` per file, except a rename, which
+ * emits `add\tdel\t\0oldPath\0newPath\0` — the path field is left empty and
+ * the two paths follow as their own NUL-terminated tokens instead. Binary
+ * files report `-\t-\tpath`, counted here as zero (no line-level number to
+ * show).
+ */
+const parseNumstat = (raw: string): FileNumstat[] => {
+  const tokens = raw.split("\0").filter((token) => token !== "");
+  const files: FileNumstat[] = [];
+  let index = 0;
+  while (index < tokens.length) {
+    const entry = tokens[index];
+    if (entry === undefined) break;
+    const match = /^(\d+|-)\t(\d+|-)\t(.*)$/.exec(entry);
+    if (!match) throw new Error("malformed git numstat output");
+    const additions = match[1] === "-" ? 0 : Number(match[1]);
+    const deletions = match[2] === "-" ? 0 : Number(match[2]);
+    const inlinePath = match[3] ?? "";
+    if (inlinePath === "") {
+      const path = tokens[index + 2];
+      if (path === undefined) throw new Error("malformed git numstat rename output");
+      files.push({ path, additions, deletions });
+      index += 3;
+    } else {
+      files.push({ path: inlinePath, additions, deletions });
+      index += 1;
+    }
+  }
+  return files;
+};
+
+/** Per-file line churn for the cumulative base..head range. */
+export const numstatInRange = (base: string, head: string, dir?: string): FileNumstat[] =>
+  parseNumstat(git(...inDir(dir, ["diff", "--numstat", "-z", "-M", base, head])));
+
+/**
+ * `git check-attr`'s value for a boolean attribute: `set` (bare attribute
+ * name, e.g. `linguist-generated`) or `unset` (`-linguist-generated`) are the
+ * documented boolean spellings; `true`/`false` are what an explicit
+ * `attr=true`/`attr=false` value reports instead. Anything else —
+ * `unspecified`, or an explicitly empty `attr=` value — is unknown.
+ */
+const attrBoolean = (value: string | undefined): boolean | undefined => {
+  if (value === "set" || value === "true") return true;
+  if (value === "unset" || value === "false") return false;
+  return undefined;
+};
+
+/**
+ * The `linguist-generated` attribute for each of `paths`, resolved against
+ * `.gitattributes` as it exists at `rev` (`--source` reads the attribute
+ * files from that tree rather than the worktree, so this works against a
+ * bare clone too). `true`/`false` when the attribute is set explicitly;
+ * `undefined` when unspecified, leaving it to the built-in pattern fallback.
+ */
+export const checkAttrGenerated = (
+  rev: string,
+  paths: string[],
+  dir?: string,
+): Record<string, boolean | undefined> => {
+  if (paths.length === 0) return {};
+  const result = spawnSync(
+    "git",
+    inDir(dir, ["check-attr", "--stdin", "-z", "--source", rev, "linguist-generated"]),
+    { encoding: "utf8", input: paths.map((path) => `${path}\0`).join(""), maxBuffer: MAX_BUFFER },
+  );
+  // Only the trailing empty token (from the final `\0`) is structural; an
+  // interior empty token is a legitimate empty attribute *value* (`attr=`)
+  // and must be kept, or every triplet after it shifts by one.
+  const tokens = (result.stdout ?? "").split("\0");
+  if (tokens[tokens.length - 1] === "") tokens.pop();
+  const values: Record<string, boolean | undefined> = {};
+  // Each path emits exactly 3 tokens (path, attribute name, value) since
+  // only one attribute was requested.
+  for (let index = 0; index + 2 < tokens.length; index += 3) {
+    const path = tokens[index];
+    if (path === undefined) continue;
+    values[path] = attrBoolean(tokens[index + 2]);
+  }
+  return values;
+};
+
 /**
  * Raw unified diff text. `commit` diffs a single commit against its parent;
  * omit it for the cumulative range.

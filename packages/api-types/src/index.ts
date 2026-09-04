@@ -110,6 +110,27 @@ export interface PrInfo {
   deletions: number;
 }
 
+/** One generated file's churn, for the breakdown tooltip's per-file list. */
+export interface ChurnFileEntry {
+  path: string;
+  additions: number;
+  deletions: number;
+}
+
+/**
+ * The head diff's churn, split into hand-written and generated files.
+ * `generated.files` lists generated files with their own +/-, in descending
+ * total-churn order, capped server-side (`MAX_CHURN_FILES` in
+ * `src/review.ts`) so a repo with thousands of generated files can't bloat
+ * the payload; `totalFiles` is the *un*capped count, so the client's
+ * "+N more" stays accurate even past that cap. The totals (`handwritten`,
+ * `generated`) are always the full split, independent of the cap.
+ */
+export interface ChurnPayload {
+  handwritten: { additions: number; deletions: number };
+  generated: { additions: number; deletions: number; totalFiles: number; files: ChurnFileEntry[] };
+}
+
 /** The GET /api/session (and POST /api/refresh) response. */
 export interface SessionPayload {
   repo: string;
@@ -119,6 +140,7 @@ export interface SessionPayload {
   commits: CommitView[];
   headFiles: FileView[];
   summary: ReviewSummary;
+  churn: ChurnPayload;
 }
 
 /**

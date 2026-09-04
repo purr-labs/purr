@@ -57,6 +57,10 @@ export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPay
   ],
   headFiles: [makeFile("src/widget.ts"), makeFile("README.md", { reviewed: true })],
   summary: { total: 2, reviewed: 1, remaining: 1 },
+  churn: {
+    handwritten: { additions: 12, deletions: 4 },
+    generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
+  },
   ...overrides,
 });
 

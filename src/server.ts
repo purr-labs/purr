@@ -436,6 +436,7 @@ const sessionPayload = ({ session, commitViews }: SessionEntry): SessionPayload 
   commits: commitViews(),
   headFiles: review.headView(session),
   summary: review.summary(session),
+  churn: review.churnBreakdown(session),
 });
 
 /**

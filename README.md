@@ -90,12 +90,28 @@ and the diff on the right.
   github.com too — and are submitted from the review bar: Approve, Comment, or
   Request changes. Replies join the pending review when one is open; otherwise
   they post immediately, exactly like on github.com.
-- Deep links: the URL hash carries the file, commit, and view, so a particular
-  spot is bookmarkable.
+- Deep links: the URL hash carries the PR, file, commit, and view, so a
+  particular spot is bookmarkable.
+- Multiple PRs open as tabs, each keeping its own scope, file, and scroll
+  position; within a PR, files open side by side in free-form split panels
+  (drag to rearrange; layouts persist per PR). `⌘K`/`Ctrl+K` opens a fuzzy PR
+  selector that searches every repo `gh` can see by number, title, branch, or
+  repo.
+- The file list toggles between a flat list and a collapsible tree; a
+  three-way light/dark/system theme control lives in the header.
+- Label any line with a name and note (`l`); the Labels panel jumps back to it
+  from any commit, file, or tab. Labels are blob-keyed like reviewed state, so
+  they survive rebases until the file itself changes.
+- Marking a file reviewed pushes GitHub's native Viewed checkbox automatically
+  whenever the head-level verdict changes — no manual sync step in the UI.
+- The refresh button grows a dot when the PR changed upstream (new commits vs
+  other activity, told apart in the tooltip); hovering the +/− churn numbers
+  breaks them down into hand-written vs generated changes (lockfiles,
+  `linguist-generated`, minified bundles), itemized per generated file.
 
 Keys: `j`/`k` files, `[`/`]` commits, `r` reviewed, `a` mark all in scope, `v`
-split/unified, `w` whitespace, `x` context, `c` comment, `/` filter, `⌘↵` review
-bar, `?` help.
+split/unified, `w` whitespace, `x` context, `c` comment, `l` label line, `/`
+filter, `⌘K` PR selector, `⌘↵` review bar, `?` help.
 
 ## Terminal UI
 
@@ -131,7 +147,11 @@ restart", which is exactly what review progress is — so `state`, not `data`.
 | `src/git.ts`                   | git plumbing and the unified-diff parser                                                     |
 | `src/github.ts`                | `gh` wrappers: PR data, viewed state, reviews, replies                                       |
 | `src/review.ts`                | the shared model both UIs drive                                                              |
+| `src/sessions.ts`              | per-PR session manager and the bare auto-clone cache                                         |
 | `src/server.ts`                | local HTTP API + static files                                                                |
+| `src/viewedSync.ts`            | implicit GitHub Viewed pushes (per-path ordering, retry)                                     |
+| `src/poller.ts`                | upstream-change poller behind the refresh indicator                                          |
+| `src/generated.ts`             | generated-file detection for the churn breakdown                                             |
 | `src/tui.ts`, `src/viewers.ts` | terminal UI and diff-viewer plugins                                                          |
 | `web/`                         | the browser UI (React + Vite; `pnpm install` or `pnpm build:web` builds it into `web/dist/`) |
 | `packages/api-types`           | shared wire types between `src/server.ts` and `web/src/` (types only, `import type` only)    |

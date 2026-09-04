@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 
-import { setFileReviewed, toggleFile } from "../src/review.ts";
+import { churnBreakdown, setFileReviewed, toggleFile } from "../src/review.ts";
 import type { Session } from "../src/review.ts";
 
 const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {
@@ -151,4 +151,93 @@ void test("toggleFile mirrors setFileReviewed's headChanged semantics", (t) => {
   const second = toggleFile(session, { path: "stable.ts" });
   assert.equal(second.reviewed, false);
   assert.equal(second.headChanged, true);
+});
+
+/**
+ * A base..head range with one hand-written file (`app.ts`), one built-in
+ * generated pattern (`pnpm-lock.yaml`), and one file whose `.gitattributes`
+ * override flips it: `override.ts` matches no built-in pattern but is
+ * declared `linguist-generated=true`.
+ */
+const buildChurnFixture = () => {
+  const root = mkdtempSync(join(tmpdir(), "purr-churn-"));
+  const commit = (message: string) =>
+    shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
+  shell(root, "git init -q -b main");
+  writeFileSync(join(root, "app.ts"), "export const app = 1;\n");
+  writeFileSync(join(root, "pnpm-lock.yaml"), "lockfileVersion: 1\n");
+  writeFileSync(join(root, "override.ts"), "export const o = 1;\n");
+  writeFileSync(join(root, ".gitattributes"), "override.ts linguist-generated=true\n");
+  commit("base");
+  const base = shell(root, "git rev-parse HEAD").trim();
+
+  writeFileSync(join(root, "app.ts"), "export const app = 1;\nexport const app2 = 2;\n");
+  writeFileSync(join(root, "pnpm-lock.yaml"), "lockfileVersion: 1\nfoo: bar\nbaz: qux\n");
+  writeFileSync(join(root, "override.ts"), "export const o = 1;\nexport const o2 = 2;\n");
+  commit("second");
+  const head = shell(root, "git rev-parse HEAD").trim();
+
+  return { root, base, head };
+};
+
+void test("churnBreakdown splits hand-written from generated files", (t) => {
+  isolateState(t);
+  const { root, base, head } = buildChurnFixture();
+  const session = fakeSession(root, base, head);
+  const churn = churnBreakdown(session);
+  assert.deepEqual(churn.handwritten, { additions: 1, deletions: 0 });
+  assert.equal(churn.generated.additions, 3); // 2 (pnpm-lock.yaml) + 1 (override.ts)
+  assert.equal(churn.generated.deletions, 0);
+  assert.equal(churn.generated.totalFiles, 2);
+  const paths = churn.generated.files.map((file) => file.path).toSorted();
+  assert.deepEqual(paths, ["override.ts", "pnpm-lock.yaml"]);
+});
+
+void test("churnBreakdown: a linguist-generated=false override wins over a built-in match", (t) => {
+  isolateState(t);
+  const { root, base } = buildChurnFixture();
+  // Force the lockfile back to hand-written via an explicit override, added
+  // *after* the range's commits — checkAttrGenerated reads it at `head`.
+  writeFileSync(
+    join(root, ".gitattributes"),
+    "override.ts linguist-generated=true\npnpm-lock.yaml linguist-generated=false\n",
+  );
+  shell(
+    root,
+    "git add -A && git -c user.email=t@t -c user.name=t commit -qm attrs --amend --no-edit",
+  );
+  const newHead = shell(root, "git rev-parse HEAD").trim();
+  const session = fakeSession(root, base, newHead);
+  const churn = churnBreakdown(session);
+  const paths = churn.generated.files.map((file) => file.path);
+  assert.deepEqual(paths, ["override.ts"]);
+  // app.ts (+1) + pnpm-lock.yaml (+2, now hand-written) + .gitattributes' own
+  // +1 line (the override itself, amended into the diffed commit).
+  assert.equal(churn.handwritten.additions, 1 + 2 + 1);
+  assert.equal(churn.generated.additions, 1); // override.ts alone
+});
+
+void test("churnBreakdown caps generated.files at 50 while totalFiles reports the true count", (t) => {
+  isolateState(t);
+  const root = mkdtempSync(join(tmpdir(), "purr-churn-cap-"));
+  const commit = (message: string) =>
+    shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
+  shell(root, "git init -q -b main");
+  writeFileSync(join(root, "README.md"), "placeholder\n");
+  commit("base");
+  const base = shell(root, "git rev-parse HEAD").trim();
+
+  // 55 built-in-pattern generated files (*.min.js), well past the 50 cap.
+  for (let i = 0; i < 55; i++) {
+    writeFileSync(join(root, `file-${i}.min.js`), `console.log(${i});\n`);
+  }
+  commit("second");
+  const head = shell(root, "git rev-parse HEAD").trim();
+
+  const session = fakeSession(root, base, head);
+  const churn = churnBreakdown(session);
+  assert.equal(churn.generated.totalFiles, 55);
+  assert.equal(churn.generated.files.length, 50);
+  // The totals still reflect all 55 files, not just the capped list.
+  assert.equal(churn.generated.additions, 55);
 });

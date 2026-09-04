@@ -4,6 +4,7 @@ import { refresh } from "../actions.ts";
 import { pendingCommentCount } from "../lib/threads.ts";
 import { useLabels, useReview, useSession, useStatus } from "../queries.ts";
 import { prTabKey, toast, useUi } from "../store.ts";
+import { ChurnIndicator } from "./ChurnIndicator.tsx";
 import { ThemeToggle } from "./ThemeToggle.tsx";
 
 /** The Refresh button's title, differentiating new commits from other PR activity. */
@@ -55,10 +56,7 @@ export const Header = (): ReactNode => {
               <span className="chip">
                 {pr.headRefName} → {pr.baseRefName}
               </span>
-              <span className="churn">
-                <span className="plus">+{pr.additions}</span>{" "}
-                <span className="minus">−{pr.deletions}</span>
-              </span>
+              {session?.churn && <ChurnIndicator churn={session.churn} />}
               {pr.isDraft && <span className="chip">draft</span>}
               {pr.reviewDecision && <span className="chip">{pr.reviewDecision.toLowerCase()}</span>}
               <a className="chip" href={pr.url} target="_blank" rel="noreferrer">
