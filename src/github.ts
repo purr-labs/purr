@@ -332,9 +332,7 @@ export const setViewedAsync = async (
   );
 };
 
-export const viewedStates = (repo: string, number: number): ViewedStatesMap => {
-  const [owner, name] = repo.split("/");
-  const query = `query($owner:String!,$name:String!,$number:Int!,$cursor:String){
+const VIEWED_STATES_QUERY = `query($owner:String!,$name:String!,$number:Int!,$cursor:String){
     repository(owner:$owner,name:$name){
       pullRequest(number:$number){
         files(first:100,after:$cursor){
@@ -344,12 +342,15 @@ export const viewedStates = (repo: string, number: number): ViewedStatesMap => {
       }
     }
   }`;
-  const result = ghJson<ViewedStatesPage | ViewedStatesPage[]>(
+
+const viewedStatesArgs = (repo: string, number: number): string[] => {
+  const [owner, name] = repo.split("/");
+  return [
     "api",
     "graphql",
     "--paginate",
     "-f",
-    `query=${query}`,
+    `query=${VIEWED_STATES_QUERY}`,
     "-F",
     `owner=${owner}`,
     "-F",
@@ -357,7 +358,10 @@ export const viewedStates = (repo: string, number: number): ViewedStatesMap => {
     "-F",
     `number=${number}`,
     "--slurp",
-  );
+  ];
+};
+
+const flattenViewedStates = (result: ViewedStatesPage | ViewedStatesPage[]): ViewedStatesMap => {
   const pages = Array.isArray(result) ? result : [result];
   return Object.fromEntries(
     pages.flatMap((page) =>
@@ -368,6 +372,17 @@ export const viewedStates = (repo: string, number: number): ViewedStatesMap => {
     ),
   );
 };
+
+export const viewedStates = (repo: string, number: number): ViewedStatesMap =>
+  flattenViewedStates(
+    ghJson<ViewedStatesPage | ViewedStatesPage[]>(...viewedStatesArgs(repo, number)),
+  );
+
+/** Async `viewedStates`, for the post-refresh reconciliation fired off the refresh route. */
+export const viewedStatesAsync = async (repo: string, number: number): Promise<ViewedStatesMap> =>
+  flattenViewedStates(
+    await ghJsonAsync<ViewedStatesPage | ViewedStatesPage[]>(...viewedStatesArgs(repo, number)),
+  );
 
 /* --------------------------------------------------- native review support
  *

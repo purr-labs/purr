@@ -307,6 +307,23 @@ export const syncViewed = (session: Session): SyncViewedResult => {
   return { pushed: changes.length, total: files.length };
 };
 
+/**
+ * Async `syncViewed`, for the server's post-refresh reconciliation after a
+ * stale-skipped Viewed push (see `viewedSync.reconcileAfterRefresh`): the
+ * refresh route fires it off unawaited, so the `gh` round-trips must not run
+ * through `execFileSync` on the event loop. Pushes sequentially — the whole
+ * call is background work, and gentleness on gh's rate limit beats latency.
+ */
+export const syncViewedAsync = async (session: Session): Promise<SyncViewedResult> => {
+  const files = headView(session);
+  const remote = await github.viewedStatesAsync(session.repo, session.pr.number);
+  const changes = files.filter((file) => (remote[file.path] === "VIEWED") !== file.reviewed);
+  for (const file of changes) {
+    await github.setViewedAsync(session.pr.id, file.path, file.reviewed);
+  }
+  return { pushed: changes.length, total: files.length };
+};
+
 /** A legacy local draft as the pending-review thread it becomes. */
 const asThread = (draft: store.LegacyDraft): github.AddReviewThreadInput => ({
   path: draft.path,

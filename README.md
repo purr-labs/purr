@@ -104,6 +104,11 @@ and the diff on the right.
   they survive rebases until the file itself changes.
 - Marking a file reviewed pushes GitHub's native Viewed checkbox automatically
   whenever the head-level verdict changes — no manual sync step in the UI.
+  Rapid marks debounce into one batch, and each batch is dispatched only after
+  verifying the PR's head hasn't moved upstream since the session was built —
+  a stale session never marks content on GitHub you didn't actually see. A
+  stale-skipped batch toasts once, and the next refresh reconciles GitHub
+  against the new head.
 - The refresh button grows a dot when the PR changed upstream (new commits vs
   other activity, told apart in the tooltip); hovering the +/− churn numbers
   breaks them down into hand-written vs generated changes (lockfiles,

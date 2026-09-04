@@ -490,18 +490,6 @@ const isMissingBodyQuirk = (error: unknown): boolean => {
   return text.includes("missing body");
 };
 
-/**
- * Fires the implicit Viewed push for `changes` off the request path — never
- * awaited by a route handler, so a `gh` GraphQL round-trip never delays a
- * reviewed-toggle response. `viewedSync.pushViewedChanges` never rejects
- * (failures are tracked for the next call's retry), but the promise is still
- * caught defensively rather than left floating.
- */
-const pushImplicitViewed = (session: Session, ref: PrRef, changes: ViewedChange[]): void => {
-  if (changes.length === 0) return;
-  viewedSync.pushViewedChanges(refKey(ref), session.pr.id, changes).catch(() => {});
-};
-
 /** `/api/pr/:owner/:repo/:number/<tail>` — the PR-scoped route shape. */
 const PR_PATH = /^\/api\/pr\/([\w.-]+)\/([\w.-]+)\/(\d+)\/(.+)$/;
 
@@ -604,6 +592,28 @@ export const startServer = async ({
       // best-effort; see the comment above.
     }
   };
+  /**
+   * Fires the implicit Viewed push for `changes` off the request path — never
+   * awaited by a route handler, so a `gh` GraphQL round-trip never delays a
+   * reviewed-toggle response. Batches ride viewedSync's per-PR debounce, and
+   * each batch verifies GitHub's current head against the session's before
+   * dispatch (poller-fresh when possible — no extra `gh` call): verdicts
+   * computed against a session head the PR has since moved past are dropped,
+   * not pushed (see the stale-head guard in viewedSync.ts).
+   * `queueViewedChanges` never rejects (push failures are tracked for the
+   * next call's retry), but the promise is still caught defensively rather
+   * than left floating.
+   */
+  const pushImplicitViewed = (session: Session, ref: PrRef, changes: ViewedChange[]): void => {
+    if (changes.length === 0) return;
+    viewedSync
+      .queueViewedChanges(refKey(ref), session.pr.id, changes, {
+        sessionHeadOid: session.pr.headRefOid,
+        fetchHeadOid: () => poller.currentHeadOid(ref),
+      })
+      .catch(() => {});
+  };
+
   const searchPrs = createPrSearcher({
     // Recents ride a 30s single-flight cache: typing must not re-run gh.
     recents: createRecentsProvider(recentPrs),
@@ -787,6 +797,15 @@ export const startServer = async ({
       // — reset the poller's baseline to it so the badge clears immediately,
       // not on whatever the next 30s status poll happens to see.
       poller.track(ref, statusBaseline(refreshed.session));
+      // If a Viewed batch was stale-dropped (the PR moved past the old
+      // session's head before its verdicts could be pushed), the rebuild is
+      // the moment GitHub can converge: one full reconciliation against the
+      // NEW head, fired off unawaited and failure-tolerant (a failure keeps
+      // the flag, so the next refresh owes it again). Refreshes with no
+      // stale-skip owed skip this entirely — it is not a per-refresh sync.
+      void viewedSync.reconcileAfterRefresh(refKey(ref), async () => {
+        await review.syncViewedAsync(refreshed.session);
+      });
       return sessionPayload(refreshed);
     },
 

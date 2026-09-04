@@ -213,11 +213,31 @@ const SYNC_STATUS_CHECK_DELAY_MS = 1500;
  * captured by the caller before scheduling, since the active PR can change
  * before this fires.
  */
+/**
+ * The last stale epoch toasted per PR status-URL: one toast per stale
+ * episode, not per mark. Epoch-based (the server counts episodes
+ * monotonically) rather than a seen/cleared boolean, so a new episode that
+ * begins before any check ever observes the cleared window between the two
+ * still toasts.
+ */
+const staleToastedEpoch = new Map<string, number>();
+
 const checkSyncStatus = (statusUrl: string, paths: string[]): void => {
   if (paths.length === 0) return;
   setTimeout(() => {
     api<SyncStatusPayload>(statusUrl)
       .then((status) => {
+        if (status.staleSkipped) {
+          // The push was dropped, not failed: the PR moved upstream and the
+          // verdicts were computed against a head the user is no longer
+          // looking at. Refreshing runs the reconciliation that converges
+          // GitHub — and bumps into the next episode's epoch if it happens again.
+          if (status.staleEpoch > (staleToastedEpoch.get(statusUrl) ?? 0)) {
+            staleToastedEpoch.set(statusUrl, status.staleEpoch);
+            toast("PR changed upstream — refresh to sync viewed state");
+          }
+          return;
+        }
         if (paths.some((path) => status.failed.includes(path))) {
           toast("Couldn't sync viewed state to GitHub — will retry");
         }

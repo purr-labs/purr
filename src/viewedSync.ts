@@ -46,6 +46,40 @@ interface PrSyncState {
   pending: Set<string>;
   /** path -> desired reviewed state, for paths whose last (non-superseded) push attempt failed. */
   failed: Map<string, boolean>;
+  /** path -> desired reviewed state, debounce-buffered but not yet dispatched (still "pending"). */
+  buffered: Map<string, boolean>;
+  /**
+   * The options the CURRENT buffer's intents were queued under. A batch
+   * never mixes session heads: a queue call arriving with a different
+   * `sessionHeadOid` (the session was rebuilt mid-window) flushes the old
+   * buffer first, so every intent is verified against the head its verdict
+   * was actually computed from.
+   */
+  batchOptions: QueueViewedOptions | null;
+  /** The trailing debounce timer for the buffered batch, when one is armed. */
+  batchTimer: ReturnType<typeof setTimeout> | null;
+  /** Resolves once the currently-buffered batch has been dispatched (or stale-dropped). */
+  batchDone: { promise: Promise<void>; resolve: () => void } | null;
+  /**
+   * Serializes batch dispatch (head verification + enqueue) per PR: batch
+   * N+1's verification awaits batch N's ENQUEUE — not its pushes — so two
+   * batches' verifications can never race their enqueues out of call order
+   * (an older mark landing after a newer unmark would flip GitHub against
+   * the user's final intent). Never rejects.
+   */
+  dispatchChain: Promise<void>;
+  /**
+   * Counts stale-dropped batches (GitHub's head no longer matched the
+   * session's). `staleEpoch > reconciledEpoch` means a post-refresh
+   * `syncViewed` reconciliation is owed; a settling push from before the
+   * drop compares its dispatch-time epoch against this to keep its stale
+   * failure out of the retry map.
+   */
+  staleEpoch: number;
+  /** The highest `staleEpoch` a successful reconciliation has converged GitHub up to. */
+  reconciledEpoch: number;
+  /** True while a reconciliation is in flight, so a second refresh can't double-fire it. */
+  reconciling: boolean;
 }
 
 const statesByKey = new Map<string, PrSyncState>();
@@ -53,18 +87,44 @@ const statesByKey = new Map<string, PrSyncState>();
 const stateFor = (key: string): PrSyncState => {
   let state = statesByKey.get(key);
   if (!state) {
-    state = { paths: new Map(), pending: new Set(), failed: new Map() };
+    state = {
+      paths: new Map(),
+      pending: new Set(),
+      failed: new Map(),
+      buffered: new Map(),
+      batchOptions: null,
+      batchTimer: null,
+      batchDone: null,
+      dispatchChain: Promise.resolve(),
+      staleEpoch: 0,
+      reconciledEpoch: 0,
+      reconciling: false,
+    };
     statesByKey.set(key, state);
   }
   return state;
 };
 
-/** The `GET .../sync-status` payload: what's in flight or failed, for the failure toast. */
+const isStale = (state: PrSyncState): boolean => state.staleEpoch > state.reconciledEpoch;
+
+/**
+ * The `GET .../sync-status` payload: what's in flight or failed, for the
+ * failure toast. A debounce-buffered path that hasn't dispatched yet counts
+ * as pending — the client's post-toggle check must not read "settled" out of
+ * a batch that is merely waiting out its window. `staleEpoch` lets the
+ * client toast once per stale episode even when it never observes the
+ * cleared window between two episodes.
+ */
 export const syncStatus = (key: string): SyncStatusPayload => {
   const state = statesByKey.get(key);
   return state
-    ? { pending: [...state.pending], failed: [...state.failed.keys()] }
-    : { pending: [], failed: [] };
+    ? {
+        pending: [...new Set([...state.pending, ...state.buffered.keys()])],
+        failed: [...state.failed.keys()],
+        staleSkipped: isStale(state),
+        staleEpoch: state.staleEpoch,
+      }
+    : { pending: [], failed: [], staleSkipped: false, staleEpoch: 0 };
 };
 
 /**
@@ -111,12 +171,19 @@ const drive = async (
   for (;;) {
     const generation = pathState.generation;
     const intent = pathState.latest;
+    const epoch = state.staleEpoch;
     await acquireSlot();
     try {
       await push(pullRequestId, path, intent);
       if (pathState.generation === generation) state.failed.delete(path);
     } catch {
-      if (pathState.generation === generation) state.failed.set(path, intent);
+      // The epoch check keeps a push dispatched BEFORE a stale drop from
+      // resurrecting its old-head verdict into the retry map by failing
+      // AFTER it — the drop cleared `failed` precisely because those
+      // verdicts are stale, and the next healthy batch must not re-push one.
+      if (pathState.generation === generation && state.staleEpoch === epoch) {
+        state.failed.set(path, intent);
+      }
     } finally {
       releaseSlot();
     }
@@ -186,8 +253,170 @@ export const pushViewedChanges = async (
   await Promise.all(waits);
 };
 
+/* -------------------------------------------- debounce + stale-head guard
+ *
+ * purr's LOCAL reviewed state is blob-keyed and inherently stale-safe: the
+ * user approves the exact content they saw. The GitHub Viewed push is not —
+ * its verdicts were computed against the SESSION's head, and if the PR
+ * gained commits upstream since that session was built, pushing would mark
+ * a path Viewed whose current content the user never saw. So batches are
+ * debounced per PR (rapid j-r-j-r marks coalesce into one batch) and the
+ * PR's current head is verified ONCE per batch before dispatch. A moved
+ * head drops the whole batch — retrying would push the same stale verdicts
+ * — records the PR as stale-skipped, and clears any failed-retry paths (the
+ * same stale verdicts). The post-refresh reconciliation below converges
+ * GitHub to the truth computed against the new head.
+ */
+
+/** ~500ms: long enough to coalesce a fast mark-advance-mark flow, short enough to feel immediate. */
+const DEFAULT_DEBOUNCE_MS = 500;
+
+const defaultDebounceMs = (): number => {
+  const raw = process.env.PURR_VIEWED_DEBOUNCE_MS;
+  const parsed = raw ? Number(raw) : NaN;
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : DEFAULT_DEBOUNCE_MS;
+};
+
+export interface QueueViewedOptions {
+  /** The head oid the session's verdicts were computed against. */
+  sessionHeadOid: string;
+  /** GitHub's CURRENT head oid — poller-fresh when possible, a direct `gh` call otherwise. */
+  fetchHeadOid: () => Promise<string>;
+  /** Injectable pusher, as on `pushViewedChanges`. */
+  push?: ViewedPusher;
+  /** The debounce window; injectable so tests don't wait out 500ms. */
+  debounceMs?: number;
+}
+
+const dispatchBatch = async (
+  state: PrSyncState,
+  key: string,
+  pullRequestId: string,
+  options: QueueViewedOptions,
+): Promise<void> => {
+  state.batchTimer = null;
+  const batch = [...state.buffered].map(([path, reviewed]) => ({ path, reviewed }));
+  state.buffered.clear();
+  state.batchOptions = null;
+  // Marks arriving from here on start a NEW batch (own window, own verification).
+  const done = state.batchDone;
+  state.batchDone = null;
+  // Assigned inside the chain link, which `await link` below strictly happens-after.
+  let settled: Promise<void> | undefined;
+  // Verification + enqueue ride the per-PR dispatch chain (see its field
+  // comment): the fetch is awaited BETWEEN taking the buffer and enqueueing,
+  // and without the chain two batches' fetches could resolve out of order,
+  // enqueueing an older intent after the newer one that superseded it.
+  const link = state.dispatchChain.then(async () => {
+    let headMatches = true;
+    try {
+      headMatches = (await options.fetchHeadOid()) === options.sessionHeadOid;
+    } catch {
+      // Unverifiable (gh offline/rate-limited): push anyway — the guard is
+      // best-effort on top of the previously-unguarded behavior, and if gh is
+      // truly down the pushes themselves fail into the normal failed-retry path.
+    }
+    if (headMatches) {
+      // Enqueues every path synchronously; the settle is awaited later,
+      // OUTSIDE the chain — the next batch must wait for this enqueue, not
+      // for GitHub.
+      settled = pushViewedChanges(key, pullRequestId, batch, options.push);
+    } else {
+      // The PR moved upstream: every buffered verdict — and every failed-retry
+      // verdict, computed against the same session head — is stale. Drop them
+      // all rather than retry; the local blob-keyed state stays correct, the
+      // refresh badge (poller sees headMoved) tells the user, and the
+      // post-refresh reconciliation pushes truth against the new head.
+      state.failed.clear();
+      state.staleEpoch += 1;
+    }
+  });
+  state.dispatchChain = link;
+  await link;
+  if (settled) await settled;
+  done?.resolve();
+};
+
+/**
+ * The server's entry point for implicit Viewed pushes: buffers `changes`
+ * into the PR's debounced batch (a newer intent for a path already buffered
+ * replaces it) and (re)arms the trailing window. A session rebuild
+ * mid-window (`sessionHeadOid` differing from the buffer's) flushes the old
+ * buffer first, verified against ITS OWN head — old-session verdicts must
+ * never be validated by the new session's head. Resolves once the batch
+ * containing these changes has settled — dispatched through
+ * `pushViewedChanges` after the head check, or dropped stale. Never rejects.
+ */
+export const queueViewedChanges = (
+  key: string,
+  pullRequestId: string,
+  changes: ViewedChange[],
+  options: QueueViewedOptions,
+): Promise<void> => {
+  const state = stateFor(key);
+  if (state.batchOptions && state.batchOptions.sessionHeadOid !== options.sessionHeadOid) {
+    if (state.batchTimer) clearTimeout(state.batchTimer);
+    // Takes the buffer and its `batchDone` synchronously, so the code below
+    // starts a fresh batch; the flushed batch's dispatch rides the chain
+    // ahead of the new one's.
+    void dispatchBatch(state, key, pullRequestId, state.batchOptions);
+  }
+  for (const { path, reviewed } of changes) state.buffered.set(path, reviewed);
+  state.batchOptions = options;
+  if (!state.batchDone) {
+    let resolve!: () => void;
+    const promise = new Promise<void>((r) => {
+      resolve = r;
+    });
+    state.batchDone = { promise, resolve };
+  }
+  if (state.batchTimer) clearTimeout(state.batchTimer);
+  state.batchTimer = setTimeout(() => {
+    void dispatchBatch(state, key, pullRequestId, options);
+  }, options.debounceMs ?? defaultDebounceMs());
+  return state.batchDone.promise;
+};
+
+/** Whether a stale-skip (or a failed/overtaken reconciliation) has left GitHub's Viewed state diverged. */
+export const needsReconcile = (key: string): boolean => {
+  const state = statesByKey.get(key);
+  return state ? isStale(state) : false;
+};
+
+/**
+ * Runs `reconcile` (the server passes `review.syncViewedAsync` against the
+ * just-rebuilt session) if — and only if — this PR owes one: a batch was
+ * stale-dropped and no reconciliation has converged GitHub since. Success
+ * marks reconciled only up to the epoch observed when the run STARTED — a
+ * new stale episode beginning mid-reconcile survives it, owed to the next
+ * refresh. Failure keeps everything owed. An in-flight guard keeps a double
+ * refresh from double-firing. Never rejects — the refresh route fires this
+ * off unawaited.
+ */
+export const reconcileAfterRefresh = async (
+  key: string,
+  reconcile: () => Promise<void>,
+): Promise<void> => {
+  const state = statesByKey.get(key);
+  if (!state || !isStale(state) || state.reconciling) return;
+  const epoch = state.staleEpoch;
+  state.reconciling = true;
+  try {
+    await reconcile();
+    state.reconciledEpoch = Math.max(state.reconciledEpoch, epoch);
+  } catch {
+    // Everything stays owed: the next refresh runs the reconciliation instead.
+  } finally {
+    state.reconciling = false;
+  }
+};
+
 /** Test-only: drops all tracked state, so tests don't leak between PR keys. */
 export const resetForTests = (): void => {
+  for (const state of statesByKey.values()) {
+    if (state.batchTimer) clearTimeout(state.batchTimer);
+    state.batchDone?.resolve();
+  }
   statesByKey.clear();
   activePushes = 0;
   pushWaiters.length = 0;

@@ -53,6 +53,15 @@ export interface Poller {
   acknowledgeOwnUpdate: (ref: PrRef, updatedAt: string) => void;
   /** The refresh-indicator payload: drift last observed vs. the tracked baseline. */
   status: (ref: PrRef) => PrStatusPayload;
+  /**
+   * GitHub's current head oid for `ref`, for the viewed-sync stale-head
+   * guard. Served from the poller's last observation when it is fresh
+   * (younger than the poll interval) — the common case, costing no `gh`
+   * call — and otherwise fetched directly (also refreshing the tracked
+   * observation, so back-to-back checks stay cheap). Rejects only when the
+   * direct fetch does.
+   */
+  currentHeadOid: (ref: PrRef) => Promise<string>;
   /** Clears every interval. Call on server shutdown to avoid leaking timers. */
   stop: () => void;
 }
@@ -70,6 +79,8 @@ interface TrackedPr {
   baseline: PrStatus;
   /** The freshest status the poller has observed; equals `baseline` until a poll sees drift. */
   latest: PrStatus;
+  /** When `latest` was observed — at track time (off a just-built session) or a successful poll. */
+  latestAt: number;
   lastAccess: number;
   timer: ReturnType<typeof setInterval>;
   /** True once a poll has failed since the last success — caps the log to once per streak. */
@@ -81,6 +92,8 @@ export const createPoller = (deps: PollerDeps): Poller => {
   const idleMs = deps.idleMs ?? DEFAULT_IDLE_MS;
   const log = deps.log ?? ((message: string) => console.error(message));
   const tracked = new Map<string, TrackedPr>();
+  /** In-flight direct fetches for `currentHeadOid`, single-flighted per PR key. */
+  const headFetches = new Map<string, Promise<PrStatus>>();
 
   // A tracked PR's `setInterval` stays armed for as long as it's tracked,
   // even while idle — a tick just becomes a cheap no-op (the lastAccess
@@ -95,6 +108,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
     if (Date.now() - state.lastAccess >= idleMs) return; // idle: no `gh` call
     try {
       state.latest = await deps.fetchStatus(ref);
+      state.latestAt = Date.now();
       state.errored = false;
     } catch (error) {
       // `latest` is left as the last known-good value; `status()` reports that.
@@ -123,7 +137,14 @@ export const createPoller = (deps: PollerDeps): Poller => {
       const timer = setInterval(() => {
         void pollOnce(ref, key);
       }, intervalMs);
-      tracked.set(key, { baseline, latest: baseline, lastAccess: now, timer, errored: false });
+      tracked.set(key, {
+        baseline,
+        latest: baseline,
+        latestAt: now,
+        lastAccess: now,
+        timer,
+        errored: false,
+      });
     },
 
     acknowledgeOwnUpdate: (ref, updatedAt) => {
@@ -131,6 +152,27 @@ export const createPoller = (deps: PollerDeps): Poller => {
       if (!state) return;
       state.baseline = { ...state.baseline, updatedAt };
       state.latest = { ...state.latest, updatedAt };
+    },
+
+    currentHeadOid: async (ref) => {
+      const key = refKey(ref);
+      const state = tracked.get(key);
+      if (state && Date.now() - state.latestAt < intervalMs) return state.latest.headOid;
+      // Single-flight per PR: concurrent checks (two batches dispatching
+      // close together) share one `gh` call — cheaper, and their answers
+      // can't interleave out of order.
+      let inFlight = headFetches.get(key);
+      if (!inFlight) {
+        inFlight = deps.fetchStatus(ref).finally(() => headFetches.delete(key));
+        headFetches.set(key, inFlight);
+      }
+      const fetched = await inFlight;
+      if (state) {
+        state.latest = fetched;
+        state.latestAt = Date.now();
+        state.errored = false;
+      }
+      return fetched.headOid;
     },
 
     status: (ref) => {

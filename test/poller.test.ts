@@ -268,6 +268,72 @@ void test("a failure streak logs only once, not on every retry", async (t) => {
   poller.stop();
 });
 
+/* --------------------------------------------------------- currentHeadOid */
+
+void test("currentHeadOid answers from a fresh observation without a gh call", async (t) => {
+  enableTimers(t);
+  const { fetchStatus, calls } = queuedFetch();
+  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  // track() observes the just-built session's status — fresh right now.
+  poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
+
+  assert.equal(await poller.currentHeadOid(REF), "aaa");
+  assert.deepEqual(calls, [], "the viewed-sync head check must ride the fresh observation");
+  poller.stop();
+});
+
+void test("currentHeadOid past the poll interval fetches directly and refreshes the observation", async (t) => {
+  enableTimers(t);
+  const { fetchStatus, calls, push } = queuedFetch();
+  // idleMs below intervalMs: the interval tick at 1000 finds the PR idle and
+  // skips its gh call, so the only fetch below is currentHeadOid's own.
+  const poller = createPoller({ fetchStatus, intervalMs: 1000, idleMs: 500 });
+  poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
+  t.mock.timers.tick(1500);
+  await Promise.resolve();
+
+  push({ headOid: "bbb", updatedAt: "t1" });
+  assert.equal(await poller.currentHeadOid(REF), "bbb");
+  assert.equal(calls.length, 1, "one direct fetch once the observation went stale");
+
+  // The direct fetch refreshed the tracked observation: an immediate second
+  // check is free again, and the drift it saw feeds the refresh badge.
+  assert.equal(await poller.currentHeadOid(REF), "bbb");
+  assert.equal(calls.length, 1, "the refreshed observation serves the follow-up check");
+  assert.equal(poller.status(REF).headMoved, true);
+  poller.stop();
+});
+
+void test("concurrent currentHeadOid calls single-flight one direct fetch", async (t) => {
+  enableTimers(t);
+  const { fetchStatus, calls, push } = queuedFetch();
+  const poller = createPoller({ fetchStatus, intervalMs: 1000, idleMs: 500 });
+  poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
+  t.mock.timers.tick(1500); // observation now stale (and the tick's poll skipped as idle)
+  await Promise.resolve();
+
+  // Two batches dispatching close together must share one gh call — and
+  // therefore one answer, so their verifications can't interleave.
+  push({ headOid: "bbb", updatedAt: "t1" });
+  const [first, second] = await Promise.all([
+    poller.currentHeadOid(REF),
+    poller.currentHeadOid(REF),
+  ]);
+  assert.equal(first, "bbb");
+  assert.equal(second, "bbb");
+  assert.equal(calls.length, 1, "the concurrent checks shared a single fetch");
+  poller.stop();
+});
+
+void test("currentHeadOid for an untracked ref fetches directly", async () => {
+  const { fetchStatus, calls, push } = queuedFetch();
+  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  push({ headOid: "ccc", updatedAt: "t0" });
+  assert.equal(await poller.currentHeadOid(REF), "ccc");
+  assert.equal(calls.length, 1);
+  poller.stop();
+});
+
 void test("stop() clears every interval — no further gh calls after it", async (t) => {
   enableTimers(t);
   const { fetchStatus, calls, push } = queuedFetch();

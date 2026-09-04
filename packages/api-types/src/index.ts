@@ -249,13 +249,21 @@ export interface SyncViewedResult {
 
 /**
  * The GET /api/pr/.../sync-status response: paths still being pushed to
- * GitHub's Viewed state, and paths whose last push attempt failed (retried
- * on the PR's next reviewed change). Powers the failure toast only — success
- * is quiet.
+ * GitHub's Viewed state (including paths debounce-buffered but not yet
+ * dispatched), and paths whose last push attempt failed (retried on the
+ * PR's next reviewed change). Powers the failure toast only — success is
+ * quiet. `staleSkipped` is set when a batch was dropped because the PR
+ * gained commits upstream since the session was built (pushing would have
+ * marked content the user never saw); it clears once a post-refresh
+ * reconciliation converges GitHub against the new head. `staleEpoch` counts
+ * stale episodes monotonically, so the client can toast once per NEW
+ * episode even when it never observes the cleared window between two.
  */
 export interface SyncStatusPayload {
   pending: string[];
   failed: string[];
+  staleSkipped: boolean;
+  staleEpoch: number;
 }
 
 /** The POST /api/pr/.../review/submit response. */

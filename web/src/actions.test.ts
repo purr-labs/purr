@@ -185,7 +185,7 @@ describe("implicit viewed sync", () => {
   it("stays quiet right after a reviewed toggle that kicked off a push — implicit means quiet", async () => {
     vi.useFakeTimers();
     stubFetch({
-      "/sync-status": { pending: [], failed: [] },
+      "/sync-status": { pending: [], failed: [], staleSkipped: false, staleEpoch: 0 },
       "/reviewed": {
         path: "src/widget.ts",
         blob: "blob-src/widget.ts",
@@ -201,7 +201,12 @@ describe("implicit viewed sync", () => {
   it("toasts a failure once the delayed status check reports the pushed path failed", async () => {
     vi.useFakeTimers();
     stubFetch({
-      "/sync-status": { pending: [], failed: ["src/widget.ts"] },
+      "/sync-status": {
+        pending: [],
+        failed: ["src/widget.ts"],
+        staleSkipped: false,
+        staleEpoch: 0,
+      },
       "/reviewed": {
         path: "src/widget.ts",
         blob: "blob-src/widget.ts",
@@ -238,10 +243,45 @@ describe("implicit viewed sync", () => {
     expect(useUi.getState().toast).toBeNull();
   });
 
+  it("toasts once per stale EPOCH — quiet within an episode, re-armed by a new one even without an observed clear window", async () => {
+    vi.useFakeTimers();
+    const reviewedResult = {
+      path: "src/widget.ts",
+      blob: "blob-src/widget.ts",
+      reviewed: true,
+      headChanged: true,
+      summary: { total: 2, reviewed: 2, remaining: 0 },
+    };
+    stubFetch({
+      "/sync-status": { pending: [], failed: [], staleSkipped: true, staleEpoch: 1 },
+      "/reviewed": reviewedResult,
+    });
+    await setReviewed("src/widget.ts", true);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(useUi.getState().toast).toMatch(/changed upstream/i);
+
+    // A second mark inside the SAME stale episode stays quiet.
+    useUi.setState({ toast: null });
+    await setReviewed("src/widget.ts", true);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(useUi.getState().toast).toBeNull();
+
+    // Episode 2 begins with its first mark being the next stale-drop — no
+    // check ever observes the cleared window between the reconcile and the
+    // new episode. The bumped epoch alone must re-arm the toast.
+    stubFetch({
+      "/sync-status": { pending: [], failed: [], staleSkipped: true, staleEpoch: 2 },
+      "/reviewed": reviewedResult,
+    });
+    await setReviewed("src/widget.ts", true);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(useUi.getState().toast).toMatch(/changed upstream/i);
+  });
+
   it("checks sync-status for every path a bulk mark's push covered", async () => {
     vi.useFakeTimers();
     stubFetch({
-      "/sync-status": { pending: [], failed: ["README.md"] },
+      "/sync-status": { pending: [], failed: ["README.md"], staleSkipped: false, staleEpoch: 0 },
       "/reviewed/bulk": {
         summary: { total: 2, reviewed: 2, remaining: 0 },
         syncPaths: ["README.md"],
