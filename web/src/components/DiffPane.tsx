@@ -505,12 +505,18 @@ export const CommentEditor = ({
         <button className="btn" onClick={onCancel} disabled={busy}>
           Cancel
         </button>
+        {/* Saving mid-upload would post the literal `![Uploading …]()`
+            placeholder and then discard the real URL into an unmounting
+            textarea — and the orphaned asset can never be deleted. GitHub
+            disables submit while an attachment is uploading; so do we. The
+            other five composers get this from the in-flight action registry,
+            which does not reach this shared editor's own Save. */}
         <button
           className="btn btn-primary"
-          disabled={busy}
+          disabled={busy || attach.uploading}
           onClick={() => onSave(mention.textareaRef.current?.value.trim() ?? "")}
         >
-          {busy ? "Saving…" : "Save"}
+          {attach.uploading ? "Uploading…" : busy ? "Saving…" : "Save"}
         </button>
       </div>
     </>

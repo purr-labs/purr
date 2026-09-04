@@ -67,6 +67,32 @@ const EditorHarness = (): ReactNode => {
 
 const editorTextarea = (): HTMLTextAreaElement => screen.getByLabelText("composer");
 
+/**
+ * Mirrors ReviewBar: unmountable, and records the blur value via `noteValue` so
+ * a settle after unmount still knows what the skipped save should have written.
+ */
+const Unmountable = ({
+  mounted,
+  onSettled,
+}: {
+  mounted: boolean;
+  onSettled: (value: string) => void;
+}): ReactNode => {
+  const ref = useRef<HTMLTextAreaElement | null>(null);
+  const attach = useAttachmentPaste(ref, { onSettled });
+  if (!mounted) return null;
+  return (
+    <textarea
+      ref={ref}
+      data-testid="composer"
+      {...attach.handlers}
+      onBlur={(event) => {
+        if (attach.uploading) attach.noteValue(event.target.value);
+      }}
+    />
+  );
+};
+
 const typeInto = (text: string): void => {
   const node = composer();
   node.value = text;
@@ -93,7 +119,8 @@ describe("paste", () => {
     fireEvent.paste(composer(), { clipboardData: transfer(png()) });
 
     // The placeholder is synchronous — the user sees it before the upload lands.
-    expect(composer().value).toBe("see ![Uploading shot.png…]()");
+    // The id is minted per upload, so match the shape rather than a fixed value.
+    expect(composer().value).toMatch(/^see !\[Uploading shot\.png…\]\(#purr-upload-\d+\)$/);
     expect(screen.getByTestId("uploading").textContent).toBe("busy");
 
     await waitFor(() => {
@@ -163,7 +190,7 @@ describe("failure", () => {
     typeInto("keep ");
 
     fireEvent.paste(composer(), { clipboardData: transfer(png()) });
-    expect(composer().value).toBe("keep ![Uploading shot.png…]()");
+    expect(composer().value).toMatch(/^keep !\[Uploading shot\.png…\]\(#purr-upload-\d+\)$/);
 
     await waitFor(() => {
       // The placeholder must not survive — it would post as a broken image.
@@ -242,7 +269,7 @@ describe("through MarkdownEditor", () => {
     vi.spyOn(actions, "uploadAttachment").mockResolvedValue("https://x.test/via-editor");
     renderWithData(<EditorHarness />);
     fireEvent.paste(editorTextarea(), { clipboardData: transfer(png()) });
-    expect(editorTextarea().value).toBe("![Uploading shot.png…]()");
+    expect(editorTextarea().value).toMatch(/^!\[Uploading shot\.png…\]\(#purr-upload-\d+\)$/);
     await waitFor(() => {
       expect(editorTextarea().value).toBe("![shot.png](https://x.test/via-editor)");
     });
@@ -278,6 +305,143 @@ describe("through MarkdownEditor", () => {
         "https://x.test/p.png",
       );
     });
+  });
+});
+
+// BLOCKER 2's core: a composer that skips its blur save while uploading must
+// get the settle callback on EVERY path, or that save is lost forever.
+describe("settle always reports", () => {
+  it("reports the swapped value after the textarea unmounts mid-upload", async () => {
+    const upload = deferred();
+    vi.spyOn(actions, "uploadAttachment").mockReturnValue(upload.promise);
+    const onSettled = vi.fn();
+    const view = renderWithData(<Unmountable mounted onSettled={onSettled} />);
+
+    typeInto("my review body ");
+    fireEvent.paste(composer(), { clipboardData: transfer(png()) });
+    // Blur while uploading: the save is skipped, so noteValue is the only record.
+    fireEvent.blur(composer());
+    // The drawer closes — the textarea is gone before the upload lands.
+    view.rerender(<Unmountable mounted={false} onSettled={onSettled} />);
+    upload.resolve("https://x.test/a");
+
+    await waitFor(() => {
+      expect(onSettled).toHaveBeenCalledWith("my review body ![shot.png](https://x.test/a)");
+    });
+  });
+
+  it("reports even when the user deleted the placeholder mid-upload", async () => {
+    const upload = deferred();
+    vi.spyOn(actions, "uploadAttachment").mockReturnValue(upload.promise);
+    const onSettled = vi.fn();
+    renderWithData(<Unmountable mounted onSettled={onSettled} />);
+    fireEvent.paste(composer(), { clipboardData: transfer(png()) });
+    typeInto("never mind");
+    upload.resolve("https://x.test/a");
+    // The skipped blur still has to be replayed, with the user's text intact.
+    await waitFor(() => {
+      expect(onSettled).toHaveBeenCalledWith("never mind");
+    });
+  });
+
+  it("reports on failure too", async () => {
+    vi.spyOn(actions, "uploadAttachment").mockRejectedValue(new Error("boom"));
+    const onSettled = vi.fn();
+    renderWithData(<Unmountable mounted onSettled={onSettled} />);
+    typeInto("keep ");
+    fireEvent.paste(composer(), { clipboardData: transfer(png()) });
+    await waitFor(() => {
+      expect(onSettled).toHaveBeenCalledWith("keep ");
+    });
+  });
+});
+
+// SHOULD-FIX 6: the old guard (`caret >= indexOf(placeholder)`) was true for a
+// caret anywhere at or after the placeholder, so it yanked the caret backwards
+// whenever an upload settled while the user was typing past it.
+describe("caret handling on settle", () => {
+  it("leaves the caret where the user is typing, shifted by the length change", async () => {
+    const upload = deferred();
+    vi.spyOn(actions, "uploadAttachment").mockReturnValue(upload.promise);
+    renderWithData(<Harness />);
+    typeInto("");
+    fireEvent.paste(composer(), { clipboardData: transfer(png()) });
+    const placeholderLength = composer().value.length;
+
+    // The user keeps typing AFTER the placeholder.
+    const typed = " and then some more words";
+    composer().value = `${composer().value}${typed}`;
+    const caret = composer().value.length;
+    composer().selectionStart = caret;
+    composer().selectionEnd = caret;
+
+    upload.resolve("https://x.test/a");
+    await waitFor(() => {
+      expect(composer().value).toBe(`![shot.png](https://x.test/a)${typed}`);
+    });
+    // Still at the end of what they typed, not dragged back to the image.
+    const markdownLength = "![shot.png](https://x.test/a)".length;
+    expect(composer().selectionStart).toBe(caret + (markdownLength - placeholderLength));
+    expect(composer().value.slice(composer().selectionStart)).toBe("");
+  });
+
+  it("follows the replacement when the caret sat inside the placeholder", async () => {
+    vi.spyOn(actions, "uploadAttachment").mockResolvedValue("https://x.test/a");
+    renderWithData(<Harness />);
+    typeInto("");
+    fireEvent.paste(composer(), { clipboardData: transfer(png()) });
+    await waitFor(() => {
+      expect(composer().value).toBe("![shot.png](https://x.test/a)");
+    });
+    expect(composer().selectionStart).toBe("![shot.png](https://x.test/a)".length);
+  });
+
+  it("leaves a caret before the placeholder untouched", async () => {
+    const upload = deferred();
+    vi.spyOn(actions, "uploadAttachment").mockReturnValue(upload.promise);
+    renderWithData(<Harness />);
+    typeInto("prefix ");
+    fireEvent.paste(composer(), { clipboardData: transfer(png()) });
+    composer().selectionStart = 3;
+    composer().selectionEnd = 3;
+    upload.resolve("https://x.test/a");
+    await waitFor(() => {
+      expect(composer().value).toBe("prefix ![shot.png](https://x.test/a)");
+    });
+    expect(composer().selectionStart).toBe(3);
+  });
+});
+
+describe("document attachments", () => {
+  // SHOULD-FIX 8: `![spec.pdf](…)` is a guaranteed broken image.
+  it("inserts a plain link for a PDF, not image markdown", async () => {
+    vi.spyOn(actions, "uploadAttachment").mockResolvedValue("https://x.test/spec");
+    renderWithData(<Harness />);
+    const pdf = new File([new Uint8Array([37, 80])], "spec.pdf", { type: "application/pdf" });
+    fireEvent.paste(composer(), { clipboardData: transfer(pdf) });
+    await waitFor(() => {
+      expect(composer().value).toBe("[spec.pdf](https://x.test/spec)");
+    });
+  });
+});
+
+describe("filenames", () => {
+  // SHOULD-FIX 9: the alt text and the uploaded name have to agree, and
+  // brackets/parens in either produce markdown that never renders.
+  it("uses the sanitized name for both the placeholder and the markdown", async () => {
+    const upload = deferred();
+    const spy = vi.spyOn(actions, "uploadAttachment").mockReturnValue(upload.promise);
+    renderWithData(<Harness />);
+    fireEvent.paste(composer(), { clipboardData: transfer(png("Screen [1] (final).png")) });
+    expect(composer().value).toContain("Uploading Screen__1___final_.png…");
+    expect(composer().value).not.toMatch(/[[\]]Screen/);
+
+    upload.resolve("https://x.test/a");
+    await waitFor(() => {
+      expect(composer().value).toBe("![Screen__1___final_.png](https://x.test/a)");
+    });
+    // The server sanitizes the name it uploads under identically, so the two agree.
+    expect(spy.mock.calls[0]?.[0].name).toBe("Screen [1] (final).png");
   });
 });
 

@@ -1751,11 +1751,32 @@ export const getUserProfile = async (login: string): Promise<UserProfilePayload 
  */
 const USER_ASSET_UPLOAD_URL = "https://uploads.github.com/user-attachments/assets";
 
-/** `repository_id` is required by the upload endpoint, and is the numeric id. */
+/**
+ * `repository_id` is required by the upload endpoint, and is the numeric id.
+ *
+ * Cached for the process's lifetime: a repo's numeric id never changes, and
+ * without this every single attachment upload spawned a second `gh` child
+ * process just to re-learn it (so a multi-file drop cost 2N processes). The
+ * cache stores the in-flight PROMISE, so concurrent uploads for one repo share
+ * a single lookup instead of racing N identical ones. Failures are evicted so a
+ * transient error isn't remembered forever.
+ */
+const repositoryIds = new Map<string, Promise<number>>();
+
 const repositoryIdAsync = async (repo: string): Promise<number> => {
+  const cached = repositoryIds.get(repo);
+  if (cached) return cached;
   const { owner, name } = splitRepo(repo);
-  const info = await ghJsonAsync<{ id: number }>("api", `repos/${owner}/${name}`);
-  return info.id;
+  const pending = ghJsonAsync<{ id: number }>("api", `repos/${owner}/${name}`).then(
+    (info) => info.id,
+  );
+  repositoryIds.set(repo, pending);
+  try {
+    return await pending;
+  } catch (error) {
+    repositoryIds.delete(repo);
+    throw error;
+  }
 };
 
 export interface UserAttachmentUpload {

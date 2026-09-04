@@ -139,10 +139,28 @@ export const ReviewBar = (): ReactNode => {
   const [submitting, setSubmitting] = useState<SubmitEvent | null>(null);
   const [discarding, setDiscarding] = useState(false);
   const mention = useMentionAutocomplete();
-  // This composer persists on blur, so an upload that lands after the user has
-  // moved on must push the swapped markdown through the same save path.
+  /**
+   * The PR this drawer's body belongs to, pinned when an upload starts rather
+   * than resolved when it settles: `setReviewBody` would otherwise call
+   * `activePr()` late and write the body onto whichever PR happens to be
+   * active by then.
+   */
+  const bodyPr = useUi((state) => state.pr);
+  /**
+   * The last body we persisted, so the settle replay below can skip a
+   * write that would be a no-op.
+   */
+  const savedBody = useRef<string | null>(null);
+  // This composer persists on blur, so a blur skipped because an upload was in
+  // flight has to be replayed when that upload settles — including when the
+  // drawer has since closed and unmounted the textarea. `onSettled` fires on
+  // every settle for exactly this reason.
   const attach = useAttachmentPaste(mention.textareaRef, {
-    onSettled: (value) => void setReviewBody(value),
+    onSettled: (value) => {
+      if (!bodyPr || savedBody.current === value) return;
+      savedBody.current = value;
+      void setReviewBody(value, bodyPr);
+    },
   });
   if (!open) return null;
 
@@ -234,12 +252,19 @@ export const ReviewBar = (): ReactNode => {
         after={mention.popup}
         {...attach.handlers}
         onBlur={(blurEvent) => {
-          // Never persist an in-flight `![Uploading …]()` placeholder — the
-          // upload's own settle callback saves once it resolves.
-          if (attach.uploading) return;
+          const value = blurEvent.target.value;
+          // Never persist an in-flight `![Uploading …]()` placeholder. Hand the
+          // value to the hook first: if the drawer closes before the upload
+          // settles, this is the only record of what the skipped save should
+          // have written, and `onSettled` replays it from there.
+          if (attach.uploading) {
+            attach.noteValue(value);
+            return;
+          }
           // `change`-event semantics: only post when the value actually changed.
-          if (blurEvent.target.value !== (review.pending?.body ?? "")) {
-            void setReviewBody(blurEvent.target.value);
+          if (value !== (review.pending?.body ?? "")) {
+            savedBody.current = value;
+            void setReviewBody(value, bodyPr ?? undefined);
           }
         }}
       />

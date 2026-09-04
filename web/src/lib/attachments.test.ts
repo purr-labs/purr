@@ -11,18 +11,80 @@ import {
   filesFromTransfer,
   insertAtCursor,
   replacePlaceholder,
+  newUploadId,
+  sanitizeAttachmentName,
   uploadingPlaceholder,
 } from "./attachments.ts";
 
+/** This upload's placeholder, for a given upload id. */
+const ph = (id: string): string => uploadingPlaceholder("a.png", id);
+
 describe("placeholder and markdown text", () => {
-  it("matches GitHub's uploading placeholder, ellipsis included", () => {
-    expect(uploadingPlaceholder("shot.png")).toBe("![Uploading shot.png…]()");
+  it("matches GitHub's uploading placeholder text, ellipsis included", () => {
+    expect(uploadingPlaceholder("shot.png", "purr-upload-7")).toBe(
+      "![Uploading shot.png…](#purr-upload-7)",
+    );
   });
 
-  it("renders the final image markdown", () => {
-    expect(attachmentMarkdown("shot.png", "https://x.test/a")).toBe(
+  it("mints a distinct id per upload", () => {
+    const first = newUploadId();
+    const second = newUploadId();
+    expect(first).not.toBe(second);
+    expect(uploadingPlaceholder("image.png", first)).not.toBe(
+      uploadingPlaceholder("image.png", second),
+    );
+  });
+
+  it("renders image markdown for images", () => {
+    expect(attachmentMarkdown("shot.png", "https://x.test/a", "image/png")).toBe(
       "![shot.png](https://x.test/a)",
     );
+  });
+
+  // A PDF or zip as `![…]()` is a guaranteed broken image, in purr and on
+  // GitHub; GitHub links documents instead.
+  it("renders link markdown for documents", () => {
+    expect(attachmentMarkdown("spec.pdf", "https://x.test/a", "application/pdf")).toBe(
+      "[spec.pdf](https://x.test/a)",
+    );
+    expect(attachmentMarkdown("logs.zip", "https://x.test/a", "application/zip")).toBe(
+      "[logs.zip](https://x.test/a)",
+    );
+    expect(attachmentMarkdown("notes.txt", "https://x.test/a", "TEXT/PLAIN")).toBe(
+      "[notes.txt](https://x.test/a)",
+    );
+  });
+});
+
+describe("sanitizeAttachmentName", () => {
+  // The default macOS screenshot name. Brackets and parens in the alt text
+  // produce markdown that renders as literal text, no image at all.
+  it("defuses brackets and parens", () => {
+    const safe = sanitizeAttachmentName("Screen [1] (final).png");
+    expect(safe).toBe("Screen__1___final_.png");
+    expect(safe).not.toMatch(/[[\]()]/);
+  });
+
+  /**
+   * The SAME table is asserted server-side in test/attachments.test.ts. The two
+   * implementations are deliberate mirrors (the server can't import this module
+   * — it pulls in DOM types), so the contract lives in both suites: if either
+   * side drifts, its own test fails.
+   */
+  it("matches the server's sanitizer contract", () => {
+    const expected: [string, string][] = [
+      ["../../etc/passwd", "etc_passwd"],
+      ["-rf.png", "rf.png"],
+      ["a b\tc.png", "a_b_c.png"],
+      ["...", "attachment"],
+      ["", "attachment"],
+      ["Screen [1] (final).png", "Screen__1___final_.png"],
+      ["shot-2.png", "shot-2.png"],
+    ];
+    for (const [input, want] of expected) {
+      expect(sanitizeAttachmentName(input)).toBe(want);
+    }
+    expect(sanitizeAttachmentName("x".repeat(400))).toHaveLength(128);
   });
 });
 
@@ -47,34 +109,54 @@ describe("insertAtCursor", () => {
 
 describe("replacePlaceholder", () => {
   it("swaps the placeholder for the final markdown", () => {
-    const value = `before ${uploadingPlaceholder("a.png")} after`;
     const result = replacePlaceholder(
-      value,
-      uploadingPlaceholder("a.png"),
-      attachmentMarkdown("a.png", "https://x.test/1"),
+      `before ${ph("u1")} after`,
+      ph("u1"),
+      attachmentMarkdown("a.png", "https://x.test/1", "image/png"),
     );
     expect(result?.value).toBe("before ![a.png](https://x.test/1) after");
   });
 
   it("removes the placeholder when the replacement is empty", () => {
-    const result = replacePlaceholder(
-      `x${uploadingPlaceholder("a.png")}y`,
-      uploadingPlaceholder("a.png"),
-      "",
-    );
-    expect(result?.value).toBe("xy");
+    expect(replacePlaceholder(`x${ph("u1")}y`, ph("u1"), "")?.value).toBe("xy");
   });
 
   // The user keeps typing during an upload; if they deleted the placeholder,
   // their edit wins and nothing is spliced back in.
   it("returns null when the placeholder is gone", () => {
-    expect(replacePlaceholder("user rewrote this", uploadingPlaceholder("a.png"), "x")).toBeNull();
+    expect(replacePlaceholder("user rewrote this", ph("u1"), "x")).toBeNull();
   });
 
-  it("only replaces the first occurrence, so two uploads of one name don't collide", () => {
-    const p = uploadingPlaceholder("a.png");
-    const result = replacePlaceholder(`${p}${p}`, p, "ONE");
-    expect(result?.value).toBe(`ONE${p}`);
+  it("reports the placeholder's span in the original value", () => {
+    const result = replacePlaceholder(`ab${ph("u1")}cd`, ph("u1"), "X");
+    expect(result?.at).toBe(2);
+    expect(result?.end).toBe(2 + ph("u1").length);
+    expect(result?.caret).toBe(3);
+  });
+
+  // Two pasted screenshots are BOTH named `image.png`. Before each upload got
+  // its own id, both placeholders were byte-identical and `indexOf` always hit
+  // the first — so when the second upload resolved first, the two URLs were
+  // written to each other's placeholder and silently transposed.
+  it("targets its own placeholder when two same-named uploads are in flight", () => {
+    const first = uploadingPlaceholder("image.png", "u1");
+    const second = uploadingPlaceholder("image.png", "u2");
+    const both = `${first}${second}`;
+    // Out-of-order settle: the SECOND upload resolves first.
+    const afterSecond = replacePlaceholder(both, second, "SECOND");
+    expect(afterSecond?.value).toBe(`${first}SECOND`);
+    const afterFirst = replacePlaceholder(afterSecond?.value ?? "", first, "FIRST");
+    expect(afterFirst?.value).toBe("FIRSTSECOND");
+  });
+
+  // Someone documenting this very feature types placeholder-shaped prose. The
+  // unique id means their text is never mistaken for a live placeholder, and
+  // the real placeholder is still found.
+  it("ignores placeholder-shaped text the user typed", () => {
+    const typed = "![Uploading shot.png…]() <- literal text I am documenting";
+    const live = uploadingPlaceholder("shot.png", "u9");
+    const result = replacePlaceholder(`${typed}${live}`, live, "REAL");
+    expect(result?.value).toBe(`${typed}REAL`);
   });
 });
 

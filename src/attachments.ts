@@ -57,13 +57,30 @@ export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
  * Accepted content types: the image formats GitHub renders inline, plus the
  * common documents it accepts as links. Deliberately an allowlist — the
  * bytes go to a GitHub-hosted URL under the user's account.
+ *
+ * ## Why no SVG (deliberate, and narrower than GitHub)
+ *
+ * GitHub itself accepts `image/svg+xml` in comments; we do not. SVG is the one
+ * script-capable format on the list, and an upload here mints a PERMANENT,
+ * publicly-addressable `github.com/user-attachments/assets/<uuid>` URL
+ * attributed to the user's own account, with no delete endpoint to undo it (see
+ * the note above). purr's own rendering is safe either way — attachments render
+ * through `<img src>`, which never executes embedded script — so the risk isn't
+ * to us; it's that a hostile file reaching a composer (a crafted clipboard, a
+ * drag from a malicious page) would leave an undeletable script-carrying URL
+ * signed by the user. Screenshots in code review are raster, so the cost of
+ * dropping SVG is near zero and it removes the whole class.
+ *
+ * The declared content type is otherwise ADVISORY: we don't sniff magic bytes,
+ * so a caller can label a zip `image/png`. That's deliberate — with SVG gone,
+ * a mismatch just renders as a broken image, and the bytes are the user's own
+ * file going to the user's own account. It is not a trust boundary we defend.
  */
 export const ALLOWED_CONTENT_TYPES: readonly string[] = [
   "image/png",
   "image/jpeg",
   "image/gif",
   "image/webp",
-  "image/svg+xml",
   "image/bmp",
   "image/tiff",
   "application/pdf",

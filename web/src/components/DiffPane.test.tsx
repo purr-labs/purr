@@ -16,6 +16,7 @@ import type { LabelsPayload } from "@purr/api-types";
 
 import { labelsKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
+import * as appActions from "../actions.ts";
 import {
   emptyLabels,
   emptyReview,
@@ -39,6 +40,24 @@ import { DiffPane, openComposer } from "./DiffPane.tsx";
 
 /** `queries.ts`'s `prKey` isn't exported; the diff query key mirrors it directly. */
 const prKey = "octo/purr#7";
+
+interface DeferredUpload {
+  promise: Promise<string>;
+  resolve: (url: string) => void;
+}
+
+/** An upload the test resolves by hand, to act during the in-flight window. */
+const deferredUpload = (): DeferredUpload => {
+  let resolve: (url: string) => void = noopResolve;
+  const promise = new Promise<string>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve: (url) => resolve(url) };
+};
+
+function noopResolve(): void {
+  // replaced synchronously by the Promise executor above
+}
 
 type FakeFetch = (
   url: string,
@@ -552,6 +571,9 @@ describe("DiffPane comment editing", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    // Spies (e.g. on uploadAttachment) must not leak into later tests in
+    // this file — a left-installed mock changes behaviour for everything after.
+    vi.restoreAllMocks();
     queryClient.clear();
   });
 
@@ -614,6 +636,58 @@ describe("DiffPane comment editing", () => {
         }),
       ),
     );
+  });
+
+  /**
+   * Submitting mid-upload posts the literal `![Uploading …]()` placeholder and
+   * then drops the real URL into an unmounting textarea — and the orphaned
+   * asset can never be deleted (no delete API). Every composer must refuse to
+   * submit while an attachment is in flight; the shared `CommentEditor`'s own
+   * Save is the one the action-level in-flight registry does not reach.
+   */
+  it("edit Save is disabled while an attachment is uploading, and posts no placeholder", async () => {
+    const fetchSpy = stubReviewFetch();
+    const pending = deferredUpload();
+    const upload = vi.spyOn(appActions, "uploadAttachment").mockReturnValue(pending.promise);
+    const review = makeReview({
+      threads: [
+        makeThread({
+          line: 8,
+          originalLine: 8,
+          comments: [makeComment({ id: "PRRC_pub", pending: false, viewerCanUpdate: true })],
+        }),
+      ],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    queryClient.setQueryData(reviewKey(fixtureRef), review);
+    fireEvent.click(screen.getByText("Edit"));
+    const textarea = document.querySelector<HTMLTextAreaElement>(".comment-card textarea")!;
+
+    const file = new File([new Uint8Array([137, 80])], "s.png", { type: "image/png" });
+    fireEvent.paste(textarea, { clipboardData: { files: [file], types: ["Files"] } });
+    // The placeholder lands synchronously; the upload itself is queued (uploads
+    // are serialized), so it starts a microtask later.
+    expect(textarea.value).toContain("Uploading s.png…");
+    await waitFor(() => expect(upload).toHaveBeenCalled());
+
+    // Disabled, relabelled, and a click while disabled sends nothing.
+    const save = screen.getByRole("button", { name: "Uploading…" });
+    expect(save.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(save);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    pending.resolve("https://x.test/a.png");
+    await waitFor(() => {
+      expect(textarea.value).toContain("![s.png](https://x.test/a.png)");
+    });
+    // Save is usable again, and what it sends carries the URL, not the placeholder.
+    const ready = screen.getByRole("button", { name: "Save" });
+    expect(ready.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(ready);
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
+    const sent = String(fetchSpy.mock.calls[0]?.[1]?.body);
+    expect(sent).toContain("https://x.test/a.png");
+    expect(sent).not.toContain("Uploading");
   });
 
   it("cancelling an edit restores the comment without any request", () => {

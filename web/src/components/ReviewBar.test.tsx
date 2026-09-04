@@ -14,6 +14,7 @@ import {
 import { queryClient } from "../queryClient.ts";
 import { reviewKey, sessionKey } from "../queries.ts";
 import { useUi } from "../store.ts";
+import * as actions from "../actions.ts";
 import { ReviewBar } from "./ReviewBar.tsx";
 
 /** A fetch stub answering any review mutation with an empty review payload —
@@ -44,6 +45,34 @@ const renderOnSharedClient = (review = makeReview()): void => {
   );
 };
 
+interface DeferredUpload {
+  promise: Promise<string>;
+  resolve: (url: string) => void;
+}
+
+/** An upload the test resolves by hand, to act during the in-flight window. */
+const deferredUpload = (): DeferredUpload => {
+  let resolve: (url: string) => void = noopResolve;
+  const promise = new Promise<string>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve: (url) => resolve(url) };
+};
+
+function noopResolve(): void {
+  // replaced synchronously by the Promise executor above
+}
+
+/** The review bar's overall-comment textarea. */
+const bodyComposer = (): HTMLTextAreaElement =>
+  screen.getByPlaceholderText<HTMLTextAreaElement>("Overall comment…");
+
+/** Pastes a small PNG into the overall-comment box. */
+const pastePngIntoBody = (): void => {
+  const file = new File([new Uint8Array([137, 80])], "s.png", { type: "image/png" });
+  fireEvent.paste(bodyComposer(), { clipboardData: { files: [file], types: ["Files"] } });
+};
+
 const pendingReview = () =>
   makeReview({
     pending: { id: "PRR_1", body: "so far so good" },
@@ -58,6 +87,9 @@ describe("ReviewBar", () => {
   beforeEach(() => resetUi({ drawerOpen: true }));
   afterEach(() => {
     vi.unstubAllGlobals();
+    // Spies are per-test; restoring keeps a late async settle from one test
+    // reaching another test's mock (uploads are serialized process-wide).
+    vi.restoreAllMocks();
     queryClient.clear();
   });
 
@@ -503,5 +535,74 @@ describe("ReviewBar", () => {
     await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  /**
+   * The overall comment persists on blur, and that blur is SKIPPED while an
+   * attachment is uploading (saving then would persist a literal
+   * `![Uploading …]()`). The skipped save has to be replayed when the upload
+   * settles — including when the drawer has closed and unmounted the textarea
+   * in the meantime, which previously dropped the body on the floor entirely.
+   */
+  describe("body save across an attachment upload", () => {
+    it("saves the swapped body even if the drawer closes mid-upload", async () => {
+      const pending = deferredUpload();
+      vi.spyOn(actions, "uploadAttachment").mockReturnValue(pending.promise);
+      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(undefined);
+      renderWithData(<ReviewBar />, { review: pendingReview() });
+
+      bodyComposer().value = "look at this ";
+      bodyComposer().selectionStart = bodyComposer().value.length;
+      bodyComposer().selectionEnd = bodyComposer().value.length;
+      pastePngIntoBody();
+      // Blur is skipped because an upload is in flight.
+      fireEvent.blur(bodyComposer());
+      expect(setBody).not.toHaveBeenCalled();
+
+      // The user closes the drawer; the textarea unmounts.
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      expect(screen.queryByPlaceholderText("Overall comment…")).toBeNull();
+
+      pending.resolve("https://x.test/a.png");
+      await waitFor(() => {
+        expect(setBody).toHaveBeenCalledWith(
+          "look at this ![s.png](https://x.test/a.png)",
+          expect.anything(),
+        );
+      });
+    });
+
+    it("pins the save to the PR the body was written for", async () => {
+      vi.spyOn(actions, "uploadAttachment").mockResolvedValue("https://x.test/a.png");
+      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(undefined);
+      renderWithData(<ReviewBar />, { review: pendingReview() });
+      pastePngIntoBody();
+      await waitFor(() => expect(setBody).toHaveBeenCalled());
+      // An explicit ref, not a late `activePr()` lookup that could have moved on.
+      expect(setBody.mock.calls[0]?.[1]).toMatchObject({
+        owner: fixtureRef.owner,
+        repo: fixtureRef.repo,
+        number: fixtureRef.number,
+      });
+    });
+
+    it("does not persist an in-flight placeholder", async () => {
+      const pending = deferredUpload();
+      vi.spyOn(actions, "uploadAttachment").mockReturnValue(pending.promise);
+      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(undefined);
+      renderWithData(<ReviewBar />, { review: pendingReview() });
+      pastePngIntoBody();
+      // Cleared here so a still-settling upload from an earlier test (uploads
+      // are serialized process-wide) can't be mistaken for this one's saves.
+      setBody.mockClear();
+      fireEvent.blur(bodyComposer());
+      // Nothing saved yet, and certainly nothing containing the placeholder.
+      expect(setBody).not.toHaveBeenCalled();
+      pending.resolve("https://x.test/a.png");
+      await waitFor(() => expect(setBody).toHaveBeenCalled());
+      for (const call of setBody.mock.calls) {
+        expect(call[0]).not.toContain("Uploading");
+      }
+    });
   });
 });

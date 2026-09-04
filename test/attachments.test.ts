@@ -111,6 +111,46 @@ void test("the allowlist covers the inline-rendering image types", () => {
   assert.ok(!ALLOWED_CONTENT_TYPES.includes("application/x-sh"));
 });
 
+// SVG is deliberately narrower than GitHub's own allowlist: it is the one
+// script-capable format, and an upload mints a permanent, user-attributed URL
+// that no API can delete. See the rationale in src/attachments.ts.
+void test("SVG is refused, script-capable and undeletable being the point", () => {
+  assert.ok(!ALLOWED_CONTENT_TYPES.includes("image/svg+xml"));
+  assert.throws(
+    () =>
+      validateAttachment({
+        name: "logo.svg",
+        contentType: "image/svg+xml",
+        data: Buffer.from('<svg onload="alert(1)"/>').toString("base64"),
+      }),
+    (error: unknown) =>
+      error instanceof AttachmentError && /unsupported attachment type/.test(error.message),
+  );
+});
+
+/**
+ * The client writes the sanitized name into the markdown; the server uploads
+ * under it. If the two implementations drift, the link text stops describing
+ * the asset — so this exact table is asserted on BOTH sides (the same cases
+ * appear in web/src/lib/attachments.test.ts). It can't be a shared import: the
+ * web module pulls in DOM types this tsconfig doesn't have.
+ */
+void test("sanitizeAttachmentName matches the contract the client mirrors", () => {
+  const expected: [string, string][] = [
+    ["../../etc/passwd", "etc_passwd"],
+    ["-rf.png", "rf.png"],
+    ["a b\tc.png", "a_b_c.png"],
+    ["...", "attachment"],
+    ["", "attachment"],
+    ["Screen [1] (final).png", "Screen__1___final_.png"],
+    ["shot-2.png", "shot-2.png"],
+  ];
+  for (const [input, want] of expected) {
+    assert.equal(sanitizeAttachmentName(input), want, input);
+  }
+  assert.equal(sanitizeAttachmentName("x".repeat(400)).length, 128);
+});
+
 void test("asAttachmentBody requires every field and an owner/name repo", () => {
   const good = { repo: "octo/widgets", name: "a.png", contentType: "image/png", data: "AAA=" };
   assert.deepEqual(asAttachmentBody(good), good);
@@ -135,7 +175,7 @@ void test("uploadUserAttachmentAsync posts the bytes as a file and returns the a
   );
 
   const url = await uploadUserAttachmentAsync({
-    repo: "octo/widgets",
+    repo: "octo/argv-probe",
     name: "shot.png",
     contentType: "image/png",
     bytes: PNG,
@@ -195,6 +235,58 @@ void test("the attachments route refuses to upload while offline, before calling
   assert.equal(body.offline, true);
   assert.equal(body.error, OFFLINE_MESSAGE);
   assert.equal(gh.calls().length, callsBefore, "no gh call should have been attempted");
+
+  // 400 BEFORE 503: an over-cap or wrong-type file is invalid whether or not
+  // the network is up, and answering "you're offline" sends the user chasing
+  // the wrong problem. Still offline for both of these.
+  const oversize = await fetch(`http://127.0.0.1:${String(address.port)}/api/attachments`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      repo: "octo/widgets",
+      name: "big.png",
+      contentType: "image/png",
+      data: Buffer.alloc(MAX_ATTACHMENT_BYTES + 1, 0x41).toString("base64"),
+    }),
+  });
+  assert.equal(oversize.status, 400);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
+  const oversizeBody = (await oversize.json()) as { error?: string };
+  assert.match(oversizeBody.error ?? "", /too large/);
+
+  const badType = await fetch(`http://127.0.0.1:${String(address.port)}/api/attachments`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      repo: "octo/widgets",
+      name: "x.html",
+      contentType: "text/html",
+      data: PNG.toString("base64"),
+    }),
+  });
+  assert.equal(badType.status, 400);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
+  const badTypeBody = (await badType.json()) as { error?: string };
+  assert.match(badTypeBody.error ?? "", /unsupported attachment type/);
+});
+
+// Every upload used to re-learn the repo's numeric id with its own `gh api
+// repos/...` call, so a multi-file drop cost two child processes per file.
+void test("the repository id is looked up once and reused across uploads", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(
+    JSON.stringify({ id: 4242 }),
+    JSON.stringify({ url: "https://example.test/a" }),
+    JSON.stringify({ url: "https://example.test/b" }),
+  );
+  const upload = { repo: "octo/cached", name: "a.png", contentType: "image/png", bytes: PNG };
+  assert.equal(await uploadUserAttachmentAsync(upload), "https://example.test/a");
+  assert.equal(await uploadUserAttachmentAsync(upload), "https://example.test/b");
+
+  const repoLookups = gh
+    .calls()
+    .filter((args) => args.some((arg) => arg.startsWith("repos/octo/cached")));
+  assert.equal(repoLookups.length, 1, "the repo id should be cached after the first lookup");
 });
 
 void test("uploadUserAttachmentAsync removes its temp file, and errors when no URL comes back", async (t) => {
@@ -203,7 +295,7 @@ void test("uploadUserAttachmentAsync removes its temp file, and errors when no U
 
   await assert.rejects(
     uploadUserAttachmentAsync({
-      repo: "octo/widgets",
+      repo: "octo/no-url",
       name: "shot.png",
       contentType: "image/png",
       bytes: PNG,

@@ -2,6 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import { escapeHtml, markdown } from "./markdown.ts";
 
+/** Renders a comment body and hands back the parsed DOM to assert against. */
+const parse = (source: string): HTMLElement => {
+  const host = document.createElement("div");
+  host.innerHTML = markdown(source);
+  return host;
+};
+
 describe("escapeHtml", () => {
   it("escapes markup characters, quotes included", () => {
     expect(escapeHtml('<a href="x">&</a>')).toBe("&lt;a href=&quot;x&quot;&gt;&amp;&lt;/a&gt;");
@@ -143,18 +150,88 @@ describe("markdown", () => {
       expect(markdown("![x](data:text/html;base64,PHNjcmlwdD4=)")).not.toContain("<img");
     });
 
-    // escapeHtml runs first, so a quote in the alt text cannot close the
-    // attribute and inject a new one (e.g. onerror=).
-    it("cannot break out of the alt attribute", () => {
-      const rendered = markdown('![" onerror="alert(1)](https://x.test/a.png)');
-      expect(rendered).not.toContain('onerror="alert(1)"');
-      expect(rendered).toContain("&quot;");
-    });
-
     it("leaves an image inside a code span as literal text", () => {
       expect(markdown("`![a](https://x.test/a.png)`")).toBe(
         "<code>![a](https://x.test/a.png)</code>",
       );
+    });
+
+    it("keeps a URL containing balanced parens intact", () => {
+      // Stopping at the first `)` truncated the src and spilled the tail as text.
+      expect(markdown("![a](https://x.test/Screen_(1).png)")).toBe(
+        '<img src="https://x.test/Screen_(1).png" alt="a" class="comment-image" loading="lazy">',
+      );
+    });
+
+    /**
+     * The alt attribute is the one place in this pipeline where text lands
+     * inside quotes, so it gets its own group.
+     *
+     * The original test here only fed a USER-TYPED quote — which `escapeHtml`
+     * has already turned into `&quot;` — so it proved nothing about the actual
+     * hazard and gave false confidence. The real source of a raw `"` is markup
+     * this module GENERATES: `linkifyMentions` used to run before the image
+     * rule and inject a whole `<a href="…" class="mention-link" …>` anchor,
+     * which `[^\]]*` then swallowed into `alt="…"`. Parsed, that yielded a
+     * duplicate `class` attribute, and the duplicate-attribute rule kept
+     * `mention-link` and DROPPED `comment-image` — whose `max-width: 100%` is
+     * the only thing bounding an image's size, so any commenter could blow out
+     * the diff pane. Each case below asserts on the parsed DOM, which is what
+     * actually decides this, not on a substring of the HTML string.
+     */
+    describe("alt attribute integrity", () => {
+      /** Every generated-markup vector that can reach the alt text. */
+      const generators: [string, string][] = [
+        ["a mention", "![@octocat](https://x.test/a.png)"],
+        ["emphasis", "![_a_](https://x.test/a.png)"],
+        ["strong", "![**a**](https://x.test/a.png)"],
+        ["a retina filename", "![logo@2x.png](https://x.test/a.png)"],
+      ];
+
+      for (const [label, source] of generators) {
+        it(`keeps the comment-image class with ${label} in the alt`, () => {
+          const img = parse(source).querySelector("img");
+          expect(img).not.toBeNull();
+          // The class that bounds image width must survive.
+          expect(img?.classList.contains("comment-image")).toBe(true);
+          // No smuggled attributes from generated markup.
+          expect(img?.getAttribute("class")).toBe("comment-image");
+          expect(img?.hasAttribute("href")).toBe(false);
+          expect(img?.hasAttribute("target")).toBe(false);
+          expect(img?.hasAttribute("rel")).toBe(false);
+          expect(img?.hasAttribute("onerror")).toBe(false);
+          // The alt holds the literal source text, not a rendered tag.
+          expect(img?.getAttribute("alt")).not.toContain("<");
+          expect(img?.querySelector("a")).toBeNull();
+        });
+      }
+
+      it("renders a mention alt as plain text, with no nested anchor", () => {
+        expect(markdown("![@octocat](https://x.test/a.png)")).toBe(
+          '<img src="https://x.test/a.png" alt="@octocat" class="comment-image" loading="lazy">',
+        );
+      });
+
+      it("escapes a user-typed quote and injects no attribute", () => {
+        const img = parse('![" onerror="alert(1)](https://x.test/a.png)').querySelector("img");
+        expect(img?.hasAttribute("onerror")).toBe(false);
+        expect(img?.getAttribute("alt")).toBe('" onerror="alert(1)');
+        expect(img?.getAttribute("class")).toBe("comment-image");
+      });
+
+      // The safe direction to fail: a stashed code span inside an alt is
+      // refused by the alt charset, so it renders as text rather than risking
+      // a `<code>` tag inside the attribute.
+      it("declines to make an image when the alt holds a code span", () => {
+        expect(parse("![`a`](https://x.test/a.png)").querySelector("img")).toBeNull();
+      });
+
+      // A mention still linkifies normally OUTSIDE an image.
+      it("still linkifies a mention next to an image", () => {
+        const host = parse("![a](https://x.test/a.png) cc @octocat");
+        expect(host.querySelector("img")?.getAttribute("class")).toBe("comment-image");
+        expect(host.querySelector("a.mention-link")?.textContent).toBe("@octocat");
+      });
     });
   });
 });

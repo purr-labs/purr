@@ -14,7 +14,9 @@ import {
   attachmentRejection,
   filesFromTransfer,
   insertAtCursor,
+  newUploadId,
   replacePlaceholder,
+  sanitizeAttachmentName,
   uploadingPlaceholder,
 } from "./attachments.ts";
 
@@ -37,16 +39,34 @@ export interface UseAttachmentPasteResult {
     onDrop: (event: DragEvent<HTMLTextAreaElement>) => void;
     onDragOver: (event: DragEvent<HTMLTextAreaElement>) => void;
   };
-  /** True while at least one upload is in flight, for a busy affordance. */
+  /**
+   * True while at least one upload is in flight. Every composer MUST disable
+   * its submit on this: posting mid-upload sends the literal
+   * `![Uploading …]()` placeholder to GitHub and then discards the real URL
+   * into an unmounting textarea, leaving an asset that cannot be deleted.
+   */
   uploading: boolean;
+  /**
+   * Records the textarea's current value for composers that persist on blur.
+   * Called from their blur handler so that, if the textarea unmounts before an
+   * upload settles, the settle still has the exact text the skipped blur would
+   * have saved — rather than nothing at all.
+   */
+  noteValue: (value: string) => void;
 }
 
 export interface UseAttachmentPasteOptions {
   /**
-   * Called with the textarea's new value after an upload settles. For
-   * composers that persist on blur (the ReviewBar body), this is how the
-   * swapped-in markdown gets saved when the upload lands after the user has
-   * already moved on — otherwise their comment would keep the placeholder.
+   * Called after EVERY upload settles — success, failure, placeholder deleted,
+   * or textarea already unmounted — with the best-known resulting text.
+   *
+   * "Every" is load-bearing. Composers that persist on blur (the ReviewBar
+   * body) skip the blur save while an upload is in flight, because saving then
+   * would persist a literal `![Uploading …]()`. That skipped save has to be
+   * replayed on SOME path or the user's comment is silently destroyed — which
+   * is exactly what happened when this only fired on a successful in-DOM swap:
+   * closing the drawer mid-upload unmounted the textarea, the swap found no
+   * node, and the body was never written at all.
    */
   onSettled?: (value: string) => void;
 }
@@ -59,11 +79,52 @@ export const useAttachmentPaste = (
   // Ref-counted so concurrent uploads (a multi-file drop) settle to 0 exactly
   // once, without each completion racing a stale state value.
   const pending = useRef(0);
+  /**
+   * The last textarea value we know of. Survives the textarea's unmount, which
+   * is the whole point: see `onSettled`.
+   */
+  const lastValue = useRef("");
 
   const bump = useCallback((delta: number) => {
     pending.current += delta;
     setInFlight(pending.current);
   }, []);
+
+  const noteValue = useCallback((value: string) => {
+    lastValue.current = value;
+  }, []);
+
+  /**
+   * Applies one settled upload and always reports the result.
+   *
+   * `base` prefers the live textarea, but falls back to the last value we
+   * observed (insertion, a previous settle, or a `noteValue` from the
+   * composer's blur) so an upload landing after the textarea unmounted still
+   * produces the text the composer needs to persist.
+   */
+  const settle = useCallback(
+    (placeholder: string, replacement: string) => {
+      const node = textareaRef.current;
+      const base = node?.value ?? lastValue.current;
+      const next = replacePlaceholder(base, placeholder, replacement);
+      // No match: the user deleted the placeholder mid-upload. Their edit wins
+      // — but the composer still needs the settle, because it may be sitting
+      // on a blur save it skipped for this upload.
+      const value = next?.value ?? base;
+      lastValue.current = value;
+      if (node && next) {
+        // Capture the caret BEFORE writing `value` — assigning `.value` moves
+        // the caret to the end of the text, so reading it afterwards only ever
+        // reports that end position.
+        const before = { start: node.selectionStart, end: node.selectionEnd };
+        node.value = value;
+        node.selectionStart = caretAfterReplacement(before.start, next);
+        node.selectionEnd = caretAfterReplacement(before.end, next);
+      }
+      onSettled?.(value);
+    },
+    [onSettled, textareaRef],
+  );
 
   const handleFiles = useCallback(
     (files: File[]) => {
@@ -75,7 +136,8 @@ export const useAttachmentPaste = (
           toast(rejection);
           continue;
         }
-        const placeholder = uploadingPlaceholder(file.name);
+        const name = sanitizeAttachmentName(file.name);
+        const placeholder = uploadingPlaceholder(name, newUploadId());
         const inserted = insertAtCursor(
           node.value,
           node.selectionStart,
@@ -85,28 +147,28 @@ export const useAttachmentPaste = (
         node.value = inserted.value;
         node.selectionStart = inserted.caret;
         node.selectionEnd = inserted.caret;
+        lastValue.current = inserted.value;
         node.focus();
         bump(1);
         void (async () => {
           try {
-            const url = await uploadAttachment(file);
-            if (swap(textareaRef.current, placeholder, attachmentMarkdown(file.name, url))) {
-              onSettled?.(textareaRef.current?.value ?? "");
-            }
+            // Serialized through a shared queue: a 20-file drop would
+            // otherwise base64 20 files on the main thread at once and fire 20
+            // concurrent POSTs (each spawning gh child processes).
+            const url = await enqueueUpload(() => uploadAttachment(file));
+            settle(placeholder, attachmentMarkdown(name, url, file.type));
           } catch (error) {
             // Failure removes the placeholder: leaving `![Uploading …]()` in
             // the body would post as a broken image.
-            if (swap(textareaRef.current, placeholder, "")) {
-              onSettled?.(textareaRef.current?.value ?? "");
-            }
-            failureToast(`Couldn't attach ${file.name}`, error);
+            settle(placeholder, "");
+            failureToast(`Couldn't attach ${name}`, error);
           } finally {
             bump(-1);
           }
         })();
       }
     },
-    [bump, onSettled, textareaRef],
+    [bump, settle, textareaRef],
   );
 
   const onPaste = useCallback(
@@ -137,27 +199,43 @@ export const useAttachmentPaste = (
     if (Array.from(event.dataTransfer?.types ?? []).includes("Files")) event.preventDefault();
   }, []);
 
-  return { handlers: { onPaste, onDrop, onDragOver }, uploading: inFlight > 0 };
+  return { handlers: { onPaste, onDrop, onDragOver }, uploading: inFlight > 0, noteValue };
 };
 
 /**
- * Applies a completed (or failed) upload to whatever the textarea now holds.
- * The placeholder is located by SEARCH, not by remembered offset, because the
- * user keeps typing during the upload; if it's gone, their edit wins.
+ * Where the caret goes after a placeholder is swapped out, given where it was.
+ *
+ * Three cases, and only the first two were handled before — the old test
+ * `caret >= indexOf(placeholder)` is true for a caret ANYWHERE at or after the
+ * placeholder, i.e. almost always, so typing past a pending upload had the
+ * caret yanked backwards the moment it settled.
  */
-const swap = (
-  node: HTMLTextAreaElement | null,
-  placeholder: string,
-  replacement: string,
-): boolean => {
-  if (!node) return false;
-  const next = replacePlaceholder(node.value, placeholder, replacement);
-  if (!next) return false;
-  const caretWasAtPlaceholder = node.selectionStart >= node.value.indexOf(placeholder);
-  node.value = next.value;
-  if (caretWasAtPlaceholder) {
-    node.selectionStart = next.caret;
-    node.selectionEnd = next.caret;
-  }
-  return true;
+export const caretAfterReplacement = (
+  caret: number,
+  { at, end, caret: replacedTo }: { at: number; end: number; caret: number },
+): number => {
+  // Inside the placeholder's own span: follow the text that replaced it.
+  if (caret >= at && caret <= end) return replacedTo;
+  // Before it: untouched.
+  if (caret < at) return caret;
+  // After it: shift by the length delta, so the caret keeps its position
+  // relative to the text the user was actually typing.
+  return caret + (replacedTo - end);
+};
+
+/**
+ * Uploads run one at a time, app-wide. `uploadAttachment` base64-encodes on the
+ * main thread (a single 10MB file is already a visible hitch), and each upload
+ * costs gh child processes server-side — so a 20-file drop must not become 20
+ * simultaneous encodes and POSTs. Serializing keeps the placeholders' settle
+ * order predictable too.
+ */
+let uploadChain: Promise<unknown> = Promise.resolve();
+
+const enqueueUpload = <T>(task: () => Promise<T>): Promise<T> => {
+  // Each link waits for the previous one to finish but never inherits its
+  // rejection, so one failed upload doesn't poison the rest of the queue.
+  const run = uploadChain.then(task, task);
+  uploadChain = run.catch(() => undefined);
+  return run;
 };

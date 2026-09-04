@@ -11,13 +11,15 @@
 /** Mirrors the server's cap (src/attachments.ts) so we fail before uploading. */
 export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 
-/** Mirrors the server's allowlist (src/attachments.ts). */
+/**
+ * Mirrors the server's allowlist (src/attachments.ts), SVG deliberately
+ * excluded — see the rationale in that file.
+ */
 export const ALLOWED_CONTENT_TYPES: readonly string[] = [
   "image/png",
   "image/jpeg",
   "image/gif",
   "image/webp",
-  "image/svg+xml",
   "image/bmp",
   "image/tiff",
   "application/pdf",
@@ -26,11 +28,73 @@ export const ALLOWED_CONTENT_TYPES: readonly string[] = [
   "application/zip",
 ];
 
-/** GitHub's own in-flight placeholder text, including the ellipsis character. */
-export const uploadingPlaceholder = (name: string): string => `![Uploading ${name}…]()`;
+/**
+ * The subset of the allowlist that renders inline as an image. Everything else
+ * is a document: GitHub links those (`[name](url)`) rather than emitting image
+ * markdown that can only ever render broken.
+ */
+const IMAGE_CONTENT_TYPES: readonly string[] = [
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+  "image/bmp",
+  "image/tiff",
+];
 
-/** The final markdown image/link reference GitHub inserts on completion. */
-export const attachmentMarkdown = (name: string, url: string): string => `![${name}](${url})`;
+export const isImageContentType = (contentType: string): boolean =>
+  IMAGE_CONTENT_TYPES.includes(contentType.toLowerCase());
+
+/**
+ * Mirrors the server's `sanitizeAttachmentName` (src/attachments.ts) — the
+ * two MUST agree, because the server uploads under the sanitized name while
+ * the client writes the name into the markdown, and a disagreement means the
+ * link text no longer describes the asset. Reducing to `[A-Za-z0-9._-]` also
+ * defuses `[`, `]`, `(` and `)` in a filename, which would otherwise produce
+ * markdown that never renders — `Screen [1] (final).png`, the default macOS
+ * screenshot shape, is exactly that case. A cross-check test in
+ * test/attachments.test.ts pins the two implementations together.
+ */
+export const sanitizeAttachmentName = (name: string): string => {
+  const flattened = name.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^[-._]+/, "");
+  const trimmed = flattened.slice(0, 128);
+  return trimmed.length > 0 ? trimmed : "attachment";
+};
+
+/**
+ * A process-unique id for one upload, used to anchor its placeholder.
+ *
+ * The placeholder has to be findable in the textarea after the fact (the user
+ * keeps typing during the upload, so a remembered offset goes stale), and
+ * `indexOf` on a non-unique string is wrong twice over: two pasted screenshots
+ * are both named `image.png`, so their identical placeholders let an
+ * out-of-order settle transpose the URLs; and prose that merely LOOKS like a
+ * placeholder — someone documenting this very feature — gets clobbered while
+ * the real placeholder is orphaned and posts as broken markdown.
+ */
+let uploadSequence = 0;
+export const newUploadId = (): string => {
+  uploadSequence += 1;
+  return `purr-upload-${String(uploadSequence)}`;
+};
+
+/**
+ * The in-flight placeholder. GitHub's is `![Uploading name…]()`; ours carries
+ * the upload's unique id in the URL slot (which is empty and inert in GitHub's
+ * too) so the swap can find exactly its own placeholder and nothing else. It
+ * is never submitted — every composer disables submit while uploading — so the
+ * id is transient, user-invisible in effect, and never reaches GitHub.
+ */
+export const uploadingPlaceholder = (name: string, id: string): string =>
+  `![Uploading ${name}…](#${id})`;
+
+/**
+ * The final markdown: an image for image types, a plain link for documents
+ * (a PDF or zip as `![…]()` renders broken both in purr and on GitHub).
+ * `name` is expected to be already sanitized, so it needs no markdown escaping.
+ */
+export const attachmentMarkdown = (name: string, url: string, contentType: string): string =>
+  isImageContentType(contentType) ? `![${name}](${url})` : `[${name}](${url})`;
 
 export interface Insertion {
   value: string;
@@ -53,22 +117,34 @@ export const insertAtCursor = (
   return { value: `${value.slice(0, from)}${text}${value.slice(to)}`, caret: from + text.length };
 };
 
+export interface Replacement extends Insertion {
+  /** Where the placeholder started in the ORIGINAL value. */
+  at: number;
+  /** Where the placeholder ended in the ORIGINAL value. */
+  end: number;
+}
+
 /**
- * Swaps the FIRST occurrence of `placeholder` for `replacement`, or returns
- * null when it is gone — the user may have edited or cleared the textarea
- * while the upload was in flight, and we must not resurrect their deletion or
- * splice the markdown at a stale offset.
+ * Swaps this upload's placeholder for `replacement`, or returns null when it is
+ * gone — the user may have edited or cleared the textarea while the upload was
+ * in flight, and we must not resurrect their deletion or splice at a stale
+ * offset. The placeholder carries a unique id (`newUploadId`), so `indexOf`
+ * can only ever find this upload's own marker: never a sibling upload's, and
+ * never placeholder-shaped prose the user typed themselves.
  */
 export const replacePlaceholder = (
   value: string,
   placeholder: string,
   replacement: string,
-): Insertion | null => {
+): Replacement | null => {
   const at = value.indexOf(placeholder);
   if (at < 0) return null;
+  const end = at + placeholder.length;
   return {
-    value: `${value.slice(0, at)}${replacement}${value.slice(at + placeholder.length)}`,
+    value: `${value.slice(0, at)}${replacement}${value.slice(end)}`,
     caret: at + replacement.length,
+    at,
+    end,
   };
 };
 

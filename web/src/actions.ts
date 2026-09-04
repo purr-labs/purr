@@ -1245,8 +1245,14 @@ export const refresh = async (): Promise<void> => {
 };
 
 /** Saves the pending review's overall body (creating the review if needed). */
-export const setReviewBody = async (body: string): Promise<void> => {
-  const pr = activePr();
+/**
+ * `ref` pins the target PR for callers that decided WHICH review they were
+ * editing earlier than they were able to save it — an attachment upload
+ * settling after the user switched PRs would otherwise resolve `activePr()`
+ * late and write the body onto the wrong pending review.
+ */
+export const setReviewBody = async (body: string, ref?: PrRefPayload): Promise<void> => {
+  const pr = ref ?? activePr();
   try {
     setReviewFor(pr, await post<ReviewPayload>(prUrl(pr, "/review/body"), { body }));
   } catch (error) {

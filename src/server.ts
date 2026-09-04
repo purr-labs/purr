@@ -118,7 +118,19 @@ const readBody = async (req: IncomingMessage): Promise<unknown> => {
   for await (const chunk of req) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
     total += buffer.byteLength;
-    if (total > MAX_BODY_BYTES) throw new BadRequest("request body is too large");
+    if (total > MAX_BODY_BYTES) {
+      // Keep draining instead of throwing straight out of the loop: abandoning
+      // a half-read request body makes the client see a socket reset rather
+      // than the 400 we're about to send. `resume()` discards the rest without
+      // buffering it, so the cap still holds.
+      req.resume();
+      await new Promise<void>((resolve) => {
+        req.once("end", resolve);
+        req.once("close", resolve);
+        req.once("error", resolve);
+      });
+      throw new BadRequest("request body is too large");
+    }
     chunks.push(buffer);
   }
   if (!chunks.length) return {};
@@ -1651,8 +1663,12 @@ export const startServer = async ({
      */
     "POST /api/attachments": async (_url, body): Promise<AttachmentPayload> => {
       const request = asAttachmentBody(body);
-      requireOnline();
+      // ALL validation before the offline guard: a 10MB-over-cap or wrong-type
+      // file is a 400 whether or not the network is up, and reporting "you're
+      // offline" for it sends the user chasing the wrong problem. Same
+      // 400-before-503 ordering the error mapping below establishes.
       const validated = attachments.validateAttachment(request);
+      requireOnline();
       const url = await github.uploadUserAttachmentAsync({ repo: request.repo, ...validated });
       return { url };
     },

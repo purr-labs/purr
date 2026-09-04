@@ -46,7 +46,44 @@ const linkifyMentions = (text: string): string =>
  */
 const FENCE_MARK = String.fromCharCode(0); // NUL
 const CODE_MARK = String.fromCharCode(1); // SOH
-const STRIP_MARKS_RE = new RegExp(`[${FENCE_MARK}${CODE_MARK}]`, "g");
+/**
+ * Stashes a GENERATED tag (today: `<img>`) the same way code spans are
+ * stashed, so no later inline rule can reach inside it. Without this, an
+ * emitted tag is just more text to the rules that run after it — which is how
+ * `alt="…"` came to swallow a `<a class="mention-link">` and, via the
+ * duplicate-attribute rule, silently drop the `comment-image` class that
+ * bounds image width.
+ */
+const TAG_MARK = String.fromCharCode(2); // STX
+const MARKS = `${FENCE_MARK}${CODE_MARK}${TAG_MARK}`;
+const STRIP_MARKS_RE = new RegExp(`[${MARKS}]`, "g");
+
+/**
+ * A URL inside `](…)`. Anchored to a literal `https?:` scheme, so no
+ * `javascript:`/`data:` URL reaches an `src`/`href`; excludes `"`, `<` and the
+ * stash marks so it can neither close its attribute nor smuggle a stashed
+ * tag. One level of balanced parens is allowed, because real attachment and
+ * doc URLs contain them (`…/Screen_(1).png`) and stopping at the first `)`
+ * truncated them into garbage.
+ */
+const URL_CHARS = `[^()\\s"<${MARKS}]`;
+const URL_PATTERN = `https?:(?:${URL_CHARS}|\\(${URL_CHARS}*\\))+`;
+
+/**
+ * `![alt](url)`. The alt class excludes `"`, `<` and the stash marks, which is
+ * what makes the safety invariant TRUE BY CONSTRUCTION rather than by
+ * argument: `escapeHtml` has already turned every user-typed `"`/`<` into an
+ * entity, so those characters can only come from markup this module generated
+ * — and the capture simply refuses them. Combined with running this rule
+ * BEFORE the mention/emphasis rules (so there is no generated markup to
+ * refuse yet), the alt attribute can only ever hold escaped user text.
+ *
+ * The cost is that a pathological alt containing a backtick, `<` or `"`
+ * (e.g. ``![`a`](u)``) does not render as an image and falls through to
+ * literal text. That is the safe direction to fail.
+ */
+const IMAGE_RE = new RegExp(`!\\[([^\\]<"${MARKS}]*)\\]\\((${URL_PATTERN})\\)`, "g");
+const LINK_RE = new RegExp(`\\[([^\\]]+)\\]\\((${URL_PATTERN})\\)`, "g");
 
 /**
  * Just enough markdown for PR bodies and comments. Input is escaped first, so
@@ -70,7 +107,19 @@ export const markdown = (text: string | null | undefined): string => {
     inlineCode.push(code);
     return `${CODE_MARK}${inlineCode.length - 1}${CODE_MARK}`;
   });
-  const inline = linkifyMentions(stashed)
+  // Images FIRST, before mentions/emphasis/links: `![alt](url)` shares the
+  // link shape (so the link rule would claim it and leave a stray `!`), and
+  // its alt text becomes an ATTRIBUTE VALUE — the one place in this pipeline
+  // where user text lands inside quotes. Running here means no rule has
+  // generated any markup yet, and the emitted tag is stashed immediately so
+  // no later rule can reach into it. Comment attachments (src/attachments.ts)
+  // are exactly this syntax, as are images GitHub users have always posted.
+  const tags: string[] = [];
+  const withImages = stashed.replace(IMAGE_RE, (_match, alt: string, url: string) => {
+    tags.push(`<img src="${url}" alt="${alt}" class="comment-image" loading="lazy">`);
+    return `${TAG_MARK}${tags.length - 1}${TAG_MARK}`;
+  });
+  const inline = linkifyMentions(withImages)
     .replace(/^###### (.*)$/gm, "<h6>$1</h6>")
     .replace(/^##### (.*)$/gm, "<h5>$1</h5>")
     .replace(/^#### (.*)$/gm, "<h4>$1</h4>")
@@ -81,32 +130,20 @@ export const markdown = (text: string | null | undefined): string => {
     .replace(/(^|\W)_([^_\n]+)_(?=\W|$)/g, "$1<em>$2</em>")
     .replace(/^\s*[-*] (.*)$/gm, "<li>$1</li>")
     .replace(/(<li>[\s\S]*?<\/li>)(?!\s*<li>)/g, "<ul>$1</ul>")
-    // Images BEFORE links: `![alt](url)` shares the link shape, so the link
-    // rule would claim it first and leave a stray literal `!`. Comment
-    // attachments (see src/attachments.ts) are exactly this syntax, and so are
-    // images GitHub users have always been able to post — both rendered as
-    // `!<a>…</a>` before this rule existed.
-    //
-    // Safety rests on the same two invariants as the link rule below: the URL
-    // is anchored to a literal `https?:` scheme, so `javascript:` can never
-    // reach `src`; and the whole string was `escapeHtml`'d up front, so a
-    // quote in the alt text or URL cannot close the attribute it sits in.
-    .replace(
-      /!\[([^\]]*)\]\((https?:[^)\s]+)\)/g,
-      '<img src="$2" alt="$1" class="comment-image" loading="lazy">',
-    )
-    .replace(
-      /\[([^\]]+)\]\((https?:[^)\s]+)\)/g,
-      '<a href="$2" target="_blank" rel="noreferrer">$1</a>',
-    )
+    // Links stay HERE, after emphasis, so `[**bold**](url)` still bolds: link
+    // text becomes element CONTENT, not an attribute value, so it carries none
+    // of the attribute-breakout risk the image rule above has to design for.
+    .replace(LINK_RE, '<a href="$2" target="_blank" rel="noreferrer">$1</a>')
     .replace(
       /(^|[\s(])(https?:\/\/[^\s)<]+)/g,
       '$1<a href="$2" target="_blank" rel="noreferrer">$2</a>',
     );
   const codeMarkRe = new RegExp(`${CODE_MARK}(\\d+)${CODE_MARK}`, "g");
   const fenceMarkRe = new RegExp(`${FENCE_MARK}(\\d+)${FENCE_MARK}`, "g");
+  const tagMarkRe = new RegExp(`${TAG_MARK}(\\d+)${TAG_MARK}`, "g");
   return (
     inline
+      .replace(tagMarkRe, (_match, index) => tags[Number(index)] ?? "")
       .replace(codeMarkRe, (_match, index) => `<code>${inlineCode[Number(index)]}</code>`)
       .replace(fenceMarkRe, (_match, index) => `<pre><code>${blocks[Number(index)]}</code></pre>`)
       .replace(/\n{2,}/g, "<br><br>")
