@@ -16,13 +16,27 @@ export interface SavedLayout {
 
 const storageKey = (prKey: string): string => `purr.layout.${prKey}`;
 
-const isPanelState = (value: unknown): value is PanelState =>
+/** A panel as serialized — `dir` may be absent in layouts saved before the folder view. */
+interface SavedPanel {
+  id: string;
+  path: string | null;
+  dir?: unknown;
+}
+
+const isSavedPanel = (value: unknown): value is SavedPanel =>
   typeof value === "object" &&
   value !== null &&
   "id" in value &&
   typeof value.id === "string" &&
   "path" in value &&
   (value.path === null || typeof value.path === "string");
+
+/** Fills in `dir` for layouts saved before the folder view existed. */
+const toPanelState = (value: SavedPanel): PanelState => ({
+  id: value.id,
+  path: value.path,
+  dir: typeof value.dir === "string" ? value.dir : null,
+});
 
 export const saveLayout = (prKey: string, saved: SavedLayout): void => {
   try {
@@ -40,13 +54,13 @@ export const loadLayout = (prKey: string): SavedLayout | null => {
     if (typeof parsed !== "object" || parsed === null) return null;
     if (!("panels" in parsed) || !("active" in parsed)) return null;
     const { panels, active } = parsed;
-    if (!Array.isArray(panels) || panels.length === 0 || !panels.every(isPanelState)) return null;
+    if (!Array.isArray(panels) || panels.length === 0 || !panels.every(isSavedPanel)) return null;
     if (typeof active !== "string" || !panels.some((panel) => panel.id === active)) return null;
     // The dock blob is opaque here; dockview's own `fromJSON` validates it
     // (and PrDock calls that inside a try/catch with a manual-seed fallback).
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion
     const dock = ("dock" in parsed ? parsed.dock : null) as SerializedDockview | null;
-    return { dock, panels, active };
+    return { dock, panels: panels.map(toPanelState), active };
   } catch {
     return null;
   }

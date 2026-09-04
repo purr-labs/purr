@@ -91,22 +91,37 @@ describe("FilePane", () => {
       expect(screen.getByText("b.ts")).toBeTruthy();
     });
 
-    it("collapsing a directory hides its files but keeps its own row and badge", () => {
+    // Collapse moved to the CHEVRON alone when the folder view landed: the
+    // directory NAME now opens the folder-view document instead of toggling.
+    it("the chevron collapses a directory, hiding its files but keeping its row and badge", () => {
       renderWithData(<FilePane />, { session });
-      fireEvent.click(screen.getByTitle("src"));
+      fireEvent.click(screen.getByLabelText("Collapse src"));
       expect(screen.queryByText("a.ts")).toBeNull();
       expect(screen.queryByText("b.ts")).toBeNull();
       expect(screen.getByText("src")).toBeTruthy();
       expect(screen.getByText("1/2")).toBeTruthy();
-      expect(screen.getByTitle("src").getAttribute("aria-expanded")).toBe("false");
+      expect(screen.getByLabelText("Expand src").getAttribute("aria-expanded")).toBe("false");
     });
 
-    it("expanding it again shows the files", () => {
+    it("the chevron expands it again, showing the files", () => {
       renderWithData(<FilePane />, { session });
-      fireEvent.click(screen.getByTitle("src"));
-      fireEvent.click(screen.getByTitle("src"));
+      fireEvent.click(screen.getByLabelText("Collapse src"));
+      fireEvent.click(screen.getByLabelText("Expand src"));
       expect(screen.getByText("a.ts")).toBeTruthy();
       expect(screen.getByText("b.ts")).toBeTruthy();
+    });
+
+    it("clicking the directory NAME opens the folder view rooted there, not a collapse", () => {
+      // `openFolderView` picks the section off the actions module's own
+      // query-client singleton, so it needs seeding alongside the render's.
+      queryClient.setQueryData(sessionKey(fixtureRef), session);
+      renderWithData(<FilePane />, { session });
+      fireEvent.click(screen.getByTitle("src"));
+      expect(useUi.getState().dir).toBe("src");
+      // First unreviewed file under the folder becomes the active section.
+      expect(useUi.getState().path).toBe("src/b.ts");
+      // The subtree did NOT collapse.
+      expect(screen.getByText("a.ts")).toBeTruthy();
     });
 
     it("selecting a file auto-expands its collapsed ancestor directory", () => {
@@ -136,6 +151,18 @@ describe("FilePane", () => {
       expect(tooltip.textContent).toContain("Hand-written");
       expect(tooltip.textContent).toContain("pnpm-lock.yaml");
     });
+  });
+});
+
+describe("FilePane view-all affordance", () => {
+  beforeEach(() => resetUi());
+
+  it("opens the whole scope as a folder-view document", () => {
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    renderWithData(<FilePane />);
+    fireEvent.click(screen.getByTitle("View every file in this scope as one document"));
+    expect(useUi.getState().dir).toBe("");
+    expect(useUi.getState().path).toBe("src/widget.ts");
   });
 });
 

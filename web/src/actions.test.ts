@@ -95,6 +95,62 @@ describe("selectScope in tree mode", () => {
   });
 });
 
+describe("selectScope with a folder view open", () => {
+  beforeEach(() => {
+    queryClient.setQueryData(
+      sessionKey(fixtureRef),
+      makeSession({
+        headFiles: [makeFile("src/a.ts"), makeFile("src/b.ts"), makeFile("docs/readme.md")],
+        commits: [
+          {
+            oid: "srcless",
+            short: "srcless",
+            author: "octocat",
+            date: "2026-08-30",
+            subject: "docs only",
+            body: "",
+            files: [makeFile("docs/readme.md")],
+            reviewedCount: 0,
+            churn: {
+              handwritten: { additions: 0, deletions: 0 },
+              generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
+            },
+          },
+          {
+            oid: "hassrc",
+            short: "hassrc0",
+            author: "octocat",
+            date: "2026-08-30",
+            subject: "src too",
+            body: "",
+            files: [makeFile("src/b.ts"), makeFile("docs/readme.md")],
+            reviewedCount: 0,
+            churn: {
+              handwritten: { additions: 0, deletions: 0 },
+              generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
+            },
+          },
+        ],
+      }),
+    );
+    resetUi({ scope: "head", dir: "src", path: "src/a.ts" });
+  });
+
+  it("keeps the document open when the new scope still has files under its root", () => {
+    selectScope("hassrc");
+    expect(useUi.getState().dir).toBe("src");
+    expect(useUi.getState().path).toBe("src/b.ts");
+  });
+
+  it("drops to single-file view when the folder root vanishes from the new scope", () => {
+    // Pinning current behavior: a scope with nothing under the document's
+    // root falls back to the ordinary first-unreviewed single-file pick.
+    selectScope("srcless");
+    expect(useUi.getState().dir).toBeNull();
+    expect(useUi.getState().path).toBe("docs/readme.md");
+  });
+});
+
 describe("refresh in tree mode", () => {
   it("expands a collapsed ancestor when the stale path's replacement lands inside it", async () => {
     resetUi({ treeView: true, scope: "head", path: "gone.ts", collapsedDirs: new Set(["src"]) });

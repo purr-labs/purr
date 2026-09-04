@@ -32,11 +32,12 @@ describe("parseHash", () => {
       file: "src/a b.ts",
       commit: "abc123",
       view: "split",
+      dir: null,
     });
   });
 
   it("returns nulls for an empty hash", () => {
-    expect(parseHash("")).toEqual({ pr: null, file: null, commit: null, view: null });
+    expect(parseHash("")).toEqual({ pr: null, file: null, commit: null, view: null, dir: null });
   });
 
   it("rejects an invalid view value", () => {
@@ -45,6 +46,39 @@ describe("parseHash", () => {
 
   it("treats a URL without pr as the landing route", () => {
     expect(parseHash("#file=x.ts").pr).toBeNull();
+  });
+});
+
+describe("folder-view dir param", () => {
+  it("round-trips a folder view rooted at a directory", () => {
+    const hash = buildHash(PR, "src/lib/a.ts", "head", "unified", "src/lib");
+    expect(hash).toContain("dir=src%2Flib");
+    expect(parseHash(`#${hash}`)).toEqual({
+      pr: PR,
+      file: "src/lib/a.ts",
+      commit: null,
+      view: null,
+      dir: "src/lib",
+    });
+  });
+
+  it('encodes the root (all files) as dir=/ and parses it back to ""', () => {
+    const hash = buildHash(PR, "a.ts", "head", "unified", "");
+    expect(hash).toContain("dir=%2F");
+    expect(parseHash(`#${hash}`).dir).toBe("");
+  });
+
+  it("omits dir entirely in single-file view, keeping old links stable", () => {
+    expect(buildHash(PR, "x.ts", "head", "unified", null)).toBe("pr=faux-org%2Fdemo%2F7&file=x.ts");
+    expect(parseHash("#pr=faux-org%2Fdemo%2F7&file=x.ts").dir).toBeNull();
+  });
+
+  it("tolerates a hand-typed trailing slash on the dir value", () => {
+    expect(parseHash("#dir=src/lib/").dir).toBe("src/lib");
+  });
+
+  it("treats an empty dir value as absent rather than as the root", () => {
+    expect(parseHash("#dir=").dir).toBeNull();
   });
 });
 

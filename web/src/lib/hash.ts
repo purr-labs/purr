@@ -1,7 +1,13 @@
-// Hash-based location: `#pr=owner/repo/number&file=…&commit=…&view=…`, so a
-// view can be bookmarked or shared. `pr` is the top-level route key — without
-// it the app shows the landing. Defaults ("head" scope, unified view) are
-// omitted.
+// Hash-based location: `#pr=owner/repo/number&file=…&commit=…&view=…&dir=…`,
+// so a view can be bookmarked or shared. `pr` is the top-level route key —
+// without it the app shows the landing. Defaults ("head" scope, unified view,
+// single-file view) are omitted.
+//
+// `dir` expresses the folder ("document") view: when present, the active
+// panel shows every file under that folder as one scrollable document, and
+// `file` names the active section within it. The scope root (all files) is
+// encoded as `dir=/` — an empty param value would read as absent. Old links
+// without `dir` keep meaning the single-file view, unchanged.
 
 import type { PrRefPayload } from "@purr/api-types";
 
@@ -15,6 +21,8 @@ export interface HashLocation {
   file: string | null;
   commit: string | null;
   view: ViewMode | null;
+  /** Folder-view root: "" is the whole scope; null means single-file view. */
+  dir: string | null;
 }
 
 /** The `pr` hash param: `owner/repo/number`. Case-insensitive, like GitHub. */
@@ -33,6 +41,14 @@ export const samePrRef = (a: PrRefPayload | null, b: PrRefPayload | null): boole
   a === b ||
   (a !== null && b !== null && a.owner === b.owner && a.repo === b.repo && a.number === b.number);
 
+/** `dir` on the wire: "/" stands for the root, since "" would read as absent. */
+const parseDirParam = (value: string | null): string | null => {
+  if (value === null || value === "") return null;
+  return value === "/" ? "" : value.replace(/\/$/, "");
+};
+
+const buildDirParam = (dir: string): string => (dir === "" ? "/" : dir);
+
 export const parseHash = (hash: string): HashLocation => {
   const params = new URLSearchParams(hash.startsWith("#") ? hash.slice(1) : hash);
   const view = params.get("view");
@@ -41,6 +57,7 @@ export const parseHash = (hash: string): HashLocation => {
     file: params.get("file"),
     commit: params.get("commit"),
     view: view && isViewMode(view) ? view : null,
+    dir: parseDirParam(params.get("dir")),
   };
 };
 
@@ -49,11 +66,13 @@ export const buildHash = (
   path: string | null,
   scope: string,
   view: ViewMode,
+  dir: string | null = null,
 ): string => {
   const params = new URLSearchParams();
   if (pr) params.set("pr", buildPrParam(pr));
   if (path) params.set("file", path);
   if (scope !== "head") params.set("commit", scope);
   if (view !== "unified") params.set("view", view);
+  if (dir !== null) params.set("dir", buildDirParam(dir));
   return params.toString();
 };

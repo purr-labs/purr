@@ -1,7 +1,9 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { fireEvent, screen } from "@testing-library/react";
 
-import { renderWithData, resetUi } from "../test/fixtures.tsx";
+import { fixtureRef, makeSession, renderWithData, resetUi } from "../test/fixtures.tsx";
+import { sessionKey } from "../queries.ts";
+import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { ContentHead } from "./ContentHead.tsx";
 
@@ -24,5 +26,40 @@ describe("ContentHead whitespace toggle", () => {
     fireEvent.click(button);
     expect(useUi.getState().hideWhitespace).toBe(false);
     expect(localStorage.getItem("purr.whitespace")).toBe("0");
+  });
+});
+
+describe("ContentHead folder-view toggle", () => {
+  beforeEach(() => {
+    resetUi({ scope: "head", path: "src/widget.ts" });
+    // `openFolderView`/`closeFolderView` read the session off the actions
+    // module's own query-client singleton.
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+  });
+
+  afterEach(() => queryClient.clear());
+
+  it("enters folder view rooted at the active file's directory", () => {
+    renderWithData(<ContentHead />);
+    fireEvent.click(screen.getByText("Folder view"));
+    expect(useUi.getState().dir).toBe("src");
+    expect(useUi.getState().path).toBe("src/widget.ts");
+  });
+
+  it("labels the folder view and drops back to the single file", () => {
+    resetUi({ scope: "head", dir: "src", path: "src/widget.ts" });
+    renderWithData(<ContentHead />);
+    expect(screen.getByText("src")).toBeTruthy();
+    const button = screen.getByText("Single file");
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(button);
+    expect(useUi.getState().dir).toBeNull();
+    expect(useUi.getState().path).toBe("src/widget.ts");
+  });
+
+  it("names the root document 'All files'", () => {
+    resetUi({ scope: "head", dir: "", path: "src/widget.ts" });
+    renderWithData(<ContentHead />);
+    expect(screen.getByText("All files")).toBeTruthy();
   });
 });

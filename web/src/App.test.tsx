@@ -128,6 +128,39 @@ describe("hash navigation", () => {
     expect(useUi.getState().panels.panels).toHaveLength(2);
   });
 
+  it("boots a dir= deep link into folder view, with file= as the active section", async () => {
+    localStorage.clear();
+    history.replaceState(null, "", "#pr=octo/purr/7&file=src%2Fwidget.ts&dir=src");
+    resetUi({ pr: fixtureRef, booted: false });
+    renderApp({ initialPr: null });
+    await waitFor(() => expect(useUi.getState().booted).toBe(true));
+    expect(useUi.getState().dir).toBe("src");
+    expect(useUi.getState().path).toBe("src/widget.ts");
+    // The re-synced hash keeps expressing the folder view.
+    await waitFor(() => expect(parseHash(location.hash).dir).toBe("src"));
+  });
+
+  it("boots an old file=-only link into single-file view (dir precedence)", async () => {
+    localStorage.clear();
+    history.replaceState(null, "", "#pr=octo/purr/7&file=README.md");
+    resetUi({ pr: fixtureRef, booted: false });
+    renderApp({ initialPr: null });
+    await waitFor(() => expect(useUi.getState().booted).toBe(true));
+    expect(useUi.getState().dir).toBeNull();
+    expect(useUi.getState().path).toBe("README.md");
+  });
+
+  it("ignores a dir= naming a folder with no visible files, falling back to single-file boot", async () => {
+    localStorage.clear();
+    history.replaceState(null, "", "#pr=octo/purr/7&dir=nonexistent");
+    resetUi({ pr: fixtureRef, booted: false });
+    renderApp({ initialPr: null });
+    await waitFor(() => expect(useUi.getState().booted).toBe(true));
+    expect(useUi.getState().dir).toBeNull();
+    // Ordinary pick: the first unreviewed file.
+    expect(useUi.getState().path).toBe("src/widget.ts");
+  });
+
   it("falls back to the landing with a toast when a PR cannot be opened", async () => {
     // No session is seeded for this ref, and the fetch behind it fails.
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("gh exploded")));

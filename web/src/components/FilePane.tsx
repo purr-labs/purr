@@ -1,6 +1,6 @@
 import { useMemo, type ReactNode } from "react";
 
-import { openInSplit, selectFile, setReviewed } from "../actions.ts";
+import { openFolderView, openInSplit, selectFile, setReviewed } from "../actions.ts";
 import { filesInScope, statusLetter, visibleFiles, withDirLabels } from "../lib/files.ts";
 import { commentCountFor } from "../lib/threads.ts";
 import { buildTree, visibleRows, type FileNode, type TreeRow } from "../lib/tree.ts";
@@ -75,19 +75,26 @@ export const FilePane = (): ReactNode => {
     const collapsed = collapsedDirs.has(dir.key) && filter === "";
     return (
       <li key={`dir:${dir.key}`} className="dir-node">
-        {/* The toggle button only wraps the chevron/label (the click target);
-            the churn widget sits alongside it, outside the button, so a
-            focusable widget is never nested inside another focusable
-            element (invalid, overlapping-interactive markup). */}
+        {/* Two separate buttons (never nested — overlapping-interactive
+            markup is invalid): the CHEVRON collapses/expands the subtree in
+            this list; the NAME opens the folder view — every file under the
+            folder as one scrollable document. */}
         <button
           type="button"
           className="dir-toggle"
           style={{ paddingLeft: 8 + row.depth * 14 }}
           aria-expanded={!collapsed}
-          title={dir.key}
+          aria-label={`${collapsed ? "Expand" : "Collapse"} ${dir.key}`}
           onClick={() => toggleDir(dir.key)}
         >
           <span className="dir-chevron">{collapsed ? "▸" : "▾"}</span>
+        </button>
+        <button
+          type="button"
+          className="dir-open"
+          title={dir.key}
+          onClick={() => openFolderView(dir.key)}
+        >
           <span className="dir-name">{dir.label}</span>
         </button>
         <ChurnWidget
@@ -135,6 +142,14 @@ export const FilePane = (): ReactNode => {
               Tree
             </button>
           </div>
+          <button
+            type="button"
+            className="btn view-all"
+            title="View every file in this scope as one document"
+            onClick={() => openFolderView("")}
+          >
+            View all
+          </button>
         </div>
         <label className="toggle-hide">
           <input

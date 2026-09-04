@@ -33,7 +33,11 @@ const DiffPanel = (props: IDockviewPanelProps): ReactNode => <DiffPane panelId={
 
 const components = { diff: DiffPanel };
 
-const panelTitle = (path: string | null): string => path?.split("/").pop() ?? "No file";
+const panelTitle = (panel: PanelState): string => {
+  if (panel.dir !== null)
+    return panel.dir === "" ? "All files" : (panel.dir.split("/").pop() ?? "");
+  return panel.path?.split("/").pop() ?? "No file";
+};
 
 const sameIds = (a: readonly PanelState[], b: readonly PanelState[]): boolean =>
   a.length === b.length && a.every((panel, index) => panel.id === b[index]?.id);
@@ -60,7 +64,7 @@ export const PrDock = ({ prKey }: { prKey: string }): ReactNode => {
           api.addPanel({
             id: panel.id,
             component: "diff",
-            title: panelTitle(panel.path),
+            title: panelTitle(panel),
             ...(previous ? { position: { referencePanel: previous, direction: "right" } } : {}),
           });
           previous = panel.id;
@@ -79,11 +83,11 @@ export const PrDock = ({ prKey }: { prKey: string }): ReactNode => {
             api.addPanel({
               id: panel.id,
               component: "diff",
-              title: panelTitle(panel.path),
+              title: panelTitle(panel),
               ...(reference ? { position: { referencePanel: reference, direction: "right" } } : {}),
             });
-          } else if (existing.title !== panelTitle(panel.path)) {
-            existing.api.setTitle(panelTitle(panel.path));
+          } else if (existing.title !== panelTitle(panel)) {
+            existing.api.setTitle(panelTitle(panel));
           }
         }
         // Copy via filter: removePanel mutates `api.panels` mid-iteration.

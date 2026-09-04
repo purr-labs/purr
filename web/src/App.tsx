@@ -7,6 +7,7 @@ import {
   moveCommit,
   moveFile,
   openPr,
+  toggleFolderView,
   toggleReviewed,
   toggleView,
   toggleWhitespace,
@@ -26,12 +27,14 @@ import { PrTabs } from "./components/PrTabs.tsx";
 import { Toast } from "./components/Toast.tsx";
 import { buildHash, parseHash, samePrRef } from "./lib/hash.ts";
 import { filesInScope, visibleFiles } from "./lib/files.ts";
+import { filesUnderDir, underDir } from "./lib/folderView.ts";
 import { useBoot as useBootQuery, useReview, useSession } from "./queries.ts";
 import {
   closeTab,
   isSide,
   openLabelForm,
   prTabKey,
+  setActivePanelLocation,
   setActivePanelPath,
   showLanding,
   toast,
@@ -128,11 +131,34 @@ const useFileBoot = (): void => {
   const booted = useUi((state) => state.booted);
   useEffect(() => {
     if (booted || !session || !reviewSettled) return;
-    const { scope, filter, hideReviewed, path: restored } = useUi.getState();
-    const requested = parseHash(location.hash).file;
+    const { scope, filter, hideReviewed, path: restored, dir: restoredDir } = useUi.getState();
+    const { file: requested, dir: requestedDir } = parseHash(location.hash);
     const files = visibleFiles(filesInScope(session, scope), filter, hideReviewed);
     const valid = (candidate: string | null): string | null =>
       candidate !== null && files.some((file) => file.path === candidate) ? candidate : null;
+    // Folder view: the hash's `dir=` wins; a hash with only `file=` (an old
+    // link, or a plain single-file link) means single-file view; a hash with
+    // neither falls back to the restored panel layout's own folder view.
+    const validDir = (candidate: string | null): string | null =>
+      candidate !== null && (candidate === "" || filesUnderDir(files, candidate).length > 0)
+        ? candidate
+        : null;
+    const dir = validDir(requestedDir) ?? (requested !== null ? null : validDir(restoredDir));
+    if (dir !== null) {
+      const inDir = filesUnderDir(files, dir);
+      const within = (candidate: string | null): string | null =>
+        candidate !== null && underDir(candidate, dir) ? candidate : null;
+      const path =
+        within(valid(requested)) ??
+        within(valid(restored)) ??
+        inDir.find((file) => !file.reviewed)?.path ??
+        inDir[0]?.path ??
+        null;
+      setActivePanelLocation(path, dir);
+      useUi.setState({ booted: true });
+      if (path) expandAncestors(path);
+      return;
+    }
     const path =
       valid(requested) ??
       valid(restored) ??
@@ -150,12 +176,13 @@ const useHashSync = (settled: boolean): void => {
   const pr = useUi((state) => state.pr);
   const booted = useUi((state) => state.booted);
   const path = useUi((state) => state.path);
+  const dir = useUi((state) => state.dir);
   const scope = useUi((state) => state.scope);
   const view = useUi((state) => state.view);
   useEffect(() => {
     // Within a PR, wait for the initial file pick so the hash isn't clobbered.
     if (!settled || (pr !== null && !booted)) return;
-    const hash = buildHash(pr, pr ? path : null, pr ? scope : "head", view);
+    const hash = buildHash(pr, pr ? path : null, pr ? scope : "head", view, pr ? dir : null);
     if (hash === location.hash.slice(1)) return;
     const url = hash ? `#${hash}` : " ";
     // A PR-level change is a navigation — a new history entry, so browser
@@ -163,7 +190,7 @@ const useHashSync = (settled: boolean): void => {
     // just tracks state in place.
     if (samePrRef(parseHash(location.hash).pr, pr)) history.replaceState(null, "", url);
     else history.pushState(null, "", url);
-  }, [settled, pr, booted, path, scope, view]);
+  }, [settled, pr, booted, path, dir, scope, view]);
 };
 
 const useKeyboard = (): void => {
@@ -209,6 +236,7 @@ const useKeyboard = (): void => {
         r: toggleReviewed,
         a: markAllInScope,
         v: toggleView,
+        f: toggleFolderView,
         w: toggleWhitespace,
         x: cycleContext,
         "/": () => document.getElementById("file-filter")?.focus(),

@@ -6,11 +6,14 @@ import { loadPanelLayout } from "./lib/layoutStorage.ts";
 import { extendSelection, startSelection, type LineSelection } from "./lib/lineSelection.ts";
 import {
   activatePanel,
+  activePanelDir,
   activePanelPath,
   closePanel,
   initialLayout,
   openSplit,
+  setActiveLocation,
   setActivePath,
+  setLocation,
   type PanelLayout,
 } from "./lib/panels.ts";
 
@@ -44,6 +47,9 @@ export interface PrSnapshot {
   scope: string; // 'overview', 'head', or a commit oid
   /** The ACTIVE panel's file — kept in lockstep with `panels` by the actions below. */
   path: string | null;
+  /** The ACTIVE panel's folder-view root ("" = whole scope; null = single-file
+   * view) — mirrored from `panels` exactly like `path`. */
+  dir: string | null;
   /** The split-panel layout inside this PR tab. */
   panels: PanelLayout;
   filter: string;
@@ -72,6 +78,7 @@ export interface PrSnapshot {
 export const freshSnapshot = (): PrSnapshot => ({
   scope: "head",
   path: null,
+  dir: null,
   panels: initialLayout(),
   filter: "",
   hideReviewed: false,
@@ -90,6 +97,7 @@ export const freshSnapshot = (): PrSnapshot => ({
 const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   scope: state.scope,
   path: state.path,
+  dir: state.dir,
   panels: state.panels,
   filter: state.filter,
   hideReviewed: state.hideReviewed,
@@ -130,6 +138,15 @@ export interface UiState extends PrSnapshot {
   hideWhitespace: boolean;
   /** Flat vs collapsible directory tree for the file pane; persisted, applies globally. */
   treeView: boolean;
+  /**
+   * Files with an open inline comment EDITOR, counted per path (a thread can
+   * hold several editable comments). Edit drafts live in uncontrolled
+   * textareas — component-local state — so the folder view pins these paths'
+   * sections into its mounted set: unmounting one would silently discard the
+   * typed edit. Not part of the per-tab snapshot: editors unmount (and so
+   * unregister) whenever their tab is stashed.
+   */
+  editingPaths: ReadonlyMap<string, number>;
 }
 
 const initialView = (): ViewMode => {
@@ -153,7 +170,12 @@ const snapshotForNewTab = (key: string): PrSnapshot => {
   const snapshot = freshSnapshot();
   const savedPanels = loadPanelLayout(key);
   if (!savedPanels) return snapshot;
-  return { ...snapshot, panels: savedPanels, path: activePanelPath(savedPanels) };
+  return {
+    ...snapshot,
+    panels: savedPanels,
+    path: activePanelPath(savedPanels),
+    dir: activePanelDir(savedPanels),
+  };
 };
 
 const initialPr = parseHash(location.hash).pr;
@@ -172,6 +194,7 @@ export const useUi = create<UiState>(() => ({
   toast: null,
   hideWhitespace: initialHideWhitespace(),
   treeView: initialTreeView(),
+  editingPaths: new Map(),
 }));
 
 /* ------------------------------------------------------------ PR tabs */
@@ -237,16 +260,60 @@ export const showLanding = (): void => {
 
 /* ------------------------------------------------------------ panels */
 
-/** Points the active panel at `path`, resetting line focus and the composer. */
+/** Points the active panel at `path` in single-file view, resetting line focus and the composer. */
 export const setActivePanelPath = (path: string | null): void => {
   useUi.setState((state) => ({
     panels: setActivePath(state.panels, path),
     path,
+    dir: null,
     focusLine: null,
     composer: null,
     lineSelection: null,
     labelForm: null,
   }));
+};
+
+/**
+ * Points the active panel at a full location: `path` plus the folder-view
+ * root (`dir` non-null keeps/enters folder view; null is single-file view).
+ * Used by folder-view section switches, where `path` moves between sections
+ * WITHOUT leaving the document.
+ */
+export const setActivePanelLocation = (path: string | null, dir: string | null): void => {
+  useUi.setState((state) => ({
+    panels: setActiveLocation(state.panels, path, dir),
+    path,
+    dir,
+    focusLine: null,
+    composer: null,
+    lineSelection: null,
+    labelForm: null,
+  }));
+};
+
+/**
+ * Points ONE panel (by id) at a location. Only when that panel IS the active
+ * one do the top-level mirrors (`path`/`dir`) and the per-line UI state
+ * (focus, composer, selection, label form) follow — a section click in an
+ * INACTIVE folder-view panel must not touch the active panel's state (Dockview
+ * activates on focus, which fires after mousedown, so at mousedown time the
+ * OLD panel is still active).
+ */
+export const setPanelLocation = (id: string, path: string | null, dir: string | null): void => {
+  useUi.setState((state) => {
+    const panels = setLocation(state.panels, id, path, dir);
+    if (panels === state.panels) return state;
+    if (state.panels.active !== id) return { panels };
+    return {
+      panels,
+      path,
+      dir,
+      focusLine: null,
+      composer: null,
+      lineSelection: null,
+      labelForm: null,
+    };
+  });
 };
 
 /** Opens `path` in a new split panel next to the active one, and activates it. */
@@ -255,6 +322,7 @@ export const openSplitPanel = (path: string | null): string => {
   useUi.setState({
     panels,
     path: activePanelPath(panels),
+    dir: activePanelDir(panels),
     focusLine: null,
     composer: null,
     lineSelection: null,
@@ -271,6 +339,7 @@ export const setActivePanel = (id: string): void => {
     return {
       panels,
       path: activePanelPath(panels),
+      dir: activePanelDir(panels),
       focusLine: null,
       composer: null,
       lineSelection: null,
@@ -286,6 +355,7 @@ export const closePanelById = (id: string): void => {
     return {
       panels,
       path: activePanelPath(panels),
+      dir: activePanelDir(panels),
       focusLine: null,
       composer: null,
       lineSelection: null,
@@ -296,7 +366,7 @@ export const closePanelById = (id: string): void => {
 
 /** Replaces the whole panel layout — used when a serialized layout is restored. */
 export const adoptPanelLayout = (panels: PanelLayout): void => {
-  useUi.setState({ panels, path: activePanelPath(panels) });
+  useUi.setState({ panels, path: activePanelPath(panels), dir: activePanelDir(panels) });
 };
 
 /* ------------------------------------------------------ line selection */
@@ -341,6 +411,27 @@ export const clearLineSelection = (): void => {
 /** Sets the focused gutter line, shared by click-to-focus and Labels-panel jumps. */
 export const focusOn = (side: Side, line: number): void =>
   useUi.setState({ focusLine: `${side}:${line}` });
+
+/** Registers an open inline comment editor on `path` (see `editingPaths`). */
+export const registerEditing = (path: string): void => {
+  useUi.setState((state) => {
+    const next = new Map(state.editingPaths);
+    next.set(path, (next.get(path) ?? 0) + 1);
+    return { editingPaths: next };
+  });
+};
+
+/** Unregisters one open editor on `path`, dropping the pin at zero. */
+export const unregisterEditing = (path: string): void => {
+  useUi.setState((state) => {
+    const count = state.editingPaths.get(path);
+    if (count === undefined) return state;
+    const next = new Map(state.editingPaths);
+    if (count <= 1) next.delete(path);
+    else next.set(path, count - 1);
+    return { editingPaths: next };
+  });
+};
 
 /** Opens the inline "new label" form on one line, closing any other open form. */
 export const openLabelForm = (side: Side, line: number): void =>

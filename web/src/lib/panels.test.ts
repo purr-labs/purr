@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 
 import {
   activatePanel,
+  activePanelDir,
   activePanelPath,
   closePanel,
   initialLayout,
   newPanelId,
   claimPanelId,
   openSplit,
+  setActiveLocation,
   setActivePath,
 } from "./panels.ts";
 
@@ -70,6 +72,26 @@ describe("panel layout", () => {
   it("closePanel with an unknown id is a no-op", () => {
     const layout = initialLayout("a.ts");
     expect(closePanel(layout, "nope")).toBe(layout);
+  });
+
+  it("panels start in single-file view (no folder-view root)", () => {
+    const layout = openSplit(initialLayout("a.ts"), "b.ts");
+    expect(layout.panels.every((panel) => panel.dir === null)).toBe(true);
+    expect(activePanelDir(layout)).toBeNull();
+  });
+
+  it("setActiveLocation points the active panel at a folder view, and only it", () => {
+    let layout = openSplit(initialLayout("a.ts"), "b.ts");
+    layout = setActiveLocation(layout, "src/b.ts", "src");
+    expect(activePanelPath(layout)).toBe("src/b.ts");
+    expect(activePanelDir(layout)).toBe("src");
+    expect(layout.panels[0]!.dir).toBeNull();
+  });
+
+  it("setActivePath drops back to single-file view (dir cleared)", () => {
+    let layout = setActiveLocation(initialLayout("a.ts"), "src/a.ts", "src");
+    layout = setActivePath(layout, "src/a.ts");
+    expect(activePanelDir(layout)).toBeNull();
   });
 
   it("claimPanelId pushes new ids past restored ones", () => {

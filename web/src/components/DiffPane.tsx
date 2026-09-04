@@ -1,4 +1,13 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  Fragment,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import type {
   ConversationCommentPayload,
   DiffFile,
@@ -25,6 +34,7 @@ import {
   updateConversationComment,
 } from "../actions.ts";
 import { highlight, languageFor } from "../highlight.ts";
+import { FolderDiff } from "./FolderDiff.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { markdown } from "../markdown.ts";
 import { splitPairs } from "../lib/diff.ts";
@@ -40,7 +50,9 @@ import {
   focusOn,
   openLabelForm,
   prTabKey,
+  registerEditing,
   toast,
+  unregisterEditing,
   useUi,
   type ComposerTarget,
   type LabelFormTarget,
@@ -186,6 +198,12 @@ const EditControls = ({
   </span>
 );
 
+/**
+ * The file whose diff body the current subtree renders under — null in the
+ * overview (conversation comments have no file section to pin).
+ */
+const FilePathContext = createContext<string | null>(null);
+
 /** The inline comment editor: textarea prefilled with the body, save/cancel. */
 const CommentEditor = ({
   initial,
@@ -197,6 +215,15 @@ const CommentEditor = ({
   onSave: (body: string) => void;
 }): ReactNode => {
   const mention = useMentionAutocomplete();
+  // The draft lives in this uncontrolled textarea; while the editor is open,
+  // its file is registered so the folder view never unmounts (and so never
+  // discards) it — the same protection the composer gets via the active pin.
+  const path = useContext(FilePathContext);
+  useEffect(() => {
+    if (path === null) return undefined;
+    registerEditing(path);
+    return () => unregisterEditing(path);
+  }, [path]);
   return (
     <>
       <textarea defaultValue={initial} autoFocus ref={mention.ref} />
@@ -1035,6 +1062,57 @@ const Overview = (): ReactNode => {
 };
 
 /**
+ * One file's diff body: the empty/binary/whitespace states plus the actual
+ * unified/split diff table — everything below a file's header. Reused by the
+ * single-file pane and by every folder-view section, so threads, composers,
+ * labels, and line selection behave identically in both. `path` is resolved
+ * against the store's current scope by `useDiff`; only the pane whose section
+ * is `active` mirrors line focus and the open composer.
+ */
+export const FileDiffBody = ({
+  path,
+  active,
+  loading = null,
+}: {
+  path: string;
+  active: boolean;
+  /** Rendered while the diff is in flight (folder sections show a skeleton). */
+  loading?: ReactNode;
+}): ReactNode => {
+  const view = useUi((state) => state.view);
+  const diff = useDiff(path);
+  // While a new file's diff loads, `diff.data` is the previous file's
+  // (keepPreviousData). Rendering that under the new file's header would show
+  // the wrong hunks, so mismatched placeholder data never falls back to [0].
+  const file =
+    diff.data?.files.find((entry) => entry.displayPath === path) ??
+    (diff.isPlaceholderData ? null : (diff.data?.files[0] ?? null));
+  // Same guard as `file`: a stale placeholder's flag belongs to the previous
+  // file, not this one.
+  const whitespaceOnly = !diff.isPlaceholderData && (diff.data?.whitespaceOnly ?? false);
+  if (diff.isPending || (diff.isPlaceholderData && !file)) return loading;
+  if (!file) {
+    if (whitespaceOnly) return <div className="empty">Only whitespace changes (hidden)</div>;
+    return <div className="empty">No textual diff for this file</div>;
+  }
+  if (file.binary) return <div className="empty">Binary file</div>;
+  const language = languageFor(path);
+  return (
+    <FilePathContext.Provider value={path}>
+      <table className="diff-table">
+        <tbody>
+          {view === "split" ? (
+            <SplitRows file={file} language={language} active={active} />
+          ) : (
+            <UnifiedRows file={file} language={language} active={active} />
+          )}
+        </tbody>
+      </table>
+    </FilePathContext.Provider>
+  );
+};
+
+/**
  * Diff scroll positions per PR+panel, so a tab switch (which unmounts the
  * whole PR view) comes back where it left off. Plain module state: it must
  * survive unmounts but never needs to trigger renders.
@@ -1056,25 +1134,31 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       ? (state.panels.panels.find((panel) => panel.id === panelId)?.path ?? null)
       : state.path,
   );
+  const dir = useUi((state) =>
+    panelId ? (state.panels.panels.find((panel) => panel.id === panelId)?.dir ?? null) : state.dir,
+  );
   const active = useUi((state) => (panelId ? state.panels.active === panelId : true));
   const view = useUi((state) => state.view);
   const context = useUi((state) => state.context);
   const booted = useUi((state) => state.booted);
-  const diff = useDiff(path);
+  // In folder view the sections fetch their own diffs; this query only feeds
+  // the single-file scroll gating below.
+  const diff = useDiff(dir === null ? path : null);
   const container = useRef<HTMLDivElement>(null);
   const memoryKey = `${pr ? prTabKey(pr) : "none"}|${panelId ?? "main"}`;
-  // While a new file's diff loads, `diff.data` is the previous file's
-  // (keepPreviousData). Rendering that under the new file's header would show
-  // the wrong hunks, so mismatched placeholder data never falls back to [0].
+  // Same mismatched-placeholder guard as FileDiffBody: keepPreviousData holds
+  // the previous file's payload while a new file loads.
   const file =
     diff.data?.files.find((entry) => entry.displayPath === path) ??
     (diff.isPlaceholderData ? null : (diff.data?.files[0] ?? null));
-  // Same guard as `file`: a stale placeholder's flag belongs to the previous
-  // file, not this one.
-  const whitespaceOnly = !diff.isPlaceholderData && (diff.data?.whitespaceOnly ?? false);
+  // What this pane is showing, as far as scroll position cares: the folder
+  // document (section switches within it must NOT reset the scroll) or the
+  // single file.
+  const viewedKey = dir === null ? path : `dir:${dir}`;
+  const hasContent = dir !== null || file !== null;
 
-  // A new file/scope/context/view starts reading from the top.
-  const contentKey = `${scope} ${path} ${context} ${view} ${file ? "y" : "n"}`;
+  // A new file/folder/scope/context/view starts reading from the top.
+  const contentKey = `${scope} ${viewedKey} ${context} ${view} ${hasContent ? "y" : "n"}`;
   const [scrollKey, setScrollKey] = useState(contentKey);
   useEffect(() => {
     if (scrollKey === contentKey) return;
@@ -1082,15 +1166,15 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     if (container.current) container.current.scrollTop = 0;
   }, [scrollKey, contentKey]);
 
-  // On (re)mount, once the same file's content is up, restore the remembered
+  // On (re)mount, once the same content is up, restore the remembered
   // scroll position — once, so the reset-to-top above wins afterwards.
   const restored = useRef(false);
   useEffect(() => {
-    if (restored.current || !file || !container.current) return;
+    if (restored.current || !hasContent || !container.current) return;
     restored.current = true;
     const saved = scrollMemory.get(memoryKey);
-    if (saved && saved.path === path) container.current.scrollTop = saved.top;
-  }, [file, path, memoryKey]);
+    if (saved && saved.path === viewedKey) container.current.scrollTop = saved.top;
+  }, [hasContent, viewedKey, memoryKey]);
 
   // A Labels-panel jump (`jumpToLabel`) sets `flashLine` after switching to
   // this line's file/scope; once that line's row has actually rendered,
@@ -1120,25 +1204,9 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     }
     if (!booted) return null;
     if (scope === "overview") return <Overview />;
+    if (dir !== null) return <FolderDiff dir={dir} active={active} panelId={panelId} />;
     if (!path) return <div className="empty">Select a file</div>;
-    if (diff.isPending || (diff.isPlaceholderData && !file)) return null;
-    if (!file) {
-      if (whitespaceOnly) return <div className="empty">Only whitespace changes (hidden)</div>;
-      return <div className="empty">No textual diff for this file</div>;
-    }
-    if (file.binary) return <div className="empty">Binary file</div>;
-    const language = languageFor(path);
-    return (
-      <table className="diff-table">
-        <tbody>
-          {view === "split" ? (
-            <SplitRows file={file} language={language} active={active} />
-          ) : (
-            <UnifiedRows file={file} language={language} active={active} />
-          )}
-        </tbody>
-      </table>
-    );
+    return <FileDiffBody path={path} active={active} />;
   };
 
   return (
@@ -1146,7 +1214,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       className="diff"
       ref={container}
       onScroll={(event) =>
-        scrollMemory.set(memoryKey, { path, top: event.currentTarget.scrollTop })
+        scrollMemory.set(memoryKey, { path: viewedKey, top: event.currentTarget.scrollTop })
       }
     >
       {body()}

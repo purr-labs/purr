@@ -1,0 +1,467 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { ReactElement, ReactNode } from "react";
+import type { ReviewPayload, SessionPayload } from "@purr/api-types";
+
+import { moveFile } from "../actions.ts";
+import type { PanelLayout } from "../lib/panels.ts";
+import { labelsKey, reviewKey, sessionKey } from "../queries.ts";
+import { queryClient } from "../queryClient.ts";
+import {
+  emptyLabels,
+  emptyReview,
+  fixtureRef,
+  makeComment,
+  makeFile,
+  makeReview,
+  makeSession,
+  makeThread,
+  resetUi,
+} from "../test/fixtures.tsx";
+import { setActivePanel, useUi } from "../store.ts";
+import { DiffPane, openComposer } from "./DiffPane.tsx";
+
+/** `queries.ts`'s `prKey` isn't exported; the diff query key mirrors it directly. */
+const prKey = "octo/purr#7";
+
+/** A small parsed diff for `path`: one del (4), one context (5/7), one add (8). */
+const smallDiff = (path: string) => ({
+  whitespaceOnly: false,
+  files: [
+    {
+      oldPath: path,
+      path,
+      displayPath: path,
+      status: "modified",
+      binary: false,
+      additions: 1,
+      deletions: 1,
+      hunks: [
+        {
+          header: "",
+          oldStart: 4,
+          newStart: 6,
+          lines: [
+            { type: "del", oldNumber: 4, newNumber: null, text: `gone in ${path}` },
+            { type: "context", oldNumber: 5, newNumber: 7, text: `unchanged in ${path}` },
+            { type: "add", oldNumber: null, newNumber: 8, text: `fresh in ${path}` },
+          ],
+        },
+      ],
+    },
+  ],
+});
+
+// Four files under src/: two small ones, a huge one (whose ESTIMATED height
+// pushes everything after it far beyond viewport + overscan), and a tail file
+// that must therefore stay a placeholder.
+const folderSession = (): SessionPayload =>
+  makeSession({
+    headFiles: [
+      makeFile("src/widget.ts", { additions: 1, deletions: 1 }),
+      makeFile("src/other.ts", { additions: 1, deletions: 1 }),
+      makeFile("src/huge.ts", { additions: 5000, deletions: 0 }),
+      makeFile("src/tail.ts", { additions: 1, deletions: 1 }),
+      makeFile("README.md", { additions: 1, deletions: 0 }),
+    ],
+  });
+
+const seedDiff = (path: string): void => {
+  queryClient.setQueryData(["diff", prKey, "head", path, 3, true], smallDiff(path));
+};
+
+const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
+  <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+);
+
+const renderFolder = (review: ReviewPayload = emptyReview): void => {
+  queryClient.setQueryData(sessionKey(fixtureRef), folderSession());
+  queryClient.setQueryData(reviewKey(fixtureRef), review);
+  queryClient.setQueryData(labelsKey(fixtureRef), emptyLabels);
+  // Near sections' diffs; src/tail.ts is deliberately NOT seeded — if it were
+  // mounted (or fetched) the fetch spy would trip.
+  seedDiff("src/widget.ts");
+  seedDiff("src/other.ts");
+  seedDiff("src/huge.ts");
+  render(<DiffPane />, { wrapper });
+};
+
+const sectionFor = (path: string): HTMLElement => {
+  const section = document.querySelector<HTMLElement>(`[data-section-path="${path}"]`);
+  expect(section, path).toBeTruthy();
+  return section!;
+};
+
+describe("FolderDiff", () => {
+  beforeEach(() => {
+    resetUi({
+      scope: "head",
+      dir: "src",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  it("renders one section per file under the folder, in list order", () => {
+    renderFolder();
+    const paths = [...document.querySelectorAll("[data-section-path]")].map((node) =>
+      node.getAttribute("data-section-path"),
+    );
+    expect(paths).toEqual(["src/widget.ts", "src/other.ts", "src/huge.ts", "src/tail.ts"]);
+    // README.md is outside the folder — no section.
+    expect(document.querySelector('[data-section-path="README.md"]')).toBeNull();
+    // Each section shows its full path in the sticky header.
+    expect(screen.getByText("src/other.ts")).toBeTruthy();
+  });
+
+  it("keeps far sections as fixed-height placeholders and never fetches their diffs", () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    renderFolder();
+    const tail = sectionFor("src/tail.ts");
+    const placeholder = tail.querySelector<HTMLElement>(".file-section-placeholder");
+    expect(placeholder).toBeTruthy();
+    expect(Number.parseInt(placeholder!.style.height, 10)).toBeGreaterThan(0);
+    expect(tail.querySelector(".diff-table")).toBeNull();
+    // Near sections did mount for real.
+    expect(sectionFor("src/widget.ts").querySelector(".diff-table")).toBeTruthy();
+    // No diff request went out for the far section (its cache is unseeded, so
+    // any mount would have fetched).
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("renders a section's review threads exactly like the single-file view", () => {
+    renderFolder(
+      makeReview({
+        threads: [
+          makeThread({
+            path: "src/other.ts",
+            line: 8,
+            originalLine: 8,
+            comments: [makeComment({ body: "a note inside a folder section" })],
+          }),
+        ],
+      }),
+    );
+    const other = sectionFor("src/other.ts");
+    expect(other.textContent).toContain("a note inside a folder section");
+    // The same anchor in a DIFFERENT file's section shows nothing.
+    expect(sectionFor("src/widget.ts").textContent).not.toContain("a note inside a folder section");
+  });
+
+  it("opens the composer in the ACTIVE section only", () => {
+    renderFolder();
+    act(() => openComposer("RIGHT", 8));
+    expect(screen.getAllByText("New comment on line 8")).toHaveLength(1);
+    const active = sectionFor("src/widget.ts");
+    expect(active.textContent).toContain("New comment on line 8");
+  });
+
+  it("a click inside another section makes it the active file (hash/composer target)", () => {
+    renderFolder();
+    fireEvent.mouseDown(sectionFor("src/other.ts"));
+    expect(useUi.getState().path).toBe("src/other.ts");
+    expect(useUi.getState().dir).toBe("src");
+    expect(sectionFor("src/other.ts").className).toContain("active");
+  });
+
+  it("the header chevron collapses a section's body", () => {
+    renderFolder();
+    expect(sectionFor("src/widget.ts").querySelector(".diff-table")).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("Collapse src/widget.ts"));
+    expect(sectionFor("src/widget.ts").querySelector(".diff-table")).toBeNull();
+    fireEvent.click(screen.getByLabelText("Expand src/widget.ts"));
+    expect(sectionFor("src/widget.ts").querySelector(".diff-table")).toBeTruthy();
+  });
+
+  it("marking a section reviewed under hide-reviewed removes it and advances", async () => {
+    useUi.setState({ hideReviewed: true });
+    const fetchSpy = vi.fn((url: string) => {
+      if (url.includes("/reviewed")) {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              path: "src/widget.ts",
+              blob: "blob-src/widget.ts",
+              reviewed: true,
+              headChanged: false,
+              summary: { total: 5, reviewed: 1, remaining: 4 },
+            }),
+        });
+      }
+      return Promise.resolve({ ok: false, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+    renderFolder();
+    const checkbox =
+      sectionFor("src/widget.ts").querySelector<HTMLInputElement>("input[type=checkbox]");
+    fireEvent.click(checkbox!);
+    await waitFor(() =>
+      expect(document.querySelector('[data-section-path="src/widget.ts"]')).toBeNull(),
+    );
+    // Auto-advance moved the active file to the next section in the folder.
+    expect(useUi.getState().path).toBe("src/other.ts");
+    expect(useUi.getState().dir).toBe("src");
+  });
+});
+
+// The huge file comes FIRST here, so by ESTIMATE everything after it sits far
+// beyond viewport + overscan — the virtualizer alone would keep those sections
+// as placeholders, which is exactly what the pinning tests exercise.
+const hugeFirstSession = (): SessionPayload =>
+  makeSession({
+    headFiles: [
+      makeFile("src/huge.ts", { additions: 5000, deletions: 0 }),
+      makeFile("src/widget.ts", { additions: 1, deletions: 1 }),
+      makeFile("src/tail.ts", { additions: 1, deletions: 1 }),
+    ],
+  });
+
+const renderHugeFirst = (review: ReviewPayload = emptyReview): void => {
+  queryClient.setQueryData(sessionKey(fixtureRef), hugeFirstSession());
+  queryClient.setQueryData(reviewKey(fixtureRef), review);
+  queryClient.setQueryData(labelsKey(fixtureRef), emptyLabels);
+  seedDiff("src/huge.ts");
+  seedDiff("src/widget.ts");
+  seedDiff("src/tail.ts");
+  render(<DiffPane />, { wrapper });
+};
+
+describe("FolderDiff pinned sections", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  it("keeps the ACTIVE section (the composer's home) mounted even far outside the near set", () => {
+    resetUi({
+      scope: "head",
+      dir: "src",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+    renderHugeFirst();
+    // By estimate src/widget.ts is ~95k px down — a placeholder if unpinned.
+    const widget = sectionFor("src/widget.ts");
+    expect(widget.querySelector(".file-section-placeholder")).toBeNull();
+    expect(widget.querySelector(".diff-table")).toBeTruthy();
+    // …and the open composer (uncontrolled textarea = the draft) lives there.
+    act(() => openComposer("RIGHT", 8));
+    expect(widget.querySelector(".comment-row.composer textarea")).toBeTruthy();
+    // An unpinned far section stays virtualized.
+    expect(sectionFor("src/tail.ts").querySelector(".file-section-placeholder")).toBeTruthy();
+  });
+
+  it("keeps a section with an open reply box mounted even far outside the near set", () => {
+    resetUi({
+      scope: "head",
+      dir: "src",
+      path: "src/huge.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+      replyTo: "PRRT_1",
+    });
+    renderHugeFirst(
+      makeReview({
+        threads: [
+          makeThread({
+            id: "PRRT_1",
+            path: "src/tail.ts",
+            line: 8,
+            originalLine: 8,
+            comments: [makeComment({ body: "thread being replied to" })],
+          }),
+        ],
+      }),
+    );
+    const tail = sectionFor("src/tail.ts");
+    expect(tail.querySelector(".file-section-placeholder")).toBeNull();
+    expect(tail.querySelector(".diff-table")).toBeTruthy();
+    expect(tail.querySelector(".reply-box textarea")).toBeTruthy();
+    // The middle section, pinned by nothing, stays a placeholder.
+    expect(sectionFor("src/widget.ts").querySelector(".file-section-placeholder")).toBeTruthy();
+  });
+
+  it("keeps a section with an open comment EDITOR (and its draft) mounted after the active pin moves away", () => {
+    resetUi({
+      scope: "head",
+      dir: "src",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+    renderHugeFirst(
+      makeReview({
+        threads: [
+          makeThread({
+            path: "src/widget.ts",
+            line: 8,
+            originalLine: 8,
+            comments: [
+              makeComment({ body: "editable comment", viewerCanUpdate: true, pending: false }),
+            ],
+          }),
+        ],
+      }),
+    );
+    // Open the editor (its draft is an uncontrolled textarea) and type.
+    const widget = sectionFor("src/widget.ts");
+    fireEvent.click(screen.getByText("Edit"));
+    const editor = widget.querySelector<HTMLTextAreaElement>(".comment-card textarea");
+    expect(editor).toBeTruthy();
+    fireEvent.change(editor!, { target: { value: "half-typed edit" } });
+    expect(useUi.getState().editingPaths.get("src/widget.ts")).toBe(1);
+
+    // Activate ANOTHER section: src/widget.ts loses its active pin, and by
+    // ESTIMATE it sits ~95k px down — only the editor registration keeps it.
+    fireEvent.mouseDown(sectionFor("src/huge.ts"));
+    expect(useUi.getState().path).toBe("src/huge.ts");
+    const after = sectionFor("src/widget.ts");
+    expect(after.querySelector(".file-section-placeholder")).toBeNull();
+    expect(after.querySelector<HTMLTextAreaElement>(".comment-card textarea")?.value).toBe(
+      "half-typed edit",
+    );
+
+    // Closing the editor releases the pin.
+    fireEvent.click(screen.getByText("Cancel"));
+    expect(useUi.getState().editingPaths.has("src/widget.ts")).toBe(false);
+    expect(sectionFor("src/widget.ts").querySelector(".file-section-placeholder")).toBeTruthy();
+  });
+});
+
+/** Two panels: p1 shows the src folder view, p2 (ACTIVE) a single file. */
+const twoPanelLayout = (): PanelLayout => ({
+  panels: [
+    { id: "p1", path: "src/widget.ts", dir: "src" },
+    { id: "p2", path: "README.md", dir: null },
+  ],
+  active: "p2",
+});
+
+describe("FolderDiff in an inactive panel", () => {
+  beforeEach(() => {
+    resetUi({
+      scope: "head",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+      panels: twoPanelLayout(),
+      path: "README.md",
+      dir: null,
+    });
+  });
+
+  afterEach(() => queryClient.clear());
+
+  it("a section click writes to ITS panel, never the (still) active one", () => {
+    // Dockview activates a panel on focus, which fires AFTER mousedown — at
+    // mousedown time p2 is still the active panel and must not be touched.
+    queryClient.setQueryData(sessionKey(fixtureRef), folderSession());
+    queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+    queryClient.setQueryData(labelsKey(fixtureRef), emptyLabels);
+    seedDiff("src/widget.ts");
+    seedDiff("src/other.ts");
+    seedDiff("src/huge.ts");
+    render(<DiffPane panelId="p1" />, { wrapper });
+
+    fireEvent.mouseDown(sectionFor("src/other.ts"));
+    const state = useUi.getState();
+    const p1 = state.panels.panels.find((panel) => panel.id === "p1")!;
+    const p2 = state.panels.panels.find((panel) => panel.id === "p2")!;
+    expect(p1.path).toBe("src/other.ts");
+    expect(p1.dir).toBe("src");
+    expect(p2.path).toBe("README.md");
+    expect(p2.dir).toBeNull();
+    // The active panel's top-level mirrors are untouched.
+    expect(state.panels.active).toBe("p2");
+    expect(state.path).toBe("README.md");
+    expect(state.dir).toBeNull();
+    // The panel's own section highlight follows its own path.
+    expect(sectionFor("src/other.ts").className).toContain("active");
+  });
+});
+
+describe("FolderDiff scroll retention across panel-tab switches", () => {
+  afterEach(() => queryClient.clear());
+
+  it("an active flip alone never scrolls; only a real section change does", () => {
+    const layout: PanelLayout = {
+      panels: [
+        { id: "p1", path: "src/widget.ts", dir: "src" },
+        { id: "p2", path: "README.md", dir: null },
+      ],
+      active: "p1",
+    };
+    resetUi({
+      scope: "head",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+      panels: layout,
+      path: "src/widget.ts",
+      dir: "src",
+    });
+    queryClient.setQueryData(sessionKey(fixtureRef), folderSession());
+    queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+    queryClient.setQueryData(labelsKey(fixtureRef), emptyLabels);
+    seedDiff("src/widget.ts");
+    seedDiff("src/other.ts");
+    seedDiff("src/huge.ts");
+    const spy = vi.spyOn(Element.prototype, "scrollIntoView");
+    render(<DiffPane panelId="p1" />, { wrapper });
+    spy.mockClear(); // the mount positions a deep link's section — allowed
+
+    // Panel-tab switch away and back: `active` flips, path unchanged.
+    act(() => setActivePanel("p2"));
+    act(() => setActivePanel("p1"));
+    expect(spy).not.toHaveBeenCalled();
+
+    // A real section change (j/k) DOES scroll to the new header.
+    act(() => moveFile(1));
+    expect(spy).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
+  });
+});
+
+describe("folder view j/k section navigation", () => {
+  beforeEach(() => {
+    queryClient.setQueryData(sessionKey(fixtureRef), folderSession());
+    resetUi({
+      scope: "head",
+      dir: "src",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+    });
+  });
+
+  afterEach(() => queryClient.clear());
+
+  it("j moves to the next FILE SECTION within the folder, keeping the document open", () => {
+    moveFile(1);
+    expect(useUi.getState().path).toBe("src/other.ts");
+    expect(useUi.getState().dir).toBe("src");
+  });
+
+  it("clamps at the folder's edges instead of escaping into outside files", () => {
+    moveFile(-1);
+    expect(useUi.getState().path).toBe("src/widget.ts");
+    useUi.setState({ path: "src/tail.ts" });
+    moveFile(1); // README.md is next in the scope but OUTSIDE the folder
+    expect(useUi.getState().path).toBe("src/tail.ts");
+    expect(useUi.getState().dir).toBe("src");
+  });
+});

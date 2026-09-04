@@ -22,7 +22,8 @@ import type {
 
 import { api, post, send } from "./api.ts";
 import { nextContext } from "./lib/diff.ts";
-import { filesInScope, visibleFiles } from "./lib/files.ts";
+import { directoryOf, filesInScope, visibleFiles } from "./lib/files.ts";
+import { filesUnderDir, underDir } from "./lib/folderView.ts";
 import { toggleReactionInPayload, viewerHasReaction } from "./lib/reactions.ts";
 import { ancestorDirKeys, buildTree, visibleFilesInTree } from "./lib/tree.ts";
 import { fetchReview, labelsKey, prPath, reviewKey, sessionKey, statusKey } from "./queries.ts";
@@ -33,7 +34,9 @@ import {
   openSplitPanel,
   openTab,
   prTabKey,
+  setActivePanelLocation,
   setActivePanelPath,
+  setPanelLocation,
   setHideWhitespace,
   setView,
   toast,
@@ -161,8 +164,15 @@ export const openPrFromText = async (text: string): Promise<void> => {
   openPr(result.ref);
 };
 
+/**
+ * Selects a file. In folder view, a file under the document's root just moves
+ * the active SECTION (the document stays); a file outside it drops back to the
+ * single-file view — the document has no section to land on.
+ */
 export const selectFile = (path: string | null): void => {
-  setActivePanelPath(path);
+  const { dir } = useUi.getState();
+  if (path !== null && dir !== null && underDir(path, dir)) setActivePanelLocation(path, dir);
+  else setActivePanelPath(path);
   if (path) expandAncestors(path);
 };
 
@@ -179,13 +189,30 @@ export const selectScope = (scope: string): void => {
     return;
   }
   const files = currentVisible();
+  // An open folder view follows the scope switch when the new scope still has
+  // files under its root; a scope with none drops back to single-file view.
+  const { dir } = useUi.getState();
+  const inDir = dir === null ? [] : filesUnderDir(files, dir);
+  if (dir !== null && inDir.length > 0) {
+    const path = inDir.find((file) => !file.reviewed)?.path ?? inDir[0]?.path ?? null;
+    setActivePanelLocation(path, dir);
+    if (path) expandAncestors(path);
+    return;
+  }
   const path = files.find((file) => !file.reviewed)?.path ?? files[0]?.path ?? null;
   setActivePanelPath(path);
   if (path) expandAncestors(path);
 };
 
+/**
+ * j/k. In folder view navigation stays within the document: it moves between
+ * its file sections (clamped at the folder's edges) rather than wandering out
+ * into files the document doesn't show.
+ */
 export const moveFile = (delta: number): void => {
-  const files = orderedVisible();
+  const { dir } = useUi.getState();
+  const ordered = orderedVisible();
+  const files = dir === null ? ordered : filesUnderDir(ordered, dir);
   const index = files.findIndex((file) => file.path === useUi.getState().path);
   const next = files[Math.min(Math.max(index + delta, 0), files.length - 1)];
   if (next) selectFile(next.path);
@@ -198,6 +225,55 @@ export const moveCommit = (delta: number): void => {
   const index = scopes.indexOf(useUi.getState().scope);
   const next = scopes[Math.min(Math.max(index + delta, 0), scopes.length - 1)];
   if (next) selectScope(next);
+};
+
+/* ------------------------------------------------------------ folder view */
+
+/**
+ * Opens the folder ("document") view rooted at `dir` ("" = the whole scope)
+ * in the active panel. The active file stays the active section when it lives
+ * under the folder; otherwise the first unreviewed file under it is picked.
+ */
+export const openFolderView = (dir: string): void => {
+  const files = filesUnderDir(currentVisible(), dir);
+  const current = useUi.getState().path;
+  const path =
+    current !== null && underDir(current, dir)
+      ? current
+      : (files.find((file) => !file.reviewed)?.path ?? files[0]?.path ?? null);
+  setActivePanelLocation(path, dir);
+  if (path) expandAncestors(path);
+};
+
+/** Leaves folder view, keeping the active section's file as the single file. */
+export const closeFolderView = (): void => {
+  const { path, dir } = useUi.getState();
+  if (dir !== null) setActivePanelPath(path);
+};
+
+/** Single-file ↔ folder view for the active panel (`f`, or the header button).
+ * Entering folder view roots the document at the active file's directory. */
+export const toggleFolderView = (): void => {
+  const { dir, path, scope } = useUi.getState();
+  if (scope === "overview") return;
+  if (dir !== null) closeFolderView();
+  else openFolderView(path ? directoryOf(path) : "");
+};
+
+/**
+ * A click inside a folder-view section makes that section's file that PANEL's
+ * active file — the hash, composer, labels, and reviewed toggle follow it
+ * once the panel is active. Panel-id-aware: Dockview activates a panel on
+ * focus, which fires AFTER mousedown, so at mousedown time the previously
+ * active panel would otherwise take the write (corrupting its own file). No
+ * scroll: the user is already looking at the section.
+ */
+export const activateSection = (path: string, panelId?: string): void => {
+  const state = useUi.getState();
+  const id = panelId ?? state.panels.active;
+  const panel = state.panels.panels.find((entry) => entry.id === id);
+  if (!panel || panel.dir === null || panel.path === path) return;
+  setPanelLocation(id, path, panel.dir);
 };
 
 /* -------------------------------------------------------------- reviewed */
@@ -275,9 +351,12 @@ export const setReviewed = async (
     setSessionFor(pr, session);
   }
   // Auto-advance moves the ACTIVE tab's selection — skip it if the user has
-  // switched tabs while the toggle was in flight.
+  // switched tabs while the toggle was in flight. In folder view the advance
+  // stays inside the document (selectFile then scrolls to the next section).
   if (advance && reviewed && isActive(pr)) {
-    const remaining = orderedVisible();
+    const { dir } = useUi.getState();
+    const remainingAll = orderedVisible();
+    const remaining = dir === null ? remainingAll : filesUnderDir(remainingAll, dir);
     const next =
       remaining.find(
         (entry) => !entry.reviewed && before.indexOf(entry.path) > before.indexOf(path),

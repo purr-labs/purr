@@ -16,7 +16,7 @@ import type {
   SessionPayload,
 } from "@purr/api-types";
 
-import { initialLayout, setActivePath } from "../lib/panels.ts";
+import { initialLayout, setActiveLocation } from "../lib/panels.ts";
 import { labelsKey, mentionableKey, reviewKey, sessionKey, statusKey } from "../queries.ts";
 import { useUi, type UiState } from "../store.ts";
 
@@ -166,6 +166,7 @@ const initialUi = (): Partial<UiState> => ({
   stash: {},
   scope: "head",
   path: null,
+  dir: null,
   panels: initialLayout(),
   view: "unified",
   filter: "",
@@ -186,14 +187,19 @@ const initialUi = (): Partial<UiState> => ({
   hideWhitespace: false,
   treeView: false,
   collapsedDirs: new Set(),
+  editingPaths: new Map(),
 });
 
 export const resetUi = (overrides: Partial<UiState> = {}): void => {
   const state = { ...initialUi(), ...overrides };
-  // `path` mirrors the active panel's file; keep the invariant for tests that
-  // set `path` directly without building a panel layout.
-  if (state.path !== undefined && overrides.panels === undefined) {
-    state.panels = setActivePath(state.panels ?? initialLayout(), state.path);
+  // `path`/`dir` mirror the active panel's location; keep the invariant for
+  // tests that set them directly without building a panel layout.
+  if ((state.path !== undefined || state.dir !== undefined) && overrides.panels === undefined) {
+    state.panels = setActiveLocation(
+      state.panels ?? initialLayout(),
+      state.path ?? null,
+      state.dir ?? null,
+    );
   }
   // The tab list follows an overridden route: the active PR is always a tab.
   if (overrides.pr !== undefined && overrides.tabs === undefined) {

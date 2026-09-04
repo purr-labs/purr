@@ -5,8 +5,12 @@
 
 export interface PanelState {
   readonly id: string;
-  /** The file this panel shows; null renders the "select a file" empty state. */
+  /** The file this panel shows; null renders the "select a file" empty state.
+   * In folder view (`dir` non-null) this is the ACTIVE section's file. */
   readonly path: string | null;
+  /** Folder-view root ("" = whole scope) — the panel renders every file under
+   * it as one document. Null is the ordinary single-file view. */
+  readonly dir: string | null;
 }
 
 export interface PanelLayout {
@@ -30,17 +34,40 @@ export const claimPanelId = (id: string): void => {
 
 export const initialLayout = (path: string | null = null): PanelLayout => {
   const id = newPanelId();
-  return { panels: [{ id, path }], active: id };
+  return { panels: [{ id, path, dir: null }], active: id };
 };
 
 export const activePanelPath = (layout: PanelLayout): string | null =>
   layout.panels.find((panel) => panel.id === layout.active)?.path ?? null;
 
-/** Points the active panel at `path` — the plain single-panel file switch. */
-export const setActivePath = (layout: PanelLayout, path: string | null): PanelLayout => ({
-  ...layout,
-  panels: layout.panels.map((panel) => (panel.id === layout.active ? { ...panel, path } : panel)),
-});
+export const activePanelDir = (layout: PanelLayout): string | null =>
+  layout.panels.find((panel) => panel.id === layout.active)?.dir ?? null;
+
+/** Points ONE panel (by id) at a location: a file, and single-file vs folder
+ * view. Unknown ids are a no-op — the layout is returned unchanged. */
+export const setLocation = (
+  layout: PanelLayout,
+  id: string,
+  path: string | null,
+  dir: string | null,
+): PanelLayout =>
+  layout.panels.some((panel) => panel.id === id)
+    ? {
+        ...layout,
+        panels: layout.panels.map((panel) => (panel.id === id ? { ...panel, path, dir } : panel)),
+      }
+    : layout;
+
+/** Points the active panel at a location: a file, and single-file vs folder view. */
+export const setActiveLocation = (
+  layout: PanelLayout,
+  path: string | null,
+  dir: string | null,
+): PanelLayout => setLocation(layout, layout.active, path, dir);
+
+/** Points the active panel at `path` in SINGLE-FILE view — the plain file switch. */
+export const setActivePath = (layout: PanelLayout, path: string | null): PanelLayout =>
+  setActiveLocation(layout, path, null);
 
 export const activatePanel = (layout: PanelLayout, id: string): PanelLayout =>
   layout.active === id || !layout.panels.some((panel) => panel.id === id)
@@ -52,7 +79,7 @@ export const openSplit = (layout: PanelLayout, path: string | null): PanelLayout
   const id = newPanelId();
   const index = layout.panels.findIndex((panel) => panel.id === layout.active);
   const panels = [...layout.panels];
-  panels.splice(index + 1, 0, { id, path });
+  panels.splice(index + 1, 0, { id, path, dir: null });
   return { panels, active: id };
 };
 

@@ -96,7 +96,20 @@ and the diff on the right.
   Tab/click accept, Escape dismisses. Rendered `@mentions` link to the user's
   GitHub profile.
 - Deep links: the URL hash carries the PR, file, commit, and view, so a
-  particular spot is bookmarkable.
+  particular spot is bookmarkable. A folder view adds `dir=` (with `dir=/` for
+  the whole scope) alongside `file=`, which keeps naming the active section —
+  old `file=`-only links keep working unchanged.
+- Folder ("document") view: click a folder's name in the tree (the chevron
+  still collapses), the "View all" button above the file list, or press `f` to
+  see every file under a folder as one continuous scrollable document — each
+  file a section with a sticky header (path, churn, reviewed checkbox,
+  collapse chevron) above its diff, like GitHub's Files tab. Sections are
+  virtualized: only those near the viewport render (and fetch) their diff,
+  with estimated-height placeholders keeping the scrollbar honest, so a
+  100-file folder opens instantly. Comments, labels, and line selection work
+  inside sections exactly as in the single-file view; `j`/`k` step between
+  sections, and marking a section reviewed under "hide reviewed" removes it
+  and advances.
 - Multiple PRs open as tabs, each keeping its own scope, file, and scroll
   position; within a PR, files open side by side in free-form split panels
   (drag to rearrange; layouts persist per PR). `⌘K`/`Ctrl+K` opens a fuzzy PR
@@ -119,9 +132,10 @@ and the diff on the right.
   breaks them down into hand-written vs generated changes (lockfiles,
   `linguist-generated`, minified bundles), itemized per generated file.
 
-Keys: `j`/`k` files, `[`/`]` commits, `r` reviewed, `a` mark all in scope, `v`
-split/unified, `w` whitespace, `x` context, `c` comment, `l` label line, `/`
-filter, `⌘K` PR selector, `⌘↵` review bar, `?` help.
+Keys: `j`/`k` files (or folder-view sections), `[`/`]` commits, `r` reviewed,
+`a` mark all in scope, `v` split/unified, `f` single file/folder view, `w`
+whitespace, `x` context, `c` comment, `l` label line, `/` filter, `⌘K` PR
+selector, `⌘↵` review bar, `?` help.
 
 ## Terminal UI
 

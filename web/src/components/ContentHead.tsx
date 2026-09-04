@@ -4,11 +4,13 @@ import {
   cycleContext,
   openInSplit,
   setReviewed,
+  toggleFolderView,
   toggleView,
   toggleWhitespace,
 } from "../actions.ts";
 import { contextLabel } from "../lib/diff.ts";
 import { filesInScope } from "../lib/files.ts";
+import { folderViewLabel } from "../lib/folderView.ts";
 import { useSession } from "../queries.ts";
 import { useUi } from "../store.ts";
 
@@ -16,6 +18,7 @@ export const ContentHead = (): ReactNode => {
   const session = useSession().data;
   const scope = useUi((state) => state.scope);
   const path = useUi((state) => state.path);
+  const dir = useUi((state) => state.dir);
   const view = useUi((state) => state.view);
   const context = useUi((state) => state.context);
   const hideWhitespace = useUi((state) => state.hideWhitespace);
@@ -29,7 +32,7 @@ export const ContentHead = (): ReactNode => {
       </div>
     );
   }
-  if (!path || !session) return <div className="content-head" />;
+  if ((dir === null && !path) || !session) return <div className="content-head" />;
 
   const file = filesInScope(session, scope).find((entry) => entry.path === path) ?? null;
   const scopeLabel =
@@ -39,17 +42,42 @@ export const ContentHead = (): ReactNode => {
   return (
     <div className="content-head">
       <div>
-        <span className="content-path">{path}</span> <span className="chip">{scopeLabel}</span>{" "}
-        {file?.status === "renamed" && <span className="chip">from {file.oldPath}</span>}
+        {dir !== null ? (
+          <>
+            <span className="content-path">{folderViewLabel(dir)}</span>{" "}
+            <span className="chip">folder view</span>{" "}
+          </>
+        ) : (
+          <span className="content-path">{path}</span>
+        )}{" "}
+        <span className="chip">{scopeLabel}</span>{" "}
+        {dir === null && file?.status === "renamed" && (
+          <span className="chip">from {file.oldPath}</span>
+        )}
       </div>
       <div className="content-actions">
         <button
-          className="btn"
-          title="Open this file in a new split panel (ctrl/⌘-click a file for the same)"
-          onClick={() => openInSplit(path)}
+          type="button"
+          className={`btn${dir !== null ? " active" : ""}`}
+          title={
+            dir !== null
+              ? "Back to one file at a time (f)"
+              : "View this file's folder as one document (f)"
+          }
+          aria-pressed={dir !== null}
+          onClick={toggleFolderView}
         >
-          Split panel
+          {dir !== null ? "Single file" : "Folder view"}
         </button>
+        {path && (
+          <button
+            className="btn"
+            title="Open this file in a new split panel (ctrl/⌘-click a file for the same)"
+            onClick={() => openInSplit(path)}
+          >
+            Split panel
+          </button>
+        )}
         <button className="btn" title="Cycle diff context (x)" onClick={cycleContext}>
           Context: {contextLabel(context)}
         </button>
@@ -65,14 +93,16 @@ export const ContentHead = (): ReactNode => {
         >
           Whitespace
         </button>
-        <label className="toggle-hide">
-          <input
-            type="checkbox"
-            checked={file?.reviewed ?? false}
-            onChange={(event) => void setReviewed(path, event.target.checked, { advance: true })}
-          />
-          Reviewed
-        </label>
+        {path && dir === null && (
+          <label className="toggle-hide">
+            <input
+              type="checkbox"
+              checked={file?.reviewed ?? false}
+              onChange={(event) => void setReviewed(path, event.target.checked, { advance: true })}
+            />
+            Reviewed
+          </label>
+        )}
       </div>
     </div>
   );
