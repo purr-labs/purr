@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -54,6 +54,101 @@ void test("matchesBuiltinPattern: a prefix+suffix wildcard matches with nothing 
   assert.equal(matchesBuiltinPattern("abc", ["ab*cd"]), false);
 });
 
+void test("matchesBuiltinPattern: multi-segment dir/** matches consecutive segments at any depth", () => {
+  assert.equal(matchesBuiltinPattern("gradle/wrapper/gradle-wrapper.jar"), true);
+  assert.equal(
+    matchesBuiltinPattern("packages/app/gradle/wrapper/gradle-wrapper.properties"),
+    true,
+  );
+  // "wrapper" alone, without the preceding "gradle" segment, doesn't match.
+  assert.equal(matchesBuiltinPattern("wrapper/gradle-wrapper.jar"), false);
+});
+
+void test("matchesBuiltinPattern: exact relative-path patterns match trailing segments only", () => {
+  assert.equal(matchesBuiltinPattern("db/schema.rb"), true);
+  assert.equal(matchesBuiltinPattern("app/db/schema.rb"), true);
+  assert.equal(matchesBuiltinPattern("db/structure.sql"), true);
+  // A same-named file at the wrong location doesn't match.
+  assert.equal(matchesBuiltinPattern("lib/schema.rb"), false);
+  assert.equal(matchesBuiltinPattern("db/other.rb"), false);
+});
+
+void test("matchesBuiltinPattern: JS/TS ecosystem lockfiles and build output", () => {
+  assert.equal(matchesBuiltinPattern("npm-shrinkwrap.json"), true);
+  assert.equal(matchesBuiltinPattern("bun.lock"), true);
+  assert.equal(matchesBuiltinPattern("deno.lock"), true);
+  assert.equal(matchesBuiltinPattern("apps/web/.next/server/pages/index.js"), true);
+  assert.equal(matchesBuiltinPattern("apps/web/.nuxt/dist/client.js"), true);
+  assert.equal(matchesBuiltinPattern("__snapshots__/Button.test.ts.snap"), true);
+  // A hand-written file that merely *looks* like the trap doesn't match.
+  assert.equal(matchesBuiltinPattern("src/snapshot.ts"), false);
+  assert.equal(matchesBuiltinPattern("src/my.lock"), false);
+});
+
+void test("matchesBuiltinPattern: Rust and Go ecosystems", () => {
+  assert.equal(matchesBuiltinPattern("Cargo.lock"), true);
+  assert.equal(matchesBuiltinPattern("go.work.sum"), true);
+  assert.equal(matchesBuiltinPattern("api/v1/user_generated.go"), true);
+  assert.equal(matchesBuiltinPattern("zz_generated.deepcopy.go"), true);
+  assert.equal(matchesBuiltinPattern("client.gen.go"), true);
+  // A hand-written vendor file, not the vendor/ directory itself.
+  assert.equal(matchesBuiltinPattern("src/vendor.ts"), false);
+});
+
+void test("matchesBuiltinPattern: Python ecosystem lockfiles and codegen", () => {
+  assert.equal(matchesBuiltinPattern("Pipfile.lock"), true);
+  assert.equal(matchesBuiltinPattern("pdm.lock"), true);
+  assert.equal(matchesBuiltinPattern("service_pb2_grpc.py"), true);
+});
+
+void test("matchesBuiltinPattern: PHP and Elixir/Dart lockfiles", () => {
+  assert.equal(matchesBuiltinPattern("composer.lock"), true);
+  assert.equal(matchesBuiltinPattern("mix.lock"), true);
+  assert.equal(matchesBuiltinPattern("pubspec.lock"), true);
+  assert.equal(matchesBuiltinPattern("lib/model.g.dart"), true);
+  assert.equal(matchesBuiltinPattern("lib/model.freezed.dart"), true);
+});
+
+void test("matchesBuiltinPattern: JVM build-tool wrapper files", () => {
+  assert.equal(matchesBuiltinPattern("gradlew"), true);
+  assert.equal(matchesBuiltinPattern("gradlew.bat"), true);
+  assert.equal(matchesBuiltinPattern("mvnw"), true);
+  assert.equal(matchesBuiltinPattern("mvnw.cmd"), true);
+  assert.equal(matchesBuiltinPattern("gradle.lockfile"), true);
+});
+
+void test("matchesBuiltinPattern: Swift/ObjC dependency and project files", () => {
+  assert.equal(matchesBuiltinPattern("Package.resolved"), true);
+  assert.equal(matchesBuiltinPattern("Podfile.lock"), true);
+  assert.equal(matchesBuiltinPattern("Cartfile.resolved"), true);
+  assert.equal(matchesBuiltinPattern("App.xcodeproj/project.pbxproj"), true);
+});
+
+void test("matchesBuiltinPattern: .NET codegen and lockfiles", () => {
+  assert.equal(matchesBuiltinPattern("packages.lock.json"), true);
+  assert.equal(matchesBuiltinPattern("Form1.Designer.cs"), true);
+  assert.equal(matchesBuiltinPattern("Model.g.cs"), true);
+  assert.equal(matchesBuiltinPattern("Model.generated.cs"), true);
+  // Case-sensitive: a hand-written file merely named similarly doesn't match.
+  assert.equal(matchesBuiltinPattern("src/design.cs"), false);
+});
+
+void test("matchesBuiltinPattern: Terraform, Nix, and protobuf/gRPC codegen", () => {
+  assert.equal(matchesBuiltinPattern(".terraform.lock.hcl"), true);
+  assert.equal(matchesBuiltinPattern("flake.lock"), true);
+  assert.equal(matchesBuiltinPattern("foo.pb.cc"), true);
+  assert.equal(matchesBuiltinPattern("foo.pb.h"), true);
+  assert.equal(matchesBuiltinPattern("service_pb.js"), true);
+  assert.equal(matchesBuiltinPattern("service_pb.ts"), true);
+  assert.equal(matchesBuiltinPattern("Foo.pb.swift"), true);
+});
+
+void test("matchesBuiltinPattern: GraphQL/codegen generated dirs and extensions", () => {
+  assert.equal(matchesBuiltinPattern("src/__generated__/graphql.ts"), true);
+  assert.equal(matchesBuiltinPattern("src/schema.generated.ts"), true);
+  assert.equal(matchesBuiltinPattern("src/schema.generated.tsx"), true);
+});
+
 void test("isGeneratedFile: unspecified attribute falls back to built-in patterns", () => {
   assert.equal(isGeneratedFile("pnpm-lock.yaml", undefined), true);
   assert.equal(isGeneratedFile("src/index.ts", undefined), false);
@@ -79,9 +174,17 @@ const buildAttrFixture = (): { root: string; rev: string } => {
   writeFileSync(join(root, "hand.ts"), "export const x = 1;\n");
   writeFileSync(join(root, "schema.ts"), "export const y = 1;\n");
   writeFileSync(join(root, "pnpm-lock.yaml"), "lockfileVersion: 1\n");
+  const dbDir = join(root, "db");
+  mkdirSync(dbDir);
+  writeFileSync(join(dbDir, "schema.rb"), "# hand-maintained, override the built-in match\n");
   writeFileSync(
     join(root, ".gitattributes"),
-    ["schema.ts linguist-generated=true", "pnpm-lock.yaml linguist-generated=false", ""].join("\n"),
+    [
+      "schema.ts linguist-generated=true",
+      "pnpm-lock.yaml linguist-generated=false",
+      "db/schema.rb linguist-generated=false",
+      "",
+    ].join("\n"),
   );
   commit("base");
   const rev = shell(root, "git rev-parse HEAD").trim();
@@ -90,10 +193,16 @@ const buildAttrFixture = (): { root: string; rev: string } => {
 
 void test("checkAttrGenerated: reads linguist-generated from .gitattributes at the given rev", () => {
   const { root, rev } = buildAttrFixture();
-  const values = checkAttrGenerated(rev, ["hand.ts", "schema.ts", "pnpm-lock.yaml"], root);
+  const values = checkAttrGenerated(
+    rev,
+    ["hand.ts", "schema.ts", "pnpm-lock.yaml", "db/schema.rb"],
+    root,
+  );
   assert.equal(values["hand.ts"], undefined);
   assert.equal(values["schema.ts"], true);
   assert.equal(values["pnpm-lock.yaml"], false);
+  // A new (shape-4) built-in pattern match, explicitly overridden to false.
+  assert.equal(values["db/schema.rb"], false);
 });
 
 void test("checkAttrGenerated: works against a bare clone via --source", () => {
@@ -104,6 +213,13 @@ void test("checkAttrGenerated: works against a bare clone via --source", () => {
   assert.equal(values["hand.ts"], undefined);
   assert.equal(values["schema.ts"], true);
   assert.equal(values["pnpm-lock.yaml"], false);
+});
+
+void test("isGeneratedFile: a gitattributes override wins over a new (shape-4) built-in match", () => {
+  // db/schema.rb matches the built-in pattern, but an explicit
+  // linguist-generated=false in .gitattributes must still win.
+  assert.equal(matchesBuiltinPattern("db/schema.rb"), true);
+  assert.equal(isGeneratedFile("db/schema.rb", false), false);
 });
 
 /**
