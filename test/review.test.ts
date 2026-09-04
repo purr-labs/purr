@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -11,6 +11,7 @@ import {
   churnBreakdown,
   commitViews,
   headView,
+  openSessionFor,
   setFileReviewed,
   summary,
   toggleFile,
@@ -18,6 +19,8 @@ import {
 import type { Session } from "../src/review.ts";
 import type { StatusCheckRollupItem } from "../src/github.ts";
 import * as connectivity from "../src/connectivity.ts";
+import { installFakeGh } from "./helpers/fakeGh.ts";
+import { listSessions, load, save } from "../src/state.ts";
 
 const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {
   const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
@@ -496,4 +499,114 @@ void test("headView enriches each file with its own additions/deletions/generate
   assert.equal(app.generated, false);
   assert.equal(lock.additions, 1);
   assert.equal(lock.generated, true);
+});
+
+/* -------------------------------------------- buildSession's persist gate
+ *
+ * `openSessionFor` (→ the private `buildSession`) writes `repoPath`/`title`
+ * metadata on every open whose title or clone path differs from what's
+ * stored — that write must NEVER bump the recents MRU signal
+ * (`lastInteractionAt`), because it fires on ordinary opens, not just real
+ * review interactions. Exercises the REAL function (not `listSessions`/
+ * `mergeRecentPrs` on hand-built objects) against a real local git remote —
+ * a bare origin with a `refs/pull/1/head` ref, fetched exactly as
+ * `git.fetchPullRequest` does in production — with only `gh pr view` faked
+ * (the codebase's own established seam for this, per
+ * `test/helpers/fakeGh.ts` and every other *Route.test.ts file), so the
+ * PR's title differing between the two opens is under direct control.
+ */
+
+void test("reopening a PR whose title changed upstream does not promote it in recents", (t) => {
+  isolateState(t);
+  const gh = installFakeGh(t);
+  const root = mkdtempSync(join(tmpdir(), "purr-review-mtime-"));
+  const originDir = join(root, "github.com", "octo", "smoke.git");
+  mkdirSync(originDir, { recursive: true });
+  execFileSync("git", ["init", "-q", "--bare", originDir]);
+  const cloneDir = join(root, "clone");
+  execFileSync("git", ["clone", "-q", originDir, cloneDir], {
+    stdio: ["ignore", "ignore", "ignore"],
+  });
+  shell(cloneDir, "git config user.email s@s && git config user.name smoke");
+  writeFileSync(join(cloneDir, "file.txt"), "base\n");
+  shell(cloneDir, "git add -A && git commit -qm base");
+  const baseOid = shell(cloneDir, "git rev-parse HEAD").trim();
+  writeFileSync(join(cloneDir, "file.txt"), "changed\n");
+  shell(cloneDir, "git commit -aqm change");
+  const headOid = shell(cloneDir, "git rev-parse HEAD").trim();
+  shell(cloneDir, `git push -q origin ${baseOid}:refs/heads/main`);
+  shell(cloneDir, `git push -q origin ${headOid}:refs/pull/1/head`);
+  shell(cloneDir, `git checkout -qB main ${baseOid}`);
+
+  const prJson = (title: string): string =>
+    JSON.stringify({
+      id: "PR_smoke1",
+      number: 1,
+      title,
+      body: "",
+      url: "https://github.com/octo/smoke/pull/1",
+      author: { login: "smoke" },
+      baseRefName: "main",
+      headRefName: "feature",
+      headRefOid: headOid,
+      isDraft: false,
+      state: "OPEN",
+      additions: 1,
+      deletions: 1,
+      changedFiles: 1,
+      commits: [
+        {
+          oid: headOid,
+          messageHeadline: "change",
+          messageBody: "",
+          authoredDate: "2026-09-01T00:00:00Z",
+          committedDate: "2026-09-01T00:00:00Z",
+          authors: [{ login: "smoke" }],
+        },
+      ],
+      files: [{ path: "file.txt", additions: 1, deletions: 1 }],
+      reviewDecision: null,
+      statusCheckRollup: [],
+      reviewRequests: [],
+      latestReviews: [],
+      updatedAt: "2026-09-01T00:00:00Z",
+    });
+
+  gh.respond(prJson("Original title"));
+  openSessionFor({ repo: "octo/smoke", number: 1, dir: cloneDir });
+  const afterFirstOpen = load("octo/smoke", 1);
+  assert.equal(afterFirstOpen.title, "Original title");
+  const stampAfterFirstOpen = afterFirstOpen.lastInteractionAt;
+  assert.ok(stampAfterFirstOpen, "the first-ever open of a session seeds a stamp");
+
+  // A real interaction on a SECOND, unrelated session, strictly after the
+  // first open above — control for "did the order change" below.
+  save("other/repo", 2, {
+    approved: {},
+    collapsed: [],
+    labels: [],
+    lastInteractionAt: new Date(Date.now() + 1000).toISOString(),
+  });
+  assert.deepEqual(
+    listSessions().map((s) => s.repo),
+    ["other/repo", "octo/smoke"],
+    "the control session, interacted with more recently, sorts first",
+  );
+
+  // Reopen with a DIFFERENT title — the exact shape of a PR renamed
+  // upstream between two opens. Metadata updates; recents order must not.
+  gh.respond(prJson("Renamed upstream"));
+  openSessionFor({ repo: "octo/smoke", number: 1, dir: cloneDir });
+  const afterSecondOpen = load("octo/smoke", 1);
+  assert.equal(afterSecondOpen.title, "Renamed upstream", "the title itself still refreshes");
+  assert.equal(
+    afterSecondOpen.lastInteractionAt,
+    stampAfterFirstOpen,
+    "a metadata-only reopen must not bump the interaction stamp",
+  );
+  assert.deepEqual(
+    listSessions().map((s) => s.repo),
+    ["other/repo", "octo/smoke"],
+    "reopening a renamed PR must not promote it in recents",
+  );
 });

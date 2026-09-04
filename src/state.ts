@@ -52,6 +52,17 @@ export interface ReviewState {
    * `repoPath` itself.
    */
   title?: string;
+  /**
+   * ISO timestamp of the last REVIEW INTERACTION (a viewed toggle, a label,
+   * a session save) — the explicit MRU signal `listSessions` sorts by.
+   * Deliberately separate from the file's own mtime: a metadata-only write
+   * (recording `repoPath`/`title` — see `review.ts#buildSession`) still
+   * touches the file, and mtime alone can't tell that apart from a real
+   * interaction. Undefined on a state file written before this field
+   * existed; `listSessions` falls back to that file's mtime until its next
+   * real interaction sets this explicitly.
+   */
+  lastInteractionAt?: string;
 }
 
 /** One saved session, as surfaced by `listSessions`. */
@@ -79,6 +90,23 @@ const fileFor = (repo: string, pr: number): string =>
 
 const EMPTY: ReviewState = { approved: {}, collapsed: [], labels: [] };
 
+/**
+ * The honest MRU signal to seed onto a state file that predates
+ * `lastInteractionAt`, the first time metadata (title/repoPath) is written to
+ * it WITHOUT a real interaction (see `review.ts#buildSession`): that file's
+ * own current mtime if it already exists — preserving its existing recents
+ * position rather than jumping it to "now" merely because it was reopened or
+ * its title drifted upstream — or now, for a brand-new session with no prior
+ * position to preserve.
+ */
+export const currentInteractionStamp = (repo: string, pr: number): string => {
+  try {
+    return new Date(statSync(fileFor(repo, pr)).mtimeMs).toISOString();
+  } catch {
+    return new Date().toISOString();
+  }
+};
+
 export const load = (repo: string, pr: number): ReviewState => {
   const path = fileFor(repo, pr);
   if (!existsSync(path)) return { ...EMPTY, approved: {}, collapsed: [], labels: [] };
@@ -94,52 +122,61 @@ export const save = (repo: string, pr: number, state: ReviewState): void => {
 };
 
 /**
- * Saved sessions, most recently used first. Recency is the state file's
- * mtime — every review interaction (viewed toggles, labels, session saves)
- * rewrites it, so it IS purr's own last-interaction record and needs no
- * GitHub call. The PR selector's recents tier leans on this order.
+ * Saved sessions, most recently used first. Recency is each file's explicit
+ * `lastInteractionAt` (a viewed toggle, a label, a session save — see
+ * `review.ts#persist`) when present, falling back to the file's own mtime
+ * for a state file written before that field existed. Deliberately NOT
+ * always the raw mtime: a metadata-only write (recording `repoPath`/`title`
+ * — see `review.ts#buildSession`) touches the file too, and merely opening a
+ * PR (or its title drifting upstream) must not promote it in this order —
+ * only a real review interaction may. The PR selector's recents tier leans
+ * on this order.
  */
 export const listSessions = (): SessionSummary[] => {
   if (!existsSync(stateDir())) return [];
   return readdirSync(stateDir())
     .filter((name) => name.endsWith(".json"))
     .flatMap((name) => {
+      const path = join(stateDir(), name);
       // readdir→stat is a TOCTOU window: a state file deleted in between
       // must drop out of the list, not 500 the recents endpoint.
+      let mtimeMs: number;
       try {
-        return [{ name, mtime: statSync(join(stateDir(), name)).mtimeMs }];
+        mtimeMs = statSync(path).mtimeMs;
       } catch {
         return [];
       }
+      let repoPath: string | undefined;
+      let title: string | undefined;
+      let sortKey = mtimeMs;
+      try {
+        const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+        if (typeof parsed === "object" && parsed !== null) {
+          if ("repoPath" in parsed && typeof parsed.repoPath === "string") {
+            repoPath = parsed.repoPath;
+          }
+          if ("title" in parsed && typeof parsed.title === "string") {
+            title = parsed.title;
+          }
+          if ("lastInteractionAt" in parsed && typeof parsed.lastInteractionAt === "string") {
+            const explicit = Date.parse(parsed.lastInteractionAt);
+            if (!Number.isNaN(explicit)) sortKey = explicit;
+          }
+        }
+      } catch {
+        // An unreadable state file still lists as a session; its fields are hints only.
+      }
+      return [{ name, sortKey, repoPath, title }];
     })
-    .toSorted((a, b) => b.mtime - a.mtime)
-    .map(({ name }) => {
+    .toSorted((a, b) => b.sortKey - a.sortKey)
+    .map(({ name, repoPath, title }) => {
       const [owner, repo, pr] = name.replace(/\.json$/, "").split("__");
       const summary: SessionSummary = {
         repo: `${owner}/${repo}`.toLowerCase(),
         pr: Number(pr),
       };
-      try {
-        const parsed: unknown = JSON.parse(readFileSync(join(stateDir(), name), "utf8"));
-        if (
-          typeof parsed === "object" &&
-          parsed !== null &&
-          "repoPath" in parsed &&
-          typeof parsed.repoPath === "string"
-        ) {
-          summary.repoPath = parsed.repoPath;
-        }
-        if (
-          typeof parsed === "object" &&
-          parsed !== null &&
-          "title" in parsed &&
-          typeof parsed.title === "string"
-        ) {
-          summary.title = parsed.title;
-        }
-      } catch {
-        // An unreadable state file still lists as a session; the path is a hint only.
-      }
+      if (repoPath !== undefined) summary.repoPath = repoPath;
+      if (title !== undefined) summary.title = title;
       return summary;
     });
 };

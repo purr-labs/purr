@@ -318,6 +318,17 @@ describe("markdown editor toolbar row", () => {
     expect(row).toMatch(/display:\s*flex/);
     expect(row).toMatch(/justify-content:\s*space-between/);
   });
+
+  // A ~220px split-diff column (nothing enforces a minimum column width) is
+  // narrower than the Write/Preview group plus every formatting button on
+  // one line — without wrap, that content doesn't shrink, it spills past
+  // `.comment-card`'s border instead. Both this row AND the actions group
+  // itself must wrap, since even the actions alone can outgrow a 220px card.
+  it("wraps instead of overflowing a narrow card", () => {
+    expect(row).toMatch(/flex-wrap:\s*wrap/);
+    const actions = ruleBody(".md-editor-toolbar");
+    expect(actions).toMatch(/flex-wrap:\s*wrap/);
+  });
 });
 
 // #17: the help modal's key column wrapped mid-key ("⇧click a commit",
@@ -329,10 +340,21 @@ describe("help modal sizing", () => {
   });
 
   it("sizes the key column to content and never wraps a key", () => {
-    const dl = ruleBody(".help dl");
-    expect(dl).toMatch(/grid-template-columns:\s*max-content/);
+    const help = ruleBody(".help");
+    expect(help).toMatch(/grid-template-columns:\s*max-content/);
     const dt = ruleBody(".help dt");
     expect(dt).toMatch(/white-space:\s*nowrap/);
+  });
+
+  // NIT: each section's `<dl>` used to size its OWN `max-content` column
+  // independently, so the description column's x-position jumped section to
+  // section. `.help` now defines the two column tracks once; every section
+  // and every `<dl>` opts into `subgrid` to share them instead.
+  it("shares one key-column width across every section via subgrid", () => {
+    const section = ruleBody(".help-section");
+    expect(section).toMatch(/grid-template-columns:\s*subgrid/);
+    const dl = ruleBody(".help dl");
+    expect(dl).toMatch(/grid-template-columns:\s*subgrid/);
   });
 });
 

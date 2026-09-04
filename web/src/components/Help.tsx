@@ -11,10 +11,15 @@ interface KeySection {
  * Grouped by where a key applies, not just dumped in one long list — mirrors
  * how the app itself scopes these bindings (a global map in `App.tsx`'s
  * `useKeyboard`, versus the inbox panel's own `onKeyDown`, versus a mouse
- * gesture read straight off a DOM event). Every key here must correspond to
- * a REAL binding — see `Help.test.tsx`, which cross-checks this exact list
- * against the source it's documenting so a removed/renamed binding fails
- * loudly instead of leaving a stale entry (this bit twice before).
+ * gesture read straight off a DOM event). "Panels" was dropped as its own
+ * section — it named nothing the app itself calls a "panel" and only ever
+ * held two keys (search, the review bar), both already app-wide — they live
+ * under Global now. Every key here must correspond to a REAL binding — see
+ * `Help.test.tsx`, which drives the actual owning component (App, CommitRail,
+ * DiffPane, InboxPanel, MarkdownEditor) and fires the actual event for each
+ * one, so a removed/renamed/commented-out binding fails loudly there instead
+ * of leaving a stale entry (this bit AND a vacuous string-matching test both
+ * happened before — see that file's own doc for how the second was found).
  */
 export const SECTIONS: KeySection[] = [
   {
@@ -25,6 +30,9 @@ export const SECTIONS: KeySection[] = [
         "open another pull request — repo/text scopes the search (purr/whitespace), or paste a PR URL, owner/repo#N, or a number",
       ],
       ["?", "this help"],
+      ["d", "conversation pane — the PR description, comments and timeline, beside the diff"],
+      ["s", "search the PR diff or the repo"],
+      ["⌘↵ elsewhere", "open the review bar"],
     ],
   },
   {
@@ -69,14 +77,6 @@ export const SECTIONS: KeySection[] = [
       ["n / p", "next / previous thread"],
       ["o / ↵", "open the thread's line in the diff (⌘ splits)"],
       ["e", "resolve / unresolve (resolving advances to the next)"],
-    ],
-  },
-  {
-    title: "Panels",
-    keys: [
-      ["d", "conversation pane — the PR description, comments and timeline, beside the diff"],
-      ["s", "search the PR diff or the repo"],
-      ["⌘↵ elsewhere", "open the review bar"],
     ],
   },
 ];

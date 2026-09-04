@@ -103,10 +103,23 @@ const buildSession = (repo: string, pr: github.PullRequest, dir: string): Sessio
   // for a repo that isn't the cwd's, so it's also the only place a saved
   // session's recents row can get one from (see `mergeRecentPrs` in
   // `sessions.ts`, which reads it back off `listSessions()`).
+  //
+  // This is METADATA, not a review interaction — merely opening a PR (or its
+  // title drifting upstream since the last open) must never promote it in
+  // the recents MRU order, so this writes through `store.save` directly,
+  // NOT `persist` (which stamps `lastInteractionAt` — see its own doc). A
+  // state file from before `lastInteractionAt` existed has no explicit stamp
+  // yet, and this write itself still touches the file's mtime like any
+  // write does; seed the stamp from that file's CURRENT (pre-write) mtime
+  // the first time, so `listSessions`' fallback keeps reading a stable value
+  // instead of the fresh mtime this write is about to produce.
   if (state.repoPath !== dir || state.title !== pr.title) {
+    if (state.lastInteractionAt === undefined) {
+      state.lastInteractionAt = store.currentInteractionStamp(repo, pr.number);
+    }
     state.repoPath = dir;
     state.title = pr.title;
-    persist(session);
+    store.save(repo, pr.number, state);
   }
   return session;
 };
@@ -131,8 +144,18 @@ export interface OpenSessionForOptions {
 export const openSessionFor = ({ repo, number, dir }: OpenSessionForOptions): Session =>
   buildSession(repo, github.pullRequestFor(repo, number), dir);
 
-export const persist = (session: Session): void =>
+/**
+ * Persists a session's state AND stamps `lastInteractionAt` — the explicit
+ * MRU signal `listSessions` sorts recents by (see its doc in `state.ts`).
+ * Every call site here is a REAL review interaction (a viewed toggle, a
+ * label, a migrated draft); `buildSession`'s metadata-only repoPath/title
+ * write deliberately calls `store.save` directly instead, so opening a PR
+ * (or its title merely drifting upstream) never promotes it in that order.
+ */
+export const persist = (session: Session): void => {
+  session.state.lastInteractionAt = new Date().toISOString();
   store.save(session.repo, session.pr.number, session.state);
+};
 
 /** Per-file churn + generated-status, keyed by path — `churnBreakdown`'s and the
  * per-file/per-commit `FileView` fields' shared building block. */

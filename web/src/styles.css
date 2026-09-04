@@ -2347,6 +2347,16 @@ td.num {
   z-index: 30;
 }
 
+/* One shared key column across every section, via a `subgrid` chain rather
+   than each `<dl>` sizing its OWN `max-content` column independently — the
+   latter (this file's first attempt) left the description column's
+   x-position jumping section to section, since "l" and "⌘↵ in a comment
+   box" are very different widths. `.help` itself defines the two column
+   tracks ONCE; `.help-section` and `.help dl` each opt into `subgrid` to
+   inherit them rather than negotiating their own, so `dt`/`dd` pairs three
+   levels down (`.help` → `section` → `dl` → `dt`/`dd`) all land in the same
+   two columns. `max-content` still sizes that shared key column to the
+   single longest key across the WHOLE modal, not a per-section guess. */
 .help {
   position: fixed;
   inset: 0;
@@ -2356,6 +2366,9 @@ td.num {
   max-height: calc(100vh - 32px);
   overflow-y: auto;
   background: var(--bg-raised);
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  row-gap: 14px;
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 16px 20px;
@@ -2364,16 +2377,18 @@ td.num {
 }
 
 .help h3 {
-  margin: 0 0 12px;
+  grid-column: 1 / -1;
+  margin: 0;
 }
 
 .help-section {
-  margin-bottom: 14px;
-}
-.help-section:last-child {
-  margin-bottom: 0;
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  row-gap: 6px;
 }
 .help-section h4 {
+  grid-column: 1 / -1;
   margin: 0 0 6px;
   font-size: 12px;
   text-transform: uppercase;
@@ -2381,13 +2396,11 @@ td.num {
   color: var(--text-muted);
 }
 .help dl {
+  grid-column: 1 / -1;
   display: grid;
-  /* `max-content` for the key column, not a hardcoded px width: it sizes to
-     the longest key IN THIS SECTION rather than guessing, and combined with
-     `white-space: nowrap` on `dt` below, a long combo like "⇧click a commit"
-     or "drag / ⇧click line numbers" never wraps mid-key. */
-  grid-template-columns: max-content 1fr;
-  gap: 6px 16px;
+  grid-template-columns: subgrid;
+  column-gap: 16px;
+  row-gap: 6px;
   margin: 0;
 }
 .help dt {
@@ -3703,17 +3716,25 @@ tr.label-flash td {
 /* One toolbar row: the Write|Preview segmented group (`.tree-toggle`, shared
    verbatim with the file pane's Flat/Tree group — see `FilePane.tsx`) sits on
    the left, the formatting actions on the right, split by `space-between`
-   rather than two stacked rows. */
+   rather than two stacked rows. `flex-wrap` on BOTH this row and the actions
+   group themselves: a split-diff column (or the inbox's reply box) has no
+   enforced minimum width, so at ~220px neither the Write/Preview group nor
+   all seven formatting buttons fit on one line — without wrap, that content
+   doesn't shrink, it just spills past `.comment-card`'s border. Wrapped, the
+   actions group drops to its own line under Write/Preview, and its own
+   buttons wrap again if even that line is too narrow. */
 .md-editor-toolbar-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 4px 8px;
   margin-bottom: 4px;
 }
 
 .md-editor-toolbar {
   display: flex;
+  flex-wrap: wrap;
   gap: 2px;
 }
 
