@@ -48,6 +48,21 @@ const NestedHoverCase = (): ReactNode => (
   </Tooltip>
 );
 
+// Mirrors a PR tab (#13): an outer trigger (its own tooltip — the full
+// title) wrapping a nested trigger at its right edge (the tab's own `×`,
+// itself its own tooltip) — exactly the shape the report's "moving the
+// mouse right and down" describes leaving through.
+const TabWithCloseButton = (): ReactNode => (
+  <Tooltip content="my-tab.ts — long/owner/repo#42">
+    <div tabIndex={0} data-testid="tab">
+      Tab
+      <Tooltip content="Close tab">
+        <button aria-label="Close">×</button>
+      </Tooltip>
+    </div>
+  </Tooltip>
+);
+
 describe("Tooltip", () => {
   it("does not render until hovered or focused", () => {
     render(
@@ -492,6 +507,120 @@ describe("Tooltip", () => {
       expect(screen.getByRole("tooltip")).toBeTruthy();
       fireEvent.resize(window);
       expect(screen.queryByRole("tooltip")).toBeNull();
+    });
+  });
+
+  // #13: "the session tooltip doesn't go away when moving the mouse to the
+  // right and down, it just stays there. I saw this on Safari." Root cause
+  // (react-dom 19.2): React's synthetic `mouseleave`/`blur` sets `target` to
+  // the INNERMOST node the pointer/focus was actually on, not
+  // `currentTarget` — so leaving a trigger through one of its own nested
+  // triggers (a PR tab's own `×` button, itself a tooltip trigger, at the
+  // tab's right edge) makes `isNestedTriggerEvent` read a real leave of the
+  // OUTER trigger as "a nested trigger's own leave, not mine", and swallow
+  // it — the tooltip that never goes away. Two fixes, verified separately: a
+  // real leave decided by `relatedTarget` (Chrome/Firefox-reliable, no
+  // dependency on the event firing at all beyond React's own dispatch), and
+  // an open-gated `pointermove` geometry check as a Safari-robust backstop
+  // for a leave event that never fires in the first place.
+  describe("closing on a real leave, even through a nested trigger (#13)", () => {
+    it("closes the outer tooltip when the pointer exits through the nested close button", () => {
+      render(<TabWithCloseButton />);
+      const tab = screen.getByTestId("tab");
+      const closeButton = screen.getByRole("button", { name: "Close" });
+
+      fireEvent.focus(tab);
+      expect(screen.getByText("my-tab.ts — long/owner/repo#42")).toBeTruthy();
+
+      // A real exit: `mouseout` (unlike `mouseleave`, it bubbles — this is
+      // what React's enter/leave plugin actually listens for) fired on the
+      // NESTED trigger, with `relatedTarget` outside the whole tree — the
+      // pointer left through the `×` button, heading somewhere else
+      // entirely. React dispatches the resulting synthetic `mouseleave` to
+      // BOTH triggers with `target` fixed at the close button (the node the
+      // pointer was actually on) — exactly the shape that used to trip
+      // `isNestedTriggerEvent` for the outer trigger's own, very real, leave.
+      const outside = document.createElement("div");
+      document.body.appendChild(outside);
+      fireEvent.mouseOut(closeButton, { relatedTarget: outside });
+
+      expect(screen.queryByText("my-tab.ts — long/owner/repo#42")).toBeNull();
+      // The nested tooltip closed too — this was never about keeping IT open.
+      expect(screen.queryByText("Close tab")).toBeNull();
+    });
+
+    it("does NOT close the outer tooltip when the pointer moves from the tab straight onto its own nested trigger", () => {
+      render(<TabWithCloseButton />);
+      const tab = screen.getByTestId("tab");
+      const closeButton = screen.getByRole("button", { name: "Close" });
+
+      fireEvent.focus(tab);
+      expect(screen.getByText("my-tab.ts — long/owner/repo#42")).toBeTruthy();
+
+      // The pointer moves from the tab onto the close button — still
+      // entirely within the outer trigger's own DOM subtree, so the outer
+      // tooltip must stay open (only the nested one's own open/close is
+      // this event's business).
+      fireEvent.mouseOut(tab, { relatedTarget: closeButton });
+      expect(screen.getByText("my-tab.ts — long/owner/repo#42")).toBeTruthy();
+    });
+  });
+
+  // The Safari-robust half of the #13 fix: independent of any leave event
+  // firing at all, a `pointermove` while open asks where the pointer IS.
+  describe("pointer-position safety net (#13)", () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    const mockTriggerAndTooltipRects = (): void =>
+      mockRects({
+        button: { top: 100, left: 50, bottom: 120, right: 150, width: 100, height: 20 },
+        ".tooltip": { top: 120, left: 50, bottom: 200, right: 270, width: 220, height: 80 },
+      });
+
+    it("closes once the pointer is confirmed outside both boxes, with no leave event involved at all", () => {
+      mockTriggerAndTooltipRects();
+      render(
+        <Tooltip content="Hint">
+          <button>Trigger</button>
+        </Tooltip>,
+      );
+      fireEvent.focus(screen.getByRole("button"));
+      expect(screen.getByRole("tooltip")).toBeTruthy();
+      // No mouseleave/blur ever fires — as if Safari simply dropped it. A
+      // synthetic pointer position far outside both boxes must still close it.
+      fireEvent.pointerMove(document.body, { clientX: 999, clientY: 999 });
+      expect(screen.queryByRole("tooltip")).toBeNull();
+    });
+
+    it("stays open while the pointer sits inside the tooltip's own box, below-right of the trigger", () => {
+      mockTriggerAndTooltipRects();
+      render(
+        <Tooltip content="Hint">
+          <button>Trigger</button>
+        </Tooltip>,
+      );
+      fireEvent.focus(screen.getByRole("button"));
+      // Right and down from the trigger — landing inside the tooltip's own
+      // (flush, below-right) box, exactly the direction the report names.
+      fireEvent.pointerMove(document.body, { clientX: 200, clientY: 150 });
+      expect(screen.getByRole("tooltip")).toBeTruthy();
+    });
+
+    it("does not close a focus-opened tooltip just because the pointer is elsewhere", () => {
+      mockTriggerAndTooltipRects();
+      render(
+        <Tooltip content="Hint">
+          <button>Trigger</button>
+        </Tooltip>,
+      );
+      const button = screen.getByRole("button");
+      act(() => button.focus());
+      expect(screen.getByRole("tooltip")).toBeTruthy();
+      // A focused trigger describes itself regardless of where the mouse
+      // happens to be (WCAG 1.4.13) — the pointer safety net must not
+      // override that.
+      fireEvent.pointerMove(document.body, { clientX: 999, clientY: 999 });
+      expect(screen.getByRole("tooltip")).toBeTruthy();
     });
   });
 });

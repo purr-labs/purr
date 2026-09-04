@@ -548,10 +548,70 @@ export const columnBudget = ({
  */
 const layoutWidth = (): number => document.documentElement.clientWidth || window.innerWidth;
 
+/**
+ * How wide a vertical scrollbar's appear/disappear flip can move
+ * `clientWidth` (Chrome's classic scrollbar measures ~15px; a little
+ * headroom above that without opening the door to a genuine small window
+ * resize being mistaken for one — real window drags tend to move by more
+ * than this in a single frame, and even one that doesn't keeps moving the
+ * SAME direction, which the guard below lets through unconditionally).
+ */
+const SCROLLBAR_FLIP_MAX_PX = 20;
+
+/**
+ * Guards the `ResizeObserver`-driven half of `useViewportWidth` against the
+ * #11 shaking bug: a vertical scrollbar appearing/disappearing changes
+ * `document.documentElement`'s `clientWidth` by ~15px with no `resize`
+ * event, which is exactly why that observer exists (see `useViewportWidth`) —
+ * but committing that change can itself change the layout enough to flip the
+ * scrollbar right back, and committing THAT flip flips it again, forever.
+ *
+ * The signature of a flip (as opposed to a real layout change) is: it is
+ * scrollbar-sized (`SCROLLBAR_FLIP_MAX_PX`), and it immediately reverses the
+ * previous observer-driven delta. A single flip is indistinguishable from a
+ * real small change and is let through — only the REVERSAL is caught, which
+ * is what converges this within two observations: the first commits (there
+ * is nothing yet to reverse), the second is recognized as undoing the first
+ * and is dropped, and holding the committed width stops forcing further
+ * layout changes, so nothing keeps the scrollbar flipping after that.
+ *
+ * A pure function (not a ref-closing callback) so the convergence itself is
+ * unit-testable without standing up a real `ResizeObserver`.
+ */
+export const settleViewportWidth = (
+  state: { committed: number; lastDelta: number },
+  raw: number,
+): { committed: number; lastDelta: number } => {
+  const delta = raw - state.committed;
+  if (
+    delta !== 0 &&
+    Math.abs(delta) <= SCROLLBAR_FLIP_MAX_PX &&
+    state.lastDelta !== 0 &&
+    Math.sign(delta) === -Math.sign(state.lastDelta)
+  ) {
+    // A flip: remember its direction (so a THIRD flip is still caught) but
+    // don't commit it — the previously committed width holds.
+    return { committed: state.committed, lastDelta: delta };
+  }
+  return { committed: raw, lastDelta: delta };
+};
+
 const useViewportWidth = (): number => {
   const [width, setWidth] = useState(layoutWidth);
+  // The observer's own settle state, independent of React state/renders —
+  // it has to see every raw measurement, including ones the guard drops,
+  // which never reach `setWidth`/`width` at all.
+  const settleRef = useRef({ committed: width, lastDelta: 0 });
   useEffect(() => {
-    const onResize = (): void => setWidth(layoutWidth());
+    const onResize = (): void => {
+      // A real window resize is a deliberate, discrete user action — never a
+      // scrollbar flip — so it always wins outright and resets the guard's
+      // memory of the last delta, rather than risking a genuine resize right
+      // after a caught flip being mistaken for its reversal.
+      const next = layoutWidth();
+      settleRef.current = { committed: next, lastDelta: 0 };
+      setWidth(next);
+    };
     window.addEventListener("resize", onResize);
     // A resize between the first render and this effect (or a stored width from
     // a wider window) still gets caught.
@@ -559,8 +619,15 @@ const useViewportWidth = (): number => {
     // …and so is the layout width changing without a window resize: a vertical
     // scrollbar appearing once the content is laid out takes ~15px off it, and
     // fires no `resize` event. Measured at 1024 without this, the dock ended up
-    // 305px against a 320px minimum.
-    const observer = new ResizeObserver(onResize);
+    // 305px against a 320px minimum. Routed through `settleViewportWidth` so a
+    // scrollbar FLIP (as opposed to that one-off appearance) can't feed back
+    // into the layout and reopen itself — see #11 and that function's comment.
+    const observer = new ResizeObserver(() => {
+      const next = settleViewportWidth(settleRef.current, layoutWidth());
+      const committed = next.committed !== settleRef.current.committed;
+      settleRef.current = next;
+      if (committed) setWidth(next.committed);
+    });
     observer.observe(document.documentElement);
     return () => {
       window.removeEventListener("resize", onResize);

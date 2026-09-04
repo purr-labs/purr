@@ -67,6 +67,52 @@ export const placeTooltip = (
   return { top, left, above };
 };
 
+/**
+ * True when a leave/blur's `relatedTarget` — where the pointer/focus is
+ * actually GOING — still lands inside the trigger or its own (portaled)
+ * tooltip: not a real leave, whatever else the event says.
+ *
+ * This is deliberately NOT `components/Tooltip.tsx`'s `isNestedTriggerEvent`,
+ * and that distinction is the fix for #13 ("the tooltip doesn't go away when
+ * moving the mouse right and down… I saw this on Safari"): React's synthetic
+ * `mouseleave`/`blur` sets `event.target` to the INNERMOST node the
+ * pointer/focus was actually on, not `event.currentTarget` (the trigger
+ * whose handler is running). Leaving a trigger THROUGH one of its own nested
+ * triggers — a PR tab's `×` button, itself its own tooltip trigger, sitting
+ * at the tab's right edge — makes that `target` the nested trigger's DOM
+ * node. `isNestedTriggerEvent` reads that as "a nested trigger's own leave,
+ * not mine" and swallows it — correct for ENTER/FOCUS (a deeper trigger
+ * opening must not also open this one), but wrong for LEAVE/BLUR: the outer
+ * trigger really was left, and swallowing that event means its tooltip never
+ * closes. `relatedTarget` sidesteps the whole question of how deep the DOM
+ * the pointer happened to be a moment ago — it names where the pointer/focus
+ * is headed, which is exactly what "did this actually leave" needs.
+ */
+const staysWithinTriggerOrTooltip = (
+  relatedTarget: EventTarget | null,
+  trigger: HTMLElement | null,
+  tooltip: HTMLElement | null,
+): boolean => {
+  if (!(relatedTarget instanceof Node)) return false;
+  return Boolean(trigger?.contains(relatedTarget) || tooltip?.contains(relatedTarget));
+};
+
+/**
+ * True when the point `(clientX, clientY)` falls inside `node`'s current
+ * `getBoundingClientRect()`. Used by the open-gated `pointermove` safety net
+ * below, which asks this on every move rather than trusting a leave event to
+ * fire at all — the Safari-robust half of the #13 fix, independent of
+ * `staysWithinTriggerOrTooltip`'s (Chrome/Firefox-reliable, but
+ * event-dependent) `relatedTarget` check.
+ */
+const pointInsideRect = (clientX: number, clientY: number, node: HTMLElement | null): boolean => {
+  if (!node) return false;
+  const rect = node.getBoundingClientRect();
+  return (
+    clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom
+  );
+};
+
 export interface UseTooltipOptions {
   /**
    * Delay (ms) before a hover opens the tooltip — long enough that a
@@ -78,6 +124,18 @@ export interface UseTooltipOptions {
    * the interaction rather than an aside.
    */
   hoverDelayMs?: number;
+}
+
+/** The minimal shape this cares about from a leave/blur event — a
+ * `MouseEvent`'s or `FocusEvent`'s `relatedTarget` names where the
+ * pointer/focus is actually GOING, which is what decides whether this is a
+ * real leave at all (see `staysWithinTriggerOrTooltip`, below). Kept
+ * structural (not `React.MouseEvent`/`FocusEvent`) so callers that spread
+ * `triggerProps` straight onto a native element and callers that pass a
+ * `SyntheticEvent`-typed wrapper (`components/Tooltip.tsx`) both satisfy it
+ * without a cast. */
+interface RelatedTargetEvent {
+  relatedTarget: EventTarget | null;
 }
 
 export interface UseTooltipResult {
@@ -95,9 +153,9 @@ export interface UseTooltipResult {
     tabIndex: 0;
     "aria-describedby": string | undefined;
     onMouseEnter: () => void;
-    onMouseLeave: () => void;
+    onMouseLeave: (event: RelatedTargetEvent) => void;
     onFocus: () => void;
-    onBlur: () => void;
+    onBlur: (event: RelatedTargetEvent) => void;
     /** See `onPointerDown` below: a POINTER activation dismisses the tip. */
     onPointerDown: (event: { pointerType?: string }) => void;
   };
@@ -167,7 +225,12 @@ export const useTooltip = (options: UseTooltipOptions = {}): UseTooltipResult =>
     openTimer.current = setTimeout(openNow, hoverDelayMs);
   }, [hoverDelayMs, openNow]);
 
-  const onMouseLeave = useCallback(() => {
+  const onMouseLeave = useCallback((event: RelatedTargetEvent) => {
+    if (
+      staysWithinTriggerOrTooltip(event.relatedTarget, triggerNode.current, tooltipNode.current)
+    ) {
+      return;
+    }
     clearOpenTimer();
     setOpen(false);
   }, []);
@@ -176,7 +239,16 @@ export const useTooltip = (options: UseTooltipOptions = {}): UseTooltipResult =>
     clearOpenTimer();
     setOpen(false);
   }, []);
-  const onBlur = close;
+
+  const onBlur = useCallback((event: RelatedTargetEvent) => {
+    if (
+      staysWithinTriggerOrTooltip(event.relatedTarget, triggerNode.current, tooltipNode.current)
+    ) {
+      return;
+    }
+    clearOpenTimer();
+    setOpen(false);
+  }, []);
 
   /**
    * A mouse/touch activation of the trigger dismisses its tooltip: the user has
@@ -253,6 +325,43 @@ export const useTooltip = (options: UseTooltipOptions = {}): UseTooltipResult =>
     const onResize = (): void => setOpen(false);
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    // The Safari-robust half of the #13 fix: `onMouseLeave`/`onBlur` above
+    // are correct once they fire, but a leave/blur event not firing at all —
+    // observed on Safari, not reproduced on demand — leaves nothing to
+    // decide anything. This doesn't wait for an event; on every pointer
+    // move while open, it just asks where the pointer IS right now. A
+    // focus-opened tooltip (WCAG 1.4.13) is exempt: the trigger stays
+    // "open" for as long as it's focused regardless of where the mouse
+    // happens to be (moving the mouse away from a keyboard-focused trigger
+    // must not close its own description).
+    const onPointerMove = (event: PointerEvent): void => {
+      const trigger = triggerNode.current;
+      if (trigger && document.activeElement === trigger) return;
+      if (
+        pointInsideRect(event.clientX, event.clientY, trigger) ||
+        pointInsideRect(event.clientX, event.clientY, tooltipNode.current)
+      ) {
+        return;
+      }
+      setOpen(false);
+    };
+    document.addEventListener("pointermove", onPointerMove);
+    return () => document.removeEventListener("pointermove", onPointerMove);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    // A pointer that never gets a chance to leave normally — the OS/browser
+    // reclaims it mid-hover (a touch scroll takeover, a system gesture) —
+    // fires `pointercancel`, not `pointerleave`/`mouseleave`; treat it the
+    // same as a real leave rather than leaving the tooltip stuck open.
+    const onPointerCancel = (): void => setOpen(false);
+    document.addEventListener("pointercancel", onPointerCancel);
+    return () => document.removeEventListener("pointercancel", onPointerCancel);
   }, [open]);
 
   // Measures the trigger + the tooltip's own rendered size once both are

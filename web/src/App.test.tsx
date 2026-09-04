@@ -20,7 +20,7 @@ import { persistGlobal, readGlobal, resetUiState, restoreUiStateTransport } from
 import { connectivityKey, labelsKey, reviewKey, sessionKey, statusKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import { closeTab, setActivePanel, useUi } from "./store.ts";
-import { App, columnBudget } from "./App.tsx";
+import { App, columnBudget, settleViewportWidth } from "./App.tsx";
 
 const sidebarWidthVar = (): string =>
   document.querySelector<HTMLElement>(".sidebar")!.style.getPropertyValue("--sidebar-width");
@@ -935,6 +935,113 @@ describe("side-column budgets", () => {
     fireEvent.keyDown(handle, { key: "ArrowLeft" });
     fireEvent.keyDown(handle, { key: "ArrowLeft" });
     expect(conversationWidthPx()).toBe(416);
+  });
+});
+
+// #11: closing the Conversation pane could change the page's content height
+// across a vertical scrollbar's appear/disappear threshold — a Chrome
+// classic (non-overlay) scrollbar changes `document.documentElement`'s
+// `clientWidth` by ~15px with no `resize` event, and `useViewportWidth`
+// re-clamps the side-column budgets from exactly that width, which can
+// change the layout enough to flip the scrollbar right back: appear, shrink,
+// disappear, grow, appear again, forever — the "shaking" the report
+// describes. `settleViewportWidth` is the guard: it holds the committed
+// width against a scrollbar-sized delta that immediately reverses the
+// previous one, rather than chasing it.
+describe("viewport width flip guard (#11)", () => {
+  it("commits the first scrollbar-sized delta but converges within two iterations against its reversal", () => {
+    // Scrollbar appears: `clientWidth` drops by the scrollbar's ~15px. Nothing
+    // yet to reverse, so it commits — iteration 1.
+    let state = settleViewportWidth({ committed: 1024, lastDelta: 0 }, 1009);
+    expect(state.committed).toBe(1009);
+    // Scrollbar disappears again — the exact reversal a real flip produces.
+    // Caught, not chased: converged by iteration 2, the committed width has
+    // already stopped moving.
+    state = settleViewportWidth(state, 1024);
+    expect(state.committed).toBe(1009);
+    // A third flip (scrollbar re-appears) lands on the SAME committed value —
+    // proof this is a converged state, not a one-off catch.
+    state = settleViewportWidth(state, 1009);
+    expect(state.committed).toBe(1009);
+  });
+
+  it("still tracks a real resize that happens to be scrollbar-sized, as long as it keeps going one direction", () => {
+    let state = settleViewportWidth({ committed: 1024, lastDelta: 0 }, 1010);
+    expect(state.committed).toBe(1010);
+    // Another -14: the SAME direction as before, so this is a shrinking
+    // window, not a flip — it commits too.
+    state = settleViewportWidth(state, 996);
+    expect(state.committed).toBe(996);
+  });
+
+  it("lets a real resize through right after catching a flip", () => {
+    let state = settleViewportWidth({ committed: 1024, lastDelta: 0 }, 1009);
+    state = settleViewportWidth(state, 1024); // the reversal: caught
+    expect(state.committed).toBe(1009);
+    // A genuine resize, far past scrollbar size, still goes through.
+    state = settleViewportWidth(state, 1400);
+    expect(state.committed).toBe(1400);
+  });
+
+  it("holds the sidebar's budget through a real ResizeObserver-driven flip instead of bouncing it", async () => {
+    setViewportWidth(1024);
+    let fire: (() => void) | null = null;
+    class CapturingResizeObserver implements ResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        fire = () => callback([], this);
+      }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    const originalResizeObserver = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = CapturingResizeObserver;
+    Object.defineProperty(document.documentElement, "clientWidth", {
+      value: 1024,
+      configurable: true,
+    });
+    try {
+      resetUi({ pr: fixtureRef, booted: true, conversationOpen: true });
+      renderApp({ initialPr: fixtureRef });
+      await waitFor(() => expect(conversationPane()).not.toBeNull());
+      fireEvent.keyDown(document.querySelector(".sidebar-resize-handle")!, { key: "End" });
+      const widthAt1024 = sidebarWidthPx();
+
+      // Scrollbar appears (the Conversation pane closing, say, laid the
+      // content out a touch taller): commits — the budget shrinks.
+      act(() => {
+        Object.defineProperty(document.documentElement, "clientWidth", {
+          value: 1009,
+          configurable: true,
+        });
+        fire?.();
+      });
+      const widthAt1009 = sidebarWidthPx();
+      expect(widthAt1009).not.toBe(widthAt1024);
+
+      // Scrollbar disappears again — held, not bounced back.
+      act(() => {
+        Object.defineProperty(document.documentElement, "clientWidth", {
+          value: 1024,
+          configurable: true,
+        });
+        fire?.();
+      });
+      expect(sidebarWidthPx()).toBe(widthAt1009);
+
+      // A third flip lands on the same value — converged, not lucky once.
+      act(() => {
+        Object.defineProperty(document.documentElement, "clientWidth", {
+          value: 1009,
+          configurable: true,
+        });
+        fire?.();
+      });
+      expect(sidebarWidthPx()).toBe(widthAt1009);
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver;
+      Reflect.deleteProperty(document.documentElement, "clientWidth");
+    }
   });
 });
 

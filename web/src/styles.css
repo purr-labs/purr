@@ -670,6 +670,25 @@ body {
   margin: 0;
 }
 
+/* `scrollbar-gutter: stable` reserves the vertical scrollbar's space
+ * whether or not the page is TALL enough to need it right now — a structural
+ * backstop for the #11 shaking bug: without it, closing the Conversation
+ * pane can change the page's content height across the scrollbar's
+ * appear/disappear threshold, which changes `document.documentElement`'s own
+ * `clientWidth` by the scrollbar's width (~15px in Chrome's classic,
+ * non-overlay scrollbars). `App.tsx`'s side-column budgets are computed from
+ * that width (see `layoutWidth`), so the flip fed a re-render that could
+ * change the layout back across the same threshold — appear, shrink budget,
+ * disappear, grow budget, appear again, forever. Reserving the gutter always
+ * means the scrollbar's presence never moves `clientWidth`, so this specific
+ * feedback loop cannot start. `useViewportWidth`'s flip guard (below) is the
+ * second, independent layer — it holds even in a browser without
+ * `scrollbar-gutter` support, or if some OTHER scrolling ancestor produces an
+ * analogous flip this rule doesn't cover. */
+html {
+  scrollbar-gutter: stable;
+}
+
 body {
   display: flex;
   flex-direction: column;

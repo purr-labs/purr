@@ -3,6 +3,8 @@ import {
   isValidElement,
   type ReactElement,
   type ReactNode,
+  type FocusEvent as ReactFocusEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type Ref,
   type RefCallback,
@@ -21,13 +23,17 @@ import {
  * The subset of a trigger's own props this cares about — every intrinsic
  * element (button, span, input, a, div…) already supports all of these, so
  * any real trigger element structurally satisfies this without a cast.
+ * `onMouseLeave`/`onBlur` are typed with their real event (not the generic
+ * `SyntheticEvent`) because deciding whether either is a REAL leave needs
+ * `relatedTarget` — see `onMouseLeave`/`onBlur` below and
+ * `lib/useTooltip.ts`'s `staysWithinTriggerOrTooltip`.
  */
 interface TriggerHandlerProps {
   "aria-describedby"?: string;
-  onMouseEnter?: (event: SyntheticEvent) => void;
-  onMouseLeave?: (event: SyntheticEvent) => void;
-  onFocus?: (event: SyntheticEvent) => void;
-  onBlur?: (event: SyntheticEvent) => void;
+  onMouseEnter?: (event: ReactMouseEvent<HTMLElement>) => void;
+  onMouseLeave?: (event: ReactMouseEvent<HTMLElement>) => void;
+  onFocus?: (event: ReactFocusEvent<HTMLElement>) => void;
+  onBlur?: (event: ReactFocusEvent<HTMLElement>) => void;
   onPointerDown?: (event: ReactPointerEvent<HTMLElement>) => void;
   ref?: Ref<HTMLElement>;
   disabled?: boolean;
@@ -55,9 +61,20 @@ const isNativelyFocusable = (element: ReactElement<TriggerHandlerProps>): boolea
   return typeof element.props.tabIndex === "number";
 };
 
-/** True when a bubbled mouse/focus event's REAL target belongs to a more
+/**
+ * True when a bubbled mouse/focus event's REAL target belongs to a more
  * deeply nested `<Tooltip>`/churn-widget trigger than the one whose handler
- * is currently running — see the "topmost trigger wins" doc above. */
+ * is currently running — see the "topmost trigger wins" doc above.
+ *
+ * ENTER/FOCUS only. Do not use this for LEAVE/BLUR: `event.target` on a
+ * bubbled `mouseleave`/`blur` is the INNERMOST node the pointer/focus was
+ * actually on, not `event.currentTarget` — so leaving a trigger THROUGH one
+ * of its own nested triggers (a PR tab's `×` button, itself its own tooltip
+ * trigger) makes this return true for a leave that really did happen,
+ * swallowing it and leaving the tooltip open forever (#13). Leave/blur are
+ * decided by `relatedTarget` instead — see `lib/useTooltip.ts`'s
+ * `staysWithinTriggerOrTooltip`, and `onMouseLeave`/`onBlur` below.
+ */
 const isNestedTriggerEvent = (event: SyntheticEvent): boolean => {
   const target = event.target;
   if (!(target instanceof Element)) return false;
@@ -164,21 +181,24 @@ export const Tooltip = ({ content, children }: TooltipProps): ReactNode => {
     triggerProps.onPointerDown(event);
   };
 
-  const onMouseEnter = (event: SyntheticEvent): void => {
+  const onMouseEnter = (event: ReactMouseEvent<HTMLElement>): void => {
     if (isNestedTriggerEvent(event)) return;
     triggerProps.onMouseEnter();
   };
-  const onMouseLeave = (event: SyntheticEvent): void => {
-    if (isNestedTriggerEvent(event)) return;
-    triggerProps.onMouseLeave();
+  // No `isNestedTriggerEvent` guard here — see that function's doc for why a
+  // real leave of THIS trigger, made through one of its own nested triggers,
+  // would otherwise be swallowed (#13). `relatedTarget` decides instead,
+  // inside `triggerProps.onMouseLeave` (`lib/useTooltip.ts`).
+  const onMouseLeave = (event: ReactMouseEvent<HTMLElement>): void => {
+    triggerProps.onMouseLeave(event);
   };
-  const onFocus = (event: SyntheticEvent): void => {
+  const onFocus = (event: ReactFocusEvent<HTMLElement>): void => {
     if (isNestedTriggerEvent(event)) return;
     triggerProps.onFocus();
   };
-  const onBlur = (event: SyntheticEvent): void => {
-    if (isNestedTriggerEvent(event)) return;
-    triggerProps.onBlur();
+  // Same reasoning as `onMouseLeave` above.
+  const onBlur = (event: ReactFocusEvent<HTMLElement>): void => {
+    triggerProps.onBlur(event);
   };
 
   const describedBy = mergeDescribedBy(childProps["aria-describedby"], open ? id : undefined);
