@@ -1190,3 +1190,175 @@ describe("the document is never the scroller (#11)", () => {
     expect(list).toMatch(/overflow:\s*auto/);
   });
 });
+
+// The dashboard table's column model and row chrome (browse-polish). These pin
+// the CSS half of the fix; `PrBrowser.columns.test.tsx` pins the markup half
+// (that the colgroup, the headers and the rows all come off one column list).
+describe("browse table columns", () => {
+  it("reserves a width per COLUMN, not one shared 'narrow' width", () => {
+    // The overlap's root cause: `#` shared the glyph columns' 36px, whose
+    // content box (36 − 2×8px padding = 20px) is narrower than "#12345" in
+    // 13px mono — so a fixed-layout cell with `white-space: nowrap` and the
+    // default `overflow: visible` simply drew across the Title column.
+    const width = (selector: string): number => {
+      const match = /width:\s*(\d+)px/.exec(ruleBody(selector));
+      expect(match, selector).not.toBeNull();
+      return Number(match![1]);
+    };
+    expect(width(".pr-browser-col-number")).toBeGreaterThan(width(".pr-browser-col-glyph"));
+    expect(width(".pr-browser-col-repo")).toBeGreaterThan(width(".pr-browser-col-author"));
+    // Every column class the model names has a width here — a `<col>` with no
+    // width in a fixed layout silently steals the leftover space Title needs.
+    for (const selector of [
+      ".pr-browser-col-court",
+      ".pr-browser-col-number",
+      ".pr-browser-col-repo",
+      ".pr-browser-col-author",
+      ".pr-browser-col-glyph",
+      ".pr-browser-col-comments",
+      ".pr-browser-col-date",
+      ".pr-browser-col-actions",
+    ]) {
+      expect(ruleBody(selector), selector).toMatch(/width:\s*\d+px/);
+    }
+    // The old shared class has no RULE any more, not merely no users (the
+    // comment above its replacement still names it, deliberately).
+    expect(css).not.toMatch(/^\.pr-browser-col-narrow\s*[,{]/m);
+  });
+
+  it("clips every cell instead of letting it paint over the next column", () => {
+    const cells = ruleBody(".pr-browser-table th,\n.pr-browser-table td");
+    expect(cells).toMatch(/overflow:\s*hidden/);
+    expect(cells).toMatch(/text-overflow:\s*ellipsis/);
+  });
+
+  it("floors the table's width so a narrow viewport scrolls instead of squeezing Title", () => {
+    const table = ruleBody(".pr-browser-table");
+    expect(table).toMatch(/table-layout:\s*fixed/);
+    expect(table).toMatch(/min-width:\s*\d+px/);
+    // The floor is only reachable because the container scrolls.
+    expect(ruleBody(".pr-browser-table-scroll")).toMatch(/overflow-x:\s*auto/);
+  });
+
+  it("hides no cell by media query — dropping a column is the component's job", () => {
+    // A CSS-only `display: none` on a cell leaves its `<col>` in place, which
+    // shifts every column after it. `lib/browseColumns.ts` + `useMediaQuery`
+    // remove the `<col>`, the `<th>` and the `<td>`s together instead.
+    expect(css).not.toContain(".pr-browser-th-author");
+    expect(css).not.toContain(".pr-browser-th-created");
+  });
+
+  it("lays the title line out on an inner wrapper, so the cell stays a cell", () => {
+    // `display: flex` on a `<td>` blockifies it out of the table's layout.
+    expect(ruleBody(".pr-browser-title")).not.toMatch(/display:\s*flex/);
+    const inner = ruleBody(".pr-browser-title-inner");
+    expect(inner).toMatch(/display:\s*flex/);
+    expect(inner).toMatch(/align-items:\s*center/);
+    expect(inner).toMatch(/gap:\s*var\(--browse-chip-gap\)/);
+    // The title shrinks but never grows — growing pushes the chips away from
+    // the title they belong to, out to the next column's edge.
+    expect(ruleBody(".pr-browser-title-text")).toMatch(/flex:\s*0 1 auto/);
+  });
+
+  it("spaces the label chips from one token and keeps '+N' unshrinkable", () => {
+    // Same shape as the PR view's own label cluster (`.label-chips`): one flex
+    // container, one gap. They used to be bare `.chip` siblings with none.
+    const labels = ruleBody(".pr-browser-labels");
+    expect(labels).toMatch(/display:\s*inline-flex/);
+    expect(labels).toMatch(/gap:\s*var\(--browse-chip-gap\)/);
+    expect(ruleBody(".label-chips")).toMatch(/display:\s*inline-flex/);
+    // Individual chips shrink (with an ellipsis); the "+N" never does, or the
+    // count of what's hidden would be the first thing clipped.
+    expect(ruleBody(".pr-browser-labels .chip")).toMatch(/text-overflow:\s*ellipsis/);
+    expect(ruleBody(".pr-browser-labels .pr-browser-labels-more")).toMatch(/flex:\s*none/);
+    expect(ruleBody(".pr-browser")).toMatch(/--browse-chip-gap:\s*\d+px/);
+  });
+
+  it("gives every row the same height whatever it carries", () => {
+    // A `.chip` is ~1px taller than the 13px text line beside it, so a row
+    // with a draft/label chip measured 33.5px against a plain row's 32.5px.
+    // `height` on a table cell is a floor, which the clip rules above keep
+    // any cell from reaching past.
+    expect(ruleBody(".pr-browser")).toMatch(/--browse-row-height:\s*\d+px/);
+    expect(ruleBody(".pr-browser-table td")).toMatch(/height:\s*var\(--browse-row-height\)/);
+  });
+
+  it("keeps the actions cell a cell, right-aligned, and never resizes the row on hover", () => {
+    const actions = ruleBody(".pr-browser-row-actions");
+    expect(actions).not.toMatch(/display:\s*flex/);
+    expect(actions).toMatch(/text-align:\s*right/);
+    expect(ruleBody(".pr-browser-row-actions-inner")).toMatch(/display:\s*inline-flex/);
+    // Every hover/focus rule for these buttons may change colour and opacity
+    // and nothing else: padding, border-WIDTH or font-size would reflow the
+    // row under the pointer.
+    for (const selector of [
+      ".pr-browser-row:hover .pr-browser-row-actions button,\n.pr-browser-row.active .pr-browser-row-actions button",
+      ".pr-browser-row-actions button:hover,\n.pr-browser-row-actions button:focus-visible",
+    ]) {
+      const body = ruleBody(selector);
+      expect(body, selector).not.toMatch(/padding|font-size|border-width|border:/);
+    }
+  });
+});
+
+// Loader spacing (browse-polish item 3): the three pieces of Spinner.tsx are
+// spaced from shared tokens, and each surface declares its own content inset
+// ONCE so every loader inside it inherits the alignment.
+describe("loader spacing tokens", () => {
+  const tokens = ruleBody(":root");
+
+  it("defines the loader spacing tokens in one place", () => {
+    for (const token of [
+      "--loading-gap:",
+      "--loading-gap-tight:",
+      "--loading-inset:",
+      "--skeleton-row-height:",
+    ]) {
+      expect(tokens, token).toContain(token);
+    }
+  });
+
+  it("spaces a loading line's spinner from its text, and insets it like its container", () => {
+    const line = ruleBody(".loading-line");
+    expect(line).toMatch(/gap:\s*var\(--loading-gap\)/);
+    expect(line).toMatch(/padding-inline:\s*var\(--loading-inset\)/);
+  });
+
+  it("spaces a button's spinner from its label with the tight token", () => {
+    expect(ruleBody(".btn-progress-slot")).toMatch(/gap:\s*var\(--loading-gap-tight\)/);
+  });
+
+  it("uses one rule and one token for a bare inline spinner before its text", () => {
+    // These were two separate rules with two different literals (4px and 5px)
+    // for the same relationship.
+    expect(ruleBody(".unplaced-threads-pending .spinner,\n.pr-title-text .spinner")).toMatch(
+      /margin-right:\s*var\(--loading-gap-tight\)/,
+    );
+  });
+
+  it("sizes and insets the skeleton rows like the rows they stand in for", () => {
+    const skeleton = ruleBody(".skeleton-row");
+    expect(skeleton).toMatch(/padding:\s*\d+px var\(--loading-inset\)/);
+    expect(skeleton).toMatch(/min-height:\s*var\(--skeleton-row-height\)/);
+  });
+
+  it("has each surface declare its own content inset once, for every loader in it", () => {
+    // The dashboard's table cells are inset 8px and the finder's result rows
+    // 12px; a loader that stood in for either used to start at the container's
+    // own edge instead.
+    expect(ruleBody(".pr-browser")).toMatch(/--loading-inset:\s*8px/);
+    expect(ruleBody(".pr-selector")).toMatch(/--loading-inset:\s*12px/);
+    expect(ruleBody(".pr-browser-table td")).toMatch(/padding:\s*\d+px 8px/);
+    expect(ruleBody(".pr-result")).toMatch(/padding:\s*\d+px 12px/);
+    // The status lines themselves (loader or prose) share that inset.
+    expect(ruleBody(".pr-browser-status")).toMatch(/padding-inline:\s*var\(--loading-inset\)/);
+    expect(ruleBody(".pr-selector-status")).toMatch(/padding-inline:\s*var\(--loading-inset\)/);
+  });
+
+  it("styles a tooltip's key hint like the help modal's own key column", () => {
+    const kbd = ruleBody(".tooltip kbd");
+    expect(kbd).toMatch(/font-family:\s*var\(--mono\)/);
+    expect(kbd).toMatch(/color:\s*var\(--accent\)/);
+    expect(ruleBody(".help dt")).toMatch(/color:\s*var\(--accent\)/);
+  });
+});

@@ -815,13 +815,12 @@ body {
   }
 }
 
-.unplaced-threads-pending .spinner {
-  margin-right: 4px;
-  vertical-align: -1px;
-}
-
+/* A BARE `<Spinner>` sitting inline before its text — not inside a
+   `.loading-line`/`.btn-progress`, which space themselves with a flex `gap`.
+   One rule, one token (these were 4px and 5px, for the same relationship). */
+.unplaced-threads-pending .spinner,
 .pr-title-text .spinner {
-  margin-right: 5px;
+  margin-right: var(--loading-gap-tight);
   vertical-align: -1px;
 }
 
@@ -1629,6 +1628,21 @@ input[type="checkbox"]:disabled {
   white-space: normal;
 }
 
+/* A key hint inside a tooltip ("Copy link to owner/repo#42  y") — the same
+   mono/accent treatment the help modal's own key column uses (`.help dt`),
+   so a key reads as a key everywhere it appears. */
+.tooltip kbd {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 0 4px;
+  margin-left: 4px;
+  border: 1px solid var(--border-muted);
+  border-radius: 3px;
+  background: var(--bg-sunken);
+  color: var(--accent);
+  white-space: nowrap;
+}
+
 /* Wraps a DISABLED trigger (a `Tooltip` child with `disabled`) so its hover/
    focus handlers have somewhere to live: a disabled control fires no
    mouse/focus events itself in most browsers, so this always-enabled span
@@ -2295,6 +2309,33 @@ a.checks-popover-name:hover {
    (the same technique `.file-section-loading` above already uses) instead of
    turning motion off outright: the cue still reads as "working" without the
    spin/parallax some users specifically ask to avoid. */
+/* Loader spacing, as TOKENS rather than a literal beside each usage — the
+   three pieces of Spinner.tsx appear in ~40 places, and before this each one
+   picked its own numbers (5px here, 4px there, 0 in the finder's hand-rolled
+   copy of `LoadingLine`, a `padding: 4px 0` in the inbox).
+     --loading-gap        a spinner and the text it belongs to
+     --loading-gap-tight  a spinner packed into a button/chip/row, where the
+                          surrounding box already supplies breathing room
+     --loading-inset      the horizontal inset a loader inherits from its
+                          CONTAINER, so it lines up with the rows or text it
+                          stands in for. 0 at the root; a surface whose own
+                          content is inset sets it once on itself (see
+                          `.pr-browser` = its 8px cell padding, `.pr-selector`
+                          = its 12px row padding) and every loader inside
+                          picks it up. That inheritance is the point: it is
+                          what keeps this from being a per-site padding hack
+                          per loader.
+     --skeleton-row-height  a placeholder row's height, so a skeleton block
+                          occupies roughly the space the real rows will
+                          (they were 26px against 33px real rows, which made
+                          the first real paint jump). */
+:root {
+  --loading-gap: 8px;
+  --loading-gap-tight: 5px;
+  --loading-inset: 0px;
+  --skeleton-row-height: 32px;
+}
+
 .spinner {
   flex: none;
   display: inline-block;
@@ -2353,12 +2394,18 @@ a.checks-popover-name:hover {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: var(--loading-gap);
+  /* Horizontal only: every container that hosts one of these already owns
+     its own vertical rhythm (a flex `gap`, a banner's padding, a `<p>`'s
+     margin), so adding vertical padding here would double up. */
+  padding-inline: var(--loading-inset);
   color: var(--text-muted);
 }
 
 /* Inline usages (a status line inside running text, not centered pane
-   chrome) opt out of the pane-centering `.empty`/`.loading-line` default. */
+   chrome) opt out of the pane-centering `.empty`/`.loading-line` default —
+   they keep the container's inset, which is exactly what aligns a "Loading…"
+   with the rows about to replace it. */
 .loading-line-inline {
   display: inline-flex;
   justify-content: flex-start;
@@ -2388,7 +2435,7 @@ a.checks-popover-name:hover {
   grid-area: 1 / 1;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--loading-gap-tight);
   white-space: nowrap;
 }
 
@@ -2408,7 +2455,12 @@ a.checks-popover-name:hover {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 10px;
+  box-sizing: border-box;
+  /* Same inset as the rows it stands in for (its container's
+     `--loading-inset`), and roughly their height — a denser placeholder
+     block made the switch to real rows visibly jump. */
+  padding: 4px var(--loading-inset);
+  min-height: var(--skeleton-row-height);
 }
 
 .skeleton-bar {
@@ -3909,7 +3961,7 @@ tr.label-flash td {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 4px 0;
+  padding: 4px var(--loading-inset);
 }
 
 /* Both direct children of the scrolling column must keep their natural
@@ -4124,6 +4176,10 @@ tr.label-flash td {
   flex-direction: column;
   gap: 8px;
   margin-top: 16px;
+  /* This surface's content inset — its result rows' own 12px padding, which
+     every status line and loader below inherits so they start where the rows
+     do instead of 12px to their left. See "Spinner/LoadingLine" above. */
+  --loading-inset: 12px;
 }
 /* The chip lives INSIDE the field, left of the caret (GitHub's palette), so
    the field itself carries the border and focus ring, not the input. */
@@ -4222,6 +4278,9 @@ tr.label-flash td {
 .pr-selector-status {
   margin: 0;
   color: var(--text-muted);
+  /* Aligned with `.pr-result` below, whether this line is a loader or plain
+     prose — the remote tier's "Searching…" sits directly above the rows. */
+  padding-inline: var(--loading-inset);
 }
 .pr-selector-error {
   color: var(--red);
@@ -4472,7 +4531,7 @@ tr.label-flash td {
 .settings-storage-repo-state {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--loading-gap-tight);
 }
 .settings-storage-repo-failed {
   color: var(--yellow, var(--text-muted));
@@ -5212,6 +5271,22 @@ button.history-indicator:hover {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  /* The gap between the title and its chips, and between chips — one value,
+     so the state badge, the draft badge and the label cluster are all spaced
+     the same way (they used to have no spacing at all). */
+  --browse-chip-gap: 6px;
+  /* One height for every row, whatever it carries. A `.chip` is ~1px taller
+     than the 13px text line beside it, so a row with a draft/label chip
+     measured 33.5px against a plain row's 32.5px — invisible per row, but it
+     is a real unevenness in a 50-row grid, and it is the kind of thing that
+     turns into a hover-time reflow the moment anything else grows. `height`
+     on a table cell is a MINIMUM, so this is a floor, not a clamp; the
+     nowrap/clip rules below are what keep any cell from reaching past it. */
+  --browse-row-height: 34px;
+  /* This surface's content inset, which every loader inside it inherits so
+     it lines up with the rows it stands in for — the table's own cell
+     padding. See "Spinner/LoadingLine" above. */
+  --loading-inset: 8px;
 }
 
 /* The toolbar row: the one scope chip + involvement filters on the left,
@@ -5309,6 +5384,9 @@ button.history-indicator:hover {
 .pr-browser-status {
   color: var(--text-muted);
   margin: 4px 0;
+  /* Aligned with the table's own cell padding, whether this line is the
+     first-paint loader or an empty-state sentence. */
+  padding-inline: var(--loading-inset);
 }
 
 .pr-browser-loading {
@@ -5361,19 +5439,47 @@ button.history-indicator:hover {
      possible at all — an auto layout sizes every column to its content,
      so a long title just grows the column instead of truncating. */
   table-layout: fixed;
+  /* Every column but Title has a RESERVED width (below), so below this the
+     only column left to squeeze is Title — at 800px it had collapsed to
+     ~35px ("v21…" with the draft chip wrapping under it) rather than
+     letting `.pr-browser-table-scroll` do its job. The floor is the sum of
+     the reserved widths plus a readable Title. */
+  min-width: 760px;
 }
-.pr-browser-col-narrow {
-  width: 36px;
+
+/* Per-COLUMN reserved widths, one class per column in `lib/browseColumns.ts`
+   (they used to share one 36px `.pr-browser-col-narrow`, which is right for
+   a glyph and far too narrow for "#12345" — 20px of content box for 31px of
+   mono text, so every row's number painted 11px over the Title column).
+   Each width fits its column's widest realistic content plus the 8px cell
+   padding on each side; anything longer is clipped by the shared cell rule
+   below rather than spilling across the column boundary. */
+.pr-browser-col-court {
+  width: 26px;
 }
-.pr-browser-col-repo,
+.pr-browser-col-number {
+  width: 64px;
+}
+.pr-browser-col-repo {
+  width: 168px;
+}
 .pr-browser-col-author {
-  width: 110px;
+  width: 132px;
+}
+.pr-browser-col-glyph {
+  /* 40, not 34: the content box has to hold the "Rev" HEADER (11px, ~21px
+     wide) as well as the one-glyph cells under it — at 34px the header
+     itself rendered as "R…". */
+  width: 40px;
+}
+.pr-browser-col-comments {
+  width: 46px;
 }
 .pr-browser-col-date {
-  width: 70px;
+  width: 76px;
 }
 .pr-browser-col-actions {
-  width: 56px;
+  width: 68px;
 }
 .pr-browser-table th {
   text-align: left;
@@ -5385,8 +5491,21 @@ button.history-indicator:hover {
 }
 .pr-browser-table td {
   padding: 6px 8px;
+  height: var(--browse-row-height);
   border-bottom: 1px solid var(--border-muted);
   vertical-align: middle;
+}
+/* The structural guarantee that no column can ever paint over the next one:
+   a `table-layout: fixed` cell's overflow is VISIBLE by default, so a
+   `white-space: nowrap` cell whose content is wider than its reserved width
+   simply draws across its neighbour (a long `owner/repo` measured 71px deep
+   into the `#` column). Clipping with an ellipsis makes the failure mode
+   "truncated, with the full value one hover away" instead of "two columns
+   of text on top of each other". */
+.pr-browser-table th,
+.pr-browser-table td {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .pr-browser-row {
   cursor: pointer;
@@ -5428,6 +5547,13 @@ button.history-indicator:hover {
   color: var(--text-muted);
   white-space: nowrap;
 }
+.pr-browser-repo-text {
+  /* The cell already clips; this keeps the ellipsis on the TEXT rather than
+     on the cell box, so it lands right after the last visible character. */
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .pr-browser-number {
   font-family: var(--mono);
   color: var(--text-muted);
@@ -5436,13 +5562,31 @@ button.history-indicator:hover {
 .pr-browser-title {
   min-width: 0;
 }
+/* The title row's own layout lives on this INNER wrapper, not on the `<td>`:
+   `display: flex` on a table cell takes the cell out of the table's layout
+   entirely (see `.pr-browser-row-actions` below for what that costs). One
+   flex line, never wrapping, so a row's height is the same whether it
+   carries no chips or six: Title shrinks (with an ellipsis), the chips
+   beside it keep their natural size. */
+.pr-browser-title-inner {
+  display: flex;
+  align-items: center;
+  gap: var(--browse-chip-gap);
+  min-width: 0;
+}
 .pr-browser-title-text {
-  display: inline-block;
-  max-width: 100%;
+  /* `0 1 auto`, NOT `1 1 auto`: the title takes its content width and shrinks
+     when the line is full, but never GROWS — growing left the free space
+     between the title and its chips, pushing every chip out to the Author
+     column instead of sitting beside the title it belongs to. */
+  flex: 0 1 auto;
+  min-width: 3em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  vertical-align: bottom;
+}
+.pr-browser-title-inner > .chip {
+  flex: none;
 }
 .pr-browser-state-badge {
   color: var(--text-muted);
@@ -5451,7 +5595,44 @@ button.history-indicator:hover {
 }
 .pr-browser-open-tab-glyph {
   color: var(--accent);
-  margin-right: 4px;
+  flex: none;
+}
+
+/* A row's GitHub labels — the same chip cluster shape the PR view's own
+   labels use (`.label-chips`): ONE flex container with a gap, offset from
+   the title, vertically centred against it. They used to be bare `.chip`
+   siblings of the title text with no margin and no gap at all, so the first
+   chip's border started on the title's last character and every chip after
+   it touched its neighbour. Beyond `BROWSE_LABEL_CHIP_LIMIT` the rest
+   collapse into one "+N" (`lib/browseColumns.ts`) — in a fixed-layout table
+   a long label list has nowhere to grow but down, and a two-line row breaks
+   the scan rhythm of every row around it. */
+.pr-browser-labels {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--browse-chip-gap);
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: 2px;
+}
+/* The individual chips are what shrink when the title cell runs out of room —
+   NOT the cluster (an `overflow: hidden` cluster clips whatever sits at its
+   right edge, which is exactly the "+N" that says how much is hidden). Each
+   chip ellipsises down to a couple of characters; "+N" never shrinks. */
+.pr-browser-labels .chip {
+  flex: 0 1 auto;
+  min-width: 3ch;
+  max-width: 14ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Scoped through `.pr-browser-labels` so it actually OUTRANKS the shrink
+   rule above it (same specificity would lose on source order). */
+.pr-browser-labels .pr-browser-labels-more {
+  flex: none;
+  min-width: auto;
+  color: var(--text-muted);
 }
 .pr-browser-author,
 .pr-browser-role {
@@ -5482,40 +5663,52 @@ button.history-indicator:hover {
   white-space: nowrap;
   font-size: 12px;
 }
+/* Item 4: the actions cell is a PLAIN table cell whose contents are laid out
+   by an inner wrapper. `display: flex` used to sit on the `<td>` itself,
+   which makes the browser treat it as a block-level flex box rather than a
+   table-cell: it no longer stretched to the row's height (30px inside a 33px
+   row, and still 30px inside a 52px one), it lost the `vertical-align:
+   middle` every sibling cell has, and its `border-bottom` was drawn short of
+   the row's own — the visible "that section isn't aligned with the rest of
+   the row". As a cell again it inherits all three from `.pr-browser-table
+   td`, and `text-align: right` puts the buttons on the row's right edge. */
 .pr-browser-row-actions {
-  display: flex;
-  gap: 4px;
+  text-align: right;
   white-space: nowrap;
+}
+.pr-browser-row-actions-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 .pr-browser-row-actions button {
   border: 1px solid var(--border-muted);
-  background: var(--bg);
+  background: none;
   color: var(--text-muted);
   border-radius: 4px;
   font-family: var(--mono);
   font-size: 11px;
   padding: 1px 5px;
   cursor: pointer;
+  /* The glyph is a KEY HINT, not a label — secondary until the row is the one
+     the pointer or the keyboard cursor is on. `opacity` (and colour) ONLY:
+     the row must not change height on hover, so padding, border WIDTH and
+     font size are all off limits here. */
+  opacity: 0.5;
 }
-.pr-browser-row-actions button:hover {
+.pr-browser-row-actions button kbd {
+  font: inherit;
+  color: inherit;
+}
+.pr-browser-row:hover .pr-browser-row-actions button,
+.pr-browser-row.active .pr-browser-row-actions button {
+  opacity: 1;
+}
+.pr-browser-row-actions button:hover,
+.pr-browser-row-actions button:focus-visible {
+  opacity: 1;
   color: var(--text);
   border-color: var(--text-muted);
-}
-
-/* F15: no responsive story at all previously — 12 nowrap columns with no
-   breakpoint meant the row-actions column went off-screen around 1024px.
-   Dropping Author/Created (the two lowest-priority columns; the same
-   information is one hovercard/tooltip away) buys back enough width that
-   the common 1024px case doesn't need to fall back to horizontal scroll at
-   all — `.pr-browser-table-scroll`'s overflow-x remains the fallback for
-   anything narrower still. */
-@media (max-width: 1024px) {
-  .pr-browser-author,
-  .pr-browser-th-author,
-  .pr-browser-created,
-  .pr-browser-th-created {
-    display: none;
-  }
 }
 
 /* The tab strip's "Browse" affordance (design §3.1) — same box as the "+"

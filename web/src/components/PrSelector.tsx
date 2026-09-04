@@ -616,9 +616,15 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
     // resting on. Always mount it; `aria-hidden` plus the CSS visibility it
     // drives (`.pr-selector-remote-status-idle`) hide it — WITHOUT dropping
     // its layout box — the instant there is nothing to report.
+    // `loading-line` (not just `loading-line-inline`): this is a hand-rolled
+    // `LoadingLine` — same glyph, same live region — because it must stay
+    // MOUNTED while idle, which the component itself has no prop for. Omitting
+    // the base class cost it the only thing that spaces a spinner from its
+    // text (`gap: var(--loading-gap)`), so this one line rendered with the
+    // glyph touching "Searching…" while every other loader in the app had 8px.
     return (
       <div
-        className={`pr-selector-status loading-line-inline pr-selector-remote-status${
+        className={`pr-selector-status loading-line loading-line-inline pr-selector-remote-status${
           searching ? "" : " pr-selector-remote-status-idle"
         }`}
         role="status"

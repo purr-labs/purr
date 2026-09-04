@@ -66,6 +66,13 @@ import { OfflineIndicator } from "./OfflineIndicator.tsx";
 import { ScopeMenu } from "./ScopeMenu.tsx";
 import { ButtonProgress, LoadingLine, SkeletonRows } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import {
+  BROWSE_COMPACT_QUERY,
+  BROWSE_LABEL_CHIP_LIMIT,
+  browseColumns,
+  type BrowseColumn,
+  type BrowseColumnId,
+} from "../lib/browseColumns.ts";
 import { deriveCourtForRow, effectiveReviewDecision } from "../lib/browseCourt.ts";
 import type { CourtVerdict } from "../lib/court.ts";
 import { isSortDirection, type SortDirection } from "../lib/files.ts";
@@ -97,6 +104,7 @@ import { identityFromBrowseRow } from "../lib/tabIdentity.ts";
 import { relativeTime, secondsUntil } from "../lib/time.ts";
 import { persistGlobal, readGlobal } from "../lib/uiState.ts";
 import { browseRefetchInterval, useVisibleAndFocused } from "../lib/useBrowseRefresh.ts";
+import { useMediaQuery } from "../lib/useMediaQuery.ts";
 import {
   browseUrl,
   useBoot,
@@ -313,6 +321,74 @@ const yourRole = (pr: BrowsePrRow, viewer: string | null, filter: PrInvolvement)
 };
 
 /**
+ * Each column's header cell, keyed the same way the row's cells are, so the
+ * `<thead>` is generated from `columns` rather than hand-ordered beside it.
+ * The glyph columns carry an `aria-label` and no visible text — a header
+ * reading "●" or "y" would be noise for a sighted reader and nonsense for a
+ * screen reader.
+ */
+const COLUMN_HEADERS: Record<BrowseColumnId, { children?: ReactNode; "aria-label"?: string }> = {
+  court: { "aria-label": "Court" },
+  repo: { children: "Repo" },
+  number: { children: "#" },
+  title: { children: "Title" },
+  author: { children: "Author" },
+  role: { "aria-label": "Your role" },
+  rev: { children: "Rev", "aria-label": "Review" },
+  checks: { children: "CI", "aria-label": "Checks" },
+  comments: { children: "💬", "aria-label": "Comments" },
+  created: { children: "Created" },
+  updated: { children: "Updated" },
+  actions: { "aria-label": "Actions" },
+};
+
+/**
+ * A tooltip body that names an action AND shows the key that runs it — the
+ * app's convention for a control whose visible glyph IS its key hint
+ * (`Header.tsx` spells its keys into the tooltip text instead, because its
+ * glyphs are icons that already say what they do). The `<kbd>` is the
+ * accessible, styleable form of "press this"; the trigger keeps its own
+ * `aria-label`, so the accessible NAME is still the action, never the key.
+ */
+const KeyHintTip = ({ label, hint }: { label: string; hint: string }): ReactNode => (
+  <>
+    {label} <kbd>{hint}</kbd>
+  </>
+);
+
+/**
+ * A row's GitHub labels, as chips — capped at `BROWSE_LABEL_CHIP_LIMIT` with
+ * a "+N" for the rest.
+ *
+ * Two reasons for the cap: the table is `table-layout: fixed`, so a long
+ * label list has nowhere to go but DOWN, and a row that grows to two lines
+ * for its labels breaks the scan rhythm of every row around it (a real
+ * six-label PR measured 52px against its neighbours' 33px). The chips share
+ * the PR view's own label-chip shape — one flex container, one gap token,
+ * `vertical-align: middle` against the title — rather than the bare
+ * `.chip` siblings this used to render with no spacing between them at all.
+ */
+const LabelChips = ({ labels }: { labels: BrowsePrRow["labels"] }): ReactNode => {
+  if (labels.length === 0) return null;
+  const shown = labels.slice(0, BROWSE_LABEL_CHIP_LIMIT);
+  const rest = labels.slice(BROWSE_LABEL_CHIP_LIMIT);
+  return (
+    <span className="pr-browser-labels">
+      {shown.map((label) => (
+        <span key={label.name} className="chip" style={{ background: `#${label.color}22` }}>
+          {label.name}
+        </span>
+      ))}
+      {rest.length > 0 && (
+        <Tooltip content={rest.map((label) => label.name).join(", ")}>
+          <span className="chip pr-browser-labels-more">+{rest.length}</span>
+        </Tooltip>
+      )}
+    </span>
+  );
+};
+
+/**
  * One table row. Module-scope, not defined inside `PrBrowser` — a component
  * defined INSIDE another component's body gets a fresh function identity on
  * every parent render, which makes React treat every render's `<Row/>` as a
@@ -328,7 +404,7 @@ const Row = ({
   activeIndex,
   viewer,
   filter,
-  repoColumnVisible,
+  columns,
   isOpenTab,
   fullFidelityVerdict,
   rowsAt,
@@ -339,7 +415,10 @@ const Row = ({
   activeIndex: number;
   viewer: string | null;
   filter: PrInvolvement;
-  repoColumnVisible: boolean;
+  /** The visible column set, in order — the SAME list the `<colgroup>` and
+   * the `<thead>` are built from, so a row can never hand a cell to the
+   * wrong `<col>`'s width. See `lib/browseColumns.ts`. */
+  columns: readonly BrowseColumn[];
   isOpenTab: boolean;
   /** When the page these rows came from was fetched — the `asOf` any identity
    * snapshot taken from this row is stamped with. */
@@ -354,6 +433,140 @@ const Row = ({
 }): ReactNode => {
   const verdict = fullFidelityVerdict ?? deriveCourtForRow(pr, viewer);
   const role = yourRole(pr, viewer, filter);
+  const ref = `${pr.owner}/${pr.repo}#${pr.number}`;
+  // Keyed by column id and rendered through `columns` below — never as a
+  // hand-ordered JSX list. See `lib/browseColumns.ts` for why.
+  const cells: Record<BrowseColumnId, ReactNode> = {
+    court: (
+      <td key="court" className="pr-browser-court-cell">
+        <CourtDot verdict={verdict} threadBlind={fullFidelityVerdict === undefined} />
+      </td>
+    ),
+    repo: (
+      <td key="repo" className="pr-browser-repo">
+        {/* Truncation (the shared cell rule clips every fixed-width column —
+         * see `.pr-browser-table td`) would otherwise silently eat the tail
+         * of a long `owner/repo`, so the full ref is one hover away, the
+         * same treatment the title gets. */}
+        <Tooltip content={`${pr.owner}/${pr.repo}`}>
+          <span className="pr-browser-repo-text">
+            {pr.owner}/{pr.repo}
+          </span>
+        </Tooltip>
+      </td>
+    ),
+    number: (
+      <td key="number" className="pr-browser-number">
+        #{pr.number}
+      </td>
+    ),
+    title: (
+      <td key="title" className="pr-browser-title">
+        {/* The flex line lives on this wrapper, not on the `<td>` — see
+         * `.pr-browser-title-inner`/`.pr-browser-row-actions` in styles.css
+         * for what `display: flex` on a table cell costs. */}
+        <span className="pr-browser-title-inner">
+          {isOpenTab && <span className="pr-browser-open-tab-glyph">●</span>}
+          {/* F15: the title text alone gets the ellipsis treatment — the
+           * glyph/chips beside it stay full-size regardless of how long the
+           * title is, rather than the whole cell (and everything in it)
+           * getting clipped together. The repo convention is the rich
+           * `Tooltip`, not a native `title`; unlike `Header.tsx`'s own
+           * truncation-aware title, this always shows on hover rather than
+           * measuring actual overflow per row — a deliberate simplification
+           * for a column repeated up to 100 times per page. No `tabIndex`
+           * either, for the same reason `CourtDot` skips it — see its own
+           * comment. */}
+          <Tooltip content={pr.title}>
+            <span className="pr-browser-title-text">{pr.title}</span>
+          </Tooltip>
+          {pr.state !== "OPEN" && (
+            <span className="chip pr-browser-state-badge">
+              {pr.state === "MERGED" ? "merged" : "closed"}
+            </span>
+          )}
+          {pr.isDraft && <span className="chip">draft</span>}
+          <LabelChips labels={pr.labels} />
+        </span>
+      </td>
+    ),
+    author: (
+      <td key="author" className="pr-browser-author">
+        {pr.author ?? ""}
+      </td>
+    ),
+    role: (
+      <td key="role" className="pr-browser-role">
+        {role}
+      </td>
+    ),
+    rev: (
+      <Tooltip key="rev" content={revTitle(pr)}>
+        <td className="pr-browser-rev">{revGlyph(pr)}</td>
+      </Tooltip>
+    ),
+    checks: (
+      <td key="checks" className="pr-browser-checks">
+        <ChecksGlyph checks={pr.checks} />
+      </td>
+    ),
+    comments: (
+      <td
+        key="comments"
+        className={pr.unresolvedThreads ? "pr-browser-comments unresolved" : "pr-browser-comments"}
+      >
+        {pr.commentsCount}
+      </td>
+    ),
+    created: (
+      <td key="created" className="pr-browser-created">
+        {relativeTime(pr.createdAt)}
+      </td>
+    ),
+    updated: (
+      <td key="updated" className="pr-browser-updated">
+        {relativeTime(pr.updatedAt)}
+      </td>
+    ),
+    // Item 4: a plain table cell with an inline-flex wrapper INSIDE it — this
+    // used to be `display: flex` on the `<td>` itself, which takes the cell
+    // out of the table's own layout: it stopped stretching to the row's
+    // height (30px inside a 33px row, 30px inside a 52px one), lost the
+    // `vertical-align: middle` every other cell has, and left its
+    // border-bottom floating short of the row's. The buttons' `y`/`o` are
+    // KEY HINTS, not names — the name is the `aria-label`, the tooltip
+    // spells the action out and renders the key as a `<kbd>`.
+    actions: (
+      <td key="actions" className="pr-browser-row-actions">
+        <span className="pr-browser-row-actions-inner">
+          <Tooltip content={<KeyHintTip label={`Copy link to ${ref}`} hint="y" />}>
+            <button
+              type="button"
+              aria-label={`Copy link to ${ref}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                copyPrUrl(pr);
+              }}
+            >
+              <kbd>y</kbd>
+            </button>
+          </Tooltip>
+          <Tooltip content={<KeyHintTip label="Open on GitHub" hint="o" />}>
+            <button
+              type="button"
+              aria-label={`Open ${ref} on GitHub`}
+              onClick={(event) => {
+                event.stopPropagation();
+                openOnGithub(pr);
+              }}
+            >
+              <kbd>o</kbd>
+            </button>
+          </Tooltip>
+        </span>
+      </td>
+    ),
+  };
   return (
     <tr
       className={index === activeIndex ? "pr-browser-row active" : "pr-browser-row"}
@@ -369,79 +582,7 @@ const Row = ({
         onRowClick(pr, rowsAt, event);
       }}
     >
-      <td>
-        <CourtDot verdict={verdict} threadBlind={fullFidelityVerdict === undefined} />
-      </td>
-      {repoColumnVisible && (
-        <td className="pr-browser-repo">
-          {pr.owner}/{pr.repo}
-        </td>
-      )}
-      <td className="pr-browser-number">#{pr.number}</td>
-      <td className="pr-browser-title">
-        {isOpenTab && <span className="pr-browser-open-tab-glyph">●</span>}
-        {/* F15: the title text alone gets the ellipsis treatment — the
-         * glyph/chips beside it stay full-size regardless of how long the
-         * title is, rather than the whole cell (and everything in it)
-         * getting clipped together. The repo convention is the rich
-         * `Tooltip`, not a native `title`; unlike `Header.tsx`'s own
-         * truncation-aware title, this always shows on hover rather than
-         * measuring actual overflow per row — a deliberate simplification
-         * for a column repeated up to 100 times per page. No `tabIndex`
-         * either, for the same reason `CourtDot` skips it — see its own
-         * comment. */}
-        <Tooltip content={pr.title}>
-          <span className="pr-browser-title-text">{pr.title}</span>
-        </Tooltip>
-        {pr.state !== "OPEN" && (
-          <span className="chip pr-browser-state-badge">
-            {pr.state === "MERGED" ? "merged" : "closed"}
-          </span>
-        )}
-        {pr.isDraft && <span className="chip">draft</span>}
-        {pr.labels.map((label) => (
-          <span key={label.name} className="chip" style={{ background: `#${label.color}22` }}>
-            {label.name}
-          </span>
-        ))}
-      </td>
-      <td className="pr-browser-author">{pr.author ?? ""}</td>
-      <td className="pr-browser-role">{role}</td>
-      <Tooltip content={revTitle(pr)}>
-        <td className="pr-browser-rev">{revGlyph(pr)}</td>
-      </Tooltip>
-      <td>
-        <ChecksGlyph checks={pr.checks} />
-      </td>
-      <td
-        className={pr.unresolvedThreads ? "pr-browser-comments unresolved" : "pr-browser-comments"}
-      >
-        {pr.commentsCount}
-      </td>
-      <td className="pr-browser-created">{relativeTime(pr.createdAt)}</td>
-      <td className="pr-browser-updated">{relativeTime(pr.updatedAt)}</td>
-      <td className="pr-browser-row-actions">
-        <button
-          type="button"
-          aria-label={`Copy link to ${pr.owner}/${pr.repo}#${pr.number}`}
-          onClick={(event) => {
-            event.stopPropagation();
-            copyPrUrl(pr);
-          }}
-        >
-          y
-        </button>
-        <button
-          type="button"
-          aria-label={`Open ${pr.owner}/${pr.repo}#${pr.number} on GitHub`}
-          onClick={(event) => {
-            event.stopPropagation();
-            openOnGithub(pr);
-          }}
-        >
-          o
-        </button>
-      </td>
+      {columns.map((column) => cells[column.id])}
     </tr>
   );
 };
@@ -805,11 +946,13 @@ export const PrBrowser = (): ReactNode => {
     [tabs, recents.data, scope],
   );
 
-  // F11: off by one in both branches — the real `<thead>` row (below) has
-  // Court, #, Title, Author, role, Rev, CI, 💬, Created, Updated, Actions
-  // (11 always) plus Repo (a 12th) whenever it's visible.
-  const columns = scope.kind === "repo" ? 11 : 12;
-  const repoColumnVisible = scope.kind !== "repo";
+  // The ONE column set (`lib/browseColumns.ts`) the `<colgroup>`, the
+  // `<thead>` and every row are all built from — F11's hand-counted colSpan
+  // (and the CSS-only responsive hiding that used to shift each row's tail
+  // one column left of its `<col>`) are both gone: `columns.length` IS the
+  // group header's span, by construction.
+  const compact = useMediaQuery(BROWSE_COMPACT_QUERY);
+  const columns = browseColumns({ repo: scope.kind !== "repo", compact });
 
   const renderRow = (pr: BrowsePrRow, index: number): ReactNode => (
     <Row
@@ -819,7 +962,7 @@ export const PrBrowser = (): ReactNode => {
       activeIndex={activeIndex}
       viewer={viewer}
       filter={prefs.filter}
-      repoColumnVisible={repoColumnVisible}
+      columns={columns}
       isOpenTab={openTabKeys.has(keyOf(pr))}
       fullFidelityVerdict={fullFidelityVerdicts.get(keyOf(pr))}
       rowsAt={rowsAt}
@@ -836,7 +979,7 @@ export const PrBrowser = (): ReactNode => {
         // repo's position in `groups`), only for the `tr`s inside it.
         <Fragment key={repoKey}>
           <tr key={`${repoKey}-header`} className="pr-browser-group-header">
-            <td colSpan={columns}>{repoKey}</td>
+            <td colSpan={columns.length}>{repoKey}</td>
           </tr>
           {groupRows.map((pr) => {
             const rowIndex = index;
@@ -1181,37 +1324,20 @@ export const PrBrowser = (): ReactNode => {
           <table className="pr-browser-table">
             {/* F15: `table-layout: fixed` (below) sizes columns off the
              * FIRST row of cells, which for a table with no per-`<th>`
-             * width would just split evenly — a `<colgroup>` gives the
-             * narrow columns a fixed width and lets Title (the one column
-             * with no width set) absorb whatever's left. */}
+             * width would just split evenly — a `<colgroup>` gives every
+             * column a reserved width and lets Title (the one column with
+             * no width set) absorb whatever's left. Both this and the
+             * `<thead>` come off `columns`, the same list the rows do. */}
             <colgroup>
-              <col className="pr-browser-col-narrow" />
-              {repoColumnVisible && <col className="pr-browser-col-repo" />}
-              <col className="pr-browser-col-narrow" />
-              <col />
-              <col className="pr-browser-col-author" />
-              <col className="pr-browser-col-narrow" />
-              <col className="pr-browser-col-narrow" />
-              <col className="pr-browser-col-narrow" />
-              <col className="pr-browser-col-narrow" />
-              <col className="pr-browser-col-date" />
-              <col className="pr-browser-col-date" />
-              <col className="pr-browser-col-actions" />
+              {columns.map((column) => (
+                <col key={column.id} className={column.colClass ?? undefined} />
+              ))}
             </colgroup>
             <thead>
               <tr>
-                <th aria-label="Court" />
-                {scope.kind !== "repo" && <th>Repo</th>}
-                <th>#</th>
-                <th>Title</th>
-                <th className="pr-browser-th-author">Author</th>
-                <th aria-label="Your role" />
-                <th aria-label="Review">Rev</th>
-                <th aria-label="Checks">CI</th>
-                <th aria-label="Comments">💬</th>
-                <th className="pr-browser-th-created">Created</th>
-                <th>Updated</th>
-                <th aria-label="Actions" />
+                {columns.map((column) => (
+                  <th key={column.id} {...COLUMN_HEADERS[column.id]} />
+                ))}
               </tr>
             </thead>
             <tbody>{tableBody}</tbody>
