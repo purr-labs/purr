@@ -277,6 +277,21 @@ with the merge box at the foot of it (`m` goes straight there).
   repo chip it costs one GitHub call per filter switch and nothing for
   refinements or sort direction; rate-limited, it shows what it has with a
   live countdown.
+
+  Every row is one line high, whatever it carries. A row's GitHub labels show
+  as chips beside the title, but only the ones that FIT: purr measures the room
+  the title cell actually has and draws whole chips only — never a chip cut
+  mid-word — with the rest collapsing into a `+3` chip, or a single `4 labels`
+  chip when the row is too narrow for even one. Either one names every label on
+  the row when you hover it, so nothing a row carries is ever out of reach. A
+  width bound (three chips on a wide window, fewer as it narrows) keeps that
+  collapse chip on screen rather than pushed past the column's edge, and the
+  Repo column itself appears only when the scope spans more than one repo. The
+  two buttons at the end of a row are `y` (copy the PR's link) and `o` (open it
+  on GitHub) — the same keys that do it from the keyboard, which is why they are
+  drawn as key hints; hovering or focusing either one names the action and shows
+  the key.
+
 - Deep links: the URL hash carries the PR, file, commit, and view, so a
   particular spot is bookmarkable. A folder view adds `dir=` (with `dir=/` for
   the whole scope) alongside `file=`, which keeps naming the active section —
@@ -297,6 +312,11 @@ with the merge box at the foot of it (`m` goes straight there).
   (drag to rearrange; layouts persist per PR). `⌘K`/`Ctrl+K` opens a fuzzy PR
   selector that searches every repo `gh` can see by number, title, branch, or
   repo.
+- Tabs reorder. Drag one along the strip — a line shows where it will land, and
+  a drag that reaches either edge of a strip too long to fit scrolls it — or
+  move the focused tab with `⌥⇧←`/`⌥⇧→`. A short click still activates the tab
+  it lands on, Escape mid-drag abandons the move, and the order is remembered
+  across relaunches like the tab list itself.
 - The file list toggles between a flat list and a collapsible tree. The
   Settings modal (⌘,) holds the three-way light/dark/system theme control and
   picks a light and a dark theme family from 13 palettes, independently of
@@ -383,8 +403,9 @@ Keys: `j`/`k` files (or folder-view sections), `[`/`]` commits, `r` reviewed,
 `a` mark all in scope, `v` split/unified, `f` single file/folder view, `s`
 search, `w` whitespace, `x` context, `c` comment, `l` label line, `/` filter,
 `d` conversation pane, `m` merge box, `i` review inbox, `⌘K` PR selector,
-`⌘,` settings, `⌘↵` review bar, `?` help. Single-key bindings ignore
-⌘/Ctrl/⌥ chords (⌘C copies; AltGr-typed characters still work).
+`⌥⇧←`/`⌥⇧→` move the focused PR tab, `⌘,` settings, `⌘↵` review bar, `?` help.
+Single-key bindings ignore ⌘/Ctrl/⌥ chords (⌘C copies; AltGr-typed characters
+still work).
 
 ## Terminal UI
 
@@ -664,50 +685,54 @@ unaffected.
 
 ## Layout
 
-| Path                                      | What                                                                                                  |
-| ----------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `src/state.ts`                            | blob-keyed store, see [State](#state)                                                                 |
-| `src/uiState.ts`                          | durable UI-state store + its routes, see [Durable UI state](#durable-ui-state)                        |
-| `src/git.ts`                              | git plumbing and the unified-diff parser                                                              |
-| `src/github.ts`                           | `gh` wrappers: PR data, viewed state, reviews, replies                                                |
-| `src/review.ts`                           | the shared model both UIs drive                                                                       |
-| `src/sessions.ts`                         | per-PR session manager and the bare auto-clone cache                                                  |
-| `src/deepen.ts`                           | the background history download, see [Large repos](#large-repos)                                      |
-| `src/fetchQueue.ts`                       | one mutex per clone, so a session fetch and a deepen step never collide                               |
-| `src/server.ts`                           | local HTTP API + static files                                                                         |
-| `src/viewedSync.ts`                       | implicit GitHub Viewed pushes (per-path ordering, retry)                                              |
-| `src/connectivity.ts`                     | GitHub-reachability tracking (network vs API gh failures)                                             |
-| `src/outbox.ts`                           | offline comment outbox: persistence, payload merge, replay                                            |
-| `src/poller.ts`                           | upstream-change poller behind the refresh indicator                                                   |
-| `src/generated.ts`                        | generated-file detection for the churn breakdown                                                      |
-| `src/checks.ts`                           | CI-checks rollup for the header and the commit rail                                                   |
-| `src/reviewState.ts`                      | derived review state (who approved / requested changes / is awaited), lifecycle                       |
-| `src/search.ts`, `src/browse.ts`          | the PR finder's scope-aware searcher and the dashboard's data source (one GraphQL call each)          |
-| `src/prIdentity.ts`                       | the tab strip's boot batch behind `GET /api/prs/identity` — one budgeted call for every open tab      |
-| `src/ghBudget.ts`                         | the shared rate-budget meter both of those spend against                                              |
-| `src/attachments.ts`                      | comment image uploads (decoded-size cap, name sanitizing)                                             |
-| `src/mentions.ts`                         | @-mention candidate merge/cache behind `GET .../mentionable`                                          |
-| `src/wellKnownBots.ts`                    | the always-offered `@copilot`/`@claude`/… list, see [Extra mentionable bots](#extra-mentionable-bots) |
-| `src/storage.ts`                          | cache inventory, eviction plan/apply, `purr gc`'s report, see [Storage lifecycle](#storage-lifecycle) |
-| `src/mergeBox.ts`                         | the pure merge-gate derivation, shared by the read route and the write route's fresh recheck          |
-| `src/mergeErrors.ts`                      | maps GitHub's merge refusal messages to purr's error codes                                            |
-| `src/tui.ts`, `src/viewers.ts`            | terminal UI and diff-viewer plugins                                                                   |
-| `web/`                                    | the browser UI (React + Vite; `pnpm install` or `pnpm build:web` builds it into `web/dist/`)          |
-| `web/src/lib/mergeBox.ts`                 | the merge box's client view-model (states no opinion the server's own gate hasn't already stated)     |
-| `web/src/lib/mergeCopy.ts`                | GitHub's merge-box strings, transcribed, as pure functions of the server's copy keys                  |
-| `web/src/lib/tabCard.ts`                  | the tab-hover card's pure model, cache-only — no fetch on hover                                       |
-| `web/src/lib/tabIdentity.ts`              | a tab's identity snapshot: the adapters per source, and the newest-wins field merge                   |
-| `web/src/lib/useCachedQuery.ts`           | reads react-query's cache WITHOUT observing it — the only safe cache-only read (see its header)       |
-| `web/src/lib/threadPlacement.ts`          | thread-to-row placement by content, and the context-expansion splice                                  |
-| `web/src/components/MergeBox.tsx`         | the Conversation pane's sticky merge-box footer                                                       |
-| `web/src/components/TabCard.tsx`          | the PR tab's at-a-glance hover card                                                                   |
-| `web/src/components/ScopeMenu.tsx`        | the shared repo/owner/global scope-chip menu (finder and dashboard)                                   |
-| `web/src/components/PersonPicker.tsx`     | the reviewer/assignee popover's add-candidate picker                                                  |
-| `web/src/components/SettingsStorage.tsx`  | Settings → Storage section                                                                            |
-| `web/src/components/HistoryIndicator.tsx` | the header's clone-history chip, and the one hook every view of a download's progress shares          |
-| `web/src/components/Spinner.tsx`          | shared `Spinner`/`LoadingLine`/`ButtonProgress` loading primitives                                    |
-| `web/src/components/Avatar.tsx`           | the shared avatar-by-login component                                                                  |
-| `packages/api-types`                      | shared wire types between `src/server.ts` and `web/src/` (types only, `import type` only)             |
+| Path                                      | What                                                                                                    |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `src/state.ts`                            | blob-keyed store, see [State](#state)                                                                   |
+| `src/uiState.ts`                          | durable UI-state store + its routes, see [Durable UI state](#durable-ui-state)                          |
+| `src/git.ts`                              | git plumbing and the unified-diff parser                                                                |
+| `src/github.ts`                           | `gh` wrappers: PR data, viewed state, reviews, replies                                                  |
+| `src/review.ts`                           | the shared model both UIs drive                                                                         |
+| `src/sessions.ts`                         | per-PR session manager and the bare auto-clone cache                                                    |
+| `src/deepen.ts`                           | the background history download, see [Large repos](#large-repos)                                        |
+| `src/fetchQueue.ts`                       | one mutex per clone, so a session fetch and a deepen step never collide                                 |
+| `src/server.ts`                           | local HTTP API + static files                                                                           |
+| `src/viewedSync.ts`                       | implicit GitHub Viewed pushes (per-path ordering, retry)                                                |
+| `src/connectivity.ts`                     | GitHub-reachability tracking (network vs API gh failures)                                               |
+| `src/outbox.ts`                           | offline comment outbox: persistence, payload merge, replay                                              |
+| `src/poller.ts`                           | upstream-change poller behind the refresh indicator                                                     |
+| `src/generated.ts`                        | generated-file detection for the churn breakdown                                                        |
+| `src/checks.ts`                           | CI-checks rollup for the header and the commit rail                                                     |
+| `src/reviewState.ts`                      | derived review state (who approved / requested changes / is awaited), lifecycle                         |
+| `src/search.ts`, `src/browse.ts`          | the PR finder's scope-aware searcher and the dashboard's data source (one GraphQL call each)            |
+| `src/prIdentity.ts`                       | the tab strip's boot batch behind `GET /api/prs/identity` — one budgeted call for every open tab        |
+| `src/ghBudget.ts`                         | the shared rate-budget meter both of those spend against                                                |
+| `src/attachments.ts`                      | comment image uploads (decoded-size cap, name sanitizing)                                               |
+| `src/mentions.ts`                         | @-mention candidate merge/cache behind `GET .../mentionable`                                            |
+| `src/wellKnownBots.ts`                    | the always-offered `@copilot`/`@claude`/… list, see [Extra mentionable bots](#extra-mentionable-bots)   |
+| `src/storage.ts`                          | cache inventory, eviction plan/apply, `purr gc`'s report, see [Storage lifecycle](#storage-lifecycle)   |
+| `src/mergeBox.ts`                         | the pure merge-gate derivation, shared by the read route and the write route's fresh recheck            |
+| `src/mergeErrors.ts`                      | maps GitHub's merge refusal messages to purr's error codes                                              |
+| `src/tui.ts`, `src/viewers.ts`            | terminal UI and diff-viewer plugins                                                                     |
+| `web/`                                    | the browser UI (React + Vite; `pnpm install` or `pnpm build:web` builds it into `web/dist/`)            |
+| `web/src/lib/mergeBox.ts`                 | the merge box's client view-model (states no opinion the server's own gate hasn't already stated)       |
+| `web/src/lib/mergeCopy.ts`                | GitHub's merge-box strings, transcribed, as pure functions of the server's copy keys                    |
+| `web/src/lib/tabCard.ts`                  | the tab-hover card's pure model, cache-only — no fetch on hover                                         |
+| `web/src/lib/tabIdentity.ts`              | a tab's identity snapshot: the adapters per source, and the newest-wins field merge                     |
+| `web/src/lib/tabReorder.ts`               | tab drag-to-reorder geometry: drop target, drag threshold, edge autoscroll, and the scrolled-rect shift |
+| `web/src/lib/useCachedQuery.ts`           | reads react-query's cache WITHOUT observing it — the only safe cache-only read (see its header)         |
+| `web/src/lib/threadPlacement.ts`          | thread-to-row placement by content, and the context-expansion splice                                    |
+| `web/src/components/MergeBox.tsx`         | the Conversation pane's sticky merge-box footer                                                         |
+| `web/src/components/PrTabs.tsx`           | the repo-level tab strip: roving tablist, activity dots, hover cards, and drag/keyboard reordering      |
+| `web/src/components/TabCard.tsx`          | the PR tab's at-a-glance hover card                                                                     |
+| `web/src/components/ScopeMenu.tsx`        | the shared repo/owner/global scope-chip menu (finder and dashboard)                                     |
+| `web/src/components/PersonPicker.tsx`     | the reviewer/assignee popover's add-candidate picker                                                    |
+| `web/src/components/SettingsStorage.tsx`  | Settings → Storage section                                                                              |
+| `web/src/components/HistoryIndicator.tsx` | the header's clone-history chip, and the one hook every view of a download's progress shares            |
+| `web/src/components/Spinner.tsx`          | shared `Spinner`/`LoadingLine`/`ButtonProgress` loading primitives                                      |
+| `web/src/components/Avatar.tsx`           | the shared avatar-by-login component                                                                    |
+| `packages/api-types`                      | shared wire types between `src/server.ts` and `web/src/` (types only, `import type` only)               |
+| `web/src/lib/browseColumns.ts`            | the dashboard table's one column list, the label chip width bounds, and the whole-chips-only fit        |
+| `web/src/lib/useMediaQuery.ts`            | a CSS breakpoint read from JS, for the two decisions that must change MARKUP and not just styling       |
 
 `pnpm test` runs the suite, including an end-to-end check of the reviewed-state
 rule against a throwaway git repo.

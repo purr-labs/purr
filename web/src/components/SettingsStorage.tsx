@@ -204,7 +204,7 @@ export const SettingsStorage = (): ReactNode => {
     return (
       <section className="settings-section">
         <h3>Storage</h3>
-        <LoadingLine text="Loading…" className="settings-hint" />
+        <LoadingLine text="Loading…" className="settings-hint loading-line-inline" />
       </section>
     );
   }

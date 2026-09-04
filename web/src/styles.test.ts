@@ -41,6 +41,19 @@ const ruleBody = (selector: string): string => {
  * colocated with the color-vision CSS tests they complement). */
 const read = (relPath: string): string => readFileSync(join(dirname(__filename), relPath), "utf-8");
 
+/**
+ * Every declared value of a custom property, in source order — for pinning a
+ * token by its VALUE rather than by its name (`toContain("--loading-gap:")`
+ * survives any mutation of the number the token exists to hold, which defeats
+ * the point of pinning it). Not anchored on `:root`: the stylesheet has
+ * several such blocks, one per concern, each colocated with the rules that
+ * read it, so anchoring would silently pick whichever came first.
+ */
+const tokenValues = (name: string): string[] =>
+  [...css.matchAll(new RegExp(`${name}:\\s*([^;]+);`, "g"))].map((match) =>
+    (match[1] ?? "").trim(),
+  );
+
 const rootBlock = ruleBody(':root,\n[data-theme="light"]');
 const darkBlock = ruleBody('[data-theme="dark"]');
 
@@ -1206,6 +1219,10 @@ describe("browse table columns", () => {
       return Number(match![1]);
     };
     expect(width(".pr-browser-col-number")).toBeGreaterThan(width(".pr-browser-col-glyph"));
+    // By VALUE, because the number that matters is a measurement: "#123456" is
+    // 54.8px in the cell's resolved mono font, plus 8px of padding each side.
+    // At 64px a six-digit PR number rendered "#1234…".
+    expect(width(".pr-browser-col-number")).toBeGreaterThanOrEqual(71);
     expect(width(".pr-browser-col-repo")).toBeGreaterThan(width(".pr-browser-col-author"));
     // Every column class the model names has a width here — a `<col>` with no
     // width in a fixed layout silently steals the leftover space Title needs.
@@ -1235,7 +1252,11 @@ describe("browse table columns", () => {
   it("floors the table's width so a narrow viewport scrolls instead of squeezing Title", () => {
     const table = ruleBody(".pr-browser-table");
     expect(table).toMatch(/table-layout:\s*fixed/);
-    expect(table).toMatch(/min-width:\s*\d+px/);
+    // Pinned by VALUE: the floor is what stops the Title column being squeezed
+    // below its own minimum content, and the label collapse chip is the part
+    // of that content which must never be clipped (at 760px it lost 18% of it
+    // at 640px viewport width, measured).
+    expect(table).toMatch(/min-width:\s*848px/);
     // The floor is only reachable because the container scrolls.
     expect(ruleBody(".pr-browser-table-scroll")).toMatch(/overflow-x:\s*auto/);
   });
@@ -1255,23 +1276,103 @@ describe("browse table columns", () => {
     expect(inner).toMatch(/display:\s*flex/);
     expect(inner).toMatch(/align-items:\s*center/);
     expect(inner).toMatch(/gap:\s*var\(--browse-chip-gap\)/);
-    // The title shrinks but never grows — growing pushes the chips away from
-    // the title they belong to, out to the next column's edge.
-    expect(ruleBody(".pr-browser-title-text")).toMatch(/flex:\s*0 1 auto/);
+    // The title shrinks but never GROWS — growing pushes the chips away from
+    // the title they belong to, out to the next column's edge — and it shrinks
+    // with far more weight than the label cluster, so it yields the whole
+    // overflow down to its floor before a single chip is given up. That
+    // ordering is what makes the per-row chip fit measurement stable; see
+    // `useFittedChipCount`.
+    const shrinkWeight = (selector: string): number => {
+      // Anchored to the start of a line, so it reads the DECLARATION and not a
+      // `flex: …` the rule's own comment happens to quote.
+      const match = /^\s*flex:\s*(\d+)\s+(\d+)\s/m.exec(ruleBody(selector));
+      expect(match, selector).not.toBeNull();
+      expect(match![1], `${selector} must not grow`).toBe("0");
+      return Number(match![2]);
+    };
+    // The title is the ONLY shrinkable item on the line — a weight of 1 against
+    // the cluster's 0, which is a real ordering rather than the skewed
+    // proportional split a bigger weight would give (that let the cluster take
+    // its slice anyway and clip a chip's border).
+    expect(shrinkWeight(".pr-browser-title-text")).toBe(1);
+    expect(shrinkWeight(".pr-browser-labels")).toBe(0);
   });
 
-  it("spaces the label chips from one token and keeps '+N' unshrinkable", () => {
-    // Same shape as the PR view's own label cluster (`.label-chips`): one flex
-    // container, one gap. They used to be bare `.chip` siblings with none.
-    const labels = ruleBody(".pr-browser-labels");
-    expect(labels).toMatch(/display:\s*inline-flex/);
-    expect(labels).toMatch(/gap:\s*var\(--browse-chip-gap\)/);
-    expect(ruleBody(".label-chips")).toMatch(/display:\s*inline-flex/);
-    // Individual chips shrink (with an ellipsis); the "+N" never does, or the
-    // count of what's hidden would be the first thing clipped.
-    expect(ruleBody(".pr-browser-labels .chip")).toMatch(/text-overflow:\s*ellipsis/);
-    expect(ruleBody(".pr-browser-labels .pr-browser-labels-more")).toMatch(/flex:\s*none/);
-    expect(ruleBody(".pr-browser")).toMatch(/--browse-chip-gap:\s*\d+px/);
+  it("gives both label clusters ONE shape — the same CLASS, not a copy of it", () => {
+    // The previous version of this pin asserted each cluster "used a gap" and
+    // passed while the two declared different numbers (6px/2px against 4px/8px)
+    // under a comment claiming they matched. The fix is not a second selector
+    // to keep in step: a dashboard row's cluster CARRIES `.label-chips`, so
+    // there is one rule and nothing to drift.
+    expect(read("components/PrBrowser.tsx")).toContain('className="label-chips pr-browser-labels"');
+    expect(read("components/DiffPane.tsx")).toContain('className="label-chips"');
+    const cluster = ruleBody(".label-chips");
+    expect(cluster).toMatch(/display:\s*inline-flex/);
+    expect(cluster).toMatch(/align-items:\s*center/);
+    expect(cluster).toMatch(/gap:\s*var\(--label-chip-gap\)/);
+    expect(cluster).toMatch(/margin-left:\s*var\(--label-chip-offset\)/);
+    expect(cluster).toMatch(/vertical-align:\s*middle/);
+    // The one thing the row adds is the leading offset's arithmetic: a flex
+    // item's `margin-left` ADDS to its container's gap, so the title line's
+    // gap is cancelled out and both clusters end up exactly
+    // `--label-chip-offset` from whatever precedes them.
+    expect(ruleBody(".pr-browser-labels")).toMatch(
+      /margin-left:\s*calc\(var\(--label-chip-offset\) - var\(--browse-chip-gap\)\)/,
+    );
+    // Pinned by VALUE, not just by name: a mutation of any of these three
+    // numbers has to fail something, and they are what the equality is about.
+    expect(tokenValues("--label-chip-gap")).toEqual(["4px"]);
+    expect(tokenValues("--label-chip-offset")).toEqual(["8px"]);
+    expect(tokenValues("--browse-chip-gap")).toEqual(["6px"]);
+  });
+
+  it("puts the collapse chip OUTSIDE the box that clips, so '+N' survives", () => {
+    // F1. The `<td>` clips (that is what stops a column painting over the
+    // next), so whatever sits at the END of the title line is what gets cut —
+    // and that was the "+N" itself: 42% of it drawn at 1280px, none at 800px,
+    // its tooltip unreachable. The chip cluster is the shrinking/clipping box
+    // now, and the collapse chip is its sibling on the title line.
+    const cluster = ruleBody(".pr-browser-labels");
+    // `0 0 auto`: content-sized, and neither grows nor shrinks. No shrink,
+    // because the per-row fit has already chosen a count that fits and a
+    // shrinking cluster would clip a chip it promised to draw whole (39 clusters
+    // clipped at 1280px with long titles while this was `0 1 auto` — the
+    // title's shrink WEIGHT only skewed the split, it did not sequence it). No
+    // grow, because a grown cluster pushes the collapse chip away from the
+    // labels it counts.
+    expect(cluster).toMatch(/flex:\s*0 0 auto/);
+    expect(cluster).not.toMatch(/min-width/);
+    expect(cluster).toMatch(/overflow:\s*hidden/);
+    // The collapse chip is a CHILD OF THE TITLE LINE (`>`), never of the
+    // cluster, and never shrinks.
+    const more = ruleBody(".pr-browser-title-inner > .pr-browser-labels-more");
+    expect(more).toMatch(/flex:\s*none/);
+    expect(more).toMatch(/color:\s*var\(--text-muted\)/);
+    // And it is offset by the same two tokens: a cluster GAP when it follows
+    // real chips, a cluster OFFSET when it is the row's only label affordance.
+    expect(more).toMatch(
+      /margin-left:\s*calc\(var\(--label-chip-offset\) - var\(--browse-chip-gap\)\)/,
+    );
+    expect(ruleBody(".pr-browser-labels + .pr-browser-labels-more")).toMatch(
+      /margin-left:\s*calc\(var\(--label-chip-gap\) - var\(--browse-chip-gap\)\)/,
+    );
+    // The markup has to match the selector: `>` means the chip cannot be
+    // nested inside the cluster and still be styled.
+    expect(read("components/PrBrowser.tsx")).toContain('className="chip pr-browser-labels-more"');
+  });
+
+  it("never shrinks a chip below its own text, and caps it in TEXT (F2)", () => {
+    // `min-width: 3ch` was measured against the BORDER box, so a chip's 18px
+    // of padding+border left ~2px for the text ("e.", "d."). Chips do not
+    // shrink at all now — the cluster absorbs it.
+    const chip = ruleBody(".pr-browser-labels .chip");
+    expect(chip).toMatch(/flex:\s*none/);
+    expect(chip).not.toMatch(/min-width/);
+    // The SAME border-box arithmetic in the other direction: a bare `14ch` cap
+    // spent 18px of itself on the chip's own chrome and rendered 11.3
+    // characters. Pinned by value, so a mutation of either number fails here.
+    expect(chip).toMatch(/max-width:\s*calc\(14ch \+ 18px\)/);
+    expect(chip).toMatch(/text-overflow:\s*ellipsis/);
   });
 
   it("gives every row the same height whatever it carries", () => {
@@ -1283,6 +1384,15 @@ describe("browse table columns", () => {
     expect(ruleBody(".pr-browser-table td")).toMatch(/height:\s*var\(--browse-row-height\)/);
   });
 
+  it("reveals BOTH key hints on keyboard focus, not just the focused one", () => {
+    // F5: only `:hover`/`.active` lifted the pair out of their quiet state, so
+    // tabbing to one hint showed a lone glyph with no sibling. `:focus-within`
+    // on the ROW gives the keyboard the same group the mouse gets.
+    const reveal =
+      ".pr-browser-row:hover .pr-browser-row-actions button,\n.pr-browser-row:focus-within .pr-browser-row-actions button,\n.pr-browser-row.active .pr-browser-row-actions button";
+    expect(ruleBody(reveal)).toMatch(/opacity:\s*1/);
+  });
+
   it("keeps the actions cell a cell, right-aligned, and never resizes the row on hover", () => {
     const actions = ruleBody(".pr-browser-row-actions");
     expect(actions).not.toMatch(/display:\s*flex/);
@@ -1292,7 +1402,7 @@ describe("browse table columns", () => {
     // and nothing else: padding, border-WIDTH or font-size would reflow the
     // row under the pointer.
     for (const selector of [
-      ".pr-browser-row:hover .pr-browser-row-actions button,\n.pr-browser-row.active .pr-browser-row-actions button",
+      ".pr-browser-row:hover .pr-browser-row-actions button,\n.pr-browser-row:focus-within .pr-browser-row-actions button,\n.pr-browser-row.active .pr-browser-row-actions button",
       ".pr-browser-row-actions button:hover,\n.pr-browser-row-actions button:focus-visible",
     ]) {
       const body = ruleBody(selector);
@@ -1305,17 +1415,34 @@ describe("browse table columns", () => {
 // spaced from shared tokens, and each surface declares its own content inset
 // ONCE so every loader inside it inherits the alignment.
 describe("loader spacing tokens", () => {
-  const tokens = ruleBody(":root");
+  it("defines the loader spacing tokens once each, by VALUE", () => {
+    // By value, not just by name: `toContain("--loading-gap:")` survives any
+    // mutation of the number it names, which is the only thing the token is
+    // for. These four numbers ARE the spacing, and three of them are declared
+    // exactly once (`--loading-inset` is a default plus a per-surface
+    // override, pinned in its own test below).
+    expect(tokenValues("--loading-gap")).toEqual(["8px"]);
+    expect(tokenValues("--loading-gap-tight")).toEqual(["5px"]);
+    expect(tokenValues("--skeleton-row-height")).toEqual(["32px"]);
+    expect(tokenValues("--loading-inset")[0]).toBe("0px");
+  });
 
-  it("defines the loader spacing tokens in one place", () => {
-    for (const token of [
-      "--loading-gap:",
-      "--loading-gap-tight:",
-      "--loading-inset:",
-      "--skeleton-row-height:",
-    ]) {
-      expect(tokens, token).toContain(token);
-    }
+  it("leaves no loader with its own literal spacing", () => {
+    // F6: every remaining hard-coded gap between a spinner and its text.
+    expect(ruleBody(".pr-loading")).toMatch(/gap:\s*var\(--loading-gap\)/);
+    expect(ruleBody(".settings-storage-repo-state")).toMatch(/gap:\s*var\(--loading-gap-tight\)/);
+  });
+
+  it("start-aligns a loader that stands in for left-aligned content", () => {
+    // F4: Settings → Storage had no modifier, so `.loading-line`'s
+    // pane-centring put its spinner at x=593 while the section's own content
+    // begins at 447. The start-aligned variant is shared, not a new class per
+    // site.
+    const inline = ruleBody(".loading-line-inline");
+    expect(inline).toMatch(/justify-content:\s*flex-start/);
+    expect(read("components/SettingsStorage.tsx")).toContain(
+      'className="settings-hint loading-line-inline"',
+    );
   });
 
   it("spaces a loading line's spinner from its text, and insets it like its container", () => {
@@ -1348,6 +1475,17 @@ describe("loader spacing tokens", () => {
     // own edge instead.
     expect(ruleBody(".pr-browser")).toMatch(/--loading-inset:\s*8px/);
     expect(ruleBody(".pr-selector")).toMatch(/--loading-inset:\s*12px/);
+    // F6: the inbox never set one, so its skeleton rows and "Loading review
+    // data…" line fell back to the root's 0 and started 8px left of the cards
+    // they stand in for (`.inbox-item-head` is padded 8px).
+    expect(ruleBody(".inbox-panel")).toMatch(/--loading-inset:\s*8px/);
+    expect(ruleBody(".inbox-item-head")).toMatch(/padding:\s*\d+px 8px/);
+    // And counted ONCE: a container that both declares the inset and pads
+    // itself by it puts its loaders 16px in. Only the loaders consume it, so
+    // this box's own padding is vertical.
+    expect(ruleBody(".inbox-list-loading")).toMatch(/padding-block:\s*\d+px/);
+    expect(ruleBody(".inbox-list-loading")).not.toMatch(/padding:\s/);
+    expect(ruleBody(".pr-browser-loading")).not.toMatch(/padding/);
     expect(ruleBody(".pr-browser-table td")).toMatch(/padding:\s*\d+px 8px/);
     expect(ruleBody(".pr-result")).toMatch(/padding:\s*\d+px 12px/);
     // The status lines themselves (loader or prose) share that inset.

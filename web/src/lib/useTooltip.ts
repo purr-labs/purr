@@ -144,6 +144,23 @@ export interface UseTooltipOptions {
    * the interaction rather than an aside.
    */
   hoverDelayMs?: number;
+  /**
+   * While true, this tooltip cannot OPEN — for a caller that owns a gesture the
+   * tooltip would talk over (the PR tab strip's drag-to-reorder; see
+   * `components/Tooltip.tsx`'s own `suppressed` prop). An already-open one is
+   * closed, and a pending hover-intent timer cancelled, the moment it goes true.
+   *
+   * Gating `setOpen(true)` rather than closing after the fact, and that is the
+   * whole design: a close-after-open version still ENTERED the open state, so
+   * `open` transitioned true then false and every consumer of that transition
+   * ran for a card the user never saw. `Tooltip`'s `onOpenChange` is one such
+   * consumer, and the PR strip's warm-hover window (`PrTabs.tsx`'s
+   * `useWarmHoverDelay`) counts it: hesitating over a tab mid-drag heated the
+   * window, so the first hover AFTER the drop popped a 360px card open in 30ms
+   * instead of the intended 400. Never entering the state means there is no
+   * transition to consume.
+   */
+  suppressed?: boolean;
 }
 
 /** The minimal shape this cares about from a leave/blur event — a
@@ -222,7 +239,7 @@ export interface UseTooltipResult {
  * actually opens.
  */
 export const useTooltip = (options: UseTooltipOptions = {}): UseTooltipResult => {
-  const { hoverDelayMs = 400 } = options;
+  const { hoverDelayMs = 400, suppressed = false } = options;
   const id = useId();
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState<TooltipPosition | null>(null);
@@ -255,7 +272,18 @@ export const useTooltip = (options: UseTooltipOptions = {}): UseTooltipResult =>
     openTimer.current = null;
   };
 
-  const openNow = useCallback(() => setOpen(true), []);
+  // Read through a ref by `openNow`, not closed over: the hover-intent timer
+  // fires up to `hoverDelayMs` after the mouse entered, by which time a drag may
+  // have started, and it has to see the CURRENT answer.
+  const suppressedRef = useRef(suppressed);
+  suppressedRef.current = suppressed;
+
+  /** The one writer of `open: true`, and the one place suppression is
+   * enforced — every path in (hover intent, focus) goes through here. */
+  const openNow = useCallback(() => {
+    if (suppressedRef.current) return;
+    setOpen(true);
+  }, []);
 
   // Set right before `closeAndRefocusTrigger` (below) programmatically
   // refocuses the trigger after an Escape close: `.focus()` fires this
@@ -306,6 +334,24 @@ export const useTooltip = (options: UseTooltipOptions = {}): UseTooltipResult =>
     clearOpenTimer();
     setOpen(false);
   }, []);
+
+  /**
+   * The other half of `suppressed`: a tooltip that was ALREADY open when
+   * suppression started closes, and a pending hover-intent timer is cancelled.
+   * Both via `close`, which is idempotent — calling it while already closed
+   * reports no transition, so this cannot manufacture an `onOpenChange`.
+   *
+   * A LAYOUT effect so the close lands before the browser paints, rather than
+   * flashing the card for a frame at exactly the moment the user starts
+   * dragging under it. (That choice is an acknowledged mutation survivor: jsdom
+   * never paints, so swapping it for `useEffect` leaves every test green.)
+   * Deliberately NOT keyed on `open` as well: `openNow` is gated now, so open
+   * can no longer become true while suppressed, and there is no second
+   * direction left for this to catch.
+   */
+  useLayoutEffect(() => {
+    if (suppressed) close();
+  }, [suppressed, close]);
 
   const onBlur = useCallback((event: RelatedTargetEvent) => {
     if (

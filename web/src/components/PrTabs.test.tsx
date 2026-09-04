@@ -28,6 +28,7 @@ import {
   reviewKey,
   sessionKey,
 } from "../queries.ts";
+import { AUTOSCROLL_INTERVAL_MS } from "../lib/tabReorder.ts";
 import { readSession, setUiStateTransport } from "../lib/uiState.ts";
 import { closeTab, markSeen, openTabBackground, prTabKey, useUi } from "../store.ts";
 import { PrTabs } from "./PrTabs.tsx";
@@ -1489,6 +1490,51 @@ const pointer = (type: string, clientX: number, pointerId = 1): void => {
   fireEvent(window, new PointerEvent(type, { pointerId, clientX, bubbles: true }));
 };
 
+/**
+ * Turns the rendered strip into one that OVERFLOWS: `visible` px of viewport
+ * showing `content` px of tabs, with a `scrollLeft` that clamps exactly as the
+ * DOM's own does (which is why `scrollBy` reads the value back instead of
+ * trusting the delta it asked for). jsdom lays nothing out, so every one of
+ * these has to be stated for autoscroll to have anything to react to.
+ *
+ * Returns the nav, plus how many `setInterval(_, AUTOSCROLL_INTERVAL_MS)` calls
+ * have happened — the strip's autoscroll timer is not the only interval a
+ * render starts (react-query has its own), so counting ours means matching on
+ * that delay.
+ */
+const overflowingStrip = (
+  container: HTMLElement,
+  { visible = 220, content = 314 } = {},
+): { nav: HTMLElement; maxScroll: number; writes: number[] } => {
+  const nav = container.querySelector<HTMLElement>(".pr-tabs")!;
+  nav.getBoundingClientRect = () => new DOMRect(0, 0, visible, 34);
+  Object.defineProperty(nav, "scrollWidth", { value: content, configurable: true });
+  Object.defineProperty(nav, "clientWidth", { value: visible, configurable: true });
+  let scrollLeft = 0;
+  // Every attempted write, clamped or not — a timer left ticking against the
+  // end keeps writing, which is the only way to see it from outside.
+  const writes: number[] = [];
+  Object.defineProperty(nav, "scrollLeft", {
+    configurable: true,
+    get: () => scrollLeft,
+    set: (value: number) => {
+      writes.push(value);
+      scrollLeft = Math.max(0, Math.min(value, content - visible));
+    },
+  });
+  return { nav, maxScroll: content - visible, writes };
+};
+
+/** The strip's OWN autoscroll intervals, told apart from every other timer a
+ * render starts by their `AUTOSCROLL_INTERVAL_MS` delay. */
+const autoscrollIntervals = (spy: { mock: { calls: unknown[][] } }): number =>
+  spy.mock.calls.filter((call) => call[1] === AUTOSCROLL_INTERVAL_MS).length;
+
+/** How many times `spy` saw an add/remove for one event `type` — the two
+ * counts have to match for every type a gesture ever registers. */
+const listenerCalls = (spy: { mock: { calls: unknown[][] } }, type: string): number =>
+  spy.mock.calls.filter((call) => call[0] === type).length;
+
 /** The strip's tab refs, in DOM order. */
 const stripOrder = (): string[] =>
   [...document.querySelectorAll<HTMLElement>(".pr-tab-ref")].map((span) => span.textContent ?? "");
@@ -1704,6 +1750,816 @@ describe("PrTabs — pointer drag to reorder", () => {
     });
     expect(screen.getByRole("tooltip")).toBeTruthy();
   });
+
+  it("commits pointerup's OWN coordinate, not the last pointermove's", () => {
+    renderTabs([prA, prB], {});
+    layOutTabs();
+    // One small move arms the drag without leaving tab 1; the RELEASE is what
+    // names tab 0 — a finger rolling as it lifts, or a stylus drifting up.
+    fireEvent.pointerDown(tabOf("widgets#3"), { pointerId: 1, clientX: centerOf(1), button: 0 });
+    pointer("pointermove", centerOf(1) - 6);
+    // Nothing proposed yet: the last move was still over the source tab.
+    expect(document.querySelector(".pr-tab.drop-before")).toBeNull();
+    pointer("pointerup", centerOf(0));
+    expect(stripOrder()).toEqual(["widgets#3", "purr#7"]);
+  });
+
+  it("a >threshold wiggle that lands back on the SAME tab still activates it", () => {
+    renderTabs([prA, prB], {});
+    layOutTabs();
+    const tabB = tabOf("widgets#3");
+    fireEvent.pointerDown(tabB, { pointerId: 1, clientX: centerOf(1), button: 0 });
+    // Well past the threshold, but never off tab 1 — so nothing moves, and a
+    // press-and-release on a tab that did not move is a click.
+    pointer("pointermove", centerOf(1) + 30);
+    pointer("pointermove", centerOf(1) - 20);
+    pointer("pointerup", centerOf(1));
+    fireEvent.click(tabB);
+    expect(stripOrder()).toEqual(["purr#7", "widgets#3"]);
+    expect(useUi.getState().pr).toEqual(prB);
+  });
+
+  it("a wiggly press on a ONE-tab strip still activates it — every drag there is a no-op", () => {
+    // The case that made this a bug rather than a nicety: with one tab there is
+    // nowhere to move it to, so suppressing the click made the only tab
+    // unactivatable from the landing by anything but a perfectly still click.
+    resetUi({ pr: null, tabs: [prA], stash: {} });
+    renderTabs([prA], {});
+    layOutTabs();
+    const tab = tabOf("purr#7");
+    fireEvent.pointerDown(tab, { pointerId: 1, clientX: centerOf(0), button: 0 });
+    pointer("pointermove", centerOf(0) + 25);
+    pointer("pointerup", centerOf(0) + 25);
+    fireEvent.click(tab);
+    expect(useUi.getState().pr).toEqual(prA);
+  });
+
+  it("a tab CLOSING mid-drag cancels the gesture instead of wedging the strip", () => {
+    // The whole point: `from`/`to` are INDICES, so a close re-points them at a
+    // different tab. Cancelling is the only outcome that cannot move a tab the
+    // user never grabbed — and the old cleanup (nulling the ref alone) left
+    // every symptom below live until the next pointerdown.
+    const prC: PrRefPayload = { owner: "octo", repo: "gadgets", number: 11 };
+    resetUi({ pr: prA, tabs: [prA, prB, prC], stash: {} });
+    renderTabs([prA, prB, prC], {});
+    layOutTabs();
+
+    fireEvent.pointerDown(tabOf("gadgets#11"), { pointerId: 1, clientX: centerOf(2), button: 0 });
+    act(() => {
+      pointer("pointermove", centerOf(0));
+    });
+    expect(document.querySelector(".pr-tab.dragging")).not.toBeNull();
+
+    // A sibling tab closes out from under the gesture (`useSessionErrorEscape`,
+    // a middle click, `openPrBackground` — all reachable mid-drag).
+    act(() => {
+      closeTab(prB);
+    });
+
+    expect(document.querySelector(".pr-tab.dragging")).toBeNull();
+    expect(document.querySelector(".pr-tab.drop-before")).toBeNull();
+    expect(document.querySelector(".pr-tab.drop-after")).toBeNull();
+    expect(tabOf("gadgets#11").style.transform).toBe("");
+
+    // The drop that follows moves nothing — the gesture is gone, not merely
+    // ref-nulled with its state left behind.
+    act(() => {
+      pointer("pointerup", centerOf(0));
+    });
+    expect(stripOrder()).toEqual(["purr#7", "gadgets#11"]);
+  });
+
+  it("releases Escape back to the dismiss stack once a gesture is cancelled by a strip change", () => {
+    const prC: PrRefPayload = { owner: "octo", repo: "gadgets", number: 11 };
+    resetUi({ pr: prA, tabs: [prA, prB, prC], stash: {} });
+    renderTabs([prA, prB, prC], {});
+    layOutTabs();
+    // Stands in for `lib/dismissStack.ts`: a DOCUMENT capture listener, which
+    // the strip's own window capture handler runs before and used to
+    // `stopPropagation` away for good.
+    const dismiss = vi.fn();
+    document.addEventListener("keydown", dismiss, true);
+    try {
+      fireEvent.pointerDown(tabOf("gadgets#11"), { pointerId: 1, clientX: centerOf(2), button: 0 });
+      act(() => {
+        pointer("pointermove", centerOf(0));
+      });
+      // While a REAL drag runs, Escape belongs to the drag.
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(dismiss).not.toHaveBeenCalled();
+
+      // Re-arm, then have the strip change under it.
+      fireEvent.pointerDown(tabOf("gadgets#11"), { pointerId: 2, clientX: centerOf(2), button: 0 });
+      act(() => {
+        pointer("pointermove", centerOf(0), 2);
+      });
+      act(() => {
+        closeTab(prB);
+      });
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(dismiss).toHaveBeenCalled();
+    } finally {
+      document.removeEventListener("keydown", dismiss, true);
+    }
+  });
+
+  it("lets a hover card open again after a strip change cancelled the gesture", () => {
+    vi.useFakeTimers();
+    const prC: PrRefPayload = { owner: "octo", repo: "gadgets", number: 11 };
+    resetUi({ pr: prA, tabs: [prA, prB, prC], stash: {} });
+    renderTabs([prA, prB, prC], {
+      "octo/purr#7": emptyPayload(),
+      "octo/widgets#3": emptyPayload(),
+      "octo/gadgets#11": emptyPayload(),
+    });
+    layOutTabs();
+    fireEvent.pointerDown(tabOf("gadgets#11"), { pointerId: 1, clientX: centerOf(2), button: 0 });
+    act(() => {
+      pointer("pointermove", centerOf(0));
+    });
+    act(() => {
+      closeTab(prB);
+    });
+    // `suppressed` used to stay latched on with the wedged gesture, silencing
+    // every card on the strip for the rest of the page session.
+    act(() => {
+      fireEvent.mouseEnter(tabOf("purr#7"));
+    });
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+  });
+
+  it("does NOT intercept Escape while merely armed — no travel, nothing to cancel", () => {
+    renderTabs([prA, prB], {});
+    layOutTabs();
+    const dismiss = vi.fn();
+    document.addEventListener("keydown", dismiss, true);
+    try {
+      fireEvent.pointerDown(tabOf("widgets#3"), { pointerId: 1, clientX: centerOf(1), button: 0 });
+      // Pressed, zero travel. A capture listener registered here would eat
+      // Escape for as long as the button stayed down. Dispatched on the BODY,
+      // not on `window`: an event dispatched AT window has a propagation path
+      // of just window, so a document-level capture listener would never see
+      // it either way and the assertion would be vacuous.
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(dismiss).toHaveBeenCalledTimes(1);
+
+      // …and it starts intercepting the moment the drag becomes real.
+      act(() => {
+        pointer("pointermove", centerOf(0));
+      });
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(dismiss).toHaveBeenCalledTimes(1);
+    } finally {
+      document.removeEventListener("keydown", dismiss, true);
+    }
+  });
+
+  it("suppresses the + and Browse tips mid-drag too — they are the rightward landing zone", () => {
+    vi.useFakeTimers();
+    renderTabs([prA, prB], {});
+    layOutTabs();
+    const add = screen.getByRole("button", { name: "Open another PR" });
+    const browse = screen.getByRole("button", { name: "Browse" });
+
+    fireEvent.pointerDown(tabOf("purr#7"), { pointerId: 1, clientX: centerOf(0), button: 0 });
+    act(() => {
+      pointer("pointermove", centerOf(1));
+    });
+    for (const target of [add, browse]) {
+      act(() => {
+        fireEvent.mouseEnter(target);
+      });
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(screen.queryByRole("tooltip")).toBeNull();
+    }
+
+    act(() => {
+      pointer("pointerup", centerOf(1));
+    });
+    // Still a working tooltip once the drag is over.
+    act(() => {
+      fireEvent.mouseEnter(add);
+    });
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(screen.getByRole("tooltip").textContent).toContain("Open another PR");
+  });
+
+  it("autoscrolls an overflowing strip while the pointer sits in an edge zone, re-deriving the target", () => {
+    vi.useFakeTimers();
+    const prC: PrRefPayload = { owner: "octo", repo: "gadgets", number: 11 };
+    resetUi({ pr: prA, tabs: [prA, prB, prC], stash: {} });
+    const { container } = renderTabs([prA, prB, prC], {});
+    // A strip that shows only the first two of three tabs, so the third is
+    // only reachable by scrolling.
+    const { nav } = overflowingStrip(container);
+    layOutTabs();
+
+    // Grab tab 0 and park the pointer in the RIGHT edge zone without moving it
+    // again — the case a pointermove-driven nudge cannot serve. x=190 is inside
+    // the zone AND, crucially, over tab 1 at the strip's UNSCROLLED offsets and
+    // over tab 2 once it has scrolled: the same coordinate has to resolve
+    // differently, which is what the shifted snapshot is for.
+    fireEvent.pointerDown(tabOf("purr#7"), { pointerId: 1, clientX: centerOf(0), button: 0 });
+    act(() => {
+      pointer("pointermove", 190);
+    });
+    expect(nav.scrollLeft).toBe(0);
+    expect(tabOf("widgets#3").className).toContain("drop-after");
+    // 190 - centerOf(0): the offset that holds the tab under the pointer.
+    expect(tabOf("purr#7").style.transform).toBe(`translateX(${190 - centerOf(0)}px)`);
+
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(nav.scrollLeft).toBeGreaterThan(0);
+
+    // Scrolled to the end, the THIRD tab is under that same parked pointer —
+    // the target was re-derived with no further pointer movement at all.
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(nav.scrollLeft).toBe(94);
+    expect(tabOf("gadgets#11").className).toContain("drop-after");
+    expect(tabOf("widgets#3").className).not.toContain("drop-after");
+    // The strip slid 94px left under a pointer that never moved, so the
+    // transform has to grow by exactly that much for the dragged tab to stay
+    // under it rather than being carried away with the scroll.
+    expect(tabOf("purr#7").style.transform).toBe(`translateX(${190 - centerOf(0) + 94}px)`);
+
+    act(() => {
+      pointer("pointerup", 190);
+    });
+    expect(stripOrder()).toEqual(["widgets#3", "gadgets#11", "purr#7"]);
+  });
+
+  it("cancels the gesture for a LENGTH-PRESERVING strip change too", () => {
+    // The dependency is `tabs`, not `tabs.length`, and this is the case that
+    // tells them apart: a reorder from anywhere else leaves the count alone
+    // while still re-pointing the gesture's `from`/`to` indices at different
+    // tabs. Keyed on the length, the drag would survive and then commit a move
+    // of whichever tab had slid into its index.
+    const prC: PrRefPayload = { owner: "octo", repo: "gadgets", number: 11 };
+    resetUi({ pr: prA, tabs: [prA, prB, prC], stash: {} });
+    renderTabs([prA, prB, prC], {});
+    layOutTabs();
+
+    // Grab the LAST tab and drag it to the front.
+    fireEvent.pointerDown(tabOf("gadgets#11"), { pointerId: 1, clientX: centerOf(2), button: 0 });
+    act(() => {
+      pointer("pointermove", centerOf(0));
+    });
+    expect(document.querySelector(".pr-tab.dragging")).not.toBeNull();
+
+    // …and reorder the strip from the keyboard, on another tab entirely. Three
+    // tabs before, three tabs after.
+    const other = tabOf("purr#7");
+    other.focus();
+    act(() => {
+      fireEvent.keyDown(other, { key: "ArrowRight", altKey: true, shiftKey: true });
+    });
+    expect(stripOrder()).toEqual(["widgets#3", "purr#7", "gadgets#11"]);
+
+    expect(document.querySelector(".pr-tab.dragging")).toBeNull();
+    expect(document.querySelector(".pr-tab.drop-before")).toBeNull();
+
+    // The drop that follows commits nothing — so the keyboard move's order is
+    // exactly what remains.
+    act(() => {
+      pointer("pointerup", centerOf(0));
+    });
+    expect(stripOrder()).toEqual(["widgets#3", "purr#7", "gadgets#11"]);
+  });
+
+  it("arms no autoscroll timer while the drag is across the MIDDLE of the strip", () => {
+    vi.useFakeTimers();
+    const intervals = vi.spyOn(globalThis, "setInterval");
+    const prC: PrRefPayload = { owner: "octo", repo: "gadgets", number: 11 };
+    resetUi({ pr: prA, tabs: [prA, prB, prC], stash: {} });
+    const { container } = renderTabs([prA, prB, prC], {});
+    const { nav } = overflowingStrip(container);
+    layOutTabs();
+
+    // 110 is nowhere near either edge zone of a 0..220 strip.
+    fireEvent.pointerDown(tabOf("purr#7"), { pointerId: 1, clientX: centerOf(0), button: 0 });
+    act(() => {
+      pointer("pointermove", 110);
+    });
+    expect(document.querySelector(".pr-tab.dragging")).not.toBeNull();
+    // No timer at all — not a timer that ticks and decides there is nothing to
+    // do, which is what a whole-drag interval cost: one forced layout and one
+    // `scrollLeft` write per tick, sixty times a second, for the entire drag.
+    expect(autoscrollIntervals(intervals)).toBe(0);
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(nav.scrollLeft).toBe(0);
+
+    // Moving INTO the zone arms it, and back out disarms it again.
+    act(() => {
+      pointer("pointermove", 215);
+    });
+    expect(autoscrollIntervals(intervals)).toBe(1);
+    act(() => {
+      pointer("pointermove", 110);
+    });
+    const armed = autoscrollIntervals(intervals);
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(autoscrollIntervals(intervals)).toBe(armed);
+  });
+
+  it("writes no scrollLeft at all on a strip that does not overflow", () => {
+    vi.useFakeTimers();
+    const intervals = vi.spyOn(globalThis, "setInterval");
+    renderTabs([prA, prB], {});
+    const nav = document.querySelector<HTMLElement>(".pr-tabs")!;
+    // Everything fits: 400px of viewport for 400px of tabs.
+    nav.getBoundingClientRect = () => new DOMRect(0, 0, 400, 34);
+    Object.defineProperty(nav, "scrollWidth", { value: 400, configurable: true });
+    Object.defineProperty(nav, "clientWidth", { value: 400, configurable: true });
+    const writes: number[] = [];
+    Object.defineProperty(nav, "scrollLeft", {
+      configurable: true,
+      get: () => 0,
+      set: (value: number) => writes.push(value),
+    });
+    layOutTabs();
+    // Counted from AFTER the layout stubbing: the overflow early-out returns
+    // before measuring, and skipping that forced layout on every single
+    // `pointermove` of every drag on a strip that fits is the whole point of
+    // asking `scrollWidth > clientWidth` first.
+    let measured = 0;
+    nav.getBoundingClientRect = () => {
+      measured += 1;
+      return new DOMRect(0, 0, 400, 34);
+    };
+
+    // Dragged right to the edge — the zone a drag on an overflowing strip would
+    // be scrolling from.
+    fireEvent.pointerDown(tabOf("purr#7"), { pointerId: 1, clientX: centerOf(0), button: 0 });
+    act(() => {
+      pointer("pointermove", 398);
+    });
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(autoscrollIntervals(intervals)).toBe(0);
+    expect(writes).toEqual([]);
+    expect(measured).toBe(0);
+    // And the drag itself is unaffected — this is a gate on the SCROLLING only.
+    expect(tabOf("purr#7").className).toContain("dragging");
+    act(() => {
+      pointer("pointerup", 398);
+    });
+    expect(stripOrder()).toEqual(["widgets#3", "purr#7"]);
+  });
+
+  it("disarms the timer once the strip is scrolled hard against the end being asked for", () => {
+    vi.useFakeTimers();
+    const intervals = vi.spyOn(globalThis, "setInterval");
+    const prC: PrRefPayload = { owner: "octo", repo: "gadgets", number: 11 };
+    resetUi({ pr: prA, tabs: [prA, prB, prC], stash: {} });
+    const { container } = renderTabs([prA, prB, prC], {});
+    const { nav, maxScroll, writes } = overflowingStrip(container);
+    layOutTabs();
+
+    fireEvent.pointerDown(tabOf("purr#7"), { pointerId: 1, clientX: centerOf(0), button: 0 });
+    act(() => {
+      pointer("pointermove", 215);
+    });
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(nav.scrollLeft).toBe(maxScroll);
+    expect(writes.length).toBeGreaterThan(0);
+
+    // Parked in the zone with nowhere left to go. The effect not re-running is
+    // not enough to prove anything — it is keyed on the direction, so a
+    // direction stuck at 1 simply keeps the SAME timer. What has to stop is the
+    // work: no further `scrollLeft` writes, and no further ticks.
+    const settledWrites = writes.length;
+    const armed = autoscrollIntervals(intervals);
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(writes.length).toBe(settledWrites);
+    expect(autoscrollIntervals(intervals)).toBe(armed);
+    expect(nav.scrollLeft).toBe(maxScroll);
+  });
+
+  it("leaves the warm-hover window COLD after a drag, however long the pointer hesitated", () => {
+    // The v2.9 warm window makes an adjacent card open instantly for 300ms after
+    // one closes. A suppressed card that was never painted must not count: while
+    // suppression closed AFTER opening, hesitating over a tab mid-drag warmed the
+    // window, and the first real hover after the drop popped a 360px card open in
+    // 30ms instead of the intended 400.
+    vi.useFakeTimers();
+    const prC: PrRefPayload = { owner: "octo", repo: "gadgets", number: 11 };
+    resetUi({ pr: prA, tabs: [prA, prB, prC], stash: {} });
+    renderTabs([prA, prB, prC], {
+      "octo/purr#7": emptyPayload(),
+      "octo/widgets#3": emptyPayload(),
+      "octo/gadgets#11": emptyPayload(),
+    });
+    layOutTabs();
+
+    fireEvent.pointerDown(tabOf("gadgets#11"), { pointerId: 1, clientX: centerOf(2), button: 0 });
+    act(() => {
+      pointer("pointermove", centerOf(1));
+    });
+    // Hesitate over a tab for longer than the full hover-intent delay.
+    act(() => {
+      fireEvent.mouseEnter(tabOf("widgets#3"));
+    });
+    act(() => {
+      vi.advanceTimersByTime(600);
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    act(() => {
+      pointer("pointerup", centerOf(1));
+    });
+    expect(stripOrder()).toEqual(["purr#7", "gadgets#11", "widgets#3"]);
+
+    // The 1px nudge onto a neighbour that used to produce an instant card.
+    act(() => {
+      fireEvent.mouseEnter(tabOf("purr#7"));
+    });
+    act(() => {
+      vi.advanceTimersByTime(30);
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    // …and it still opens on the FULL delay, so this is not just a dead strip.
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+  });
+
+  it("ignores a SECOND pointer's press mid-gesture — the first drag still lands", () => {
+    // Replacing the gesture lost the first drag's drop entirely, and the second
+    // finger's release click-activated whichever tab it came down on.
+    const prC: PrRefPayload = { owner: "octo", repo: "gadgets", number: 11 };
+    resetUi({ pr: prA, tabs: [prA, prB, prC], stash: {} });
+    renderTabs([prA, prB, prC], {});
+    layOutTabs();
+
+    // Finger 1 grabs the last tab and drags it to the front.
+    fireEvent.pointerDown(tabOf("gadgets#11"), { pointerId: 1, clientX: centerOf(2), button: 0 });
+    act(() => {
+      pointer("pointermove", centerOf(0));
+    });
+    expect(tabOf("gadgets#11").className).toContain("dragging");
+
+    // Finger 2 comes down on a different tab, moves, and lifts.
+    const second = tabOf("widgets#3");
+    fireEvent.pointerDown(second, { pointerId: 2, clientX: centerOf(1), button: 0 });
+    act(() => {
+      pointer("pointermove", centerOf(2), 2);
+    });
+    act(() => {
+      pointer("pointerup", centerOf(2), 2);
+    });
+    fireEvent.click(second);
+
+    // The FIRST gesture is untouched — still the dragged tab, still aimed at 0.
+    expect(tabOf("gadgets#11").className).toContain("dragging");
+    expect(tabOf("purr#7").className).toContain("drop-before");
+    expect(stripOrder()).toEqual(["purr#7", "widgets#3", "gadgets#11"]);
+    // …and the second finger's click did not activate its tab.
+    expect(useUi.getState().pr).toEqual(prA);
+
+    // Finger 1 lifts: ITS drop is what commits.
+    act(() => {
+      pointer("pointerup", centerOf(0));
+    });
+    expect(stripOrder()).toEqual(["gadgets#11", "purr#7", "widgets#3"]);
+  });
+
+  // The three cases a single suppression BOOLEAN got wrong. Two pointers can be
+  // producing clicks at the same time, so "swallow the next click" has to mean
+  // "swallow THAT TAB's click" — see `suppressedClicksRef`.
+  it("swallows the ignored finger's click even when the live gesture moved nothing", () => {
+    // Probe (a): finger 1 wiggles past the threshold and comes back to its own
+    // index, so the drop is a no-op. One boolean was CLEARED by that no-op, and
+    // the ignored finger's tab activated.
+    const prC: PrRefPayload = { owner: "octo", repo: "gadgets", number: 11 };
+    resetUi({ pr: prA, tabs: [prA, prB, prC], stash: {} });
+    renderTabs([prA, prB, prC], {});
+    layOutTabs();
+
+    fireEvent.pointerDown(tabOf("gadgets#11"), { pointerId: 1, clientX: centerOf(2), button: 0 });
+    act(() => {
+      pointer("pointermove", centerOf(2) - 30);
+    });
+    const second = tabOf("widgets#3");
+    fireEvent.pointerDown(second, { pointerId: 2, clientX: centerOf(1), button: 0 });
+
+    // Finger 1 wanders and returns to its own tab, then lifts: nothing moved.
+    act(() => {
+      pointer("pointermove", centerOf(1));
+    });
+    act(() => {
+      pointer("pointermove", centerOf(2));
+    });
+    act(() => {
+      pointer("pointerup", centerOf(2));
+    });
+    expect(stripOrder()).toEqual(["purr#7", "widgets#3", "gadgets#11"]);
+
+    // Finger 2 lifts onto its own tab. Its press was ignored, so its click is
+    // too — regardless of the live gesture having changed nothing.
+    act(() => {
+      pointer("pointerup", centerOf(1), 2);
+    });
+    fireEvent.click(second);
+    expect(useUi.getState().pr).toEqual(prA);
+
+    // Finger 1's own click, on a tab that did NOT move, still activates: the
+    // wiggle rule is untouched by any of this.
+    fireEvent.click(tabOf("gadgets#11"));
+    expect(useUi.getState().pr).toEqual(prC);
+  });
+
+  it("swallows BOTH clicks when the live gesture also moved — either order", () => {
+    // Probe (b): a reorder AND a spurious PR switch out of one gesture, because
+    // whichever click arrived first consumed the single flag.
+    const prC: PrRefPayload = { owner: "octo", repo: "gadgets", number: 11 };
+    for (const secondFingerLiftsFirst of [true, false]) {
+      resetUi({ pr: prA, tabs: [prA, prB, prC], stash: {} });
+      const { unmount } = renderTabs([prA, prB, prC], {});
+      layOutTabs();
+
+      fireEvent.pointerDown(tabOf("gadgets#11"), { pointerId: 1, clientX: centerOf(2), button: 0 });
+      act(() => {
+        pointer("pointermove", centerOf(0));
+      });
+      const second = tabOf("widgets#3");
+      fireEvent.pointerDown(second, { pointerId: 2, clientX: centerOf(1), button: 0 });
+
+      const liftSecond = (): void => {
+        act(() => {
+          pointer("pointerup", centerOf(1), 2);
+        });
+        fireEvent.click(second);
+      };
+      const liftFirst = (): void => {
+        act(() => {
+          pointer("pointerup", centerOf(0));
+        });
+        fireEvent.click(tabOf("gadgets#11"));
+      };
+      if (secondFingerLiftsFirst) {
+        liftSecond();
+        liftFirst();
+      } else {
+        liftFirst();
+        liftSecond();
+      }
+
+      // The reorder landed, and NEITHER click switched PRs.
+      expect(stripOrder(), `second finger first: ${secondFingerLiftsFirst}`).toEqual([
+        "gadgets#11",
+        "purr#7",
+        "widgets#3",
+      ]);
+      expect(useUi.getState().pr, `second finger first: ${secondFingerLiftsFirst}`).toEqual(prA);
+      unmount();
+    }
+  });
+
+  it("does not let an owed swallow that never arrived eat a later genuine click", () => {
+    // An ignored press whose pointer then leaves the strip and lifts elsewhere
+    // synthesises no click at all, so its owed swallow is never consumed. The
+    // entry has to be unable to outlive the next fresh press — which is what
+    // bounds it, since a press always precedes the click it would eat.
+    const prC: PrRefPayload = { owner: "octo", repo: "gadgets", number: 11 };
+    resetUi({ pr: prA, tabs: [prA, prB, prC], stash: {} });
+    renderTabs([prA, prB, prC], {});
+    layOutTabs();
+
+    fireEvent.pointerDown(tabOf("purr#7"), { pointerId: 1, clientX: centerOf(0), button: 0 });
+    act(() => {
+      pointer("pointermove", centerOf(1));
+    });
+    // Finger 2 presses gadgets#11 — ignored, and owed a swallow.
+    fireEvent.pointerDown(tabOf("gadgets#11"), { pointerId: 2, clientX: centerOf(2), button: 0 });
+    // …then drags right off the strip and lifts there: no click on that tab.
+    act(() => {
+      pointer("pointermove", 9999, 2);
+    });
+    act(() => {
+      pointer("pointerup", 9999, 2);
+    });
+    act(() => {
+      pointer("pointerup", centerOf(1));
+    });
+    fireEvent.click(tabOf("purr#7"));
+
+    // Later, an ordinary press-and-click on that same tab. It must activate:
+    // the fresh press clears whatever was still owed.
+    const later = tabOf("gadgets#11");
+    fireEvent.pointerDown(later, { pointerId: 3, clientX: centerOf(2), button: 0 });
+    act(() => {
+      pointer("pointerup", centerOf(2), 3);
+    });
+    fireEvent.click(later);
+    expect(useUi.getState().pr).toEqual(prC);
+  });
+
+  it("a second finger closing another tab mid-drag does not eat the NEXT genuine click", () => {
+    // The × tap closes its tab, which changes `tabs`, which cancels the gesture
+    // through the pointer effect's cleanup. A blanket suppression there ate the
+    // next click anywhere on the strip; scoped to the gesture's own tab, it
+    // cannot.
+    const prC: PrRefPayload = { owner: "octo", repo: "gadgets", number: 11 };
+    resetUi({ pr: prA, tabs: [prA, prB, prC], stash: {} });
+    renderTabs([prA, prB, prC], {});
+    layOutTabs();
+
+    // Finger 1 drags the ACTIVE tab, so the untouched third tab is the one whose
+    // activation is observable below.
+    fireEvent.pointerDown(tabOf("purr#7"), { pointerId: 1, clientX: centerOf(0), button: 0 });
+    act(() => {
+      pointer("pointermove", centerOf(1));
+    });
+    expect(tabOf("purr#7").className).toContain("dragging");
+
+    // Finger 2 taps another tab's ×.
+    const closeB = tabOf("widgets#3").querySelector<HTMLElement>(".pr-tab-close")!;
+    fireEvent.pointerDown(closeB, { pointerId: 2, clientX: centerOf(1), button: 0 });
+    act(() => {
+      fireEvent.click(closeB);
+    });
+    expect(stripOrder()).toEqual(["purr#7", "gadgets#11"]);
+    // The close cancelled the gesture, and nothing moved.
+    expect(document.querySelector(".pr-tab.dragging")).toBeNull();
+
+    // A genuine click on a tab nobody dragged or pressed still activates it.
+    fireEvent.click(tabOf("gadgets#11"));
+    expect(useUi.getState().pr).toEqual(prC);
+
+    // The one click the cancel IS owed: finger 1 finally lifting on the tab it
+    // had been dragging. It abandoned a gesture, so it does not activate.
+    act(() => {
+      pointer("pointerup", centerOf(1));
+    });
+    fireEvent.click(tabOf("purr#7"));
+    expect(useUi.getState().pr).toEqual(prC);
+  });
+
+  it("leaves no window listener or interval behind, gesture after gesture", () => {
+    // The gesture is three effects now (pointer listeners, the Escape capture,
+    // the autoscroll interval) with different gates, and the threshold crossing
+    // re-runs two of them mid-gesture. Balance is what stops that from leaking
+    // a capture listener that would go on swallowing Escape app-wide.
+    vi.useFakeTimers();
+    const add = vi.spyOn(window, "addEventListener");
+    const remove = vi.spyOn(window, "removeEventListener");
+    const intervals = vi.spyOn(globalThis, "setInterval");
+    const clears = vi.spyOn(globalThis, "clearInterval");
+    const prC: PrRefPayload = { owner: "octo", repo: "gadgets", number: 11 };
+    resetUi({ pr: prA, tabs: [prA, prB, prC], stash: {} });
+    const { container, unmount } = renderTabs([prA, prB, prC], {});
+    const { nav } = overflowingStrip(container);
+    layOutTabs();
+
+    // 1. A committed drag. 2. An Escape-cancelled one. 3. One the strip pulls
+    // out from under. 4. A sub-threshold click. 5. One that AUTOSCROLLS, so the
+    // interval's own arm/disarm is in the count too.
+    fireEvent.pointerDown(tabOf("purr#7"), { pointerId: 1, clientX: centerOf(0), button: 0 });
+    act(() => {
+      pointer("pointermove", centerOf(2));
+    });
+    act(() => {
+      pointer("pointerup", centerOf(2));
+    });
+
+    layOutTabs();
+    fireEvent.pointerDown(tabOf("purr#7"), { pointerId: 2, clientX: centerOf(2), button: 0 });
+    act(() => {
+      pointer("pointermove", centerOf(0), 2);
+    });
+    act(() => {
+      fireEvent.keyDown(document.body, { key: "Escape" });
+    });
+
+    layOutTabs();
+    fireEvent.pointerDown(tabOf("widgets#3"), { pointerId: 3, clientX: centerOf(0), button: 0 });
+    act(() => {
+      pointer("pointermove", centerOf(1), 3);
+    });
+    act(() => {
+      closeTab(prC);
+    });
+
+    layOutTabs();
+    fireEvent.pointerDown(tabOf("widgets#3"), { pointerId: 4, clientX: centerOf(0), button: 0 });
+    act(() => {
+      pointer("pointermove", centerOf(0) + 1, 4);
+    });
+    act(() => {
+      pointer("pointerup", centerOf(0) + 1, 4);
+    });
+
+    layOutTabs();
+    fireEvent.pointerDown(tabOf("widgets#3"), { pointerId: 5, clientX: centerOf(0), button: 0 });
+    act(() => {
+      pointer("pointermove", 215, 5);
+    });
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(nav.scrollLeft).toBeGreaterThan(0);
+    act(() => {
+      pointer("pointerup", 215, 5);
+    });
+
+    act(() => {
+      unmount();
+    });
+
+    for (const type of ["pointermove", "pointerup", "pointercancel", "keydown"]) {
+      expect(listenerCalls(add, type), `${type} listeners`).toBe(listenerCalls(remove, type));
+    }
+    // Non-vacuous: the run really did register some of each.
+    expect(listenerCalls(add, "pointermove")).toBeGreaterThan(0);
+    expect(listenerCalls(add, "keydown")).toBeGreaterThan(0);
+    // Matched on OUR delay: an unfiltered count passes on react-query's own
+    // intervals whether the strip ever started one or not, which is how this
+    // assertion was vacuous before autoscroll became conditional.
+    expect(autoscrollIntervals(intervals)).toBeGreaterThan(0);
+    expect(clears.mock.calls.length).toBe(intervals.mock.calls.length);
+  });
+
+  it("keeps focus on a dropped tab that HAD it — the browser gave it on pointerdown", () => {
+    renderTabs([prA, prB], {});
+    layOutTabs();
+    const tabB = tabOf("widgets#3");
+    // Stands in for mousedown's own default action, which focuses an element
+    // with any `tabindex` — including the -1 an inactive tab carries.
+    tabB.focus();
+    fireEvent.pointerDown(tabB, { pointerId: 1, clientX: centerOf(1), button: 0 });
+    act(() => {
+      pointer("pointermove", centerOf(0));
+    });
+    act(() => {
+      pointer("pointerup", centerOf(0));
+    });
+    expect(stripOrder()).toEqual(["widgets#3", "purr#7"]);
+    expect(document.activeElement).toBe(tabOf("widgets#3"));
+  });
+
+  it("does not GRANT focus on a drop when the strip had none", () => {
+    renderTabs([prA, prB], {});
+    layOutTabs();
+    // Focus parked outside the strip — a touch drag, or a browser that does not
+    // focus on press. Refocusing unconditionally would steal it here, and hand
+    // the dropped tab an instantly-opening hover card with it.
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    outside.focus();
+    try {
+      fireEvent.pointerDown(tabOf("widgets#3"), { pointerId: 1, clientX: centerOf(1), button: 0 });
+      act(() => {
+        pointer("pointermove", centerOf(0));
+      });
+      act(() => {
+        pointer("pointerup", centerOf(0));
+      });
+      expect(stripOrder()).toEqual(["widgets#3", "purr#7"]);
+      expect(document.activeElement).toBe(outside);
+    } finally {
+      outside.remove();
+    }
+  });
+
+  it("stops autoscrolling once the drag ends", () => {
+    vi.useFakeTimers();
+    const { container } = renderTabs([prA, prB], {});
+    const { nav } = overflowingStrip(container);
+    layOutTabs();
+    fireEvent.pointerDown(tabOf("purr#7"), { pointerId: 1, clientX: centerOf(0), button: 0 });
+    act(() => {
+      pointer("pointermove", 215);
+    });
+    act(() => {
+      pointer("pointerup", 215);
+    });
+    const settled = nav.scrollLeft;
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(nav.scrollLeft).toBe(settled);
+  });
 });
 
 describe("PrTabs — ⌥⇧←/→ moves the focused tab", () => {
@@ -1826,5 +2682,58 @@ describe("PrTabs — ⌥⇧←/→ moves the focused tab", () => {
     expect(first).toContain("position 2 of 3");
     expect(second).toContain("position 2 of 3");
     expect(second).not.toBe(first);
+  });
+
+  // Naming the tab makes an identical repeat rarer, NOT impossible: closing and
+  // reopening a tab shifts positions with no announcement in between, so the
+  // same tab really can land on the same position twice in a row. What has to
+  // hold is the thing a screen reader actually keys on — that the region's DOM
+  // changed — which is why the text is emptied and refilled rather than
+  // rewritten in place.
+  it("mutates the live region for EVERY move, even when the text is byte-identical", () => {
+    const prC: PrRefPayload = { owner: "octo", repo: "gadgets", number: 11 };
+    resetUi({ pr: prA, tabs: [prA, prB, prC], stash: {} });
+    renderTabs([prA, prB, prC], {});
+
+    const mutations: string[] = [];
+    const observer = new MutationObserver(() => {});
+    observer.observe(liveRegion(), { childList: true, characterData: true, subtree: true });
+    /** The region's text after draining whatever DOM changes just happened —
+     * `takeRecords` is synchronous, unlike the observer callback. */
+    const drain = (): void => {
+      if (observer.takeRecords().length > 0) mutations.push(announcement());
+    };
+
+    const move = (ref: string, key: "ArrowLeft" | "ArrowRight"): void => {
+      const tab = tabOf(ref);
+      tab.focus();
+      act(() => {
+        fireEvent.keyDown(tab, { key, altKey: true, shiftKey: true });
+      });
+      drain();
+    };
+
+    move("purr#7", "ArrowRight");
+    expect(stripOrder()).toEqual(["widgets#3", "purr#7", "gadgets#11"]);
+
+    // Close and reopen a tab: purr#7 slides back to position 1 and then to 3,
+    // announcing nothing either time — the silent shift that lets the NEXT
+    // move produce the very same sentence again.
+    act(() => {
+      closeTab(prB);
+    });
+    act(() => {
+      openTabBackground(prB);
+    });
+    expect(stripOrder()).toEqual(["purr#7", "gadgets#11", "widgets#3"]);
+
+    move("purr#7", "ArrowRight");
+    expect(stripOrder()).toEqual(["gadgets#11", "purr#7", "widgets#3"]);
+
+    // Byte-identical, and BOTH mutated the region — the whole claim.
+    expect(mutations).toHaveLength(2);
+    expect(mutations[1]).toBe(mutations[0]);
+    expect(mutations[0]).toBe("octo/purr#7 moved to position 2 of 3");
+    observer.disconnect();
   });
 });

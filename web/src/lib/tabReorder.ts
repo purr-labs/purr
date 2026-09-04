@@ -45,3 +45,55 @@ export const dropIndexAt = (clientX: number, extents: readonly TabExtent[]): num
   }
   return extents.length - 1;
 };
+
+/**
+ * How close to the strip's own left/right edge the pointer has to get before
+ * a drag starts scrolling the strip under it. Wider than the 2px inter-tab
+ * gap by a lot — this is a zone the user aims INTO, not one they have to hit.
+ */
+export const AUTOSCROLL_EDGE_PX = 36;
+
+/** How far one autoscroll tick moves the strip, and how often ticks land.
+ * ~12px every 16ms is roughly 750px/s: fast enough to cross an overflowing
+ * strip in about a second, slow enough to stop on the tab you meant. */
+export const AUTOSCROLL_STEP_PX = 12;
+export const AUTOSCROLL_INTERVAL_MS = 16;
+
+/**
+ * Which way a drag at `clientX` should scroll a strip occupying `strip`:
+ * `-1` (left), `1` (right), or `0` for the whole middle of it.
+ *
+ * Why this exists at all: `.pr-tabs` is `overflow-x: auto`, so on a strip
+ * with more tabs than fit, the tabs a drag wants to reach are off-screen —
+ * and the dragged tab itself is CLIPPED at the edge rather than following the
+ * pointer out of view. Nudging `scrollLeft` while the pointer sits in an edge
+ * zone is what makes the far end of an overflowing strip reachable.
+ *
+ * Deliberately does not ask whether there is anywhere left to scroll: the
+ * caller assigns to `scrollLeft`, which the DOM clamps for it, and comparing
+ * against `scrollWidth` here would mean this function needed the element
+ * rather than two numbers.
+ */
+export const autoscrollDirection = (clientX: number, strip: TabExtent): -1 | 0 | 1 => {
+  if (clientX < strip.left + AUTOSCROLL_EDGE_PX) return -1;
+  if (clientX > strip.right - AUTOSCROLL_EDGE_PX) return 1;
+  return 0;
+};
+
+/**
+ * The snapshot shifted to account for the strip having scrolled by `delta`
+ * CSS px since it was taken (positive = scrolled right, so the tabs moved
+ * left).
+ *
+ * Shifting the snapshot rather than re-measuring is not an optimisation, it
+ * is the only correct option: the dragged tab carries a `translateX` to
+ * follow the pointer, so its live `getBoundingClientRect()` reports where the
+ * transform put it, not where the strip's layout has it. A scroll moves every
+ * tab by exactly the same amount, which is precisely what a uniform shift
+ * expresses — and it keeps the "snapshot, never re-measure" invariant this
+ * module is built on.
+ */
+export const shiftExtents = (extents: readonly TabExtent[], delta: number): readonly TabExtent[] =>
+  delta === 0
+    ? extents
+    : extents.map((extent) => ({ left: extent.left - delta, right: extent.right - delta }));

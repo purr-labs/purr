@@ -646,6 +646,70 @@ export const stubMatchMedia = (prefersDark: boolean): FakeMediaQueryList => {
 };
 
 /**
+ * Stubs the global `ResizeObserver` — jsdom does not implement it — and returns
+ * a handle that FIRES it, so a test can drive a real width change through
+ * whatever the component does with one.
+ *
+ * Without this, code keyed off an observed width is untestable in the worst
+ * way: it silently reads a constant. `PrBrowser`'s label fit is keyed off the
+ * dashboard's observed width, and dropping that width from the key passed the
+ * whole suite before this existed, because the width never changed.
+ */
+/** The observed subset of a `ResizeObserverEntry`, built rather than asserted:
+ * `PrBrowser` reads `entries[0].contentRect.width` and nothing else. */
+const resizeEntryFor = (target: Element, width: number): ResizeObserverEntry => {
+  const box = { inlineSize: width, blockSize: 0 };
+  return {
+    target,
+    contentRect: {
+      width,
+      height: 0,
+      x: 0,
+      y: 0,
+      top: 0,
+      right: width,
+      bottom: 0,
+      left: 0,
+      toJSON: () => ({}),
+    },
+    borderBoxSize: [box],
+    contentBoxSize: [box],
+    devicePixelContentBoxSize: [box],
+  };
+};
+
+export const stubResizeObserver = (): { resize: (width: number) => void } => {
+  const observers: Array<{ callback: ResizeObserverCallback; targets: Element[] }> = [];
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      private readonly entry: { callback: ResizeObserverCallback; targets: Element[] };
+      constructor(callback: ResizeObserverCallback) {
+        this.entry = { callback, targets: [] };
+        observers.push(this.entry);
+      }
+      observe(target: Element): void {
+        this.entry.targets.push(target);
+      }
+      unobserve(): void {
+        // never needed: these observers live as long as the test
+      }
+      disconnect(): void {
+        this.entry.targets.length = 0;
+      }
+    },
+  );
+  return {
+    resize: (width: number): void => {
+      for (const observer of observers) {
+        const entries = observer.targets.map((target) => resizeEntryFor(target, width));
+        if (entries.length > 0) observer.callback(entries, new ResizeObserver(() => {}));
+      }
+    },
+  };
+};
+
+/**
  * Runs `fn` (typically a `render`/`renderWithData` call) with `scrollWidth`
  * stubbed wider than `clientWidth` on every element, so `useIsTruncated`'s
  * `scrollWidth > clientWidth` check reads true — jsdom does no real layout,

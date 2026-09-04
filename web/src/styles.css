@@ -2402,10 +2402,13 @@ a.checks-popover-name:hover {
   color: var(--text-muted);
 }
 
-/* Inline usages (a status line inside running text, not centered pane
-   chrome) opt out of the pane-centering `.empty`/`.loading-line` default —
-   they keep the container's inset, which is exactly what aligns a "Loading…"
-   with the rows about to replace it. */
+/* The START-ALIGNED variant, for every loader that is NOT pane chrome: a
+   status line inside running text, but equally a line standing in for a
+   list's rows or a settings section's own left-aligned prose. It opts out of
+   the `.loading-line` default's centring and keeps the container's inset,
+   which together are what put a "Loading…" exactly where the content it
+   replaces will start. (Settings → Storage had no modifier at all, so its
+   spinner sat centred at x=593 while the section's content begins at 447.) */
 .loading-line-inline {
   display: inline-flex;
   justify-content: flex-start;
@@ -3429,10 +3432,23 @@ td.num {
 
 /* -------------------------------------------------------------- labels */
 
+/* THE label-chip cluster. One class, carried by the PR view's own labels
+   (`DiffPane.tsx`) and by a dashboard row's (`PrBrowser.tsx`) alike, rather
+   than two selectors that have to be kept in step: the row's cluster used to
+   declare its own 6px gap and 2px offset while a comment claimed it was "the
+   same shape" as this one's 4px and 8px. Both numbers are tokens now so the
+   row's own rule can do arithmetic against them (it sits inside a flex line
+   whose gap it has to cancel) without restating either. */
+:root {
+  --label-chip-gap: 4px;
+  --label-chip-offset: 8px;
+}
+
 .label-chips {
   display: inline-flex;
-  gap: 4px;
-  margin-left: 8px;
+  align-items: center;
+  gap: var(--label-chip-gap);
+  margin-left: var(--label-chip-offset);
   vertical-align: middle;
 }
 
@@ -3897,6 +3913,13 @@ tr.label-flash td {
 /* ----------------------------------------------------- review inbox */
 
 .inbox-panel {
+  /* This surface's content inset: `.inbox-item-head` is padded 8px, so the
+     skeleton rows and the "Loading review data…" line that stand in for those
+     cards inherit the same 8px instead of falling back to the root's 0 and
+     starting 8px left of the cards they become. Declared on the SURFACE, like
+     `.pr-browser` and `.pr-selector` — the list and the loading box both
+     inherit it, and neither has to restate it. */
+  --loading-inset: 8px;
   position: fixed;
   top: 60px;
   right: 16px;
@@ -3961,7 +3984,11 @@ tr.label-flash td {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 4px var(--loading-inset);
+  /* Vertical only. The horizontal inset belongs to the loaders INSIDE this box
+     (they read `--loading-inset`, declared just above); padding it here as
+     well would count the same 8px twice and put the "Loading review data…"
+     line 16px in, against the 8px of the cards it stands in for. */
+  padding-block: 4px;
 }
 
 /* Both direct children of the scrolling column must keep their natural
@@ -4357,7 +4384,7 @@ tr.label-flash td {
   align-items: center;
   justify-content: center;
   justify-content: safe center;
-  gap: 8px;
+  gap: var(--loading-gap);
   min-height: 0;
   overflow-y: auto;
   padding: 16px;
@@ -4760,11 +4787,23 @@ button.history-indicator:hover {
   cursor: pointer;
   font-size: 12px;
   white-space: nowrap;
-  /* Drag to reorder (PrTabs.tsx): a horizontal drag over a text label would
-     otherwise select the label instead of moving the tab, and on touch the
-     browser would claim the same gesture to pan the overflowing strip. Only
-     the TABS opt out of panning — `.pr-tabs`' own padding and background keep
-     the default, so an overflowing strip is still scrollable by touch. */
+  /* Drag to reorder (PrTabs.tsx). `user-select` because a horizontal drag
+     across a text label would otherwise select the label instead of moving the
+     tab.
+
+     `touch-action: none`, and the tradeoff is deliberate rather than
+     overlooked: a reorder drag and a strip pan are the SAME horizontal touch
+     gesture, so one of them has to win over the tabs. Handing it to the pan
+     (`pan-x`) would make reordering impossible on touch — the browser takes
+     the gesture over and fires `pointercancel` before the 4px threshold — and
+     the usual escape hatch, arming the drag only after a ~250ms long press,
+     does not actually work here: by the time the press qualifies the browser
+     has already committed to scrolling. So the tabs take the gesture. Panning
+     an overflowing strip on touch is covered two ways instead: `.pr-tabs`
+     itself keeps the default `touch-action` (its padding and the 2px gaps
+     between tabs pan), and a drag that reaches either edge zone AUTOSCROLLS
+     the strip (`lib/tabReorder.ts#autoscrollDirection`), which is what makes
+     the far end of a long strip reachable at all. */
   user-select: none;
   touch-action: none;
   /* For the drop indicator's pseudo-element below. */
@@ -5441,10 +5480,22 @@ button.history-indicator:hover {
   table-layout: fixed;
   /* Every column but Title has a RESERVED width (below), so below this the
      only column left to squeeze is Title — at 800px it had collapsed to
-     ~35px ("v21…" with the draft chip wrapping under it) rather than
-     letting `.pr-browser-table-scroll` do its job. The floor is the sum of
-     the reserved widths plus a readable Title. */
-  min-width: 760px;
+     ~35px ("v21…" with the draft chip wrapping under it) rather than letting
+     `.pr-browser-table-scroll` do its job.
+
+     The floor is the reserved widths plus a Title column wide enough for its
+     own MINIMUM content, which is what keeps the label collapse chip whole:
+     the ellipsised title's 3em floor, an open-tab glyph, a state badge AND a
+     draft badge, and the "N labels" chip the sub-800px tier renders. Measured
+     at 640px against exactly that row: 760px clipped 18% of the chip, 790px
+     clipped 56%, 820px clipped 13%, 840px clipped none.
+
+     848px, not 840px: the narrowest column set that still shows Repo reserves
+     576px once `#` is 72px wide (26 + 168 + 72 + 40×3 + 46 + 76 + 68), which
+     left 840px only 2.5px of headroom over that worst-case line — a rounding
+     pixel and a font substitution away from clipping again. Eight more pixels
+     buys back the margin the earlier calibration had. */
+  min-width: 848px;
 }
 
 /* Per-COLUMN reserved widths, one class per column in `lib/browseColumns.ts`
@@ -5458,7 +5509,12 @@ button.history-indicator:hover {
   width: 26px;
 }
 .pr-browser-col-number {
-  width: 64px;
+  /* Six digits, not five. Measured in the cell's own font (`var(--mono)` at
+     the table's 13px, which is what the browser actually resolves — not a
+     guess): "#123456" is 54.8px of text, so with the 8px cell padding on each
+     side the column needs 71px. At 64px a six-digit PR number rendered
+     "#1234…". 72px is that plus a rounding pixel. */
+  width: 72px;
 }
 .pr-browser-col-repo {
   width: 168px;
@@ -5575,10 +5631,20 @@ button.history-indicator:hover {
   min-width: 0;
 }
 .pr-browser-title-text {
-  /* `0 1 auto`, NOT `1 1 auto`: the title takes its content width and shrinks
-     when the line is full, but never GROWS — growing left the free space
-     between the title and its chips, pushing every chip out to the Author
-     column instead of sitting beside the title it belongs to. */
+  /* `flex-grow: 0`, not 1: growing left the free space BETWEEN the title and
+     its chips, pushing every chip out to the Author column instead of letting
+     them sit beside the title they belong to.
+
+     `flex-shrink: 1` while every other item on the line is `flex: none` (the
+     badges, the collapse chip) or `flex: 0 0 auto` (the cluster) makes the
+     title the ONLY shrinkable item, so it yields the whole overflow down to
+     this floor before anything else gives up a pixel. That is a real ordering,
+     not a bias: an earlier version leaned on `flex-shrink: 100` here to make
+     the title yield "first", but a weight only skews the proportional split —
+     the cluster still took its slice (up to 1.7px) and clipped the last chip's
+     border, which showed up as 39 clipped clusters at 1280px once titles got
+     long. The title is the right one to yield: it has an ellipsis and a
+     tooltip, a chip has neither. */
   flex: 0 1 auto;
   min-width: 3em;
   overflow: hidden;
@@ -5598,41 +5664,94 @@ button.history-indicator:hover {
   flex: none;
 }
 
-/* A row's GitHub labels — the same chip cluster shape the PR view's own
-   labels use (`.label-chips`): ONE flex container with a gap, offset from
-   the title, vertically centred against it. They used to be bare `.chip`
-   siblings of the title text with no margin and no gap at all, so the first
-   chip's border started on the title's last character and every chip after
-   it touched its neighbour. Beyond `BROWSE_LABEL_CHIP_LIMIT` the rest
-   collapse into one "+N" (`lib/browseColumns.ts`) — in a fixed-layout table
-   a long label list has nowhere to grow but down, and a two-line row breaks
-   the scan rhythm of every row around it. */
+/* A row's GitHub labels. The cluster's shape (display/gap/alignment/offset)
+   comes from `.label-chips`, which this element also carries; what a TABLE ROW
+   adds is the clipping split — the reason the collapse chip is a SIBLING of
+   this cluster in the title line rather than its last child.
+
+   The title cell clips (`overflow: hidden` — the rule that stops any column
+   painting over the next), so whatever sits at the end of the title line is
+   what gets cut. That was the "+N" itself: 42% of it drawn at 1280px, none at
+   800px, and its tooltip unreachable because there was nothing left to hover.
+
+   Now this cluster is the clipping box (`min-width: 0; overflow: hidden`) and
+   the collapse chip is outside it with `flex: none`, so the flex algorithm
+   takes width off the CHIPS — which can shrink to nothing and clip — and
+   never off the chip that says how much is hidden. Measured at 1280px: the
+   cluster gives up 120px and the "+N" lands exactly on the cell's content
+   edge, fully drawn and hit-testable.
+
+   (An earlier attempt nested the chips in an inner box and left the cluster
+   with its automatic minimum size, on the theory that min-content would
+   reserve the collapse chip's width. It does not: a flex item's min-content
+   contribution is not clamped by its flex base size in practice, so the
+   cluster's minimum stayed the full width of its chips, it never shrank at
+   all, and the whole line overflowed the cell — 0% of the "+N" visible.
+   `min-width: 0` on the box that is allowed to clip is what actually works.) */
 .pr-browser-labels {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--browse-chip-gap);
-  flex: 0 1 auto;
-  min-width: 0;
-  margin-left: 2px;
+  /* `flex: 0 0 auto` — content-sized, and NEITHER grows nor shrinks.
+
+     No shrink, because the per-row fit measurement
+     (`useFittedChipCount`) has already chosen a chip count that fits: a
+     cluster that could still shrink would clip a chip the fit had promised to
+     draw in full, which is exactly what happened while it was `0 1 auto` (the
+     title's shrink weight only skewed the split, it did not sequence it).
+
+     No grow, because a grown cluster puts its spare width AFTER its chips,
+     pushing the collapse chip away from the labels it counts and out to the
+     next column's edge. The line's spare width sits at its end instead, which
+     is where the eye expects it.
+
+     `overflow: hidden` is a pure SAFETY NET now — with the fit correct it
+     never clips anything (`scrollWidth === clientWidth` on every cluster is
+     asserted in the browser), and a cluster that somehow did overflow should
+     crop rather than paint across the next column. */
+  flex: 0 0 auto;
+  overflow: hidden;
+  /* `margin-left` on a flex item ADDS to its container's `gap`, so the title
+     line's own gap is cancelled out here to land the cluster exactly
+     `--label-chip-offset` from whatever precedes it — the same distance
+     `.label-chips` gets in the PR view, where no flex gap is in play. */
+  margin-left: calc(var(--label-chip-offset) - var(--browse-chip-gap));
 }
-/* The individual chips are what shrink when the title cell runs out of room —
-   NOT the cluster (an `overflow: hidden` cluster clips whatever sits at its
-   right edge, which is exactly the "+N" that says how much is hidden). Each
-   chip ellipsises down to a couple of characters; "+N" never shrinks. */
+/* Step 1 of the fit measurement (`useFittedChipCount`) renders every chip the
+   width tier allows plus the widest collapse chip this row could need, purely
+   to be measured. `useLayoutEffect` already runs before paint, so this is
+   belt-and-braces against a frame that shows the torn intermediate the whole
+   measurement exists to prevent. `visibility`, not `display`, because a box
+   with no layout has nothing to measure. */
+.pr-browser-labels[data-measuring],
+.pr-browser-labels-more[data-measuring] {
+  visibility: hidden;
+}
+
+/* Chips never shrink below their own text. They used to be `flex: 0 1 auto`
+   with `min-width: 3ch` as the floor, but a chip is border-box and carries
+   18px of padding+border, so "3ch" left ~2px for the text itself — real rows
+   rendered "e." and "d.". Shrinking is the cluster's job now; each chip is its
+   natural width, capped at 14 characters of TEXT. The `+ 18px` is that same
+   chrome, added back: a bare `14ch` is a BORDER-box cap and spends 18px of
+   itself on padding, which measured out at 11.3 characters. */
 .pr-browser-labels .chip {
-  flex: 0 1 auto;
-  min-width: 3ch;
-  max-width: 14ch;
+  flex: none;
+  max-width: calc(14ch + 18px);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* Scoped through `.pr-browser-labels` so it actually OUTRANKS the shrink
-   rule above it (same specificity would lose on source order). */
-.pr-browser-labels .pr-browser-labels-more {
+/* The collapse chip — "+3" beside real chips, "N labels" at the narrowest
+   tier. Outside the cluster, so nothing can clip it; `flex: none`, so nothing
+   can shrink it. */
+.pr-browser-title-inner > .pr-browser-labels-more {
   flex: none;
-  min-width: auto;
   color: var(--text-muted);
+  /* Its own leading offset, same arithmetic as the cluster's: one cluster gap
+     when it follows real chips, one cluster OFFSET when it is the row's only
+     label affordance (the sub-800px tier, where it follows the draft badge). */
+  margin-left: calc(var(--label-chip-offset) - var(--browse-chip-gap));
+}
+.pr-browser-labels + .pr-browser-labels-more {
+  margin-left: calc(var(--label-chip-gap) - var(--browse-chip-gap));
 }
 .pr-browser-author,
 .pr-browser-role {
@@ -5700,7 +5819,11 @@ button.history-indicator:hover {
   font: inherit;
   color: inherit;
 }
+/* `:focus-within` as well as hover/active: tabbing to one hint used to
+   reveal only that one, so the pair read as a single stray glyph with no
+   sibling — the mouse got the whole group, the keyboard got half of it. */
 .pr-browser-row:hover .pr-browser-row-actions button,
+.pr-browser-row:focus-within .pr-browser-row-actions button,
 .pr-browser-row.active .pr-browser-row-actions button {
   opacity: 1;
 }

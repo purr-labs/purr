@@ -44,11 +44,13 @@
 import {
   Fragment,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import type {
   BrowsePayload,
@@ -68,8 +70,13 @@ import { ButtonProgress, LoadingLine, SkeletonRows } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import {
   BROWSE_COMPACT_QUERY,
-  BROWSE_LABEL_CHIP_LIMIT,
+  BROWSE_LABEL_QUERY_MEDIUM,
+  BROWSE_LABEL_QUERY_NARROW,
+  BROWSE_LABEL_QUERY_WIDE,
   browseColumns,
+  browseLabelChipLimit,
+  browseLabelSummary,
+  fitChipCount,
   type BrowseColumn,
   type BrowseColumnId,
 } from "../lib/browseColumns.ts";
@@ -357,34 +364,270 @@ const KeyHintTip = ({ label, hint }: { label: string; hint: string }): ReactNode
 );
 
 /**
- * A row's GitHub labels, as chips — capped at `BROWSE_LABEL_CHIP_LIMIT` with
- * a "+N" for the rest.
+ * The label cluster's `column-gap`, read from the DOM ONCE and remembered.
  *
- * Two reasons for the cap: the table is `table-layout: fixed`, so a long
- * label list has nowhere to go but DOWN, and a row that grows to two lines
- * for its labels breaks the scan rhythm of every row around it (a real
- * six-label PR measured 52px against its neighbours' 33px). The chips share
- * the PR view's own label-chip shape — one flex container, one gap token,
- * `vertical-align: middle` against the title — rather than the bare
- * `.chip` siblings this used to render with no spacing between them at all.
+ * It resolves `--label-chip-gap`, a static design token with the same value in
+ * every row and every theme, so reading it per row per measurement was 100
+ * redundant `getComputedStyle` calls — the one API here that is guaranteed to
+ * force a style recalculation — on every layout change. Cached against the
+ * document rather than a module-level `let` alone, so a test rendering into a
+ * fresh document is not handed another document's number.
  */
-const LabelChips = ({ labels }: { labels: BrowsePrRow["labels"] }): ReactNode => {
+let cachedChipGap: { doc: Document; px: number } | null = null;
+const chipGapPx = (cluster: Element): number => {
+  const doc = cluster.ownerDocument;
+  if (cachedChipGap?.doc === doc) return cachedChipGap.px;
+  const px = Number.parseFloat(getComputedStyle(cluster).columnGap) || 0;
+  cachedChipGap = { doc, px };
+  return px;
+};
+
+/**
+ * Measures how many of a row's label chips actually FIT, and returns that
+ * count plus the ref the cluster must carry.
+ *
+ * Why measurement rather than the tier bound alone: chips are `flex: none`
+ * inside a cluster that clips (that is what protects the collapse chip — see
+ * `LabelChips` below), so `text-overflow` never fires on a chip and the
+ * cluster cuts it mid-glyph instead. Rendering the tier's bound blind produced
+ * chips 0px and 1.9px wide sitting next to a "+4" that was counting something
+ * else entirely. Only the browser knows a chip's width, so only the browser
+ * can answer "how many fit".
+ *
+ * The protocol is two renders, never more, per (layout width, tier, label
+ * list):
+ *
+ *  1. The MEASURING render puts all `bound` chips in the cluster plus a
+ *     collapse chip carrying this row's widest possible text, and marks both
+ *     `data-measuring` (which hides them, belt-and-braces — a
+ *     `useLayoutEffect` already runs before paint, so the torn intermediate is
+ *     never shown).
+ *  2. `fitChipCount` turns the measured numbers into k, one `setState`
+ *     follows, and the FITTED render draws exactly k whole chips.
+ *
+ * The available width is a property of the LINE, not of the cluster's own box:
+ *
+ *     available = the cluster's current width + the line's own spare width
+ *
+ * and it is computed TWICE from the one pass, because whether the fitted row
+ * needs a collapse chip at all depends on the answer:
+ *
+ *     withoutCollapse = clusterWidth + spare + the collapse chip's own cost
+ *     withCollapse    = clusterWidth + spare
+ *
+ * A row whose labels all fit renders no collapse chip, so measuring it as
+ * though it had one loses that chip's width for nothing. It is not a rounding
+ * error: the stand-in costs 35.25px of line (a 31.25px "+N" chip, the 6px line
+ * gap, its own −2px margin), and at 1180px that was every single-label row
+ * collapsing to "1 label" — 10 of 10 measured — when the label's own name would
+ * have fitted the moment the chip it was making room for went away. So `all`
+ * below is tried against the unreserved budget first, and only a row that
+ * really does have to hide something is measured against the reserved one.
+ * (The chip a k = 0 row actually renders is the wider "N labels" form, 64.36px
+ * and 72.36px of line; nothing budgets for that — the table's `min-width` floor
+ * is what guarantees the title column can hold it, and is calibrated against
+ * exactly that line.)
+ *
+ * Reading the CLUSTER's own width as "available" — which this did at first —
+ * is circular, and off by exactly one chip. The cluster is content-sized, so
+ * whenever the line has room to spare its box is precisely the chips it
+ * contains: `available === sum(bound chips)`, the 1px margin then rejects the
+ * last one, and the effective cap comes out one below the documented bound on
+ * every row with slack. At the 800–1023px tier, whose bound is 1, that meant a
+ * chip could never be drawn AT ALL — 25 of 75 labelled rows showed "1 label"
+ * with ~290px of free space beside it.
+ *
+ * The spare term is the line's width less the EXTENT its items actually
+ * occupy, not `clientWidth − scrollWidth`: `scrollWidth` is defined as at least
+ * `clientWidth`, so a line with room to spare reports the two as equal and the
+ * whole correction collapses to zero (the off-by-one survived a first attempt
+ * at this fix for exactly that reason). Measuring the extent as
+ * `max(right) − min(left)` over the items — rather than the simpler
+ * `lineRight − lastItemRight` — costs one loop over at most five rects and buys
+ * two things.
+ *
+ * One: it is correct whichever inline direction the line runs in. Under
+ * `dir=rtl` a line packs from the right, so the edge form reads the whole
+ * unused width as spare — measured on a real row, 291.5px of phantom room where
+ * the true spare was 45.25px, which draws the tier's bound unconditionally.
+ * purr has no RTL support anywhere, so this is latent rather than a bug today;
+ * the extent form costs nothing to be right about it, and (verified on the same
+ * row) is identical to the edge form in LTR, 47.25px both ways.
+ *
+ * Two: the collapse chip's own cost on the line falls out of the same rects, as
+ * the difference between the extent with it and the extent without it, so no
+ * gap or margin has to be re-derived in JS.
+ *
+ * The measurement happens AFTER the flex layout has squeezed the title as far
+ * as it will go (the title is the only shrinkable item — see
+ * `.pr-browser-title-text`), so the spare term is genuinely "what is left once
+ * the title has yielded". It goes NEGATIVE when the line is over, which is
+ * what lets the fit drop chips, and positive when there is room, which is what
+ * lets it keep them.
+ *
+ * All reads happen in one layout-effect phase with no interleaved writes, so
+ * the browser computes layout once however many rows are on screen; the guard
+ * on `shown === null` is what makes this a fixed two-render protocol rather
+ * than a measure/render loop. A width change re-enters step 1 (nothing is
+ * cached across widths — the available width is exactly what changed).
+ *
+ * Measuring with a collapse chip present even when the row may not end up
+ * needing one is deliberate: it makes the available width a floor rather than
+ * a guess, so the fit can be conservative by at most that chip's ~31px but can
+ * never overflow. The alternative — measuring without it and then discovering
+ * one is needed — puts a chip on the line that was never budgeted for, and
+ * since the collapse chip is last on the line, the cell would clip exactly the
+ * thing it exists to protect.
+ */
+const useFittedChipCount = (
+  labels: BrowsePrRow["labels"],
+  bound: number,
+  lineKey: string,
+): {
+  clusterRef: RefObject<HTMLSpanElement | null>;
+  /** The fitted count, or `null` while step 1 (the measuring render) is live. */
+  shown: number | null;
+} => {
+  const clusterRef = useRef<HTMLSpanElement>(null);
+  // The identity of the thing being measured. Anything in it changing means
+  // the previous answer is stale and step 1 has to run again — `lineKey` is
+  // everything OUTSIDE the cluster that moves the width available to it (see
+  // `Row`), and the rest is the cluster's own content.
+  const measureKey = `${lineKey}|${bound}|${labels.map((label) => label.name).join("\u0000")}`;
+  const [fit, setFit] = useState<{ key: string; shown: number }>({ key: "", shown: 0 });
+  const shown = fit.key === measureKey ? fit.shown : null;
+
+  useLayoutEffect(() => {
+    if (shown !== null) return;
+    const cluster = clusterRef.current;
+    if (!cluster) {
+      // No cluster to measure means the row is rendering no chips at all
+      // (`bound` is 0), which is already the settled answer.
+      setFit({ key: measureKey, shown: 0 });
+      return;
+    }
+    // Batched: every read below, then exactly one write (the `setFit`).
+    // FRACTIONAL chip widths (`getBoundingClientRect`, not `offsetWidth`):
+    // flex sizes boxes to fractions of a pixel, and rounding each chip UP
+    // while rounding the container DOWN manufactures a 1px overflow out of an
+    // exact fit.
+    const gap = chipGapPx(cluster);
+    const widths = [...cluster.children].map((chip) => chip.getBoundingClientRect().width);
+    const clusterWidth = cluster.getBoundingClientRect().width;
+    const line = cluster.parentElement;
+    // A missing parent cannot happen in this component's markup; falling back
+    // to no spare just reproduces the old conservative answer, not a throw.
+    const items = line
+      ? [...line.children].map((item) => ({ item, rect: item.getBoundingClientRect() }))
+      : [];
+    const extentOf = (of: typeof items): number =>
+      of.length === 0
+        ? 0
+        : Math.max(...of.map((each) => each.rect.right)) -
+          Math.min(...of.map((each) => each.rect.left));
+    const extent = extentOf(items);
+    const sansCollapse = items.filter(
+      (each) => !each.item.classList.contains("pr-browser-labels-more"),
+    );
+    const spare = line ? line.getBoundingClientRect().width - extent : 0;
+    // What the collapse chip costs the line: its width, the gap before it and
+    // its own margin, all at once — see this hook's doc.
+    const collapseCost = sansCollapse.length === items.length ? 0 : extent - extentOf(sansCollapse);
+    const withCollapse = clusterWidth + spare;
+    // Every label fitting means the fitted row renders NO collapse chip, so
+    // that is the budget to try first; anything less has to hide something and
+    // is measured against the reserved budget instead.
+    const all = fitChipCount(widths, gap, withCollapse + collapseCost, widths.length);
+    setFit({
+      key: measureKey,
+      shown: all === labels.length ? all : fitChipCount(widths, gap, withCollapse, widths.length),
+    });
+  }, [measureKey, shown]);
+
+  return { clusterRef, shown };
+};
+
+/**
+ * A row's GitHub labels: the chips that FIT (at most the width tier's bound —
+ * see `lib/browseColumns.ts`) plus ONE collapse chip for whatever is left.
+ *
+ * Why a bound at all: the table is `table-layout: fixed`, so a long label list
+ * has nowhere to go but DOWN, and a row that grows to two lines for its
+ * labels breaks the scan rhythm of every row around it (a real six-label PR
+ * measured 52px against its neighbours' 33px).
+ *
+ * Why the collapse chip is a SIBLING of the chip cluster rather than its last
+ * child: the title cell clips (`overflow: hidden`, the rule that stops any
+ * column painting over the next), so whatever sits at the end of the title
+ * line is what gets cut — and that was the chip saying how much is hidden.
+ * With the cluster as the clipping/shrinking box and the collapse chip beside
+ * it at `flex: none`, the chips are what gets cut and the count never is
+ * (measured before this: 42% of the "+N" drawn at 1280px, none at 800px, with
+ * its tooltip unreachable because there was nothing left to hover). See
+ * `.pr-browser-labels` in styles.css for the flex mechanics, including the
+ * nested arrangement that looked equivalent and was not.
+ *
+ * A chip is now drawn in full or not drawn — `useFittedChipCount` above is
+ * what makes that true, and it is why the cluster's own clipping should never
+ * actually be reached. When nothing fits, this is a single "N labels" chip.
+ *
+ * BOTH affordances carry the same tooltip: every one of the row's label names,
+ * not just the hidden tail. A row whose labels all fit has no collapse chip to
+ * hover, and either affordance should answer the same question — what are this
+ * row's labels.
+ */
+const LabelChips = ({
+  labels,
+  chipLimit,
+  lineKey,
+}: {
+  labels: BrowsePrRow["labels"];
+  /** The width tier's UPPER bound. The count actually drawn is measured. */
+  chipLimit: number;
+  /** Everything outside this cluster that moves the width available to it —
+   * see `Row`, which composes it. Purely a CHANGE SIGNAL: the measurement
+   * reads real geometry from the DOM, this only says the last answer is
+   * stale. */
+  lineKey: string;
+}): ReactNode => {
+  const bound = Math.min(chipLimit, labels.length);
+  const { clusterRef, shown } = useFittedChipCount(labels, bound, lineKey);
   if (labels.length === 0) return null;
-  const shown = labels.slice(0, BROWSE_LABEL_CHIP_LIMIT);
-  const rest = labels.slice(BROWSE_LABEL_CHIP_LIMIT);
+  // Step 1 renders the bound; step 2 renders what fit.
+  const measuring = shown === null;
+  const chipCount = shown ?? bound;
+  const hidden = labels.length - chipCount;
+  const allNames = labels.map((label) => label.name).join(", ");
   return (
-    <span className="pr-browser-labels">
-      {shown.map((label) => (
-        <span key={label.name} className="chip" style={{ background: `#${label.color}22` }}>
-          {label.name}
-        </span>
-      ))}
-      {rest.length > 0 && (
-        <Tooltip content={rest.map((label) => label.name).join(", ")}>
-          <span className="chip pr-browser-labels-more">+{rest.length}</span>
+    <>
+      {chipCount > 0 && (
+        <Tooltip content={allNames}>
+          <span
+            className="label-chips pr-browser-labels"
+            ref={clusterRef}
+            data-measuring={measuring || undefined}
+          >
+            {labels.slice(0, chipCount).map((label) => (
+              <span key={label.name} className="chip" style={{ background: `#${label.color}22` }}>
+                {label.name}
+              </span>
+            ))}
+          </span>
         </Tooltip>
       )}
-    </span>
+      {/* While measuring, the collapse chip stands in at its WIDEST for this
+       * row ("+<total>"), so the width the chips are measured against is a
+       * width the real chip can never exceed once k is known. */}
+      {(measuring || hidden > 0) && (
+        // A SIBLING of the cluster, not its last child — see
+        // `.pr-browser-labels` in styles.css for why.
+        <Tooltip content={allNames}>
+          <span className="chip pr-browser-labels-more" data-measuring={measuring || undefined}>
+            {measuring ? `+${labels.length}` : browseLabelSummary(hidden, chipCount)}
+          </span>
+        </Tooltip>
+      )}
+    </>
   );
 };
 
@@ -405,6 +648,8 @@ const Row = ({
   viewer,
   filter,
   columns,
+  chipLimit,
+  layoutWidth,
   isOpenTab,
   fullFidelityVerdict,
   rowsAt,
@@ -419,6 +664,15 @@ const Row = ({
    * the `<thead>` are built from, so a row can never hand a cell to the
    * wrong `<col>`'s width. See `lib/browseColumns.ts`. */
   columns: readonly BrowseColumn[];
+  /** The UPPER BOUND on labels that get their own chip at this width
+   * (`browseLabelChipLimit`); the count actually drawn is measured per row. */
+  chipLimit: number;
+  /** The dashboard's layout width, from ONE `ResizeObserver` in `PrBrowser`
+   * rather than one per row (100 observers reporting the same resize is 100
+   * callbacks and 100 chances to interleave a read with a write). Only ever
+   * compared for inequality, so jsdom's lack of `ResizeObserver` leaves it a
+   * perfectly good constant 0. */
+  layoutWidth: number;
   isOpenTab: boolean;
   /** When the page these rows came from was fetched — the `asOf` any identity
    * snapshot taken from this row is stamped with. */
@@ -434,6 +688,26 @@ const Row = ({
   const verdict = fullFidelityVerdict ?? deriveCourtForRow(pr, viewer);
   const role = yourRole(pr, viewer, filter);
   const ref = `${pr.owner}/${pr.repo}#${pr.number}`;
+  // Everything OUTSIDE the label cluster that changes the width available to
+  // it, so `LabelChips` re-measures when any of it moves. Two entries are easy
+  // to miss and both were, each with its own measured symptom: the COLUMN SET
+  // (widening the scope adds the Repo column and takes 168px off Title with no
+  // resize at all — three chips rendered into room for two, the third cut) and
+  // the TITLE itself. The badges and the open-tab glyph share the title line
+  // too, so they count as well.
+  const lineKey = [
+    layoutWidth,
+    columns.map((column) => column.id).join(","),
+    isOpenTab,
+    pr.state,
+    pr.isDraft,
+    // The TITLE, because the line's spare width is measured after the title
+    // has taken (or been squeezed out of) its own room: a refetch that changes
+    // only the title changes how much is left for chips, in both directions. A
+    // long→short edit used to leave a row saying "1 label" with 172px free,
+    // and short→long used to overflow.
+    pr.title,
+  ].join("|");
   // Keyed by column id and rendered through `columns` below — never as a
   // hand-ordered JSX list. See `lib/browseColumns.ts` for why.
   const cells: Record<BrowseColumnId, ReactNode> = {
@@ -486,7 +760,7 @@ const Row = ({
             </span>
           )}
           {pr.isDraft && <span className="chip">draft</span>}
-          <LabelChips labels={pr.labels} />
+          <LabelChips labels={pr.labels} chipLimit={chipLimit} lineKey={lineKey} />
         </span>
       </td>
     ),
@@ -610,6 +884,18 @@ const initialPrefs = () => {
 
 const keyOf = (pr: BrowsePrRow): string => prRefKey(pr);
 
+/** Rows by `keyOf`, first occurrence wins — see the call site for why two
+ * pages of the same table can name the same PR twice. */
+const dedupeByKey = (rows: readonly BrowsePrRow[]): BrowsePrRow[] => {
+  const seen = new Set<string>();
+  return rows.filter((pr) => {
+    const key = keyOf(pr);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+};
+
 export const PrBrowser = (): ReactNode => {
   const boot = useBoot(true).data;
   const currentRepo = boot?.currentRepo ?? null;
@@ -643,6 +929,28 @@ export const PrBrowser = (): ReactNode => {
   // so `/`, `j`/`k`, `1`-`6` etc. all work the instant the dashboard opens.
   useEffect(() => {
     containerRef.current?.focus();
+  }, []);
+
+  // ONE `ResizeObserver` for the whole table, feeding the `layoutWidth` every
+  // row's label-fit measurement keys off (see `LabelChips`). On this container
+  // rather than the `<table>` because the container is always mounted (the
+  // table is not — it has loading and empty states) and because the table's
+  // width is a pure function of it (`width: 100%` over a `min-width` floor).
+  // Rows read their OWN geometry from the DOM; this only says "it moved".
+  //
+  // Rounded to whole pixels and compared before storing, so fractional
+  // scrollbar jitter cannot re-enter the measuring pass for all 100 rows on
+  // every animation frame.
+  const [layoutWidth, setLayoutWidth] = useState(0);
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container || typeof ResizeObserver !== "function") return undefined;
+    const observer = new ResizeObserver((entries) => {
+      const width = Math.round(entries[0]?.contentRect.width ?? 0);
+      setLayoutWidth((previous) => (previous === width ? previous : width));
+    });
+    observer.observe(container);
+    return () => observer.disconnect();
   }, []);
 
   // SHARED with the finder's inline selector (`PrSelector.tsx` variant=
@@ -788,7 +1096,17 @@ export const PrBrowser = (): ReactNode => {
   };
 
   const degraded = browse.data ? DEGRADED.has(browse.data.remote.status) : false;
-  const rows = [...(degraded ? lastGoodRows : (browse.data?.rows ?? [])), ...extraRows];
+  // DEDUPED by `prRefKey`, defensively: `extraRows` comes from a SECOND fetch
+  // ("load more", one cursor page later), and a PR updated between the two
+  // moves in the sort order — so the same row can legitimately arrive in both
+  // pages. Two rows sharing a key give React two siblings with the same
+  // `key`, which it resolves by reusing one's DOM for the other; a live
+  // resize probe caught that desyncing 7 rows' cells for a frame. Keeping the
+  // FIRST occurrence keeps the copy from the newer fetch.
+  const rows = dedupeByKey([
+    ...(degraded ? lastGoodRows : (browse.data?.rows ?? [])),
+    ...extraRows,
+  ]);
   // When these rows were fetched — what an identity snapshot taken from one is
   // stamped with (never `Date.now()`, which would claim a stale row is fresh).
   const rowsAt = browse.dataUpdatedAt;
@@ -953,6 +1271,18 @@ export const PrBrowser = (): ReactNode => {
   // group header's span, by construction.
   const compact = useMediaQuery(BROWSE_COMPACT_QUERY);
   const columns = browseColumns({ repo: scope.kind !== "repo", compact });
+  // The label chip cap rides the same breakpoint mechanism as the column set
+  // (see `browseLabelChipLimit`): three unconditional `useMediaQuery` calls,
+  // widest tier first, rather than a loop over the queries — hooks may not be
+  // called from a callback.
+  const wideLabels = useMediaQuery(BROWSE_LABEL_QUERY_WIDE);
+  const mediumLabels = useMediaQuery(BROWSE_LABEL_QUERY_MEDIUM);
+  const narrowLabels = useMediaQuery(BROWSE_LABEL_QUERY_NARROW);
+  const chipLimit = browseLabelChipLimit({
+    wide: wideLabels,
+    medium: mediumLabels,
+    narrow: narrowLabels,
+  });
 
   const renderRow = (pr: BrowsePrRow, index: number): ReactNode => (
     <Row
@@ -963,6 +1293,8 @@ export const PrBrowser = (): ReactNode => {
       viewer={viewer}
       filter={prefs.filter}
       columns={columns}
+      chipLimit={chipLimit}
+      layoutWidth={layoutWidth}
       isOpenTab={openTabKeys.has(keyOf(pr))}
       fullFidelityVerdict={fullFidelityVerdicts.get(keyOf(pr))}
       rowsAt={rowsAt}

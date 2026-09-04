@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { dropIndexAt, DRAG_THRESHOLD_PX, type TabExtent } from "./tabReorder.ts";
+import {
+  autoscrollDirection,
+  AUTOSCROLL_EDGE_PX,
+  dropIndexAt,
+  DRAG_THRESHOLD_PX,
+  shiftExtents,
+  type TabExtent,
+} from "./tabReorder.ts";
 
 /** Three 100px tabs with 2px gaps, at the strip's usual left inset. */
 const strip: TabExtent[] = [
@@ -45,5 +52,60 @@ describe("dropIndexAt", () => {
     // one must.
     expect(DRAG_THRESHOLD_PX).toBeGreaterThan(2);
     expect(DRAG_THRESHOLD_PX).toBeLessThan(8);
+  });
+});
+
+describe("autoscrollDirection", () => {
+  /** A strip 400px wide at the viewport's left edge. */
+  const nav: TabExtent = { left: 0, right: 400 };
+
+  it("is inert across the whole middle of the strip", () => {
+    expect(autoscrollDirection(200, nav)).toBe(0);
+    expect(autoscrollDirection(AUTOSCROLL_EDGE_PX + 1, nav)).toBe(0);
+    expect(autoscrollDirection(400 - AUTOSCROLL_EDGE_PX - 1, nav)).toBe(0);
+  });
+
+  it("scrolls left inside the left edge zone and right inside the right one", () => {
+    expect(autoscrollDirection(0, nav)).toBe(-1);
+    expect(autoscrollDirection(AUTOSCROLL_EDGE_PX - 1, nav)).toBe(-1);
+    expect(autoscrollDirection(400, nav)).toBe(1);
+    expect(autoscrollDirection(400 - AUTOSCROLL_EDGE_PX + 1, nav)).toBe(1);
+  });
+
+  it("keeps scrolling once the pointer has left the strip entirely", () => {
+    // A drag can be pulled well past the edge; the zone has no far side.
+    expect(autoscrollDirection(-500, nav)).toBe(-1);
+    expect(autoscrollDirection(9999, nav)).toBe(1);
+  });
+
+  it("measures the zones from the STRIP, not the viewport", () => {
+    const offset: TabExtent = { left: 1000, right: 1400 };
+    expect(autoscrollDirection(1200, offset)).toBe(0);
+    expect(autoscrollDirection(1000, offset)).toBe(-1);
+    expect(autoscrollDirection(1400, offset)).toBe(1);
+  });
+});
+
+describe("shiftExtents", () => {
+  it("moves every extent LEFT when the strip scrolled right", () => {
+    expect(shiftExtents(strip, 50)).toEqual([
+      { left: -42, right: 58 },
+      { left: 60, right: 160 },
+      { left: 162, right: 262 },
+    ]);
+  });
+
+  it("moves them right for a negative delta", () => {
+    expect(shiftExtents([{ left: 10, right: 20 }], -5)).toEqual([{ left: 15, right: 25 }]);
+  });
+
+  it("returns the SAME array for a zero delta — a clamped scroll changed nothing", () => {
+    expect(shiftExtents(strip, 0)).toBe(strip);
+  });
+
+  it("composes with dropIndexAt: a scrolled strip resolves the same pointer elsewhere", () => {
+    // x=150 sits over tab 1 before the scroll and over tab 2 after it.
+    expect(dropIndexAt(150, strip)).toBe(1);
+    expect(dropIndexAt(150, shiftExtents(strip, 102))).toBe(2);
   });
 });

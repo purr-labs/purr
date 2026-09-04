@@ -799,9 +799,9 @@ describe("Tooltip", () => {
 
     it("keeps one that opens DURING suppression off screen too (a hover-intent timer landing mid-gesture)", () => {
       const { rerender } = render(<SuppressedHarness suppressed={false} />);
-      // The intent timer starts before the gesture does, and fires while it
-      // is in flight — the case a suppression that only reacted to its own
-      // edge would miss.
+      // The intent timer starts before the gesture does and fires while it is
+      // in flight. `openNow` is gated, so this never enters the open state at
+      // all — the timer resolves into a no-op rather than an open-then-close.
       act(() => {
         fireEvent.mouseEnter(screen.getByRole("button"));
       });
@@ -810,6 +810,62 @@ describe("Tooltip", () => {
         vi.advanceTimersByTime(400);
       });
       expect(screen.queryByRole("tooltip")).toBeNull();
+    });
+
+    // The defect this replaced: suppression used to close AFTER `open` had
+    // already gone true, so `onOpenChange` reported a full open→close pair for
+    // a card that was never painted. `PrTabs`' warm-hover window counts those,
+    // which is how hesitating over a tab mid-drag left the strip primed to pop
+    // a 360px card in 30ms on the next hover.
+    it("reports NOTHING through onOpenChange for a hover that lands while suppressed", () => {
+      const calls: boolean[] = [];
+      render(
+        <Tooltip content="Hint" suppressed onOpenChange={(open) => calls.push(open)}>
+          <button type="button">Trigger</button>
+        </Tooltip>,
+      );
+      act(() => {
+        fireEvent.mouseEnter(screen.getByRole("button"));
+      });
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(calls).toEqual([]);
+      expect(screen.queryByRole("tooltip")).toBeNull();
+    });
+
+    it("reports NOTHING for a FOCUS that lands while suppressed", () => {
+      const calls: boolean[] = [];
+      render(
+        <Tooltip content="Hint" suppressed onOpenChange={(open) => calls.push(open)}>
+          <button type="button">Trigger</button>
+        </Tooltip>,
+      );
+      // Focus normally opens with no delay at all, so there is not even an
+      // intent timer between the event and the state it used to enter.
+      act(() => {
+        fireEvent.focus(screen.getByRole("button"));
+      });
+      expect(calls).toEqual([]);
+      expect(screen.queryByRole("tooltip")).toBeNull();
+    });
+
+    it("still reports the close of a card that WAS open when suppression started", () => {
+      // The one transition that is real and must survive: this card was painted,
+      // so its consumers are entitled to hear it go away.
+      const calls: boolean[] = [];
+      const Harness = ({ suppressed }: { suppressed: boolean }): ReactNode => (
+        <Tooltip content="Hint" suppressed={suppressed} onOpenChange={(open) => calls.push(open)}>
+          <button type="button">Trigger</button>
+        </Tooltip>
+      );
+      const { rerender } = render(<Harness suppressed={false} />);
+      act(() => {
+        fireEvent.focus(screen.getByRole("button"));
+      });
+      expect(calls).toEqual([true]);
+      rerender(<Harness suppressed />);
+      expect(calls).toEqual([true, false]);
     });
   });
 });

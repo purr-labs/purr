@@ -17,6 +17,8 @@
 // nothing is committed until the drop — see `TabDrag` below.
 
 import {
+  memo,
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -24,14 +26,22 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
-import type { PrRefPayload } from "@purr/api-types";
+import type { PrActivityPayload, PrRefPayload } from "@purr/api-types";
 
 import { openPr } from "../actions.ts";
-import { tabActivity, eventLine, type DotKind } from "../lib/activity.ts";
+import { tabActivity, eventLine, type DotKind, type LastSeenMark } from "../lib/activity.ts";
 import { samePrRef } from "../lib/hash.ts";
 import { isTrackedActivity } from "../lib/tabCard.ts";
 import { identityAddsNothing, identityFromActivity } from "../lib/tabIdentity.ts";
-import { dropIndexAt, DRAG_THRESHOLD_PX, type TabExtent } from "../lib/tabReorder.ts";
+import {
+  autoscrollDirection,
+  AUTOSCROLL_INTERVAL_MS,
+  AUTOSCROLL_STEP_PX,
+  dropIndexAt,
+  DRAG_THRESHOLD_PX,
+  shiftExtents,
+  type TabExtent,
+} from "../lib/tabReorder.ts";
 import { useFocusGrace } from "../lib/useFocusGrace.ts";
 import {
   useActivity,
@@ -94,7 +104,11 @@ const useWarmHoverDelay = (): {
     cooldown.current = setTimeout(() => setHoverDelayMs(DEFAULT_HOVER_DELAY_MS), WARM_WINDOW_MS);
   };
 
-  const onCardOpenChange = (key: string, open: boolean): void => {
+  // `useCallback([])`, and it has to be: this is a prop on every memoized
+  // `PrTab`, so a fresh closure per render would invalidate all of them on
+  // every single `pointermove` and quietly undo the memoization. Safe with no
+  // deps — it only touches refs and a setter, all of which are stable.
+  const onCardOpenChange = useCallback((key: string, open: boolean): void => {
     if (cooldown.current) {
       clearTimeout(cooldown.current);
       cooldown.current = null;
@@ -107,7 +121,7 @@ const useWarmHoverDelay = (): {
     openCards.current.delete(key);
     if (openCards.current.size > 0) return;
     scheduleCooldown();
-  };
+  }, []);
 
   // A belt-and-suspenders prune keyed on `tabs` used to live here, for a
   // tab removed from the strip while its card was open. Removed: it was an
@@ -138,9 +152,9 @@ const useWarmHoverDelay = (): {
  * `PrTabs`'s `setGesture`.
  *
  * Nothing is committed to the store until the drop: `moveTab` is called once,
- * from `pointerup`, which is what makes Escape (and `pointercancel`, and an
- * unmount) a cancel with no undo to perform — abandoning the gesture IS
- * restoring the order.
+ * from `pointerup`, which is what makes every cancel — Escape,
+ * `pointercancel`, the strip's composition changing, an unmount — a cancel with
+ * no undo to perform. Abandoning the gesture IS restoring the order.
  */
 interface TabDrag {
   /** Strip index of the tab under the pointer when the press began. */
@@ -148,7 +162,9 @@ interface TabDrag {
   /** The one pointer this gesture belongs to; a second finger is ignored. */
   pointerId: number;
   /** `clientX` at `pointerdown` — the origin both the threshold and the
-   * dragged tab's transform are measured from. */
+   * dragged tab's transform are measured from. Walked BACK by every
+   * autoscroll tick (see `scrollBy`), so `dx` keeps naming the offset that
+   * holds the tab under the pointer as the strip slides beneath it. */
   startX: number;
   /** Horizontal travel since `startX`, for that transform. */
   dx: number;
@@ -159,6 +175,16 @@ interface TabDrag {
   /** False until the pointer has travelled `DRAG_THRESHOLD_PX`: below that
    * this is still a CLICK, and must activate the tab as it always did. */
   dragging: boolean;
+  /** The pointer's last known `clientX`. Autoscroll re-derives `to` from it on
+   * every tick — the strip moves under a pointer that isn't itself moving, so
+   * there is no `pointermove` to recompute from. */
+  clientX: number;
+  /** Which way autoscroll should currently be scrolling, or 0 for "nothing to
+   * do at all" — see `autoscrollFor`. Carried on the gesture rather than
+   * recomputed inside the interval, so the interval is only ARMED while it has
+   * real work: a drag across the middle of the strip, or any drag on a strip
+   * that does not overflow, schedules nothing and measures nothing. */
+  autoscroll: -1 | 0 | 1;
 }
 
 /** The dot itself — colored by `kind` (the highest-priority unseen event's
@@ -166,6 +192,179 @@ interface TabDrag {
 const TabIndicator = ({ kind }: { kind: DotKind }): ReactNode => (
   <span className={`pr-tab-dot pr-tab-dot-${kind}`} aria-hidden="true" />
 );
+
+/** What one `PrTab` needs. Every field is either a primitive or a reference
+ * that is stable across a `pointermove` — see `PrTab`'s own doc. */
+interface PrTabProps {
+  tab: PrRefPayload;
+  /** Strip position, for `onTabPointerDown`'s `from`. */
+  index: number;
+  /** `prTabKey(tab)`, computed once by the parent rather than twice. */
+  tabKey: string;
+  active: boolean;
+  /** Whether this tab is the strip's single roving tab stop. */
+  roving: boolean;
+  payload: PrActivityPayload | undefined;
+  mark: LastSeenMark | undefined;
+  viewerLogin: string | null;
+  /** The persisted snapshot's title, if any — the live one wins when present. */
+  identityTitle: string | undefined;
+  hoverDelayMs: number;
+  suppressed: boolean;
+  dragged: boolean;
+  /** Horizontal offset for the dragged tab's transform; 0 for every other tab,
+   * so a move does not invalidate them. */
+  dx: number;
+  dropSide: "" | " drop-before" | " drop-after";
+  onCardOpenChange: (key: string, open: boolean) => void;
+  onTabPointerDown: (event: ReactPointerEvent<HTMLElement>, from: number, tabKey: string) => void;
+  onActivate: (tab: PrRefPayload) => void;
+  /** `keyboard` distinguishes Enter/Space on the × from a real mouse click. */
+  onClose: (tab: PrRefPayload, keyboard: boolean) => void;
+}
+
+/**
+ * One tab of the strip, MEMOIZED — and that is the point of it being its own
+ * component rather than an inline block in the map.
+ *
+ * A drag sets React state on every `pointermove` (the gesture's `dx` and its
+ * target), so the strip re-rendered its whole subtree ~60 times a second: two
+ * `Tooltip`s per tab plus the "+"/Browse pair, 2N+2 components per move, for a
+ * gesture where at most three tabs actually look any different. With `memo` and
+ * the prop split in the map below (`dx` zero for everyone but the dragged tab,
+ * `dropSide` empty for everyone but the indicator's target), a move re-renders
+ * the dragged tab, the tab gaining the line, and the tab losing it — nothing else.
+ *
+ * Every callback prop is a stable `useCallback` in the parent; passing inline
+ * closures here would defeat `memo` completely and silently.
+ */
+const PrTab = memo(
+  ({
+    tab,
+    index,
+    tabKey,
+    active,
+    roving,
+    payload,
+    mark,
+    viewerLogin,
+    identityTitle,
+    hoverDelayMs,
+    suppressed,
+    dragged,
+    dx,
+    dropSide,
+    onCardOpenChange,
+    onTabPointerDown,
+    onActivate,
+    onClose,
+  }: PrTabProps): ReactNode => {
+    // ONE decision drives the dot's color AND its aria-label suffix — see
+    // `tabActivity`'s own doc for the "dot lit, tooltip empty" inconsistency
+    // this replaces. The card (below) derives its OWN unseen-lines block from
+    // the same payload/mark/viewerLogin, just capped lower (`buildTabCard`'s
+    // `CARD_MAX_UNSEEN_LINES`) — there is no second tooltip, so this is only
+    // ever asked for `kind`/`unseenCount`.
+    const { kind, unseenCount, showDot } = tabActivity(payload, mark, viewerLogin);
+    // The label's title: the LIVE one when the poller is tracking this tab,
+    // else the persisted snapshot's. Deliberately never the cached session's
+    // directly — a session landing writes the snapshot (`useSessionIdentities`),
+    // so the label only ever changes when the title actually changed upstream.
+    // No swap, no jump.
+    const tabTitle = (isTrackedActivity(payload) ? payload?.title : undefined) ?? identityTitle;
+    // Ref FIRST, so the announced name is stable across the title arriving;
+    // then the title; then the dot's suffix, exactly as before.
+    const named = tabTitle ? `${title(tab)} — ${tabTitle}` : title(tab);
+    const ariaLabel = !showDot
+      ? named
+      : unseenCount > 0
+        ? `${named} · ${unseenCount} new`
+        : `${named} · new`;
+    return (
+      <Tooltip
+        content={
+          <TabCard
+            tab={tab}
+            activity={payload}
+            mark={mark}
+            viewerLogin={viewerLogin}
+            active={active}
+          />
+        }
+        className="tooltip-wide"
+        hoverDelayMs={hoverDelayMs}
+        // A drag crosses every tab between grab and drop; without this, each
+        // one pops its 360px card open over the strip the user is aiming at
+        // (instantly, thanks to the warm window).
+        suppressed={suppressed}
+        onOpenChange={(open) => onCardOpenChange(tabKey, open)}
+      >
+        <div
+          role="tab"
+          aria-selected={active}
+          aria-label={ariaLabel}
+          data-tab-key={tabKey}
+          tabIndex={roving ? 0 : -1}
+          className={`pr-tab${active ? " active" : ""}${dragged ? " dragging" : ""}${dropSide}`}
+          // The dragged tab follows the pointer horizontally — chosen over
+          // reflowing the strip live because it keeps the drop geometry
+          // (`dragExtentsRef`) fixed for the whole gesture, so the target
+          // can't oscillate under a stationary pointer.
+          style={dragged ? { transform: `translateX(${dx}px)` } : undefined}
+          onPointerDown={(event) => onTabPointerDown(event, index, tabKey)}
+          onClick={() => onActivate(tab)}
+          onAuxClick={(event) => {
+            if (event.button === 1) onClose(tab, false);
+          }}
+          onKeyDown={(event) => {
+            // Guard against a KEYDOWN BUBBLED UP from the nested `×` button (a
+            // real DOM child, not just visually nested): pressing Enter on a
+            // focused button also triggers the browser's own synthesized click
+            // as ITS default action, dispatched only after every keydown
+            // listener up the tree has run — so without this guard,
+            // `preventDefault` here cancelled that click (silently swallowing
+            // `closeTab`) and activated the PR instead of closing the tab the
+            // user was actually focused on.
+            if (event.target !== event.currentTarget) return;
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              onActivate(tab);
+            }
+          }}
+        >
+          {kind && <TabIndicator kind={kind} />}
+          {/* Two spans: the mono `repo#N` — the part that never changes width,
+              and what multi-repo strips need — then the title, CSS-truncated
+              (never measured; the full text is one hover away on the card and
+              in the `aria-label`). */}
+          <span className="pr-tab-label">
+            <span className="pr-tab-ref">{label(tab)}</span>
+            {tabTitle && <span className="pr-tab-title">{tabTitle}</span>}
+          </span>
+          {/* Suppressed mid-drag for the same reason as the card above: the
+              pointer sweeps straight over other tabs' × buttons. */}
+          <Tooltip content={`Close ${title(tab)}`} suppressed={suppressed}>
+            <button
+              type="button"
+              className="pr-tab-close"
+              aria-label={`Close ${title(tab)}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                // Enter/Space on a focused button reports `detail: 0`; a real
+                // pointer click reports >= 1. See `onClose` in the parent for
+                // why only the keyboard case refocuses a neighbour.
+                onClose(tab, event.detail === 0);
+              }}
+            >
+              ×
+            </button>
+          </Tooltip>
+        </div>
+      </Tooltip>
+    );
+  },
+);
+PrTab.displayName = "PrTab";
 
 export const PrTabs = (): ReactNode => {
   const tabs = useUi((state) => state.tabs);
@@ -203,12 +402,33 @@ export const PrTabs = (): ReactNode => {
   // why the ref is the truth and the state is only what gets painted.
   const dragRef = useRef<TabDrag | null>(null);
   const [drag, setDrag] = useState<TabDrag | null>(null);
-  // The tab rects as they were at `pointerdown` (see `lib/tabReorder.ts` for
-  // why they are snapshotted rather than re-measured mid-drag).
+  // The tab rects, snapshotted at `pointerdown` and thereafter only SHIFTED —
+  // never re-measured — by however far autoscroll has scrolled the strip
+  // (`shiftExtents`; see `lib/tabReorder.ts` for why re-measuring is not an
+  // option once a tab carries a transform).
   const dragExtentsRef = useRef<readonly TabExtent[]>([]);
-  // Set at the end of a REAL drag so the click the browser synthesises next
-  // doesn't ALSO activate the tab that was just dropped.
-  const suppressClickRef = useRef(false);
+  /**
+   * Which tabs' next synthesised click must be swallowed, by `prTabKey`. A SET
+   * KEYED BY TAB, and it has to be: this was one boolean, and two pointers can
+   * be producing clicks at the same time — a second finger pressing another tab
+   * while a drag runs. One flag meant whichever click arrived first consumed it
+   * and the other tab activated, so a single gesture could both reorder the
+   * strip AND switch PRs; and if the live gesture happened to end where it
+   * began it cleared the flag outright, letting the ignored finger's tab
+   * activate.
+   *
+   * Keyed by tab rather than by `pointerId` because a `click` does not reliably
+   * carry one: jsdom's is a plain `MouseEvent`, and a synthesised
+   * `element.click()` (some assistive tech) has no pointer at all — whereas the
+   * tab a click lands on is always known. Entries are added by the three things
+   * that mean "this tab's click is not an activation" (an ignored press, a drop
+   * that moved, a cancel) and consumed by that tab's own click.
+   *
+   * Cannot go stale into a genuine activation: a press that starts a FRESH
+   * gesture clears the whole set, and a press always precedes the click it
+   * would otherwise eat.
+   */
+  const suppressedClicksRef = useRef<Set<string>>(new Set());
   // `prTabKey` of a tab a keyboard move must re-focus once the strip has
   // re-rendered in the new order. React reorders the existing DOM nodes (the
   // keys are stable) rather than recreating them, but an `insertBefore` of a
@@ -221,7 +441,13 @@ export const PrTabs = (): ReactNode => {
   const refocusTabKeyRef = useRef<string | null>(null);
   // The strip's one live region: a reorder is a change a sighted user reads
   // off the strip itself, and nobody else would otherwise be told about.
+  // Written in TWO commits per move — see `announceMove`.
   const [announcement, setAnnouncement] = useState("");
+  // The text the effect below is about to put in the live region, and the
+  // counter that wakes it. See `announceMove` for why one `setState` is not
+  // enough.
+  const pendingAnnouncementRef = useRef<string | null>(null);
+  const [announceTick, setAnnounceTick] = useState(0);
 
   useEffect(() => {
     if (!focusRovingAfterCloseRef.current) return;
@@ -242,31 +468,72 @@ export const PrTabs = (): ReactNode => {
 
   /** Both writers of the gesture at once — the ref the window listeners
    * read, and the state the strip paints. */
-  const setGesture = (next: TabDrag | null): void => {
+  const setGesture = useCallback((next: TabDrag | null): void => {
     dragRef.current = next;
     setDrag(next);
+  }, []);
+
+  /**
+   * Ends the gesture without committing anything — Escape, `pointercancel`,
+   * the strip's composition changing under it, or unmount. A drag that got
+   * past the threshold still suppresses its synthesised click: the user asked
+   * to abandon the gesture, not to activate the tab they happened to press on.
+   *
+   * Component-scoped rather than defined inside the pointer effect, because
+   * the Escape effect (a separate one now, so Escape is only intercepted once
+   * a drag is REAL) needs the same function.
+   */
+  const cancelGesture = (): void => {
+    const current = dragRef.current;
+    if (!current) return;
+    // The GESTURE'S OWN tab, never a blanket suppression. A cancel is often
+    // triggered by something else entirely — a second finger tapping another
+    // tab's `×` changes `tabs`, which cancels through the pointer effect's
+    // cleanup — and a global flag then ate the next genuine click anywhere on
+    // the strip. `tabs` is the strip as it was when this closure was made,
+    // which is the strip `from` indexes.
+    if (current.dragging) {
+      const dragged = tabs[current.from];
+      if (dragged) suppressedClicksRef.current.add(prTabKey(dragged));
+    }
+    setGesture(null);
   };
 
   /**
-   * Announces a completed move — polite, once, and only for a move that
-   * really changed the order (a drop back where it started says nothing).
+   * Announces a completed move — polite, once per move, and only for a move
+   * that really changed the order (a drop back where it started says nothing).
    * Positional rather than "moved right": a drag can cross several tabs at
    * once, and the position is what tells a keyboard user whether to press
-   * again.
+   * again. Named, so the announcement identifies WHICH tab moved on a strip
+   * where several look alike.
    *
-   * NAMED, and that is load-bearing, not decoration. A polite live region
-   * whose text is set to the value it already holds mutates no DOM node, so
-   * screen readers announce NOTHING — and "Moved to position 2 of 3" alone
-   * repeats immediately in practice (verified live: dragging tab 1 to the
-   * middle, then moving tab 3 left, both land on position 2). Prefixing the
-   * moved tab's own ref makes a consecutive duplicate impossible instead of
-   * merely unlikely: two announcements are identical only if the SAME tab
-   * landed on the SAME position twice in a row, and the second of those is a
-   * no-op (`from === to`) that never announces at all.
+   * CLEARED FIRST, then filled from the effect below — two commits, not one,
+   * and that is the whole point. A polite live region whose text is rewritten
+   * to the value it already holds mutates no DOM node at all, so screen
+   * readers announce NOTHING. Naming the tab makes that collision rarer but
+   * NOT impossible: closing and reopening a tab shifts positions without
+   * announcing anything, so the same tab really can land on the same position
+   * twice in a row with no announcement between (e.g. move A to position 2 of
+   * 3, close a tab, open one, move A to position 2 of 3 again). Emptying the
+   * region and refilling it guarantees a mutation for EVERY move regardless
+   * of what the text says, which is the only version of "once per move" that
+   * does not depend on the text happening to differ.
    */
   const announceMove = (ref: PrRefPayload, to: number, total: number): void => {
-    setAnnouncement(`${title(ref)} moved to position ${to + 1} of ${total}`);
+    pendingAnnouncementRef.current = `${title(ref)} moved to position ${to + 1} of ${total}`;
+    setAnnouncement("");
+    setAnnounceTick((tick) => tick + 1);
   };
+
+  // The second half of `announceMove`: refills the (just-emptied) region.
+  // Keyed on the tick rather than on the text, so two identical
+  // announcements in a row still land as two separate DOM mutations.
+  useEffect(() => {
+    const text = pendingAnnouncementRef.current;
+    if (text === null) return;
+    pendingAnnouncementRef.current = null;
+    setAnnouncement(text);
+  }, [announceTick]);
 
   /** Commits a move and announces it — the one path both the drop and the
    * keyboard chord go through, so neither can grow a behaviour the other
@@ -292,34 +559,141 @@ export const PrTabs = (): ReactNode => {
    * button belongs to the context menu. Touch and pen need no separate path:
    * both report `button === 0` on a primary press.
    */
-  const onTabPointerDown = (event: ReactPointerEvent<HTMLElement>, from: number): void => {
-    // Cleared here, not only where a click consumes it: a drag that ends
-    // outside the strip synthesises no click at all, and a flag left set
-    // would go on to swallow the next REAL activation instead.
-    suppressClickRef.current = false;
-    if (event.button !== 0) return;
-    if (event.target instanceof Element && event.target.closest(".pr-tab-close")) return;
+  // Stable for `PrTab`'s `memo` (see `onCardOpenChange` above); reads refs and
+  // `setGesture` only, so it needs no deps.
+  const onTabPointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLElement>, from: number, tabKey: string): void => {
+      // A gesture is already live — a second finger landing on another tab, or a
+      // mouse button pressed during a touch drag. Ignore this press outright
+      // rather than letting it REPLACE the gesture, which is what used to happen:
+      // the first drag's drop was silently lost, and the second pointer's release
+      // click-activated whichever tab it had landed on. THIS tab's click is
+      // swallowed too — independently of whatever the live gesture goes on to
+      // do — so an ignored press is ignored end to end.
+      if (dragRef.current) {
+        suppressedClicksRef.current.add(tabKey);
+        return;
+      }
+      // Cleared here, not only where a click consumes it: a drag that ends
+      // outside the strip synthesises no click at all, and an entry left behind
+      // would go on to swallow the next REAL activation of that tab. Safe to
+      // clear wholesale — no gesture is live, so no pending suppression can
+      // still be owed to anyone.
+      suppressedClicksRef.current.clear();
+      if (event.button !== 0) return;
+      if (event.target instanceof Element && event.target.closest(".pr-tab-close")) return;
+      const nav = navRef.current;
+      if (!nav) return;
+      dragExtentsRef.current = Array.from(nav.querySelectorAll<HTMLElement>('[role="tab"]')).map(
+        (element) => {
+          const rect = element.getBoundingClientRect();
+          return { left: rect.left, right: rect.right };
+        },
+      );
+      setGesture({
+        from,
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        dx: 0,
+        to: from,
+        dragging: false,
+        clientX: event.clientX,
+        // Nothing is a drag yet, so nothing can be autoscrolling yet.
+        autoscroll: 0,
+      });
+    },
+    [setGesture],
+  );
+
+  /**
+   * Activating a tab from a click or Enter/Space. Swallows the click the browser
+   * synthesises after a drag that MOVED this tab, after a cancel, or for a press
+   * that was ignored because another gesture was already live — see
+   * `suppressedClicksRef`. `Set.delete` is the consume and the test at once: it
+   * reports whether the entry was there, and removes it either way.
+   */
+  const onActivate = useCallback((tab: PrRefPayload): void => {
+    if (suppressedClicksRef.current.delete(prTabKey(tab))) return;
+    openPr(tab);
+  }, []);
+
+  /**
+   * Closing a tab, from the × or a middle click. `keyboard` (Enter/Space on the
+   * focused ×) additionally refocuses whichever tab is now roving, so a keyboard
+   * user lands on an adjacent tab instead of `document.body`. A POINTER close
+   * deliberately does not: `useTooltip`'s focus path opens a card with NO delay
+   * and skips its own pointer-geometry backstop while
+   * `document.activeElement === trigger`, so refocusing unconditionally popped
+   * the neighbour's 360px card open and parked it there after an ordinary mouse
+   * click, until the pointer happened to cross that tab.
+   */
+  const onClose = useCallback((tab: PrRefPayload, keyboard: boolean): void => {
+    if (keyboard) focusRovingAfterCloseRef.current = true;
+    closeTab(tab);
+  }, []);
+
+  /**
+   * Whether — and which way — a drag whose pointer is at `clientX` should be
+   * autoscrolling the strip right now. `0` for every case with nothing to do:
+   * the pointer is across the middle, the strip does not overflow at all, or it
+   * is already scrolled hard against the end the pointer is asking for.
+   *
+   * Evaluated on each `pointermove` and after each tick that really scrolled,
+   * NOT inside the interval. That is what keeps a drag across the middle of the
+   * strip — the common case — from arming a 16ms timer that would force a
+   * layout (`getBoundingClientRect`) and attempt a `scrollLeft` write sixty
+   * times a second to conclude there was nothing to do.
+   */
+  const autoscrollFor = (clientX: number): -1 | 0 | 1 => {
     const nav = navRef.current;
-    if (!nav) return;
-    dragExtentsRef.current = Array.from(nav.querySelectorAll<HTMLElement>('[role="tab"]')).map(
-      (element) => {
-        const rect = element.getBoundingClientRect();
-        return { left: rect.left, right: rect.right };
-      },
-    );
+    if (!nav) return 0;
+    const maxScroll = nav.scrollWidth - nav.clientWidth;
+    if (maxScroll <= 0) return 0;
+    const rect = nav.getBoundingClientRect();
+    const direction = autoscrollDirection(clientX, { left: rect.left, right: rect.right });
+    if (direction === -1 && nav.scrollLeft <= 0) return 0;
+    if (direction === 1 && nav.scrollLeft >= maxScroll) return 0;
+    return direction;
+  };
+
+  /**
+   * Applies one autoscroll tick's worth of scrolling to the strip and folds
+   * the consequences back into the gesture: the snapshot shifts by however far
+   * the strip ACTUALLY scrolled (the DOM clamps `scrollLeft`, so asking for
+   * more than there is scrolls less), `startX` walks back by the same amount
+   * so the dragged tab stays under the pointer, and `to` is re-derived — the
+   * strip moved under a stationary pointer, so no `pointermove` will do it.
+   */
+  const scrollBy = (direction: -1 | 1): void => {
+    const nav = navRef.current;
+    const current = dragRef.current;
+    if (!nav || !current) return;
+    const before = nav.scrollLeft;
+    nav.scrollLeft = before + direction * AUTOSCROLL_STEP_PX;
+    const delta = nav.scrollLeft - before;
+    if (delta === 0) return;
+    dragExtentsRef.current = shiftExtents(dragExtentsRef.current, delta);
+    const startX = current.startX - delta;
+    const target = dropIndexAt(current.clientX, dragExtentsRef.current);
     setGesture({
-      from,
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      dx: 0,
-      to: from,
-      dragging: false,
+      ...current,
+      startX,
+      dx: current.clientX - startX,
+      to: target === -1 ? current.from : target,
+      // Re-asked now that `scrollLeft` has moved: reaching the far end returns
+      // 0 and disarms the interval, rather than leaving it ticking against a
+      // clamp for as long as the pointer stays in the zone.
+      autoscroll: autoscrollFor(current.clientX),
     });
   };
 
   const dragActive = drag !== null;
+  // Only a gesture PAST the threshold cancels on Escape, autoscrolls, paints,
+  // and silences the cards — an armed-but-still-a-click press must look and
+  // behave like nothing happened at all.
+  const dragging = drag !== null && drag.dragging;
   /**
-   * The gesture's listeners, on `window` rather than via
+   * The gesture's pointer listeners, on `window` rather than via
    * `setPointerCapture`: the pointer routinely leaves the tab (and the strip)
    * mid-drag, and a capture that the browser implicitly releases — a
    * long-press context menu, a touch the browser reclaims for a pan — would
@@ -327,67 +701,148 @@ export const PrTabs = (): ReactNode => {
    * gesture is armed, and keyed on the BOOLEAN so a re-register doesn't
    * happen on every single `pointermove`; the handlers read `dragRef` for the
    * live values.
+   *
+   * `tabs` IS a dependency, and the cleanup cancels the whole gesture rather
+   * than only nulling the ref. Both halves of that matter. A tab opening or
+   * closing mid-drag is entirely reachable — `useSessionErrorEscape` closing a
+   * sibling tab whose session failed, a middle click, `openPrBackground` from
+   * the dashboard — and `from`/`to` are INDICES: a change anywhere at or
+   * before `from` silently re-points it at a different tab, so re-snapshotting
+   * the geometry would fix the rects and still commit the wrong move. Cancel
+   * is the only answer that cannot move a tab the user never grabbed.
+   *
+   * Nulling the ref alone (what the cleanup used to do) was worse than either:
+   * `drag` STATE stayed set, so every handler bailed on the null ref while the
+   * strip kept rendering a tab translated and `.dragging`, kept `suppressed`
+   * true so no hover card could open, and — the real damage — kept a window
+   * CAPTURE keydown listener alive that `stopPropagation`'d every Escape in
+   * the app, leaving open modals un-dismissable until the next pointerdown.
    */
   useEffect(() => {
     if (!dragActive) return undefined;
-    /** Ends the gesture without committing anything — Escape, `pointercancel`,
-     * or unmount. A drag that got past the threshold still suppresses its
-     * synthesised click: the user asked to abandon the gesture, not to
-     * activate the tab they happened to press on. */
-    const cancel = (): void => {
-      const current = dragRef.current;
-      if (!current) return;
-      if (current.dragging) suppressClickRef.current = true;
-      setGesture(null);
-    };
     const onMove = (event: PointerEvent): void => {
       const current = dragRef.current;
       if (!current || event.pointerId !== current.pointerId) return;
       const dx = event.clientX - current.startX;
-      const dragging = current.dragging || Math.abs(dx) >= DRAG_THRESHOLD_PX;
-      const target = dragging ? dropIndexAt(event.clientX, dragExtentsRef.current) : current.from;
-      setGesture({ ...current, dx, dragging, to: target === -1 ? current.from : target });
+      const isDrag = current.dragging || Math.abs(dx) >= DRAG_THRESHOLD_PX;
+      const target = isDrag ? dropIndexAt(event.clientX, dragExtentsRef.current) : current.from;
+      setGesture({
+        ...current,
+        dx,
+        dragging: isDrag,
+        to: target === -1 ? current.from : target,
+        clientX: event.clientX,
+        autoscroll: isDrag ? autoscrollFor(event.clientX) : 0,
+      });
     };
     const onUp = (event: PointerEvent): void => {
       const current = dragRef.current;
       if (!current || event.pointerId !== current.pointerId) return;
       setGesture(null);
       if (!current.dragging) return;
-      suppressClickRef.current = true;
-      commitMove(current.from, current.to);
+      // `pointerup` carries its OWN coordinate, and it is the one that counts:
+      // for touch and pen it routinely differs from the last `pointermove`'s
+      // (a finger rolls as it lifts, a stylus drifts on the way up), so
+      // committing the last MOVE's target would drop the tab somewhere the
+      // user had already left.
+      const target = dropIndexAt(event.clientX, dragExtentsRef.current);
+      const to = target === -1 ? current.from : target;
+      // Only a move that actually happened swallows THIS tab's click. A drag
+      // that wandered more than the threshold and came back to the SAME tab has
+      // changed nothing, and the user still pressed and released on that tab —
+      // on a one-tab strip EVERY drag ends that way, and suppressing there made
+      // the only tab unactivatable by a slightly wiggly click. Note it can only
+      // ADD, never clear: another pointer's ignored press may be owed a swallow
+      // of its own, and clearing was how a wiggle-and-back let that finger's tab
+      // activate.
+      if (to !== current.from) {
+        const moved = tabs[current.from];
+        if (moved) suppressedClicksRef.current.add(prTabKey(moved));
+        // Restore the focus the browser gave this tab on pointerdown and
+        // React's reorder then took away (see `refocusTabKeyRef`) — but only
+        // if it really had it, so a drop never GRANTS focus (and with it an
+        // instantly-opening hover card) to a tab that never had any.
+        //
+        // The RESTORE half is an acknowledged mutation survivor, exactly like
+        // the keyboard path's: jsdom does not blur a node moved by
+        // `insertBefore`, so deleting the assignment below leaves "keeps focus
+        // on a dropped tab that HAD it" green. The GUARD half is pinned ("does
+        // not GRANT focus on a drop when the strip had none").
+        if (moved && navRef.current?.contains(document.activeElement)) {
+          const active = document.activeElement?.closest<HTMLElement>('[role="tab"]');
+          if (active?.dataset.tabKey === prTabKey(moved)) {
+            refocusTabKeyRef.current = prTabKey(moved);
+          }
+        }
+      }
+      commitMove(current.from, to);
     };
     const onCancelEvent = (event: PointerEvent): void => {
       if (dragRef.current?.pointerId !== event.pointerId) return;
-      cancel();
-    };
-    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      // Capture phase, and stopped here: a drag is the topmost interaction on
-      // screen while it runs, so its Escape must not also reach the shared
-      // dismiss stack (`lib/dismissStack.ts`, a DOCUMENT capture listener —
-      // window capture runs first) and peel off whatever is under it.
-      event.stopPropagation();
-      cancel();
+      cancelGesture();
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onCancelEvent);
-    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onCancelEvent);
-      window.removeEventListener("keydown", onKeyDown, true);
-      // A strip unmounting (or losing its last tab) mid-drag leaves the
-      // gesture ref set, which would make a later `pointerup` — with no
-      // listener left to read it — the only thing holding a stale drag.
-      dragRef.current = null;
+      cancelGesture();
     };
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- keyed on the
-    // BOOLEAN deliberately (see the doc above): depending on `drag` itself
-    // would tear down and re-register all four listeners on every pointermove.
-  }, [dragActive, tabs.length]);
+    // BOOLEAN, not on `drag` (which would re-register on every pointermove);
+    // `commitMove`/`cancelGesture` are re-created every render but only ever
+    // read `tabs`, which IS a dependency — and a change to it cancels the
+    // gesture outright, so neither can be called with a stale strip.
+  }, [dragActive, tabs]);
+
+  /**
+   * Escape cancels a drag — its own effect, gated on `dragging` rather than on
+   * "a gesture is armed", because this listener is at window CAPTURE and stops
+   * propagation. While merely armed (pressed, zero travel) there is nothing to
+   * cancel, and swallowing Escape there would eat it for the shared dismiss
+   * stack (`lib/dismissStack.ts`, a DOCUMENT capture listener — window capture
+   * runs first) for as long as a button is held down. Once a drag is REAL it is
+   * the topmost interaction on screen and Escape is rightly its own.
+   */
+  useEffect(() => {
+    if (!dragging) return undefined;
+    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      cancelGesture();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- `cancelGesture`
+    // is a fresh closure each render but reads only refs; re-registering a
+    // capture listener per render would be pure churn.
+  }, [dragging]);
+
+  /**
+   * Autoscroll: while a drag sits in either edge zone of an overflowing strip,
+   * scroll the strip under it (see `lib/tabReorder.ts#autoscrollDirection` for
+   * why an `overflow-x: auto` strip needs this at all). An interval rather than
+   * a `pointermove`-driven nudge — the pointer parks in the zone and stops
+   * moving, which is exactly when the scrolling has to keep going.
+   *
+   * Keyed on the DIRECTION, so the timer exists only while there is scrolling
+   * to do: `autoscrollFor` has already decided, on the last `pointermove` (or
+   * the last tick that moved), that the strip overflows and is not yet against
+   * the end being asked for. A drag across the middle of the strip, and any
+   * drag at all on a strip that fits, schedule nothing.
+   */
+  const autoscroll = drag?.autoscroll ?? 0;
+  useEffect(() => {
+    if (!dragging || autoscroll === 0) return undefined;
+    const timer = setInterval(() => scrollBy(autoscroll), AUTOSCROLL_INTERVAL_MS);
+    return () => clearInterval(timer);
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- same as the
+    // Escape effect: `scrollBy` reads only refs, and re-arming the interval on
+    // every render would reset its phase continuously.
+  }, [dragging, autoscroll]);
 
   /**
    * ←/→ on the strip moves DOM focus among the (roving-`tabIndex`) tab
@@ -529,9 +984,6 @@ export const PrTabs = (): ReactNode => {
   // the whole strip keyboard-unreachable): the active tab if there is one,
   // else the first tab in strip order.
   const rovingKey = activeKey ?? prTabKey(tabs[0]!);
-  // Only a gesture PAST the threshold paints (and silences the cards) — an
-  // armed-but-still-a-click press must look like nothing happened.
-  const dragging = drag !== null && drag.dragging;
   return (
     <nav
       className="pr-tabs"
@@ -549,33 +1001,12 @@ export const PrTabs = (): ReactNode => {
       <div role="tablist" aria-label="Open pull requests" className="pr-tabs-list">
         {tabs.map((tab, index) => {
           const key = prTabKey(tab);
-          const payload = activity?.[key];
-          const mark = lastSeen[key];
-          const active = samePrRef(tab, pr);
-          // ONE decision drives the dot's color AND its aria-label suffix —
-          // see `tabActivity`'s own doc for the "dot lit, tooltip empty"
-          // inconsistency this replaces. The card (below) derives its OWN
-          // unseen-lines block from the same payload/mark/viewerLogin, just
-          // capped lower (`buildTabCard`'s `CARD_MAX_UNSEEN_LINES`) — there is
-          // no second tooltip, so this is only ever asked for `kind`/`unseenCount`.
-          const { kind, unseenCount, showDot } = tabActivity(payload, mark, viewerLogin);
-          // The label's title: the LIVE one when the poller is tracking this
-          // tab, else the persisted snapshot's. Deliberately never the cached
-          // session's directly — a session landing writes the snapshot
-          // (`useSessionIdentities`), so the label only ever changes when the
-          // title actually changed upstream. No swap, no jump.
-          const tabTitle =
-            (isTrackedActivity(payload) ? payload?.title : undefined) ?? identities[key]?.title;
-          // Ref FIRST, so the announced name is stable across the title
-          // arriving; then the title; then the dot's suffix, exactly as before.
-          const named = tabTitle ? `${title(tab)} — ${tabTitle}` : title(tab);
-          const ariaLabel = !showDot
-            ? named
-            : unseenCount > 0
-              ? `${named} · ${unseenCount} new`
-              : `${named} · new`;
-          // The tab being dragged (it follows the pointer), and — on the tab
-          // the drop would land NEXT TO — which side the indicator line goes.
+          // The drag-derived props, and the ONLY ones that change on a
+          // `pointermove`: `dx` for the tab being dragged, `dropSide` for the
+          // tab gaining the indicator and the one losing it. Everything else a
+          // `PrTab` takes is stable across a move, which is what lets `memo`
+          // hold the re-render count at three tabs instead of all of them.
+          //
           // `moveTab` splices, so a rightward move lands the tab AFTER its
           // target and a leftward one BEFORE it (see that function's doc);
           // `to === from` is a drop that changes nothing, and draws no line.
@@ -587,104 +1018,27 @@ export const PrTabs = (): ReactNode => {
                 : " drop-before"
               : "";
           return (
-            <Tooltip
+            <PrTab
               key={key}
-              content={
-                <TabCard
-                  tab={tab}
-                  activity={payload}
-                  mark={mark}
-                  viewerLogin={viewerLogin}
-                  active={active}
-                />
-              }
-              className="tooltip-wide"
+              tab={tab}
+              index={index}
+              tabKey={key}
+              active={samePrRef(tab, pr)}
+              roving={key === rovingKey}
+              payload={activity?.[key]}
+              mark={lastSeen[key]}
+              viewerLogin={viewerLogin}
+              identityTitle={identities[key]?.title}
               hoverDelayMs={hoverDelayMs}
-              // A drag crosses every tab between grab and drop; without this,
-              // each one pops its 360px card open over the strip the user is
-              // aiming at (instantly, thanks to the warm window).
               suppressed={dragging}
-              onOpenChange={(open) => onCardOpenChange(key, open)}
-            >
-              <div
-                role="tab"
-                aria-selected={active}
-                aria-label={ariaLabel}
-                data-tab-key={key}
-                tabIndex={key === rovingKey ? 0 : -1}
-                className={`pr-tab${active ? " active" : ""}${isDragged ? " dragging" : ""}${dropSide}`}
-                // The dragged tab follows the pointer horizontally — chosen
-                // over reflowing the strip live because it keeps the drop
-                // geometry (`dragExtentsRef`) fixed for the whole gesture, so
-                // the target can't oscillate under a stationary pointer.
-                style={isDragged ? { transform: `translateX(${drag.dx}px)` } : undefined}
-                onPointerDown={(event) => onTabPointerDown(event, index)}
-                onClick={() => {
-                  // A completed drag synthesises a click on the tab it started
-                  // from; activating on it would make every reorder also switch
-                  // PRs (see `suppressClickRef`).
-                  if (suppressClickRef.current) {
-                    suppressClickRef.current = false;
-                    return;
-                  }
-                  openPr(tab);
-                }}
-                onAuxClick={(event) => {
-                  if (event.button === 1) closeTab(tab);
-                }}
-                onKeyDown={(event) => {
-                  // Guard against a KEYDOWN BUBBLED UP from the nested `×`
-                  // button (a real DOM child, not just visually nested):
-                  // pressing Enter on a focused button also triggers the
-                  // browser's own synthesized click as ITS default action,
-                  // dispatched only after every keydown listener up the tree
-                  // has run — so without this guard, `preventDefault` here
-                  // cancelled that click (silently swallowing `closeTab`) and
-                  // activated the PR instead of closing the tab the user was
-                  // actually focused on.
-                  if (event.target !== event.currentTarget) return;
-                  if (event.key === "Enter" || event.key === " ") {
-                    event.preventDefault();
-                    openPr(tab);
-                  }
-                }}
-              >
-                {kind && <TabIndicator kind={kind} />}
-                {/* Two spans: the mono `repo#N` — the part that never changes
-                    width, and what multi-repo strips need — then the title,
-                    CSS-truncated (never measured; the full text is one hover
-                    away on the card and in the `aria-label`). */}
-                <span className="pr-tab-label">
-                  <span className="pr-tab-ref">{label(tab)}</span>
-                  {tabTitle && <span className="pr-tab-title">{tabTitle}</span>}
-                </span>
-                {/* Suppressed mid-drag for the same reason as the card above:
-                    the pointer sweeps straight over other tabs' × buttons. */}
-                <Tooltip content={`Close ${title(tab)}`} suppressed={dragging}>
-                  <button
-                    type="button"
-                    className="pr-tab-close"
-                    aria-label={`Close ${title(tab)}`}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      // Refocus the neighbour ONLY for a keyboard-initiated
-                      // close (Enter/Space on a focused button reports
-                      // `detail: 0`; a real pointer click reports >= 1) —
-                      // `useTooltip`'s focus path opens a card with NO delay
-                      // and skips its own pointer-geometry backstop while
-                      // `document.activeElement === trigger`, so refocusing
-                      // unconditionally popped the NEIGHBOUR's 360px card
-                      // open and parked it there after an ordinary mouse
-                      // click, until the pointer happened to cross that tab.
-                      if (event.detail === 0) focusRovingAfterCloseRef.current = true;
-                      closeTab(tab);
-                    }}
-                  >
-                    ×
-                  </button>
-                </Tooltip>
-              </div>
-            </Tooltip>
+              dragged={isDragged}
+              dx={isDragged ? drag.dx : 0}
+              dropSide={dropSide}
+              onCardOpenChange={onCardOpenChange}
+              onTabPointerDown={onTabPointerDown}
+              onActivate={onActivate}
+              onClose={onClose}
+            />
           );
         })}
       </div>
@@ -695,7 +1049,10 @@ export const PrTabs = (): ReactNode => {
       <div className="visually-hidden" role="status" aria-live="polite">
         {announcement}
       </div>
-      <Tooltip content="Open another PR (⌘K)">
+      {/* Suppressed mid-drag like the tabs themselves: dragging the last tab
+          rightwards puts the pointer straight over these two, and a drag is no
+          time to pop a tip up in the landing zone. */}
+      <Tooltip content="Open another PR (⌘K)" suppressed={dragging}>
         <button
           type="button"
           className="pr-tab-add"
@@ -710,7 +1067,7 @@ export const PrTabs = (): ReactNode => {
       </Tooltip>
       {/* The dashboard is one click away without closing any tab — design
           §3.1's "Browse" affordance, the existing landing hash (`#/`). */}
-      <Tooltip content="Browse pull requests">
+      <Tooltip content="Browse pull requests" suppressed={dragging}>
         <button type="button" className="pr-tab-browse" aria-label="Browse" onClick={showLanding}>
           Browse
         </button>
