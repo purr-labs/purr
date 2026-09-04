@@ -1110,6 +1110,48 @@ describe("DiffPane split resize handle", () => {
     const removed = removeSpy.mock.calls.map(([type]) => type);
     expect(removed).toEqual(expect.arrayContaining(["pointermove", "pointerup", "pointercancel"]));
   });
+
+  it("elevates a comment row's content wrapper above the handle, not the whole row", () => {
+    // Regression: `.comment-row td` used to carry `position: relative;
+    // z-index: 3` itself (styles.css), so the handle's full-height overlay
+    // (z-index: 2) lost the hit-test across the ENTIRE row width — including
+    // the cell's own padding, where no thread/composer content is actually
+    // rendered. With several threads/composers open on a file, most of the
+    // divider column went dead, which is what got reported as "the split
+    // divider flat out doesn't work" (d1cfb69 only ever meant to protect the
+    // composer's own textarea, not the whole row — see that commit and the
+    // CSS comment above `.comment-row td > .thread, .comment-row td >
+    // .comment-card` in styles.css).
+    //
+    // jsdom has no layout/hit-testing, so this can't assert the actual
+    // z-index winner the way a real `elementFromPoint` probe would (that was
+    // verified live in a real browser: dragging from a comment row's empty
+    // margin now starts a resize, dragging over the card/textarea itself
+    // still doesn't). What jsdom CAN pin is the DOM shape the fix's CSS
+    // selector depends on: the elevated wrapper must be a DIRECT CHILD of
+    // the `<td>` — never the `<td>` itself, or the whole-row dead zone
+    // reappears.
+    renderDiffPane(
+      LOPSIDED_DIFF,
+      makeReview({ threads: [makeThread({ line: 1, originalLine: 1, side: "RIGHT" })] }),
+    );
+    act(() => openComposer("RIGHT", 1));
+
+    const threadRow = document.querySelector("tr.comment-row:not(.composer)");
+    expect(threadRow).toBeTruthy();
+    const threadCell = threadRow!.querySelector("td")!;
+    expect(threadCell.matches(".thread")).toBe(false);
+    expect(Array.from(threadCell.children).length).toBeGreaterThan(0);
+    expect(Array.from(threadCell.children).every((child) => child.matches(".thread"))).toBe(true);
+
+    const composerRow = document.querySelector("tr.comment-row.composer");
+    expect(composerRow).toBeTruthy();
+    const composerCell = composerRow!.querySelector("td")!;
+    expect(composerCell.matches(".comment-card")).toBe(false);
+    expect(Array.from(composerCell.children).some((child) => child.matches(".comment-card"))).toBe(
+      true,
+    );
+  });
 });
 
 describe("DiffPane nowrap line-actions hit-testing", () => {
