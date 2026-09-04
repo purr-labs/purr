@@ -2,6 +2,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 
 import {
   cycleContext,
+  expandAncestors,
   markAllInScope,
   moveCommit,
   moveFile,
@@ -110,6 +111,7 @@ const useFileBoot = (): void => {
       files[0]?.path ??
       null;
     useUi.setState({ path, booted: true });
+    if (path) expandAncestors(path);
   }, [booted, session, comments]);
 };
 

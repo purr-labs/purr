@@ -34,6 +34,13 @@ export interface UiState {
   booted: boolean;
   /** Hides whitespace-only diff changes (server-side `git diff -w`); persisted, applies globally. */
   hideWhitespace: boolean;
+  /** Flat vs collapsible directory tree for the file pane; persisted, applies globally. */
+  treeView: boolean;
+  /**
+   * Collapsed directory keys in tree mode. Session UI state, not persisted — resets when a
+   * new PR opens, defaults to fully expanded.
+   */
+  collapsedDirs: ReadonlySet<string>;
 }
 
 const initialView = (): ViewMode => {
@@ -44,6 +51,8 @@ const initialView = (): ViewMode => {
 };
 
 const initialHideWhitespace = (): boolean => localStorage.getItem("purr.whitespace") === "1";
+
+const initialTreeView = (): boolean => localStorage.getItem("purr.filetree") === "1";
 
 export const useUi = create<UiState>(() => ({
   pr: parseHash(location.hash).pr,
@@ -62,6 +71,8 @@ export const useUi = create<UiState>(() => ({
   toast: null,
   booted: false,
   hideWhitespace: initialHideWhitespace(),
+  treeView: initialTreeView(),
+  collapsedDirs: new Set(),
 }));
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
@@ -80,4 +91,19 @@ export const setView = (view: ViewMode): void => {
 export const setHideWhitespace = (hideWhitespace: boolean): void => {
   useUi.setState({ hideWhitespace });
   localStorage.setItem("purr.whitespace", hideWhitespace ? "1" : "0");
+};
+
+export const setTreeView = (treeView: boolean): void => {
+  useUi.setState({ treeView });
+  localStorage.setItem("purr.filetree", treeView ? "1" : "0");
+};
+
+/** Toggles one directory's collapsed state in tree mode. */
+export const toggleDir = (key: string): void => {
+  useUi.setState((state) => {
+    const next = new Set(state.collapsedDirs);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    return { collapsedDirs: next };
+  });
 };

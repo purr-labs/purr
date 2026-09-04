@@ -305,6 +305,11 @@ body {
   border-bottom: 1px solid var(--border-muted);
 }
 
+.file-filter-row {
+  display: flex;
+  gap: 6px;
+}
+
 .file-filter input[type="search"] {
   font: inherit;
   padding: 4px 8px;
@@ -312,6 +317,41 @@ body {
   border: 1px solid var(--border);
   background: var(--bg-raised);
   color: var(--text);
+  flex: 1;
+  min-width: 0;
+}
+
+.tree-toggle {
+  display: flex;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  flex: none;
+}
+
+.tree-toggle-btn {
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 9px;
+  border: none;
+  border-right: 1px solid var(--border);
+  background: var(--bg-sunken);
+  color: var(--text-muted);
+  cursor: pointer;
+  line-height: 1.4;
+}
+
+.tree-toggle-btn:last-child {
+  border-right: none;
+}
+
+.tree-toggle-btn:hover {
+  color: var(--text);
+}
+
+.tree-toggle-btn.active {
+  background: var(--accent);
+  color: var(--accent-fg);
 }
 
 .toggle-hide {
@@ -337,6 +377,49 @@ body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.dir-node {
+  list-style: none;
+}
+
+.dir-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 11px;
+  font-family: var(--mono);
+  text-align: left;
+  cursor: pointer;
+}
+
+.dir-toggle:hover {
+  background: var(--bg-raised);
+}
+
+.dir-chevron {
+  width: 10px;
+  flex: none;
+  text-align: center;
+}
+
+.dir-name {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dir-count {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
 }
 
 .file {

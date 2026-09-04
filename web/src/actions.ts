@@ -20,6 +20,7 @@ import type {
 import { api, post } from "./api.ts";
 import { nextContext } from "./lib/diff.ts";
 import { filesInScope, visibleFiles } from "./lib/files.ts";
+import { ancestorDirKeys, buildTree, visibleFilesInTree } from "./lib/tree.ts";
 import { commentsKey, fetchComments, prPath, sessionKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import { setHideWhitespace, setView, toast, useUi } from "./store.ts";
@@ -56,6 +57,36 @@ const currentVisible = (): FileView[] => {
   return visibleFiles(scopeFiles(), filter, hideReviewed);
 };
 
+/**
+ * The order j/k should traverse: tree mode skips files inside a collapsed directory (they
+ * aren't visible); flat mode is unchanged. Filtering ignores collapse state in both — same
+ * as the tree pane's rendering, so navigation always matches what's on screen.
+ */
+const orderedVisible = (): FileView[] => {
+  const { treeView, collapsedDirs, filter } = useUi.getState();
+  const files = currentVisible();
+  if (!treeView) return files;
+  return visibleFilesInTree(buildTree(files), collapsedDirs, filter !== "");
+};
+
+/**
+ * Expands whichever ancestor directories are collapsed so `path` is visible in tree mode.
+ * Every place that sets `path` — click, j/k landing, deep-link boot, auto-advance, scope
+ * changes, refresh — must call this too, or a collapsed dir can end up holding the
+ * selection with nothing rendered for it. Cheap, and a no-op in flat mode or when nothing
+ * needs opening.
+ */
+export const expandAncestors = (path: string): void => {
+  const keys = ancestorDirKeys(buildTree(currentVisible()), path);
+  if (!keys || keys.length === 0) return;
+  useUi.setState((state) => {
+    if (!keys.some((key) => state.collapsedDirs.has(key))) return state;
+    const next = new Set(state.collapsedDirs);
+    keys.forEach((key) => next.delete(key));
+    return { collapsedDirs: next };
+  });
+};
+
 const fileEntry = (path: string | null): FileView | null =>
   scopeFiles().find((file) => file.path === path) ?? null;
 
@@ -79,6 +110,7 @@ export const openPr = (ref: PrRefPayload): void => {
     drawerOpen: false,
     selectorOpen: false,
     booted: false,
+    collapsedDirs: new Set(),
   });
 };
 
@@ -95,6 +127,7 @@ export const openPrFromText = async (text: string): Promise<void> => {
 
 export const selectFile = (path: string | null): void => {
   useUi.setState({ path, focusLine: null, composer: null });
+  if (path) expandAncestors(path);
 };
 
 export const selectScope = (scope: string): void => {
@@ -104,11 +137,13 @@ export const selectScope = (scope: string): void => {
     return;
   }
   const files = currentVisible();
-  useUi.setState({ path: files.find((file) => !file.reviewed)?.path ?? files[0]?.path ?? null });
+  const path = files.find((file) => !file.reviewed)?.path ?? files[0]?.path ?? null;
+  useUi.setState({ path });
+  if (path) expandAncestors(path);
 };
 
 export const moveFile = (delta: number): void => {
-  const files = currentVisible();
+  const files = orderedVisible();
   const index = files.findIndex((file) => file.path === useUi.getState().path);
   const next = files[Math.min(Math.max(index + delta, 0), files.length - 1)];
   if (next) selectFile(next.path);
@@ -130,7 +165,7 @@ export const setReviewed = async (
   reviewed: boolean,
   { advance = false }: { advance?: boolean } = {},
 ): Promise<void> => {
-  const before = currentVisible().map((file) => file.path);
+  const before = orderedVisible().map((file) => file.path);
   const result = await post<ReviewedResult>(prUrl("/reviewed"), {
     path,
     commit: currentCommit(),
@@ -149,7 +184,7 @@ export const setReviewed = async (
   }
   setSession(session);
   if (advance && reviewed) {
-    const remaining = currentVisible();
+    const remaining = orderedVisible();
     const next =
       remaining.find(
         (entry) => !entry.reviewed && before.indexOf(entry.path) > before.indexOf(path),
@@ -225,10 +260,10 @@ export const refresh = async (): Promise<void> => {
   } catch (error) {
     commentsError = error instanceof Error ? error : new Error(String(error));
   }
-  const { path } = useUi.getState();
-  if (!fileEntry(path)) {
-    useUi.setState({ path: currentVisible()[0]?.path ?? null });
-  }
+  const { path: currentPath } = useUi.getState();
+  const path = fileEntry(currentPath) ? currentPath : (currentVisible()[0]?.path ?? null);
+  if (path !== currentPath) useUi.setState({ path });
+  if (path) expandAncestors(path);
   await queryClient.invalidateQueries({ queryKey: ["diff"] });
   toast(commentsError ? `Refresh failed: ${commentsError.message}` : "Up to date");
 };

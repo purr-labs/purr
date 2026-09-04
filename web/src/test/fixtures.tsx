@@ -73,6 +73,8 @@ const initialUi: Partial<UiState> = {
   toast: null,
   booted: true,
   hideWhitespace: false,
+  treeView: false,
+  collapsedDirs: new Set(),
 };
 
 export const resetUi = (overrides: Partial<UiState> = {}): void => {

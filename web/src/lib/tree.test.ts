@@ -1,0 +1,167 @@
+import { describe, expect, it } from "vitest";
+import type { FileView } from "@purr/api-types";
+
+import {
+  ancestorDirKeys,
+  buildTree,
+  visibleFilesInTree,
+  visibleRows,
+  type DirNode,
+  type TreeNode,
+} from "./tree.ts";
+
+const file = (path: string, reviewed = false): FileView => ({
+  status: "modified",
+  oldPath: path,
+  path,
+  blob: `blob-${path}`,
+  reviewed,
+});
+
+/** Narrows a node to a directory, failing the test with a useful message if it isn't one. */
+const asDir = (node: TreeNode): DirNode => {
+  if (node.kind !== "dir")
+    throw new Error(`expected a directory node, got a file: ${node.file.path}`);
+  return node;
+};
+
+describe("buildTree", () => {
+  it("nests files under their directories, dirs before files, dirs alphabetical", () => {
+    const tree = buildTree([file("README.md"), file("src/a.ts"), file("web/b.ts")]);
+    expect(tree.map((node) => (node.kind === "dir" ? node.key : node.file.path))).toEqual([
+      "src",
+      "web",
+      "README.md",
+    ]);
+  });
+
+  it("compresses a single-child directory chain into one node", () => {
+    const tree = buildTree([file("src/lib/utils/helpers.ts")]);
+    expect(tree).toHaveLength(1);
+    const dir = asDir(tree[0]!);
+    expect(dir.kind).toBe("dir");
+    expect(dir.label).toBe("src/lib/utils");
+    expect(dir.key).toBe("src/lib/utils");
+    expect(dir.children).toHaveLength(1);
+  });
+
+  it("does not compress past a directory with multiple children", () => {
+    const tree = buildTree([file("src/lib/a.ts"), file("src/lib/other/b.ts")]);
+    const dir = asDir(tree[0]!);
+    expect(dir.label).toBe("src/lib");
+    expect(dir.children.map((n) => (n.kind === "dir" ? n.key : n.file.path))).toEqual([
+      "src/lib/other",
+      "src/lib/a.ts",
+    ]);
+  });
+
+  it("does not compress a directory that itself has files", () => {
+    const tree = buildTree([file("src/a.ts"), file("src/lib/b.ts")]);
+    const dir = asDir(tree[0]!);
+    expect(dir.label).toBe("src");
+    expect(dir.children.map((n) => (n.kind === "dir" ? n.key : n.file.path))).toEqual([
+      "src/lib",
+      "src/a.ts",
+    ]);
+  });
+
+  it("aggregates file and reviewed counts recursively", () => {
+    const tree = buildTree([
+      file("src/lib/a.ts", true),
+      file("src/lib/b.ts", false),
+      file("src/c.ts", true),
+    ]);
+    const src = asDir(tree[0]!);
+    expect(src.key).toBe("src");
+    expect(src.fileCount).toBe(3);
+    expect(src.reviewedCount).toBe(2);
+    const lib = asDir(src.children[0]!);
+    expect(lib.key).toBe("src/lib");
+    expect(lib.fileCount).toBe(2);
+    expect(lib.reviewedCount).toBe(1);
+  });
+});
+
+describe("visibleRows", () => {
+  const tree = buildTree([file("src/a.ts"), file("src/b.ts"), file("web/c.ts")]);
+
+  it("shows every row when nothing is collapsed", () => {
+    const rows = visibleRows(tree, new Set());
+    expect(
+      rows.map((row) => (row.node.kind === "dir" ? row.node.key : row.node.file.path)),
+    ).toEqual(["src", "src/a.ts", "src/b.ts", "web", "web/c.ts"]);
+  });
+
+  it("keeps a collapsed directory's own row but skips its descendants", () => {
+    const rows = visibleRows(tree, new Set(["src"]));
+    expect(
+      rows.map((row) => (row.node.kind === "dir" ? row.node.key : row.node.file.path)),
+    ).toEqual(["src", "web", "web/c.ts"]);
+  });
+
+  it("ignores collapse state when expandAll is set (filtering)", () => {
+    const rows = visibleRows(tree, new Set(["src"]), true);
+    expect(
+      rows.map((row) => (row.node.kind === "dir" ? row.node.key : row.node.file.path)),
+    ).toEqual(["src", "src/a.ts", "src/b.ts", "web", "web/c.ts"]);
+  });
+
+  it("indents rows by depth", () => {
+    const rows = visibleRows(tree, new Set());
+    const depths = new Map(
+      rows.map((row) => [row.node.kind === "dir" ? row.node.key : row.node.file.path, row.depth]),
+    );
+    expect(depths.get("src")).toBe(0);
+    expect(depths.get("src/a.ts")).toBe(1);
+  });
+});
+
+describe("visibleFilesInTree", () => {
+  const tree = buildTree([file("src/a.ts"), file("src/b.ts"), file("web/c.ts"), file("web/d.ts")]);
+
+  it("lists files in tree order when nothing is collapsed", () => {
+    expect(visibleFilesInTree(tree, new Set()).map((f) => f.path)).toEqual([
+      "src/a.ts",
+      "src/b.ts",
+      "web/c.ts",
+      "web/d.ts",
+    ]);
+  });
+
+  it("skips files inside a collapsed directory — j/k traversal order", () => {
+    expect(visibleFilesInTree(tree, new Set(["src"])).map((f) => f.path)).toEqual([
+      "web/c.ts",
+      "web/d.ts",
+    ]);
+  });
+
+  it("includes everything when expandAll is set regardless of collapse state", () => {
+    expect(visibleFilesInTree(tree, new Set(["src", "web"]), true).map((f) => f.path)).toEqual([
+      "src/a.ts",
+      "src/b.ts",
+      "web/c.ts",
+      "web/d.ts",
+    ]);
+  });
+});
+
+describe("ancestorDirKeys", () => {
+  const tree = buildTree([
+    file("src/lib/utils/a.ts"),
+    file("src/lib/utils/b.ts"),
+    file("web/c.ts"),
+  ]);
+
+  it("returns the compressed ancestor keys, root to leaf", () => {
+    expect(ancestorDirKeys(tree, "src/lib/utils/a.ts")).toEqual(["src/lib/utils"]);
+  });
+
+  it("returns an empty list for a root-level file", () => {
+    const rootTree = buildTree([file("README.md")]);
+    expect(ancestorDirKeys(rootTree, "README.md")).toEqual([]);
+  });
+
+  it("returns null for a path not in the tree", () => {
+    expect(ancestorDirKeys(tree, "nope.ts")).toBeNull();
+  });
+});
