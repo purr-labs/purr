@@ -55,3 +55,25 @@ describe("intraline emphasis theme tokens", () => {
     expect(css).toContain("var(--del-emph)");
   });
 });
+
+// The inbox queue is a scrolling column flexbox — flex children shrink by
+// default, which squashed a long queue's cards into thin lines instead of
+// scrolling. These pin the three declarations that make it scroll properly.
+describe("review-inbox queue scrolling", () => {
+  const list = ruleBody(".inbox-list");
+
+  it("lets the scrolling list shrink inside its flex parent", () => {
+    expect(list).toMatch(/min-height:\s*0/);
+    expect(list).toMatch(/overflow-y:\s*auto/);
+  });
+
+  it("keeps the scrollbar clear of the item borders", () => {
+    expect(list).toMatch(/padding-right:\s*\d/);
+    expect(list).toMatch(/scrollbar-gutter:\s*stable/);
+  });
+
+  it("stops the queue's children from shrinking", () => {
+    expect(ruleBody(".inbox-item")).toMatch(/flex-shrink:\s*0/);
+    expect(ruleBody(".inbox-file")).toMatch(/flex-shrink:\s*0/);
+  });
+});

@@ -12,6 +12,7 @@ import type {
   RangeViewPayload,
   ReactionContent,
   ReviewPayload,
+  ReviewThreadPayload,
   ReviewedBulkResult,
   ReviewedResult,
   SearchResult,
@@ -26,6 +27,8 @@ import { api, isOfflineError, post, send } from "./api.ts";
 import { CONTEXT_STEPS, nextContext } from "./lib/diff.ts";
 import { directoryOf, filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
 import { filesUnderDir, underDir } from "./lib/folderView.ts";
+import { inboxItems, nextUnresolvedAfter } from "./lib/inbox.ts";
+import { threadAnchorLine } from "./lib/threads.ts";
 import { toggleReactionInPayload, viewerHasReaction } from "./lib/reactions.ts";
 import { isSearchResultOpenable } from "./lib/search.ts";
 import {
@@ -47,6 +50,7 @@ import {
   setActivePanelLocation,
   setActivePanelPath,
   setPanelLocation,
+  setInboxCursor,
   setHideWhitespace,
   setView,
   setWrap,
@@ -587,9 +591,13 @@ export const deleteComment = async (id: string): Promise<void> => {
 /**
  * Replies to a thread. GitHub's semantics: the reply joins an open pending
  * review, or posts immediately when there is none — the refetched payload
- * tells which happened.
+ * tells which happened. Returns the refetched payload on success (the inbox
+ * gates its reply-and-resolve on it) and null on failure.
  */
-export const replyToThread = async (threadId: string, body: string): Promise<void> => {
+export const replyToThread = async (
+  threadId: string,
+  body: string,
+): Promise<ReviewPayload | null> => {
   const pr = activePr();
   try {
     const review = await post<ReviewPayload>(prUrl(pr, "/review/replies"), { threadId, body });
@@ -598,20 +606,30 @@ export const replyToThread = async (threadId: string, body: string): Promise<voi
     if (isActive(pr)) useUi.setState({ replyTo: null });
     if (review.offline) toast(SAVED_OFFLINE_TOAST);
     else toast(review.pending ? "Reply added to pending review" : "Reply posted");
+    return review;
   } catch (error) {
     failureToast("Reply failed", error);
+    return null;
   }
 };
 
-export const setThreadResolved = async (threadId: string, resolved: boolean): Promise<void> => {
-  const pr = activePr();
+/** `setThreadResolved` against an explicit PR — for continuations that must
+ * keep targeting their ORIGIN PR after an await (see `resolveThreadFromInbox`). */
+const setThreadResolvedFor = async (
+  ref: PrRefPayload,
+  threadId: string,
+  resolved: boolean,
+): Promise<void> => {
   const tail = resolved ? "/review/resolve" : "/review/unresolve";
   try {
-    setReviewFor(pr, await post<ReviewPayload>(prUrl(pr, tail), { threadId }));
+    setReviewFor(ref, await post<ReviewPayload>(prUrl(ref, tail), { threadId }));
   } catch (error) {
     failureToast(`${resolved ? "Resolve" : "Unresolve"} failed`, error);
   }
 };
+
+export const setThreadResolved = (threadId: string, resolved: boolean): Promise<void> =>
+  setThreadResolvedFor(activePr(), threadId, resolved);
 
 /**
  * Toggles the viewer's reaction on any comment, optimistically: the cache
@@ -868,6 +886,95 @@ export const jumpToSearchResult = (result: SearchResult, { split = false } = {})
   focusAndFlash(side, result.line);
 };
 
+/* ----------------------------------------------------------- review inbox */
+
+/**
+ * Jumps from the review inbox to a thread's anchor in the diff. Threads are
+ * PR-level, anchored at head — so this switches to the head scope when
+ * needed (like pending-comment and search jumps) and widens the context to
+ * full-file: an anchor regularly sits on a context line beyond the tab's
+ * context setting, and its row type isn't known here (see
+ * `jumpToSearchResult`, which widens for the same reason). Lands in
+ * single-file view like `jumpToPendingComment` — the predictable
+ * flash/scroll target. `split` (⌘/ctrl-click) opens a new split panel. The
+ * inbox itself stays open: stepping through the queue is the point.
+ */
+export const jumpToThread = (
+  thread: ReviewThreadPayload,
+  options: { split?: boolean } = {},
+): void => {
+  const line = threadAnchorLine(thread);
+  if (line === null) {
+    toast("This thread has no line anchor — nothing to jump to");
+    return;
+  }
+  if (useUi.getState().scope !== "head") {
+    useUi.setState({ scope: "head", composer: null, lineSelection: null });
+  }
+  useUi.setState((state) =>
+    state.context === FULL_FILE_CONTEXT ? state : { context: FULL_FILE_CONTEXT },
+  );
+  if (options.split) openSplitPanel(thread.path);
+  else setActivePanelPath(thread.path);
+  expandAncestors(thread.path);
+  // Same as every jump: a collapsed large/generated diff must load to flash.
+  loadLargeDiff(thread.path);
+  focusAndFlash(thread.side, line);
+};
+
+/**
+ * Resolves a thread from the inbox and auto-advances the cursor to the next
+ * unresolved thread in queue order (the design's one non-negotiable trick).
+ * `setThreadResolved` never throws — failure (offline included: resolves
+ * have no outbox) is detected by the cache still holding the thread
+ * unresolved, in which case the cursor stays put. `ref` defaults to the PR
+ * active at entry; continuations that already awaited (reply-and-resolve)
+ * pass their own captured origin ref instead.
+ */
+export const resolveThreadFromInbox = async (
+  thread: ReviewThreadPayload,
+  ref?: PrRefPayload,
+): Promise<void> => {
+  const pr = ref ?? activePr();
+  await setThreadResolvedFor(pr, thread.id, true);
+  if (!isActive(pr)) return;
+  const review = getReviewFor(pr);
+  const updated = review?.threads.find((entry) => entry.id === thread.id);
+  if (!review || !updated?.isResolved) return;
+  const { inboxFilter } = useUi.getState();
+  setInboxCursor(nextUnresolvedAfter(inboxItems(review.threads, inboxFilter), updated));
+};
+
+/**
+ * The inbox's reply, optionally resolving in the same gesture ("Reply &
+ * resolve", and "Done" with a canned body). The resolve only runs when the
+ * reply actually succeeded. Offline, the reply lands in the server's outbox
+ * but resolving needs GitHub (no outbox) — it is SKIPPED with one honest
+ * toast rather than letting the 503's offline toast stomp the "saved
+ * locally" one, which would read as the reply having failed. Returns whether
+ * the REPLY succeeded — the composer closes only then (house convention: a
+ * failure keeps the typed text in place).
+ */
+export const replyToThreadFromInbox = async (
+  thread: ReviewThreadPayload,
+  body: string,
+  options: { resolve?: boolean } = {},
+): Promise<boolean> => {
+  // Captured at entry (house origin-PR pattern): by the time the reply has
+  // been awaited the user may have switched tabs, and the follow-up resolve
+  // must still target the PR this gesture started on.
+  const pr = activePr();
+  const review = await replyToThread(thread.id, body);
+  if (!review) return false;
+  if (!options.resolve) return true;
+  if (review.offline) {
+    toast("Reply saved locally — resolve skipped, it needs GitHub");
+    return true;
+  }
+  await resolveThreadFromInbox(thread, pr);
+  return true;
+};
+
 /* ------------------------------------------------------------ whole-PR ops */
 
 export const refresh = async (): Promise<void> => {
@@ -904,7 +1011,12 @@ export const refresh = async (): Promise<void> => {
     if (path !== currentPath) setActivePanelPath(path);
     if (path) expandAncestors(path);
   }
+  // Both diff-shaped caches: the panes' scoped diffs AND the review inbox's
+  // full-context excerpts (their dedicated ["excerpt", …] keys never refetch
+  // on their own — staleTime Infinity — so a refreshed head would otherwise
+  // leave excerpts slicing the old diff forever).
   await queryClient.invalidateQueries({ queryKey: ["diff"] });
+  await queryClient.invalidateQueries({ queryKey: ["excerpt"] });
   toast(commentsError ? `Refresh failed: ${commentsError.message}` : "Up to date");
 };
 

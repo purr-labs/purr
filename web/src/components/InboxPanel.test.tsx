@@ -1,0 +1,288 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
+import type { DiffFile, DiffLine, DiffResponse } from "@purr/api-types";
+
+import { fixtureRef, makeComment, makeReview, makeThread, resetUi } from "../test/fixtures.tsx";
+import { renderWithData } from "../test/fixtures.tsx";
+import { reviewKey } from "../queries.ts";
+import { queryClient } from "../queryClient.ts";
+import { useUi } from "../store.ts";
+import { InboxPanel } from "./InboxPanel.tsx";
+
+const threads = () => [
+  makeThread({
+    id: "T_a",
+    path: "a.ts",
+    line: 1,
+    originalLine: 1,
+    comments: [makeComment({ id: "C_a", author: "alice", body: "rename this" })],
+  }),
+  makeThread({
+    id: "T_b",
+    path: "b.ts",
+    line: 2,
+    originalLine: 2,
+    comments: [makeComment({ id: "C_b", author: "bob", body: "why not a map?" })],
+  }),
+  makeThread({
+    id: "T_r",
+    path: "b.ts",
+    line: 9,
+    originalLine: 9,
+    isResolved: true,
+    comments: [makeComment({ id: "C_r", author: "rae", body: "already fixed" })],
+  }),
+];
+
+const openInbox = (
+  overrides: Parameters<typeof resetUi>[0] = {},
+  reviewThreads = threads(),
+): ReturnType<typeof renderWithData> => {
+  resetUi({ inboxOpen: true, ...overrides });
+  const review = makeReview({ threads: reviewThreads });
+  // The actions read/write the app-wide client; the components render from
+  // the test provider's — seed both so wiring tests see one truth.
+  queryClient.setQueryData(reviewKey(fixtureRef), review);
+  return renderWithData(<InboxPanel />, { review });
+};
+
+const panelOf = (result: ReturnType<typeof renderWithData>): HTMLElement => {
+  const panel = result.container.querySelector<HTMLElement>(".inbox-panel");
+  if (!panel) throw new Error("inbox panel not rendered");
+  return panel;
+};
+
+afterEach(() => vi.unstubAllGlobals());
+
+/** Routes the expanded thread's excerpt /diff fetch apart from the mutations. */
+const routedFetch = (url: string): Promise<{ ok: boolean; json: () => Promise<unknown> }> =>
+  Promise.resolve({
+    ok: true,
+    json: () =>
+      Promise.resolve(
+        url.includes("/diff")
+          ? ({ files: [], whitespaceOnly: false } satisfies DiffResponse)
+          : makeReview({ threads: threads() }),
+      ),
+  });
+
+describe("InboxPanel list and progress", () => {
+  it("renders nothing while closed", () => {
+    resetUi({ inboxOpen: false });
+    const { container } = renderWithData(<InboxPanel />, { review: makeReview() });
+    expect(container.querySelector(".inbox-panel")).toBeNull();
+  });
+
+  it("shows filter-independent progress and the unresolved queue grouped by file", () => {
+    const result = openInbox();
+    expect(screen.getByText("1 of 3 resolved · 2 to go")).toBeTruthy();
+    // Default filter: unresolved only — the resolved thread is hidden.
+    expect(screen.getByText(/rename this/)).toBeTruthy();
+    expect(screen.getByText(/why not a map\?/)).toBeTruthy();
+    expect(screen.queryByText(/already fixed/)).toBeNull();
+    // Grouped by file, in path order.
+    const files = [...result.container.querySelectorAll(".inbox-file")].map(
+      (node) => node.textContent,
+    );
+    expect(files).toEqual(["a.ts", "b.ts"]);
+  });
+
+  it("the filter chips widen the queue", () => {
+    openInbox();
+    fireEvent.click(screen.getByRole("button", { name: "All" }));
+    expect(screen.getByText(/already fixed/)).toBeTruthy();
+    expect(useUi.getState().inboxFilter).toBe("all");
+    fireEvent.click(screen.getByRole("button", { name: "Resolved" }));
+    expect(screen.queryByText(/rename this/)).toBeNull();
+    expect(screen.getByText(/already fixed/)).toBeTruthy();
+  });
+
+  it("celebrates when every thread is resolved", () => {
+    openInbox(
+      {},
+      threads().map((thread) => ({ ...thread, isResolved: true })),
+    );
+    expect(screen.getByText("All 3 threads resolved 🎉")).toBeTruthy();
+    expect(screen.getByText(/nothing unresolved/i)).toBeTruthy();
+  });
+});
+
+describe("InboxPanel cursor and keyboard", () => {
+  it("clicking a thread expands it with its comment chain and actions", () => {
+    openInbox();
+    fireEvent.click(screen.getByText(/rename this/));
+    expect(useUi.getState().inboxCursor).toBe("T_a");
+    // The full comment card (author + actions) renders in the detail.
+    expect(screen.getByRole("button", { name: "Reply" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Resolve" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Jump to diff" })).toBeTruthy();
+  });
+
+  it("n/p step the cursor through the filtered queue, wrapping", () => {
+    const result = openInbox();
+    const panel = panelOf(result);
+    fireEvent.keyDown(panel, { key: "n" });
+    expect(useUi.getState().inboxCursor).toBe("T_a");
+    fireEvent.keyDown(panel, { key: "n" });
+    expect(useUi.getState().inboxCursor).toBe("T_b");
+    fireEvent.keyDown(panel, { key: "n" });
+    expect(useUi.getState().inboxCursor).toBe("T_a");
+    fireEvent.keyDown(panel, { key: "p" });
+    expect(useUi.getState().inboxCursor).toBe("T_b");
+  });
+
+  it("handled keys never bubble past the panel; unhandled ones do", () => {
+    const result = openInbox();
+    const panel = panelOf(result);
+    const seen: string[] = [];
+    const listener = (event: KeyboardEvent): void => {
+      seen.push(event.key);
+    };
+    document.addEventListener("keydown", listener);
+    try {
+      fireEvent.keyDown(panel, { key: "n" });
+      fireEvent.keyDown(panel, { key: "j" });
+      expect(seen).toEqual(["j"]);
+    } finally {
+      document.removeEventListener("keydown", listener);
+    }
+  });
+
+  it("typing in the reply box disables the queue keys", () => {
+    openInbox({ inboxCursor: "T_a" });
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    const textarea = screen.getByPlaceholderText("Reply…");
+    fireEvent.keyDown(textarea, { key: "n" });
+    expect(useUi.getState().inboxCursor).toBe("T_a");
+  });
+
+  it("Enter on a focused button activates the button, never jump-to-diff", () => {
+    // Button activation happens on Enter KEYDOWN, which bubbles to the panel
+    // root — the queue's Enter=jump binding must yield, or keyboard users
+    // could never Reply from the panel.
+    openInbox({ inboxCursor: "T_a" });
+    const reply = screen.getByRole("button", { name: "Reply" });
+    reply.focus();
+    fireEvent.keyDown(reply, { key: "Enter" });
+    // No jump happened: the path/panel selection is untouched.
+    expect(useUi.getState().path).toBeNull();
+  });
+
+  it("e resolves the cursor thread from the keyboard", async () => {
+    const spy = vi.fn(routedFetch);
+    vi.stubGlobal("fetch", spy);
+    const result = openInbox({ inboxCursor: "T_a" });
+    fireEvent.keyDown(panelOf(result), { key: "e" });
+    await waitFor(() => {
+      expect(spy.mock.calls.some(([url]) => url.includes("/review/resolve"))).toBe(true);
+    });
+  });
+});
+
+describe("InboxPanel actions", () => {
+  it("reply & resolve posts the reply, then the resolve", async () => {
+    const spy = vi.fn(routedFetch);
+    vi.stubGlobal("fetch", spy);
+    openInbox({ inboxCursor: "T_a" });
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    const textarea = screen.getByPlaceholderText("Reply…");
+    fireEvent.change(textarea, { target: { value: "fixed!" } });
+    fireEvent.click(screen.getByRole("button", { name: "Reply & resolve" }));
+    await waitFor(() => {
+      const urls = spy.mock.calls.map(([url]) => url);
+      expect(urls.some((url) => url.includes("/review/replies"))).toBe(true);
+      expect(urls.some((url) => url.includes("/review/resolve"))).toBe(true);
+    });
+  });
+
+  it("a local (unsynced) thread offers no GitHub-side actions", () => {
+    openInbox({ inboxCursor: "local:out-1" }, [
+      makeThread({
+        id: "local:out-1",
+        path: "a.ts",
+        comments: [makeComment({ id: "local:c1", body: "offline note", local: true })],
+      }),
+    ]);
+    expect(screen.getAllByText(/pending sync/).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: "Reply" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Resolve" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
+  });
+});
+
+const contextRow = (oldNumber: number, newNumber: number, text: string): DiffLine => ({
+  type: "context",
+  oldNumber,
+  newNumber,
+  text,
+});
+
+describe("InboxPanel excerpt", () => {
+  it("renders ~7 lines around the anchor with the anchor row marked", async () => {
+    const file: DiffFile = {
+      oldPath: "a.ts",
+      path: "a.ts",
+      status: "modified",
+      binary: false,
+      displayPath: "a.ts",
+      additions: 1,
+      deletions: 0,
+      hunks: [
+        {
+          header: "@@ -1,3 +1,4 @@",
+          oldStart: 1,
+          newStart: 1,
+          lines: [
+            { type: "add", oldNumber: null, newNumber: 1, text: "const anchor = 1;" },
+            contextRow(1, 2, "after one"),
+            contextRow(2, 3, "after two"),
+          ],
+        },
+      ],
+    };
+    const response: DiffResponse = { files: [file], whitespaceOnly: false };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve(response) }),
+    );
+    const result = openInbox({ inboxCursor: "T_a" });
+    await screen.findByText("const anchor = 1;");
+    const anchorRow = result.container.querySelector(".inbox-excerpt tr.excerpt-anchor");
+    expect(anchorRow?.textContent).toContain("const anchor = 1;");
+    expect(anchorRow?.className).toContain("excerpt-add");
+  });
+
+  it("says so when the anchor line is gone from the current diff", async () => {
+    const response: DiffResponse = {
+      files: [
+        {
+          oldPath: "a.ts",
+          path: "a.ts",
+          status: "modified",
+          binary: false,
+          displayPath: "a.ts",
+          additions: 0,
+          deletions: 0,
+          hunks: [],
+        },
+      ],
+      whitespaceOnly: false,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve(response) }),
+    );
+    openInbox({ inboxCursor: "T_a" }, [
+      makeThread({
+        id: "T_a",
+        path: "a.ts",
+        line: null,
+        originalLine: 41,
+        isOutdated: true,
+        comments: [makeComment({ id: "C_a", body: "old note" })],
+      }),
+    ]);
+    await screen.findByText(/no longer part of the current diff/i);
+  });
+});

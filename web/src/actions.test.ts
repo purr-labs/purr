@@ -8,11 +8,14 @@ import {
   ensureRangeView,
   expandAncestors,
   jumpToSearchResult,
+  jumpToThread,
   markAllInScope,
   moveCommit,
   moveFile,
   OFFLINE_TOAST,
   refresh,
+  replyToThreadFromInbox,
+  resolveThreadFromInbox,
   SAVED_OFFLINE_TOAST,
   selectCommit,
   selectScope,
@@ -20,15 +23,17 @@ import {
   setThreadResolved,
 } from "./actions.ts";
 import { CONTEXT_STEPS } from "./lib/diff.ts";
-import { reviewKey, sessionKey } from "./queries.ts";
+import { excerptKey, reviewKey, sessionKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import {
   emptyChurn,
   emptyReview,
   fixtureRef,
   makeFile,
+  makeReview,
   makeSearchResult,
   makeSession,
+  makeThread,
   resetUi,
 } from "./test/fixtures.tsx";
 import type { SessionWithRanges } from "./lib/scope.ts";
@@ -817,6 +822,166 @@ describe("jumpToSearchResult", () => {
       makeSearchResult({ path: "docs/README.md", line: 1, side: undefined, kind: "repo" }),
     );
     expect(useUi.getState().toast).toMatch(/not part of the pr diff/i);
+    expect(useUi.getState().path).toBeNull();
+    expect(useUi.getState().context).toBe(3);
+  });
+});
+
+describe("review inbox actions", () => {
+  const threadA = makeThread({ id: "T_a", path: "a.ts", line: 1, originalLine: 1 });
+  const threadB = makeThread({ id: "T_b", path: "b.ts", line: 2, originalLine: 2 });
+  const threadC = makeThread({ id: "T_c", path: "c.ts", line: 3, originalLine: 3 });
+
+  beforeEach(() => {
+    resetUi({ inboxOpen: true, inboxCursor: "T_b" });
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    queryClient.setQueryData(
+      reviewKey(fixtureRef),
+      makeReview({ threads: [threadA, threadB, threadC] }),
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("resolving from the inbox auto-advances the cursor to the next unresolved thread", async () => {
+    const resolvedB = { ...threadB, isResolved: true };
+    stubFetch({
+      "/review/resolve": makeReview({ threads: [threadA, resolvedB, threadC] }),
+    });
+    await resolveThreadFromInbox(threadB);
+    expect(useUi.getState().inboxCursor).toBe("T_c");
+  });
+
+  it("auto-advance wraps to the first unresolved thread", async () => {
+    const resolvedC = { ...threadC, isResolved: true };
+    useUi.setState({ inboxCursor: "T_c" });
+    stubFetch({
+      "/review/resolve": makeReview({ threads: [threadA, threadB, resolvedC] }),
+    });
+    await resolveThreadFromInbox(threadC);
+    expect(useUi.getState().inboxCursor).toBe("T_a");
+  });
+
+  it("resolving the last unresolved thread clears the cursor", async () => {
+    stubFetch({
+      "/review/resolve": makeReview({
+        threads: [threadA, threadB, threadC].map((thread) => ({ ...thread, isResolved: true })),
+      }),
+    });
+    await resolveThreadFromInbox(threadB);
+    expect(useUi.getState().inboxCursor).toBeNull();
+  });
+
+  it("a failed (offline) resolve keeps the cursor and shows the offline toast", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 503,
+        json: () => Promise.resolve({ error: OFFLINE_TOAST, offline: true }),
+      }),
+    );
+    await resolveThreadFromInbox(threadB);
+    expect(useUi.getState().inboxCursor).toBe("T_b");
+    expect(useUi.getState().toast).toBe(OFFLINE_TOAST);
+  });
+
+  it("reply & resolve replies, then resolves, then advances", async () => {
+    const resolvedB = { ...threadB, isResolved: true };
+    const spy = fakeFetchSpy({
+      "/review/replies": makeReview({ threads: [threadA, threadB, threadC] }),
+      "/review/resolve": makeReview({ threads: [threadA, resolvedB, threadC] }),
+    });
+    vi.stubGlobal("fetch", spy);
+    const ok = await replyToThreadFromInbox(threadB, "fixed in abc123", { resolve: true });
+    expect(ok).toBe(true);
+    const urls = spy.mock.calls.map(([url]) => url);
+    expect(urls.some((url) => url.includes("/review/replies"))).toBe(true);
+    expect(urls.some((url) => url.includes("/review/resolve"))).toBe(true);
+    expect(useUi.getState().inboxCursor).toBe("T_c");
+  });
+
+  it("reply & resolve while offline saves the reply but SKIPS the resolve, with one honest toast", async () => {
+    const spy = fakeFetchSpy({
+      "/review/replies": { ...makeReview({ threads: [threadA, threadB, threadC] }), offline: true },
+    });
+    vi.stubGlobal("fetch", spy);
+    const ok = await replyToThreadFromInbox(threadB, "will fix", { resolve: true });
+    expect(ok).toBe(true);
+    const urls = spy.mock.calls.map(([url]) => url);
+    expect(urls.some((url) => url.includes("/review/resolve"))).toBe(false);
+    expect(useUi.getState().toast).toMatch(/resolve skipped/i);
+    expect(useUi.getState().inboxCursor).toBe("T_b");
+  });
+
+  it("reply & resolve targets the ORIGIN PR even when tabs switch mid-flight", async () => {
+    const otherRef: PrRefPayload = { owner: "acme", repo: "elsewhere", number: 9 };
+    const resolvedB = { ...threadB, isResolved: true };
+    const spy = vi.fn<FakeFetch>((url) => {
+      // The reply's round-trip is when the user switches tabs.
+      if (url.includes("/review/replies")) openTab(otherRef);
+      return Promise.resolve({
+        ok: true,
+        json: () =>
+          Promise.resolve(
+            url.includes("/review/resolve")
+              ? makeReview({ threads: [threadA, resolvedB, threadC] })
+              : makeReview({ threads: [threadA, threadB, threadC] }),
+          ),
+      });
+    });
+    vi.stubGlobal("fetch", spy);
+    await replyToThreadFromInbox(threadB, "fixed", { resolve: true });
+    const resolveUrl = spy.mock.calls
+      .map(([url]) => url)
+      .find((url) => url.includes("/review/resolve"));
+    // Origin-PR keyed: the resolve posts to octo/purr#7, not the new tab.
+    expect(resolveUrl).toContain("/pr/octo/purr/7/");
+    // And the cursor auto-advance never touches the OTHER tab's state.
+    expect(useUi.getState().inboxCursor).toBeNull();
+  });
+
+  it("refresh invalidates the inbox's excerpt caches along with the diffs", async () => {
+    queryClient.setQueryData(excerptKey(fixtureRef, "src/widget.ts"), {
+      files: [],
+      whitespaceOnly: false,
+    });
+    stubFetch({
+      "/refresh": makeSession(),
+      "/review": makeReview({ threads: [threadA] }),
+    });
+    await refresh();
+    expect(queryClient.getQueryState(excerptKey(fixtureRef, "src/widget.ts"))?.isInvalidated).toBe(
+      true,
+    );
+  });
+
+  it("a failed reply returns false and never attempts the resolve", async () => {
+    const spy = fakeFetchSpy({});
+    vi.stubGlobal("fetch", spy);
+    const ok = await replyToThreadFromInbox(threadB, "nope", { resolve: true });
+    expect(ok).toBe(false);
+    const urls = spy.mock.calls.map(([url]) => url);
+    expect(urls.some((url) => url.includes("/review/resolve"))).toBe(false);
+  });
+
+  it("jumpToThread switches to head scope, widens context, and focuses the anchor", () => {
+    useUi.setState({ scope: "c1oid" });
+    const thread = makeThread({ id: "T_w", path: "src/widget.ts", line: 5, originalLine: 5 });
+    jumpToThread(thread);
+    const state = useUi.getState();
+    expect(state.scope).toBe("head");
+    expect(state.context).toBe(FULL_FILE_CONTEXT);
+    expect(state.path).toBe("src/widget.ts");
+    expect(state.focusLine).toBe("RIGHT:5");
+    expect(state.flashLine).toBe("RIGHT:5");
+    // The inbox stays open — stepping through the queue is the point.
+    expect(state.inboxOpen).toBe(true);
+  });
+
+  it("jumpToThread on an anchor-less thread toasts and touches nothing", () => {
+    const thread = makeThread({ id: "T_n", line: null, originalLine: null });
+    jumpToThread(thread);
+    expect(useUi.getState().toast).toMatch(/no line anchor/i);
     expect(useUi.getState().path).toBeNull();
     expect(useUi.getState().context).toBe(3);
   });

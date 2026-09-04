@@ -1,9 +1,10 @@
 import { useEffect, useRef, type ReactNode } from "react";
 
 import { refresh } from "../actions.ts";
+import { inboxProgress } from "../lib/inbox.ts";
 import { pendingCommentCount } from "../lib/threads.ts";
 import { useLabels, useReview, useSession, useStatus } from "../queries.ts";
-import { prTabKey, toast, useUi } from "../store.ts";
+import { prTabKey, toast, toggleInbox, useUi } from "../store.ts";
 import { ChurnIndicator } from "./ChurnIndicator.tsx";
 import { UserHoverTrigger } from "./Hovercard.tsx";
 import { OfflineIndicator } from "./OfflineIndicator.tsx";
@@ -25,6 +26,8 @@ export const Header = (): ReactNode => {
   const activeRef = useUi((state) => state.pr);
   const labelsPanelOpen = useUi((state) => state.labelsPanelOpen);
   const searchPanelOpen = useUi((state) => state.searchPanelOpen);
+  const inboxOpen = useUi((state) => state.inboxOpen);
+  const unresolvedCount = review ? inboxProgress(review.threads).unresolved : 0;
   const pr = session?.pr;
   const summary = session?.summary;
   const pendingCount = review ? pendingCommentCount(review.threads) : 0;
@@ -90,6 +93,12 @@ export const Header = (): ReactNode => {
           </div>
         </Tooltip>
         <ThemeToggle />
+        <Tooltip content="Review inbox — respond to feedback thread by thread (i)">
+          <button className="btn btn-toggle" aria-pressed={inboxOpen} onClick={toggleInbox}>
+            Inbox
+            {unresolvedCount > 0 && <span className="pill">{unresolvedCount}</span>}
+          </button>
+        </Tooltip>
         <Tooltip content="Labels">
           <button
             className="btn btn-toggle"

@@ -20,6 +20,7 @@ import { FilePane } from "./components/FilePane.tsx";
 import { ReviewBar } from "./components/ReviewBar.tsx";
 import { Header } from "./components/Header.tsx";
 import { Help } from "./components/Help.tsx";
+import { InboxPanel } from "./components/InboxPanel.tsx";
 import { Landing } from "./components/Landing.tsx";
 import { LabelsPanel } from "./components/LabelsPanel.tsx";
 import { PrDock } from "./components/PrDock.tsx";
@@ -42,6 +43,7 @@ import {
   setActivePanelPath,
   showLanding,
   toast,
+  toggleInbox,
   useUi,
 } from "./store.ts";
 
@@ -254,6 +256,7 @@ const useKeyboard = (): void => {
           labelForm: null,
           labelsPanelOpen: false,
           searchPanelOpen: false,
+          inboxOpen: false,
         });
         if (typing) target?.blur();
         return;
@@ -286,6 +289,7 @@ const useKeyboard = (): void => {
         x: cycleContext,
         "/": () => document.getElementById("file-filter")?.focus(),
         s: () => useUi.setState((state) => ({ searchPanelOpen: !state.searchPanelOpen })),
+        i: toggleInbox,
         "?": () => useUi.setState((state) => ({ helpOpen: !state.helpOpen })),
         c: () => {
           const { focusLine, lineSelection } = useUi.getState();
@@ -434,6 +438,7 @@ export const App = (): ReactNode => {
       <Help />
       <LabelsPanel />
       <SearchPanel />
+      <InboxPanel />
       {selectorOpen && <PrSelector variant="dialog" />}
     </>
   );

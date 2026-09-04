@@ -7,6 +7,11 @@ import type { ReviewThreadPayload, Side } from "@purr/api-types";
  * The diff line a thread renders under. GitHub anchors threads at the END
  * line of their range; an outdated thread has `line: null` and falls back to
  * the line it was written against, so it still shows up somewhere sensible.
+ * Known limitation (shared by the diff pane and the review inbox's excerpt):
+ * the fallback is a line NUMBER, not content — when the current diff happens
+ * to still have that number, the thread anchors to whatever line lives there
+ * now, which may be unrelated; "the line is gone" is only detected when the
+ * number itself no longer exists on that side.
  */
 export const threadAnchorLine = (thread: ReviewThreadPayload): number | null =>
   thread.line ?? thread.originalLine;

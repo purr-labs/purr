@@ -405,8 +405,9 @@ const LocalCommentChip = ({
   );
 };
 
-/** One comment inside a thread, editable/deletable where GitHub allows it. */
-const ThreadComment = ({
+/** One comment inside a thread, editable/deletable where GitHub allows it.
+ * Exported for the review inbox, which renders the same comment cards. */
+export const ThreadComment = ({
   comment,
   isReply,
 }: {

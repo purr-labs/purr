@@ -89,6 +89,15 @@ and the diff on the right.
 - Per-file reviewed checkboxes, a progress bar, and "hide reviewed". In tree
   mode every directory has its own checkbox — checked, unchecked, or
   indeterminate — that marks or unmarks the whole visible subtree at once.
+- The Review inbox (`i`, or the header's badge button) is the respond-to-
+  feedback surface: every thread as a queue — filter by Unresolved (default) /
+  All / Resolved / Pending / Outdated, "N of M resolved" progress, `n`/`p`
+  stepping with a ~7-line diff excerpt around each anchor, and inline Reply /
+  Reply & resolve / Done / Resolve. Resolving auto-advances to the next
+  unresolved thread; `o`/Enter jumps to the line in the diff (⌘ for a split).
+- The sidebar's width, and the commit-rail/file-list split inside it, drag to
+  resize (double-click a handle to reset; arrow keys work too) — like the
+  diff's own split divider. All three persist.
 - Review threads render inline on their lines as real GitHub threads: nested
   replies, resolve/unresolve, and emoji reactions. Resolved threads collapse to
   a summary row.

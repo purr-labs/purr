@@ -130,6 +130,34 @@ export const useDiff = (path: string | null): UseQueryResult<DiffResponse> => {
   });
 };
 
+/** How wide the excerpt diff is fetched — mirrors the widest `x` context step. */
+const EXCERPT_CONTEXT = 100000;
+
+export const excerptKey = (ref: PrRefPayload, path: string) =>
+  ["excerpt", prKey(ref), path] as const;
+
+/**
+ * The review inbox's per-thread diff excerpt source: one file's HEAD diff at
+ * full context, on a dedicated key — never the tab's scoped diff. Thread
+ * anchors are head-relative and frequently sit on context lines outside the
+ * tab's context setting, and `ws=hide` could drop the anchor row, so neither
+ * the scope, the context, nor the whitespace toggle participates here.
+ */
+export const useExcerptDiff = (
+  path: string | null,
+  enabled: boolean,
+): UseQueryResult<DiffResponse> => {
+  const pr = useUi((state) => state.pr);
+  return useQuery({
+    queryKey: pr && path !== null ? excerptKey(pr, path) : ["excerpt", "none"],
+    enabled: enabled && pr !== null && path !== null,
+    queryFn: () => {
+      const params = new URLSearchParams({ path: path!, context: String(EXCERPT_CONTEXT) });
+      return api<DiffResponse>(`${prPath(pr!)}/diff?${params}`);
+    },
+  });
+};
+
 /** `ctx` only affects `context`-mode results, so it's dropped from the other modes' keys. */
 export const searchKey = (ref: PrRefPayload, q: string, mode: SearchMode, ctx: number) =>
   ["search", prKey(ref), q, mode, mode === "context" ? ctx : null] as const;

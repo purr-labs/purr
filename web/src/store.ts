@@ -9,6 +9,7 @@ import {
   type SortDirection,
 } from "./lib/files.ts";
 import { isViewMode, parseHash, type ViewMode } from "./lib/hash.ts";
+import type { InboxFilter } from "./lib/inbox.ts";
 import { loadPanelLayout } from "./lib/layoutStorage.ts";
 import { extendSelection, startSelection, type LineSelection } from "./lib/lineSelection.ts";
 import {
@@ -73,6 +74,12 @@ export interface PrSnapshot {
   /** "SIDE:number" of a line to briefly highlight after a Labels-panel jump. */
   flashLine: string | null;
   drawerOpen: boolean;
+  /** The review-inbox panel (`i` / header button) — per-tab, like the drawer. */
+  inboxOpen: boolean;
+  /** The inbox's cursor: the thread (node id) currently expanded in the queue. */
+  inboxCursor: string | null;
+  /** The inbox's single-select filter chip; survives tab switches like `hideReviewed`. */
+  inboxFilter: InboxFilter;
   /** True once the initial session load has picked a file. */
   booted: boolean;
   /**
@@ -103,6 +110,9 @@ export const freshSnapshot = (): PrSnapshot => ({
   labelForm: null,
   flashLine: null,
   drawerOpen: false,
+  inboxOpen: false,
+  inboxCursor: null,
+  inboxFilter: "unresolved",
   booted: false,
   collapsedDirs: new Set(),
   loadedLargeDiffs: new Set(),
@@ -127,6 +137,9 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   // stashed (and so always restored) as null.
   flashLine: null,
   drawerOpen: state.drawerOpen,
+  inboxOpen: state.inboxOpen,
+  inboxCursor: state.inboxCursor,
+  inboxFilter: state.inboxFilter,
   booted: state.booted,
   collapsedDirs: state.collapsedDirs,
   loadedLargeDiffs: state.loadedLargeDiffs,
@@ -520,6 +533,14 @@ export const loadLargeDiff = (path: string): void => {
     return { loadedLargeDiffs: next };
   });
 };
+
+/** Toggles the review inbox for the active tab (header button / `i`). */
+export const toggleInbox = (): void => useUi.setState((state) => ({ inboxOpen: !state.inboxOpen }));
+
+/** Moves the inbox cursor to `id` (null collapses the expanded thread). */
+export const setInboxCursor = (id: string | null): void => useUi.setState({ inboxCursor: id });
+
+export const setInboxFilter = (inboxFilter: InboxFilter): void => useUi.setState({ inboxFilter });
 
 /** Opens the inline "new label" form on one line, closing any other open form. */
 export const openLabelForm = (side: Side, line: number): void =>
