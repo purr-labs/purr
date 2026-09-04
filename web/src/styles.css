@@ -1200,6 +1200,13 @@ tr:hover .line-actions {
   resize: vertical;
 }
 
+/* The Preview tab's rendered-markdown box matches its textarea's min-height
+   (per composer context — see the sibling `textarea` rule above/below in
+   each block) so switching Write/Preview never jumps the layout. */
+.comment-card .md-editor-preview {
+  min-height: 68px;
+}
+
 .comment-card .row {
   display: flex;
   gap: 8px;
@@ -1367,6 +1374,10 @@ td.num {
   resize: vertical;
 }
 
+.reply-box .md-editor-preview {
+  min-height: 60px;
+}
+
 .reply-box .row {
   display: flex;
   gap: 8px;
@@ -1462,6 +1473,11 @@ td.num {
   color: var(--text);
   padding: 8px;
   resize: vertical;
+}
+
+.drawer .md-editor-preview {
+  min-height: 80px;
+  margin: 8px 0;
 }
 
 .drawer-actions {
@@ -2508,4 +2524,51 @@ tr.label-flash td {
   gap: 2px;
   color: var(--text-muted);
   font-size: 12px;
+}
+
+/* ---------- markdown editor (Write/Preview + toolbar) ---------- */
+
+/* The Write|Preview segmented pair — same visual convention as the theme
+   toggle and every other `.btn-toggle` group (`aria-pressed` driven, see the
+   shared `.btn-toggle[aria-pressed="true"]` rule near the top of this file). */
+.md-editor-tabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+
+.md-editor-toolbar {
+  display: flex;
+  gap: 2px;
+  margin-bottom: 4px;
+}
+
+.md-editor-toolbar-btn {
+  min-width: 26px;
+  padding: 2px 6px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+/* The rendered-markdown preview box: bordered like the textarea it stands
+   in for (min-height is set per composer context above), so toggling tabs
+   never shifts surrounding layout. */
+.md-editor-preview {
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  padding: 6px 8px;
+  overflow: auto;
+}
+
+.md-editor-preview-empty {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.md-editor-body textarea.md-editor-hidden {
+  display: none;
 }

@@ -17,6 +17,7 @@ import { commentSnippet, pendingComments, type PendingComment } from "../lib/thr
 import { useReview } from "../queries.ts";
 import { toast, useUi } from "../store.ts";
 import { CommentEditor, DeleteButton } from "./DiffPane.tsx";
+import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -220,10 +221,11 @@ export const ReviewBar = (): ReactNode => {
           ))}
         </ul>
       )}
-      <textarea
+      <MarkdownEditor
         placeholder="Overall comment…"
         defaultValue={review.pending?.body ?? ""}
-        ref={mention.ref}
+        mentionRef={mention.ref}
+        after={mention.popup}
         onBlur={(blurEvent) => {
           // `change`-event semantics: only post when the value actually changed.
           if (blurEvent.target.value !== (review.pending?.body ?? "")) {
@@ -231,7 +233,6 @@ export const ReviewBar = (): ReactNode => {
           }
         }}
       />
-      {mention.popup}
       <div className="drawer-actions">
         {EVENTS.map((entry) => (
           <button

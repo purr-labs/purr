@@ -32,6 +32,7 @@ import { commentSnippet, isLocalThread, threadAnchorLine } from "../lib/threads.
 import { useExcerptDiff, useReview } from "../queries.ts";
 import { setInboxCursor, setInboxFilter, useUi } from "../store.ts";
 import { ThreadComment } from "./DiffPane.tsx";
+import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -125,10 +126,11 @@ const InboxReplyBox = ({
   };
   return (
     <div className="reply-box">
-      <textarea
+      <MarkdownEditor
         placeholder="Reply…"
         autoFocus
-        ref={mention.ref}
+        mentionRef={mention.ref}
+        after={mention.popup}
         onKeyDown={(event) => {
           // Escape closes just the reply box (like the diff composer), not
           // the whole panel — stop it before the global close-everything.
@@ -139,7 +141,6 @@ const InboxReplyBox = ({
           }
         }}
       />
-      {mention.popup}
       <div className="row">
         <button className="btn" onClick={onClose}>
           Cancel

@@ -39,6 +39,7 @@ import {
 import { highlight, languageFor } from "../highlight.ts";
 import { FolderDiff } from "./FolderDiff.tsx";
 import { useMentionHovercards, UserHoverTrigger, type MentionHovercards } from "./Hovercard.tsx";
+import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -394,8 +395,12 @@ export const CommentEditor = ({
   }, [path]);
   return (
     <>
-      <textarea defaultValue={initial} autoFocus ref={mention.ref} />
-      {mention.popup}
+      <MarkdownEditor
+        defaultValue={initial}
+        autoFocus
+        mentionRef={mention.ref}
+        after={mention.popup}
+      />
       <div className="row">
         <button className="btn" onClick={onCancel} disabled={busy}>
           Cancel
@@ -507,8 +512,12 @@ const ReplyBox = ({ threadId }: { threadId: string }): ReactNode => {
   };
   return (
     <div className="reply-box">
-      <textarea placeholder="Reply…" autoFocus ref={mention.ref} />
-      {mention.popup}
+      <MarkdownEditor
+        placeholder="Reply…"
+        autoFocus
+        mentionRef={mention.ref}
+        after={mention.popup}
+      />
       <div className="row">
         <button className="btn" onClick={closeReply}>
           Cancel
@@ -666,16 +675,16 @@ const ComposerRow = ({
           <header>
             <span>New comment on {location}</span>
           </header>
-          <textarea
+          <MarkdownEditor
             placeholder="Leave a comment…"
             autoFocus
-            ref={mention.ref}
+            mentionRef={mention.ref}
+            after={mention.popup}
             onKeyDown={(event) => {
               if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) save();
               if (event.key === "Escape") closeComposer();
             }}
           />
-          {mention.popup}
           <div className="row">
             <button className="btn" onClick={closeComposer}>
               Cancel
@@ -1584,8 +1593,11 @@ const ConversationReply = (): ReactNode => {
   };
   return (
     <div className="reply-box conversation-reply">
-      <textarea placeholder="Leave a comment on the conversation…" ref={mention.ref} />
-      {mention.popup}
+      <MarkdownEditor
+        placeholder="Leave a comment on the conversation…"
+        mentionRef={mention.ref}
+        after={mention.popup}
+      />
       <div className="row">
         <button className="btn btn-primary" onClick={send}>
           Comment
