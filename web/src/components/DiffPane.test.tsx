@@ -1904,11 +1904,14 @@ describe("DiffPane split resize handle", () => {
 class FakeResizeObserver {
   static instances: FakeResizeObserver[] = [];
   callback: (entries: { contentRect: { width: number } }[]) => void;
+  observed: Element[] = [];
   constructor(callback: (entries: { contentRect: { width: number } }[]) => void) {
     this.callback = callback;
     FakeResizeObserver.instances.push(this);
   }
-  observe(): void {}
+  observe(target: Element): void {
+    this.observed.push(target);
+  }
   unobserve(): void {}
   disconnect(): void {}
 }
@@ -1983,6 +1986,55 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
     expect(leftAfterDrag).not.toContain("calc");
     expect(leftAfterDrag).not.toBe(leftMeasured);
     expect(leftAfterDrag).not.toBe(rightAfterDrag);
+  });
+
+  it("observes the block-level wrapper, NOT the table — a px-pinned table can't report its own shrink", () => {
+    renderDiffPane(LOPSIDED_DIFF);
+    // With `table-layout: fixed`, a table's used width is the LARGER of its
+    // `width: 100%` and the sum of its (plain-px, post-measurement) column
+    // widths — so once the columns are px, the table can never shrink below
+    // them, and an observer planted on the table would simply never fire
+    // when the containing panel shrinks (the old "pane overflows under its
+    // new split neighbour" bug). The wrapper is an ordinary block element
+    // whose width always tracks the panel.
+    const observed = FakeResizeObserver.instances.flatMap((instance) => instance.observed);
+    expect(observed.length).toBeGreaterThan(0);
+    for (const element of observed) {
+      expect(element.classList.contains("diff-table-wrap")).toBe(true);
+      expect(element.tagName).not.toBe("TABLE");
+    }
+  });
+
+  it("recomputes the code columns at the SAME ratio when the panel shrinks", () => {
+    renderDiffPane(LOPSIDED_DIFF);
+    stubTableRect();
+    fireMeasurement(1000); // codeTotal = 888
+    // Drag the divider off-centre so there's a real ratio to preserve.
+    const handle = document.querySelector(".split-resize-handle")!;
+    fireEvent.pointerDown(handle, { clientX: 500, pointerId: 1 });
+    fireEvent(document, new PointerEvent("pointermove", { clientX: 700 }));
+    fireEvent(document, new PointerEvent("pointerup", {}));
+
+    const wide = colWidths().map((width) => parseFloat(width));
+    const [leftWide, rightWide] = [wide[1]!, wide[3]!];
+    const ratioWide = leftWide / (leftWide + rightWide);
+    expect(ratioWide).not.toBeCloseTo(0.5, 2); // the drag actually moved it
+
+    // The hosting panel shrinks (e.g. a new split panel opened): the wrapper
+    // reports its new width and the columns must (a) fit it exactly — no
+    // overflow — and (b) keep the dragged ratio, not the stale px widths.
+    fireMeasurement(556); // codeTotal = 444
+    const narrow = colWidths().map((width) => parseFloat(width));
+    const [leftNarrow, rightNarrow] = [narrow[1]!, narrow[3]!];
+    expect(leftNarrow + rightNarrow).toBeCloseTo(444, 3);
+    expect(leftNarrow / (leftNarrow + rightNarrow)).toBeCloseTo(ratioWide, 5);
+
+    // And growing back re-derives from the ratio again.
+    fireMeasurement(1000);
+    const back = colWidths().map((width) => parseFloat(width));
+    const [leftBack, rightBack] = [back[1]!, back[3]!];
+    expect(leftBack).toBeCloseTo(leftWide, 3);
+    expect(rightBack).toBeCloseTo(rightWide, 3);
   });
 
   it("keeps the plain-px path in nowrap mode too — resizing isn't just masked by nowrap's per-cell scroll", () => {

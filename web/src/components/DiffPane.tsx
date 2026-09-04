@@ -2642,8 +2642,9 @@ const splitCodeWidth = (percent: number): string =>
   `calc((100% - ${2 * GUTTER_WIDTH}px) * ${percent / 100})`;
 
 /**
- * Tracks a split table's live rendered width via `ResizeObserver`, and hands
- * back a callback ref to plant on the `<table>`.
+ * Tracks the width available to a split table via `ResizeObserver`, and hands
+ * back a callback ref to plant on the table's block-level wrapper
+ * (`.diff-table-wrap`) — deliberately NOT on the `<table>` itself.
  *
  * Why this exists: `SplitColgroup` used to size the two code `<col>`s with a
  * `calc()` string alone (recomputed from `ratio` on every drag frame). That
@@ -2655,13 +2656,25 @@ const splitCodeWidth = (percent: number): string =>
  * divider moved but the columns didn't resize" bug: the handle's own `left`
  * is a plain `calc()` on a normal block element (unaffected — this quirk is
  * specific to table column sizing), so IT visibly tracked the drag, while the
- * colgroup silently didn't. Once this hook has measured the table for real,
+ * colgroup silently didn't. Once this hook has measured for real,
  * `SplitColgroup` switches to plain `px` widths computed from that measurement
  * — every later ratio change is then a plain-px reassignment, which browsers
  * do relayout. Until the first measurement lands (an async `ResizeObserver`
  * callback), it falls back to the original `calc()` string; that fallback is
  * only ever a STATIC first paint, never a later reassignment, so it isn't
  * exposed to the bug.
+ *
+ * Why the wrapper and not the table: with `table-layout: fixed`, a table's
+ * used width is the LARGER of its `width` property (100% here) and the sum of
+ * its column widths. Once the colgroup is in plain px, the columns themselves
+ * pin the table's width — so when the containing panel shrinks (say a new
+ * dockview split panel opens), the table does NOT shrink with it, an observer
+ * planted on the table never fires, and the stale px columns keep the table
+ * overflowing its panel forever (the old "half the pane slides under its
+ * neighbour" bug). The wrapper is a plain block element whose width always
+ * tracks the panel, so observing IT breaks that feedback loop: panel resize →
+ * wrapper resize → fresh measurement → columns recomputed at the SAME ratio →
+ * table matches its panel again.
  *
  * No `typeof ResizeObserver === "undefined"` fallback: every real browser
  * this app targets has had it for years, and `test/setup.ts` installs a
@@ -2672,13 +2685,13 @@ const splitCodeWidth = (percent: number): string =>
  * the code columns themselves.
  */
 const useSplitTableWidth = (): {
-  tableRef: (node: HTMLTableElement | null) => void;
+  wrapRef: (node: HTMLDivElement | null) => void;
   tableWidthPx: number | null;
 } => {
   const [tableWidthPx, setTableWidthPx] = useState<number | null>(null);
   const stopObserving = useRef<(() => void) | null>(null);
-  const tableRef = useMemo(
-    () => (node: HTMLTableElement | null) => {
+  const wrapRef = useMemo(
+    () => (node: HTMLDivElement | null) => {
       stopObserving.current?.();
       stopObserving.current = null;
       if (!node) return;
@@ -2692,7 +2705,7 @@ const useSplitTableWidth = (): {
     [],
   );
   useEffect(() => () => stopObserving.current?.(), []);
-  return { tableRef, tableWidthPx };
+  return { wrapRef, tableWidthPx };
 };
 
 /**
@@ -2886,7 +2899,7 @@ export const FileDiffBody = ({
   // reached by only some of the early returns below — the gated-then-loaded
   // path in particular remounts the table fresh once `loadLargeDiff` lifts
   // the gate, and this hook's callback ref re-measures it from scratch then.
-  const { tableRef, tableWidthPx } = useSplitTableWidth();
+  const { wrapRef, tableWidthPx } = useSplitTableWidth();
   // A gated (collapsed) file never even fetches its diff — the fetch, parse,
   // and render all wait for an explicit "Load diff" (or a jump into the file).
   const gate = useLargeDiffGate(path);
@@ -2931,13 +2944,13 @@ export const FileDiffBody = ({
     <FilePathContext.Provider value={path}>
       <DiffFileContext.Provider value={file}>
         <FileThreadsBlock path={path} />
-        <div className="diff-table-wrap">
+        <div className="diff-table-wrap" ref={wrapRef}>
           {plain && (
             <div className="plain-render-note">
               Syntax highlighting disabled for this large diff
             </div>
           )}
-          <table ref={tableRef} className={`diff-table${wrap ? "" : " nowrap"}`}>
+          <table className={`diff-table${wrap ? "" : " nowrap"}`}>
             {view === "split" ? (
               <SplitColgroup ratio={splitRatio} tableWidthPx={tableWidthPx} />
             ) : (

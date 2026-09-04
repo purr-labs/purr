@@ -15,10 +15,12 @@
 import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import {
   DockviewReact,
+  Orientation,
   type DockviewApi,
   type DockviewReadyEvent,
   type DockviewTheme,
   type IDockviewPanelProps,
+  type SerializedDockview,
 } from "dockview-react";
 
 import { loadLayout, saveLayout } from "../lib/layoutStorage.ts";
@@ -41,6 +43,143 @@ const panelTitle = (panel: PanelState): string => {
 
 const sameIds = (a: readonly PanelState[], b: readonly PanelState[]): boolean =>
   a.length === b.length && a.every((panel, index) => panel.id === b[index]?.id);
+
+/**
+ * One node of dockview's serialized layout tree (`api.toJSON().grid.root`):
+ * a `branch` is a splitview whose children alternate orientation per depth;
+ * a `leaf` is one tab group. `size` is the child's extent along its PARENT
+ * branch's axis.
+ */
+type GridNode = SerializedDockview["grid"]["root"];
+
+const isBranch = (node: GridNode): node is GridNode & { data: GridNode[] } =>
+  node.type === "branch" && Array.isArray(node.data);
+
+const leafGroupId = (node: GridNode): string | null =>
+  node.type === "leaf" && !Array.isArray(node.data) && typeof node.data.id === "string"
+    ? node.data.id
+    : null;
+
+/** Child-index path from `node` down to the leaf for `groupId`, or null. */
+const pathToGroup = (node: GridNode, groupId: string): number[] | null => {
+  if (leafGroupId(node) === groupId) return [];
+  if (!isBranch(node)) return null;
+  for (const [index, child] of node.data.entries()) {
+    const rest = pathToGroup(child, groupId);
+    if (rest) return [index, ...rest];
+  }
+  return null;
+};
+
+const nodeAt = (node: GridNode, path: readonly number[]): GridNode | null => {
+  let current: GridNode | null = node;
+  for (const index of path) {
+    if (!current || !isBranch(current)) return null;
+    current = current.data[index] ?? null;
+  }
+  return current;
+};
+
+/**
+ * The group whose `setSize` resizes `node` itself within `node`'s parent
+ * branch. A `{ width }` setSize on a group propagates up to the nearest
+ * splitview laid out along that axis and resizes ITS child there — so the
+ * handle must be the node (if it's a leaf) or a DIRECT leaf child of it
+ * (one level deeper flips orientation once, landing the resize exactly on
+ * `node`). A node whose direct children are all branches has no such handle
+ * — see `addPanelWithEqualShare`'s boundary note.
+ */
+const resizeHandleGroupId = (node: GridNode): string | null => {
+  const own = leafGroupId(node);
+  if (own !== null) return own;
+  if (!isBranch(node)) return null;
+  for (const child of node.data) {
+    const id = leafGroupId(child);
+    if (id !== null) return id;
+  }
+  return null;
+};
+
+/**
+ * Adds a split panel next to `referencePanel` and reshapes the branch the
+ * new group lands in, so the newcomer gets an equal 1/(C+1) share of that
+ * branch while its C pre-existing siblings shrink proportionally, keeping
+ * their mutual ratios (1:2 stays 1:2 inside the reduced share). A sibling
+ * that is itself a branch — e.g. a vertical stack the user dragged together
+ * — counts as ONE column and only its overall width changes; its internal
+ * splits are untouched. Dockview's own default for a positioned add
+ * ("distribute") would instead equalise every GROUP, which both destroys
+ * dragged-in-place ratios and, with a stack in play, inverts the goal
+ * entirely (the stacked column shrinks hardest, its flat neighbour not at
+ * all).
+ *
+ * Boundary: the reshape runs when the new group joins a horizontal branch
+ * (always true for our direction-"right" adds) and every sibling column is
+ * resizable through a group handle — a leaf, or a stack with at least one
+ * direct leaf child. Anything more exotic (a stack whose every row is
+ * itself a nested split — dockview offers no public way to resize such a
+ * column), or any structural surprise, falls back to dockview's own
+ * distribute result: equal columns, never overflow, never the inverted
+ * behavior.
+ *
+ * Exported for tests, which drive it against a real dockview instance.
+ */
+export const addPanelWithEqualShare = (
+  api: Pick<DockviewApi, "addPanel" | "getGroup" | "toJSON" | "width">,
+  options: { id: string; component: string; title: string; referencePanel: string },
+): ReturnType<DockviewApi["addPanel"]> => {
+  // Snapshot the layout tree BEFORE the add — afterwards dockview has
+  // already equalised the target branch.
+  const before = api.toJSON().grid;
+  const added = api.addPanel({
+    id: options.id,
+    component: options.component,
+    title: options.title,
+    position: { referencePanel: options.referencePanel, direction: "right" },
+  });
+  // A zero-size dock (e.g. before its first real layout, or jsdom) has
+  // nothing meaningful to apportion; dockview's own distribute result stands.
+  if (!(api.width > 0)) return added;
+  const after = api.toJSON().grid;
+  const path = pathToGroup(after.root, added.group.id);
+  // Root-level leaf (the dock's only panel) has no siblings to share with.
+  if (!path || path.length === 0) return added;
+  const parentPath = path.slice(0, -1);
+  const insertIndex = path[path.length - 1]!;
+  // Branch orientation alternates per depth from the root's.
+  const rootHorizontal = after.orientation === Orientation.HORIZONTAL;
+  const parentHorizontal = parentPath.length % 2 === 0 ? rootHorizontal : !rootHorizontal;
+  if (!parentHorizontal) return added;
+  const afterParent = nodeAt(after.root, parentPath);
+  const beforeParent = nodeAt(before.root, parentPath);
+  if (!afterParent || !isBranch(afterParent) || !beforeParent || !isBranch(beforeParent))
+    return added;
+  // The add must have been a plain single-child insertion into this branch;
+  // anything else means dockview restructured the tree in a way this math
+  // doesn't model.
+  if (beforeParent.data.length !== afterParent.data.length - 1) return added;
+  const oldSizes = beforeParent.data.map((child) => child.size);
+  if (oldSizes.some((size) => typeof size !== "number" || size <= 0)) return added;
+  const extent = oldSizes.reduce<number>((sum, size) => sum + (size ?? 0), 0);
+  // Old columns keep their mutual ratios inside C/(C+1) of the branch; the
+  // new group gets the remaining 1/(C+1).
+  const share = oldSizes.length / (oldSizes.length + 1);
+  const targets: { group: NonNullable<ReturnType<DockviewApi["getGroup"]>>; width: number }[] = [];
+  const survivors = afterParent.data.filter((_, index) => index !== insertIndex);
+  for (const [index, child] of survivors.entries()) {
+    const handleId = resizeHandleGroupId(child);
+    const group = handleId === null ? undefined : api.getGroup(handleId);
+    if (!group) return added; // unresizable column — boundary above
+    targets.push({ group, width: oldSizes[index]! * share });
+  }
+  // Applied largest-first so each setSize's rebalancing pulls space from
+  // columns that still hold their pre-shrink excess.
+  for (const target of targets.toSorted((a, b) => b.width - a.width)) {
+    target.group.api.setSize({ width: target.width });
+  }
+  added.group.api.setSize({ width: extent * (1 - share) });
+  return added;
+};
 
 const SAVE_DEBOUNCE_MS = 250;
 
@@ -88,12 +227,16 @@ export const PrDock = ({ prKey }: { prKey: string }): ReactNode => {
             // ever added. Confirm the candidate still exists first.
             const activeId = api.activePanel?.id;
             const reference = activeId && api.getPanel(activeId) ? activeId : undefined;
-            api.addPanel({
-              id: panel.id,
-              component: "diff",
-              title: panelTitle(panel),
-              ...(reference ? { position: { referencePanel: reference, direction: "right" } } : {}),
-            });
+            if (reference) {
+              addPanelWithEqualShare(api, {
+                id: panel.id,
+                component: "diff",
+                title: panelTitle(panel),
+                referencePanel: reference,
+              });
+            } else {
+              api.addPanel({ id: panel.id, component: "diff", title: panelTitle(panel) });
+            }
           } else if (existing.title !== panelTitle(panel)) {
             existing.api.setTitle(panelTitle(panel));
           }
