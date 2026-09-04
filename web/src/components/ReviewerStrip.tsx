@@ -73,7 +73,13 @@ const ReviewerRow = ({
 }): ReactNode => {
   const pr = useUi((state) => state.pr);
   const pending = useInflight(pr ? reviewerKey(pr, reviewer.login) : null);
-  const requestable = hasCompletedReview(reviewer) && reviewer.login !== viewerLogin;
+  // No actions at all while the viewer is UNKNOWN (null — a session built
+  // offline never resolved `viewerLogin`): we can't tell whose row is whose,
+  // and an enabled button on the viewer's own row is a broken affordance
+  // (GitHub 422s a self-re-request). The rows stay informative read-only;
+  // the buttons come back when a refresh resolves the viewer.
+  const requestable =
+    viewerLogin !== null && hasCompletedReview(reviewer) && reviewer.login !== viewerLogin;
   return (
     <li className={`reviewer-row reviewer-row-${reviewer.state.toLowerCase()}`}>
       <span className="reviewer-row-glyph" aria-hidden="true">
@@ -143,14 +149,25 @@ export const ReviewerStrip = ({
         className={`chip reviewer-pill${anyStale ? " reviewer-pill-stale" : ""}`}
         {...{ [TOOLTIP_TRIGGER_ATTR]: "" }}
         {...triggerProps}
-        aria-label={`Reviewers: ${reviewers.length}`}
+        // NOT the tooltip contract the other useTooltip consumers use: this
+        // popover holds BUTTONS, and `role=tooltip` + `aria-describedby`
+        // flattens it to a description string — a screen reader would never
+        // hear the actions. Disclosure semantics instead: the pill announces
+        // expanded/collapsed and controls a labelled dialog. The pill's
+        // accessible name stays its VISIBLE text (label-in-name; no
+        // aria-label overriding "octouser + 2" with something else).
+        aria-describedby={undefined}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls={open ? id : undefined}
       >
         {reviewerPillLabel(reviewers, viewerLogin)}
         {open && (
           <span
             id={id}
             ref={tooltipRef}
-            role="tooltip"
+            role="dialog"
+            aria-label="Reviewers"
             className={`reviewer-popover${position?.above ? " reviewer-popover-above" : ""}`}
             style={{
               position: "fixed",

@@ -13,6 +13,7 @@ import { refKey, type PrRef } from "./sessions.ts";
 import type {
   ChecksRollupPayload,
   PrChecksPayload,
+  PrGithubState,
   PrStatusPayload,
   ReviewerStatusPayload,
 } from "@purr/api-types";
@@ -31,7 +32,7 @@ export interface PrStatus {
   reviewers?: ReviewerStatusPayload[];
   /** OPEN/MERGED/CLOSED + draftness, riding the same `gh` call — what lets
    * the header's status chip notice a merge/close without a session refresh. */
-  prState?: string;
+  prState?: PrGithubState;
   isDraft?: boolean;
 }
 
@@ -92,7 +93,7 @@ export interface Poller {
     extra?: {
       checks?: ChecksRollupPayload;
       reviewers?: ReviewerStatusPayload[];
-      prState?: string;
+      prState?: PrGithubState;
       isDraft?: boolean;
     },
   ) => void;

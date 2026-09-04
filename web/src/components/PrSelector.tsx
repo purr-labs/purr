@@ -1,7 +1,7 @@
 // The PR selector: a hand-rolled command-palette combobox. Local recents
 // answer instantly; the gh-backed server search merges in after a debounce;
 // the fuzzy scorer ranks the union against the live query. `inline` is the
-// landing page's main UI; `dialog` overlays a PR view (⌘K / header button).
+// landing page's main UI; `dialog` overlays a PR view (⌘K / the tab strip's +).
 
 import {
   useEffect,

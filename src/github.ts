@@ -10,6 +10,7 @@ import type {
   ConversationCommentPayload,
   MentionableUser,
   PendingReviewPayload,
+  PrGithubState,
   ReactionContent,
   ReactionGroup,
   ReviewCommentPayload,
@@ -89,7 +90,7 @@ export interface PullRequest {
   headRefName: string;
   headRefOid: string;
   isDraft: boolean;
-  state: string;
+  state: PrGithubState;
   additions: number;
   deletions: number;
   changedFiles: number;
@@ -117,7 +118,7 @@ export interface PullRequestStatus {
   latestReviews: GhLatestReview[];
   /** OPEN/MERGED/CLOSED — polled so the header's status chip can notice a
    * merge/close that happens while the PR is open in a tab. */
-  state: string;
+  state: PrGithubState;
   isDraft: boolean;
 }
 

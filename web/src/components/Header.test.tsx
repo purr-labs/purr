@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { PrRefPayload } from "@purr/api-types";
+import type { PrGithubState, PrRefPayload } from "@purr/api-types";
 
 import {
   emptyReview,
@@ -14,11 +14,13 @@ import {
   makeSession,
   makeStatus,
   makeThread,
+  onlineConnectivity,
   renderWithData,
   resetUi,
   unchangedStatus,
 } from "../test/fixtures.tsx";
-import { reviewKey, sessionKey, statusKey } from "../queries.ts";
+import { checksKey, connectivityKey, reviewKey, sessionKey, statusKey } from "../queries.ts";
+import { queryClient as appQueryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { Header } from "./Header.tsx";
 
@@ -152,7 +154,7 @@ const reviewerPopoverText = (container: HTMLElement): string | null => {
 };
 
 /** A session whose PR carries the given state/draftness, for the status chip. */
-const sessionWith = (state: string, isDraft = false): ReturnType<typeof makeSession> =>
+const sessionWith = (state: PrGithubState, isDraft = false): ReturnType<typeof makeSession> =>
   makeSession({ pr: { ...makeSession().pr, state, isDraft } });
 
 describe("Header — checks chip and reviewer strip", () => {
@@ -264,6 +266,56 @@ describe("Header — PR status chip", () => {
       checks: makeChecksPayload({}),
     });
     expect(container.querySelector(".pr-state-chip")?.textContent).toBe("closed");
+  });
+
+  it("clicking Refresh flips a stale chip to the rebuilt session's state immediately", async () => {
+    // The regression this pins: refreshPr replaced the session but left the
+    // checks cache — the header's PREFERRED source — holding the poller's
+    // pre-merge observation, so "Up to date" toasted beside a wrong "open"
+    // chip for up to a 30s poll tick. Driven through the REAL refresh action
+    // against the app's own query client, at the fetch level.
+    const merged = sessionWith("MERGED");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve(
+              url.includes("/refresh")
+                ? merged
+                : url.includes("/checks")
+                  ? makeChecksPayload({ prState: "MERGED" })
+                  : url.includes("/review")
+                    ? emptyReview
+                    : url.includes("/labels")
+                      ? { labels: [] }
+                      : {},
+            ),
+        }),
+      ),
+    );
+    try {
+      appQueryClient.setQueryData(connectivityKey, onlineConnectivity);
+      appQueryClient.setQueryData(sessionKey(fixtureRef), sessionWith("OPEN"));
+      appQueryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+      appQueryClient.setQueryData(statusKey(fixtureRef), unchangedStatus);
+      // The poller's pre-merge observation, cached before the merge landed.
+      appQueryClient.setQueryData(checksKey(fixtureRef), makeChecksPayload({ prState: "OPEN" }));
+      const { container } = render(
+        <QueryClientProvider client={appQueryClient}>
+          <Header />
+        </QueryClientProvider>,
+      );
+      expect(container.querySelector(".pr-state-chip")?.textContent).toBe("open");
+      fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+      await waitFor(() =>
+        expect(container.querySelector(".pr-state-chip")?.textContent).toBe("merged"),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+      appQueryClient.clear();
+    }
   });
 });
 

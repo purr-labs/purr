@@ -1537,6 +1537,21 @@ const refreshPr = async (pr: PrRefPayload): Promise<void> => {
   // clear the badge now rather than waiting for the next 30s status poll.
   queryClient.setQueryData(statusKey(pr), { changed: false, headMoved: false, updatedAt: "" });
   void queryClient.invalidateQueries({ queryKey: statusKey(pr) });
+  // The checks cache is the header's PREFERRED source (`checks?.… ?? pr.…`
+  // in Header.tsx), so a payload the poller observed BEFORE this rebuild
+  // would keep overriding the fresh session — a PR merged externally showed
+  // "Up to date" beside a stale "open" chip for up to a 30s poll tick. Seed
+  // it from the just-rebuilt session (the same shape the server's GET checks
+  // serves, per-PR keyed like statusKey above), then invalidate so the
+  // poller's own next observation still takes over.
+  const refreshedChecks: PrChecksPayload = {
+    checks: refreshed.pr.checks,
+    reviewers: refreshed.pr.reviewers,
+    prState: refreshed.pr.state,
+    isDraft: refreshed.pr.isDraft,
+  };
+  queryClient.setQueryData(checksKey(pr), refreshedChecks);
+  void queryClient.invalidateQueries({ queryKey: checksKey(pr) });
   // A review-data failure keeps the previously loaded threads and is
   // reported, never silently swapped for an empty payload.
   let commentsError: Error | null = null;

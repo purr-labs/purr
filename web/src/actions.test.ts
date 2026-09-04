@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { PrRefPayload, ReviewPayload, SessionPayload } from "@purr/api-types";
+import type { PrChecksPayload, PrRefPayload, ReviewPayload, SessionPayload } from "@purr/api-types";
 
 import {
   addComment,
@@ -27,12 +27,13 @@ import {
 } from "./actions.ts";
 import { CONTEXT_STEPS } from "./lib/diff.ts";
 import { commentKey, isInflight } from "./lib/inflight.ts";
-import { excerptKey, reviewKey, sessionKey } from "./queries.ts";
+import { checksKey, excerptKey, reviewKey, sessionKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import {
   emptyChurn,
   emptyReview,
   fixtureRef,
+  makeChecksPayload,
   makeConversationComment,
   makeFile,
   makeLastReview,
@@ -1129,6 +1130,28 @@ describe("review inbox actions", () => {
     expect(resolveUrl).toContain("/pr/octo/purr/7/");
     // And the cursor auto-advance never touches the OTHER tab's state.
     expect(useUi.getState().inboxCursor).toBeNull();
+  });
+
+  it("refresh replaces a stale checks payload with the rebuilt session's own, so the status chip flips immediately", async () => {
+    // A PR merged externally: the checks cache (the header's PREFERRED
+    // source over the session) still holds the poller's pre-merge OPEN
+    // observation when the user presses R. Left alone it would override the
+    // fresh MERGED session for up to a 30s poll tick.
+    queryClient.setQueryData(
+      checksKey(fixtureRef),
+      makeChecksPayload({ prState: "OPEN", isDraft: false }),
+    );
+    const merged = makeSession({ pr: { ...makeSession().pr, state: "MERGED" } });
+    stubFetch({ "/refresh": merged, "/review": emptyReview });
+    await refresh();
+    const cached = queryClient.getQueryData<PrChecksPayload>(checksKey(fixtureRef));
+    expect(cached?.prState).toBe("MERGED");
+    expect(cached?.isDraft).toBe(merged.pr.isDraft);
+    expect(cached?.checks).toEqual(merged.pr.checks);
+    expect(cached?.reviewers).toEqual(merged.pr.reviewers);
+    // Still invalidated, per-PR keyed like statusKey: the poller's own next
+    // observation takes over from this session-derived seed.
+    expect(queryClient.getQueryState(checksKey(fixtureRef))?.isInvalidated).toBe(true);
   });
 
   it("refresh invalidates the inbox's excerpt caches along with the diffs", async () => {

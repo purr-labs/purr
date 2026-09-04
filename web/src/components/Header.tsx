@@ -1,4 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
+import type { PrGithubState } from "@purr/api-types";
 
 import { refresh, toggleFileHistory } from "../actions.ts";
 import { inboxProgress } from "../lib/inbox.ts";
@@ -24,9 +25,11 @@ const refreshTitle = (status: { changed: boolean; headMoved: boolean } | undefin
 /**
  * The status chip's text + modifier class, GitHub's own visual language:
  * open green, merged purple, closed red, draft grey. Merged/closed win over
- * draftness (GitHub never shows a merged PR as draft).
+ * draftness (GitHub never shows a merged PR as draft). Takes the
+ * `PrGithubState` union, not a bare string, so a new gh state value is a
+ * compile error here rather than silently rendering as "open".
  */
-const prStatusChip = (state: string, isDraft: boolean): { label: string; kind: string } => {
+const prStatusChip = (state: PrGithubState, isDraft: boolean): { label: string; kind: string } => {
   if (state === "MERGED") return { label: "merged", kind: "merged" };
   if (state === "CLOSED") return { label: "closed", kind: "closed" };
   if (isDraft) return { label: "draft", kind: "draft" };

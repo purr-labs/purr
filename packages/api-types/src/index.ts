@@ -170,6 +170,15 @@ export interface ReviewerStatusPayload {
   stale: boolean;
 }
 
+/**
+ * A pull request's lifecycle state as `gh pr view --json state` reports it —
+ * verified empirically against gh (also the only values its own `--state`
+ * filter accepts). A union rather than a bare string so the header's status
+ * chip mapping drifts loudly (compile error) instead of silently rendering
+ * an unexpected value as "open".
+ */
+export type PrGithubState = "OPEN" | "MERGED" | "CLOSED";
+
 /** The subset of PR metadata the client reads, as sent within `SessionPayload`. */
 export interface PrInfo {
   number: number;
@@ -180,7 +189,7 @@ export interface PrInfo {
   baseRefName: string;
   headRefName: string;
   isDraft: boolean;
-  state: string;
+  state: PrGithubState;
   reviewDecision: string | null;
   additions: number;
   deletions: number;
@@ -849,7 +858,7 @@ export interface PrChecksPayload {
    * ref the poller has never observed; the client falls back to the
    * session's own `pr.state`/`pr.isDraft` snapshot.
    */
-  prState?: string;
+  prState?: PrGithubState;
   isDraft?: boolean;
 }
 

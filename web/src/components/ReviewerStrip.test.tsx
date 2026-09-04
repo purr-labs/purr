@@ -140,9 +140,52 @@ describe("ReviewerStrip", () => {
       );
       expect(container.querySelector(".reviewer-pill")!.textContent).toBe("1 reviewer");
     });
+
+    it("offers NO re-request actions while the viewer is unknown — any row could be the viewer's own", () => {
+      // With `viewerLogin: null` the old `login !== viewerLogin` check was
+      // true for EVERY row, enabling a self-re-request GitHub rejects with a
+      // 422. Read-only rows are the honest degradation; the buttons return
+      // once a refresh resolves the viewer.
+      const { container } = render(
+        <ReviewerStrip
+          reviewers={[
+            reviewer({ login: "octouser", state: "APPROVED" }),
+            reviewer({ login: "alice", state: "CHANGES_REQUESTED" }),
+          ]}
+          viewerLogin={null}
+        />,
+      );
+      const popover = openPopover(container);
+      expect(popover.querySelectorAll(".reviewer-row")).toHaveLength(2);
+      expect(popover.querySelector(".reviewer-request-btn")).toBeNull();
+    });
   });
 
   describe("popover — every reviewer, their state, and the actions", () => {
+    it("exposes the popover as a disclosure dialog, and the pill's name is its visible text", () => {
+      // NOT role=tooltip/aria-describedby: that flattens the rows to a
+      // description string, and a screen reader would never hear the
+      // re-request BUTTONS inside. No aria-label either — the accessible
+      // name must contain the visible text (WCAG label-in-name).
+      const { container } = render(
+        <ReviewerStrip
+          reviewers={[reviewer({ login: "octouser" }), reviewer({ login: "alice" })]}
+          viewerLogin="octouser"
+        />,
+      );
+      const pill = container.querySelector(".reviewer-pill")!;
+      expect(pill.getAttribute("aria-label")).toBeNull();
+      expect(pill.getAttribute("aria-describedby")).toBeNull();
+      expect(pill.getAttribute("aria-haspopup")).toBe("dialog");
+      expect(pill.getAttribute("aria-expanded")).toBe("false");
+      fireEvent.focus(pill);
+      expect(pill.getAttribute("aria-expanded")).toBe("true");
+      const popover = container.querySelector(".reviewer-popover")!;
+      expect(popover.getAttribute("role")).toBe("dialog");
+      expect(popover.getAttribute("aria-label")).toBe("Reviewers");
+      expect(pill.getAttribute("aria-controls")).toBe(popover.id);
+    });
+
     it("lists every reviewer with their state on focus", () => {
       const { container } = render(
         <ReviewerStrip
