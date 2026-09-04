@@ -653,6 +653,7 @@ table.diff-table {
   vertical-align: top;
 }
 
+/* Unified view colors whole rows… */
 tr.add td.code {
   background: var(--add-bg);
 }
@@ -664,6 +665,24 @@ tr.del td.code {
 }
 tr.del td.num {
   background: var(--del-gutter);
+}
+
+/* …split view colors per cell: a del/add pair shares one row (red left,
+   green right), and the missing side of a one-sided change stays neutral. */
+td.code.add {
+  background: var(--add-bg);
+}
+td.num.add {
+  background: var(--add-gutter);
+}
+td.code.del {
+  background: var(--del-bg);
+}
+td.num.del {
+  background: var(--del-gutter);
+}
+.diff-table td.empty {
+  background: var(--bg-sunken);
 }
 tr.focus td.code {
   outline: 2px solid var(--accent);

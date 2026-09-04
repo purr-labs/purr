@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 import type { ReviewPayload } from "@purr/api-types";
 
@@ -591,5 +591,155 @@ describe("DiffPane truncated thread notice", () => {
     });
     renderDiffPane(DIFF_WITH_CONTEXT, review);
     expect(screen.queryByText(/Some comments could not be loaded/)).toBeNull();
+  });
+});
+
+/* ------------------------------------------------- split view highlighting */
+
+/**
+ * Representative lines a reviewer actually hits: the user-reported import
+ * change, JSX, a template literal, and comments. Del/add pairs share a split
+ * row; the trailing context lines render on both sides.
+ */
+const HIGHLIGHT_LINES = [
+  { type: "del", oldNumber: 1, newNumber: null, text: 'import SampleText from "../SampleText";' },
+  {
+    type: "add",
+    oldNumber: null,
+    newNumber: 1,
+    text: 'import { SampleText } from "../SampleText";',
+  },
+  { type: "del", oldNumber: 2, newNumber: null, text: "return <SampleText kind={kind} />;" },
+  { type: "add", oldNumber: null, newNumber: 2, text: 'return <SampleText kind="plain" />;' },
+  { type: "context", oldNumber: 3, newNumber: 3, text: "const label = `count: ${total + 1}`;" },
+  { type: "context", oldNumber: 4, newNumber: 4, text: "// trailing comment /* nested */" },
+  { type: "context", oldNumber: 5, newNumber: 5, text: "type Props = { kind?: string };" },
+];
+
+const HIGHLIGHT_DIFF = {
+  whitespaceOnly: false,
+  files: [
+    {
+      oldPath: "src/widget.ts",
+      path: "src/widget.ts",
+      displayPath: "src/widget.ts",
+      status: "modified",
+      binary: false,
+      additions: 2,
+      deletions: 2,
+      hunks: [{ header: "", oldStart: 1, newStart: 1, lines: HIGHLIGHT_LINES }],
+    },
+  ],
+};
+
+/** Every code line's highlighted HTML, keyed by its visible text. */
+const highlightedByText = (): Map<string, string> => {
+  const map = new Map<string, string>();
+  for (const cell of document.querySelectorAll("td.code")) {
+    const span = [...cell.children].find(
+      (child) =>
+        child.tagName === "SPAN" &&
+        !child.classList.contains("marker") &&
+        !child.classList.contains("line-actions") &&
+        !child.classList.contains("label-chips"),
+    );
+    if (span) map.set(span.textContent ?? "", span.innerHTML);
+  }
+  return map;
+};
+
+describe("DiffPane split view highlighting parity", () => {
+  const renderInView = (view: "unified" | "split"): void => {
+    resetUi({ scope: "head", path: "src/widget.ts", hideWhitespace: true, booted: true, view });
+    renderDiffPane(HIGHLIGHT_DIFF);
+  };
+
+  it("emits token-identical highlight HTML in split and unified views for the same line", () => {
+    // The invariant behind the reported bug: same text + same language must
+    // produce the same hljs token spans whichever view renders it.
+    renderInView("unified");
+    const unified = highlightedByText();
+    cleanup();
+    renderInView("split");
+    const split = highlightedByText();
+    for (const line of HIGHLIGHT_LINES) {
+      expect(split.get(line.text), line.text).toBe(unified.get(line.text));
+      // Highlighting really happened — imports/JSX/templates all tokenize.
+      expect(unified.get(line.text), line.text).toContain("hljs-");
+    }
+  });
+});
+
+const cellsOf = (row: Element): Element[] => [...row.querySelectorAll("td")];
+const rowContaining = (text: string): Element => {
+  const rows = [...document.querySelectorAll(".diff-table tr")];
+  const row = rows.find((candidate) => candidate.textContent?.includes(text));
+  expect(row, text).toBeTruthy();
+  return row!;
+};
+
+describe("DiffPane split view diff coloring", () => {
+  beforeEach(() =>
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "split",
+    }),
+  );
+
+  it("colors a del/add pair per cell — red left, green right — instead of an unstyled row", () => {
+    // The reported bug: paired changes got a rowClass ("mixed") no CSS knows,
+    // so a changed import line rendered with NO diff coloring in split view.
+    renderDiffPane(HIGHLIGHT_DIFF);
+    const row = rowContaining("import SampleText from");
+    expect(row.className).not.toMatch(/\b(add|del|mixed)\b/);
+    const [leftNum, leftCode, rightNum, rightCode] = cellsOf(row);
+    expect(leftNum?.classList.contains("del")).toBe(true);
+    expect(leftCode?.classList.contains("del")).toBe(true);
+    expect(rightNum?.classList.contains("add")).toBe(true);
+    expect(rightCode?.classList.contains("add")).toBe(true);
+  });
+
+  it("keeps the empty side of a one-sided change neutral instead of painting it add/del", () => {
+    const oneSided = {
+      ...HIGHLIGHT_DIFF,
+      files: [
+        {
+          ...HIGHLIGHT_DIFF.files[0]!,
+          hunks: [
+            {
+              header: "",
+              oldStart: 1,
+              newStart: 1,
+              lines: [
+                { type: "context", oldNumber: 1, newNumber: 1, text: "const keep = 1;" },
+                { type: "add", oldNumber: null, newNumber: 2, text: "const added = 2;" },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    renderDiffPane(oneSided);
+    const row = rowContaining("const added = 2;");
+    const [leftNum, leftCode, rightNum, rightCode] = cellsOf(row);
+    for (const cell of [leftNum, leftCode]) {
+      expect(cell?.classList.contains("empty")).toBe(true);
+      expect(cell?.classList.contains("add")).toBe(false);
+    }
+    expect(rightNum?.classList.contains("add")).toBe(true);
+    expect(rightCode?.classList.contains("add")).toBe(true);
+  });
+
+  it("leaves context cells untoned on both sides", () => {
+    renderDiffPane(HIGHLIGHT_DIFF);
+    const row = rowContaining("const label =");
+    for (const cell of cellsOf(row)) {
+      expect(cell.classList.contains("add")).toBe(false);
+      expect(cell.classList.contains("del")).toBe(false);
+      expect(cell.classList.contains("empty")).toBe(false);
+    }
   });
 });

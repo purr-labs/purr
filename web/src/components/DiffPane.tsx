@@ -675,6 +675,7 @@ const GutterCell = ({
   side,
   line,
   display = line,
+  tone = "",
 }: {
   path: string;
   side: Side;
@@ -682,14 +683,16 @@ const GutterCell = ({
   line: number | null;
   /** What the cell shows; defaults to the anchor line. */
   display?: number | null;
+  /** Diff coloring for this cell: "add", "del", or "" (split view colors per cell). */
+  tone?: string;
 }): ReactNode => {
   const selected = useUi(
     (state) => line !== null && inSelection(state.lineSelection, path, side, line),
   );
-  if (line === null || display === null) return <td className="num" />;
+  if (line === null || display === null) return <td className={`num ${tone}`} />;
   return (
     <td
-      className={`num ${selected ? "range-selected" : ""}`}
+      className={`num ${tone} ${selected ? "range-selected" : ""}`}
       // A Labels-panel jump scrolls to whichever gutter cell carries the
       // target's side+line — both unified's two per-row cells and split's
       // one-per-side cell expose the same key, so one selector covers both.
@@ -831,19 +834,24 @@ const SplitCell = ({
   side: Side;
   labels: LabelPayload[];
 }): ReactNode => {
+  // Split view colors diff state per CELL, not per row: a del/add pair shares
+  // one row (red left, green right), and the missing side of a one-sided
+  // change must stay neutral — a row-level add/del class would paint both.
   if (!line) {
     return (
       <>
-        <td className="num" />
-        <td className="code" />
+        <td className="num empty" />
+        <td className="code empty" />
       </>
     );
   }
   const number = side === "LEFT" ? line.oldNumber : line.newNumber;
+  const tone =
+    side === "LEFT" ? (line.type === "del" ? "del" : "") : line.type === "add" ? "add" : "";
   return (
     <>
-      <GutterCell path={path} side={side} line={number} />
-      <td className="code">
+      <GutterCell path={path} side={side} line={number} tone={tone} />
+      <td className={`code ${tone}`}>
         {number !== null && (
           <span className="line-actions">
             <CommentButton side={side} line={number} />
@@ -905,14 +913,9 @@ const SplitRows = ({
     <Fragment key={hunkIndex}>
       <HunkHead hunk={hunk} columns={4} />
       {splitPairs(hunk.lines).map(({ left, right }, pairIndex) => {
-        const rowClass =
-          left && right && left === right
-            ? "context"
-            : right && !left
-              ? "add"
-              : left && !right
-                ? "del"
-                : "mixed";
+        // No add/del class on the ROW: `tr.add td.code` (unified's coloring)
+        // would paint BOTH columns, empty placeholder included. SplitCell
+        // tones each cell instead.
         const anchor = right?.newNumber ?? null;
         const leftAnchor = left?.oldNumber ?? null;
         const focused = anchor !== null && focusLine === `RIGHT:${anchor}`;
@@ -928,7 +931,7 @@ const SplitRows = ({
         return (
           <Fragment key={pairIndex}>
             <tr
-              className={`${rowClass} ${focused ? "focus" : ""} ${flashed ? "label-flash" : ""}`}
+              className={`${focused ? "focus" : ""} ${flashed ? "label-flash" : ""}`}
               data-left-key={leftAnchor === null ? undefined : `LEFT:${leftAnchor}`}
               data-right-key={anchor === null ? undefined : `RIGHT:${anchor}`}
               onClick={() => {
