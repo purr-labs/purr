@@ -2,7 +2,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import type { DiffFile, DiffLine, DiffResponse } from "@purr/api-types";
 
-import { fixtureRef, makeComment, makeReview, makeThread, resetUi } from "../test/fixtures.tsx";
+import {
+  fixtureRef,
+  makeComment,
+  makeFileThread,
+  makeReview,
+  makeThread,
+  resetUi,
+} from "../test/fixtures.tsx";
 import { renderWithData } from "../test/fixtures.tsx";
 import { reviewKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
@@ -208,6 +215,70 @@ describe("InboxPanel actions", () => {
     expect(screen.queryByRole("button", { name: "Reply" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Resolve" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
+  });
+});
+
+describe("InboxPanel file-level threads", () => {
+  it("labels a file-level thread '(file)' in the queue, not 'no line anchor'", () => {
+    const result = openInbox({}, [
+      makeFileThread({
+        id: "T_file",
+        path: "a.ts",
+        comments: [makeComment({ id: "C_file", author: "alice", body: "rewrite this file" })],
+      }),
+    ]);
+    expect(panelOf(result).textContent).toContain("(file)");
+    expect(panelOf(result).textContent).not.toContain("no line anchor");
+  });
+
+  it("shows a file-level note instead of a diff excerpt, and never fetches one", async () => {
+    const spy = vi.fn(routedFetch);
+    vi.stubGlobal("fetch", spy);
+    openInbox({ inboxCursor: "T_file" }, [
+      makeFileThread({
+        id: "T_file",
+        path: "a.ts",
+        comments: [makeComment({ id: "C_file", body: "rewrite this file" })],
+      }),
+    ]);
+    await screen.findByText(/file-level comment/i);
+    expect(spy.mock.calls.some(([url]) => url.includes("/diff"))).toBe(false);
+  });
+
+  it("offers a jump for a file-level thread, distinct from a truly anchor-less one", () => {
+    const withFile = openInbox({ inboxCursor: "T_file" }, [
+      makeFileThread({
+        id: "T_file",
+        path: "a.ts",
+        comments: [makeComment({ id: "C_file", body: "rewrite this file" })],
+      }),
+    ]);
+    expect(screen.queryByRole("button", { name: "Jump to diff" })).toBeTruthy();
+    withFile.unmount();
+
+    openInbox({ inboxCursor: "T_gone" }, [
+      makeThread({
+        id: "T_gone",
+        path: "a.ts",
+        line: null,
+        originalLine: null,
+        comments: [makeComment({ id: "C_gone", body: "long gone" })],
+      }),
+    ]);
+    expect(screen.queryByRole("button", { name: "Jump to diff" })).toBeNull();
+  });
+
+  it("jumping to a file-level thread opens the file without a line flash", () => {
+    openInbox({ inboxCursor: "T_file" }, [
+      makeFileThread({
+        id: "T_file",
+        path: "a.ts",
+        comments: [makeComment({ id: "C_file", body: "rewrite this file" })],
+      }),
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Jump to diff" }));
+    expect(useUi.getState().path).toBe("a.ts");
+    expect(useUi.getState().flashLine).toBeNull();
   });
 });
 

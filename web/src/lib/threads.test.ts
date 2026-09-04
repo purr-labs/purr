@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { makeComment, makeThread } from "../test/fixtures.tsx";
+import { makeComment, makeFileThread, makeThread } from "../test/fixtures.tsx";
 import {
   commentCountFor,
   commentSnippet,
+  fileThreadsFor,
   groupThreads,
   pendingComments,
   pendingCommentCount,
@@ -53,14 +54,38 @@ describe("thread grouping", () => {
     expect(pendingCommentCount([])).toBe(0);
   });
 
-  it("counts a file's comments for the file-pane badge", () => {
+  it("counts a file's comments for the file-pane badge, file-level threads included", () => {
     const threads = [
       makeThread({ path: "a.ts", comments: [makeComment(), makeComment({ id: "c2" })] }),
       makeThread({ id: "T2", path: "b.ts" }),
+      makeFileThread({ path: "a.ts", comments: [makeComment({ id: "c3" })] }),
     ];
-    expect(commentCountFor(threads, "a.ts")).toBe(2);
+    expect(commentCountFor(threads, "a.ts")).toBe(3);
     expect(commentCountFor(threads, "b.ts")).toBe(1);
     expect(commentCountFor(threads, "c.ts")).toBe(0);
+  });
+
+  it("a file-level thread has no resolvable anchor line — never grouped into the diff", () => {
+    const fileThread = makeFileThread({ path: "a.ts" });
+    expect(threadAnchorLine(fileThread)).toBeNull();
+    expect(groupThreads([fileThread], "a.ts").size).toBe(0);
+  });
+
+  it("a FILE thread is anchor-less even when GitHub's `line` is non-null (verified live: GitHub returned line:1 on a real file-level thread)", () => {
+    const fileThread = makeFileThread({ path: "a.ts", line: 1, originalLine: 1 });
+    expect(threadAnchorLine(fileThread)).toBeNull();
+    expect(groupThreads([fileThread], "a.ts").size).toBe(0);
+  });
+
+  it("fileThreadsFor isolates a file's FILE-subjectType threads by path", () => {
+    const threads = [
+      makeFileThread({ id: "F1", path: "a.ts" }),
+      makeThread({ id: "T1", path: "a.ts" }),
+      makeFileThread({ id: "F2", path: "b.ts" }),
+    ];
+    expect(fileThreadsFor(threads, "a.ts").map((thread) => thread.id)).toEqual(["F1"]);
+    expect(fileThreadsFor(threads, "b.ts").map((thread) => thread.id)).toEqual(["F2"]);
+    expect(fileThreadsFor(threads, "c.ts")).toEqual([]);
   });
 
   it("flattens pending comments with their thread's path/side/line, ordered by file then line", () => {

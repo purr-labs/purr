@@ -317,7 +317,18 @@ export interface ReviewCommentPayload {
 export interface ReviewThreadPayload {
   id: string;
   path: string;
-  /** The anchor line (the END of a multi-line range); null when outdated. */
+  /**
+   * "FILE" for a whole-file comment (GitHub's addPullRequestReviewThread
+   * with subjectType FILE, no line). Verified LIVE that `line` on a FILE
+   * thread is NOT reliably null — GitHub returned `line: 1` for one real
+   * file-level thread — so THIS field, never `line`, is what distinguishes
+   * a genuine file-level thread from an outdated anchorless LINE one (which
+   * also carries `line: null`). Consumers must branch on `subjectType`
+   * before ever looking at `line`/`startLine`/`originalLine` (see
+   * web/src/lib/threads.ts `threadAnchorLine`).
+   */
+  subjectType: "LINE" | "FILE";
+  /** The anchor line (the END of a multi-line range) for a LINE thread; null when outdated. Not reliably meaningful for a FILE thread — see `subjectType`. */
   line: number | null;
   /**
    * The start of a multi-line range. For single-line threads GitHub reports

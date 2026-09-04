@@ -519,6 +519,7 @@ interface WireReviewThread {
   isResolved: boolean;
   isOutdated: boolean;
   path: string;
+  subjectType: "LINE" | "FILE";
   line: number | null;
   startLine: number | null;
   originalLine: number | null;
@@ -590,7 +591,7 @@ const THREADS_QUERY = `query($owner:String!,$name:String!,$number:Int!,$endCurso
       reviewThreads(first:50,after:$endCursor){
         pageInfo{hasNextPage endCursor}
         nodes{
-          id isResolved isOutdated path line startLine originalLine
+          id isResolved isOutdated path subjectType line startLine originalLine
           diffSide startDiffSide viewerCanResolve viewerCanUnresolve
           comments(first:100){nodes{
             ${REVIEW_COMMENT_FIELDS}
@@ -710,6 +711,7 @@ export const listReviewThreads = async (
     payloads.push({
       id: thread.id,
       path: thread.path,
+      subjectType: thread.subjectType,
       line: thread.line,
       startLine: thread.startLine,
       originalLine: thread.originalLine,
@@ -1263,6 +1265,21 @@ export const submitPendingReview = async (
 };
 
 /**
+ * One thread for the bulk-migration mutation below — `DraftPullRequestReviewThread`
+ * (verified via introspection) has NO `subjectType` field, unlike
+ * `AddPullRequestReviewThreadInput`; legacy drafts predate file-level
+ * comments anyway, so this bulk path only ever carries LINE threads.
+ */
+export interface DraftReviewThreadInput {
+  path: string;
+  line: number;
+  side: Side;
+  startLine?: number;
+  startSide?: Side;
+  body: string;
+}
+
+/**
  * Creates a pending review with its body AND all of `threads` in ONE
  * mutation (`AddPullRequestReviewInput.threads`, verified live). Atomic:
  * a failure posts nothing, which is what makes the local-draft migration
@@ -1271,7 +1288,7 @@ export const submitPendingReview = async (
 export const createPendingReviewWithThreads = async (
   pullRequestId: string,
   body: string,
-  threads: AddReviewThreadInput[],
+  threads: DraftReviewThreadInput[],
 ): Promise<PendingReviewPayload> => {
   const result = await ghGraphqlStdinAsync<{
     data: { addPullRequestReview: { pullRequestReview: { id: string; body: string } } };
@@ -1286,46 +1303,78 @@ export const createPendingReviewWithThreads = async (
   return result.data.addPullRequestReview.pullRequestReview;
 };
 
-/** A new (possibly multi-line) thread joining the given pending review. */
-export interface AddReviewThreadInput {
-  path: string;
-  line: number;
-  side: Side;
-  startLine?: number;
-  startSide?: Side;
-  body: string;
-}
+/**
+ * A new thread joining the given pending review: either a (possibly
+ * multi-line) LINE thread, or a whole-file FILE thread (no line/side at
+ * all — GitHub's `subjectType: FILE`, verified live via introspection of
+ * `AddPullRequestReviewThreadInput`/`PullRequestReviewThreadSubjectType`).
+ */
+export type AddReviewThreadInput =
+  | { path: string; subjectType: "FILE"; body: string }
+  | {
+      path: string;
+      subjectType: "LINE";
+      line: number;
+      side: Side;
+      startLine?: number;
+      startSide?: Side;
+      body: string;
+    };
 
 /**
- * Opens a new review thread attached to the pending review. `startLine` and
- * `startSide`, when given, make it a multi-line thread ending at `line`.
+ * Opens a new review thread attached to the pending review. For a LINE
+ * thread, `startLine`/`startSide`, when given, make it a multi-line thread
+ * ending at `line`. For a FILE thread, `line`/`side`/`startLine`/`startSide`
+ * are omitted — GitHub anchors the thread to the whole file.
  */
 export const addReviewThread = async (
   reviewId: string,
-  { path, line, side, startLine, startSide, body }: AddReviewThreadInput,
+  input: AddReviewThreadInput,
 ): Promise<string> => {
+  const { path, body } = input;
   const result = await ghGraphqlAsync<{
     data: { addPullRequestReviewThread: { thread: { id: string } } };
   }>(
-    `mutation($reviewId:ID!,$path:String!,$line:Int!,$side:DiffSide!,$startLine:Int,$startSide:DiffSide,$body:String!){
-      addPullRequestReviewThread(input:{pullRequestReviewId:$reviewId,path:$path,line:$line,side:$side,startLine:$startLine,startSide:$startSide,body:$body}){
+    `mutation($reviewId:ID!,$path:String!,$line:Int,$side:DiffSide,$startLine:Int,$startSide:DiffSide,$body:String!,$subjectType:PullRequestReviewThreadSubjectType){
+      addPullRequestReviewThread(input:{pullRequestReviewId:$reviewId,path:$path,line:$line,side:$side,startLine:$startLine,startSide:$startSide,body:$body,subjectType:$subjectType}){
         thread{id}
       }
     }`,
-    { reviewId, path, line, side, startLine, startSide, body },
+    input.subjectType === "FILE"
+      ? { reviewId, path, body, subjectType: "FILE" }
+      : {
+          reviewId,
+          path,
+          line: input.line,
+          side: input.side,
+          startLine: input.startLine,
+          startSide: input.startSide,
+          body,
+        },
   );
   return result.data.addPullRequestReviewThread.thread.id;
 };
 
-/** A new (possibly multi-line) single comment, independent of any pending review. */
-export interface CreateSingleCommentInput {
-  path: string;
-  line: number;
-  side: Side;
-  startLine?: number;
-  startSide?: Side;
-  body: string;
-}
+/**
+ * A new single comment, independent of any pending review: either a
+ * (possibly multi-line) LINE comment, or a whole-file FILE one. REST's
+ * create-review-comment takes `subject_type: "line" | "file"` (lowercase,
+ * verified via GitHub's REST API docs) with `line` "required unless using
+ * subject_type:file" — so a FILE single comment omits line/side/start_line/
+ * start_side entirely, same shape as the GraphQL `AddReviewThreadInput` FILE
+ * branch above.
+ */
+export type CreateSingleCommentInput =
+  | { path: string; subjectType: "FILE"; body: string }
+  | {
+      path: string;
+      subjectType: "LINE";
+      line: number;
+      side: Side;
+      startLine?: number;
+      startSide?: Side;
+      body: string;
+    };
 
 /** The REST "create a review comment" response fields purr actually uses. */
 interface RestReviewComment {
@@ -1347,9 +1396,10 @@ export const createSingleComment = async (
   repo: string,
   number: number,
   commitId: string,
-  { path, line, side, startLine, startSide, body }: CreateSingleCommentInput,
+  input: CreateSingleCommentInput,
 ): Promise<string> => {
   const { owner, name } = splitRepo(repo);
+  const { path, body } = input;
   const args = [
     "api",
     `repos/${owner}/${name}/pulls/${number}/comments`,
@@ -1359,13 +1409,15 @@ export const createSingleComment = async (
     `commit_id=${commitId}`,
     "-f",
     `path=${path}`,
-    "-F",
-    `line=${line}`,
-    "-f",
-    `side=${side}`,
   ];
-  if (startLine !== undefined) {
-    args.push("-F", `start_line=${startLine}`, "-f", `start_side=${startSide ?? side}`);
+  if (input.subjectType === "FILE") {
+    args.push("-f", "subject_type=file");
+  } else {
+    const { line, side, startLine, startSide } = input;
+    args.push("-F", `line=${line}`, "-f", `side=${side}`);
+    if (startLine !== undefined) {
+      args.push("-F", `start_line=${startLine}`, "-f", `start_side=${startSide ?? side}`);
+    }
   }
   const result = await ghJsonAsync<RestReviewComment>(...args);
   return result.node_id;

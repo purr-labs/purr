@@ -673,7 +673,7 @@ export const syncViewedAsync = async (session: Session): Promise<SyncViewedResul
 };
 
 /** A legacy local draft as the pending-review thread it becomes. */
-const asThread = (draft: store.LegacyDraft): github.AddReviewThreadInput => ({
+const asThread = (draft: store.LegacyDraft): github.DraftReviewThreadInput => ({
   path: draft.path,
   line: draft.line,
   side: draft.side === "LEFT" ? "LEFT" : "RIGHT",
@@ -716,7 +716,7 @@ export const migrateLocalDrafts = async (session: Session): Promise<void> => {
         }
       }
       for (const draft of legacy.drafts) {
-        await github.addReviewThread(existing.id, asThread(draft));
+        await github.addReviewThread(existing.id, { ...asThread(draft), subjectType: "LINE" });
         store.clearLegacyLocalDraft(session.state, draft);
         persist(session);
       }

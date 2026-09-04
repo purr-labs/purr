@@ -21,7 +21,7 @@ import { filesUnderDir, folderViewLabel } from "../lib/folderView.ts";
 import { collapseReason } from "../lib/largeDiff.ts";
 import { nearIndices, OVERSCAN_PX, sectionHeightEstimate } from "../lib/sectionVirtualizer.ts";
 import { useReview, useSession } from "../queries.ts";
-import { useUi } from "../store.ts";
+import { openFileComposer, useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 import { FileDiffBody } from "./DiffPane.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -83,6 +83,16 @@ const SectionHeader = ({
       </span>
     </Tooltip>
     <ChurnWidget additions={file.additions} deletions={file.deletions} generated={file.generated} />
+    <Tooltip content="Add a comment on the whole file">
+      <button
+        type="button"
+        className="file-comment-button"
+        aria-label={`Add a comment on ${file.path}`}
+        onClick={() => openFileComposer(file.path)}
+      >
+        💬
+      </button>
+    </Tooltip>
     <label className="toggle-hide">
       <input
         type="checkbox"

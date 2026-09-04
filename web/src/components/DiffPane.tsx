@@ -29,6 +29,7 @@ import type {
 import {
   addComment,
   addConversationComment,
+  addFileComment,
   createLabel,
   deleteComment,
   deleteConversationComment,
@@ -75,11 +76,12 @@ import { renderPairHtml } from "../lib/pairHighlight.ts";
 import { inSelection, selectionAnchor } from "../lib/lineSelection.ts";
 import { REACTION_CONTENTS, REACTION_EMOJI } from "../lib/reactions.ts";
 import { hasSuggestion, rangeText } from "../lib/suggestions.ts";
-import { groupThreads, isLocalThread, threadsAt } from "../lib/threads.ts";
+import { fileThreadsFor, groupThreads, isLocalThread, threadsAt } from "../lib/threads.ts";
 import { exactTime, relativeTimeLong } from "../lib/time.ts";
 import { useDiff, useLabels, useReview, useSession } from "../queries.ts";
 import {
   beginLineSelection,
+  closeFileComposer,
   closeLabelForm,
   dragLineSelection,
   focusOn,
@@ -818,6 +820,108 @@ const ComposerRow = ({
         </div>
       </td>
     </tr>
+  );
+};
+
+/* ---------------------------------------------------------- file comments */
+
+/**
+ * The whole-file comment composer — no line, no range, just the file. Mirrors
+ * `ComposerRow`'s single/review mode choice and markdown editing/attachments
+ * exactly (`MarkdownEditor` + `useAttachmentPaste`, two submit buttons), so a
+ * file-level comment is a first-class citizen of the same composer UX, not a
+ * stripped-down cousin. Single-flight per composer instance, same convention
+ * as `ComposerRow`: `submittingRef` guards synchronously (state updates land
+ * a tick late), `busy` only drives the disabled/label UI — a slow request
+ * plus a repeat click must never double-post the same comment (the reported
+ * bug class this composer is deliberately built to avoid). `addFileComment`
+ * itself also guards per-path, so this is belt-and-suspenders; both are easy
+ * to drop once the shared `action-inflight` layer (being built separately)
+ * lands.
+ */
+const FileComposer = ({ path }: { path: string }): ReactNode => {
+  const mention = useMentionAutocomplete();
+  const attach = useAttachmentPaste(mention.textareaRef);
+  const hasPendingReview = useReview().data?.pending != null;
+  const submittingRef = useRef(false);
+  const [busy, setBusy] = useState<CommentMode | null>(null);
+  const save = async (mode: CommentMode): Promise<void> => {
+    if (submittingRef.current) return;
+    const body = mention.textareaRef.current?.value.trim() ?? "";
+    if (!body) {
+      closeFileComposer();
+      return;
+    }
+    submittingRef.current = true;
+    setBusy(mode);
+    try {
+      if (await addFileComment(path, body, mode)) closeFileComposer();
+    } finally {
+      submittingRef.current = false;
+      setBusy(null);
+    }
+  };
+  return (
+    <div className="comment-card draft file-comment-composer">
+      <header>
+        <span>New comment on this file</span>
+      </header>
+      <MarkdownEditor
+        placeholder="Leave a comment on the whole file…"
+        autoFocus
+        mentionRef={mention.ref}
+        after={mention.popup}
+        {...attach.handlers}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) void save("review");
+          if (event.key === "Escape") closeFileComposer();
+        }}
+      />
+      <div className="row">
+        <button className="btn" onClick={closeFileComposer} disabled={busy !== null}>
+          Cancel
+        </button>
+        <button className="btn" onClick={() => void save("single")} disabled={busy !== null}>
+          {busy === "single" ? "Posting…" : "Add single comment"}
+        </button>
+        <Tooltip content="⌘↵">
+          <button
+            className="btn btn-primary"
+            onClick={() => void save("review")}
+            disabled={busy !== null}
+          >
+            {busy === "review"
+              ? "Posting…"
+              : hasPendingReview
+                ? "Add review comment"
+                : "Start a review"}
+          </button>
+        </Tooltip>
+      </div>
+    </div>
+  );
+};
+
+/**
+ * The whole-file threads block: every FILE-level thread on `path`, plus the
+ * open composer, if any — rendered ABOVE the first hunk (GitHub anchors
+ * file-level comments at the file header, not inline with any line). Shared
+ * by the single-file pane and every folder-view section via `FileDiffBody`.
+ * Renders nothing when there's neither a thread nor an open composer, so an
+ * untouched file's diff looks exactly as it did before this feature.
+ */
+export const FileThreadsBlock = ({ path }: { path: string }): ReactNode => {
+  const review = useReview().data;
+  const threads = useMemo(() => fileThreadsFor(review?.threads ?? [], path), [review, path]);
+  const composerOpen = useUi((state) => state.fileComposerPath === path);
+  if (threads.length === 0 && !composerOpen) return null;
+  return (
+    <div className="file-threads-block">
+      {threads.map((thread) => (
+        <ThreadCard key={thread.id} thread={thread} />
+      ))}
+      {composerOpen && <FileComposer path={path} />}
+    </div>
   );
 };
 
@@ -2440,10 +2544,23 @@ export const FileDiffBody = ({
   if (gate.collapsed && gate.reason) return <LargeDiffGate path={path} reason={gate.reason} />;
   if (diff.isPending || (diff.isPlaceholderData && !file)) return loading;
   if (!file) {
-    if (whitespaceOnly) return <div className="empty">Only whitespace changes (hidden)</div>;
-    return <div className="empty">No textual diff for this file</div>;
+    return (
+      <>
+        <FileThreadsBlock path={path} />
+        <div className="empty">
+          {whitespaceOnly ? "Only whitespace changes (hidden)" : "No textual diff for this file"}
+        </div>
+      </>
+    );
   }
-  if (file.binary) return <div className="empty">Binary file</div>;
+  if (file.binary) {
+    return (
+      <>
+        <FileThreadsBlock path={path} />
+        <div className="empty">Binary file</div>
+      </>
+    );
+  }
   // Past the plain-render threshold, hljs and intraline marks are pure
   // per-line overhead (see lib/largeDiff.ts): render escaped text instead —
   // and the same huge-diff class renders its rows WINDOWED (RowChunk), so
@@ -2454,6 +2571,7 @@ export const FileDiffBody = ({
   return (
     <FilePathContext.Provider value={path}>
       <DiffFileContext.Provider value={file}>
+        <FileThreadsBlock path={path} />
         <div className="diff-table-wrap">
           {plain && (
             <div className="plain-render-note">

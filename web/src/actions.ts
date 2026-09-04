@@ -614,6 +614,52 @@ export const addComment = async ({
   }
 };
 
+/**
+ * Paths with an `addFileComment` request in flight — a defensive
+ * single-flight guard against duplicate posts from a slow round-trip plus a
+ * double-click (the double-comment bug class reported live). The composer
+ * itself also disables its submit button while awaiting, so this is a
+ * belt-and-suspenders backstop, not the only guard; a shared
+ * `action-inflight` layer covering this class of mutation is being built
+ * separately, and this function's shape (one path, one call) should drop
+ * into it directly once it lands.
+ */
+const fileCommentInFlight = new Set<string>();
+
+/**
+ * Posts a whole-file review comment (`subjectType: FILE`, no line) — either
+ * joining the pending review ("review", the default) or posting immediately
+ * as its own one-comment review ("single", GitHub's "Add single comment"),
+ * same `mode` choice `addComment` offers for line comments. Same
+ * offline/refetch semantics as `addComment`.
+ */
+export const addFileComment = async (
+  path: string,
+  body: string,
+  mode: CommentMode = "review",
+): Promise<boolean> => {
+  if (fileCommentInFlight.has(path)) return false;
+  fileCommentInFlight.add(path);
+  const pr = activePr();
+  try {
+    const review = await post<ReviewPayload>(prUrl(pr, "/review/comments"), {
+      path,
+      subjectType: "FILE",
+      body,
+      mode,
+    });
+    setReviewFor(pr, review);
+    if (review.offline) toast(SAVED_OFFLINE_TOAST);
+    else if (mode === "single") toast("Comment posted");
+    return true;
+  } catch (error) {
+    failureToast("Comment failed", error);
+    return false;
+  } finally {
+    fileCommentInFlight.delete(path);
+  }
+};
+
 export const updateComment = async (id: string, body: string): Promise<void> => {
   const pr = activePr();
   try {
@@ -984,7 +1030,10 @@ export const jumpToThread = (
   options: { split?: boolean } = {},
 ): void => {
   const line = threadAnchorLine(thread);
-  if (line === null) {
+  // A file-level thread has no line to flash, but the file itself is still a
+  // valid jump target — GitHub opens the file header, not nothing. Only a
+  // truly anchor-less (outdated, line gone) LINE thread has nowhere to go.
+  if (line === null && thread.subjectType !== "FILE") {
     toast("This thread has no line anchor — nothing to jump to");
     return;
   }
@@ -999,7 +1048,7 @@ export const jumpToThread = (
   expandAncestors(thread.path);
   // Same as every jump: a collapsed large/generated diff must load to flash.
   loadLargeDiff(thread.path);
-  focusAndFlash(thread.side, line);
+  if (line !== null) focusAndFlash(thread.side, line);
 };
 
 /**

@@ -96,6 +96,23 @@ describe("ContentHead folder-view toggle", () => {
   });
 });
 
+describe("ContentHead file-comment affordance", () => {
+  beforeEach(() => resetUi({ scope: "head", path: "src/widget.ts" }));
+
+  it("opens the whole-file composer for the active file", () => {
+    renderWithData(<ContentHead />);
+    expect(useUi.getState().fileComposerPath).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Add file comment" }));
+    expect(useUi.getState().fileComposerPath).toBe("src/widget.ts");
+  });
+
+  it("is hidden in folder view — no single active file to anchor it to", () => {
+    resetUi({ scope: "head", dir: "src", path: "src/widget.ts" });
+    renderWithData(<ContentHead />);
+    expect(screen.queryByRole("button", { name: "Add file comment" })).toBeNull();
+  });
+});
+
 const rangeCommit = (oid: string) => ({
   oid,
   short: oid,

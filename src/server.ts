@@ -361,31 +361,75 @@ const asReviewedBulkBody = (body: unknown): ReviewedBulkBody => {
  */
 
 /**
- * POST review/comments — a new (possibly multi-line) comment. `mode`
- * mirrors GitHub's own composer choice: "review" (the default) joins the
- * viewer's pending review, same as before this field existed; "single"
- * posts immediately as its own one-comment review, independent of any
- * pending review.
+ * POST review/comments — a new comment: either a (possibly multi-line) LINE
+ * thread, or a whole-file FILE thread (`subjectType: "FILE"`, path only —
+ * no line/side/startLine/startSide at all). `mode` mirrors GitHub's own
+ * composer choice ("review", the default, joins the viewer's pending
+ * review; "single" posts immediately, independent of any pending review —
+ * see `CommentMode`) and crosses freely with `subjectType`: a file-level
+ * single comment is expressible too — REST's create-review-comment takes
+ * `subject_type: file` with `line` omitted (verified via GitHub's REST API
+ * docs), same shape `github.createSingleComment` now sends.
  */
-export interface ReviewCommentBody {
-  path: string;
-  line: number;
-  side?: Side;
-  startLine?: number;
-  startSide?: Side;
-  body: string;
-  mode?: CommentMode;
-}
+export type ReviewCommentBody =
+  | { path: string; subjectType: "FILE"; body: string; mode?: CommentMode }
+  | {
+      path: string;
+      subjectType: "LINE";
+      line: number;
+      side?: Side;
+      startLine?: number;
+      startSide?: Side;
+      body: string;
+      mode?: CommentMode;
+    };
+
+const optionalFileSubjectType = (value: unknown): "FILE" | undefined => {
+  if (value === undefined) return undefined;
+  if (value !== "FILE") throw new BadRequest("subjectType must be FILE");
+  return "FILE";
+};
 
 export const asReviewCommentBody = (body: unknown): ReviewCommentBody => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
-  const parsed: ReviewCommentBody = {
-    path: requireString(body.path, "path"),
+  const subjectType = optionalFileSubjectType(body.subjectType);
+  const path = requireString(body.path, "path");
+  const text = requireString(body.body, "body");
+  const mode = optionalCommentMode(body.mode, "mode");
+  if (subjectType === "FILE") {
+    // File-level threads anchor to the whole file: line/side/startLine/
+    // startSide have no meaning there, and GitHub's own mutation rejects
+    // them alongside subjectType FILE — reject up front with a clearer
+    // message instead of surfacing gh's error.
+    if (
+      body.line !== undefined ||
+      body.side !== undefined ||
+      body.startLine !== undefined ||
+      body.startSide !== undefined
+    ) {
+      throw new BadRequest(
+        "a file-level comment may not include line, side, startLine, or startSide",
+      );
+    }
+    return { path, subjectType: "FILE", body: text, mode };
+  }
+  const parsed: {
+    path: string;
+    subjectType: "LINE";
+    line: number;
+    side?: Side;
+    startLine?: number;
+    startSide?: Side;
+    body: string;
+    mode?: CommentMode;
+  } = {
+    path,
+    subjectType: "LINE",
     line: requirePositiveInteger(body.line, "line"),
     side: optionalSide(body.side, "side"),
     startSide: optionalSide(body.startSide, "startSide"),
-    body: requireString(body.body, "body"),
-    mode: optionalCommentMode(body.mode, "mode"),
+    body: text,
+    mode,
   };
   if (body.startLine !== undefined) {
     parsed.startLine = requirePositiveInteger(body.startLine, "startLine");
@@ -1131,24 +1175,29 @@ export const startServer = async ({
       // Normalized once, shared verbatim by the online mutation and the
       // outbox entry — a replayed comment must be the same thread the online
       // path would have opened.
-      const input: outbox.OutboxCommentInput = {
-        path: comment.path,
-        line: comment.line,
-        side: comment.side ?? "RIGHT",
-        // A multi-line thread defaults its start side to the end side.
-        ...(comment.startLine === undefined
-          ? {}
+      // A single comment's REST replay needs a commit sha GraphQL's
+      // line-anchored addReviewThread never did — captured now, at the
+      // same head the diff was shown against when the comment was drafted.
+      const commitId = mode === "single" ? { commitId: session.pr.headRefOid } : {};
+      const input: outbox.OutboxCommentInput =
+        comment.subjectType === "FILE"
+          ? { path: comment.path, subjectType: "FILE", body: comment.body, mode, ...commitId }
           : {
-              startLine: comment.startLine,
-              startSide: comment.startSide ?? comment.side ?? "RIGHT",
-            }),
-        body: comment.body,
-        mode,
-        // A single comment's REST replay needs a commit sha GraphQL's
-        // line-anchored addReviewThread never did — captured now, at the
-        // same head the diff was shown against when the comment was drafted.
-        ...(mode === "single" ? { commitId: session.pr.headRefOid } : {}),
-      };
+              path: comment.path,
+              subjectType: "LINE",
+              line: comment.line,
+              side: comment.side ?? "RIGHT",
+              // A multi-line thread defaults its start side to the end side.
+              ...(comment.startLine === undefined
+                ? {}
+                : {
+                    startLine: comment.startLine,
+                    startSide: comment.startSide ?? comment.side ?? "RIGHT",
+                  }),
+              body: comment.body,
+              mode,
+              ...commitId,
+            };
       if (!connectivity.isOnline()) {
         return acceptIntoOutbox(session, { kind: "comment", comment: input });
       }

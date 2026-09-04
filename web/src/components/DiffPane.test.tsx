@@ -22,6 +22,7 @@ import {
   fixtureRef,
   makeComment,
   makeConversationComment,
+  makeFileThread,
   makeLabel,
   makeLabels,
   makeReview,
@@ -33,11 +34,16 @@ import {
   makeTimelineReview,
   resetUi,
 } from "../test/fixtures.tsx";
-import { openLabelForm, useUi } from "../store.ts";
+import { openFileComposer, openLabelForm, useUi } from "../store.ts";
 import { DiffPane, openComposer } from "./DiffPane.tsx";
 
 /** `queries.ts`'s `prKey` isn't exported; the diff query key mirrors it directly. */
 const prKey = "octo/purr#7";
+
+type FakeFetch = (
+  url: string,
+  init?: RequestInit,
+) => Promise<{ ok: boolean; json: () => Promise<unknown> }>;
 
 const renderDiffPane = (
   diffData: unknown,
@@ -101,6 +107,109 @@ const DIFF_WITH_CONTEXT = {
     },
   ],
 };
+
+describe("DiffPane file-level threads", () => {
+  beforeEach(() =>
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    }),
+  );
+
+  it("renders a file-level thread in its own block above the first hunk", () => {
+    const review = makeReview({
+      threads: [
+        makeFileThread({ comments: [makeComment({ body: "this whole file needs work" })] }),
+      ],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    const block = document.querySelector(".file-threads-block");
+    expect(block).toBeTruthy();
+    expect(block!.textContent).toContain("this whole file needs work");
+    // It renders BEFORE the diff table, not inside it — the diff table has no
+    // per-line home for an anchor-less thread.
+    const table = document.querySelector(".diff-table");
+    expect(table).toBeTruthy();
+    expect(table!.textContent).not.toContain("this whole file needs work");
+    const wrap = document.querySelector(".diff-table-wrap");
+    expect(block!.compareDocumentPosition(wrap!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("opening the file composer renders it in the file-threads block", () => {
+    renderDiffPane(DIFF_WITH_CONTEXT);
+    act(() => openFileComposer("src/widget.ts"));
+    const block = document.querySelector(".file-threads-block");
+    expect(block?.textContent).toContain("New comment on this file");
+  });
+
+  it("shows no block at all when there's neither a thread nor an open composer", () => {
+    renderDiffPane(DIFF_WITH_CONTEXT);
+    expect(document.querySelector(".file-threads-block")).toBeNull();
+  });
+
+  it("submitting the file composer via 'Start a review' posts subjectType FILE, mode review, and closes on success", async () => {
+    const fetchSpy = vi.fn<FakeFetch>().mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve(emptyReview),
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+    renderDiffPane(DIFF_WITH_CONTEXT);
+    act(() => openFileComposer("src/widget.ts"));
+    const textarea = screen.getByPlaceholderText("Leave a comment on the whole file…");
+    fireEvent.change(textarea, { target: { value: "needs a rewrite" } });
+    // No pending review in this fixture, so the review-mode button reads
+    // "Start a review" (see ComposerRow's identical label flip).
+    fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
+    const [, init] = fetchSpy.mock.calls[0]!;
+    if (typeof init?.body !== "string") throw new Error("expected a JSON string body");
+    const body: unknown = JSON.parse(init.body);
+    expect(body).toEqual({
+      path: "src/widget.ts",
+      subjectType: "FILE",
+      body: "needs a rewrite",
+      mode: "review",
+    });
+    await waitFor(() => expect(useUi.getState().fileComposerPath).toBeNull());
+  });
+
+  it("submitting the file composer via 'Add single comment' posts mode single", async () => {
+    const fetchSpy = vi.fn<FakeFetch>().mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve(emptyReview),
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+    renderDiffPane(DIFF_WITH_CONTEXT);
+    act(() => openFileComposer("src/widget.ts"));
+    const textarea = screen.getByPlaceholderText("Leave a comment on the whole file…");
+    fireEvent.change(textarea, { target: { value: "single-comment note" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add single comment" }));
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
+    const [, init] = fetchSpy.mock.calls[0]!;
+    if (typeof init?.body !== "string") throw new Error("expected a JSON string body");
+    const body: unknown = JSON.parse(init.body);
+    expect(body).toEqual({
+      path: "src/widget.ts",
+      subjectType: "FILE",
+      body: "single-comment note",
+      mode: "single",
+    });
+    await waitFor(() => expect(useUi.getState().fileComposerPath).toBeNull());
+  });
+
+  it("flips the review button's label to 'Add review comment' once a pending review exists", () => {
+    renderDiffPane(
+      DIFF_WITH_CONTEXT,
+      makeReview({ pending: { id: "PRR_1", body: "" }, threads: [] }),
+    );
+    act(() => openFileComposer("src/widget.ts"));
+    expect(screen.getByRole("button", { name: "Add review comment" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Start a review" })).toBeNull();
+  });
+});
 
 describe("DiffPane unified view anchoring", () => {
   beforeEach(() =>

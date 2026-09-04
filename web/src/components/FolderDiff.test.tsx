@@ -14,6 +14,7 @@ import {
   fixtureRef,
   makeComment,
   makeFile,
+  makeFileThread,
   makeReview,
   makeSession,
   makeThread,
@@ -163,6 +164,37 @@ describe("FolderDiff", () => {
     expect(other.textContent).toContain("a note inside a folder section");
     // The same anchor in a DIFFERENT file's section shows nothing.
     expect(sectionFor("src/widget.ts").textContent).not.toContain("a note inside a folder section");
+  });
+
+  it("renders a section's file-level thread above the hunk, in its own block", () => {
+    renderFolder(
+      makeReview({
+        threads: [
+          makeFileThread({
+            path: "src/other.ts",
+            comments: [makeComment({ body: "whole-file note in a folder section" })],
+          }),
+        ],
+      }),
+    );
+    const other = sectionFor("src/other.ts");
+    const block = other.querySelector(".file-threads-block");
+    expect(block?.textContent).toContain("whole-file note in a folder section");
+    // It's not inside the diff table (that's for line-anchored threads).
+    expect(other.querySelector(".diff-table")?.textContent).not.toContain(
+      "whole-file note in a folder section",
+    );
+    expect(sectionFor("src/widget.ts").textContent).not.toContain(
+      "whole-file note in a folder section",
+    );
+  });
+
+  it("a section's 💬 button opens that section's file composer, not another section's", () => {
+    renderFolder();
+    fireEvent.click(sectionFor("src/other.ts").querySelector<HTMLElement>(".file-comment-button")!);
+    expect(useUi.getState().fileComposerPath).toBe("src/other.ts");
+    expect(sectionFor("src/other.ts").textContent).toContain("New comment on this file");
+    expect(sectionFor("src/widget.ts").textContent).not.toContain("New comment on this file");
   });
 
   it("opens the composer in the ACTIVE section only", () => {

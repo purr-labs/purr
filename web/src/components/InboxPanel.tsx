@@ -49,8 +49,9 @@ const FILTER_LABELS: Record<InboxFilter, string> = {
 
 const close = (): void => useUi.setState({ inboxOpen: false });
 
-/** A thread's one-line location, `line 4` / `lines 2–4` / nothing. */
+/** A thread's one-line location: `line 4` / `lines 2–4` / `(file)` / nothing. */
 const locationLabel = (thread: ReviewThreadPayload): string => {
+  if (thread.subjectType === "FILE") return "(file)";
   const line = threadAnchorLine(thread);
   if (line === null) return "no line anchor";
   return thread.startLine !== null && thread.startLine !== line
@@ -66,10 +67,18 @@ const locationLabel = (thread: ReviewThreadPayload): string => {
  * thread cards itself).
  */
 const ExcerptView = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
-  const query = useExcerptDiff(thread.path, true);
+  // A file-level thread has no diff slice to show — say so plainly, and
+  // skip the excerpt fetch entirely (nothing would use it). This is
+  // distinct from a LINE thread whose anchor is merely gone (outdated,
+  // handled below by the `!excerpt` branch): `subjectType`, not `line`, is
+  // what tells the two apart (see lib/threads.ts `threadAnchorLine`).
+  const query = useExcerptDiff(thread.path, thread.subjectType !== "FILE");
+  if (thread.subjectType === "FILE") {
+    return <div className="inbox-excerpt-missing">File-level comment — no diff slice to show.</div>;
+  }
   const line = threadAnchorLine(thread);
   if (line === null) {
-    return <div className="inbox-excerpt-missing">No line anchor — file-level thread.</div>;
+    return <div className="inbox-excerpt-missing">No line anchor.</div>;
   }
   if (query.isError) {
     return <div className="inbox-excerpt-missing">Couldn't load the diff excerpt.</div>;
@@ -173,7 +182,12 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
   // suggestion anchor's source (same query key — react-query serves one fetch
   // to both): the inbox has no `DiffFileContext`, since it isn't inside a diff
   // body, so it resolves the thread's anchored range from this file itself.
-  const excerpt = useExcerptDiff(thread.path, true);
+  //
+  // Gated exactly like `ExcerptView`'s own copy: a FILE-level thread anchors
+  // to no lines, so there is no range for a suggestion to replace and no
+  // excerpt to render — fetching the diff for one would be a wasted request
+  // on every file-comment the cursor lands on.
+  const excerpt = useExcerptDiff(thread.path, thread.subjectType !== "FILE");
   const anchor = threadAnchor(
     excerpt.data?.files.find((entry) => entry.path === thread.path) ?? null,
     thread,
@@ -230,8 +244,16 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
                 Unresolve
               </button>
             )}
-            {threadAnchorLine(thread) !== null && (
-              <Tooltip content="Open this line in the diff (o) — ⌘-click splits">
+            {/* A FILE-level thread has no line to anchor to, but its file
+              still opens — so it gets the jump action too, worded for a file. */}
+            {(threadAnchorLine(thread) !== null || thread.subjectType === "FILE") && (
+              <Tooltip
+                content={
+                  thread.subjectType === "FILE"
+                    ? "Open this file in the diff (o) — ⌘-click splits"
+                    : "Open this line in the diff (o) — ⌘-click splits"
+                }
+              >
                 <button
                   className="btn btn-ghost"
                   onClick={(event) =>

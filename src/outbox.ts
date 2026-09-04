@@ -26,14 +26,25 @@ import type {
   Side,
 } from "@purr/api-types";
 
-/** A queued new review thread — the same fields POST review/comments takes. */
-export interface OutboxCommentInput {
-  path: string;
-  line: number;
-  side: Side;
-  startLine?: number;
-  startSide?: Side;
-  body: string;
+/**
+ * A queued new review thread — the same fields POST review/comments takes.
+ * Two independent axes cross here: `subjectType` (LINE anchors to a line,
+ * FILE anchors to the whole file — mine) and `mode` (review joins a pending
+ * review, single posts immediately via REST — see `CommentMode`); either
+ * subjectType can carry either mode.
+ */
+export type OutboxCommentInput = (
+  | { path: string; subjectType: "FILE"; body: string }
+  | {
+      path: string;
+      subjectType: "LINE";
+      line: number;
+      side: Side;
+      startLine?: number;
+      startSide?: Side;
+      body: string;
+    }
+) & {
   /** Defaults to "review" (unset predates this field — same online default). */
   mode?: CommentMode;
   /**
@@ -42,7 +53,7 @@ export interface OutboxCommentInput {
    * that GraphQL's line-anchored `addReviewThread` never needed.
    */
   commitId?: string;
-}
+};
 
 interface OutboxEntryBase {
   /** Outbox-local id; surfaced to the client as `local:<id>` comment/thread ids. */
@@ -218,24 +229,48 @@ const syntheticComment = (
   ...(entry.syncError === undefined ? {} : { syncError: entry.syncError }),
 });
 
-const syntheticThread = (entry: OutboxEntry & { kind: "comment" }): ReviewThreadPayload => ({
-  id: toLocalId(entry.id),
-  path: entry.comment.path,
-  line: entry.comment.line,
-  startLine: entry.comment.startLine ?? null,
-  originalLine: entry.comment.line,
-  side: entry.comment.side,
-  startSide: entry.comment.startSide ?? null,
-  isResolved: false,
-  isOutdated: false,
-  // Nothing exists on GitHub to resolve yet.
-  viewerCanResolve: false,
-  viewerCanUnresolve: false,
+const syntheticThread = (entry: OutboxEntry & { kind: "comment" }): ReviewThreadPayload => {
+  const comment = entry.comment;
   // A single comment never joins a pending review, on replay or otherwise —
   // only the (default) "review" mode's synthetic comment counts as pending.
-  comments: [syntheticComment(entry, entry.comment.body, entry.comment.mode !== "single")],
-  commentsTruncated: false,
-});
+  const pending = comment.mode !== "single";
+  if (comment.subjectType === "FILE") {
+    return {
+      id: toLocalId(entry.id),
+      path: comment.path,
+      subjectType: "FILE",
+      line: null,
+      startLine: null,
+      originalLine: null,
+      side: "RIGHT",
+      startSide: null,
+      isResolved: false,
+      isOutdated: false,
+      // Nothing exists on GitHub to resolve yet.
+      viewerCanResolve: false,
+      viewerCanUnresolve: false,
+      comments: [syntheticComment(entry, comment.body, pending)],
+      commentsTruncated: false,
+    };
+  }
+  return {
+    id: toLocalId(entry.id),
+    path: comment.path,
+    subjectType: "LINE",
+    line: comment.line,
+    startLine: comment.startLine ?? null,
+    originalLine: comment.line,
+    side: comment.side,
+    startSide: comment.startSide ?? null,
+    isResolved: false,
+    isOutdated: false,
+    // Nothing exists on GitHub to resolve yet.
+    viewerCanResolve: false,
+    viewerCanUnresolve: false,
+    comments: [syntheticComment(entry, comment.body, pending)],
+    commentsTruncated: false,
+  };
+};
 
 const syntheticConversation = (
   entry: OutboxEntry & { kind: "conversation" },
@@ -280,6 +315,7 @@ export const mergeOutbox = (payload: ReviewPayload, outbox: Outbox | null): Revi
         threads.push({
           id: toLocalId(entry.id),
           path: "",
+          subjectType: "LINE",
           line: null,
           startLine: null,
           originalLine: null,
@@ -308,30 +344,13 @@ export const mergeOutbox = (payload: ReviewPayload, outbox: Outbox | null): Revi
 export interface ReplayDeps {
   /** Get-or-create the viewer's pending review; returns its node id. */
   ensurePendingReview: (repo: string, number: number, pullRequestId: string) => Promise<string>;
-  addReviewThread: (
-    reviewId: string,
-    input: {
-      path: string;
-      line: number;
-      side: Side;
-      startLine?: number;
-      startSide?: Side;
-      body: string;
-    },
-  ) => Promise<unknown>;
+  addReviewThread: (reviewId: string, input: OutboxCommentInput) => Promise<unknown>;
   /** REST create-review-comment: posts one comment immediately, no pending review involved. */
   addSingleComment: (
     repo: string,
     number: number,
     commitId: string,
-    input: {
-      path: string;
-      line: number;
-      side: Side;
-      startLine?: number;
-      startSide?: Side;
-      body: string;
-    },
+    input: OutboxCommentInput,
   ) => Promise<unknown>;
   replyToThread: (threadId: string, body: string) => Promise<void>;
   addConversationComment: (subjectId: string, body: string) => Promise<void>;
@@ -340,40 +359,58 @@ export interface ReplayDeps {
 const failureText = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
+/** The (subjectType-aware) mutation input a comment entry replays with, minus the mode/commitId envelope its dispatch already consumed. */
+const threadInputOf = (
+  comment: OutboxCommentInput,
+):
+  | { path: string; subjectType: "FILE"; body: string }
+  | {
+      path: string;
+      subjectType: "LINE";
+      line: number;
+      side: Side;
+      startLine?: number;
+      startSide?: Side;
+      body: string;
+    } =>
+  comment.subjectType === "FILE"
+    ? { path: comment.path, subjectType: "FILE", body: comment.body }
+    : (({ path, line, side, startLine, startSide, body }) => ({
+        path,
+        subjectType: "LINE" as const,
+        line,
+        side,
+        ...(startLine === undefined ? {} : { startLine, startSide: startSide ?? side }),
+        body,
+      }))(comment);
+
 const dispatchEntry = async (
   outbox: Outbox,
   entry: OutboxEntry,
   deps: ReplayDeps,
 ): Promise<void> => {
   if (entry.kind === "comment") {
-    const { path, line, side, startLine, startSide, body, mode, commitId } = entry.comment;
-    if (mode === "single") {
+    const comment = entry.comment;
+    if (comment.mode === "single") {
       // Always set alongside `mode: "single"` (see `OutboxCommentInput`) —
       // enforced here rather than guessed, so a future caller that forgets
       // it fails loudly instead of replaying against a stale/empty sha.
-      if (commitId === undefined) {
+      if (comment.commitId === undefined) {
         throw new Error("outbox: a single-comment entry is missing its commitId");
       }
-      await deps.addSingleComment(outbox.repo, outbox.number, commitId, {
-        path,
-        line,
-        side,
-        ...(startLine === undefined ? {} : { startLine, startSide: startSide ?? side }),
-        body,
-      });
+      await deps.addSingleComment(
+        outbox.repo,
+        outbox.number,
+        comment.commitId,
+        threadInputOf(comment),
+      );
     } else {
       const reviewId = await deps.ensurePendingReview(
         outbox.repo,
         outbox.number,
         outbox.pullRequestId,
       );
-      await deps.addReviewThread(reviewId, {
-        path,
-        line,
-        side,
-        ...(startLine === undefined ? {} : { startLine, startSide: startSide ?? side }),
-        body,
-      });
+      await deps.addReviewThread(reviewId, threadInputOf(comment));
     }
   } else if (entry.kind === "reply") {
     await deps.replyToThread(entry.threadId, entry.body);

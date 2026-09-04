@@ -4,17 +4,24 @@
 import type { ReviewThreadPayload, Side } from "@purr/api-types";
 
 /**
- * The diff line a thread renders under. GitHub anchors threads at the END
- * line of their range; an outdated thread has `line: null` and falls back to
- * the line it was written against, so it still shows up somewhere sensible.
- * Known limitation (shared by the diff pane and the review inbox's excerpt):
- * the fallback is a line NUMBER, not content — when the current diff happens
- * to still have that number, the thread anchors to whatever line lives there
- * now, which may be unrelated; "the line is gone" is only detected when the
- * number itself no longer exists on that side.
+ * The diff line a thread renders under, or null for a thread with nothing to
+ * anchor to. GitHub anchors LINE threads at the END line of their range; an
+ * outdated one has `line: null` and falls back to the line it was written
+ * against, so it still shows up somewhere sensible. Known limitation (shared
+ * by the diff pane and the review inbox's excerpt): the fallback is a line
+ * NUMBER, not content — when the current diff happens to still have that
+ * number, the thread anchors to whatever line lives there now, which may be
+ * unrelated; "the line is gone" is only detected when the number itself no
+ * longer exists on that side.
+ *
+ * A FILE thread is ALWAYS anchor-less here, regardless of `line` — verified
+ * live that GitHub's `line` on a `subjectType: FILE` thread is NOT
+ * necessarily null (observed `line: 1` on a real file-level thread, likely
+ * some internal default); `subjectType`, not `line`, is the only reliable
+ * signal (see `ReviewThreadPayload.subjectType`'s doc comment).
  */
 export const threadAnchorLine = (thread: ReviewThreadPayload): number | null =>
-  thread.line ?? thread.originalLine;
+  thread.subjectType === "FILE" ? null : (thread.line ?? thread.originalLine);
 
 const anchorKey = (side: Side, line: number): string => `${side}:${line}`;
 
@@ -137,8 +144,20 @@ export const commentSnippet = (body: string, max = 80): string => {
     .trimEnd()}…`;
 };
 
-/** Comment count per path — the file pane's 💬 badge. */
+/** Comment count per path — the file pane's 💬 badge. Includes file-level threads. */
 export const commentCountFor = (threads: ReviewThreadPayload[], path: string): number =>
   threads
     .filter((thread) => thread.path === path)
     .reduce((count, thread) => count + thread.comments.length, 0);
+
+/**
+ * A file's whole-file threads (`subjectType: "FILE"`), in the order GitHub
+ * returned them — rendered in their own block above the first hunk, since
+ * `groupThreads` (line-anchored) drops them (their anchor line is always
+ * null).
+ */
+export const fileThreadsFor = (
+  threads: ReviewThreadPayload[],
+  path: string,
+): ReviewThreadPayload[] =>
+  threads.filter((thread) => thread.path === path && thread.subjectType === "FILE");

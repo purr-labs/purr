@@ -1153,6 +1153,34 @@ tr:hover .line-actions {
   background: var(--text-muted);
 }
 
+/* The folder-view section header's "add a file comment" affordance — a
+   plain icon button (not `.comment-button`'s gutter-sized "+" pin, which is
+   line-anchored and absolutely positioned; this one sits inline in the
+   header's flex row). */
+.file-comment-button {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 13px;
+  padding: 0;
+}
+
+.file-comment-button:hover {
+  background: var(--bg-sunken);
+}
+
+/* The whole-file threads block, above the first hunk. */
+.file-threads-block {
+  padding: 8px 12px;
+  background: var(--bg-sunken);
+  border-bottom: 1px solid var(--border);
+}
+
 .comment-row td {
   padding: 8px 12px;
   background: var(--bg-sunken);

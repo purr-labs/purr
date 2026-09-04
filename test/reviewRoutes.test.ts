@@ -19,12 +19,58 @@ import {
 void test("asReviewCommentBody accepts a single-line comment", () => {
   assert.deepEqual(asReviewCommentBody({ path: "src/a.ts", line: 3, side: "RIGHT", body: "hi" }), {
     path: "src/a.ts",
+    subjectType: "LINE",
     line: 3,
     side: "RIGHT",
     startSide: undefined,
     body: "hi",
     mode: undefined,
   });
+});
+
+void test("asReviewCommentBody accepts a file-level comment (subjectType FILE, no line fields)", () => {
+  assert.deepEqual(
+    asReviewCommentBody({ path: "src/a.ts", subjectType: "FILE", body: "whole file note" }),
+    { path: "src/a.ts", subjectType: "FILE", body: "whole file note", mode: undefined },
+  );
+});
+
+void test("asReviewCommentBody accepts a file-level SINGLE comment (subjectType FILE crossed with mode single)", () => {
+  assert.deepEqual(
+    asReviewCommentBody({
+      path: "src/a.ts",
+      subjectType: "FILE",
+      body: "whole file note",
+      mode: "single",
+    }),
+    { path: "src/a.ts", subjectType: "FILE", body: "whole file note", mode: "single" },
+  );
+});
+
+void test("asReviewCommentBody rejects a file-level comment carrying line/side/startLine/startSide", () => {
+  assert.throws(
+    () => asReviewCommentBody({ path: "a", subjectType: "FILE", line: 3, body: "x" }),
+    /file-level comment may not include/,
+  );
+  assert.throws(
+    () => asReviewCommentBody({ path: "a", subjectType: "FILE", side: "RIGHT", body: "x" }),
+    /file-level comment may not include/,
+  );
+  assert.throws(
+    () => asReviewCommentBody({ path: "a", subjectType: "FILE", startLine: 1, body: "x" }),
+    /file-level comment may not include/,
+  );
+  assert.throws(
+    () => asReviewCommentBody({ path: "a", subjectType: "FILE", startSide: "RIGHT", body: "x" }),
+    /file-level comment may not include/,
+  );
+});
+
+void test("asReviewCommentBody rejects an unrecognized subjectType", () => {
+  assert.throws(
+    () => asReviewCommentBody({ path: "a", subjectType: "COMMIT", body: "x" }),
+    /subjectType must be FILE/,
+  );
 });
 
 void test("asReviewCommentBody accepts a multi-line range with startLine < line", () => {
@@ -36,8 +82,9 @@ void test("asReviewCommentBody accepts a multi-line range with startLine < line"
     startSide: "RIGHT",
     body: "range",
   });
-  assert.equal(parsed.startLine, 4);
-  assert.equal(parsed.line, 9);
+  assert.equal(parsed.subjectType, "LINE");
+  assert.equal(parsed.subjectType === "LINE" && parsed.startLine, 4);
+  assert.equal(parsed.subjectType === "LINE" && parsed.line, 9);
 });
 
 void test("asReviewCommentBody defaults mode to undefined and accepts single or review", () => {
@@ -132,6 +179,7 @@ void test("dropStalePendingComments removes pending comments when no pending rev
   const thread = {
     id: "T1",
     path: "a.ts",
+    subjectType: "LINE" as const,
     line: 3,
     startLine: null,
     originalLine: 3,
@@ -198,6 +246,7 @@ void test("reconcilePendingComments only strips within a recent own-discard wind
   const thread = {
     id: "T1",
     path: "a.ts",
+    subjectType: "LINE" as const,
     line: 3,
     startLine: null,
     originalLine: 3,

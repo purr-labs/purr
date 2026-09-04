@@ -135,6 +135,7 @@ void test("addReviewThread posts a single-line thread without start variables", 
   );
   const id = await github.addReviewThread("PRR_1", {
     path: "src/a.ts",
+    subjectType: "LINE",
     line: 12,
     side: "RIGHT",
     body: "hmm",
@@ -143,7 +144,7 @@ void test("addReviewThread posts a single-line thread without start variables", 
   const call = onlyCall(gh);
   assert.match(
     call[3]!,
-    /addPullRequestReviewThread\(input:\{pullRequestReviewId:\$reviewId,path:\$path,line:\$line,side:\$side,startLine:\$startLine,startSide:\$startSide,body:\$body\}\)/,
+    /addPullRequestReviewThread\(input:\{pullRequestReviewId:\$reviewId,path:\$path,line:\$line,side:\$side,startLine:\$startLine,startSide:\$startSide,body:\$body,subjectType:\$subjectType\}\)/,
   );
   assert.deepEqual(call.slice(4), [
     "-f",
@@ -166,6 +167,7 @@ void test("addReviewThread posts a multi-line thread with startLine and startSid
   );
   await github.addReviewThread("PRR_1", {
     path: "src/a.ts",
+    subjectType: "LINE",
     line: 14,
     side: "RIGHT",
     startLine: 10,
@@ -190,11 +192,43 @@ void test("addReviewThread posts a multi-line thread with startLine and startSid
   ]);
 });
 
+void test("addReviewThread posts a FILE-level thread with no line/side variables", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(
+    JSON.stringify({ data: { addPullRequestReviewThread: { thread: { id: "PRRT_3" } } } }),
+  );
+  const id = await github.addReviewThread("PRR_1", {
+    path: "src/a.ts",
+    subjectType: "FILE",
+    body: "this whole file needs a rewrite",
+  });
+  assert.equal(id, "PRRT_3");
+  const call = onlyCall(gh);
+  assert.match(
+    call[3]!,
+    /addPullRequestReviewThread\(input:\{pullRequestReviewId:\$reviewId,path:\$path,line:\$line,side:\$side,startLine:\$startLine,startSide:\$startSide,body:\$body,subjectType:\$subjectType\}\)/,
+  );
+  // line/side/startLine/startSide are undefined and must be omitted entirely
+  // — gh treats a present `null` differently from an absent variable, and
+  // GitHub's own mutation rejects LINE fields alongside subjectType FILE.
+  assert.deepEqual(call.slice(4), [
+    "-f",
+    "reviewId=PRR_1",
+    "-f",
+    "path=src/a.ts",
+    "-f",
+    "body=this whole file needs a rewrite",
+    "-f",
+    "subjectType=FILE",
+  ]);
+});
+
 void test("createSingleComment posts a single-line comment via REST, no reviewId involved", async (t) => {
   const gh = installFakeGh(t);
   gh.respond(JSON.stringify({ node_id: "PRRC_single1" }));
   const id = await github.createSingleComment("octo/widgets", 42, "headsha1", {
     path: "src/a.ts",
+    subjectType: "LINE",
     line: 12,
     side: "RIGHT",
     body: "hmm",
@@ -221,6 +255,7 @@ void test("createSingleComment posts a multi-line comment with start_line and st
   gh.respond(JSON.stringify({ node_id: "PRRC_single2" }));
   await github.createSingleComment("octo/widgets", 42, "headsha1", {
     path: "src/a.ts",
+    subjectType: "LINE",
     line: 14,
     side: "RIGHT",
     startLine: 10,
@@ -244,6 +279,29 @@ void test("createSingleComment posts a multi-line comment with start_line and st
     "start_line=10",
     "-f",
     "start_side=RIGHT",
+  ]);
+});
+
+void test("createSingleComment posts a FILE-level comment via REST with subject_type=file, no line/side", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(JSON.stringify({ node_id: "PRRC_single3" }));
+  const id = await github.createSingleComment("octo/widgets", 42, "headsha1", {
+    path: "src/a.ts",
+    subjectType: "FILE",
+    body: "whole-file single comment",
+  });
+  assert.equal(id, "PRRC_single3");
+  assert.deepEqual(onlyCall(gh), [
+    "api",
+    "repos/octo/widgets/pulls/42/comments",
+    "-f",
+    "body=whole-file single comment",
+    "-f",
+    "commit_id=headsha1",
+    "-f",
+    "path=src/a.ts",
+    "-f",
+    "subject_type=file",
   ]);
 });
 
@@ -312,6 +370,7 @@ const THREAD_NODE = {
   isResolved: false,
   isOutdated: false,
   path: "src/a.ts",
+  subjectType: "LINE",
   line: 14,
   startLine: 10,
   originalLine: 14,
@@ -384,6 +443,7 @@ void test("listReviewThreads paginates and maps GitHub's wire shape to the paylo
     {
       id: "PRRT_9",
       path: "src/a.ts",
+      subjectType: "LINE",
       line: 14,
       startLine: 10,
       originalLine: 14,

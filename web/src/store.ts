@@ -78,6 +78,14 @@ export interface PrSnapshot {
   focusLine: string | null; // "SIDE:number"
   context: number;
   composer: ComposerTarget | null;
+  /**
+   * The path a whole-file comment composer (GitHub's file-level threads) is
+   * open on, or null. Separate from `composer` (line-anchored) rather than a
+   * variant of it: `composer` is rendered as a `<tr>` INSIDE the diff table
+   * by line/pair position, whereas the file composer renders once, above the
+   * first hunk, keyed by path alone.
+   */
+  fileComposerPath: string | null;
   /** The review thread (node id) an open reply box belongs to. */
   replyTo: string | null;
   /** An in-progress gutter line-range selection (multi-line comments). */
@@ -122,6 +130,7 @@ export const freshSnapshot = (): PrSnapshot => ({
   focusLine: null,
   context: 3,
   composer: null,
+  fileComposerPath: null,
   replyTo: null,
   lineSelection: null,
   labelForm: null,
@@ -147,6 +156,7 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   focusLine: state.focusLine,
   context: state.context,
   composer: state.composer,
+  fileComposerPath: state.fileComposerPath,
   replyTo: state.replyTo,
   lineSelection: state.lineSelection,
   labelForm: state.labelForm,
@@ -375,6 +385,7 @@ export const setActivePanelPath = (path: string | null): void => {
     dir: null,
     focusLine: null,
     composer: null,
+    fileComposerPath: null,
     lineSelection: null,
     labelForm: null,
   }));
@@ -393,6 +404,7 @@ export const setActivePanelLocation = (path: string | null, dir: string | null):
     dir,
     focusLine: null,
     composer: null,
+    fileComposerPath: null,
     lineSelection: null,
     labelForm: null,
   }));
@@ -417,6 +429,7 @@ export const setPanelLocation = (id: string, path: string | null, dir: string | 
       dir,
       focusLine: null,
       composer: null,
+      fileComposerPath: null,
       lineSelection: null,
       labelForm: null,
     };
@@ -432,6 +445,7 @@ export const openSplitPanel = (path: string | null): string => {
     dir: activePanelDir(panels),
     focusLine: null,
     composer: null,
+    fileComposerPath: null,
     lineSelection: null,
     labelForm: null,
   });
@@ -449,6 +463,7 @@ export const setActivePanel = (id: string): void => {
       dir: activePanelDir(panels),
       focusLine: null,
       composer: null,
+      fileComposerPath: null,
       lineSelection: null,
       labelForm: null,
     };
@@ -465,6 +480,7 @@ export const closePanelById = (id: string): void => {
       dir: activePanelDir(panels),
       focusLine: null,
       composer: null,
+      fileComposerPath: null,
       lineSelection: null,
       labelForm: null,
     };
@@ -475,6 +491,13 @@ export const closePanelById = (id: string): void => {
 export const adoptPanelLayout = (panels: PanelLayout): void => {
   useUi.setState({ panels, path: activePanelPath(panels), dir: activePanelDir(panels) });
 };
+
+/** Opens the whole-file comment composer for `path` (closing the line composer, if any). */
+export const openFileComposer = (path: string): void => {
+  useUi.setState({ fileComposerPath: path, composer: null });
+};
+
+export const closeFileComposer = (): void => useUi.setState({ fileComposerPath: null });
 
 /* ------------------------------------------------------ line selection */
 

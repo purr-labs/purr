@@ -127,6 +127,7 @@ export const makeComment = (
 export const makeThread = (overrides: Partial<ReviewThreadPayload> = {}): ReviewThreadPayload => ({
   id: "PRRT_1",
   path: "src/widget.ts",
+  subjectType: "LINE",
   line: 3,
   startLine: null,
   originalLine: 3,
@@ -140,6 +141,17 @@ export const makeThread = (overrides: Partial<ReviewThreadPayload> = {}): Review
   commentsTruncated: false,
   ...overrides,
 });
+
+/** A whole-file thread (`subjectType: "FILE"`, no line/startLine/side anchor). */
+export const makeFileThread = (overrides: Partial<ReviewThreadPayload> = {}): ReviewThreadPayload =>
+  makeThread({
+    id: "PRRT_FILE_1",
+    subjectType: "FILE",
+    line: null,
+    startLine: null,
+    originalLine: null,
+    ...overrides,
+  });
 
 export const makeConversationComment = (
   overrides: Partial<ConversationCommentPayload> = {},
@@ -273,6 +285,7 @@ const initialUi = (): Partial<UiState> => ({
   focusLine: null,
   context: 3,
   composer: null,
+  fileComposerPath: null,
   replyTo: null,
   lineSelection: null,
   labelForm: null,

@@ -48,7 +48,13 @@ const PR_ID = "PR_node1";
 const queueComment = (body = "a comment"): ReturnType<typeof addEntry> =>
   addEntry(REPO, PR, PR_ID, {
     kind: "comment",
-    comment: { path: "src/a.ts", line: 5, side: "RIGHT", body },
+    comment: { path: "src/a.ts", subjectType: "LINE", line: 5, side: "RIGHT", body },
+  });
+
+const queueFileComment = (body = "a file comment"): ReturnType<typeof addEntry> =>
+  addEntry(REPO, PR, PR_ID, {
+    kind: "comment",
+    comment: { path: "src/a.ts", subjectType: "FILE", body },
   });
 
 const EMPTY: ReviewPayload = { pending: null, threads: [], conversation: [], timeline: [] };
@@ -57,6 +63,7 @@ const EMPTY: ReviewPayload = { pending: null, threads: [], conversation: [], tim
 const realThread = (id: string): ReviewThreadPayload => ({
   id,
   path: "src/a.ts",
+  subjectType: "LINE",
   line: 3,
   startLine: null,
   originalLine: 3,
@@ -160,6 +167,7 @@ void test("mergeOutbox renders queued comments as local pending threads", (t) =>
     kind: "comment",
     comment: {
       path: "src/a.ts",
+      subjectType: "LINE",
       line: 9,
       side: "RIGHT",
       startLine: 4,
@@ -191,6 +199,7 @@ void test("mergeOutbox renders a queued single comment as NOT pending — it nev
     kind: "comment",
     comment: {
       path: "src/a.ts",
+      subjectType: "LINE",
       line: 9,
       side: "RIGHT",
       body: "single note",
@@ -203,6 +212,43 @@ void test("mergeOutbox renders a queued single comment as NOT pending — it nev
   assert.equal(comment.local, true);
   assert.equal(comment.pending, false);
   assert.equal(comment.body, "single note");
+});
+
+void test("mergeOutbox renders a queued FILE comment as a local file-level thread", (t) => {
+  useTempStateDir(t);
+  addEntry(REPO, PR, PR_ID, {
+    kind: "comment",
+    comment: { path: "src/a.ts", subjectType: "FILE", body: "whole-file note" },
+  });
+  const merged = mergeOutbox(EMPTY, loadOutbox(REPO, PR));
+  assert.equal(merged.threads.length, 1);
+  const thread = merged.threads[0]!;
+  assert.equal(thread.subjectType, "FILE");
+  assert.equal(thread.path, "src/a.ts");
+  // A file-level thread carries no anchor — same `line: null` an outdated
+  // LINE thread would show, which is exactly why `subjectType` (not `line`)
+  // is what the UI must key off of.
+  assert.equal(thread.line, null);
+  assert.equal(thread.comments[0]!.body, "whole-file note");
+});
+
+void test("mergeOutbox renders a queued FILE+single comment as a local, non-pending file-level thread", (t) => {
+  useTempStateDir(t);
+  addEntry(REPO, PR, PR_ID, {
+    kind: "comment",
+    comment: {
+      path: "src/a.ts",
+      subjectType: "FILE",
+      body: "whole-file single note",
+      mode: "single",
+      commitId: "headsha1",
+    },
+  });
+  const merged = mergeOutbox(EMPTY, loadOutbox(REPO, PR));
+  const thread = merged.threads[0]!;
+  assert.equal(thread.subjectType, "FILE");
+  assert.equal(thread.comments[0]!.pending, false);
+  assert.equal(thread.comments[0]!.body, "whole-file single note");
 });
 
 void test("mergeOutbox appends replies to their thread and conversation comments to the conversation", (t) => {
@@ -260,11 +306,13 @@ const recordingDeps = (
     },
     addReviewThread: async (reviewId, input) => {
       await overrides.comment?.(input.body);
-      log.push(`comment ${reviewId} ${input.path}:${input.line} ${input.body}`);
+      const anchor = input.subjectType === "FILE" ? "file" : `${input.line}`;
+      log.push(`comment ${reviewId} ${input.path}:${anchor} ${input.body}`);
     },
     addSingleComment: async (repo, number, commitId, input) => {
       await overrides.single?.(input.body);
-      log.push(`single ${repo}#${number}@${commitId} ${input.path}:${input.line} ${input.body}`);
+      const anchor = input.subjectType === "FILE" ? "file" : `${input.line}`;
+      log.push(`single ${repo}#${number}@${commitId} ${input.path}:${anchor} ${input.body}`);
     },
     replyToThread: async (threadId, body) => {
       await overrides.reply?.(body);
@@ -309,6 +357,7 @@ void test("replayOutbox dispatches a single-comment entry through addSingleComme
     kind: "comment",
     comment: {
       path: "src/a.ts",
+      subjectType: "LINE",
       line: 5,
       side: "RIGHT",
       body: "single",
@@ -321,6 +370,40 @@ void test("replayOutbox dispatches a single-comment entry through addSingleComme
   const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps);
   assert.deepEqual(outcome, { synced: 1, failed: 0, aborted: false });
   assert.deepEqual(deps.log, [`single ${REPO}#${PR}@headsha1 src/a.ts:5 single`]);
+  assert.equal(loadOutbox(REPO, PR), null);
+});
+
+void test("replayOutbox dispatches a queued FILE comment with no line/side", async (t) => {
+  useTempStateDir(t);
+  queueFileComment("needs a rewrite");
+
+  const deps = recordingDeps();
+  const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps);
+  assert.deepEqual(outcome, { synced: 1, failed: 0, aborted: false });
+  assert.deepEqual(deps.log, [
+    `ensure ${REPO}#${PR}`,
+    "comment REV_1 src/a.ts:file needs a rewrite",
+  ]);
+  assert.equal(loadOutbox(REPO, PR), null);
+});
+
+void test("replayOutbox dispatches a FILE+single entry through addSingleComment with no line/side", async (t) => {
+  useTempStateDir(t);
+  addEntry(REPO, PR, PR_ID, {
+    kind: "comment",
+    comment: {
+      path: "src/a.ts",
+      subjectType: "FILE",
+      body: "whole-file single",
+      mode: "single",
+      commitId: "headsha1",
+    },
+  });
+
+  const deps = recordingDeps();
+  const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps);
+  assert.deepEqual(outcome, { synced: 1, failed: 0, aborted: false });
+  assert.deepEqual(deps.log, [`single ${REPO}#${PR}@headsha1 src/a.ts:file whole-file single`]);
   assert.equal(loadOutbox(REPO, PR), null);
 });
 

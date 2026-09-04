@@ -14,7 +14,7 @@ import { filesInScope } from "../lib/files.ts";
 import { folderViewLabel } from "../lib/folderView.ts";
 import { scopeChipLabel, rangeViewOf } from "../lib/scope.ts";
 import { useSession } from "../queries.ts";
-import { useUi } from "../store.ts";
+import { openFileComposer, useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -92,6 +92,18 @@ export const ContentHead = (): ReactNode => {
           <Tooltip content="Open this file in a new split panel (ctrl/⌘-click a file for the same)">
             <button className="btn" onClick={() => openInSplit(path)}>
               Split panel
+            </button>
+          </Tooltip>
+        )}
+        {path && dir === null && (
+          <Tooltip content="Add a comment on the whole file">
+            <button
+              type="button"
+              className="btn"
+              aria-label="Add file comment"
+              onClick={() => openFileComposer(path)}
+            >
+              💬 File comment
             </button>
           </Tooltip>
         )}
