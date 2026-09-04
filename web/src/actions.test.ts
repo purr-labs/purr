@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { PrRefPayload, SessionPayload } from "@purr/api-types";
+import type { PrRefPayload, ReviewPayload, SessionPayload } from "@purr/api-types";
 
 import {
   addComment,
+  addConversationComment,
   bulkSetReviewed,
   ensureRangeView,
   retryScopeView,
@@ -32,6 +33,7 @@ import {
   emptyChurn,
   emptyReview,
   fixtureRef,
+  makeConversationComment,
   makeFile,
   makeLastReview,
   makeReview,
@@ -44,6 +46,20 @@ import type { SessionWithRanges } from "./lib/scope.ts";
 import { openTab, useUi } from "./store.ts";
 
 const FULL_FILE_CONTEXT = CONTEXT_STEPS[CONTEXT_STEPS.length - 1]!;
+
+const openThread = (): ReturnType<typeof makeThread> =>
+  makeThread({ id: "PRRT_1", isResolved: false });
+const resolvedThread = (): ReturnType<typeof makeThread> =>
+  makeThread({ id: "PRRT_1", isResolved: true });
+
+/** The review payload currently in the shared client, for cache assertions. */
+const cachedReview = (): ReviewPayload | undefined =>
+  queryClient.getQueryData(reviewKey(fixtureRef));
+
+/** A fetch spy that also sees each call's `RequestInit` (method, body). */
+type FetchSpyWithInit = ReturnType<
+  typeof vi.fn<(url: string, init?: RequestInit) => Promise<unknown>>
+>;
 
 describe("moveFile in tree mode", () => {
   beforeEach(() => {
@@ -1291,5 +1307,99 @@ describe("actions are single-flighted per target", () => {
     expect(isInflight(key)).toBe(true);
     await run;
     expect(isInflight(key)).toBe(false);
+  });
+});
+
+/**
+ * The reviewer's B2 scenario: a mutation's response is a WHOLE review snapshot
+ * taken when that mutation ran, so a slower one used to silently revert a faster
+ * one — post a comment on a slow connection, resolve a thread while it is in
+ * flight, and the thread pops back open when the comment's older snapshot lands
+ * last. The registry only serialises duplicates of ONE key; these two are
+ * different keys and legitimately overlap.
+ */
+describe("overlapping mutations never revert each other's cache write", () => {
+  const comment = makeConversationComment({ id: "IC_9", body: "posted on a slow link" });
+
+  beforeEach(() => {
+    resetUi({ path: "src/widget.ts" });
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    queryClient.setQueryData(reviewKey(fixtureRef), makeReview({ threads: [openThread()] }));
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** A held conversation POST plus a resolve that lands first. */
+  const heldConversationPost = (
+    onGet: () => { ok: boolean; json: () => Promise<unknown> },
+  ): { spy: FetchSpyWithInit; release: () => void } => {
+    let unblock!: () => void;
+    const held = new Promise<void>((resolve) => {
+      unblock = resolve;
+    });
+    const staleSnapshot = makeReview({ threads: [openThread()], conversation: [comment] });
+    const spy = vi.fn((url: string, init?: RequestInit) => {
+      if (url.includes("/review/conversation")) {
+        return held.then(() => ({ ok: true, json: () => Promise.resolve(staleSnapshot) }));
+      }
+      if (url.includes("/review/resolve")) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve(makeReview({ threads: [resolvedThread()] })),
+        });
+      }
+      if ((init?.method ?? "GET") === "GET") return Promise.resolve(onGet());
+      return Promise.resolve({ ok: false, json: () => Promise.resolve({}) });
+    });
+    return { spy, release: () => unblock() };
+  };
+
+  it("refetches the truth when a response was snapshotted before a newer write", async () => {
+    // What a GET returns once both writes have landed.
+    const truth = makeReview({ threads: [resolvedThread()], conversation: [comment] });
+    const { spy, release } = heldConversationPost(() => ({
+      ok: true,
+      json: () => Promise.resolve(truth),
+    }));
+    vi.stubGlobal("fetch", spy);
+
+    const posting = addConversationComment("posted on a slow link");
+    await setThreadResolved("PRRT_1", true);
+    expect(cachedReview()?.threads[0]?.isResolved).toBe(true);
+
+    release();
+    await posting;
+
+    // The comment's stale snapshot did NOT flip the thread back open…
+    expect(cachedReview()?.threads[0]?.isResolved).toBe(true);
+    // …and the comment is present, because the conflict refetched the truth
+    // rather than dropping the write.
+    expect(cachedReview()?.conversation.map((entry) => entry.id)).toEqual(["IC_9"]);
+    // Exactly one reconciling read.
+    expect(spy.mock.calls.filter(([, init]) => (init?.method ?? "GET") === "GET")).toHaveLength(1);
+  });
+
+  it("adopts the response directly when nothing else wrote in the meantime", async () => {
+    // The common case must not pay for a refetch.
+    const payload = makeReview({ threads: [openThread()], conversation: [comment] });
+    const spy = vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve(payload) }));
+    vi.stubGlobal("fetch", spy);
+    await addConversationComment("posted on a slow link");
+    expect(cachedReview()?.conversation).toHaveLength(1);
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the newer write when the reconciling refetch itself fails", async () => {
+    const { spy, release } = heldConversationPost(() => ({
+      ok: false,
+      json: () => Promise.resolve({ error: "down" }),
+    }));
+    vi.stubGlobal("fetch", spy);
+    const posting = addConversationComment("posted on a slow link");
+    await setThreadResolved("PRRT_1", true);
+    release();
+    await posting;
+    // The stale snapshot is never adopted as a consolation prize.
+    expect(cachedReview()?.threads[0]?.isResolved).toBe(true);
   });
 });

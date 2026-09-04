@@ -1,0 +1,138 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import * as actions from "./actions.ts";
+import { inflightKeys, resetInflight } from "./lib/inflight.ts";
+import { reviewKey, sessionKey } from "./queries.ts";
+import { queryClient } from "./queryClient.ts";
+import {
+  fixtureRef,
+  makeComment,
+  makeConversationComment,
+  makeReview,
+  makeSession,
+  makeThread,
+  resetUi,
+} from "./test/fixtures.tsx";
+
+/**
+ * Enforces the claim `actions.ts` makes about itself: EVERY exported action that
+ * writes to the server registers a key in the in-flight registry.
+ *
+ * That claim was prose only, and prose drifted — `requestReviewerAgain` landed
+ * after this layer keeping its own module-level `Set` instead of a registry key,
+ * so the file, the spec addendum and the layer's report all said "every" while
+ * one mutation stood outside; the resulting split guard (component state plus a
+ * private Set) produced a dead, enabled-looking button after a remount.
+ *
+ * This is a RUNTIME check, not a grep. The first attempt at it grepped each
+ * export's own body for `post<`/`send<`, and passed with the guard deliberately
+ * deleted: every action here delegates its request to a private helper, so no
+ * export body mentions a write at all. Calling the action and looking at the
+ * registry cannot be fooled that way — `runExclusive` registers its key
+ * synchronously, before the first await, so one key must appear per call whether
+ * or not the inner body then short-circuits.
+ */
+/** Every mutation this file exports, with the cheapest call that reaches its key. */
+const MUTATIONS: Array<{ name: string; call: () => unknown }> = [
+  { name: "addComment", call: () => actions.addComment({ side: "RIGHT", line: 3, body: "x" }) },
+  { name: "addFileComment", call: () => actions.addFileComment("src/widget.ts", "x") },
+  { name: "updateComment", call: () => actions.updateComment("PRRC_1", "x") },
+  { name: "deleteComment", call: () => actions.deleteComment("PRRC_1") },
+  { name: "replyToThread", call: () => actions.replyToThread("PRRT_1", "x") },
+  { name: "setThreadResolved", call: () => actions.setThreadResolved("PRRT_1", true) },
+  { name: "toggleReaction", call: () => actions.toggleReaction("PRRC_1", "THUMBS_UP") },
+  { name: "addConversationComment", call: () => actions.addConversationComment("x") },
+  { name: "updateConversationComment", call: () => actions.updateConversationComment("IC_1", "x") },
+  { name: "deleteConversationComment", call: () => actions.deleteConversationComment("IC_1") },
+  { name: "setReviewed", call: () => actions.setReviewed("src/widget.ts", true) },
+  { name: "bulkSetReviewed", call: () => actions.bulkSetReviewed(["src/widget.ts"], true) },
+  { name: "createLabel", call: () => actions.createLabel("RIGHT", 3, "revisit") },
+  { name: "renameLabel", call: () => actions.renameLabel("label-1", { name: "n" }) },
+  { name: "deleteLabel", call: () => actions.deleteLabel("label-1") },
+  { name: "setReviewBody", call: () => actions.setReviewBody("x") },
+  { name: "submitReview", call: () => actions.submitReview("COMMENT", "") },
+  { name: "discardReview", call: () => actions.discardReview() },
+  { name: "refresh", call: () => actions.refresh() },
+  { name: "requestReviewerAgain", call: () => actions.requestReviewerAgain("alice") },
+  { name: "openPrFromText", call: () => actions.openPrFromText("octo/purr#8") },
+];
+
+describe("every exported server write registers an in-flight key", () => {
+  beforeEach(() => {
+    resetUi({ path: "src/widget.ts" });
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    queryClient.setQueryData(
+      reviewKey(fixtureRef),
+      makeReview({
+        threads: [makeThread({ id: "PRRT_1", comments: [makeComment({ id: "PRRC_1" })] })],
+        conversation: [makeConversationComment({ id: "IC_1" })],
+      }),
+    );
+    // Never settles: every call stays in flight for the assertion.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise(() => {})),
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetInflight();
+  });
+
+  for (const { name, call } of MUTATIONS) {
+    it(`${name} holds a registry key while it runs`, () => {
+      resetInflight();
+      void call();
+      const keys = [...inflightKeys()];
+      expect(keys, `${name} registered no key`).toHaveLength(1);
+    });
+  }
+
+  it("exercises every key builder the module guards with (a new one must be added here)", () => {
+    const source = readFileSync(join(dirname(__filename), "actions.ts"), "utf-8");
+    // Every guarded mutation calls `runExclusive(<keyBuilder>(…)`, so the set of
+    // builder names IS the set of guarded targets — reliable in a way that
+    // grepping for `post<` is not (the requests live in private helpers). Pin it:
+    // adding a mutation introduces a builder, which fails this until the
+    // MUTATIONS list above covers it.
+    const guarded = [...new Set([...source.matchAll(/runExclusive\(\s*(\w+)/g)].map((m) => m[1]!))];
+    expect(guarded.toSorted()).toEqual(
+      [
+        "bulkReviewedKey",
+        "commentKey",
+        "conversationCommentKey",
+        "createLabelKey",
+        "deleteCommentKey",
+        "discardKey",
+        "editCommentKey",
+        "fileCommentKey",
+        "labelKey",
+        "openPrKey",
+        "reactionKey",
+        "refreshKey",
+        "replyKey",
+        "resolveKey",
+        "reviewBodyKey",
+        "reviewedKey",
+        "reviewerKey",
+        "submitKey",
+      ].toSorted(),
+    );
+    // `uploadAttachment` is the one exported write with no key, deliberately: one
+    // upload per pasted/dropped file, where the file IS the identity. Two pastes
+    // of the same image are two independent uploads by design — each gets its own
+    // placeholder, and `useAttachmentPaste` owns their lifecycle — so there is no
+    // duplicate visible artifact to prevent and no stable key to prevent it with.
+    expect(source).toContain("export const uploadAttachment");
+  });
+
+  it("keeps no private in-flight set alongside the registry", () => {
+    const source = readFileSync(join(dirname(__filename), "actions.ts"), "utf-8");
+    // `requestReviewerAgain`'s `reviewerRequestsInFlight` was exactly this: a
+    // second guard for one mutation, which is how the UI and the truth diverge.
+    expect(/const \w*[Ii]nFlight\w* = new (Set|Map)</.exec(source)?.[0] ?? null).toBeNull();
+  });
+});

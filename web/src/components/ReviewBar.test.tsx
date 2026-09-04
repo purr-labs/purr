@@ -18,11 +18,29 @@ import { useUi } from "../store.ts";
 import * as actions from "../actions.ts";
 import { ReviewBar } from "./ReviewBar.tsx";
 
-/** A fetch stub answering any review mutation with an empty review payload —
- * same convention as `DiffPane.test.tsx`'s helper of the same name. */
+/**
+ * A fetch stub answering any review MUTATION with an empty review payload —
+ * same convention as `DiffPane.test.tsx`'s helper of the same name.
+ *
+ * A plain GET is answered from the shared client's current cache instead, not
+ * with that empty payload: `/api/pr/:o/:r/:n/review` is the read of record, and
+ * the actions layer re-reads it to reconcile when two mutations overlap (see
+ * `adoptReview`). Answering that read with "this PR has no threads at all" would
+ * be an unfaithful server, and it made this file order-dependent — the drawer's
+ * blur-persist can legitimately overlap an edit, and the reconciling read then
+ * emptied the very list the test was about to click in.
+ */
 const stubReviewFetch = (): ReturnType<typeof vi.fn> => {
-  const fetchSpy = vi.fn(() =>
-    Promise.resolve({ ok: true, json: () => Promise.resolve(makeReview()) }),
+  const fetchSpy = vi.fn((_url: string, init?: RequestInit) =>
+    Promise.resolve({
+      ok: true,
+      json: () =>
+        Promise.resolve(
+          (init?.method ?? "GET") === "GET"
+            ? (queryClient.getQueryData(reviewKey(fixtureRef)) ?? makeReview())
+            : makeReview(),
+        ),
+    }),
   );
   vi.stubGlobal("fetch", fetchSpy);
   return fetchSpy;

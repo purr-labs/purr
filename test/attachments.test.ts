@@ -9,7 +9,9 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import {
   ALLOWED_CONTENT_TYPES,
@@ -18,7 +20,13 @@ import {
   sanitizeAttachmentName,
   validateAttachment,
 } from "../src/attachments.ts";
-import { asAttachmentBody, OFFLINE_MESSAGE, startServer } from "../src/server.ts";
+import {
+  asAttachmentBody,
+  isKnownAttachmentRepo,
+  OFFLINE_MESSAGE,
+  startServer,
+} from "../src/server.ts";
+import * as store from "../src/state.ts";
 import {
   isOnline,
   reportGhFailure,
@@ -206,10 +214,27 @@ void test("uploadUserAttachmentAsync posts the bytes as a file and returns the a
 // no local-replay story (the markdown must reference a URL only the server can
 // mint), so the route fails fast with the standard offline 503 and never
 // touches gh. See the note at the top of src/attachments.ts.
+/**
+ * Points the state dir at a throwaway directory holding one saved session, so
+ * `octo/widgets` counts as a repo purr is reviewing — the route now refuses an
+ * attachment for any other repo (`isKnownAttachmentRepo`), and an offline test
+ * must still exercise the OFFLINE path rather than that 400.
+ */
+const withSavedSession = (t: { after: (fn: () => void) => void }): void => {
+  const dir = mkdtempSync(join(tmpdir(), "purr-attach-state-"));
+  const previous = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = dir;
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previous;
+  });
+  store.save("octo/widgets", 7, { approved: {}, collapsed: [], labels: [] });
+};
+
 void test("the attachments route refuses to upload while offline, before calling gh", async (t) => {
   const gh = installFakeGh(t);
   t.after(resetConnectivity);
   resetConnectivity();
+  withSavedSession(t);
   reportGhFailure({ stderr: "dial tcp: lookup api.github.com: no such host" });
   assert.equal(isOnline(), false);
 
@@ -308,4 +333,54 @@ void test("uploadUserAttachmentAsync removes its temp file, and errors when no U
   const inputPath = upload?.[(upload?.indexOf("--input") ?? -1) + 1];
   assert.ok(inputPath);
   assert.throws(() => readFileSync(inputPath), /ENOENT/);
+});
+
+void test("isKnownAttachmentRepo accepts an open session's repo, case-insensitively", () => {
+  const open = [{ owner: "Octo", repo: "Widgets", number: 7 }];
+  assert.equal(isKnownAttachmentRepo("octo/widgets", open, []), true);
+  assert.equal(isKnownAttachmentRepo("OCTO/WIDGETS", open, []), true);
+});
+
+void test("isKnownAttachmentRepo accepts a saved session's repo, so a server restart is survivable", () => {
+  assert.equal(isKnownAttachmentRepo("octo/widgets", [], [{ repo: "octo/widgets" }]), true);
+});
+
+void test("isKnownAttachmentRepo rejects a repo purr is not reviewing", () => {
+  assert.equal(
+    isKnownAttachmentRepo(
+      "someone/else",
+      [{ owner: "octo", repo: "widgets", number: 7 }],
+      [{ repo: "octo/other" }],
+    ),
+    false,
+  );
+});
+
+void test("the attachments route 400s for a repo purr is not reviewing, before calling gh", async (t) => {
+  const gh = installFakeGh(t);
+  t.after(resetConnectivity);
+  resetConnectivity();
+  withSavedSession(t);
+  const server = await startServer({ port: 0, open: false });
+  t.after(() => void server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const callsBefore = gh.calls().length;
+
+  const response = await fetch(`http://127.0.0.1:${String(address.port)}/api/attachments`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      repo: "someone/else",
+      name: "shot.png",
+      contentType: "image/png",
+      data: PNG.toString("base64"),
+    }),
+  });
+  assert.equal(response.status, 400);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
+  const payload = (await response.json()) as { error?: string };
+  assert.match(payload.error ?? "", /not one of the reviewed pull requests/);
+  // Nothing was uploaded: the refusal happens before any gh invocation.
+  assert.equal(gh.calls().length, callsBefore);
 });

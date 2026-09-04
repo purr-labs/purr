@@ -1,7 +1,9 @@
-import { useState, type ReactNode } from "react";
+import { type ReactNode } from "react";
 import type { ReviewerState, ReviewerStatusPayload } from "@purr/api-types";
 
 import { requestReviewerAgain } from "../actions.ts";
+import { reviewerKey, useInflight } from "../lib/inflight.ts";
+import { useUi } from "../store.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
 const STATE_GLYPH: Record<ReviewerState, string> = {
@@ -30,18 +32,15 @@ const hasCompletedReview = (reviewer: ReviewerStatusPayload): boolean =>
   reviewer.state !== "REQUESTED" && reviewer.state !== "PENDING";
 
 const ReviewerChip = ({ reviewer }: { reviewer: ReviewerStatusPayload }): ReactNode => {
-  const [pending, setPending] = useState(false);
+  // Read from the shared registry rather than a local `useState`: this chip
+  // unmounts on a tab switch or a header re-key, and component state went with
+  // it — the remounted chip looked enabled while the request was still in
+  // flight, and clicking it did nothing at all (the action's own guard dropped
+  // it silently: no request, no toast). The registry outlives the component, so
+  // the disabled chip and "a duplicate is impossible" are one fact again.
+  const pr = useUi((state) => state.pr);
+  const pending = useInflight(pr ? reviewerKey(pr, reviewer.login) : null);
   const showRequestButton = hasCompletedReview(reviewer);
-
-  const onRequest = async (): Promise<void> => {
-    if (pending) return;
-    setPending(true);
-    try {
-      await requestReviewerAgain(reviewer.login);
-    } finally {
-      setPending(false);
-    }
-  };
 
   return (
     <span
@@ -63,8 +62,9 @@ const ReviewerChip = ({ reviewer }: { reviewer: ReviewerStatusPayload }): ReactN
           type="button"
           className="reviewer-request-btn"
           disabled={pending}
+          aria-busy={pending || undefined}
           aria-label={`Re-request review from ${reviewer.login}`}
-          onClick={() => void onRequest()}
+          onClick={() => void requestReviewerAgain(reviewer.login)}
         >
           {pending ? "…" : "↻"}
         </button>

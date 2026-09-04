@@ -1009,6 +1009,30 @@ export const asAttachmentBody = (body: unknown): AttachmentRequest => {
 };
 
 /**
+ * Whether `repo` is one purr is actually reviewing — an open session's repo, or
+ * a saved one's. GitHub's user-attachment upload only needs SOME repo the viewer
+ * can write to, so without this check the loopback API would happily mint an
+ * attachment against any such repo, which is wider than the client ever needs
+ * (it always sends the open PR's own repo). Not a boundary — the API is
+ * loopback-only and same-origin-guarded — just least privilege.
+ *
+ * Saved sessions count, not only open ones: the server restarts independently of
+ * the browser, and pasting an image as the first action afterwards must not fail
+ * merely because that PR's session hasn't been re-opened yet.
+ */
+export const isKnownAttachmentRepo = (
+  repo: string,
+  openRefs: readonly PrRef[],
+  saved: readonly { repo: string }[],
+): boolean => {
+  const wanted = repo.toLowerCase();
+  return (
+    openRefs.some((ref) => `${ref.owner}/${ref.repo}`.toLowerCase() === wanted) ||
+    saved.some((entry) => entry.repo.toLowerCase() === wanted)
+  );
+};
+
+/**
  * Saved purr sessions plus the cwd repo's open PRs, scoped by gh's base-repo
  * resolution (upstream over origin), so fork clones list the base repo's PRs.
  * gh being unauthenticated or offline degrades to saved sessions only. The
@@ -1667,6 +1691,9 @@ export const startServer = async ({
       // file is a 400 whether or not the network is up, and reporting "you're
       // offline" for it sends the user chasing the wrong problem. Same
       // 400-before-503 ordering the error mapping below establishes.
+      if (!isKnownAttachmentRepo(request.repo, sessions.openRefs(), store.listSessions())) {
+        throw new BadRequest(`repo is not one of the reviewed pull requests: ${request.repo}`);
+      }
       const validated = attachments.validateAttachment(request);
       requireOnline();
       const url = await github.uploadUserAttachmentAsync({ repo: request.repo, ...validated });
@@ -1718,6 +1745,14 @@ export const startServer = async ({
       // (see `Poller.touch`'s doc for why `track` itself would be wrong
       // here). `POST refresh`'s own re-track (below) uses `track` directly —
       // that IS one of the two moments an unconditional reset is correct.
+      // Deliberate exception to the 400-before-503 ordering the error mapping
+      // below establishes: this runs BEFORE any per-route param validation, so
+      // on a never-opened PR an invalid `?from=`/`?since=` reports the open's
+      // 503 (offline) rather than the param's 400. It cannot be otherwise — a
+      // scope param is only meaningful against the session's commit list, so
+      // there is nothing to validate it against until the session exists. Every
+      // route whose params DON'T depend on the session still validates first,
+      // inside the route.
       const openTracked = async (ref: PrRef): Promise<SessionEntry> => {
         const entry = await sessions.open(ref);
         poller.touch(ref, statusBaseline(entry.session));

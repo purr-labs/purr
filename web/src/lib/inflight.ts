@@ -45,6 +45,9 @@ const publish = (): void => useInflightStore.setState({ keys: new Set(running.ke
 /** Whether `key`'s mutation is running right now — for non-React callers. */
 export const isInflight = (key: string): boolean => running.has(key);
 
+/** Every in-flight key, for non-React callers (the hook below is the React half). */
+export const inflightKeys = (): ReadonlySet<string> => new Set(running.keys());
+
 /**
  * Runs `fn` unless an identically keyed mutation is already in flight, in
  * which case the in-flight promise is returned and `fn` is never called — so
@@ -142,9 +145,13 @@ export const commentKey = (ref: PrRefPayload, path: string, side: Side, line: nu
   `comment:${prTabKey(ref)}:${path}:${side}:${line}`;
 
 /**
- * A whole-file (`subjectType: FILE`) comment on one path. The `:file` tail can't
- * collide with a line comment's key on the same path — that one always carries a
- * side (`LEFT`/`RIGHT`) and a line number in those positions.
+ * A whole-file (`subjectType: FILE`) comment on one path. The `:file` tail is
+ * what separates it from a line comment's key on the same path, which carries a
+ * side (`LEFT`/`RIGHT`) and a line number in those positions instead. Not a
+ * proof of uniqueness — a path literally ending in `/x:file`, with the matching
+ * side and line, would produce the same string; no such path exists in a real
+ * diff, and the cost of a collision is one dropped duplicate click, not a wrong
+ * write.
  */
 export const fileCommentKey = (ref: PrRefPayload, path: string): string =>
   `comment:${prTabKey(ref)}:${path}:file`;
@@ -172,6 +179,14 @@ export const labelKey = (id: string): string => `label:${id}`;
 /** Creating a label at one line of one PR's active file. */
 export const createLabelKey = (ref: PrRefPayload, side: Side, line: number): string =>
   `createLabel:${prTabKey(ref)}:${side}:${line}`;
+
+/**
+ * Re-requesting a review from one login on one PR. PR-scoped, not login-scoped:
+ * the same person can be a reviewer on several open PRs at once, and asking them
+ * again on PR #7 must not make the chip inert on PR #8.
+ */
+export const reviewerKey = (ref: PrRefPayload, login: string): string =>
+  `reviewer:${prTabKey(ref)}:${login}`;
 
 export const refreshKey = (ref: PrRefPayload): string => `refresh:${prTabKey(ref)}`;
 

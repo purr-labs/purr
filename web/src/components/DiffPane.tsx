@@ -18,11 +18,9 @@ import type {
   DiffFile,
   DiffLine,
   LabelPayload,
-  PrRefPayload,
   ReactionGroup,
   ReviewCommentPayload,
   ReviewEventState,
-  ReviewPayload,
   ReviewThreadPayload,
   Side,
   TimelineEventPayload,
@@ -100,8 +98,7 @@ import {
   threadsAt,
 } from "../lib/threads.ts";
 import { exactTime, relativeTimeLong } from "../lib/time.ts";
-import { reviewKey, useDiff, useLabels, useReview, useSession } from "../queries.ts";
-import { queryClient } from "../queryClient.ts";
+import { useDiff, useLabels, useReview, useSession } from "../queries.ts";
 import {
   beginLineSelection,
   closeFileComposer,
@@ -2509,13 +2506,6 @@ const overviewRows = (
     ...timeline.map((event) => ({ kind: "event" as const, at: Date.parse(event.at), event })),
   ].toSorted((a, b) => a.at - b.at);
 
-/** `review.conversation`'s length in the same cache `addConversationComment`
- * itself writes to (the query-client singleton, not whatever client happens
- * to wrap the component under test — see `send`'s comment below). */
-const conversationLength = (pr: PrRefPayload | null): number =>
-  (pr ? queryClient.getQueryData<ReviewPayload>(reviewKey(pr)) : undefined)?.conversation.length ??
-  0;
-
 const ConversationReply = (): ReactNode => {
   const mention = useMentionAutocomplete();
   const attach = useAttachmentPaste(mention.textareaRef);
@@ -2524,21 +2514,13 @@ const ConversationReply = (): ReactNode => {
   const send = async (): Promise<void> => {
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) return;
-    // `addConversationComment` has no success/failure return value to gate
-    // on (unlike `addFileComment`/`replyToThread`) — it swallows its own
-    // error into a toast, so the promise always resolves either way. The one
-    // side effect a SUCCESSFUL post is guaranteed to have is the cached
-    // review's conversation list growing by one; a failure never touches the
-    // cache at all. `conversationCommentKey` single-flights this exact call
-    // per PR, so nothing else can grow that count out from under this
-    // specific send between the snapshot and the check.
-    const before = conversationLength(pr);
-    await addConversationComment(body);
-    // Only clear on success — a failed post leaves the draft in place,
-    // exactly like the sibling `ReplyBox` (`replyToThreadOn`'s own "a
-    // failure keeps the text in place" comment in actions.ts): an hour of
-    // careful prose must survive a 500, not vanish with the error toast.
-    if (conversationLength(pr) > before && mention.textareaRef.current) {
+    // Only clear on success — a failed post leaves the draft in place, exactly
+    // like the sibling `ReplyBox` (`replyToThreadOn`'s own "a failure keeps the
+    // text in place" comment in actions.ts): an hour of careful prose must
+    // survive a 500, not vanish with the error toast. The action reports that
+    // directly; this used to infer it from the cached conversation list growing,
+    // which any overlapping mutation's whole-payload write could fake.
+    if ((await addConversationComment(body)) && mention.textareaRef.current) {
       mention.textareaRef.current.value = "";
     }
   };

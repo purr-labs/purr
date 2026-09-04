@@ -1241,6 +1241,36 @@ describe("DiffPane conversation reply composer", () => {
     expect(textarea.value).toBe("an hour of careful prose");
   });
 
+  // The failure mode the boolean return value exists to prevent: the composer
+  // used to infer success from `review.conversation.length` growing across the
+  // await. A response is a WHOLE review snapshot, so ANY overlapping write can
+  // grow that array for an unrelated reason (a second comment arriving in a
+  // concurrent mutation's payload, a refresh, an outbox replay) — and the
+  // inference would then read a FAILED post as success and wipe the draft.
+  it("keeps the draft on failure even when something else grew the conversation", async () => {
+    const review = makeReview({ conversation: [] });
+    const fetchSpy = vi.fn(() => {
+      // Stand in for a concurrent write landing while this POST is in flight.
+      queryClient.setQueryData(
+        reviewKey(fixtureRef),
+        makeReview({ conversation: [makeConversationComment({ id: "IC_elsewhere" })] }),
+      );
+      return Promise.resolve({ ok: false, json: () => Promise.resolve({ error: "kaboom" }) });
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    queryClient.setQueryData(reviewKey(fixtureRef), review);
+    const textarea = conversationTextarea();
+    fireEvent.change(textarea, { target: { value: "an hour of careful prose" } });
+    fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+    await waitFor(() => expect(useUi.getState().toast).toMatch(/Comment failed/i));
+    // The cache DID grow — the old length comparison would have cleared here.
+    expect(
+      queryClient.getQueryData<ReturnType<typeof makeReview>>(reviewKey(fixtureRef))?.conversation,
+    ).toHaveLength(1);
+    expect(textarea.value).toBe("an hour of careful prose");
+  });
+
   it("a successful post clears the textarea", async () => {
     const review = makeReview({ conversation: [] });
     const posted = makeReview({

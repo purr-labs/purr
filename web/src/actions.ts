@@ -48,6 +48,7 @@ import {
   replyKey,
   resolveKey,
   reviewBodyKey,
+  reviewerKey,
   reviewedKey,
   runExclusive,
   submitKey,
@@ -115,6 +116,18 @@ const activePr = (): PrRefPayload => {
  * against), then hands the real work to an unguarded internal. Guarding at
  * exactly one level per key is deliberate: a nested `runExclusive` with a key
  * its own caller already holds would await its own promise.
+ *
+ * "Every" is enforced, not asserted: `actionsRegistry.test.ts` calls each
+ * exported mutation and fails if it registers no key. It says so because this
+ * comment was once wrong — `requestReviewerAgain` landed with a private
+ * `Set` of in-flight pairs instead, and a component `useState` mirroring it, so
+ * unmounting its chip mid-request left an enabled-looking button that did
+ * nothing when clicked. One key, read by both layers, cannot drift like that.
+ * The single exception is `uploadAttachment`, which is per-file by nature; see
+ * that test's exemption note.
+ *
+ * A response is a WHOLE review payload, so two DIFFERENT keys writing the same
+ * cache entry still need ordering — that is `adoptReview`'s job, above.
  */
 
 /**
@@ -179,8 +192,72 @@ const setSessionFor = (ref: PrRefPayload, session: SessionWithRanges): void => {
   queryClient.setQueryData(sessionKey(ref), session);
 };
 
+/**
+ * How many times each PR's review cache has been written, ever. Every write goes
+ * through `setReviewFor`, so this counts them all: optimistic patches, adopted
+ * server payloads, and post-refresh/submit refetches alike.
+ *
+ * It exists because a mutation's response is a WHOLE review snapshot, taken
+ * server-side when that mutation ran — not a patch. The in-flight registry
+ * serialises duplicates of one key, but two DIFFERENT mutations (a comment and a
+ * resolve, say) legitimately run at once and both end by writing this one cache
+ * entry, so the slower response silently reverts the faster one: post a comment
+ * on a slow connection, resolve a thread while it is in flight, and the thread
+ * pops back open when the comment's older snapshot lands last. That also defeats
+ * `patchThreadResolved`'s surgical rollback — the SUCCESS path was clobbering
+ * exactly what the failure path was written to protect.
+ */
+const reviewWrites = new Map<string, number>();
+
+/** The PR's review-cache write count — captured before a request, checked after. */
+const reviewWriteSeq = (ref: PrRefPayload): number => reviewWrites.get(prTabKey(ref)) ?? 0;
+
 const setReviewFor = (ref: PrRefPayload, review: ReviewPayload): void => {
   queryClient.setQueryData(reviewKey(ref), review);
+  reviewWrites.set(prTabKey(ref), reviewWriteSeq(ref) + 1);
+};
+
+/**
+ * Adopts a mutation's response as the review cache — unless another write landed
+ * while the request was in flight (`since` is the write count captured just
+ * before it was issued). Such a response is a snapshot of a world that no longer
+ * exists: adopting it would revert the newer write. Refetching instead is the
+ * fix rather than merging, because a full snapshot carries no information about
+ * WHICH parts of it are stale — there is no principled field-by-field merge
+ * between two whole payloads, whereas one extra GET yields a single truth that
+ * contains both changes. The cost is bounded: only overlapping mutations pay it,
+ * one read each. A failed refetch leaves the newer cache in place — never the
+ * stale snapshot.
+ */
+const adoptReview = async (
+  ref: PrRefPayload,
+  since: number,
+  review: ReviewPayload,
+): Promise<void> => {
+  if (reviewWriteSeq(ref) === since) {
+    setReviewFor(ref, review);
+    return;
+  }
+  try {
+    setReviewFor(ref, await fetchReview(ref));
+  } catch {
+    // Keep whatever the newer write left; the next read reconciles.
+  }
+};
+
+/**
+ * Test-only: drops every module-level latch in this file, for the same reason
+ * `resetInflight` exists — one test's leftovers must not decide another test's
+ * behavior. `reviewWrites` would make a later test's response look stale (and so
+ * trigger a phantom refetch); `rangeFetches` would make a scope refuse to fetch
+ * because a previous test "already was" fetching it; `staleToastedEpoch` would
+ * swallow a stale-viewed toast a later test asserts on. All three are latent
+ * today only because no two tests happen to collide yet.
+ */
+export const resetActionLatches = (): void => {
+  reviewWrites.clear();
+  rangeFetches.clear();
+  staleToastedEpoch.clear();
 };
 
 const getReviewFor = (ref: PrRefPayload): ReviewPayload | undefined =>
@@ -691,6 +768,7 @@ const addCommentTo = async (
     mode?: CommentMode;
   },
 ): Promise<void> => {
+  const at = reviewWriteSeq(pr);
   try {
     const review = await post<ReviewPayload>(prUrl(pr, "/review/comments"), {
       path,
@@ -700,7 +778,7 @@ const addCommentTo = async (
       body,
       mode,
     });
-    setReviewFor(pr, review);
+    await adoptReview(pr, at, review);
     // Only success closes the composer — a failure keeps the text in place.
     if (isActive(pr)) useUi.setState({ composer: null, lineSelection: null });
     // Accepted into the server's offline outbox rather than posted: it
@@ -748,6 +826,7 @@ const addFileCommentTo = async (
   body: string,
   mode: CommentMode,
 ): Promise<boolean> => {
+  const at = reviewWriteSeq(pr);
   try {
     const review = await post<ReviewPayload>(prUrl(pr, "/review/comments"), {
       path,
@@ -755,7 +834,7 @@ const addFileCommentTo = async (
       body,
       mode,
     });
-    setReviewFor(pr, review);
+    await adoptReview(pr, at, review);
     if (review.offline) toast(SAVED_OFFLINE_TOAST);
     else if (mode === "single") toast("Comment posted");
     return true;
@@ -792,9 +871,11 @@ export const addFileComment = (
 export const updateComment = (id: string, body: string): Promise<void> => {
   const pr = activePr();
   return runExclusive(editCommentKey(id), async () => {
+    const at = reviewWriteSeq(pr);
     try {
-      setReviewFor(
+      await adoptReview(
         pr,
+        at,
         await send<ReviewPayload>("PATCH", prUrl(pr, "/review/comments"), { id, body }),
       );
     } catch (error) {
@@ -806,8 +887,13 @@ export const updateComment = (id: string, body: string): Promise<void> => {
 export const deleteComment = (id: string): Promise<void> => {
   const pr = activePr();
   return runExclusive(deleteCommentKey(id), async () => {
+    const at = reviewWriteSeq(pr);
     try {
-      setReviewFor(pr, await send<ReviewPayload>("DELETE", prUrl(pr, "/review/comments"), { id }));
+      await adoptReview(
+        pr,
+        at,
+        await send<ReviewPayload>("DELETE", prUrl(pr, "/review/comments"), { id }),
+      );
     } catch (error) {
       failureToast("Delete failed", error);
     }
@@ -825,9 +911,10 @@ const replyToThreadOn = async (
   threadId: string,
   body: string,
 ): Promise<ReviewPayload | null> => {
+  const at = reviewWriteSeq(pr);
   try {
     const review = await post<ReviewPayload>(prUrl(pr, "/review/replies"), { threadId, body });
-    setReviewFor(pr, review);
+    await adoptReview(pr, at, review);
     // Only success closes the reply box — a failure keeps the text in place.
     if (isActive(pr)) useUi.setState({ replyTo: null });
     if (review.offline) toast(SAVED_OFFLINE_TOAST);
@@ -882,8 +969,11 @@ const setThreadResolvedFor = async (
 ): Promise<void> => {
   const tail = resolved ? "/review/resolve" : "/review/unresolve";
   patchThreadResolved(ref, threadId, resolved);
+  // Captured AFTER the optimistic patch: that patch is this mutation's own
+  // provisional write, so it must not read as a competing one.
+  const at = reviewWriteSeq(ref);
   try {
-    setReviewFor(ref, await post<ReviewPayload>(prUrl(ref, tail), { threadId }));
+    await adoptReview(ref, at, await post<ReviewPayload>(prUrl(ref, tail), { threadId }));
   } catch (error) {
     patchThreadResolved(ref, threadId, !resolved);
     failureToast(`${resolved ? "Resolve" : "Unresolve"} failed`, error);
@@ -895,19 +985,15 @@ export const setThreadResolved = (threadId: string, resolved: boolean): Promise<
   return runExclusive(resolveKey(threadId), () => setThreadResolvedFor(pr, threadId, resolved));
 };
 
-/**
- * In-flight re-request-review calls, one per (PR, login) — a second click
- * on the same reviewer while one is already outstanding is simply ignored,
- * rather than firing a duplicate `requestReviews` mutation. The
- * `ReviewerStrip` component (`components/ReviewerStrip.tsx`) tracks its OWN
- * per-button pending/disabled state for the UI; this is the action layer's
- * independent guard, so the single-flight guarantee holds even if some
- * future caller doesn't. A shared `action-inflight` layer is landing
- * separately for this whole app — this handler is written to be trivially
- * adoptable into it (one async call per click, guarded by a key), not to
- * duplicate it ahead of time.
- */
-const reviewerRequestsInFlight = new Set<string>();
+const requestReviewerOn = async (pr: PrRefPayload, login: string): Promise<void> => {
+  try {
+    const result = await post<PrChecksPayload>(prUrl(pr, "/review/reviewers/request"), { login });
+    queryClient.setQueryData(checksKey(pr), result);
+    toast(`Review re-requested from ${login}`);
+  } catch (error) {
+    failureToast("Re-request review failed", error);
+  }
+};
 
 /**
  * Re-requests a review from `login` — the one mutation purr's checks/
@@ -915,21 +1001,19 @@ const reviewerRequestsInFlight = new Set<string>();
  * for why this is the sanctioned exception to "review-only"). No offline
  * outbox: unlike a comment, there is nothing to queue for later — a failure
  * (offline included) just toasts, same as every other online-only mutation.
+ *
+ * Single-flighted through the registry like every other mutation here. It
+ * previously kept its own module-level `Set` of in-flight `(PR, login)` pairs,
+ * with `ReviewerStrip` tracking a parallel `useState` for the disabled chip —
+ * two guards for one mutation, which is exactly how the UI and the truth get to
+ * disagree: unmounting the strip mid-request (a tab switch, a header re-key)
+ * threw away the component's pending state, so the remounted chip rendered
+ * enabled while the Set still held the key, and clicking it did nothing at all —
+ * no request, no toast, a dead button. One key, read by both layers, cannot.
  */
-export const requestReviewerAgain = async (login: string): Promise<void> => {
+export const requestReviewerAgain = (login: string): Promise<void> => {
   const pr = activePr();
-  const key = `${prTabKey(pr)}:${login}`;
-  if (reviewerRequestsInFlight.has(key)) return;
-  reviewerRequestsInFlight.add(key);
-  try {
-    const result = await post<PrChecksPayload>(prUrl(pr, "/review/reviewers/request"), { login });
-    queryClient.setQueryData(checksKey(pr), result);
-    toast(`Review re-requested from ${login}`);
-  } catch (error) {
-    failureToast("Re-request review failed", error);
-  } finally {
-    reviewerRequestsInFlight.delete(key);
-  }
+  return runExclusive(reviewerKey(pr, login), () => requestReviewerOn(pr, login));
 };
 
 /**
@@ -972,16 +1056,34 @@ export const toggleReaction = (subjectId: string, content: ReactionContent): Pro
   );
 };
 
-export const addConversationComment = (body: string): Promise<void> => {
+/**
+ * Posts a comment on the PR conversation. Returns whether it was ACCEPTED (a
+ * successful post, or an offline outbox acceptance) — the composer clears its
+ * draft only then, the same convention `replyToThreadFromInbox` and
+ * `addFileComment` already use.
+ *
+ * The boolean exists because the alternative is guesswork: this action swallows
+ * its own failure into a toast, so its promise resolves either way, and the
+ * composer used to infer success by comparing `review.conversation.length`
+ * across the await. Length growth is not a success signal — a mutation's
+ * response is a whole review snapshot, so ANY overlapping write (see
+ * `adoptReview`) can grow that array for an unrelated reason, and the composer
+ * would read a failed post as success and wipe the user's text. That is the very
+ * data loss the caller was trying to prevent, through a different door.
+ */
+export const addConversationComment = (body: string): Promise<boolean> => {
   const pr = activePr();
   return runExclusive(conversationCommentKey(pr), async () => {
+    const at = reviewWriteSeq(pr);
     try {
       const review = await post<ReviewPayload>(prUrl(pr, "/review/conversation"), { body });
-      setReviewFor(pr, review);
+      await adoptReview(pr, at, review);
       if (isActive(pr)) useUi.setState({ replyTo: null });
       toast(review.offline ? SAVED_OFFLINE_TOAST : "Comment posted");
+      return true;
     } catch (error) {
       failureToast("Comment failed", error);
+      return false;
     }
   });
 };
@@ -990,9 +1092,11 @@ export const addConversationComment = (body: string): Promise<void> => {
 export const updateConversationComment = (id: string, body: string): Promise<void> => {
   const pr = activePr();
   return runExclusive(editCommentKey(id), async () => {
+    const at = reviewWriteSeq(pr);
     try {
-      setReviewFor(
+      await adoptReview(
         pr,
+        at,
         await send<ReviewPayload>("PATCH", prUrl(pr, "/review/conversation"), { id, body }),
       );
     } catch (error) {
@@ -1005,9 +1109,11 @@ export const updateConversationComment = (id: string, body: string): Promise<voi
 export const deleteConversationComment = (id: string): Promise<void> => {
   const pr = activePr();
   return runExclusive(deleteCommentKey(id), async () => {
+    const at = reviewWriteSeq(pr);
     try {
-      setReviewFor(
+      await adoptReview(
         pr,
+        at,
         await send<ReviewPayload>("DELETE", prUrl(pr, "/review/conversation"), { id }),
       );
     } catch (error) {
@@ -1450,8 +1556,9 @@ export const refresh = (): Promise<void> => {
 export const setReviewBody = (body: string, ref?: PrRefPayload): Promise<void> => {
   const pr = ref ?? activePr();
   return runExclusive(reviewBodyKey(pr), async () => {
+    const at = reviewWriteSeq(pr);
     try {
-      setReviewFor(pr, await post<ReviewPayload>(prUrl(pr, "/review/body"), { body }));
+      await adoptReview(pr, at, await post<ReviewPayload>(prUrl(pr, "/review/body"), { body }));
     } catch (error) {
       failureToast("Saving the review body failed", error);
     }
@@ -1479,7 +1586,8 @@ export const submitReview = (event: SubmitEvent, body: string): Promise<void> =>
 export const discardReview = (): Promise<void> => {
   const pr = activePr();
   return runExclusive(discardKey(pr), async () => {
-    setReviewFor(pr, await send<ReviewPayload>("DELETE", prUrl(pr, "/review")));
+    const at = reviewWriteSeq(pr);
+    await adoptReview(pr, at, await send<ReviewPayload>("DELETE", prUrl(pr, "/review")));
     toast("Pending review discarded");
   });
 };

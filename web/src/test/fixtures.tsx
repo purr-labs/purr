@@ -25,6 +25,7 @@ import type {
 } from "@purr/api-types";
 
 import { defaultSortDirection } from "../lib/files.ts";
+import { resetActionLatches } from "../actions.ts";
 import { resetInflight } from "../lib/inflight.ts";
 import { initialLayout, setActiveLocation } from "../lib/panels.ts";
 import {
@@ -350,8 +351,11 @@ const initialUi = (): Partial<UiState> => ({
 export const resetUi = (overrides: Partial<UiState> = {}): void => {
   // The in-flight registry is module state like the store itself: a mutation
   // left hanging by one test would keep its key "in flight" (and so every
-  // button bound to it disabled) for every test after it.
+  // button bound to it disabled) for every test after it. The action layer's own
+  // latches (review-cache write counters, in-flight range fetches, the
+  // stale-viewed toast epochs) leak exactly the same way, so they reset here too.
   resetInflight();
+  resetActionLatches();
   const state = { ...initialUi(), ...overrides };
   // A test that overrides `fileSort` without also overriding `fileSortDirection` gets
   // that mode's own default direction, so it behaves like a real mode switch rather than
