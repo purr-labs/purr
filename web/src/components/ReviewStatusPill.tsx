@@ -21,6 +21,7 @@ import { useTooltip } from "../lib/useTooltip.ts";
 import { useUi } from "../store.ts";
 import { Avatar } from "./Avatar.tsx";
 import { PersonPicker } from "./PersonPicker.tsx";
+import { ButtonProgress, Spinner } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 const STATE_GLYPH: Record<ReviewerState, string> = {
@@ -226,7 +227,7 @@ const ReviewerRow = ({
           aria-label={`Re-request review from ${reviewer.login}`}
           onClick={() => void requestReviewerAgain(reviewer.login)}
         >
-          {requestPending ? "requesting…" : "↻ re-request"}
+          <ButtonProgress busy={requestPending} idleLabel="↻ re-request" busyLabel="requesting…" />
         </button>
       )}
       {removable && (
@@ -239,7 +240,7 @@ const ReviewerRow = ({
             aria-label={`Remove the review request for ${reviewer.login}`}
             onClick={() => void removeReviewer(reviewer.login)}
           >
-            {removePending ? "…" : "×"}
+            {removePending ? <Spinner size="sm" /> : "×"}
           </button>
         </Tooltip>
       )}

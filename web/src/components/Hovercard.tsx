@@ -33,6 +33,7 @@ import {
 import { useUserProfile } from "../queries.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { Avatar } from "./Avatar.tsx";
+import { LoadingLine } from "./Spinner.tsx";
 
 /** Delay before a hover opens the card — long enough that a pointer merely
  * passing over a name doesn't pop one up. */
@@ -153,7 +154,10 @@ export const useHoverIntent = (): HoverIntent => {
 /** The card's content: loading/error states, then avatar, name, login, bio-ish fields. */
 const HovercardBody = ({ login }: { login: string }): ReactNode => {
   const { data, isLoading, isError } = useUserProfile(login);
-  if (isLoading) return <div className="hovercard-status">Loading…</div>;
+  if (isLoading)
+    return (
+      <LoadingLine text="Loading…" size="sm" className="hovercard-status loading-line-inline" />
+    );
   if (isError || !data) return <div className="hovercard-status">@{login}</div>;
   return (
     <>

@@ -21,6 +21,7 @@ import { UserHoverTrigger } from "./Hovercard.tsx";
 import { InboxIcon, SearchIcon, SyncIcon, TagIcon } from "./icons.tsx";
 import { OfflineIndicator } from "./OfflineIndicator.tsx";
 import { ReviewStatusPill } from "./ReviewStatusPill.tsx";
+import { Spinner } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /** The Inbox button's accessible name: the bare word when there's nothing
@@ -196,9 +197,12 @@ export const Header = (): ReactNode => {
             </a>
           )
         ) : (
-          <span className="pr-title">
+          <span className="pr-title" role="status" aria-live="polite">
             <span className="pr-number">#—</span>
-            <span className="pr-title-text">Loading…</span>
+            <span className="pr-title-text">
+              <Spinner size="sm" />
+              Loading…
+            </span>
           </span>
         )}
         <HeaderSettingsSlot />
@@ -310,7 +314,7 @@ export const Header = (): ReactNode => {
           </Tooltip>
           <Tooltip content={refreshTitle(status)}>
             <button
-              className="btn btn-icon-btn"
+              className={`btn btn-icon-btn${refreshing ? " btn-icon-spinning" : ""}`}
               disabled={refreshing}
               aria-busy={refreshing || undefined}
               aria-label={refreshLabel}

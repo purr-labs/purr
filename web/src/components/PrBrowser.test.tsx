@@ -346,6 +346,32 @@ describe("PrBrowser", () => {
     expect(rows[1]?.className).not.toContain("active");
   });
 
+  it("shows skeleton rows (not an empty table) while the first page is still in flight", () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise(() => {})),
+    );
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(["boot"], {
+      initialPr: null,
+      currentRepo: "faux-org/demo",
+      viewer: "octo",
+    });
+    client.setQueryData(["recent-prs"], { prs: [] });
+    const { container } = render(
+      <QueryClientProvider client={client}>
+        <PrBrowser />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByRole("status").textContent).toBe("Loading…");
+    expect(container.querySelectorAll(".skeleton-row").length).toBeGreaterThan(0);
+    // No actual `<table>` yet — the skeleton stands in for it, not alongside it.
+    expect(container.querySelector(".pr-browser-table")).toBeNull();
+    vi.unstubAllGlobals();
+  });
+
   it("an empty result under a narrow scope offers a widen link (F17)", async () => {
     stubBrowseFetch(() => okPayload([]));
     const client = new QueryClient({

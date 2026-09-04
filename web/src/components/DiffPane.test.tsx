@@ -106,6 +106,32 @@ describe("DiffPane whitespace-only empty state", () => {
   });
 });
 
+describe("DiffPane single-file loading", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("shows a loading line while the file's own diff fetch is in flight — not a blank pane", () => {
+    resetUi({ scope: "head", path: "src/widget.ts", booted: true });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise(() => {})),
+    );
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(sessionKey(fixtureRef), makeSession());
+    client.setQueryData(reviewKey(fixtureRef), emptyReview);
+    client.setQueryData(labelsKey(fixtureRef), emptyLabels);
+    // The diff query itself is deliberately left unseeded — its fetch hangs
+    // (the stubbed `fetch` above never resolves), so `FileDiffBody` is in
+    // its `diff.isPending` branch for the life of this test.
+    const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    render(<DiffPane />, { wrapper });
+    expect(screen.getByRole("status").textContent).toBe("Loading diff…");
+  });
+});
+
 /** One unified-view file: a context line (5/7) between a del (4) and an add (8). */
 const DIFF_WITH_CONTEXT = {
   whitespaceOnly: false,

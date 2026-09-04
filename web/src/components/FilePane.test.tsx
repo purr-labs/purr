@@ -491,3 +491,26 @@ describe("FilePane churn widget", () => {
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
 });
+
+describe("FilePane range-scope loading", () => {
+  const RANGE = "aaaa11..cccc33";
+  beforeEach(() => resetUi());
+
+  it('shows a loading line instead of "no files match" while a fetched scope\'s view is still loading', () => {
+    resetUi({ scope: RANGE });
+    renderWithData(<FilePane />);
+    // The range has not been fetched (no `session.ranges[RANGE]` merged in
+    // yet — see `useRangeScope`/`ensureRangeView`, App.tsx/actions.ts), so
+    // `filesInScope` reports zero files exactly like a genuinely empty
+    // range would. Only the loading line distinguishes the two.
+    expect(screen.getByRole("status").textContent).toBe("Loading…");
+    expect(screen.queryByText("no files match")).toBeNull();
+  });
+
+  it("still shows the plain empty message for a genuinely empty (loaded) scope", () => {
+    resetUi({ scope: "head", filter: "no-such-file-anywhere" });
+    renderWithData(<FilePane />);
+    expect(screen.getByText("no files match")).toBeTruthy();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+});

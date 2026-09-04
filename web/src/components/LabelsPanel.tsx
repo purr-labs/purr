@@ -6,6 +6,7 @@ import { isMiddleClick, isSplitClick } from "../lib/clicks.ts";
 import { labelKey, useInflight } from "../lib/inflight.ts";
 import { useLabels } from "../queries.ts";
 import { useUi } from "../store.ts";
+import { ButtonProgress, LoadingLine } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /** One label's editable name/note, toggled by an Edit button. */
@@ -81,7 +82,7 @@ const LabelRow = ({ label }: { label: LabelPayload }): ReactNode => {
           aria-busy={busy || undefined}
           onClick={() => setEditing(true)}
         >
-          {busy ? "Saving…" : "Edit"}
+          <ButtonProgress busy={busy} idleLabel="Edit" busyLabel="Saving…" />
         </button>
         <button
           className="btn btn-ghost"
@@ -89,7 +90,7 @@ const LabelRow = ({ label }: { label: LabelPayload }): ReactNode => {
           aria-busy={busy || undefined}
           onClick={() => void deleteLabel(label.id)}
         >
-          {busy ? "Working…" : "Delete"}
+          <ButtonProgress busy={busy} idleLabel="Delete" busyLabel="Working…" />
         </button>
       </div>
     </div>
@@ -118,7 +119,7 @@ export const LabelsPanel = (): ReactNode => {
           ×
         </button>
       </header>
-      {isPending && <div className="empty">Loading…</div>}
+      {isPending && <LoadingLine text="Loading…" className="empty" />}
       {isError && <div className="empty">Could not load labels</div>}
       {!isPending && !isError && labels.length === 0 && (
         <div className="empty">No labels yet — label a line from the diff gutter.</div>

@@ -12,6 +12,7 @@ import { useTooltip } from "../lib/useTooltip.ts";
 import { useUi } from "../store.ts";
 import { Avatar } from "./Avatar.tsx";
 import { PersonPicker } from "./PersonPicker.tsx";
+import { Spinner } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
@@ -60,7 +61,7 @@ const AssigneeRow = ({
             aria-label={`Unassign ${assignee.login}`}
             onClick={() => void removeAssignee(assignee.login)}
           >
-            {pending ? "…" : "×"}
+            {pending ? <Spinner size="sm" /> : "×"}
           </button>
         </Tooltip>
       )}

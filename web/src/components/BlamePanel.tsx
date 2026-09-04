@@ -14,6 +14,7 @@ import { scopeRevs } from "../lib/scope.ts";
 import { exactTime, relativeTimeLong } from "../lib/time.ts";
 import { useBlame, useHistory, useSession } from "../queries.ts";
 import { useUi } from "../store.ts";
+import { LoadingLine } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
@@ -90,7 +91,7 @@ const BlameSection = ({
       </div>
     );
   }
-  if (query.isPending) return <div className="empty">Loading…</div>;
+  if (query.isPending) return <LoadingLine text="Loading…" className="empty" />;
   if (query.isError) {
     return (
       <div className="empty">
@@ -161,7 +162,7 @@ const HistorySection = ({
   const session = useSession().data;
   const rev = session ? scopeRevs(session, scope).head : null;
   const query = useHistory(path, rev, rev !== null);
-  if (query.isPending) return <div className="empty">Loading history…</div>;
+  if (query.isPending) return <LoadingLine text="Loading history…" className="empty" />;
   if (query.isError) {
     return (
       <div className="empty">

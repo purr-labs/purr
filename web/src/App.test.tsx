@@ -20,7 +20,7 @@ import { persistGlobal, readGlobal, resetUiState, restoreUiStateTransport } from
 import { connectivityKey, labelsKey, reviewKey, sessionKey, statusKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import { closeTab, setActivePanel, useUi } from "./store.ts";
-import { App, columnBudget, settleViewportWidth } from "./App.tsx";
+import { App, columnBudget, SessionLoadingView, settleViewportWidth } from "./App.tsx";
 
 const sidebarWidthVar = (): string =>
   document.querySelector<HTMLElement>(".sidebar")!.style.getPropertyValue("--sidebar-width");
@@ -163,6 +163,57 @@ describe("non-blocking open", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("SessionLoadingView (the cold-clone hint)", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("starts with the generic hint and swaps to naming the clone after 5s", () => {
+    // The server exposes no build-progress stage for a session that is
+    // still building (see this component's own doc in App.tsx) — elapsed
+    // time is the only signal available, so a build still running 5s in
+    // gets a more specific hint instead of the same generic line for the
+    // whole duration of a potentially minute-long cold clone.
+    render(<SessionLoadingView pr={{ owner: "slow", repo: "repo", number: 1 }} />);
+    expect(screen.getByText(/Opening slow\/repo#1…/)).toBeDefined();
+    expect(screen.getByText(/First open of a repo may clone it in the background\./)).toBeDefined();
+    expect(screen.queryByText(/Cloning the repo/)).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(4999);
+    });
+    expect(screen.queryByText(/Cloning the repo/)).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(
+      screen.getByText(/Cloning the repo — first open of a repo can take a minute\./),
+    ).toBeDefined();
+    expect(screen.queryByText(/First open of a repo may clone/)).toBeNull();
+  });
+
+  it("resets the delay when the tab switches to a DIFFERENT still-building PR", () => {
+    const { rerender } = render(
+      <SessionLoadingView pr={{ owner: "slow", repo: "repo", number: 1 }} />,
+    );
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(screen.getByText(/Cloning the repo/)).toBeDefined();
+
+    rerender(<SessionLoadingView pr={{ owner: "slow", repo: "repo", number: 2 }} />);
+    expect(screen.getByText(/First open of a repo may clone/)).toBeDefined();
+    expect(screen.queryByText(/Cloning the repo/)).toBeNull();
+  });
+
+  it("announces the opening text as a single live status region", () => {
+    render(<SessionLoadingView pr={{ owner: "slow", repo: "repo", number: 1 }} />);
+    const status = screen.getByRole("status");
+    expect(status.getAttribute("aria-live")).toBe("polite");
+    expect(status.textContent).toBe("Opening slow/repo#1…");
   });
 });
 

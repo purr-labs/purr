@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { DiffFile, DiffLine, DiffResponse } from "@purr/api-types";
 
 import {
@@ -557,5 +558,25 @@ describe("InboxPanel in-flight guard", () => {
     expect(cached?.threads.find((thread) => thread.id === "T_a")?.isResolved).toBe(false);
     // A failed resolve never advances the cursor.
     expect(useUi.getState().inboxCursor).toBe("T_a");
+  });
+});
+
+describe("InboxPanel first-load skeleton", () => {
+  it("shows skeleton rows (not an empty pane) while review data is still loading", () => {
+    resetUi({ inboxOpen: true });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise(() => {})),
+    );
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    const { container } = render(
+      <QueryClientProvider client={client}>
+        <InboxPanel />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByRole("status").textContent).toBe("Loading review data…");
+    expect(container.querySelectorAll(".skeleton-row").length).toBeGreaterThan(0);
   });
 });

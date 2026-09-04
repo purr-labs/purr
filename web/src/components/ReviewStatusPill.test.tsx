@@ -80,6 +80,16 @@ const removeButton = (container: HTMLElement): HTMLButtonElement => {
   return button;
 };
 
+/**
+ * A `ButtonProgress` (components/Spinner.tsx) button's currently-shown
+ * label: both the idle and busy slots are always in the DOM (so the button
+ * never resizes swapping between them), toggled via `aria-hidden` — so
+ * `button.textContent` concatenates BOTH labels, and only the slot NOT
+ * `aria-hidden` is the one actually visible/announced.
+ */
+const activeLabel = (button: HTMLElement): string | null =>
+  button.querySelector('[aria-hidden="false"]')?.textContent ?? null;
+
 const reviewer = (overrides: Partial<ReviewerStatusPayload> = {}): ReviewerStatusPayload => ({
   login: "alice",
   state: "REQUESTED",
@@ -399,10 +409,10 @@ describe("ReviewStatusPill", () => {
       const button = requestButton(container);
       fireEvent.click(button);
       await waitFor(() => expect(button.disabled).toBe(true));
-      expect(button.textContent).toBe("requesting…");
+      expect(activeLabel(button)).toBe("requesting…");
       release();
       await waitFor(() => expect(button.disabled).toBe(false));
-      expect(button.textContent).toBe("↻ re-request");
+      expect(activeLabel(button)).toBe("↻ re-request");
     });
 
     it("a second click while pending does not fire a second request (single-flight)", async () => {
@@ -438,7 +448,7 @@ describe("ReviewStatusPill", () => {
       const second = renderOpen([reviewer({ login: "alice", state: "APPROVED" })], "octouser");
       const remounted = requestButton(second.container);
       expect(remounted.disabled).toBe(true);
-      expect(remounted.textContent).toBe("requesting…");
+      expect(activeLabel(remounted)).toBe("requesting…");
       release();
       await waitFor(() => expect(requestButton(second.container).disabled).toBe(false));
       expect(posts()).toBe(1);

@@ -40,6 +40,7 @@ import { PrSelector } from "./components/PrSelector.tsx";
 import { PrTabs } from "./components/PrTabs.tsx";
 import { SearchPanel } from "./components/SearchPanel.tsx";
 import { SettingsModal } from "./components/SettingsModal.tsx";
+import { LoadingLine } from "./components/Spinner.tsx";
 import { Toast } from "./components/Toast.tsx";
 import { buildHash, parseHash, samePrRef } from "./lib/hash.ts";
 import { filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
@@ -684,6 +685,50 @@ const useSidebarResize = (
   };
 };
 
+/** How long a cold auto-clone stays on the plain "may clone" hint before the
+ * more specific one below takes over — long enough that a warm session (no
+ * clone at all) never sees it flash by. */
+const CLONE_HINT_DELAY_MS = 5000;
+
+/**
+ * The tab's "still building" view for a session that has not resolved yet
+ * (`session.data === undefined`, no error). The server exposes no build
+ * stage for this — `POST /api/pr/open` only resolves the ref, and the
+ * session-building `GET …/session` route returns nothing until it is
+ * fully done or failed (see src/server.ts / src/sessions.ts) — so there is
+ * no real progress to report. What IS knowable from here is elapsed time:
+ * a session that is still building 5s in is very likely the cold-clone
+ * case (a warm one resolves near-instantly), so the hint swaps to name
+ * that explicitly rather than leaving the same generic line up for the
+ * full duration of a minute-long clone.
+ */
+/** Exported for its own focused test (App.test.tsx) — the 5s hint swap is
+ * exercised directly with fake timers rather than through the full
+ * session-build flow, which would need a hanging fetch plus every other
+ * query the app boots with just to reach this view. */
+export const SessionLoadingView = ({
+  pr,
+}: {
+  pr: { owner: string; repo: string; number: number };
+}): ReactNode => {
+  const [pastDelay, setPastDelay] = useState(false);
+  useEffect(() => {
+    setPastDelay(false);
+    const timer = window.setTimeout(() => setPastDelay(true), CLONE_HINT_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [pr.owner, pr.repo, pr.number]);
+  return (
+    <main className="pr-loading" aria-busy="true">
+      <LoadingLine text={`Opening ${pr.owner}/${pr.repo}#${pr.number}…`} size="md" />
+      <p className="pr-loading-hint">
+        {pastDelay
+          ? "Cloning the repo — first open of a repo can take a minute."
+          : "First open of a repo may clone it in the background."}
+      </p>
+    </main>
+  );
+};
+
 export const App = (): ReactNode => {
   const pr = useUi((state) => state.pr);
   const selectorOpen = useUi((state) => state.selectorOpen);
@@ -782,12 +827,7 @@ export const App = (): ReactNode => {
     return (
       <>
         <PrTabs />
-        <main className="pr-loading" aria-busy="true">
-          <p>
-            Opening {pr.owner}/{pr.repo}#{pr.number}…
-          </p>
-          <p className="pr-loading-hint">First open of a repo may clone it in the background.</p>
-        </main>
+        <SessionLoadingView pr={pr} />
         <Toast />
         {selectorOpen && <PrSelector variant="dialog" />}
       </>

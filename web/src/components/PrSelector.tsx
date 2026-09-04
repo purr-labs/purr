@@ -55,6 +55,7 @@ import { relativeTime, secondsUntil } from "../lib/time.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
 import { useBoot, usePrSearch, useRecentPrs } from "../queries.ts";
 import { useUi } from "../store.ts";
+import { LoadingLine } from "./Spinner.tsx";
 
 const MAX_RESULTS = 20;
 
@@ -470,7 +471,14 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   }, [retryAt, client]);
 
   const status = ((): ReactNode => {
-    if (opening) return <p className="pr-selector-status">Opening {query.trim()}…</p>;
+    if (opening)
+      return (
+        <LoadingLine
+          text={`Opening ${query.trim()}…`}
+          size="sm"
+          className="pr-selector-status loading-line-inline"
+        />
+      );
     if (openError)
       return (
         <p className="pr-selector-status pr-selector-error" role="alert">
@@ -485,7 +493,14 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
         </p>
       );
     if (!rowCount) {
-      if (searching || recents.isPending) return <p className="pr-selector-status">Searching…</p>;
+      if (searching || recents.isPending)
+        return (
+          <LoadingLine
+            text="Searching…"
+            size="sm"
+            className="pr-selector-status loading-line-inline"
+          />
+        );
       if (query.trim())
         return (
           <p className="pr-selector-status">
@@ -501,7 +516,9 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
         </p>
       );
     }
-    return searching ? <p className="pr-selector-status">Searching…</p> : null;
+    return searching ? (
+      <LoadingLine text="Searching…" size="sm" className="pr-selector-status loading-line-inline" />
+    ) : null;
   })();
 
   /**

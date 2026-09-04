@@ -20,11 +20,13 @@ import { statusLetter, filesInScope, flatFileOrder, visibleFiles } from "../lib/
 import { filesUnderDir, folderViewLabel } from "../lib/folderView.ts";
 import { reviewedKey, useInflight } from "../lib/inflight.ts";
 import { collapseReason } from "../lib/largeDiff.ts";
+import { isFetchedScope, rangeViewOf } from "../lib/scope.ts";
 import { nearIndices, OVERSCAN_PX, sectionHeightEstimate } from "../lib/sectionVirtualizer.ts";
 import { useReview, useSession } from "../queries.ts";
 import { effectiveContext, openFileComposer, useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 import { FileDiffBody } from "./DiffPane.tsx";
+import { LoadingLine } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /** Whether `file`'s diff is gated behind "Load diff" (large/generated, not
@@ -319,6 +321,13 @@ export const FolderDiff = ({
   };
 
   if (files.length === 0) {
+    // Same "in flight, not actually empty" check `FilePane` makes: a fetched
+    // scope (a commit range, or "since my last review") shows no files until
+    // its `/range` view lands — this told a user mid-fetch that a folder had
+    // nothing in it, when the scope simply hadn't loaded yet.
+    if (session && isFetchedScope(scope) && rangeViewOf(session, scope) === undefined) {
+      return <LoadingLine text="Loading…" className="empty" />;
+    }
     return <div className="empty">No files under {folderViewLabel(dir)}</div>;
   }
 

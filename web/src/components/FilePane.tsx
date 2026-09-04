@@ -16,6 +16,7 @@ import {
   withDirLabels,
   type SortDirection,
 } from "../lib/files.ts";
+import { isFetchedScope, rangeViewOf } from "../lib/scope.ts";
 import { commentCountFor } from "../lib/threads.ts";
 import {
   buildTree,
@@ -28,6 +29,7 @@ import {
 import { useReview, useSession } from "../queries.ts";
 import { setFileSort, setTreeView, toggleDir, useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
+import { LoadingLine } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /** A sort option's spoken direction, appended to its accessible name only while it's the
@@ -182,6 +184,15 @@ export const FilePane = (): ReactNode => {
   };
 
   const empty = treeView ? treeRows.length === 0 : rows.length === 0;
+  // A fetched scope (a commit range, or "since my last review") shows no
+  // files until `useRangeScope` (App.tsx) resolves its `/range` fetch —
+  // `filesInScope` returns `[]` for it either way, so without this check an
+  // in-flight fetch and a genuinely empty range both rendered the same "no
+  // files match" text, telling a user mid-fetch that their range was empty
+  // when it simply hadn't loaded yet.
+  const scopeLoading = session
+    ? isFetchedScope(scope) && rangeViewOf(session, scope) === undefined
+    : false;
 
   /** Each sort option's own name plus, only while it's the active one, its current
    * direction word — the arrow glyph is decorative (aria-hidden) so this text alone
@@ -268,7 +279,12 @@ export const FilePane = (): ReactNode => {
         </div>
       </div>
       <ul className="file-list">
-        {empty && <li className="dir-label">no files match</li>}
+        {empty && scopeLoading && (
+          <li className="dir-label">
+            <LoadingLine text="Loading…" size="sm" className="loading-line-inline" />
+          </li>
+        )}
+        {empty && !scopeLoading && <li className="dir-label">no files match</li>}
         {treeView
           ? treeRows.map((row) => treeRow(row))
           : rows.map((row) =>

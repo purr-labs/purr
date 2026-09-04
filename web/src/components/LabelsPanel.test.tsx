@@ -250,7 +250,10 @@ describe("LabelsPanel", () => {
     fireEvent.click(remove);
     // Rename and delete share this row's key, so Edit goes inert with it.
     await waitFor(() => expect(screen.getByText("Working…")).toBeTruthy());
-    expect(screen.getByText("Saving…").hasAttribute("disabled")).toBe(true);
+    // The progressive label lives in a `<span>` (`ButtonProgress`, see
+    // components/Spinner.tsx) so the button's own `disabled` attribute is
+    // one level up from the matched text node.
+    expect(screen.getByText("Saving…").closest("button")?.hasAttribute("disabled")).toBe(true);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 });

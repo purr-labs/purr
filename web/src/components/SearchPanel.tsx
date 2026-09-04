@@ -13,6 +13,7 @@ import { useDebouncedValue } from "../lib/useDebounced.ts";
 import { isSearchResultOpenable } from "../lib/search.ts";
 import { useSearch, useSession } from "../queries.ts";
 import { SEARCH_MAX_CTX, setSearchCtx, setSearchMode, useUi } from "../store.ts";
+import { LoadingLine } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /** How long after the last keystroke a search actually fires. */
@@ -168,7 +169,9 @@ export const SearchPanel = (): ReactNode => {
         </label>
       )}
       {debouncedQuery === "" && <div className="empty">Type to search.</div>}
-      {debouncedQuery !== "" && search.isPending && <div className="empty">Searching…</div>}
+      {debouncedQuery !== "" && search.isPending && (
+        <LoadingLine text="Searching…" className="empty" />
+      )}
       {debouncedQuery !== "" && search.isError && <div className="empty">Search failed</div>}
       {debouncedQuery !== "" && search.data && results.length === 0 && (
         <div className="empty">No matches</div>

@@ -29,6 +29,7 @@ import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
+import { ButtonProgress, LoadingLine } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 const EVENTS: Array<{ value: SubmitEvent; label: string }> = [
@@ -205,7 +206,7 @@ export const ReviewBar = (): ReactNode => {
             </button>
           </div>
         ) : (
-          <div className="loc">Loading review data…</div>
+          <LoadingLine text="Loading review data…" size="sm" className="loc loading-line-inline" />
         )}
       </div>
     );
@@ -292,24 +293,39 @@ export const ReviewBar = (): ReactNode => {
       {/* The body saves on blur, so there is no button to put the pending state
           on — but submitting before that write lands would send a stale body,
           which is why `busy` includes it. */}
-      {savingBody && <div className="loc">Saving the overall comment…</div>}
+      {savingBody && (
+        <LoadingLine
+          text="Saving the overall comment…"
+          size="sm"
+          className="loc loading-line-inline"
+        />
+      )}
       <div className="drawer-actions">
-        {EVENTS.map((entry) => (
-          <button
-            key={entry.value}
-            className={`btn ${entry.value === "APPROVE" ? "btn-primary" : ""}`}
-            disabled={busy}
-            onClick={() => void submit(entry.value)}
-          >
-            {submitting === entry.value ? "Submitting…" : entry.label}
-          </button>
-        ))}
+        {EVENTS.map((entry) => {
+          const eventBusy = submitting === entry.value;
+          return (
+            <button
+              key={entry.value}
+              className={`btn ${entry.value === "APPROVE" ? "btn-primary" : ""}`}
+              disabled={busy}
+              aria-busy={eventBusy || undefined}
+              onClick={() => void submit(entry.value)}
+            >
+              <ButtonProgress busy={eventBusy} idleLabel={entry.label} busyLabel="Submitting…" />
+            </button>
+          );
+        })}
         <button
           className="btn btn-ghost"
           disabled={busy || !hasPending}
+          aria-busy={discarding || undefined}
           onClick={() => void discard()}
         >
-          {discarding ? "Discarding…" : "Discard pending review"}
+          <ButtonProgress
+            busy={discarding}
+            idleLabel="Discard pending review"
+            busyLabel="Discarding…"
+          />
         </button>
       </div>
     </div>

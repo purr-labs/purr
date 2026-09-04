@@ -47,6 +47,7 @@ import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
+import { ButtonProgress, LoadingLine, SkeletonRows } from "./Spinner.tsx";
 import { SuggestionAnchorProvider, useSuggestionAnchor } from "./SuggestionDiff.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -140,7 +141,13 @@ const ExcerptView = ({
     return <div className="inbox-excerpt-missing">Couldn't load the diff excerpt.</div>;
   }
   if (loading || placement === undefined) {
-    return <div className="inbox-excerpt-missing">Loading excerpt…</div>;
+    return (
+      <LoadingLine
+        text="Loading excerpt…"
+        size="sm"
+        className="inbox-excerpt-missing loading-line-inline"
+      />
+    );
   }
   const live =
     placement && file
@@ -247,7 +254,7 @@ const InboxReplyBox = ({
           aria-busy={busy || undefined}
           onClick={() => void send(false)}
         >
-          {busy ? "Replying…" : "Reply"}
+          <ButtonProgress busy={busy} idleLabel="Reply" busyLabel="Replying…" />
         </button>
         {!thread.isResolved && thread.viewerCanResolve && (
           <button
@@ -256,7 +263,7 @@ const InboxReplyBox = ({
             aria-busy={busy || undefined}
             onClick={() => void send(true)}
           >
-            {busy ? "Replying…" : "Reply & resolve"}
+            <ButtonProgress busy={busy} idleLabel="Reply & resolve" busyLabel="Replying…" />
           </button>
         )}
       </div>
@@ -342,7 +349,7 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
                 aria-busy={sendingReply || undefined}
                 onClick={() => setReplying(true)}
               >
-                {sendingReply ? "Replying…" : "Reply"}
+                <ButtonProgress busy={sendingReply} idleLabel="Reply" busyLabel="Replying…" />
               </button>
             )}
             {!local && !thread.isResolved && thread.viewerCanResolve && (
@@ -354,7 +361,7 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
                     aria-busy={sendingReply || undefined}
                     onClick={() => void replyToThreadFromInbox(thread, "Done", { resolve: true })}
                   >
-                    {sendingReply ? "Sending…" : "Done"}
+                    <ButtonProgress busy={sendingReply} idleLabel="Done" busyLabel="Sending…" />
                   </button>
                 </Tooltip>
                 <Tooltip content="Resolve and go to the next unresolved thread (e)">
@@ -364,7 +371,11 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
                     aria-busy={resolving || undefined}
                     onClick={() => void resolveThreadFromInbox(thread)}
                   >
-                    {resolving ? resolvingLabel : "Resolve"}
+                    <ButtonProgress
+                      busy={resolving}
+                      idleLabel="Resolve"
+                      busyLabel={resolvingLabel}
+                    />
                   </button>
                 </Tooltip>
               </>
@@ -376,7 +387,7 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
                 aria-busy={resolving || undefined}
                 onClick={() => void setThreadResolved(thread.id, false)}
               >
-                {resolving ? resolvingLabel : "Unresolve"}
+                <ButtonProgress busy={resolving} idleLabel="Unresolve" busyLabel={resolvingLabel} />
               </button>
             )}
             {/* A FILE-level thread has no line to anchor to, but its file
@@ -490,7 +501,10 @@ export const InboxPanel = (): ReactNode => {
             </button>
           </div>
         ) : (
-          <div className="empty">Loading review data…</div>
+          <div className="inbox-list-loading">
+            <LoadingLine text="Loading review data…" size="sm" className="loading-line-inline" />
+            <SkeletonRows count={5} widths={[70, 45]} />
+          </div>
         )}
       </div>
     );

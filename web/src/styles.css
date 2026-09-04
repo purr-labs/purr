@@ -762,6 +762,31 @@ body {
   color: var(--text);
   text-decoration: none;
 }
+/* The header's refresh icon spins while a refresh is in flight — a literal
+   "this is turning" reading of a glyph that already depicts two circular
+   arrows, reusing the same keyframe (and its reduced-motion pulse fallback)
+   the shared Spinner uses, rather than a second animation to keep in sync. */
+.btn-icon-spinning .btn-icon {
+  animation: spinner-spin 0.85s linear infinite;
+  transform-origin: 50% 50%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn-icon-spinning .btn-icon {
+    animation: spinner-pulse 1.4s ease-in-out infinite;
+  }
+}
+
+.unplaced-threads-pending .spinner {
+  margin-right: 4px;
+  vertical-align: -1px;
+}
+
+.pr-title-text .spinner {
+  margin-right: 5px;
+  vertical-align: -1px;
+}
+
 a.pr-title:hover .pr-title-text,
 a.pr-title:focus-visible .pr-title-text {
   text-decoration: underline;
@@ -2173,6 +2198,134 @@ a.checks-popover-name:hover {
   place-items: center;
   height: 100%;
   color: var(--text-muted);
+}
+
+/* ---------------------------------------------------------- Spinner/LoadingLine
+   Shared "this is moving" cue (components/Spinner.tsx). The spin is a plain
+   CSS animation on the SVG's arc stroke — no JS timer — so it costs nothing to
+   mount. `prefers-reduced-motion: reduce` swaps it for a slow opacity pulse
+   (the same technique `.file-section-loading` above already uses) instead of
+   turning motion off outright: the cue still reads as "working" without the
+   spin/parallax some users specifically ask to avoid. */
+.spinner {
+  flex: none;
+  display: inline-block;
+  color: var(--text-muted);
+}
+
+.spinner-sm {
+  width: 11px;
+  height: 11px;
+}
+
+.spinner-md {
+  width: 16px;
+  height: 16px;
+}
+
+.spinner-lg {
+  width: 28px;
+  height: 28px;
+}
+
+.spinner-track {
+  stroke: currentColor;
+  opacity: 0.25;
+}
+
+.spinner-arc {
+  stroke: currentColor;
+  transform-origin: 50% 50%;
+  animation: spinner-spin 0.85s linear infinite;
+}
+
+@keyframes spinner-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner-arc {
+    animation: spinner-pulse 1.4s ease-in-out infinite;
+  }
+}
+
+@keyframes spinner-pulse {
+  0%,
+  100% {
+    opacity: 0.3;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.loading-line {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--text-muted);
+}
+
+/* Inline usages (a status line inside running text, not centered pane
+   chrome) opt out of the pane-centering `.empty`/`.loading-line` default. */
+.loading-line-inline {
+  display: inline-flex;
+  justify-content: flex-start;
+}
+
+/* A button label that swaps to a progressive form while busy
+   ("Edit" → "Saving…", `ButtonProgress`): both labels stack in the same grid
+   cell, so the button's own width is fixed to the wider of the two the
+   instant it mounts — the idle→busy swap never resizes the button. Only the
+   current label is visible/announced; the other is `aria-hidden` and
+   `visibility: hidden` (which still reserves its layout box, unlike
+   `display: none`, so the grid's column stays sized to the wider label). */
+.btn-progress {
+  display: inline-grid;
+}
+
+.btn-progress-slot {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.btn-progress-slot[aria-hidden="true"] {
+  visibility: hidden;
+}
+
+/* Skeleton rows (dashboard/inbox first page): a few muted, pulsing bars
+   standing in for rows not yet fetched — quieter than a spinner, since a
+   full list of them WOULD read as busy. Reuses `section-pulse` above. */
+.skeleton-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.skeleton-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+}
+
+.skeleton-bar {
+  height: 10px;
+  border-radius: 3px;
+  background: var(--bg-sunken);
+  animation: section-pulse 1.2s ease-in-out infinite alternate;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-bar {
+    animation: none;
+    opacity: 0.6;
+  }
 }
 
 /* The collapsed large/generated-diff bar ("Load diff") — its height must
@@ -3637,6 +3790,14 @@ tr.label-flash td {
   gap: 6px;
 }
 
+.inbox-list-loading {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 0;
+}
+
 /* Both direct children of the scrolling column must keep their natural
    height: flex items shrink by default, which squashed a long queue's cards
    into thin unreadable lines instead of letting the list scroll. */
@@ -4761,6 +4922,12 @@ tr.label-flash td {
 .pr-browser-status {
   color: var(--text-muted);
   margin: 4px 0;
+}
+
+.pr-browser-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 .pr-browser-clear-refinements,
 .pr-browser-widen-link {

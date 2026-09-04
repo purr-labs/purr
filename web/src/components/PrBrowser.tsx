@@ -63,6 +63,7 @@ import { api } from "../api.ts";
 import { HeaderSettingsSlot } from "./HeaderSettingsSlot.tsx";
 import { SearchIcon, SyncIcon } from "./icons.tsx";
 import { OfflineIndicator } from "./OfflineIndicator.tsx";
+import { ButtonProgress, LoadingLine, SkeletonRows } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { deriveCourtForRow, effectiveReviewDecision } from "../lib/browseCourt.ts";
 import type { CourtVerdict } from "../lib/court.ts";
@@ -1041,7 +1042,14 @@ export const PrBrowser = (): ReactNode => {
       {browse.data && degraded && <DegradedBanner remote={browse.data.remote} />}
 
       {browse.isPending ? (
-        <p className="pr-browser-status">Loading…</p>
+        <div className="pr-browser-loading">
+          <LoadingLine
+            text="Loading…"
+            size="sm"
+            className="pr-browser-status loading-line-inline"
+          />
+          <SkeletonRows count={8} widths={[40, 10, 14, 10, 10]} />
+        </div>
       ) : sorted.length === 0 ? (
         <p className="pr-browser-status">
           {(() => {
@@ -1148,9 +1156,10 @@ export const PrBrowser = (): ReactNode => {
                 type="button"
                 className="pr-browser-load-more"
                 disabled={loadingMore}
+                aria-busy={loadingMore || undefined}
                 onClick={loadMore}
               >
-                {loadingMore ? "loading…" : "load more"}
+                <ButtonProgress busy={loadingMore} idleLabel="load more" busyLabel="loading…" />
               </button>
             </>
           )}

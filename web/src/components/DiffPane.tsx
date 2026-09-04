@@ -44,6 +44,7 @@ import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
+import { ButtonProgress, LoadingLine, Spinner } from "./Spinner.tsx";
 import {
   SuggestionAnchorProvider,
   SuggestionBody,
@@ -409,7 +410,7 @@ export const DeleteButton = ({
         aria-busy={busy || undefined}
         onClick={() => setConfirming(true)}
       >
-        {busy ? "Deleting…" : "Delete"}
+        <ButtonProgress busy={busy} idleLabel="Delete" busyLabel="Deleting…" />
       </button>
     );
   }
@@ -421,6 +422,7 @@ export const DeleteButton = ({
       <button
         className="btn btn-ghost delete-confirm"
         disabled={busy}
+        aria-busy={busy || undefined}
         onClick={() => {
           // `confirming` stays true while busy — flipping it off immediately
           // would drop back to the plain "Delete" button mid-request instead
@@ -431,7 +433,7 @@ export const DeleteButton = ({
           void Promise.resolve(onDelete()).finally(() => setConfirming(false));
         }}
       >
-        {busy ? "Deleting…" : "Delete?"}
+        <ButtonProgress busy={busy} idleLabel="Delete?" busyLabel="Deleting…" />
       </button>
     </>
   );
@@ -483,7 +485,7 @@ export const EditControls = ({
           aria-busy={saving || undefined}
           onClick={onEdit}
         >
-          {saving ? "Saving…" : "Edit"}
+          <ButtonProgress busy={saving} idleLabel="Edit" busyLabel="Saving…" />
         </button>
       )}
       {comment.viewerCanDelete && (
@@ -636,9 +638,14 @@ export const CommentEditor = ({
         <button
           className="btn btn-primary"
           disabled={busy || attach.uploading}
+          aria-busy={busy || attach.uploading || undefined}
           onClick={() => onSave(mention.textareaRef.current?.value.trim() ?? "")}
         >
-          {attach.uploading ? "Uploading…" : busy ? "Saving…" : "Save"}
+          <ButtonProgress
+            busy={busy || attach.uploading}
+            idleLabel="Save"
+            busyLabel={attach.uploading ? "Uploading…" : "Saving…"}
+          />
         </button>
       </div>
     </>
@@ -807,7 +814,7 @@ const ReplyBox = ({ threadId }: { threadId: string }): ReactNode => {
           aria-busy={busy || undefined}
           onClick={send}
         >
-          {busy ? "Replying…" : "Reply"}
+          <ButtonProgress busy={busy} idleLabel="Reply" busyLabel="Replying…" />
         </button>
       </div>
     </div>
@@ -870,7 +877,7 @@ const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
               aria-busy={resolving || undefined}
               onClick={() => void setThreadResolved(thread.id, false)}
             >
-              {resolving ? resolvingLabel : "Unresolve"}
+              <ButtonProgress busy={resolving} idleLabel="Unresolve" busyLabel={resolvingLabel} />
             </button>
           )}
           {!thread.isResolved && thread.viewerCanResolve && (
@@ -880,7 +887,7 @@ const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
               aria-busy={resolving || undefined}
               onClick={() => void setThreadResolved(thread.id, true)}
             >
-              {resolving ? resolvingLabel : "Resolve"}
+              <ButtonProgress busy={resolving} idleLabel="Resolve" busyLabel={resolvingLabel} />
             </button>
           )}
         </div>
@@ -1109,7 +1116,11 @@ const ComposerRow = ({
               disabled={busy}
               aria-busy={busy || undefined}
             >
-              {mode === "single" ? "Posting…" : "Add single comment"}
+              <ButtonProgress
+                busy={mode === "single"}
+                idleLabel="Add single comment"
+                busyLabel="Posting…"
+              />
             </button>
             <Tooltip content="⌘↵">
               <button
@@ -1118,11 +1129,11 @@ const ComposerRow = ({
                 disabled={busy}
                 aria-busy={busy || undefined}
               >
-                {mode === "review"
-                  ? "Posting…"
-                  : hasPendingReview
-                    ? "Add review comment"
-                    : "Start a review"}
+                <ButtonProgress
+                  busy={mode === "review"}
+                  idleLabel={hasPendingReview ? "Add review comment" : "Start a review"}
+                  busyLabel="Posting…"
+                />
               </button>
             </Tooltip>
           </div>
@@ -1222,7 +1233,11 @@ const FileComposer = ({ path }: { path: string }): ReactNode => {
           disabled={busy}
           aria-busy={busy || undefined}
         >
-          {mode === "single" ? "Posting…" : "Add single comment"}
+          <ButtonProgress
+            busy={mode === "single"}
+            idleLabel="Add single comment"
+            busyLabel="Posting…"
+          />
         </button>
         <Tooltip content="⌘↵">
           <button
@@ -1231,11 +1246,11 @@ const FileComposer = ({ path }: { path: string }): ReactNode => {
             disabled={busy}
             aria-busy={busy || undefined}
           >
-            {mode === "review"
-              ? "Posting…"
-              : hasPendingReview
-                ? "Add review comment"
-                : "Start a review"}
+            <ButtonProgress
+              busy={mode === "review"}
+              idleLabel={hasPendingReview ? "Add review comment" : "Start a review"}
+              busyLabel="Posting…"
+            />
           </button>
         </Tooltip>
       </div>
@@ -1468,7 +1483,8 @@ const UnplacedThreadsBlock = ({
           // A thread whose line map (or context rows) are still loading is in
           // neither the rows nor this list yet — say so rather than let it
           // look absent.
-          <span className="unplaced-threads-pending" aria-live="polite">
+          <span className="unplaced-threads-pending" role="status" aria-live="polite">
+            <Spinner size="sm" />
             {pending} thread{plural(pending)} still locating…
           </span>
         )}
@@ -1696,7 +1712,7 @@ const LabelChip = ({ label }: { label: LabelPayload }): ReactNode => {
                 void deleteLabel(label.id);
               }}
             >
-              {busy ? "Working…" : "Delete"}
+              <ButtonProgress busy={busy} idleLabel="Delete" busyLabel="Working…" />
             </button>
             <button
               className="btn btn-primary"
@@ -1704,7 +1720,7 @@ const LabelChip = ({ label }: { label: LabelPayload }): ReactNode => {
               aria-busy={busy || undefined}
               onClick={save}
             >
-              {busy ? "Saving…" : "Save"}
+              <ButtonProgress busy={busy} idleLabel="Save" busyLabel="Saving…" />
             </button>
           </span>
         </span>
@@ -1780,7 +1796,7 @@ const LabelFormRow = ({
               aria-busy={busy || undefined}
               onClick={save}
             >
-              {busy ? "Adding…" : "Add label"}
+              <ButtonProgress busy={busy} idleLabel="Add label" busyLabel="Adding…" />
             </button>
           </div>
         </div>
@@ -2975,7 +2991,13 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     if (!booted) return null;
     if (dir !== null) return <FolderDiff dir={dir} active={active} panelId={panelId} />;
     if (!path) return <div className="empty">Select a file</div>;
-    return <FileDiffBody path={path} active={active} />;
+    return (
+      <FileDiffBody
+        path={path}
+        active={active}
+        loading={<LoadingLine text="Loading diff…" className="empty" />}
+      />
+    );
   };
 
   return (
