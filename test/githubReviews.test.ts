@@ -379,6 +379,166 @@ void test("requestReview rejects when the login resolves to no GitHub user", asy
   assert.equal(gh.calls().length, 1, "the mutation never fires without a resolved id");
 });
 
+void test("removeReviewRequest deletes exactly the named reviewer via REST, never GraphQL", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond("{}");
+  await github.removeReviewRequest("octo/widgets", 7, "alice");
+  const call = onlyCall(gh);
+  // REST DELETE, not `requestReviews(union:false)` — see the function's doc
+  // for why: union:false would replace the WHOLE set from a read-then-write,
+  // racy against a concurrent add/remove on the same PR, where REST's delete
+  // removes only the named login, atomically, with no read step at all.
+  assert.deepEqual(call, [
+    "api",
+    "--method",
+    "DELETE",
+    "repos/octo/widgets/pulls/7/requested_reviewers",
+    "-f",
+    "reviewers[]=alice",
+  ]);
+});
+
+void test("addAssignee resolves the login to a user id, then adds via GraphQL", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(
+    JSON.stringify({ data: { user: { id: "U_bob" } } }),
+    JSON.stringify({ data: { addAssigneesToAssignable: { clientMutationId: null } } }),
+  );
+  await github.addAssignee("PR_1", "bob");
+  const [lookup, mutate] = gh.recorded();
+  assert.deepEqual(lookup!.args, [
+    "api",
+    "graphql",
+    "-f",
+    "query=query($login:String!){user(login:$login){id}}",
+    "-f",
+    "login=bob",
+  ]);
+  assert.deepEqual(mutate!.args, ["api", "graphql", "--input", "-"]);
+  const request = JSON.parse(mutate!.stdin!);
+  assert.match(request.query, /addAssigneesToAssignable\(input:\$input\)/);
+  assert.deepEqual(request.variables.input, { assignableId: "PR_1", assigneeIds: ["U_bob"] });
+});
+
+void test("addAssignee rejects when the login resolves to no GitHub user, without mutating", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(JSON.stringify({ data: { user: null } }));
+  await assert.rejects(github.addAssignee("PR_1", "ghost"), /no such GitHub user: ghost/);
+  assert.equal(gh.calls().length, 1);
+});
+
+void test("removeAssignee resolves the login to a user id, then removes via GraphQL", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(
+    JSON.stringify({ data: { user: { id: "U_bob" } } }),
+    JSON.stringify({ data: { removeAssigneesFromAssignable: { clientMutationId: null } } }),
+  );
+  await github.removeAssignee("PR_1", "bob");
+  const [, mutate] = gh.recorded();
+  assert.deepEqual(mutate!.args, ["api", "graphql", "--input", "-"]);
+  const request = JSON.parse(mutate!.stdin!);
+  assert.match(request.query, /removeAssigneesFromAssignable\(input:\$input\)/);
+  assert.deepEqual(request.variables.input, { assignableId: "PR_1", assigneeIds: ["U_bob"] });
+});
+
+/* --------------------------------------------------------- commitChecksRollups */
+
+void test("commitChecksRollups keys each commit's raw contexts by oid", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    oid: "c1",
+                    statusCheckRollup: {
+                      contexts: {
+                        nodes: [
+                          {
+                            __typename: "CheckRun",
+                            name: "lint",
+                            status: "COMPLETED",
+                            conclusion: "SUCCESS",
+                            detailsUrl: "https://github.com/o/r/actions/runs/1",
+                          },
+                          {
+                            __typename: "StatusContext",
+                            context: "ci/legacy",
+                            state: "FAILURE",
+                            targetUrl: "https://ci.example/legacy",
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+                // A commit with no CI at all: GitHub reports `null`, not an
+                // empty rollup — mapped straight through as a map value.
+                { commit: { oid: "c2", statusCheckRollup: null } },
+              ],
+            },
+          },
+        },
+      },
+    }),
+  );
+  const map = await github.commitChecksRollups("octo/widgets", 7);
+  assert.equal(map.size, 2);
+  assert.deepEqual(map.get("c1"), [
+    {
+      __typename: "CheckRun",
+      name: "lint",
+      status: "COMPLETED",
+      conclusion: "SUCCESS",
+      detailsUrl: "https://github.com/o/r/actions/runs/1",
+    },
+    {
+      __typename: "StatusContext",
+      context: "ci/legacy",
+      state: "FAILURE",
+      targetUrl: "https://ci.example/legacy",
+    },
+  ]);
+  assert.equal(map.get("c2"), null);
+  const call = onlyCall(gh);
+  assert.deepEqual(call.slice(0, 2), ["api", "graphql"]);
+  const queryArg = call.find((a) => a.startsWith("query="));
+  assert.match(queryArg!, /commits\(first:100\)/);
+  assert.match(queryArg!, /contexts\(first:100\)/);
+});
+
+void test("commitChecksRollups honestly reflects whatever the query returns — no extra local truncation", async (t) => {
+  const gh = installFakeGh(t);
+  const contexts = Array.from({ length: 100 }, (_, i) => ({
+    __typename: "CheckRun",
+    name: `check-${i}`,
+    status: "COMPLETED",
+    conclusion: "SUCCESS",
+    detailsUrl: null,
+  }));
+  gh.respond(
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            commits: {
+              nodes: [
+                { commit: { oid: "c1", statusCheckRollup: { contexts: { nodes: contexts } } } },
+              ],
+            },
+          },
+        },
+      },
+    }),
+  );
+  const map = await github.commitChecksRollups("octo/widgets", 7);
+  assert.equal(map.get("c1")?.length, 100);
+});
+
 void test("addReaction and removeReaction take a subject id and content", async (t) => {
   const gh = installFakeGh(t);
   gh.respond("{}", "{}");

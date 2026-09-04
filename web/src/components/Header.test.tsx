@@ -222,10 +222,13 @@ describe("Header — checks chip and reviewer strip", () => {
     expect(popover).not.toContain("alice");
   });
 
-  it("renders no checks chip and no reviewer pill when there are none of either", () => {
+  it("renders no checks chip when there are no checks, but still an inviting reviewer pill", () => {
     const { container } = renderWithData(<Header />);
     expect(container.querySelector(".checks-chip")).toBeNull();
-    expect(container.querySelector(".reviewer-pill")).toBeNull();
+    // The reviewer pill never disappears now that reviewer management is a
+    // sanctioned mutation (v2.6 addendum) — adding the FIRST reviewer has to
+    // be reachable from somewhere.
+    expect(container.querySelector(".reviewer-pill")!.textContent).toBe("Add reviewer");
   });
 });
 

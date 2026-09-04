@@ -50,6 +50,7 @@ const session = makeSession({
       body: "",
       files: [],
       reviewedCount: 0,
+      checks: null,
       churn: {
         handwritten: { additions: 0, deletions: 0 },
         generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
@@ -65,6 +66,7 @@ const session = makeSession({
       body: "",
       files: [],
       reviewedCount: 0,
+      checks: null,
       churn: {
         handwritten: { additions: 0, deletions: 0 },
         generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },

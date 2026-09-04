@@ -75,7 +75,11 @@ export const makeReviewer = (
   ...overrides,
 });
 
-export const emptyChecksPayload: PrChecksPayload = { checks: emptyChecksRollup, reviewers: [] };
+export const emptyChecksPayload: PrChecksPayload = {
+  checks: emptyChecksRollup,
+  reviewers: [],
+  assignees: [],
+};
 
 export const makeChecksPayload = (overrides: Partial<PrChecksPayload> = {}): PrChecksPayload => ({
   ...emptyChecksPayload,
@@ -101,6 +105,7 @@ export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPay
     deletions: 4,
     checks: emptyChecksRollup,
     reviewers: [],
+    assignees: [],
   },
   commits: [
     {
@@ -112,6 +117,7 @@ export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPay
       body: "",
       files: [makeFile("src/widget.ts")],
       reviewedCount: 0,
+      checks: null,
       churn: emptyChurn,
     },
   ],

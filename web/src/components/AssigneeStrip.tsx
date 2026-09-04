@@ -1,0 +1,129 @@
+import { useMemo, useState, type ReactNode } from "react";
+import type { AssigneePayload } from "@purr/api-types";
+
+import { addAssignee, removeAssignee } from "../actions.ts";
+import { assigneeKey, useInflight } from "../lib/inflight.ts";
+import {
+  TOOLTIP_TRIGGER_ATTR,
+  TooltipAncestorsContext,
+  useTooltipNesting,
+} from "../lib/tooltipNesting.ts";
+import { useTooltip } from "../lib/useTooltip.ts";
+import { useUi } from "../store.ts";
+import { PersonPicker } from "./PersonPicker.tsx";
+
+/**
+ * The single pill's text — `octocat`, `octocat + 2`, or `Assign` when
+ * there are none yet (the pill always renders; adding the first assignee
+ * has to be reachable from somewhere, same reasoning as `ReviewerStrip`'s
+ * `reviewerPillLabel`). Unlike reviewers, assignees carry no per-person
+ * STATE (GitHub's Assignees is a plain set, not a request/response flow),
+ * so there's no "viewer's own row" wording to special-case.
+ */
+export const assigneePillLabel = (assignees: readonly AssigneePayload[]): string => {
+  if (assignees.length === 0) return "Assign";
+  const [first, ...rest] = assignees;
+  return rest.length === 0 ? first!.login : `${first!.login} + ${rest.length}`;
+};
+
+/**
+ * One popover row: the assignee's login plus a remove ("×") — unlike a
+ * reviewer, GitHub's Assignees has no submitted/pending distinction to
+ * honor, so every row is removable.
+ */
+const AssigneeRow = ({ assignee }: { assignee: AssigneePayload }): ReactNode => {
+  const pr = useUi((state) => state.pr);
+  const pending = useInflight(pr ? assigneeKey(pr, assignee.login) : null);
+  return (
+    <li className="assignee-row">
+      <span className="assignee-row-login">{assignee.login}</span>
+      <button
+        type="button"
+        className="reviewer-remove-btn"
+        disabled={pending}
+        aria-busy={pending || undefined}
+        aria-label={`Unassign ${assignee.login}`}
+        title="Unassign"
+        onClick={() => void removeAssignee(assignee.login)}
+      >
+        {pending ? "…" : "×"}
+      </button>
+    </li>
+  );
+};
+
+const AddAssigneeRow = ({ assignees }: { assignees: readonly AssigneePayload[] }): ReactNode => {
+  const pr = useUi((state) => state.pr);
+  const [pickedLogin, setPickedLogin] = useState<string | null>(null);
+  const pending = useInflight(pr && pickedLogin ? assigneeKey(pr, pickedLogin) : null);
+  const exclude = useMemo(
+    () => new Set(assignees.map((assignee) => assignee.login.toLowerCase())),
+    [assignees],
+  );
+  return (
+    <li className="assignee-add-row">
+      <PersonPicker
+        placeholder="Add assignee…"
+        exclude={exclude}
+        pending={pending}
+        onPick={(login) => {
+          setPickedLogin(login);
+          void addAssignee(login);
+        }}
+      />
+    </li>
+  );
+};
+
+/**
+ * The header's assignees pill (mirrors `ReviewerStrip`'s pattern exactly,
+ * simpler per-row shape): always exactly one chip, however many assignees —
+ * everyone assignable/removable lives in its hover/focus popover. Assignee
+ * management is a sanctioned mutation this layer adds, same standing as
+ * reviewer management (see the design doc's v2.6 addendum).
+ */
+export const AssigneeStrip = ({ assignees }: { assignees: AssigneePayload[] }): ReactNode => {
+  const { open, id, position, triggerRef, tooltipRef, triggerProps, close } = useTooltip({
+    hoverDelayMs: 0,
+  });
+  const descendantAncestors = useTooltipNesting(open, close);
+
+  return (
+    <TooltipAncestorsContext.Provider value={descendantAncestors}>
+      <span
+        ref={triggerRef}
+        className="chip assignee-pill"
+        {...{ [TOOLTIP_TRIGGER_ATTR]: "" }}
+        {...triggerProps}
+        aria-describedby={undefined}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls={open ? id : undefined}
+      >
+        {assigneePillLabel(assignees)}
+        {open && (
+          <span
+            id={id}
+            ref={tooltipRef}
+            role="dialog"
+            aria-label="Assignees"
+            className={`assignee-popover${position?.above ? " assignee-popover-above" : ""}`}
+            style={{
+              position: "fixed",
+              top: position?.top ?? 0,
+              left: position?.left ?? 0,
+              visibility: position ? "visible" : "hidden",
+            }}
+          >
+            <ul className="assignee-popover-list">
+              {assignees.map((assignee) => (
+                <AssigneeRow key={assignee.login} assignee={assignee} />
+              ))}
+              <AddAssigneeRow assignees={assignees} />
+            </ul>
+          </span>
+        )}
+      </span>
+    </TooltipAncestorsContext.Provider>
+  );
+};

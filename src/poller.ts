@@ -11,6 +11,7 @@
 
 import { refKey, type PrRef } from "./sessions.ts";
 import type {
+  AssigneePayload,
   ChecksRollupPayload,
   PrChecksPayload,
   PrGithubState,
@@ -34,6 +35,8 @@ export interface PrStatus {
    * the header's status chip notice a merge/close without a session refresh. */
   prState?: PrGithubState;
   isDraft?: boolean;
+  /** Current assignees, riding the same `gh` call — see `PrChecksPayload.assignees`. */
+  assignees?: AssigneePayload[];
 }
 
 const EMPTY_CHECKS: ChecksRollupPayload = { overall: "none", checks: [] };
@@ -95,6 +98,7 @@ export interface Poller {
       reviewers?: ReviewerStatusPayload[];
       prState?: PrGithubState;
       isDraft?: boolean;
+      assignees?: AssigneePayload[];
     },
   ) => void;
   /** The refresh-indicator payload: drift last observed vs. the tracked baseline. */
@@ -262,9 +266,10 @@ export const createPoller = (deps: PollerDeps): Poller => {
         checks: state?.latest.checks ?? EMPTY_CHECKS,
         reviewers: state?.latest.reviewers ?? [],
         // Absent (not defaulted) for an untracked ref — the client falls
-        // back to its session's own `pr.state`/`pr.isDraft` snapshot.
+        // back to its session's own `pr.state`/`pr.isDraft`/`pr.assignees` snapshot.
         ...(state?.latest.prState !== undefined && { prState: state.latest.prState }),
         ...(state?.latest.isDraft !== undefined && { isDraft: state.latest.isDraft }),
+        ...(state?.latest.assignees !== undefined && { assignees: state.latest.assignees }),
       };
     },
 

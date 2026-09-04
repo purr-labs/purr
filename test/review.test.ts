@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 
 import {
+  attachCommitChecks,
   churnBreakdown,
   commitViews,
   headView,
@@ -15,6 +16,8 @@ import {
   toggleFile,
 } from "../src/review.ts";
 import type { Session } from "../src/review.ts";
+import type { StatusCheckRollupItem } from "../src/github.ts";
+import * as connectivity from "../src/connectivity.ts";
 
 const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {
   const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
@@ -403,6 +406,82 @@ void test("commitViews' per-file churn matches each commit's own diff, not the c
   assert.ok(secondLockFile);
   assert.equal(secondLockFile.additions, 1);
   assert.equal(secondLockFile.generated, true);
+});
+
+void test("commitViews' checks is null for every commit when nothing was ever fetched", (t) => {
+  isolateState(t);
+  const { root, base, first, second } = buildCommitChurnFixture();
+  const session = fakeSessionWithCommits(root, base, second, [{ oid: first }, { oid: second }]);
+  // `commitChecks` left undefined — the "built offline, never resolved" case.
+  const [firstView, secondView] = commitViews(session);
+  assert.equal(firstView!.checks, null);
+  assert.equal(secondView!.checks, null);
+});
+
+void test("commitViews' checks normalizes a mixed-state commit through the SAME logic as the header chip", (t) => {
+  isolateState(t);
+  const { root, base, first, second } = buildCommitChurnFixture();
+  const session = fakeSessionWithCommits(root, base, second, [{ oid: first }, { oid: second }]);
+  const mixed: StatusCheckRollupItem[] = [
+    {
+      __typename: "CheckRun",
+      name: "lint",
+      status: "COMPLETED",
+      conclusion: "FAILURE",
+      detailsUrl: "https://github.com/o/r/actions/runs/1",
+    },
+    {
+      __typename: "CheckRun",
+      name: "build",
+      status: "IN_PROGRESS",
+    },
+    { __typename: "StatusContext", context: "ci/legacy", state: "SUCCESS" },
+  ];
+  session.commitChecks = new Map([
+    [first, mixed],
+    // No rollup at all for the second commit — GitHub's own "no CI ever ran"
+    // shape, distinct from "never fetched" but rendered the same (null).
+    [second, null],
+  ]);
+  const [firstView, secondView] = commitViews(session);
+  assert.equal(firstView!.checks?.overall, "failure");
+  assert.equal(firstView!.checks?.checks.length, 3);
+  assert.deepEqual(
+    firstView!.checks?.checks.map((c) => c.name),
+    ["lint", "build", "ci/legacy"],
+  );
+  assert.equal(secondView!.checks, null);
+});
+
+void test("commitViews' checks carries every context it's given, honestly — no second truncation on top of the query's own first:100 cap", (t) => {
+  isolateState(t);
+  const { root, base, first, second } = buildCommitChurnFixture();
+  const session = fakeSessionWithCommits(root, base, second, [{ oid: first }, { oid: second }]);
+  // Simulates the query's own cap already having been applied upstream
+  // (`first:100`) — this many distinct contexts must all still show up; the
+  // mapping layer must never clip further on its own.
+  const many: StatusCheckRollupItem[] = Array.from({ length: 100 }, (_, i) => ({
+    __typename: "CheckRun",
+    name: `check-${i}`,
+    status: "COMPLETED",
+    conclusion: "SUCCESS",
+  }));
+  session.commitChecks = new Map([[first, many]]);
+  const [firstView] = commitViews(session);
+  assert.equal(firstView!.checks?.checks.length, 100);
+  assert.equal(firstView!.checks?.overall, "success");
+});
+
+void test("attachCommitChecks is a no-op while offline, carrying the previous map forward", async (t) => {
+  isolateState(t);
+  connectivity.resetForTests();
+  connectivity.reportGhFailure(new Error("dial tcp: lookup api.github.com: no such host"));
+  t.after(() => connectivity.resetForTests());
+  const { root, base, second } = buildCommitChurnFixture();
+  const session = fakeSession(root, base, second);
+  const previous = new Map([["abc", null]]) as Session["commitChecks"];
+  await attachCommitChecks(session, previous);
+  assert.equal(session.commitChecks, previous);
 });
 
 void test("headView enriches each file with its own additions/deletions/generated flag", (t) => {

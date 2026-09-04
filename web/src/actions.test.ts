@@ -223,6 +223,7 @@ describe("selectScope with a folder view open", () => {
             body: "",
             files: [makeFile("docs/readme.md")],
             reviewedCount: 0,
+            checks: null,
             churn: {
               handwritten: { additions: 0, deletions: 0 },
               generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
@@ -238,6 +239,7 @@ describe("selectScope with a folder view open", () => {
             body: "",
             files: [makeFile("src/b.ts"), makeFile("docs/readme.md")],
             reviewedCount: 0,
+            checks: null,
             churn: {
               handwritten: { additions: 0, deletions: 0 },
               generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
@@ -281,6 +283,7 @@ describe("selectScope preserves the active file", () => {
             body: "",
             files: [makeFile("src/b.ts"), makeFile("src/c.ts")],
             reviewedCount: 0,
+            checks: null,
             churn: emptyChurn,
           },
           {
@@ -292,6 +295,7 @@ describe("selectScope preserves the active file", () => {
             body: "",
             files: [makeFile("src/b.ts")],
             reviewedCount: 0,
+            checks: null,
             churn: emptyChurn,
           },
         ],
@@ -739,6 +743,7 @@ const rangeCommit = (oid: string, path: string) => ({
   body: "",
   files: [makeFile(path)],
   reviewedCount: 0,
+  checks: null,
   churn: emptyChurn,
 });
 

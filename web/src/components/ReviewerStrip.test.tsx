@@ -1,13 +1,30 @@
+import type { ReactElement } from "react";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, waitFor, type RenderResult } from "@testing-library/react";
+import { fireEvent, render as rtlRender, waitFor, type RenderResult } from "@testing-library/react";
 import type { PrChecksPayload, ReviewerStatusPayload } from "@purr/api-types";
 
 import { fixtureRef, resetUi } from "../test/fixtures.tsx";
 import * as actions from "../actions.ts";
-import { checksKey } from "../queries.ts";
+import { checksKey, mentionableKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { ReviewerStrip } from "./ReviewerStrip.tsx";
+
+/**
+ * `ReviewerStrip` now renders `PersonPicker`'s "Add reviewer…" row inside its
+ * popover, which reads react-query (`useMentionable`) — so every render here
+ * needs a `QueryClientProvider` ancestor, which this file's shared
+ * `queryClient` singleton (also read/written directly by several tests
+ * below) provides. Shadows the plain `render` import so every existing call
+ * site below needs no change.
+ */
+const render = (ui: ReactElement): RenderResult =>
+  rtlRender(ui, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    ),
+  });
 
 /**
  * A fetch stub that holds the re-request POST open until `release` is called.
@@ -59,6 +76,12 @@ const requestButton = (container: HTMLElement): HTMLButtonElement => {
   return button;
 };
 
+const removeButton = (container: HTMLElement): HTMLButtonElement => {
+  const button = container.querySelector<HTMLButtonElement>(".reviewer-remove-btn");
+  if (!button) throw new Error("no remove button rendered");
+  return button;
+};
+
 /** Renders the strip and opens its popover onto alice's re-request button. */
 const renderOpen = (reviewers: ReviewerStatusPayload[], viewerLogin?: string): RenderResult => {
   const result = render(<ReviewerStrip reviewers={reviewers} viewerLogin={viewerLogin ?? null} />);
@@ -88,9 +111,12 @@ describe("ReviewerStrip", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders nothing for an empty reviewer list", () => {
+  it("still renders the pill for an empty reviewer list, worded as an invitation to add one", () => {
+    // Reviewer management became a sanctioned mutation (v2.6 addendum) —
+    // adding the FIRST reviewer has to be reachable from somewhere, so the
+    // pill no longer disappears just because nobody's been asked yet.
     const { container } = render(<ReviewerStrip reviewers={[]} viewerLogin="octouser" />);
-    expect(container.querySelector(".reviewer-pill")).toBeNull();
+    expect(container.querySelector(".reviewer-pill")!.textContent).toBe("Add reviewer");
   });
 
   describe("pill wording — always exactly one pill", () => {
@@ -376,6 +402,113 @@ describe("ReviewerStrip", () => {
         expect(useUi.getState().toast).toBe("Re-request review failed: gh said no"),
       );
       expect(requestButton(container).disabled).toBe(false);
+    });
+  });
+
+  describe("remove — a still-pending request only, never a submitted review", () => {
+    it("shows the remove button for REQUESTED/PENDING rows, never for a completed review", () => {
+      for (const state of ["REQUESTED", "PENDING"] as const) {
+        const { container, unmount } = render(
+          <ReviewerStrip reviewers={[reviewer({ state })]} viewerLogin="octouser" />,
+        );
+        openPopover(container);
+        expect(container.querySelector(".reviewer-remove-btn"), state).toBeTruthy();
+        unmount();
+      }
+      for (const state of ["APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED"] as const) {
+        const { container, unmount } = render(
+          <ReviewerStrip reviewers={[reviewer({ state })]} viewerLogin="octouser" />,
+        );
+        openPopover(container);
+        // Honest UI: GitHub has no "un-submit a review" API, so a completed
+        // review's row offers re-request, never removal.
+        expect(container.querySelector(".reviewer-remove-btn"), state).toBeNull();
+        expect(container.querySelector(".reviewer-request-btn"), state).toBeTruthy();
+        unmount();
+      }
+    });
+
+    it("clicking remove calls removeReviewer with that login", async () => {
+      const spy = vi.spyOn(actions, "removeReviewer").mockResolvedValue(undefined);
+      const { container } = render(
+        <ReviewerStrip reviewers={[reviewer({ login: "alice", state: "REQUESTED" })]} />,
+      );
+      openPopover(container);
+      fireEvent.click(removeButton(container));
+      await waitFor(() => expect(spy).toHaveBeenCalledWith("alice"));
+    });
+
+    it("disables the remove button while in flight, and a second click is single-flighted", async () => {
+      let unblock!: () => void;
+      const held = new Promise<void>((resolve) => {
+        unblock = resolve;
+      });
+      const payload: PrChecksPayload = { checks: { overall: "none", checks: [] }, reviewers: [] };
+      const spy = vi.fn((url: string) =>
+        url.includes("/review/reviewers") && url.endsWith("/review/reviewers")
+          ? held.then(() => ({ ok: true, json: () => Promise.resolve(payload) }))
+          : Promise.resolve({ ok: true, json: () => Promise.resolve(payload) }),
+      );
+      vi.stubGlobal("fetch", spy);
+      const { container } = render(
+        <ReviewerStrip reviewers={[reviewer({ login: "alice", state: "REQUESTED" })]} />,
+      );
+      openPopover(container);
+      const button = removeButton(container);
+      fireEvent.click(button);
+      fireEvent.click(button);
+      await waitFor(() => expect(button.disabled).toBe(true));
+      expect(spy.mock.calls.filter(([url]) => url.endsWith("/review/reviewers"))).toHaveLength(1);
+      unblock();
+      await waitFor(() => expect(button.disabled).toBe(false));
+    });
+  });
+
+  describe("add reviewer — typeahead over the repo's mentionable users", () => {
+    it("shows an 'Add reviewer…' input in the popover even with zero reviewers", () => {
+      const { container } = render(<ReviewerStrip reviewers={[]} viewerLogin="octouser" />);
+      const popover = openPopover(container);
+      expect(popover.querySelector<HTMLInputElement>(".person-picker-input")).toBeTruthy();
+    });
+
+    it("picking a candidate calls addReviewer with the picked login, via the SAME /mentionable data every composer uses (no extra gh call)", async () => {
+      queryClient.setQueryData(mentionableKey(fixtureRef, ""), {
+        users: [{ login: "dana", name: "Dana" }],
+      });
+      const spy = vi.spyOn(actions, "addReviewer").mockResolvedValue(undefined);
+      const { container } = render(<ReviewerStrip reviewers={[]} viewerLogin="octouser" />);
+      const popover = openPopover(container);
+      const input = popover.querySelector<HTMLInputElement>(".person-picker-input")!;
+      fireEvent.focus(input);
+      fireEvent.change(input, { target: { value: "dan" } });
+      const option = await waitFor(() => {
+        const found = popover.querySelector<HTMLButtonElement>(".person-picker-option");
+        if (!found) throw new Error("no candidate rendered yet");
+        return found;
+      });
+      expect(option.textContent).toContain("dana");
+      fireEvent.mouseDown(option);
+      await waitFor(() => expect(spy).toHaveBeenCalledWith("dana"));
+    });
+
+    it("never offers the viewer's own login or an already-requested reviewer as a candidate", () => {
+      queryClient.setQueryData(mentionableKey(fixtureRef, ""), {
+        users: [
+          { login: "octouser", name: "You" },
+          { login: "alice", name: "Alice" },
+          { login: "dana", name: "Dana" },
+        ],
+      });
+      const { container } = render(
+        <ReviewerStrip reviewers={[reviewer({ login: "alice" })]} viewerLogin="octouser" />,
+      );
+      const popover = openPopover(container);
+      const input = popover.querySelector<HTMLInputElement>(".person-picker-input")!;
+      fireEvent.focus(input);
+      const logins = [...popover.querySelectorAll(".person-picker-login")].map(
+        (el) => el.textContent,
+      );
+      expect(logins).toEqual(["@dana"]);
     });
   });
 });

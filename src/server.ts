@@ -558,6 +558,27 @@ export const asReviewerRequestBody = (body: unknown): ReviewerRequestBody => {
   return { login: requireString(body.login, "login") };
 };
 
+/**
+ * POST/DELETE review/reviewers and review/assignees — a login to add/remove,
+ * format-validated against GitHub's own username charset (`isValidLogin`) so
+ * a malformed login 400s here rather than surfacing as an opaque gh failure.
+ * Validation runs before any offline check the route itself adds — the
+ * standard 400-before-503 ordering (see the error-mapping comment on the
+ * server's catch-all): a bad login is wrong whether or not GitHub is
+ * reachable, and reporting "you're offline" for it sends the user chasing
+ * the wrong problem.
+ */
+export interface LoginBody {
+  login: string;
+}
+
+export const asLoginBody = (body: unknown): LoginBody => {
+  if (!isRecord(body)) throw new BadRequest("expected an object body");
+  const login = requireString(body.login, "login");
+  if (!isValidLogin(login)) throw new BadRequest("login must be a valid GitHub username");
+  return { login };
+};
+
 const REACTION_CONTENTS: readonly ReactionContent[] = [
   "THUMBS_UP",
   "THUMBS_DOWN",
@@ -742,6 +763,7 @@ const prInfo = (session: Session): PrInfo => ({
     session.pr.latestReviews,
     session.pr.headRefOid,
   ),
+  assignees: session.pr.assignees.map((user) => ({ login: user.login })),
 });
 
 const sessionPayload = ({ session, commitViews }: SessionEntry): SessionPayload => ({
@@ -1108,6 +1130,7 @@ export const statusBaseline = (session: Session): PrStatus => ({
   ),
   prState: session.pr.state,
   isDraft: session.pr.isDraft,
+  assignees: session.pr.assignees.map((user) => ({ login: user.login })),
 });
 
 export const startServer = async ({
@@ -1126,6 +1149,7 @@ export const startServer = async ({
         reviewers: computeReviewers(status.reviewRequests, status.latestReviews, status.headRefOid),
         prState: status.state,
         isDraft: status.isDraft,
+        assignees: status.assignees.map((user) => ({ login: user.login })),
       };
     },
   });
@@ -1155,6 +1179,7 @@ export const startServer = async ({
         reviewers: computeReviewers(status.reviewRequests, status.latestReviews, status.headRefOid),
         prState: status.state,
         isDraft: status.isDraft,
+        assignees: status.assignees.map((user) => ({ login: user.login })),
       });
     } catch {
       // best-effort; see the comment above.
@@ -1684,6 +1709,56 @@ export const startServer = async ({
     ): Promise<PrChecksPayload> => {
       requireOnline();
       await github.requestReview(session.pr.id, asReviewerRequestBody(body).login);
+      await acknowledgeOwnUpdate(ref);
+      return poller.checks(ref);
+    },
+
+    /**
+     * Adds a NEW reviewer — the typeahead row in the reviewer popover, as
+     * opposed to `.../reviewers/request` above (which re-asks someone who
+     * already reviewed). To GitHub's API the two are the same mutation (see
+     * `github.requestReview`'s doc); this route exists separately only so the
+     * client can key/validate the two UI gestures independently. Reviewers
+     * are now a sanctioned mutation alongside re-request (see the design
+     * doc's v2.6 addendum) — purr still never merges, relabels, or edits the
+     * PR's own description/title.
+     */
+    "POST review/reviewers": async ({ session }, ref, url, body): Promise<PrChecksPayload> => {
+      const { login } = asLoginBody(body);
+      requireOnline();
+      await github.requestReview(session.pr.id, login);
+      await acknowledgeOwnUpdate(ref);
+      return poller.checks(ref);
+    },
+
+    /**
+     * Removes a PENDING review request — never a submitted review, which
+     * GitHub has no "un-submit" API for (see `github.removeReviewRequest`'s
+     * doc for the REST-vs-GraphQL choice, and `ReviewerStrip.tsx` for why the
+     * UI only ever offers this on a still-pending row).
+     */
+    "DELETE review/reviewers": async ({ session }, ref, url, body): Promise<PrChecksPayload> => {
+      const { login } = asLoginBody(body);
+      requireOnline();
+      await github.removeReviewRequest(session.repo, session.pr.number, login);
+      await acknowledgeOwnUpdate(ref);
+      return poller.checks(ref);
+    },
+
+    /** Assigns `login` to the PR — independent of reviewers (see `github.addAssignee`). */
+    "POST review/assignees": async ({ session }, ref, url, body): Promise<PrChecksPayload> => {
+      const { login } = asLoginBody(body);
+      requireOnline();
+      await github.addAssignee(session.pr.id, login);
+      await acknowledgeOwnUpdate(ref);
+      return poller.checks(ref);
+    },
+
+    /** Unassigns `login` from the PR. */
+    "DELETE review/assignees": async ({ session }, ref, url, body): Promise<PrChecksPayload> => {
+      const { login } = asLoginBody(body);
+      requireOnline();
+      await github.removeAssignee(session.pr.id, login);
       await acknowledgeOwnUpdate(ref);
       return poller.checks(ref);
     },

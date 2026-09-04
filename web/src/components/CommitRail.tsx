@@ -1,13 +1,25 @@
 import { useState, type MouseEvent, type ReactNode } from "react";
 
-import type { LastReviewPayload } from "@purr/api-types";
+import type { ChecksRollupPayload, LastReviewPayload } from "@purr/api-types";
 
 import { retryScopeView, scopeErrorKey, selectCommit, selectScope } from "../actions.ts";
 import { rangeViewOf, scopeIndexSpan, sinceScopeOf, type SessionWithRanges } from "../lib/scope.ts";
 import { useReview, useSession } from "../queries.ts";
 import { useUi } from "../store.ts";
+import { ChecksIndicator } from "./ChecksIndicator.tsx";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+
+/**
+ * `CommitView.checks` is `null` for a commit with no checks at all (no CI
+ * ever ran on it) OR one whose per-commit lookup couldn't be fetched
+ * (offline/gh failure) — both render nothing here, deliberately
+ * indistinguishable to the user (see the type's own doc in api-types).
+ * `ChecksIndicator` already renders nothing for an empty rollup, so this is
+ * just the substitution that lets every commit row pass it a value
+ * unconditionally rather than branching per row.
+ */
+const NO_COMMIT_CHECKS: ChecksRollupPayload = { overall: "none", checks: [] };
 
 /** What the since entry's sub-line says, per resolved status (see `LastReviewPayload`). */
 const sinceSubLine = (last: LastReviewPayload, short: string): string => {
@@ -191,6 +203,13 @@ export const CommitRail = (): ReactNode => {
                 deletions={commit.churn.handwritten.deletions + commit.churn.generated.deletions}
                 breakdown={commit.churn}
               />
+              {/* This commit's own CI-checks rollup — ✓/✗/●, reusing the
+                  header chip's exact component (and its rich, link-out
+                  popover) so a reviewer can see precisely which commit
+                  broke which check. Renders nothing for `null` (no checks at
+                  all, or the lookup never resolved — see `CommitView.checks`'s
+                  doc), same as the header chip does for an empty rollup. */}
+              <ChecksIndicator rollup={commit.checks ?? NO_COMMIT_CHECKS} />
               <span className={`commit-badge ${done ? "done" : ""}`}>
                 {commit.reviewedCount}/{commit.files.length}
               </span>

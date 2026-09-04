@@ -100,6 +100,8 @@ export interface PullRequest {
   statusCheckRollup: StatusCheckRollupItem[];
   reviewRequests: GhReviewRequest[];
   latestReviews: GhLatestReview[];
+  /** Who's assigned (GitHub's Assignees, distinct from reviewers). */
+  assignees: GhUser[];
   updatedAt: string;
 }
 
@@ -120,6 +122,9 @@ export interface PullRequestStatus {
    * merge/close that happens while the PR is open in a tab. */
   state: PrGithubState;
   isDraft: boolean;
+  /** Rides the same poll so an add/remove-assignee mutation's refetch (via
+   * `acknowledgeOwnUpdate`) refreshes the assignees pill immediately too. */
+  assignees: GhUser[];
 }
 
 export interface PullRequestListItem {
@@ -239,14 +244,16 @@ const PR_FIELDS = [
   "statusCheckRollup",
   "reviewRequests",
   "latestReviews",
+  "assignees",
   "updatedAt",
 ].join(",");
 
 /** The status-poll's own narrower field list — the checks/reviewer fields
  * piggyback here (see `PullRequestStatus`) without pulling the PR's full
- * body/commits/files on every 60s tick. */
+ * body/commits/files on every 60s tick. `assignees` rides along too, so an
+ * assignee add/remove's `acknowledgeOwnUpdate` refetch refreshes the pill. */
 const PR_STATUS_FIELDS =
-  "headRefOid,updatedAt,statusCheckRollup,reviewRequests,latestReviews,state,isDraft";
+  "headRefOid,updatedAt,statusCheckRollup,reviewRequests,latestReviews,state,isDraft,assignees";
 
 export const pullRequest = (target?: string): PullRequest =>
   target
@@ -1628,30 +1635,187 @@ interface UserIdPage {
 }
 
 /**
- * Re-requests a review from `login` on the given PR — the ONE mutation the
- * checks/reviewer-status layer adds (purr otherwise stays review-only,
- * never merging/relabeling/toggling draft/editing the description).
- * GitHub's `requestReviews` mutation takes node ids, not logins, and
- * `gh pr view --json reviewRequests` never surfaces one (see
- * `GhReviewRequest`) — so this resolves the login to its user id first, a
- * second `gh api graphql` round trip: GraphQL has no way to feed one
- * request's query result into that SAME request's mutation variables.
- * `union: true` ADDS to the existing set of requested reviewers rather than
- * replacing it, so re-requesting one stale reviewer never silently
- * un-requests everyone else still pending.
+ * Resolves a login to its GitHub user node id — the shared first half of
+ * every mutation below that GitHub only accepts a node id for (reviewers,
+ * assignees), since `gh pr view --json` never surfaces one for a login (see
+ * `GhReviewRequest`). A second `gh api graphql` round trip: GraphQL has no
+ * way to feed one request's query result into that SAME request's mutation
+ * variables.
  */
-export const requestReview = async (pullRequestId: string, login: string): Promise<void> => {
+const resolveUserId = async (login: string): Promise<string> => {
   const page = await ghGraphqlAsync<UserIdPage>(`query($login:String!){user(login:$login){id}}`, {
     login,
   });
   const userId = page.data.user?.id;
   if (!userId) throw new Error(`no such GitHub user: ${login}`);
+  return userId;
+};
+
+/**
+ * Requests a review from `login` on the given PR — adding a brand-new
+ * reviewer and re-requesting one who already reviewed are, to GitHub's API,
+ * the exact same mutation (this is what the header's re-request button AND
+ * the reviewer popover's "Add reviewer…" row both call). `union: true` ADDS
+ * to the existing set of requested reviewers rather than replacing it, so
+ * asking one more reviewer (or re-asking a stale one) never silently
+ * un-requests everyone else still pending.
+ */
+export const requestReview = async (pullRequestId: string, login: string): Promise<void> => {
+  const userId = await resolveUserId(login);
   await ghGraphqlStdinAsync(
     `mutation($input: RequestReviewsInput!){
       requestReviews(input:$input){pullRequest{id}}
     }`,
     { input: { pullRequestId, userIds: [userId], union: true } },
   );
+};
+
+/**
+ * Removes one PENDING review request (never a submitted review — GitHub has
+ * no API to un-submit one, see `ReviewerStrip.tsx`'s doc on the honest UI
+ * this implies). REST's `DELETE .../requested_reviewers`, not GraphQL's
+ * `requestReviews(union:false)`: `union:false` REPLACES the entire
+ * requested-reviewer set with exactly the login list given, which means
+ * removing ONE reviewer would first require reading the current pending set
+ * and re-sending it minus the target — a read-then-write race against any
+ * OTHER concurrent add/remove on the same PR (two people editing the
+ * reviewer list from two tabs could clobber each other's change). REST's
+ * delete takes the target login directly and removes only that one,
+ * atomically, server-side — no read-then-write, no race.
+ */
+export const removeReviewRequest = async (
+  repo: string,
+  number: number,
+  login: string,
+): Promise<void> => {
+  const { owner, name } = splitRepo(repo);
+  await tracked(
+    execFileAsync(
+      "gh",
+      [
+        "api",
+        "--method",
+        "DELETE",
+        `repos/${owner}/${name}/pulls/${number}/requested_reviewers`,
+        "-f",
+        `reviewers[]=${login}`,
+      ],
+      { maxBuffer: MAX_BUFFER },
+    ),
+  );
+};
+
+/**
+ * Assigns `login` to the PR — reviewers and assignees are independent
+ * GitHub concepts (this never touches `reviewRequests`/`latestReviews`).
+ * `assigneeIds` is plural in GitHub's schema, but purr's UI adds one login
+ * at a time (the typeahead accepts a single pick), so this always sends a
+ * one-element array.
+ */
+export const addAssignee = async (assignableId: string, login: string): Promise<void> => {
+  const userId = await resolveUserId(login);
+  await ghGraphqlStdinAsync(
+    `mutation($input: AddAssigneesToAssignableInput!){
+      addAssigneesToAssignable(input:$input){ clientMutationId }
+    }`,
+    { input: { assignableId, assigneeIds: [userId] } },
+  );
+};
+
+/** Unassigns `login` from the PR — the mirror of `addAssignee`. */
+export const removeAssignee = async (assignableId: string, login: string): Promise<void> => {
+  const userId = await resolveUserId(login);
+  await ghGraphqlStdinAsync(
+    `mutation($input: RemoveAssigneesFromAssignableInput!){
+      removeAssigneesFromAssignable(input:$input){ clientMutationId }
+    }`,
+    { input: { assignableId, assigneeIds: [userId] } },
+  );
+};
+
+/**
+ * One PR commit's raw check-rollup contexts, exactly the same wire shape
+ * `statusCheckRollup` already uses (see `StatusCheckRollupItem`) — so
+ * `checks.computeChecksRollup` normalizes a commit's own checks with the
+ * IDENTICAL logic already tested for the header's chip, no second
+ * "what counts as failing" decision to keep in sync.
+ */
+interface CommitChecksNode {
+  commit: {
+    oid: string;
+    statusCheckRollup: { contexts: { nodes: StatusCheckRollupItem[] } } | null;
+  };
+}
+
+interface CommitChecksPage {
+  data: {
+    repository: {
+      pullRequest: { commits: { nodes: CommitChecksNode[] } };
+    };
+  };
+}
+
+/**
+ * `first:100` on both commits and contexts: honest caps, not pagination —
+ * see `github.commitChecksRollups`'s doc for the cost/tradeoff. GitHub's
+ * `... on CheckRun`/`... on StatusContext` fragments land on the exact same
+ * field names `statusCheckRollup`'s flattened `gh pr view --json` shape
+ * already uses, so `StatusCheckRollupItem`/`normalizeCheck` need no
+ * per-commit variant.
+ */
+const COMMIT_CHECKS_QUERY = `query($owner:String!,$name:String!,$number:Int!){
+  repository(owner:$owner,name:$name){
+    pullRequest(number:$number){
+      commits(first:100){
+        nodes{
+          commit{
+            oid
+            statusCheckRollup{
+              contexts(first:100){
+                nodes{
+                  __typename
+                  ... on CheckRun{ name conclusion status detailsUrl }
+                  ... on StatusContext{ context state targetUrl }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}`;
+
+/**
+ * Every commit's own CI-checks rollup, keyed by oid — one extra GraphQL call
+ * per session build/refresh (see `review.attachCommitChecks`), deliberately
+ * NOT on the 60s poller: per-commit history barely changes once a commit is
+ * in the PR (its checks eventually settle and then never change again for
+ * that oid), so polling it every tick would be pure waste next to the
+ * header's own rollup, which DOES need the 60s cadence because it tracks the
+ * PR's constantly-updating head. A commit with no CI at all maps to `null`
+ * (GitHub returns `statusCheckRollup: null`, not an empty list, when nothing
+ * ever ran) — the rail renders nothing for it, same as a commit whose lookup
+ * failed; the two are visually identical on purpose (see `CommitView.checks`'s
+ * doc). Capped at the first 100 commits and, per commit, the first 100
+ * contexts — no `--paginate` here: a PR with more than 100 commits or a
+ * single commit with more than 100 checks is vanishingly rare, and honestly
+ * showing only what the first page holds beats N extra round trips per
+ * session build to chase a page GitHub is unlikely to ever fill.
+ */
+export const commitChecksRollups = async (
+  repo: string,
+  number: number,
+): Promise<Map<string, StatusCheckRollupItem[] | null>> => {
+  const { owner, name } = splitRepo(repo);
+  const page = await ghGraphqlAsync<CommitChecksPage>(COMMIT_CHECKS_QUERY, { owner, name, number });
+  const nodes = page.data.repository.pullRequest.commits.nodes;
+  const map = new Map<string, StatusCheckRollupItem[] | null>();
+  for (const node of nodes) {
+    const rollup = node.commit.statusCheckRollup;
+    map.set(node.commit.oid, rollup ? rollup.contexts.nodes : null);
+  }
+  return map;
 };
 
 /** Adds one of the eight reactions to any reactable (review or issue comment). */

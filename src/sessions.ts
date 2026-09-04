@@ -166,12 +166,15 @@ const defaultOpen = async (ref: PrRef, previous?: Session): Promise<Session> => 
   // Drafts saved by a pre-native-reviews purr become a GitHub pending review
   // on first open; failure keeps them local and never fails the open.
   await review.migrateLocalDrafts(session);
-  // The "since my last review" anchor rides the session build, not the status
-  // poll: it can only change when the commit list changes (which rebuilds the
-  // session anyway) or when the viewer submits a review (which purr itself
-  // does, and updates in place) — so polling for it every 30s would be pure
-  // waste. Carries the previous session's answer over a failed lookup.
-  await review.attachLastReview(session, previous?.lastReview, previous?.viewerLogin);
+  // The "since my last review" anchor and the per-commit checks rollup each
+  // ride their own GraphQL call, independent of each other — run together
+  // rather than sequentially, so a session build/refresh pays for the
+  // slower of the two, not their sum. Neither polls; see each attach
+  // function's own doc for why.
+  await Promise.all([
+    review.attachLastReview(session, previous?.lastReview, previous?.viewerLogin),
+    review.attachCommitChecks(session, previous?.commitChecks),
+  ]);
   return session;
 };
 

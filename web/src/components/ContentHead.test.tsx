@@ -239,6 +239,7 @@ const rangeCommit = (oid: string) => ({
   body: "",
   files: [],
   reviewedCount: 0,
+  checks: null,
   churn: emptyChurn,
 });
 

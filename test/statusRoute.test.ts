@@ -27,6 +27,7 @@ const fakeSession = (headRefOid: string, updatedAt: string): Session =>
       latestReviews: [],
       state: "OPEN",
       isDraft: false,
+      assignees: [],
     },
     head: headRefOid,
     base: "base",
@@ -39,6 +40,7 @@ const EMPTY_CHECKS_BASELINE = {
   reviewers: [],
   prState: "OPEN",
   isDraft: false,
+  assignees: [],
 };
 
 void test("statusBaseline reads headRefOid and updatedAt off the session's pr", () => {

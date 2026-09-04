@@ -342,6 +342,7 @@ void test("review.isKnownPath accepts head files, commit-only files, oldPath, an
       subject: "",
       body: "",
       reviewedCount: 0,
+      checks: null,
       churn: {
         handwritten: { additions: 0, deletions: 0 },
         generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },

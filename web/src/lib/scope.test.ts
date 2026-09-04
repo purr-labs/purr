@@ -27,6 +27,7 @@ const commit = (oid: string, short: string): CommitView => ({
   body: "",
   files: [],
   reviewedCount: 0,
+  checks: null,
   churn: emptyChurn,
 });
 

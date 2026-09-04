@@ -1161,6 +1161,142 @@ a.checks-popover-name:hover {
   opacity: 0.5;
 }
 
+.reviewer-remove-btn {
+  flex: none;
+  border: 1px solid var(--border-muted);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+}
+.reviewer-remove-btn:hover:not(:disabled) {
+  color: var(--red);
+  border-color: var(--red);
+}
+.reviewer-remove-btn:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+/* The "Add reviewer…"/"Add assignee…" row: no glyph/state columns, just the
+   typeahead — visually set off from the informative rows above it. */
+.reviewer-add-row,
+.assignee-add-row {
+  padding-top: 4px;
+  border-top: 1px solid var(--border-muted);
+}
+
+.person-picker {
+  position: relative;
+}
+.person-picker-input {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--bg);
+  border: 1px solid var(--border-muted);
+  border-radius: 6px;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 3px 6px;
+}
+.person-picker-input:disabled {
+  opacity: 0.5;
+}
+.person-picker-list {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  z-index: 1;
+  margin: 2px 0 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+.person-picker-option {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  text-align: left;
+}
+.person-picker-option:hover {
+  background: var(--bg-sunken);
+}
+.person-picker-name {
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The assignees pill/popover mirrors the reviewer pill's markup and styling
+   (see `.reviewer-pill`/`.reviewer-popover` above) — same interaction, a
+   simpler per-row shape (no state glyph, just a login and a remove button). */
+.assignee-pill {
+  position: relative;
+  cursor: default;
+}
+.assignee-popover {
+  z-index: 30;
+  padding: 6px 10px 8px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  min-width: 220px;
+  max-width: 360px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  white-space: normal;
+  font-weight: 400;
+}
+.assignee-popover-above {
+  padding-top: 0;
+  padding-bottom: 14px;
+}
+.assignee-popover-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+.assignee-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.assignee-row-login {
+  flex: 1;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ---------- content ---------- */
 
 .content {

@@ -2,15 +2,17 @@
 // any state logic of its own.
 
 import * as connectivity from "./connectivity.ts";
+import { computeChecksRollup } from "./checks.ts";
 import * as git from "./git.ts";
 import * as github from "./github.ts";
 import { isGeneratedFile } from "./generated.ts";
 import { aggregateSuffixes } from "./suffix.ts";
-import type { PullRequest } from "./github.ts";
+import type { PullRequest, StatusCheckRollupItem } from "./github.ts";
 import * as store from "./state.ts";
 import type { ReviewState } from "./state.ts";
 import type { CommitRange } from "./range.ts";
 import type {
+  ChecksRollupPayload,
   ChurnFileEntry,
   ChurnPayload,
   CommitView,
@@ -51,6 +53,17 @@ export interface Session {
    * session over a failed refetch, same as `lastReview`.
    */
   viewerLogin?: string;
+  /**
+   * Every PR commit's own raw check contexts, keyed by oid (see
+   * `github.commitChecksRollups`) — `commitViews` normalizes each entry
+   * through the same `computeChecksRollup` the header's chip uses.
+   * `undefined` means the lookup has never succeeded for this session (built
+   * offline, or gh failed); a `null` map VALUE means GitHub itself reports no
+   * rollup at all for that commit (no CI ever ran on it) — both cases render
+   * nothing in the commit rail (see `CommitView.checks`'s doc), but stay
+   * distinguishable here for testing.
+   */
+  commitChecks?: Map<string, StatusCheckRollupItem[] | null>;
 }
 
 /** Options for producing a diff scoped to the session. */
@@ -220,7 +233,22 @@ const ZERO_CHURN: FileChurnInfo = { additions: 0, deletions: 0, generated: false
  * `filesInCommit` already covers via `git show`); `commitViews` as a whole
  * is memoized by the session manager, so this only runs once per PR-open.
  */
-export const commitViews = ({ pr, state, dir }: Session): CommitView[] =>
+/**
+ * One commit's `CommitView.checks`, off the session's pre-fetched
+ * `commitChecks` map (see `attachCommitChecks`): `undefined` (never fetched)
+ * or a `null` map entry (GitHub reports no rollup at all for this commit)
+ * both resolve to `null` here — see `Session.commitChecks`'s doc for why
+ * those stay distinguishable upstream but not in what the rail renders.
+ */
+const commitChecksFor = (
+  commitChecks: Session["commitChecks"],
+  oid: string,
+): ChecksRollupPayload | null => {
+  const raw = commitChecks?.get(oid);
+  return raw ? computeChecksRollup(raw) : null;
+};
+
+export const commitViews = ({ pr, state, dir, commitChecks }: Session): CommitView[] =>
   pr.commits.map((commit) => {
     const meta = git.commitMeta(commit.oid, dir);
     const changed = git.filesInCommit(commit.oid, dir);
@@ -248,6 +276,7 @@ export const commitViews = ({ pr, state, dir }: Session): CommitView[] =>
       files,
       reviewedCount: files.filter((file) => file.reviewed).length,
       churn: buildChurnPayload(numstats, churnInfo),
+      checks: commitChecksFor(commitChecks, commit.oid),
     };
   });
 
@@ -487,6 +516,33 @@ export const attachLastReview = async (
   } catch {
     session.lastReview = carried();
     session.viewerLogin = carriedLogin();
+  }
+};
+
+/**
+ * Attaches every PR commit's own CI-checks rollup to the session (see
+ * `Session.commitChecks`) — one extra GraphQL call per session build/refresh,
+ * never on the 60s poller (see `github.commitChecksRollups`'s doc for why
+ * that cost is worth paying here but not there). Offline, or a failed
+ * lookup, carries the previous session's map forward rather than dropping it
+ * to `undefined` — a stale-but-present rollup for an unchanged commit is
+ * still useful, and unlike `lastReview` there is no "re-resolve against the
+ * new commit list" step needed: a map keyed by oid degrades harmlessly for a
+ * commit it doesn't know (falls through to `null` at lookup, same as "never
+ * fetched").
+ */
+export const attachCommitChecks = async (
+  session: Session,
+  previous?: Session["commitChecks"],
+): Promise<void> => {
+  if (!connectivity.isOnline()) {
+    session.commitChecks = previous;
+    return;
+  }
+  try {
+    session.commitChecks = await github.commitChecksRollups(session.repo, session.pr.number);
+  } catch {
+    session.commitChecks = previous;
   }
 };
 

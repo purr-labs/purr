@@ -97,6 +97,7 @@ const prJson = (headOid: string): string =>
         commit: { oid: "not-the-head" },
       },
     ],
+    assignees: [],
     updatedAt: "2026-09-01T00:00:00Z",
   });
 
@@ -181,6 +182,7 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
     // chip reads to notice a merge/close without a session refresh.
     prState: "OPEN",
     isDraft: false,
+    assignees: sessionBody.pr.assignees,
   });
 
   // 3. Re-requesting a review from the stale reviewer: user-id lookup, the
@@ -197,6 +199,7 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
       latestReviews: [],
       state: "OPEN",
       isDraft: false,
+      assignees: [],
     }),
   );
   const requested = await fetch(`${pr}/review/reviewers/request`, {
@@ -211,6 +214,7 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
     reviewers: [{ login: "reviewer1", state: "REQUESTED", reviewedCommitOid: null, stale: false }],
     prState: "OPEN",
     isDraft: false,
+    assignees: [],
   });
 
   // 4. GET checks now reflects the same fresh view without another gh call.

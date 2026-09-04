@@ -56,6 +56,10 @@ const MUTATIONS: Array<{ name: string; call: () => unknown }> = [
   { name: "discardReview", call: () => actions.discardReview() },
   { name: "refresh", call: () => actions.refresh() },
   { name: "requestReviewerAgain", call: () => actions.requestReviewerAgain("alice") },
+  { name: "addReviewer", call: () => actions.addReviewer("bob") },
+  { name: "removeReviewer", call: () => actions.removeReviewer("bob") },
+  { name: "addAssignee", call: () => actions.addAssignee("carol") },
+  { name: "removeAssignee", call: () => actions.removeAssignee("carol") },
   { name: "openPrFromText", call: () => actions.openPrFromText("octo/purr#8") },
 ];
 
@@ -101,6 +105,7 @@ describe("every exported server write registers an in-flight key", () => {
     const guarded = [...new Set([...source.matchAll(/runExclusive\(\s*(\w+)/g)].map((m) => m[1]!))];
     expect(guarded.toSorted()).toEqual(
       [
+        "assigneeKey",
         "bulkReviewedKey",
         "commentKey",
         "conversationCommentKey",
@@ -117,6 +122,7 @@ describe("every exported server write registers an in-flight key", () => {
         "resolveKey",
         "reviewBodyKey",
         "reviewedKey",
+        "reviewerAddKey",
         "reviewerKey",
         "submitKey",
       ].toSorted(),

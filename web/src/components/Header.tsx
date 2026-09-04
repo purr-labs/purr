@@ -7,6 +7,7 @@ import { refreshKey, useInflight } from "../lib/inflight.ts";
 import { pendingCommentCount } from "../lib/threads.ts";
 import { useChecks, useLabels, useReview, useSession, useStatus } from "../queries.ts";
 import { prTabKey, toast, toggleInbox, useUi } from "../store.ts";
+import { AssigneeStrip } from "./AssigneeStrip.tsx";
 import { ChecksIndicator } from "./ChecksIndicator.tsx";
 import { ChurnIndicator } from "./ChurnIndicator.tsx";
 import { HeaderSettingsSlot } from "./HeaderSettingsSlot.tsx";
@@ -135,6 +136,7 @@ export const Header = (): ReactNode => {
                 reviewers={checks?.reviewers ?? pr.reviewers}
                 viewerLogin={session?.viewerLogin ?? null}
               />
+              <AssigneeStrip assignees={checks?.assignees ?? pr.assignees} />
             </>
           )}
           <OfflineIndicator />

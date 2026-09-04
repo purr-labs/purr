@@ -33,6 +33,7 @@ import { directoryOf, filesInScope, flatFileOrder, visibleFiles } from "./lib/fi
 import { filesUnderDir, underDir } from "./lib/folderView.ts";
 import { inboxItems, nextUnresolvedAfter } from "./lib/inbox.ts";
 import {
+  assigneeKey,
   bulkReviewedKey,
   commentKey,
   conversationCommentKey,
@@ -48,6 +49,7 @@ import {
   replyKey,
   resolveKey,
   reviewBodyKey,
+  reviewerAddKey,
   reviewerKey,
   reviewedKey,
   runExclusive,
@@ -1030,6 +1032,131 @@ const requestReviewerOn = async (pr: PrRefPayload, login: string): Promise<void>
 export const requestReviewerAgain = (login: string): Promise<void> => {
   const pr = activePr();
   return runExclusive(reviewerKey(pr, login), () => requestReviewerOn(pr, login));
+};
+
+/**
+ * Optimistically patches the cached `PrChecksPayload` (the header's chip/
+ * strip/pill data source — see `queries.ts`'s `useChecks`) and returns the
+ * PREVIOUS value for rollback, or `undefined` when there's nothing cached
+ * yet to patch (the very first render, before `useChecks` has ever
+ * resolved) — in that case the optimistic step is simply skipped; the
+ * eventual server response still lands normally. "Where safe" means exactly
+ * this: only when a value to roll back TO actually exists.
+ */
+const patchChecks = (
+  pr: PrRefPayload,
+  patch: (current: PrChecksPayload) => PrChecksPayload,
+): PrChecksPayload | undefined => {
+  const current = queryClient.getQueryData<PrChecksPayload>(checksKey(pr));
+  if (!current) return undefined;
+  queryClient.setQueryData(checksKey(pr), patch(current));
+  return current;
+};
+
+const addReviewerOn = async (pr: PrRefPayload, login: string): Promise<void> => {
+  const previous = patchChecks(pr, (current) => ({
+    ...current,
+    reviewers: current.reviewers.some((reviewer) => reviewer.login === login)
+      ? current.reviewers
+      : [
+          ...current.reviewers,
+          { login, state: "REQUESTED", reviewedCommitOid: null, stale: false },
+        ],
+  }));
+  try {
+    const result = await post<PrChecksPayload>(prUrl(pr, "/review/reviewers"), { login });
+    queryClient.setQueryData(checksKey(pr), result);
+    toast(`Requested a review from ${login}`);
+  } catch (error) {
+    if (previous) queryClient.setQueryData(checksKey(pr), previous);
+    failureToast("Add reviewer failed", error);
+  }
+};
+
+/**
+ * Adds `login` as a new reviewer — the reviewer popover's typeahead row. To
+ * GitHub's API this is the exact same mutation as re-requesting a review
+ * from someone who already reviewed (see `github.requestReview`'s server-
+ * side doc), but keyed separately (`reviewerAddKey`, not `reviewerKey`) so
+ * the two UI gestures never contend for the same single-flight slot.
+ */
+export const addReviewer = (login: string): Promise<void> => {
+  const pr = activePr();
+  return runExclusive(reviewerAddKey(pr, login), () => addReviewerOn(pr, login));
+};
+
+const removeReviewerOn = async (pr: PrRefPayload, login: string): Promise<void> => {
+  const previous = patchChecks(pr, (current) => ({
+    ...current,
+    reviewers: current.reviewers.filter((reviewer) => reviewer.login !== login),
+  }));
+  try {
+    const result = await send<PrChecksPayload>("DELETE", prUrl(pr, "/review/reviewers"), {
+      login,
+    });
+    queryClient.setQueryData(checksKey(pr), result);
+    toast(`Removed the review request for ${login}`);
+  } catch (error) {
+    if (previous) queryClient.setQueryData(checksKey(pr), previous);
+    failureToast("Remove reviewer failed", error);
+  }
+};
+
+/**
+ * Removes a still-PENDING review request — GitHub has no API to un-submit a
+ * completed review (see `github.removeReviewRequest`'s doc), so the reviewer
+ * popover only ever offers this "×" on a row whose state is still
+ * `REQUESTED` (see `ReviewerStrip.tsx`).
+ */
+export const removeReviewer = (login: string): Promise<void> => {
+  const pr = activePr();
+  return runExclusive(reviewerAddKey(pr, login), () => removeReviewerOn(pr, login));
+};
+
+const addAssigneeOn = async (pr: PrRefPayload, login: string): Promise<void> => {
+  const previous = patchChecks(pr, (current) => ({
+    ...current,
+    assignees: (current.assignees ?? []).some((assignee) => assignee.login === login)
+      ? current.assignees
+      : [...(current.assignees ?? []), { login }],
+  }));
+  try {
+    const result = await post<PrChecksPayload>(prUrl(pr, "/review/assignees"), { login });
+    queryClient.setQueryData(checksKey(pr), result);
+    toast(`Assigned ${login}`);
+  } catch (error) {
+    if (previous) queryClient.setQueryData(checksKey(pr), previous);
+    failureToast("Assign failed", error);
+  }
+};
+
+/** Assigns `login` to the PR — the assignees popover's typeahead row. */
+export const addAssignee = (login: string): Promise<void> => {
+  const pr = activePr();
+  return runExclusive(assigneeKey(pr, login), () => addAssigneeOn(pr, login));
+};
+
+const removeAssigneeOn = async (pr: PrRefPayload, login: string): Promise<void> => {
+  const previous = patchChecks(pr, (current) => ({
+    ...current,
+    assignees: (current.assignees ?? []).filter((assignee) => assignee.login !== login),
+  }));
+  try {
+    const result = await send<PrChecksPayload>("DELETE", prUrl(pr, "/review/assignees"), {
+      login,
+    });
+    queryClient.setQueryData(checksKey(pr), result);
+    toast(`Unassigned ${login}`);
+  } catch (error) {
+    if (previous) queryClient.setQueryData(checksKey(pr), previous);
+    failureToast("Unassign failed", error);
+  }
+};
+
+/** Unassigns `login` from the PR — the assignees popover's "×" row. */
+export const removeAssignee = (login: string): Promise<void> => {
+  const pr = activePr();
+  return runExclusive(assigneeKey(pr, login), () => removeAssigneeOn(pr, login));
 };
 
 /**

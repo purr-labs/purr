@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen } from "@testing-library/react";
 
-import type { RangeViewPayload } from "@purr/api-types";
+import type { ChecksRollupPayload, RangeViewPayload } from "@purr/api-types";
 
 import {
   emptyChurn,
@@ -34,6 +34,7 @@ describe("CommitRail", () => {
           body: "",
           files: [],
           reviewedCount: 0,
+          checks: null,
           churn: emptyChurn,
         },
       ],
@@ -54,6 +55,7 @@ describe("CommitRail", () => {
           body: "Some detail about why.",
           files: [],
           reviewedCount: 0,
+          checks: null,
           churn: emptyChurn,
         },
       ],
@@ -75,6 +77,7 @@ describe("CommitRail", () => {
           body: "Some detail about why.",
           files: [],
           reviewedCount: 0,
+          checks: null,
           churn: emptyChurn,
         },
       ],
@@ -100,6 +103,7 @@ describe("CommitRail", () => {
           body: "Some detail about why.",
           files: [],
           reviewedCount: 0,
+          checks: null,
           churn: emptyChurn,
         },
       ],
@@ -123,6 +127,7 @@ describe("CommitRail", () => {
           body: "Some detail about why.",
           files: [],
           reviewedCount: 0,
+          checks: null,
           churn: emptyChurn,
         },
       ],
@@ -147,6 +152,7 @@ describe("CommitRail", () => {
           body: "Some detail about why.",
           files: [],
           reviewedCount: 0,
+          checks: null,
           churn: emptyChurn,
         },
       ],
@@ -170,6 +176,7 @@ describe("CommitRail", () => {
           body: "Some detail about why.",
           files: [],
           reviewedCount: 0,
+          checks: null,
           churn: emptyChurn,
         },
       ],
@@ -207,6 +214,7 @@ describe("CommitRail", () => {
           body: "",
           files: [],
           reviewedCount: 0,
+          checks: null,
           churn: {
             handwritten: { additions: 2, deletions: 0 },
             generated: {
@@ -240,6 +248,7 @@ const rangeCommit = (oid: string) => ({
   body: "",
   files: [makeFile(`src/${oid}.ts`)],
   reviewedCount: 0,
+  checks: null,
   churn: emptyChurn,
 });
 
@@ -445,5 +454,180 @@ describe("CommitRail since-my-review entry", () => {
     expect(row.className).not.toContain("commit-inert");
     fireEvent.click(row);
     expect(useUi.getState().scope).toBe("since:aaaa11");
+  });
+});
+
+const commitWith = (checks: ChecksRollupPayload | null) => ({
+  oid: "c1",
+  short: "c1",
+  author: "octocat",
+  date: "2026-08-30",
+  subject: "fix the thing",
+  body: "",
+  files: [],
+  reviewedCount: 0,
+  checks,
+  churn: emptyChurn,
+});
+
+describe("CommitRail per-commit checks glyph", () => {
+  beforeEach(() => resetUi());
+  afterEach(() => queryClient.clear());
+
+  it("shows nothing for a commit with no checks (null)", () => {
+    const session = makeSession({ commits: [commitWith(null)] });
+    const { container } = renderWithData(<CommitRail />, { session });
+    expect(container.querySelector(".checks-chip")).toBeNull();
+  });
+
+  it("shows a ✓ glyph and count for an all-green commit", () => {
+    const session = makeSession({
+      commits: [
+        commitWith({
+          overall: "success",
+          checks: [
+            {
+              name: "lint",
+              status: "COMPLETED",
+              conclusion: "SUCCESS",
+              url: null,
+              startedAt: null,
+              completedAt: null,
+            },
+          ],
+        }),
+      ],
+    });
+    const { container } = renderWithData(<CommitRail />, { session });
+    const chip = container.querySelector(".checks-chip")!;
+    expect(chip.textContent).toBe("✓ 1");
+    expect(chip.className).toContain("checks-chip-success");
+  });
+
+  it("shows a ✗ glyph and count for a commit with a failing check", () => {
+    const session = makeSession({
+      commits: [
+        commitWith({
+          overall: "failure",
+          checks: [
+            {
+              name: "lint",
+              status: "COMPLETED",
+              conclusion: "FAILURE",
+              url: "https://github.com/o/r/actions/runs/1",
+              startedAt: null,
+              completedAt: null,
+            },
+            {
+              name: "build",
+              status: "COMPLETED",
+              conclusion: "SUCCESS",
+              url: null,
+              startedAt: null,
+              completedAt: null,
+            },
+          ],
+        }),
+      ],
+    });
+    const { container } = renderWithData(<CommitRail />, { session });
+    const chip = container.querySelector(".checks-chip")!;
+    expect(chip.textContent).toBe("✗ 1");
+    expect(chip.className).toContain("checks-chip-failure");
+  });
+
+  it("shows a ● glyph for a commit with a check still running", () => {
+    const session = makeSession({
+      commits: [
+        commitWith({
+          overall: "running",
+          checks: [
+            {
+              name: "build",
+              status: "IN_PROGRESS",
+              conclusion: null,
+              url: null,
+              startedAt: null,
+              completedAt: null,
+            },
+          ],
+        }),
+      ],
+    });
+    const { container } = renderWithData(<CommitRail />, { session });
+    expect(container.querySelector(".checks-chip")!.textContent).toBe("● 1");
+  });
+
+  it("hovering the glyph opens the SAME rich popover as the header chip, with links out to each check", () => {
+    const session = makeSession({
+      commits: [
+        commitWith({
+          overall: "failure",
+          checks: [
+            {
+              name: "lint",
+              status: "COMPLETED",
+              conclusion: "FAILURE",
+              url: "https://github.com/o/r/actions/runs/1",
+              startedAt: "2026-09-01T00:00:00Z",
+              completedAt: "2026-09-01T00:00:10Z",
+            },
+          ],
+        }),
+      ],
+    });
+    const { container } = renderWithData(<CommitRail />, { session });
+    const chip = container.querySelector(".checks-chip")!;
+    fireEvent.focus(chip);
+    const popover = container.querySelector(".checks-popover")!;
+    expect(popover).toBeTruthy();
+    const link = popover.querySelector<HTMLAnchorElement>("a.checks-popover-name")!;
+    expect(link.textContent).toBe("lint");
+    expect(link.href).toBe("https://github.com/o/r/actions/runs/1");
+  });
+
+  it("shows an independent glyph per commit — one failing, one green, one with none", () => {
+    const session = makeSession({
+      commits: [
+        {
+          ...commitWith({
+            overall: "failure",
+            checks: [
+              {
+                name: "lint",
+                status: "COMPLETED",
+                conclusion: "FAILURE",
+                url: null,
+                startedAt: null,
+                completedAt: null,
+              },
+            ],
+          }),
+          oid: "c1",
+          subject: "first",
+        },
+        {
+          ...commitWith({
+            overall: "success",
+            checks: [
+              {
+                name: "lint",
+                status: "COMPLETED",
+                conclusion: "SUCCESS",
+                url: null,
+                startedAt: null,
+                completedAt: null,
+              },
+            ],
+          }),
+          oid: "c2",
+          subject: "second",
+        },
+        { ...commitWith(null), oid: "c3", subject: "third" },
+      ],
+    });
+    const { container } = renderWithData(<CommitRail />, { session });
+    const chips = [...container.querySelectorAll(".checks-chip")];
+    expect(chips.map((chip) => chip.textContent)).toEqual(["✗ 1", "✓ 1"]);
   });
 });

@@ -188,6 +188,24 @@ export const createLabelKey = (ref: PrRefPayload, side: Side, line: number): str
 export const reviewerKey = (ref: PrRefPayload, login: string): string =>
   `reviewer:${prTabKey(ref)}:${login}`;
 
+/**
+ * Adding a NEW reviewer, or removing one's still-pending request, for one
+ * login on one PR — both directions share the key, same reasoning as
+ * `resolveKey`'s resolve/unresolve: GitHub's own state machine makes them
+ * mutually exclusive per login at any moment (you can't add someone already
+ * pending, and can't remove someone who isn't), so there is never a
+ * legitimate case for both to be in flight for the same login at once.
+ * Distinct from `reviewerKey` above (re-requesting a review from someone who
+ * already reviewed) — that is a third, equally exclusive state.
+ */
+export const reviewerAddKey = (ref: PrRefPayload, login: string): string =>
+  `reviewer-add:${prTabKey(ref)}:${login}`;
+
+/** Assigning or unassigning one login on one PR — both directions share the
+ * key, same reasoning as `reviewerAddKey` above. */
+export const assigneeKey = (ref: PrRefPayload, login: string): string =>
+  `assignee:${prTabKey(ref)}:${login}`;
+
 export const refreshKey = (ref: PrRefPayload): string => `refresh:${prTabKey(ref)}`;
 
 /** Opening a PR from free text — keyed by the text, so two different refs can race. */

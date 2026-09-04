@@ -169,6 +169,7 @@ const prJson = (midOid: string, headOid: string): string =>
     statusCheckRollup: [],
     reviewRequests: [],
     latestReviews: [],
+    assignees: [],
     updatedAt: "2026-09-01T00:01:00Z",
   });
 

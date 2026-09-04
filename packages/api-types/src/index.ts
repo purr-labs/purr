@@ -70,6 +70,19 @@ export interface CommitView {
   files: FileView[];
   reviewedCount: number;
   churn: ChurnPayload;
+  /**
+   * This commit's own CI-checks rollup — the SAME shape (and, server-side,
+   * the same `computeChecksRollup` logic) as the header's chip, reused
+   * wholesale here rather than a slimmer summary, precisely so the rail can
+   * reuse `<ChecksIndicator>`'s rich popover verbatim (name/conclusion/link
+   * per check) instead of inventing a second, thinner presentation. `null`
+   * means either GitHub reports no rollup at all for this commit (no CI ever
+   * ran on it) or the per-commit lookup couldn't be fetched (offline/gh
+   * failure) — both render nothing in the rail, deliberately indistinguishable
+   * to the user: "no checks" and "don't know" both mean there is nothing
+   * useful to show.
+   */
+  checks: ChecksRollupPayload | null;
 }
 
 /** Aggregate review progress across the head diff. */
@@ -198,6 +211,11 @@ export interface ReviewerStatusPayload {
   stale: boolean;
 }
 
+/** One PR assignee — GitHub's Assignees, an independent concept from reviewers. */
+export interface AssigneePayload {
+  login: string;
+}
+
 /**
  * A pull request's lifecycle state as `gh pr view --json state` reports it —
  * verified empirically against gh (also the only values its own `--state`
@@ -223,6 +241,7 @@ export interface PrInfo {
   deletions: number;
   checks: ChecksRollupPayload;
   reviewers: ReviewerStatusPayload[];
+  assignees: AssigneePayload[];
 }
 
 /** One generated file's churn, for the breakdown tooltip's per-file list. */
@@ -947,6 +966,14 @@ export interface PrChecksPayload {
    */
   prState?: PrGithubState;
   isDraft?: boolean;
+  /**
+   * Current assignees, riding the same poll tick — lets an add/remove-
+   * assignee mutation's `acknowledgeOwnUpdate` refetch refresh the assignees
+   * pill immediately, same pattern as `reviewers` above. Absent for a ref the
+   * poller has never observed; the client falls back to the session's own
+   * `pr.assignees` snapshot.
+   */
+  assignees?: AssigneePayload[];
 }
 
 /** The result of the most recent completed outbox replay, for the "Synced N" snackbar. */

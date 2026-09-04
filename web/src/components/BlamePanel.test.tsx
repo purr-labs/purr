@@ -29,6 +29,7 @@ const session = makeSession({
       body: "",
       files: [makeFile("src/widget.ts")],
       reviewedCount: 0,
+      checks: null,
       churn: emptyChurn,
     },
   ],
