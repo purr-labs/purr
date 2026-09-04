@@ -241,40 +241,46 @@ export const MarkdownEditor = ({
 
   return (
     <div className="md-editor" onKeyDown={handleContainerKeyDown}>
-      <div className="md-editor-tabs" role="group" aria-label="Write or preview">
-        <button
-          type="button"
-          className="btn btn-toggle md-editor-tab"
-          aria-pressed={tab === "write"}
-          onClick={() => setTab("write")}
-        >
-          Write
-        </button>
-        <button
-          type="button"
-          className="btn btn-toggle md-editor-tab"
-          aria-pressed={tab === "preview"}
-          onClick={() => setTab("preview")}
-        >
-          Preview
-        </button>
-      </div>
-      {tab === "write" && (
-        <div className="md-editor-toolbar" role="toolbar" aria-label="Formatting">
-          {actions.map((action) => (
-            <Tooltip key={action.label} content={action.title}>
-              <button
-                type="button"
-                className="btn md-editor-toolbar-btn"
-                aria-label={action.title}
-                onClick={() => applyToolbar(action)}
-              >
-                {action.label}
-              </button>
-            </Tooltip>
-          ))}
+      <div className="md-editor-toolbar-row">
+        {/* Write|Preview as a segmented button group — the SAME markup and
+            classes as the file pane's Flat/Tree group (see `FilePane.tsx`):
+            `.tree-toggle` wrapper, `.tree-toggle-btn.btn-toggle` buttons
+            driven by `aria-pressed`, not two independently-styled tabs. */}
+        <div className="tree-toggle" role="group" aria-label="Write or preview">
+          <button
+            type="button"
+            className="tree-toggle-btn btn-toggle"
+            aria-pressed={tab === "write"}
+            onClick={() => setTab("write")}
+          >
+            Write
+          </button>
+          <button
+            type="button"
+            className="tree-toggle-btn btn-toggle"
+            aria-pressed={tab === "preview"}
+            onClick={() => setTab("preview")}
+          >
+            Preview
+          </button>
         </div>
-      )}
+        {tab === "write" && (
+          <div className="md-editor-toolbar" role="toolbar" aria-label="Formatting">
+            {actions.map((action) => (
+              <Tooltip key={action.label} content={action.title}>
+                <button
+                  type="button"
+                  className="btn md-editor-toolbar-btn"
+                  aria-label={action.title}
+                  onClick={() => applyToolbar(action)}
+                >
+                  {action.label}
+                </button>
+              </Tooltip>
+            ))}
+          </div>
+        )}
+      </div>
       <div className="md-editor-body">
         <textarea
           className={tab === "preview" ? "md-editor-hidden" : undefined}

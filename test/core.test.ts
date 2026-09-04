@@ -161,6 +161,32 @@ void test("sessions round-trip through the resolved state dir", (t) => {
   assert.equal(isApproved(load("owner/repo", 42), "src/a.ts", "blob-v1"), true);
 });
 
+// #3: a saved session's recents row is blank without this — `title` rides
+// the state file exactly like `repoPath` (see `review.ts#buildSession`,
+// which is what actually writes it), and `listSessions` must surface it so
+// `mergeRecentPrs` has something to fall back to for a PR whose repo isn't
+// the cwd's, or that has since fallen out of `gh pr list`.
+void test("listSessions surfaces a session's recorded title", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "purr-state-"));
+  withEnv(t, { PURR_STATE_DIR: dir });
+
+  const state: ReviewState = { approved: {}, collapsed: [], labels: [], title: "Fix the thing" };
+  save("owner/repo", 42, state);
+
+  assert.deepEqual(listSessions(), [{ repo: "owner/repo", pr: 42, title: "Fix the thing" }]);
+});
+
+void test("listSessions omits title honestly when the state file predates recording one", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "purr-state-"));
+  withEnv(t, { PURR_STATE_DIR: dir });
+
+  const state: ReviewState = { approved: {}, collapsed: [], labels: [] };
+  save("owner/repo", 42, state);
+
+  const [summary] = listSessions();
+  assert.equal(summary?.title, undefined);
+});
+
 void test("case-variant repo names map to one state file", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "purr-state-"));
   withEnv(t, { PURR_STATE_DIR: dir });

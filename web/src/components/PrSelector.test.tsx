@@ -64,8 +64,22 @@ describe("PrSelector", () => {
     expect(options[0]?.textContent).toContain("#42");
     expect(options[0]?.textContent).toContain("theme-switch");
     expect(options[1]?.textContent).toContain("saved session");
+    // #3: a saved session's row must show its title too, not just the chip —
+    // this was the actual bug (the server never sent one for a session-
+    // sourced recent; see `sessions.test.ts`'s `mergeRecentPrs` coverage).
+    expect(options[1]?.textContent).toContain("Fix flaky tests");
     fireEvent.mouseDown(options[1]!);
     expect(useUi.getState().pr).toEqual({ owner: "other", repo: "tools", number: 5 });
+  });
+
+  it("renders a titleless saved session honestly — repo and number, no fabricated title", () => {
+    renderSelector("inline", {}, "faux-org/demo", [
+      { owner: "other", repo: "tools", number: 9, source: "session" },
+    ]);
+    const [option] = screen.getAllByRole("option");
+    expect(option?.textContent).toContain("other/tools");
+    expect(option?.textContent).toContain("#9");
+    expect(option?.textContent).toContain("saved session");
   });
 
   it("fuzzy-filters instantly as the user types", () => {

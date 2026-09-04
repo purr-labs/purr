@@ -287,7 +287,11 @@ export const mergeRecentPrs = (
     const ref = makePrRef(owner, repo, saved.pr);
     if (!ref || seen.has(refKey(ref))) continue;
     seen.add(refKey(ref));
-    recents.push({ ...ref, source: "session" });
+    // The title as of this session's last build (see `review.ts#buildSession`,
+    // which is the only place purr ever learns it for a repo that isn't the
+    // cwd's) — omitted, not faked, when the session predates that or was
+    // never successfully built.
+    recents.push({ ...ref, ...(saved.title ? { title: saved.title } : {}), source: "session" });
   }
   return recents;
 };

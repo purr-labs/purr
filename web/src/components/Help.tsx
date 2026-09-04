@@ -2,35 +2,79 @@ import { Fragment, type ReactNode } from "react";
 
 import { useUi } from "../store.ts";
 
-const KEYS: Array<[string, string]> = [
-  ["j / k", "next / previous file"],
-  ["] / [", "next / previous commit (from a range: jump to its last / first commit)"],
-  ["⇧click a commit", "select a range of commits, viewed as one combined diff"],
-  ["r", "toggle reviewed"],
-  ["a", "mark every file in this commit reviewed"],
-  ["v", "unified / split"],
-  ["f", "single file / folder document view"],
-  ["w", "hide / show whitespace-only changes"],
-  ["x", "cycle diff context (3 / 12 / all lines)"],
-  ["/", "filter files"],
-  ["c", "comment on the focused line or selected range"],
-  ["drag / ⇧click line numbers", "select a range of lines for a multi-line comment"],
-  [
-    "⌘↵ in a comment box",
-    "submit it — the line/file composer adds to (or starts) a pending review; Add single comment posts immediately; a reply, an edit, or the conversation box posts right away",
-  ],
-  ["l", "label the focused line"],
-  ["s", "search the PR diff or the repo"],
-  ["i", "review inbox — respond to feedback thread by thread"],
-  ["n / p", "in the inbox: next / previous thread"],
-  ["o / ↵", "in the inbox: open the thread's line in the diff (⌘ splits)"],
-  ["e", "in the inbox: resolve / unresolve (resolving advances to the next)"],
-  ["⌘↵ elsewhere", "open the review bar"],
-  [
-    "⌘K",
-    "open another pull request — repo/text scopes the search (purr/whitespace), or paste a PR URL, owner/repo#N, or a number",
-  ],
-  ["?", "this help"],
+interface KeySection {
+  title: string;
+  keys: Array<[string, string]>;
+}
+
+/**
+ * Grouped by where a key applies, not just dumped in one long list — mirrors
+ * how the app itself scopes these bindings (a global map in `App.tsx`'s
+ * `useKeyboard`, versus the inbox panel's own `onKeyDown`, versus a mouse
+ * gesture read straight off a DOM event). Every key here must correspond to
+ * a REAL binding — see `Help.test.tsx`, which cross-checks this exact list
+ * against the source it's documenting so a removed/renamed binding fails
+ * loudly instead of leaving a stale entry (this bit twice before).
+ */
+export const SECTIONS: KeySection[] = [
+  {
+    title: "Global",
+    keys: [
+      [
+        "⌘K",
+        "open another pull request — repo/text scopes the search (purr/whitespace), or paste a PR URL, owner/repo#N, or a number",
+      ],
+      ["?", "this help"],
+    ],
+  },
+  {
+    title: "Navigation",
+    keys: [
+      ["j / k", "next / previous file"],
+      ["] / [", "next / previous commit (from a range: jump to its last / first commit)"],
+      ["⇧click a commit", "select a range of commits, viewed as one combined diff"],
+    ],
+  },
+  {
+    title: "Files & diff",
+    keys: [
+      ["r", "toggle reviewed"],
+      ["a", "mark every file in this commit reviewed"],
+      ["v", "unified / split"],
+      ["f", "single file / folder document view"],
+      ["w", "hide / show whitespace-only changes"],
+      ["x", "cycle diff context (3 / 12 / all lines)"],
+      ["/", "filter files"],
+      ["drag / ⇧click line numbers", "select a range of lines for a multi-line comment"],
+    ],
+  },
+  {
+    title: "Comments",
+    keys: [
+      ["c", "comment on the focused line or selected range"],
+      [
+        "⌘↵ in a comment box",
+        "submit it — the line/file composer adds to (or starts) a pending review; Add single comment posts immediately; a reply, an edit, or the conversation box posts right away",
+      ],
+      ["l", "label the focused line"],
+    ],
+  },
+  {
+    title: "Inbox",
+    keys: [
+      ["i", "review inbox — respond to feedback thread by thread"],
+      ["n / p", "next / previous thread"],
+      ["o / ↵", "open the thread's line in the diff (⌘ splits)"],
+      ["e", "resolve / unresolve (resolving advances to the next)"],
+    ],
+  },
+  {
+    title: "Panels",
+    keys: [
+      ["s", "search the PR diff or the repo"],
+      ["⌘↵ elsewhere", "open the review bar"],
+    ],
+  },
 ];
 
 export const Help = (): ReactNode => {
@@ -39,14 +83,19 @@ export const Help = (): ReactNode => {
   return (
     <div className="help">
       <h3>Keyboard</h3>
-      <dl>
-        {KEYS.map(([key, description]) => (
-          <Fragment key={key}>
-            <dt>{key}</dt>
-            <dd>{description}</dd>
-          </Fragment>
-        ))}
-      </dl>
+      {SECTIONS.map((section) => (
+        <section key={section.title} className="help-section">
+          <h4>{section.title}</h4>
+          <dl>
+            {section.keys.map(([key, description]) => (
+              <Fragment key={key}>
+                <dt>{key}</dt>
+                <dd>{description}</dd>
+              </Fragment>
+            ))}
+          </dl>
+        </section>
+      ))}
     </div>
   );
 };

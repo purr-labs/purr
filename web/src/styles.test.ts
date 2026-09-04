@@ -88,6 +88,33 @@ describe("header-v2 layout", () => {
 // The inbox queue is a scrolling column flexbox — flex children shrink by
 // default, which squashed a long queue's cards into thin lines instead of
 // scrolling. These pin the three declarations that make it scroll properly.
+// #2: Write/Preview (left) and the formatting actions (right) share one
+// toolbar row, split by `space-between` rather than stacked on two lines.
+describe("markdown editor toolbar row", () => {
+  const row = ruleBody(".md-editor-toolbar-row");
+
+  it("lays the row out as a flex row split by space-between", () => {
+    expect(row).toMatch(/display:\s*flex/);
+    expect(row).toMatch(/justify-content:\s*space-between/);
+  });
+});
+
+// #17: the help modal's key column wrapped mid-key ("⇧click a commit",
+// "drag / ⇧click line numbers") at the old 380px/80px-column sizing.
+describe("help modal sizing", () => {
+  it("is wide enough for the longest key to sit on one line", () => {
+    const help = ruleBody(".help");
+    expect(help).toMatch(/width:\s*680px/);
+  });
+
+  it("sizes the key column to content and never wraps a key", () => {
+    const dl = ruleBody(".help dl");
+    expect(dl).toMatch(/grid-template-columns:\s*max-content/);
+    const dt = ruleBody(".help dt");
+    expect(dt).toMatch(/white-space:\s*nowrap/);
+  });
+});
+
 describe("review-inbox queue scrolling", () => {
   const list = ruleBody(".inbox-list");
 

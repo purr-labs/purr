@@ -84,9 +84,14 @@ const buildSession = (repo: string, pr: github.PullRequest, dir: string): Sessio
   const { head, base } = git.fetchPullRequest(pr, dir);
   const state = store.load(repo, pr.number);
   const session: Session = { repo, pr, head, base, state, dir };
-  // Record the clone path so a later `purr` from anywhere can reuse it.
-  if (state.repoPath !== dir) {
+  // Record the clone path (so a later `purr` from anywhere can reuse it) and
+  // the PR's current title — the ONLY place purr ever learns a PR's title
+  // for a repo that isn't the cwd's, so it's also the only place a saved
+  // session's recents row can get one from (see `mergeRecentPrs` in
+  // `sessions.ts`, which reads it back off `listSessions()`).
+  if (state.repoPath !== dir || state.title !== pr.title) {
     state.repoPath = dir;
+    state.title = pr.title;
     persist(session);
   }
   return session;

@@ -357,6 +357,41 @@ void test("mergeRecentPrs outside a repo is just the saved sessions", () => {
   ]);
 });
 
+// #3: a saved session's title (recorded at its last build — see
+// `review.ts#buildSession`) is the ONLY source of a title for a PR whose
+// repo isn't the cwd's, since `openPrs` only ever covers the cwd repo.
+// Without this, that recents row renders `#N` with no title at all.
+void test("mergeRecentPrs surfaces a saved session's recorded title", () => {
+  const merged = mergeRecentPrs([{ repo: "other/repo", pr: 5, title: "Fix the thing" }], "o/r", []);
+  assert.deepEqual(merged, [
+    { owner: "other", repo: "repo", number: 5, title: "Fix the thing", source: "session" },
+  ]);
+});
+
+void test("mergeRecentPrs omits the title honestly when the saved session has none", () => {
+  const merged = mergeRecentPrs([{ repo: "other/repo", pr: 5 }], "o/r", []);
+  assert.deepEqual(merged, [{ owner: "other", repo: "repo", number: 5, source: "session" }]);
+  assert.equal("title" in merged[0]!, false);
+});
+
+void test("mergeRecentPrs prefers an open PR's live title over a saved session's stale one", () => {
+  const merged = mergeRecentPrs(
+    [{ repo: "o/r", pr: 1, title: "Stale title from last review" }],
+    "o/r",
+    [{ number: 1, title: "Current title", updatedAt: "2026-08-30" }],
+  );
+  assert.deepEqual(merged, [
+    {
+      owner: "o",
+      repo: "r",
+      number: 1,
+      title: "Current title",
+      updatedAt: "2026-08-30",
+      source: "open",
+    },
+  ]);
+});
+
 /* --------------------------------------------------------- pr route parsing */
 
 void test("parsePrPath extracts the ref and the scoped tail", () => {

@@ -2052,8 +2052,10 @@ td.num {
   position: fixed;
   inset: 0;
   margin: auto;
-  width: 380px;
-  height: fit-content;
+  width: 680px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
   background: var(--bg-raised);
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -2063,17 +2065,36 @@ td.num {
 }
 
 .help h3 {
-  margin: 0 0 10px;
+  margin: 0 0 12px;
+}
+
+.help-section {
+  margin-bottom: 14px;
+}
+.help-section:last-child {
+  margin-bottom: 0;
+}
+.help-section h4 {
+  margin: 0 0 6px;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
 }
 .help dl {
   display: grid;
-  grid-template-columns: 80px 1fr;
-  gap: 6px 12px;
+  /* `max-content` for the key column, not a hardcoded px width: it sizes to
+     the longest key IN THIS SECTION rather than guessing, and combined with
+     `white-space: nowrap` on `dt` below, a long combo like "⇧click a commit"
+     or "drag / ⇧click line numbers" never wraps mid-key. */
+  grid-template-columns: max-content 1fr;
+  gap: 6px 16px;
   margin: 0;
 }
 .help dt {
   font-family: var(--mono);
   color: var(--accent);
+  white-space: nowrap;
 }
 .help dd {
   margin: 0;
@@ -3187,19 +3208,21 @@ tr.label-flash td {
 
 /* ---------- markdown editor (Write/Preview + toolbar) ---------- */
 
-/* The Write|Preview segmented pair — same visual convention as the theme
-   toggle and every other `.btn-toggle` group (`aria-pressed` driven, see the
-   shared `.btn-toggle[aria-pressed="true"]` rule near the top of this file). */
-.md-editor-tabs {
+/* One toolbar row: the Write|Preview segmented group (`.tree-toggle`, shared
+   verbatim with the file pane's Flat/Tree group — see `FilePane.tsx`) sits on
+   the left, the formatting actions on the right, split by `space-between`
+   rather than two stacked rows. */
+.md-editor-toolbar-row {
   display: flex;
-  gap: 4px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   margin-bottom: 4px;
 }
 
 .md-editor-toolbar {
   display: flex;
   gap: 2px;
-  margin-bottom: 4px;
 }
 
 .md-editor-toolbar-btn {

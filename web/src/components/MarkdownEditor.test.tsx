@@ -76,6 +76,24 @@ describe("MarkdownEditor", () => {
     expect(previewTab().getAttribute("aria-pressed")).toBe("false");
   });
 
+  // #2: Write/Preview is a segmented button group — the SAME markup as the
+  // file pane's Flat/Tree group (`.tree-toggle` wrapper, `role="group"`,
+  // `.tree-toggle-btn.btn-toggle` buttons), not a bespoke pair of tabs — and
+  // it shares one toolbar row with the formatting actions, split left/right.
+  it("Write/Preview is a .tree-toggle button group, sharing one row with the formatting toolbar", () => {
+    resetUi();
+    renderWithData(<Harness />, { mentionable: CANDIDATES });
+    const group = screen.getByRole("group", { name: "Write or preview" });
+    expect(group.className).toContain("tree-toggle");
+    expect(writeTab().className).toContain("tree-toggle-btn");
+    expect(writeTab().className).toContain("btn-toggle");
+    expect(previewTab().className).toContain("tree-toggle-btn");
+    const toolbar = screen.getByRole("toolbar", { name: "Formatting" });
+    const row = group.closest(".md-editor-toolbar-row");
+    expect(row).not.toBeNull();
+    expect(row?.contains(toolbar)).toBe(true);
+  });
+
   it("switching to Preview and back preserves the draft", () => {
     resetUi();
     renderWithData(<Harness />, { mentionable: CANDIDATES });

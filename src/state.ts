@@ -42,6 +42,16 @@ export interface ReviewState {
   labels: Label[];
   /** The local clone this PR was last reviewed from, so reopening can reuse it. */
   repoPath?: string;
+  /**
+   * The PR's title as of the last successful session build — recorded here
+   * (alongside `repoPath`) precisely so a recents row for this session can
+   * show `#N title` without GitHub reachable, and even for a repo that isn't
+   * the cwd's (the `/api/prs/recent` "open PRs" list only ever covers the cwd
+   * repo). Can go stale if the PR is renamed after the last time it was
+   * opened; that's an acceptable "as of last review" snapshot, same as
+   * `repoPath` itself.
+   */
+  title?: string;
 }
 
 /** One saved session, as surfaced by `listSessions`. */
@@ -49,6 +59,7 @@ export interface SessionSummary {
   repo: string;
   pr: number;
   repoPath?: string;
+  title?: string;
 }
 
 /**
@@ -117,6 +128,14 @@ export const listSessions = (): SessionSummary[] => {
           typeof parsed.repoPath === "string"
         ) {
           summary.repoPath = parsed.repoPath;
+        }
+        if (
+          typeof parsed === "object" &&
+          parsed !== null &&
+          "title" in parsed &&
+          typeof parsed.title === "string"
+        ) {
+          summary.title = parsed.title;
         }
       } catch {
         // An unreadable state file still lists as a session; the path is a hint only.
