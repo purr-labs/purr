@@ -75,14 +75,18 @@ const PendingCommentRow = ({ comment }: { comment: PendingComment }): ReactNode 
   const jump = (): void => {
     if (line !== null) jumpToPendingComment(comment.path, comment.side, line);
   };
-  const save = (body: string): void => {
+  const save = async (body: string): Promise<void> => {
     if (!body || body === comment.body) {
       setEditing(false);
       return;
     }
     // The editor stays open (showing "Saving…") until the PATCH settles; a
-    // duplicate click rides the same promise, so this closes exactly once.
-    void updateComment(comment.id, body).finally(() => setEditing(false));
+    // duplicate click rides the same promise. Only success closes it — a
+    // failed PATCH keeps the revised body in place, same as `ThreadComment`'s
+    // own editor for this exact comment (they share `editCommentKey`):
+    // `updateComment` used to be void and this closed unconditionally,
+    // discarding the user's edit the moment the request failed.
+    if (await updateComment(comment.id, body)) setEditing(false);
   };
   const hasActions = comment.viewerCanUpdate || comment.viewerCanDelete;
   return (

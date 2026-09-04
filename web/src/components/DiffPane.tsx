@@ -429,10 +429,12 @@ const EditControls = ({
   onDelete: () => void | Promise<void>;
 }): ReactNode => {
   const url = comment.url;
-  // The editor closes as soon as Save is clicked (the draft is already sent), so
-  // the pending state for an edit belongs here, on the button that would reopen
-  // it — and Edit stays inert until the save lands, rather than offering a race
-  // against a body the server hasn't accepted yet.
+  // The editor itself (both `ThreadComment`'s and `PendingCommentRow`'s —
+  // they read the same key) shows its OWN "Saving…" state while ITS save is
+  // in flight; this one covers the other case: THIS row is showing the read
+  // view (not currently editing) while the SAME comment's edit is in flight
+  // from the OTHER surface. Edit stays inert either way, rather than
+  // offering a race against a body the server hasn't accepted yet.
   const saving = useInflight(editCommentKey(comment.id));
   return (
     <span className="row">
@@ -643,9 +645,22 @@ export const ThreadComment = ({
   isReply: boolean;
 }): ReactNode => {
   const [editing, setEditing] = useState(false);
-  const save = (body: string): void => {
-    setEditing(false);
-    if (body && body !== comment.body) void updateComment(comment.id, body);
+  // The SAME pending comment can be mid-edit from this row's own editor AND
+  // from the review bar drawer's `PendingCommentRow` at once (they share
+  // `editCommentKey`) — reading the registry rather than a local ref/state is
+  // what lets this instance disable/relabel correctly even when the OTHER
+  // surface is the one with an in-flight PATCH.
+  const saving = useInflight(editCommentKey(comment.id));
+  const save = async (body: string): Promise<void> => {
+    if (!body || body === comment.body) {
+      setEditing(false);
+      return;
+    }
+    // Only success closes the editor — a failed PATCH keeps the revised body
+    // in place (same convention as every reply/composer box): `updateComment`
+    // used to be void and this closed unconditionally, discarding the user's
+    // edit the moment the request failed.
+    if (await updateComment(comment.id, body)) setEditing(false);
   };
   return (
     <div className={`comment-card ${comment.pending ? "draft" : ""} ${isReply ? "reply" : ""}`}>
@@ -670,7 +685,12 @@ export const ThreadComment = ({
         />
       </header>
       {editing ? (
-        <CommentEditor initial={comment.body} onCancel={() => setEditing(false)} onSave={save} />
+        <CommentEditor
+          initial={comment.body}
+          busy={saving}
+          onCancel={() => setEditing(false)}
+          onSave={save}
+        />
       ) : (
         <>
           {/* A pending comment's `url` resolves to nothing until the review is
@@ -1290,15 +1310,26 @@ const LabelChip = ({ label }: { label: LabelPayload }): ReactNode => {
       document.removeEventListener("pointerdown", onPointerDown);
     };
   }, [open]);
-  const save = (): void => {
+  const save = async (): Promise<void> => {
     const nextName = name.current?.value.trim() ?? "";
     const nextNote = note.current?.value.trim() ?? "";
-    setOpen(false);
-    if (!nextName) return;
+    // No valid name to save at all — same as clicking Cancel, not a mutation
+    // failure, so this closes unconditionally (nothing was submitted).
+    if (!nextName) {
+      setOpen(false);
+      return;
+    }
     const patch: { name?: string; note?: string } = {};
     if (nextName !== label.name) patch.name = nextName;
     if (nextNote !== (label.note ?? "")) patch.note = nextNote;
-    if (Object.keys(patch).length > 0) void renameLabel(label.id, patch);
+    if (Object.keys(patch).length === 0) {
+      setOpen(false);
+      return;
+    }
+    // Only success closes the popover — a failed rename keeps the typed
+    // name/note in the (still-mounted) inputs: `renameLabel` used to be void
+    // and this closed unconditionally, discarding the edit on failure.
+    if (await renameLabel(label.id, patch)) setOpen(false);
   };
   return (
     <span className="label-chip-wrap" ref={wrap}>
@@ -2115,9 +2146,16 @@ const SplitRows = ({
 
 const ConversationComment = ({ comment }: { comment: ConversationCommentPayload }): ReactNode => {
   const [editing, setEditing] = useState(false);
-  const save = (body: string): void => {
-    setEditing(false);
-    if (body && body !== comment.body) void updateConversationComment(comment.id, body);
+  const saving = useInflight(editCommentKey(comment.id));
+  const save = async (body: string): Promise<void> => {
+    if (!body || body === comment.body) {
+      setEditing(false);
+      return;
+    }
+    // Only success closes the editor — see `ThreadComment.save`'s comment:
+    // `updateConversationComment` used to be void and this closed
+    // unconditionally, discarding the revised body on a failed PATCH.
+    if (await updateConversationComment(comment.id, body)) setEditing(false);
   };
   return (
     <div className="comment-card">
@@ -2141,7 +2179,12 @@ const ConversationComment = ({ comment }: { comment: ConversationCommentPayload 
         />
       </header>
       {editing ? (
-        <CommentEditor initial={comment.body} onCancel={() => setEditing(false)} onSave={save} />
+        <CommentEditor
+          initial={comment.body}
+          busy={saving}
+          onCancel={() => setEditing(false)}
+          onSave={save}
+        />
       ) : (
         <>
           <CommentBody text={comment.body} url={comment.url} />

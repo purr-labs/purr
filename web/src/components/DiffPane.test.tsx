@@ -603,12 +603,47 @@ describe("DiffPane label chip popover dismissal", () => {
     if (popover) fireEvent.pointerDown(popover);
     expect(document.querySelector(".label-popover")).toBeTruthy();
   });
+
+  // `renameLabel` used to be void, and this popover closed on Save
+  // unconditionally — a failed PATCH silently discarded a typed name/note.
+  it("a failed rename keeps the popover open with the typed name/note intact", async () => {
+    const fetchSpy = stubFailingFetch();
+    renderDiffPane(
+      DIFF_WITH_CONTEXT,
+      emptyReview,
+      makeLabels([
+        makeLabel({ id: "label-1", name: "needs-tests", note: "", side: "RIGHT", line: 8 }),
+      ]),
+    );
+    fireEvent.click(screen.getByText(/needs-tests/));
+    const nameInput = screen.getByPlaceholderText<HTMLInputElement>("Name");
+    const noteInput = screen.getByPlaceholderText<HTMLInputElement>("Note (optional)");
+    fireEvent.change(nameInput, { target: { value: "actually done" } });
+    fireEvent.change(noteInput, { target: { value: "fixed in the last commit" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
+    await waitFor(() => expect(useUi.getState().toast).toMatch(/Rename failed/i));
+    // Still open, with the typed edits intact — not discarded.
+    expect(document.querySelector(".label-popover")).toBeTruthy();
+    expect(nameInput.value).toBe("actually done");
+    expect(noteInput.value).toBe("fixed in the last commit");
+  });
 });
 
 /** A fetch stub answering any review mutation with an empty review payload. */
 const stubReviewFetch = (): ReturnType<typeof vi.fn> => {
   const fetchSpy = vi.fn(() =>
     Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) }),
+  );
+  vi.stubGlobal("fetch", fetchSpy);
+  return fetchSpy;
+};
+
+/** A fetch stub answering EVERY request with a 500 — for proving a failed
+ * mutation keeps the user's edit in place rather than discarding it. */
+const stubFailingFetch = (): ReturnType<typeof vi.fn> => {
+  const fetchSpy = vi.fn(() =>
+    Promise.resolve({ ok: false, json: () => Promise.resolve({ error: "kaboom" }) }),
   );
   vi.stubGlobal("fetch", fetchSpy);
   return fetchSpy;
@@ -695,6 +730,36 @@ describe("DiffPane comment editing", () => {
         }),
       ),
     );
+  });
+
+  // `updateComment` used to be void, and this editor closed unconditionally
+  // on Save — a failed PATCH silently discarded the revised body. The SAME
+  // pending comment also renders in the ReviewBar drawer's
+  // `PendingCommentRow` (see "ReviewBar" > "a failed Save keeps..."); both
+  // must behave identically since they share `editCommentKey`.
+  it("a failed PATCH keeps the editor open with the revised body intact", async () => {
+    const fetchSpy = stubFailingFetch();
+    const review = makeReview({
+      threads: [
+        makeThread({
+          line: 8,
+          originalLine: 8,
+          comments: [makeComment({ id: "PRRC_pub", pending: false, viewerCanUpdate: true })],
+        }),
+      ],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    queryClient.setQueryData(reviewKey(fixtureRef), review);
+    fireEvent.click(screen.getByText("Edit"));
+    const textarea = document.querySelector<HTMLTextAreaElement>(".comment-card textarea")!;
+    fireEvent.change(textarea, { target: { value: "a paragraph of careful feedback" } });
+    fireEvent.click(screen.getByText("Save"));
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
+    await waitFor(() => expect(useUi.getState().toast).toMatch(/Edit failed/i));
+    // Still editing — the Save/Cancel buttons are still there — and the
+    // typed revision is still in the (still-mounted) textarea.
+    expect(screen.getByText("Save")).toBeTruthy();
+    expect(textarea.value).toBe("a paragraph of careful feedback");
   });
 
   /**
@@ -1124,6 +1189,24 @@ describe("DiffPane conversation comment editing", () => {
     );
   });
 
+  // Same class of bug as `ThreadComment`'s: `updateConversationComment` used
+  // to be void, and the editor closed unconditionally on Save.
+  it("a failed PATCH keeps the conversation comment's editor open with the edit intact", async () => {
+    const fetchSpy = stubFailingFetch();
+    const review = makeReview({
+      conversation: [makeConversationComment({ id: "IC_mine", viewerCanUpdate: true })],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    fireEvent.click(screen.getByText("Edit"));
+    const textarea = document.querySelector<HTMLTextAreaElement>(".comment-card textarea")!;
+    fireEvent.change(textarea, { target: { value: "a longer, reconsidered reply" } });
+    fireEvent.click(screen.getByText("Save"));
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
+    await waitFor(() => expect(useUi.getState().toast).toMatch(/Edit failed/i));
+    expect(screen.getByText("Save")).toBeTruthy();
+    expect(textarea.value).toBe("a longer, reconsidered reply");
+  });
+
   it("deleting a conversation comment sends DELETE review/conversation after confirming", async () => {
     const fetchSpy = stubReviewFetch();
     const review = makeReview({
@@ -1196,17 +1279,6 @@ describe("DiffPane thread reply composer", () => {
   });
 });
 
-/** A fetch stub answering `/review/conversation` POSTs with a 500 — the
- * SHOULD-FIX 2 repro: post fails, and (before the fix) the draft vanished
- * with it regardless. */
-const stubFailingConversationPost = (): ReturnType<typeof vi.fn> => {
-  const fetchSpy = vi.fn(() =>
-    Promise.resolve({ ok: false, json: () => Promise.resolve({ error: "kaboom" }) }),
-  );
-  vi.stubGlobal("fetch", fetchSpy);
-  return fetchSpy;
-};
-
 const conversationTextarea = (): HTMLTextAreaElement => {
   const node = screen.getByPlaceholderText("Leave a comment on the conversation…");
   if (!(node instanceof HTMLTextAreaElement)) throw new Error("expected a textarea");
@@ -1229,7 +1301,7 @@ describe("DiffPane conversation reply composer", () => {
   // failure (it never rejects, never signals failure to its caller) — an
   // hour of careful prose was gone the moment the POST failed.
   it("a failed post keeps the typed text, exactly like the sibling ReplyBox", async () => {
-    const fetchSpy = stubFailingConversationPost();
+    const fetchSpy = stubFailingFetch();
     const review = makeReview({ conversation: [] });
     renderDiffPane(DIFF_WITH_CONTEXT, review);
     queryClient.setQueryData(reviewKey(fixtureRef), review);

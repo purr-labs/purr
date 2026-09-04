@@ -868,7 +868,16 @@ export const addFileComment = (
   return runExclusive(fileCommentKey(pr, path), () => addFileCommentTo(pr, path, body, mode));
 };
 
-export const updateComment = (id: string, body: string): Promise<void> => {
+/**
+ * Edits a published review comment. Returns whether it actually succeeded —
+ * the SAME pending comment renders in two places at once (the diff card's
+ * `ThreadComment` and the review bar drawer's `PendingCommentRow`, both
+ * sharing this one `editCommentKey`), and both editors used to close
+ * unconditionally on save, discarding the user's revised body the moment a
+ * PATCH failed. A caller now only closes on `true` — see `ReplyBox`'s
+ * `replyToThreadFromInbox` for the precedent.
+ */
+export const updateComment = (id: string, body: string): Promise<boolean> => {
   const pr = activePr();
   return runExclusive(editCommentKey(id), async () => {
     const at = reviewWriteSeq(pr);
@@ -878,8 +887,10 @@ export const updateComment = (id: string, body: string): Promise<void> => {
         at,
         await send<ReviewPayload>("PATCH", prUrl(pr, "/review/comments"), { id, body }),
       );
+      return true;
     } catch (error) {
       failureToast("Edit failed", error);
+      return false;
     }
   });
 };
@@ -1088,8 +1099,11 @@ export const addConversationComment = (body: string): Promise<boolean> => {
   });
 };
 
-/** Edits a conversation (issue) comment — offered only when `viewerCanUpdate`. */
-export const updateConversationComment = (id: string, body: string): Promise<void> => {
+/** Edits a conversation (issue) comment — offered only when `viewerCanUpdate`.
+ * Same shape as `updateComment` and for the same reason: `ConversationComment`
+ * used to close its editor unconditionally, discarding the revised body on a
+ * failed PATCH. Returns whether it succeeded; the caller only closes on `true`. */
+export const updateConversationComment = (id: string, body: string): Promise<boolean> => {
   const pr = activePr();
   return runExclusive(editCommentKey(id), async () => {
     const at = reviewWriteSeq(pr);
@@ -1099,8 +1113,10 @@ export const updateConversationComment = (id: string, body: string): Promise<voi
         at,
         await send<ReviewPayload>("PATCH", prUrl(pr, "/review/conversation"), { id, body }),
       );
+      return true;
     } catch (error) {
       failureToast("Edit failed", error);
+      return false;
     }
   });
 };
@@ -1160,9 +1176,18 @@ export const createLabel = (
   });
 };
 
-/** Rename and delete of one label share a key — two edits of one row, and a
- * delete racing its own rename would decide the row's fate by arrival order. */
-export const renameLabel = (id: string, patch: { name?: string; note?: string }): Promise<void> => {
+/**
+ * Rename and delete of one label share a key — two edits of one row, and a
+ * delete racing its own rename would decide the row's fate by arrival order.
+ *
+ * Returns whether the rename actually succeeded: `LabelChip`'s popover used
+ * to close unconditionally on Save, discarding a typed name/note the moment
+ * the PATCH failed. A caller now only closes on `true`.
+ */
+export const renameLabel = (
+  id: string,
+  patch: { name?: string; note?: string },
+): Promise<boolean> => {
   const pr = activePr();
   return runExclusive(labelKey(id), async () => {
     try {
@@ -1170,8 +1195,10 @@ export const renameLabel = (id: string, patch: { name?: string; note?: string })
         pr,
         await send<LabelsPayload>("PATCH", prUrl(pr, `/labels/${encodeURIComponent(id)}`), patch),
       );
+      return true;
     } catch (error) {
       toast(`Rename failed: ${message(error)}`);
+      return false;
     }
   });
 };

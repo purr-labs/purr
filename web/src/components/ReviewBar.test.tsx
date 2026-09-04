@@ -366,6 +366,43 @@ describe("ReviewBar", () => {
     await waitFor(() => expect(screen.queryByText("Save")).toBeNull());
   });
 
+  // `updateComment` used to be void, and this row's editor closed
+  // unconditionally on Save (`.finally(() => setEditing(false))`) — a failed
+  // PATCH discarded the revised body regardless of outcome. The SAME pending
+  // comment renders in the diff card's `ThreadComment` too (see
+  // "DiffPane comment editing" > "a failed PATCH keeps..."); both must behave
+  // identically since they share `editCommentKey`.
+  it("a failed Save keeps the editor open with the revised body intact", async () => {
+    const fetchSpy = vi.fn(() =>
+      Promise.resolve({ ok: false, json: () => Promise.resolve({ error: "kaboom" }) }),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+    renderOnSharedClient(
+      makeReview({
+        threads: [
+          makeThread({
+            path: "src/widget.ts",
+            line: 3,
+            comments: [
+              makeComment({ id: "c1", pending: true, body: "look here", viewerCanUpdate: true }),
+            ],
+          }),
+        ],
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const textarea = document.querySelector<HTMLTextAreaElement>(
+      ".review-bar-pending-item textarea",
+    )!;
+    fireEvent.change(textarea, { target: { value: "a paragraph of careful feedback" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
+    await waitFor(() => expect(useUi.getState().toast).toMatch(/Edit failed/i));
+    // Still editing, and the revised text is still there — not discarded.
+    expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
+    expect(textarea.value).toBe("a paragraph of careful feedback");
+  });
+
   it("cancelling an edit restores the row without any request", () => {
     const fetchSpy = stubReviewFetch();
     renderWithData(<ReviewBar />, {
