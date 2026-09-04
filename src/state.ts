@@ -5,7 +5,7 @@
 // having commit 5 rewrite the file yields a new head blob, so it reverts to
 // unreviewed, while a file no later commit touches keeps the blob you approved.
 
-import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -82,11 +82,19 @@ export const save = (repo: string, pr: number, state: ReviewState): void => {
   writeFileSync(fileFor(repo, pr), JSON.stringify(state, null, 2));
 };
 
+/**
+ * Saved sessions, most recently used first. Recency is the state file's
+ * mtime — every review interaction (viewed toggles, labels, session saves)
+ * rewrites it, so it IS purr's own last-interaction record and needs no
+ * GitHub call. The PR selector's recents tier leans on this order.
+ */
 export const listSessions = (): SessionSummary[] => {
   if (!existsSync(stateDir())) return [];
   return readdirSync(stateDir())
     .filter((name) => name.endsWith(".json"))
-    .map((name) => {
+    .map((name) => ({ name, mtime: statSync(join(stateDir(), name)).mtimeMs }))
+    .toSorted((a, b) => b.mtime - a.mtime)
+    .map(({ name }) => {
       const [owner, repo, pr] = name.replace(/\.json$/, "").split("__");
       const summary: SessionSummary = {
         repo: `${owner}/${repo}`.toLowerCase(),

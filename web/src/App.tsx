@@ -397,6 +397,7 @@ export const App = (): ReactNode => {
   const pr = useUi((state) => state.pr);
   const selectorOpen = useUi((state) => state.selectorOpen);
   const settled = usePrRoute();
+  const session = useSession();
   const sidebarRef = useRef<HTMLElement | null>(null);
   const { style: sidebarStyle, widthHandle, railHandle } = useSidebarResize(sidebarRef);
   useHashRoute();
@@ -414,6 +415,26 @@ export const App = (): ReactNode => {
         <Toast />
       </>
     ) : null;
+  }
+  // A tab whose session is still building (a cold auto-clone can take tens of
+  // seconds) shows a lightweight loading view instead of empty PR chrome —
+  // the tab strip stays fully interactive, so other tabs (and ⌘K) keep
+  // working while the build runs. A failed build is `useSessionErrorEscape`'s
+  // job: toast + close tab, which routes back to whatever else is open.
+  if (session.data === undefined) {
+    return (
+      <>
+        <PrTabs />
+        <main className="pr-loading" aria-busy="true">
+          <p>
+            Opening {pr.owner}/{pr.repo}#{pr.number}…
+          </p>
+          <p className="pr-loading-hint">First open of a repo may clone it in the background.</p>
+        </main>
+        <Toast />
+        {selectorOpen && <PrSelector variant="dialog" />}
+      </>
+    );
   }
   return (
     <>

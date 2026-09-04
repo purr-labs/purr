@@ -344,14 +344,19 @@ export const openPr = (ref: PrRefPayload): void => {
 };
 
 /**
- * Opens a PR from free text the selector couldn't match — `owner/repo#42`, a
- * PR URL, or a bare number (which only the server can scope, to gh's resolved
- * base repo). The response carries the opened session, so it seeds the cache.
+ * Opens a PR from free text — `owner/repo#42`, a PR URL, or a bare number
+ * (which only the server can scope, to gh's resolved base repo). The route is
+ * parse-only, so this resolves in one fast round-trip: the tab opens
+ * immediately and the session builds in the background via the tab's own
+ * session query (a cold auto-clone takes tens of seconds, and this used to
+ * hold the selector open — and the whole UI hostage — for all of it). A
+ * build failure lands in `useSessionErrorEscape` (App.tsx): toast + close
+ * tab, the same escape every unopenable PR takes. Still single-flighted per
+ * text so a double Enter parses once; `openTab` itself dedupes the tab.
  */
 export const openPrFromText = (text: string): Promise<void> =>
   runExclusive(openPrKey(text), async () => {
     const result = await post<OpenPrResult>("/api/pr/open", { ref: text });
-    queryClient.setQueryData(sessionKey(result.ref), result.session);
     openPr(result.ref);
   });
 

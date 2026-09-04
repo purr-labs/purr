@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, writeFileSync, mkdirSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -178,6 +178,31 @@ void test("case-variant repo names map to one state file", (t) => {
 
   save("faux-org/demo", 1, load("faux-org/demo", 1));
   assert.equal(listSessions().length, 1, "re-saving under other case adds no second file");
+});
+
+void test("listSessions orders by last interaction, most recent first", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "purr-state-"));
+  withEnv(t, { PURR_STATE_DIR: dir });
+
+  const state: ReviewState = { approved: {}, collapsed: [], labels: [] };
+  save("first/repo", 1, state);
+  save("second/repo", 2, state);
+  // Backdate the second's file: mtime, not filename order, decides recency —
+  // the PR selector's recents tier renders in exactly this order.
+  const backdated = new Date(Date.now() - 60_000);
+  utimesSync(join(dir, "second__repo__2.json"), backdated, backdated);
+
+  assert.deepEqual(
+    listSessions().map((session) => session.repo),
+    ["first/repo", "second/repo"],
+  );
+
+  // Touching a session (any state write) moves it back to the front.
+  save("second/repo", 2, state);
+  assert.deepEqual(
+    listSessions().map((session) => session.repo),
+    ["second/repo", "first/repo"],
+  );
 });
 
 /* ------------------------------------------- the spec, against a real repo */

@@ -1,7 +1,9 @@
-// The PR selector: a hand-rolled command-palette combobox. Local recents
-// answer instantly; the gh-backed server search merges in after a debounce;
-// the fuzzy scorer ranks the union against the live query. `inline` is the
-// landing page's main UI; `dialog` overlays a PR view (⌘K / the tab strip's +).
+// The PR selector: a hand-rolled command-palette combobox. Open tabs and
+// local recents answer instantly; the gh-backed server search merges in after
+// a debounce, BELOW them (hard tiers — see `rankPrs`); the fuzzy scorer (slash
+// queries parse both scoped and plain) ranks within each tier. A pasted PR
+// URL/ref renders an immediate "Open …" row on top. `inline` is the landing
+// page's main UI; `dialog` overlays a PR view (⌘K / the tab strip's +).
 
 import {
   useEffect,
@@ -16,6 +18,7 @@ import type { SearchResultPr } from "@purr/api-types";
 
 import { openPr, openPrFromText } from "../actions.ts";
 import { rankPrs } from "../lib/fuzzy.ts";
+import { parsePrText } from "../lib/prRef.ts";
 import { relativeTime } from "../lib/time.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
 import { usePrSearch, useRecentPrs } from "../queries.ts";
@@ -26,19 +29,35 @@ const SEARCH_DEBOUNCE_MS = 250;
 
 const keyOf = (pr: SearchResultPr): string => `${pr.owner}/${pr.repo}#${pr.number}`;
 
-/** Recents first, then search hits, deduplicated — mirrors the server merge. */
-const mergeCandidates = (
-  recents: SearchResultPr[],
-  searched: SearchResultPr[],
-): SearchResultPr[] => {
-  const seen = new Set<string>();
-  const merged: SearchResultPr[] = [];
-  for (const pr of [...recents, ...searched]) {
-    if (seen.has(keyOf(pr))) continue;
-    seen.add(keyOf(pr));
-    merged.push(pr);
+/**
+ * Hard recency tiers (lower ranks first, see `rankPrs`): currently open tabs,
+ * then recents (saved sessions + the cwd repo's open PRs — the server serves
+ * them most-recently-used first), then remote `gh search prs` hits. A remote
+ * hit never outranks tier 1/2, so the instantly rendered local tiers hold
+ * still while the debounced remote tier streams in BELOW them.
+ */
+const TIER_TAB = 0;
+const TIER_RECENT = 1;
+const TIER_REMOTE = 2;
+
+/** Earlier lists win, deduplicated by ref; a duplicate still backfills fields
+ * the kept entry lacks (an open tab carries no title; its recents/search
+ * duplicate does) — mirrors the server's `mergeSearchPrs`. */
+const mergeCandidates = (...lists: SearchResultPr[][]): SearchResultPr[] => {
+  const byKey = new Map<string, SearchResultPr>();
+  for (const pr of lists.flat()) {
+    const existing = byKey.get(keyOf(pr));
+    if (!existing) {
+      byKey.set(keyOf(pr), { ...pr });
+      continue;
+    }
+    existing.title ??= pr.title;
+    existing.branch ??= pr.branch;
+    existing.updatedAt ??= pr.updatedAt;
+    existing.author ??= pr.author;
+    existing.isDraft ??= pr.isDraft;
   }
-  return merged;
+  return [...byKey.values()];
 };
 
 const closeSelector = (): void => {
@@ -62,41 +81,28 @@ const Row = ({ pr }: { pr: SearchResultPr }): ReactNode => (
   </>
 );
 
+/** The immediate "Open owner/repo#N" row a pasted/typed PR ref renders. */
+interface OpenRefRow {
+  key: string;
+  label: string;
+  run: () => void;
+}
+
 export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): ReactNode => {
   const [query, setQuery] = useState("");
-  const [active, setActive] = useState(0);
+  // The selection is a row KEY, not an index: streamed-in remote results
+  // append below the local tiers, and a keyed selection stays on the row the
+  // user arrowed to instead of jumping when the list grows.
+  const [activeKey, setActiveKey] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listId = useId();
 
   const recents = useRecentPrs();
+  const tabs = useUi((state) => state.tabs);
   const debouncedQuery = useDebouncedValue(query.trim(), SEARCH_DEBOUNCE_MS);
   const search = usePrSearch(debouncedQuery);
-
-  // Remote results (and their errors) only exist while there is a live
-  // query; a cleared input is recents-only even before the debounce settles.
-  const hasQuery = query.trim().length > 0;
-  const results = useMemo(() => {
-    const merged = mergeCandidates(
-      recents.data?.prs ?? [],
-      hasQuery ? (search.data?.prs ?? []) : [],
-    );
-    return rankPrs(query, merged).slice(0, MAX_RESULTS);
-  }, [recents.data, search.data, query, hasQuery]);
-
-  // The active row follows the results: reset on a new query, clamp on shrink.
-  const activeIndex = Math.min(active, Math.max(results.length - 1, 0));
-
-  // On the landing the selector is always visible, so a ⌘K "open" request is
-  // consumed as a focus request instead of stacking a dialog on top.
-  const selectorOpen = useUi((state) => state.selectorOpen);
-  useEffect(() => {
-    if (variant === "inline" && selectorOpen) {
-      inputRef.current?.focus();
-      closeSelector();
-    }
-  }, [variant, selectorOpen]);
 
   const openFreeText = (text: string): void => {
     setOpening(true);
@@ -108,18 +114,87 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
       .finally(() => setOpening(false));
   };
 
+  // A parseable PR ref (a pasted URL, owner/repo#N, a bare number) renders an
+  // immediate top row — no search round-trip; the same parse Enter has always
+  // used. A bare number still routes through the server (only it knows gh's
+  // resolved base repo); a qualified ref opens its tab directly.
+  const pasted = useMemo(() => parsePrText(query), [query]);
+  const pastedRow = useMemo((): OpenRefRow | null => {
+    if (!pasted) return null;
+    if (pasted.kind === "ref") {
+      const { owner, repo, number } = pasted.ref;
+      return {
+        key: `open-ref:${owner}/${repo}#${number}`,
+        label: `Open ${owner}/${repo}#${number}`,
+        run: () => openPr(pasted.ref),
+      };
+    }
+    const text = query.trim();
+    return {
+      key: `open-ref:#${pasted.number}`,
+      label: `Open #${pasted.number}`,
+      run: () => openFreeText(text),
+    };
+    // oxlint-disable-next-line exhaustive-deps -- openFreeText is stable per render and captures only setters
+  }, [pasted, query]);
+
+  // Remote results (and their errors) only exist while there is a live
+  // query; a cleared input is recents-only even before the debounce settles.
+  const hasQuery = query.trim().length > 0;
+  const results = useMemo(() => {
+    const tabCandidates = tabs.map((tab): SearchResultPr => ({ ...tab, source: "open" }));
+    const tabKeys = new Set(tabCandidates.map(keyOf));
+    const merged = mergeCandidates(
+      tabCandidates,
+      recents.data?.prs ?? [],
+      hasQuery ? (search.data?.prs ?? []) : [],
+    );
+    const tierOf = (pr: SearchResultPr): number =>
+      tabKeys.has(keyOf(pr)) ? TIER_TAB : pr.source === "search" ? TIER_REMOTE : TIER_RECENT;
+    const pastedKey = pasted?.kind === "ref" ? keyOf({ ...pasted.ref, source: "open" }) : null;
+    return rankPrs(query, merged, tierOf)
+      .filter((pr) => keyOf(pr) !== pastedKey)
+      .slice(0, MAX_RESULTS);
+  }, [tabs, recents.data, search.data, query, hasQuery, pasted]);
+
+  // The rows the keyboard walks: the pasted-ref row (when present) on top,
+  // then the ranked results. The active row follows its key; a key that left
+  // the list (or none yet) falls back to the top row.
+  const rowKeys = useMemo(
+    () => [...(pastedRow ? [pastedRow.key] : []), ...results.map(keyOf)],
+    [pastedRow, results],
+  );
+  const rowCount = rowKeys.length;
+  const found = activeKey === null ? -1 : rowKeys.indexOf(activeKey);
+  const activeIndex = found === -1 ? 0 : found;
+  const resultOffset = pastedRow ? 1 : 0;
+
+  // On the landing the selector is always visible, so a ⌘K "open" request is
+  // consumed as a focus request instead of stacking a dialog on top.
+  const selectorOpen = useUi((state) => state.selectorOpen);
+  useEffect(() => {
+    if (variant === "inline" && selectorOpen) {
+      inputRef.current?.focus();
+      closeSelector();
+    }
+  }, [variant, selectorOpen]);
+
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      if (!results.length) return;
+      if (!rowCount) return;
       const delta = event.key === "ArrowDown" ? 1 : -1;
-      setActive((activeIndex + delta + results.length) % results.length);
+      setActiveKey(rowKeys[(activeIndex + delta + rowCount) % rowCount] ?? null);
       return;
     }
     if (event.key === "Enter") {
       event.preventDefault();
       if (opening) return;
-      const selected = results[activeIndex];
+      if (pastedRow && activeIndex === 0) {
+        pastedRow.run();
+        return;
+      }
+      const selected = results[activeIndex - resultOffset];
       if (selected) open(selected);
       else if (query.trim()) openFreeText(query.trim());
     }
@@ -147,7 +222,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
           Search failed ({searchError}) — showing what purr knows locally.
         </p>
       );
-    if (!results.length) {
+    if (!rowCount) {
       if (searching || recents.isPending) return <p className="pr-selector-status">Searching…</p>;
       return (
         <p className="pr-selector-status">
@@ -169,30 +244,49 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
         autoFocus
         type="text"
         role="combobox"
-        aria-expanded={results.length > 0}
+        aria-expanded={rowCount > 0}
         aria-controls={listId}
-        aria-activedescendant={results.length ? `${listId}-${activeIndex}` : undefined}
+        aria-activedescendant={rowCount ? `${listId}-${activeIndex}` : undefined}
         aria-autocomplete="list"
         aria-label="Open a pull request"
         placeholder="Search PRs — repo, #number, title, branch…"
         value={query}
         onChange={(event) => {
           setQuery(event.target.value);
-          setActive(0);
+          setActiveKey(null);
           setOpenError(null);
         }}
         onKeyDown={onKeyDown}
       />
       {status}
       <ul role="listbox" id={listId} aria-label="Pull requests" className="pr-selector-list">
+        {pastedRow && (
+          <li
+            key={pastedRow.key}
+            id={`${listId}-0`}
+            role="option"
+            aria-selected={activeIndex === 0}
+            className={
+              activeIndex === 0 ? "pr-result pr-result-ref active" : "pr-result pr-result-ref"
+            }
+            onMouseEnter={() => setActiveKey(pastedRow.key)}
+            onMouseDown={(event) => {
+              // mousedown, not click: the input keeps focus and blur never races the open.
+              event.preventDefault();
+              pastedRow.run();
+            }}
+          >
+            <span className="pr-result-title">{pastedRow.label}</span>
+          </li>
+        )}
         {results.map((pr, index) => (
           <li
             key={keyOf(pr)}
-            id={`${listId}-${index}`}
+            id={`${listId}-${index + resultOffset}`}
             role="option"
-            aria-selected={index === activeIndex}
-            className={index === activeIndex ? "pr-result active" : "pr-result"}
-            onMouseEnter={() => setActive(index)}
+            aria-selected={index + resultOffset === activeIndex}
+            className={index + resultOffset === activeIndex ? "pr-result active" : "pr-result"}
+            onMouseEnter={() => setActiveKey(keyOf(pr))}
             onMouseDown={(event) => {
               // mousedown, not click: the input keeps focus and blur never races the open.
               event.preventDefault();

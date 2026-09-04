@@ -72,6 +72,39 @@ describe("App routing", () => {
   });
 });
 
+describe("non-blocking open", () => {
+  beforeEach(() => resetUi({ pr: null, booted: false }));
+
+  it("keeps the UI responsive while a session build hangs", async () => {
+    // Every unseeded fetch hangs forever — a cold auto-clone in progress.
+    const fetchMock = vi.fn(() => new Promise(() => {}));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      renderApp({ initialPr: null });
+      await waitFor(() => expect(screen.getByText(/No pull request open/)).toBeDefined());
+      // Paste a PR URL into the landing selector; Enter takes the Open row.
+      const combo = screen.getByRole("combobox");
+      fireEvent.change(combo, { target: { value: "https://github.com/slow/repo/pull/1" } });
+      fireEvent.keyDown(combo, { key: "Enter" });
+      // The selector is gone and the tab exists at once, in a loading state.
+      await waitFor(() => expect(screen.getByText(/Opening slow\/repo#1/)).toBeDefined());
+      expect(screen.queryByRole("combobox")).toBeNull();
+      expect(useUi.getState().tabs).toEqual([{ owner: "slow", repo: "repo", number: 1 }]);
+      expect(fetchMock).toHaveBeenCalled(); // its session GET is hanging right now
+      // Everything else stays interactive: another tab opens and switches.
+      act(() => openPr(fixtureRef));
+      await waitFor(() => expect(screen.getByText("Add widgets")).toBeDefined());
+      // And switching back to the still-building tab shows its loading state.
+      act(() => openPr({ owner: "slow", repo: "repo", number: 1 }));
+      await waitFor(() => expect(screen.getByText(/Opening slow\/repo#1/)).toBeDefined());
+      // Both tabs live in the strip throughout.
+      expect(useUi.getState().tabs).toHaveLength(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
 const changeHash = (hash: string): void => {
   history.replaceState(null, "", hash || " ");
   fireEvent(window, new HashChangeEvent("hashchange"));

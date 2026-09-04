@@ -65,32 +65,36 @@ const toCandidate = (pr: FuzzyPr): Candidate => ({
   branch: pr.branch?.toLowerCase(),
 });
 
-const tokenScore = (token: string, pr: Candidate): number => {
-  let best = 0;
+const numberScore = (token: string, pr: Candidate): number => {
   const digits = token.startsWith("#") ? token.slice(1) : token;
-  if (/^\d+$/.test(digits)) {
-    if (digits === pr.numberStr) best = NUMBER_EXACT;
-    else if (pr.numberStr.startsWith(digits)) best = NUMBER_PREFIX;
-  }
-  return Math.max(
-    best,
+  if (!/^\d+$/.test(digits)) return 0;
+  if (digits === pr.numberStr) return NUMBER_EXACT;
+  return pr.numberStr.startsWith(digits) ? NUMBER_PREFIX : 0;
+};
+
+/** A token's best score against the repo-identifying fields only. */
+const repoScore = (token: string, pr: Candidate): number =>
+  Math.max(
     WEIGHTS.repoFull * matchQuality(token, pr.repoFull),
     WEIGHTS.repoName * matchQuality(token, pr.repoName),
     WEIGHTS.owner * matchQuality(token, pr.owner),
+  );
+
+/** A token's best score against the non-repo fields: number, title, branch. */
+const contentScore = (token: string, pr: Candidate): number =>
+  Math.max(
+    numberScore(token, pr),
     WEIGHTS.title * matchQuality(token, pr.title),
     WEIGHTS.branch * matchQuality(token, pr.branch),
   );
-};
 
-/**
- * The whole-query score: every whitespace-separated token must match some
- * field (AND), each contributing its best field score. 0 means no match; a
- * blank query matches everything equally at 1.
- */
-export const scorePr = (query: string, pr: FuzzyPr): number => {
+const tokenScore = (token: string, pr: Candidate): number =>
+  Math.max(numberScore(token, pr), repoScore(token, pr), contentScore(token, pr));
+
+/** The plain parse's whole-query score against a prepared candidate. */
+const plainScore = (query: string, candidate: Candidate): number => {
   const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (!tokens.length) return 1;
-  const candidate = toCandidate(pr);
   let total = 0;
   for (const token of tokens) {
     const score = tokenScore(token, candidate);
@@ -101,14 +105,72 @@ export const scorePr = (query: string, pr: FuzzyPr): number => {
 };
 
 /**
+ * The whole-query score: every whitespace-separated token must match some
+ * field (AND), each contributing its best field score. 0 means no match; a
+ * blank query matches everything equally at 1.
+ */
+export const scorePr = (query: string, pr: FuzzyPr): number => plainScore(query, toCandidate(pr));
+
+/**
+ * The scoped parse: the text before the query's FIRST slash fuzzy-matches the
+ * repo (owner and/or name), and everything after it — whitespace-tokenized —
+ * matches title, branch, or number, so `purr/whitespa tog` finds "Whitespace
+ * toggle" in faux-org/demo. An empty rest (`purr/`) scopes to the repo alone.
+ * 0 when the query has no slash, no repo fragment, or either half misses.
+ */
+export const scorePrScoped = (query: string, pr: FuzzyPr): number => {
+  const trimmed = query.trim().toLowerCase();
+  const slash = trimmed.indexOf("/");
+  if (slash <= 0) return 0;
+  const candidate = toCandidate(pr);
+  const repo = repoScore(trimmed.slice(0, slash), candidate);
+  if (repo === 0) return 0;
+  let total = repo;
+  for (const token of trimmed
+    .slice(slash + 1)
+    .split(/\s+/)
+    .filter(Boolean)) {
+    const score = contentScore(token, candidate);
+    if (score === 0) return 0;
+    total += score;
+  }
+  return total;
+};
+
+/**
+ * A slash query parses BOTH ways and the results merge: scoped (repo before
+ * the slash, content after) and plain (the slash is literal text — a branch
+ * like `feat/foo`). One score per PR, so the merge cannot duplicate a PR; a
+ * scoped hit outranks every plain-only hit via a bonus larger than any
+ * achievable plain score.
+ */
+const SCOPED_BONUS = 100000;
+
+const dualScore = (query: string, pr: FuzzyPr): number => {
+  const plain = scorePr(query, pr);
+  const scoped = scorePrScoped(query, pr);
+  return scoped > 0 ? SCOPED_BONUS + scoped + plain : plain;
+};
+
+/**
  * Candidates matching `query`, best first; ties keep the input order (the
  * server puts recents first, so equal scores favor them). A blank query
- * returns the input as-is.
+ * returns the input as-is (minus tier ordering, below).
+ *
+ * `tierOf` imposes HARD tiers (lower first): a candidate in a better tier
+ * sorts above every candidate in a worse one no matter the match quality —
+ * the selector uses this for open tabs → recents → remote hits, so a remote
+ * result can never outrank what the user was just working on. Match quality
+ * (then input order) sorts within a tier.
  */
-export const rankPrs = <T extends FuzzyPr>(query: string, prs: T[]): T[] => {
-  if (!query.trim()) return [...prs];
+export const rankPrs = <T extends FuzzyPr>(
+  query: string,
+  prs: T[],
+  tierOf: (pr: T) => number = () => 0,
+): T[] => {
+  const blank = !query.trim();
   const scored = prs
-    .map((pr) => ({ pr, score: scorePr(query, pr) }))
+    .map((pr) => ({ pr, tier: tierOf(pr), score: blank ? 1 : dualScore(query, pr) }))
     .filter(({ score }) => score > 0);
-  return scored.toSorted((a, b) => b.score - a.score).map(({ pr }) => pr);
+  return scored.toSorted((a, b) => a.tier - b.tier || b.score - a.score).map(({ pr }) => pr);
 };

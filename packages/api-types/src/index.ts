@@ -734,10 +734,13 @@ export interface BootPayload {
   initialPr: PrRefPayload | null;
 }
 
-/** The POST /api/pr/open response: the canonical ref plus its session. */
+/**
+ * The POST /api/pr/open response: the canonical ref the text resolved to.
+ * Deliberately NO session — the route is parse-only, so opening never blocks
+ * on a session build; the client's `GET …/session` builds it in background.
+ */
 export interface OpenPrResult {
   ref: PrRefPayload;
-  session: SessionPayload;
 }
 
 /**

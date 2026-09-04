@@ -1709,12 +1709,20 @@ export const startServer = async ({
       return { url };
     },
 
+    /**
+     * Resolves free text to a canonical PR ref — parse only, NO session
+     * build. The session builds when the client's own `GET …/session`
+     * arrives (`openTracked`), off this response's critical path: a cold
+     * auto-clone takes tens of seconds and used to hold the selector (and
+     * its response) hostage for all of it. A build failure surfaces on that
+     * GET, which is exactly what the client's session-error escape watches.
+     */
     "POST /api/pr/open": async (url, body): Promise<OpenPrResult> => {
       const { ref: text } = asOpenBody(body);
       // Bare numbers scope to gh's resolved base repo (upstream in a fork).
       const ref = parsePrRef(text, github.currentRepoOrNull());
       if (!ref) throw new BadRequest(`cannot parse PR reference: ${text}`);
-      return { ref, session: sessionPayload(await sessions.open(ref)) };
+      return { ref };
     },
   };
 

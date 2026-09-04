@@ -2809,6 +2809,26 @@ tr.label-flash td {
   font-size: 11px;
   white-space: nowrap;
 }
+/* the immediate "Open owner/repo#N" row a pasted PR ref renders */
+.pr-result-ref {
+  font-weight: 600;
+}
+
+/* a tab whose session is still building in the background */
+.pr-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 50vh;
+  color: var(--text);
+}
+.pr-loading-hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
 
 /* the ⌘K dialog over a PR view */
 .pr-selector-overlay {

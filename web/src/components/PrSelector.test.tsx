@@ -164,6 +164,101 @@ describe("PrSelector", () => {
     }
   });
 
+  it("renders an immediate Open row for a pasted PR URL — no search round-trip", () => {
+    renderSelector();
+    type("https://github.com/faux-org/demo/pull/48");
+    const options = screen.getAllByRole("option");
+    expect(options[0]?.textContent).toContain("Open faux-org/demo#48");
+    expect(options[0]?.getAttribute("aria-selected")).toBe("true");
+    // The list never says "no matches" for a parseable ref.
+    expect(screen.queryByText(/No matches/)).toBeNull();
+    fireEvent.keyDown(input(), { key: "Enter" });
+    expect(useUi.getState().pr).toEqual({ owner: "faux-org", repo: "demo", number: 48 });
+    expect(useUi.getState().selectorOpen).toBe(false);
+  });
+
+  it("renders the immediate row for owner/repo#N and dedupes a matching result", () => {
+    renderSelector();
+    type("faux-org/demo#42"); // #42 is also in recents
+    const options = screen.getAllByRole("option");
+    const texts = options.map((option) => option.textContent ?? "");
+    expect(texts[0]).toContain("Open faux-org/demo#42");
+    // The recents duplicate of the same PR is dropped, not listed twice.
+    expect(texts.filter((text) => text.includes("42"))).toHaveLength(1);
+  });
+
+  it("renders a bare number as an Open row that routes through the server", () => {
+    const fetchMock = vi.fn(() => new Promise(() => {})); // never resolves — row only
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      renderSelector();
+      type("#77");
+      expect(screen.getAllByRole("option")[0]?.textContent).toContain("Open #77");
+      fireEvent.keyDown(input(), { key: "Enter" });
+      expect(fetchMock).toHaveBeenCalledWith("/api/pr/open", expect.anything());
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  describe("hard recency tiers", () => {
+    const tab = { owner: "faux-org", repo: "demo", number: 99 };
+
+    it("open tabs rank above recents, which rank above remote hits", () => {
+      resetUi({ pr: null, booted: false, tabs: [tab] });
+      renderSelector("inline", {
+        purr: {
+          prs: [
+            // A remote hit with the strongest possible match on the query.
+            { owner: "cli", repo: "purr", number: 7, title: "purr", source: "search" },
+          ],
+        },
+      });
+      vi.useFakeTimers();
+      try {
+        type("purr");
+        settle();
+        const texts = screen.getAllByRole("option").map((option) => option.textContent ?? "");
+        expect(texts[0]).toContain("#99"); // tier 1: the open tab
+        expect(texts[1]).toContain("#42"); // tier 2: the recents hit
+        expect(texts.at(-1)).toContain("#7"); // tier 3: the remote hit, below
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("streamed-in remote results append below without moving the selection", () => {
+      vi.useFakeTimers();
+      try {
+        renderSelector("inline", {
+          purr: {
+            prs: [
+              { owner: "cli", repo: "purr", number: 7, title: "A purr thing", source: "search" },
+              { owner: "cli", repo: "purr", number: 8, title: "purr", source: "search" },
+            ],
+          },
+        });
+        type("purr");
+        // Before the debounce: local tiers only. Arrow onto a local row.
+        fireEvent.keyDown(input(), { key: "ArrowDown" });
+        const before = screen
+          .getAllByRole("option")
+          .find((option) => option.getAttribute("aria-selected") === "true");
+        const selectedText = before?.textContent;
+        expect(selectedText).toBeTruthy();
+        settle(); // the remote tier streams in
+        const options = screen.getAllByRole("option");
+        const after = options.find((option) => option.getAttribute("aria-selected") === "true");
+        // The selection stayed on the SAME row, and remote hits sit below it.
+        expect(after?.textContent).toBe(selectedText);
+        const texts = options.map((option) => option.textContent ?? "");
+        expect(texts.at(-1)).toContain("#8");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   it("renders the dialog variant with a backdrop that closes it", () => {
     resetUi({ pr: null, booted: false, selectorOpen: true });
     renderSelector("dialog");
