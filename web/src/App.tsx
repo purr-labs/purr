@@ -18,11 +18,54 @@ import { FilePane } from "./components/FilePane.tsx";
 import { Header } from "./components/Header.tsx";
 import { Help } from "./components/Help.tsx";
 import { Landing } from "./components/Landing.tsx";
+import { PrSelector } from "./components/PrSelector.tsx";
 import { Toast } from "./components/Toast.tsx";
-import { buildHash, parseHash } from "./lib/hash.ts";
+import { buildHash, parseHash, samePrRef } from "./lib/hash.ts";
 import { filesInScope, visibleFiles } from "./lib/files.ts";
 import { useBoot as useBootQuery, useComments, useSession } from "./queries.ts";
 import { isSide, toast, useUi } from "./store.ts";
+
+/**
+ * Routes on user navigation: browser back/forward and manual `#pr=` edits
+ * fire `hashchange` (pushState/replaceState never do), re-routing between the
+ * landing and PRs and between PRs. Within-PR params (file, commit) are left
+ * to the session boot, which already honors the hash.
+ */
+const useHashRoute = (): void => {
+  useEffect(() => {
+    const onHashChange = (): void => {
+      const next = parseHash(location.hash);
+      if (samePrRef(next.pr, useUi.getState().pr)) return;
+      if (next.pr) {
+        openPr(next.pr);
+        if (next.commit) useUi.setState({ scope: next.commit });
+      } else {
+        useUi.setState({ pr: null, booted: false });
+      }
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+};
+
+/**
+ * The escape hatch for an unopenable PR — a bad `#pr=` edit, or a ref whose
+ * gh fetch/clone fails: once the session query errors with nothing cached,
+ * fall back to the landing with a toast instead of a dead screen. The hash
+ * is replaced, not pushed — bouncing off a broken PR is not a navigation.
+ */
+const useSessionErrorEscape = (): void => {
+  const pr = useUi((state) => state.pr);
+  const session = useSession();
+  const failed = pr !== null && session.isError && session.data === undefined;
+  const message = session.error?.message ?? "unknown error";
+  useEffect(() => {
+    if (!failed || !pr) return;
+    toast(`Could not open ${pr.owner}/${pr.repo}#${pr.number}: ${message}`);
+    history.replaceState(null, "", " ");
+    useUi.setState({ pr: null, booted: false });
+  }, [failed, pr, message]);
+};
 
 /**
  * Resolves the top-level route when the URL carries no `pr`: asks the server
@@ -80,7 +123,13 @@ const useHashSync = (settled: boolean): void => {
     // Within a PR, wait for the initial file pick so the hash isn't clobbered.
     if (!settled || (pr !== null && !booted)) return;
     const hash = buildHash(pr, pr ? path : null, pr ? scope : "head", view);
-    if (hash !== location.hash.slice(1)) history.replaceState(null, "", hash ? `#${hash}` : " ");
+    if (hash === location.hash.slice(1)) return;
+    const url = hash ? `#${hash}` : " ";
+    // A PR-level change is a navigation — a new history entry, so browser
+    // back/forward moves between PRs and the landing. Within one PR the hash
+    // just tracks state in place.
+    if (samePrRef(parseHash(location.hash).pr, pr)) history.replaceState(null, "", url);
+    else history.pushState(null, "", url);
   }, [settled, pr, booted, path, scope, view]);
 };
 
@@ -89,8 +138,20 @@ const useKeyboard = (): void => {
     const onKeyDown = (event: KeyboardEvent): void => {
       const target = event.target instanceof HTMLElement ? event.target : null;
       const typing = target ? ["INPUT", "TEXTAREA"].includes(target.tagName) : false;
+      // Plain ⌘K/Ctrl+K toggles the PR selector from anywhere, inputs
+      // included. Extra modifiers stay with the browser (⌘⇧K, Ctrl+Alt+K…).
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.shiftKey &&
+        !event.altKey &&
+        event.key.toLowerCase() === "k"
+      ) {
+        event.preventDefault();
+        useUi.setState((state) => ({ selectorOpen: !state.selectorOpen }));
+        return;
+      }
       if (event.key === "Escape") {
-        useUi.setState({ helpOpen: false, drawerOpen: false });
+        useUi.setState({ helpOpen: false, drawerOpen: false, selectorOpen: false });
         if (typing) target?.blur();
         return;
       }
@@ -135,11 +196,22 @@ const useKeyboard = (): void => {
 
 export const App = (): ReactNode => {
   const pr = useUi((state) => state.pr);
+  const selectorOpen = useUi((state) => state.selectorOpen);
   const settled = usePrRoute();
+  useHashRoute();
+  useSessionErrorEscape();
   useFileBoot();
   useHashSync(settled);
   useKeyboard();
-  if (pr === null) return settled ? <Landing /> : null;
+  if (pr === null) {
+    // The landing embeds the selector inline, so no dialog stacks on top.
+    return settled ? (
+      <>
+        <Landing />
+        <Toast />
+      </>
+    ) : null;
+  }
   return (
     <>
       <Header />
@@ -156,6 +228,7 @@ export const App = (): ReactNode => {
       <Drawer />
       <Toast />
       <Help />
+      {selectorOpen && <PrSelector variant="dialog" />}
     </>
   );
 };

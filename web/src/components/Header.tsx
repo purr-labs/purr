@@ -46,6 +46,13 @@ export const Header = (): ReactNode => {
             {summary ? `${summary.reviewed} / ${summary.total}` : "0 / 0"}
           </span>
         </div>
+        <button
+          className="btn"
+          title="Open another PR (⌘K)"
+          onClick={() => useUi.setState({ selectorOpen: true })}
+        >
+          Open PR
+        </button>
         <button className="btn" title="Re-fetch the PR (R)" onClick={() => void refresh()}>
           Refresh
         </button>

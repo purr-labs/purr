@@ -15,11 +15,13 @@ import {
   type PrRef,
   type SessionEntry,
 } from "./sessions.ts";
+import { createPrSearcher, createRecentsProvider, searchedToResult } from "./search.ts";
 import type {
   BootPayload,
   DraftInput,
   OpenPrResult,
   PrInfo,
+  RecentPr,
   RecentPrsPayload,
   ReviewedResult,
   SessionPayload,
@@ -322,12 +324,41 @@ const asOpenBody = (body: unknown): OpenBody => {
   return { ref: requireString(body.ref, "ref") };
 };
 
+/**
+ * Saved purr sessions plus the cwd repo's open PRs, scoped by gh's base-repo
+ * resolution (upstream over origin), so fork clones list the base repo's PRs.
+ * gh being unauthenticated or offline degrades to saved sessions only. The
+ * gh calls are async — this runs on request paths, where a synchronous gh
+ * exec would stall every other request for its duration.
+ */
+const recentPrs = async (): Promise<RecentPr[]> => {
+  const cwdRepo = await github.currentRepoOrNullAsync();
+  let openPrs: github.PullRequestListItem[] = [];
+  if (cwdRepo) {
+    try {
+      openPrs = await github.listPullRequestsAsync();
+    } catch {
+      // degrade to saved sessions
+    }
+  }
+  return mergeRecentPrs(store.listSessions(), cwdRepo, openPrs);
+};
+
 export const startServer = async ({
   initial = null,
   port = 0,
   open = true,
 }: StartServerOptions): Promise<Server> => {
   const sessions = createSessionManager();
+  const searchPrs = createPrSearcher({
+    // Recents ride a 30s single-flight cache: typing must not re-run gh.
+    recents: createRecentsProvider(recentPrs),
+    remote: async (query) => {
+      const { hits, error } = await github.searchPullRequests(query);
+      const prs = hits.flatMap((hit) => searchedToResult(hit) ?? []);
+      return error === undefined ? { prs } : { prs, error };
+    },
+  });
   // Pre-opening before listen keeps today's behavior: a broken PR ref fails
   // the launch rather than a later request.
   const initialEntry = initial ? await sessions.open(initial) : null;
@@ -403,20 +434,9 @@ export const startServer = async ({
   const routes: Record<string, RouteHandler> = {
     "GET /api/boot": (): BootPayload => ({ initialPr: initial }),
 
-    "GET /api/prs/recent": (): RecentPrsPayload => {
-      // gh's base-repo resolution (upstream over origin), so fork clones
-      // list the base repo's PRs — same scoping as `gh pr list` below.
-      const cwdRepo = github.currentRepoOrNull();
-      let openPrs: { number: number; title: string; updatedAt: string }[] = [];
-      if (cwdRepo) {
-        try {
-          openPrs = github.listPullRequests();
-        } catch {
-          // gh being unauthenticated or offline degrades recents to saved sessions.
-        }
-      }
-      return { prs: mergeRecentPrs(store.listSessions(), cwdRepo, openPrs) };
-    },
+    "GET /api/prs/recent": async (): Promise<RecentPrsPayload> => ({ prs: await recentPrs() }),
+
+    "GET /api/prs/search": (url) => searchPrs(url.searchParams.get("q") ?? ""),
 
     "POST /api/pr/open": async (url, body): Promise<OpenPrResult> => {
       const { ref: text } = asOpenBody(body);

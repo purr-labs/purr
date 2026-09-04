@@ -731,28 +731,105 @@ tr:hover .comment-button {
 .landing h1 {
   margin: 0 0 4px;
 }
-.landing-list {
+
+/* ---------------------------------------------------------- PR selector */
+
+.pr-selector {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 16px;
+}
+.pr-selector input {
+  width: 100%;
+  font: inherit;
+  padding: 8px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+}
+.pr-selector input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.pr-selector-status {
+  margin: 0;
+  color: var(--text-muted);
+}
+.pr-selector-error {
+  color: var(--red);
+}
+.pr-selector-list {
   list-style: none;
-  margin: 16px 0 0;
+  margin: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
+  max-height: 48vh;
+  overflow: auto;
 }
-.landing-entry {
-  width: 100%;
+.pr-result {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 8px;
-  padding: 8px 12px;
-  text-align: left;
-  font: inherit;
-  color: var(--text);
-  background: var(--bg-raised, transparent);
-  border: 1px solid var(--border);
+  padding: 7px 12px;
+  border: 1px solid var(--border-muted);
   border-radius: 6px;
   cursor: pointer;
 }
-.landing-entry:hover {
+.pr-result.active {
   border-color: var(--accent);
+  background: var(--bg-sunken);
+}
+.pr-result-repo {
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.pr-result-number {
+  font-family: var(--mono);
+  color: var(--text-muted);
+}
+.pr-result-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pr-result-updated {
+  color: var(--text-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* the ⌘K dialog over a PR view */
+.pr-selector-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 14vh;
+}
+.pr-selector-backdrop {
+  position: absolute;
+  inset: 0;
+  border: none;
+  padding: 0;
+  background: rgba(0, 0, 0, 0.35);
+  cursor: default;
+}
+.pr-selector-dialog {
+  position: relative;
+  width: 640px;
+  max-width: calc(100vw - 48px);
+  margin-top: 0;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.35);
+  padding: 12px;
 }

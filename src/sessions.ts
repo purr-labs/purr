@@ -223,7 +223,7 @@ export const createSessionManager = (
 export const mergeRecentPrs = (
   sessions: SessionSummary[],
   cwdRepo: string | null,
-  openPrs: { number: number; title: string; updatedAt: string }[],
+  openPrs: { number: number; title: string; updatedAt: string; headRefName?: string }[],
 ): RecentPr[] => {
   const recents: RecentPr[] = [];
   const seen = new Set<string>();
@@ -233,7 +233,13 @@ export const mergeRecentPrs = (
       for (const pr of openPrs) {
         const ref = makePrRef(owner, repo, pr.number);
         if (!ref) continue; // a malformed repo name never becomes an entry
-        recents.push({ ...ref, title: pr.title, updatedAt: pr.updatedAt, source: "open" });
+        recents.push({
+          ...ref,
+          title: pr.title,
+          ...(pr.headRefName === undefined ? {} : { branch: pr.headRefName }),
+          updatedAt: pr.updatedAt,
+          source: "open",
+        });
         seen.add(refKey(ref));
       }
     }

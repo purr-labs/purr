@@ -128,6 +128,13 @@ const gh = (...args: string[]): string =>
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- single trust boundary for `gh` CLI JSON output; T is a parse-time assertion of trusted input, callers rely on it only in return position
 const ghJson = <T>(...args: string[]): T => JSON.parse(gh(...args)) as T;
 
+/** `ghJson`, but async — for request paths that must not block the event loop. */
+const ghJsonAsync = async <T>(...args: string[]): Promise<T> => {
+  const { stdout } = await execFileAsync("gh", args, { maxBuffer: MAX_BUFFER });
+  // oxlint-disable-next-line no-unsafe-type-assertion -- same trust boundary as `ghJson`
+  return JSON.parse(stdout) as T;
+};
+
 export const currentRepo = (): string =>
   ghJson<{ nameWithOwner: string }>("repo", "view", "--json", "nameWithOwner").nameWithOwner;
 
@@ -139,6 +146,21 @@ export const currentRepo = (): string =>
 export const currentRepoOrNull = (): string | null => {
   try {
     return currentRepo();
+  } catch {
+    return null;
+  }
+};
+
+/** Async `currentRepoOrNull`, for the server's request paths. */
+export const currentRepoOrNullAsync = async (): Promise<string | null> => {
+  try {
+    const { nameWithOwner } = await ghJsonAsync<{ nameWithOwner: string }>(
+      "repo",
+      "view",
+      "--json",
+      "nameWithOwner",
+    );
+    return nameWithOwner;
   } catch {
     return null;
   }
@@ -185,14 +207,89 @@ export const cloneBare = async (repo: string, dir: string): Promise<void> => {
   });
 };
 
+/** One `gh search prs` hit. No head branch — the search API doesn't expose it. */
+export interface SearchedPr {
+  number: number;
+  title: string;
+  repository: { nameWithOwner: string };
+  author?: GhUser;
+  updatedAt: string;
+  isDraft?: boolean;
+}
+
+const SEARCH_PR_FIELDS = "number,title,repository,author,updatedAt,isDraft";
+
+const searchPrsCall = async (extra: string[]): Promise<SearchedPr[]> => {
+  const { stdout } = await execFileAsync(
+    "gh",
+    ["search", "prs", "--state", "open", "--limit", "20", "--json", SEARCH_PR_FIELDS, ...extra],
+    { maxBuffer: MAX_BUFFER },
+  );
+  // oxlint-disable-next-line no-unsafe-type-assertion -- same trust boundary as `ghJson`: gh's own --json output
+  return JSON.parse(stdout) as SearchedPr[];
+};
+
+/** Partial results with the failure surfaced — never all-or-nothing. */
+export interface PrSearchResponse {
+  hits: SearchedPr[];
+  /** Set when any of the underlying gh calls failed; `hits` may be partial. */
+  error?: string;
+}
+
+/** gh failures carry the useful text on stderr; fall back to the Error message. */
+const failureMessage = (reason: unknown): string => {
+  if (
+    typeof reason === "object" &&
+    reason !== null &&
+    "stderr" in reason &&
+    typeof reason.stderr === "string" &&
+    reason.stderr.trim()
+  ) {
+    return reason.stderr.trim();
+  }
+  return reason instanceof Error ? reason.message : String(reason);
+};
+
+/**
+ * Open PRs matching `query` across every repo gh can see: the user's own PRs
+ * (`--involves @me` — no text filter, so the client can fuzzy-match titles
+ * and numbers gh's text search would miss) plus gh's free-text search for
+ * the query. The query is split into whitespace tokens so gh ANDs the terms
+ * (one argv element would be a quoted phrase). Either call may fail (offline,
+ * rate limit, a query gh rejects) without sinking the other: whatever
+ * succeeded is returned, and any failure is surfaced in `error`. Async so a
+ * slow search API never blocks the server.
+ */
+export const searchPullRequests = async (query: string): Promise<PrSearchResponse> => {
+  const tokens = query.trim().split(/\s+/).filter(Boolean);
+  const calls = [searchPrsCall(["--involves", "@me"])];
+  // `--` stops flag parsing, so no token can become a gh flag.
+  if (tokens.length) calls.push(searchPrsCall(["--", ...tokens]));
+  const settled = await Promise.allSettled(calls);
+  const hits = settled
+    .filter((result) => result.status === "fulfilled")
+    .flatMap((result) => result.value);
+  const errors = settled
+    .filter((result) => result.status === "rejected")
+    .map((result) => failureMessage(result.reason));
+  return errors.length ? { hits, error: errors.join("; ") } : { hits };
+};
+
+const PR_LIST_FIELDS =
+  "number,title,author,updatedAt,isDraft,headRefName,additions,deletions,changedFiles";
+
 export const listPullRequests = (limit = 30): PullRequestListItem[] =>
-  ghJson<PullRequestListItem[]>(
+  ghJson<PullRequestListItem[]>("pr", "list", "--limit", String(limit), "--json", PR_LIST_FIELDS);
+
+/** Async `listPullRequests`, for the server's request paths. */
+export const listPullRequestsAsync = (limit = 30): Promise<PullRequestListItem[]> =>
+  ghJsonAsync<PullRequestListItem[]>(
     "pr",
     "list",
     "--limit",
     String(limit),
     "--json",
-    "number,title,author,updatedAt,isDraft,headRefName,additions,deletions,changedFiles",
+    PR_LIST_FIELDS,
   );
 
 export const setViewed = (pullRequestId: string, path: string, viewed: boolean): void => {

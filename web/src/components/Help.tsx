@@ -12,6 +12,7 @@ const KEYS: Array<[string, string]> = [
   ["s", "sync viewed state"],
   ["c", "comment on the focused line"],
   ["⌘↵", "open submit drawer"],
+  ["⌘K", "open another pull request"],
   ["?", "this help"],
 ];
 

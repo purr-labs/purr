@@ -5,6 +5,7 @@ import type {
   DiffFile,
   PrRefPayload,
   RecentPrsPayload,
+  SearchPrsPayload,
   SessionPayload,
 } from "@purr/api-types";
 
@@ -73,4 +74,21 @@ export const useRecentPrs = (): UseQueryResult<RecentPrsPayload> =>
   useQuery({
     queryKey: ["recent-prs"],
     queryFn: () => api<RecentPrsPayload>("/api/prs/recent"),
+  });
+
+/**
+ * The gh-backed PR search for the selector. `query` should already be
+ * debounced; recents answer the empty query, so this only runs with text.
+ * `keepPreviousData` holds the last results on screen while the next
+ * keystroke's search is in flight, and `staleTime` mirrors the server cache.
+ */
+export const usePrSearch = (query: string): UseQueryResult<SearchPrsPayload> =>
+  useQuery({
+    queryKey: ["pr-search", query],
+    enabled: query.length > 0,
+    // Previous results only bridge between two non-empty queries; a cleared
+    // input must not keep showing (or flagging errors from) the last search.
+    placeholderData: query.length > 0 ? keepPreviousData : undefined,
+    staleTime: 30_000,
+    queryFn: () => api<SearchPrsPayload>(`/api/prs/search?q=${encodeURIComponent(query)}`),
   });

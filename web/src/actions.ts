@@ -7,6 +7,7 @@ import type {
   CommentsPayload,
   DraftsResult,
   FileView,
+  OpenPrResult,
   PrRefPayload,
   ReviewedResult,
   SessionPayload,
@@ -76,8 +77,20 @@ export const openPr = (ref: PrRefPayload): void => {
     composer: null,
     replyTo: null,
     drawerOpen: false,
+    selectorOpen: false,
     booted: false,
   });
+};
+
+/**
+ * Opens a PR from free text the selector couldn't match — `owner/repo#42`, a
+ * PR URL, or a bare number (which only the server can scope, to gh's resolved
+ * base repo). The response carries the opened session, so it seeds the cache.
+ */
+export const openPrFromText = async (text: string): Promise<void> => {
+  const result = await post<OpenPrResult>("/api/pr/open", { ref: text });
+  queryClient.setQueryData(sessionKey(result.ref), result.session);
+  openPr(result.ref);
 };
 
 export const selectFile = (path: string | null): void => {

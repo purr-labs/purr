@@ -24,6 +24,11 @@ export interface UiState {
   replyTo: number | null;
   drawerOpen: boolean;
   helpOpen: boolean;
+  /**
+   * The PR-selector request flag (⌘K / header button). In a PR it opens the
+   * dialog; on the landing the inline selector consumes it as a focus request.
+   */
+  selectorOpen: boolean;
   toast: string | null;
   /** True once the initial session load has picked a file. */
   booted: boolean;
@@ -49,6 +54,7 @@ export const useUi = create<UiState>(() => ({
   replyTo: null,
   drawerOpen: false,
   helpOpen: false,
+  selectorOpen: false,
   toast: null,
   booted: false,
 }));

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, fireEvent } from "@testing-library/react";
 import type { RecentPrsPayload } from "@purr/api-types";
 
 import { resetUi } from "../test/fixtures.tsx";
@@ -22,15 +22,17 @@ const renderLanding = (payload: RecentPrsPayload): void => {
 describe("Landing", () => {
   beforeEach(() => resetUi({ pr: null, booted: false }));
 
-  it("lists recent PRs and navigates into one on click", () => {
+  it("embeds the selector listing recent PRs and navigates into one", () => {
     renderLanding({
       prs: [
         { owner: "o", repo: "r", number: 1, title: "first", source: "open" },
         { owner: "other", repo: "repo", number: 5, source: "session" },
       ],
     });
-    expect(screen.getByText(/o\/r#1 — first/)).toBeDefined();
-    screen.getByText(/other\/repo#5/).click();
+    expect(screen.getByRole("combobox")).toBeDefined();
+    const options = screen.getAllByRole("option");
+    expect(options[0]?.textContent).toContain("first");
+    fireEvent.mouseDown(options[1]!);
     expect(useUi.getState().pr).toEqual({ owner: "other", repo: "repo", number: 5 });
     expect(useUi.getState().booted).toBe(false);
   });

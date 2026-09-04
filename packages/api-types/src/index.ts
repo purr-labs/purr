@@ -176,16 +176,44 @@ export interface PrRefPayload {
   number: number;
 }
 
+/** Where a PR-selector candidate came from. */
+export type PrSource = "open" | "session" | "search";
+
 /** One entry of GET /api/prs/recent: a saved session or an open PR of the cwd repo. */
 export interface RecentPr extends PrRefPayload {
   title?: string;
+  branch?: string;
   updatedAt?: string;
-  source: "open" | "session";
+  source: Exclude<PrSource, "search">;
 }
 
 /** The GET /api/prs/recent response. */
 export interface RecentPrsPayload {
   prs: RecentPr[];
+}
+
+/**
+ * One PR-selector candidate: a recent (saved session / cwd-repo open PR) or a
+ * `gh search prs` hit. `branch` is only known for recents — gh's search API
+ * does not expose head branches, and fetching them per result would be an
+ * N+1 of gh calls.
+ */
+export interface SearchResultPr extends PrRefPayload {
+  title?: string;
+  branch?: string;
+  updatedAt?: string;
+  author?: string;
+  isDraft?: boolean;
+  source: PrSource;
+}
+
+/**
+ * The GET /api/prs/search response. `remoteError` is set when the gh search
+ * failed and `prs` degraded to recents only — partial results, never a 500.
+ */
+export interface SearchPrsPayload {
+  prs: SearchResultPr[];
+  remoteError?: string;
 }
 
 /** The GET /api/boot response: the PR the server pre-opened at launch, if any. */

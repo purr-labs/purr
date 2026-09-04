@@ -28,6 +28,11 @@ export const parsePrParam = (value: string | null): PrRefPayload | null => {
 export const buildPrParam = ({ owner, repo, number }: PrRefPayload): string =>
   `${owner}/${repo}/${number}`;
 
+/** Whether two route keys name the same PR (or are both the landing). */
+export const samePrRef = (a: PrRefPayload | null, b: PrRefPayload | null): boolean =>
+  a === b ||
+  (a !== null && b !== null && a.owner === b.owner && a.repo === b.repo && a.number === b.number);
+
 export const parseHash = (hash: string): HashLocation => {
   const params = new URLSearchParams(hash.startsWith("#") ? hash.slice(1) : hash);
   const view = params.get("view");

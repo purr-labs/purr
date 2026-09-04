@@ -69,6 +69,7 @@ const initialUi: Partial<UiState> = {
   replyTo: null,
   drawerOpen: false,
   helpOpen: false,
+  selectorOpen: false,
   toast: null,
   booted: true,
 };

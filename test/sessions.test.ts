@@ -286,12 +286,20 @@ void test("mergeRecentPrs lists cwd open PRs first, then saved sessions, deduped
     ],
     "o/r",
     [
-      { number: 1, title: "first", updatedAt: "2026-08-30" },
+      { number: 1, title: "first", updatedAt: "2026-08-30", headRefName: "feat-1" },
       { number: 2, title: "second", updatedAt: "2026-08-29" },
     ],
   );
   assert.deepEqual(merged, [
-    { owner: "o", repo: "r", number: 1, title: "first", updatedAt: "2026-08-30", source: "open" },
+    {
+      owner: "o",
+      repo: "r",
+      number: 1,
+      title: "first",
+      branch: "feat-1",
+      updatedAt: "2026-08-30",
+      source: "open",
+    },
     { owner: "o", repo: "r", number: 2, title: "second", updatedAt: "2026-08-29", source: "open" },
     { owner: "other", repo: "repo", number: 5, source: "session" },
   ]);

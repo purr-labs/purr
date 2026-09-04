@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildHash, parseHash, parsePrParam } from "./hash.ts";
+import { buildHash, parseHash, parsePrParam, samePrRef } from "./hash.ts";
 
 const PR = { owner: "faux-org", repo: "demo", number: 7 };
 
@@ -63,5 +63,16 @@ describe("parsePrParam", () => {
     expect(parsePrParam("purr/7")).toBeNull();
     expect(parsePrParam("o/r/x")).toBeNull();
     expect(parsePrParam("o/r/7/extra")).toBeNull();
+  });
+});
+
+describe("samePrRef", () => {
+  it("compares route keys, treating both-null as the same landing route", () => {
+    expect(samePrRef(null, null)).toBe(true);
+    expect(samePrRef(PR, { ...PR })).toBe(true);
+    expect(samePrRef(PR, null)).toBe(false);
+    expect(samePrRef(null, PR)).toBe(false);
+    expect(samePrRef(PR, { ...PR, number: 8 })).toBe(false);
+    expect(samePrRef(PR, { ...PR, repo: "other" })).toBe(false);
   });
 });
