@@ -618,9 +618,12 @@ body {
 }
 
 .churn-tooltip {
-  position: absolute;
-  top: 100%;
-  left: 0;
+  /* `top`/`left` come from an inline style (position: fixed, computed off
+     the trigger's own getBoundingClientRect — see placeTooltip in
+     ChurnWidget.tsx) rather than from here: a tooltip positioned relative
+     to its trigger (the old `position: absolute; top: 100%`) gets clipped
+     by any scrolling ancestor's `overflow: hidden` — exactly what the
+     sidebar's file-pane/commit-rail panes do to one near their edge. */
   z-index: 30;
   display: flex;
   flex-direction: column;
@@ -628,9 +631,10 @@ body {
   /* Bridges the gap to the trigger with padding, not margin, so that strip
      stays part of this element's hoverable box — the pointer's path from
      the trigger down into the tooltip never crosses a dead zone that would
-     fire `mouseleave` on the trigger (ChurnIndicator.tsx) before arriving. */
+     fire `mouseleave` on the trigger (ChurnIndicator.tsx) before arriving.
+     Swapped to the opposite edge by `.churn-tooltip-above` when the tooltip
+     flipped above its trigger for lack of room below. */
   padding-top: 6px;
-  margin-top: 0;
   background: var(--bg-raised);
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -641,6 +645,11 @@ body {
   max-width: 360px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
   white-space: normal;
+}
+
+.churn-tooltip-above {
+  padding-top: 0;
+  padding-bottom: 14px;
 }
 
 .churn-tooltip-row {

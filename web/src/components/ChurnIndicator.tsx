@@ -1,7 +1,12 @@
 import type { ReactNode } from "react";
 import type { ChurnPayload } from "@purr/api-types";
 
-import { ChurnBreakdownContent, compact, useChurnTooltip } from "./ChurnWidget.tsx";
+import {
+  ChurnBreakdownContent,
+  churnTooltipProps,
+  compact,
+  useChurnTooltip,
+} from "./ChurnWidget.tsx";
 
 /**
  * The header's +/- churn indicator. The always-visible number is the
@@ -14,7 +19,7 @@ import { ChurnBreakdownContent, compact, useChurnTooltip } from "./ChurnWidget.t
  * rather than duplicated here.
  */
 export const ChurnIndicator = ({ churn }: { churn: ChurnPayload }): ReactNode => {
-  const { open, id, triggerProps } = useChurnTooltip();
+  const { open, id, position, triggerRef, tooltipRef, triggerProps } = useChurnTooltip();
   const { handwritten, generated } = churn;
   const hasGenerated = generated.totalFiles > 0;
   // The combined churn note mixes +/- under one number, so it drops the sign
@@ -23,6 +28,7 @@ export const ChurnIndicator = ({ churn }: { churn: ChurnPayload }): ReactNode =>
 
   return (
     <span
+      ref={triggerRef}
       className="churn"
       {...triggerProps}
       // The gap to the trigger is bridged with padding (not margin) on the
@@ -34,7 +40,7 @@ export const ChurnIndicator = ({ churn }: { churn: ChurnPayload }): ReactNode =>
       <span className="minus">−{handwritten.deletions}</span>
       {hasGenerated && <span className="churn-gen"> ({compact(genTotal)} gen)</span>}
       {open && (
-        <span id={id} role="tooltip" className="churn-tooltip">
+        <span {...churnTooltipProps(id, position, tooltipRef)}>
           <ChurnBreakdownContent breakdown={churn} />
         </span>
       )}

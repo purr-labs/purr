@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { ChurnPayload } from "@purr/api-types";
 
 import { ChurnWidget } from "./ChurnWidget.tsx";
@@ -8,6 +8,43 @@ const findWidget = (container: HTMLElement): HTMLElement => {
   const widget = container.querySelector<HTMLElement>(".churn-widget");
   if (!widget) throw new Error("churn widget not found");
   return widget;
+};
+
+/** A full DOMRect for the parts a test doesn't care about, overridden by `rect`. */
+const domRect = (rect: Partial<DOMRect>): DOMRect => ({
+  top: 0,
+  left: 0,
+  right: 0,
+  bottom: 0,
+  width: 0,
+  height: 0,
+  x: 0,
+  y: 0,
+  toJSON: () => ({}),
+  ...rect,
+});
+
+/**
+ * Stubs `getBoundingClientRect` globally, dispatching by CSS selector — the
+ * trigger and tooltip elements aren't in hand until after the render/hover
+ * that creates them, and the tooltip's own rect is read inside a layout
+ * effect that runs synchronously as part of that same hover, too early to
+ * grab the node and mock it individually first.
+ */
+const mockRects = (rects: Record<string, Partial<DOMRect>>): void => {
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: HTMLElement) {
+      for (const [selector, rect] of Object.entries(rects)) {
+        if (this.matches(selector)) return domRect(rect);
+      }
+      return domRect({});
+    },
+  );
+};
+
+const setViewport = (width: number, height: number): void => {
+  Object.defineProperty(window, "innerWidth", { value: width, configurable: true });
+  Object.defineProperty(window, "innerHeight", { value: height, configurable: true });
 };
 
 describe("ChurnWidget", () => {
@@ -200,5 +237,177 @@ describe("ChurnWidget", () => {
     expect(byFileTypeIndex).toBeGreaterThan(-1);
     expect(generatedFilesIndex).toBeGreaterThan(byFileTypeIndex);
     expect(lockfileIndex).toBeGreaterThan(generatedFilesIndex);
+  });
+
+  describe("fixed positioning (escaping a scrolling ancestor's clip)", () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it("positions the tooltip fixed, below the trigger when there's room", () => {
+      setViewport(1200, 800);
+      mockRects({
+        ".churn-widget": { top: 100, left: 50, bottom: 120, right: 150, width: 100, height: 20 },
+        ".churn-tooltip": { width: 220, height: 80 },
+      });
+      const { container } = render(<ChurnWidget additions={1} deletions={0} />);
+      fireEvent.mouseEnter(findWidget(container));
+      const tooltip = screen.getByRole("tooltip");
+      expect(tooltip.style.position).toBe("fixed");
+      expect(tooltip.style.top).toBe("120px"); // trigger.bottom
+      expect(tooltip.style.left).toBe("50px"); // trigger.left
+      expect(tooltip.className).not.toContain("churn-tooltip-above");
+    });
+
+    it("flips above the trigger when there's no room below", () => {
+      setViewport(1200, 200);
+      mockRects({
+        ".churn-widget": { top: 150, left: 50, bottom: 170, right: 150, width: 100, height: 20 },
+        ".churn-tooltip": { width: 220, height: 80 },
+      });
+      const { container } = render(<ChurnWidget additions={1} deletions={0} />);
+      fireEvent.mouseEnter(findWidget(container));
+      const tooltip = screen.getByRole("tooltip");
+      // bottom(170) + height(80) = 250 > innerHeight(200) -> flips above.
+      expect(tooltip.style.top).toBe("70px"); // trigger.top(150) - height(80)
+      expect(tooltip.className).toContain("churn-tooltip-above");
+    });
+
+    it("clamps left/right into the viewport with a margin", () => {
+      setViewport(300, 800);
+      mockRects({
+        ".churn-widget": { top: 100, left: 250, bottom: 120, right: 350, width: 100, height: 20 },
+        ".churn-tooltip": { width: 220, height: 80 },
+      });
+      const { container } = render(<ChurnWidget additions={1} deletions={0} />);
+      fireEvent.mouseEnter(findWidget(container));
+      const tooltip = screen.getByRole("tooltip");
+      // Naive left (trigger.left = 250) would push the 220-wide tooltip past
+      // the 300-wide viewport; clamped to viewportWidth - width - margin.
+      expect(tooltip.style.left).toBe("72px"); // 300 - 220 - 8
+    });
+
+    it("dismisses on scroll — a fixed tooltip doesn't track its pane scrolling under it", () => {
+      const { container } = render(<ChurnWidget additions={1} deletions={0} />);
+      fireEvent.mouseEnter(findWidget(container));
+      expect(screen.getByRole("tooltip")).toBeTruthy();
+      fireEvent.scroll(window);
+      expect(screen.queryByRole("tooltip")).toBeNull();
+    });
+
+    it("still dismisses on Escape, one layer only, once fixed-positioned", () => {
+      const { container } = render(<ChurnWidget additions={1} deletions={0} />);
+      fireEvent.mouseEnter(findWidget(container));
+      expect(screen.getByRole("tooltip")).toBeTruthy();
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(screen.queryByRole("tooltip")).toBeNull();
+    });
+
+    it("dismisses on window resize — a fixed tooltip's placement is a stale snapshot once the viewport changes", () => {
+      const { container } = render(<ChurnWidget additions={1} deletions={0} />);
+      fireEvent.mouseEnter(findWidget(container));
+      expect(screen.getByRole("tooltip")).toBeTruthy();
+      fireEvent.resize(window);
+      expect(screen.queryByRole("tooltip")).toBeNull();
+    });
+
+    it("does NOT dismiss when the scroll happens inside the tooltip itself (its generated-files list scrolls)", () => {
+      const files = Array.from({ length: 14 }, (_, i) => ({
+        path: `gen/file-${i}.min.js`,
+        additions: 1,
+        deletions: 0,
+      }));
+      const breakdown: ChurnPayload = {
+        handwritten: { additions: 0, deletions: 0 },
+        generated: { additions: 14, deletions: 0, totalFiles: 14, files },
+        suffixes: [],
+      };
+      const { container } = render(
+        <ChurnWidget additions={14} deletions={0} breakdown={breakdown} />,
+      );
+      fireEvent.mouseEnter(findWidget(container));
+      const tooltip = screen.getByRole("tooltip");
+      const filesList = tooltip.querySelector(".churn-tooltip-files");
+      if (!filesList) throw new Error("generated-files list not found");
+
+      // Scrolling the list INSIDE the tooltip must not be mistaken for the
+      // trigger's pane scrolling out from under it.
+      fireEvent.scroll(filesList);
+      expect(screen.getByRole("tooltip")).toBeTruthy();
+
+      // A scroll outside the tooltip (the window, or the file/commit pane)
+      // still dismisses it as before.
+      fireEvent.scroll(window);
+      expect(screen.queryByRole("tooltip")).toBeNull();
+    });
+
+    describe("repositioning when the tooltip's own content resizes while open", () => {
+      /** A minimal ResizeObserver stub — jsdom has none — that hands the
+       * test direct control over when the "resize" fires, so it can grow
+       * the tooltip mid-hover and assert the placement effect reacted. */
+      class FakeResizeObserver {
+        static instances: FakeResizeObserver[] = [];
+        callback: () => void;
+        constructor(callback: () => void) {
+          this.callback = callback;
+          FakeResizeObserver.instances.push(this);
+        }
+        observe(): void {}
+        unobserve(): void {}
+        disconnect(): void {}
+      }
+
+      afterEach(() => {
+        FakeResizeObserver.instances = [];
+        vi.unstubAllGlobals();
+      });
+
+      it("re-measures on a ResizeObserver callback, moving a flipped-above tooltip UP as it grows instead of freezing", () => {
+        vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+        setViewport(1200, 300);
+        // Trigger sits low enough that a small tooltip already has to flip
+        // above it (no room below in a 300px-tall viewport).
+        const tooltipSize = { width: 220, height: 50 };
+        mockRects({
+          ".churn-widget": { top: 260, left: 50, bottom: 280, right: 150, width: 100, height: 20 },
+        });
+        vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+          function (this: HTMLElement) {
+            if (this.matches(".churn-widget")) {
+              return domRect({
+                top: 260,
+                left: 50,
+                bottom: 280,
+                right: 150,
+                width: 100,
+                height: 20,
+              });
+            }
+            if (this.matches(".churn-tooltip")) return domRect(tooltipSize);
+            return domRect({});
+          },
+        );
+
+        const { container } = render(<ChurnWidget additions={1} deletions={0} />);
+        fireEvent.mouseEnter(findWidget(container));
+        const tooltip = screen.getByRole("tooltip");
+        // Flipped above: top = trigger.top(260) - height(50) = 210.
+        expect(tooltip.style.top).toBe("210px");
+        expect(tooltip.className).toContain("churn-tooltip-above");
+
+        // Content grows (e.g. a mid-hover session refresh adds rows) —
+        // without a re-measure this would stay at top:210, so the taller
+        // tooltip (210 + 150 = 360) would grow DOWNWARD past its old top,
+        // right over the trigger (top 260). The fix moves `top` up instead,
+        // keeping the tooltip's bottom edge flush with the trigger's top.
+        tooltipSize.height = 150;
+        expect(FakeResizeObserver.instances).toHaveLength(1);
+        act(() => {
+          FakeResizeObserver.instances[0]!.callback();
+        });
+
+        expect(tooltip.style.top).toBe("110px"); // 260 - 150, moved UP, not frozen at 210
+      });
+    });
   });
 });
