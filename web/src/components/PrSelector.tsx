@@ -52,6 +52,7 @@ import { setLandingScope, useLandingScope } from "../lib/landingScope.ts";
 import { parsePrText } from "../lib/prRef.ts";
 import { relativeTime, secondsUntil } from "../lib/time.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
+import { useModalDismiss } from "../lib/useModalDismiss.ts";
 import { useBoot, usePrSearch, useRecentPrs } from "../queries.ts";
 import { closeActiveModal, useUi } from "../store.ts";
 import { ScopeMenu } from "./ScopeMenu.tsx";
@@ -443,6 +444,28 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
     document.addEventListener("keydown", onTabTrap);
     return () => document.removeEventListener("keydown", onTabTrap);
   }, [variant]);
+
+  /**
+   * Escape, via the shared dismiss stack (C1, whole-batch review): the
+   * dialog used to handle Escape ONLY in the input's own bubble-phase
+   * `onKeyDown` below, so any already-open dismissible (a tooltip, the
+   * merge box's editor-collapse) consumed the SAME Escape first, at
+   * document capture, and the dialog never saw it. `enabled` gates this to
+   * the `dialog` variant only — `inline` has no backdrop to peel off from
+   * under anything, and keeps handling its own Escape below exactly as
+   * before. The two-stage behavior (clear the query first; only close once
+   * it's already empty) is preserved here — `useModalDismiss` calls this
+   * on EVERY Escape while the dialog is topmost, not just the last one.
+   */
+  const escapeAction = (): void => {
+    if (query) {
+      setQuery("");
+      setActiveKey(null);
+      return;
+    }
+    closeActiveModal();
+  };
+  useModalDismiss("selector", variant === "dialog", escapeAction);
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
     // Mid-composition (an IME candidate window is open) the arrows and Enter

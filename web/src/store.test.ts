@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrRefPayload } from "@purr/api-types";
 
 import { resetUi } from "./test/fixtures.tsx";
+import { TOOLTIP_TRIGGER_ATTR } from "./lib/tooltipNesting.ts";
 import {
   persistPr,
   readGlobal,
@@ -12,11 +13,13 @@ import {
 } from "./lib/uiState.ts";
 import {
   beginLineSelection,
+  closeActiveModal,
   closePanelById,
   closeTab,
   dragLineSelection,
   loadLargeDiff,
   markSeen,
+  openExclusiveModal,
   openSplitPanel,
   openTab,
   prTabKey,
@@ -25,6 +28,7 @@ import {
   setFileSort,
   showLanding,
   toggleConversation,
+  toggleExclusiveModal,
   useUi,
   type UiState,
 } from "./store.ts";
@@ -520,5 +524,134 @@ describe("durable scope memory", () => {
       locations: { head: { active: panel, panels: { [panel]: { path: "a.ts", dir: null } } } },
     });
     expect(readPr(prTabKey(prA)).locations?.head?.panels[panel]?.path).toBe("a.ts");
+  });
+});
+
+/**
+ * `openExclusiveModal`/`toggleExclusiveModal`/`closeActiveModal` — the ONLY
+ * writers of `activeModal`/`modalOpener`/`modalOpenerFallback` (see
+ * `UiState`'s own doc). Exercised directly against the store, with plain
+ * DOM nodes, rather than through a full component render: the fallback
+ * chain `closeActiveModal` walks is pure DOM-and-state logic, and the
+ * whole point of a unit test here is precise control over which candidate
+ * is (or isn't) still attached at close time.
+ */
+describe("modal exclusivity and focus restore", () => {
+  beforeEach(() => resetUi({ pr: null, booted: false }));
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  it("captures the focused element as modalOpener when the first modal opens", () => {
+    const opener = document.createElement("button");
+    document.body.append(opener);
+    opener.focus();
+
+    openExclusiveModal("selector");
+
+    expect(useUi.getState().activeModal).toBe("selector");
+    expect(useUi.getState().modalOpener).toBe(opener);
+  });
+
+  it("a swap keeps the ORIGINAL opener, not the second modal's own trigger", () => {
+    const opener = document.createElement("button");
+    document.body.append(opener);
+    opener.focus();
+    openExclusiveModal("selector");
+
+    // The finder's own trigger (say) gains focus as it opens; a swap to
+    // Settings must still hand focus back to the FIRST opener, not this one.
+    const secondTrigger = document.createElement("button");
+    document.body.append(secondTrigger);
+    secondTrigger.focus();
+    openExclusiveModal("settings");
+
+    expect(useUi.getState().activeModal).toBe("settings");
+    expect(useUi.getState().modalOpener).toBe(opener);
+  });
+
+  it("toggling the SAME modal closed restores focus and clears both fields", () => {
+    const opener = document.createElement("button");
+    document.body.append(opener);
+    opener.focus();
+    openExclusiveModal("selector");
+    document.body.focus(); // simulates focus having moved elsewhere while open
+
+    toggleExclusiveModal("selector");
+
+    expect(useUi.getState().activeModal).toBeNull();
+    expect(useUi.getState().modalOpener).toBeNull();
+    expect(useUi.getState().modalOpenerFallback).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it("closeActiveModal is a no-op when nothing is open", () => {
+    expect(() => closeActiveModal()).not.toThrow();
+    expect(useUi.getState().activeModal).toBeNull();
+  });
+
+  /**
+   * The plausible finding (whole-batch review): `⌘,` while focus is inside
+   * a reviewer popover's `PersonPicker` input blurs it, the popover reads
+   * that as "focus left" and closes, unmounting the very node `modalOpener`
+   * pointed to — `.focus()` on a detached node is a silent no-op.
+   * `modalOpenerFallback` — the nearest ancestor carrying
+   * `TOOLTIP_TRIGGER_ATTR`, exactly what `ReviewStatusPill`/`AssigneeStrip`
+   * mark their own trigger pill with — is what survives instead.
+   */
+  it("falls back to the tooltip-trigger-marked ancestor when the opener is detached", () => {
+    const pill = document.createElement("span");
+    pill.setAttribute(TOOLTIP_TRIGGER_ATTR, "");
+    pill.tabIndex = 0;
+    document.body.append(pill);
+    const popoverInput = document.createElement("input");
+    pill.append(popoverInput); // a real DOM descendant, like the real popover
+    popoverInput.focus();
+
+    openExclusiveModal("settings");
+    expect(useUi.getState().modalOpener).toBe(popoverInput);
+    expect(useUi.getState().modalOpenerFallback).toBe(pill);
+
+    // The popover closes as a side effect of Settings opening, unmounting
+    // its own content — the pill (its trigger) is untouched.
+    popoverInput.remove();
+    closeActiveModal();
+
+    expect(document.activeElement).toBe(pill);
+  });
+
+  it("falls back to the active PR tab when the opener recorded no fallback of its own", () => {
+    const tab = document.createElement("div");
+    tab.setAttribute("role", "tab");
+    tab.tabIndex = 0;
+    document.body.append(tab);
+
+    const opener = document.createElement("button");
+    document.body.append(opener);
+    opener.focus();
+    openExclusiveModal("selector"); // opener has no TOOLTIP_TRIGGER_ATTR ancestor
+    opener.remove();
+
+    closeActiveModal();
+
+    expect(document.activeElement).toBe(tab);
+  });
+
+  it("falls back to the first focusable element in #root when nothing else survives", () => {
+    const root = document.createElement("div");
+    root.id = "root";
+    const fallbackButton = document.createElement("button");
+    root.append(fallbackButton);
+    document.body.append(root);
+
+    const opener = document.createElement("button");
+    document.body.append(opener);
+    opener.focus();
+    openExclusiveModal("selector");
+    opener.remove();
+
+    closeActiveModal();
+
+    expect(document.activeElement).toBe(fallbackButton);
   });
 });

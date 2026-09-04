@@ -42,6 +42,7 @@ import { mergeBoxKey, useChecks, useMergeBox, useSession, useStatus } from "../q
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { useGithubReachable } from "./OfflineIndicator.tsx";
+import { ButtonProgress } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
@@ -410,7 +411,11 @@ export const MergeBox = (): ReactNode => {
             disabled={deleting}
             onClick={() => void deleteHeadBranch()}
           >
-            {deleting ? "Deleting…" : DELETE_BRANCH_BUTTON}
+            <ButtonProgress
+              busy={deleting}
+              idleLabel={DELETE_BRANCH_BUTTON}
+              busyLabel="Deleting…"
+            />
           </button>
         </div>
       )}
@@ -483,7 +488,16 @@ export const MergeBox = (): ReactNode => {
                     void confirm();
                   }}
                 >
-                  {ui.busy ? "Merging…" : view.confirmLabel}
+                  {/* `ButtonProgress`, not a bare ternary: it carries the spinner AND
+                      registers with `busyAnnouncer`, so a screen-reader user hears
+                      that an irreversible action is running rather than watching a
+                      label they cannot see change. Of every button in purr, this is
+                      the one where that matters most. */}
+                  <ButtonProgress
+                    busy={ui.busy}
+                    idleLabel={view.confirmLabel}
+                    busyLabel="Merging…"
+                  />
                 </button>
                 <button type="button" className="btn btn-ghost" onClick={collapse}>
                   {CANCEL}

@@ -9,12 +9,13 @@
 // A real dialog, not a bare panel like Help.tsx: `role="dialog"` +
 // `aria-modal` + `aria-labelledby`, a Tab/Shift+Tab focus trap, focus moves
 // in on open (its first focusable control) and Escape is wired through the
-// shared `dismissStack` (lib/dismissStack.ts) rather than the global
-// App.tsx Escape handler — that handler's Escape branch already resets a
-// pile of OTHER open-panel flags in one `setState`, and `closeActiveModal`
-// firing there TOO would double-close on the SAME Escape the dismiss stack
-// just consumed (it calls `stopPropagation` in the capture phase
-// specifically so the two never double-react — see that file's doc).
+// shared `dismissStack` (via `useModalDismiss`, lib/useModalDismiss.ts)
+// rather than the global App.tsx Escape handler — that handler's Escape
+// branch already resets a pile of OTHER open-panel flags in one
+// `setState`, and `closeActiveModal` firing there TOO would double-close
+// on the SAME Escape the dismiss stack just consumed (it calls
+// `stopPropagation` in the capture phase specifically so the two never
+// double-react — see that file's doc).
 //
 // Focus-restore-on-close is NOT this component's job (F1, third review
 // pass): `closeActiveModal` (store.ts) captured the opener when this modal
@@ -25,8 +26,8 @@
 // the document.
 import { useEffect, useId, useRef, type ReactNode } from "react";
 
-import { pushDismissible } from "../lib/dismissStack.ts";
 import type { ColorVisionPref } from "../lib/colorVision.ts";
+import { useModalDismiss } from "../lib/useModalDismiss.ts";
 import { setColorVisionPref, useColorVision } from "../colorVision.ts";
 import { closeActiveModal, useUi } from "../store.ts";
 import { SettingsStorage } from "./SettingsStorage.tsx";
@@ -60,6 +61,12 @@ export const SettingsModal = (): ReactNode => {
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const titleId = useId();
 
+  // Escape, via the shared dismiss stack — see `useModalDismiss`'s own doc
+  // for why this can no longer be a private `pushDismissible` call inline
+  // here (C1, whole-batch review: the fix has to live somewhere a fourth
+  // modal can't skip, not just be correct in the one place it already was).
+  useModalDismiss("settings", true);
+
   useEffect(() => {
     if (!open) return undefined;
     const dialog = dialogRef.current;
@@ -84,11 +91,7 @@ export const SettingsModal = (): ReactNode => {
       }
     };
     document.addEventListener("keydown", onKeyDown);
-    const unregister = pushDismissible(close);
-    return () => {
-      document.removeEventListener("keydown", onKeyDown);
-      unregister();
-    };
+    return () => document.removeEventListener("keydown", onKeyDown);
   }, [open]);
 
   if (!open) return null;

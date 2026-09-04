@@ -2378,6 +2378,20 @@ describe("mergePullRequest — the one irreversible action", () => {
     );
   });
 
+  it("invalidates the dashboard so the merged row stops looking open", async () => {
+    // `pr-browse` holds its answer for a 60s staleTime, so without this the row the
+    // user just merged sits there looking open for up to a minute — on the one
+    // surface they visit to see what is still open.
+    const spy = vi.spyOn(queryClient, "invalidateQueries");
+    const { release } = deferredMerge(mergedResult());
+    const pending = mergePullRequest(mergeBody());
+    release();
+    await pending;
+    const keys = spy.mock.calls.map((call) => JSON.stringify(call[0]?.queryKey));
+    expect(keys).toContain(JSON.stringify(["pr-browse"]));
+    spy.mockRestore();
+  });
+
   it("lands its cache write on the ORIGINATING tab, never the one switched to", async () => {
     // §3.6: the ref is pinned synchronously at the call, and every cache write is
     // keyed by it. A merge landing on the wrong PR's chip would be the worst

@@ -5,10 +5,10 @@
 // `reviewPayload` does) spawn multiple fake-gh processes at once, and there is
 // no guarantee about which one's process the OS schedules first — so plain
 // call-order (FIFO) queuing cannot reliably pin a specific response to a
-// specific logical query. `respondWhen` answers by content instead: it
-// matches a substring against the invocation's GraphQL query text, so each
-// concurrent call gets the response for what it actually asked, regardless of
-// scheduling order. Both queues are also safe under concurrent claims: each
+// specific logical query. `respondWhen` answers by content instead: it matches a
+// substring against the invocation's GraphQL query text — or, for a call that has
+// none, against its argv — so each concurrent call gets the response for what it
+// actually asked, regardless of scheduling order. Both queues are also safe under concurrent claims: each
 // gh process claims its slot via an exclusive (`wx`) file create — atomic at
 // the OS level — rather than a JS-level read-modify-write.
 //
@@ -41,10 +41,13 @@ export interface FakeGh {
    */
   respond: (...payloads: string[]) => void;
   /**
-   * Answers only calls whose GraphQL query text (from `-f query=...` or the
-   * `--input -` stdin body) contains `match`. Rules are tried in the order
-   * registered and each is consumed at most once — register one per expected
-   * concurrent call.
+   * Answers only calls whose content contains `match`: the GraphQL query text (from
+   * `-f query=...` or the `--input -` stdin body) for a GraphQL call, and the joined
+   * ARGV for everything else — so a REST call can be named too, which is what makes
+   * it possible to exercise a REST write under `defaultDeny` at all.
+   *
+   * Rules are tried in the order registered and each is consumed at most once —
+   * register one per expected concurrent call.
    */
   respondWhen: (match: string, payload: string) => void;
 }
@@ -146,10 +149,15 @@ if (queryText === undefined && stdin !== undefined) {
 
 let next;
 let matched = false;
-if (queryText !== undefined) {
+// GraphQL calls match on their QUERY TEXT; everything else matches on its ARGV.
+// Without the argv half, a REST call had no way to be named by a rule at all — which
+// made \`defaultDeny\`'s "a content-matched rule is the one way through" false for
+// REST writes, since no rule could ever match one. Found by testing the helper.
+const matchTarget = queryText !== undefined ? queryText : args.join(" ");
+{
   const allRules = JSON.parse(fs.readFileSync(${JSON.stringify(rules)}, "utf8"));
   for (let i = 0; i < allRules.length; i++) {
-    if (!queryText.includes(allRules[i].match)) continue;
+    if (!matchTarget.includes(allRules[i].match)) continue;
     if (!claim(\`claim-rule-\${i}\`)) continue; // already consumed by a concurrent sibling
     next = allRules[i].payload;
     matched = true;

@@ -18,10 +18,12 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
 
 import { MergeBox, MERGE_ARMING_MS } from "./MergeBox.tsx";
+import { ConversationPane } from "./ConversationPane.tsx";
 import { mergeBoxView } from "../lib/mergeBox.ts";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import {
   emptyReview,
+  unchangedStatus,
   fixtureRef,
   makeChecksPayload,
   makeMergeBox,
@@ -33,9 +35,9 @@ import {
   restingMergeUi,
 } from "../test/fixtures.tsx";
 import { queryClient } from "../queryClient.ts";
-import { checksKey, mergeBoxKey, sessionKey } from "../queries.ts";
+import { checksKey, mergeBoxKey, reviewKey, sessionKey, statusKey } from "../queries.ts";
 import { useUi } from "../store.ts";
-import type { MergeBoxPayload } from "@purr/api-types";
+import type { MergeBoxPayload, PrRefPayload } from "@purr/api-types";
 
 /** The response a successful merge answers with. */
 const mergedResponse = {
@@ -89,6 +91,29 @@ const renderBox = (
 const startButton = (): HTMLElement => screen.getByRole("button", { name: /Squash and merge/ });
 const confirmButton = (): HTMLElement | null =>
   document.querySelector<HTMLElement>(".merge-confirm");
+
+/**
+ * Waits out the arming window on REAL timers, then waits for the re-render that flips
+ * Confirm's `aria-disabled` to "false".
+ *
+ * Real timers deliberately, for every test that needs Confirm ARMED. React's scheduler
+ * captures the real `setImmediate`, so under fake timers
+ * `advanceTimersByTimeAsync(MERGE_ARMING_MS + 10)` fires the arming timeout but the
+ * `armed: true` state commit still rides a real macrotask: a `fireEvent.click` on the
+ * next line could land first, the click was refused, and the test failed for a reason
+ * unrelated to what it checked (1 in 3 full-suite runs). Draining that reliably from
+ * inside fake timers means fighting `waitFor`, which itself wants to advance them.
+ * The window is 300ms — waiting it out costs a few hundred milliseconds per test and
+ * removes the whole class of problem, which is the trade the real-timer cases further
+ * down this file already make.
+ *
+ * The one test that asserts behaviour WITHIN the window keeps fake timers, because it
+ * never needs the armed state at all.
+ */
+const armConfirm = async (): Promise<void> => {
+  await new Promise((resolve) => setTimeout(resolve, MERGE_ARMING_MS + 20));
+  await waitFor(() => expect(confirmButton()?.getAttribute("aria-disabled")).toBe("false"));
+};
 
 beforeEach(() => {
   resetUi();
@@ -176,11 +201,9 @@ describe("the arming window (§3.1)", () => {
   });
 
   it("accepts a Confirm click once the window has passed", async () => {
-    vi.useFakeTimers();
     renderBox();
     fireEvent.click(startButton());
-    await vi.advanceTimersByTimeAsync(MERGE_ARMING_MS + 10);
-    expect(confirmButton()?.getAttribute("aria-disabled")).toBe("false");
+    await armConfirm();
     fireEvent.click(confirmButton()!);
     expect(mergeCalls()).toHaveLength(1);
   });
@@ -188,10 +211,9 @@ describe("the arming window (§3.1)", () => {
   it("issues exactly ONE request under a rapid double-click on Confirm", async () => {
     // Belt and braces to the belt and braces: even past the arming window, the
     // single-flight registry makes the second click ride the first promise (§3.2).
-    vi.useFakeTimers();
     renderBox();
     fireEvent.click(startButton());
-    await vi.advanceTimersByTimeAsync(MERGE_ARMING_MS + 10);
+    await armConfirm();
     const confirm = confirmButton()!;
     fireEvent.click(confirm);
     fireEvent.click(confirm);
@@ -199,12 +221,76 @@ describe("the arming window (§3.1)", () => {
   });
 
   it("sends the head oid the box was computed for", async () => {
-    vi.useFakeTimers();
     renderBox(makeMergeBox({ headRefOid: "b".repeat(40) }));
     fireEvent.click(startButton());
-    await vi.advanceTimersByTimeAsync(MERGE_ARMING_MS + 10);
+    await armConfirm();
     fireEvent.click(confirmButton()!);
     expect(mergeRequestBody().expectedHeadOid).toBe("b".repeat(40));
+  });
+});
+
+describe("per-PR isolation of the box's own gesture (round-2 finding 1)", () => {
+  /**
+   * The box holds its whole gesture in component state: the typed subject, the
+   * delete-branch tick, whether the editor is open, and the head oid it was opened
+   * FOR. This pane is not remounted on a tab switch — only `PrDock` was keyed — so
+   * all of that used to carry across, and the second PR's box opened pre-ticked,
+   * pre-filled, and showing the head-moved notice because the FIRST PR's pinned oid
+   * did not match. A Confirm there would have sent `deleteBranch: true` for a PR the
+   * user never ticked it on.
+   *
+   * Renders `ConversationPane` rather than `MergeBox` directly, because the `key`
+   * that fixes it lives at that boundary — testing `MergeBox` alone cannot see it.
+   */
+  const otherRef: PrRefPayload = { owner: "octo", repo: "purr", number: 3 };
+
+  const seedBoth = (client: QueryClient): void => {
+    for (const [ref, head] of [
+      [fixtureRef, "a".repeat(40)],
+      [otherRef, "c".repeat(40)],
+    ] as const) {
+      client.setQueryData(sessionKey(ref), makeSession());
+      client.setQueryData(reviewKey(ref), emptyReview);
+      client.setQueryData(statusKey(ref), unchangedStatus);
+      client.setQueryData(checksKey(ref), makeChecksPayload({ prState: "OPEN" }));
+      client.setQueryData(mergeBoxKey(ref), makeMergeBox({ headRefOid: head }));
+      queryClient.setQueryData(sessionKey(ref), makeSession());
+    }
+  };
+
+  it("gives a switched-to PR a pristine box, not the previous PR's gesture", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    seedBoth(client);
+    renderWithData(<ConversationPane />, { client });
+
+    // On #7: open the editor, tick the checkbox, type a subject.
+    fireEvent.click(startButton());
+    fireEvent.click(screen.getByLabelText("Delete branch after merging"));
+    fireEvent.change(document.querySelector(".merge-commit-title")!, {
+      target: { value: "#7's own subject" },
+    });
+    expect(document.querySelector(".merge-expanded")).not.toBeNull();
+
+    // Switch tabs.
+    act(() => {
+      useUi.setState({ pr: otherRef, tabs: [fixtureRef, otherRef] });
+    });
+    await waitFor(() => expect(document.querySelector(".merge-box")).not.toBeNull());
+
+    // #3's box is pristine: collapsed, unticked, and no stale-head notice (which
+    // would otherwise fire because #7's pinned oid never matches #3's head).
+    expect(document.querySelector(".merge-expanded")).toBeNull();
+    expect(confirmButton()).toBeNull();
+    expect(screen.getByLabelText("Delete branch after merging")).toHaveProperty("checked", false);
+    expect(document.querySelector(".merge-stale")).toBeNull();
+
+    // And opening #3's editor shows GitHub's default subject, not #7's text.
+    fireEvent.click(startButton());
+    expect(document.querySelector<HTMLInputElement>(".merge-commit-title")?.value).toBe(
+      "Add widgets (#7)",
+    );
   });
 });
 
@@ -218,11 +304,9 @@ describe("an empty commit title (finding 6)", () => {
     // Fake timers and an explicit advance past the arming window FIRST: without that
     // `aria-disabled` would read "true" for the WINDOW rather than for the empty
     // title, and both halves of this test would prove nothing.
-    vi.useFakeTimers();
     renderBox();
     fireEvent.click(startButton());
-    await vi.advanceTimersByTimeAsync(MERGE_ARMING_MS + 10);
-    expect(confirmButton()?.getAttribute("aria-disabled")).toBe("false");
+    await armConfirm();
 
     const title = document.querySelector(".merge-commit-title")!;
     fireEvent.change(title, { target: { value: "   " } });
@@ -569,13 +653,12 @@ describe("accessibility", () => {
 
 describe("the delete-branch checkbox (§1.7)", () => {
   it("is offered UNCHECKED and rides the request when ticked", async () => {
-    vi.useFakeTimers();
     renderBox();
     const checkbox = screen.getByLabelText("Delete branch after merging");
     expect(checkbox).toHaveProperty("checked", false);
     fireEvent.click(checkbox);
     fireEvent.click(startButton());
-    await vi.advanceTimersByTimeAsync(MERGE_ARMING_MS + 10);
+    await armConfirm();
     fireEvent.click(confirmButton()!);
     expect(mergeRequestBody().deleteBranch).toBe(true);
   });

@@ -53,7 +53,14 @@ const busyAnnouncer = (() => {
     // Joined, not just "the last one": two single-flight mutations CAN be
     // in flight at once (e.g. posting a comment while removing a reviewer)
     // and both deserve an announcement, not a race over which one wins.
-    snapshot = [...active.values()].join(", ");
+    // Deduped through a `Set` first: two DIFFERENT buttons busy with the
+    // SAME label (e.g. two "Saving…" edits at once) share one entry in the
+    // announcement, not a stuttered "Saving…, Saving…" — the announcement
+    // is prose for a listener, not a per-button ledger. Each button still
+    // keeps its OWN id in `active`, so one finishing while its same-labeled
+    // twin continues just removes ITS entry — recomputing from what is left
+    // still finds the twin's, and the region stays "Saving…", not empty.
+    snapshot = [...new Set(active.values())].join(", ");
     for (const listener of listeners) listener();
   };
 

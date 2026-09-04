@@ -493,49 +493,6 @@ describe("mode-default blocks stay complete (fallback for an unknown/missing fam
       }
     },
   );
-
-  // The PR tab tooltip's at-a-glance card (tab-tooltip-card layer) uses only
-  // existing tokens (`--bg-raised`, `--text`, `--text-muted`, `--green`,
-  // `--red`) — no new colors of its own — but it is the first consumer to
-  // put `--text-muted`/`--green`/`--red` on `--bg-raised` specifically (the
-  // shared `.tooltip` background every rich tooltip already uses); this
-  // extends the contrast suite to that pairing rather than assuming it's
-  // covered by the `--bg-sunken` checks above.
-  it.each(palettes)("$name: card text on --bg-raised clears 4.5:1", ({ theme, vision }) => {
-    const bgRaised = readVar(theme, "--bg-raised");
-    expect(contrastRatio(readVar(theme, "--text"), bgRaised)).toBeGreaterThanOrEqual(WCAG_AA_TEXT);
-    expect(contrastRatio(readVar(theme, "--text-muted"), bgRaised)).toBeGreaterThanOrEqual(
-      WCAG_AA_TEXT,
-    );
-    expect(contrastRatio(readVar(vision, "--green"), bgRaised)).toBeGreaterThanOrEqual(
-      WCAG_AA_TEXT,
-    );
-    expect(contrastRatio(readVar(vision, "--red"), bgRaised)).toBeGreaterThanOrEqual(WCAG_AA_TEXT);
-  });
-
-  it.each(palettes)(
-    "$name: every merge-strip tone's headline clears 4.5:1 on --bg-raised",
-    ({ theme, vision }) => {
-      // The merge box's status strip colors its headline by tone
-      // (`.merge-strip-success/-warning/-blocked/-neutral`) on top of the box's
-      // `--bg-raised`. `--green`/`--red` are color-vision-overridden and
-      // `--yellow`/`--text-muted` are not, so each is read from the right block —
-      // the same split the two cases above make.
-      const raised = readVar(theme, "--bg-raised");
-      for (const token of ["--green", "--red"]) {
-        expect(
-          contrastRatio(readVar(vision, token), raised),
-          `${token} on --bg-raised`,
-        ).toBeGreaterThanOrEqual(WCAG_AA_TEXT);
-      }
-      for (const token of ["--yellow", "--text-muted"]) {
-        expect(
-          contrastRatio(readVar(theme, token), raised),
-          `${token} on --bg-raised`,
-        ).toBeGreaterThanOrEqual(WCAG_AA_TEXT);
-      }
-    },
-  );
 });
 
 // The PR tab tooltip's at-a-glance card (tab-tooltip-card layer): the
@@ -629,6 +586,43 @@ describe("WCAG AA/AA-large contrast — every family x color-vision pair", () =>
       expect(ratio, `--text-muted on ${token}`).toBeGreaterThanOrEqual(WCAG_AA_TEXT);
     }
   });
+
+  // The PR tab tooltip's at-a-glance card (tab-tooltip-card layer) uses only
+  // existing tokens (`--bg-raised`, `--text`, `--text-muted`, `--green`,
+  // `--red`) — no new colors of its own — but it is the first consumer to
+  // put `--text-muted`/`--green`/`--red` on `--bg-raised` specifically (the
+  // shared `.tooltip` background every rich tooltip already uses); this
+  // extends the contrast suite to that pairing rather than assuming it's
+  // covered by the `--bg`/`--bg-sunken` checks above. (`--text` on
+  // `--bg-raised` is already pinned by the `--text on …` case above; the
+  // three below are the ones this card newly depends on, now across all 13
+  // families × 2 color-vision settings rather than the original 4 palettes.)
+  it.each(palettes)("$name: card text on --bg-raised clears 4.5:1", ({ props }) => {
+    const bgRaised = resolveToken(props, "--bg-raised");
+    for (const token of ["--text-muted", "--green", "--red"]) {
+      const ratio = contrastRatio(resolveToken(props, token), bgRaised);
+      expect(ratio, `${token} on --bg-raised`).toBeGreaterThanOrEqual(WCAG_AA_TEXT);
+    }
+  });
+
+  // The merge box's status strip colors its headline by tone
+  // (`.merge-strip-success/-warning/-blocked/-neutral`) on top of the box's
+  // `--bg-raised`. Resolution goes through the same cascade as every other
+  // pin here, so `--green`/`--red` are already the color-vision-corrected
+  // values for this palette and `--yellow`/`--text-muted` the family's own —
+  // no hand-split of "theme" vs "vision" blocks needed any more.
+  it.each(palettes)(
+    "$name: every merge-strip tone's headline clears 4.5:1 on --bg-raised",
+    ({ props }) => {
+      const raised = resolveToken(props, "--bg-raised");
+      for (const token of ["--green", "--red", "--yellow", "--text-muted"]) {
+        expect(
+          contrastRatio(resolveToken(props, token), raised),
+          `${token} on --bg-raised`,
+        ).toBeGreaterThanOrEqual(WCAG_AA_TEXT);
+      }
+    },
+  );
 
   it.each(palettes)("$name: --accent-fg on --accent clears its threshold", ({ id, props }) => {
     const ratio = contrastRatio(

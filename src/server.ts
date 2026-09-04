@@ -141,7 +141,7 @@ const requireOnline = (): void => {
  * merging on github.com instead, and the cost of under-triggering is exactly the
  * thing the switch exists to prevent.
  */
-const MERGE_ENABLED_VALUES: ReadonlySet<string> = new Set(["", "0", "false", "no", "off"]);
+const MERGE_ENABLED_VALUES: ReadonlySet<string> = new Set(["0", "false", "no", "off"]);
 
 /**
  * The merge kill switch (§3.9): `PURR_NO_MERGE` (or `--no-merge`) makes
@@ -158,6 +158,11 @@ const MERGE_ENABLED_VALUES: ReadonlySet<string> = new Set(["", "0", "false", "no
 export const mergeDisabled = (): boolean => {
   const raw = process.env.PURR_NO_MERGE;
   if (raw === undefined) return false;
+  // Whitespace-only counts as SET, not as an off-word. `PURR_NO_MERGE=" "` reads as an
+  // attempt to set it (nobody types a space to mean "off"), and the empty string is
+  // the same shape — `export PURR_NO_MERGE=` in a wrapper script is far more likely to
+  // be a half-finished line than a deliberate opt-out. Fail closed on both, and keep
+  // the explicit off-words as the one way back. Same asymmetry as `MERGE_ENABLED_VALUES`.
   return !MERGE_ENABLED_VALUES.has(raw.trim().toLowerCase());
 };
 
@@ -2134,12 +2139,22 @@ export const startServer = async ({
       }
       try {
         if (mode === "single") {
-          await github.createSingleComment(
-            session.repo,
-            session.pr.number,
-            session.pr.headRefOid,
-            input,
-          );
+          // Wrapped, unlike the `review` branch below, because THIS one publishes:
+          // a single comment is a real, immediately-visible REST comment that bumps
+          // the PR's `updatedAt`, so without the window a poll tick logs the user's
+          // own comment as upstream activity. The pending-review branch is
+          // deliberately left unwrapped — a pending review is private to its author
+          // and does not bump `updatedAt`, so wrapping it would only swallow
+          // genuine upstream events that happened to land during the post.
+          await withOwnMutation(ref, async () => {
+            await github.createSingleComment(
+              session.repo,
+              session.pr.number,
+              session.pr.headRefOid,
+              input,
+            );
+            await acknowledgeOwnUpdate(ref);
+          });
         } else {
           const reviewId = await ensurePendingReview(session);
           await github.addReviewThread(reviewId, input);
@@ -2248,10 +2263,17 @@ export const startServer = async ({
     "POST review/reactions": async (entry, ref, url, body) => {
       requireOnline();
       const { subjectId, content, remove } = asReactionBody(body);
-      // The client updates its cache optimistically; no payload refetch here.
-      await (remove
-        ? github.removeReaction(subjectId, content)
-        : github.addReaction(subjectId, content));
+      // The client updates its cache optimistically, so there is no payload to
+      // refetch — but the OWN-MUTATION WINDOW is still needed. A reaction bumps the
+      // PR's `updatedAt`, so a poll tick landing while this call is in flight diffs
+      // it as upstream drift and logs an `activity` event: a tab dot, a feed line and
+      // a TabCard row for the user's own thumbs-up.
+      await withOwnMutation(ref, async () => {
+        await (remove
+          ? github.removeReaction(subjectId, content)
+          : github.addReaction(subjectId, content));
+        await acknowledgeOwnUpdate(ref);
+      });
       return { ok: true };
     },
 
@@ -2964,16 +2986,50 @@ export const startServer = async ({
         poller.touch(ref, statusBaseline(entry.session));
         return entry;
       };
+      /**
+       * The clone a LIVE session's `dir` points at can vanish out from under
+       * it — evicted by this process's own janitor (past the grace floor,
+       * §2.2), or by `purr gc --all` from another terminal (which has no
+       * `SessionManager` of its own and so protects nothing at all — the
+       * accepted cross-instance gap, §6). Every git call below used to fold
+       * "the repo directory is gone" into the same empty/null answer as
+       * "git ran and legitimately found nothing", so a route hit after that
+       * happened served a silent 200 with an empty diff or line array —
+       * `git.RepoMissingError` (thrown by `gitOrNull` specifically for the
+       * gone-directory case) is what this route dispatch catches instead.
+       * Never a bare 500: 503 with a stable `code`, and the cached session is
+       * invalidated so the NEXT request for this PR rebuilds from scratch —
+       * `resolveRepoDir`'s own `exists()` check is false for the gone path,
+       * so that rebuild re-clones transparently, same as any first-ever open.
+       */
+      const repoMissingResponse = (ref: PrRef): void => {
+        sessions.invalidate(ref);
+        sendJson(res, 503, {
+          error:
+            "This PR's local clone is gone — evicted from the cache, or removed by `purr gc` from elsewhere. Reopening it will re-clone automatically.",
+          code: "repo_missing",
+        });
+      };
       const labelIdMatch = scoped && LABEL_ID_TAIL.exec(scoped.tail);
       if (scoped && labelIdMatch?.[1] && (req.method === "PATCH" || req.method === "DELETE")) {
         const entry = await openTracked(scoped.ref);
         const id = decodeURIComponent(labelIdMatch[1]);
-        return sendJson(res, 200, await labelIdRoute(req.method, entry, id, body));
+        try {
+          return sendJson(res, 200, await labelIdRoute(req.method, entry, id, body));
+        } catch (error) {
+          if (error instanceof git.RepoMissingError) return repoMissingResponse(scoped.ref);
+          throw error;
+        }
       }
       const prRoute = scoped && prRoutes[`${req.method} ${scoped.tail}`];
       if (scoped && prRoute) {
         const entry = await openTracked(scoped.ref);
-        return sendJson(res, 200, (await prRoute(entry, scoped.ref, url, body)) ?? { ok: true });
+        try {
+          return sendJson(res, 200, (await prRoute(entry, scoped.ref, url, body)) ?? { ok: true });
+        } catch (error) {
+          if (error instanceof git.RepoMissingError) return repoMissingResponse(scoped.ref);
+          throw error;
+        }
       }
       return await serveStatic(res, url.pathname);
     } catch (error) {

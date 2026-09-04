@@ -930,7 +930,7 @@ void test("a head_moved refusal with deleteBranch:true deletes nothing", async (
 
 /* ----------------------------- finding 3: the kill switch's value parsing */
 
-for (const value of ["1", "true", "TRUE", "yes", "on", " 1 ", "anything"]) {
+for (const value of ["1", "true", "TRUE", "yes", "on", " 1 ", "anything", " ", ""]) {
   void test(`PURR_NO_MERGE=${JSON.stringify(value)} disables merging`, async (t) => {
     // A switch that recognised only the literal "1" silently ALLOWED merging for
     // `PURR_NO_MERGE=true`, which is the most likely way anyone would write it.
@@ -943,7 +943,7 @@ for (const value of ["1", "true", "TRUE", "yes", "on", " 1 ", "anything"]) {
   });
 }
 
-for (const value of ["", "0", "false", "no", "off", "FALSE"]) {
+for (const value of ["0", "false", "no", "off", "FALSE", " off "]) {
   void test(`PURR_NO_MERGE=${JSON.stringify(value)} leaves merging enabled`, async (t) => {
     // The other direction matters too: an explicit "off" must not disable it, or
     // the variable becomes impossible to turn back off in a shell that exports it.

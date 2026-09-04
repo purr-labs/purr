@@ -44,6 +44,23 @@ const BARE_LOADING_TEXT = />\s*(Loading[^<{}]*…|Searching…)\s*</g;
  * there with it. */
 const ACCOMPANIED_WINDOW = 200;
 
+/**
+ * A busy label rendered as a JSX CHILD expression rather than through
+ * `ButtonProgress`: `>{busy ? "Merging…" : label}<`.
+ *
+ * The `>` … `<` anchors are what keep this off attributes — `aria-label={busy ?
+ * "Saving…" : "Save"}` is a perfectly good use of the same shape and must not be
+ * flagged, and it can never match here because it is preceded by `=`, not `>`.
+ * `[^{}]*` keeps the match to a single, unnested expression, which is the shape
+ * every real occurrence has had.
+ *
+ * The merge box had two of these (`{deleting ? "Deleting…" : …}` and `{ui.busy ?
+ * "Merging…" : …}`), which meant no spinner and — the part that actually matters —
+ * no `busyAnnouncer` registration, so a screen-reader user got no signal that an
+ * irreversible action was running.
+ */
+const BARE_BUSY_TERNARY = />\s*\{[^{}]*\?[^{}]*"[^"]*…"[^{}]*\}\s*</g;
+
 describe("no bare loading text without the shared spinner", () => {
   const files = sourceFiles(SRC_ROOT);
   // Sanity: the scan itself must actually walk a real tree of files, or a
@@ -67,5 +84,43 @@ describe("no bare loading text without the shared spinner", () => {
       }
       expect(unaccompanied).toEqual([]);
     });
+
+    it(`${rel} routes busy labels through ButtonProgress, not a bare ternary`, () => {
+      const content = readFileSync(file, "utf-8");
+      const bare: string[] = [];
+      for (const match of content.matchAll(BARE_BUSY_TERNARY)) {
+        const before = content.slice(Math.max(0, match.index - ACCOMPANIED_WINDOW), match.index);
+        // A hand-built site that puts the glyph right there as a sibling is fine,
+        // same allowance the bare-text scan above makes.
+        if (/<(Spinner|LoadingLine|ButtonProgress)\b/.test(before)) continue;
+        bare.push(match[0].replace(/\s+/g, " "));
+      }
+      expect(bare).toEqual([]);
+    });
   }
+});
+
+describe("the busy-ternary scan itself", () => {
+  // A scan that cannot fail is worth nothing, and this one has two ways to be
+  // silently wrong: matching nothing at all, or matching attributes it must leave
+  // alone. Both are pinned here rather than trusted.
+  it("flags a busy label rendered as a JSX child", () => {
+    const source = `<button>{busy ? "Merging…" : "Merge"}</button>`;
+    expect([...source.matchAll(BARE_BUSY_TERNARY)]).toHaveLength(1);
+  });
+
+  it("does NOT flag the same shape in an aria-label or any other attribute", () => {
+    for (const source of [
+      `<button aria-label={busy ? "Saving…" : "Save"}>x</button>`,
+      `<button title={busy ? "Merging…" : "Merge"} />`,
+      `<ButtonProgress busy={busy} idleLabel="Merge" busyLabel="Merging…" />`,
+    ]) {
+      expect([...source.matchAll(BARE_BUSY_TERNARY)], source).toHaveLength(0);
+    }
+  });
+
+  it("does NOT flag a child ternary with no ellipsis label", () => {
+    const source = `<span>{open ? "Hide" : "Show"}</span>`;
+    expect([...source.matchAll(BARE_BUSY_TERNARY)]).toHaveLength(0);
+  });
 });

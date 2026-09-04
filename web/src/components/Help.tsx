@@ -1,5 +1,6 @@
 import { Fragment, type ReactNode } from "react";
 
+import { useModalDismiss } from "../lib/useModalDismiss.ts";
 import { useUi } from "../store.ts";
 
 interface KeySection {
@@ -99,6 +100,12 @@ export const SECTIONS: KeySection[] = [
 
 export const Help = (): ReactNode => {
   const open = useUi((state) => state.activeModal === "help");
+  // Escape, via the shared dismiss stack (C1, whole-batch review): Help
+  // used to handle Escape only through App.tsx's global bubble-phase
+  // keymap, so ANY already-open dismissible (a tooltip, a hovercard, the
+  // merge box's editor-collapse) consumed the SAME Escape first, at
+  // document capture, and Help never saw it at all.
+  useModalDismiss("help", true);
   if (!open) return null;
   return (
     <div className="help">

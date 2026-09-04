@@ -1,13 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { BootPayload, LabelsPayload, PrRefPayload, ReviewPayload } from "@purr/api-types";
+import type {
+  BootPayload,
+  LabelsPayload,
+  MergeBoxPayload,
+  PrRefPayload,
+  ReviewPayload,
+} from "@purr/api-types";
 
 import { openInSplit, openPr } from "./actions.ts";
 import {
   emptyReview,
   fixtureRef,
   makeComment,
+  makeMergeBox,
   makeReview,
   makeSession,
   makeThread,
@@ -15,9 +22,17 @@ import {
   resetUi,
   unchangedStatus,
 } from "./test/fixtures.tsx";
+import { resetDismissStackForTests } from "./lib/dismissStack.ts";
 import { parseHash } from "./lib/hash.ts";
 import { persistGlobal, readGlobal, resetUiState, restoreUiStateTransport } from "./lib/uiState.ts";
-import { connectivityKey, labelsKey, reviewKey, sessionKey, statusKey } from "./queries.ts";
+import {
+  connectivityKey,
+  labelsKey,
+  mergeBoxKey,
+  reviewKey,
+  sessionKey,
+  statusKey,
+} from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import { closeTab, setActivePanel, useUi } from "./store.ts";
 import {
@@ -64,6 +79,9 @@ const renderApp = (
   boot: Omit<BootPayload, "currentRepo" | "viewer"> & Partial<BootPayload>,
   /** The fixture PR's review — a case that needs threads (the inbox) passes its own. */
   review: ReviewPayload = emptyReview,
+  /** Seeds `GET .../merge` for the fixture PR — omit and the merge box (the
+   * Conversation pane's sticky footer) renders nothing, unaffected. */
+  mergeBox?: MergeBoxPayload,
 ): void => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
@@ -72,6 +90,7 @@ const renderApp = (
   client.setQueryData(["recent-prs"], { prs: [] });
   client.setQueryData(sessionKey(fixtureRef), makeSession());
   client.setQueryData(reviewKey(fixtureRef), review);
+  if (mergeBox) client.setQueryData(mergeBoxKey(fixtureRef), mergeBox);
   // The actions read the app-wide client; components render from the provider's.
   queryClient.setQueryData(reviewKey(fixtureRef), review);
   queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
@@ -371,7 +390,10 @@ describe("Settings and Help work with no PR open", () => {
  * at runtime. The runtime assertions below stay, as a behavioral guard.
  */
 describe("only one modal overlay is ever open at a time", () => {
-  beforeEach(() => resetUi({ pr: null, booted: false }));
+  beforeEach(() => {
+    resetUi({ pr: null, booted: false });
+    resetDismissStackForTests();
+  });
 
   it("⌘, while the finder is open closes it and opens Settings instead of stacking", async () => {
     renderApp({ initialPr: null });
@@ -438,6 +460,99 @@ describe("only one modal overlay is ever open at a time", () => {
     expect(useUi.getState().activeModal).toBe("selector");
     expect(dialogs()).toHaveLength(1);
     expect(dialogs()[0]).toBe(screen.getByRole("dialog", { name: "Open a pull request" }));
+  });
+});
+
+/**
+ * Whole-batch review (C1): the finder and Help used to handle Escape ONLY
+ * in their own listener — the finder's input `onKeyDown` (bubble phase),
+ * Help via this file's global keymap (also bubble phase) — never through
+ * the shared dismiss stack (`lib/dismissStack.ts`) `SettingsModal` already
+ * used correctly. The stack consumes Escape at document CAPTURE with
+ * `stopPropagation`, so ANY other already-open dismissible (a tooltip, the
+ * merge box's editor-collapse) ate the same keystroke first, and the
+ * finder/Help never saw it at all. `useModalDismiss` (lib/useModalDismiss.ts)
+ * is the fix, used by all three now.
+ */
+describe("the finder and Help share the dismiss stack with other popovers", () => {
+  beforeEach(() => resetDismissStackForTests());
+
+  it("merge editor expanded + ⌘K + Escape → the finder closes, the editor stays expanded", async () => {
+    resetUi({ pr: null, tabs: [], booted: false });
+    resetUiState();
+    renderApp({ initialPr: fixtureRef }, emptyReview, makeMergeBox());
+    await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
+    await waitFor(() => expect(useUi.getState().conversationOpen).toBe(true));
+
+    const startButton = await screen.findByRole("button", { name: /Squash and merge/ });
+    fireEvent.click(startButton);
+    // Step 1 → step 2: the editor is expanded, and its OWN collapse is now
+    // the topmost dismissible (MergeBox.tsx's own `pushDismissible`).
+    expect(document.querySelector(".merge-confirm")).not.toBeNull();
+
+    fireEvent.keyDown(document.body, { key: "k", metaKey: true });
+    expect(useUi.getState().activeModal).toBe("selector");
+
+    // Before the fix, this Escape reached the CAPTURE-phase stack's topmost
+    // entry — the editor's collapse, pushed BEFORE the finder ever opened —
+    // and the finder (registered nowhere) never saw it. Now the finder's
+    // OWN registration is topmost (pushed when it opened, after the
+    // editor's), so Escape peels it off first.
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(useUi.getState().activeModal).toBeNull();
+    expect(document.querySelector(".merge-confirm")).not.toBeNull();
+  });
+
+  it("a hover-open tooltip + ⌘K + Escape → the finder closes, the tooltip stays open", async () => {
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
+    const refreshButton = screen.getByRole("button", { name: "Refresh" });
+
+    vi.useFakeTimers();
+    try {
+      // A hover, not a focus/click: the repro is a pointer RESTING on a
+      // trigger — ⌘K moves keyboard focus into the finder without ever
+      // moving the mouse, so a hover-opened tooltip stays open underneath.
+      fireEvent.mouseEnter(refreshButton);
+      act(() => {
+        vi.advanceTimersByTime(400); // useTooltip's default hover-intent delay
+      });
+      expect(document.querySelector('[role="tooltip"]')).not.toBeNull();
+
+      fireEvent.keyDown(document.body, { key: "k", metaKey: true });
+      expect(useUi.getState().activeModal).toBe("selector");
+      expect(document.querySelector('[role="tooltip"]')).not.toBeNull();
+
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(useUi.getState().activeModal).toBeNull();
+      expect(document.querySelector('[role="tooltip"]')).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("Help + Escape with a tooltip open → Help closes, the tooltip stays open", async () => {
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
+    const refreshButton = screen.getByRole("button", { name: "Refresh" });
+
+    vi.useFakeTimers();
+    try {
+      fireEvent.mouseEnter(refreshButton);
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+      expect(document.querySelector('[role="tooltip"]')).not.toBeNull();
+
+      fireEvent.keyDown(document.body, { key: "?", shiftKey: true });
+      expect(useUi.getState().activeModal).toBe("help");
+
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(useUi.getState().activeModal).toBeNull();
+      expect(document.querySelector('[role="tooltip"]')).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

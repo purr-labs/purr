@@ -1671,6 +1671,11 @@ const mergePullRequestOn = async (
     // rather than leaving it to the next `updatedAt` change (up to a poll away).
     // The box's own lifecycle override covers the gap until this lands.
     void queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
+    // And the dashboard, which lists this PR as open. `pr-browse` holds its answer
+    // for a 60s `staleTime` (see `CONNECTIVITY_DEPENDENT_KEYS`'s own note on that),
+    // so without this the row the user just merged sits there looking open for up to
+    // a minute — on the one surface where they went looking for what is still open.
+    void queryClient.invalidateQueries({ queryKey: ["pr-browse"] });
     return result;
   } catch (error) {
     // Nothing to roll back (no optimistic patch). The box is refetched so the user

@@ -4,8 +4,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { RecentPr, SearchPrsPayload } from "@purr/api-types";
 
+import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { resetUi } from "../test/fixtures.tsx";
-import { openExclusiveModal, useUi } from "../store.ts";
+import { openExclusiveModal, toggleExclusiveModal, useUi } from "../store.ts";
 import { PrSelector } from "./PrSelector.tsx";
 
 const recents: RecentPr[] = [
@@ -142,7 +143,10 @@ const renderDialogHarness = (): void => {
 describe("PrSelector", () => {
   // The remembered scope lives in the durable UI store, which the vitest setup
   // resets between cases (src/test/setup.ts) — nothing to clear here.
-  beforeEach(() => resetUi({ pr: null, booted: false }));
+  beforeEach(() => {
+    resetUi({ pr: null, booted: false });
+    resetDismissStackForTests();
+  });
 
   it("lists the scoped recents on an empty query and opens one on click", () => {
     // Widened to global, so both recents are in scope.
@@ -961,6 +965,11 @@ describe("PrSelector", () => {
     fireEvent.keyDown(input(), { key: "Escape" }); // empty query -> closes
     expect(useUi.getState().activeModal).toBeNull();
     expect(document.activeElement).toBe(opener);
+    // Manually inserted (not RTL's own `render()`), so RTL's automatic
+    // `cleanup()` never removes it — left behind, it would leak into
+    // whichever test runs next (the fallback chain in `closeActiveModal`
+    // will happily grab ANY stale focusable node still in the document).
+    opener.remove();
   });
 
   it("a backdrop click restores focus to whatever opened the dialog", () => {
@@ -973,12 +982,21 @@ describe("PrSelector", () => {
     fireEvent.click(screen.getByLabelText("Close the PR selector"));
     expect(useUi.getState().activeModal).toBeNull();
     expect(document.activeElement).toBe(opener);
+    opener.remove();
   });
 
   it("consumes a selector-open request as focus when inline", () => {
     renderSelector({ variant: "inline" });
     input().blur();
-    act(() => useUi.setState({ activeModal: "selector" }));
+    // `toggleExclusiveModal`, not a raw `activeModal: "selector"` override:
+    // that raw form skips the opener CAPTURE `openExclusiveModal` does,
+    // leaving `modalOpener`/`modalOpenerFallback` stale — `closeActiveModal`
+    // then falls all the way to its last-resort "first focusable in the
+    // document" fallback, which (with nothing better recorded) grabbed the
+    // chip's OWN button rather than leaving the just-focused input alone.
+    // The real ⌘K path always goes through `toggleExclusiveModal`, so this
+    // matches it instead of a shape nothing in the app actually produces.
+    act(() => toggleExclusiveModal("selector"));
     expect(document.activeElement).toBe(input());
     expect(useUi.getState().activeModal).toBeNull();
   });

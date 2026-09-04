@@ -82,6 +82,26 @@
  * the button itself. An unknown/missing family id matches no block and
  * degrades to the mode's GitHub default, which is also what makes the
  * pre-paint index.html snippet safe without a whitelist.
+ *
+ * --bg-raised is the hardest surface in every family — the LIGHTEST one in
+ * a dark family, the lightest of the three in a light family — and the
+ * v2.9 layers put colored text on it for the first time: the merge box's
+ * status strip (`.merge-strip-*`, --green/--red/--yellow/--text-muted
+ * headlines) and the PR tab tooltip card. styles.test.ts pins all four of
+ * those against --bg-raised for all 13 families × 2 color-vision settings,
+ * and eight values needed a lightness-only nudge to clear 4.5:1 (hue and
+ * saturation untouched, so each family still reads as itself):
+ *   paper/frost/dawn/latte --yellow  (2.48–3.63:1 — a bright gold is simply
+ *     not readable on a near-white surface; these now sit in the same dark
+ *     range as github-light's own #9a6700, and were solved against each
+ *     family's WORST surface, not just --bg-raised, because --yellow is
+ *     text in ~a dozen places on every surface)
+ *   ink/nord/gruvbox/one-dark --red  (3.29–4.08:1)
+ *   ink/nord/one-dark --text-muted   (4.04–4.27:1)
+ * plus one colorblind-only --green nudge for nord (see its override block
+ * below). The diff tints derived from the lifted --red/--green were
+ * re-checked against the same suite; only nord's colorblind --add-emph
+ * needed a re-pin.
  */
 [data-theme="dark"] {
   color-scheme: dark;
@@ -160,7 +180,7 @@
   --accent-fg: #ffffff;
   --green: #5b720a;
   --red: #af3029;
-  --yellow: #ad8301;
+  --yellow: #876601;
   --purple: #5e409d;
   --green-fg: #ffffff;
   --hl-keyword: #66800b;
@@ -185,7 +205,7 @@
   --accent-fg: #ffffff;
   --green: #437533;
   --red: #ac4650;
-  --yellow: #a9781f;
+  --yellow: #896119;
   --purple: #8a6a9e;
   --green-fg: #ffffff;
   --hl-keyword: #5e81ac;
@@ -209,7 +229,7 @@
   --accent-fg: #ffffff;
   --green: #3f7342;
   --red: #a44f67;
-  --yellow: #c9840f;
+  --yellow: #905f0b;
   --purple: #907aa9;
   --green-fg: #ffffff;
   /* Overridden (not the mode default's 40% derivation): at 40% this still
@@ -239,7 +259,7 @@
   --accent-fg: #ffffff;
   --green: #307820;
   --red: #cd0f38;
-  --yellow: #df8e1d;
+  --yellow: #905c13;
   --purple: #8839ef;
   --green-fg: #ffffff;
   /* Overridden — same reason as dawn's above. */
@@ -275,12 +295,12 @@
   --border: #403e3c;
   --border-muted: #343331;
   --text: #cecdc3;
-  --text-muted: #878580;
+  --text-muted: #908e89;
   /* Darkened from Flexoki's #4385be so white --accent-fg clears 4.5:1. */
   --accent: #3d7bb0;
   --accent-fg: #ffffff;
   --green: #879a39;
-  --red: #d25145;
+  --red: #da7066;
   --yellow: #d0a215;
   --purple: #8b7ec8;
   /* Unlike most dark families, white --green-fg fails against this olive
@@ -303,11 +323,11 @@
   --border: #4c566a;
   --border-muted: #434c5e;
   --text: #eceff4;
-  --text-muted: #9ba6ba;
+  --text-muted: #a6afc1;
   --accent: #88c0d0;
   --accent-fg: #2e3440;
   --green: #a3be8c;
-  --red: #cb7e85;
+  --red: #d9a1a6;
   --yellow: #ebcb8b;
   --purple: #b48ead;
   --green-fg: #2e3440;
@@ -403,7 +423,7 @@
   --accent: #83a598;
   --accent-fg: #1d2021;
   --green: #b8bb26;
-  --red: #fb4934;
+  --red: #fc6b5a;
   --yellow: #fabd2f;
   --purple: #d3869b;
   --green-fg: #1d2021;
@@ -423,11 +443,11 @@
   --border: #3e4452;
   --border-muted: #333842;
   --text: #abb2bf;
-  --text-muted: #8f949c;
+  --text-muted: #969aa2;
   --accent: #61afef;
   --accent-fg: #282c34;
   --green: #98c379;
-  --red: #e06c75;
+  --red: #e37b83;
   --yellow: #e5c07b;
   --purple: #c678dd;
   --green-fg: #282c34;
@@ -544,6 +564,17 @@
   --del-emph: #725031;
 }
 [data-theme="dark"][data-theme-family="nord"][data-color-vision="colorblind"] {
+  /* The one --green override in this section (the rest are emph tints):
+     Nord's --bg-raised (#3b4252) is the lightest raised surface of any dark
+     family, and the SHARED colorblind blue (#58a6ff) only reaches 3.98:1 on
+     it — under AA for the merge strip's headline and the tab card's counts
+     (see the --bg-raised note in the theme-families comment above). Same
+     hue, lightness only, so the blue-vs-orange hue distance every
+     colorblind pin checks is unchanged. --add-emph is re-pinned to the
+     value the OLD blue derived at 46%, so lifting the blue doesn't wash the
+     emph tint out from under --text. */
+  --green: #72b4ff;
+  --add-emph: #416898;
   --del-emph: #88654a;
 }
 [data-theme="dark"][data-theme-family="mocha"][data-color-vision="colorblind"] {

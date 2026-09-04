@@ -39,6 +39,7 @@ import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { CommentDiscussionIcon } from "./icons.tsx";
 import { MergeBox } from "./MergeBox.tsx";
+import { ButtonProgress } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { conversationCommentKey, editCommentKey, useInflight } from "../lib/inflight.ts";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
@@ -628,7 +629,7 @@ const ConversationReply = (): ReactNode => {
           aria-busy={busy || undefined}
           onClick={() => void send()}
         >
-          {busy ? "Commenting…" : "Comment"}
+          <ButtonProgress busy={busy} idleLabel="Comment" busyLabel="Commenting…" />
         </button>
       </div>
     </div>
@@ -751,8 +752,20 @@ export const ConversationPane = ({
           "approved by X, checks passed" and the button to act on it is directly
           beneath), and sticking it keeps that reachable at any scroll position —
           the "always reachable" property a bottom-right drawer would have had,
-          without detaching the action from its context (§2). */}
-      <MergeBox />
+          without detaching the action from its context (§2).
+
+          KEYED PER PR, which is load-bearing rather than tidiness. The box holds
+          its whole gesture in component state — the typed commit subject, the
+          delete-branch tick, whether the editor is open, and the head oid it was
+          opened FOR — and this pane is not remounted on a tab switch (only
+          `PrDock` was keyed). So switching from #7 to #3 carried #7's state over:
+          #3's box opened pre-ticked and pre-filled, showed the head-moved notice
+          because #7's pinned oid did not match #3's head, and a Confirm would
+          have sent `deleteBranch: true` for a PR the user never ticked it on.
+          Keying here rather than on the whole pane deliberately: the pane owns
+          per-PR scroll memory and a comment draft that a remount would discard.
+      */}
+      <MergeBox key={key} />
     </aside>
   );
 };

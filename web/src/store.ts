@@ -59,6 +59,7 @@ import {
   type PanelLayout,
 } from "./lib/panels.ts";
 import { prune, type ScopeLocation } from "./lib/scopeMemory.ts";
+import { TOOLTIP_TRIGGER_ATTR } from "./lib/tooltipNesting.ts";
 
 export const isSide = (value: string): value is Side => value === "LEFT" || value === "RIGHT";
 
@@ -331,6 +332,22 @@ export interface UiState extends PrSnapshot {
    */
   modalOpener: Element | null;
   /**
+   * A SECOND candidate to restore focus to, alongside `modalOpener` — the
+   * nearest ancestor of the opener that carries `TOOLTIP_TRIGGER_ATTR`
+   * (`lib/tooltipNesting.ts`), captured at the SAME moment as `modalOpener`
+   * (whole-batch review, plausible finding): `⌘,` while focus is inside a
+   * reviewer popover's `PersonPicker` input blurs that input, which the
+   * popover reads as "focus left" and closes — unmounting the very node
+   * `modalOpener` pointed to. `.focus()` on a detached node is a silent
+   * no-op, so without a surviving fallback, focus fell through to
+   * `document.body`. The popover's own TRIGGER (a `ReviewStatusPill`/
+   * `AssigneeStrip` pill, marked with the same attribute every tooltip-like
+   * trigger carries) is not itself inside the part that unmounts, so it is
+   * what `closeActiveModal` reaches for next — see its own doc for the
+   * rest of the fallback chain.
+   */
+  modalOpenerFallback: Element | null;
+  /**
    * Bumped every time an explicit gesture OPENS the Conversation pane (`d`, or
    * the header toggle) — App.tsx moves the keyboard into the pane when it
    * changes.
@@ -564,6 +581,7 @@ export const useUi = create<UiState>(() => ({
   view: initialView(),
   activeModal: null,
   modalOpener: null,
+  modalOpenerFallback: null,
   conversationFocusNonce: 0,
   mergeFocusNonce: 0,
   labelsPanelOpen: false,
@@ -597,7 +615,7 @@ const stashActive = (state: UiState): Record<string, PrSnapshot> =>
 export const openTab = (ref: PrRefPayload): void => {
   useUi.setState((state) => {
     if (state.pr && sameKey(state.pr, ref)) {
-      return { activeModal: null, modalOpener: null };
+      return { activeModal: null, modalOpener: null, modalOpenerFallback: null };
     }
     const stash = stashActive(state);
     const key = prTabKey(ref);
@@ -616,6 +634,7 @@ export const openTab = (ref: PrRefPayload): void => {
       // navigating anywhere).
       activeModal: null,
       modalOpener: null,
+      modalOpenerFallback: null,
       ...(restored ?? snapshotForNewTab(key)),
     };
   });
@@ -985,18 +1004,25 @@ export const focusMergeBox = (): void => {
  * review pass: exclusivity used to be three independent booleans a caller
  * had to remember to co-ordinate; now it is a property of the TYPE).
  *
- * The opener is captured HERE, synchronously, in the same tick as the click/
- * keydown that triggered this — not later, inside the new modal's own mount
- * effect, which would race the OLD modal's unmount (F1, third review pass;
- * see `modalOpener`'s own doc). Only when there is NO modal open yet: a
- * swap (finder → ⌘, → Settings) keeps the ORIGINAL opener, so Settings
- * still hands focus back to the search button, not to the finder.
+ * The opener (and its fallback — see `modalOpenerFallback`'s own doc) is
+ * captured HERE, synchronously, in the same tick as the click/keydown that
+ * triggered this — not later, inside the new modal's own mount effect,
+ * which would race the OLD modal's unmount (F1, third review pass; see
+ * `modalOpener`'s own doc). Only when there is NO modal open yet: a swap
+ * (finder → ⌘, → Settings) keeps the ORIGINAL opener, so Settings still
+ * hands focus back to the search button, not to the finder.
  */
 export const openExclusiveModal = (which: ModalKind): void =>
-  useUi.setState((state) => ({
-    activeModal: which,
-    modalOpener: state.activeModal === null ? document.activeElement : state.modalOpener,
-  }));
+  useUi.setState((state) => {
+    if (state.activeModal !== null) return { activeModal: which };
+    const opener = document.activeElement;
+    return {
+      activeModal: which,
+      modalOpener: opener,
+      modalOpenerFallback:
+        opener instanceof Element ? opener.closest(`[${TOOLTIP_TRIGGER_ATTR}]`) : null,
+    };
+  });
 
 /**
  * The keyboard TOGGLE for one of the three (⌘K, ⌘,, `?`): closes it if it is
@@ -1014,20 +1040,55 @@ export const toggleExclusiveModal = (which: ModalKind): void => {
   openExclusiveModal(which);
 };
 
+/** Every element a focus trap (`SettingsModal.tsx`, `PrSelector.tsx`) would
+ * consider — reused here for the LAST-resort fallback below. */
+const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
+
 /**
- * Closes whichever modal is open (a no-op if none is) and restores focus to
- * `modalOpener` — the ONE place that decides "this chain is closed" also
- * decides "focus goes back here", so nothing downstream (Escape, a
- * backdrop click, `SettingsModal`/`PrSelector`'s own close buttons) needs
- * its own capture-and-restore effect, and none of them can get the timing
- * wrong the way the removed per-component versions did (F1, third review
- * pass).
+ * Restores focus to whichever of `modalOpener`/`modalOpenerFallback` is
+ * still actually IN THE DOCUMENT, falling further back to the active PR
+ * tab and then to anything focusable at all, rather than leaving focus
+ * fall through to `document.body` (whole-batch review, plausible finding):
+ * a popover's own content can unmount out from under `modalOpener` before
+ * the modal it opened even closes — `⌘,` while focus is inside a reviewer
+ * popover's `PersonPicker` input blurs it, which the popover reads as
+ * "focus left" and closes, unmounting the very node `modalOpener` pointed
+ * to — and `.focus()` on a detached node is a silent no-op.
+ */
+const focusSurvivingOpener = (opener: Element | null, fallback: Element | null): void => {
+  for (const candidate of [opener, fallback]) {
+    if (candidate instanceof HTMLElement && document.contains(candidate)) {
+      candidate.focus();
+      return;
+    }
+  }
+  // The active PR tab: roving `tabIndex` (`PrTabs.tsx`) guarantees exactly
+  // one at any time, and it survives anything a modal or popover could do.
+  const activeTab = document.querySelector<HTMLElement>('[role="tab"][tabindex="0"]');
+  if (activeTab) {
+    activeTab.focus();
+    return;
+  }
+  // `#root`'s first focusable, not the bare document's: a test harness (or,
+  // in principle, a browser extension) can append focusable nodes outside
+  // the app's own mount point, which are not this app's concern to land on.
+  const root = document.getElementById("root") ?? document.body;
+  root.querySelector<HTMLElement>(FOCUSABLE)?.focus();
+};
+
+/**
+ * Closes whichever modal is open (a no-op if none is) and restores focus —
+ * the ONE place that decides "this chain is closed" also decides "focus
+ * goes back here", so nothing downstream (Escape, a backdrop click,
+ * `SettingsModal`/`PrSelector`'s own close buttons) needs its own
+ * capture-and-restore effect, and none of them can get the timing wrong
+ * the way the removed per-component versions did (F1, third review pass).
  */
 export const closeActiveModal = (): void =>
   useUi.setState((state) => {
     if (state.activeModal === null) return state;
-    if (state.modalOpener instanceof HTMLElement) state.modalOpener.focus();
-    return { activeModal: null, modalOpener: null };
+    focusSurvivingOpener(state.modalOpener, state.modalOpenerFallback);
+    return { activeModal: null, modalOpener: null, modalOpenerFallback: null };
   });
 
 /** Toggles the review inbox for the active tab (header button / `i`). */

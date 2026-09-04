@@ -514,9 +514,23 @@ A clone is evicted when it's been idle more than **30 days** (default), or
 when the whole cache exceeds **2 GB** (default, least-recently-used first) —
 whichever fires first. Both rules yield to two absolute floors: nothing used
 in the last **24 hours** is ever evicted, and a clone with a live or opening
-session never is, no matter how idle it looks. "Used" is `git fetch`'s own
-`FETCH_HEAD` timestamp, or a review interaction recorded against that clone —
-whichever is more recent; no network call is needed to decide.
+session never is **by the server's own sweeps**, no matter how idle it looks.
+"Used" is `git fetch`'s own `FETCH_HEAD` timestamp, or a review interaction
+recorded against that clone — whichever is more recent; no network call is
+needed to decide.
+
+That protection is per-process. `purr gc` run from another terminal — or a
+second purr server — has no visibility into any OTHER process's open
+sessions (there is no shared lock, only each process's own in-memory set), so
+`purr gc --all` in particular can evict a clone a tab in a DIFFERENT,
+currently-running server is actively using — it bypasses the idle/cap/grace
+checks precisely so it can reach anything, and "anything" includes that. If
+that happens, the next request against that tab that needs the clone (a diff,
+a line lookup, …) answers `503` with `code: "repo_missing"` instead of a
+silent, wrong "no changes here" — and invalidates that PR's session, so the
+request right after it rebuilds from scratch and re-clones transparently,
+exactly like opening that PR for the first time. Nothing is lost: review
+state is keyed by blob sha, not by which clone holds the blob.
 
 The sweep runs three ways, never on a periodic timer:
 

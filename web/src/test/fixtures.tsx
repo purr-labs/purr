@@ -462,6 +462,7 @@ const initialUi = (): Partial<UiState> => ({
   blameTarget: null,
   activeModal: null,
   modalOpener: null,
+  modalOpenerFallback: null,
   labelsPanelOpen: false,
   searchPanelOpen: false,
   searchMode: "diff",

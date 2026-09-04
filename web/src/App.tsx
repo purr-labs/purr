@@ -50,7 +50,6 @@ import { isFetchedScope, rangeViewOf, sinceScopeOf } from "./lib/scope.ts";
 import { useBoot as useBootQuery, useReview, useSession } from "./queries.ts";
 import { persistGlobal, readGlobal } from "./lib/uiState.ts";
 import {
-  closeActiveModal,
   closeTab,
   focusMergeBox,
   isSide,
@@ -387,11 +386,15 @@ const useKeyboard = (ready: boolean): void => {
         return;
       }
       if (event.key === "Escape") {
-        // `closeActiveModal`, not a bare `activeModal: null`: whichever of
-        // the finder/Settings/Help was open, this is ALSO a close, and
-        // Escape restoring focus to that modal's opener is the whole point
-        // of the store owning it (F1, third review pass).
-        closeActiveModal();
+        // Closing whichever of {finder, Settings, Help} is open is NOT this
+        // handler's job anymore (C1, whole-batch review): it is a BUBBLE-
+        // phase listener, and the shared dismiss stack
+        // (`lib/useModalDismiss.ts`, used by all three) consumes Escape at
+        // document CAPTURE — before it would ever reach here — so a modal
+        // can peel off from underneath a tooltip/hovercard/the merge box's
+        // editor-collapse instead of that OTHER dismissible eating the
+        // keystroke first. Only the flags below, none of them modal state,
+        // are still this handler's own to reset.
         useUi.setState({
           drawerOpen: false,
           lineSelection: null,

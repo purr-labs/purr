@@ -68,9 +68,32 @@ const inDir = (dir: string | undefined, args: string[]): string[] =>
 export const git = (...args: string[]): string =>
   execFileSync("git", args, { encoding: "utf8", maxBuffer: MAX_BUFFER }).trim();
 
+/**
+ * Thrown by `gitOrNull` when git couldn't even START the operation because
+ * the repo directory itself is gone — evicted from the cache mid-session
+ * (`storage.ts`'s janitor, or a `purr gc` from another process/terminal,
+ * neither of which this process's own protected set can see once the
+ * clone is actually gone), moved, or never there. Distinct from an
+ * ORDINARY git failure against a repo that IS there (unknown revision, a
+ * path that doesn't exist at that rev, …), which `gitOrNull` still folds
+ * into `null` — those are legitimate "nothing here" answers; a missing
+ * repo directory is not, and a caller that reads `null` as "empty" must
+ * not read THIS the same way. That conflation is exactly what used to
+ * serve a silent 200 with an empty diff/line array for a clone evicted
+ * out from under a live session instead of any kind of error.
+ */
+export class RepoMissingError extends Error {}
+
+/** `git -C <gone-dir> …`'s own, stable wording for "that directory doesn't exist". */
+const REPO_MISSING_PATTERN = /fatal: cannot change to ['"][^'"]*['"]: No such file or directory/;
+
 export const gitOrNull = (...args: string[]): string | null => {
   const result = spawnSync("git", args, { encoding: "utf8", maxBuffer: MAX_BUFFER });
-  return result.status === 0 ? result.stdout : null;
+  if (result.status === 0) return result.stdout;
+  if (typeof result.stderr === "string" && REPO_MISSING_PATTERN.test(result.stderr)) {
+    throw new RepoMissingError(result.stderr.trim());
+  }
+  return null;
 };
 
 export const insideRepo = (): boolean => gitOrNull("rev-parse", "--git-dir") !== null;

@@ -12,9 +12,12 @@ import {
   filesInRange,
   blobsAt,
   rawDiff,
+  fileContentAt,
   commitMeta,
   grepAtRev,
+  gitOrNull,
   GrepSpawnError,
+  RepoMissingError,
 } from "../src/git.ts";
 import {
   approve,
@@ -474,6 +477,33 @@ void test("rawDiff -w leaves a genuinely unchanged file's empty diff empty", (t)
 
   assert.deepEqual(parseDiff(rawDiff({ base, head, path: "b.ts" })), []);
   assert.deepEqual(parseDiff(rawDiff({ base, head, path: "b.ts", ignoreWhitespace: true })), []);
+});
+
+/* --------------------------------------------- gitOrNull: gone vs. empty */
+
+void test("gitOrNull tells 'the repo dir is gone' apart from 'git ran and found nothing'", () => {
+  const { root, base, first, head } = buildFixture();
+
+  // A real, ordinary "nothing here" answer against a HEALTHY repo — an
+  // unknown revision is exactly the kind of failure gitOrNull must keep
+  // folding into null, never RepoMissingError.
+  assert.equal(gitOrNull("-C", root, "rev-parse", "not-a-real-rev"), null);
+  // And a real command that legitimately diffs to nothing.
+  const realChange = parseDiff(rawDiff({ base, head: first, path: "src/stable.ts", dir: root }));
+  assert.deepEqual(
+    realChange.map((file) => file.displayPath),
+    ["src/stable.ts"],
+  );
+  assert.ok(realChange[0] && realChange[0].hunks.length > 0, "a real change has real hunks");
+  assert.deepEqual(fileContentAt(base, "does/not/exist.ts", root), "");
+
+  // Now the repo directory itself is gone — a stand-in for a clone
+  // evicted out from under a live session mid-request (design's storage
+  // lifecycle; server.ts's route dispatch is what actually catches this).
+  shell("/", `rm -rf '${root}'`);
+  assert.throws(() => gitOrNull("-C", root, "rev-parse", "HEAD"), RepoMissingError);
+  assert.throws(() => rawDiff({ base, head, path: "src/stable.ts", dir: root }), RepoMissingError);
+  assert.throws(() => fileContentAt(head, "src/stable.ts", root), RepoMissingError);
 });
 
 void test("diffFor flags whitespaceOnly only when hiding whitespace emptied an otherwise-real diff", async () => {

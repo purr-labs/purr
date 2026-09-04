@@ -137,6 +137,29 @@ const UnmountableBusyHarness = ({ mounted }: { mounted: boolean }): ReactNode =>
   </>
 );
 
+/** TWO independent `ButtonProgress`es sharing the SAME busy label (e.g. two
+ * different comments both mid-edit) — each keeps its own id in the shared
+ * store (a fresh `useId()` per instance), so `firstBusy`/`secondBusy` can
+ * toggle independently to prove one finishing does not blank the region
+ * while its identically-labeled twin is still going. */
+const DuplicateLabelHarness = ({
+  firstBusy,
+  secondBusy,
+}: {
+  firstBusy: boolean;
+  secondBusy: boolean;
+}): ReactNode => (
+  <>
+    <BusyAnnouncer />
+    <button>
+      <ButtonProgress busy={firstBusy} idleLabel="Edit" busyLabel="Saving…" />
+    </button>
+    <button>
+      <ButtonProgress busy={secondBusy} idleLabel="Edit" busyLabel="Saving…" />
+    </button>
+  </>
+);
+
 describe("BusyAnnouncer — the shared live region ButtonProgress writes into", () => {
   it("is visually hidden but a live region — present for assistive tech, invisible on screen", () => {
     const { container } = render(<BusyAnnouncer />);
@@ -180,6 +203,46 @@ describe("BusyAnnouncer — the shared live region ButtonProgress writes into", 
     const text = screen.getByRole("status").textContent;
     expect(text).toContain("Replying…");
     expect(text).toContain("removing…");
+  });
+
+  it("dedupes two simultaneously busy buttons that share the SAME label — announced once, not stuttered", () => {
+    render(<DuplicateLabelHarness firstBusy={true} secondBusy={true} />);
+    expect(screen.getByRole("status").textContent).toBe("Saving…");
+  });
+
+  it("still joins DISTINCT labels even when one of them repeats elsewhere", () => {
+    render(
+      <>
+        <BusyAnnouncer />
+        <button>
+          <ButtonProgress busy idleLabel="Edit" busyLabel="Saving…" />
+        </button>
+        <button>
+          <ButtonProgress busy idleLabel="Edit" busyLabel="Saving…" />
+        </button>
+        <button>
+          <ButtonProgress busy idleLabel="Reply" busyLabel="Replying…" />
+        </button>
+      </>,
+    );
+    // "Saving…" once (deduped), "Replying…" once (distinct) — never
+    // "Saving…, Saving…, Replying…".
+    expect(screen.getByRole("status").textContent).toBe("Saving…, Replying…");
+  });
+
+  it("keeps the region non-empty when one of two identically-labeled buttons finishes but its twin is still busy", () => {
+    const { rerender } = render(<DuplicateLabelHarness firstBusy={true} secondBusy={true} />);
+    expect(screen.getByRole("status").textContent).toBe("Saving…");
+
+    // The FIRST button's own save lands; the SECOND's is still in flight —
+    // dropping the first's entry from the shared store must not blank an
+    // announcement the still-busy twin is equally entitled to.
+    rerender(<DuplicateLabelHarness firstBusy={false} secondBusy={true} />);
+    expect(screen.getByRole("status").textContent).toBe("Saving…");
+
+    // And once the second settles too, the region genuinely empties.
+    rerender(<DuplicateLabelHarness firstBusy={false} secondBusy={false} />);
+    expect(screen.getByRole("status").textContent).toBe("");
   });
 });
 

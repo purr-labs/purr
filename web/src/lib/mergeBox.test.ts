@@ -57,6 +57,35 @@ describe("the split button's own state", () => {
     expect(view(makeMergeBox(), { expanded: true, armed: false }).canConfirm).toBe(false);
   });
 
+  it("never allows Confirm when the head moved under the open editor (M21)", () => {
+    // The dedicated view-model case for `canConfirm`'s `!headMovedUnderEditor` term.
+    // The component-level tests exercise it through a real refetch, which also trips
+    // the collapse effect — so a mutant that deleted only this term survived them:
+    // the box collapsed for other reasons and the assertion never reached Confirm.
+    // Here the UI state says "expanded, armed, and opened for a DIFFERENT head",
+    // which is precisely the combination the term exists to refuse.
+    const moved = mergeBoxView(
+      makeMergeBox({ headRefOid: "b".repeat(40) }),
+      restingMergeUi({ expanded: true, armed: true, openedForHeadOid: "a".repeat(40) }),
+      mergePrContext,
+    );
+    expect(moved.canConfirm).toBe(false);
+    expect(moved.disabledReason).toMatch(/New commits since this box was opened/);
+    // Step 1 stays live: pressing it again is how the user accepts the new head.
+    expect(moved.canStart).toBe(true);
+  });
+
+  it("allows Confirm once the editor is reopened on the CURRENT head", () => {
+    // The other direction, so the case above cannot pass by disabling everything.
+    const current = mergeBoxView(
+      makeMergeBox({ headRefOid: "b".repeat(40) }),
+      restingMergeUi({ expanded: true, armed: true, openedForHeadOid: "b".repeat(40) }),
+      mergePrContext,
+    );
+    expect(current.canConfirm).toBe(true);
+    expect(current.disabledReason).toBeNull();
+  });
+
   it("never allows Confirm while a merge is already in flight", () => {
     // The same fact `runExclusive` enforces, read by the button — so "busy" and
     // "a duplicate is impossible" cannot disagree (§3.2).
