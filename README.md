@@ -158,9 +158,38 @@ the PR's conversation as a column beside the diff rather than in place of it.
   the gutter's `B` button blames that line (author, commit, when, subject) and
   the header's History button lists the file's commits, following renames. An
   in-PR commit selects its scope; anything older links to GitHub.
-- The header shows the PR's CI checks rollup and its reviewers, and can
-  re-request a review. purr never mutates the PR itself — no merging,
-  relabelling, draft toggling, or editing the description.
+- The header's status row reads the PR at a glance: a state chip (open /
+  merged / closed / draft — merged says who merged it into what and when), the
+  CI checks rollup with per-check links, one review pill that names who
+  approved, who requested changes and who is still awaited (a review that
+  predates a later push is marked stale), a whose-court chip that says who the
+  ball is with and why, and pills for reviewers and assignees. Reviewers and
+  assignees can be added and removed from their popovers; a pending review
+  request can be re-requested. Those are the only PR mutations purr makes.
+- Each commit in the rail carries its own CI glyph, so you can see which
+  commit broke which check without leaving purr.
+- Comments carry an Author badge when written by the PR author, like GitHub.
+- Review threads are placed by CONTENT, never by a bare line number: a thread
+  renders on a row only when that row's blob is the commented blob, or a git
+  line map carries the line across unchanged. In a commit or range whose
+  numbering differs from the head diff, threads that cannot be placed honestly
+  are listed in a "not in this view" block instead of guessed. The composer
+  does the reverse: from a commit scope it translates the clicked row to its
+  head line before posting, and refuses when the line no longer survives.
+- PR tabs grow a dot when something happened on that PR since you last looked
+  at it — new commits, a review, a review request, checks flipping, a merge —
+  colored by the most important unseen event, with the details in its tooltip.
+  Looking at the tab clears it.
+- The PR finder (`⌘K`, or the landing page's box) searches under a scope chip,
+  like GitHub's command palette: it starts at the current repo; Backspace on
+  an empty box widens to the owner, then to all of GitHub; Tab on a highlighted
+  row narrows to that row's repo. Searching costs one GitHub GraphQL call per
+  keystroke at most (usually none inside a repo whose open PRs are already
+  held), and when GitHub rate-limits you the finder keeps searching what it has
+  locally and shows a countdown to the retry.
+- A settings cogwheel (`⌘,`) holds the theme control and a color-vision
+  palette that swaps the red/green diff and status colors for blue/orange
+  (GitHub's own colorblind convention), checked against WCAG AA.
 - Deep links: the URL hash carries the PR, file, commit, and view, so a
   particular spot is bookmarkable. A folder view adds `dir=` (with `dir=/` for
   the whole scope) alongside `file=`, which keeps naming the active section —
@@ -383,8 +412,10 @@ rule against a throwaway git repo.
 - The checks chip summarizes the rollup and its hover lists each check with a
   link out, but logs and annotations stay on GitHub.
 - purr is review-only by design: it will not merge, relabel, toggle draft,
-  edit the PR description, or hide comments. Re-requesting a review is the one
-  exception, since that is a review action rather than a PR edit.
+  edit the PR description, or hide comments. Reviewer and assignee changes
+  and re-requesting a review are the sanctioned exceptions.
+- Team review requests are shown neither in the review pill nor as candidates
+  to add: GitHub gives teams no login, and purr keys reviewers by login.
 - Blame answers up to 2000 lines at a time and file history up to 200 commits
   (with a link to the full history on GitHub).
 - Offline mode assumes the PR was already opened: building a session needs
