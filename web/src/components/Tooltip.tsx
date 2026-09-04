@@ -1,6 +1,7 @@
 import {
   cloneElement,
   isValidElement,
+  useEffect,
   type ReactElement,
   type ReactNode,
   type FocusEvent as ReactFocusEvent,
@@ -48,6 +49,20 @@ export interface TooltipProps {
   /** The trigger — must be a single element so its DOM node can carry the
    * hover/focus handlers and `aria-describedby`. */
   children: ReactElement<TriggerHandlerProps>;
+  /** Forwarded straight to `useTooltip`'s own option of the same name —
+   * see its doc for the hover-intent-delay default (400ms) and the 0ms
+   * escape hatch. Optional: most callers keep the default. */
+  hoverDelayMs?: number;
+  /** Merged onto the rendered `.tooltip` span's className — the tab card's
+   * `tooltip-wide` modifier (360px, wider than the primitive's own
+   * `max-width: 320px`) is the one caller of this today. */
+  className?: string;
+  /** Fires whenever `open` changes — purely an observability hook (no
+   * effect on dismissal), for a caller that needs to coordinate several
+   * tooltips against each other (the PR tab strip's hover-intent "warm
+   * window": while any tab's card is open, an adjacent one should open
+   * with no delay — see `PrTabs.tsx`). */
+  onOpenChange?: (open: boolean) => void;
 }
 
 /** Tags the browser treats as focusable by default (an `<a>` needs `href`
@@ -161,9 +176,24 @@ const mergeDescribedBy = (
  * nested trigger fires the outer one's `onFocus` too, in the very same
  * synchronous dispatch, with no intent delay to race against.
  */
-export const Tooltip = ({ content, children }: TooltipProps): ReactNode => {
-  const { open, id, position, triggerRef, tooltipRef, triggerProps, close } = useTooltip();
+export const Tooltip = ({
+  content,
+  children,
+  hoverDelayMs,
+  className,
+  onOpenChange,
+}: TooltipProps): ReactNode => {
+  const { open, id, position, triggerRef, tooltipRef, triggerProps, close } = useTooltip({
+    hoverDelayMs,
+  });
   const descendantAncestors = useTooltipNesting(open, close);
+
+  useEffect(() => {
+    onOpenChange?.(open);
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- `onOpenChange` is
+    // typically an inline closure; firing on identity changes there (rather
+    // than only on `open` changes) would defeat the point of this effect.
+  }, [open]);
 
   if (!isValidElement(children)) return children;
 
@@ -210,7 +240,7 @@ export const Tooltip = ({ content, children }: TooltipProps): ReactNode => {
         id={id}
         ref={tooltipRef}
         role="tooltip"
-        className={`tooltip${position?.above ? " tooltip-above" : ""}`}
+        className={`tooltip${position?.above ? " tooltip-above" : ""}${className ? ` ${className}` : ""}`}
         style={{
           position: "fixed",
           top: position?.top ?? 0,

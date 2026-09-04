@@ -164,6 +164,45 @@ export const useActivity = (
 };
 
 /**
+ * The tab strip's shared `viewerLogin` (tab-tooltip-card layer): the
+ * active tab's own session if it has one, else the first cached session
+ * (in strip order) that does, else null. Cache-only over EVERY open tab
+ * (`enabled: false`, the `useOpenTabCourtVerdicts` pattern) — never a
+ * fetch of its own. Exists because the tab card's viewer-relative wording
+ * (the review pill's "you", the court's "your court") needs a login for
+ * an INACTIVE tab too, and `session.viewerLogin` is the same login for
+ * every PR the same `gh` session covers — reading only the active tab's
+ * (the pre-card code's own choice) is why an inactive tab's dot ignored
+ * `review-requested` before this layer.
+ */
+export const useStripViewerLogin = (
+  tabs: readonly PrRefPayload[],
+  activeKey: string | null,
+): string | null => {
+  const results = useQueries({
+    queries: tabs.map((ref) => ({
+      queryKey: sessionKey(ref),
+      enabled: false,
+      queryFn: () => Promise.reject(new Error("never fetched — cache read only")),
+    })),
+  });
+  return useMemo(() => {
+    let firstLogin: string | null = null;
+    let activeLogin: string | null = null;
+    tabs.forEach((ref, index) => {
+      const login = (results[index]?.data as SessionPayload | undefined)?.viewerLogin ?? null;
+      if (login === null) return;
+      if (firstLogin === null) firstLogin = login;
+      if (activeKey !== null && prKey(ref) === activeKey) activeLogin = login;
+    });
+    return activeLogin ?? firstLogin;
+    // `results` is a fresh array every render; its own data is what matters,
+    // same convention as `useLineMaps`/`useOpenTabCourtVerdicts` above.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabs, activeKey, ...results.map((result) => result.data)]);
+};
+
+/**
  * How often GitHub-connectivity is re-checked. Deliberately lighter-weight
  * and more frequent than the 30s per-PR status poll: the endpoint reads
  * in-memory state (no gh call), and the offline indicator plus the

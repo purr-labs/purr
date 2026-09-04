@@ -239,12 +239,17 @@ export const tabActivity = (
   mark: LastSeenMark | undefined,
   viewerLogin: string | null = null,
   now: number = Date.now(),
+  /** How many unseen lines to keep before folding the rest into `more` —
+   * defaults to `MAX_TOOLTIP_EVENTS` (the tab dot's own tooltip, absorbed
+   * into the tab card now); the card itself asks for a lower cap (3) since
+   * it already carries the state those events led to. */
+  maxLines: number = MAX_TOOLTIP_EVENTS,
 ): TabActivity => {
   if (!payload) return NO_ACTIVITY;
   const unseen = unseenEvents(payload, mark);
   if (!hasUnseenActivity(payload, mark)) return NO_ACTIVITY;
   if (unseen.length > 0) {
-    const shown = unseen.slice(0, MAX_TOOLTIP_EVENTS);
+    const shown = unseen.slice(0, maxLines);
     return {
       showDot: true,
       kind: dotKind(unseen, viewerLogin) ?? "activity",

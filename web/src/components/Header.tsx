@@ -1,10 +1,11 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import type { PrGithubState, PrLifecyclePayload } from "@purr/api-types";
+import type { PrLifecyclePayload } from "@purr/api-types";
 
 import { refresh } from "../actions.ts";
 import { deriveCourt } from "../lib/court.ts";
 import { inboxProgress } from "../lib/inbox.ts";
 import { refreshKey, useInflight } from "../lib/inflight.ts";
+import { prStatusChip } from "../lib/prState.ts";
 import { pendingCommentCount } from "../lib/threads.ts";
 import { exactTime, relativeTime } from "../lib/time.ts";
 import { useIsTruncated } from "../lib/useIsTruncated.ts";
@@ -42,20 +43,6 @@ const refreshTitle = (status: { changed: boolean; headMoved: boolean } | undefin
   if (status?.headMoved) return "New commits upstream — click to refresh (R)";
   if (status?.changed) return "PR updated upstream — click to refresh (R)";
   return "Re-fetch the PR (R)";
-};
-
-/**
- * The status chip's text + modifier class, GitHub's own visual language:
- * open green, merged purple, closed red, draft grey. Merged/closed win over
- * draftness (GitHub never shows a merged PR as draft). Takes the
- * `PrGithubState` union, not a bare string, so a new gh state value is a
- * compile error here rather than silently rendering as "open".
- */
-const prStatusChip = (state: PrGithubState, isDraft: boolean): { label: string; kind: string } => {
-  if (state === "MERGED") return { label: "merged", kind: "merged" };
-  if (state === "CLOSED") return { label: "closed", kind: "closed" };
-  if (isDraft) return { label: "draft", kind: "draft" };
-  return { label: "open", kind: "open" };
 };
 
 /**

@@ -1,0 +1,162 @@
+import { type ReactNode } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type {
+  PrActivityPayload,
+  PrChecksPayload,
+  PrRefPayload,
+  ReviewPayload,
+  SessionPayload,
+} from "@purr/api-types";
+
+import type { LastSeenMark } from "../lib/activity.ts";
+import { buildTabCard, truncateBranchHead } from "../lib/tabCard.ts";
+import { checksKey, reviewKey, sessionKey } from "../queries.ts";
+
+/** A never-fetching sentinel for the three cache-only queries below — same
+ * rejection `useOpenTabCourtVerdicts` (queries.ts) already uses for its own
+ * `enabled: false` reads. */
+const neverFetch = (): Promise<never> =>
+  Promise.reject(new Error("never fetched — cache read only"));
+
+export interface TabCardProps {
+  tab: PrRefPayload;
+  activity?: PrActivityPayload;
+  mark?: LastSeenMark;
+  viewerLogin: string | null;
+  active: boolean;
+}
+
+/**
+ * The PR tab tooltip's at-a-glance card (design doc, tab-tooltip-card
+ * layer): title, identity, size/progress, verdict+court, checks+threads,
+ * last activity, unseen-activity lines (the old `TabTooltipContent`,
+ * merged in — never a second tooltip), and the "open to load"/staleness
+ * footer lines. `buildTabCard` (`lib/tabCard.ts`) is the pure model; this
+ * component only does the (cache-only) reads and renders its lines,
+ * dropping any slot the model left `undefined`.
+ */
+export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardProps): ReactNode => {
+  const queryClient = useQueryClient();
+  // Cache-only: `enabled: false` means none of these three ever fires a
+  // request on its own — they only read whatever `useSession`/`useReview`/
+  // `useChecks` already put in the cache while this tab was actually
+  // active (the `useOpenTabCourtVerdicts` pattern). The `Tooltip` primitive
+  // mounts `content` only while open, so they only exist while the card is
+  // actually on screen; there is no fetch here of any kind, not even the
+  // cheap non-`gh` `checks` route (§2.3: a hover must never be what starts
+  // a clone).
+  const session = useQuery<SessionPayload>({
+    queryKey: sessionKey(tab),
+    enabled: false,
+    queryFn: neverFetch,
+  }).data;
+  const review = useQuery<ReviewPayload>({
+    queryKey: reviewKey(tab),
+    enabled: false,
+    queryFn: neverFetch,
+  }).data;
+  const checks = useQuery<PrChecksPayload>({
+    queryKey: checksKey(tab),
+    enabled: false,
+    queryFn: neverFetch,
+  }).data;
+  const sessionAt = queryClient.getQueryState(sessionKey(tab))?.dataUpdatedAt;
+  const reviewAt = queryClient.getQueryState(reviewKey(tab))?.dataUpdatedAt;
+  const checksAt = queryClient.getQueryState(checksKey(tab))?.dataUpdatedAt;
+
+  const model = buildTabCard({
+    ref: tab,
+    activity,
+    mark,
+    session,
+    sessionAt,
+    review,
+    reviewAt,
+    checks,
+    checksAt,
+    viewerLogin,
+    active,
+    now: Date.now(),
+  });
+
+  const verdictCourt = model.verdict || model.court;
+  const checksThreads = [model.checks, model.threads].filter((line): line is string =>
+    Boolean(line),
+  );
+
+  return (
+    <span className="pr-tab-card">
+      {model.title && <span className="pr-tab-card-title">{model.title}</span>}
+      <span className={`pr-tab-card-line${model.title ? "" : " pr-tab-card-identity-lead"}`}>
+        <span className="pr-tab-card-ref">{model.identity.ref}</span>
+        {model.identity.chip && (
+          <span
+            className={`chip pr-state-chip pr-state-${model.identity.chip.kind} pr-tab-card-chip`}
+          >
+            {model.identity.chip.label}
+          </span>
+        )}
+        {model.identity.author && <span> {model.identity.author}</span>}
+        {model.identity.branches && (
+          <span>
+            {" "}
+            {truncateBranchHead(model.identity.branches.head)} → {model.identity.branches.base}
+          </span>
+        )}
+      </span>
+      {model.size && (
+        <span className="pr-tab-card-line">
+          <span className="pr-tab-card-add">+{model.size.additions}</span>{" "}
+          <span className="pr-tab-card-del">−{model.size.deletions}</span>
+          {` · ${model.size.files} file${model.size.files === 1 ? "" : "s"}`}
+          {model.size.total !== undefined &&
+            ` · ${model.size.reviewed} / ${model.size.total} reviewed`}
+        </span>
+      )}
+      {verdictCourt && (
+        <span className="pr-tab-card-line">
+          {model.verdict && (
+            <span
+              className={
+                model.verdict.stale ? "reviewer-pill-stale pr-tab-card-verdict" : undefined
+              }
+            >
+              {model.verdict.text}
+            </span>
+          )}
+          {model.verdict && model.court && " · "}
+          {model.court}
+        </span>
+      )}
+      {checksThreads.length > 0 && (
+        <span className="pr-tab-card-line">{checksThreads.join(" · ")}</span>
+      )}
+      {model.activity && <span className="pr-tab-card-line">{model.activity}</span>}
+      {model.openToLoad && (
+        <span className="pr-tab-card-line pr-tab-card-muted">open to load details</span>
+      )}
+      {model.unseen.length > 0 && (
+        <>
+          <span className="pr-tab-card-rule" aria-hidden="true" />
+          {model.unseen.map((line, index) => (
+            // A fixed, ordered snapshot of this render's unseen lines — no
+            // stable id exists (or is needed) for one, same convention the
+            // deleted `TabTooltipContent` used.
+            // oxlint-disable-next-line no-array-index-key -- see above
+            <span key={index} className="pr-tab-card-line">
+              {line}
+            </span>
+          ))}
+          {model.more > 0 && (
+            <span className="pr-tab-card-line pr-tab-card-muted">+{model.more} more</span>
+          )}
+        </>
+      )}
+      {model.staleAs && (
+        <span className="pr-tab-card-line pr-tab-card-muted">
+          details as of {model.staleAs} · open to refresh
+        </span>
+      )}
+    </span>
+  );
+};

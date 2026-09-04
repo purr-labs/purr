@@ -4,7 +4,13 @@ import type { ReviewerState, ReviewerStatusPayload, ReviewStatePayload } from "@
 import { addReviewer, removeReviewer, requestReviewerAgain } from "../actions.ts";
 import { sameLogin } from "../lib/author.ts";
 import { reviewerAddKey, reviewerKey, useInflight } from "../lib/inflight.ts";
-import { isGithubDisagreement, reviewPillLabel, reviewPillStale } from "../lib/reviewPill.ts";
+import {
+  isGithubDisagreement,
+  LATEST_VERB,
+  reviewPillLabel,
+  reviewPillStale,
+  STATE_LABEL,
+} from "../lib/reviewPill.ts";
 import { exactTime, relativeTime } from "../lib/time.ts";
 import {
   TOOLTIP_TRIGGER_ATTR,
@@ -24,23 +30,6 @@ const STATE_GLYPH: Record<ReviewerState, string> = {
   CHANGES_REQUESTED: "✗",
   COMMENTED: "💬",
   DISMISSED: "–",
-};
-
-const STATE_LABEL: Record<ReviewerState, string> = {
-  REQUESTED: "review requested",
-  PENDING: "review pending",
-  APPROVED: "approved",
-  CHANGES_REQUESTED: "requested changes",
-  COMMENTED: "commented",
-  DISMISSED: "review dismissed",
-};
-
-/** Newest-review verb for the popover's "Latest:" line — a slightly
- * different vocabulary than `STATE_LABEL` (that one reads as a per-reviewer
- * status; this one reads as a sentence: "carol requested changes"). */
-const LATEST_VERB: Record<ReviewerState, string> = {
-  ...STATE_LABEL,
-  DISMISSED: "reviewed (later dismissed)",
 };
 
 /** Only a reviewer who has actually submitted something (as opposed to a

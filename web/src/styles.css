@@ -4310,20 +4310,68 @@ tr.label-flash td {
   background: var(--text-muted);
 }
 
-.pr-tab-tooltip {
+/* The PR tab tooltip's at-a-glance card (tab-tooltip-card layer) — replaces
+   the old `.pr-tab-tooltip*` (title + unseen-events-only) outright: ONE
+   tooltip per tab now, never a separate "dot tooltip". `tooltip-wide` (on
+   the shared `.tooltip` primitive) widens the card past the primitive's own
+   320px cap; every line but the title is single-line, ellipsized rather
+   than wrapped, and the card itself never scrolls. */
+.tooltip-wide {
+  max-width: 360px;
+  width: 360px;
+}
+.pr-tab-card {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
 }
-.pr-tab-tooltip-title {
+.pr-tab-card-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-weight: 600;
+  white-space: normal;
+}
+.pr-tab-card-line {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* A never-activated tab has no title — the identity line becomes the
+   card's first line and takes on the title's own look (mono, 600), so the
+   degraded card reads as visibly "less", not broken (§1.2). */
+.pr-tab-card-identity-lead {
   font-family: var(--mono);
   font-weight: 600;
-  margin-bottom: 2px;
 }
-.pr-tab-tooltip-line {
-  white-space: nowrap;
+.pr-tab-card-ref {
+  font-family: var(--mono);
 }
-.pr-tab-tooltip-more {
+.pr-tab-card-chip {
+  font-size: 10px;
+  padding: 0 5px;
+  margin-left: 6px;
+}
+.pr-tab-card-add {
+  color: var(--green);
+}
+.pr-tab-card-del {
+  color: var(--red);
+}
+.pr-tab-card-verdict {
+  /* Reuses the review pill's own dashed-outline staleness modifier
+     (`.reviewer-pill-stale`) at tooltip scale, plus the appended "stale"
+     word the model bakes into the text — a dashed border alone isn't
+     legible this small (§1.2). */
+  padding: 0 2px;
+}
+.pr-tab-card-rule {
+  height: 1px;
+  margin: 3px 0;
+  background: var(--border);
+}
+.pr-tab-card-muted {
   color: var(--text-muted);
 }
 

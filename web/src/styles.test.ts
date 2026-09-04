@@ -493,6 +493,47 @@ describe("mode-default blocks stay complete (fallback for an unknown/missing fam
       }
     },
   );
+
+  // The PR tab tooltip's at-a-glance card (tab-tooltip-card layer) uses only
+  // existing tokens (`--bg-raised`, `--text`, `--text-muted`, `--green`,
+  // `--red`) — no new colors of its own — but it is the first consumer to
+  // put `--text-muted`/`--green`/`--red` on `--bg-raised` specifically (the
+  // shared `.tooltip` background every rich tooltip already uses); this
+  // extends the contrast suite to that pairing rather than assuming it's
+  // covered by the `--bg-sunken` checks above.
+  it.each(palettes)("$name: card text on --bg-raised clears 4.5:1", ({ theme, vision }) => {
+    const bgRaised = readVar(theme, "--bg-raised");
+    expect(contrastRatio(readVar(theme, "--text"), bgRaised)).toBeGreaterThanOrEqual(WCAG_AA_TEXT);
+    expect(contrastRatio(readVar(theme, "--text-muted"), bgRaised)).toBeGreaterThanOrEqual(
+      WCAG_AA_TEXT,
+    );
+    expect(contrastRatio(readVar(vision, "--green"), bgRaised)).toBeGreaterThanOrEqual(
+      WCAG_AA_TEXT,
+    );
+    expect(contrastRatio(readVar(vision, "--red"), bgRaised)).toBeGreaterThanOrEqual(WCAG_AA_TEXT);
+  });
+});
+
+// The PR tab tooltip's at-a-glance card (tab-tooltip-card layer): the
+// widened `.tooltip-wide` modifier (past the primitive's own 320px cap) and
+// the card's own title-clamp/line-ellipsis rules.
+describe("tab-tooltip-card layout", () => {
+  it("widens the tooltip past the primitive's own max-width", () => {
+    const wide = ruleBody(".tooltip-wide");
+    expect(wide).toMatch(/max-width:\s*360px/);
+    expect(wide).toMatch(/width:\s*360px/);
+  });
+
+  it("clamps the title to two lines instead of wrapping the whole card", () => {
+    const title = ruleBody(".pr-tab-card-title");
+    expect(title).toMatch(/-webkit-line-clamp:\s*2/);
+  });
+
+  it("ellipsizes every other line instead of wrapping or scrolling", () => {
+    const line = ruleBody(".pr-tab-card-line");
+    expect(line).toMatch(/white-space:\s*nowrap/);
+    expect(line).toMatch(/text-overflow:\s*ellipsis/);
+  });
 });
 
 describe("WCAG AA/AA-large contrast — every family x color-vision pair", () => {
@@ -664,9 +705,11 @@ describe("red/green consumers keep a non-color (glyph/text) cue", () => {
   });
 
   it("the PR status chip and file-status dot carry a text label/letter, not color alone", () => {
-    const header = read("components/Header.tsx");
-    expect(header).toMatch(/label:\s*"open"/);
-    expect(header).toMatch(/label:\s*"closed"/);
+    // `prStatusChip` moved to `lib/prState.ts` (tab-tooltip-card layer) so
+    // both the header and the tab card share one mapping.
+    const prState = read("lib/prState.ts");
+    expect(prState).toMatch(/label:\s*"open"/);
+    expect(prState).toMatch(/label:\s*"closed"/);
     const filePane = read("components/FilePane.tsx");
     expect(filePane).toMatch(/statusLetter/);
   });

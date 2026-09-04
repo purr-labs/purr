@@ -100,6 +100,27 @@ export const reviewPillLabel = (
  * outline) — any reviewer behind the DECISION's own state is stale; §2.3:
  * "Staleness never changes the text — it applies the existing
  * `reviewer-pill-stale` modifier". */
+/** Per-reviewer status label, sentence-cased for the popover's per-row
+ * text ("carol · requested changes"). Shared with the tab card's "last
+ * activity" line (`lib/tabCard.ts`), which reads `review.latest` through
+ * `LATEST_VERB` below rather than re-deriving its own phrasing. */
+export const STATE_LABEL: Record<ReviewerState, string> = {
+  REQUESTED: "review requested",
+  PENDING: "review pending",
+  APPROVED: "approved",
+  CHANGES_REQUESTED: "requested changes",
+  COMMENTED: "commented",
+  DISMISSED: "review dismissed",
+};
+
+/** Newest-review verb for a "Latest: …"-style line — a slightly different
+ * vocabulary than `STATE_LABEL` (that one reads as a per-reviewer status;
+ * this one reads as a sentence: "carol requested changes"). */
+export const LATEST_VERB: Record<ReviewerState, string> = {
+  ...STATE_LABEL,
+  DISMISSED: "reviewed (later dismissed)",
+};
+
 export const reviewPillStale = (review: ReviewStatePayload): boolean => {
   const relevant: ReviewerState[] =
     review.decision === "changes_requested"

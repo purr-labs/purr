@@ -10,15 +10,16 @@
 // tab's dot/tooltip are pure derivations of that feed against the store's
 // per-tab watermark (`lib/activity.ts`, `store.lastSeen`).
 
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { PrRefPayload } from "@purr/api-types";
 
 import { openPr } from "../actions.ts";
-import { eventLine, tabActivity, type DotKind } from "../lib/activity.ts";
+import { tabActivity, eventLine, type DotKind } from "../lib/activity.ts";
 import { samePrRef } from "../lib/hash.ts";
 import { useFocusGrace } from "../lib/useFocusGrace.ts";
-import { useActivity, useSession } from "../queries.ts";
+import { useActivity, useStripViewerLogin } from "../queries.ts";
 import { closeTab, markSeen, prTabKey, showLanding, toast, useUi } from "../store.ts";
+import { TabCard } from "./TabCard.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 const label = ({ repo, number }: PrRefPayload): string => `${repo}#${number}`;
@@ -29,30 +30,58 @@ const title = ({ owner, repo, number }: PrRefPayload): string => `${owner}/${rep
  * advance resumes — design §4.3's "coming back to the window" guard. */
 const FOCUS_GRACE_MS = 5000;
 
-/** The tab strip is mounted for as long as ANY PR tab is open — matches
- * `PrTabs`'s own early return, so this hook never runs with zero tabs. */
-const TabTooltipContent = ({
-  tab,
-  lines,
-  more,
-}: {
-  tab: PrRefPayload;
-  lines: string[];
-  more: number;
-}): ReactNode => (
-  <span className="pr-tab-tooltip">
-    <span className="pr-tab-tooltip-title">{title(tab)}</span>
-    {lines.map((line, index) => (
-      // Lines are a fixed, ordered snapshot of this render's unseen events —
-      // no stable id exists (or is needed) for a tooltip line.
-      // oxlint-disable-next-line no-array-index-key -- see above
-      <span key={index} className="pr-tab-tooltip-line">
-        {line}
-      </span>
-    ))}
-    {more > 0 && <span className="pr-tab-tooltip-more">+{more} more</span>}
-  </span>
-);
+/** Default hover-intent delay for a tab's card (matches the browser-`title`
+ * convention `useTooltip` itself defaults to) — and what the "warm window"
+ * (see `useWarmHoverDelay` below) falls back to once nothing is open/just
+ * closed. */
+const DEFAULT_HOVER_DELAY_MS = 400;
+
+/** How long after a tab's card closes an adjacent one still gets the
+ * instant-open treatment — design §3's "sliding along the strip should feel
+ * like one tooltip following the pointer, not five intent timers". */
+const WARM_WINDOW_MS = 300;
+
+/**
+ * The tab strip's shared hover-intent delay: 0ms while any tab's card is
+ * open, or for `WARM_WINDOW_MS` after the last one closed; the ordinary
+ * `DEFAULT_HOVER_DELAY_MS` otherwise. Driven by `Tooltip`'s `onOpenChange`
+ * (purely an observability hook, no effect on dismissal) rather than by
+ * hovering the tab DOM nodes directly — `Tooltip` already owns the
+ * open/close decision, and duplicating it here off raw mouse events would
+ * drift the moment either one's timing changed.
+ */
+const useWarmHoverDelay = (): {
+  hoverDelayMs: number;
+  onCardOpenChange: (key: string, open: boolean) => void;
+} => {
+  const [hoverDelayMs, setHoverDelayMs] = useState(DEFAULT_HOVER_DELAY_MS);
+  const openCards = useRef<Set<string>>(new Set());
+  const cooldown = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const onCardOpenChange = (key: string, open: boolean): void => {
+    if (cooldown.current) {
+      clearTimeout(cooldown.current);
+      cooldown.current = null;
+    }
+    if (open) {
+      openCards.current.add(key);
+      setHoverDelayMs(0);
+      return;
+    }
+    openCards.current.delete(key);
+    if (openCards.current.size > 0) return;
+    cooldown.current = setTimeout(() => setHoverDelayMs(DEFAULT_HOVER_DELAY_MS), WARM_WINDOW_MS);
+  };
+
+  useEffect(
+    () => () => {
+      if (cooldown.current) clearTimeout(cooldown.current);
+    },
+    [],
+  );
+
+  return { hoverDelayMs, onCardOpenChange };
+};
 
 /** The dot itself — colored by `kind` (the highest-priority unseen event's
  * bucket, see `lib/activity.ts#dotKind`), theme colors applied in CSS. */
@@ -69,9 +98,32 @@ export const PrTabs = (): ReactNode => {
   // The fetch time of the CURRENTLY DISPLAYED `activity` (react-query's own
   // bookkeeping) — ms epoch, 0 until the first successful fetch lands.
   const activityFetchedAt = activityQuery.dataUpdatedAt;
-  const session = useSession().data;
   const settled = useFocusGrace(FOCUS_GRACE_MS);
   const activeKey = pr ? prTabKey(pr) : null;
+  // The card's (and the dot's) viewer-relative wording needs a login for
+  // an INACTIVE tab too — see `useStripViewerLogin`'s own doc for why this
+  // replaces the old active-tab-only read.
+  const viewerLogin = useStripViewerLogin(tabs, activeKey);
+  const { hoverDelayMs, onCardOpenChange } = useWarmHoverDelay();
+  const navRef = useRef<HTMLElement | null>(null);
+
+  /** ←/→ on the strip moves DOM focus among the (roving-`tabIndex`) tab
+   * elements — Tab itself only ever lands on the ACTIVE tab (the only one
+   * with `tabIndex={0}`), so arrows are what let a keyboard user walk the
+   * whole strip and see each card instantly (a focused trigger opens with
+   * no delay, per `useTooltip`). */
+  const onStripKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
+    if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+    if (!(event.target instanceof HTMLElement)) return;
+    const nav = navRef.current;
+    if (!nav) return;
+    const tabEls = Array.from(nav.querySelectorAll<HTMLElement>('[role="tab"]'));
+    const index = tabEls.indexOf(event.target);
+    if (index === -1) return;
+    event.preventDefault();
+    const delta = event.key === "ArrowRight" ? 1 : -1;
+    tabEls[(index + delta + tabEls.length) % tabEls.length]?.focus();
+  };
 
   /**
    * Advances a tab's watermark with `seenAt` stamped from the payload the
@@ -150,21 +202,24 @@ export const PrTabs = (): ReactNode => {
 
   if (tabs.length === 0) return null;
   return (
-    <nav className="pr-tabs" aria-label="Open pull requests">
+    <nav
+      className="pr-tabs"
+      aria-label="Open pull requests"
+      ref={navRef}
+      onKeyDown={onStripKeyDown}
+    >
       {tabs.map((tab) => {
         const key = prTabKey(tab);
         const payload = activity?.[key];
         const mark = lastSeen[key];
         const active = samePrRef(tab, pr);
-        const viewerLogin = active ? (session?.viewerLogin ?? null) : null;
-        // ONE decision drives the dot's color AND its tooltip — see
-        // `tabActivity`'s own doc for the "dot lit, tooltip empty"
-        // inconsistency this replaces.
-        const { showDot, kind, tooltipLines, tooltipMore, unseenCount } = tabActivity(
-          payload,
-          mark,
-          viewerLogin,
-        );
+        // ONE decision drives the dot's color AND its aria-label suffix —
+        // see `tabActivity`'s own doc for the "dot lit, tooltip empty"
+        // inconsistency this replaces. The card (below) derives its OWN
+        // unseen-lines block from the same payload/mark/viewerLogin, just
+        // capped lower (`buildTabCard`'s `CARD_MAX_UNSEEN_LINES`) — there is
+        // no second tooltip, so this is only ever asked for `kind`/`unseenCount`.
+        const { kind, unseenCount, showDot } = tabActivity(payload, mark, viewerLogin);
         const ariaLabel = !showDot
           ? title(tab)
           : unseenCount > 0
@@ -174,21 +229,33 @@ export const PrTabs = (): ReactNode => {
           <Tooltip
             key={key}
             content={
-              tooltipLines.length > 0 ? (
-                <TabTooltipContent tab={tab} lines={tooltipLines} more={tooltipMore} />
-              ) : (
-                title(tab)
-              )
+              <TabCard
+                tab={tab}
+                activity={payload}
+                mark={mark}
+                viewerLogin={viewerLogin}
+                active={active}
+              />
             }
+            className="tooltip-wide"
+            hoverDelayMs={hoverDelayMs}
+            onOpenChange={(open) => onCardOpenChange(key, open)}
           >
             <div
               role="tab"
               aria-selected={active}
               aria-label={ariaLabel}
+              tabIndex={active ? 0 : -1}
               className={`pr-tab${active ? " active" : ""}`}
               onClick={() => openPr(tab)}
               onAuxClick={(event) => {
                 if (event.button === 1) closeTab(tab);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  openPr(tab);
+                }
               }}
             >
               {kind && <TabIndicator kind={kind} />}

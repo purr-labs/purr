@@ -4,8 +4,15 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 import type { PrActivityPayload, PrRefPayload } from "@purr/api-types";
 
-import { makeSession, resetUi } from "../test/fixtures.tsx";
-import { activityKey, sessionKey } from "../queries.ts";
+import {
+  emptyReview,
+  makeChecksPayload,
+  makeFile,
+  makeReviewState,
+  makeSession,
+  resetUi,
+} from "../test/fixtures.tsx";
+import { activityKey, checksKey, reviewKey, sessionKey } from "../queries.ts";
 import { markSeen, useUi } from "../store.ts";
 import { PrTabs } from "./PrTabs.tsx";
 
@@ -28,6 +35,10 @@ const renderTabs = (
   tabs: readonly PrRefPayload[],
   activity: Record<string, PrActivityPayload>,
   viewerLogin: string | null = null,
+  /** Extra cache seeding beyond the active tab's session — e.g. an
+   * INACTIVE tab's session/review/pr-checks, the tab card's own cache-only
+   * reads (`TabCard.tsx`). Called with the client before render. */
+  seed?: (client: QueryClient) => void,
 ) => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
@@ -35,6 +46,7 @@ const renderTabs = (
   client.setQueryData(activityKey(tabs), activity);
   const active = useUi.getState().pr;
   if (active) client.setQueryData(sessionKey(active), makeSession({ viewerLogin }));
+  seed?.(client);
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
@@ -275,5 +287,240 @@ describe("PrTabs — tab indicator", () => {
 
     expect(dotOf("purr#7")).toBeNull();
     expect(dotOf("widgets#3")).not.toBeNull();
+  });
+});
+
+describe("PrTabs — tab card", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetUi({ pr: prA, tabs: [prA, prB] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("hovering an inactive tab with session/review/pr-checks cached shows the full card in ONE tooltip", () => {
+    vi.useFakeTimers();
+    const review = makeReviewState({
+      decision: "approved",
+      approvedBy: ["octocat"],
+      reviewers: [
+        {
+          login: "octocat",
+          state: "APPROVED",
+          reviewedCommitOid: null,
+          stale: false,
+          submittedAt: null,
+        },
+      ],
+    });
+    renderTabs(
+      [prA, prB],
+      { "octo/purr#7": emptyPayload(), "octo/widgets#3": emptyPayload() },
+      null,
+      (client) => {
+        client.setQueryData(
+          sessionKey(prB),
+          makeSession({
+            pr: { ...makeSession().pr, additions: 412, deletions: 38, review },
+            headFiles: Array.from({ length: 14 }, (_, i) => makeFile(`f${i}.ts`)),
+            summary: { total: 14, reviewed: 6, remaining: 8 },
+          }),
+        );
+        client.setQueryData(reviewKey(prB), emptyReview);
+        client.setQueryData(checksKey(prB), makeChecksPayload({ review }));
+      },
+    );
+    const tab = screen.getByText("widgets#3").closest<HTMLElement>('[role="tab"]')!;
+    act(() => {
+      fireEvent.mouseEnter(tab);
+    });
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    const tooltips = screen.getAllByRole("tooltip");
+    expect(tooltips).toHaveLength(1);
+    const text = tooltips[0]?.textContent ?? "";
+    expect(text).toContain("Add widgets");
+    expect(text).toContain("octocat");
+    expect(text).toContain("+412");
+    expect(text).toContain("−38");
+    expect(text).toContain("14 files");
+    expect(text).toContain("6 / 14 reviewed");
+    expect(text).toContain("court");
+  });
+
+  it("fires no fetch on hover for session/review/pr-checks/checks — seeded or unseeded tab", () => {
+    vi.useFakeTimers();
+    renderTabs([prA, prB], { "octo/purr#7": emptyPayload(), "octo/widgets#3": emptyPayload() });
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValue(new Error("no network in this test"));
+    const tabA = screen.getByText("purr#7").closest<HTMLElement>('[role="tab"]')!;
+    const tabB = screen.getByText("widgets#3").closest<HTMLElement>('[role="tab"]')!;
+    act(() => {
+      fireEvent.mouseEnter(tabA);
+    });
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    act(() => {
+      fireEvent.mouseLeave(tabA);
+    });
+    act(() => {
+      fireEvent.mouseEnter(tabB);
+    });
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("an unseeded tab with empty activity shows 'open to load details', never 'reviewed'", () => {
+    vi.useFakeTimers();
+    renderTabs([prA, prB], {
+      "octo/purr#7": emptyPayload(),
+      "octo/widgets#3": emptyPayload({ updatedAt: "", headOid: "" }),
+    });
+    const tab = screen.getByText("widgets#3").closest<HTMLElement>('[role="tab"]')!;
+    act(() => {
+      fireEvent.mouseEnter(tab);
+    });
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    const tooltip = screen.getByRole("tooltip");
+    expect(tooltip.textContent).toContain("open to load details");
+    expect(tooltip.textContent).not.toContain("reviewed");
+  });
+
+  it("viewerLogin falls back to a non-active tab's cached session when the active tab has none", () => {
+    // `octo/widgets#3` (prB) is INACTIVE, so the activation effect that
+    // stamps the active tab's watermark on mount never touches its mark —
+    // its dot's color is a clean read of `tabActivity`'s decision alone. A
+    // `review_requested` naming a login that MATCHES the resolved
+    // viewerLogin earns its own higher-priority dot color (`kindOf`) — only
+    // happens if the strip actually resolved "carol" from PRB'S OWN cached
+    // session (prA, the active tab, has none) rather than treating the
+    // active tab's null as final.
+    markSeen("octo/widgets#3", {
+      seenAt: "2026-09-01T00:00:00Z",
+      updatedAt: "2026-09-01T00:00:00Z",
+      headOid: "aaa",
+    });
+    const eventAt = "2026-09-02T00:00:00Z";
+    renderTabs(
+      [prA, prB],
+      {
+        "octo/purr#7": emptyPayload(),
+        "octo/widgets#3": emptyPayload({
+          events: [{ type: "review_requested", at: eventAt, login: "carol" }],
+          updatedAt: eventAt,
+        }),
+      },
+      // The ACTIVE tab's own session resolves with no viewer (built offline).
+      null,
+      (client) => {
+        client.setQueryData(sessionKey(prB), makeSession({ viewerLogin: "carol" }));
+      },
+    );
+    expect(dotOf("widgets#3")?.className).toContain("pr-tab-dot-review-requested");
+  });
+
+  it("keyboard: focusing a tab opens its card with no delay; arrows move focus; Escape closes one layer", () => {
+    renderTabs([prA, prB], { "octo/purr#7": emptyPayload(), "octo/widgets#3": emptyPayload() });
+    const tabA = screen.getByText("purr#7").closest<HTMLElement>('[role="tab"]')!;
+    const tabB = screen.getByText("widgets#3").closest<HTMLElement>('[role="tab"]')!;
+    act(() => {
+      tabA.focus();
+    });
+    expect(screen.getByRole("tooltip").textContent).toContain("octo/purr#7");
+    act(() => {
+      fireEvent.keyDown(tabA, { key: "ArrowRight" });
+    });
+    expect(document.activeElement).toBe(tabB);
+    expect(screen.getByRole("tooltip").textContent).toContain("octo/widgets#3");
+    act(() => {
+      fireEvent.keyDown(document, { key: "Escape" });
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("a pointer activation of the tab closes its card and activates the tab", () => {
+    vi.useFakeTimers();
+    renderTabs([prA, prB], { "octo/purr#7": emptyPayload(), "octo/widgets#3": emptyPayload() });
+    const tabB = screen.getByText("widgets#3").closest<HTMLElement>('[role="tab"]')!;
+    act(() => {
+      fireEvent.mouseEnter(tabB);
+    });
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    act(() => {
+      fireEvent.pointerDown(tabB, { pointerType: "mouse" });
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    act(() => {
+      fireEvent.click(tabB);
+    });
+    expect(useUi.getState().pr).toEqual(prB);
+  });
+
+  it("warm window: an adjacent tab's card opens instantly while warm; the delay returns after the cooldown", () => {
+    vi.useFakeTimers();
+    renderTabs([prA, prB], { "octo/purr#7": emptyPayload(), "octo/widgets#3": emptyPayload() });
+    const tabA = screen.getByText("purr#7").closest<HTMLElement>('[role="tab"]')!;
+    const tabB = screen.getByText("widgets#3").closest<HTMLElement>('[role="tab"]')!;
+
+    act(() => {
+      fireEvent.mouseEnter(tabA);
+    });
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(screen.getByRole("tooltip").textContent).toContain("octo/purr#7");
+
+    act(() => {
+      fireEvent.mouseLeave(tabA);
+    });
+    act(() => {
+      fireEvent.mouseEnter(tabB);
+    });
+    // No timer advance at all — the warm window opens B's card instantly.
+    expect(screen.getByRole("tooltip").textContent).toContain("octo/widgets#3");
+
+    act(() => {
+      fireEvent.mouseLeave(tabB);
+    });
+    act(() => {
+      vi.advanceTimersByTime(300);
+    }); // the cooldown elapses — the delay resets to 400ms
+    act(() => {
+      fireEvent.mouseEnter(tabA);
+    });
+    act(() => {
+      vi.advanceTimersByTime(399);
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(screen.getByRole("tooltip").textContent).toContain("octo/purr#7");
+  });
+
+  it("a11y: aria-describedby points at the open card; only the active tab carries tabIndex=0", () => {
+    renderTabs([prA, prB], { "octo/purr#7": emptyPayload(), "octo/widgets#3": emptyPayload() });
+    const tabA = screen.getByText("purr#7").closest<HTMLElement>('[role="tab"]')!;
+    const tabB = screen.getByText("widgets#3").closest<HTMLElement>('[role="tab"]')!;
+    expect(tabA.getAttribute("tabindex")).toBe("0");
+    expect(tabB.getAttribute("tabindex")).toBe("-1");
+    act(() => {
+      tabA.focus();
+    });
+    const tooltip = screen.getByRole("tooltip");
+    expect(tabA.getAttribute("aria-describedby")).toBe(tooltip.id);
   });
 });
