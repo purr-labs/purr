@@ -466,13 +466,28 @@ describe("FilePane churn widget", () => {
     expect(widget?.textContent).toContain("−2");
   });
 
-  it("notes in the hover that a generated file is generated", () => {
+  it("notes that a generated file is generated via aria-label, not a tooltip", () => {
     const session = makeSession({
       headFiles: [makeFile("pnpm-lock.yaml", { additions: 100, deletions: 3, generated: true })],
     });
     renderWithData(<FilePane />, { session });
     const widget = document.querySelector<HTMLElement>(".file .churn-widget");
+    expect(widget?.getAttribute("aria-label")).toContain("generated file");
+  });
+
+  // #12: a file row's own churn widget always renders its per-file
+  // ChurnWidget with no `breakdown` (see `ChurnWidget.tsx`), so it never
+  // gets the rich hover — the always-visible +a −d already IS the file's
+  // whole churn. The folder row above (`.dir-node .churn-widget`) DOES
+  // pass a breakdown and keeps its tooltip — see the "aggregated churn
+  // widget" test in the tree-view describe block above.
+  it("renders no tooltip trigger for a file's own churn widget", () => {
+    const session = makeSession({
+      headFiles: [makeFile("src/widget.ts", { additions: 7, deletions: 2 })],
+    });
+    renderWithData(<FilePane />, { session });
+    const widget = document.querySelector<HTMLElement>(".file .churn-widget");
     fireEvent.mouseEnter(widget!);
-    expect(screen.getByRole("tooltip").textContent).toContain("Generated file");
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 });

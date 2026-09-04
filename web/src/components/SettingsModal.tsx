@@ -114,24 +114,39 @@ export const SettingsModal = (): ReactNode => {
         </header>
         <section className="settings-section">
           <h3>Theme</h3>
-          <ThemeToggle />
+          {/* `.settings-section` is a column flex container, so a direct
+              child stretches (the default `align-items: stretch`) to its
+              full width — fine for the section itself, wrong for a
+              segmented button group, whose OWN border is only meant to hug
+              its buttons. Wrapping the group in this flex row absorbs that
+              stretch instead: the row spans the section's width (no border
+              of its own to show it), while `.theme-toggle`/`.tree-toggle`
+              inside it, as a row child, sizes to its own content. */}
+          <div className="settings-toggle-row">
+            <ThemeToggle />
+          </div>
+          {/* The family picker is deliberately NOT wrapped: its swatch grids
+              are meant to use the section's full width, and `.theme-picker`
+              has no border of its own for that stretch to expose. */}
           <ThemePicker />
         </section>
         <section className="settings-section">
           <h3>Color vision</h3>
-          <div className="tree-toggle" role="group" aria-label="Color vision">
-            {COLOR_VISION_OPTIONS.map((option) => (
-              <Tooltip key={option.pref} content={option.title}>
-                <button
-                  type="button"
-                  className="tree-toggle-btn btn-toggle"
-                  aria-pressed={colorVisionPref === option.pref}
-                  onClick={() => setColorVisionPref(option.pref)}
-                >
-                  {option.label}
-                </button>
-              </Tooltip>
-            ))}
+          <div className="settings-toggle-row">
+            <div className="tree-toggle" role="group" aria-label="Color vision">
+              {COLOR_VISION_OPTIONS.map((option) => (
+                <Tooltip key={option.pref} content={option.title}>
+                  <button
+                    type="button"
+                    className="tree-toggle-btn btn-toggle"
+                    aria-pressed={colorVisionPref === option.pref}
+                    onClick={() => setColorVisionPref(option.pref)}
+                  >
+                    {option.label}
+                  </button>
+                </Tooltip>
+              ))}
+            </div>
           </div>
           <p className="settings-hint">
             Recolors diff additions/deletions (and the status, checks, and review chips that reuse

@@ -131,6 +131,18 @@ describe("FolderDiff", () => {
     expect(screen.getByText("src/other.ts")).toBeTruthy();
   });
 
+  // #12: each section header's churn widget is a per-FILE widget (no
+  // `breakdown` — see `ChurnWidget.tsx`), same as a file-pane row's; its
+  // always-visible +a −d already is the file's whole churn, so it renders
+  // no tooltip trigger at all.
+  it("renders no tooltip trigger for a section header's churn widget", () => {
+    renderFolder();
+    const widget = sectionFor("src/widget.ts").querySelector<HTMLElement>(".churn-widget");
+    expect(widget).toBeTruthy();
+    fireEvent.mouseEnter(widget!);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
   it("keeps far sections as fixed-height placeholders and never fetches their diffs", () => {
     const fetchSpy = vi.fn();
     vi.stubGlobal("fetch", fetchSpy);

@@ -110,4 +110,21 @@ describe("SettingsModal", () => {
     expect(screen.getByRole("group", { name: "Light theme" })).toBeTruthy();
     expect(screen.getByRole("group", { name: "Dark theme" })).toBeTruthy();
   });
+
+  // #4: the Theme and Color vision segmented groups stretched to the
+  // dialog's full width, their border running past the last button — each
+  // group is now wrapped in a `.settings-toggle-row` flex row so the
+  // group itself (a row child) sizes to its buttons, not the section's
+  // full column width. See `styles.test.ts` for the CSS-side pin.
+  it("wraps the theme and color-vision groups each in their own flex row", () => {
+    useUi.setState({ settingsOpen: true });
+    render(<SettingsModal />);
+    const dialog = screen.getByRole("dialog");
+    const rows = dialog.querySelectorAll(".settings-toggle-row");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.querySelector(".theme-toggle")).toBeTruthy();
+    expect(rows[1]?.querySelector(".tree-toggle")).toBeTruthy();
+    // The family picker's swatch grids are deliberately outside both rows.
+    expect(dialog.querySelector(".settings-toggle-row .theme-picker")).toBeNull();
+  });
 });

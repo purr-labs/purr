@@ -842,6 +842,46 @@ describe("help modal sizing", () => {
   });
 });
 
+// #4: the Settings modal's Theme/Color vision segmented groups stretched to
+// the dialog's full width — `.settings-section` is a column flex container,
+// so a direct child (the group) stretched under the default
+// `align-items: stretch`, and the group's own border (around the stretched
+// box) ran past the last button to the section's right edge. Wrapping each
+// group in a `.settings-toggle-row` flex row absorbs that stretch instead.
+describe("settings modal toggle groups don't stretch full width", () => {
+  it("wraps each segmented group in a flex row that can absorb the column stretch", () => {
+    expect(ruleBody(".settings-toggle-row")).toMatch(/display:\s*flex/);
+  });
+
+  it("still lets the section stretch its children by default (the row itself, not its content)", () => {
+    const section = ruleBody(".settings-section");
+    expect(section).toMatch(/display:\s*flex/);
+    expect(section).toMatch(/flex-direction:\s*column/);
+  });
+
+  it("keeps the shared segmented-group class (.tree-toggle) content-width, not full-width, so it still renders right in FilePane.tsx and MarkdownEditor.tsx (row flex parents, unaffected by this fix)", () => {
+    const treeToggle = ruleBody(".tree-toggle");
+    expect(treeToggle).toMatch(/display:\s*flex/);
+    expect(treeToggle).not.toMatch(/width:\s*100%/);
+  });
+});
+
+// #5: "Hide reviewed" (`.toggle-hide`, a `.btn`) looked oversized next to
+// its row neighbors — `.btn` only sets `font: inherit`, so without its own
+// override it inherited the body's 13px while `.tree-toggle-btn` (Flat/Tree,
+// Path/Diff size, right beside it in the same `.file-filter-controls` row)
+// is pinned to 12px.
+describe("'Hide reviewed' font size matches its row neighbors (#5)", () => {
+  it("sizes .toggle-hide the same as .tree-toggle-btn, not the inherited body size", () => {
+    const toggleHide = ruleBody(".toggle-hide");
+    const treeToggleBtn = ruleBody(".tree-toggle-btn");
+    const toggleHideSize = /font-size:\s*(\d+px)/.exec(toggleHide)?.[1];
+    const treeToggleBtnSize = /font-size:\s*(\d+px)/.exec(treeToggleBtn)?.[1];
+    expect(toggleHideSize).toBeTruthy();
+    expect(toggleHideSize).toBe(treeToggleBtnSize);
+  });
+});
+
 describe("review-inbox queue scrolling", () => {
   const list = ruleBody(".inbox-list");
 

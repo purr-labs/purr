@@ -1302,6 +1302,11 @@ input[type="checkbox"]:disabled {
   display: flex;
   gap: 6px;
   align-items: center;
+  /* `.btn` sets `font: inherit`, so without an explicit size here this
+     button inherits the body's 13px — visibly bigger than its immediate
+     neighbors in the same row (`.tree-toggle-btn`'s Flat/Tree and
+     Path/Diff size groups), which are 12px. Match them. */
+  font-size: 12px;
 }
 
 .file-list {
@@ -3997,6 +4002,21 @@ tr.label-flash td {
   color: var(--text-muted);
   text-transform: uppercase;
   letter-spacing: 0.02em;
+}
+/* Wraps a settings section's segmented button group (`.theme-toggle`,
+   `.tree-toggle`). `.settings-section` is a column flex container, so
+   without this the group — a direct child — stretches to the section's
+   full width under the default `align-items: stretch`, and its OWN
+   border (drawn around the stretched box, not around its buttons) ends up
+   running past the last button all the way to the section's right edge.
+   This row absorbs that stretch instead: it has no border of its own to
+   show it, and the group, now a ROW child, sizes to its buttons' content
+   width as it always did outside the settings modal (`FilePane.tsx`'s
+   Flat/Tree and Path/Diff size groups, `MarkdownEditor.tsx`'s
+   Write/Preview — every one of them already sits in a row, not a column,
+   flex parent). */
+.settings-toggle-row {
+  display: flex;
 }
 .settings-hint {
   margin: 0;

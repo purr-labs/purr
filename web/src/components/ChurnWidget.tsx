@@ -154,14 +154,22 @@ export interface ChurnWidgetProps {
   deletions: number;
   /**
    * The hand-written-vs-generated split for whatever this widget scopes to
-   * (a folder's subtree, a single commit) — when given, the tooltip shows
-   * the full breakdown, same as the header's. Omit for a single file's
-   * widget, where the visible +/- already IS the file's whole churn — the
-   * tooltip only needs to add whether the file itself is generated.
+   * (a folder's subtree, a single commit, the whole PR/range) — when given,
+   * hovering/focusing opens the full breakdown tooltip, same as the
+   * header's. Omit for a single FILE's widget: its visible `+a −d` already
+   * IS the file's whole churn, so a tooltip would only repeat those same two
+   * numbers — this renders no tooltip at all (see `generated` below for how
+   * that information survives instead). `breakdown`'s presence is exactly
+   * the file/non-file switch every call site already falls into naturally:
+   * `FilePane.tsx`'s file rows and `FolderDiff.tsx`'s per-file section
+   * headers never have one; `FilePane.tsx`'s folder rows, `CommitRail.tsx`,
+   * and `ContentHead.tsx`'s PR-level widget always do.
    */
   breakdown?: ChurnPayload;
-  /** Whether the file/folder this widget describes is itself generated —
-   * only meaningful (and only rendered) when `breakdown` is omitted. */
+  /** Whether the file this widget describes is itself generated — only
+   * meaningful when `breakdown` is omitted (a folder/commit/PR is never
+   * itself "generated", only its constituent files are). With no tooltip to
+   * carry it, this folds into the widget's own `aria-label` instead. */
   generated?: boolean;
   className?: string;
 }
@@ -172,6 +180,12 @@ export interface ChurnWidgetProps {
  * the header's `ChurnIndicator`. Shares its hover/focus/Escape-dismiss
  * tooltip behavior and breakdown rendering with the header via
  * `useChurnTooltip`/`ChurnBreakdownContent` rather than duplicating either.
+ *
+ * A FILE's widget (no `breakdown`, see the prop doc) skips the tooltip
+ * machinery entirely and returns early below: the always-visible `+a −d` is
+ * already the file's whole churn, so a hover tooltip that only says
+ * "Additions: a / Deletions: d" back is pure noise — screen-reader users
+ * still get the equivalent via `aria-label` on the widget itself.
  */
 export const ChurnWidget = ({
   additions,
@@ -180,6 +194,8 @@ export const ChurnWidget = ({
   generated,
   className,
 }: ChurnWidgetProps): ReactNode => {
+  // Hooks run unconditionally (before the no-breakdown early return below)
+  // so their call order never depends on this render's props.
   const { open, id, position, triggerRef, tooltipRef, triggerProps, close } = useChurnTooltip();
   // Topmost-trigger-wins: a churn widget nested inside another tooltip's own
   // trigger (a file row's path tooltip, wrapping its per-file `ChurnWidget`)
@@ -188,6 +204,16 @@ export const ChurnWidget = ({
   // ancestor `Tooltip` (`components/Tooltip.tsx`) recognize a bubbled
   // mouse/focus event actually belongs to this nested trigger and ignore it.
   const descendantAncestors = useTooltipNesting(open, close);
+
+  if (!breakdown) {
+    const label = `${additions} addition${additions === 1 ? "" : "s"}, ${deletions} deletion${deletions === 1 ? "" : "s"}${generated ? ", generated file" : ""}`;
+    return (
+      <span className={`churn-widget ${className ?? ""}`.trim()} aria-label={label}>
+        <span className="plus">+{additions}</span> <span className="minus">−{deletions}</span>
+      </span>
+    );
+  }
+
   return (
     <TooltipAncestorsContext.Provider value={descendantAncestors}>
       <span
@@ -199,21 +225,7 @@ export const ChurnWidget = ({
         <span className="plus">+{additions}</span> <span className="minus">−{deletions}</span>
         {open && (
           <span {...churnTooltipProps(id, position, tooltipRef)}>
-            {breakdown ? (
-              <ChurnBreakdownContent breakdown={breakdown} />
-            ) : (
-              <>
-                <div className="churn-tooltip-row">
-                  <span>Additions</span>
-                  <span className="plus">+{additions}</span>
-                </div>
-                <div className="churn-tooltip-row">
-                  <span>Deletions</span>
-                  <span className="minus">−{deletions}</span>
-                </div>
-                {generated && <div className="churn-tooltip-note">Generated file</div>}
-              </>
-            )}
+            <ChurnBreakdownContent breakdown={breakdown} />
           </span>
         )}
       </span>

@@ -47,32 +47,64 @@ const setViewport = (width: number, height: number): void => {
   Object.defineProperty(window, "innerHeight", { value: height, configurable: true });
 };
 
+/** A minimal non-empty `breakdown` — the tooltip/positioning mechanics
+ * below are shared verbatim between a folder/commit/PR widget and (before
+ * #12) a bare file widget; now that a `breakdown`-less widget renders no
+ * tooltip at all (see `ChurnWidget.tsx`), these tests exercise that shared
+ * plumbing through a widget that HAS one, same as a real folder/commit/PR
+ * call site would. */
+const minimalBreakdown: ChurnPayload = {
+  handwritten: { additions: 0, deletions: 0 },
+  generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
+  suffixes: [],
+};
+
 describe("ChurnWidget", () => {
-  it("shows the +/- totals and is keyboard-focusable", () => {
-    const { container } = render(<ChurnWidget additions={12} deletions={4} />);
+  it("shows the +/- totals", () => {
+    render(<ChurnWidget additions={12} deletions={4} />);
     expect(screen.getByText("+12")).toBeTruthy();
     expect(screen.getByText("−4")).toBeTruthy();
+  });
+
+  it("with a breakdown, is keyboard-focusable (there's a tooltip to reveal)", () => {
+    const { container } = render(
+      <ChurnWidget additions={12} deletions={4} breakdown={minimalBreakdown} />,
+    );
     expect(findWidget(container).tabIndex).toBe(0);
   });
 
   it("does not render the tooltip until hovered or focused", () => {
-    render(<ChurnWidget additions={12} deletions={4} />);
+    render(<ChurnWidget additions={12} deletions={4} breakdown={minimalBreakdown} />);
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
-  it("without a breakdown, shows a simple additions/deletions tooltip", () => {
+  // #12: a FILE's own widget (no `breakdown` — see `ChurnWidget.tsx`'s prop
+  // doc) never had anything useful to add on hover; its always-visible
+  // `+a −d` already IS the file's whole churn, so the old fallback tooltip
+  // just repeated those same two numbers back. It's gone: no tooltip
+  // trigger at all, not even on focus. Folders, commits, and the PR header
+  // (below) all pass `breakdown` and keep the rich hover — see
+  // `FilePane.test.tsx`'s folder-row test and `CommitRail.test.tsx`.
+  it("without a breakdown, renders no tooltip trigger at all — not even on hover/focus", () => {
     const { container } = render(<ChurnWidget additions={3} deletions={1} />);
-    fireEvent.mouseEnter(findWidget(container));
-    const tooltip = screen.getByRole("tooltip");
-    expect(tooltip.textContent).toContain("Additions");
-    expect(tooltip.textContent).toContain("Deletions");
-    expect(tooltip.textContent).not.toContain("Generated");
+    const widget = findWidget(container);
+    expect(widget.tabIndex).toBe(-1);
+    fireEvent.mouseEnter(widget);
+    fireEvent.focus(widget);
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
-  it("notes when the single file is generated", () => {
+  it("without a breakdown, describes itself via aria-label instead of a tooltip", () => {
+    const { container } = render(<ChurnWidget additions={3} deletions={1} />);
+    const label = findWidget(container).getAttribute("aria-label");
+    expect(label).toContain("3 addition");
+    expect(label).toContain("1 deletion");
+    expect(label).not.toContain("generated");
+  });
+
+  it("without a breakdown, folds the generated-file note into the aria-label", () => {
     const { container } = render(<ChurnWidget additions={3000} deletions={5} generated />);
-    fireEvent.mouseEnter(findWidget(container));
-    expect(screen.getByRole("tooltip").textContent).toContain("Generated file");
+    expect(findWidget(container).getAttribute("aria-label")).toContain("generated file");
   });
 
   it("with a breakdown, shows the hand-written vs generated split", () => {
@@ -117,7 +149,9 @@ describe("ChurnWidget", () => {
   });
 
   it("dismisses the tooltip on Escape", () => {
-    const { container } = render(<ChurnWidget additions={1} deletions={0} />);
+    const { container } = render(
+      <ChurnWidget additions={1} deletions={0} breakdown={minimalBreakdown} />,
+    );
     fireEvent.mouseEnter(findWidget(container));
     expect(screen.getByRole("tooltip")).toBeTruthy();
     fireEvent.keyDown(document, { key: "Escape" });
@@ -127,8 +161,8 @@ describe("ChurnWidget", () => {
   it("gives each instance its own tooltip id, so multiple widgets never collide", () => {
     render(
       <>
-        <ChurnWidget additions={1} deletions={0} />
-        <ChurnWidget additions={2} deletions={0} />
+        <ChurnWidget additions={1} deletions={0} breakdown={minimalBreakdown} />
+        <ChurnWidget additions={2} deletions={0} breakdown={minimalBreakdown} />
       </>,
     );
     const widgets = document.querySelectorAll<HTMLElement>(".churn-widget");
@@ -250,7 +284,9 @@ describe("ChurnWidget", () => {
         ".churn-widget": { top: 100, left: 50, bottom: 120, right: 150, width: 100, height: 20 },
         ".churn-tooltip": { width: 220, height: 80 },
       });
-      const { container } = render(<ChurnWidget additions={1} deletions={0} />);
+      const { container } = render(
+        <ChurnWidget additions={1} deletions={0} breakdown={minimalBreakdown} />,
+      );
       fireEvent.mouseEnter(findWidget(container));
       const tooltip = screen.getByRole("tooltip");
       expect(tooltip.style.position).toBe("fixed");
@@ -265,7 +301,9 @@ describe("ChurnWidget", () => {
         ".churn-widget": { top: 150, left: 50, bottom: 170, right: 150, width: 100, height: 20 },
         ".churn-tooltip": { width: 220, height: 80 },
       });
-      const { container } = render(<ChurnWidget additions={1} deletions={0} />);
+      const { container } = render(
+        <ChurnWidget additions={1} deletions={0} breakdown={minimalBreakdown} />,
+      );
       fireEvent.mouseEnter(findWidget(container));
       const tooltip = screen.getByRole("tooltip");
       // bottom(170) + height(80) = 250 > innerHeight(200) -> flips above.
@@ -279,7 +317,9 @@ describe("ChurnWidget", () => {
         ".churn-widget": { top: 100, left: 250, bottom: 120, right: 350, width: 100, height: 20 },
         ".churn-tooltip": { width: 220, height: 80 },
       });
-      const { container } = render(<ChurnWidget additions={1} deletions={0} />);
+      const { container } = render(
+        <ChurnWidget additions={1} deletions={0} breakdown={minimalBreakdown} />,
+      );
       fireEvent.mouseEnter(findWidget(container));
       const tooltip = screen.getByRole("tooltip");
       // Naive left (trigger.left = 250) would push the 220-wide tooltip past
@@ -288,7 +328,9 @@ describe("ChurnWidget", () => {
     });
 
     it("dismisses on scroll — a fixed tooltip doesn't track its pane scrolling under it", () => {
-      const { container } = render(<ChurnWidget additions={1} deletions={0} />);
+      const { container } = render(
+        <ChurnWidget additions={1} deletions={0} breakdown={minimalBreakdown} />,
+      );
       fireEvent.mouseEnter(findWidget(container));
       expect(screen.getByRole("tooltip")).toBeTruthy();
       fireEvent.scroll(window);
@@ -296,7 +338,9 @@ describe("ChurnWidget", () => {
     });
 
     it("still dismisses on Escape, one layer only, once fixed-positioned", () => {
-      const { container } = render(<ChurnWidget additions={1} deletions={0} />);
+      const { container } = render(
+        <ChurnWidget additions={1} deletions={0} breakdown={minimalBreakdown} />,
+      );
       fireEvent.mouseEnter(findWidget(container));
       expect(screen.getByRole("tooltip")).toBeTruthy();
       fireEvent.keyDown(document, { key: "Escape" });
@@ -304,7 +348,9 @@ describe("ChurnWidget", () => {
     });
 
     it("dismisses on window resize — a fixed tooltip's placement is a stale snapshot once the viewport changes", () => {
-      const { container } = render(<ChurnWidget additions={1} deletions={0} />);
+      const { container } = render(
+        <ChurnWidget additions={1} deletions={0} breakdown={minimalBreakdown} />,
+      );
       fireEvent.mouseEnter(findWidget(container));
       expect(screen.getByRole("tooltip")).toBeTruthy();
       fireEvent.resize(window);
@@ -388,7 +434,9 @@ describe("ChurnWidget", () => {
           },
         );
 
-        const { container } = render(<ChurnWidget additions={1} deletions={0} />);
+        const { container } = render(
+          <ChurnWidget additions={1} deletions={0} breakdown={minimalBreakdown} />,
+        );
         fireEvent.mouseEnter(findWidget(container));
         const tooltip = screen.getByRole("tooltip");
         // Flipped above: top = trigger.top(260) - height(50) = 210.
