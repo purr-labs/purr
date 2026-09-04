@@ -18,6 +18,8 @@
   --green: #1a7f37;
   --red: #cf222e;
   --yellow: #9a6700;
+  /* GitHub's "done" hue — the merged-PR purple (light: done.fg). */
+  --purple: #8250df;
   --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
 }
 
@@ -48,6 +50,7 @@
   --green: #3fb950;
   --red: #f85149;
   --yellow: #d29922;
+  --purple: #ab7df8;
 }
 
 * {
@@ -87,36 +90,57 @@ body {
 
 /* ---------- top bar ---------- */
 
+/* Two stacked full-width rows — identity/status on top, actions below —
+   rather than the old left-column/right-column split: the action buttons
+   keep a stable position regardless of how long the PR title or how many
+   chips the identity row carries, and BOTH rows flex-wrap, so a narrow
+   window reflows chips/buttons onto extra lines instead of overflowing or
+   squashing the progress bar. */
 .topbar {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 10px 16px;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 16px;
   border-bottom: 1px solid var(--border);
   background: var(--bg-raised);
   flex: none;
 }
 
-.pr-title {
+.topbar-identity {
   display: flex;
-  align-items: baseline;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
+  min-width: 0;
+}
+
+/* The title + number ARE the "open on GitHub" affordance (a link, new tab)
+   — no separate chip. Long titles wrap rather than truncate. */
+.pr-title {
+  display: inline;
   font-size: 15px;
   font-weight: 600;
+  min-width: 0;
+  color: var(--text);
+  text-decoration: none;
+}
+a.pr-title:hover .pr-title-text,
+a.pr-title:focus-visible .pr-title-text {
+  text-decoration: underline;
 }
 
 .pr-number {
   color: var(--text-muted);
   font-weight: 400;
+  margin-right: 6px;
 }
 
 .pr-meta {
   display: flex;
   gap: 8px;
   align-items: center;
+  flex-wrap: wrap;
   color: var(--text-muted);
-  margin-top: 2px;
 }
 
 .chip {
@@ -128,9 +152,34 @@ body {
   padding: 1px 8px;
 }
 
-.topbar-side {
+/* The PR status chip — GitHub's own visual language: open green, merged
+   purple, closed red, draft grey. */
+.pr-state-chip {
+  font-weight: 600;
+  flex: none;
+}
+.pr-state-open {
+  color: var(--green);
+  border-color: var(--green);
+}
+.pr-state-merged {
+  color: var(--purple);
+  border-color: var(--purple);
+}
+.pr-state-closed {
+  color: var(--red);
+  border-color: var(--red);
+}
+.pr-state-draft {
+  color: var(--text-muted);
+  border-color: var(--border);
+}
+
+.topbar-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 10px;
 }
 
@@ -939,52 +988,95 @@ a.checks-popover-name:hover {
   font-size: 11px;
 }
 
-.reviewer-strip {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.reviewer-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-}
-
-.reviewer-chip-badge {
-  font-family: var(--mono);
-  font-size: 11px;
-  background: var(--bg-sunken);
-  border: 1px solid var(--border-muted);
-  border-radius: 999px;
-  padding: 1px 8px;
+/* The single reviewer pill: `octocat`, `octocat + 3`, or `4 reviewers` —
+   the per-reviewer detail (and the re-request actions) all live in its
+   popover. A dashed border flags "at least one review is stale" without a
+   second chip. */
+.reviewer-pill {
+  position: relative;
   cursor: default;
 }
-.reviewer-chip-approved .reviewer-chip-badge {
-  color: var(--green);
-}
-.reviewer-chip-changes_requested .reviewer-chip-badge {
-  color: var(--red);
-}
-/* A stale review (submitted at a commit that's no longer head) keeps its
-   state's color but gets a dashed border — distinct from, and layered on
-   top of, the per-state coloring above. */
-.reviewer-chip-stale .reviewer-chip-badge {
+.reviewer-pill-stale {
   border-style: dashed;
   border-color: var(--yellow);
 }
 
+/* Same non-portaled, padding-bridged popover approach as `.checks-popover`:
+   the rows carry re-request BUTTONS, which a portaled `.tooltip` could never
+   keep open long enough to click (see ReviewerStrip.tsx's doc). */
+.reviewer-popover {
+  z-index: 30;
+  padding: 6px 10px 8px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  min-width: 260px;
+  max-width: 420px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  white-space: normal;
+  font-weight: 400;
+}
+.reviewer-popover-above {
+  padding-top: 0;
+  padding-bottom: 14px;
+}
+
+.reviewer-popover-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.reviewer-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.reviewer-row-glyph {
+  flex: none;
+  width: 14px;
+  text-align: center;
+}
+.reviewer-row-approved .reviewer-row-glyph {
+  color: var(--green);
+}
+.reviewer-row-changes_requested .reviewer-row-glyph {
+  color: var(--red);
+}
+.reviewer-row-login {
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.reviewer-row-state {
+  flex: 1;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
 .reviewer-request-btn {
-  border: none;
+  flex: none;
+  border: 1px solid var(--border-muted);
+  border-radius: 999px;
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
+  font-family: var(--mono);
   font-size: 11px;
-  padding: 0 2px;
-  line-height: 1;
+  padding: 0 8px;
+  line-height: 16px;
 }
 .reviewer-request-btn:hover:not(:disabled) {
   color: var(--accent);
+  border-color: var(--accent);
 }
 .reviewer-request-btn:disabled {
   cursor: default;

@@ -171,7 +171,7 @@ const defaultOpen = async (ref: PrRef, previous?: Session): Promise<Session> => 
   // session anyway) or when the viewer submits a review (which purr itself
   // does, and updates in place) — so polling for it every 30s would be pure
   // waste. Carries the previous session's answer over a failed lookup.
-  await review.attachLastReview(session, previous?.lastReview);
+  await review.attachLastReview(session, previous?.lastReview, previous?.viewerLogin);
   return session;
 };
 

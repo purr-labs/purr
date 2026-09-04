@@ -43,7 +43,17 @@ describe("Header", () => {
     expect(screen.getByText("+12")).toBeTruthy();
     expect(screen.getByText("−4")).toBeTruthy();
     expect(screen.getByText("1 / 2")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "open on GitHub" })).toBeTruthy();
+  });
+
+  // The title + number ARE the GitHub affordance now — the separate
+  // "open on GitHub" chip was dropped to declutter the bar.
+  it("links the title + number to the PR on GitHub, in a new tab", () => {
+    renderWithData(<Header />);
+    const link = screen.getByRole("link", { name: /#7.*Add widgets/ });
+    expect(link.getAttribute("href")).toBe("https://github.com/octo/purr/pull/7");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noreferrer");
+    expect(screen.queryByRole("link", { name: "open on GitHub" })).toBeNull();
   });
 
   it("hides the pending-count pill when nothing is pending", () => {
@@ -72,15 +82,12 @@ describe("Header", () => {
     expect(screen.queryByRole("button", { name: /sync/i })).toBeNull();
   });
 
-  // "Open PR" read like "create a new PR" — it actually opens the ⌘K PR selector to
-  // switch to a different one already on GitHub.
-  it("labels the PR-selector button 'Switch PR', keeping the ⌘K hint in its tooltip", () => {
+  // The Switch PR button was dropped — ⌘K and the tab strip's "+" both open
+  // the selector already, and topbar real estate is scarce.
+  it("has no Switch PR button — ⌘K and the tab strip's + replaced it", () => {
     renderWithData(<Header />);
+    expect(screen.queryByRole("button", { name: "Switch PR" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Open PR" })).toBeNull();
-    const button = screen.getByRole("button", { name: "Switch PR" });
-    expect(tooltipTextOf(button)).toContain("⌘K");
-    fireEvent.click(button);
-    expect(useUi.getState().selectorOpen).toBe(true);
   });
 
   // Pins the momentary-action convention: Refresh never carries a
@@ -136,12 +143,25 @@ describe("Header", () => {
   });
 });
 
+/** Opens the reviewer pill's popover (instant on focus) and reads its text. */
+const reviewerPopoverText = (container: HTMLElement): string | null => {
+  const pill = container.querySelector<HTMLElement>(".reviewer-pill");
+  if (!pill) throw new Error("no reviewer pill rendered");
+  fireEvent.focus(pill);
+  return container.querySelector(".reviewer-popover")?.textContent ?? null;
+};
+
+/** A session whose PR carries the given state/draftness, for the status chip. */
+const sessionWith = (state: string, isDraft = false): ReturnType<typeof makeSession> =>
+  makeSession({ pr: { ...makeSession().pr, state, isDraft } });
+
 describe("Header — checks chip and reviewer strip", () => {
   beforeEach(() => resetUi());
 
   it("falls back to the session's own checks/reviewers before the poller's GET checks lands", () => {
-    renderWithData(<Header />, {
+    const { container } = renderWithData(<Header />, {
       session: makeSession({
+        viewerLogin: "octouser",
         pr: {
           ...makeSession().pr,
           checks: makeChecksRollup({
@@ -163,12 +183,14 @@ describe("Header — checks chip and reviewer strip", () => {
       // No `checks` fixture passed — the GET checks query never resolves.
     });
     expect(screen.getByText("✗ 1")).toBeTruthy();
-    expect(screen.getByText(/alice/)).toBeTruthy();
+    expect(screen.getByText("1 reviewer")).toBeTruthy();
+    expect(reviewerPopoverText(container)).toContain("alice");
   });
 
   it("prefers the poller-backed GET checks response once it lands, over the session's own snapshot", () => {
-    renderWithData(<Header />, {
+    const { container } = renderWithData(<Header />, {
       session: makeSession({
+        viewerLogin: "octouser",
         pr: {
           ...makeSession().pr,
           checks: makeChecksRollup({ overall: "failure", checks: [] }),
@@ -193,14 +215,55 @@ describe("Header — checks chip and reviewer strip", () => {
       }),
     });
     expect(screen.getByText("✓ 1")).toBeTruthy();
-    expect(screen.getByText(/bob/)).toBeTruthy();
-    expect(screen.queryByText(/alice/)).toBeNull();
+    const popover = reviewerPopoverText(container);
+    expect(popover).toContain("bob");
+    expect(popover).not.toContain("alice");
   });
 
-  it("renders no checks chip and no reviewer strip when there are none of either", () => {
+  it("renders no checks chip and no reviewer pill when there are none of either", () => {
     const { container } = renderWithData(<Header />);
     expect(container.querySelector(".checks-chip")).toBeNull();
-    expect(container.querySelector(".reviewer-strip")).toBeNull();
+    expect(container.querySelector(".reviewer-pill")).toBeNull();
+  });
+});
+
+describe("Header — PR status chip", () => {
+  beforeEach(() => resetUi());
+
+  it.each([
+    ["OPEN", false, "open"],
+    ["MERGED", false, "merged"],
+    ["CLOSED", false, "closed"],
+    ["OPEN", true, "draft"],
+    // Merged/closed win over draftness — GitHub never shows a merged draft.
+    ["MERGED", true, "merged"],
+  ] as const)("renders %s (draft: %s) as a '%s' chip", (state, isDraft, label) => {
+    const { container } = renderWithData(<Header />, { session: sessionWith(state, isDraft) });
+    const chip = container.querySelector(".pr-state-chip");
+    expect(chip?.textContent).toBe(label);
+    expect(chip?.className).toContain(`pr-state-${label}`);
+  });
+
+  it("has no separate draft chip — draftness lives in the status chip", () => {
+    const { container } = renderWithData(<Header />, { session: sessionWith("OPEN", true) });
+    expect(container.querySelectorAll(".pr-state-chip")).toHaveLength(1);
+    expect(screen.getByText("draft").className).toContain("pr-state-chip");
+  });
+
+  it("prefers the poller-refreshed state, so a merge while viewing flips the chip", () => {
+    const { container } = renderWithData(<Header />, {
+      session: sessionWith("OPEN"),
+      checks: makeChecksPayload({ prState: "MERGED", isDraft: false }),
+    });
+    expect(container.querySelector(".pr-state-chip")?.textContent).toBe("merged");
+  });
+
+  it("falls back to the session's state while the poller has never reported one", () => {
+    const { container } = renderWithData(<Header />, {
+      session: sessionWith("CLOSED"),
+      checks: makeChecksPayload({}),
+    });
+    expect(container.querySelector(".pr-state-chip")?.textContent).toBe("closed");
   });
 });
 

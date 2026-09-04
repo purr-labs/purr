@@ -366,6 +366,14 @@ export interface SessionPayload {
    * lookup has never succeeded for this session — e.g. built while offline).
    */
   lastReview: LastReviewPayload | null;
+  /**
+   * The authenticated gh user's login — resolved by the same GraphQL call as
+   * the last-review lookup (`viewer{login}` rides along, see
+   * `github.viewerLastReview`), never a gh call of its own. Null when that
+   * lookup has never succeeded for this session (e.g. built offline); the
+   * header's reviewer pill then falls back to its viewer-less wording.
+   */
+  viewerLogin: string | null;
 }
 
 /**
@@ -833,6 +841,16 @@ export interface PrStatusPayload {
 export interface PrChecksPayload {
   checks: ChecksRollupPayload;
   reviewers: ReviewerStatusPayload[];
+  /**
+   * The PR's own state (OPEN/MERGED/CLOSED) and draftness, as last observed
+   * by the same poll tick that refreshed `checks`/`reviewers` — this is what
+   * lets the header's status chip notice a merge/close that happened while
+   * the PR was open in a tab, without a full session refresh. Absent for a
+   * ref the poller has never observed; the client falls back to the
+   * session's own `pr.state`/`pr.isDraft` snapshot.
+   */
+  prState?: string;
+  isDraft?: boolean;
 }
 
 /** The result of the most recent completed outbox replay, for the "Synced N" snackbar. */

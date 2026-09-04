@@ -149,11 +149,14 @@ void test("viewerLastReview takes ONE gh call and excludes only PENDING reviews"
     REVIEWS_RESPONSE([reviewNode({ state: "CHANGES_REQUESTED" })]),
   );
 
-  const review = await viewerLastReview("octo/purr", 7);
-  assert.deepEqual(review, {
-    oid: "f".repeat(40),
-    submittedAt: "2026-08-31T10:00:00Z",
-    state: "CHANGES_REQUESTED",
+  const lookup = await viewerLastReview("octo/purr", 7);
+  assert.deepEqual(lookup, {
+    login: "octocat",
+    review: {
+      oid: "f".repeat(40),
+      submittedAt: "2026-08-31T10:00:00Z",
+      state: "CHANGES_REQUESTED",
+    },
   });
 
   const queries = gh
@@ -177,14 +180,17 @@ void test("viewerLastReview prefers the reviewer strip's own latestReviews entry
   gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([reviewNode()]));
   // The strip's entry for the viewer wins over the query's own list, so the
   // header and the scope can't disagree about the viewer's row.
-  const review = await viewerLastReview("octo/purr", 7, [
+  const lookup = await viewerLastReview("octo/purr", 7, [
     latestReview("someone-else", "e".repeat(40)),
     latestReview("octocat", "a".repeat(40), "APPROVED"),
   ]);
-  assert.deepEqual(review, {
-    oid: "a".repeat(40),
-    submittedAt: "2026-08-31T09:00:00Z",
-    state: "APPROVED",
+  assert.deepEqual(lookup, {
+    login: "octocat",
+    review: {
+      oid: "a".repeat(40),
+      submittedAt: "2026-08-31T09:00:00Z",
+      state: "APPROVED",
+    },
   });
 });
 
@@ -194,7 +200,7 @@ void test("viewerLastReview falls back to its own list for a self-review", async
   // Verified live: GitHub omits the PR author's own reviews from
   // `latestReviews` entirely, and purr's stacked workflow is self-review — so
   // an empty strip must not mean "no review". DISMISSED still anchors.
-  const review = await viewerLastReview("octo/purr", 7, []);
+  const { review } = await viewerLastReview("octo/purr", 7, []);
   assert.equal(review?.oid, "f".repeat(40));
   assert.equal(review?.state, "DISMISSED");
 });
@@ -211,14 +217,17 @@ void test("viewerLastReview ignores other people's reviews and walks back past a
       reviewNode({ commit: null, submittedAt: "2026-08-31T23:00:00Z" }),
     ]),
   );
-  const review = await viewerLastReview("octo/purr", 7, [latestReview("octocat", null)]);
+  const { review } = await viewerLastReview("octo/purr", 7, [latestReview("octocat", null)]);
   assert.equal(review?.oid, "1".repeat(40));
 });
 
-void test("viewerLastReview reports no prior review of the viewer's as null", async (t) => {
+void test("viewerLastReview reports no prior review of the viewer's as null, still naming the viewer", async (t) => {
   const gh = installFakeGh(t);
   gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([reviewNode({ viewerDidAuthor: false })]));
-  assert.equal(await viewerLastReview("octo/purr", 7, []), null);
+  assert.deepEqual(await viewerLastReview("octo/purr", 7, []), {
+    login: "octocat",
+    review: null,
+  });
 });
 
 /* ----------------------------------------------------- the scope's spelling */

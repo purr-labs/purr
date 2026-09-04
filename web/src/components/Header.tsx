@@ -21,6 +21,18 @@ const refreshTitle = (status: { changed: boolean; headMoved: boolean } | undefin
   return "Re-fetch the PR (R)";
 };
 
+/**
+ * The status chip's text + modifier class, GitHub's own visual language:
+ * open green, merged purple, closed red, draft grey. Merged/closed win over
+ * draftness (GitHub never shows a merged PR as draft).
+ */
+const prStatusChip = (state: string, isDraft: boolean): { label: string; kind: string } => {
+  if (state === "MERGED") return { label: "merged", kind: "merged" };
+  if (state === "CLOSED") return { label: "closed", kind: "closed" };
+  if (isDraft) return { label: "draft", kind: "draft" };
+  return { label: "open", kind: "open" };
+};
+
 export const Header = (): ReactNode => {
   const session = useSession().data;
   const review = useReview().data;
@@ -63,39 +75,54 @@ export const Header = (): ReactNode => {
     notifiedDrift.current.add(key);
     toast("New commits on this PR — refresh");
   }, [activeRef, status?.headMoved, status?.updatedAt]);
+  // The status chip prefers the poller-refreshed state (GET checks rides the
+  // same 60s server-side poll as the CI rollup), so a PR merged or closed
+  // while it's open in a tab flips the chip without a full session refresh.
+  const stateChip = pr
+    ? prStatusChip(checks?.prState ?? pr.state, checks?.isDraft ?? pr.isDraft)
+    : null;
   return (
     <header className="topbar">
-      <div className="topbar-main">
-        <div className="pr-title">
-          <span className="pr-number">{pr ? `#${pr.number}` : "#—"}</span>
-          <span>{pr ? pr.title : "Loading…"}</span>
-        </div>
-        <div className="pr-meta">
-          {pr && (
-            <>
-              {pr.author ? (
-                <UserHoverTrigger login={pr.author} className="pr-author">
-                  {pr.author}
-                </UserHoverTrigger>
-              ) : (
-                <span>unknown</span>
-              )}
-              <span className="chip">
-                {pr.headRefName} → {pr.baseRefName}
-              </span>
-              {session?.churn && <ChurnIndicator churn={session.churn} />}
-              {pr.isDraft && <span className="chip">draft</span>}
-              {pr.reviewDecision && <span className="chip">{pr.reviewDecision.toLowerCase()}</span>}
-              <ChecksIndicator rollup={checks?.checks ?? pr.checks} />
-              <ReviewerStrip reviewers={checks?.reviewers ?? pr.reviewers} />
-              <a className="chip" href={pr.url} target="_blank" rel="noreferrer">
-                open on GitHub
-              </a>
-            </>
-          )}
-        </div>
+      <div className="topbar-identity">
+        {stateChip && (
+          <span className={`chip pr-state-chip pr-state-${stateChip.kind}`}>{stateChip.label}</span>
+        )}
+        {pr ? (
+          <Tooltip content="Open this PR on GitHub">
+            <a className="pr-title" href={pr.url} target="_blank" rel="noreferrer">
+              <span className="pr-number">#{pr.number}</span>
+              <span className="pr-title-text">{pr.title}</span>
+            </a>
+          </Tooltip>
+        ) : (
+          <span className="pr-title">
+            <span className="pr-number">#—</span>
+            <span className="pr-title-text">Loading…</span>
+          </span>
+        )}
+        {pr && (
+          <div className="pr-meta">
+            {pr.author ? (
+              <UserHoverTrigger login={pr.author} className="pr-author">
+                {pr.author}
+              </UserHoverTrigger>
+            ) : (
+              <span>unknown</span>
+            )}
+            <span className="chip">
+              {pr.headRefName} → {pr.baseRefName}
+            </span>
+            {session?.churn && <ChurnIndicator churn={session.churn} />}
+            {pr.reviewDecision && <span className="chip">{pr.reviewDecision.toLowerCase()}</span>}
+            <ChecksIndicator rollup={checks?.checks ?? pr.checks} />
+            <ReviewerStrip
+              reviewers={checks?.reviewers ?? pr.reviewers}
+              viewerLogin={session?.viewerLogin ?? null}
+            />
+          </div>
+        )}
       </div>
-      <div className="topbar-side">
+      <div className="topbar-actions">
         <OfflineIndicator />
         <Tooltip content="Files reviewed at head">
           <div className="progress">
@@ -147,11 +174,6 @@ export const Header = (): ReactNode => {
             onClick={() => useUi.setState((state) => ({ searchPanelOpen: !state.searchPanelOpen }))}
           >
             Search
-          </button>
-        </Tooltip>
-        <Tooltip content="Switch to another PR (⌘K)">
-          <button className="btn" onClick={() => useUi.setState({ selectorOpen: true })}>
-            Switch PR
           </button>
         </Tooltip>
         <Tooltip content={refreshTitle(status)}>

@@ -177,6 +177,10 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
   assert.deepEqual(checksBody, {
     checks: sessionBody.pr.checks,
     reviewers: sessionBody.pr.reviewers,
+    // The PR's own state rides the same poll — what the header's status
+    // chip reads to notice a merge/close without a session refresh.
+    prState: "OPEN",
+    isDraft: false,
   });
 
   // 3. Re-requesting a review from the stale reviewer: user-id lookup, the
@@ -191,6 +195,8 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
       statusCheckRollup: [],
       reviewRequests: [{ __typename: "User", login: "reviewer1" }],
       latestReviews: [],
+      state: "OPEN",
+      isDraft: false,
     }),
   );
   const requested = await fetch(`${pr}/review/reviewers/request`, {
@@ -203,6 +209,8 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
   assert.deepEqual(requestedBody, {
     checks: { overall: "none", checks: [] },
     reviewers: [{ login: "reviewer1", state: "REQUESTED", reviewedCommitOid: null, stale: false }],
+    prState: "OPEN",
+    isDraft: false,
   });
 
   // 4. GET checks now reflects the same fresh view without another gh call.

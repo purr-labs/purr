@@ -25,6 +25,8 @@ const fakeSession = (headRefOid: string, updatedAt: string): Session =>
       statusCheckRollup: [],
       reviewRequests: [],
       latestReviews: [],
+      state: "OPEN",
+      isDraft: false,
     },
     head: headRefOid,
     base: "base",
@@ -32,7 +34,12 @@ const fakeSession = (headRefOid: string, updatedAt: string): Session =>
     dir: "/tmp/does-not-matter",
   }) as unknown as Session;
 
-const EMPTY_CHECKS_BASELINE = { checks: { overall: "none", checks: [] }, reviewers: [] };
+const EMPTY_CHECKS_BASELINE = {
+  checks: { overall: "none", checks: [] },
+  reviewers: [],
+  prState: "OPEN",
+  isDraft: false,
+};
 
 void test("statusBaseline reads headRefOid and updatedAt off the session's pr", () => {
   assert.deepEqual(statusBaseline(fakeSession("abc123", "2026-01-01T00:00:00Z")), {

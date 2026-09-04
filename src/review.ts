@@ -42,6 +42,14 @@ export interface Session {
    * synchronous build rather than inside it (see `src/sessions.ts`).
    */
   lastReview?: LastReviewPayload | null;
+  /**
+   * The authenticated gh user's login, resolved by the same lookup as
+   * `lastReview` (`viewer{login}` rides the last-review query — see
+   * `github.viewerLastReview`). `undefined` when that lookup has never
+   * succeeded for this session (built offline); carried from the previous
+   * session over a failed refetch, same as `lastReview`.
+   */
+  viewerLogin?: string;
 }
 
 /** Options for producing a diff scoped to the session. */
@@ -439,6 +447,7 @@ export const resolveLastReview = (
 export const attachLastReview = async (
   session: Session,
   previous?: LastReviewPayload | null,
+  previousViewerLogin?: string,
 ): Promise<void> => {
   const carried = (): LastReviewPayload | null | undefined =>
     previous
@@ -448,19 +457,30 @@ export const attachLastReview = async (
           state: previous.state,
         })
       : previous;
+  // The viewer's login can't be re-resolved without the lookup, but unlike a
+  // stale `sinceOid` it can't go wrong against a new commit list either — a
+  // login only changes on `gh auth switch`, which the next SUCCESSFUL lookup
+  // picks up. `session.viewerLogin` itself is the fallback for the re-attach
+  // path (POST review/submit re-runs this on the same session object).
+  const carriedLogin = (): string | undefined => previousViewerLogin ?? session.viewerLogin;
   if (!connectivity.isOnline()) {
     session.lastReview = carried();
+    session.viewerLogin = carriedLogin();
     return;
   }
   try {
-    session.lastReview = resolveLastReview(
-      session,
-      // The reviewer strip's own `latestReviews` (already on `session.pr`) is
-      // the preferred source — see `viewerLastReview`.
-      await github.viewerLastReview(session.repo, session.pr.number, session.pr.latestReviews),
+    // The reviewer strip's own `latestReviews` (already on `session.pr`) is
+    // the preferred source — see `viewerLastReview`.
+    const lookup = await github.viewerLastReview(
+      session.repo,
+      session.pr.number,
+      session.pr.latestReviews,
     );
+    session.viewerLogin = lookup.login;
+    session.lastReview = resolveLastReview(session, lookup.review);
   } catch {
     session.lastReview = carried();
+    session.viewerLogin = carriedLogin();
   }
 };
 

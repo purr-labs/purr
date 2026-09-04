@@ -735,6 +735,9 @@ const sessionPayload = ({ session, commitViews }: SessionEntry): SessionPayload 
   // `undefined` (never successfully looked up) reads the same to the client as
   // "no prior review": the scope simply isn't offered.
   lastReview: session.lastReview ?? null,
+  // Same lookup, same `undefined`-reads-as-null convention: the reviewer
+  // pill falls back to its viewer-less wording.
+  viewerLogin: session.viewerLogin ?? null,
 });
 
 /**
@@ -1072,6 +1075,8 @@ export const statusBaseline = (session: Session): PrStatus => ({
     session.pr.latestReviews,
     session.pr.headRefOid,
   ),
+  prState: session.pr.state,
+  isDraft: session.pr.isDraft,
 });
 
 export const startServer = async ({
@@ -1088,6 +1093,8 @@ export const startServer = async ({
         updatedAt: status.updatedAt,
         checks: computeChecksRollup(status.statusCheckRollup),
         reviewers: computeReviewers(status.reviewRequests, status.latestReviews, status.headRefOid),
+        prState: status.state,
+        isDraft: status.isDraft,
       };
     },
   });
@@ -1115,6 +1122,8 @@ export const startServer = async ({
       poller.acknowledgeOwnUpdate(ref, status.updatedAt, {
         checks: computeChecksRollup(status.statusCheckRollup),
         reviewers: computeReviewers(status.reviewRequests, status.latestReviews, status.headRefOid),
+        prState: status.state,
+        isDraft: status.isDraft,
       });
     } catch {
       // best-effort; see the comment above.

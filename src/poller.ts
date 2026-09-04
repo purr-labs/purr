@@ -29,6 +29,10 @@ export interface PrStatus {
   updatedAt: string;
   checks?: ChecksRollupPayload;
   reviewers?: ReviewerStatusPayload[];
+  /** OPEN/MERGED/CLOSED + draftness, riding the same `gh` call — what lets
+   * the header's status chip notice a merge/close without a session refresh. */
+  prState?: string;
+  isDraft?: boolean;
 }
 
 const EMPTY_CHECKS: ChecksRollupPayload = { overall: "none", checks: [] };
@@ -85,7 +89,12 @@ export interface Poller {
   acknowledgeOwnUpdate: (
     ref: PrRef,
     updatedAt: string,
-    extra?: { checks?: ChecksRollupPayload; reviewers?: ReviewerStatusPayload[] },
+    extra?: {
+      checks?: ChecksRollupPayload;
+      reviewers?: ReviewerStatusPayload[];
+      prState?: string;
+      isDraft?: boolean;
+    },
   ) => void;
   /** The refresh-indicator payload: drift last observed vs. the tracked baseline. */
   status: (ref: PrRef) => PrStatusPayload;
@@ -251,6 +260,10 @@ export const createPoller = (deps: PollerDeps): Poller => {
       return {
         checks: state?.latest.checks ?? EMPTY_CHECKS,
         reviewers: state?.latest.reviewers ?? [],
+        // Absent (not defaulted) for an untracked ref — the client falls
+        // back to its session's own `pr.state`/`pr.isDraft` snapshot.
+        ...(state?.latest.prState !== undefined && { prState: state.latest.prState }),
+        ...(state?.latest.isDraft !== undefined && { isDraft: state.latest.isDraft }),
       };
     },
 

@@ -125,6 +125,9 @@ export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPay
   // No prior review of the viewer's by default — the "since my review" rail
   // entry is absent unless a test opts into it.
   lastReview: null,
+  // Unresolved viewer by default (a session built offline) — the reviewer
+  // pill's count wording; tests opt into a known viewer explicitly.
+  viewerLogin: null,
   ...overrides,
 });
 

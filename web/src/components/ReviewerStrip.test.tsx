@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, waitFor, type RenderResult } from "@testing-library/react";
 import type { PrChecksPayload, ReviewerStatusPayload } from "@purr/api-types";
 
 import { fixtureRef, resetUi } from "../test/fixtures.tsx";
@@ -42,10 +42,28 @@ const heldRequest = (): {
   };
 };
 
+/** Focus opens the pill's popover instantly (hoverDelayMs: 0), same as the
+ * checks chip — the per-reviewer rows and their actions live inside it. */
+const openPopover = (container: HTMLElement): HTMLElement => {
+  const pill = container.querySelector<HTMLElement>(".reviewer-pill");
+  if (!pill) throw new Error("no reviewer pill rendered");
+  fireEvent.focus(pill);
+  const popover = container.querySelector<HTMLElement>(".reviewer-popover");
+  if (!popover) throw new Error("popover did not open");
+  return popover;
+};
+
 const requestButton = (container: HTMLElement): HTMLButtonElement => {
   const button = container.querySelector<HTMLButtonElement>(".reviewer-request-btn");
   if (!button) throw new Error("no re-request button rendered");
   return button;
+};
+
+/** Renders the strip and opens its popover onto alice's re-request button. */
+const renderOpen = (reviewers: ReviewerStatusPayload[], viewerLogin?: string): RenderResult => {
+  const result = render(<ReviewerStrip reviewers={reviewers} viewerLogin={viewerLogin ?? null} />);
+  openPopover(result.container);
+  return result;
 };
 
 const reviewer = (overrides: Partial<ReviewerStatusPayload> = {}): ReviewerStatusPayload => ({
@@ -71,172 +89,250 @@ describe("ReviewerStrip", () => {
   });
 
   it("renders nothing for an empty reviewer list", () => {
-    const { container } = render(<ReviewerStrip reviewers={[]} />);
-    expect(container.querySelector(".reviewer-strip")).toBeNull();
+    const { container } = render(<ReviewerStrip reviewers={[]} viewerLogin="octouser" />);
+    expect(container.querySelector(".reviewer-pill")).toBeNull();
   });
 
-  it("renders one chip per reviewer, with their login visible", () => {
-    render(
-      <ReviewerStrip reviewers={[reviewer({ login: "alice" }), reviewer({ login: "bob" })]} />,
-    );
-    expect(screen.getByText(/alice/)).toBeTruthy();
-    expect(screen.getByText(/bob/)).toBeTruthy();
+  describe("pill wording — always exactly one pill", () => {
+    it("shows the viewer's own login when they are the only reviewer", () => {
+      const { container } = render(
+        <ReviewerStrip reviewers={[reviewer({ login: "octouser" })]} viewerLogin="octouser" />,
+      );
+      expect(container.querySelectorAll(".reviewer-pill")).toHaveLength(1);
+      expect(container.querySelector(".reviewer-pill")!.textContent).toBe("octouser");
+    });
+
+    it("shows 'viewer + n' when the viewer is among several", () => {
+      const { container } = render(
+        <ReviewerStrip
+          reviewers={[
+            reviewer({ login: "octouser" }),
+            reviewer({ login: "alice", state: "APPROVED" }),
+            reviewer({ login: "bob", state: "COMMENTED" }),
+          ]}
+          viewerLogin="octouser"
+        />,
+      );
+      expect(container.querySelectorAll(".reviewer-pill")).toHaveLength(1);
+      expect(container.querySelector(".reviewer-pill")!.textContent).toBe("octouser + 2");
+    });
+
+    it("shows a bare count when the viewer is not among the reviewers", () => {
+      const { container } = render(
+        <ReviewerStrip
+          reviewers={[reviewer({ login: "alice" }), reviewer({ login: "bob" })]}
+          viewerLogin="octouser"
+        />,
+      );
+      expect(container.querySelector(".reviewer-pill")!.textContent).toBe("2 reviewers");
+    });
+
+    it("uses the singular for one non-viewer reviewer", () => {
+      const { container } = render(
+        <ReviewerStrip reviewers={[reviewer({ login: "alice" })]} viewerLogin="octouser" />,
+      );
+      expect(container.querySelector(".reviewer-pill")!.textContent).toBe("1 reviewer");
+    });
+
+    it("falls back to the count wording when the viewer is unknown (session built offline)", () => {
+      const { container } = render(
+        <ReviewerStrip reviewers={[reviewer({ login: "octouser" })]} viewerLogin={null} />,
+      );
+      expect(container.querySelector(".reviewer-pill")!.textContent).toBe("1 reviewer");
+    });
   });
 
-  // Focus opens the shared `<Tooltip>` primitive instantly (no hover-intent
-  // delay), same convention as Header.test.tsx's `tooltipTextOf`.
-  it("names the reviewer and their state in a tooltip on focus", () => {
-    const { container } = render(
-      <ReviewerStrip reviewers={[reviewer({ login: "alice", state: "APPROVED" })]} />,
-    );
-    fireEvent.focus(container.querySelector(".reviewer-chip-badge")!);
-    const tooltip = screen.getByRole("tooltip");
-    expect(tooltip.textContent).toContain("@alice");
-    expect(tooltip.textContent).toContain("approved");
+  describe("popover — every reviewer, their state, and the actions", () => {
+    it("lists every reviewer with their state on focus", () => {
+      const { container } = render(
+        <ReviewerStrip
+          reviewers={[
+            reviewer({ login: "alice", state: "APPROVED" }),
+            reviewer({ login: "bob", state: "CHANGES_REQUESTED" }),
+            reviewer({ login: "carol", state: "REQUESTED" }),
+          ]}
+          viewerLogin="octouser"
+        />,
+      );
+      const popover = openPopover(container);
+      const rows = [...popover.querySelectorAll(".reviewer-row")].map((row) => row.textContent);
+      expect(rows).toHaveLength(3);
+      expect(rows[0]).toContain("alice");
+      expect(rows[0]).toContain("approved");
+      expect(rows[1]).toContain("bob");
+      expect(rows[1]).toContain("requested changes");
+      expect(rows[2]).toContain("carol");
+      expect(rows[2]).toContain("review requested");
+    });
+
+    it("marks a stale review in its row and dashes the pill border", () => {
+      const { container } = render(
+        <ReviewerStrip
+          reviewers={[reviewer({ login: "alice", state: "APPROVED", stale: true })]}
+          viewerLogin="octouser"
+        />,
+      );
+      expect(container.querySelector(".reviewer-pill-stale")).toBeTruthy();
+      expect(openPopover(container).textContent).toContain("stale");
+    });
+
+    it("shows no re-request button for a bare request or a pending review", () => {
+      for (const state of ["REQUESTED", "PENDING"] as const) {
+        const { container, unmount } = render(
+          <ReviewerStrip reviewers={[reviewer({ state })]} viewerLogin="octouser" />,
+        );
+        openPopover(container);
+        expect(container.querySelector(".reviewer-request-btn"), state).toBeNull();
+        unmount();
+      }
+    });
+
+    it("shows a re-request button for every completed review (approved, changes requested, commented, dismissed)", () => {
+      for (const state of ["APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED"] as const) {
+        const { container, unmount } = render(
+          <ReviewerStrip reviewers={[reviewer({ state })]} viewerLogin="octouser" />,
+        );
+        openPopover(container);
+        expect(container.querySelector(".reviewer-request-btn"), state).toBeTruthy();
+        unmount();
+      }
+    });
+
+    it("marks the viewer's own row and gives it no action — you can't re-request your own review", () => {
+      const { container } = render(
+        <ReviewerStrip
+          reviewers={[
+            reviewer({ login: "octouser", state: "APPROVED" }),
+            reviewer({ login: "alice", state: "APPROVED" }),
+          ]}
+          viewerLogin="octouser"
+        />,
+      );
+      const popover = openPopover(container);
+      const rows = [...popover.querySelectorAll(".reviewer-row")];
+      expect(rows[0]!.textContent).toContain("octouser (you)");
+      expect(rows[0]!.querySelector(".reviewer-request-btn")).toBeNull();
+      expect(rows[1]!.querySelector(".reviewer-request-btn")).toBeTruthy();
+    });
   });
 
-  it("marks a stale reviewer visually and notes it in the tooltip", () => {
-    const { container } = render(
-      <ReviewerStrip
-        reviewers={[reviewer({ login: "alice", state: "CHANGES_REQUESTED", stale: true })]}
-      />,
-    );
-    expect(container.querySelector(".reviewer-chip-stale")).toBeTruthy();
-    fireEvent.focus(container.querySelector(".reviewer-chip-badge")!);
-    expect(screen.getByRole("tooltip").textContent).toContain("stale");
-  });
+  describe("re-request action — real action through a fetch stub", () => {
+    it("clicking re-request calls the action with that reviewer's login", async () => {
+      const spy = vi.spyOn(actions, "requestReviewerAgain").mockResolvedValue(undefined);
+      const { container } = renderOpen(
+        [reviewer({ login: "alice", state: "APPROVED" })],
+        "octouser",
+      );
+      fireEvent.click(requestButton(container));
+      await waitFor(() => expect(spy).toHaveBeenCalledWith("alice"));
+    });
 
-  it("shows no re-request button for a bare, not-yet-answered request", () => {
-    const { container } = render(<ReviewerStrip reviewers={[reviewer({ state: "REQUESTED" })]} />);
-    expect(container.querySelector(".reviewer-request-btn")).toBeNull();
-  });
+    it("disables the button and shows a pending label while the request is in flight", async () => {
+      const { spy, release } = heldRequest();
+      vi.stubGlobal("fetch", spy);
+      const { container } = renderOpen(
+        [reviewer({ login: "alice", state: "APPROVED" })],
+        "octouser",
+      );
+      const button = requestButton(container);
+      fireEvent.click(button);
+      await waitFor(() => expect(button.disabled).toBe(true));
+      expect(button.textContent).toBe("requesting…");
+      release();
+      await waitFor(() => expect(button.disabled).toBe(false));
+      expect(button.textContent).toBe("↻ re-request");
+    });
 
-  it("shows no re-request button for a still-pending review", () => {
-    const { container } = render(<ReviewerStrip reviewers={[reviewer({ state: "PENDING" })]} />);
-    expect(container.querySelector(".reviewer-request-btn")).toBeNull();
-  });
+    it("a second click while pending does not fire a second request (single-flight)", async () => {
+      const { spy, release, posts } = heldRequest();
+      vi.stubGlobal("fetch", spy);
+      const { container } = renderOpen(
+        [reviewer({ login: "alice", state: "APPROVED" })],
+        "octouser",
+      );
+      const button = requestButton(container);
+      // Two clicks in ONE task: React has not re-rendered the disabled attribute
+      // yet, so only the action-layer guard can drop the second — which is the
+      // guarantee this test is named for.
+      fireEvent.click(button);
+      fireEvent.click(button);
+      expect(posts()).toBe(1);
+      release();
+      await waitFor(() => expect(button.disabled).toBe(false));
+      expect(posts()).toBe(1);
+    });
 
-  it("shows a re-request button for a completed review (approved, changes requested, commented, dismissed)", () => {
-    for (const state of ["APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED"] as const) {
-      const { container, unmount } = render(<ReviewerStrip reviewers={[reviewer({ state })]} />);
-      expect(container.querySelector(".reviewer-request-btn"), state).toBeTruthy();
-      unmount();
-    }
-  });
+    it("a popover REOPENED mid-request still reads as pending, and its click is a no-op", async () => {
+      // The registry (not component state) carries the pending flag: the
+      // popover unmounts on every close, and a strip remounted on a tab
+      // switch must still show the in-flight request as pending — same
+      // lesson as the old per-chip button (see requestReviewerAgain's doc).
+      const { spy, release, posts } = heldRequest();
+      vi.stubGlobal("fetch", spy);
+      const first = renderOpen([reviewer({ login: "alice", state: "APPROVED" })], "octouser");
+      fireEvent.click(requestButton(first.container));
+      await waitFor(() => expect(requestButton(first.container).disabled).toBe(true));
+      first.unmount();
+      const second = renderOpen([reviewer({ login: "alice", state: "APPROVED" })], "octouser");
+      const remounted = requestButton(second.container);
+      expect(remounted.disabled).toBe(true);
+      expect(remounted.textContent).toBe("requesting…");
+      release();
+      await waitFor(() => expect(requestButton(second.container).disabled).toBe(false));
+      expect(posts()).toBe(1);
+    });
 
-  it("clicking re-request calls the action with the reviewer's login", async () => {
-    const spy = vi.spyOn(actions, "requestReviewerAgain").mockResolvedValue(undefined);
-    const { container } = render(
-      <ReviewerStrip reviewers={[reviewer({ login: "alice", state: "APPROVED" })]} />,
-    );
-    fireEvent.click(container.querySelector(".reviewer-request-btn")!);
-    await waitFor(() => expect(spy).toHaveBeenCalledWith("alice"));
-  });
+    it("keys the guard per PR, so the same login stays actionable on another PR", async () => {
+      const { spy, release, posts } = heldRequest();
+      vi.stubGlobal("fetch", spy);
+      const { container } = renderOpen(
+        [reviewer({ login: "alice", state: "APPROVED" })],
+        "octouser",
+      );
+      fireEvent.click(requestButton(container));
+      await waitFor(() => expect(requestButton(container).disabled).toBe(true));
+      // Same reviewer, different PR: a login can be requested on several at once.
+      useUi.setState({ pr: { owner: "octo", repo: "purr", number: 8 } });
+      await waitFor(() => expect(requestButton(container).disabled).toBe(false));
+      fireEvent.click(requestButton(container));
+      expect(posts()).toBe(2);
+      release();
+    });
 
-  it("disables the button and shows a pending glyph while the request is in flight", async () => {
-    const { spy, release } = heldRequest();
-    vi.stubGlobal("fetch", spy);
-    const { container } = render(
-      <ReviewerStrip reviewers={[reviewer({ login: "alice", state: "APPROVED" })]} />,
-    );
-    const button = requestButton(container);
-    fireEvent.click(button);
-    await waitFor(() => expect(button.disabled).toBe(true));
-    expect(button.textContent).toBe("…");
-    release();
-    await waitFor(() => expect(button.disabled).toBe(false));
-    expect(button.textContent).toBe("↻");
-  });
+    it("writes the refreshed checks payload into the cache and toasts on success", async () => {
+      const payload: PrChecksPayload = {
+        checks: { overall: "none", checks: [] },
+        reviewers: [reviewer({ login: "alice", state: "REQUESTED" })],
+      };
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve(payload) })),
+      );
+      const { container } = renderOpen(
+        [reviewer({ login: "alice", state: "APPROVED" })],
+        "octouser",
+      );
+      fireEvent.click(requestButton(container));
+      await waitFor(() => expect(queryClient.getQueryData(checksKey(fixtureRef))).toEqual(payload));
+      expect(useUi.getState().toast).toBe("Review re-requested from alice");
+    });
 
-  it("a second click while pending does not fire a second request (single-flight)", async () => {
-    const { spy, release, posts } = heldRequest();
-    vi.stubGlobal("fetch", spy);
-    const { container } = render(
-      <ReviewerStrip reviewers={[reviewer({ login: "alice", state: "APPROVED" })]} />,
-    );
-    const button = requestButton(container);
-    // Two clicks in ONE task: React has not re-rendered the disabled attribute
-    // yet, so only the action-layer guard can drop the second — which is the
-    // guarantee this test is named for.
-    fireEvent.click(button);
-    fireEvent.click(button);
-    expect(posts()).toBe(1);
-    release();
-    await waitFor(() => expect(button.disabled).toBe(false));
-    expect(posts()).toBe(1);
-  });
-
-  it("a chip REMOUNTED mid-request still reads as pending, and its click is a no-op", async () => {
-    // The bug this replaced: pending state lived in the component, so a tab
-    // switch (unmount) threw it away and the remounted chip rendered enabled
-    // while the request was still in flight — clicking it issued nothing and
-    // toasted nothing, a dead button. The registry outlives the component.
-    const { spy, release, posts } = heldRequest();
-    vi.stubGlobal("fetch", spy);
-    const first = render(
-      <ReviewerStrip reviewers={[reviewer({ login: "alice", state: "APPROVED" })]} />,
-    );
-    fireEvent.click(requestButton(first.container));
-    await waitFor(() => expect(requestButton(first.container).disabled).toBe(true));
-    first.unmount();
-    const second = render(
-      <ReviewerStrip reviewers={[reviewer({ login: "alice", state: "APPROVED" })]} />,
-    );
-    const remounted = requestButton(second.container);
-    expect(remounted.disabled).toBe(true);
-    expect(remounted.textContent).toBe("…");
-    release();
-    await waitFor(() => expect(requestButton(second.container).disabled).toBe(false));
-    expect(posts()).toBe(1);
-  });
-
-  it("keys the guard per PR, so the same login stays actionable on another PR", async () => {
-    const { spy, release, posts } = heldRequest();
-    vi.stubGlobal("fetch", spy);
-    const { container } = render(
-      <ReviewerStrip reviewers={[reviewer({ login: "alice", state: "APPROVED" })]} />,
-    );
-    fireEvent.click(requestButton(container));
-    await waitFor(() => expect(requestButton(container).disabled).toBe(true));
-    // Same reviewer, different PR: a login can be requested on several at once.
-    useUi.setState({ pr: { owner: "octo", repo: "purr", number: 8 } });
-    await waitFor(() => expect(requestButton(container).disabled).toBe(false));
-    fireEvent.click(requestButton(container));
-    expect(posts()).toBe(2);
-    release();
-  });
-
-  it("writes the refreshed checks payload into the cache and toasts on success", async () => {
-    const payload: PrChecksPayload = {
-      checks: { overall: "none", checks: [] },
-      reviewers: [reviewer({ login: "alice", state: "REQUESTED" })],
-    };
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve(payload) })),
-    );
-    const { container } = render(
-      <ReviewerStrip reviewers={[reviewer({ login: "alice", state: "APPROVED" })]} />,
-    );
-    fireEvent.click(requestButton(container));
-    await waitFor(() => expect(queryClient.getQueryData(checksKey(fixtureRef))).toEqual(payload));
-    expect(useUi.getState().toast).toBe("Review re-requested from alice");
-  });
-
-  it("toasts the failure and re-enables the button when the request fails", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(() =>
-        Promise.resolve({ ok: false, json: () => Promise.resolve({ error: "gh said no" }) }),
-      ),
-    );
-    const { container } = render(
-      <ReviewerStrip reviewers={[reviewer({ login: "alice", state: "APPROVED" })]} />,
-    );
-    fireEvent.click(requestButton(container));
-    await waitFor(() =>
-      expect(useUi.getState().toast).toBe("Re-request review failed: gh said no"),
-    );
-    expect(requestButton(container).disabled).toBe(false);
+    it("toasts the failure and re-enables the button when the request fails", async () => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(() =>
+          Promise.resolve({ ok: false, json: () => Promise.resolve({ error: "gh said no" }) }),
+        ),
+      );
+      const { container } = renderOpen(
+        [reviewer({ login: "alice", state: "APPROVED" })],
+        "octouser",
+      );
+      fireEvent.click(requestButton(container));
+      await waitFor(() =>
+        expect(useUi.getState().toast).toBe("Re-request review failed: gh said no"),
+      );
+      expect(requestButton(container).disabled).toBe(false);
+    });
   });
 });

@@ -115,6 +115,10 @@ export interface PullRequestStatus {
   statusCheckRollup: StatusCheckRollupItem[];
   reviewRequests: GhReviewRequest[];
   latestReviews: GhLatestReview[];
+  /** OPEN/MERGED/CLOSED — polled so the header's status chip can notice a
+   * merge/close that happens while the PR is open in a tab. */
+  state: string;
+  isDraft: boolean;
 }
 
 export interface PullRequestListItem {
@@ -240,7 +244,8 @@ const PR_FIELDS = [
 /** The status-poll's own narrower field list — the checks/reviewer fields
  * piggyback here (see `PullRequestStatus`) without pulling the PR's full
  * body/commits/files on every 60s tick. */
-const PR_STATUS_FIELDS = "headRefOid,updatedAt,statusCheckRollup,reviewRequests,latestReviews";
+const PR_STATUS_FIELDS =
+  "headRefOid,updatedAt,statusCheckRollup,reviewRequests,latestReviews,state,isDraft";
 
 export const pullRequest = (target?: string): PullRequest =>
   target
@@ -1218,6 +1223,16 @@ export interface ViewerReview {
   state: string;
 }
 
+/** `viewerLastReview`'s full answer: the authenticated login (the query's
+ * `viewer{login}`, which rides along anyway) plus the review, so the one
+ * call that already resolves who the viewer IS can also feed the header's
+ * reviewer pill — no second gh call, and nothing memoized (see the query's
+ * doc above for why caching the login across `gh auth switch` was wrong). */
+export interface ViewerReviewLookup {
+  login: string;
+  review: ViewerReview | null;
+}
+
 /** A `latestReviews` entry usable as an anchor: the viewer's, with a commit. */
 const anchorFromLatest = (
   latestReviews: readonly GhLatestReview[],
@@ -1246,24 +1261,28 @@ export const viewerLastReview = async (
   repo: string,
   number: number,
   latestReviews: readonly GhLatestReview[] = [],
-): Promise<ViewerReview | null> => {
+): Promise<ViewerReviewLookup> => {
   const { owner, name } = splitRepo(repo);
   const page = await ghGraphqlAsync<ViewerReviewsPage>(VIEWER_REVIEWS_QUERY, {
     owner,
     name,
     number,
   });
-  const fromStrip = anchorFromLatest(latestReviews, page.data.viewer.login);
-  if (fromStrip) return fromStrip;
+  const login = page.data.viewer.login;
+  const fromStrip = anchorFromLatest(latestReviews, login);
+  if (fromStrip) return { login, review: fromStrip };
   const mine = page.data.repository.pullRequest.reviews.nodes.filter(
     (node) => node.viewerDidAuthor,
   );
   for (const node of mine.toReversed()) {
     if (node.commit && node.submittedAt) {
-      return { oid: node.commit.oid, submittedAt: node.submittedAt, state: node.state };
+      return {
+        login,
+        review: { oid: node.commit.oid, submittedAt: node.submittedAt, state: node.state },
+      };
     }
   }
-  return null;
+  return { login, review: null };
 };
 
 /**
