@@ -9,6 +9,7 @@ import {
   createSessionManager,
   mergeRecentPrs,
   parsePrRef,
+  protectedCacheDirs,
   refKey,
   resolveRepoDir,
   type PrRef,
@@ -193,6 +194,68 @@ void test("resolveRepoDir removes and re-clones a poisoned cache entry", async (
   assert.deepEqual(deps.cloned, [`o/r -> ${expected}`]);
 });
 
+/* --------------------------------------------- onCloneComplete (storage §3) */
+
+void test("resolveRepoDir's onCloneComplete fires only on the clone branch", async (t) => {
+  withEnv(t, { PURR_CACHE_DIR: "/tmp/cache" });
+  const expected = join("/tmp/cache", "repos", "o", "r");
+  const completed: string[] = [];
+  const deps = makeDeps({ onCloneComplete: (dir) => void completed.push(dir) });
+  assert.equal(await resolveRepoDir(REF, deps), expected);
+  assert.deepEqual(completed, [expected], "a brand-new clone fires the hook exactly once");
+});
+
+void test("onCloneComplete never fires for a cwd hit", async (t) => {
+  withEnv(t, { PURR_CACHE_DIR: "/tmp/cache" });
+  const completed: string[] = [];
+  const deps = makeDeps({
+    cwd: () => "/work/r",
+    remoteRepoOf: (dir) => (dir === "/work/r" ? "o/r" : null),
+    onCloneComplete: (dir) => void completed.push(dir),
+  });
+  assert.equal(await resolveRepoDir(REF, deps), "/work/r");
+  assert.deepEqual(completed, []);
+});
+
+void test("onCloneComplete never fires for a saved-session hit", async (t) => {
+  withEnv(t, { PURR_CACHE_DIR: "/tmp/cache" });
+  const completed: string[] = [];
+  const deps = makeDeps({
+    remoteRepoOf: (dir) => (dir === "/saved/r" ? "o/r" : null),
+    savedSessions: () => [{ repo: "o/r", pr: 4, repoPath: "/saved/r" }],
+    exists: (dir) => dir === "/saved/r",
+    onCloneComplete: (dir) => void completed.push(dir),
+  });
+  assert.equal(await resolveRepoDir(REF, deps), "/saved/r");
+  assert.deepEqual(completed, []);
+});
+
+void test("onCloneComplete never fires for a healthy cache hit — no new bytes landed", async (t) => {
+  withEnv(t, { PURR_CACHE_DIR: "/tmp/cache" });
+  const expected = join("/tmp/cache", "repos", "o", "r");
+  const completed: string[] = [];
+  const deps = makeDeps({
+    exists: (dir) => dir === expected,
+    remoteRepoOf: (dir) => (dir === expected ? "o/r" : null),
+    onCloneComplete: (dir) => void completed.push(dir),
+  });
+  assert.equal(await resolveRepoDir(REF, deps), expected);
+  assert.deepEqual(completed, []);
+});
+
+void test("onCloneComplete fires again after a poisoned cache entry is rebuilt", async (t) => {
+  withEnv(t, { PURR_CACHE_DIR: "/tmp/cache" });
+  const expected = join("/tmp/cache", "repos", "o", "r");
+  const completed: string[] = [];
+  const deps = makeDeps({
+    exists: (dir) => dir === expected,
+    onCloneComplete: (dir) => void completed.push(dir),
+  });
+  assert.equal(await resolveRepoDir(REF, deps), expected);
+  assert.deepEqual(deps.removed, [expected]);
+  assert.deepEqual(completed, [expected], "the rebuild IS a clone — the hook covers it too");
+});
+
 /* --------------------------------------------------------- session manager */
 
 const fakeSession = (ref: PrRef): Session => ({
@@ -227,6 +290,25 @@ void test("the session manager opens once per ref and reopens after invalidate",
   assert.equal(opens, 3);
 
   assert.deepEqual(manager.openRefs().map(refKey), ["o/r#2", "o/r#1"]);
+});
+
+void test("protectedCacheDirs covers a session mid-open, before any bytes land", async (t) => {
+  withEnv(t, { PURR_CACHE_DIR: "/tmp/cache" });
+  const manager = createSessionManager((ref) => fakeSession(ref));
+  const ref: PrRef = { owner: "o", repo: "r", number: 1 };
+  const opening = manager.open(ref);
+  // `open` registers the ref BEFORE the (possibly minutes-long) build starts
+  // — see its own single-flight doc — so this is already true synchronously,
+  // before `openFn` has run even one microtask: the "opening" state.
+  assert.deepEqual(protectedCacheDirs(manager), new Set([cloneCachePath(ref)]));
+  await opening;
+  assert.deepEqual(
+    protectedCacheDirs(manager),
+    new Set([cloneCachePath(ref)]),
+    "still protected once open — it's a LIVE session now",
+  );
+  manager.invalidate(ref);
+  assert.deepEqual(protectedCacheDirs(manager), new Set(), "gone once no session holds it");
 });
 
 void test("rebuild swaps in the fresh session on success", async () => {

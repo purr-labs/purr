@@ -4,12 +4,19 @@ import { parseArgs } from "node:util";
 import * as review from "../src/review.ts";
 import * as github from "../src/github.ts";
 import { insideRepo } from "../src/git.ts";
-import { parsePrRef, type PrRef } from "../src/sessions.ts";
+import { cacheDir, parsePrRef, type PrRef } from "../src/sessions.ts";
 import { startServer } from "../src/server.ts";
 import { runTui } from "../src/tui.ts";
 import { availableViewers } from "../src/viewers.ts";
 import { listSessions, stateDir } from "../src/state.ts";
 import type { Session } from "../src/review.ts";
+import {
+  createStorageJanitor,
+  formatBytes,
+  formatGcReport,
+  parseSize,
+  scanCache,
+} from "../src/storage.ts";
 
 const USAGE = `purr — commit-by-commit PR review with blob-keyed reviewed state
 
@@ -20,12 +27,21 @@ usage:
   purr status [pr]     print what is reviewed at head
   purr sync [pr]       push viewed state to GitHub's Viewed checkboxes
   purr list            open PRs in this repo, and saved review sessions
+  purr gc               reclaim idle auto-clones from the cache — see below
 
 options:
   --viewer <name>   TUI diff viewer: ${availableViewers().join(", ")}
   --port <n>        port for the web UI (default: random)
   --no-open         do not launch a browser
   -h, --help
+
+gc options (report-only unless applied):
+  --dry-run         report the plan without removing anything
+  --idle-days <n>   override the idle threshold in days (default: 30, saved policy)
+  --max-size <s>    override the size cap, e.g. 2G, 512M, 1024 (bytes; default: saved policy)
+  --all             evict every clone with no open session in THIS server, ignoring
+                    idle time, the size cap, and the 24h grace floor — the escape
+                    hatch from the recency-based cross-instance protection
 
 "pr" is a number, URL, or owner/repo#N. Omit it while on a PR branch.`;
 
@@ -36,11 +52,15 @@ const { values: options, positionals } = parseArgs({
     port: { type: "string" },
     // parseArgs has no --no-<flag> negation, so the opt-out is its own option.
     "no-open": { type: "boolean", default: false },
+    "dry-run": { type: "boolean", default: false },
+    "idle-days": { type: "string" },
+    "max-size": { type: "string" },
+    all: { type: "boolean", default: false },
     help: { type: "boolean", short: "h" },
   },
 });
 
-const COMMANDS = new Set(["tui", "status", "sync", "list", "web"]);
+const COMMANDS = new Set(["tui", "status", "sync", "list", "gc", "web"]);
 const [first, second] = positionals;
 const isCommand = first !== undefined && COMMANDS.has(first);
 const command = isCommand ? first : "web";
@@ -105,6 +125,34 @@ const main = async () => {
     console.log(`\nsaved sessions (${stateDir()}):`);
     for (const entry of sessions) console.log(`  ${entry.repo}#${entry.pr}`);
     if (sessions.length === 0) console.log("  none yet");
+    const inventory = scanCache();
+    console.log(
+      `\ncache (${cacheDir()}): ${inventory.repos.length} repo(s), ${formatBytes(inventory.totalBytes)}`,
+    );
+    return;
+  }
+
+  // `purr gc` is a standalone run, independent of `PURR_GC` (that env var
+  // only gates the AT-START deferred sweep below) and of any running server
+  // — it never has a SessionManager, so it protects nothing beyond the 24h
+  // grace floor (`--all` bypasses even that; §6's accepted gap: "cannot see
+  // a running server's open sessions"). Never spawns `gh`; fs-only.
+  if (command === "gc") {
+    if (options["idle-days"] !== undefined && !/^\d+$/.test(options["idle-days"])) {
+      throw new Error(`--idle-days must be a non-negative integer, got: ${options["idle-days"]}`);
+    }
+    const maxBytes = options["max-size"] !== undefined ? parseSize(options["max-size"]) : undefined;
+    if (options["max-size"] !== undefined && maxBytes === null) {
+      throw new Error(`--max-size is not a recognizable size: ${options["max-size"]}`);
+    }
+    const storage = createStorageJanitor();
+    const result = await storage.gc({
+      dryRun: options["dry-run"],
+      all: options.all,
+      ...(options["idle-days"] !== undefined ? { idleDays: Number(options["idle-days"]) } : {}),
+      ...(maxBytes !== undefined && maxBytes !== null ? { maxBytes } : {}),
+    });
+    console.log(formatGcReport(result));
     return;
   }
 
@@ -122,12 +170,24 @@ const main = async () => {
       const result = review.syncViewed(review.openSession(target));
       return console.log(`Pushed ${result.pushed} change(s) across ${result.total} files.`);
     }
-    default:
-      return startServer({
+    default: {
+      const storage = createStorageJanitor();
+      const server = await startServer({
         initial: target !== undefined ? resolveTargetRef(target) : inferRef(),
         port: options.port ? Number(options.port) : 0,
         open: !options["no-open"],
+        storage,
       });
+      // Deferred, UNREF'd, and scheduled from HERE — never inside
+      // `startServer` — so it never delays `listen` or the initial open,
+      // never blocks process exit, and never becomes a second timer for
+      // tests to leak (design §3). `PURR_GC=0` is belt-and-braces for CI
+      // and for anything that starts many servers in one process.
+      if (process.env.PURR_GC !== "0") {
+        setTimeout(() => void storage.sweep(), 30_000).unref();
+      }
+      return server;
+    }
   }
 };
 

@@ -71,6 +71,13 @@ export interface SessionSummary {
   pr: number;
   repoPath?: string;
   title?: string;
+  /**
+   * ISO timestamp of the sort key `listSessions` itself computed: the
+   * file's explicit `lastInteractionAt` when present, else its mtime.
+   * Exposed so `storage.ts#scanCache` can derive a clone's `lastUsedAt`
+   * (design §2.2) without re-reading and re-parsing every state file.
+   */
+  lastInteractionAt?: string;
 }
 
 /**
@@ -186,11 +193,12 @@ export const listSessions = (): SessionSummary[] => {
       return [{ name, sortKey, repoPath, title }];
     })
     .toSorted((a, b) => b.sortKey - a.sortKey)
-    .map(({ name, repoPath, title }) => {
+    .map(({ name, repoPath, title, sortKey }) => {
       const [owner, repo, pr] = name.replace(/\.json$/, "").split("__");
       const summary: SessionSummary = {
         repo: `${owner}/${repo}`.toLowerCase(),
         pr: Number(pr),
+        lastInteractionAt: new Date(sortKey).toISOString(),
       };
       if (repoPath !== undefined) summary.repoPath = repoPath;
       if (title !== undefined) summary.title = title;

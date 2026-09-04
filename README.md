@@ -10,6 +10,7 @@ purr tui 1358      # terminal UI
 purr status 1358   # what is reviewed at head
 purr sync 1358     # push it to GitHub's native Viewed checkboxes
 purr list          # open PRs, and saved review sessions
+purr gc            # reclaim idle auto-clones from the cache
 ```
 
 `pr` is a number, a URL, or `owner/repo#N` — the last two work from anywhere.
@@ -406,6 +407,47 @@ path — same directory as review progress, above). Blank lines and lines
 starting with `#` are ignored. This file only ever _adds_ to the built-in
 list; it can't remove or override an entry, so a typo can't make Copilot or
 Claude un-mentionable.
+
+### Storage lifecycle
+
+Two very different classes of data live on disk, and purr treats them
+oppositely.
+
+**Kept forever, no matter what:** everything under `$XDG_STATE_HOME/purr/` —
+review state, the offline outbox, durable UI state. None of it is ever
+auto-deleted; there is no code path that even enumerates that directory for
+deletion. A 1,000-PR history over several years is a few MB — cheaper than one
+bare clone.
+
+**Reclaimed automatically:** the bare auto-clone cache under
+`$XDG_CACHE_HOME/purr/repos/`. It is the only thing that grows without bound
+(one clone per distinct repo you've reviewed without a local checkout), it is
+XDG _cache_ by construction, and it rebuilds transparently — reopening a PR
+whose clone was evicted just re-clones and re-fetches; your review state is
+untouched (it's keyed by blob sha, not by which clone holds the blob).
+
+A clone is evicted when it's been idle more than **30 days** (default), or
+when the whole cache exceeds **2 GB** (default, least-recently-used first) —
+whichever fires first. Both rules yield to two absolute floors: nothing used
+in the last **24 hours** is ever evicted, and a clone with a live or opening
+session never is, no matter how idle it looks. "Used" is `git fetch`'s own
+`FETCH_HEAD` timestamp, or a review interaction recorded against that clone —
+whichever is more recent; no network call is needed to decide.
+
+The sweep runs three ways, never on a periodic timer:
+
+- **At server start**, deferred 30 seconds past `listen` so it never competes
+  with the first paint or the first PR open.
+- **After any new clone completes**, checking only the size cap (that's the
+  only rule a new clone landing can newly cross).
+- **On demand**: `purr gc [--dry-run] [--idle-days N] [--max-size 5G] [--all]`,
+  and Settings → Storage → **Clean up now**, which always shows the dry-run
+  plan before applying it.
+
+Two environment variables and `purr list` cover the rest: `PURR_CACHE_DIR`
+overrides the cache root outright (parallel to `PURR_STATE_DIR`); `PURR_GC=0`
+disables the at-start deferred sweep (the on-demand paths still work).
+`purr list` prints the cache dir, repo count, and total size on its own line.
 
 ## Layout
 

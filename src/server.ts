@@ -27,6 +27,7 @@ import * as uiStateStore from "./uiState.ts";
 import * as viewedSync from "./viewedSync.ts";
 import type { ViewedChange } from "./viewedSync.ts";
 import {
+  createOpenFn,
   createSessionManager,
   isValidRepoSegment,
   mergeRecentPrs,
@@ -40,6 +41,7 @@ import { createPrSearcher, createRecentsProvider, parseScopeParam } from "./sear
 import { createPrBrowser, parseFilterParam, parseSortParam, parseStateParam } from "./browse.ts";
 import * as diffSearch from "./diffSearch.ts";
 import { createPoller, type PrStatus } from "./poller.ts";
+import type { StorageJanitor, GcOptions } from "./storage.ts";
 import type {
   AttachmentPayload,
   AttachmentRequest,
@@ -48,6 +50,7 @@ import type {
   BrowsePayload,
   CommentMode,
   ConnectivityPayload,
+  GcResult,
   HistoryPayload,
   LabelsPayload,
   BlobLinesPayload,
@@ -68,6 +71,8 @@ import type {
   SearchResponse,
   SessionPayload,
   Side,
+  StoragePayload,
+  StoragePolicy,
   SubmitEvent,
   SubmitResult,
   SyncStatusPayload,
@@ -1112,6 +1117,19 @@ export interface StartServerOptions {
   initial?: PrRef | null;
   port?: number;
   open?: boolean;
+  /**
+   * Wires up `GET /api/storage`, `PUT /api/storage/policy`, and
+   * `POST /api/storage/gc`, and the post-clone cap-only sweep hook
+   * (`sessions.ts#createOpenFn`). `undefined` — the default, and what every
+   * test that doesn't ask for one gets — means those three routes 503 with
+   * `storage disabled` and NOTHING here ever calls `scanCache`: the route-
+   * test fleet must never reach the real `~/.cache/purr`, which it would
+   * otherwise (tests set `PURR_STATE_DIR` but not always `PURR_CACHE_DIR`).
+   * `bin/purr.ts` builds the real one with `storage.ts#createStorageJanitor`
+   * and also owns the deferred at-start `sweep()` timer — never scheduled
+   * from in here (design §3).
+   */
+  storage?: StorageJanitor;
 }
 
 /**
@@ -1130,6 +1148,52 @@ const asOpenBody = (body: unknown): OpenBody => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
   return { ref: requireString(body.ref, "ref") };
 };
+
+/** `idleDays`/`maxBytes` of `0` are the deliberate "never"/"unlimited" sentinels — never negative. */
+const requireNonNegativeInteger = (value: unknown, field: string): number => {
+  const number = requireNumber(value, field);
+  if (!Number.isInteger(number) || number < 0) {
+    throw new BadRequest(`${field} must be a non-negative integer`);
+  }
+  return number;
+};
+
+const asStoragePolicyBody = (body: unknown): StoragePolicy => {
+  if (!isRecord(body)) throw new BadRequest("expected an object body");
+  return {
+    idleDays: requireNonNegativeInteger(body.idleDays, "idleDays"),
+    maxBytes: requireNonNegativeInteger(body.maxBytes, "maxBytes"),
+  };
+};
+
+interface GcBody {
+  dryRun?: boolean;
+  idleDays?: number;
+  maxBytes?: number;
+  all?: boolean;
+}
+
+const asGcBody = (body: unknown): GcBody => {
+  if (body === null) return {};
+  if (!isRecord(body)) throw new BadRequest("expected an object body");
+  const result: GcBody = {};
+  if (body.dryRun !== undefined) result.dryRun = requireBoolean(body.dryRun, "dryRun");
+  if (body.idleDays !== undefined) {
+    result.idleDays = requireNonNegativeInteger(body.idleDays, "idleDays");
+  }
+  if (body.maxBytes !== undefined) {
+    result.maxBytes = requireNonNegativeInteger(body.maxBytes, "maxBytes");
+  }
+  if (body.all !== undefined) result.all = requireBoolean(body.all, "all");
+  return result;
+};
+
+/** The three storage routes 503 with this when no janitor was wired in (see `StartServerOptions.storage`). */
+class StorageDisabledError extends Error {
+  constructor() {
+    super("storage lifecycle management is disabled for this server");
+  }
+}
 
 /**
  * Validates a POST /api/attachments body. The repo is validated with the same
@@ -1239,8 +1303,21 @@ export const startServer = async ({
   initial = null,
   port = 0,
   open = true,
+  storage,
 }: StartServerOptions): Promise<Server> => {
-  const sessions = createSessionManager();
+  // The cap-only post-clone sweep (design §3) only exists to wire up when a
+  // janitor was actually handed in — `createOpenFn()` with no argument (the
+  // default `defaultOpen` inside sessions.ts) is exactly today's behavior.
+  const sessions = createSessionManager(
+    storage && createOpenFn((dir) => storage.onCloneComplete(dir)),
+  );
+  // Storage's own methods read this reference lazily (at call time), so
+  // attaching it here — before `sessions.open` can run for the very first
+  // time, below — is enough for both the routes and `bin/purr.ts`'s later,
+  // deferred `storage.sweep()` to see a real protected set (storage.ts's
+  // own `createStorageJanitor` doc explains why attachment can't happen
+  // any earlier than this).
+  storage?.attachSessions(sessions);
   const poller = createPoller({
     fetchStatus: async (ref) => {
       const status = await github.pullRequestStatusFor(`${ref.owner}/${ref.repo}`, ref.number);
@@ -2253,6 +2330,28 @@ export const startServer = async ({
       }
       return { ref };
     },
+
+    /** Settings → Storage's data source (design §5), and `purr list`'s cache line. */
+    "GET /api/storage": async (): Promise<StoragePayload> => {
+      if (!storage) throw new StorageDisabledError();
+      return storage.payload();
+    },
+
+    "PUT /api/storage/policy": async (_url, body): Promise<StoragePolicy> => {
+      if (!storage) throw new StorageDisabledError();
+      return storage.setPolicy(asStoragePolicyBody(body));
+    },
+
+    /**
+     * `dryRun` runs the SAME plan the real gc would, without touching the
+     * filesystem — Settings' "Clean up now" calls this first and shows the
+     * plan before calling again without it (design §3/§5).
+     */
+    "POST /api/storage/gc": async (_url, body): Promise<GcResult> => {
+      if (!storage) throw new StorageDisabledError();
+      const gcOptions: GcOptions = asGcBody(body);
+      return storage.gc(gcOptions);
+    },
   };
 
   const server = createServer(async (req, res) => {
@@ -2363,6 +2462,14 @@ export const startServer = async ({
       // 503 with one message, so every "you're offline" toast reads the same.
       if (error instanceof OfflineError || connectivity.isNetworkError(error)) {
         return sendJson(res, 503, { error: OFFLINE_MESSAGE, offline: true });
+      }
+      // Distinct from the above: this server was started with no storage
+      // janitor at all (`StartServerOptions.storage` omitted — every test
+      // server, by default). NOT `offline: true` — a client retry after
+      // reconnecting would never fix this, and the offline toast is the
+      // wrong message for it.
+      if (error instanceof StorageDisabledError) {
+        return sendJson(res, 503, { error: message });
       }
       // The PR (or its ref) is gone: a verdict on what was asked for, not on the
       // connection or the server. A 404 keeps the client from reading it as

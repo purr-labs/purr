@@ -157,7 +157,12 @@ void test("sessions round-trip through the resolved state dir", (t) => {
   approve(state, "src/a.ts", "blob-v1");
   save("owner/repo", 42, state);
 
-  assert.deepEqual(listSessions(), [{ repo: "owner/repo", pr: 42 }]);
+  const [summary] = listSessions();
+  assert.deepEqual(summary && { repo: summary.repo, pr: summary.pr }, {
+    repo: "owner/repo",
+    pr: 42,
+  });
+  assert.equal(typeof summary?.lastInteractionAt, "string", "listSessions stamps a sort key");
   assert.equal(isApproved(load("owner/repo", 42), "src/a.ts", "blob-v1"), true);
 });
 
@@ -173,7 +178,12 @@ void test("listSessions surfaces a session's recorded title", (t) => {
   const state: ReviewState = { approved: {}, collapsed: [], labels: [], title: "Fix the thing" };
   save("owner/repo", 42, state);
 
-  assert.deepEqual(listSessions(), [{ repo: "owner/repo", pr: 42, title: "Fix the thing" }]);
+  const [summary] = listSessions();
+  assert.deepEqual(summary && { repo: summary.repo, pr: summary.pr, title: summary.title }, {
+    repo: "owner/repo",
+    pr: 42,
+    title: "Fix the thing",
+  });
 });
 
 void test("listSessions omits title honestly when the state file predates recording one", (t) => {
@@ -200,7 +210,11 @@ void test("case-variant repo names map to one state file", (t) => {
     true,
     "GitHub names are case-insensitive, so both spellings read the same history",
   );
-  assert.deepEqual(listSessions(), [{ repo: "faux-org/demo", pr: 1 }]);
+  const [summary] = listSessions();
+  assert.deepEqual(summary && { repo: summary.repo, pr: summary.pr }, {
+    repo: "faux-org/demo",
+    pr: 1,
+  });
 
   save("faux-org/demo", 1, load("faux-org/demo", 1));
   assert.equal(listSessions().length, 1, "re-saving under other case adds no second file");

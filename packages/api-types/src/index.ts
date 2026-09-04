@@ -1345,3 +1345,62 @@ export interface SearchResponse {
   results: SearchResult[];
   truncated: boolean;
 }
+
+/* ---------------------------------------------------------- storage lifecycle
+ *
+ * See docs/superpowers/specs/2026-09-02-storage-lifecycle-design.md. purr
+ * never deletes review state, the outbox, or ui-state — only the bare
+ * auto-clone cache, and only a clone that is idle past `idleDays` or that
+ * the cache's total size exceeds `maxBytes` for (LRU), never one with a
+ * live/opening session and never one used in the last 24h.
+ */
+
+/** Idle-eviction and size-cap knobs. `0` means "never"/"unlimited" respectively. */
+export interface StoragePolicy {
+  idleDays: number;
+  maxBytes: number;
+}
+
+/** One clone in `GET /api/storage`'s inventory, with the CURRENT policy's verdict on it. */
+export interface StorageRepoStatus {
+  repo: string;
+  bytes: number;
+  lastUsedAt: string | null;
+  /** A live or opening session holds this clone — never evictable, whatever the policy says. */
+  protected: boolean;
+  /** What the CURRENT policy would do to this clone on the next sweep. */
+  evictable: "idle" | "over-cap" | "no";
+}
+
+/** The most recently applied plan's outcome, persisted in `storage.json`. */
+export interface StorageLastRun {
+  at: string;
+  freedBytes: number;
+  evicted: string[];
+}
+
+/** The `GET /api/storage` response — Settings → Storage's data source. */
+export interface StoragePayload {
+  cacheDir: string;
+  stateDir: string;
+  repos: StorageRepoStatus[];
+  totalBytes: number;
+  state: { files: number; bytes: number; outboxFiles: number };
+  policy: StoragePolicy;
+  lastRun: StorageLastRun | null;
+}
+
+/** One evicted or kept clone in a `purr gc`/`POST /api/storage/gc` result. */
+export interface GcPlanItem {
+  repo: string;
+  bytes: number;
+  reason: string;
+}
+
+/** The `POST /api/storage/gc` response, and what `purr gc` prints. */
+export interface GcResult {
+  dryRun: boolean;
+  evicted: GcPlanItem[];
+  kept: GcPlanItem[];
+  freedBytes: number;
+}

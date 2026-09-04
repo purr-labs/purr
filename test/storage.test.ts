@@ -1,0 +1,553 @@
+// src/storage.ts: inventory of the bare auto-clone cache and the eviction
+// plan applied against it. Everything here runs against a THROWAWAY
+// PURR_CACHE_DIR/PURR_STATE_DIR — never the real cache — using the real
+// filesystem so `utimesSync` can backdate a fake clone's `FETCH_HEAD`
+// exactly like `test/core.test.ts` backdates a state file.
+
+import { test } from "node:test";
+import type { TestContext } from "node:test";
+import assert from "node:assert/strict";
+import {
+  mkdtempSync,
+  mkdirSync,
+  writeFileSync,
+  readFileSync,
+  readdirSync,
+  utimesSync,
+  symlinkSync,
+  existsSync,
+  statSync,
+} from "node:fs";
+import { createHash } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join, relative } from "node:path";
+
+import {
+  scanCache,
+  planEviction,
+  planEvictionAll,
+  applyPlan,
+  assertEvictable,
+  reapEvicting,
+  createStorageJanitor,
+  formatBytes,
+  formatGcReport,
+  parseSize,
+  NotEvictableError,
+  loadPolicy,
+  savePolicy,
+  saveLastRun,
+  loadLastRun,
+  DEFAULT_POLICY,
+  GRACE_FLOOR_MS,
+  type StoragePolicy,
+  type Plan,
+} from "../src/storage.ts";
+import { save } from "../src/state.ts";
+import type { ReviewState } from "../src/state.ts";
+
+const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {
+  const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, values);
+  for (const [key, value] of Object.entries(values)) {
+    if (value === undefined) delete process.env[key];
+  }
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+};
+
+/** A throwaway PURR_CACHE_DIR + PURR_STATE_DIR, restored after the test. */
+const useTempDirs = (t: TestContext): { cache: string; state: string } => {
+  const cache = mkdtempSync(join(tmpdir(), "purr-cache-"));
+  const state = mkdtempSync(join(tmpdir(), "purr-state-"));
+  withEnv(t, { PURR_CACHE_DIR: cache, PURR_STATE_DIR: state });
+  return { cache, state };
+};
+
+/** A fake bare-clone slot: `repos/<owner>/<repo>/FETCH_HEAD`, backdated. */
+const makeClone = (cache: string, owner: string, repo: string, fetchHeadAt: Date): string => {
+  const dir = join(cache, "repos", owner, repo);
+  mkdirSync(dir, { recursive: true });
+  const fetchHead = join(dir, "FETCH_HEAD");
+  writeFileSync(fetchHead, "deadbeef\t\tbranch 'main' of https://github.com/x/y\n");
+  utimesSync(fetchHead, fetchHeadAt, fetchHeadAt);
+  return dir;
+};
+
+const daysAgo = (n: number): Date => new Date(Date.now() - n * 24 * 60 * 60 * 1000);
+
+/* ------------------------------------------------------------- scanCache */
+
+void test("scanCache finds every repo two levels under repos/, sized and dated", (t) => {
+  const { cache } = useTempDirs(t);
+  const dir = makeClone(cache, "o", "r", daysAgo(5));
+
+  const inventory = scanCache();
+  assert.equal(inventory.repos.length, 1);
+  const [entry] = inventory.repos;
+  assert.equal(entry?.owner, "o");
+  assert.equal(entry?.repo, "r");
+  assert.equal(entry?.dir, dir);
+  assert.ok(entry && entry.bytes > 0, "a real file on disk has nonzero allocated bytes");
+  assert.equal(inventory.totalBytes, entry?.bytes);
+});
+
+void test("scanCache never treats an .evicting-* leftover as a candidate", (t) => {
+  const { cache } = useTempDirs(t);
+  makeClone(cache, "o", "r", daysAgo(1));
+  mkdirSync(join(cache, "repos", "o", ".evicting-stale-1234"), { recursive: true });
+  writeFileSync(join(cache, "repos", "o", ".evicting-stale-1234", "junk"), "x");
+
+  const inventory = scanCache();
+  assert.deepEqual(
+    inventory.repos.map((e) => e.repo),
+    ["r"],
+  );
+});
+
+void test("scanCache never follows a symlinked slot — the user owns that clone", (t) => {
+  const { cache } = useTempDirs(t);
+  const real = mkdtempSync(join(tmpdir(), "purr-real-clone-"));
+  writeFileSync(join(real, "FETCH_HEAD"), "deadbeef\n");
+  mkdirSync(join(cache, "repos", "o"), { recursive: true });
+  symlinkSync(real, join(cache, "repos", "o", "linked"));
+  makeClone(cache, "o", "r", daysAgo(1));
+
+  const inventory = scanCache();
+  assert.deepEqual(
+    inventory.repos.map((e) => e.repo),
+    ["r"],
+  );
+});
+
+void test("scanCache's lastUsedAt is the LATER of FETCH_HEAD's mtime and a pointing state file's lastInteractionAt", (t) => {
+  const { cache } = useTempDirs(t);
+  const dir = makeClone(cache, "o", "r", daysAgo(40)); // FETCH_HEAD says stale
+
+  const state: ReviewState = { approved: {}, collapsed: [], labels: [], repoPath: dir };
+  save("o/r", 1, state); // lastInteractionAt defaults to "now" for a brand-new file
+
+  const [entry] = scanCache().repos;
+  const ageMs = Date.now() - (entry?.lastUsedAt ?? 0);
+  assert.ok(ageMs < 60_000, "a fresh state file's interaction wins over a 40-day-old FETCH_HEAD");
+});
+
+void test("scanCache falls back to the directory's own mtime when neither signal exists", (t) => {
+  const { cache } = useTempDirs(t);
+  const dir = join(cache, "repos", "o", "r");
+  mkdirSync(dir, { recursive: true }); // no FETCH_HEAD, no state file pointing here
+
+  const [entry] = scanCache().repos;
+  assert.ok(entry && Date.now() - entry.lastUsedAt < 60_000);
+});
+
+/* ----------------------------------------------------------- planEviction */
+
+const entry = (dir: string, owner: string, repo: string, bytes: number, lastUsedAt: number) => ({
+  owner,
+  repo,
+  dir,
+  bytes,
+  lastUsedAt,
+});
+
+void test("planEviction: idle TTL evicts a clone past idleDays, keeps a fresher one", () => {
+  const now = Date.now();
+  const inventory = {
+    repos: [
+      entry("/cache/repos/o/idle", "o", "idle", 100, now - 40 * 24 * 60 * 60 * 1000),
+      entry("/cache/repos/o/fresh", "o", "fresh", 100, now - 5 * 24 * 60 * 60 * 1000),
+    ],
+    totalBytes: 200,
+  };
+  const plan = planEviction(inventory, { idleDays: 30, maxBytes: 0 }, new Set(), now);
+  assert.deepEqual(
+    plan.evict.map((e) => e.repo),
+    ["o/idle"],
+  );
+  assert.equal(plan.evict[0]?.reason, "idle");
+  assert.deepEqual(
+    plan.keep.map((e) => e.repo),
+    ["o/fresh"],
+  );
+  assert.equal(plan.keep[0]?.reason, "under-cap");
+});
+
+void test("planEviction: size cap evicts least-recently-used first once over maxBytes", () => {
+  const now = Date.now();
+  const grace = now - 2 * GRACE_FLOOR_MS;
+  const inventory = {
+    repos: [
+      entry("/cache/repos/o/oldest", "o", "oldest", 100, grace - 3000),
+      entry("/cache/repos/o/older", "o", "older", 100, grace - 2000),
+      entry("/cache/repos/o/newer", "o", "newer", 100, grace - 1000),
+    ],
+    totalBytes: 300,
+  };
+  // idleDays huge: idle TTL never fires; only the cap does. 300 bytes over a
+  // 250-byte cap needs exactly one 100-byte eviction to clear it.
+  const plan = planEviction(inventory, { idleDays: 3650, maxBytes: 250 }, new Set(), now);
+  assert.deepEqual(
+    plan.evict.map((e) => e.repo),
+    ["o/oldest"],
+    "evicts exactly enough LRU entries to get back under the cap",
+  );
+  assert.equal(plan.evict[0]?.reason, "over-cap");
+  assert.deepEqual(plan.keep.map((e) => e.repo).toSorted(), ["o/newer", "o/older"]);
+});
+
+void test("planEviction: the grace floor beats both rules — nothing used in the last 24h is ever evicted", () => {
+  const now = Date.now();
+  const inventory = {
+    repos: [entry("/cache/repos/o/hot", "o", "hot", 100, now - 60_000)],
+    totalBytes: 100,
+  };
+  // maxBytes: 1 is as aggressive a size cap as exists; the grace floor still wins.
+  const plan = planEviction(inventory, { idleDays: 30, maxBytes: 1 }, new Set(), now);
+  assert.deepEqual(plan.evict, []);
+  assert.equal(plan.keep[0]?.reason, "grace");
+});
+
+void test("planEviction: a protected clone (live/opening session) is never evicted by either rule", () => {
+  const now = Date.now();
+  const dir = "/cache/repos/o/open";
+  const inventory = {
+    repos: [entry(dir, "o", "open", 100, now - 400 * 24 * 60 * 60 * 1000)],
+    totalBytes: 100,
+  };
+  const plan = planEviction(inventory, { idleDays: 1, maxBytes: 1 }, new Set([dir]), now);
+  assert.deepEqual(plan.evict, []);
+  assert.equal(plan.keep[0]?.reason, "protected");
+});
+
+void test("planEviction: idleDays: 0 means never — only the size cap can still evict", () => {
+  const now = Date.now();
+  const inventory = {
+    repos: [entry("/cache/repos/o/ancient", "o", "ancient", 100, now - 3650 * 24 * 60 * 60 * 1000)],
+    totalBytes: 100,
+  };
+  const plan = planEviction(inventory, { idleDays: 0, maxBytes: 0 }, new Set(), now);
+  assert.deepEqual(plan.evict, [], "idleDays 0 disables the TTL rule; maxBytes 0 disables the cap");
+});
+
+void test("planEvictionAll evicts everything not protected, ignoring idle time and the grace floor", () => {
+  const now = Date.now();
+  const openDir = "/cache/repos/o/open";
+  const inventory = {
+    repos: [
+      entry(openDir, "o", "open", 100, now - 60_000),
+      entry("/cache/repos/o/hot", "o", "hot", 100, now - 60_000), // inside grace floor
+    ],
+    totalBytes: 200,
+  };
+  const plan = planEvictionAll(inventory, new Set([openDir]));
+  assert.deepEqual(
+    plan.evict.map((e) => e.repo),
+    ["o/hot"],
+  );
+  assert.deepEqual(
+    plan.keep.map((e) => e.repo),
+    ["o/open"],
+  );
+});
+
+/* -------------------------------------------------------------- policy */
+
+void test("loadPolicy defaults when storage.json doesn't exist yet", (t) => {
+  useTempDirs(t);
+  assert.deepEqual(loadPolicy(), DEFAULT_POLICY);
+  assert.equal(loadLastRun(), null);
+});
+
+void test("savePolicy round-trips and preserves a previously written lastRun", (t) => {
+  useTempDirs(t);
+  const policy: StoragePolicy = { idleDays: 7, maxBytes: 1024 };
+  savePolicy(policy);
+  assert.deepEqual(loadPolicy(), policy);
+
+  saveLastRun({ at: "2026-09-02T00:00:00.000Z", freedBytes: 42, evicted: ["o/r"] });
+  assert.deepEqual(loadLastRun(), {
+    at: "2026-09-02T00:00:00.000Z",
+    freedBytes: 42,
+    evicted: ["o/r"],
+  });
+  // Writing lastRun must not clobber the policy already on disk.
+  assert.deepEqual(loadPolicy(), policy);
+
+  // And writing a new policy afterwards must not clobber that lastRun.
+  savePolicy({ idleDays: 90, maxBytes: 2048 });
+  assert.deepEqual(loadLastRun(), {
+    at: "2026-09-02T00:00:00.000Z",
+    freedBytes: 42,
+    evicted: ["o/r"],
+  });
+});
+
+void test("loadPolicy falls back to defaults on a corrupt storage.json", (t) => {
+  const { state } = useTempDirs(t);
+  mkdirSync(state, { recursive: true });
+  writeFileSync(join(state, "storage.json"), "{ not json");
+  assert.deepEqual(loadPolicy(), DEFAULT_POLICY);
+});
+
+/* --------------------------------------------------------- assertEvictable */
+
+void test("assertEvictable allows a real, unprotected repos/<owner>/<repo> dir", (t) => {
+  const { cache } = useTempDirs(t);
+  const dir = makeClone(cache, "o", "r", daysAgo(1));
+  assert.doesNotThrow(() => assertEvictable(dir, new Set()));
+});
+
+void test("assertEvictable throws for a path under the state dir", (t) => {
+  const { state } = useTempDirs(t);
+  mkdirSync(state, { recursive: true });
+  const path = join(state, "owner__repo__1.json");
+  writeFileSync(path, "{}");
+  assert.throws(() => assertEvictable(path, new Set()), NotEvictableError);
+});
+
+void test("assertEvictable throws for cacheDir() itself", (t) => {
+  const { cache } = useTempDirs(t);
+  mkdirSync(join(cache, "repos"), { recursive: true });
+  assert.throws(() => assertEvictable(cache, new Set()), NotEvictableError);
+});
+
+void test("assertEvictable throws for repos/<owner> — a parent, not a direct grandchild", (t) => {
+  const { cache } = useTempDirs(t);
+  makeClone(cache, "o", "r", daysAgo(1));
+  assert.throws(() => assertEvictable(join(cache, "repos", "o"), new Set()), NotEvictableError);
+});
+
+void test("assertEvictable throws for a symlink", (t) => {
+  const { cache } = useTempDirs(t);
+  const real = mkdtempSync(join(tmpdir(), "purr-real-clone-"));
+  mkdirSync(join(cache, "repos", "o"), { recursive: true });
+  const link = join(cache, "repos", "o", "linked");
+  symlinkSync(real, link);
+  assert.throws(() => assertEvictable(link, new Set()), NotEvictableError);
+});
+
+void test("assertEvictable throws for a protected dir", (t) => {
+  const { cache } = useTempDirs(t);
+  const dir = makeClone(cache, "o", "r", daysAgo(1));
+  assert.throws(() => assertEvictable(dir, new Set([dir])), NotEvictableError);
+});
+
+/* -------------------------------------------------------------- applyPlan */
+
+void test("applyPlan with a hand-built plan containing a state-dir path deletes nothing", (t) => {
+  const { state } = useTempDirs(t);
+  mkdirSync(state, { recursive: true });
+  const path = join(state, "owner__repo__1.json");
+  writeFileSync(path, '{"approved":{}}');
+
+  const plan: Plan = {
+    evict: [{ dir: path, repo: "owner/repo", bytes: 10, reason: "idle" }],
+    keep: [],
+  };
+  assert.throws(() => applyPlan(plan, new Set()), NotEvictableError);
+  assert.ok(existsSync(path), "the throw happens before any rename — nothing was touched");
+  assert.equal(readFileSync(path, "utf8"), '{"approved":{}}');
+});
+
+void test("applyPlan dry-run reports the plan and touches nothing on disk", (t) => {
+  const { cache, state } = useTempDirs(t);
+  const dir = makeClone(cache, "o", "idle", daysAgo(40));
+  mkdirSync(state, { recursive: true });
+  writeFileSync(
+    join(state, "storage.json"),
+    JSON.stringify({ version: 1, policy: DEFAULT_POLICY, lastRun: null }),
+  );
+  const before = readFileSync(join(state, "storage.json"), "utf8");
+  const beforeMtime = statSync(dir).mtimeMs;
+
+  const plan: Plan = { evict: [{ dir, repo: "o/idle", bytes: 123, reason: "idle" }], keep: [] };
+  const result = applyPlan(plan, new Set(), { dryRun: true });
+
+  assert.deepEqual(result, { evicted: plan.evict, freedBytes: 123, dryRun: true });
+  assert.ok(existsSync(dir), "dry-run must not delete anything");
+  assert.equal(statSync(dir).mtimeMs, beforeMtime, "dry-run must not even rename anything");
+  assert.equal(
+    readFileSync(join(state, "storage.json"), "utf8"),
+    before,
+    "dry-run never writes lastRun",
+  );
+});
+
+/* ------------------------------------------------- the precious-file test */
+
+/** Every regular file under `dir`, as `relativePath -> sha256`. */
+const hashTree = (dir: string): Map<string, string> => {
+  const hashes = new Map<string, string>();
+  const walk = (current: string): void => {
+    for (const dirent of readdirSync(current, { withFileTypes: true })) {
+      const path = join(current, dirent.name);
+      if (dirent.isDirectory()) walk(path);
+      else
+        hashes.set(
+          relative(dir, path),
+          createHash("sha256").update(readFileSync(path)).digest("hex"),
+        );
+    }
+  };
+  walk(dir);
+  return hashes;
+};
+
+void test("applyPlan never touches a precious file — only the idle clone under repos/ is ever gone", (t) => {
+  const { cache, state } = useTempDirs(t);
+
+  // Precious: everything under the state dir.
+  const reviewStatePath = join(state, "owner__repo__1.json");
+  writeFileSync(
+    reviewStatePath,
+    JSON.stringify({ approved: { "a.ts": ["blob1"] }, collapsed: [], labels: [] }),
+  );
+  const outboxPath = join(state, "owner__repo__1.outbox.json");
+  writeFileSync(outboxPath, JSON.stringify([{ id: "x" }]));
+  mkdirSync(join(state, "ui"), { recursive: true });
+  const uiStatePath = join(state, "ui", "ui-state.json");
+  writeFileSync(uiStatePath, JSON.stringify({ version: 1, global: {}, prs: {} }));
+
+  // Reclaimable: an idle clone, a fresh clone, and one held by an open session.
+  const idleDir = makeClone(cache, "o", "idle", daysAgo(40));
+  const freshDir = makeClone(cache, "o", "fresh", daysAgo(1));
+  const protectedDir = makeClone(cache, "o", "openpr", daysAgo(400));
+
+  const before = hashTree(state);
+
+  const inventory = scanCache();
+  const policy: StoragePolicy = { idleDays: 30, maxBytes: 0 };
+  const protectedDirs = new Set([protectedDir]);
+  const plan = planEviction(inventory, policy, protectedDirs);
+  assert.deepEqual(
+    plan.evict.map((e) => e.repo),
+    ["o/idle"],
+  );
+
+  const result = applyPlan(plan, protectedDirs);
+  assert.deepEqual(
+    result.evicted.map((e) => e.repo),
+    ["o/idle"],
+  );
+
+  assert.ok(!existsSync(idleDir), "the idle clone is gone");
+  assert.ok(existsSync(freshDir), "the fresh clone remains");
+  assert.ok(existsSync(protectedDir), "the protected (open-session) clone remains");
+
+  // The precious files themselves — review state, outbox, ui-state — are
+  // byte-identical: same content, and none was added or removed.
+  const after = hashTree(state);
+  const preciousKeys = [...before.keys()].filter((key) => key !== "storage.json");
+  assert.deepEqual(
+    [...after.keys()].filter((key) => key !== "storage.json").toSorted(),
+    preciousKeys.toSorted(),
+    "no file was added or removed under the state dir (storage.json's own bookkeeping write aside)",
+  );
+  for (const key of preciousKeys) {
+    assert.equal(after.get(key), before.get(key), `${key} must be byte-identical`);
+  }
+
+  // storage.json itself is the janitor's OWN bookkeeping file (§2.3) — it
+  // legitimately gains a lastRun record. That is the one deliberate
+  // exception to "nothing under the state dir changes".
+  assert.deepEqual(loadLastRun()?.evicted, ["o/idle"]);
+});
+
+/* ------------------------------------------------------------- reapEvicting */
+
+void test("reapEvicting removes a stray .evicting-* leftover from a crash", (t) => {
+  const { cache } = useTempDirs(t);
+  const stray = join(cache, "repos", "o", ".evicting-stale-1234");
+  mkdirSync(stray, { recursive: true });
+  writeFileSync(join(stray, "junk"), "x");
+  makeClone(cache, "o", "keep", daysAgo(1));
+
+  reapEvicting();
+
+  assert.ok(!existsSync(stray));
+  assert.ok(existsSync(join(cache, "repos", "o", "keep")));
+});
+
+/* -------------------------------------------------------- createStorageJanitor */
+
+void test("createStorageJanitor: payload/setPolicy/gc all work with no SessionManager attached", async (t) => {
+  const { cache } = useTempDirs(t);
+  const idleDir = makeClone(cache, "o", "idle", daysAgo(40));
+
+  const storage = createStorageJanitor();
+  const before = await storage.payload();
+  assert.deepEqual(before.policy, DEFAULT_POLICY);
+  assert.equal(before.repos.find((r) => r.repo === "o/idle")?.evictable, "idle");
+
+  const updated = storage.setPolicy({ idleDays: 7, maxBytes: 999 });
+  assert.deepEqual(updated, { idleDays: 7, maxBytes: 999 });
+  assert.deepEqual(loadPolicy(), { idleDays: 7, maxBytes: 999 });
+
+  const dry = await storage.gc({ dryRun: true });
+  assert.deepEqual(
+    dry.evicted.map((e) => e.repo),
+    ["o/idle"],
+  );
+  assert.ok(existsSync(idleDir));
+
+  const real = await storage.gc({});
+  assert.deepEqual(
+    real.evicted.map((e) => e.repo),
+    ["o/idle"],
+  );
+  assert.ok(!existsSync(idleDir));
+});
+
+void test("createStorageJanitor.onCloneComplete is cap-only — idle time alone never evicts through it", async (t) => {
+  const { cache } = useTempDirs(t);
+  // Idle by TIME, but under any reasonable size cap — onCloneComplete must
+  // leave it alone; only planEviction's cap rule may fire through this hook.
+  const idleButSmallDir = makeClone(cache, "o", "idle", daysAgo(400));
+  savePolicy({ idleDays: 30, maxBytes: 1_000_000_000 });
+
+  const storage = createStorageJanitor();
+  await storage.onCloneComplete(idleButSmallDir);
+  assert.ok(
+    existsSync(idleButSmallDir),
+    "well under the size cap — the idle rule must not apply here",
+  );
+});
+
+/* ------------------------------------------------------------- CLI formatting */
+
+void test("formatBytes renders human sizes", () => {
+  assert.equal(formatBytes(0), "0 B");
+  assert.equal(formatBytes(512), "512 B");
+  assert.equal(formatBytes(2048), "2.0 KB");
+  assert.equal(formatBytes(2.7 * 1024 * 1024), "2.7 MB");
+  assert.equal(formatBytes(2 * 1024 * 1024 * 1024), "2.0 GB");
+});
+
+void test("parseSize parses --max-size's human units", () => {
+  assert.equal(parseSize("1024"), 1024);
+  assert.equal(parseSize("5G"), 5 * 1024 ** 3);
+  assert.equal(parseSize("5GB"), 5 * 1024 ** 3);
+  assert.equal(parseSize("512M"), 512 * 1024 ** 2);
+  assert.equal(parseSize("1.5k"), Math.round(1.5 * 1024));
+  assert.equal(parseSize("not a size"), null);
+  assert.equal(parseSize(""), null);
+});
+
+void test("formatGcReport reads the same whether dry-run or applied, differing only in tense", () => {
+  const evicted = [{ repo: "o/idle", bytes: 100, reason: "idle" }];
+  const dry = formatGcReport({ dryRun: true, evicted, kept: [], freedBytes: 100 });
+  assert.match(dry, /would remove o\/idle/);
+  assert.match(dry, /Would free/);
+  const real = formatGcReport({ dryRun: false, evicted, kept: [], freedBytes: 100 });
+  assert.match(real, /removed o\/idle/);
+  assert.match(real, /Freed/);
+  assert.equal(
+    formatGcReport({ dryRun: false, evicted: [], kept: [], freedBytes: 0 }),
+    "Nothing removed.",
+  );
+});

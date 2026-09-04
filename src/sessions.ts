@@ -84,6 +84,17 @@ export interface ResolveDeps {
   exists: (dir: string) => boolean;
   clone: (repo: string, dir: string) => void | Promise<void>;
   remove: (dir: string) => void;
+  /**
+   * Fires after `deps.clone` resolves, on the clone branch ONLY — never for
+   * a cwd hit, a saved-session hit, or a healthy cache hit. This is the
+   * storage janitor's cap-only sweep hook (design §3, "after a clone
+   * completes"): the cache's total size can only grow at this one moment,
+   * so this is the only place a size-cap sweep needs to fire from without
+   * a timer. Best-effort from the caller's point of view — `resolveRepoDir`
+   * awaits it (so a test can assert ordering), but a rejection here is a
+   * caller bug, not something `resolveRepoDir` should paper over.
+   */
+  onCloneComplete?: (dir: string) => void | Promise<void>;
 }
 
 const defaultResolveDeps: ResolveDeps = {
@@ -128,6 +139,7 @@ export const resolveRepoDir = async (
     deps.remove(dir);
   }
   await deps.clone(repo, dir);
+  await deps.onCloneComplete?.(dir);
   return dir;
 };
 
@@ -157,26 +169,51 @@ export interface SessionManager {
   openRefs: () => PrRef[];
 }
 
-const defaultOpen = async (ref: PrRef, previous?: Session): Promise<Session> => {
-  const session = review.openSessionFor({
-    repo: `${ref.owner}/${ref.repo}`,
-    number: ref.number,
-    dir: await resolveRepoDir(ref),
-  });
-  // Drafts saved by a pre-native-reviews purr become a GitHub pending review
-  // on first open; failure keeps them local and never fails the open.
-  await review.migrateLocalDrafts(session);
-  // The "since my last review" anchor and the per-commit checks rollup each
-  // ride their own GraphQL call, independent of each other — run together
-  // rather than sequentially, so a session build/refresh pays for the
-  // slower of the two, not their sum. Neither polls; see each attach
-  // function's own doc for why.
-  await Promise.all([
-    review.attachLastReview(session, previous?.lastReview, previous?.viewerLogin),
-    review.attachCommitChecks(session, previous?.commitChecks),
-  ]);
-  return session;
-};
+/**
+ * The cache directories that must never be evicted right now: the clone
+ * cache path of every ref `openRefs()` reports, which — per that method's
+ * own contract — covers a session mid-`gh repo clone` too (single-flighted
+ * in `SessionManager.open`), so a clone is protected from the moment its
+ * open was REQUESTED, before any bytes land. `sessions.ts#storage.ts §2.4`.
+ */
+export const protectedCacheDirs = (manager: SessionManager): Set<string> =>
+  new Set(manager.openRefs().map(cloneCachePath));
+
+/**
+ * Builds the `openFn` a `SessionManager` uses to build a session, with an
+ * optional storage-janitor hook wired into `resolveRepoDir`'s clone branch
+ * (design §3, "after a clone completes" — the cap-only sweep). Exported so
+ * `bin/purr.ts`/`server.ts` can wire the real janitor in; `defaultOpen`
+ * below is just `createOpenFn()` with no hook, preserving today's behavior
+ * for every caller that doesn't need one.
+ */
+export const createOpenFn =
+  (onCloneComplete?: (dir: string) => void | Promise<void>) =>
+  async (ref: PrRef, previous?: Session): Promise<Session> => {
+    const session = review.openSessionFor({
+      repo: `${ref.owner}/${ref.repo}`,
+      number: ref.number,
+      dir: await resolveRepoDir(
+        ref,
+        onCloneComplete ? { ...defaultResolveDeps, onCloneComplete } : defaultResolveDeps,
+      ),
+    });
+    // Drafts saved by a pre-native-reviews purr become a GitHub pending
+    // review on first open; failure keeps them local and never fails the open.
+    await review.migrateLocalDrafts(session);
+    // The "since my last review" anchor and the per-commit checks rollup each
+    // ride their own GraphQL call, independent of each other — run together
+    // rather than sequentially, so a session build/refresh pays for the
+    // slower of the two, not their sum. Neither polls; see each attach
+    // function's own doc for why.
+    await Promise.all([
+      review.attachLastReview(session, previous?.lastReview, previous?.viewerLogin),
+      review.attachCommitChecks(session, previous?.commitChecks),
+    ]);
+    return session;
+  };
+
+const defaultOpen = createOpenFn();
 
 interface ManagedEntry {
   entry: SessionEntry;

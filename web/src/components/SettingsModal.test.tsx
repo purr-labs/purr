@@ -1,19 +1,97 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import type { ReactElement } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClientProvider } from "@tanstack/react-query";
+import {
+  fireEvent,
+  render as rtlRender,
+  screen,
+  waitFor,
+  within,
+  type RenderResult,
+} from "@testing-library/react";
+import type { GcResult, StoragePayload } from "@purr/api-types";
 
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { setColorVisionPref, useColorVision } from "../colorVision.ts";
 import { setThemePref } from "../theme.ts";
+import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { SettingsModal } from "./SettingsModal.tsx";
 
+/** Same shape DiffPane.test.tsx's own `FakeFetch` uses, so `vi.fn<FakeFetch>()` keeps every call typed without `as`. */
+type FakeFetch = (
+  url: string,
+  init?: RequestInit,
+) => Promise<{ ok: boolean; json: () => Promise<unknown> }>;
+type FetchCall = Parameters<FakeFetch>;
+
+const FIXTURE_PAYLOAD: StoragePayload = {
+  cacheDir: "/home/user/.cache/purr",
+  stateDir: "/home/user/.local/state/purr",
+  repos: [
+    {
+      repo: "cli/cli",
+      bytes: 84 * 1024 * 1024,
+      lastUsedAt: null,
+      protected: false,
+      evictable: "idle",
+    },
+    {
+      repo: "octo/purr",
+      bytes: 2 * 1024 * 1024,
+      lastUsedAt: null,
+      protected: true,
+      evictable: "no",
+    },
+  ],
+  totalBytes: 86 * 1024 * 1024,
+  state: { files: 7, bytes: 1024, outboxFiles: 0 },
+  policy: { idleDays: 30, maxBytes: 2 * 1024 * 1024 * 1024 },
+  lastRun: { at: "2026-09-02T18:59:00.000Z", freedBytes: 83 * 1024 * 1024, evicted: ["cli/cli"] },
+};
+
+const jsonResponse = (payload: unknown): { ok: boolean; json: () => Promise<unknown> } => ({
+  ok: true,
+  json: () => Promise.resolve(payload),
+});
+
+/** Parses a fetch call's JSON body — sent via `JSON.stringify`, same convention as DiffPane.test.tsx's `jsonCommentBody`. */
+const jsonBody = (init: RequestInit | undefined): unknown => {
+  if (typeof init?.body !== "string") throw new Error("expected a JSON string body");
+  return JSON.parse(init.body);
+};
+
+/** Whether a parsed gc-request body asked for a dry run. */
+const isDryRunRequest = (body: unknown): boolean =>
+  typeof body === "object" && body !== null && "dryRun" in body && body.dryRun === true;
+
+/** Same QueryClientProvider-wrapping shim as AssigneeStrip.test.tsx — SettingsStorage reads react-query. */
+const render = (ui: ReactElement): RenderResult =>
+  rtlRender(ui, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    ),
+  });
+
 describe("SettingsModal", () => {
+  let fetchSpy: ReturnType<typeof vi.fn<FakeFetch>>;
+
   beforeEach(() => {
     localStorage.clear();
     resetDismissStackForTests();
     setThemePref("system");
     setColorVisionPref("default");
     useUi.setState({ settingsOpen: false });
+    queryClient.clear();
+    fetchSpy = vi.fn<FakeFetch>((url) =>
+      Promise.resolve(jsonResponse(url.endsWith("/api/storage") ? FIXTURE_PAYLOAD : {})),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it("renders nothing when closed", () => {
@@ -48,14 +126,19 @@ describe("SettingsModal", () => {
     trigger.remove();
   });
 
-  it("traps Tab within the dialog — Shift+Tab from the first control wraps to the last", () => {
+  it("traps Tab within the dialog, covering the Storage section's controls once they've loaded", async () => {
     useUi.setState({ settingsOpen: true });
     render(<SettingsModal />);
     const dialog = screen.getByRole("dialog");
+    // Wait for the Storage section's async payload so the trap's own walk of
+    // focusable elements (below) actually includes its policy buttons and
+    // "Clean up now" — not just Theme/Color vision, which render synchronously.
+    await screen.findByText("Clean up now");
     const focusables = [...dialog.querySelectorAll("button")];
     expect(focusables.length).toBeGreaterThan(1);
     const first = focusables[0]!;
     const last = focusables[focusables.length - 1]!;
+    expect(last.textContent).toBe("Clean up now");
 
     first.focus();
     fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true });
@@ -126,5 +209,101 @@ describe("SettingsModal", () => {
     expect(rows[1]?.querySelector(".tree-toggle")).toBeTruthy();
     // The family picker's swatch grids are deliberately outside both rows.
     expect(dialog.querySelector(".settings-toggle-row .theme-picker")).toBeNull();
+  });
+
+  describe("Storage section", () => {
+    it("renders the inventory line and the review-state line from the fetched payload", async () => {
+      useUi.setState({ settingsOpen: true });
+      render(<SettingsModal />);
+      await screen.findByText(/2 repos · 86\.0 MB in \/home\/user\/\.cache\/purr/);
+      expect(screen.getByText(/last cleaned/)).toBeTruthy();
+      expect(screen.getByText(/Review state: 7 PRs · 1\.0 KB — kept forever/)).toBeTruthy();
+    });
+
+    it("choosing an idle-days TTL PUTs the whole policy exactly once", async () => {
+      useUi.setState({ settingsOpen: true });
+      render(<SettingsModal />);
+      await screen.findByRole("group", { name: "Remove unused repos after" });
+
+      const putCalls = (): FetchCall[] =>
+        fetchSpy.mock.calls.filter(([, init]) => init?.method === "PUT");
+
+      fireEvent.click(screen.getByRole("button", { name: "90" }));
+      await waitFor(() => expect(putCalls()).toHaveLength(1));
+      const [url, init] = putCalls()[0]!;
+      expect(url).toContain("/api/storage/policy");
+      expect(jsonBody(init)).toEqual({ idleDays: 90, maxBytes: 2 * 1024 * 1024 * 1024 });
+    });
+
+    it("Clean up now issues a dry-run first, confirms, then applies", async () => {
+      const dryRunResult: GcResult = {
+        dryRun: true,
+        evicted: [{ repo: "cli/cli", bytes: 84 * 1024 * 1024, reason: "idle" }],
+        kept: [],
+        freedBytes: 84 * 1024 * 1024,
+      };
+      const gcFetchSpy = vi.fn<FakeFetch>((url, init) => {
+        if (url.endsWith("/api/storage/gc")) {
+          const dryRun = isDryRunRequest(jsonBody(init));
+          return Promise.resolve(
+            jsonResponse(dryRun ? dryRunResult : { ...dryRunResult, dryRun: false }),
+          );
+        }
+        return Promise.resolve(jsonResponse(url.endsWith("/api/storage") ? FIXTURE_PAYLOAD : {}));
+      });
+      vi.stubGlobal("fetch", gcFetchSpy);
+      vi.stubGlobal(
+        "confirm",
+        vi.fn(() => true),
+      );
+
+      useUi.setState({ settingsOpen: true });
+      render(<SettingsModal />);
+      const cleanUpButton = await screen.findByRole("button", { name: "Clean up now" });
+      fireEvent.click(cleanUpButton);
+
+      const gcCalls = (): FetchCall[] =>
+        gcFetchSpy.mock.calls.filter(([url]) => url.endsWith("/api/storage/gc"));
+      await waitFor(() => expect(gcCalls()).toHaveLength(2));
+      const [, firstInit] = gcCalls()[0]!;
+      const [, secondInit] = gcCalls()[1]!;
+      expect(jsonBody(firstInit)).toEqual({ dryRun: true });
+      expect(jsonBody(secondInit)).toEqual({});
+      expect(confirm).toHaveBeenCalledWith(expect.stringContaining("cli/cli"));
+    });
+
+    it("Clean up now never applies when the dry-run plan is declined", async () => {
+      const dryRunResult: GcResult = {
+        dryRun: true,
+        evicted: [{ repo: "cli/cli", bytes: 84 * 1024 * 1024, reason: "idle" }],
+        kept: [],
+        freedBytes: 84 * 1024 * 1024,
+      };
+      const gcFetchSpy = vi.fn<FakeFetch>((url) =>
+        Promise.resolve(
+          jsonResponse(
+            url.endsWith("/api/storage/gc")
+              ? dryRunResult
+              : url.endsWith("/api/storage")
+                ? FIXTURE_PAYLOAD
+                : {},
+          ),
+        ),
+      );
+      vi.stubGlobal("fetch", gcFetchSpy);
+      vi.stubGlobal(
+        "confirm",
+        vi.fn(() => false),
+      );
+
+      useUi.setState({ settingsOpen: true });
+      render(<SettingsModal />);
+      const cleanUpButton = await screen.findByRole("button", { name: "Clean up now" });
+      fireEvent.click(cleanUpButton);
+
+      await waitFor(() => expect(confirm).toHaveBeenCalled());
+      const gcCalls = gcFetchSpy.mock.calls.filter(([url]) => url.endsWith("/api/storage/gc"));
+      expect(gcCalls).toHaveLength(1); // declining the plan must never fire the real gc
+    });
   });
 });

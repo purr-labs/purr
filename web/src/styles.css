@@ -4272,6 +4272,16 @@ tr.label-flash td {
   font-size: 12px;
   color: var(--text-muted);
 }
+.settings-storage-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.settings-storage-row > span {
+  font-size: 12px;
+  color: var(--text);
+}
 
 /* ---------- theme family picker (ThemePicker.tsx, inside the Theme
    settings-section, below ThemeToggle) ---------- */

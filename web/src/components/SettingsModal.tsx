@@ -21,6 +21,7 @@ import { pushDismissible } from "../lib/dismissStack.ts";
 import type { ColorVisionPref } from "../lib/colorVision.ts";
 import { setColorVisionPref, useColorVision } from "../colorVision.ts";
 import { useUi } from "../store.ts";
+import { SettingsStorage } from "./SettingsStorage.tsx";
 import { ThemePicker } from "./ThemePicker.tsx";
 import { ThemeToggle } from "./ThemeToggle.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -154,6 +155,7 @@ export const SettingsModal = (): ReactNode => {
             forms of red-green color blindness.
           </p>
         </section>
+        <SettingsStorage />
       </div>
     </div>
   );
