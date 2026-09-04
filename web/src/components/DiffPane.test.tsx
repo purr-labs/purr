@@ -428,6 +428,144 @@ describe("DiffPane comment editing", () => {
   });
 });
 
+/** Stubs `navigator.clipboard.writeText` so copy-link tests can assert on it. */
+const stubClipboard = (): { writeText: ReturnType<typeof vi.fn> } => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  return { writeText };
+};
+
+describe("DiffPane comment affordances", () => {
+  beforeEach(() => {
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.clear();
+    // Undo `stubClipboard`'s `defineProperty` so a stub from one test never
+    // leaks into the next — the clipboard-guard test below depends on
+    // `navigator.clipboard` being genuinely absent, regardless of run order.
+    Reflect.deleteProperty(navigator, "clipboard");
+  });
+
+  it("copies a review comment's GitHub URL and toasts on success", async () => {
+    const { writeText } = stubClipboard();
+    const review = makeReview({
+      threads: [
+        makeThread({
+          line: 8,
+          originalLine: 8,
+          comments: [makeComment({ url: "https://github.com/octo/purr/pull/7#discussion_r1" })],
+        }),
+      ],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    fireEvent.click(screen.getByText("Copy link"));
+    expect(writeText).toHaveBeenCalledWith("https://github.com/octo/purr/pull/7#discussion_r1");
+    await waitFor(() => expect(useUi.getState().toast).toBe("Link copied"));
+  });
+
+  it("copies a conversation comment's GitHub URL too", async () => {
+    const { writeText } = stubClipboard();
+    resetUi({ scope: "overview", booted: true, view: "unified" });
+    const review = makeReview({
+      conversation: [
+        makeConversationComment({
+          url: "https://github.com/octo/purr/pull/7#issuecomment-10",
+        }),
+      ],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    fireEvent.click(screen.getByText("Copy link"));
+    expect(writeText).toHaveBeenCalledWith("https://github.com/octo/purr/pull/7#issuecomment-10");
+    await waitFor(() => expect(useUi.getState().toast).toBe("Link copied"));
+  });
+
+  it("offers no Copy link or permalink for a pending (unsubmitted) review comment", () => {
+    // GitHub returns a non-null `url` even for a PENDING review comment, but
+    // it resolves for no one until the review is submitted — so both the
+    // Copy-link action and the timestamp's permalink are withheld while
+    // pending, matching github.com's own behavior.
+    const review = makeReview({
+      threads: [
+        makeThread({
+          line: 8,
+          originalLine: 8,
+          comments: [
+            makeComment({
+              pending: true,
+              url: "https://github.com/octo/purr/pull/7#discussion_r1",
+            }),
+          ],
+        }),
+      ],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    expect(screen.queryByText("Copy link")).toBeNull();
+    expect(screen.getByText(/ago$/).closest("a")).toBeNull();
+  });
+
+  it("guards against an unavailable clipboard (insecure context) instead of throwing", async () => {
+    // jsdom has no `navigator.clipboard` by default — the same shape an
+    // insecure (non-HTTPS, non-localhost) context has in a real browser.
+    // No stub here on purpose: this exercises the guard, not a mock.
+    const review = makeReview({
+      threads: [
+        makeThread({
+          line: 8,
+          originalLine: 8,
+          comments: [makeComment({ url: "https://github.com/octo/purr/pull/7#discussion_r1" })],
+        }),
+      ],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    expect(() => fireEvent.click(screen.getByText("Copy link"))).not.toThrow();
+    await waitFor(() => expect(useUi.getState().toast).toBe("Could not copy link"));
+  });
+
+  it("renders the comment timestamp as a permalink with the exact time as its tooltip", () => {
+    const review = makeReview({
+      threads: [
+        makeThread({
+          line: 8,
+          originalLine: 8,
+          comments: [
+            makeComment({
+              createdAt: "2026-08-30T00:00:00Z",
+              url: "https://github.com/octo/purr/pull/7#discussion_r1",
+            }),
+          ],
+        }),
+      ],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    const link = screen.getByText(/ago$/).closest("a");
+    expect(link?.getAttribute("href")).toBe("https://github.com/octo/purr/pull/7#discussion_r1");
+    expect(link?.getAttribute("target")).toBe("_blank");
+    expect(link?.getAttribute("title")).toMatch(/GMT/);
+  });
+
+  it("renders an outdated thread's chip as 'Outdated' with an explanatory tooltip", () => {
+    const review = makeReview({
+      threads: [makeThread({ line: null, originalLine: 8, isOutdated: true })],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    const chip = screen.getByText("Outdated");
+    expect(chip.className).toContain("outdated-chip");
+    expect(chip.getAttribute("title")).toBe(
+      "This comment refers to an earlier version of this line.",
+    );
+  });
+});
+
 describe("DiffPane conversation comment editing", () => {
   beforeEach(() => {
     resetUi({ scope: "overview", path: null, booted: true });

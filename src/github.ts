@@ -494,6 +494,7 @@ interface WireConversationComment {
   databaseId: number | null;
   body: string;
   createdAt: string;
+  url: string | null;
   viewerCanUpdate: boolean;
   viewerCanDelete: boolean;
   author: WireActor | null;
@@ -507,6 +508,15 @@ const mapReactions = (groups: WireReactionGroup[]): ReactionGroup[] =>
     viewerHasReacted: group.viewerHasReacted,
   }));
 
+/**
+ * Comment `url`s are rendered as permalinks and clipboard targets client-side
+ * — only ever pass through GitHub's own canonical form, so a misbehaving API
+ * response (or a future field reuse) can't hand the client something it
+ * treats as trustworthy but isn't.
+ */
+const sanitizeCommentUrl = (url: string | null): string | null =>
+  url?.startsWith("https://github.com/") ? url : null;
+
 const mapComment = (comment: WireReviewComment): ReviewCommentPayload => ({
   id: comment.id,
   databaseId: comment.databaseId,
@@ -516,7 +526,7 @@ const mapComment = (comment: WireReviewComment): ReviewCommentPayload => ({
   pending: comment.state === "PENDING",
   viewerCanUpdate: comment.viewerCanUpdate,
   viewerCanDelete: comment.viewerCanDelete,
-  url: comment.url,
+  url: sanitizeCommentUrl(comment.url),
   reactions: mapReactions(comment.reactionGroups),
 });
 
@@ -681,7 +691,7 @@ const CONVERSATION_QUERY = `query($owner:String!,$name:String!,$number:Int!,$end
     pullRequest(number:$number){
       comments(first:100,after:$endCursor){
         pageInfo{hasNextPage endCursor}
-        nodes{id databaseId body createdAt viewerCanUpdate viewerCanDelete author{login} ${REACTION_FIELDS}}
+        nodes{id databaseId body createdAt url viewerCanUpdate viewerCanDelete author{login} ${REACTION_FIELDS}}
       }
     }
   }
@@ -716,6 +726,7 @@ export const listConversationComments = async (
       author: comment.author?.login,
       body: comment.body,
       createdAt: comment.createdAt,
+      url: sanitizeCommentUrl(comment.url),
       viewerCanUpdate: comment.viewerCanUpdate,
       viewerCanDelete: comment.viewerCanDelete,
       reactions: mapReactions(comment.reactionGroups),

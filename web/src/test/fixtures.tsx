@@ -121,6 +121,7 @@ export const makeConversationComment = (
   createdAt: "2026-08-30T00:00:00Z",
   viewerCanUpdate: false,
   viewerCanDelete: false,
+  url: "https://github.com/octo/purr/pull/7#issuecomment-10",
   reactions: [],
   ...overrides,
 });

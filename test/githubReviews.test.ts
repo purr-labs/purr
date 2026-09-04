@@ -269,7 +269,7 @@ const THREAD_NODE = {
         databaseId: 99,
         body: "pending note",
         createdAt: "2026-08-31T00:00:00Z",
-        url: "https://x",
+        url: "https://github.com/octo/widgets/pull/7#discussion_r99",
         state: "PENDING",
         viewerCanUpdate: true,
         viewerCanDelete: true,
@@ -347,7 +347,7 @@ void test("listReviewThreads paginates and maps GitHub's wire shape to the paylo
           pending: true,
           viewerCanUpdate: true,
           viewerCanDelete: true,
-          url: "https://x",
+          url: "https://github.com/octo/widgets/pull/7#discussion_r99",
           reactions: [{ content: "ROCKET", count: 2, viewerHasReacted: true }],
         },
       ],
@@ -491,6 +491,7 @@ void test("listConversationComments paginates the PR conversation with reactions
                     databaseId: 5,
                     body: "hello",
                     createdAt: "2026-08-31T00:00:00Z",
+                    url: "https://github.com/octo/widgets/pull/7#issuecomment-5",
                     viewerCanUpdate: true,
                     viewerCanDelete: false,
                     author: { login: "octocat" },
@@ -514,6 +515,7 @@ void test("listConversationComments paginates the PR conversation with reactions
       author: "octocat",
       body: "hello",
       createdAt: "2026-08-31T00:00:00Z",
+      url: "https://github.com/octo/widgets/pull/7#issuecomment-5",
       viewerCanUpdate: true,
       viewerCanDelete: false,
       reactions: [{ content: "EYES", count: 1, viewerHasReacted: false }],
@@ -523,6 +525,51 @@ void test("listConversationComments paginates the PR conversation with reactions
   assert.deepEqual(call.slice(0, 4), ["api", "graphql", "--paginate", "--slurp"]);
   assert.match(call[5]!, /comments\(first:100,after:\$endCursor\)/);
   assert.match(call[5]!, /viewerCanUpdate viewerCanDelete/, "edit permissions ride the query");
+  assert.match(call[5]!, /id databaseId body createdAt url viewerCanUpdate/, "url rides the query");
+});
+
+void test("listConversationComments drops a comment url that isn't a github.com link", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(
+    JSON.stringify([
+      {
+        data: {
+          repository: {
+            pullRequest: {
+              comments: {
+                nodes: [
+                  {
+                    id: "IC_2",
+                    databaseId: 6,
+                    body: "sus",
+                    createdAt: "2026-08-31T00:00:00Z",
+                    url: "https://evil.example/pr/7#issuecomment-6",
+                    viewerCanUpdate: false,
+                    viewerCanDelete: false,
+                    author: { login: "octocat" },
+                    reactionGroups: [],
+                  },
+                ],
+              },
+            },
+          },
+        },
+      },
+    ]),
+  );
+  const comments = await github.listConversationComments("octo/widgets", 7);
+  assert.equal(comments[0]!.url, null);
+});
+
+void test("listReviewThreads drops a comment url that isn't a github.com link", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(
+    threadsPage({
+      nodes: [{ ...wireComment("c1"), url: "https://evil.example/discussion_r1" }],
+    }),
+  );
+  const threads = await github.listReviewThreads("octo/widgets", 7);
+  assert.equal(threads[0]!.comments[0]!.url, null);
 });
 
 void test("updateIssueComment edits a conversation comment by node id", async (t) => {

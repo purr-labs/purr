@@ -42,6 +42,7 @@ import { filesInScope } from "../lib/files.ts";
 import { inSelection, selectionAnchor } from "../lib/lineSelection.ts";
 import { REACTION_CONTENTS, REACTION_EMOJI } from "../lib/reactions.ts";
 import { groupThreads, threadsAt } from "../lib/threads.ts";
+import { exactTime, relativeTimeLong } from "../lib/time.ts";
 import { useDiff, useLabels, useReview, useSession } from "../queries.ts";
 import {
   beginLineSelection,
@@ -74,6 +75,61 @@ const CommentBody = ({ text }: { text: string }): ReactNode =>
 
 const closeReply = (): void => useUi.setState({ replyTo: null });
 const closeComposer = (): void => useUi.setState({ composer: null, lineSelection: null });
+
+/**
+ * Copies a comment's canonical GitHub URL, like GitHub's own "Copy link"
+ * affordance — toasts on success, or on failure. `navigator.clipboard` is
+ * absent (and, per spec, may throw merely on *access*) in insecure contexts
+ * (http on anything but localhost), so both the lookup and the write are
+ * guarded rather than assumed.
+ */
+const copyCommentLink = (url: string): void => {
+  let clipboard: Clipboard | undefined;
+  try {
+    clipboard = navigator.clipboard;
+  } catch {
+    clipboard = undefined;
+  }
+  if (!clipboard) {
+    toast("Could not copy link");
+    return;
+  }
+  void clipboard
+    .writeText(url)
+    .then(() => toast("Link copied"))
+    .catch(() => toast("Could not copy link"));
+};
+
+/**
+ * A comment's timestamp, GitHub-style: relative text ("2 days ago",
+ * "yesterday") with the exact time as a title tooltip. Once the comment has
+ * a canonical URL, the text doubles as its permalink (opens in a new tab,
+ * same as github.com) — except while `pending`: GitHub's own pending-review
+ * comments carry a `url` that resolves to nothing (the review isn't
+ * submitted yet), so the permalink is withheld until it is.
+ */
+const CommentTime = ({
+  createdAt,
+  url,
+  pending = false,
+}: {
+  createdAt: string;
+  url: string | null;
+  pending?: boolean;
+}): ReactNode => {
+  const relative = relativeTimeLong(createdAt);
+  const exact = exactTime(createdAt);
+  if (!relative) return null;
+  return url && !pending ? (
+    <a className="comment-time" href={url} target="_blank" rel="noreferrer" title={exact}>
+      {relative}
+    </a>
+  ) : (
+    <span className="comment-time" title={exact}>
+      {relative}
+    </span>
+  );
+};
 
 /* ------------------------------------------------------------- reactions */
 
@@ -183,20 +239,34 @@ const EditControls = ({
   onEdit,
   onDelete,
 }: {
-  comment: { viewerCanUpdate: boolean; viewerCanDelete: boolean };
+  comment: {
+    viewerCanUpdate: boolean;
+    viewerCanDelete: boolean;
+    url: string | null;
+    /** Pending review comments' `url` resolves for no one until submitted — see `CommentTime`. */
+    pending?: boolean;
+  };
   editing: boolean;
   onEdit: () => void;
   onDelete: () => void;
-}): ReactNode => (
-  <span className="row">
-    {comment.viewerCanUpdate && !editing && (
-      <button className="btn btn-ghost" onClick={onEdit}>
-        Edit
-      </button>
-    )}
-    {comment.viewerCanDelete && <DeleteButton onDelete={onDelete} />}
-  </span>
-);
+}): ReactNode => {
+  const url = comment.url;
+  return (
+    <span className="row">
+      {url && !comment.pending && !editing && (
+        <button className="btn btn-ghost" onClick={() => copyCommentLink(url)}>
+          Copy link
+        </button>
+      )}
+      {comment.viewerCanUpdate && !editing && (
+        <button className="btn btn-ghost" onClick={onEdit}>
+          Edit
+        </button>
+      )}
+      {comment.viewerCanDelete && <DeleteButton onDelete={onDelete} />}
+    </span>
+  );
+};
 
 /**
  * The file whose diff body the current subtree renders under — null in the
@@ -262,6 +332,7 @@ const ThreadComment = ({
         <span>
           {comment.author ?? ""}
           {comment.pending && <span className="chip pending-chip">pending</span>}
+          <CommentTime createdAt={comment.createdAt} url={comment.url} pending={comment.pending} />
         </span>
         <EditControls
           comment={comment}
@@ -365,7 +436,14 @@ const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
   );
   const badges = (
     <>
-      {thread.isOutdated && <span className="chip outdated-chip">outdated</span>}
+      {thread.isOutdated && (
+        <span
+          className="chip outdated-chip"
+          title="This comment refers to an earlier version of this line."
+        >
+          Outdated
+        </span>
+      )}
       {thread.startLine !== null && thread.startLine !== thread.line && (
         <span className="chip">{threadRange(thread)}</span>
       )}
@@ -375,7 +453,9 @@ const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
     return (
       <details className="thread resolved">
         <summary>
-          Resolved — {root?.author ?? ""}: {(root?.body ?? "").slice(0, 80)} {badges}
+          Resolved — {root?.author ?? ""}: {(root?.body ?? "").slice(0, 80)}{" "}
+          {root && <CommentTime createdAt={root.createdAt} url={root.url} pending={root.pending} />}{" "}
+          {badges}
         </summary>
         {body}
       </details>
@@ -1001,7 +1081,10 @@ const ConversationComment = ({ comment }: { comment: ConversationCommentPayload 
   return (
     <div className="comment-card">
       <header>
-        <span>{comment.author ?? ""}</span>
+        <span>
+          {comment.author ?? ""}
+          <CommentTime createdAt={comment.createdAt} url={comment.url} />
+        </span>
         <EditControls
           comment={comment}
           editing={editing}

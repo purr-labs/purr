@@ -233,6 +233,7 @@ export interface ConversationCommentPayload {
   createdAt: string;
   viewerCanUpdate: boolean;
   viewerCanDelete: boolean;
+  url: string | null;
   reactions: ReactionGroup[];
 }
 

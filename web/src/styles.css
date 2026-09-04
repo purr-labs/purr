@@ -1008,6 +1008,17 @@ tr:hover .line-actions {
   border-color: var(--yellow);
 }
 
+.comment-time {
+  margin-left: 6px;
+  color: var(--text-muted);
+  font-size: 12px;
+  text-decoration: none;
+}
+
+.comment-time:hover {
+  text-decoration: underline;
+}
+
 .outdated-chip {
   color: var(--text-muted);
 }
