@@ -8,6 +8,7 @@ import type { PullRequest } from "./github.ts";
 import * as store from "./state.ts";
 import type { ReviewState } from "./state.ts";
 import type {
+  ChurnFileEntry,
   ChurnPayload,
   CommitView,
   DiffResponse,
@@ -86,7 +87,102 @@ export const openSessionFor = ({ repo, number, dir }: OpenSessionForOptions): Se
 export const persist = (session: Session): void =>
   store.save(session.repo, session.pr.number, session.state);
 
-/** Per-commit file lists, each file carrying its blob at that commit. */
+/** Per-file churn + generated-status, keyed by path — `churnBreakdown`'s and the
+ * per-file/per-commit `FileView` fields' shared building block. */
+interface FileChurnInfo {
+  additions: number;
+  deletions: number;
+  generated: boolean;
+}
+
+/**
+ * Resolves generated status per file (via `checkAttrGenerated` read at `rev`)
+ * and indexes `numstats` by path, so both `buildChurnPayload` and the
+ * per-file `FileView` enrichment can share one `numstat` + `check-attr` pair
+ * of git spawns instead of each recomputing it.
+ */
+const churnInfoByPath = (
+  numstats: git.FileNumstat[],
+  rev: string,
+  dir?: string,
+): Record<string, FileChurnInfo> => {
+  const attrs = git.checkAttrGenerated(
+    rev,
+    numstats.map((file) => file.path),
+    dir,
+  );
+  return Object.fromEntries(
+    numstats.map((file) => [
+      file.path,
+      {
+        additions: file.additions,
+        deletions: file.deletions,
+        generated: isGeneratedFile(file.path, attrs[file.path]),
+      },
+    ]),
+  );
+};
+
+/** The most generated-file entries `churnBreakdown` puts in the payload. */
+const MAX_CHURN_FILES = 50;
+
+/**
+ * Splits `numstats` (already resolved against `churnInfo`'s generated flags)
+ * into a `ChurnPayload`: hand-written totals, and generated totals + a
+ * descending-churn-ordered, capped file list (`totalFiles` stays uncapped so
+ * the client's "+N more" is accurate past the cap). Shared by the head
+ * diff's breakdown and each commit's own.
+ */
+const buildChurnPayload = (
+  numstats: git.FileNumstat[],
+  churnInfo: Record<string, FileChurnInfo>,
+): ChurnPayload => {
+  const handwritten = { additions: 0, deletions: 0 };
+  const generatedFiles: ChurnFileEntry[] = [];
+  for (const file of numstats) {
+    const info = churnInfo[file.path];
+    if (info?.generated) {
+      generatedFiles.push(file);
+    } else {
+      handwritten.additions += file.additions;
+      handwritten.deletions += file.deletions;
+    }
+  }
+  generatedFiles.sort(
+    (a, b) =>
+      b.additions + b.deletions - (a.additions + a.deletions) || a.path.localeCompare(b.path),
+  );
+  const generated = generatedFiles.reduce(
+    (sum, file) => ({
+      additions: sum.additions + file.additions,
+      deletions: sum.deletions + file.deletions,
+    }),
+    { additions: 0, deletions: 0 },
+  );
+  return {
+    handwritten,
+    generated: {
+      ...generated,
+      totalFiles: generatedFiles.length,
+      files: generatedFiles.slice(0, MAX_CHURN_FILES),
+    },
+  };
+};
+
+/** A file lacking a churn-info entry (shouldn't happen — `numstat` and
+ * `name-status` are both `-M`-resolved against the same range) falls back to
+ * zero churn rather than throwing, so a mismatch degrades instead of 500ing. */
+const ZERO_CHURN: FileChurnInfo = { additions: 0, deletions: 0, generated: false };
+
+/**
+ * Per-commit file lists, each file carrying its blob at that commit plus its
+ * own churn (additions/deletions/generated) and the commit's overall
+ * hand-written-vs-generated split (`churn`) — the commit rail's per-file and
+ * per-commit churn widgets' data source (feature 19). The churn numstat is
+ * one extra `git diff --numstat` per commit (parent..commit, same range
+ * `filesInCommit` already covers via `git show`); `commitViews` as a whole
+ * is memoized by the session manager, so this only runs once per PR-open.
+ */
 export const commitViews = ({ pr, state, dir }: Session): CommitView[] =>
   pr.commits.map((commit) => {
     const meta = git.commitMeta(commit.oid, dir);
@@ -96,18 +192,31 @@ export const commitViews = ({ pr, state, dir }: Session): CommitView[] =>
       changed.map((file) => file.path),
       dir,
     );
+    const numstats = git.numstatInRange(`${commit.oid}^`, commit.oid, dir);
+    const churnInfo = churnInfoByPath(numstats, commit.oid, dir);
     const files: FileView[] = changed.map((file) => {
       const blob = blobs[file.path] ?? store.ABSENT_BLOB;
-      return { ...file, blob, reviewed: store.isApproved(state, file.path, blob) };
+      const info = churnInfo[file.path] ?? ZERO_CHURN;
+      return {
+        ...file,
+        blob,
+        reviewed: store.isApproved(state, file.path, blob),
+        additions: info.additions,
+        deletions: info.deletions,
+        generated: info.generated,
+      };
     });
     return {
       ...meta,
       files,
       reviewedCount: files.filter((file) => file.reviewed).length,
+      churn: buildChurnPayload(numstats, churnInfo),
     };
   });
 
-/** The cumulative diff's files, reviewed against the blob each has at head. */
+/** The cumulative diff's files, reviewed against the blob each has at head,
+ * each carrying its own churn and generated status (same source as
+ * `churnBreakdown`, computed once and shared). */
 export const headView = ({ base, head, state, dir }: Session): FileView[] => {
   const changed = git.filesInRange(base, head, dir);
   const blobs = git.blobsAt(
@@ -115,9 +224,19 @@ export const headView = ({ base, head, state, dir }: Session): FileView[] => {
     changed.map((file) => file.path),
     dir,
   );
+  const numstats = git.numstatInRange(base, head, dir);
+  const churnInfo = churnInfoByPath(numstats, head, dir);
   return changed.map((file) => {
     const blob = blobs[file.path] ?? store.ABSENT_BLOB;
-    return { ...file, blob, reviewed: store.isApproved(state, file.path, blob) };
+    const info = churnInfo[file.path] ?? ZERO_CHURN;
+    return {
+      ...file,
+      blob,
+      reviewed: store.isApproved(state, file.path, blob),
+      additions: info.additions,
+      deletions: info.deletions,
+      generated: info.generated,
+    };
   });
 };
 
@@ -154,9 +273,6 @@ export const resolveLabels = (session: Session, commits: CommitView[]): LabelPay
   });
 };
 
-/** The most generated-file entries `churnBreakdown` puts in the payload. */
-const MAX_CHURN_FILES = 50;
-
 /**
  * The head diff's churn, split into hand-written and generated files —
  * feature 11's data source for the header's rich hover tooltip. Generated
@@ -168,41 +284,9 @@ const MAX_CHURN_FILES = 50;
  * client further caps how many of those it displays in the tooltip itself.
  */
 export const churnBreakdown = ({ base, head, dir }: Session): ChurnPayload => {
-  const files = git.numstatInRange(base, head, dir);
-  const attrs = git.checkAttrGenerated(
-    head,
-    files.map((file) => file.path),
-    dir,
-  );
-  const handwritten = { additions: 0, deletions: 0 };
-  const generatedFiles: { path: string; additions: number; deletions: number }[] = [];
-  for (const file of files) {
-    if (isGeneratedFile(file.path, attrs[file.path])) {
-      generatedFiles.push(file);
-    } else {
-      handwritten.additions += file.additions;
-      handwritten.deletions += file.deletions;
-    }
-  }
-  generatedFiles.sort(
-    (a, b) =>
-      b.additions + b.deletions - (a.additions + a.deletions) || a.path.localeCompare(b.path),
-  );
-  const generated = generatedFiles.reduce(
-    (sum, file) => ({
-      additions: sum.additions + file.additions,
-      deletions: sum.deletions + file.deletions,
-    }),
-    { additions: 0, deletions: 0 },
-  );
-  return {
-    handwritten,
-    generated: {
-      ...generated,
-      totalFiles: generatedFiles.length,
-      files: generatedFiles.slice(0, MAX_CHURN_FILES),
-    },
-  };
+  const numstats = git.numstatInRange(base, head, dir);
+  const churnInfo = churnInfoByPath(numstats, head, dir);
+  return buildChurnPayload(numstats, churnInfo);
 };
 
 export const summary = (session: Session): ReviewSummary => {

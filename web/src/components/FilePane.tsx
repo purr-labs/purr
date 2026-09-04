@@ -6,6 +6,7 @@ import { commentCountFor } from "../lib/threads.ts";
 import { buildTree, visibleRows, type FileNode, type TreeRow } from "../lib/tree.ts";
 import { useReview, useSession } from "../queries.ts";
 import { setTreeView, toggleDir, useUi } from "../store.ts";
+import { ChurnWidget } from "./ChurnWidget.tsx";
 
 export const FilePane = (): ReactNode => {
   const session = useSession().data;
@@ -52,6 +53,11 @@ export const FilePane = (): ReactNode => {
       />
       <span className={`status-dot status-${file.status}`}>{statusLetter[file.status] ?? "M"}</span>
       <span className="file-name">{file.path.split("/").pop()}</span>
+      <ChurnWidget
+        additions={file.additions}
+        deletions={file.deletions}
+        generated={file.generated}
+      />
       {commentCount(file.path) > 0 && (
         <span className="churn" title={`${commentCount(file.path)} comment(s)`}>
           💬{commentCount(file.path)}
@@ -69,6 +75,10 @@ export const FilePane = (): ReactNode => {
     const collapsed = collapsedDirs.has(dir.key) && filter === "";
     return (
       <li key={`dir:${dir.key}`} className="dir-node">
+        {/* The toggle button only wraps the chevron/label (the click target);
+            the churn widget sits alongside it, outside the button, so a
+            focusable widget is never nested inside another focusable
+            element (invalid, overlapping-interactive markup). */}
         <button
           type="button"
           className="dir-toggle"
@@ -79,10 +89,15 @@ export const FilePane = (): ReactNode => {
         >
           <span className="dir-chevron">{collapsed ? "▸" : "▾"}</span>
           <span className="dir-name">{dir.label}</span>
-          <span className="dir-count">
-            {dir.reviewedCount}/{dir.fileCount}
-          </span>
         </button>
+        <ChurnWidget
+          additions={dir.churn.handwritten.additions + dir.churn.generated.additions}
+          deletions={dir.churn.handwritten.deletions + dir.churn.generated.deletions}
+          breakdown={dir.churn}
+        />
+        <span className="dir-count">
+          {dir.reviewedCount}/{dir.fileCount}
+        </span>
       </li>
     );
   };

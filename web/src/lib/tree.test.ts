@@ -10,12 +10,16 @@ import {
   type TreeNode,
 } from "./tree.ts";
 
-const file = (path: string, reviewed = false): FileView => ({
+const file = (path: string, reviewed = false, overrides: Partial<FileView> = {}): FileView => ({
   status: "modified",
   oldPath: path,
   path,
   blob: `blob-${path}`,
   reviewed,
+  additions: 0,
+  deletions: 0,
+  generated: false,
+  ...overrides,
 });
 
 /** Narrows a node to a directory, failing the test with a useful message if it isn't one. */
@@ -79,6 +83,36 @@ describe("buildTree", () => {
     expect(lib.key).toBe("src/lib");
     expect(lib.fileCount).toBe(2);
     expect(lib.reviewedCount).toBe(1);
+  });
+
+  it("aggregates a subtree's churn: hand-written and generated sum, recursively", () => {
+    const tree = buildTree([
+      file("src/lib/a.ts", false, { additions: 3, deletions: 1 }),
+      file("src/lib/pnpm-lock.yaml", false, { additions: 10, deletions: 2, generated: true }),
+      file("src/c.ts", false, { additions: 5, deletions: 0 }),
+    ]);
+    const src = asDir(tree[0]!);
+    expect(src.churn.handwritten).toEqual({ additions: 8, deletions: 1 }); // a.ts + c.ts
+    expect(src.churn.generated.totalFiles).toBe(1);
+    expect(src.churn.generated.additions).toBe(10);
+    expect(src.churn.generated.files.map((f) => f.path)).toEqual(["src/lib/pnpm-lock.yaml"]);
+
+    const lib = asDir(src.children[0]!);
+    expect(lib.churn.handwritten).toEqual({ additions: 3, deletions: 1 });
+    expect(lib.churn.generated.totalFiles).toBe(1);
+  });
+
+  it("orders a folder's generated files by descending churn, across subdirectories", () => {
+    const tree = buildTree([
+      file("app/dist/small.min.js", false, { additions: 2, deletions: 0, generated: true }),
+      file("app/vendor/big.min.js", false, { additions: 500, deletions: 0, generated: true }),
+    ]);
+    const app = asDir(tree[0]!);
+    expect(app.key).toBe("app");
+    expect(app.churn.generated.files.map((f) => f.path)).toEqual([
+      "app/vendor/big.min.js",
+      "app/dist/small.min.js",
+    ]);
   });
 });
 

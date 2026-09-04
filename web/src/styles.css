@@ -277,6 +277,7 @@ body {
   border-radius: 6px;
   cursor: pointer;
   border: 1px solid transparent;
+  container-type: inline-size;
 }
 
 .commit:hover {
@@ -339,6 +340,13 @@ body {
   color: var(--text-muted);
   font-size: 11px;
   font-family: var(--mono);
+}
+
+.commit-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  align-self: center;
 }
 
 .commit-badge {
@@ -443,13 +451,24 @@ body {
 
 .dir-node {
   list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 8px;
+  border-radius: 6px;
+  container-type: inline-size;
+}
+
+.dir-node:hover {
+  background: var(--bg-raised);
 }
 
 .dir-toggle {
   display: flex;
   align-items: center;
   gap: 6px;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   padding: 4px 8px;
   border: none;
   border-radius: 6px;
@@ -462,10 +481,6 @@ body {
   cursor: pointer;
 }
 
-.dir-toggle:hover {
-  background: var(--bg-raised);
-}
-
 .dir-chevron {
   width: 10px;
   flex: none;
@@ -474,6 +489,7 @@ body {
 
 .dir-name {
   flex: 1;
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -482,6 +498,7 @@ body {
 .dir-count {
   font-variant-numeric: tabular-nums;
   color: var(--text-muted);
+  flex: none;
 }
 
 .file {
@@ -491,6 +508,7 @@ body {
   padding: 4px 8px;
   border-radius: 6px;
   cursor: pointer;
+  container-type: inline-size;
   border: 1px solid transparent;
 }
 
@@ -549,6 +567,35 @@ body {
 }
 .churn-gen {
   color: var(--text-muted);
+}
+
+/* The per-file/per-folder/per-commit churn widget (feature 19) — same look
+   as the header's `.churn`, but `flex: none` so it never grows in a dense
+   row, and it disappears below `--churn-widget-min` of room rather than
+   wrapping or pushing the row's other badges around. */
+.churn-widget {
+  position: relative;
+  flex: none;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  cursor: default;
+  white-space: nowrap;
+}
+.churn-widget .plus {
+  color: var(--green);
+}
+.churn-widget .minus {
+  color: var(--red);
+}
+.churn-tooltip-note {
+  color: var(--text-muted);
+}
+
+@container (max-width: 160px) {
+  .churn-widget {
+    display: none;
+  }
 }
 
 .churn-tooltip {

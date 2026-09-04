@@ -26,16 +26,30 @@ export interface ReactionGroup {
   viewerHasReacted: boolean;
 }
 
-/** One file within a commit or the head diff, carrying its blob and review status. */
+/**
+ * One file within a commit or the head diff, carrying its blob, review
+ * status, and its own line churn (`additions`/`deletions`) plus whether it
+ * counts as generated (`src/generated.ts`'s detection, resolved at the same
+ * revision as the scope's diff) — the per-file/per-folder churn widgets'
+ * data source (feature 19).
+ */
 export interface FileView {
   status: FileStatus;
   oldPath: string;
   path: string;
   blob: string;
   reviewed: boolean;
+  additions: number;
+  deletions: number;
+  generated: boolean;
 }
 
-/** One commit's metadata plus its files, each annotated with review status. */
+/**
+ * One commit's metadata plus its files, each annotated with review status.
+ * `churn` is that commit's own diff (parent..commit) split hand-written vs
+ * generated, same shape as the header's `ChurnPayload` — the commit rail's
+ * per-commit churn widget's rich hover.
+ */
 export interface CommitView {
   oid: string;
   short: string;
@@ -46,6 +60,7 @@ export interface CommitView {
   body: string;
   files: FileView[];
   reviewedCount: number;
+  churn: ChurnPayload;
 }
 
 /** Aggregate review progress across the head diff. */

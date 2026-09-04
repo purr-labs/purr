@@ -9,6 +9,9 @@ const file = (path: string, reviewed = false): FileView => ({
   path,
   blob: `blob-${path}`,
   reviewed,
+  additions: 0,
+  deletions: 0,
+  generated: false,
 });
 
 describe("directoryOf", () => {

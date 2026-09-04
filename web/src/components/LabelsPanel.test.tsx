@@ -4,6 +4,7 @@ import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import {
+  emptyChurn,
   makeFile,
   makeLabel,
   makeLabels,
@@ -64,6 +65,7 @@ describe("LabelsPanel", () => {
           body: "",
           files: [makeFile("src/widget.ts", { blob: "commit-blob" })],
           reviewedCount: 0,
+          churn: emptyChurn,
         },
       ],
     });
@@ -105,6 +107,7 @@ describe("LabelsPanel", () => {
           body: "",
           files: [makeFile("src/widget.ts", { blob: "shared-blob" })],
           reviewedCount: 0,
+          churn: emptyChurn,
         },
       ],
     });

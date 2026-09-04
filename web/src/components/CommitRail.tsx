@@ -3,6 +3,7 @@ import { useState, type MouseEvent, type ReactNode } from "react";
 import { selectScope } from "../actions.ts";
 import { useReview, useSession } from "../queries.ts";
 import { useUi } from "../store.ts";
+import { ChurnWidget } from "./ChurnWidget.tsx";
 
 export const CommitRail = (): ReactNode => {
   const session = useSession().data;
@@ -75,8 +76,17 @@ export const CommitRail = (): ReactNode => {
                 </button>
               )}
             </span>
-            <span className={`commit-badge ${done ? "done" : ""}`}>
-              {commit.reviewedCount}/{commit.files.length}
+            {/* Grouped so the grid's second (`auto`) column still holds one
+                item, same as before the churn widget was added. */}
+            <span className="commit-meta">
+              <ChurnWidget
+                additions={commit.churn.handwritten.additions + commit.churn.generated.additions}
+                deletions={commit.churn.handwritten.deletions + commit.churn.generated.deletions}
+                breakdown={commit.churn}
+              />
+              <span className={`commit-badge ${done ? "done" : ""}`}>
+                {commit.reviewedCount}/{commit.files.length}
+              </span>
             </span>
             <span className="commit-sub">
               {index + 1}. {commit.short} · {commit.author}

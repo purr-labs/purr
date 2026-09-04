@@ -119,5 +119,47 @@ describe("FilePane", () => {
       expect(useUi.getState().collapsedDirs.has("src")).toBe(false);
       expect(screen.getByText("a.ts")).toBeTruthy();
     });
+
+    it("shows a folder's aggregated churn widget with a hand-written/generated breakdown", () => {
+      const treeSession = makeSession({
+        headFiles: [
+          makeFile("src/a.ts", { additions: 3, deletions: 1 }),
+          makeFile("src/pnpm-lock.yaml", { additions: 40, deletions: 0, generated: true }),
+        ],
+      });
+      renderWithData(<FilePane />, { session: treeSession });
+      const widget = document.querySelector<HTMLElement>(".dir-node .churn-widget");
+      expect(widget).toBeTruthy();
+      expect(widget?.textContent).toContain("+43");
+      fireEvent.mouseEnter(widget!);
+      const tooltip = screen.getByRole("tooltip");
+      expect(tooltip.textContent).toContain("Hand-written");
+      expect(tooltip.textContent).toContain("pnpm-lock.yaml");
+    });
+  });
+});
+
+describe("FilePane churn widget", () => {
+  beforeEach(() => resetUi());
+
+  it("shows each file row's own additions/deletions", () => {
+    const session = makeSession({
+      headFiles: [makeFile("src/widget.ts", { additions: 7, deletions: 2 })],
+    });
+    renderWithData(<FilePane />, { session });
+    const widget = document.querySelector<HTMLElement>(".file .churn-widget");
+    expect(widget).toBeTruthy();
+    expect(widget?.textContent).toContain("+7");
+    expect(widget?.textContent).toContain("−2");
+  });
+
+  it("notes in the hover that a generated file is generated", () => {
+    const session = makeSession({
+      headFiles: [makeFile("pnpm-lock.yaml", { additions: 100, deletions: 3, generated: true })],
+    });
+    renderWithData(<FilePane />, { session });
+    const widget = document.querySelector<HTMLElement>(".file .churn-widget");
+    fireEvent.mouseEnter(widget!);
+    expect(screen.getByRole("tooltip").textContent).toContain("Generated file");
   });
 });

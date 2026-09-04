@@ -2,6 +2,7 @@ import type { ReactElement, ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, type RenderResult } from "@testing-library/react";
 import type {
+  ChurnPayload,
   ConversationCommentPayload,
   FileView,
   LabelPayload,
@@ -25,8 +26,17 @@ export const makeFile = (path: string, overrides: Partial<FileView> = {}): FileV
   path,
   blob: `blob-${path}`,
   reviewed: false,
+  additions: 0,
+  deletions: 0,
+  generated: false,
   ...overrides,
 });
+
+/** An empty churn breakdown, for fixtures that don't care about the split. */
+export const emptyChurn: ChurnPayload = {
+  handwritten: { additions: 0, deletions: 0 },
+  generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
+};
 
 export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPayload => ({
   repo: "octo/purr",
@@ -56,6 +66,7 @@ export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPay
       body: "",
       files: [makeFile("src/widget.ts")],
       reviewedCount: 0,
+      churn: emptyChurn,
     },
   ],
   headFiles: [makeFile("src/widget.ts"), makeFile("README.md", { reviewed: true })],

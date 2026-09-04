@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { fireEvent, screen } from "@testing-library/react";
 
-import { makeSession, renderWithData, resetUi } from "../test/fixtures.tsx";
+import { emptyChurn, makeSession, renderWithData, resetUi } from "../test/fixtures.tsx";
 import { useUi } from "../store.ts";
 import { CommitRail } from "./CommitRail.tsx";
 
@@ -20,6 +20,7 @@ describe("CommitRail", () => {
           body: "",
           files: [],
           reviewedCount: 0,
+          churn: emptyChurn,
         },
       ],
     });
@@ -39,6 +40,7 @@ describe("CommitRail", () => {
           body: "Some detail about why.",
           files: [],
           reviewedCount: 0,
+          churn: emptyChurn,
         },
       ],
     });
@@ -59,6 +61,7 @@ describe("CommitRail", () => {
           body: "Some detail about why.",
           files: [],
           reviewedCount: 0,
+          churn: emptyChurn,
         },
       ],
     });
@@ -83,6 +86,7 @@ describe("CommitRail", () => {
           body: "Some detail about why.",
           files: [],
           reviewedCount: 0,
+          churn: emptyChurn,
         },
       ],
     });
@@ -105,6 +109,7 @@ describe("CommitRail", () => {
           body: "Some detail about why.",
           files: [],
           reviewedCount: 0,
+          churn: emptyChurn,
         },
       ],
     });
@@ -128,6 +133,7 @@ describe("CommitRail", () => {
           body: "Some detail about why.",
           files: [],
           reviewedCount: 0,
+          churn: emptyChurn,
         },
       ],
     });
@@ -150,6 +156,7 @@ describe("CommitRail", () => {
           body: "Some detail about why.",
           files: [],
           reviewedCount: 0,
+          churn: emptyChurn,
         },
       ],
     });
@@ -157,5 +164,39 @@ describe("CommitRail", () => {
     expect(screen.getByText("add widget core").getAttribute("title")).toBe(
       "add widget core\n\nSome detail about why.",
     );
+  });
+
+  it("shows the commit's own churn totals, with a hand-written/generated breakdown on hover", () => {
+    const session = makeSession({
+      commits: [
+        {
+          oid: "c1",
+          short: "c1",
+          author: "octocat",
+          date: "2026-08-30",
+          subject: "vendor a lockfile bump",
+          body: "",
+          files: [],
+          reviewedCount: 0,
+          churn: {
+            handwritten: { additions: 2, deletions: 0 },
+            generated: {
+              additions: 50,
+              deletions: 1,
+              totalFiles: 1,
+              files: [{ path: "pnpm-lock.yaml", additions: 50, deletions: 1 }],
+            },
+          },
+        },
+      ],
+    });
+    renderWithData(<CommitRail />, { session });
+    const widget = document.querySelector<HTMLElement>(".commit .churn-widget");
+    expect(widget).toBeTruthy();
+    expect(widget?.textContent).toContain("+52");
+    fireEvent.mouseEnter(widget!);
+    const tooltip = screen.getByRole("tooltip");
+    expect(tooltip.textContent).toContain("Hand-written");
+    expect(tooltip.textContent).toContain("pnpm-lock.yaml");
   });
 });

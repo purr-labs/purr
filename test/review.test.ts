@@ -6,7 +6,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 
-import { churnBreakdown, setFileReviewed, toggleFile } from "../src/review.ts";
+import {
+  churnBreakdown,
+  commitViews,
+  headView,
+  setFileReviewed,
+  toggleFile,
+} from "../src/review.ts";
 import type { Session } from "../src/review.ts";
 
 const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {
@@ -64,6 +70,18 @@ const fakeSession = (root: string, base: string, head: string): Session => ({
   base,
   state: { approved: {}, collapsed: [], labels: [] },
   dir: root,
+});
+
+/** Like `fakeSession`, but with real commit oids too, for `commitViews`. */
+const fakeSessionWithCommits = (
+  root: string,
+  base: string,
+  head: string,
+  commits: { oid: string }[],
+): Session => ({
+  ...fakeSession(root, base, head),
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+  pr: { id: "PR_kwDO_fake", number: 1, commits } as Session["pr"],
 });
 
 /** Isolates every test's `persist()` call from the real state dir. */
@@ -240,4 +258,92 @@ void test("churnBreakdown caps generated.files at 50 while totalFiles reports th
   assert.equal(churn.generated.files.length, 50);
   // The totals still reflect all 55 files, not just the capped list.
   assert.equal(churn.generated.additions, 55);
+});
+
+/**
+ * A two-commit PR that gives each commit a DIFFERENT churn split: the first
+ * commit touches only a hand-written file, the second touches both a
+ * hand-written file and a generated one (`pnpm-lock.yaml`) — so a per-commit
+ * churn bug that reused the head (or the other commit's) split would show up
+ * as a mismatch here.
+ */
+const buildCommitChurnFixture = () => {
+  const root = mkdtempSync(join(tmpdir(), "purr-commit-churn-"));
+  const commit = (message: string) =>
+    shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
+  shell(root, "git init -q -b main");
+  writeFileSync(join(root, "app.ts"), "export const app = 1;\n");
+  writeFileSync(join(root, "pnpm-lock.yaml"), "lockfileVersion: 1\n");
+  commit("base");
+  const base = shell(root, "git rev-parse HEAD").trim();
+
+  // First commit: hand-written only.
+  writeFileSync(join(root, "app.ts"), "export const app = 1;\nexport const app2 = 2;\n");
+  commit("first");
+  const first = shell(root, "git rev-parse HEAD").trim();
+
+  // Second commit: hand-written + generated.
+  writeFileSync(
+    join(root, "app.ts"),
+    "export const app = 1;\nexport const app2 = 2;\nexport const app3 = 3;\n",
+  );
+  writeFileSync(join(root, "pnpm-lock.yaml"), "lockfileVersion: 1\nfoo: bar\n");
+  commit("second");
+  const second = shell(root, "git rev-parse HEAD").trim();
+
+  return { root, base, first, second };
+};
+
+void test("commitViews splits each commit's OWN churn hand-written vs generated", (t) => {
+  isolateState(t);
+  const { root, base, first, second } = buildCommitChurnFixture();
+  const session = fakeSessionWithCommits(root, base, second, [{ oid: first }, { oid: second }]);
+  const [firstView, secondView] = commitViews(session);
+  if (!firstView || !secondView) throw new Error("expected two commit views");
+
+  // The first commit touched only app.ts — no generated churn.
+  assert.deepEqual(firstView.churn.handwritten, { additions: 1, deletions: 0 });
+  assert.equal(firstView.churn.generated.totalFiles, 0);
+
+  // The second touched app.ts (+1, hand-written) and pnpm-lock.yaml
+  // (+1, generated) — a split distinct from the first commit's.
+  assert.deepEqual(secondView.churn.handwritten, { additions: 1, deletions: 0 });
+  assert.equal(secondView.churn.generated.totalFiles, 1);
+  assert.deepEqual(
+    secondView.churn.generated.files.map((f) => f.path),
+    ["pnpm-lock.yaml"],
+  );
+  assert.equal(secondView.churn.generated.additions, 1);
+});
+
+void test("commitViews' per-file churn matches each commit's own diff, not the cumulative range", (t) => {
+  isolateState(t);
+  const { root, base, first, second } = buildCommitChurnFixture();
+  const session = fakeSessionWithCommits(root, base, second, [{ oid: first }, { oid: second }]);
+  const [firstView, secondView] = commitViews(session);
+  if (!firstView || !secondView) throw new Error("expected two commit views");
+
+  const firstAppFile = firstView.files.find((f) => f.path === "app.ts");
+  assert.ok(firstAppFile);
+  assert.equal(firstAppFile.additions, 1);
+  assert.equal(firstAppFile.generated, false);
+
+  const secondLockFile = secondView.files.find((f) => f.path === "pnpm-lock.yaml");
+  assert.ok(secondLockFile);
+  assert.equal(secondLockFile.additions, 1);
+  assert.equal(secondLockFile.generated, true);
+});
+
+void test("headView enriches each file with its own additions/deletions/generated flag", (t) => {
+  isolateState(t);
+  const { root, base, second } = buildCommitChurnFixture();
+  const session = fakeSession(root, base, second);
+  const files = headView(session);
+  const app = files.find((f) => f.path === "app.ts");
+  const lock = files.find((f) => f.path === "pnpm-lock.yaml");
+  assert.ok(app && lock);
+  assert.equal(app.additions, 2); // both commits' +1 lines, cumulative base..head
+  assert.equal(app.generated, false);
+  assert.equal(lock.additions, 1);
+  assert.equal(lock.generated, true);
 });

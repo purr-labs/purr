@@ -4,7 +4,7 @@
 // into nested directory nodes, and answers the questions the UI and keyboard
 // nav need about which parts of the tree are currently visible.
 
-import type { FileView } from "@purr/api-types";
+import type { ChurnFileEntry, ChurnPayload, FileView } from "@purr/api-types";
 
 export interface DirNode {
   kind: "dir";
@@ -16,6 +16,10 @@ export interface DirNode {
   children: TreeNode[];
   fileCount: number;
   reviewedCount: number;
+  /** This subtree's additions/deletions, split hand-written vs generated — the
+   * folder churn widget's data, aggregated client-side from its files' own
+   * per-file churn (feature 19); no extra server round trip. */
+  churn: ChurnPayload;
 }
 
 export interface FileNode {
@@ -65,6 +69,65 @@ const aggregate = (children: TreeNode[]): { fileCount: number; reviewedCount: nu
     { fileCount: 0, reviewedCount: 0 },
   );
 
+/** One file's own churn, in the same hand-written-vs-generated shape as a
+ * folder's or the header's — the atom `aggregateChurn` sums up from. */
+const churnOfFile = (file: FileView): ChurnPayload => {
+  const entry: ChurnFileEntry = {
+    path: file.path,
+    additions: file.additions,
+    deletions: file.deletions,
+  };
+  return file.generated
+    ? {
+        handwritten: { additions: 0, deletions: 0 },
+        generated: {
+          additions: file.additions,
+          deletions: file.deletions,
+          totalFiles: 1,
+          files: [entry],
+        },
+      }
+    : {
+        handwritten: { additions: file.additions, deletions: file.deletions },
+        generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
+      };
+};
+
+/**
+ * Sums a directory's children's churn — hand-written and generated totals
+ * both add straightforwardly; the generated file list concatenates and is
+ * re-sorted by descending churn (same order the server uses for the header),
+ * so the folder tooltip's "+N more" cap always drops the least-churned files
+ * first, no matter which subdirectory they came from.
+ */
+const aggregateChurn = (children: TreeNode[]): ChurnPayload => {
+  const churns = children.map((child) =>
+    child.kind === "file" ? churnOfFile(child.file) : child.churn,
+  );
+  const handwritten = churns.reduce(
+    (sum, c) => ({
+      additions: sum.additions + c.handwritten.additions,
+      deletions: sum.deletions + c.handwritten.deletions,
+    }),
+    { additions: 0, deletions: 0 },
+  );
+  const generatedTotals = churns.reduce(
+    (sum, c) => ({
+      additions: sum.additions + c.generated.additions,
+      deletions: sum.deletions + c.generated.deletions,
+      totalFiles: sum.totalFiles + c.generated.totalFiles,
+    }),
+    { additions: 0, deletions: 0, totalFiles: 0 },
+  );
+  const files = churns
+    .flatMap((c) => c.generated.files)
+    .toSorted(
+      (a, b) =>
+        b.additions + b.deletions - (a.additions + a.deletions) || a.path.localeCompare(b.path),
+    );
+  return { handwritten, generated: { ...generatedTotals, files } };
+};
+
 /**
  * Builds one directory level's children: subdirectories (alphabetical, with single-child
  * chains compressed into one node — "a/b/c" style, like GitHub/VS Code) followed by that
@@ -85,7 +148,8 @@ const buildChildren = (raw: RawDir, prefix: string): TreeNode[] => {
     const key = prefix ? `${prefix}/${label}` : label;
     const children = buildChildren(node, key);
     const { fileCount, reviewedCount } = aggregate(children);
-    return { kind: "dir", key, label, children, fileCount, reviewedCount };
+    const churn = aggregateChurn(children);
+    return { kind: "dir", key, label, children, fileCount, reviewedCount, churn };
   });
   const fileNodes: FileNode[] = raw.files.map((file) => ({ kind: "file", file }));
   return [...dirNodes, ...fileNodes];
