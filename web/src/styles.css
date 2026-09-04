@@ -293,6 +293,47 @@ body {
   text-overflow: ellipsis;
 }
 
+.commit-subject-row {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+}
+
+.commit-subject-row .commit-subject {
+  flex: 1;
+  min-width: 0;
+}
+
+.commit-expand {
+  flex: none;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 11px;
+  line-height: 1;
+  padding: 0 4px;
+  border-radius: 4px;
+}
+
+.commit-expand:hover {
+  background: var(--bg-sunken);
+  color: var(--text);
+}
+
+.commit-body {
+  grid-column: 1 / -1;
+  margin: 2px 0 0;
+  padding: 6px 8px;
+  background: var(--bg-sunken);
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: 11px;
+  white-space: pre-wrap;
+  color: var(--text);
+}
+
 .commit-sub {
   grid-column: 1 / -1;
   color: var(--text-muted);

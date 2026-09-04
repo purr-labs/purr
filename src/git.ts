@@ -25,6 +25,8 @@ export interface CommitMeta {
   author: string;
   date: string;
   subject: string;
+  /** Everything past the subject line (GitHub's "commit body") — empty when there is none. */
+  body: string;
 }
 
 /** One file touched by a commit or range, with rename tracking. */
@@ -117,14 +119,19 @@ export const blobsAt = (rev: string, paths: string[], dir?: string): BlobMap => 
   );
 };
 
+// Fields are joined with \x1f (a byte that never appears in commit metadata)
+// rather than newlines, since the body (%b) can itself span multiple lines —
+// a newline-joined format would make the body unrecoverable by splitting.
+const COMMIT_META_FORMAT = "%H%x1f%h%x1f%an%x1f%aI%x1f%s%x1f%b";
+
 export const commitMeta = (sha: string, dir?: string): CommitMeta => {
-  const [oid, short, author, date, subject] = git(
-    ...inDir(dir, ["show", "--no-patch", "--format=%H%n%h%n%an%n%aI%n%s", sha]),
-  ).split("\n");
+  const [oid, short, author, date, subject, body] = git(
+    ...inDir(dir, ["show", "--no-patch", `--format=${COMMIT_META_FORMAT}`, sha]),
+  ).split("\x1f");
   if (oid === undefined || short === undefined || author === undefined || date === undefined) {
     throw new Error(`malformed git show output for ${sha}`);
   }
-  return { oid, short, author, date, subject: subject ?? "" };
+  return { oid, short, author, date, subject: subject ?? "", body: (body ?? "").trim() };
 };
 
 const STATUS_NAMES: Record<string, FileStatus> = {

@@ -42,6 +42,8 @@ export interface CommitView {
   author: string;
   date: string;
   subject: string;
+  /** Everything past the subject line (GitHub's "commit body") — empty when there is none. */
+  body: string;
   files: FileView[];
   reviewedCount: number;
 }

@@ -267,9 +267,34 @@ void test("commitMeta tolerates an empty subject rather than throwing", (t) => {
   const meta = commitMeta(emptySubject);
   assert.equal(meta.subject, "");
   assert.equal(meta.oid, emptySubject);
+  assert.equal(meta.body, "");
 
   const normal = commitMeta(head);
   assert.equal(normal.subject, "second");
+  assert.equal(normal.body, "");
+});
+
+void test("commitMeta captures a multi-line body separately from the subject", (t) => {
+  const { root } = buildFixture();
+  const cwd = process.cwd();
+  process.chdir(root);
+  t.after(() => process.chdir(cwd));
+
+  writeFileSync(join(root, "src/stable.ts"), "export const stable = 3;\n");
+  shell(
+    root,
+    `git add -A && git -c user.email=t@t -c user.name=t commit -qm 'subject line' -m 'first body paragraph' -m 'second body paragraph
+
+with a blank line inside it'`,
+  );
+  const oid = shell(root, "git rev-parse HEAD").trim();
+
+  const meta = commitMeta(oid);
+  assert.equal(meta.subject, "subject line");
+  assert.equal(
+    meta.body,
+    "first body paragraph\n\nsecond body paragraph\n\nwith a blank line inside it",
+  );
 });
 
 void test("rawDiff scopes to a single commit", (t) => {

@@ -53,6 +53,7 @@ export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPay
       author: "octocat",
       date: "2026-08-30",
       subject: "add widget core",
+      body: "",
       files: [makeFile("src/widget.ts")],
       reviewedCount: 0,
     },

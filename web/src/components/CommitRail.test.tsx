@@ -1,0 +1,161 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { fireEvent, screen } from "@testing-library/react";
+
+import { makeSession, renderWithData, resetUi } from "../test/fixtures.tsx";
+import { useUi } from "../store.ts";
+import { CommitRail } from "./CommitRail.tsx";
+
+describe("CommitRail", () => {
+  beforeEach(() => resetUi());
+
+  it("shows no expand button for a commit whose message is subject-only", () => {
+    const session = makeSession({
+      commits: [
+        {
+          oid: "c1",
+          short: "c1",
+          author: "octocat",
+          date: "2026-08-30",
+          subject: "add widget core",
+          body: "",
+          files: [],
+          reviewedCount: 0,
+        },
+      ],
+    });
+    renderWithData(<CommitRail />, { session });
+    expect(screen.queryByLabelText("Expand commit message")).toBeNull();
+  });
+
+  it("shows a GitHub-style expand button for a commit with a body", () => {
+    const session = makeSession({
+      commits: [
+        {
+          oid: "c1",
+          short: "c1",
+          author: "octocat",
+          date: "2026-08-30",
+          subject: "add widget core",
+          body: "Some detail about why.",
+          files: [],
+          reviewedCount: 0,
+        },
+      ],
+    });
+    renderWithData(<CommitRail />, { session });
+    expect(screen.getByLabelText("Expand commit message")).toBeTruthy();
+    expect(screen.queryByText("Some detail about why.")).toBeNull();
+  });
+
+  it("expands and collapses the full message on click", () => {
+    const session = makeSession({
+      commits: [
+        {
+          oid: "c1",
+          short: "c1",
+          author: "octocat",
+          date: "2026-08-30",
+          subject: "add widget core",
+          body: "Some detail about why.",
+          files: [],
+          reviewedCount: 0,
+        },
+      ],
+    });
+    renderWithData(<CommitRail />, { session });
+
+    fireEvent.click(screen.getByLabelText("Expand commit message"));
+    expect(screen.getByText("Some detail about why.")).toBeTruthy();
+
+    fireEvent.click(screen.getByLabelText("Collapse commit message"));
+    expect(screen.queryByText("Some detail about why.")).toBeNull();
+  });
+
+  it("clicking the expand button does not change the selected scope", () => {
+    const session = makeSession({
+      commits: [
+        {
+          oid: "c1",
+          short: "c1",
+          author: "octocat",
+          date: "2026-08-30",
+          subject: "add widget core",
+          body: "Some detail about why.",
+          files: [],
+          reviewedCount: 0,
+        },
+      ],
+    });
+    resetUi({ scope: "head" });
+    renderWithData(<CommitRail />, { session });
+
+    fireEvent.click(screen.getByLabelText("Expand commit message"));
+    expect(useUi.getState().scope).toBe("head");
+  });
+
+  it("clicking inside the expanded body (e.g. selecting/copying text) does not change the selected scope", () => {
+    const session = makeSession({
+      commits: [
+        {
+          oid: "c1",
+          short: "c1",
+          author: "octocat",
+          date: "2026-08-30",
+          subject: "add widget core",
+          body: "Some detail about why.",
+          files: [],
+          reviewedCount: 0,
+        },
+      ],
+    });
+    resetUi({ scope: "head" });
+    renderWithData(<CommitRail />, { session });
+
+    fireEvent.click(screen.getByLabelText("Expand commit message"));
+    fireEvent.click(screen.getByText("Some detail about why."));
+    expect(useUi.getState().scope).toBe("head");
+  });
+
+  it("clicking the commit row (not the expand button) still selects its scope", () => {
+    const session = makeSession({
+      commits: [
+        {
+          oid: "c1",
+          short: "c1",
+          author: "octocat",
+          date: "2026-08-30",
+          subject: "add widget core",
+          body: "Some detail about why.",
+          files: [],
+          reviewedCount: 0,
+        },
+      ],
+    });
+    resetUi({ scope: "head" });
+    renderWithData(<CommitRail />, { session });
+
+    fireEvent.click(screen.getByText("add widget core"));
+    expect(useUi.getState().scope).toBe("c1");
+  });
+
+  it("puts the full message in the subject's title attribute", () => {
+    const session = makeSession({
+      commits: [
+        {
+          oid: "c1",
+          short: "c1",
+          author: "octocat",
+          date: "2026-08-30",
+          subject: "add widget core",
+          body: "Some detail about why.",
+          files: [],
+          reviewedCount: 0,
+        },
+      ],
+    });
+    renderWithData(<CommitRail />, { session });
+    expect(screen.getByText("add widget core").getAttribute("title")).toBe(
+      "add widget core\n\nSome detail about why.",
+    );
+  });
+});
