@@ -1,0 +1,29 @@
+{
+  "name": "purr",
+  "version": "0.2.0",
+  "exports": "./desktop/main.ts",
+  "nodeModulesDir": "manual",
+  "imports": {
+    "@purr/api-types": "./packages/api-types/src/index.ts"
+  },
+  "compilerOptions": {
+    "strict": true,
+    "noUncheckedIndexedAccess": true
+  },
+  "desktop": {
+    "app": {
+      "name": "purr",
+      "identifier": "to.acme.purr",
+      "icons": {
+        "macos": "./desktop/icons/purr.icns",
+        "windows": "./desktop/icons/purr.ico",
+        "linux": "./desktop/icons/purr-512.png"
+      }
+    },
+    "backend": "webview",
+    "output": {
+      "macos": "./dist/desktop/purr"
+    }
+  },
+  "exclude": ["web", "node_modules", "dist"]
+}

@@ -63,6 +63,35 @@ real `gh` is not reachable — which is how a browser click can exercise the mer
 path at all. Every automated test uses the default-deny fake `gh` in
 `test/helpers/fakeGh.ts` instead.
 
+### Desktop app (macOS)
+
+The browser UI also ships as a native macOS app, built with `deno desktop`
+(experimental in Deno; this was verified with `deno 2.9.6`, arm64):
+
+```
+pnpm build:desktop        # → dist/desktop/purr.app
+pnpm build:desktop:dmg    # → dist/desktop/purr.dmg
+```
+
+Prerequisites on the build machine: everything above plus `deno >= 2.9.6`.
+`pnpm typecheck` also needs it, since it now includes `deno check desktop/main.ts`.
+On the machine that RUNS it: an authenticated `gh` (`brew install gh && gh auth
+login`); the app imports your login shell's `PATH` to find it and shows a
+dialog if it cannot.
+
+The app is ad-hoc signed, so the first launch is right-click → Open. It opens
+on the landing page (saved sessions and the PR finder) — there are no
+command-line arguments — and shares the CLI's state and cache
+(`~/.cache/purr`, `PURR_STATE_DIR`), so a desktop purr and a terminal purr are
+the same cross-process case described under "Storage lifecycle". GitHub links
+open in your default browser. Closing the window stops any background history
+download, exactly as `Ctrl-C` does for `purr`.
+
+The version lives in both `package.json` and `deno.json`; bump both. The TUI
+and the other terminal commands are not part of the app. The bundle is large
+(about 260 MB uncompressed, ~95 MB as a `.dmg`) because it carries the Deno
+runtime.
+
 ## The reviewed-state rule
 
 A file counts as reviewed when you have approved the exact **blob** it has at PR

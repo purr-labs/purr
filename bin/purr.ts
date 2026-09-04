@@ -5,7 +5,7 @@ import * as review from "../src/review.ts";
 import * as github from "../src/github.ts";
 import { insideRepo } from "../src/git.ts";
 import { cacheDir, parsePrRef, type PrRef } from "../src/sessions.ts";
-import { startServer } from "../src/server.ts";
+import { launchWeb } from "../src/launch.ts";
 import type { Server } from "node:http";
 import { runTui } from "../src/tui.ts";
 import { availableViewers } from "../src/viewers.ts";
@@ -14,14 +14,12 @@ import type { Session } from "../src/review.ts";
 import {
   HISTORY_POLICIES,
   createStorageJanitor,
-  effectiveHistoryPolicy,
   formatBytes,
   formatGcReport,
   isHistoryPolicy,
   parseSize,
   scanCache,
 } from "../src/storage.ts";
-import { createDeepener } from "../src/deepen.ts";
 
 const USAGE = `purr — commit-by-commit PR review with blob-keyed reviewed state
 
@@ -225,42 +223,12 @@ const main = async () => {
         }
         process.env.PURR_HISTORY = options.history;
       }
-      const storage = createStorageJanitor();
-      // Each needs the other: the job fires the janitor's cap-only sweep when
-      // it completes (that is when the bytes land), and the janitor needs the
-      // job's in-flight dirs in its protected set and its per-repo state for
-      // the inventory rows. So the janitor is built first and told about the
-      // deepener immediately after.
-      const deepen = createDeepener({
-        onCloneComplete: (dir) => storage.onCloneComplete(dir),
-        // Settings → Storage must never show a row that is a minute behind the
-        // download it is describing: the inventory's own 60s cache is fine, the
-        // history state is not (see `StorageJanitor.payload`).
-        onTransition: () => storage.invalidatePayload(),
-        // `eager` means "clone the whole repo up front", which IS consent for
-        // the finishing fetch — so the size gate does not apply to it. Read per
-        // call, like every other policy read, so `Settings → Full history` takes
-        // effect on the next job with nothing to invalidate.
-        eager: () => effectiveHistoryPolicy() === "eager",
-      });
-      storage.attachDeepen(() => deepen.activeDirs());
-      storage.attachCloneState((dir, repo) => deepen.state(dir, repo));
-      const server = await startServer({
+      const { server, stopBackground } = await launchWeb({
         initial: target !== undefined ? resolveTargetRef(target) : inferRef(),
         port: options.port ? Number(options.port) : 0,
         open: !options["no-open"],
-        storage,
-        deepen,
       });
-      // Deferred, UNREF'd, and scheduled from HERE — never inside
-      // `startServer` — so it never delays `listen` or the initial open,
-      // never blocks process exit, and never becomes a second timer for
-      // tests to leak (design §3). `PURR_GC=0` is belt-and-braces for CI
-      // and for anything that starts many servers in one process.
-      if (process.env.PURR_GC !== "0") {
-        setTimeout(() => void storage.sweep(), 30_000).unref();
-      }
-      installShutdownHandlers(server, () => deepen.stopAll());
+      installShutdownHandlers(server, stopBackground);
       return server;
     }
   }

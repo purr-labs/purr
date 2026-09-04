@@ -926,15 +926,15 @@ const restrictToConfirmed = (plan: Plan, repos: string[] | undefined): Plan => {
 /**
  * Composes `scanCache`/`planEviction`/`applyPlan` against a `SessionManager`'s
  * protected set (design §2.4) and `storage.json`'s policy — the one stateful
- * object `bin/purr.ts` holds onto, constructs BEFORE any `SessionManager`
- * exists, and hands to `startServer({ storage })`.
+ * object `src/launch.ts#launchWeb` holds onto, constructs BEFORE any
+ * `SessionManager` exists, and hands to `startServer({ storage })`.
  *
  * That ordering is why the `SessionManager` isn't a constructor argument:
  * `startServer` builds its own internal one (as it always has) and calls
  * `attachSessions` on whatever `storage` it was given, once, right after —
  * before that manager's `open` can run for the very first time. Every method
  * below that needs the protected set reads `sessions` (the attached
- * reference) at CALL time, so `bin/purr.ts`'s later `sweep()` — fired from a
+ * reference) at CALL time, so `launchWeb`'s later `sweep()` — fired from a
  * timer scheduled only after `startServer` has already resolved and
  * attached — sees a real one. Before attachment, the protected set is empty:
  * exactly correct for a `purr gc` CLI invocation, which never has a
@@ -1121,8 +1121,8 @@ export const createStorageJanitor = (options: StorageJanitorOptions = {}): Stora
 
   /**
    * `sweep()` must never reject (it is invoked from an unref'd `setTimeout`
-   * with no `.catch` at the call site — `bin/purr.ts`'s deferred at-start
-   * sweep — and an unhandled rejection there takes the whole process down
+   * with no `.catch` at the call site — `src/launch.ts#launchWeb`'s deferred
+   * at-start sweep — and an unhandled rejection there takes the whole process down
    * with it, tens of milliseconds after the timer fires, with no chance for
    * the user to see why). Anything unexpected — a permissions error
    * `applyPlan` itself didn't already isolate per-item, a corrupt

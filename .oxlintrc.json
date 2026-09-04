@@ -14,5 +14,5 @@
     "@tanstack/query/no-void-query-fn": "error",
     "@tanstack/query/mutation-property-order": "error"
   },
-  "ignorePatterns": ["web/dist", ".smoke/run"]
+  "ignorePatterns": ["web/dist", ".smoke/run", "desktop"]
 }

@@ -111,6 +111,9 @@ const MIME: Record<string, string> = {
   ".js": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+  ".png": "image/png",
+  ".webmanifest": "application/manifest+json",
 };
 
 const sendJson = (res: ServerResponse, status: number, payload: unknown): void => {
@@ -1486,9 +1489,9 @@ export interface StartServerOptions {
    * `storage disabled` and NOTHING here ever calls `scanCache`: the route-
    * test fleet must never reach the real `~/.cache/purr`, which it would
    * otherwise (tests set `PURR_STATE_DIR` but not always `PURR_CACHE_DIR`).
-   * `bin/purr.ts` builds the real one with `storage.ts#createStorageJanitor`
-   * and also owns the deferred at-start `sweep()` timer — never scheduled
-   * from in here (design §3).
+   * `src/launch.ts#launchWeb` builds the real one with
+   * `storage.ts#createStorageJanitor` and also owns the deferred at-start
+   * `sweep()` timer — never scheduled from in here (design §3).
    */
   storage?: StorageJanitor;
   /**
@@ -1499,7 +1502,7 @@ export interface StartServerOptions {
    * `deepen_disabled`, `createOpenFn` keeps using `gh repo clone --bare`, and
    * `fetchPullRequest` keeps taking its full-clone branch on the complete
    * clones the route-test fleet builds. So the fleet is behaviourally
-   * unchanged without one. `bin/purr.ts` always passes one.
+   * unchanged without one. `src/launch.ts#launchWeb` always passes one.
    */
   deepen?: Deepener;
   /**
@@ -1789,10 +1792,10 @@ export const startServer = async ({
   );
   // Storage's own methods read this reference lazily (at call time), so
   // attaching it here — before `sessions.open` can run for the very first
-  // time, below — is enough for both the routes and `bin/purr.ts`'s later,
-  // deferred `storage.sweep()` to see a real protected set (storage.ts's
-  // own `createStorageJanitor` doc explains why attachment can't happen
-  // any earlier than this).
+  // time, below — is enough for both the routes and
+  // `src/launch.ts#launchWeb`'s later, deferred `storage.sweep()` to see a
+  // real protected set (storage.ts's own `createStorageJanitor` doc
+  // explains why attachment can't happen any earlier than this).
   storage?.attachSessions(sessions);
   const poller = createPoller({
     fetchStatus: async (ref) => {
