@@ -168,22 +168,46 @@ describe("the since scope (changes since my last review)", () => {
     expect(scopeChipLabel(COMMITS, "since:ffff99")).toBe("Since my review · ffff99");
   });
 
-  it("shift-click from a since scope falls back to plain selection", () => {
-    expect(extendScopeTo(COMMITS, "since:aaaa11", "cccc33")).toBe("cccc33");
+  it("shift-click from a since scope extends its span instead of losing the anchor", () => {
+    // The since scope covers bbbb22..dddd44 (aaaa11 is the reviewed commit),
+    // so shift-clicking cccc33 spans from the scope's first commit to it.
+    expect(extendScopeTo(COMMITS, "since:aaaa11", "cccc33")).toBe("bbbb22..cccc33");
+    // Shift-clicking the scope's own first commit collapses to that commit.
+    expect(extendScopeTo(COMMITS, "since:aaaa11", "bbbb22")).toBe("bbbb22");
+    // An anchor the commit list doesn't know can't extend anything.
+    expect(extendScopeTo(COMMITS, "since:ffff99", "cccc33")).toBe("cccc33");
   });
 
   it("offers the scope only when the session has a usable, non-head anchor", () => {
     expect(sinceScopeOf(makeSession())).toBeNull();
     expect(sinceScopeOf(undefined)).toBeNull();
     expect(sinceScopeOf(makeSession({ lastReview: makeLastReview() }))).toBe("since:c1oid");
-    // Force-pushed away with no surviving ancestor, and a review at head: both
-    // are states the rail explains, neither is a selectable scope.
+    // A review at head and a review whose commits were force-pushed away are
+    // both states the rail explains, and neither is a selectable scope.
     expect(
       sinceScopeOf(
-        makeSession({ lastReview: makeLastReview({ sinceOid: null, sinceShort: null }) }),
+        makeSession({
+          lastReview: makeLastReview({
+            status: "dropped",
+            sinceOid: null,
+            sinceShort: null,
+            anchor: null,
+          }),
+        }),
       ),
     ).toBeNull();
-    expect(sinceScopeOf(makeSession({ lastReview: makeLastReview({ atHead: true }) }))).toBeNull();
+    expect(
+      sinceScopeOf(
+        makeSession({
+          lastReview: makeLastReview({
+            status: "at-head",
+            sinceOid: null,
+            sinceShort: null,
+            anchor: null,
+          }),
+        }),
+      ),
+    ).toBeNull();
   });
 
   it("shares the fetched-view cache with range scopes", () => {

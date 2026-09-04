@@ -42,7 +42,13 @@ export const parseRangeScope = (value: string): CommitRange | null => {
  * commits land (a baked-in range would freeze at the head it was built
  * against, and a shared deep link would silently go stale).
  */
-const SINCE_SCOPE = /^since:([0-9a-f]{40})$/;
+/**
+ * Full oids are what purr itself ever writes here, but an abbreviation is
+ * accepted (and resolved by unique prefix, like git's own) so a shortened,
+ * hand-edited deep link works instead of erroring — the client's regex accepts
+ * the same range of lengths, so the two ends agree on what is even parseable.
+ */
+const SINCE_SCOPE = /^since:([0-9a-f]{4,40})$/;
 
 /** Parses `since:<oid>` — null for every other scope spelling. */
 export const parseSinceScope = (value: string): string | null =>
@@ -52,19 +58,31 @@ export const parseSinceScope = (value: string): string | null =>
 export const sinceScope = (oid: string): string => `since:${oid}`;
 
 /**
- * Resolves a since-anchor into the range to diff: `oid..head`, exclusive of
- * `oid` itself (it is already reviewed). The anchor must name a commit of
- * this PR — a hand-edited deep link naming anything else is rejected (null)
- * rather than diffed against an arbitrary rev.
+ * Resolves a since-anchor into the range to diff: `anchor..head`, exclusive of
+ * the anchor itself (it is already reviewed).
+ *
+ * The anchor must name — exactly, or by unique abbreviation — a commit of this
+ * PR, or the PR's `base` (the "your review predates a rebase, so all of it is
+ * new to you" fallback `resolveLastReview` produces). Anything else is
+ * rejected (null) rather than diffed against an arbitrary rev, and an
+ * ambiguous abbreviation is rejected too rather than silently picking one.
  */
 export const resolveSince = (
   commits: readonly { oid: string }[],
   head: string,
-  oid: string,
-): CommitRange | null =>
-  commits.some((commit) => commit.oid === oid)
-    ? { from: oid, to: head, exclusiveFrom: true }
-    : null;
+  anchor: string,
+  base?: string,
+): CommitRange | null => {
+  const candidates = [
+    ...commits.map((commit) => commit.oid),
+    ...(base === undefined ? [] : [base]),
+  ];
+  const exact = candidates.find((oid) => oid === anchor);
+  const matches =
+    exact === undefined ? candidates.filter((oid) => oid.startsWith(anchor)) : [exact];
+  const from = matches.length === 1 ? matches[0] : undefined;
+  return from === undefined ? null : { from, to: head, exclusiveFrom: true };
+};
 
 export const resolveRange = (
   commits: readonly { oid: string }[],

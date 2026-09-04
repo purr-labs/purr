@@ -2091,19 +2091,50 @@ const TimelineReviewRequestRemoved = ({
   />
 );
 
-/** One commit row inside an expanded commits-pushed run — clicking opens it in the commit rail. */
+/**
+ * One commit row inside an expanded commits-pushed run — clicking opens it in
+ * the commit rail.
+ *
+ * GitHub keeps the timeline's `PullRequestCommit` nodes for commits a later
+ * force-push removed from the PR, so some of these rows name commits that are
+ * NOT in the PR's commit list. Selecting one would set a scope with no rail
+ * row, no files and a "commit undefined" header, so those rows link out to the
+ * commit on GitHub instead of pretending purr can scope to it.
+ */
 const TimelineCommitRow = ({
   commit,
 }: {
   commit: { oid: string; short: string; messageHeadline: string; author?: string };
-}): ReactNode => (
-  <li className="timeline-commit-row">
-    <button className="btn btn-ghost timeline-commit-link" onClick={() => selectCommit(commit.oid)}>
-      <code>{commit.short}</code> {commit.messageHeadline}
-    </button>
-    {commit.author && <span className="timeline-commit-author">{commit.author}</span>}
-  </li>
-);
+}): ReactNode => {
+  const session = useSession().data;
+  const inPr = session?.commits.some((entry) => entry.oid === commit.oid) ?? false;
+  const repoUrl = session?.pr.url.replace(/\/pull\/\d+.*$/, "") ?? null;
+  return (
+    <li className="timeline-commit-row">
+      {inPr || repoUrl === null ? (
+        <button
+          className="btn btn-ghost timeline-commit-link"
+          disabled={!inPr}
+          title={inPr ? undefined : "No longer part of this pull request (force-pushed away)"}
+          onClick={() => selectCommit(commit.oid)}
+        >
+          <code>{commit.short}</code> {commit.messageHeadline}
+        </button>
+      ) : (
+        <a
+          className="btn btn-ghost timeline-commit-link"
+          href={`${repoUrl}/commit/${commit.oid}`}
+          target="_blank"
+          rel="noreferrer"
+          title="No longer part of this pull request (force-pushed away) — view on GitHub"
+        >
+          <code>{commit.short}</code> {commit.messageHeadline}
+        </a>
+      )}
+      {commit.author && <span className="timeline-commit-author">{commit.author}</span>}
+    </li>
+  );
+};
 
 const TimelineCommitsPushed = ({
   event,

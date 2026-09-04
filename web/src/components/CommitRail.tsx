@@ -1,26 +1,50 @@
 import { useState, type MouseEvent, type ReactNode } from "react";
 
-import { selectCommit, selectScope } from "../actions.ts";
+import type { LastReviewPayload } from "@purr/api-types";
+
+import { retryScopeView, scopeErrorKey, selectCommit, selectScope } from "../actions.ts";
 import { rangeViewOf, scopeIndexSpan, sinceScopeOf, type SessionWithRanges } from "../lib/scope.ts";
 import { useReview, useSession } from "../queries.ts";
 import { useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
+/** What the since entry's sub-line says, per resolved status (see `LastReviewPayload`). */
+const sinceSubLine = (last: LastReviewPayload, short: string): string => {
+  switch (last.status) {
+    case "at-head":
+      return "no changes since your review";
+    case "dropped":
+      // Deliberately NOT "no changes": the commits this reviewer read were
+      // thrown away, which is the opposite of nothing having changed.
+      return `the commit you reviewed (${short}) was force-pushed away`;
+    default:
+      switch (last.anchor) {
+        case "ancestor":
+          return `since ${short} · nearest shared commit after a force-push`;
+        case "base":
+          return `all changes · your review predates a rebase of this branch`;
+        default:
+          return `since ${short}`;
+      }
+  }
+};
+
 /**
  * The "changes since my last review" rail entry, above the commits: GitHub's
  * weakest re-review moment, and nearly free here since the diff is local git.
  *
- * Four states, all of them explicit rather than an empty diff:
+ * Every state is explicit rather than an empty diff or a blank row:
  * - no prior review of the viewer's → no entry at all (the feature is absent,
  *   not broken);
- * - a review at the current head → an unselectable entry saying so;
- * - a review whose commit a force-push dropped → either the nearest surviving
- *   ancestor (selectable, and labelled as approximate) or, when even that
- *   can't be resolved, an unselectable entry naming the reason;
- * - otherwise the scope, with the churn widget and reviewed/total counts of
- *   its own file list (prefetched by `useRangeScope` in App.tsx, so the entry
- *   carries its numbers before it is ever selected).
+ * - a review at the current head → an unselectable "nothing new" entry;
+ * - a review whose commits a force-push threw away → an unselectable entry
+ *   saying exactly that (never "no changes", which is what the old
+ *   independent `atHead`/`rebased` booleans could produce);
+ * - a rewritten branch that still shares a commit, or that was rebased → the
+ *   scope, labelled with how approximate its anchor is;
+ * - a prefetch that FAILED → a retry affordance, since this view is fetched
+ *   before it is ever selected and so can't rely on a toast.
  */
 const SinceReviewEntry = ({
   session,
@@ -29,32 +53,30 @@ const SinceReviewEntry = ({
   session: SessionWithRanges;
   scope: string;
 }): ReactNode => {
+  const pr = useUi((state) => state.pr);
   const last = session.lastReview;
-  if (!last) return null;
   const selectable = sinceScopeOf(session);
+  const failed = useUi((state) =>
+    pr && selectable !== null ? state.scopeErrors.has(scopeErrorKey(pr, selectable)) : false,
+  );
+  if (!last) return null;
   const view = selectable === null ? undefined : rangeViewOf(session, selectable);
   const reviewed = view?.files.filter((file) => file.reviewed).length ?? 0;
   const total = view?.files.length ?? 0;
   const short = last.sinceShort ?? last.reviewedOid.slice(0, 7);
-  const sub =
-    last.sinceOid === null
-      ? "your reviewed commit is gone (force-push)"
-      : last.atHead
-        ? "no changes since your review"
-        : last.rebased
-          ? `since ${short} · nearest commit after a force-push`
-          : `since ${short}`;
+  const retry = failed && pr && selectable !== null ? () => retryScopeView(pr, selectable) : null;
+  const inert = selectable === null;
   return (
     <Tooltip
       content={`Your last review (${last.state.toLowerCase().replace("_", " ")}) was submitted ${new Date(last.submittedAt).toLocaleString()} against ${last.reviewedOid.slice(0, 7)}`}
     >
       <div
-        className={`commit ${selectable === null ? "commit-inert" : ""} ${
-          selectable !== null && scope === selectable ? "active" : ""
+        className={`commit ${inert ? "commit-inert" : ""} ${
+          !inert && scope === selectable ? "active" : ""
         }`}
         // Unselectable states stay in the rail (they explain themselves) but
         // are not buttons: no click, no pointer.
-        {...(selectable === null ? {} : { onClick: () => selectScope(selectable) })}
+        {...(inert ? {} : { onClick: retry ?? (() => selectScope(selectable)) })}
       >
         <span className="commit-subject">
           <strong>Since my review</strong> · {short}
@@ -71,7 +93,9 @@ const SinceReviewEntry = ({
             </span>
           </span>
         )}
-        <span className="commit-sub">{sub}</span>
+        <span className="commit-sub">
+          {retry ? "couldn’t load these changes — click to retry" : sinceSubLine(last, short)}
+        </span>
       </div>
     </Tooltip>
   );

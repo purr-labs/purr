@@ -6,6 +6,8 @@ import {
   addComment,
   bulkSetReviewed,
   ensureRangeView,
+  retryScopeView,
+  scopeErrorKey,
   expandAncestors,
   jumpToSearchResult,
   jumpToThread,
@@ -881,6 +883,31 @@ describe("since-my-review scope", () => {
     useUi.setState({ scope: SINCE });
     jumpToThread(makeThread({ id: "T_s", path: "src/widget.ts", line: 5, originalLine: 5 }));
     expect(useUi.getState().scope).toBe("head");
+  });
+
+  it("a failed PREFETCH records the failure (no toast) so the rail can offer a retry", async () => {
+    // The scope on screen is "head" — the since view is only being prefetched
+    // for the rail's churn/counts, so a toast would be noise. Recording it is
+    // what lets the entry render "couldn't load — click to retry".
+    useUi.setState({ scope: "head" });
+    stubFetch({});
+    ensureRangeView(fixtureRef, SINCE);
+    await vi.waitFor(() =>
+      expect(useUi.getState().scopeErrors.has(scopeErrorKey(fixtureRef, SINCE))).toBe(true),
+    );
+    expect(useUi.getState().toast).toBeNull();
+    expect(useUi.getState().scope).toBe("head");
+    // A recorded failure isn't retried on every re-render...
+    ensureRangeView(fixtureRef, SINCE);
+    expect(useUi.getState().scopeErrors.size).toBe(1);
+    // ...but `retryScopeView` clears it and asks again, and a success adopts.
+    stubFetch({ "/range?since=aaaa11": sinceView() });
+    retryScopeView(fixtureRef, SINCE);
+    await vi.waitFor(() => {
+      const session = queryClient.getQueryData<SessionWithRanges>(sessionKey(fixtureRef));
+      expect(session?.ranges?.[SINCE]).toBeDefined();
+    });
+    expect(useUi.getState().scopeErrors.size).toBe(0);
   });
 });
 

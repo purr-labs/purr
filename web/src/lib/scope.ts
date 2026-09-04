@@ -50,7 +50,10 @@ export const sinceScope = (oid: string): string => `since:${oid}`;
  */
 export const sinceScopeOf = (session: SessionPayload | undefined): string | null => {
   const last = session?.lastReview;
-  if (!last || last.sinceOid === null || last.atHead) return null;
+  // `sinceOid` is non-null exactly when the status is `changes`; the check is
+  // on both so the type narrows and neither can drift into offering a scope
+  // for an `at-head`/`dropped` review.
+  if (!last || last.status !== "changes" || last.sinceOid === null) return null;
   return sinceScope(last.sinceOid);
 };
 
@@ -131,7 +134,13 @@ export const extendScopeTo = (
   const clicked = commits.findIndex((commit) => commit.oid === oid);
   if (clicked === -1) return scope;
   const range = parseRangeScope(scope);
-  const anchorOid = range ? range.from : scope;
+  const since = parseSinceScope(scope);
+  // From a since scope the anchor is the FIRST commit the scope covers (the
+  // reviewed commit itself is excluded from it), so shift-click extends the
+  // since span instead of throwing the anchor away and selecting one commit.
+  const sinceIndex = since === null ? -1 : commits.findIndex((commit) => commit.oid === since);
+  const sinceAnchor = sinceIndex === -1 ? null : (commits[sinceIndex + 1]?.oid ?? null);
+  const anchorOid = range ? range.from : (sinceAnchor ?? scope);
   const anchor = commits.findIndex((commit) => commit.oid === anchorOid);
   if (anchor === -1) return oid;
   let from = anchor;

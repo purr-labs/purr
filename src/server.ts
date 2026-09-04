@@ -247,10 +247,28 @@ export const requireSince = (
   commits: readonly { oid: string }[],
   head: string,
   oid: unknown,
+  base?: string,
 ): CommitRange => {
-  const range = resolveSince(commits, head, requireString(oid, "since"));
-  if (!range) throw new BadRequest("since must name a commit of this pull request");
+  const range = resolveSince(commits, head, requireString(oid, "since"), base);
+  if (!range) {
+    throw new BadRequest("since must name (or uniquely abbreviate) a commit of this pull request");
+  }
   return range;
+};
+
+/**
+ * Validates a single-commit scope against the PR's own commit list, exactly as
+ * ranges and since-anchors are validated. Without this an unknown oid — the
+ * timeline's rows include commits a later force-push removed from the PR —
+ * reached `git diff <oid>^..<oid>`, which answers with an EMPTY file list for
+ * an unknown rev rather than an error, so the UI silently showed a blank scope
+ * with no explanation. Exported for direct unit-testing.
+ */
+export const requireCommit = (commits: readonly { oid: string }[], oid: string): string => {
+  if (!commits.some((commit) => commit.oid === oid)) {
+    throw new BadRequest("commit must name a commit of this pull request");
+  }
+  return oid;
 };
 
 /**
@@ -264,14 +282,15 @@ export const parseCommitParam = (
   commits: readonly { oid: string }[],
   head: string,
   raw: string | null,
+  base?: string,
 ): { commit?: string; range?: CommitRange } => {
   if (!raw) return {};
   if (raw.startsWith("since:")) {
     const since = parseSinceScope(raw);
-    if (!since) throw new BadRequest("since scope must be since:<full 40-hex oid>");
-    return { range: requireSince(commits, head, since) };
+    if (!since) throw new BadRequest("since scope must be since:<hex oid>");
+    return { range: requireSince(commits, head, since, base) };
   }
-  if (!raw.includes("..")) return { commit: raw };
+  if (!raw.includes("..")) return { commit: requireCommit(commits, raw) };
   const parsed = parseRangeScope(raw);
   if (!parsed) throw new BadRequest("commit range must be two full 40-hex oids as from..to");
   return { range: requireRange(commits, parsed.from, parsed.to) };
@@ -822,7 +841,24 @@ const reviewPayload = async (session: Session, reconcile = false): Promise<Revie
       github.getPendingReview(session.repo, session.pr.number),
       github.listReviewThreads(session.repo, session.pr.number),
       github.listConversationComments(session.repo, session.pr.number),
-      github.listTimeline(session.repo, session.pr.number),
+      // Known cost, deliberately left alone: this is a `--paginate` fetch on
+      // EVERY review read, including the re-read after each comment post and
+      // resolve. A TTL cache would cut the bursts, but the timeline's whole
+      // job is to show the event a mutation just created, so the cache would
+      // have to be invalidated by exactly those mutations — more invalidation
+      // surface than the saved calls are worth at one PR's scale.
+      //
+      // The timeline is decorative: it enriches the Conversation view, and
+      // nothing else in the payload depends on it. A GraphQL error, a null
+      // page mid-pagination, or an itemType an older GHES doesn't know must
+      // not take down pending comments and threads with it — degrade to an
+      // empty timeline instead. Network failures still fall through to the
+      // catch below (and so to the cached offline payload), since those mean
+      // the whole read is untrustworthy, not just this part of it.
+      github.listTimeline(session.repo, session.pr.number).catch((error: unknown) => {
+        if (connectivity.isNetworkError(error)) throw error;
+        return [];
+      }),
     ]);
     payload = { pending, threads, conversation, timeline };
   } catch (error) {
@@ -1134,7 +1170,12 @@ export const startServer = async ({
 
     "GET diff": ({ session }, ref, url) =>
       review.diffFor(session, {
-        ...parseCommitParam(session.pr.commits, session.head, url.searchParams.get("commit")),
+        ...parseCommitParam(
+          session.pr.commits,
+          session.head,
+          url.searchParams.get("commit"),
+          session.base,
+        ),
         path: url.searchParams.get("path") || undefined,
         context: requireContext(url.searchParams.get("context")),
         ignoreWhitespace: isWhitespaceHidden(url.searchParams.get("ws")),
@@ -1153,7 +1194,7 @@ export const startServer = async ({
               url.searchParams.get("from"),
               url.searchParams.get("to"),
             )
-          : requireSince(session.pr.commits, session.head, since),
+          : requireSince(session.pr.commits, session.head, since, session.base),
       );
     },
 

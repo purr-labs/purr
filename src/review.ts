@@ -1,6 +1,7 @@
 // The shared review model. Both the web UI and the TUI drive this; neither owns
 // any state logic of its own.
 
+import * as connectivity from "./connectivity.ts";
 import * as git from "./git.ts";
 import * as github from "./github.ts";
 import { isGeneratedFile } from "./generated.ts";
@@ -17,6 +18,7 @@ import type {
   FileReviewResult,
   FileView,
   LabelPayload,
+  LastReviewAnchor,
   LastReviewPayload,
   RangeViewPayload,
   ReviewSummary,
@@ -367,60 +369,98 @@ export const rangeView = (
 });
 
 /**
- * Resolves the viewer's last submitted review into the session's own history,
- * which is where the three awkward cases get decided:
+ * Resolves the viewer's last submitted review into the session's own history.
+ * Every case ends in exactly one `LastReviewStatus`, and the two "the branch
+ * was rewritten" outcomes can never masquerade as "nothing changed":
  *
- * - the reviewed commit is still a PR commit — the common case, diff from it;
- * - it is gone (force-push): its nearest surviving ancestor of head, when
- *   that ancestor is itself still a PR commit, anchors the diff instead
- *   (`rebased`) — a rewritten history's "since my review" is approximate by
- *   nature, and the nearest common ancestor is the closest honest answer.
- *   When there is no such ancestor (the whole branch was rewritten, or the
- *   old commit's object is not even fetchable) the scope is unavailable
- *   (`sinceOid: null`) and the client says so instead of diffing something
- *   arbitrary;
- * - it IS head — nothing new since the review (`atHead`), which the client
- *   states explicitly rather than offering an empty diff.
+ * - the reviewed commit is still a PR commit: `at-head` when it IS the head
+ *   (genuinely nothing new — stated explicitly rather than as an empty diff),
+ *   `changes`/`exact` otherwise;
+ * - it is gone (force-push), but the two histories still share a PR commit:
+ *   that shared commit anchors the diff (`changes`/`ancestor`). This is only
+ *   the *approximate* answer — the reviewed commit's own content is gone, so
+ *   nothing can diff against exactly what was reviewed — and the rail says so;
+ * - it is gone and the shared commit is the head itself (the author force-
+ *   pushed BACK, dropping everything the review covered): `dropped`. There is
+ *   nothing after the fork point to show, and claiming `at-head` here is
+ *   precisely the lie this status exists to prevent;
+ * - it is gone and the histories share no PR commit at all — the common
+ *   rebase-onto-a-moved-base case, where the merge base is an upstream commit
+ *   — or its object isn't even fetchable: the PR base anchors the diff
+ *   (`changes`/`base`). `base..head` is "all changes", which is honest for a
+ *   reviewer whose review no longer applies to any of this history, just
+ *   coarser than a true since-diff. Patch-id matching could sometimes do
+ *   better (find the rebased twin of the reviewed commit) but costs a
+ *   `git patch-id` pass over both histories on every session build for a
+ *   heuristic answer, so it is deliberately not attempted.
  */
 export const resolveLastReview = (
   session: Session,
   review: github.ViewerReview | null,
 ): LastReviewPayload | null => {
   if (!review) return null;
-  const known = session.pr.commits.some((commit) => commit.oid === review.oid);
-  const ancestor = known ? review.oid : git.mergeBaseOf(review.oid, session.head, session.dir);
-  const sinceOid =
-    ancestor !== null && session.pr.commits.some((commit) => commit.oid === ancestor)
-      ? ancestor
-      : null;
-  return {
-    reviewedOid: review.oid,
-    submittedAt: review.submittedAt,
-    state: review.state,
+  const base = { reviewedOid: review.oid, submittedAt: review.submittedAt, state: review.state };
+  const changes = (sinceOid: string, anchor: LastReviewAnchor): LastReviewPayload => ({
+    ...base,
+    status: "changes",
     sinceOid,
-    sinceShort: sinceOid === null ? null : git.shortOid(sinceOid, session.dir),
-    rebased: sinceOid !== null && sinceOid !== review.oid,
-    atHead: sinceOid !== null && sinceOid === session.head,
-  };
+    sinceShort: git.shortOid(sinceOid, session.dir),
+    anchor,
+  });
+  const isPrCommit = (oid: string): boolean =>
+    session.pr.commits.some((commit) => commit.oid === oid);
+  if (isPrCommit(review.oid)) {
+    return review.oid === session.head
+      ? { ...base, status: "at-head", sinceOid: null, sinceShort: null, anchor: null }
+      : changes(review.oid, "exact");
+  }
+  // The reviewed commit is no longer in the PR — a force-push.
+  const shared = git.mergeBaseOf(review.oid, session.head, session.dir);
+  if (shared !== null && shared === session.head) {
+    return { ...base, status: "dropped", sinceOid: null, sinceShort: null, anchor: null };
+  }
+  if (shared !== null && isPrCommit(shared)) return changes(shared, "ancestor");
+  return changes(session.base, "base");
 };
 
 /**
- * Attaches `resolveLastReview`'s verdict to the session, best-effort: a failed
- * lookup (offline, or a gh without the scopes) leaves the session's previous
- * answer in place — `undefined` when there was none — so the scope degrades to
- * "not offered" instead of failing the open.
+ * Attaches `resolveLastReview`'s verdict to the session. Two ways this stays
+ * honest rather than merely non-failing:
+ *
+ * - offline it never calls `gh` at all (the same fast path `reviewPayload`
+ *   takes — a session open must not block on three network timeouts);
+ * - when the lookup can't run or fails, the previous answer is RE-RESOLVED
+ *   against this session's history rather than copied. The old payload was
+ *   computed against the old commit list, so copying it could report "no
+ *   changes since your review" after three new commits landed, or hand the
+ *   client a `sinceOid` this PR no longer has (which `/range?since=` then
+ *   400s). `resolveLastReview` is pure, so re-running it is free.
  */
 export const attachLastReview = async (
   session: Session,
   previous?: LastReviewPayload | null,
 ): Promise<void> => {
+  const carried = (): LastReviewPayload | null | undefined =>
+    previous
+      ? resolveLastReview(session, {
+          oid: previous.reviewedOid,
+          submittedAt: previous.submittedAt,
+          state: previous.state,
+        })
+      : previous;
+  if (!connectivity.isOnline()) {
+    session.lastReview = carried();
+    return;
+  }
   try {
     session.lastReview = resolveLastReview(
       session,
-      await github.viewerLastReview(session.repo, session.pr.number),
+      // The reviewer strip's own `latestReviews` (already on `session.pr`) is
+      // the preferred source — see `viewerLastReview`.
+      await github.viewerLastReview(session.repo, session.pr.number, session.pr.latestReviews),
     );
   } catch {
-    session.lastReview = previous;
+    session.lastReview = carried();
   }
 };
 

@@ -338,22 +338,40 @@ const adoptRangeView = (ref: PrRefPayload, scope: string, payload: RangeViewPayl
   }
 };
 
+/** The `scopeErrors` key for a fetched scope of a given PR tab. */
+export const scopeErrorKey = (ref: PrRefPayload, scope: string): string =>
+  `${prTabKey(ref)}|${scope}`;
+
+const markScopeError = (key: string, failed: boolean): void => {
+  useUi.setState((state) => {
+    if (state.scopeErrors.has(key) === failed) return state;
+    const next = new Set(state.scopeErrors);
+    if (failed) next.add(key);
+    else next.delete(key);
+    return { scopeErrors: next };
+  });
+};
+
 /**
  * Ensures the fetched view for `scope` — a commit range, or "since my last
  * review" — is loaded into `ref`'s cached session; a no-op for every other
- * scope and for already-loaded views. Failure (unknown commits after a
- * refresh, a hand-edited deep link) drops the active tab back to "All
- * changes" rather than leaving a scope with no files; a failure for a scope
- * that ISN'T the one on screen (the rail prefetches the since view to show
- * its churn and counts) stays silent and changes nothing.
+ * scope and for already-loaded views. A failure (unknown commits after a
+ * refresh, a hand-edited deep link) drops the active tab back to "All changes"
+ * rather than leaving a scope with no files.
+ *
+ * A failure for a scope that ISN'T on screen still can't toast — the rail
+ * PREFETCHES the since view for its churn and counts, and a toast about a
+ * scope the user isn't looking at is noise — but it must not be invisible
+ * either, so it is recorded in `scopeErrors` and the rail entry renders its
+ * own retry affordance. `retryScopeView` is that retry.
  */
 export const ensureRangeView = (ref: PrRefPayload, scope: string): void => {
   const query = fetchedScopeQuery(scope);
   if (query === null) return;
   const session = getSessionFor(ref);
   if (!session || rangeViewOf(session, scope)) return;
-  const key = `${prTabKey(ref)}|${scope}`;
-  if (rangeFetches.has(key)) return;
+  const key = scopeErrorKey(ref, scope);
+  if (rangeFetches.has(key) || useUi.getState().scopeErrors.has(key)) return;
   rangeFetches.add(key);
   api<RangeViewPayload>(prUrl(ref, `/range?${query}`))
     .then((payload) => adoptRangeView(ref, scope, payload))
@@ -361,9 +379,17 @@ export const ensureRangeView = (ref: PrRefPayload, scope: string): void => {
       if (isActive(ref) && useUi.getState().scope === scope) {
         toast(`Could not load commit range: ${message(error)}`);
         selectScope("head");
+        return;
       }
+      markScopeError(key, true);
     })
     .finally(() => rangeFetches.delete(key));
+};
+
+/** Clears a fetched scope's recorded failure and asks for it again. */
+export const retryScopeView = (ref: PrRefPayload, scope: string): void => {
+  markScopeError(scopeErrorKey(ref, scope), false);
+  ensureRangeView(ref, scope);
 };
 
 /**

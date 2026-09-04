@@ -13,11 +13,22 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 
 import { installFakeGh } from "./helpers/fakeGh.ts";
+import {
+  isOnline,
+  reportGhFailure,
+  resetForTests as resetConnectivity,
+} from "../src/connectivity.ts";
 import { viewerLastReview } from "../src/github.ts";
 import { parseSinceScope, resolveSince, sinceScope } from "../src/range.ts";
-import { diffFor, rangeView, resolveLastReview, setFileReviewed } from "../src/review.ts";
+import {
+  attachLastReview,
+  diffFor,
+  rangeView,
+  resolveLastReview,
+  setFileReviewed,
+} from "../src/review.ts";
 import type { Session } from "../src/review.ts";
-import { parseCommitParam, requireSince } from "../src/server.ts";
+import { parseCommitParam, requireCommit, requireSince } from "../src/server.ts";
 
 const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {
   const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
@@ -96,31 +107,47 @@ const fakeSession = (
   dir: root,
 });
 
-const REVIEW_RESPONSE = (
-  oid: string | null,
-  state = "COMMENTED",
-  submittedAt = "2026-08-31T10:00:00Z",
-) =>
+interface WireReviewNode {
+  state: string;
+  submittedAt: string | null;
+  viewerDidAuthor: boolean;
+  commit: { oid: string } | null;
+}
+
+const reviewNode = (overrides: Partial<WireReviewNode> = {}): WireReviewNode => ({
+  state: "COMMENTED",
+  submittedAt: "2026-08-31T10:00:00Z",
+  viewerDidAuthor: true,
+  commit: { oid: "f".repeat(40) },
+  ...overrides,
+});
+
+/** The one GraphQL response behind the anchor: viewer login + non-PENDING reviews. */
+const REVIEWS_RESPONSE = (nodes: WireReviewNode[], login = "octocat") =>
   JSON.stringify({
     data: {
-      repository: {
-        pullRequest: {
-          reviews: {
-            nodes: oid === null ? [] : [{ state, submittedAt, commit: { oid } }],
-          },
-        },
-      },
+      viewer: { login },
+      repository: { pullRequest: { reviews: { nodes } } },
     },
   });
 
-const VIEWER_RESPONSE = JSON.stringify({ data: { viewer: { login: "octocat" } } });
+/** A `latestReviews` entry as `gh pr view --json latestReviews` reports it. */
+const latestReview = (login: string, oid: string | null, state = "APPROVED") => ({
+  id: `PRR_${login}`,
+  author: { login },
+  state,
+  submittedAt: "2026-08-31T09:00:00Z",
+  commit: oid === null ? null : { oid },
+});
 
 /* ------------------------------------------------------ the GraphQL query */
 
-void test("viewerLastReview asks for the viewer's last submitted review and maps it", async (t) => {
+void test("viewerLastReview takes ONE gh call and excludes only PENDING reviews", async (t) => {
   const gh = installFakeGh(t);
-  gh.respondWhen("viewer{login}", VIEWER_RESPONSE);
-  gh.respondWhen("reviews(last:1", REVIEW_RESPONSE("f".repeat(40), "CHANGES_REQUESTED"));
+  gh.respondWhen(
+    "reviews(last:100",
+    REVIEWS_RESPONSE([reviewNode({ state: "CHANGES_REQUESTED" })]),
+  );
 
   const review = await viewerLastReview("octo/purr", 7);
   assert.deepEqual(review, {
@@ -133,63 +160,94 @@ void test("viewerLastReview asks for the viewer's last submitted review and maps
     .calls()
     .map((args) => args.find((arg) => arg.startsWith("query=")) ?? "")
     .filter(Boolean);
-  assert.equal(queries.length, 2, "one viewer-login call, one reviews call");
-  const reviewsQuery = queries.find((query) => query.includes("reviews(")) ?? "";
-  // last:1 + author + exactly the three SUBMITTED states (never PENDING,
-  // which is the viewer's own draft, nor DISMISSED, which was retracted).
-  assert.match(reviewsQuery, /reviews\(last:1,author:\$author,/);
-  assert.match(reviewsQuery, /states:\[APPROVED,CHANGES_REQUESTED,COMMENTED\]/);
-  assert.match(reviewsQuery, /commit\{oid\}/);
-  assert.doesNotMatch(reviewsQuery, /PENDING|DISMISSED/);
-  // The author filter is the authenticated login, passed as a real variable.
-  const reviewsCall = gh.calls().find((args) => args.some((arg) => arg.includes("reviews("))) ?? [];
-  assert.ok(reviewsCall.includes("author=octocat"), reviewsCall.join(" "));
-  assert.ok(reviewsCall.includes("number=7"));
+  assert.equal(queries.length, 1, "the viewer login rides the same request");
+  const query = queries[0] ?? "";
+  // The state list must be EXACTLY what `latestReviews` (the reviewer strip's
+  // source) excludes — PENDING only — so the two can never disagree about
+  // which reviews count. DISMISSED is deliberately included.
+  assert.match(query, /states:\[APPROVED,CHANGES_REQUESTED,COMMENTED,DISMISSED\]/);
+  assert.doesNotMatch(query, /PENDING/);
+  assert.match(query, /viewer\{login\}/);
+  assert.match(query, /viewerDidAuthor/);
+  assert.match(query, /commit\{oid\}/);
 });
 
-void test("viewerLastReview reports no prior review as null, not an error", async (t) => {
+void test("viewerLastReview prefers the reviewer strip's own latestReviews entry", async (t) => {
   const gh = installFakeGh(t);
-  gh.respondWhen("viewer{login}", VIEWER_RESPONSE);
-  gh.respondWhen("reviews(last:1", REVIEW_RESPONSE(null));
-  assert.equal(await viewerLastReview("octo/purr", 7), null);
+  gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([reviewNode()]));
+  // The strip's entry for the viewer wins over the query's own list, so the
+  // header and the scope can't disagree about the viewer's row.
+  const review = await viewerLastReview("octo/purr", 7, [
+    latestReview("someone-else", "e".repeat(40)),
+    latestReview("octocat", "a".repeat(40), "APPROVED"),
+  ]);
+  assert.deepEqual(review, {
+    oid: "a".repeat(40),
+    submittedAt: "2026-08-31T09:00:00Z",
+    state: "APPROVED",
+  });
 });
 
-void test("viewerLastReview ignores a review GitHub reports without a commit", async (t) => {
+void test("viewerLastReview falls back to its own list for a self-review", async (t) => {
   const gh = installFakeGh(t);
-  gh.respondWhen("viewer{login}", VIEWER_RESPONSE);
+  gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([reviewNode({ state: "DISMISSED" })]));
+  // Verified live: GitHub omits the PR author's own reviews from
+  // `latestReviews` entirely, and purr's stacked workflow is self-review — so
+  // an empty strip must not mean "no review". DISMISSED still anchors.
+  const review = await viewerLastReview("octo/purr", 7, []);
+  assert.equal(review?.oid, "f".repeat(40));
+  assert.equal(review?.state, "DISMISSED");
+});
+
+void test("viewerLastReview ignores other people's reviews and walks back past a null commit", async (t) => {
+  const gh = installFakeGh(t);
   gh.respondWhen(
-    "reviews(last:1",
-    JSON.stringify({
-      data: {
-        repository: {
-          pullRequest: {
-            reviews: {
-              nodes: [{ state: "COMMENTED", submittedAt: "2026-01-01T00:00:00Z", commit: null }],
-            },
-          },
-        },
-      },
-    }),
+    "reviews(last:100",
+    REVIEWS_RESPONSE([
+      reviewNode({ commit: { oid: "1".repeat(40) }, submittedAt: "2026-08-01T00:00:00Z" }),
+      reviewNode({ viewerDidAuthor: false, commit: { oid: "2".repeat(40) } }),
+      // The newest of the viewer's own reviews has no commit — useless as an
+      // anchor, so the next-newest usable one answers instead of null.
+      reviewNode({ commit: null, submittedAt: "2026-08-31T23:00:00Z" }),
+    ]),
   );
-  assert.equal(await viewerLastReview("octo/purr", 7), null);
+  const review = await viewerLastReview("octo/purr", 7, [latestReview("octocat", null)]);
+  assert.equal(review?.oid, "1".repeat(40));
+});
+
+void test("viewerLastReview reports no prior review of the viewer's as null", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([reviewNode({ viewerDidAuthor: false })]));
+  assert.equal(await viewerLastReview("octo/purr", 7, []), null);
 });
 
 /* ----------------------------------------------------- the scope's spelling */
 
-void test("parseSinceScope accepts since:<full oid> and nothing else", () => {
+void test("parseSinceScope accepts since:<hex oid>, abbreviations included", () => {
   const oid = "a".repeat(40);
   assert.equal(parseSinceScope(sinceScope(oid)), oid);
+  // Abbreviations parse (the server resolves them by unique prefix) — the
+  // client's own regex accepts the same lengths, so a shortened hand-edited
+  // deep link works instead of erroring.
+  assert.equal(parseSinceScope("since:abc1234"), "abc1234");
   assert.equal(parseSinceScope(oid), null);
   assert.equal(parseSinceScope("head"), null);
   assert.equal(parseSinceScope("since:abc"), null);
+  assert.equal(parseSinceScope("since:zzzz"), null);
   assert.equal(parseSinceScope(`since:${oid}..${oid}`), null);
 });
 
-void test("resolveSince diffs the anchor exclusively against head, PR commits only", () => {
+void test("resolveSince diffs the anchor exclusively against head", () => {
   const [a, b, c] = ["a".repeat(40), "b".repeat(40), "c".repeat(40)];
   const commits = [{ oid: a }, { oid: b }, { oid: c }];
   assert.deepEqual(resolveSince(commits, c, a), { from: a, to: c, exclusiveFrom: true });
   assert.equal(resolveSince(commits, c, "d".repeat(40)), null);
+  // A unique abbreviation resolves to the full oid; the PR base is a valid
+  // anchor only when passed (the rebase fallback), and an ambiguous prefix is
+  // rejected rather than silently resolved to one of its matches.
+  assert.deepEqual(resolveSince(commits, c, "aaaa"), { from: a, to: c, exclusiveFrom: true });
+  assert.equal(resolveSince(commits, c, "d".repeat(40), "d".repeat(40))?.from, "d".repeat(40));
+  assert.equal(resolveSince([{ oid: "abcd1" }, { oid: "abcd2" }], c, "abcd"), null);
 });
 
 void test("the since scope's params validate like every other scope", () => {
@@ -198,12 +256,27 @@ void test("the since scope's params validate like every other scope", () => {
   assert.deepEqual(parseCommitParam(commits, c, `since:${a}`), {
     range: { from: a, to: c, exclusiveFrom: true },
   });
-  assert.throws(() => parseCommitParam(commits, c, "since:abc"), /since:<full 40-hex oid>/);
+  assert.throws(() => parseCommitParam(commits, c, "since:zz"), /since:<hex oid>/);
   assert.throws(
     () => parseCommitParam(commits, c, `since:${"d".repeat(40)}`),
-    /must name a commit of this pull request/,
+    /must name \(or uniquely abbreviate\) a commit of this pull request/,
   );
   assert.throws(() => requireSince(commits, c, null), /since must be a string/);
+});
+
+void test("a single-commit scope is validated against the PR's commits too", () => {
+  const [a, b, c] = ["a".repeat(40), "b".repeat(40), "c".repeat(40)];
+  const commits = [{ oid: a }, { oid: b }, { oid: c }];
+  assert.deepEqual(parseCommitParam(commits, c, b), { commit: b });
+  assert.equal(requireCommit(commits, a), a);
+  // The timeline lists commits a later force-push removed from the PR. Those
+  // used to reach `git diff <oid>^..<oid>`, which answers an unknown rev with
+  // an EMPTY diff — a blank pane with no error. Now it's a 400.
+  assert.throws(
+    () => parseCommitParam(commits, c, "d".repeat(40)),
+    /commit must name a commit of this pull request/,
+  );
+  assert.throws(() => requireCommit(commits, "nope"), /commit must name a commit/);
 });
 
 /* ------------------------------------------------------------- resolution */
@@ -218,9 +291,9 @@ void test("resolveLastReview anchors on the reviewed commit when it is still a P
     state: "COMMENTED",
   });
   assert.equal(resolved?.reviewedOid, c1);
+  assert.equal(resolved?.status, "changes");
   assert.equal(resolved?.sinceOid, c1);
-  assert.equal(resolved?.rebased, false);
-  assert.equal(resolved?.atHead, false);
+  assert.equal(resolved?.anchor, "exact");
   assert.equal(resolved?.sinceShort, c1.slice(0, resolved.sinceShort?.length));
 });
 
@@ -231,7 +304,7 @@ void test("resolveLastReview with no prior review is null (feature absent, not a
   assert.equal(resolveLastReview(session, null), null);
 });
 
-void test("a review submitted at head reports atHead — nothing new since it", (t) => {
+void test("a review submitted at head is at-head — nothing new since it", (t) => {
   isolateState(t);
   const { root, base, c1, c2, c3 } = buildFixture();
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
@@ -240,8 +313,10 @@ void test("a review submitted at head reports atHead — nothing new since it", 
     submittedAt: "2026-08-31T10:00:00Z",
     state: "APPROVED",
   });
-  assert.equal(resolved?.sinceOid, c3);
-  assert.equal(resolved?.atHead, true);
+  assert.equal(resolved?.status, "at-head");
+  // Nothing to diff from, and nothing that could read as a force-push.
+  assert.equal(resolved?.sinceOid, null);
+  assert.equal(resolved?.anchor, null);
 });
 
 void test("a force-pushed-away review commit falls back to its nearest surviving ancestor", (t) => {
@@ -256,28 +331,53 @@ void test("a force-pushed-away review commit falls back to its nearest surviving
   // The review's own commit is gone from the PR; c1 (the merge base with the
   // rewritten head) is the closest commit both histories still share.
   assert.equal(resolved?.reviewedOid, orphan);
+  assert.equal(resolved?.status, "changes");
   assert.equal(resolved?.sinceOid, c1);
-  assert.equal(resolved?.rebased, true);
-  assert.equal(resolved?.atHead, false);
+  assert.equal(resolved?.anchor, "ancestor");
 });
 
-void test("a force-push with no surviving PR-commit ancestor leaves the scope unavailable", (t) => {
+// THE BLOCKER: the author force-pushes BACK, dropping the commits the review
+// covered. The merge base is then the head itself, which the old
+// independent-booleans payload reported as `{rebased: true, atHead: true}` —
+// and the rail, checking atHead first, told the reviewer nothing had changed.
+void test("a force-push that DROPS the reviewed commits is 'dropped', never 'nothing changed'", (t) => {
+  isolateState(t);
+  const { root, base, c1, c2, c3 } = buildFixture();
+  // PR was c1,c2,c3 and the viewer reviewed c3; the author force-pushed back
+  // to c2, so the PR is now c1,c2 and head is c2.
+  const session = fakeSession(root, base, c2, [{ oid: c1 }, { oid: c2 }]);
+  const resolved = resolveLastReview(session, {
+    oid: c3,
+    submittedAt: "2026-08-31T10:00:00Z",
+    state: "APPROVED",
+  });
+  assert.equal(resolved?.status, "dropped");
+  assert.notEqual(resolved?.status, "at-head");
+  // No anchor is offered: there is nothing after the fork point to diff.
+  assert.equal(resolved?.sinceOid, null);
+  assert.equal(resolved?.anchor, null);
+  assert.equal(resolved?.reviewedOid, c3);
+});
+
+void test("a rebase onto a moved base anchors on the PR base — coarse but honest", (t) => {
   isolateState(t);
   const { root, base, c2, c3, orphan } = buildFixture();
-  // c1 is no longer a PR commit either, so the merge base (c1) resolves to
-  // nothing the PR names — better unavailable than diffing something arbitrary.
+  // c1 is no longer a PR commit, so the merge base (c1) names nothing the PR
+  // knows — the shape of a rebase onto an updated base, where the merge base
+  // is an upstream commit. `base..head` is "all changes", which is the honest
+  // answer for a reviewer whose review applies to none of this history.
   const session = fakeSession(root, base, c3, [{ oid: c2 }, { oid: c3 }]);
   const resolved = resolveLastReview(session, {
     oid: orphan,
     submittedAt: "2026-08-31T10:00:00Z",
     state: "COMMENTED",
   });
-  assert.equal(resolved?.sinceOid, null);
-  assert.equal(resolved?.sinceShort, null);
-  assert.equal(resolved?.rebased, false);
+  assert.equal(resolved?.status, "changes");
+  assert.equal(resolved?.sinceOid, base);
+  assert.equal(resolved?.anchor, "base");
 });
 
-void test("a review commit whose object is not even fetchable leaves the scope unavailable", (t) => {
+void test("a review commit whose object isn't even fetchable also anchors on the base", (t) => {
   isolateState(t);
   const { root, base, c1, c2, c3 } = buildFixture();
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
@@ -286,7 +386,63 @@ void test("a review commit whose object is not even fetchable leaves the scope u
     submittedAt: "2026-08-31T10:00:00Z",
     state: "COMMENTED",
   });
-  assert.equal(resolved?.sinceOid, null);
+  assert.equal(resolved?.status, "changes");
+  assert.equal(resolved?.sinceOid, base);
+  assert.equal(resolved?.anchor, "base");
+});
+
+/* -------------------------------------------------- attaching to a session */
+
+void test("attachLastReview never calls gh while offline, and re-resolves what it has", async (t) => {
+  isolateState(t);
+  resetConnectivity();
+  t.after(() => resetConnectivity());
+  const gh = installFakeGh(t);
+  const { root, base, c1, c2, c3 } = buildFixture();
+  // Take the tracker offline the way any failed gh call does.
+  reportGhFailure(new Error("dial tcp: lookup api.github.com: no such host"));
+  assert.equal(isOnline(), false);
+
+  // The carried payload was resolved against the OLD history: it said
+  // "at-head" when the PR ended at c1. Copying it verbatim would keep
+  // claiming "no changes since your review" after c2 and c3 landed.
+  const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
+  await attachLastReview(session, {
+    reviewedOid: c1,
+    submittedAt: "2026-08-31T10:00:00Z",
+    state: "APPROVED",
+    status: "at-head",
+    sinceOid: null,
+    sinceShort: null,
+    anchor: null,
+  });
+  assert.deepEqual(gh.calls(), [], "offline: no gh call at all, so no network timeout");
+  assert.equal(session.lastReview?.status, "changes");
+  assert.equal(session.lastReview?.sinceOid, c1);
+  assert.equal(session.lastReview?.anchor, "exact");
+});
+
+void test("attachLastReview re-resolves a carried anchor the new history no longer has", async (t) => {
+  isolateState(t);
+  resetConnectivity();
+  t.after(() => resetConnectivity());
+  installFakeGh(t).respond("!error:kaboom"); // an API failure, not a network one
+  const { root, base, c1, c2, c3 } = buildFixture();
+  // The PR was force-pushed back to c2 while gh was failing; the carried
+  // payload's `sinceOid` (c3) is no longer a PR commit, and handing it to the
+  // client would 400 every `/range?since=` it triggers.
+  const session = fakeSession(root, base, c2, [{ oid: c1 }, { oid: c2 }]);
+  await attachLastReview(session, {
+    reviewedOid: c3,
+    submittedAt: "2026-08-31T10:00:00Z",
+    state: "APPROVED",
+    status: "changes",
+    sinceOid: c3,
+    sinceShort: c3.slice(0, 7),
+    anchor: "exact",
+  });
+  assert.equal(session.lastReview?.status, "dropped");
+  assert.equal(session.lastReview?.sinceOid, null);
 });
 
 /* --------------------------------------------------------- range assembly */

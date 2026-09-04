@@ -248,19 +248,44 @@ export interface RangeViewPayload {
 }
 
 /**
+ * What the viewer's last review means for the "since my last review" scope —
+ * ONE of these, never a combination (the states used to be independent
+ * booleans, which let a force-push that dropped the reviewed commit report
+ * `atHead` and so "no changes since your review", the exact opposite of the
+ * truth):
+ *
+ * - `changes` — there is a diff to show, from `sinceOid` to head;
+ * - `at-head` — the reviewed commit IS the PR head and is still in the PR:
+ *   genuinely nothing new since the review;
+ * - `dropped` — the reviewed commit is no longer in the PR (force-push) and
+ *   the surviving history holds nothing after their fork point, so there is
+ *   no "since" diff to offer. Never confusable with `at-head`.
+ */
+export type LastReviewStatus = "changes" | "at-head" | "dropped";
+
+/**
+ * How `sinceOid` relates to the commit actually reviewed — only ever set on a
+ * `changes` status, and what the rail entry uses to say how exact the diff is:
+ *
+ * - `exact` — `sinceOid` IS the reviewed commit;
+ * - `ancestor` — the reviewed commit is gone; `sinceOid` is the nearest
+ *   commit of this PR that both the reviewed and current history share;
+ * - `base` — the reviewed commit is gone and shares no PR commit with the
+ *   current history (a rebase onto a moved base is the common cause), so the
+ *   diff is the PR base: honest ("everything in this PR is new to you"), just
+ *   coarser than a true since-diff.
+ */
+export type LastReviewAnchor = "exact" | "ancestor" | "base";
+
+/**
  * The viewer's most recent SUBMITTED review on this PR, the "changes since my
  * last review" scope's anchor. Absent (`null` on the session payload) when the
  * viewer has never submitted a review here — the feature is then simply not
  * offered, which is a state, not an error.
  *
- * `reviewedOid` is the commit GitHub says the review was submitted against.
- * `sinceOid` is the commit the scope actually diffs from, which differs in two
- * cases: after a force-push that dropped `reviewedOid` from the PR it is the
- * nearest surviving ancestor still in the PR's commit list (`rebased`), and
- * when even that cannot be resolved it is null (`unavailable` — the client
- * shows the reason instead of a scope). `atHead` means the diff base IS the PR
- * head: nothing new since the review, an explicit state rather than an empty
- * diff.
+ * `reviewedOid` is the commit GitHub says the review was submitted against;
+ * `status` and `anchor` (above) say what could be resolved from it, and
+ * `sinceOid` is non-null exactly when `status` is `changes`.
  *
  * The scope itself is spelled `since:<sinceOid>` (see `src/range.ts`), NOT a
  * baked-in `from..to` range, so the entry keeps meaning "since my review" as
@@ -271,11 +296,13 @@ export interface LastReviewPayload {
   submittedAt: string;
   /** GitHub's review state: APPROVED, CHANGES_REQUESTED or COMMENTED. */
   state: string;
+  status: LastReviewStatus;
+  /** The diff anchor — non-null if and only if `status` is `changes`. */
   sinceOid: string | null;
   /** `sinceOid`'s abbreviated form, for the rail entry's label. */
   sinceShort: string | null;
-  rebased: boolean;
-  atHead: boolean;
+  /** How exact `sinceOid` is — non-null if and only if `status` is `changes`. */
+  anchor: LastReviewAnchor | null;
 }
 
 /**

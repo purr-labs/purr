@@ -2071,8 +2071,9 @@ describe("DiffPane timeline events", () => {
         makeTimelineCommitsPushed({
           commits: [
             {
-              oid: "ccc3333",
-              short: "ccc3333",
+              // A commit the PR still has — `makeSession`'s own commit list.
+              oid: "c1oid",
+              short: "c1oid00",
               messageHeadline: "clickable commit",
               author: "octocat",
               committedDate: "2026-08-30T02:00:00Z",
@@ -2084,7 +2085,37 @@ describe("DiffPane timeline events", () => {
     renderDiffPane(DIFF_WITH_CONTEXT, review);
     fireEvent.click(screen.getByText("show"));
     fireEvent.click(screen.getByText("clickable commit"));
-    expect(useUi.getState().scope).toBe("ccc3333");
+    expect(useUi.getState().scope).toBe("c1oid");
+  });
+
+  // GitHub keeps timeline commit nodes for commits a later force-push removed.
+  // Selecting one would set a scope with no rail row, no files and a "commit
+  // undefined" header, so those rows link out instead of pretending to scope.
+  it("a commit the PR no longer has links out to GitHub instead of setting a scope", () => {
+    const review = makeReview({
+      timeline: [
+        makeTimelineCommitsPushed({
+          commits: [
+            {
+              oid: "ccc3333",
+              short: "ccc3333",
+              messageHeadline: "force-pushed away",
+              author: "octocat",
+              committedDate: "2026-08-30T02:00:00Z",
+            },
+          ],
+        }),
+      ],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    fireEvent.click(screen.getByText("show"));
+    const row = screen.getByText("force-pushed away").closest("a");
+    expect(row).not.toBeNull();
+    expect(row?.getAttribute("href")).toBe("https://github.com/octo/purr/commit/ccc3333");
+    expect(row?.getAttribute("title")).toMatch(/force-pushed away/);
+    fireEvent.click(row!);
+    // Still the scope it started on — no blank pane.
+    expect(useUi.getState().scope).not.toBe("ccc3333");
   });
 
   it("renders the timeline from a cached (offline) payload just like a fresh one", () => {

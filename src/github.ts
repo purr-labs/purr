@@ -1089,7 +1089,10 @@ const groupTimelineNodes = (nodes: WireTimelineNode[]): TimelineEventPayload[] =
     if (!run.length) return;
     events.push({
       type: "commits_pushed",
-      id: `commits:${run[0]!.oid}`,
+      // The oid alone is not unique: the same commit can head two runs (a
+      // revert-and-re-push, or a commit that appears in the timeline twice),
+      // which would collide as React keys. The run's ordinal disambiguates.
+      id: `commits:${events.length}:${run[0]!.oid}`,
       at: run[run.length - 1]!.committedDate,
       commits: run,
     });
@@ -1106,8 +1109,29 @@ const groupTimelineNodes = (nodes: WireTimelineNode[]): TimelineEventPayload[] =
     if (mapped) events.push(mapped);
   }
   flushRun();
-  return events;
+  return clampPushDates(events);
 };
+
+/**
+ * Keeps a push run's `at` inside its neighbours' timestamps. A run's `at` is a
+ * `committedDate`, which the commit's author fully controls
+ * (`GIT_COMMITTER_DATE`) — a commit dated 2099 or 1970 would otherwise
+ * relocate that row to the far end of the client's chronological merge, past
+ * events it demonstrably happened between. GitHub's own timeline order is the
+ * authority, so the date is clamped into the window its neighbours define
+ * rather than trusted. A run at the very end has no upper neighbour, and being
+ * last is exactly where it belongs, so its own date stands.
+ */
+const clampPushDates = (events: TimelineEventPayload[]): TimelineEventPayload[] =>
+  events.map((event, index) => {
+    if (event.type !== "commits_pushed") return event;
+    const previous = events[index - 1]?.at;
+    const next = events[index + 1]?.at;
+    let at = event.at;
+    if (previous !== undefined && at < previous) at = previous;
+    if (next !== undefined && at > next) at = next;
+    return at === event.at ? event : { ...event, at };
+  });
 
 /** Every timeline event on the PR (see `TimelineEventPayload`), oldest first. */
 export const listTimeline = async (
@@ -1139,55 +1163,47 @@ interface PendingPage {
   };
 }
 
-const VIEWER_QUERY = `query{viewer{login}}`;
-
-interface ViewerPage {
-  data: { viewer: { login: string } };
-}
-
-let viewerLoginCache: Promise<string> | null = null;
-
 /**
- * The authenticated user's login, memoized for the process: it cannot change
- * under a running server, and `reviews(author:)` needs it as a literal (there
- * is no "author is the viewer" filter, and `viewerDidAuthor` would mean
- * paging every review on the PR to find ours).
+ * One request behind the "since my last review" anchor, deliberately shaped to
+ * agree with the header's reviewer strip rather than to be a second opinion:
+ *
+ * - `viewer{login}` rides along (no separate call, and nothing memoized — a
+ *   `gh auth switch` under a running server is picked up on the next session
+ *   build, which a process-global login cache silently got wrong);
+ * - `states:` lists EVERY state except PENDING, which is exactly what
+ *   `latestReviews` (the strip's own source, already fetched by
+ *   `gh pr view --json`) excludes. DISMISSED is included on purpose: the scope
+ *   answers "what changed since I last looked", and a reviewer whose review
+ *   the author dismissed still read that commit — dropping it strands them
+ *   precisely when the PR churned enough to warrant the dismissal;
+ * - `last:100` is one page, newest last. The viewer's own review being older
+ *   than the 100 most recent reviews on a PR would make it far too stale to
+ *   anchor anything, so paging further is pointless rather than merely
+ *   expensive.
  */
-export const viewerLogin = async (): Promise<string> => {
-  viewerLoginCache ??= ghGraphqlAsync<ViewerPage>(VIEWER_QUERY, {}).then(
-    (page) => page.data.viewer.login,
-  );
-  try {
-    return await viewerLoginCache;
-  } catch (error) {
-    // A failed lookup (offline) must not be cached as the answer forever.
-    viewerLoginCache = null;
-    throw error;
-  }
-};
-
-/**
- * `reviews(last:1)` returns the newest matching review, and the three
- * SUBMITTED states are exactly the reviews that count as "I reviewed this":
- * PENDING is the viewer's own unsubmitted draft and DISMISSED was explicitly
- * retracted, so neither anchors a "since my review" diff.
- */
-const LAST_REVIEW_QUERY = `query($owner:String!,$name:String!,$number:Int!,$author:String!){
+const VIEWER_REVIEWS_QUERY = `query($owner:String!,$name:String!,$number:Int!){
+  viewer{login}
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
-      reviews(last:1,author:$author,states:[APPROVED,CHANGES_REQUESTED,COMMENTED]){
-        nodes{state submittedAt commit{oid}}
+      reviews(last:100,states:[APPROVED,CHANGES_REQUESTED,COMMENTED,DISMISSED]){
+        nodes{state submittedAt viewerDidAuthor commit{oid}}
       }
     }
   }
 }`;
 
-interface LastReviewPage {
+interface ViewerReviewsPage {
   data: {
+    viewer: { login: string };
     repository: {
       pullRequest: {
         reviews: {
-          nodes: { state: string; submittedAt: string | null; commit: { oid: string } | null }[];
+          nodes: {
+            state: string;
+            submittedAt: string | null;
+            viewerDidAuthor: boolean;
+            commit: { oid: string } | null;
+          }[];
         };
       };
     };
@@ -1202,26 +1218,52 @@ export interface ViewerReview {
   state: string;
 }
 
+/** A `latestReviews` entry usable as an anchor: the viewer's, with a commit. */
+const anchorFromLatest = (
+  latestReviews: readonly GhLatestReview[],
+  login: string,
+): ViewerReview | null => {
+  const mine = latestReviews.find((entry) => entry.author?.login === login);
+  return mine?.commit && mine.submittedAt
+    ? { oid: mine.commit.oid, submittedAt: mine.submittedAt, state: mine.state }
+    : null;
+};
+
 /**
  * The viewer's most recent submitted review on `repo#number`, or null when
- * they have never submitted one (or GitHub reports one without a commit —
- * possible for very old reviews, and useless as a diff anchor either way).
+ * they have never submitted one.
+ *
+ * `latestReviews` — which the session build already fetched, and which the
+ * header's reviewer strip renders — is the PREFERRED source, so the strip and
+ * this scope cannot disagree about the viewer's own row. It is not sufficient
+ * on its own, though: verified live against GitHub, `latestReviews` omits the
+ * PR author's own self-reviews entirely (purr's whole stacked-PR workflow is
+ * self-review), and it holds one review per reviewer, which is null-commit on
+ * some very old reviews. So the query's own list is the fallback, walked from
+ * the newest backwards for the first entry that has a commit to anchor on.
  */
 export const viewerLastReview = async (
   repo: string,
   number: number,
+  latestReviews: readonly GhLatestReview[] = [],
 ): Promise<ViewerReview | null> => {
   const { owner, name } = splitRepo(repo);
-  const author = await viewerLogin();
-  const page = await ghGraphqlAsync<LastReviewPage>(LAST_REVIEW_QUERY, {
+  const page = await ghGraphqlAsync<ViewerReviewsPage>(VIEWER_REVIEWS_QUERY, {
     owner,
     name,
     number,
-    author,
   });
-  const node = page.data.repository.pullRequest.reviews.nodes[0];
-  if (!node?.commit || !node.submittedAt) return null;
-  return { oid: node.commit.oid, submittedAt: node.submittedAt, state: node.state };
+  const fromStrip = anchorFromLatest(latestReviews, page.data.viewer.login);
+  if (fromStrip) return fromStrip;
+  const mine = page.data.repository.pullRequest.reviews.nodes.filter(
+    (node) => node.viewerDidAuthor,
+  );
+  for (const node of mine.toReversed()) {
+    if (node.commit && node.submittedAt) {
+      return { oid: node.commit.oid, submittedAt: node.submittedAt, state: node.state };
+    }
+  }
+  return null;
 };
 
 /**

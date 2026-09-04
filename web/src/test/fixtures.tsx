@@ -131,10 +131,10 @@ export const makeLastReview = (overrides: Partial<LastReviewPayload> = {}): Last
   reviewedOid: "c1oid",
   submittedAt: "2026-08-30T12:00:00Z",
   state: "COMMENTED",
+  status: "changes",
   sinceOid: "c1oid",
   sinceShort: "c1oid00",
-  rebased: false,
-  atHead: false,
+  anchor: "exact",
   ...overrides,
 });
 
@@ -313,6 +313,9 @@ const initialUi = (): Partial<UiState> => ({
   filter: "",
   hideReviewed: false,
   focusLine: null,
+  // Cleared per test, or a recorded fetched-scope failure would leak into the
+  // next test's rail rendering.
+  scopeErrors: new Set<string>(),
   context: 3,
   composer: null,
   fileComposerPath: null,

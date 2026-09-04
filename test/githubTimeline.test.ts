@@ -255,7 +255,11 @@ void test("listTimeline groups a run of consecutive PullRequestCommit nodes into
     "GitHub's own (oldest-first) order is preserved",
   );
   assert.equal(event.at, "2026-01-04T00:29:00Z", "the run's `at` is its LAST commit's date");
-  assert.equal(event.id, "commits:c0", "synthesized from the first commit's oid");
+  assert.equal(
+    event.id,
+    "commits:0:c0",
+    "synthesized from the run's ordinal + first commit's oid, so two runs of the same commit can't collide",
+  );
   assert.equal(event.commits[0]!.short, "c0");
   assert.equal(event.commits[0]!.author, "committer1");
 });
@@ -291,6 +295,67 @@ void test("listTimeline breaks a commit run at a non-commit event, then starts a
     events[2]!.commits.map((c) => c.oid),
     ["b1"],
   );
+});
+
+void test("two runs headed by the same commit get distinct ids (React keys can't collide)", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(
+    timelinePages([
+      commitNode("same", "2026-01-05T00:00:00Z"),
+      {
+        __typename: "ClosedEvent",
+        id: "CE_1",
+        createdAt: "2026-01-05T00:02:00Z",
+        actor: { login: "octocat" },
+      },
+      // The same oid heads a second run (a revert-and-re-push).
+      commitNode("same", "2026-01-05T00:03:00Z"),
+    ]),
+  );
+  const events = await github.listTimeline("octo/widgets", 7);
+  const ids = events.filter((event) => event.type === "commits_pushed").map((event) => event.id);
+  assert.equal(ids.length, 2);
+  assert.notEqual(ids[0], ids[1]);
+});
+
+void test("a run's author-controlled committedDate is clamped to its neighbours", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(
+    timelinePages([
+      {
+        __typename: "ClosedEvent",
+        id: "CE_before",
+        createdAt: "2026-01-05T00:00:00Z",
+        actor: { login: "octocat" },
+      },
+      // GIT_COMMITTER_DATE is fully author-controlled: this run claims 2099,
+      // which would otherwise sort it past every later event in the client's
+      // chronological merge. GitHub's own timeline order is the authority.
+      commitNode("bogus", "2099-01-01T00:00:00Z"),
+      {
+        __typename: "ReopenedEvent",
+        id: "RE_after",
+        createdAt: "2026-01-05T00:05:00Z",
+        actor: { login: "octocat" },
+      },
+    ]),
+  );
+  const events = await github.listTimeline("octo/widgets", 7);
+  assert.equal(events[1]!.at, "2026-01-05T00:05:00Z", "clamped to the next event");
+  // And a backdated run can't jump behind the event it followed.
+  gh.respond(
+    timelinePages([
+      {
+        __typename: "ClosedEvent",
+        id: "CE_before",
+        createdAt: "2026-01-05T00:00:00Z",
+        actor: { login: "octocat" },
+      },
+      commitNode("backdated", "1970-01-01T00:00:00Z"),
+    ]),
+  );
+  const backdated = await github.listTimeline("octo/widgets", 7);
+  assert.equal(backdated[1]!.at, "2026-01-05T00:00:00Z", "clamped to the previous event");
 });
 
 void test("listTimeline falls back to the commit author's name when there's no linked user", async (t) => {

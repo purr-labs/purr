@@ -13,6 +13,7 @@ import {
   resetUi,
 } from "../test/fixtures.tsx";
 import type { SessionWithRanges } from "../lib/scope.ts";
+import { scopeErrorKey } from "../actions.ts";
 import { sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
@@ -369,9 +370,10 @@ describe("CommitRail since-my-review entry", () => {
     const session = sinceSession(
       makeLastReview({
         reviewedOid: "cccc33",
-        sinceOid: "cccc33",
-        sinceShort: "cccc33",
-        atHead: true,
+        status: "at-head",
+        sinceOid: null,
+        sinceShort: null,
+        anchor: null,
       }),
     );
     queryClient.setQueryData(sessionKey(fixtureRef), session);
@@ -383,17 +385,48 @@ describe("CommitRail since-my-review entry", () => {
     expect(useUi.getState().scope).toBe("head");
   });
 
-  it("explains an unresolvable (force-pushed) review commit instead of offering a diff", () => {
+  // THE BLOCKER, from the rail's side: a force-push that dropped the reviewed
+  // commits must read as exactly that, never as "no changes since your review".
+  it("says the reviewed commit was force-pushed away, never that nothing changed", () => {
     const session = sinceSession(
-      makeLastReview({ reviewedOid: "f".repeat(40), sinceOid: null, sinceShort: null }),
+      makeLastReview({
+        reviewedOid: "f".repeat(40),
+        status: "dropped",
+        sinceOid: null,
+        sinceShort: null,
+        anchor: null,
+      }),
     );
     queryClient.setQueryData(sessionKey(fixtureRef), session);
     const { container } = renderWithData(<CommitRail />, { session });
     const row = sinceRow(container)!;
-    expect(row.textContent).toContain("force-push");
+    expect(row.textContent).toContain("force-pushed away");
+    expect(row.textContent).not.toContain("no changes since your review");
     expect(row.className).toContain("commit-inert");
     fireEvent.click(row);
     expect(useUi.getState().scope).toBe("head");
+  });
+
+  it("offers a retry when the prefetched view failed, instead of a blank row", () => {
+    const session = sinceSession();
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    // The since view is PREFETCHED, so its failure can't toast (the user may
+    // be looking at another scope) — but it must not be invisible either.
+    resetUi({ scope: "head", pr: fixtureRef });
+    useUi.setState({ scopeErrors: new Set([scopeErrorKey(fixtureRef, "since:aaaa11")]) });
+    const { container } = renderWithData(<CommitRail />, { session });
+    const row = sinceRow(container)!;
+    expect(row.textContent).toContain("click to retry");
+    // Clicking retries the fetch rather than selecting a scope with no files.
+    const spy = vi.fn((url: string) =>
+      Promise.resolve({ ok: false, url, json: () => Promise.resolve({}) }),
+    );
+    vi.stubGlobal("fetch", spy);
+    fireEvent.click(row);
+    expect(useUi.getState().scopeErrors.size).toBe(0);
+    expect(useUi.getState().scope).toBe("head");
+    expect(spy.mock.calls.map((call) => call[0]).join()).toContain("/range?since=aaaa11");
+    vi.unstubAllGlobals();
   });
 
   it("labels a force-push fallback as approximate but keeps it selectable", () => {
@@ -402,13 +435,13 @@ describe("CommitRail since-my-review entry", () => {
         reviewedOid: "f".repeat(40),
         sinceOid: "aaaa11",
         sinceShort: "aaaa11",
-        rebased: true,
+        anchor: "ancestor",
       }),
     );
     queryClient.setQueryData(sessionKey(fixtureRef), session);
     const { container } = renderWithData(<CommitRail />, { session });
     const row = sinceRow(container)!;
-    expect(row.textContent).toContain("nearest commit after a force-push");
+    expect(row.textContent).toContain("nearest shared commit after a force-push");
     expect(row.className).not.toContain("commit-inert");
     fireEvent.click(row);
     expect(useUi.getState().scope).toBe("since:aaaa11");
