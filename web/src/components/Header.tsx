@@ -10,7 +10,7 @@ import { pendingCommentCount } from "../lib/threads.ts";
 import { exactTime, relativeTime } from "../lib/time.ts";
 import { useIsTruncated } from "../lib/useIsTruncated.ts";
 import { useChecks, useNotes, useReview, useSession, useStatus } from "../queries.ts";
-import { prTabKey, toast, toggleInbox, useUi } from "../store.ts";
+import { prTabKey, setProgressMode, toast, toggleInbox, useUi } from "../store.ts";
 import { AssigneeStrip } from "./AssigneeStrip.tsx";
 import { ChecksIndicator } from "./ChecksIndicator.tsx";
 import { ChurnIndicator } from "./ChurnIndicator.tsx";
@@ -19,7 +19,15 @@ import { ConversationToggle } from "./ConversationPane.tsx";
 import { CourtIndicator } from "./CourtIndicator.tsx";
 import { HeaderSettingsSlot } from "./HeaderSettingsSlot.tsx";
 import { UserHoverTrigger } from "./Hovercard.tsx";
-import { InboxIcon, NoteIcon, SearchIcon, SyncIcon } from "./icons.tsx";
+import {
+  CodeIcon,
+  FileIcon,
+  InboxIcon,
+  NoteIcon,
+  SearchIcon,
+  SizeIcon,
+  SyncIcon,
+} from "./icons.tsx";
 import { OfflineIndicator } from "./OfflineIndicator.tsx";
 import { ReviewStatusPill } from "./ReviewStatusPill.tsx";
 import { Spinner } from "./Spinner.tsx";
@@ -102,6 +110,7 @@ export const Header = (): ReactNode => {
   const notesPanelOpen = useUi((state) => state.notesPanelOpen);
   const searchPanelOpen = useUi((state) => state.searchPanelOpen);
   const inboxOpen = useUi((state) => state.inboxOpen);
+  const progressMode = useUi((state) => state.progressMode);
   const unresolvedCount = review ? inboxProgress(review.threads).unresolved : 0;
   // A refresh rebuilds the whole session server-side — the slowest action in the
   // app, and the one most likely to be clicked twice.
@@ -110,7 +119,31 @@ export const Header = (): ReactNode => {
   const summary = session?.summary;
   const pendingCount = review ? pendingCommentCount(review.threads) : 0;
   const noteCount = notes?.notes.length ?? 0;
-  const percent = summary?.total ? (summary.reviewed / summary.total) * 100 : 0;
+
+  let progressTooltip = "Files reviewed at head";
+  let progressPercent = 0;
+  let progressLabel = progressMode === "files" ? "0 / 0" : "0%";
+  if (summary) {
+    if (progressMode === "size-excl-generated") {
+      progressTooltip = "Cumulative diff size reviewed (excluding generated code)";
+      progressPercent = summary.sizeExcludingGenerated.total
+        ? (summary.sizeExcludingGenerated.reviewed / summary.sizeExcludingGenerated.total) * 100
+        : 0;
+      const isComplete =
+        summary.sizeExcludingGenerated.total > 0 &&
+        summary.sizeExcludingGenerated.reviewed === summary.sizeExcludingGenerated.total;
+      progressLabel = isComplete ? "100%" : `${Math.floor(progressPercent)}%`;
+    } else if (progressMode === "size") {
+      progressTooltip = "Cumulative diff size reviewed";
+      progressPercent = summary.size.total ? (summary.size.reviewed / summary.size.total) * 100 : 0;
+      const isComplete = summary.size.total > 0 && summary.size.reviewed === summary.size.total;
+      progressLabel = isComplete ? "100%" : `${Math.floor(progressPercent)}%`;
+    } else {
+      progressTooltip = "Files reviewed at head";
+      progressPercent = summary.total ? (summary.reviewed / summary.total) * 100 : 0;
+      progressLabel = `${summary.reviewed} / ${summary.total}`;
+    }
+  }
 
   // Toasts once per (PR, drift) pair — the moment new commits are first
   // detected for a given `updatedAt` — and never for a plain PR update
@@ -274,16 +307,48 @@ export const Header = (): ReactNode => {
           <OfflineIndicator />
         </div>
         <div className="topbar-actions">
-          <Tooltip content="Files reviewed at head">
-            <div className="progress">
-              <div className="progress-bar">
-                <span style={{ width: `${percent}%` }} />
+          <div className="progress-group">
+            <Tooltip content={progressTooltip}>
+              <div className="progress">
+                <div className="progress-bar">
+                  <span style={{ width: `${progressPercent}%` }} />
+                </div>
+                <span className="progress-label">{progressLabel}</span>
               </div>
-              <span className="progress-label">
-                {summary ? `${summary.reviewed} / ${summary.total}` : "0 / 0"}
-              </span>
+            </Tooltip>
+            <div className="tree-toggle" role="group" aria-label="Progress mode">
+              <Tooltip content="Show by file count">
+                <button
+                  className="tree-toggle-btn btn-toggle"
+                  aria-pressed={progressMode === "files"}
+                  aria-label="Show by file count"
+                  onClick={() => setProgressMode("files")}
+                >
+                  <FileIcon />
+                </button>
+              </Tooltip>
+              <Tooltip content="Show by diff size">
+                <button
+                  className="tree-toggle-btn btn-toggle"
+                  aria-pressed={progressMode === "size"}
+                  aria-label="Show by diff size"
+                  onClick={() => setProgressMode("size")}
+                >
+                  <SizeIcon />
+                </button>
+              </Tooltip>
+              <Tooltip content="Show by diff size (excluding generated code)">
+                <button
+                  className="tree-toggle-btn btn-toggle"
+                  aria-pressed={progressMode === "size-excl-generated"}
+                  aria-label="Show by diff size (excluding generated code)"
+                  onClick={() => setProgressMode("size-excl-generated")}
+                >
+                  <CodeIcon />
+                </button>
+              </Tooltip>
             </div>
-          </Tooltip>
+          </div>
           <ConversationToggle />
           <Tooltip content="Review inbox — respond to feedback thread by thread (i)">
             <button

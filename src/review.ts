@@ -351,8 +351,25 @@ const commitChecksFor = (
   return raw ? computeChecksRollup(raw) : null;
 };
 
-export const commitViews = ({ pr, state, dir, commitChecks }: Session): CommitView[] =>
-  pr.commits.map((commit) => {
+/** A base..rev file's shape independent of reviewed state — everything
+ * `viewShapeBetween` needs `git` for (blob, churn, generated). Splitting this
+ * out of `FileView` is what lets `headShapeCache` below cache it across
+ * reviewed-state mutations: none of these fields change when a file is
+ * marked reviewed, only `store.isApproved`'s answer does. */
+type FileShape = Omit<FileView, "reviewed">;
+
+type CommitShape = Omit<CommitView, "files" | "reviewedCount" | "checks"> & {
+  files: FileShape[];
+};
+
+const commitShapeCache = new WeakMap<Session, CommitShape[]>();
+
+const commitShapes = (session: Session): CommitShape[] => {
+  const cached = commitShapeCache.get(session);
+  if (cached) return cached;
+
+  const { pr, dir } = session;
+  const shapes = pr.commits.map((commit) => {
     const meta = git.commitMeta(commit.oid, dir);
     const changed = git.filesInCommit(commit.oid, dir);
     const blobs = git.blobsAt(
@@ -362,13 +379,12 @@ export const commitViews = ({ pr, state, dir, commitChecks }: Session): CommitVi
     );
     const numstats = git.numstatInRange(`${commit.oid}^`, commit.oid, dir);
     const churnInfo = churnInfoByPath(numstats, commit.oid, dir);
-    const files: FileView[] = changed.map((file) => {
+    const files: FileShape[] = changed.map((file) => {
       const blob = blobs[file.path] ?? store.ABSENT_BLOB;
       const info = churnInfo[file.path] ?? ZERO_CHURN;
       return {
         ...file,
         blob,
-        reviewed: store.isApproved(state, file.path, blob),
         additions: info.additions,
         deletions: info.deletions,
         generated: info.generated,
@@ -377,18 +393,55 @@ export const commitViews = ({ pr, state, dir, commitChecks }: Session): CommitVi
     return {
       ...meta,
       files,
-      reviewedCount: files.filter((file) => file.reviewed).length,
       churn: buildChurnPayload(numstats, churnInfo),
-      checks: commitChecksFor(commitChecks, commit.oid),
     };
   });
 
-/** A base..rev file's shape independent of reviewed state — everything
- * `viewShapeBetween` needs `git` for (blob, churn, generated). Splitting this
- * out of `FileView` is what lets `headShapeCache` below cache it across
- * reviewed-state mutations: none of these fields change when a file is
- * marked reviewed, only `store.isApproved`'s answer does. */
-type FileShape = Omit<FileView, "reviewed">;
+  commitShapeCache.set(session, shapes);
+  return shapes;
+};
+
+export const commitViews = (session: Session): CommitView[] => {
+  const shapes = commitShapes(session);
+  const headFiles = headShape(session).files;
+  const headPaths = new Set<string>();
+
+  const parent = new Map<string, string>();
+  const find = (p: string): string => {
+    if (!parent.has(p)) parent.set(p, p);
+    if (parent.get(p) !== p) parent.set(p, find(parent.get(p)!));
+    return parent.get(p)!;
+  };
+  const union = (p1: string, p2: string): void => {
+    if (!p1 || !p2) return;
+    const r1 = find(p1);
+    const r2 = find(p2);
+    if (r1 !== r2) parent.set(r1, r2);
+  };
+
+  for (const f of headFiles) if (f.oldPath) union(f.path, f.oldPath);
+  for (const shape of shapes) {
+    for (const f of shape.files) if (f.oldPath) union(f.path, f.oldPath);
+  }
+
+  for (const f of headFiles) {
+    headPaths.add(find(f.path));
+  }
+
+  return shapes.map((shape) => {
+    const files = shape.files.map((file) => ({
+      ...file,
+      reviewed: store.isApproved(session.state, file.path, file.blob),
+      survivesToHead: headPaths.has(find(file.path)),
+    }));
+    return {
+      ...shape,
+      files,
+      reviewedCount: files.filter((file) => file.reviewed).length,
+      checks: commitChecksFor(session.commitChecks, shape.oid),
+    };
+  });
+};
 
 /**
  * The shared base..rev shape builder: `rev`'s name-status file list against
@@ -464,13 +517,39 @@ const applyReviewed = (
 ): {
   files: FileView[];
   churn: ChurnPayload;
-} => ({
-  files: shape.files.map((file) => ({
-    ...file,
-    reviewed: store.isApproved(session.state, file.path, file.blob),
-  })),
-  churn: shape.churn,
-});
+} => {
+  const headFiles = headShape(session).files;
+  const headPaths = new Set<string>();
+
+  const parent = new Map<string, string>();
+  const find = (p: string): string => {
+    if (!parent.has(p)) parent.set(p, p);
+    if (parent.get(p) !== p) parent.set(p, find(parent.get(p)!));
+    return parent.get(p)!;
+  };
+  const union = (p1: string, p2: string): void => {
+    if (!p1 || !p2) return;
+    const r1 = find(p1);
+    const r2 = find(p2);
+    if (r1 !== r2) parent.set(r1, r2);
+  };
+
+  for (const f of headFiles) if (f.oldPath) union(f.path, f.oldPath);
+  for (const f of shape.files) if (f.oldPath) union(f.path, f.oldPath);
+
+  for (const f of headFiles) {
+    headPaths.add(find(f.path));
+  }
+
+  return {
+    files: shape.files.map((file) => ({
+      ...file,
+      reviewed: store.isApproved(session.state, file.path, file.blob),
+      survivesToHead: headPaths.has(find(file.path)),
+    })),
+    churn: shape.churn,
+  };
+};
 
 /**
  * The shared base..rev view builder: same contract as `viewShapeBetween`
@@ -917,7 +996,96 @@ export const historyFor = (session: Session, path: string, rev: string): History
 export const summary = (session: Session): ReviewSummary => {
   const files = headView(session);
   const reviewed = files.filter((file) => file.reviewed).length;
-  return { total: files.length, reviewed, remaining: files.length - reviewed };
+  let sizeTotal = 0;
+  let sizeReviewed = 0;
+  let sizeTotalExclGenerated = 0;
+  let sizeReviewedExclGenerated = 0;
+
+  const parent = new Map<string, string>();
+  const find = (p: string): string => {
+    if (!parent.has(p)) parent.set(p, p);
+    if (parent.get(p) !== p) parent.set(p, find(parent.get(p)!));
+    return parent.get(p)!;
+  };
+  const union = (p1: string, p2: string): void => {
+    if (!p1 || !p2) return;
+    const r1 = find(p1);
+    const r2 = find(p2);
+    if (r1 !== r2) parent.set(r1, r2);
+  };
+
+  const cViews = commitViews(session);
+  for (const f of files) if (f.oldPath) union(f.path, f.oldPath);
+  for (const cv of cViews) for (const f of cv.files) if (f.oldPath) union(f.path, f.oldPath);
+
+  interface ChurnStats {
+    total: number;
+    reviewed: number;
+    totalExclGen: number;
+    reviewedExclGen: number;
+  }
+  const statsByPath = new Map<string, ChurnStats>();
+
+  for (const cv of cViews) {
+    for (const file of cv.files) {
+      const churn = file.additions + file.deletions;
+      const key = find(file.path);
+      const stats = statsByPath.get(key) ?? {
+        total: 0,
+        reviewed: 0,
+        totalExclGen: 0,
+        reviewedExclGen: 0,
+      };
+      stats.total += churn;
+      if (file.reviewed) stats.reviewed += churn;
+      if (!file.generated) {
+        stats.totalExclGen += churn;
+        if (file.reviewed) stats.reviewedExclGen += churn;
+      }
+      statsByPath.set(key, stats);
+    }
+  }
+
+  const headFilesMap = new Map(files.map((f) => [find(f.path), f]));
+
+  for (const file of files) {
+    const key = find(file.path);
+    if (!statsByPath.has(key)) {
+      const churn = file.additions + file.deletions;
+      statsByPath.set(key, {
+        total: churn,
+        reviewed: 0,
+        totalExclGen: file.generated ? 0 : churn,
+        reviewedExclGen: 0,
+      });
+    }
+  }
+
+  for (const [path, stats] of statsByPath.entries()) {
+    const headFile = headFilesMap.get(path);
+    if (!headFile) continue;
+
+    let fileReviewed = stats.reviewed;
+    let fileReviewedExclGen = stats.reviewedExclGen;
+
+    if (headFile.reviewed) {
+      fileReviewed = stats.total;
+      fileReviewedExclGen = stats.totalExclGen;
+    }
+
+    sizeTotal += stats.total;
+    sizeReviewed += fileReviewed;
+    sizeTotalExclGenerated += stats.totalExclGen;
+    sizeReviewedExclGenerated += fileReviewedExclGen;
+  }
+
+  return {
+    total: files.length,
+    reviewed,
+    remaining: files.length - reviewed,
+    size: { total: sizeTotal, reviewed: sizeReviewed },
+    sizeExcludingGenerated: { total: sizeTotalExclGenerated, reviewed: sizeReviewedExclGenerated },
+  };
 };
 
 /**

@@ -31,6 +31,7 @@ export interface TabCardProps {
  * dropping any slot the model left `undefined`.
  */
 export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardProps): ReactNode => {
+  const progressMode = useUi((state) => state.progressMode);
   // The tab's persisted identity snapshot — the one source that exists for a
   // RESTORED tab with no session and no live activity, and the reason this card
   // never has to say "open to load details" any more. A store read, not a
@@ -82,6 +83,21 @@ export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardPro
   const truncatedHead = branches ? truncateBranchHead(branches.head) : null;
   const headTruncated = branches !== undefined && truncatedHead !== branches.head;
 
+  let progressText = "";
+  if (model.size?.summary && model.size.summary.total > 0) {
+    if (progressMode === "size-excl-generated") {
+      const { total, reviewed } = model.size.summary.sizeExcludingGenerated;
+      const isComplete = total > 0 && reviewed === total;
+      progressText = `${isComplete ? 100 : Math.floor(total ? (reviewed / total) * 100 : 0)}% reviewed (no gen)`;
+    } else if (progressMode === "size") {
+      const { total, reviewed } = model.size.summary.size;
+      const isComplete = total > 0 && reviewed === total;
+      progressText = `${isComplete ? 100 : Math.floor(total ? (reviewed / total) * 100 : 0)}% reviewed`;
+    } else {
+      progressText = `${model.size.summary.reviewed} / ${model.size.summary.total} reviewed`;
+    }
+  }
+
   return (
     <span className="pr-tab-card">
       {model.title && <span className="pr-tab-card-title">{model.title}</span>}
@@ -118,8 +134,12 @@ export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardPro
           <span className="pr-tab-card-add">+{model.size.additions}</span>{" "}
           <span className="pr-tab-card-del">−{model.size.deletions}</span>
           {` · ${model.size.files} file${model.size.files === 1 ? "" : "s"}`}
-          {model.size.total !== undefined &&
-            ` · ${model.size.reviewed} / ${model.size.total} reviewed`}
+          {progressText && (
+            <span>
+              {" · "}
+              {progressText}
+            </span>
+          )}
         </span>
       )}
       {verdictCourt && (

@@ -32,6 +32,7 @@ import type {
   PrRefPayload,
   ReviewPayload,
   ReviewStatePayload,
+  ReviewSummary,
   SessionPayload,
 } from "@purr/api-types";
 
@@ -98,8 +99,7 @@ export interface TabCardSize {
   additions: number;
   deletions: number;
   files: number;
-  reviewed?: number;
-  total?: number;
+  summary?: ReviewSummary;
 }
 
 export interface TabCardVerdict {
@@ -423,8 +423,7 @@ export const buildTabCard = (inputs: TabCardInputs): TabCardModel => {
         additions: session.pr.additions,
         deletions: session.pr.deletions,
         files: session.headFiles.length,
-        reviewed: session.summary.total > 0 ? session.summary.reviewed : undefined,
-        total: session.summary.total > 0 ? session.summary.total : undefined,
+        summary: session.summary,
       }
     : undefined;
 

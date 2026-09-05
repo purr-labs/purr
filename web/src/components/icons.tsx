@@ -91,3 +91,32 @@ export const CommentDiscussionIcon = (): ReactNode => (
     <path d="M1.75 1h8.5c.966 0 1.75.784 1.75 1.75v5.5A1.75 1.75 0 0 1 10.25 10H7.061l-2.574 2.573A1.458 1.458 0 0 1 2 11.543V10h-.25A1.75 1.75 0 0 1 0 8.25v-5.5C0 1.784.784 1 1.75 1ZM1.5 2.75v5.5c0 .138.112.25.25.25h1a.75.75 0 0 1 .75.75v2.19l2.72-2.72a.749.749 0 0 1 .53-.22h3.5a.25.25 0 0 0 .25-.25v-5.5a.25.25 0 0 0-.25-.25h-8.5a.25.25 0 0 0-.25.25Zm13 2a.25.25 0 0 0-.25-.25h-.5a.75.75 0 0 1 0-1.5h.5c.966 0 1.75.784 1.75 1.75v5.5A1.75 1.75 0 0 1 14.25 12H14v1.543a1.458 1.458 0 0 1-2.487 1.03L9.22 12.28a.749.749 0 0 1 .53-1.28c.199 0 .389.079.53.22l2.22 2.22v-2.19a.75.75 0 0 1 .75-.75h1a.25.25 0 0 0 .25-.25Z" />
   </svg>
 );
+
+export const FileIcon = (): ReactNode => (
+  <svg {...ICON_PROPS} className="btn-icon">
+    <path d="M7 5h5" />
+    <path d="M7 8h5" />
+    <path d="M7 11h5" />
+    <circle cx="3.5" cy="5" r="1" />
+    <circle cx="3.5" cy="8" r="1" />
+    <circle cx="3.5" cy="11" r="1" />
+  </svg>
+);
+
+export const SizeIcon = (): ReactNode => (
+  <svg {...ICON_PROPS} className="btn-icon">
+    <line x1="4" y1="12" x2="12" y2="4" />
+    <circle cx="5" cy="5" r="1.5" />
+    <circle cx="11" cy="11" r="1.5" />
+  </svg>
+);
+
+export const CodeIcon = (): ReactNode => (
+  <svg {...ICON_PROPS} className="btn-icon">
+    <polyline points="4 5 1 8 4 11" />
+    <polyline points="12 5 15 8 12 11" />
+    <line x1="6" y1="11" x2="10" y2="5" />
+    <circle cx="7" cy="6" r="1" />
+    <circle cx="9" cy="10" r="1" />
+  </svg>
+);

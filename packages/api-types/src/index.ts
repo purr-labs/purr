@@ -51,6 +51,12 @@ export interface FileView {
   additions: number;
   deletions: number;
   generated: boolean;
+  /**
+   * True if this file (or its rename chain) exists in the final PR head diff.
+   * Files fully reverted/deleted in later commits will have this as false
+   * when viewed inside an intermediate commit scope.
+   */
+  survivesToHead?: boolean;
 }
 
 /**
@@ -90,6 +96,14 @@ export interface ReviewSummary {
   total: number;
   reviewed: number;
   remaining: number;
+  size: {
+    total: number;
+    reviewed: number;
+  };
+  sizeExcludingGenerated: {
+    total: number;
+    reviewed: number;
+  };
 }
 
 /** One line of a parsed diff hunk. */

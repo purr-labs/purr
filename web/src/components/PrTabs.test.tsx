@@ -380,7 +380,13 @@ describe("PrTabs — tab card", () => {
           makeSession({
             pr: { ...makeSession().pr, additions: 412, deletions: 38, review },
             headFiles: Array.from({ length: 14 }, (_, i) => makeFile(`f${i}.ts`)),
-            summary: { total: 14, reviewed: 6, remaining: 8 },
+            summary: {
+              total: 14,
+              reviewed: 6,
+              remaining: 8,
+              size: { total: 0, reviewed: 0 },
+              sizeExcludingGenerated: { total: 0, reviewed: 0 },
+            },
           }),
         );
         client.setQueryData(reviewKey(prB), emptyReview);

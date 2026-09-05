@@ -104,7 +104,13 @@ describe("buildTabCard — full inputs (§1.2's line order)", () => {
           generated: false,
         },
       ],
-      summary: { total: 14, reviewed: 6, remaining: 8 },
+      summary: {
+        total: 14,
+        reviewed: 6,
+        remaining: 8,
+        size: { total: 0, reviewed: 0 },
+        sizeExcludingGenerated: { total: 0, reviewed: 0 },
+      },
       viewerLogin: "octocat",
     });
     const review = makeReview({
@@ -137,7 +143,18 @@ describe("buildTabCard — full inputs (§1.2's line order)", () => {
     expect(model.identity.chip).toEqual({ label: "open", kind: "open" });
     expect(model.identity.author).toBe("alice");
     expect(model.identity.branches).toEqual({ head: "feat/widgets", base: "main" });
-    expect(model.size).toEqual({ additions: 412, deletions: 38, files: 2, reviewed: 6, total: 14 });
+    expect(model.size).toEqual({
+      additions: 412,
+      deletions: 38,
+      files: 2,
+      summary: {
+        total: 14,
+        reviewed: 6,
+        remaining: 8,
+        size: { total: 0, reviewed: 0 },
+        sizeExcludingGenerated: { total: 0, reviewed: 0 },
+      },
+    });
     expect(model.verdict?.text).toContain("bob");
     expect(model.checks).toBe("✓ checks 1/1");
     expect(model.threads).toBe("1 unresolved thread");
@@ -354,12 +371,18 @@ describe("buildTabCard — progress omitted when total is 0", () => {
           generated: false,
         },
       ],
-      summary: { total: 0, reviewed: 0, remaining: 0 },
+      summary: {
+        total: 0,
+        reviewed: 0,
+        remaining: 0,
+        size: { total: 0, reviewed: 0 },
+        sizeExcludingGenerated: { total: 0, reviewed: 0 },
+      },
     });
     const model = buildTabCard(baseInputs({ session, sessionAt: NOW - 1000 }));
     expect(model.size?.files).toBe(1);
-    expect(model.size?.reviewed).toBeUndefined();
-    expect(model.size?.total).toBeUndefined();
+    expect(model.size?.summary?.total).toBe(0);
+    expect(model.size?.summary?.reviewed).toBe(0);
   });
 });
 

@@ -921,6 +921,17 @@ a.pr-title:focus-visible .pr-title-text {
   border-color: var(--red);
 }
 
+.progress-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: 8px;
+}
+
+.progress-group .progress {
+  margin-right: 4px;
+}
+
 .progress {
   display: flex;
   align-items: center;
@@ -1528,7 +1539,8 @@ input[type="checkbox"]:disabled {
   background: var(--bg-raised);
   border-color: var(--accent);
 }
-.file.reviewed .file-name {
+.file.reviewed .file-name,
+.file.reverted .file-name {
   color: var(--text-muted);
   text-decoration: line-through;
 }
@@ -1546,6 +1558,11 @@ input[type="checkbox"]:disabled {
   font-family: var(--mono);
   font-size: 11px;
   font-weight: 700;
+}
+
+.status-reverted {
+  color: var(--text-muted);
+  text-decoration: line-through;
 }
 
 .status-added {

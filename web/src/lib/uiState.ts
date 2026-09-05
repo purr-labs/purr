@@ -70,6 +70,10 @@ import {
 
 /* ------------------------------------------------------------- the schema */
 
+export type ProgressMode = "files" | "size" | "size-excl-generated";
+export const isProgressMode = (val: unknown): val is ProgressMode =>
+  val === "files" || val === "size" || val === "size-excl-generated";
+
 /** App-wide persisted state: display prefs, plus the open-tab session itself. */
 export interface GlobalUiState {
   /** Also mirrored to localStorage for the pre-paint snippet; this is the truth. */
@@ -83,6 +87,7 @@ export interface GlobalUiState {
   /** The dark-mode theme family pick. Also mirrored to localStorage. */
   darkTheme: DarkFamilyId;
   view: ViewMode;
+  progressMode: ProgressMode;
   hideWhitespace: boolean;
   wrap: boolean;
   treeView: boolean;
@@ -365,6 +370,7 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   set(out, "lightTheme", asGuarded(raw.lightTheme, isLightFamilyId));
   set(out, "darkTheme", asGuarded(raw.darkTheme, isDarkFamilyId));
   set(out, "view", asGuarded(raw.view, isViewMode));
+  set(out, "progressMode", asGuarded(raw.progressMode, isProgressMode));
   set(out, "hideWhitespace", asBoolean(raw.hideWhitespace));
   set(out, "wrap", asBoolean(raw.wrap));
   set(out, "treeView", asBoolean(raw.treeView));

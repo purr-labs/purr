@@ -301,8 +301,25 @@ describe("FilePane", () => {
         });
         const spy = fakeFetchSpy({
           "/sync-status": { pending: [], failed: [], staleSkipped: false, staleEpoch: 0 },
-          "/reviewed/bulk": { summary: { total: 3, reviewed: 3, remaining: 0 }, syncPaths: [] },
-          "/session": makeSession({ summary: { total: 3, reviewed: 3, remaining: 0 } }),
+          "/reviewed/bulk": {
+            summary: {
+              total: 3,
+              reviewed: 3,
+              remaining: 0,
+              size: { total: 0, reviewed: 0 },
+              sizeExcludingGenerated: { total: 0, reviewed: 0 },
+            },
+            syncPaths: [],
+          },
+          "/session": makeSession({
+            summary: {
+              total: 3,
+              reviewed: 3,
+              remaining: 0,
+              size: { total: 0, reviewed: 0 },
+              sizeExcludingGenerated: { total: 0, reviewed: 0 },
+            },
+          }),
         });
         vi.stubGlobal("fetch", spy);
         renderWithData(<FilePane />, { session: nested });
@@ -329,8 +346,25 @@ describe("FilePane", () => {
         });
         const spy = fakeFetchSpy({
           "/sync-status": { pending: [], failed: [], staleSkipped: false, staleEpoch: 0 },
-          "/reviewed/bulk": { summary: { total: 2, reviewed: 0, remaining: 2 }, syncPaths: [] },
-          "/session": makeSession({ summary: { total: 2, reviewed: 0, remaining: 2 } }),
+          "/reviewed/bulk": {
+            summary: {
+              total: 2,
+              reviewed: 0,
+              remaining: 2,
+              size: { total: 0, reviewed: 0 },
+              sizeExcludingGenerated: { total: 0, reviewed: 0 },
+            },
+            syncPaths: [],
+          },
+          "/session": makeSession({
+            summary: {
+              total: 2,
+              reviewed: 0,
+              remaining: 2,
+              size: { total: 0, reviewed: 0 },
+              sizeExcludingGenerated: { total: 0, reviewed: 0 },
+            },
+          }),
         });
         vi.stubGlobal("fetch", spy);
         renderWithData(<FilePane />, { session: allReviewed });
@@ -348,8 +382,25 @@ describe("FilePane", () => {
       it("clicking the checkbox does not collapse the directory or open the folder view", async () => {
         stubFetch({
           "/sync-status": { pending: [], failed: [], staleSkipped: false, staleEpoch: 0 },
-          "/reviewed/bulk": { summary: { total: 2, reviewed: 2, remaining: 0 }, syncPaths: [] },
-          "/session": makeSession({ summary: { total: 2, reviewed: 2, remaining: 0 } }),
+          "/reviewed/bulk": {
+            summary: {
+              total: 2,
+              reviewed: 2,
+              remaining: 0,
+              size: { total: 0, reviewed: 0 },
+              sizeExcludingGenerated: { total: 0, reviewed: 0 },
+            },
+            syncPaths: [],
+          },
+          "/session": makeSession({
+            summary: {
+              total: 2,
+              reviewed: 2,
+              remaining: 0,
+              size: { total: 0, reviewed: 0 },
+              sizeExcludingGenerated: { total: 0, reviewed: 0 },
+            },
+          }),
         });
         renderWithData(<FilePane />, { session });
         const box = checkboxFor("src");

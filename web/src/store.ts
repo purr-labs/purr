@@ -38,6 +38,7 @@ import { panelLayoutOf } from "./lib/layoutStorage.ts";
 import { parsePrRefKey, prRefKey } from "./lib/prRef.ts";
 import {
   isSearchMode,
+  isProgressMode,
   persistGlobal,
   persistPr,
   persistSession,
@@ -45,6 +46,7 @@ import {
   readPr,
   readSession,
   type PrUiState,
+  type ProgressMode,
 } from "./lib/uiState.ts";
 import { extendSelection, startSelection, type LineSelection } from "./lib/lineSelection.ts";
 import {
@@ -397,6 +399,8 @@ export interface UiState extends PrSnapshot {
   treeView: boolean;
   /** File pane sort: path (default) or diff size; persisted, applies globally. */
   fileSort: FileSortMode;
+  /** Progress tracker mode: files, size, size-excl-generated; persisted, applies globally. */
+  progressMode: ProgressMode;
   /** Which way `fileSort` runs (ascending/descending); persisted, applies globally — see
    * `setFileSort`. */
   fileSortDirection: SortDirection;
@@ -460,6 +464,9 @@ const initialWrap = (): boolean => saved.wrap ?? true;
 
 const initialFileSort = (): FileSortMode =>
   saved.fileSort && isFileSortMode(saved.fileSort) ? saved.fileSort : "path";
+
+const initialProgressMode = (): ProgressMode =>
+  saved.progressMode && isProgressMode(saved.progressMode) ? saved.progressMode : "files";
 
 /** No pre-direction install ever ran a mode in anything but its default direction (path
  * ascending, size descending), so an absent/invalid saved direction falls back
@@ -629,6 +636,7 @@ export const useUi = create<UiState>(() => ({
   wrap: initialWrap(),
   treeView: saved.treeView ?? false,
   fileSort: initialFileSort(),
+  progressMode: initialProgressMode(),
   fileSortDirection: initialFileSortDirection(initialFileSort()),
   editingPaths: new Map(),
   lastSeen: initialLastSeen(),
@@ -1258,6 +1266,11 @@ export const setWrap = (wrap: boolean): void => {
 export const setTreeView = (treeView: boolean): void => {
   useUi.setState({ treeView });
   persistGlobal({ treeView });
+};
+
+export const setProgressMode = (progressMode: ProgressMode): void => {
+  useUi.setState({ progressMode });
+  persistGlobal({ progressMode });
 };
 
 /**

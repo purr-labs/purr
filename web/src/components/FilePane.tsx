@@ -105,7 +105,7 @@ export const FilePane = (): ReactNode => {
   const fileRow = (file: (typeof files)[number], indent = 0): ReactNode => (
     <Tooltip key={file.path} content={file.path}>
       <li
-        className={`file ${file.reviewed ? "reviewed" : ""} ${path === file.path ? "active" : ""}`}
+        className={`file ${file.reviewed ? "reviewed" : ""} ${file.survivesToHead === false ? "reverted" : ""} ${path === file.path ? "active" : ""}`}
         style={indent ? { paddingLeft: indent } : undefined}
         // Plain click replaces the active panel's file; ctrl/⌘-click (or
         // middle-click below) opens the file in a new split panel instead.
@@ -117,14 +117,24 @@ export const FilePane = (): ReactNode => {
           if (isMiddleClick(event)) openInSplit(file.path);
         }}
       >
-        <input
-          type="checkbox"
-          className="file-check"
-          checked={file.reviewed}
-          disabled={activeRef !== null && inflight.has(reviewedKey(activeRef, file.path))}
-          onClick={(event) => event.stopPropagation()}
-          onChange={(event) => void setReviewed(file.path, event.target.checked, { advance: true })}
-        />
+        <Tooltip
+          content={
+            file.survivesToHead === false
+              ? "This file was reverted/deleted in a later commit and will not be in the final PR"
+              : undefined
+          }
+        >
+          <input
+            type="checkbox"
+            className="file-check"
+            checked={file.reviewed}
+            disabled={activeRef !== null && inflight.has(reviewedKey(activeRef, file.path))}
+            onClick={(event) => event.stopPropagation()}
+            onChange={(event) =>
+              void setReviewed(file.path, event.target.checked, { advance: true })
+            }
+          />
+        </Tooltip>
         <span className={`status-dot status-${file.status}`}>
           {statusLetter[file.status] ?? "M"}
         </span>

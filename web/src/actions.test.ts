@@ -559,7 +559,13 @@ describe("setReviewed advance in tree mode", () => {
             path: "b/current.ts",
             blob: "blob-b/current.ts",
             reviewed: true,
-            summary: { total: 3, reviewed: 1, remaining: 2 },
+            summary: {
+              total: 3,
+              reviewed: 1,
+              remaining: 2,
+              size: { total: 0, reviewed: 0 },
+              sizeExcludingGenerated: { total: 0, reviewed: 0 },
+            },
           }),
       }),
     );
@@ -632,7 +638,13 @@ describe("implicit viewed sync", () => {
         blob: "blob-src/widget.ts",
         reviewed: true,
         headChanged: true,
-        summary: { total: 2, reviewed: 2, remaining: 0 },
+        summary: {
+          total: 2,
+          reviewed: 2,
+          remaining: 0,
+          size: { total: 0, reviewed: 0 },
+          sizeExcludingGenerated: { total: 0, reviewed: 0 },
+        },
       },
     });
     await setReviewed("src/widget.ts", true);
@@ -653,7 +665,13 @@ describe("implicit viewed sync", () => {
         blob: "blob-src/widget.ts",
         reviewed: true,
         headChanged: true,
-        summary: { total: 2, reviewed: 2, remaining: 0 },
+        summary: {
+          total: 2,
+          reviewed: 2,
+          remaining: 0,
+          size: { total: 0, reviewed: 0 },
+          sizeExcludingGenerated: { total: 0, reviewed: 0 },
+        },
       },
     });
     await setReviewed("src/widget.ts", true);
@@ -674,7 +692,13 @@ describe("implicit viewed sync", () => {
             blob: "blob-src/widget.ts",
             reviewed: true,
             headChanged: false,
-            summary: { total: 2, reviewed: 2, remaining: 0 },
+            summary: {
+              total: 2,
+              reviewed: 2,
+              remaining: 0,
+              size: { total: 0, reviewed: 0 },
+              sizeExcludingGenerated: { total: 0, reviewed: 0 },
+            },
           }),
       });
     });
@@ -691,7 +715,13 @@ describe("implicit viewed sync", () => {
       blob: "blob-src/widget.ts",
       reviewed: true,
       headChanged: true,
-      summary: { total: 2, reviewed: 2, remaining: 0 },
+      summary: {
+        total: 2,
+        reviewed: 2,
+        remaining: 0,
+        size: { total: 0, reviewed: 0 },
+        sizeExcludingGenerated: { total: 0, reviewed: 0 },
+      },
     };
     stubFetch({
       "/sync-status": { pending: [], failed: [], staleSkipped: true, staleEpoch: 1 },
@@ -724,10 +754,24 @@ describe("implicit viewed sync", () => {
     stubFetch({
       "/sync-status": { pending: [], failed: ["README.md"], staleSkipped: false, staleEpoch: 0 },
       "/reviewed/bulk": {
-        summary: { total: 2, reviewed: 2, remaining: 0 },
+        summary: {
+          total: 2,
+          reviewed: 2,
+          remaining: 0,
+          size: { total: 0, reviewed: 0 },
+          sizeExcludingGenerated: { total: 0, reviewed: 0 },
+        },
         syncPaths: ["README.md"],
       },
-      "/session": makeSession({ summary: { total: 2, reviewed: 2, remaining: 0 } }),
+      "/session": makeSession({
+        summary: {
+          total: 2,
+          reviewed: 2,
+          remaining: 0,
+          size: { total: 0, reviewed: 0 },
+          sizeExcludingGenerated: { total: 0, reviewed: 0 },
+        },
+      }),
     });
     await markAllInScope();
     expect(useUi.getState().toast).toMatch(/marked/i);
@@ -738,8 +782,25 @@ describe("implicit viewed sync", () => {
   it("bulkSetReviewed posts the given paths and desired state to /reviewed/bulk", async () => {
     const spy = fakeFetchSpy({
       "/sync-status": { pending: [], failed: [], staleSkipped: false, staleEpoch: 0 },
-      "/reviewed/bulk": { summary: { total: 2, reviewed: 2, remaining: 0 }, syncPaths: [] },
-      "/session": makeSession({ summary: { total: 2, reviewed: 2, remaining: 0 } }),
+      "/reviewed/bulk": {
+        summary: {
+          total: 2,
+          reviewed: 2,
+          remaining: 0,
+          size: { total: 0, reviewed: 0 },
+          sizeExcludingGenerated: { total: 0, reviewed: 0 },
+        },
+        syncPaths: [],
+      },
+      "/session": makeSession({
+        summary: {
+          total: 2,
+          reviewed: 2,
+          remaining: 0,
+          size: { total: 0, reviewed: 0 },
+          sizeExcludingGenerated: { total: 0, reviewed: 0 },
+        },
+      }),
     });
     vi.stubGlobal("fetch", spy);
     await bulkSetReviewed(["src/a.ts", "src/b.ts"], true);
@@ -755,8 +816,25 @@ describe("implicit viewed sync", () => {
   it("bulkSetReviewed can unmark a set of paths, toasting the unreviewed count", async () => {
     stubFetch({
       "/sync-status": { pending: [], failed: [], staleSkipped: false, staleEpoch: 0 },
-      "/reviewed/bulk": { summary: { total: 2, reviewed: 0, remaining: 2 }, syncPaths: [] },
-      "/session": makeSession({ summary: { total: 2, reviewed: 0, remaining: 2 } }),
+      "/reviewed/bulk": {
+        summary: {
+          total: 2,
+          reviewed: 0,
+          remaining: 2,
+          size: { total: 0, reviewed: 0 },
+          sizeExcludingGenerated: { total: 0, reviewed: 0 },
+        },
+        syncPaths: [],
+      },
+      "/session": makeSession({
+        summary: {
+          total: 2,
+          reviewed: 0,
+          remaining: 2,
+          size: { total: 0, reviewed: 0 },
+          sizeExcludingGenerated: { total: 0, reviewed: 0 },
+        },
+      }),
     });
     await bulkSetReviewed(["src/a.ts", "src/b.ts"], false);
     expect(useUi.getState().toast).toMatch(/marked 2 file\(s\) unreviewed/i);
@@ -807,7 +885,13 @@ describe("mid-flight tab switch", () => {
       blob: "blob-src/widget.ts",
       reviewed: true,
       headChanged: false,
-      summary: { total: 2, reviewed: 2, remaining: 0 },
+      summary: {
+        total: 2,
+        reviewed: 2,
+        remaining: 0,
+        size: { total: 0, reviewed: 0 },
+        sizeExcludingGenerated: { total: 0, reviewed: 0 },
+      },
     });
 
     const pending = setReviewed("src/widget.ts", true, { advance: true });
@@ -1075,7 +1159,13 @@ describe("since-my-review scope", () => {
         blob: "blob-src/b.ts",
         reviewed: true,
         headChanged: true,
-        summary: { total: 3, reviewed: 1, remaining: 2 },
+        summary: {
+          total: 3,
+          reviewed: 1,
+          remaining: 2,
+          size: { total: 0, reviewed: 0 },
+          sizeExcludingGenerated: { total: 0, reviewed: 0 },
+        },
       },
     });
     vi.stubGlobal("fetch", spy);
