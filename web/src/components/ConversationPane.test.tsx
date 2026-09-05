@@ -15,12 +15,12 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
-import type { LabelsPayload, ReviewPayload, SessionPayload } from "@purr/api-types";
+import type { NotesPayload, ReviewPayload, SessionPayload } from "@purr/api-types";
 
-import { labelsKey, reviewKey, sessionKey } from "../queries.ts";
+import { notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import {
-  emptyLabels,
+  emptyNotes,
   emptyReview,
   fixtureRef,
   makeConversationComment,
@@ -42,7 +42,7 @@ import {
 const renderPane = (
   review: ReviewPayload = emptyReview,
   session: SessionPayload = makeSession(),
-  labels: LabelsPayload = emptyLabels,
+  notes: NotesPayload = emptyNotes,
   /** The width App's resize handle would pass; omitted, the CSS default applies. */
   width?: number,
 ): RenderResult => {
@@ -51,7 +51,7 @@ const renderPane = (
   });
   client.setQueryData(sessionKey(fixtureRef), session);
   client.setQueryData(reviewKey(fixtureRef), review);
-  client.setQueryData(labelsKey(fixtureRef), labels);
+  client.setQueryData(notesKey(fixtureRef), notes);
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
@@ -689,7 +689,7 @@ describe("ConversationPane surface", () => {
     // No width prop: the stylesheet's own default width applies.
     expect(document.querySelector<HTMLElement>(".conversation-pane")!.style.width).toBe("");
     cleanup();
-    renderPane(emptyReview, makeSession(), emptyLabels, 512);
+    renderPane(emptyReview, makeSession(), emptyNotes, 512);
     expect(document.querySelector<HTMLElement>(".conversation-pane")!.style.width).toBe("512px");
   });
 

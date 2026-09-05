@@ -302,7 +302,7 @@ const fakeSession = (dir: string, base: string, head: string): Session => ({
   pr: { id: "PR_kwDO_fake", number: 1, commits: [] as { oid: string }[] } as Session["pr"],
   head,
   base,
-  state: { approved: {}, collapsed: [], labels: [] },
+  state: { approved: {}, collapsed: [], notes: [] },
   dir,
 });
 

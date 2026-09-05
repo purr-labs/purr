@@ -10,10 +10,10 @@ import type { BlobLinesPayload, LineMapPayload } from "@purr/api-types";
 
 import { retryThreadPlacement } from "../actions.ts";
 import { isInflight, placementRetryKey } from "../lib/inflight.ts";
-import { blobLinesKey, labelsKey, reviewKey, sessionKey } from "../queries.ts";
+import { blobLinesKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import {
-  emptyLabels,
+  emptyNotes,
   emptyReview,
   fixtureRef,
   makeFile,
@@ -190,7 +190,7 @@ const renderScope = (
   const path = options.path ?? PATH;
   queryClient.setQueryData(sessionKey(fixtureRef), options.session ?? session);
   queryClient.setQueryData(reviewKey(fixtureRef), makeReview({ threads }));
-  queryClient.setQueryData(labelsKey(fixtureRef), emptyLabels);
+  queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
   queryClient.setQueryData(["diff", prKey, scope, path, 3, true], diff);
   render(<DiffPane />, { wrapper });
 };

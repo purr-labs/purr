@@ -10,10 +10,10 @@ import type { SessionPayload } from "@purr/api-types";
 
 import { jumpToPendingComment, moveFile } from "../actions.ts";
 import { COLLAPSE_LINES } from "../lib/largeDiff.ts";
-import { labelsKey, reviewKey, sessionKey } from "../queries.ts";
+import { notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import {
-  emptyLabels,
+  emptyNotes,
   emptyReview,
   fixtureRef,
   makeFile,
@@ -113,7 +113,7 @@ const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
 const renderPane = (): void => {
   queryClient.setQueryData(sessionKey(fixtureRef), bigSession());
   queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-  queryClient.setQueryData(labelsKey(fixtureRef), emptyLabels);
+  queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
   seed("src/widget.ts", smallDiff("src/widget.ts"));
   seed("big.ts", hugeDiff("big.ts"));
   seed("lockfile.yaml", smallDiff("lockfile.yaml"));
@@ -248,7 +248,7 @@ describe("windowed row chunks", () => {
     seed("big.ts", tallDiff("big.ts"));
     queryClient.setQueryData(sessionKey(fixtureRef), bigSession());
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(labelsKey(fixtureRef), emptyLabels);
+    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
     render(<DiffPane />, { wrapper });
     // Chunk 1 (rows 1–200) is seeded; chunk 2 (rows 201–260) is a placeholder.
     expect(document.querySelectorAll(".row-chunk-placeholder").length).toBe(1);
@@ -262,7 +262,7 @@ describe("windowed row chunks", () => {
     seed("big.ts", tallDiff("big.ts"));
     queryClient.setQueryData(sessionKey(fixtureRef), bigSession());
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(labelsKey(fixtureRef), emptyLabels);
+    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
     render(<DiffPane />, { wrapper });
     expect(screen.queryByText("line 250")).toBeNull();
     act(() => useUi.setState({ flashLine: "RIGHT:250" }));
@@ -277,7 +277,7 @@ describe("windowed row chunks", () => {
     seed("big.ts", tallDiff("big.ts"));
     queryClient.setQueryData(sessionKey(fixtureRef), bigSession());
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(labelsKey(fixtureRef), emptyLabels);
+    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
     render(<DiffPane />, { wrapper });
     act(() => useUi.setState({ composer: { path: "src/widget.ts", side: "RIGHT", line: 230 } }));
     expect(screen.queryByText("line 230")).toBeTruthy();

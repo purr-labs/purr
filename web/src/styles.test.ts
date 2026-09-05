@@ -1150,7 +1150,7 @@ describe("the document is never the scroller (#11)", () => {
       ".inbox-list",
       ".search-results",
       ".help",
-      ".labels-panel",
+      ".notes-panel",
       ".blame-panel",
     ]) {
       expect(ruleBody(selector), selector).toMatch(/overflow(-y)?:\s*(auto|scroll)/);
@@ -1302,27 +1302,29 @@ describe("browse table columns", () => {
     // The previous version of this pin asserted each cluster "used a gap" and
     // passed while the two declared different numbers (6px/2px against 4px/8px)
     // under a comment claiming they matched. The fix is not a second selector
-    // to keep in step: a dashboard row's cluster CARRIES `.label-chips`, so
+    // to keep in step: a dashboard row's cluster CARRIES `.chip-cluster`, so
     // there is one rule and nothing to drift.
-    expect(read("components/PrBrowser.tsx")).toContain('className="label-chips pr-browser-labels"');
-    expect(read("components/DiffPane.tsx")).toContain('className="label-chips"');
-    const cluster = ruleBody(".label-chips");
+    expect(read("components/PrBrowser.tsx")).toContain(
+      'className="chip-cluster pr-browser-labels"',
+    );
+    expect(read("components/DiffPane.tsx")).toContain('className="chip-cluster"');
+    const cluster = ruleBody(".chip-cluster");
     expect(cluster).toMatch(/display:\s*inline-flex/);
     expect(cluster).toMatch(/align-items:\s*center/);
-    expect(cluster).toMatch(/gap:\s*var\(--label-chip-gap\)/);
-    expect(cluster).toMatch(/margin-left:\s*var\(--label-chip-offset\)/);
+    expect(cluster).toMatch(/gap:\s*var\(--chip-cluster-gap\)/);
+    expect(cluster).toMatch(/margin-left:\s*var\(--chip-cluster-offset\)/);
     expect(cluster).toMatch(/vertical-align:\s*middle/);
     // The one thing the row adds is the leading offset's arithmetic: a flex
     // item's `margin-left` ADDS to its container's gap, so the title line's
     // gap is cancelled out and both clusters end up exactly
-    // `--label-chip-offset` from whatever precedes them.
+    // `--chip-cluster-offset` from whatever precedes them.
     expect(ruleBody(".pr-browser-labels")).toMatch(
-      /margin-left:\s*calc\(var\(--label-chip-offset\) - var\(--browse-chip-gap\)\)/,
+      /margin-left:\s*calc\(var\(--chip-cluster-offset\) - var\(--browse-chip-gap\)\)/,
     );
     // Pinned by VALUE, not just by name: a mutation of any of these three
     // numbers has to fail something, and they are what the equality is about.
-    expect(tokenValues("--label-chip-gap")).toEqual(["4px"]);
-    expect(tokenValues("--label-chip-offset")).toEqual(["8px"]);
+    expect(tokenValues("--chip-cluster-gap")).toEqual(["4px"]);
+    expect(tokenValues("--chip-cluster-offset")).toEqual(["8px"]);
     expect(tokenValues("--browse-chip-gap")).toEqual(["6px"]);
   });
 
@@ -1351,10 +1353,10 @@ describe("browse table columns", () => {
     // And it is offset by the same two tokens: a cluster GAP when it follows
     // real chips, a cluster OFFSET when it is the row's only label affordance.
     expect(more).toMatch(
-      /margin-left:\s*calc\(var\(--label-chip-offset\) - var\(--browse-chip-gap\)\)/,
+      /margin-left:\s*calc\(var\(--chip-cluster-offset\) - var\(--browse-chip-gap\)\)/,
     );
     expect(ruleBody(".pr-browser-labels + .pr-browser-labels-more")).toMatch(
-      /margin-left:\s*calc\(var\(--label-chip-gap\) - var\(--browse-chip-gap\)\)/,
+      /margin-left:\s*calc\(var\(--chip-cluster-gap\) - var\(--browse-chip-gap\)\)/,
     );
     // The markup has to match the selector: `>` means the chip cannot be
     // nested inside the cluster and still be styled.

@@ -155,7 +155,7 @@ void test("scanCache's lastUsedAt is the LATER of FETCH_HEAD's mtime and a point
   const { cache } = useTempDirs(t);
   const dir = makeClone(cache, "o", "r", daysAgo(40)); // FETCH_HEAD says stale
 
-  const state: ReviewState = { approved: {}, collapsed: [], labels: [], repoPath: dir };
+  const state: ReviewState = { approved: {}, collapsed: [], notes: [], repoPath: dir };
   save("o/r", 1, state); // lastInteractionAt defaults to "now" for a brand-new file
 
   const [entry] = scanCache().repos;
@@ -596,7 +596,7 @@ void test("applyPlan never touches a precious file — only the idle clone under
   const reviewStatePath = join(state, "owner__repo__1.json");
   writeFileSync(
     reviewStatePath,
-    JSON.stringify({ approved: { "a.ts": ["blob1"] }, collapsed: [], labels: [] }),
+    JSON.stringify({ approved: { "a.ts": ["blob1"] }, collapsed: [], notes: [] }),
   );
   const outboxPath = join(state, "owner__repo__1.outbox.json");
   writeFileSync(outboxPath, JSON.stringify([{ id: "x" }]));
@@ -900,7 +900,7 @@ const fakeSession = (dir: string): Session => ({
   pr: { number: 1 } as Session["pr"],
   head: "head",
   base: "base",
-  state: { approved: {}, collapsed: [], labels: [] },
+  state: { approved: {}, collapsed: [], notes: [] },
   dir,
 });
 

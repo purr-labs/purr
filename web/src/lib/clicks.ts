@@ -1,5 +1,5 @@
 // Shared "does this click mean open in a new split panel?" detection, used by
-// every file-reference click target (file-tree rows, Labels-panel jumps,
+// every file-reference click target (file-tree rows, Notes-panel jumps,
 // folder-view section headers, …). ctrl/⌘-click and middle-click both mean
 // the same thing: don't navigate the active panel, open a new one beside it
 // instead — but they're checked on DIFFERENT events (see below), so they're

@@ -183,7 +183,7 @@ void test("a poll tick firing WHILE the mutation's own gh call is still in fligh
   const { cloneDir, headOid } = makeScratchRepo(root);
   writeFileSync(
     join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ approved: {}, collapsed: [], labels: [], repoPath: cloneDir }),
+    JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: cloneDir }),
   );
   const MUTATION_MS = 250;
   installSlowFakeGh(binDir, markerPath, headOid, MUTATION_MS);
@@ -391,7 +391,7 @@ void test("a poll tick during a MERGE never logs a spurious OPEN→MERGED state 
   const { cloneDir, headOid } = makeScratchRepo(root);
   writeFileSync(
     join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ approved: {}, collapsed: [], labels: [], repoPath: cloneDir }),
+    JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: cloneDir }),
   );
   const MUTATION_MS = 250;
   installSlowMergeGh(binDir, markerPath, headOid, MUTATION_MS);

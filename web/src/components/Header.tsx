@@ -9,7 +9,7 @@ import { prStatusChip } from "../lib/prState.ts";
 import { pendingCommentCount } from "../lib/threads.ts";
 import { exactTime, relativeTime } from "../lib/time.ts";
 import { useIsTruncated } from "../lib/useIsTruncated.ts";
-import { useChecks, useLabels, useReview, useSession, useStatus } from "../queries.ts";
+import { useChecks, useNotes, useReview, useSession, useStatus } from "../queries.ts";
 import { prTabKey, toast, toggleInbox, useUi } from "../store.ts";
 import { AssigneeStrip } from "./AssigneeStrip.tsx";
 import { ChecksIndicator } from "./ChecksIndicator.tsx";
@@ -19,7 +19,7 @@ import { ConversationToggle } from "./ConversationPane.tsx";
 import { CourtIndicator } from "./CourtIndicator.tsx";
 import { HeaderSettingsSlot } from "./HeaderSettingsSlot.tsx";
 import { UserHoverTrigger } from "./Hovercard.tsx";
-import { InboxIcon, SearchIcon, SyncIcon, TagIcon } from "./icons.tsx";
+import { InboxIcon, NoteIcon, SearchIcon, SyncIcon } from "./icons.tsx";
 import { OfflineIndicator } from "./OfflineIndicator.tsx";
 import { ReviewStatusPill } from "./ReviewStatusPill.tsx";
 import { Spinner } from "./Spinner.tsx";
@@ -33,9 +33,9 @@ import { Tooltip } from "./Tooltip.tsx";
 const inboxAriaLabel = (unresolvedCount: number): string =>
   unresolvedCount > 0 ? `Inbox, ${unresolvedCount} unresolved` : "Inbox";
 
-/** Same reasoning as `inboxAriaLabel` for the Labels button's count. */
-const labelsAriaLabel = (labelCount: number): string =>
-  labelCount > 0 ? `Labels, ${labelCount}` : "Labels";
+/** Same reasoning as `inboxAriaLabel` for the Notes button's count. */
+const notesAriaLabel = (noteCount: number): string =>
+  noteCount > 0 ? `Notes, ${noteCount}` : "Notes";
 
 /** The Refresh button's tooltip, differentiating new commits from other PR
  * activity. The button's accessible name stays the short "Refresh" /
@@ -91,7 +91,7 @@ export const lifecycleTooltip = (
 export const Header = (): ReactNode => {
   const session = useSession().data;
   const review = useReview().data;
-  const labels = useLabels().data;
+  const notes = useNotes().data;
   const status = useStatus().data;
   // `session.pr` already carries the checks/reviewers computed at session-
   // build time (see `prInfo` in src/server.ts); this poller-backed query
@@ -99,7 +99,7 @@ export const Header = (): ReactNode => {
   // then the poll refreshes it" pattern `useStatus` already uses.
   const checks = useChecks().data;
   const activeRef = useUi((state) => state.pr);
-  const labelsPanelOpen = useUi((state) => state.labelsPanelOpen);
+  const notesPanelOpen = useUi((state) => state.notesPanelOpen);
   const searchPanelOpen = useUi((state) => state.searchPanelOpen);
   const inboxOpen = useUi((state) => state.inboxOpen);
   const unresolvedCount = review ? inboxProgress(review.threads).unresolved : 0;
@@ -109,7 +109,7 @@ export const Header = (): ReactNode => {
   const pr = session?.pr;
   const summary = session?.summary;
   const pendingCount = review ? pendingCommentCount(review.threads) : 0;
-  const labelCount = labels?.labels.length ?? 0;
+  const noteCount = notes?.notes.length ?? 0;
   const percent = summary?.total ? (summary.reviewed / summary.total) * 100 : 0;
 
   // Toasts once per (PR, drift) pair — the moment new commits are first
@@ -296,17 +296,15 @@ export const Header = (): ReactNode => {
               {unresolvedCount > 0 && <span className="pill">{unresolvedCount}</span>}
             </button>
           </Tooltip>
-          <Tooltip content="Labels">
+          <Tooltip content="Notes">
             <button
               className="btn btn-icon-btn btn-toggle"
-              aria-pressed={labelsPanelOpen}
-              aria-label={labelsAriaLabel(labelCount)}
-              onClick={() =>
-                useUi.setState((state) => ({ labelsPanelOpen: !state.labelsPanelOpen }))
-              }
+              aria-pressed={notesPanelOpen}
+              aria-label={notesAriaLabel(noteCount)}
+              onClick={() => useUi.setState((state) => ({ notesPanelOpen: !state.notesPanelOpen }))}
             >
-              <TagIcon />
-              {labelCount > 0 && <span className="pill">{labelCount}</span>}
+              <NoteIcon />
+              {noteCount > 0 && <span className="pill">{noteCount}</span>}
             </button>
           </Tooltip>
           <Tooltip content="Search the PR diff or repo (s)">

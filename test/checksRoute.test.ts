@@ -123,7 +123,7 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
   const { cloneDir, headOid } = makeScratchRepos(root);
   writeFileSync(
     join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ approved: {}, collapsed: [], labels: [], repoPath: cloneDir }),
+    JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: cloneDir }),
   );
 
   const gh = installFakeGh(t);
@@ -272,7 +272,7 @@ void test("POST review/reviewers/request 503s offline, without calling requestRe
   const { cloneDir, headOid } = makeScratchRepos(root);
   writeFileSync(
     join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ approved: {}, collapsed: [], labels: [], repoPath: cloneDir }),
+    JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: cloneDir }),
   );
 
   const gh = installFakeGh(t);

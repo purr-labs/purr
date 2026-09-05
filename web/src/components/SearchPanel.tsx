@@ -68,7 +68,7 @@ const ctxOnChange = (event: ChangeEvent<HTMLInputElement>): void => {
 /**
  * The diff-search panel: search the head diff's changed lines, the same plus
  * nearby context lines, or the whole repo at head. Sidebar-style like the
- * Labels panel, and follows the same open/close conventions (header button,
+ * Notes panel, and follows the same open/close conventions (header button,
  * `s`, and Escape). Query is transient; mode and (for `context`) the
  * adjacent-lines count persist across sessions (`store.ts`).
  */
@@ -109,7 +109,7 @@ export const SearchPanel = (): ReactNode => {
       if (result) openResult(result);
     }
     // Escape is left to the global keyboard handler, which closes the panel
-    // (and every other overlay) the same way it closes the Labels panel.
+    // (and every other overlay) the same way it closes the Notes panel.
   };
 
   return (

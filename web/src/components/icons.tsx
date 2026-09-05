@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 // `aria-hidden`, because the button that wraps it always carries its own
 // `aria-label` — the icon is decoration, the label is the accessible name.
 // Shapes follow the industry-standard glyph for each action (Octicons'
-// inbox/tag/search/sync/history are the closest ecosystem precedent) rather
+// inbox/note/search/sync/history are the closest ecosystem precedent) rather
 // than inventing new ones, so a returning GitHub user recognizes them on
 // sight.
 
@@ -31,11 +31,18 @@ export const InboxIcon = (): ReactNode => (
   </svg>
 );
 
-/** Labels: a price tag with its punched hole, the standard "tag" glyph. */
-export const TagIcon = (): ReactNode => (
+/**
+ * Notes: a page with text lines, Octicons' `note` glyph. Deliberately NOT a
+ * tag — this used to be a price tag, back when the feature was called
+ * "labels"; a tag now means GitHub's PR labels and nothing else, and the
+ * header would otherwise show the same glyph as the browser's label chips.
+ */
+export const NoteIcon = (): ReactNode => (
   <svg {...ICON_PROPS} className="btn-icon">
-    <path d="M2 7.4V3.5C2 2.67 2.67 2 3.5 2H7.4C7.8 2 8.18 2.16 8.46 2.44L13.56 7.54C14.15 8.13 14.15 9.07 13.56 9.66L9.66 13.56C9.07 14.15 8.13 14.15 7.54 13.56L2.44 8.46C2.16 8.18 2 7.8 2 7.4Z" />
-    <circle cx="5.1" cy="5.1" r="1" fill="currentColor" stroke="none" />
+    <rect x="2" y="3" width="12" height="10" rx="1.5" />
+    <path d="M4.5 6.5H11.5" />
+    <path d="M4.5 9H11.5" />
+    <path d="M4.5 11.5H8.5" />
   </svg>
 );
 

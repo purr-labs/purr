@@ -6,18 +6,18 @@ import { queryClient } from "../queryClient.ts";
 import {
   emptyChurn,
   makeFile,
-  makeLabel,
-  makeLabels,
+  makeNote,
+  makeNotes,
   makeSession,
   renderWithData,
   resetUi,
 } from "../test/fixtures.tsx";
 import { useUi } from "../store.ts";
-import { LabelsPanel } from "./LabelsPanel.tsx";
+import { NotesPanel } from "./NotesPanel.tsx";
 
-describe("LabelsPanel", () => {
+describe("NotesPanel", () => {
   beforeEach(() => {
-    resetUi({ scope: "head", path: "src/widget.ts", booted: true, labelsPanelOpen: true });
+    resetUi({ scope: "head", path: "src/widget.ts", booted: true, notesPanelOpen: true });
   });
 
   afterEach(() => {
@@ -26,31 +26,46 @@ describe("LabelsPanel", () => {
   });
 
   it("renders nothing when closed", () => {
-    resetUi({ labelsPanelOpen: false });
-    renderWithData(<LabelsPanel />, { labels: makeLabels([makeLabel()]) });
-    expect(screen.queryByText("Labels")).toBeNull();
+    resetUi({ notesPanelOpen: false });
+    renderWithData(<NotesPanel />, { notes: makeNotes([makeNote()]) });
+    expect(screen.queryByText("Notes")).toBeNull();
   });
 
-  it("lists every label with its resolved location", () => {
-    renderWithData(<LabelsPanel />, {
-      labels: makeLabels([
-        makeLabel({ name: "revisit", resolved: { scope: "head", path: "src/widget.ts" } }),
+  it("lists every note with its resolved location", () => {
+    renderWithData(<NotesPanel />, {
+      notes: makeNotes([
+        makeNote({ name: "revisit", resolved: { scope: "head", path: "src/widget.ts" } }),
       ]),
     });
+    expect(screen.getByText("Notes")).toBeTruthy();
     expect(screen.getByText(/revisit/)).toBeTruthy();
     expect(screen.getByText(/src\/widget\.ts:3/)).toBeTruthy();
   });
 
-  it("shows a stale badge and disables the jump for an unresolved label", () => {
-    renderWithData(<LabelsPanel />, { labels: makeLabels([makeLabel({ resolved: null })]) });
+  it("shows the empty-state copy when there are no notes", () => {
+    renderWithData(<NotesPanel />, { notes: makeNotes([]) });
+    expect(screen.getByText("No notes yet — note a line from the diff gutter.")).toBeTruthy();
+  });
+
+  it("shows an error message when the notes query fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve({ ok: false, json: () => Promise.resolve({ error: "kaboom" }) })),
+    );
+    renderWithData(<NotesPanel />);
+    expect(await screen.findByText("Could not load notes")).toBeTruthy();
+  });
+
+  it("shows a stale badge and disables the jump for an unresolved note", () => {
+    renderWithData(<NotesPanel />, { notes: makeNotes([makeNote({ resolved: null })]) });
     expect(screen.getByText("stale")).toBeTruthy();
     const button = screen.getByRole("button", { name: /revisit/ });
     expect(button.hasAttribute("disabled")).toBe(true);
   });
 
-  it("clicking a resolved label switches scope, selects the file, and focuses+flashes the line", () => {
+  it("clicking a resolved note switches scope, selects the file, and focuses+flashes the line", () => {
     // The commit's blob for src/widget.ts genuinely differs from head's, so
-    // the label — keyed to the commit's blob — is NOT visible at head and a
+    // the note — keyed to the commit's blob — is NOT visible at head and a
     // scope switch is the only way to reach it (unlike the "stays put"
     // test below, where the same blob is visible in both scopes).
     const session = makeSession({
@@ -70,28 +85,28 @@ describe("LabelsPanel", () => {
         },
       ],
     });
-    // `jumpToLabel` (actions.ts) reads the session off the actions module's
+    // `jumpToNote` (actions.ts) reads the session off the actions module's
     // own query-client singleton for `expandAncestors`, independently of the
     // per-test client `renderWithData` seeds for the render tree.
     queryClient.setQueryData(sessionKey({ owner: "octo", repo: "purr", number: 7 }), session);
-    const label = makeLabel({
+    const note = makeNote({
       name: "old spot",
       side: "LEFT",
       line: 5,
       blobSha: "commit-blob",
       resolved: { scope: "c1oid", path: "src/widget.ts" },
     });
-    renderWithData(<LabelsPanel />, { session, labels: makeLabels([label]) });
+    renderWithData(<NotesPanel />, { session, notes: makeNotes([note]) });
     fireEvent.click(screen.getByRole("button", { name: /old spot/ }));
 
     expect(useUi.getState().scope).toBe("c1oid");
     expect(useUi.getState().path).toBe("src/widget.ts");
     expect(useUi.getState().focusLine).toBe("LEFT:5");
     expect(useUi.getState().flashLine).toBe("LEFT:5");
-    expect(useUi.getState().labelsPanelOpen).toBe(false);
+    expect(useUi.getState().notesPanelOpen).toBe(false);
   });
 
-  it("ctrl-clicking a resolved label opens it in a new split panel instead of the active one", () => {
+  it("ctrl-clicking a resolved note opens it in a new split panel instead of the active one", () => {
     const session = makeSession({
       headFiles: [makeFile("src/widget.ts", { blob: "head-blob" }), makeFile("src/other.ts")],
     });
@@ -100,16 +115,16 @@ describe("LabelsPanel", () => {
       scope: "head",
       path: "src/other.ts",
       booted: true,
-      labelsPanelOpen: true,
+      notesPanelOpen: true,
     });
-    const label = makeLabel({
+    const note = makeNote({
       name: "split target",
       side: "RIGHT",
       line: 4,
       blobSha: "head-blob",
       resolved: { scope: "head", path: "src/widget.ts" },
     });
-    renderWithData(<LabelsPanel />, { session, labels: makeLabels([label]) });
+    renderWithData(<NotesPanel />, { session, notes: makeNotes([note]) });
     const before = useUi.getState().panels.panels.length;
     fireEvent.click(screen.getByRole("button", { name: /split target/ }), { ctrlKey: true });
 
@@ -122,7 +137,7 @@ describe("LabelsPanel", () => {
     expect(state.flashLine).toBe("RIGHT:4");
   });
 
-  it("middle-clicking a resolved label also opens it in a new split panel", () => {
+  it("middle-clicking a resolved note also opens it in a new split panel", () => {
     const session = makeSession({
       headFiles: [makeFile("src/widget.ts", { blob: "head-blob" }), makeFile("src/other.ts")],
     });
@@ -131,16 +146,16 @@ describe("LabelsPanel", () => {
       scope: "head",
       path: "src/other.ts",
       booted: true,
-      labelsPanelOpen: true,
+      notesPanelOpen: true,
     });
-    const label = makeLabel({
+    const note = makeNote({
       name: "middle target",
       side: "LEFT",
       line: 2,
       blobSha: "head-blob",
       resolved: { scope: "head", path: "src/widget.ts" },
     });
-    renderWithData(<LabelsPanel />, { session, labels: makeLabels([label]) });
+    renderWithData(<NotesPanel />, { session, notes: makeNotes([note]) });
     const before = useUi.getState().panels.panels.length;
     fireEvent(
       screen.getByRole("button", { name: /middle target/ }),
@@ -158,15 +173,15 @@ describe("LabelsPanel", () => {
       headFiles: [makeFile("src/widget.ts", { blob: "head-blob" }), makeFile("src/other.ts")],
     });
     queryClient.setQueryData(sessionKey({ owner: "octo", repo: "purr", number: 7 }), session);
-    resetUi({ scope: "head", path: "src/other.ts", booted: true, labelsPanelOpen: true });
-    const label = makeLabel({
+    resetUi({ scope: "head", path: "src/other.ts", booted: true, notesPanelOpen: true });
+    const note = makeNote({
       name: "context menu target",
       side: "LEFT",
       line: 2,
       blobSha: "head-blob",
       resolved: { scope: "head", path: "src/widget.ts" },
     });
-    renderWithData(<LabelsPanel />, { session, labels: makeLabels([label]) });
+    renderWithData(<NotesPanel />, { session, notes: makeNotes([note]) });
     const before = useUi.getState().panels.panels.length;
     fireEvent(
       screen.getByRole("button", { name: /context menu target/ }),
@@ -176,7 +191,7 @@ describe("LabelsPanel", () => {
     expect(useUi.getState().path).toBe("src/other.ts");
   });
 
-  it("clicking a label whose blob is ALSO visible in the current scope stays put rather than switching scope", () => {
+  it("clicking a note whose blob is ALSO visible in the current scope stays put rather than switching scope", () => {
     // Same blob at both head and the commit — `resolved` (which prefers
     // head) says "head", but the panel is opened while a commit scope is
     // already active and showing that very blob; the jump must not yank the
@@ -199,15 +214,15 @@ describe("LabelsPanel", () => {
       ],
     });
     queryClient.setQueryData(sessionKey({ owner: "octo", repo: "purr", number: 7 }), session);
-    resetUi({ scope: "c1oid", path: "src/widget.ts", booted: true, labelsPanelOpen: true });
-    const label = makeLabel({
+    resetUi({ scope: "c1oid", path: "src/widget.ts", booted: true, notesPanelOpen: true });
+    const note = makeNote({
       name: "shared spot",
       side: "RIGHT",
       line: 8,
       blobSha: "shared-blob",
       resolved: { scope: "head", path: "src/widget.ts" },
     });
-    renderWithData(<LabelsPanel />, { session, labels: makeLabels([label]) });
+    renderWithData(<NotesPanel />, { session, notes: makeNotes([note]) });
     fireEvent.click(screen.getByRole("button", { name: /shared spot/ }));
 
     expect(useUi.getState().scope).toBe("c1oid");
@@ -215,42 +230,42 @@ describe("LabelsPanel", () => {
     expect(useUi.getState().focusLine).toBe("RIGHT:8");
   });
 
-  it("a stale label's jump button is disabled, so clicking it changes nothing", () => {
-    const label = makeLabel({ resolved: null });
-    renderWithData(<LabelsPanel />, { labels: makeLabels([label]) });
+  it("a stale note's jump button is disabled, so clicking it changes nothing", () => {
+    const note = makeNote({ resolved: null });
+    renderWithData(<NotesPanel />, { notes: makeNotes([note]) });
     const button = screen.getByRole("button", { name: /revisit/ });
     fireEvent.click(button);
     // Disabled buttons don't fire onClick in the DOM; state is untouched.
-    expect(useUi.getState().labelsPanelOpen).toBe(true);
+    expect(useUi.getState().notesPanelOpen).toBe(true);
   });
 
-  it("deleting a label from the panel calls through to the DELETE route", async () => {
-    const label = makeLabel();
+  it("deleting a note from the panel calls through to the DELETE route", async () => {
+    const note = makeNote();
     const fetchSpy = vi.fn(() =>
-      Promise.resolve({ ok: true, json: () => Promise.resolve(makeLabels([])) }),
+      Promise.resolve({ ok: true, json: () => Promise.resolve(makeNotes([])) }),
     );
     vi.stubGlobal("fetch", fetchSpy);
-    renderWithData(<LabelsPanel />, { labels: makeLabels([label]) });
+    renderWithData(<NotesPanel />, { notes: makeNotes([note]) });
     fireEvent.click(screen.getByText("Delete"));
     await waitFor(() =>
       expect(fetchSpy).toHaveBeenCalledWith(
-        expect.stringContaining(`/labels/${label.id}`),
+        expect.stringContaining(`/notes/${note.id}`),
         expect.objectContaining({ method: "DELETE" }),
       ),
     );
   });
 
   it("double-clicking Delete issues one DELETE, with both row actions pending", async () => {
-    const label = makeLabel();
+    const note = makeNote();
     const fetchSpy = vi.fn(() => new Promise(() => {}));
     vi.stubGlobal("fetch", fetchSpy);
-    renderWithData(<LabelsPanel />, { labels: makeLabels([label]) });
+    renderWithData(<NotesPanel />, { notes: makeNotes([note]) });
     const remove = screen.getByText("Delete");
     fireEvent.click(remove);
     fireEvent.click(remove);
     // Rename and delete share this row's key, so Edit goes inert with it.
     await waitFor(() => expect(screen.getByText("Working…")).toBeTruthy());
-    // The progressive label lives in a `<span>` (`ButtonProgress`, see
+    // The progressive button text lives in a `<span>` (`ButtonProgress`, see
     // components/Spinner.tsx) so the button's own `disabled` attribute is
     // one level up from the matched text node.
     expect(screen.getByText("Saving…").closest("button")?.hasAttribute("disabled")).toBe(true);

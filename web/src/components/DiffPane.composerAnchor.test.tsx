@@ -13,10 +13,10 @@ import type { ReactElement, ReactNode } from "react";
 import type { LineMapPayload, ReviewPayload } from "@purr/api-types";
 
 import { NOT_AT_HEAD_FILE_TOAST, NOT_AT_HEAD_TOAST } from "../actions.ts";
-import { labelsKey, reviewKey, sessionKey } from "../queries.ts";
+import { notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import {
-  emptyLabels,
+  emptyNotes,
   emptyReview,
   fixtureRef,
   makeFile,
@@ -157,7 +157,7 @@ const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
 const renderInCommitScope = (): void => {
   queryClient.setQueryData(sessionKey(fixtureRef), session);
   queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-  queryClient.setQueryData(labelsKey(fixtureRef), emptyLabels);
+  queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
   queryClient.setQueryData(["diff", prKey, C1, PATH, 3, true], C1_DIFF);
   render(<DiffPane />, { wrapper });
 };
@@ -304,7 +304,7 @@ const stubPostCapture = (posted: Posted[]): void => {
 const renderFileInC1 = (path: string): void => {
   queryClient.setQueryData(sessionKey(fixtureRef), renameSession);
   queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-  queryClient.setQueryData(labelsKey(fixtureRef), emptyLabels);
+  queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
   queryClient.setQueryData(["diff", prKey, C1, path, 3, true], c1DiffFor(path));
   render(<DiffPane />, { wrapper });
 };

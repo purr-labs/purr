@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type {
   BootPayload,
-  LabelsPayload,
+  NotesPayload,
   MergeBoxPayload,
   PrIdentity,
   PrRefPayload,
@@ -28,7 +28,7 @@ import { parseHash } from "./lib/hash.ts";
 import { persistGlobal, readGlobal, resetUiState, restoreUiStateTransport } from "./lib/uiState.ts";
 import {
   connectivityKey,
-  labelsKey,
+  notesKey,
   mergeBoxKey,
   reviewKey,
   sessionKey,
@@ -140,7 +140,7 @@ const renderAppNoSessions = (): void => {
   client.setQueryData(connectivityKey, onlineConnectivity);
   for (const ref of [fixtureRef, otherRef]) {
     client.setQueryData(reviewKey(ref), emptyReview);
-    client.setQueryData(labelsKey(ref), { labels: [] } satisfies LabelsPayload);
+    client.setQueryData(notesKey(ref), { notes: [] } satisfies NotesPayload);
     client.setQueryData(statusKey(ref), unchangedStatus);
   }
   render(

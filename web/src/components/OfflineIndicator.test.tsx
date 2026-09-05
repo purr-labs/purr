@@ -146,7 +146,7 @@ describe("OfflineIndicator reconnect refresh", () => {
       const families = invalidated.map((key) => (Array.isArray(key) ? key[0] : key));
       for (const family of [
         "review",
-        "labels",
+        "notes",
         "pr-status",
         "pr-checks",
         "activity",

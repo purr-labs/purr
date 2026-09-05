@@ -19,7 +19,7 @@ import type {
   DiffResponse,
   FileReviewResult,
   FileView,
-  LabelPayload,
+  NotePayload,
   LastReviewAnchor,
   LastReviewPayload,
   BlobLinesPayload,
@@ -228,7 +228,7 @@ export const openSessionFor = ({
  * Persists a session's state AND stamps `lastInteractionAt` — the explicit
  * MRU signal `listSessions` sorts recents by (see its doc in `state.ts`).
  * Every call site here is a REAL review interaction (a viewed toggle, a
- * label, a migrated draft); `buildSession`'s metadata-only repoPath/title
+ * note, a migrated draft); `buildSession`'s metadata-only repoPath/title
  * write deliberately calls `store.save` directly instead, so opening a PR
  * (or its title merely drifting upstream) never promotes it in that order.
  */
@@ -392,7 +392,7 @@ type FileShape = Omit<FileView, "reviewed">;
 
 /**
  * The shared base..rev shape builder: `rev`'s name-status file list against
- * `base`, each file carrying its blob at `rev` (so reviewed state and labels
+ * `base`, each file carrying its blob at `rev` (so reviewed state and notes
  * key exactly as the scope displays it) and its own churn, plus the span's
  * overall hand-written/generated split. This is the expensive half of
  * `viewBetween` (several `git` spawns over every changed file) — `headView`
@@ -650,35 +650,35 @@ export const attachCommitChecks = async (
 };
 
 /**
- * Resolves every label of `session` against where it currently lives: the
- * head diff first (the common case — most labels point at the file's
- * current blob), then each known commit's blobs (a label whose blob a later
+ * Resolves every note of `session` against where it currently lives: the
+ * head diff first (the common case — most notes point at the file's
+ * current blob), then each known commit's blobs (a note whose blob a later
  * commit rewrote no longer applies at head, but may still match the commit
  * where it was set), so a jump can still land there. A blob matching
- * nothing known is stale — `resolved` is null, and the caller (the Labels
+ * nothing known is stale — `resolved` is null, and the caller (the Notes
  * panel) disables the jump rather than erroring.
  *
- * Known limitation — LEFT-side labels are weakly anchored: a label's
+ * Known limitation — LEFT-side notes are weakly anchored: a note's
  * `blobSha` is always the file's own (post-image) blob at the scope it was
  * created in, never the separate pre-image content a LEFT/deletion line
- * actually shows. So a LEFT label's identity is really "this file's blob,
+ * actually shows. So a LEFT note's identity is really "this file's blob,
  * at whichever scope was open, happened to have a deletion on this line
  * number" — it is not keyed to the deleted content itself. Two different
  * deleted lines at the same line number across different blobs are
  * indistinguishable by this scheme beyond what the blob match already
- * gives RIGHT-side labels for free. This mirrors reviewed-state's existing
+ * gives RIGHT-side notes for free. This mirrors reviewed-state's existing
  * blob-keyed model and is an accepted trade-off, not a bug to fix here.
  */
-export const resolveLabels = (session: Session, commits: CommitView[]): LabelPayload[] => {
+export const resolveNotes = (session: Session, commits: CommitView[]): NotePayload[] => {
   const head = headView(session);
-  return session.state.labels.map((label) => {
-    const atHead = head.find((file) => file.blob === label.blobSha);
-    if (atHead) return { ...label, resolved: { scope: "head", path: atHead.path } };
+  return session.state.notes.map((note) => {
+    const atHead = head.find((file) => file.blob === note.blobSha);
+    if (atHead) return { ...note, resolved: { scope: "head", path: atHead.path } };
     for (const commit of commits) {
-      const file = commit.files.find((entry) => entry.blob === label.blobSha);
-      if (file) return { ...label, resolved: { scope: commit.oid, path: file.path } };
+      const file = commit.files.find((entry) => entry.blob === note.blobSha);
+      if (file) return { ...note, resolved: { scope: commit.oid, path: file.path } };
     }
-    return { ...label, resolved: null };
+    return { ...note, resolved: null };
   });
 };
 
@@ -700,7 +700,7 @@ export const churnBreakdown = (session: Session): ChurnPayload => headShape(sess
  * then each commit's own (a file only ever touched mid-PR and reverted back
  * to its base content by head has no net entry in the cumulative diff but
  * still shows up in its own commit). Same fallback order as
- * `resolveLabels`. Used by the blame/history routes to reject a path that
+ * `resolveNotes`. Used by the blame/history routes to reject a path that
  * never appeared anywhere in this PR before spawning any git command on it.
  */
 export const isKnownPath = (session: Session, commits: CommitView[], path: string): boolean => {

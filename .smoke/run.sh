@@ -73,7 +73,7 @@ if PATH="$SMOKE/bin" command -v gh | grep -qv "$SMOKE/bin/gh"; then
 fi
 
 # The session's own state file, pointing purr at the scratch clone.
-printf '{"approved":{},"collapsed":[],"labels":[],"repoPath":"%s"}\n' "$CLONE" \
+printf '{"approved":{},"collapsed":[],"notes":[],"repoPath":"%s"}\n' "$CLONE" \
   > "$SMOKE/state/octo__smoke__42.json"
 
 echo "smoke dir: $SMOKE"

@@ -9,8 +9,8 @@ import {
   makeChecksPayload,
   makeChecksRollup,
   makeComment,
-  makeLabel,
-  makeLabels,
+  makeNote,
+  makeNotes,
   makeLifecycle,
   makeReview,
   makeReviewer,
@@ -420,8 +420,8 @@ describe("Header — PR status chip", () => {
                   ? makeChecksPayload({ prState: "MERGED" })
                   : url.includes("/review")
                     ? emptyReview
-                    : url.includes("/labels")
-                      ? { labels: [] }
+                    : url.includes("/notes")
+                      ? { notes: [] }
                       : {},
             ),
         }),
@@ -735,12 +735,12 @@ describe("Header row 1 — title ellipsis + the settings slot", () => {
   });
 });
 
-describe("Header's icon buttons — Inbox / Labels / Search / Refresh", () => {
+describe("Header's icon buttons — Inbox / Notes / Search / Refresh", () => {
   beforeEach(() => resetUi());
 
   it.each([
     ["Inbox", "Review inbox — respond to feedback thread by thread (i)"],
-    ["Labels", "Labels"],
+    ["Notes", "Notes"],
     ["Search", "Search the PR diff or repo (s)"],
     ["Refresh", "Re-fetch the PR (R)"],
   ])("the %s button has an aria-label and a tooltip explaining it", (name, tooltip) => {
@@ -750,14 +750,14 @@ describe("Header's icon buttons — Inbox / Labels / Search / Refresh", () => {
     expect(tooltipTextOf(button)).toBe(tooltip);
   });
 
-  it("Inbox and Labels keep their aria-pressed toggle state as icon buttons", () => {
+  it("Inbox and Notes keep their aria-pressed toggle state as icon buttons", () => {
     renderWithData(<Header />);
     const inbox = screen.getByRole("button", { name: "Inbox" });
-    const labels = screen.getByRole("button", { name: "Labels" });
+    const notes = screen.getByRole("button", { name: "Notes" });
     expect(inbox.className).toContain("btn-toggle");
-    expect(labels.className).toContain("btn-toggle");
+    expect(notes.className).toContain("btn-toggle");
     expect(inbox.getAttribute("aria-pressed")).toBe("false");
-    expect(labels.getAttribute("aria-pressed")).toBe("false");
+    expect(notes.getAttribute("aria-pressed")).toBe("false");
     fireEvent.click(inbox);
     expect(useUi.getState().inboxOpen).toBe(true);
     expect(screen.getByRole("button", { name: "Inbox" }).getAttribute("aria-pressed")).toBe("true");
@@ -799,21 +799,30 @@ describe("Header's icon buttons — Inbox / Labels / Search / Refresh", () => {
     expect(inbox.querySelector(".pill")?.textContent).toBe("3");
   });
 
-  it("folds the label count into the Labels button's accessible name, not just its pill", () => {
+  it("folds the note count into the Notes button's accessible name, not just its pill", () => {
     renderWithData(<Header />, {
-      labels: makeLabels([makeLabel({ name: "bug" }), makeLabel({ name: "feature" })]),
+      notes: makeNotes([makeNote({ name: "bug" }), makeNote({ name: "feature" })]),
     });
-    const labelsButton = screen.getByRole("button", { name: /Labels.*2/ });
-    expect(labelsButton.getAttribute("aria-label")).toBe("Labels, 2");
-    expect(labelsButton.querySelector(".pill")?.textContent).toBe("2");
+    const notesButton = screen.getByRole("button", { name: /Notes.*2/ });
+    expect(notesButton.getAttribute("aria-label")).toBe("Notes, 2");
+    expect(notesButton.querySelector(".pill")?.textContent).toBe("2");
   });
 
-  it("keeps the bare 'Inbox'/'Labels' accessible name when there's nothing to count", () => {
+  // A tag glyph here would collide with the PR browser's GitHub-label chips,
+  // which is the whole reason this feature stopped being called "labels" —
+  // so pin the shape, not just the wording.
+  it("draws the Notes button with the lined-page glyph, not a tag", () => {
+    renderWithData(<Header />);
+    const icon = screen.getByRole("button", { name: "Notes" }).querySelector("svg");
+    expect(icon?.querySelector("rect")).toBeTruthy();
+    expect(icon?.querySelectorAll("path").length).toBe(3);
+    expect(icon?.querySelector("circle")).toBeNull();
+  });
+
+  it("keeps the bare 'Inbox'/'Notes' accessible name when there's nothing to count", () => {
     renderWithData(<Header />);
     expect(screen.getByRole("button", { name: "Inbox" }).getAttribute("aria-label")).toBe("Inbox");
-    expect(screen.getByRole("button", { name: "Labels" }).getAttribute("aria-label")).toBe(
-      "Labels",
-    );
+    expect(screen.getByRole("button", { name: "Notes" }).getAttribute("aria-label")).toBe("Notes");
   });
 
   // The cogwheel replaces the old inline ThemeToggle in this exact header

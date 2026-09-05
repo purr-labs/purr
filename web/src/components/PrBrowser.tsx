@@ -364,9 +364,9 @@ const KeyHintTip = ({ label, hint }: { label: string; hint: string }): ReactNode
 );
 
 /**
- * The label cluster's `column-gap`, read from the DOM ONCE and remembered.
+ * The chip cluster's `column-gap`, read from the DOM ONCE and remembered.
  *
- * It resolves `--label-chip-gap`, a static design token with the same value in
+ * It resolves `--chip-cluster-gap`, a static design token with the same value in
  * every row and every theme, so reading it per row per measurement was 100
  * redundant `getComputedStyle` calls — the one API here that is guaranteed to
  * force a style recalculation — on every layout change. Cached against the
@@ -603,7 +603,7 @@ const LabelChips = ({
       {chipCount > 0 && (
         <Tooltip content={allNames}>
           <span
-            className="label-chips pr-browser-labels"
+            className="chip-cluster pr-browser-labels"
             ref={clusterRef}
             data-measuring={measuring || undefined}
           >

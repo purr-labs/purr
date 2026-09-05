@@ -34,7 +34,7 @@ import { Header } from "./components/Header.tsx";
 import { Help } from "./components/Help.tsx";
 import { InboxPanel } from "./components/InboxPanel.tsx";
 import { Landing } from "./components/Landing.tsx";
-import { LabelsPanel } from "./components/LabelsPanel.tsx";
+import { NotesPanel } from "./components/NotesPanel.tsx";
 import { PrDock } from "./components/PrDock.tsx";
 import { PrSelector } from "./components/PrSelector.tsx";
 import { PrTabs } from "./components/PrTabs.tsx";
@@ -53,7 +53,7 @@ import {
   closeTab,
   focusMergeBox,
   isSide,
-  openLabelForm,
+  openNoteForm,
   prTabKey,
   restoredActiveTab,
   setActivePanelLocation,
@@ -429,8 +429,8 @@ const useKeyboard = (ready: boolean): void => {
         useUi.setState({
           drawerOpen: false,
           lineSelection: null,
-          labelForm: null,
-          labelsPanelOpen: false,
+          noteForm: null,
+          notesPanelOpen: false,
           searchPanelOpen: false,
           inboxOpen: false,
           blamePanelOpen: false,
@@ -530,7 +530,7 @@ const useKeyboard = (ready: boolean): void => {
           }
           const [side, line] = focusLine.split(":");
           if (!side || !isSide(side) || !line) return;
-          openLabelForm(side, Number(line));
+          openNoteForm(side, Number(line));
         },
       };
       const action = actions[event.key];
@@ -1042,7 +1042,7 @@ export const App = (): ReactNode => {
           )}
         </main>
         <ReviewBar />
-        <LabelsPanel />
+        <NotesPanel />
         <SearchPanel />
         <InboxPanel />
         <BlamePanel />

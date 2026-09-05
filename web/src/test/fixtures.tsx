@@ -8,8 +8,8 @@ import type {
   ConnectivityPayload,
   ConversationCommentPayload,
   FileView,
-  LabelPayload,
-  LabelsPayload,
+  NotePayload,
+  NotesPayload,
   LastReviewPayload,
   MentionablePayload,
   PrChecksPayload,
@@ -37,7 +37,7 @@ import { initialLayout, setActiveLocation } from "../lib/panels.ts";
 import {
   checksKey,
   connectivityKey,
-  labelsKey,
+  notesKey,
   mentionableKey,
   mergeBoxKey,
   resetTabIdentityAttempts,
@@ -325,8 +325,8 @@ export const makeTimelineMerged = (
   ...overrides,
 });
 
-export const makeLabel = (overrides: Partial<LabelPayload> = {}): LabelPayload => ({
-  id: "label-1",
+export const makeNote = (overrides: Partial<NotePayload> = {}): NotePayload => ({
+  id: "note-1",
   blobSha: "blob-src/widget.ts",
   line: 3,
   side: "RIGHT",
@@ -335,9 +335,9 @@ export const makeLabel = (overrides: Partial<LabelPayload> = {}): LabelPayload =
   ...overrides,
 });
 
-export const emptyLabels: LabelsPayload = { labels: [] };
+export const emptyNotes: NotesPayload = { notes: [] };
 
-export const makeLabels = (labels: LabelPayload[]): LabelsPayload => ({ labels });
+export const makeNotes = (notes: NotePayload[]): NotesPayload => ({ notes });
 
 export const makeSearchResult = (overrides: Partial<SearchResult> = {}): SearchResult => ({
   path: "src/widget.ts",
@@ -449,7 +449,7 @@ const initialUi = (): Partial<UiState> => ({
   replyTo: null,
   drafts: {},
   lineSelection: null,
-  labelForm: null,
+  noteForm: null,
   flashLine: null,
   drawerOpen: false,
   // Closed by default here, so a suite that renders the whole app doesn't have
@@ -465,7 +465,7 @@ const initialUi = (): Partial<UiState> => ({
   activeModal: null,
   modalOpener: null,
   modalOpenerFallback: null,
-  labelsPanelOpen: false,
+  notesPanelOpen: false,
   searchPanelOpen: false,
   searchMode: "diff",
   searchCtx: 3,
@@ -552,7 +552,7 @@ export const renderWithData = (
   {
     session = makeSession(),
     review = emptyReview,
-    labels,
+    notes,
     status = unchangedStatus,
     checks,
     mentionable,
@@ -562,7 +562,7 @@ export const renderWithData = (
   }: {
     session?: SessionPayload;
     review?: ReviewPayload;
-    labels?: LabelsPayload;
+    notes?: NotesPayload;
     status?: PrStatusPayload;
     /** Omit to let the header fall back to `session.pr.checks`/`.review`
      * (the un-polled case); pass to simulate the poller's own, possibly
@@ -599,7 +599,7 @@ export const renderWithData = (
   client.setQueryData(reviewKey(fixtureRef), review);
   client.setQueryData(statusKey(fixtureRef), status);
   if (checks) client.setQueryData(checksKey(fixtureRef), checks);
-  if (labels) client.setQueryData(labelsKey(fixtureRef), labels);
+  if (notes) client.setQueryData(notesKey(fixtureRef), notes);
   if (mentionable) client.setQueryData(mentionableKey(fixtureRef, ""), mentionable);
   if (mergeBox) client.setQueryData(mergeBoxKey(fixtureRef), mergeBox);
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (

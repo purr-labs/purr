@@ -83,14 +83,14 @@ describe("ContentHead's History button (moved here from Header)", () => {
     resetUi({
       scope: "head",
       path: "src/widget.ts",
-      labelsPanelOpen: true,
+      notesPanelOpen: true,
       searchPanelOpen: true,
       inboxOpen: true,
     });
     renderWithData(<ContentHead />);
     fireEvent.click(screen.getByRole("button", { name: "History" }));
     expect(useUi.getState().blamePanelOpen).toBe(true);
-    expect(useUi.getState().labelsPanelOpen).toBe(false);
+    expect(useUi.getState().notesPanelOpen).toBe(false);
     expect(useUi.getState().searchPanelOpen).toBe(false);
     expect(useUi.getState().inboxOpen).toBe(false);
   });

@@ -62,7 +62,7 @@ export const renderPlain = (renderedLines: number): boolean => renderedLines > P
 
 // The same huge-diff class that renders plain also renders WINDOWED: rows are
 // grouped into fixed-size <tbody> chunks, and only chunks near the viewport
-// (or force-mounted by a focus/flash/composer/label-form target inside them)
+// (or force-mounted by a focus/flash/composer/note-form target inside them)
 // render real rows — the rest are single fixed-height placeholder rows, the
 // FolderDiff section-virtualizer pattern applied within one file. Measured
 // with collapse + plain rendering alone, a loaded 20k-line diff still blocked

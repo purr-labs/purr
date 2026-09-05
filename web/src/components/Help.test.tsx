@@ -27,7 +27,7 @@ import type {
 
 import {
   emptyChurn,
-  emptyLabels,
+  emptyNotes,
   emptyReview,
   fixtureRef,
   makeComment,
@@ -38,7 +38,7 @@ import {
   renderWithData,
   resetUi,
 } from "../test/fixtures.tsx";
-import { labelsKey, reviewKey, sessionKey } from "../queries.ts";
+import { notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { App } from "../App.tsx";
@@ -434,7 +434,7 @@ describe("Files & diff bindings", () => {
     });
     client.setQueryData(sessionKey(fixtureRef), makeSession());
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(labelsKey(fixtureRef), emptyLabels);
+    client.setQueryData(notesKey(fixtureRef), emptyNotes);
     client.setQueryData(["diff", "octo/purr#7", "head", "src/widget.ts", 3, true], RANGE_DIFF);
     render(
       <QueryClientProvider client={client}>
@@ -486,13 +486,13 @@ describe("Comments bindings", () => {
     expect(onSubmit).toHaveBeenCalledTimes(1);
   });
 
-  it("l opens the label form on the focused line", async () => {
+  it("l opens the note form on the focused line", async () => {
     covers("l");
     await bootApp();
     useUi.setState({ scope: "head", path: "a.ts", focusLine: "RIGHT:5" });
-    expect(useUi.getState().labelForm).toBeNull();
+    expect(useUi.getState().noteForm).toBeNull();
     fireEvent.keyDown(document.body, { key: "l" });
-    expect(useUi.getState().labelForm).not.toBeNull();
+    expect(useUi.getState().noteForm).not.toBeNull();
   });
 });
 

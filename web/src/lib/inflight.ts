@@ -173,12 +173,12 @@ export const reviewedKey = (ref: PrRefPayload, path: string): string =>
 /** Any bulk reviewed write in one PR — "mark all in scope" and every folder checkbox. */
 export const bulkReviewedKey = (ref: PrRefPayload): string => `bulkReviewed:${prTabKey(ref)}`;
 
-/** Renaming or deleting one purr-local label (ids are purr-local and unique). */
-export const labelKey = (id: string): string => `label:${id}`;
+/** Renaming or deleting one purr-local note (ids are purr-local and unique). */
+export const noteKey = (id: string): string => `note:${id}`;
 
-/** Creating a label at one line of one PR's active file. */
-export const createLabelKey = (ref: PrRefPayload, side: Side, line: number): string =>
-  `createLabel:${prTabKey(ref)}:${side}:${line}`;
+/** Creating a note at one line of one PR's active file. */
+export const createNoteKey = (ref: PrRefPayload, side: Side, line: number): string =>
+  `createNote:${prTabKey(ref)}:${side}:${line}`;
 
 /**
  * Re-requesting a review from one login on one PR. PR-scoped, not login-scoped:

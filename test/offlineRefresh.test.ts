@@ -114,7 +114,7 @@ void test("refresh during undetected connectivity loss keeps the session; commen
   // process's own cwd is purr's repo, which is not octo/smoke).
   writeFileSync(
     join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ approved: {}, collapsed: [], labels: [], repoPath: cloneDir }),
+    JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: cloneDir }),
   );
 
   const gh = installFakeGh(t);

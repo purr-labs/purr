@@ -2,7 +2,7 @@
 // file history read straight off the local clone (or bare cache clone), so
 // they're instant and work fully offline. Opened from the gutter's third
 // line-actions affordance (a specific line) or the header's History button
-// (just the file). Follows LabelsPanel/InboxPanel's conventions: a fixed
+// (just the file). Follows NotesPanel/InboxPanel's conventions: a fixed
 // panel, dismissed by the global Escape handler (App.tsx), per-PR state
 // stashed with the tab.
 

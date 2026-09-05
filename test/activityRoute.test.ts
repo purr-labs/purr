@@ -124,7 +124,7 @@ const withServer = async (
   for (const number of [1, 2]) {
     writeFileSync(
       join(stateDir, `octo__smoke__${number}.json`),
-      JSON.stringify({ approved: {}, collapsed: [], labels: [], repoPath: cloneDir }),
+      JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: cloneDir }),
     );
   }
   const gh = installFakeGh(t);
@@ -259,7 +259,7 @@ void test("GET /api/activity's touch reaches the SAME live poller a scheduled ti
   const { cloneDir, headOids } = makeScratchRepo(root);
   writeFileSync(
     join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ approved: {}, collapsed: [], labels: [], repoPath: cloneDir }),
+    JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: cloneDir }),
   );
 
   const gh = installFakeGh(t);

@@ -67,7 +67,7 @@ import type {
   DeleteBranchResultPayload,
   GcResult,
   HistoryPayload,
-  LabelsPayload,
+  NotesPayload,
   BlobLinesPayload,
   LineMapPayload,
   MentionablePayload,
@@ -378,14 +378,14 @@ const optionalCommentMode = (value: unknown, field: string): CommentMode | undef
   return value;
 };
 
-/** Label names are trimmed, then bounded to keep chips and the panel readable. */
-const MAX_LABEL_NAME = 50;
+/** Note names are trimmed, then bounded to keep chips and the panel readable. */
+const MAX_NOTE_NAME = 50;
 
-const requireLabelName = (value: unknown, field: string): string => {
+const requireNoteName = (value: unknown, field: string): string => {
   const name = requireString(value, field).trim();
   if (name.length === 0) throw new BadRequest(`${field} must not be empty`);
-  if (name.length > MAX_LABEL_NAME) {
-    throw new BadRequest(`${field} must be ${MAX_LABEL_NAME} characters or fewer`);
+  if (name.length > MAX_NOTE_NAME) {
+    throw new BadRequest(`${field} must be ${MAX_NOTE_NAME} characters or fewer`);
   }
   return name;
 };
@@ -931,8 +931,8 @@ export const eventBlockedReason = (
   return null;
 };
 
-/** POST .../labels — a new line label. */
-export interface LabelCreateBody {
+/** POST .../notes — a new line note. */
+export interface NoteCreateBody {
   blobSha: string;
   line: number;
   side: Side;
@@ -940,30 +940,30 @@ export interface LabelCreateBody {
   note?: string;
 }
 
-export const asLabelCreateBody = (body: unknown): LabelCreateBody => {
+export const asNoteCreateBody = (body: unknown): NoteCreateBody => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
   return {
     blobSha: requireBlobSha(body.blobSha, "blobSha"),
     line: requirePositiveInteger(body.line, "line"),
     side: requireSide(body.side, "side"),
-    name: requireLabelName(body.name, "name"),
+    name: requireNoteName(body.name, "name"),
     note: optionalString(body.note, "note"),
   };
 };
 
-/** PATCH .../labels/:id — rename and/or update a label's note. */
-export interface LabelPatchBody {
+/** PATCH .../notes/:id — rename and/or update a note's body. */
+export interface NotePatchBody {
   name?: string;
   note?: string;
 }
 
-export const asLabelPatchBody = (body: unknown): LabelPatchBody => {
+export const asNotePatchBody = (body: unknown): NotePatchBody => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
   if (body.name === undefined && body.note === undefined) {
     throw new BadRequest("name or note must be provided");
   }
   return {
-    ...(body.name === undefined ? {} : { name: requireLabelName(body.name, "name") }),
+    ...(body.name === undefined ? {} : { name: requireNoteName(body.name, "name") }),
     ...(body.note === undefined ? {} : { note: optionalString(body.note, "note") }),
   };
 };
@@ -2878,37 +2878,37 @@ export const startServer = async ({
     "GET mentionable": ({ session }, ref, url): Promise<MentionablePayload> =>
       mentionable(session, url.searchParams.get("q") ?? ""),
 
-    "GET labels": (entry): LabelsPayload => ({
-      labels: review.resolveLabels(entry.session, entry.commitViews()),
+    "GET notes": (entry): NotesPayload => ({
+      notes: review.resolveNotes(entry.session, entry.commitViews()),
     }),
 
-    "POST labels": (entry, ref, url, body): LabelsPayload => {
-      store.addLabel(entry.session.state, asLabelCreateBody(body));
+    "POST notes": (entry, ref, url, body): NotesPayload => {
+      store.addNote(entry.session.state, asNoteCreateBody(body));
       review.persist(entry.session);
-      return { labels: review.resolveLabels(entry.session, entry.commitViews()) };
+      return { notes: review.resolveNotes(entry.session, entry.commitViews()) };
     },
   };
 
   /**
-   * `PATCH`/`DELETE .../labels/:id` — the one route shape needing a path
+   * `PATCH`/`DELETE .../notes/:id` — the one route shape needing a path
    * param, so it is matched separately from the static `prRoutes` table
    * rather than growing that table a param syntax for one endpoint.
    */
-  const LABEL_ID_TAIL = /^labels\/([^/]+)$/;
+  const NOTE_ID_TAIL = /^notes\/([^/]+)$/;
 
-  const labelIdRoute = async (
+  const noteIdRoute = async (
     method: string,
     entry: SessionEntry,
     id: string,
     body: unknown,
-  ): Promise<LabelsPayload> => {
+  ): Promise<NotesPayload> => {
     const found =
       method === "PATCH"
-        ? store.updateLabel(entry.session.state, id, asLabelPatchBody(body)) !== null
-        : store.removeLabel(entry.session.state, id);
-    if (!found) throw new BadRequest(`no label with id ${id}`);
+        ? store.updateNote(entry.session.state, id, asNotePatchBody(body)) !== null
+        : store.removeNote(entry.session.state, id);
+    if (!found) throw new BadRequest(`no note with id ${id}`);
     review.persist(entry.session);
-    return { labels: review.resolveLabels(entry.session, entry.commitViews()) };
+    return { notes: review.resolveNotes(entry.session, entry.commitViews()) };
   };
 
   const routes: Record<string, RouteHandler> = {
@@ -3265,12 +3265,12 @@ export const startServer = async ({
           code: "repo_missing",
         });
       };
-      const labelIdMatch = scoped && LABEL_ID_TAIL.exec(scoped.tail);
-      if (scoped && labelIdMatch?.[1] && (req.method === "PATCH" || req.method === "DELETE")) {
+      const noteIdMatch = scoped && NOTE_ID_TAIL.exec(scoped.tail);
+      if (scoped && noteIdMatch?.[1] && (req.method === "PATCH" || req.method === "DELETE")) {
         const entry = await openTracked(scoped.ref);
-        const id = decodeURIComponent(labelIdMatch[1]);
+        const id = decodeURIComponent(noteIdMatch[1]);
         try {
-          return sendJson(res, 200, await labelIdRoute(req.method, entry, id, body));
+          return sendJson(res, 200, await noteIdRoute(req.method, entry, id, body));
         } catch (error) {
           if (error instanceof git.RepoMissingError) return repoMissingResponse(scoped.ref);
           throw error;

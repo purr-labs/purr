@@ -15,7 +15,7 @@ import type {
   ConnectivityPayload,
   DiffResponse,
   HistoryPayload,
-  LabelsPayload,
+  NotesPayload,
   LineMapPayload,
   MentionablePayload,
   MergeBoxPayload,
@@ -54,7 +54,7 @@ const prKey = ({ owner, repo, number }: PrRefPayload): string => `${owner}/${rep
 
 export const sessionKey = (ref: PrRefPayload) => ["session", prKey(ref)] as const;
 export const reviewKey = (ref: PrRefPayload) => ["review", prKey(ref)] as const;
-export const labelsKey = (ref: PrRefPayload) => ["labels", prKey(ref)] as const;
+export const notesKey = (ref: PrRefPayload) => ["notes", prKey(ref)] as const;
 export const statusKey = (ref: PrRefPayload) => ["pr-status", prKey(ref)] as const;
 export const checksKey = (ref: PrRefPayload) => ["pr-checks", prKey(ref)] as const;
 export const mergeBoxKey = (ref: PrRefPayload) => ["pr-merge", prKey(ref)] as const;
@@ -116,13 +116,13 @@ export const useMentionUrlResolver = (): ((login: string) => string) => {
   );
 };
 
-/** Every purr-local label in the PR, resolved fresh against head/known commits. */
-export const useLabels = (): UseQueryResult<LabelsPayload> => {
+/** Every purr-local note in the PR, resolved fresh against head/known commits. */
+export const useNotes = (): UseQueryResult<NotesPayload> => {
   const pr = useRoutedPr();
   return useQuery({
-    queryKey: pr ? labelsKey(pr) : ["labels", "none"],
+    queryKey: pr ? notesKey(pr) : ["notes", "none"],
     enabled: pr !== null,
-    queryFn: () => api<LabelsPayload>(`${prPath(pr!)}/labels`),
+    queryFn: () => api<NotesPayload>(`${prPath(pr!)}/notes`),
   });
 };
 
@@ -531,7 +531,7 @@ export const connectivityKey = ["connectivity"] as const;
  */
 export const CONNECTIVITY_DEPENDENT_KEYS = [
   ["review"],
-  ["labels"],
+  ["notes"],
   ["pr-status"],
   ["pr-checks"],
   ["activity"],

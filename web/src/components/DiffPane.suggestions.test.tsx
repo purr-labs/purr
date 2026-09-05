@@ -11,9 +11,9 @@ import { act, fireEvent, render, screen, type RenderResult } from "@testing-libr
 import type { ReactElement, ReactNode } from "react";
 import type { ReviewPayload } from "@purr/api-types";
 
-import { labelsKey, reviewKey, sessionKey } from "../queries.ts";
+import { notesKey, reviewKey, sessionKey } from "../queries.ts";
 import {
-  emptyLabels,
+  emptyNotes,
   emptyReview,
   fixtureRef,
   makeComment,
@@ -88,7 +88,7 @@ const renderPane = (review: ReviewPayload = emptyReview, diff: unknown = DIFF): 
   });
   client.setQueryData(sessionKey(fixtureRef), makeSession());
   client.setQueryData(reviewKey(fixtureRef), review);
-  client.setQueryData(labelsKey(fixtureRef), emptyLabels);
+  client.setQueryData(notesKey(fixtureRef), emptyNotes);
   client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diff);
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>

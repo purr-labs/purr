@@ -17,7 +17,7 @@ import type {
   CommentMode,
   DiffFile,
   DiffLine,
-  LabelPayload,
+  NotePayload,
   ReactionGroup,
   ReviewCommentPayload,
   ReviewThreadPayload,
@@ -28,11 +28,11 @@ import type {
 import {
   addCommentAt,
   addFileComment,
-  createLabel,
+  createNote,
   deleteComment,
-  deleteLabel,
+  deleteNote,
   openBlame,
-  renameLabel,
+  renameNote,
   replyToThread,
   retryThreadPlacement,
   setThreadResolved,
@@ -73,12 +73,12 @@ import { OVERSCAN_PX, ROW_HEIGHT } from "../lib/sectionVirtualizer.ts";
 import { renderPairHtml } from "../lib/pairHighlight.ts";
 import {
   commentKey,
-  createLabelKey,
+  createNoteKey,
   deleteCommentKey,
   editCommentKey,
   fileCommentKey,
   isInflight,
-  labelKey,
+  noteKey,
   placementRetryKey,
   reactionKey,
   replyKey,
@@ -110,9 +110,9 @@ import { exactTime, relativeTimeLong } from "../lib/time.ts";
 import {
   useBlobLines,
   useDiff,
-  useLabels,
   useLineMaps,
   useMentionUrlResolver,
+  useNotes,
   useReview,
   useSession,
   type BlobLinesRequest,
@@ -121,14 +121,14 @@ import {
   beginLineSelection,
   clearDraft,
   closeFileComposer,
-  closeLabelForm,
+  closeNoteForm,
   dragLineSelection,
   effectiveContext,
   fileDraftKey,
   focusOn,
   lineDraftKey,
   loadLargeDiff,
-  openLabelForm,
+  openNoteForm,
   prTabKey,
   registerEditing,
   saveDraft,
@@ -136,7 +136,7 @@ import {
   unregisterEditing,
   useUi,
   type ComposerTarget,
-  type LabelFormTarget,
+  type NoteFormTarget,
 } from "../store.ts";
 
 const LONG_COMMENT = 600;
@@ -375,7 +375,7 @@ export const Reactions = ({
 /**
  * Deleting a comment is irreversible, so the button asks twice: the first
  * click arms it ("Delete?"), the second fires. Escape (or the Cancel button)
- * disarms — same dismissal conventions as the label-chip popover.
+ * disarms — same dismissal conventions as the note-chip popover.
  *
  * The confirming click is single-flight, but the guard is NOT local to this
  * button: `busyKey` names the delete in the shared in-flight registry
@@ -619,7 +619,7 @@ export const CommentEditor = ({
           // whose OWN ⌘↵/Escape handling runs before its `if (typing) return`
           // guard — so a plain ⌘↵ here would also pop open the review
           // drawer over whatever was just saved, and Escape would also reset
-          // unrelated panels (Labels, Search, the inbox…) as a side effect of
+          // unrelated panels (Notes, Search, the inbox…) as a side effect of
           // backing out of an edit.
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
@@ -1633,26 +1633,26 @@ const CommentButton = ({ side, line }: { side: Side; line: number }): ReactNode 
   </Tooltip>
 );
 
-const LabelAddButton = ({ side, line }: { side: Side; line: number }): ReactNode => (
-  <Tooltip content="Label this line (l)">
+const NoteAddButton = ({ side, line }: { side: Side; line: number }): ReactNode => (
+  <Tooltip content="Note this line (l)">
     <button
-      className="comment-button label-add-button"
-      aria-label="Label this line"
+      className="comment-button note-add-button"
+      aria-label="Note this line"
       onClick={(event) => {
         event.stopPropagation();
-        openLabelForm(side, line);
+        openNoteForm(side, line);
       }}
     >
-      L
+      N
     </button>
   </Tooltip>
 );
 
 /**
- * The third gutter affordance beside Comment (+) and Label (L): opens the
+ * The third gutter affordance beside Comment (+) and Note (N): opens the
  * Blame panel on this line — who wrote it, and the file's history. No
  * keyboard binding claimed (every free single key is already spoken for —
- * see the design doc); this is gutter/header-only, like the Label button
+ * see the design doc); this is gutter/header-only, like the Note button
  * for a while before `l` was free.
  *
  * `path` is the file's CURRENT (post-image) path; `oldPath` is its
@@ -1687,19 +1687,19 @@ const BlameButton = ({
   </Tooltip>
 );
 
-/* ---------------------------------------------------------------- labels */
+/* ----------------------------------------------------------------- notes */
 
 /**
- * The PR's labels that apply to `path` as CURRENTLY rendered, grouped by
- * `side:line`. Matched by blob, not by `resolved.scope`: a label's identity
+ * The PR's notes that apply to `path` as CURRENTLY rendered, grouped by
+ * `side:line`. Matched by blob, not by `resolved.scope`: a note's identity
  * is its blob, and the same blob can legitimately be on screen under more
- * than one scope (e.g. a file untouched between the commit it was labeled at
+ * than one scope (e.g. a file untouched between the commit it was noted at
  * and head) — `resolved` only picks ONE canonical scope (preferring head),
- * so keying chip visibility off it would make the label vanish from every
+ * so keying chip visibility off it would make the note vanish from every
  * other scope showing that same blob.
  */
-const useLabelGroups = (path: string): Map<string, LabelPayload[]> => {
-  const labels = useLabels().data?.labels;
+const useNoteGroups = (path: string): Map<string, NotePayload[]> => {
+  const notes = useNotes().data?.notes;
   const session = useSession().data;
   const scope = useUi((state) => state.scope);
   const blob = useMemo(() => {
@@ -1707,31 +1707,31 @@ const useLabelGroups = (path: string): Map<string, LabelPayload[]> => {
     return filesInScope(session, scope).find((file) => file.path === path)?.blob ?? null;
   }, [session, scope, path]);
   return useMemo(() => {
-    const groups = new Map<string, LabelPayload[]>();
+    const groups = new Map<string, NotePayload[]>();
     if (!blob) return groups;
-    for (const label of labels ?? []) {
-      if (label.blobSha !== blob) continue;
-      const key = `${label.side}:${label.line}`;
+    for (const note of notes ?? []) {
+      if (note.blobSha !== blob) continue;
+      const key = `${note.side}:${note.line}`;
       const group = groups.get(key) ?? [];
-      group.push(label);
+      group.push(note);
       groups.set(key, group);
     }
     return groups;
-  }, [labels, blob]);
+  }, [notes, blob]);
 };
 
-const labelsAt = (groups: Map<string, LabelPayload[]>, side: Side, line: number): LabelPayload[] =>
+const notesAt = (groups: Map<string, NotePayload[]>, side: Side, line: number): NotePayload[] =>
   groups.get(`${side}:${line}`) ?? [];
 
-/** One label chip: click opens a small popover to rename, add/edit a note, or delete it. */
-const LabelChip = ({ label }: { label: LabelPayload }): ReactNode => {
+/** One note chip: click opens a small popover to rename, add/edit a note, or delete it. */
+const NoteChip = ({ note }: { note: NotePayload }): ReactNode => {
   const [open, setOpen] = useState(false);
-  // Rename and delete of one label share a key, and the popover closes on
+  // Rename and delete of one note share a key, and the popover closes on
   // either — so "Working…" covers whichever of the two is running.
-  const busy = useInflight(labelKey(label.id));
+  const busy = useInflight(noteKey(note.id));
   const wrap = useRef<HTMLSpanElement>(null);
   const name = useRef<HTMLInputElement>(null);
-  const note = useRef<HTMLInputElement>(null);
+  const noteInput = useRef<HTMLInputElement>(null);
   // The global Escape handler (App.tsx) only touches store state — it can't
   // reach this popover's local `open` state — and a click anywhere outside
   // it should dismiss it too, same as the reaction picker's picker-toggle
@@ -1755,7 +1755,7 @@ const LabelChip = ({ label }: { label: LabelPayload }): ReactNode => {
   }, [open]);
   const save = async (): Promise<void> => {
     const nextName = name.current?.value.trim() ?? "";
-    const nextNote = note.current?.value.trim() ?? "";
+    const nextNote = noteInput.current?.value.trim() ?? "";
     // No valid name to save at all — same as clicking Cancel, not a mutation
     // failure, so this closes unconditionally (nothing was submitted).
     if (!nextName) {
@@ -1763,34 +1763,34 @@ const LabelChip = ({ label }: { label: LabelPayload }): ReactNode => {
       return;
     }
     const patch: { name?: string; note?: string } = {};
-    if (nextName !== label.name) patch.name = nextName;
-    if (nextNote !== (label.note ?? "")) patch.note = nextNote;
+    if (nextName !== note.name) patch.name = nextName;
+    if (nextNote !== (note.note ?? "")) patch.note = nextNote;
     if (Object.keys(patch).length === 0) {
       setOpen(false);
       return;
     }
     // Only success closes the popover — a failed rename keeps the typed
-    // name/note in the (still-mounted) inputs: `renameLabel` used to be void
+    // name/note in the (still-mounted) inputs: `renameNote` used to be void
     // and this closed unconditionally, discarding the edit on failure.
-    if (await renameLabel(label.id, patch)) setOpen(false);
+    if (await renameNote(note.id, patch)) setOpen(false);
   };
   return (
-    <span className="label-chip-wrap" ref={wrap}>
-      <Tooltip content={label.note ? `${label.name} — ${label.note}` : label.name}>
+    <span className="note-chip-wrap" ref={wrap}>
+      <Tooltip content={note.note ? `${note.name} — ${note.note}` : note.name}>
         <button
-          className="chip label-chip"
+          className="chip note-chip"
           onClick={(event) => {
             event.stopPropagation();
             setOpen((value) => !value);
           }}
         >
-          🏷 {label.name}
+          📝 {note.name}
         </button>
       </Tooltip>
       {open && (
-        <span className="label-popover" onClick={(event) => event.stopPropagation()}>
-          <input ref={name} defaultValue={label.name} maxLength={50} placeholder="Name" />
-          <input ref={note} defaultValue={label.note ?? ""} placeholder="Note (optional)" />
+        <span className="note-popover" onClick={(event) => event.stopPropagation()}>
+          <input ref={name} defaultValue={note.name} maxLength={50} placeholder="Name" />
+          <input ref={noteInput} defaultValue={note.note ?? ""} placeholder="Note (optional)" />
           <span className="row">
             <button className="btn" onClick={() => setOpen(false)}>
               Cancel
@@ -1801,7 +1801,7 @@ const LabelChip = ({ label }: { label: LabelPayload }): ReactNode => {
               aria-busy={busy || undefined}
               onClick={() => {
                 setOpen(false);
-                void deleteLabel(label.id);
+                void deleteNote(note.id);
               }}
             >
               <ButtonProgress busy={busy} idleLabel="Delete" busyLabel="Working…" />
@@ -1821,44 +1821,44 @@ const LabelChip = ({ label }: { label: LabelPayload }): ReactNode => {
   );
 };
 
-const LabelChips = ({ labels }: { labels: LabelPayload[] }): ReactNode =>
-  labels.length === 0 ? null : (
-    <span className="label-chips">
-      {labels.map((label) => (
-        <LabelChip key={label.id} label={label} />
+const NoteChips = ({ notes }: { notes: NotePayload[] }): ReactNode =>
+  notes.length === 0 ? null : (
+    <span className="chip-cluster">
+      {notes.map((note) => (
+        <NoteChip key={note.id} note={note} />
       ))}
     </span>
   );
 
-/** The inline "new label" form, opened from the gutter's label button or the `l` shortcut. */
-const LabelFormRow = ({
+/** The inline "new note" form, opened from the gutter's note button or the `l` shortcut. */
+const NoteFormRow = ({
   target,
   columns,
 }: {
-  target: LabelFormTarget;
+  target: NoteFormTarget;
   columns: number;
 }): ReactNode => {
   const name = useRef<HTMLInputElement>(null);
   const note = useRef<HTMLInputElement>(null);
-  // The form stays open until the label is created (`createLabel` closes it on
+  // The form stays open until the note is created (`createNote` closes it on
   // success), so the Add button is the pending surface — and Enter in either
   // input rides the same key, no keyboard-specific guard needed.
   const pr = useUi((state) => state.pr);
-  const busy = useInflight(pr ? createLabelKey(pr, target.side, target.line) : null);
+  const busy = useInflight(pr ? createNoteKey(pr, target.side, target.line) : null);
   const save = (): void => {
     const text = name.current?.value.trim() ?? "";
     if (!text) {
-      closeLabelForm();
+      closeNoteForm();
       return;
     }
-    void createLabel(target.side, target.line, text, note.current?.value.trim() || undefined);
+    void createNote(target.side, target.line, text, note.current?.value.trim() || undefined);
   };
   return (
     <tr className="comment-row composer">
       <td colSpan={columns}>
-        <div className="comment-card draft label-form">
+        <div className="comment-card draft note-form">
           <header>
-            <span>New label on line {target.line}</span>
+            <span>New note on line {target.line}</span>
           </header>
           <input
             placeholder="Name (required)"
@@ -1867,7 +1867,7 @@ const LabelFormRow = ({
             maxLength={50}
             onKeyDown={(event) => {
               if (event.key === "Enter") save();
-              if (event.key === "Escape") closeLabelForm();
+              if (event.key === "Escape") closeNoteForm();
             }}
           />
           <input
@@ -1875,11 +1875,11 @@ const LabelFormRow = ({
             ref={note}
             onKeyDown={(event) => {
               if (event.key === "Enter") save();
-              if (event.key === "Escape") closeLabelForm();
+              if (event.key === "Escape") closeNoteForm();
             }}
           />
           <div className="row">
-            <button className="btn" onClick={closeLabelForm}>
+            <button className="btn" onClick={closeNoteForm}>
               Cancel
             </button>
             <button
@@ -1888,7 +1888,7 @@ const LabelFormRow = ({
               aria-busy={busy || undefined}
               onClick={save}
             >
-              <ButtonProgress busy={busy} idleLabel="Add label" busyLabel="Adding…" />
+              <ButtonProgress busy={busy} idleLabel="Add note" busyLabel="Adding…" />
             </button>
           </div>
         </div>
@@ -1904,7 +1904,7 @@ const LabelFormRow = ({
  *
  * This lives in a helper rather than inline on the line-number cell because
  * the cell is NOT the only thing a real pointer can land on over the gutter:
- * `.line-actions` (the hover-revealed "+"/"L" strip) is absolutely positioned
+ * `.line-actions` (the hover-revealed "+"/"N" strip) is absolutely positioned
  * out of the code cell and translated back over the line numbers, so a press
  * aimed at the digits hit-tests to those buttons — which live in a DIFFERENT
  * `<td>`, so the press never reached the gutter cell at all and no selection
@@ -1980,7 +1980,7 @@ const GutterCell = ({
   return (
     <td
       className={`num ${tone} ${selected ? "range-selected" : ""}`}
-      // A Labels-panel jump scrolls to whichever gutter cell carries the
+      // A Notes-panel jump scrolls to whichever gutter cell carries the
       // target's side+line — both unified's two per-row cells and split's
       // one-per-side cell expose the same key, so one selector covers both.
       data-line-key={`${side}:${line}`}
@@ -2013,8 +2013,8 @@ const HunkHead = ({
 );
 
 /**
- * One unified-view diff row (plus its adjacent composer/label-form/threads
- * rows). Memoized, with the focus/flash/composer/label-form store lookups
+ * One unified-view diff row (plus its adjacent composer/note-form/threads
+ * rows). Memoized, with the focus/flash/composer/note-form store lookups
  * subscribed HERE as per-row booleans (or the one matching target) rather
  * than in the parent: a large diff renders thousands of these, and a parent
  * subscription to `focusLine`/`composer` re-rendered every row on every
@@ -2031,7 +2031,7 @@ const UnifiedRow = memo(function UnifiedRow({
   language,
   active,
   placements,
-  labelGroups,
+  noteGroups,
 }: {
   path: string;
   /** The file's pre-image path (see `BlameButton`'s doc) — same as `path` unless renamed. */
@@ -2042,17 +2042,17 @@ const UnifiedRow = memo(function UnifiedRow({
   language: string | null;
   active: boolean;
   placements: ThreadPlacements;
-  labelGroups: Map<string, LabelPayload[]>;
+  noteGroups: Map<string, NotePayload[]>;
 }): ReactNode {
   const side: Side = line.type === "del" ? "LEFT" : "RIGHT";
   const number = line.type === "del" ? line.oldNumber : line.newNumber;
   const marker = line.type === "add" ? "+" : line.type === "del" ? "−" : " ";
   // A unified context row stands for BOTH sides of the line: existing
-  // LEFT-side threads (and labels) must render here — they have no
+  // LEFT-side threads (and notes) must render here — they have no
   // other home in unified view — and the composer matches whichever
   // side it targets. NEW comments from a context row are normalized to
   // RIGHT — both gutter cells anchor RIGHT:newNumber (GitHub's unified
-  // behavior) — but a LEFT-side label already resolved to this row's
+  // behavior) — but a LEFT-side note already resolved to this row's
   // old number still needs its OWN scroll/flash anchor, since nothing
   // else on the row carries a LEFT key.
   const leftAnchor = line.oldNumber !== null && line.type !== "add" ? line.oldNumber : null;
@@ -2080,13 +2080,13 @@ const UnifiedRow = memo(function UnifiedRow({
       (leftAnchor !== null && target.side === "LEFT" && target.line === leftAnchor);
     return anchored ? target : null;
   });
-  const labelFormOpen = useUi(
+  const noteFormOpen = useUi(
     (state) =>
       active &&
-      state.labelForm !== null &&
+      state.noteForm !== null &&
       number !== null &&
-      state.labelForm.side === side &&
-      state.labelForm.line === number,
+      state.noteForm.side === side &&
+      state.noteForm.line === number,
   );
   const threads = [
     ...(leftAnchor === null ? [] : threadsAt(placements.groups, "LEFT", leftAnchor)),
@@ -2096,9 +2096,9 @@ const UnifiedRow = memo(function UnifiedRow({
   const inRange =
     (leftKey !== null && placements.ranges.has(leftKey)) ||
     (rightKey !== null && placements.ranges.has(rightKey));
-  const lineLabels = [
-    ...(leftAnchor === null ? [] : labelsAt(labelGroups, "LEFT", leftAnchor)),
-    ...(rightAnchor === null ? [] : labelsAt(labelGroups, "RIGHT", rightAnchor)),
+  const lineNotes = [
+    ...(leftAnchor === null ? [] : notesAt(noteGroups, "LEFT", leftAnchor)),
+    ...(rightAnchor === null ? [] : notesAt(noteGroups, "RIGHT", rightAnchor)),
   ];
   const html =
     partner && line.type === "del"
@@ -2109,7 +2109,7 @@ const UnifiedRow = memo(function UnifiedRow({
   return (
     <>
       <tr
-        className={`${line.type} ${focused ? "focus" : ""} ${flashed ? "label-flash" : ""} ${inRange ? "thread-range" : ""}`}
+        className={`${line.type} ${focused ? "focus" : ""} ${flashed ? "note-flash" : ""} ${inRange ? "thread-range" : ""}`}
         data-left-key={leftKey ?? undefined}
         data-right-key={rightKey ?? undefined}
         onClick={() => {
@@ -2132,7 +2132,7 @@ const UnifiedRow = memo(function UnifiedRow({
               {...gutterGestureProps(path, side, number, { keepCoveringSelection: true })}
             >
               <CommentButton side={side} line={number} />
-              <LabelAddButton side={side} line={number} />
+              <NoteAddButton side={side} line={number} />
               <BlameButton path={path} oldPath={oldPath} side={side} line={number} />
             </span>
           )}
@@ -2143,13 +2143,13 @@ const UnifiedRow = memo(function UnifiedRow({
           <div className="code-body">
             <span className="marker">{marker}</span>
             <span dangerouslySetInnerHTML={{ __html: html }} />
-            <LabelChips labels={lineLabels} />
+            <NoteChips notes={lineNotes} />
           </div>
         </td>
       </tr>
       {composer && <ComposerRow target={composer} columns={3} />}
-      {labelFormOpen && number !== null && (
-        <LabelFormRow target={{ side, line: number }} columns={3} />
+      {noteFormOpen && number !== null && (
+        <NoteFormRow target={{ side, line: number }} columns={3} />
       )}
       <ThreadsRow threads={threads} columns={3} />
     </>
@@ -2168,8 +2168,8 @@ const chunkSeedPx = (): number =>
  * chunk is a single placeholder row sized by its row count; an
  * IntersectionObserver (rooted at the `.diff` scroll pane, same overscan as
  * FolderDiff's section virtualizer) mounts it as it approaches. A chunk also
- * force-mounts when a focus/flash/composer/label-form target lands inside its
- * line ranges — that keeps jump-to-line (labels panel, search, pending
+ * force-mounts when a focus/flash/composer/note-form target lands inside its
+ * line ranges — that keeps jump-to-line (notes panel, search, pending
  * comments) and the keyboard composer working inside windowed diffs. Once
  * mounted, a chunk stays mounted: composer/editor drafts are uncontrolled
  * textareas inside it, and unmounting would silently discard them.
@@ -2202,7 +2202,7 @@ const RowChunk = ({
     if (state.composer !== null && anchorInRanges(state.composer.side, state.composer.line, ranges))
       return true;
     return (
-      state.labelForm !== null && anchorInRanges(state.labelForm.side, state.labelForm.line, ranges)
+      state.noteForm !== null && anchorInRanges(state.noteForm.side, state.noteForm.line, ranges)
     );
   });
   // Render-phase upgrade (React's sanctioned setState-during-render pattern):
@@ -2253,7 +2253,7 @@ const UnifiedRows = ({
   const path = file.displayPath ?? "";
   const oldPath = file.oldPath ?? path;
   const placements = useContext(PlacementsContext);
-  const labelGroups = useLabelGroups(path);
+  const noteGroups = useNoteGroups(path);
   // Intraline marks apply only to a del/add line that has exactly one
   // paired partner on the other side — same pairing `splitPairs` (and thus
   // split view) uses, so both views agree on which lines get marks. Memoized
@@ -2289,7 +2289,7 @@ const UnifiedRows = ({
       language={language}
       active={active}
       placements={placements}
-      labelGroups={labelGroups}
+      noteGroups={noteGroups}
     />
   );
   if (chunks) {
@@ -2329,7 +2329,7 @@ const SplitCell = ({
   line,
   language,
   side,
-  labels,
+  notes,
   html,
 }: {
   path: string;
@@ -2338,7 +2338,7 @@ const SplitCell = ({
   line: DiffLine | null;
   language: string | null;
   side: Side;
-  labels: LabelPayload[];
+  notes: NotePayload[];
   /** Precomputed highlighted (+ intraline-marked, if paired) HTML for `line`. */
   html: string | null;
 }): ReactNode => {
@@ -2368,14 +2368,14 @@ const SplitCell = ({
             {...gutterGestureProps(path, side, number, { keepCoveringSelection: true })}
           >
             <CommentButton side={side} line={number} />
-            <LabelAddButton side={side} line={number} />
+            <NoteAddButton side={side} line={number} />
             <BlameButton path={path} oldPath={oldPath} side={side} line={number} />
           </span>
         )}
         {/* See UnifiedRows' comment: nowrap scrolls this wrapper, not the cell. */}
         <div className="code-body">
           <span dangerouslySetInnerHTML={{ __html: html ?? highlight(line.text, language) }} />
-          <LabelChips labels={labels} />
+          <NoteChips notes={notes} />
         </div>
       </td>
     </>
@@ -2396,22 +2396,22 @@ const composerInPair = (
   return anchored ? composer : null;
 };
 
-/** Which side+line the open "new label" form anchors to within a split pair, if either. */
-const labelFormInPair = (
-  labelForm: LabelFormTarget | null,
+/** Which side+line the open "new note" form anchors to within a split pair, if either. */
+const noteFormInPair = (
+  noteForm: NoteFormTarget | null,
   left: DiffLine | null,
   right: DiffLine | null,
-): LabelFormTarget | null => {
-  if (!labelForm) return null;
+): NoteFormTarget | null => {
+  if (!noteForm) return null;
   const anchored =
-    labelForm.side === "LEFT"
-      ? left?.oldNumber === labelForm.line
-      : right?.newNumber === labelForm.line;
-  return anchored ? labelForm : null;
+    noteForm.side === "LEFT"
+      ? left?.oldNumber === noteForm.line
+      : right?.newNumber === noteForm.line;
+  return anchored ? noteForm : null;
 };
 
 /**
- * One split-view pair row (plus its adjacent composer/label-form/threads
+ * One split-view pair row (plus its adjacent composer/note-form/threads
  * rows). Memoized with per-row store subscriptions for the same reason as
  * `UnifiedRow` — see its comment.
  */
@@ -2424,7 +2424,7 @@ const SplitRow = memo(function SplitRow({
   language,
   active,
   placements,
-  labelGroups,
+  noteGroups,
 }: {
   path: string;
   /** The file's pre-image path (see `BlameButton`'s doc) — same as `path` unless renamed. */
@@ -2436,7 +2436,7 @@ const SplitRow = memo(function SplitRow({
   language: string | null;
   active: boolean;
   placements: ThreadPlacements;
-  labelGroups: Map<string, LabelPayload[]>;
+  noteGroups: Map<string, NotePayload[]>;
 }): ReactNode {
   // No add/del class on the ROW: `tr.add td.code` (unified's coloring)
   // would paint BOTH columns, empty placeholder included. SplitCell
@@ -2454,8 +2454,8 @@ const SplitRow = memo(function SplitRow({
         (leftAnchor !== null && state.flashLine === `LEFT:${leftAnchor}`)),
   );
   const open = useUi((state) => (active ? composerInPair(state.composer, left, right) : null));
-  const labelFormTarget = useUi((state) =>
-    active ? labelFormInPair(state.labelForm, left, right) : null,
+  const noteFormTarget = useUi((state) =>
+    active ? noteFormInPair(state.noteForm, left, right) : null,
   );
   const threads = [
     ...(leftAnchor === null ? [] : threadsAt(placements.groups, "LEFT", leftAnchor)),
@@ -2484,7 +2484,7 @@ const SplitRow = memo(function SplitRow({
   return (
     <>
       <tr
-        className={`${focused ? "focus" : ""} ${flashed ? "label-flash" : ""} ${inRange ? "thread-range" : ""}`}
+        className={`${focused ? "focus" : ""} ${flashed ? "note-flash" : ""} ${inRange ? "thread-range" : ""}`}
         data-left-key={leftAnchor === null ? undefined : `LEFT:${leftAnchor}`}
         data-right-key={anchor === null ? undefined : `RIGHT:${anchor}`}
         onClick={() => {
@@ -2497,7 +2497,7 @@ const SplitRow = memo(function SplitRow({
           line={left}
           language={language}
           side="LEFT"
-          labels={leftAnchor === null ? [] : labelsAt(labelGroups, "LEFT", leftAnchor)}
+          notes={leftAnchor === null ? [] : notesAt(noteGroups, "LEFT", leftAnchor)}
           html={leftHtml}
         />
         <SplitCell
@@ -2506,12 +2506,12 @@ const SplitRow = memo(function SplitRow({
           line={right}
           language={language}
           side="RIGHT"
-          labels={anchor === null ? [] : labelsAt(labelGroups, "RIGHT", anchor)}
+          notes={anchor === null ? [] : notesAt(noteGroups, "RIGHT", anchor)}
           html={rightHtml}
         />
       </tr>
       {open && <ComposerRow target={open} columns={4} />}
-      {labelFormTarget && <LabelFormRow target={labelFormTarget} columns={4} />}
+      {noteFormTarget && <NoteFormRow target={noteFormTarget} columns={4} />}
       <ThreadsRow threads={threads} columns={4} />
     </>
   );
@@ -2535,7 +2535,7 @@ const SplitRows = ({
   const path = file.displayPath ?? "";
   const oldPath = file.oldPath ?? path;
   const placements = useContext(PlacementsContext);
-  const labelGroups = useLabelGroups(path);
+  const noteGroups = useNoteGroups(path);
   // Memoized per file so re-renders hand every row its previous left/right
   // references (the rows' memo props must stay stable).
   const pairsByHunk = useMemo(() => file.hunks.map((hunk) => splitPairs(hunk.lines)), [file]);
@@ -2566,7 +2566,7 @@ const SplitRows = ({
       language={language}
       active={active}
       placements={placements}
-      labelGroups={labelGroups}
+      noteGroups={noteGroups}
     />
   );
   if (chunks) {
@@ -2848,7 +2848,7 @@ const LargeDiffGate = ({
  * One file's diff body: the empty/binary/whitespace states plus the actual
  * unified/split diff table — everything below a file's header. Reused by the
  * single-file pane and by every folder-view section, so threads, composers,
- * labels, and line selection behave identically in both. `path` is resolved
+ * notes, and line selection behave identically in both. `path` is resolved
  * against the store's current scope by `useDiff`; only the pane whose section
  * is `active` mirrors line focus and the open composer.
  */
@@ -3053,7 +3053,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     container.current.scrollTop = scrollMemory.get(scrollSlot) ?? 0;
   }, [hasContent, scrollSlot]);
 
-  // Any "jump to a line" action (`jumpToLabel`, `jumpToPendingComment`,
+  // Any "jump to a line" action (`jumpToNote`, `jumpToPendingComment`,
   // `jumpToSearchResult`) sets `flashLine` after switching to this line's
   // file/scope; once that line's row has actually rendered, scroll it into
   // view. Only the active panel reacts — an inactive split showing the same

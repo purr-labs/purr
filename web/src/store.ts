@@ -80,8 +80,8 @@ export interface ComposerTarget {
   startLine?: number;
 }
 
-/** The line an inline "new label" form is open on — single-line, unlike comments. */
-export interface LabelFormTarget {
+/** The line an inline "new note" form is open on — single-line, unlike comments. */
+export interface NoteFormTarget {
   side: Side;
   line: number;
 }
@@ -91,7 +91,7 @@ export interface LabelFormTarget {
  * affordance) or just a file (from the header's History button, with no
  * line selected — the panel shows that file's history with an empty blame
  * section). `side`/`line` are the same "SIDE:number" vocabulary the
- * composer and label form use.
+ * composer and note form use.
  */
 export interface BlameTarget {
   path: string;
@@ -172,9 +172,9 @@ export interface PrSnapshot {
   drafts: Readonly<Record<string, string>>;
   /** An in-progress gutter line-range selection (multi-line comments). */
   lineSelection: LineSelection | null;
-  /** The line an open "new label" inline form belongs to, if any. */
-  labelForm: LabelFormTarget | null;
-  /** "SIDE:number" of a line to briefly highlight after a Labels-panel jump. */
+  /** The line an open "new note" inline form belongs to, if any. */
+  noteForm: NoteFormTarget | null;
+  /** "SIDE:number" of a line to briefly highlight after a Notes-panel jump. */
   flashLine: string | null;
   drawerOpen: boolean;
   /**
@@ -237,7 +237,7 @@ export const freshSnapshot = (): PrSnapshot => ({
   replyTo: null,
   drafts: {},
   lineSelection: null,
-  labelForm: null,
+  noteForm: null,
   flashLine: null,
   drawerOpen: false,
   conversationOpen: conversationDefault(),
@@ -267,7 +267,7 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   replyTo: state.replyTo,
   drafts: state.drafts,
   lineSelection: state.lineSelection,
-  labelForm: state.labelForm,
+  noteForm: state.noteForm,
   // Deliberately NOT `state.flashLine`: it's a one-shot animation cue, not
   // durable UI state — stashing it live would replay the highlight when the
   // tab is reactivated later, long after the jump that set it. Always
@@ -368,9 +368,9 @@ export interface UiState extends PrSnapshot {
    * nonce-not-flag reasoning as above: a tab switch must not read as a request.
    */
   mergeFocusNonce: number;
-  /** The Labels panel — global like the PR selector, not per-tab UI state. */
-  labelsPanelOpen: boolean;
-  /** The diff-search panel — global like the Labels panel, not per-tab UI state. */
+  /** The Notes panel — global like the PR selector, not per-tab UI state. */
+  notesPanelOpen: boolean;
+  /** The diff-search panel — global like the Notes panel, not per-tab UI state. */
   searchPanelOpen: boolean;
   /** The search panel's scope; persisted (see `setSearchMode`), query itself is not. */
   searchMode: SearchMode;
@@ -619,7 +619,7 @@ export const useUi = create<UiState>(() => ({
   modalOpenerFallback: null,
   conversationFocusNonce: 0,
   mergeFocusNonce: 0,
-  labelsPanelOpen: false,
+  notesPanelOpen: false,
   searchPanelOpen: false,
   searchMode: initialSearchMode(),
   searchCtx: initialSearchCtx(),
@@ -851,7 +851,7 @@ export const setActivePanelPath = (path: string | null): void => {
     composer: null,
     fileComposerPath: null,
     lineSelection: null,
-    labelForm: null,
+    noteForm: null,
   }));
 };
 
@@ -870,14 +870,14 @@ export const setActivePanelLocation = (path: string | null, dir: string | null):
     composer: null,
     fileComposerPath: null,
     lineSelection: null,
-    labelForm: null,
+    noteForm: null,
   }));
 };
 
 /**
  * Points ONE panel (by id) at a location. Only when that panel IS the active
  * one do the top-level mirrors (`path`/`dir`) and the per-line UI state
- * (focus, composer, selection, label form) follow — a section click in an
+ * (focus, composer, selection, note form) follow — a section click in an
  * INACTIVE folder-view panel must not touch the active panel's state (Dockview
  * activates on focus, which fires after mousedown, so at mousedown time the
  * OLD panel is still active).
@@ -895,7 +895,7 @@ export const setPanelLocation = (id: string, path: string | null, dir: string | 
       composer: null,
       fileComposerPath: null,
       lineSelection: null,
-      labelForm: null,
+      noteForm: null,
     };
   });
 };
@@ -911,7 +911,7 @@ export const openSplitPanel = (path: string | null): string => {
     composer: null,
     fileComposerPath: null,
     lineSelection: null,
-    labelForm: null,
+    noteForm: null,
   });
   return panels.active;
 };
@@ -929,7 +929,7 @@ export const setActivePanel = (id: string): void => {
       composer: null,
       fileComposerPath: null,
       lineSelection: null,
-      labelForm: null,
+      noteForm: null,
     };
   });
 };
@@ -950,7 +950,7 @@ export const closePanelById = (id: string): void => {
       composer: null,
       fileComposerPath: null,
       lineSelection: null,
-      labelForm: null,
+      noteForm: null,
     };
   });
 };
@@ -1043,7 +1043,7 @@ export const clearLineSelection = (): void => {
   useUi.setState((state) => (state.lineSelection ? { lineSelection: null } : state));
 };
 
-/** Sets the focused gutter line, shared by click-to-focus and Labels-panel jumps. */
+/** Sets the focused gutter line, shared by click-to-focus and Notes-panel jumps. */
 export const focusOn = (side: Side, line: number): void =>
   useUi.setState({ focusLine: `${side}:${line}` });
 
@@ -1224,11 +1224,11 @@ export const setInboxCursor = (id: string | null): void => useUi.setState({ inbo
 
 export const setInboxFilter = (inboxFilter: InboxFilter): void => useUi.setState({ inboxFilter });
 
-/** Opens the inline "new label" form on one line, closing any other open form. */
-export const openLabelForm = (side: Side, line: number): void =>
-  useUi.setState({ labelForm: { side, line } });
+/** Opens the inline "new note" form on one line, closing any other open form. */
+export const openNoteForm = (side: Side, line: number): void =>
+  useUi.setState({ noteForm: { side, line } });
 
-export const closeLabelForm = (): void => useUi.setState({ labelForm: null });
+export const closeNoteForm = (): void => useUi.setState({ noteForm: null });
 
 /* ------------------------------------------------------------ globals */
 
@@ -1302,7 +1302,7 @@ export const toggleDir = (key: string): void => {
  *
  * ONE subscription, rather than a `persistPr` call in every action that can move
  * the user: scope, file and folder view change from actions.ts, the file pane,
- * the commit rail, folder-section clicks, search and label jumps, and j/k — and
+ * the commit rail, folder-section clicks, search and note jumps, and j/k — and
  * every one of them has to be remembered. Watching the resulting state instead
  * catches them all, and cannot drift as actions are added.
  *

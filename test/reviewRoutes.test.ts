@@ -421,7 +421,7 @@ void test("POST review/submit rejects self-approval with 400 before creating pen
   const { cloneDir, headOid } = makeScratchRepos(root);
   writeFileSync(
     join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ approved: {}, collapsed: [], labels: [], repoPath: cloneDir }),
+    JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: cloneDir }),
   );
 
   const gh = installFakeGh(t);

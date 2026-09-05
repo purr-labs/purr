@@ -979,7 +979,7 @@ input[type="checkbox"]:disabled {
   border-color: var(--border);
 }
 
-/* Icon-only header buttons (Inbox, Labels, Search, Refresh, History): same
+/* Icon-only header buttons (Inbox, Notes, Search, Refresh, History): same
    `.btn`/`.btn-toggle` box, just tighter/square since there's no label text
    — the icon carries the meaning, the tooltip + `aria-label` carry the
    words. `flex: none` keeps them from ever shrinking in a wrapping row. */
@@ -1023,7 +1023,7 @@ input[type="checkbox"]:disabled {
 /* Shared pressed-state styling for every toggle-shaped control — segmented
    options (theme, flat/tree, path/size), binary feature toggles
    (whitespace, folder view, hide-reviewed), and open/closed panel buttons
-   (Labels, Search) — driven by aria-pressed rather than parallel .active
+   (Notes, Search) — driven by aria-pressed rather than parallel .active
    classes, so the "is this currently on?" look is one rule everywhere. */
 .btn-toggle[aria-pressed="true"],
 .btn-toggle[aria-pressed="true"]:hover {
@@ -2570,7 +2570,7 @@ table.diff-table {
      positioned child of THIS cell, translated left of the text (into the
      gutter); if the cell itself were the scroll container, that negative
      offset would put the button outside the scrollport and clip it,
-     making every comment/label affordance unreachable whenever nowrap is
+     making every comment/note affordance unreachable whenever nowrap is
      on. Scrolling happens on the inner `.code-body` wrapper instead, so
      `.line-actions` — a sibling of it, not a descendant — is never
      clipped. */
@@ -2703,7 +2703,7 @@ tr:hover .line-actions {
   padding: 0;
 }
 
-.label-add-button {
+.note-add-button {
   background: var(--yellow);
 }
 
@@ -2818,11 +2818,11 @@ tr.thread-range td.code {
 
 /* The split-resize handle (z-index: 2) is an absolutely-positioned overlay
    spanning the WHOLE table height, so without elevating a comment row's
-   actual content it'd sit on top of every open thread/composer/label-form
+   actual content it'd sit on top of every open thread/composer/note-form
    too — a col-resize stripe crossing every textarea, intercepting clicks
    that should place a caret instead of starting a drag (see `d1cfb69`).
    Scoped to the row's DIRECT content wrapper (one `.thread` per open
-   thread, or the composer/label-form's `.comment-card`) rather than the
+   thread, or the composer/note-form's `.comment-card`) rather than the
    whole `<td>`: each wrapper's own box only covers its own rendered lines,
    so the cell's padding and any gap between multiple threads stays
    unelevated — the handle wins the hit-test there, same as a normal code
@@ -3431,40 +3431,41 @@ td.num {
   color: var(--text-muted);
 }
 
-/* -------------------------------------------------------------- labels */
-
-/* THE label-chip cluster. One class, carried by the PR view's own labels
-   (`DiffPane.tsx`) and by a dashboard row's (`PrBrowser.tsx`) alike, rather
-   than two selectors that have to be kept in step: the row's cluster used to
-   declare its own 6px gap and 2px offset while a comment claimed it was "the
-   same shape" as this one's 4px and 8px. Both numbers are tokens now so the
-   row's own rule can do arithmetic against them (it sits inside a flex line
-   whose gap it has to cancel) without restating either. */
+/* THE chip cluster. One class, carried by the PR view's own line notes
+   (`DiffPane.tsx`) and by a dashboard row's GitHub labels (`PrBrowser.tsx`)
+   alike, rather than two selectors that have to be kept in step: the row's
+   cluster used to declare its own 6px gap and 2px offset while a comment
+   claimed it was "the same shape" as this one's 4px and 8px. Both numbers
+   are tokens now so the row's own rule can do arithmetic against them (it
+   sits inside a flex line whose gap it has to cancel) without restating
+   either. */
 :root {
-  --label-chip-gap: 4px;
-  --label-chip-offset: 8px;
+  --chip-cluster-gap: 4px;
+  --chip-cluster-offset: 8px;
 }
 
-.label-chips {
+.chip-cluster {
   display: inline-flex;
   align-items: center;
-  gap: var(--label-chip-gap);
-  margin-left: var(--label-chip-offset);
+  gap: var(--chip-cluster-gap);
+  margin-left: var(--chip-cluster-offset);
   vertical-align: middle;
 }
 
-.label-chip-wrap {
+/* -------------------------------------------------------------- notes */
+
+.note-chip-wrap {
   position: relative;
   display: inline-flex;
 }
 
-.label-chip {
+.note-chip {
   color: var(--yellow);
   border-color: var(--yellow);
   cursor: pointer;
 }
 
-.label-popover {
+.note-popover {
   position: absolute;
   top: 100%;
   left: 0;
@@ -3480,7 +3481,7 @@ td.num {
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
 }
 
-.label-popover input {
+.note-popover input {
   font: inherit;
   background: var(--bg);
   color: var(--text);
@@ -3489,7 +3490,7 @@ td.num {
   padding: 4px 6px;
 }
 
-.label-form input {
+.note-form input {
   display: block;
   width: 100%;
   max-width: 320px;
@@ -3502,7 +3503,7 @@ td.num {
   margin: 4px 0;
 }
 
-@keyframes label-flash {
+@keyframes note-flash {
   0%,
   100% {
     background: transparent;
@@ -3512,11 +3513,11 @@ td.num {
   }
 }
 
-tr.label-flash td {
-  animation: label-flash 1.5s ease-out;
+tr.note-flash td {
+  animation: note-flash 1.5s ease-out;
 }
 
-.labels-panel {
+.notes-panel {
   position: fixed;
   top: 60px;
   right: 16px;
@@ -3531,41 +3532,41 @@ tr.label-flash td {
   overflow-y: auto;
 }
 
-.labels-panel header {
+.notes-panel header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   margin-bottom: 8px;
 }
 
-.labels-panel h3 {
+.notes-panel h3 {
   margin: 0;
 }
 
-.label-list {
+.note-list {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
-.label-row,
-.label-row-edit {
+.note-row,
+.note-row-edit {
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 8px 10px;
 }
 
-.label-row.stale {
+.note-row.stale {
   opacity: 0.7;
 }
 
-.label-row-main {
+.note-row-main {
   display: flex;
   align-items: center;
   gap: 6px;
 }
 
-.label-jump {
+.note-jump {
   background: none;
   border: none;
   color: var(--text);
@@ -3575,25 +3576,25 @@ tr.label-flash td {
   text-align: left;
 }
 
-.label-jump:disabled {
+.note-jump:disabled {
   color: var(--text-muted);
   cursor: not-allowed;
 }
 
-.label-row-note {
+.note-row-note {
   color: var(--text-muted);
   font-size: 12px;
   margin-top: 2px;
 }
 
-.label-row-location {
+.note-row-location {
   font-family: var(--mono);
   font-size: 11px;
   color: var(--text-muted);
   margin-top: 4px;
 }
 
-.label-row-edit input {
+.note-row-edit input {
   display: block;
   width: 100%;
   font: inherit;
@@ -5666,7 +5667,7 @@ button.history-indicator:hover {
 }
 
 /* A row's GitHub labels. The cluster's shape (display/gap/alignment/offset)
-   comes from `.label-chips`, which this element also carries; what a TABLE ROW
+   comes from `.chip-cluster`, which this element also carries; what a TABLE ROW
    adds is the clipping split — the reason the collapse chip is a SIBLING of
    this cluster in the title line rather than its last child.
 
@@ -5711,9 +5712,9 @@ button.history-indicator:hover {
   overflow: hidden;
   /* `margin-left` on a flex item ADDS to its container's `gap`, so the title
      line's own gap is cancelled out here to land the cluster exactly
-     `--label-chip-offset` from whatever precedes it — the same distance
-     `.label-chips` gets in the PR view, where no flex gap is in play. */
-  margin-left: calc(var(--label-chip-offset) - var(--browse-chip-gap));
+     `--chip-cluster-offset` from whatever precedes it — the same distance
+     `.chip-cluster` gets in the PR view, where no flex gap is in play. */
+  margin-left: calc(var(--chip-cluster-offset) - var(--browse-chip-gap));
 }
 /* Step 1 of the fit measurement (`useFittedChipCount`) renders every chip the
    width tier allows plus the widest collapse chip this row could need, purely
@@ -5749,10 +5750,10 @@ button.history-indicator:hover {
   /* Its own leading offset, same arithmetic as the cluster's: one cluster gap
      when it follows real chips, one cluster OFFSET when it is the row's only
      label affordance (the sub-800px tier, where it follows the draft badge). */
-  margin-left: calc(var(--label-chip-offset) - var(--browse-chip-gap));
+  margin-left: calc(var(--chip-cluster-offset) - var(--browse-chip-gap));
 }
 .pr-browser-labels + .pr-browser-labels-more {
-  margin-left: calc(var(--label-chip-gap) - var(--browse-chip-gap));
+  margin-left: calc(var(--chip-cluster-gap) - var(--browse-chip-gap));
 }
 .pr-browser-author,
 .pr-browser-role {

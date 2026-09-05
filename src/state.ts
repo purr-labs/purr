@@ -17,12 +17,12 @@ export const ABSENT_BLOB = "absent";
 export type ApprovedMap = Record<string, string[]>;
 
 /**
- * A purr-local named label on one diff line, blob+line-keyed exactly like
- * reviewed state: a label anchors to a specific blob's line, so it survives
+ * A purr-local named note on one diff line, blob+line-keyed exactly like
+ * reviewed state: a note anchors to a specific blob's line, so it survives
  * a rebase that leaves the file untouched and silently stops resolving once
- * a later commit rewrites that blob (see `review.resolveLabels`).
+ * a later commit rewrites that blob (see `review.resolveNotes`).
  */
-export interface Label {
+export interface Note {
   id: string;
   blobSha: string;
   line: number;
@@ -38,8 +38,8 @@ export interface Label {
 export interface ReviewState {
   approved: ApprovedMap;
   collapsed: string[];
-  /** Purr-local named labels on diff lines (feature 7 of the v2 design). */
-  labels: Label[];
+  /** Purr-local named notes on diff lines (feature 7 of the v2 design). */
+  notes: Note[];
   /** The local clone this PR was last reviewed from, so reopening can reuse it. */
   repoPath?: string;
   /**
@@ -53,7 +53,7 @@ export interface ReviewState {
    */
   title?: string;
   /**
-   * ISO timestamp of the last REVIEW INTERACTION (a viewed toggle, a label,
+   * ISO timestamp of the last REVIEW INTERACTION (a viewed toggle, a note,
    * a session save) — the explicit MRU signal `listSessions` sorts by.
    * Deliberately separate from the file's own mtime: a metadata-only write
    * (recording `repoPath`/`title` — see `review.ts#buildSession`) still
@@ -95,7 +95,30 @@ export const stateDir = (): string =>
 const fileFor = (repo: string, pr: number): string =>
   join(stateDir(), `${repo.toLowerCase().replace("/", "__")}__${pr}.json`);
 
-const EMPTY: ReviewState = { approved: {}, collapsed: [], labels: [] };
+const EMPTY: ReviewState = { approved: {}, collapsed: [], notes: [] };
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
+
+/** Structurally validates one legacy (or current) note entry, so the migration
+ * below can narrow `unknown[]` to `Note[]` without an unsafe type assertion. */
+const isNoteLike = (value: unknown): value is Note =>
+  isRecord(value) &&
+  typeof value.id === "string" &&
+  typeof value.blobSha === "string" &&
+  typeof value.line === "number" &&
+  (value.side === "LEFT" || value.side === "RIGHT") &&
+  typeof value.name === "string";
+
+/**
+ * Narrows a freshly `JSON.parse`'d value enough to read its legacy `labels`
+ * array (pre-rename name for `notes`) off it without `any` leaking further,
+ * so the migration in `load()` below needs no lint-disable.
+ */
+const legacyLabels = (parsed: unknown): Note[] | undefined => {
+  if (!isRecord(parsed) || !Array.isArray(parsed.labels)) return undefined;
+  return parsed.labels.filter(isNoteLike);
+};
 
 /**
  * The honest MRU signal to seed onto a state file that predates
@@ -116,11 +139,23 @@ export const currentInteractionStamp = (repo: string, pr: number): string => {
 
 export const load = (repo: string, pr: number): ReviewState => {
   const path = fileFor(repo, pr);
-  if (!existsSync(path)) return { ...EMPTY, approved: {}, collapsed: [], labels: [] };
+  if (!existsSync(path)) return { ...EMPTY, approved: {}, collapsed: [], notes: [] };
   // Unknown keys (e.g. a pre-native-reviews `drafts` array) ride along in the
   // loaded object so `legacyLocalDrafts` can migrate them. Files written by a
-  // pre-labels purr have no `labels` key, so EMPTY's `[]` fills in for them.
-  return { ...EMPTY, ...JSON.parse(readFileSync(path, "utf8")) };
+  // pre-notes purr have no `notes` key, so EMPTY's `[]` fills in for them.
+  const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+  const state: StoredState = { ...EMPTY, ...(isRecord(parsed) ? parsed : {}) };
+  // Files written before this feature was renamed from "labels" to "notes"
+  // carry their notes under the old `labels` key. Migrate them onto `notes`
+  // only when `notes` itself is absent (a file carrying both keeps `notes`,
+  // its labels dropped), and always strip `labels` so `save()` never writes
+  // it back.
+  if (!isRecord(parsed) || !("notes" in parsed)) {
+    const labels = legacyLabels(parsed);
+    if (labels) state.notes = labels;
+  }
+  delete state.labels;
+  return state;
 };
 
 export const save = (repo: string, pr: number, state: ReviewState): void => {
@@ -147,7 +182,7 @@ const SESSION_FILE = /^[\w.-]+__[\w.-]+__\d+\.json$/;
 
 /**
  * Saved sessions, most recently used first. Recency is each file's explicit
- * `lastInteractionAt` (a viewed toggle, a label, a session save — see
+ * `lastInteractionAt` (a viewed toggle, a note, a session save — see
  * `review.ts#persist`) when present, falling back to the file's own mtime
  * for a state file written before that field existed. Deliberately NOT
  * always the raw mtime: a metadata-only write (recording `repoPath`/`title`
@@ -250,15 +285,15 @@ export const toggle = (state: ReviewState, path: string, blob: string): boolean 
   return !approved;
 };
 
-/* ------------------------------------------------------------------ labels
+/* ------------------------------------------------------------------- notes
  *
- * Labels are stored pre-validated: the server's route parsers (see
- * `asLabelCreateBody` / `asLabelPatchBody` in src/server.ts) reject malformed
+ * Notes are stored pre-validated: the server's route parsers (see
+ * `asNoteCreateBody` / `asNotePatchBody` in src/server.ts) reject malformed
  * input before it ever reaches this model, matching how `approve`/`unapprove`
  * above take a caller-validated blob rather than re-checking it.
  */
 
-export interface AddLabelInput {
+export interface AddNoteInput {
   blobSha: string;
   line: number;
   side: Side;
@@ -266,9 +301,9 @@ export interface AddLabelInput {
   note?: string;
 }
 
-/** Adds a label with a freshly generated id and returns it. */
-export const addLabel = (state: ReviewState, input: AddLabelInput): Label => {
-  const label: Label = {
+/** Adds a note with a freshly generated id and returns it. */
+export const addNote = (state: ReviewState, input: AddNoteInput): Note => {
+  const note: Note = {
     id: randomUUID(),
     blobSha: input.blobSha,
     line: input.line,
@@ -276,32 +311,32 @@ export const addLabel = (state: ReviewState, input: AddLabelInput): Label => {
     name: input.name,
     ...(input.note ? { note: input.note } : {}),
   };
-  state.labels.push(label);
-  return label;
+  state.notes.push(note);
+  return note;
 };
 
-export interface LabelPatch {
+export interface NotePatch {
   name?: string;
   note?: string;
 }
 
-/** Renames and/or updates a label's note. Returns null if `id` is unknown. */
-export const updateLabel = (state: ReviewState, id: string, patch: LabelPatch): Label | null => {
-  const label = state.labels.find((entry) => entry.id === id);
-  if (!label) return null;
-  if (patch.name !== undefined) label.name = patch.name;
+/** Renames and/or updates a note's body. Returns null if `id` is unknown. */
+export const updateNote = (state: ReviewState, id: string, patch: NotePatch): Note | null => {
+  const note = state.notes.find((entry) => entry.id === id);
+  if (!note) return null;
+  if (patch.name !== undefined) note.name = patch.name;
   if (patch.note !== undefined) {
-    if (patch.note) label.note = patch.note;
-    else delete label.note;
+    if (patch.note) note.note = patch.note;
+    else delete note.note;
   }
-  return label;
+  return note;
 };
 
-/** Removes a label by id. Returns whether one was found and removed. */
-export const removeLabel = (state: ReviewState, id: string): boolean => {
-  const index = state.labels.findIndex((entry) => entry.id === id);
+/** Removes a note by id. Returns whether one was found and removed. */
+export const removeNote = (state: ReviewState, id: string): boolean => {
+  const index = state.notes.findIndex((entry) => entry.id === id);
   if (index === -1) return false;
-  state.labels.splice(index, 1);
+  state.notes.splice(index, 1);
   return true;
 };
 
@@ -332,6 +367,8 @@ export interface LegacyLocalDrafts {
 interface StoredState extends ReviewState {
   drafts?: unknown;
   reviewBody?: unknown;
+  /** Pre-rename name for `notes`; migrated onto it and stripped by `load()`. */
+  labels?: unknown;
 }
 
 const isLegacyDraft = (value: unknown): value is LegacyDraft =>

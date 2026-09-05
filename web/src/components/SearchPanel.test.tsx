@@ -21,7 +21,7 @@ import { SearchPanel } from "./SearchPanel.tsx";
  * Mirrors the app-wide singleton into a fresh, render-local client: `useSearch`
  * and `useSession` (hooks inside the panel) read the local client via context,
  * while `jumpToSearchResult` (a plain function called from an onClick) reads
- * the app-wide singleton directly — same split `LabelsPanel.test.tsx` works
+ * the app-wide singleton directly — same split `NotesPanel.test.tsx` works
  * around.
  */
 const renderPanel = (session: SessionPayload = makeSession()): QueryClient => {

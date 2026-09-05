@@ -76,7 +76,7 @@ export const SECTIONS: KeySection[] = [
         "⌘↵ in a comment box",
         "submit it — the line/file composer adds to (or starts) a pending review; Add single comment posts immediately; a reply, an edit, or the conversation box posts right away",
       ],
-      ["l", "label the focused line"],
+      ["l", "note the focused line"],
     ],
   },
   {

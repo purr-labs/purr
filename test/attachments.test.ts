@@ -227,7 +227,7 @@ const withSavedSession = (t: TestContext): void => {
   t.after(() => {
     process.env.PURR_STATE_DIR = previous;
   });
-  store.save("octo/widgets", 7, { approved: {}, collapsed: [], labels: [] });
+  store.save("octo/widgets", 7, { approved: {}, collapsed: [], notes: [] });
 };
 
 void test("the attachments route refuses to upload while offline, before calling gh", async (t) => {

@@ -12,22 +12,22 @@ import {
 import type { ReactElement, ReactNode } from "react";
 import type { ReviewPayload, SessionPayload } from "@purr/api-types";
 
-import type { LabelsPayload } from "@purr/api-types";
+import type { NotesPayload } from "@purr/api-types";
 
 import { commentKey, fileCommentKey } from "../lib/inflight.ts";
-import { labelsKey, reviewKey, sessionKey } from "../queries.ts";
+import { notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import * as appActions from "../actions.ts";
 import { selectFile, switchScope } from "../actions.ts";
 import {
-  emptyLabels,
+  emptyNotes,
   emptyReview,
   fixtureRef,
   makeComment,
   makeConversationComment,
   makeFileThread,
-  makeLabel,
-  makeLabels,
+  makeNote,
+  makeNotes,
   makeReview,
   makeFile,
   makeSession,
@@ -35,7 +35,7 @@ import {
   renderWithData,
   resetUi,
 } from "../test/fixtures.tsx";
-import { openFileComposer, openLabelForm, useUi } from "../store.ts";
+import { openFileComposer, openNoteForm, useUi } from "../store.ts";
 import { CommentBody, DiffPane, openComposer } from "./DiffPane.tsx";
 
 /** `queries.ts`'s `prKey` isn't exported; the diff query key mirrors it directly. */
@@ -73,7 +73,7 @@ type FakeFetch = (
 const renderDiffPane = (
   diffData: unknown,
   review: ReviewPayload = emptyReview,
-  labels: LabelsPayload = emptyLabels,
+  notes: NotesPayload = emptyNotes,
   session: SessionPayload = makeSession(),
   /** The ACTIVE panel's path (must match `resetUi({ path })`) — defaults to
    * every existing caller's fixture path. */
@@ -84,7 +84,7 @@ const renderDiffPane = (
   });
   client.setQueryData(sessionKey(fixtureRef), session);
   client.setQueryData(reviewKey(fixtureRef), review);
-  client.setQueryData(labelsKey(fixtureRef), labels);
+  client.setQueryData(notesKey(fixtureRef), notes);
   client.setQueryData(["diff", prKey, "head", path, 3, true], diffData);
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -122,7 +122,7 @@ describe("DiffPane single-file loading", () => {
     });
     client.setQueryData(sessionKey(fixtureRef), makeSession());
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(labelsKey(fixtureRef), emptyLabels);
+    client.setQueryData(notesKey(fixtureRef), emptyNotes);
     // The diff query itself is deliberately left unseeded — its fetch hangs
     // (the stubbed `fetch` above never resolves), so `FileDiffBody` is in
     // its `diff.isPending` branch for the life of this test.
@@ -409,6 +409,13 @@ describe("DiffPane blame gutter affordance", () => {
     }),
   );
 
+  it("renders the note gutter button with an N glyph and the note-this-line name", () => {
+    renderDiffPane(DIFF_WITH_CONTEXT);
+    const buttons = screen.getAllByRole("button", { name: "Note this line" });
+    expect(buttons.length).toBeGreaterThan(0);
+    expect(buttons[0]!.textContent).toBe("N");
+  });
+
   it("clicking a RIGHT-side line's Blame button opens the panel with that line's target", () => {
     renderDiffPane(DIFF_WITH_CONTEXT);
     const buttons = screen.getAllByRole("button", { name: "Blame this line" });
@@ -443,7 +450,7 @@ describe("DiffPane blame gutter affordance", () => {
   // `git blame <base-rev> -- <new-path>`.
   it("on a renamed file, a LEFT blame targets the OLD path and a RIGHT blame targets the NEW path", () => {
     resetUi({ scope: "head", path: "new.ts", hideWhitespace: true, booted: true, view: "unified" });
-    renderDiffPane(DIFF_RENAMED, emptyReview, emptyLabels, makeSession(), "new.ts");
+    renderDiffPane(DIFF_RENAMED, emptyReview, emptyNotes, makeSession(), "new.ts");
     const buttons = screen.getAllByRole("button", { name: "Blame this line" });
     // del (LEFT:1) renders before add (RIGHT:1) in this unified fixture.
     fireEvent.click(buttons[0]!);
@@ -453,7 +460,7 @@ describe("DiffPane blame gutter affordance", () => {
   });
 });
 
-describe("DiffPane labels", () => {
+describe("DiffPane notes", () => {
   beforeEach(() => {
     resetUi({
       scope: "head",
@@ -462,7 +469,7 @@ describe("DiffPane labels", () => {
       booted: true,
       view: "unified",
     });
-    // `createLabel` reads the session off the actions module's own query
+    // `createNote` reads the session off the actions module's own query
     // client singleton (imperative reads/writes, not the render tree's), so
     // it needs seeding independently of `renderDiffPane`'s per-test client.
     queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
@@ -473,25 +480,25 @@ describe("DiffPane labels", () => {
     queryClient.clear();
   });
 
-  it("renders a chip for a label resolved to the current file and scope", () => {
+  it("renders a chip for a note resolved to the current file and scope", () => {
     renderDiffPane(
       DIFF_WITH_CONTEXT,
       emptyReview,
-      makeLabels([makeLabel({ name: "needs-tests", side: "RIGHT", line: 8 })]),
+      makeNotes([makeNote({ name: "needs-tests", side: "RIGHT", line: 8 })]),
     );
     expect(screen.getByText(/needs-tests/)).toBeTruthy();
   });
 
   it("renders a chip by blob match even when `resolved.scope` names a different scope", () => {
     // `resolved` only records ONE canonical scope (head, when the blob is
-    // there) — a label whose blob is untouched between an earlier commit and
+    // there) — a note whose blob is untouched between an earlier commit and
     // head still applies to BOTH, and chip visibility is keyed off the blob
     // actually on screen, not off `resolved.scope`.
     renderDiffPane(
       DIFF_WITH_CONTEXT,
       emptyReview,
-      makeLabels([
-        makeLabel({
+      makeNotes([
+        makeNote({
           name: "still-here",
           side: "RIGHT",
           line: 8,
@@ -507,8 +514,8 @@ describe("DiffPane labels", () => {
     renderDiffPane(
       DIFF_WITH_CONTEXT,
       emptyReview,
-      makeLabels([
-        makeLabel({
+      makeNotes([
+        makeNote({
           name: "elsewhere",
           side: "RIGHT",
           line: 8,
@@ -520,51 +527,51 @@ describe("DiffPane labels", () => {
     expect(screen.queryByText(/elsewhere/)).toBeNull();
   });
 
-  it("opening the label form and submitting a name posts a new label and closes the form", async () => {
+  it("opening the note form and submitting a name posts a new note and closes the form", async () => {
     renderDiffPane(DIFF_WITH_CONTEXT);
-    const created = makeLabel({ id: "new-label", name: "follow up", side: "RIGHT", line: 8 });
+    const created = makeNote({ id: "new-note", name: "follow up", side: "RIGHT", line: 8 });
     const fetchSpy = vi.fn((url: string, init?: RequestInit) => {
-      if (url.includes("/labels") && init?.method === "POST") {
+      if (url.includes("/notes") && init?.method === "POST") {
         return Promise.resolve({
           ok: true,
-          json: () => Promise.resolve(makeLabels([created])),
+          json: () => Promise.resolve(makeNotes([created])),
         });
       }
       return Promise.resolve({ ok: false, json: () => Promise.resolve({}) });
     });
     vi.stubGlobal("fetch", fetchSpy);
 
-    act(() => openLabelForm("RIGHT", 8));
+    act(() => openNoteForm("RIGHT", 8));
     expect(screen.getByPlaceholderText("Name (required)")).toBeTruthy();
 
     fireEvent.change(screen.getByPlaceholderText("Name (required)"), {
       target: { value: "follow up" },
     });
-    fireEvent.click(screen.getByText("Add label"));
+    fireEvent.click(screen.getByText("Add note"));
 
-    await waitFor(() => expect(useUi.getState().labelForm).toBeNull());
+    await waitFor(() => expect(useUi.getState().noteForm).toBeNull());
     expect(fetchSpy).toHaveBeenCalledWith(
-      expect.stringContaining("/labels"),
+      expect.stringContaining("/notes"),
       expect.objectContaining({ method: "POST" }),
     );
   });
 
-  it("Escape closes the label form without posting anything", () => {
+  it("Escape closes the note form without posting anything", () => {
     renderDiffPane(DIFF_WITH_CONTEXT);
-    act(() => openLabelForm("RIGHT", 8));
+    act(() => openNoteForm("RIGHT", 8));
     fireEvent.keyDown(screen.getByPlaceholderText("Name (required)"), { key: "Escape" });
-    expect(useUi.getState().labelForm).toBeNull();
+    expect(useUi.getState().noteForm).toBeNull();
   });
 
-  it("renders a LEFT-side label anchored to a context line (via its old number)", () => {
+  it("renders a LEFT-side note anchored to a context line (via its old number)", () => {
     // Mirrors the LEFT-side-thread test above: a context row has no del row
-    // to live on in unified view, so LEFT labels must render on the context
+    // to live on in unified view, so LEFT notes must render on the context
     // row itself, keyed by the OLD line number (5), not the normalized
     // RIGHT:7 the row's gutter cells anchor comments to.
     renderDiffPane(
       DIFF_WITH_CONTEXT,
       emptyReview,
-      makeLabels([makeLabel({ name: "old-side-note", side: "LEFT", line: 5 })]),
+      makeNotes([makeNote({ name: "old-side-note", side: "LEFT", line: 5 })]),
     );
     expect(screen.getByText(/old-side-note/)).toBeTruthy();
   });
@@ -580,7 +587,7 @@ describe("DiffPane labels", () => {
     renderDiffPane(DIFF_WITH_CONTEXT);
     act(() => useUi.setState({ flashLine: "LEFT:5" }));
     const row = document.querySelector('[data-left-key="LEFT:5"]');
-    expect(row?.className).toContain("label-flash");
+    expect(row?.className).toContain("note-flash");
   });
 
   it("toasts when the flash target's line isn't rendered in the current diff, instead of silently no-oping", () => {
@@ -591,7 +598,7 @@ describe("DiffPane labels", () => {
   });
 });
 
-describe("DiffPane label chip popover dismissal", () => {
+describe("DiffPane note chip popover dismissal", () => {
   beforeEach(() =>
     resetUi({
       scope: "head",
@@ -606,48 +613,48 @@ describe("DiffPane label chip popover dismissal", () => {
     renderDiffPane(
       DIFF_WITH_CONTEXT,
       emptyReview,
-      makeLabels([makeLabel({ name: "needs-tests", side: "RIGHT", line: 8 })]),
+      makeNotes([makeNote({ name: "needs-tests", side: "RIGHT", line: 8 })]),
     );
     fireEvent.click(screen.getByText(/needs-tests/));
-    expect(document.querySelector(".label-popover")).toBeTruthy();
+    expect(document.querySelector(".note-popover")).toBeTruthy();
     fireEvent.keyDown(document, { key: "Escape" });
-    expect(document.querySelector(".label-popover")).toBeNull();
+    expect(document.querySelector(".note-popover")).toBeNull();
   });
 
   it("a pointerdown outside the popover closes it", () => {
     renderDiffPane(
       DIFF_WITH_CONTEXT,
       emptyReview,
-      makeLabels([makeLabel({ name: "needs-tests", side: "RIGHT", line: 8 })]),
+      makeNotes([makeNote({ name: "needs-tests", side: "RIGHT", line: 8 })]),
     );
     fireEvent.click(screen.getByText(/needs-tests/));
-    expect(document.querySelector(".label-popover")).toBeTruthy();
+    expect(document.querySelector(".note-popover")).toBeTruthy();
     fireEvent.pointerDown(document.body);
-    expect(document.querySelector(".label-popover")).toBeNull();
+    expect(document.querySelector(".note-popover")).toBeNull();
   });
 
   it("a pointerdown INSIDE the popover does not close it", () => {
     renderDiffPane(
       DIFF_WITH_CONTEXT,
       emptyReview,
-      makeLabels([makeLabel({ name: "needs-tests", side: "RIGHT", line: 8 })]),
+      makeNotes([makeNote({ name: "needs-tests", side: "RIGHT", line: 8 })]),
     );
     fireEvent.click(screen.getByText(/needs-tests/));
-    const popover = document.querySelector(".label-popover");
+    const popover = document.querySelector(".note-popover");
     expect(popover).toBeTruthy();
     if (popover) fireEvent.pointerDown(popover);
-    expect(document.querySelector(".label-popover")).toBeTruthy();
+    expect(document.querySelector(".note-popover")).toBeTruthy();
   });
 
-  // `renameLabel` used to be void, and this popover closed on Save
+  // `renameNote` used to be void, and this popover closed on Save
   // unconditionally — a failed PATCH silently discarded a typed name/note.
   it("a failed rename keeps the popover open with the typed name/note intact", async () => {
     const fetchSpy = stubFailingFetch();
     renderDiffPane(
       DIFF_WITH_CONTEXT,
       emptyReview,
-      makeLabels([
-        makeLabel({ id: "label-1", name: "needs-tests", note: "", side: "RIGHT", line: 8 }),
+      makeNotes([
+        makeNote({ id: "note-1", name: "needs-tests", note: "", side: "RIGHT", line: 8 }),
       ]),
     );
     fireEvent.click(screen.getByText(/needs-tests/));
@@ -659,7 +666,7 @@ describe("DiffPane label chip popover dismissal", () => {
     await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
     await waitFor(() => expect(useUi.getState().toast).toMatch(/Rename failed/i));
     // Still open, with the typed edits intact — not discarded.
-    expect(document.querySelector(".label-popover")).toBeTruthy();
+    expect(document.querySelector(".note-popover")).toBeTruthy();
     expect(nameInput.value).toBe("actually done");
     expect(noteInput.value).toBe("fixed in the last commit");
   });
@@ -694,7 +701,7 @@ describe("DiffPane comment editing", () => {
       view: "unified",
     });
     // The edit actions read the active PR's review off the actions module's
-    // own query-client singleton, same as `createLabel` above.
+    // own query-client singleton, same as `createNote` above.
     queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
   });
 
@@ -1367,7 +1374,7 @@ const highlightedByText = (): Map<string, string> => {
       (child) =>
         !child.classList.contains("marker") &&
         !child.classList.contains("line-actions") &&
-        !child.classList.contains("label-chips") &&
+        !child.classList.contains("chip-cluster") &&
         child.closest(".line-actions") === null,
     );
     if (span) map.set(span.textContent ?? "", span.innerHTML);
@@ -1963,7 +1970,7 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
     const gatedSession = makeSession({
       headFiles: [makeFile("src/widget.ts", { additions: 500, deletions: 0 })],
     });
-    renderDiffPane(gatedDiff, emptyReview, emptyLabels, gatedSession);
+    renderDiffPane(gatedDiff, emptyReview, emptyNotes, gatedSession);
     expect(document.querySelector("table.diff-table")).toBeNull();
     expect(FakeResizeObserver.instances).toHaveLength(0);
 
@@ -2423,7 +2430,7 @@ describe("DiffPane scroll memory keyed by content", () => {
     });
     client.setQueryData(sessionKey(fixtureRef), makeSession());
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(labelsKey(fixtureRef), emptyLabels);
+    client.setQueryData(notesKey(fixtureRef), emptyNotes);
     for (const scope of ["head", "c1oid"]) {
       client.setQueryData(["diff", prKey, scope, "src/widget.ts", 3, true], DIFF_WITH_CONTEXT);
       client.setQueryData(["diff", prKey, scope, "README.md", 3, true], DIFF_WITH_CONTEXT);
@@ -2561,7 +2568,7 @@ describe("author chip (#15) — ThreadComment", () => {
       ],
     });
     const sessionNoAuthor = makeSession({ pr: { ...makeSession().pr, author: undefined } });
-    renderDiffPane(DIFF_WITH_CONTEXT, review, emptyLabels, sessionNoAuthor);
+    renderDiffPane(DIFF_WITH_CONTEXT, review, emptyNotes, sessionNoAuthor);
     const block = document.querySelector(".file-threads-block")!;
     expect(block.querySelector(".author-chip")).toBeNull();
   });
@@ -2576,7 +2583,7 @@ const composerTextarea = (): HTMLTextAreaElement => {
 
 // A comment body lives in an uncontrolled textarea, so anything that unmounts
 // the composer used to discard it with no warning and no undo — and the jumps
-// (inbox, search, label, pending comment) all switch scope, which closes it.
+// (inbox, search, note, pending comment) all switch scope, which closes it.
 describe("DiffPane composer drafts survive a scope switch", () => {
   beforeEach(() => {
     resetUi({ scope: "head", path: "src/widget.ts", booted: true, hideWhitespace: true });

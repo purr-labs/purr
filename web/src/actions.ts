@@ -9,8 +9,8 @@ import type {
   DiffFile,
   FileView,
   DeleteBranchResultPayload,
-  LabelPayload,
-  LabelsPayload,
+  NotePayload,
+  NotesPayload,
   MergeRequestBody,
   MergeResultPayload,
   OpenPrResult,
@@ -44,12 +44,12 @@ import {
   bulkReviewedKey,
   commentKey,
   conversationCommentKey,
-  createLabelKey,
+  createNoteKey,
   deleteCommentKey,
   discardKey,
   editCommentKey,
   fileCommentKey,
-  labelKey,
+  noteKey,
   openPrKey,
   placementRetryKey,
   reactionKey,
@@ -97,7 +97,7 @@ import {
   fetchLineMap,
   fetchReview,
   invalidatePlacementFetches,
-  labelsKey,
+  notesKey,
   lineMapKey,
   mergeBoxKey,
   prPath,
@@ -110,7 +110,7 @@ import { queryClient } from "./queryClient.ts";
 import { activePanelPath } from "./lib/panels.ts";
 import {
   adoptPanelLayout,
-  closeLabelForm,
+  closeNoteForm,
   effectiveContext,
   fileDraftKey,
   focusOn,
@@ -303,8 +303,8 @@ export const resetActionLatches = (): void => {
 const getReviewFor = (ref: PrRefPayload): ReviewPayload | undefined =>
   queryClient.getQueryData(reviewKey(ref));
 
-const setLabelsFor = (ref: PrRefPayload, labels: LabelsPayload): void => {
-  queryClient.setQueryData(labelsKey(ref), labels);
+const setNotesFor = (ref: PrRefPayload, notes: NotesPayload): void => {
+  queryClient.setQueryData(notesKey(ref), notes);
 };
 
 /**
@@ -520,7 +520,7 @@ const clearedByScopeSwitch = (state: UiState): Partial<UiState> => {
     fileComposerPath: keepFile ? state.fileComposerPath : null,
     lineSelection: null,
     focusLine: null,
-    labelForm: null,
+    noteForm: null,
   };
 };
 
@@ -557,14 +557,14 @@ const takePendingResolve = (prKey: string, scope: string): ScopePreference | nul
 
 /**
  * The one way the scope changes. Every caller — a rail click, `]`/`[`, a
- * since-scope selection, a deep link, the review inbox, a label, a search
+ * since-scope selection, a deep link, the review inbox, a note, a search
  * result, a blame commit — comes through here, because leaving a scope is what
  * records where it was left:
  *
  * 1. save the outgoing scope's panel contents in `locations`;
  * 2. set the scope, clearing every piece of UI state anchored to the diff being
  *    left — the composer, a gutter range selection, the focused line, an open
- *    file composer and an open label form all name a line (or a file) of the
+ *    file composer and an open note form all name a line (or a file) of the
  *    old scope's diff;
  * 3. resolve each panel's new contents (see `resolvePanels` for the precedence
  *    — an explicit jump target is applied by the CALLER afterwards, and wins);
@@ -779,7 +779,7 @@ export const toggleFolderView = (): void => {
 
 /**
  * A click inside a folder-view section makes that section's file that PANEL's
- * active file — the hash, composer, labels, and reviewed toggle follow it
+ * active file — the hash, composer, notes, and reviewed toggle follow it
  * once the panel is active. Panel-id-aware: Dockview activates a panel on
  * focus, which fires AFTER mousedown, so at mousedown time the previously
  * active panel would otherwise take the write (corrupting its own file). No
@@ -1838,22 +1838,22 @@ export const deleteConversationComment = (id: string): Promise<void> => {
   });
 };
 
-/* --------------------------------------------------------------- labels */
+/* ---------------------------------------------------------------- notes */
 
 /**
- * Creates a label on `side`/`line` of the ACTIVE panel's file, keyed by that
+ * Creates a note on `side`/`line` of the ACTIVE panel's file, keyed by that
  * file's blob in the CURRENT scope — the same blob-at-scope lookup
- * `setReviewed` uses, so a label set while reviewing a single commit keys to
+ * `setReviewed` uses, so a note set while reviewing a single commit keys to
  * that commit's blob, not head's.
  */
-export const createLabel = (
+export const createNote = (
   side: Side,
   line: number,
   name: string,
   note?: string,
 ): Promise<void> => {
   const pr = activePr();
-  return runExclusive(createLabelKey(pr, side, line), async () => {
+  return runExclusive(createNoteKey(pr, side, line), async () => {
     const { path } = useUi.getState();
     const file = fileEntry(path);
     if (!file) {
@@ -1861,39 +1861,39 @@ export const createLabel = (
       return;
     }
     try {
-      const labels = await post<LabelsPayload>(prUrl(pr, "/labels"), {
+      const notes = await post<NotesPayload>(prUrl(pr, "/notes"), {
         blobSha: file.blob,
         line,
         side,
         name,
         ...(note ? { note } : {}),
       });
-      setLabelsFor(pr, labels);
-      if (isActive(pr)) closeLabelForm();
+      setNotesFor(pr, notes);
+      if (isActive(pr)) closeNoteForm();
     } catch (error) {
-      toast(`Label failed: ${message(error)}`);
+      toast(`Note failed: ${message(error)}`);
     }
   });
 };
 
 /**
- * Rename and delete of one label share a key — two edits of one row, and a
+ * Rename and delete of one note share a key — two edits of one row, and a
  * delete racing its own rename would decide the row's fate by arrival order.
  *
- * Returns whether the rename actually succeeded: `LabelChip`'s popover used
+ * Returns whether the rename actually succeeded: `NoteChip`'s popover used
  * to close unconditionally on Save, discarding a typed name/note the moment
  * the PATCH failed. A caller now only closes on `true`.
  */
-export const renameLabel = (
+export const renameNote = (
   id: string,
   patch: { name?: string; note?: string },
 ): Promise<boolean> => {
   const pr = activePr();
-  return runExclusive(labelKey(id), async () => {
+  return runExclusive(noteKey(id), async () => {
     try {
-      setLabelsFor(
+      setNotesFor(
         pr,
-        await send<LabelsPayload>("PATCH", prUrl(pr, `/labels/${encodeURIComponent(id)}`), patch),
+        await send<NotesPayload>("PATCH", prUrl(pr, `/notes/${encodeURIComponent(id)}`), patch),
       );
       return true;
     } catch (error) {
@@ -1903,15 +1903,15 @@ export const renameLabel = (
   });
 };
 
-export const deleteLabel = (id: string): Promise<void> => {
+export const deleteNote = (id: string): Promise<void> => {
   const pr = activePr();
-  return runExclusive(labelKey(id), async () => {
+  return runExclusive(noteKey(id), async () => {
     try {
-      setLabelsFor(
+      setNotesFor(
         pr,
-        await send<LabelsPayload>("DELETE", prUrl(pr, `/labels/${encodeURIComponent(id)}`)),
+        await send<NotesPayload>("DELETE", prUrl(pr, `/notes/${encodeURIComponent(id)}`)),
       );
-      toast("Label deleted");
+      toast("Note deleted");
     } catch (error) {
       toast(`Delete failed: ${message(error)}`);
     }
@@ -1923,7 +1923,7 @@ const JUMP_FLASH_MS = 1500;
 
 /**
  * Focuses a gutter line and briefly flashes it — the shared tail of every
- * "jump to a line" action (labels, pending comments, search results). Callers
+ * "jump to a line" action (notes, pending comments, search results). Callers
  * are responsible for getting the right file/scope open FIRST; this only
  * handles the focus+flash, which `DiffPane`'s scroll-into-view effect reacts to.
  */
@@ -1937,13 +1937,13 @@ const focusAndFlash = (side: Side, line: number): void => {
 };
 
 /**
- * Jumps to a label from anywhere: prefers staying in the CURRENTLY open
- * scope when that scope already shows the label's blob (no pointless scope
+ * Jumps to a note from anywhere: prefers staying in the CURRENTLY open
+ * scope when that scope already shows the note's blob (no pointless scope
  * switch — and this is what keeps a jump consistent with which scope the
- * chip itself rendered in, per `useLabelGroups`' blob matching), falling
+ * chip itself rendered in, per `useNoteGroups`' blob matching), falling
  * back to `resolved`'s scope only when the current one doesn't have it.
  * Opens (and tree-expands) the file, focuses the line, and briefly flashes
- * it. A stale label (no known blob match anywhere) toasts instead of
+ * it. A stale note (no known blob match anywhere) toasts instead of
  * jumping — there is nowhere to go.
  *
  * `split` (ctrl/⌘-click or middle-click on the jump button, via
@@ -1951,22 +1951,22 @@ const focusAndFlash = (side: Side, line: number): void => {
  * `openSplitPanel` also activates, so the flash/focus/scroll below land on
  * it — instead of repointing the active one.
  */
-export const jumpToLabel = (label: LabelPayload, options: { split?: boolean } = {}): void => {
-  if (!label.resolved) {
-    toast("This label's line no longer exists in any known commit — it may still be stale");
+export const jumpToNote = (note: NotePayload, options: { split?: boolean } = {}): void => {
+  if (!note.resolved) {
+    toast("This note's line no longer exists in any known commit — it may still be stale");
     return;
   }
   const session = getSession();
   const currentScope = useUi.getState().scope;
   const inCurrentScope = session
-    ? filesInScope(session, currentScope).find((file) => file.blob === label.blobSha)
+    ? filesInScope(session, currentScope).find((file) => file.blob === note.blobSha)
     : undefined;
   const { scope, path } = inCurrentScope
     ? { scope: currentScope, path: inCurrentScope.path }
-    : label.resolved;
-  useUi.setState({ labelsPanelOpen: false });
+    : note.resolved;
+  useUi.setState({ notesPanelOpen: false });
   // Through `switchScope`, so the scope being left remembers where it was —
-  // the label's own file is then the explicit target below, which overrides
+  // the note's own file is then the explicit target below, which overrides
   // whatever the scope being entered remembered.
   switchScope(scope);
   if (options.split) openSplitPanel(path);
@@ -1975,26 +1975,26 @@ export const jumpToLabel = (label: LabelPayload, options: { split?: boolean } = 
   // The flash target must actually render: a collapsed-by-default
   // large/generated diff is auto-loaded by the jump (no-op otherwise).
   loadLargeDiff(path);
-  focusAndFlash(label.side, label.line);
+  focusAndFlash(note.side, note.line);
 };
 
 /* ---------------------------------------------------------------- blame */
 
 /**
- * Every OTHER fixed overlay panel (Labels/Search/Inbox all share the same
+ * Every OTHER fixed overlay panel (Notes/Search/Inbox all share the same
  * top-right position, and nothing today closes one when another opens —
  * see NIT (d) on the Blame layer's review). Opening Blame from the gutter
  * is the first of these that's reachable from deep inside the diff itself
  * while any of the others might already be up, so it's the one that closes
  * its siblings rather than stacking on top of them; the pre-existing
- * Labels/Search/Inbox mutual collision is untouched.
+ * Notes/Search/Inbox mutual collision is untouched.
  */
 const closeOtherPanels = (): void => {
-  useUi.setState({ labelsPanelOpen: false, searchPanelOpen: false, inboxOpen: false });
+  useUi.setState({ notesPanelOpen: false, searchPanelOpen: false, inboxOpen: false });
 };
 
 /** Opens the Blame panel on a specific gutter line — the third line-actions
- * affordance beside Comment and Label. */
+ * affordance beside Comment and Note. */
 export const openBlame = (path: string, side: Side, line: number): void => {
   closeOtherPanels();
   useUi.setState({ blamePanelOpen: true, blameTarget: { path, side, line } });
@@ -2011,7 +2011,7 @@ export const openFileHistory = (path: string): void => {
 export const closeBlame = (): void => useUi.setState({ blamePanelOpen: false });
 
 /** The header History button: toggles closed if the panel is already open
- * (matching Labels/Search's own toggle buttons — a plain "always open" click
+ * (matching Notes/Search's own toggle buttons — a plain "always open" click
  * handler made a second click on an already-open panel look like a no-op). */
 export const toggleFileHistory = (path: string): void => {
   if (useUi.getState().blamePanelOpen) closeBlame();
@@ -2050,7 +2050,7 @@ export const jumpToBlameCommit = (oid: string): void => {
  * left remembers its place on the way out.
  *
  * Uses `setActivePanelPath` rather than `selectFile`, exiting folder view
- * unconditionally (same as `jumpToLabel` above): the single-file view is
+ * unconditionally (same as `jumpToNote` above): the single-file view is
  * the predictable flash/scroll target — a folder-view jump would depend on
  * the target section being mounted (virtualization) and on the flash row
  * being unique across sections.
@@ -2060,7 +2060,7 @@ export const jumpToPendingComment = (path: string, side: Side, line: number): vo
   switchScope("head");
   setActivePanelPath(path);
   expandAncestors(path);
-  // Same as jumpToLabel: a collapsed large/generated diff must load to flash.
+  // Same as jumpToNote: a collapsed large/generated diff must load to flash.
   loadLargeDiff(path);
   focusAndFlash(side, line);
 };
@@ -2071,7 +2071,7 @@ const FULL_FILE_CONTEXT = CONTEXT_STEPS[CONTEXT_STEPS.length - 1] ?? 100000;
 /**
  * Jumps to a search result from the search panel: search always runs against
  * the head diff (base..head), so the jump always lands in the "All changes"
- * (head) scope — unlike labels, there's no blob to match against a
+ * (head) scope — unlike notes, there's no blob to match against a
  * possibly-different current scope. A `repo`-mode result whose file isn't
  * part of the head diff (see `isSearchResultOpenable`) has nowhere to jump —
  * callers must check that before calling this; it's a no-op assertion here.
@@ -2104,7 +2104,7 @@ export const jumpToSearchResult = (result: SearchResult, { split = false } = {})
   }
   if (split) openInSplit(result.path);
   else selectFile(result.path);
-  // Same as jumpToLabel: a collapsed large/generated diff must load to flash.
+  // Same as jumpToNote: a collapsed large/generated diff must load to flash.
   loadLargeDiff(result.path);
   focusAndFlash(side, result.line);
 };

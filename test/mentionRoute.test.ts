@@ -25,7 +25,7 @@ const fakeSession = (
     pr: { number: 7, author },
     head: "abc",
     base: "base",
-    state: { approved: {}, collapsed: [], labels: [] },
+    state: { approved: {}, collapsed: [], notes: [] },
     dir: "/tmp/does-not-matter",
   }) as unknown as Session;
 

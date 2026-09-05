@@ -386,7 +386,7 @@ export interface ChurnPayload {
  * are inclusive endpoints in PR commit order (normalized server-side); the
  * files are `from^..to`'s name-status, each carrying its blob at `to` — the
  * same blob a single-commit scope would resolve at its own commit, so
- * reviewed state and labels key exactly like every other scope — and `churn`
+ * reviewed state and notes key exactly like every other scope — and `churn`
  * is the span's own hand-written/generated split, same shape as the head's.
  */
 export interface RangeViewPayload {
@@ -1250,33 +1250,33 @@ export interface UiStateSessionResult extends UiStateWriteOutcome {
 }
 
 /**
- * Where a label currently resolves: a scope (`"head"` or a commit oid, same
+ * Where a note currently resolves: a scope (`"head"` or a commit oid, same
  * vocabulary as the UI's scope selector) and the path that blob has there.
- * `null` means the label's blob matches no file purr currently knows about —
+ * `null` means the note's blob matches no file purr currently knows about —
  * stale, with no jump target.
  */
-export interface LabelResolution {
+export interface NoteResolution {
   scope: string;
   path: string;
 }
 
 /**
- * One purr-local named label anchored to a diff line — blob+line-keyed like
+ * One purr-local named note anchored to a diff line — blob+line-keyed like
  * reviewed state, so it survives rebases that leave the blob untouched.
  */
-export interface LabelPayload {
+export interface NotePayload {
   id: string;
   blobSha: string;
   line: number;
   side: Side;
   name: string;
   note?: string;
-  resolved: LabelResolution | null;
+  resolved: NoteResolution | null;
 }
 
-/** The GET/POST/PATCH/DELETE .../labels response: every label, resolved fresh. */
-export interface LabelsPayload {
-  labels: LabelPayload[];
+/** The GET/POST/PATCH/DELETE .../notes response: every note, resolved fresh. */
+export interface NotesPayload {
+  notes: NotePayload[];
 }
 
 /**

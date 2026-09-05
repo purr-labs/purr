@@ -7,11 +7,11 @@ import type { ReviewPayload, SessionPayload } from "@purr/api-types";
 import { moveFile } from "../actions.ts";
 import type { PanelLayout } from "../lib/panels.ts";
 import type { SessionWithRanges } from "../lib/scope.ts";
-import { labelsKey, reviewKey, sessionKey } from "../queries.ts";
+import { notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   emptyChurn,
-  emptyLabels,
+  emptyNotes,
   emptyReview,
   fixtureRef,
   makeComment,
@@ -81,7 +81,7 @@ const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
 const renderFolder = (review: ReviewPayload = emptyReview): void => {
   queryClient.setQueryData(sessionKey(fixtureRef), folderSession());
   queryClient.setQueryData(reviewKey(fixtureRef), review);
-  queryClient.setQueryData(labelsKey(fixtureRef), emptyLabels);
+  queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
   // Near sections' diffs; src/tail.ts is deliberately NOT seeded — if it were
   // mounted (or fetched) the fetch spy would trip.
   seedDiff("src/widget.ts");
@@ -237,7 +237,7 @@ describe("FolderDiff", () => {
     });
     queryClient.setQueryData(sessionKey(fixtureRef), folderSession());
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(labelsKey(fixtureRef), emptyLabels);
+    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
     seedDiff("src/widget.ts");
     seedDiff("src/other.ts");
     seedDiff("src/huge.ts");
@@ -360,7 +360,7 @@ const hugeFirstSession = (): SessionPayload =>
 const renderHugeFirst = (review: ReviewPayload = emptyReview): void => {
   queryClient.setQueryData(sessionKey(fixtureRef), hugeFirstSession());
   queryClient.setQueryData(reviewKey(fixtureRef), review);
-  queryClient.setQueryData(labelsKey(fixtureRef), emptyLabels);
+  queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
   seedDiff("src/huge.ts");
   seedDiff("src/widget.ts");
   seedDiff("src/tail.ts");
@@ -505,7 +505,7 @@ describe("FolderDiff in an inactive panel", () => {
     // mousedown time p2 is still the active panel and must not be touched.
     queryClient.setQueryData(sessionKey(fixtureRef), folderSession());
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(labelsKey(fixtureRef), emptyLabels);
+    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
     seedDiff("src/widget.ts");
     seedDiff("src/other.ts");
     seedDiff("src/huge.ts");
@@ -550,7 +550,7 @@ describe("FolderDiff scroll retention across panel-tab switches", () => {
     });
     queryClient.setQueryData(sessionKey(fixtureRef), folderSession());
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(labelsKey(fixtureRef), emptyLabels);
+    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
     seedDiff("src/widget.ts");
     seedDiff("src/other.ts");
     seedDiff("src/huge.ts");
@@ -635,7 +635,7 @@ describe("folder view section order agrees with j/k under size sort", () => {
 
   it("renders sections in the grouped (by-directory) order, not the raw interleaved sort order", () => {
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(labelsKey(fixtureRef), emptyLabels);
+    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
     seedDiff("hot/big.ts");
     seedDiff("cold/small.ts");
     seedDiff("hot/also-big.ts");
@@ -745,7 +745,7 @@ describe("FolderDiff range-scope loading", () => {
     resetUi({ scope: RANGE, dir, path: null, booted: true, view: "unified" });
     queryClient.setQueryData(sessionKey(fixtureRef), session);
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(labelsKey(fixtureRef), emptyLabels);
+    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
     render(<DiffPane />, { wrapper });
   };
 

@@ -35,7 +35,7 @@
  *
  * WHAT DELIBERATELY DOES NOT PERSIST: transient, one-shot or cheaply-recomputed
  * state — the file-pane filter text, collapsed directories, expanded
- * large-diff paths, open overlays (help, drawer, inbox, blame, labels, search
+ * large-diff paths, open overlays (help, drawer, inbox, blame, notes, search
  * panels), the inbox cursor, in-progress composers/selections, toasts. See the
  * per-field notes below and `store.ts`'s own header.
  */

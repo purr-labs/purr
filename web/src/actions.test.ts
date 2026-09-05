@@ -23,7 +23,7 @@ import {
   scopeErrorKey,
   expandAncestors,
   jumpToBlameCommit,
-  jumpToLabel,
+  jumpToNote,
   jumpToPendingComment,
   jumpToSearchResult,
   jumpToThread,
@@ -55,7 +55,7 @@ import {
   makeChecksPayload,
   makeConversationComment,
   makeFile,
-  makeLabel,
+  makeNote,
   makeLastReview,
   makeReview,
   makeReviewState,
@@ -2284,7 +2284,7 @@ describe("switchScope and open composers", () => {
       ],
       ["search", () => jumpToSearchResult(makeSearchResult({ path: "src/widget.ts", line: 3 }))],
       ["pending comment", () => jumpToPendingComment("src/widget.ts", "RIGHT", 3)],
-      ["label", () => jumpToLabel(makeLabel({ line: 3 }))],
+      ["note", () => jumpToNote(makeNote({ line: 3 }))],
     ];
     for (const [name, jump] of jumps) {
       resetUi({ scope: "c1oid", path: "src/widget.ts" });
@@ -2294,16 +2294,16 @@ describe("switchScope and open composers", () => {
     }
   });
 
-  it("still clears the line selection, focus and label form", () => {
+  it("still clears the line selection, focus and note form", () => {
     openWithDraft("keep me");
     useUi.setState({
       focusLine: "RIGHT:7",
-      labelForm: { side: "RIGHT", line: 7 },
+      noteForm: { side: "RIGHT", line: 7 },
       lineSelection: { path: "src/widget.ts", side: "RIGHT", anchor: 7, head: 9 },
     });
     switchScope("head");
     expect(useUi.getState().focusLine).toBeNull();
-    expect(useUi.getState().labelForm).toBeNull();
+    expect(useUi.getState().noteForm).toBeNull();
     expect(useUi.getState().lineSelection).toBeNull();
   });
 });

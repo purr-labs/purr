@@ -59,7 +59,7 @@ if (typeof globalThis.ResizeObserver === "undefined") {
 }
 
 // jsdom has no layout engine, so `Element.prototype.scrollIntoView` (used by
-// the Labels-panel jump) is simply absent. A no-op is enough — scroll
+// the Notes-panel jump) is simply absent. A no-op is enough — scroll
 // position is meaningless in jsdom anyway.
 if (typeof Element.prototype.scrollIntoView === "undefined") {
   Element.prototype.scrollIntoView = () => {};

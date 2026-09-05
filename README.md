@@ -332,7 +332,7 @@ with the merge box at the foot of it (`m` goes straight there).
   collapse chevron) above its diff, like GitHub's Files tab. Sections are
   virtualized: only those near the viewport render (and fetch) their diff,
   with estimated-height placeholders keeping the scrollbar honest, so a
-  100-file folder opens instantly. Comments, labels, and line selection work
+  100-file folder opens instantly. Comments, notes, and line selection work
   inside sections exactly as in the single-file view; `j`/`k` step between
   sections, and marking a section reviewed under "hide reviewed" removes it
   and advances.
@@ -358,9 +358,9 @@ with the merge box at the foot of it (`m` goes straight there).
   carries it too). Each file, folder, and commit also carries its own
   lines-changed widget with the same rich hand-written/generated hover as the
   header.
-- Label any line with a name and note (`l`); the Labels panel jumps back to it
-  from any commit, file, or tab. Labels are blob-keyed like reviewed state, so
-  they survive rebases until the file itself changes.
+- Add a note to any line, with a name and optional body (`l`); the Notes panel
+  jumps back to it from any commit, file, or tab. Notes are blob-keyed like
+  reviewed state, so they survive rebases until the file itself changes.
 - Marking a file reviewed pushes GitHub's native Viewed checkbox automatically
   whenever the head-level verdict changes — no manual sync step in the UI.
   Rapid marks debounce into one batch, and each batch is dispatched only after
@@ -369,7 +369,7 @@ with the merge box at the foot of it (`m` goes straight there).
   stale-skipped batch toasts once, and the next refresh reconciles GitHub
   against the new head.
 - Offline mode: purr's server is local, so losing GitHub doesn't stop the
-  review — diffs, reviewed state, and labels are local anyway. A cloud-off
+  review — diffs, reviewed state, and notes are local anyway. A cloud-off
   "Offline" chip appears in the header when `gh` can't reach GitHub, review
   threads keep showing the last fetched data, and new comments/replies/
   conversation comments are saved into a per-PR outbox (persisted in the
@@ -393,7 +393,7 @@ with the merge box at the foot of it (`m` goes straight there).
 - Shift-click a second commit in the rail to view a contiguous range of
   commits as one combined diff, like GitHub's commits tab: the rail highlights
   the whole span, the file list shows everything those commits introduced
-  (blobs — and so reviewed state and labels — resolve at the range's end
+  (blobs — and so reviewed state and notes — resolve at the range's end
   commit, mirroring single-commit scopes), the scope chip labels it
   `N commits: a1b2c3d..e4f5a6b` with the range's own churn breakdown, and the
   hash carries `commit=from..to` so range views deep-link. `[`/`]` collapse a
@@ -417,7 +417,7 @@ with the merge box at the foot of it (`m` goes straight there).
   a "By file type" section — files and changed lines per suffix. The review
   drawer lists every pending comment (click to jump) so submitting shows
   exactly what's about to go out. Anywhere a file is shown — file rows,
-  labels, folder-view section headers — ⌘/ctrl-click or middle-click opens
+  notes, folder-view section headers — ⌘/ctrl-click or middle-click opens
   it in a split panel.
 - Large diffs stay fast, GitHub-style: files past ~400 changed lines — and
   every generated file, whatever its size — start collapsed behind a
@@ -430,7 +430,7 @@ with the merge box at the foot of it (`m` goes straight there).
 
 Keys: `j`/`k` files (or folder-view sections), `[`/`]` commits, `r` reviewed,
 `a` mark all in scope, `v` split/unified, `f` single file/folder view, `s`
-search, `w` whitespace, `x` context, `c` comment, `l` label line, `/` filter,
+search, `w` whitespace, `x` context, `c` comment, `l` note line, `/` filter,
 `d` conversation pane, `m` merge box, `i` review inbox, `⌘K` PR selector,
 `⌥⇧←`/`⌥⇧→` move the focused PR tab, `⌘,` settings, `⌘↵` review bar, `?` help.
 Single-key bindings ignore ⌘/Ctrl/⌥ chords (⌘C copies; AltGr-typed characters
@@ -527,7 +527,7 @@ the unrelated keys that happened to travel with it.
 
 Deliberately NOT persisted, because restoring them would be noise rather than
 continuity: the file-pane filter text, collapsed directories, expanded
-large-diff files, open overlays (help, drawer, inbox, blame, labels, search), the
+large-diff files, open overlays (help, drawer, inbox, blame, notes, search), the
 inbox cursor, in-progress composers and line selections.
 
 ### Extra mentionable bots

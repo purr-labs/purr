@@ -75,7 +75,7 @@ const fakeSession = (root: string, base: string, head: string): Session => ({
   pr: { id: "PR_kwDO_fake", number: 1 } as Session["pr"],
   head,
   base,
-  state: { approved: {}, collapsed: [], labels: [] },
+  state: { approved: {}, collapsed: [], notes: [] },
   dir: root,
 });
 
@@ -584,7 +584,7 @@ void test("reopening a PR whose title changed upstream does not promote it in re
   save("other/repo", 2, {
     approved: {},
     collapsed: [],
-    labels: [],
+    notes: [],
     lastInteractionAt: new Date(Date.now() + 1000).toISOString(),
   });
   assert.deepEqual(

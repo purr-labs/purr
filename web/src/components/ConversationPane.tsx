@@ -774,7 +774,7 @@ export const ConversationPane = ({
  * The toggle's accessible name, with the comment count folded IN rather than
  * left to a sighted-only pill — `aria-label` replaces the button's whole subtree
  * for assistive tech, so a bare "Conversation" would hide the badge entirely.
- * Same convention as the header's `inboxAriaLabel`/`labelsAriaLabel`.
+ * Same convention as the header's `inboxAriaLabel`/`notesAriaLabel`.
  *
  * The count is spelled out because it is NOT the same kind of number as the
  * Inbox's: this one counts comments on the PR itself, the Inbox's counts
