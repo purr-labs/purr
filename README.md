@@ -88,9 +88,10 @@ open in your default browser. Closing the window stops any background history
 download, exactly as `Ctrl-C` does for `purr`.
 
 The version lives in both `package.json` and `deno.json`; bump both. The TUI
-and the other terminal commands are not part of the app. The bundle is large
-(about 260 MB uncompressed, ~95 MB as a `.dmg`) because it carries the Deno
-runtime.
+and the other terminal commands are not part of the app. The bundle is about
+68 MB uncompressed, almost all of it the Deno runtime; the build excludes
+`node_modules`, which the server does not need (it uses only `node:` APIs and
+the built UI).
 
 ## The reviewed-state rule
 
