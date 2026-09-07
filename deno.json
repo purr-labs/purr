@@ -10,6 +10,9 @@
     "strict": true,
     "noUncheckedIndexedAccess": true
   },
+  "compile": {
+    "include": ["web/dist"]
+  },
   "desktop": {
     "app": {
       "name": "purr",
