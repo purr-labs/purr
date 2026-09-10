@@ -6,6 +6,8 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import type { PrRefPayload } from "@purr/api-types";
+import { LucideProvider } from "lucide-react";
 
 import {
   cycleContext,
@@ -23,21 +25,17 @@ import {
   toggleWhitespace,
 } from "./actions.ts";
 import { isCloneBusyError, isTransientError } from "./api.ts";
-import { BlamePanel } from "./components/BlamePanel.tsx";
-import { CommitRail } from "./components/CommitRail.tsx";
-import { ContentHead } from "./components/ContentHead.tsx";
-import { ConversationPane } from "./components/ConversationPane.tsx";
+import { JumpBar } from "./components/JumpBar.tsx";
+import { Inspector } from "./components/Inspector.tsx";
 import { openComposer } from "./components/DiffPane.tsx";
-import { FilePane } from "./components/FilePane.tsx";
 import { ReviewBar } from "./components/ReviewBar.tsx";
-import { Header } from "./components/Header.tsx";
+import { Sidebar } from "./components/Sidebar.tsx";
+import { Toolbar } from "./components/Toolbar.tsx";
 import { Help } from "./components/Help.tsx";
-import { InboxPanel } from "./components/InboxPanel.tsx";
 import { Landing } from "./components/Landing.tsx";
-import { NotesPanel } from "./components/NotesPanel.tsx";
 import { PrDock } from "./components/PrDock.tsx";
 import { PrSelector } from "./components/PrSelector.tsx";
-import { PrTabs } from "./components/PrTabs.tsx";
+import { SessionTelemetry } from "./components/SessionTelemetry.tsx";
 import { SearchPanel } from "./components/SearchPanel.tsx";
 import { SettingsModal } from "./components/SettingsModal.tsx";
 import { BusyAnnouncer, LoadingLine } from "./components/Spinner.tsx";
@@ -58,11 +56,13 @@ import {
   restoredActiveTab,
   setActivePanelLocation,
   setActivePanelPath,
+  setInspectorTab,
   showLanding,
   toast,
   toggleConversation,
   toggleExclusiveModal,
   toggleInbox,
+  toggleSessionsMenu,
   useUi,
 } from "./store.ts";
 
@@ -417,6 +417,7 @@ const useKeyboard = (ready: boolean): void => {
         return;
       }
       if (event.key === "Escape") {
+        if (event.defaultPrevented) return;
         // Closing whichever of {finder, Settings, Help} is open is NOT this
         // handler's job anymore (C1, whole-batch review): it is a BUBBLE-
         // phase listener, and the shared dismiss stack
@@ -426,6 +427,10 @@ const useKeyboard = (ready: boolean): void => {
         // editor-collapse instead of that OTHER dismissible eating the
         // keystroke first. Only the flags below, none of them modal state,
         // are still this handler's own to reset.
+        const { inspector } = useUi.getState();
+        if (inspector.open && inspector.tab !== "convo") {
+          setInspectorTab("convo");
+        }
         useUi.setState({
           drawerOpen: false,
           lineSelection: null,
@@ -466,6 +471,22 @@ const useKeyboard = (ready: boolean): void => {
       if (event.key === "?" && !typing && !event.metaKey && !event.ctrlKey && !event.altKey) {
         event.preventDefault();
         toggleExclusiveModal("help");
+        return;
+      }
+      // "t" toggles the sessions dropdown menu — lives at the global tier next to
+      // "?", so it works in Browse, loading, error, and loaded review mode.
+      // Bails on typing, any modifiers, or an open modal overlay.
+      if (
+        event.key.toLowerCase() === "t" &&
+        !typing &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.shiftKey &&
+        useUi.getState().activeModal === null
+      ) {
+        event.preventDefault();
+        toggleSessionsMenu();
         return;
       }
       if (!ready) return;
@@ -543,21 +564,25 @@ const useKeyboard = (ready: boolean): void => {
   }, [ready]);
 };
 
-const SIDEBAR_WIDTH_DEFAULT = 320;
+try {
+  localStorage.removeItem("purr.railHeight");
+} catch {
+  // Ignore blocked/unavailable localStorage
+}
+
+const SIDEBAR_WIDTH_DEFAULT = 260;
 const SIDEBAR_WIDTH_MIN = 200;
 const SIDEBAR_WIDTH_MAX = 600;
 
-const RAIL_HEIGHT_DEFAULT = 40;
-const RAIL_HEIGHT_MIN = 15;
-const RAIL_HEIGHT_MAX = 70;
-/** A percentage-height divider's arrow-key step: 16 (the pixel-pane default
- * in `usePaneResize`) would be far too coarse on a 15–70 percentage-point
- * range — a handful of presses would blow past either clamp. */
-const RAIL_HEIGHT_STEP = 4;
+/** Commits/files vertical split of the sidebar, in percent of its height. */
+const SIDEBAR_SPLIT_DEFAULT = 40;
+const SIDEBAR_SPLIT_MIN = 15;
+const SIDEBAR_SPLIT_MAX = 70;
+const SIDEBAR_SPLIT_STEP = 4;
 
-const CONVERSATION_WIDTH_DEFAULT = 400;
-const CONVERSATION_WIDTH_MIN = 280;
-const CONVERSATION_WIDTH_MAX = 720;
+const INSPECTOR_WIDTH_DEFAULT = 320;
+const INSPECTOR_WIDTH_MIN = 280;
+const INSPECTOR_WIDTH_MAX = 720;
 
 /**
  * The width the dock (`.content`) always keeps, however wide the side columns
@@ -793,22 +818,23 @@ const useViewportWidth = (): number => {
   return width;
 };
 
-/** `CSSProperties` plus the two custom properties the sidebar's inline
+/** `CSSProperties` plus the custom properties the sidebar's inline
  * `style` sets — a typed alternative to an `as CSSProperties` assertion,
  * which would silently widen away any real typo in the rest of the object. */
-type SidebarStyle = CSSProperties & { "--sidebar-width": string; "--rail-height": string };
+type SidebarStyle = CSSProperties & { "--sidebar-width": string; "--sidebar-split": string };
 
 /**
- * The sidebar's own drag handles: its width (right edge, dragged
- * horizontally) and the commit-rail/file-pane split (dragged vertically) —
- * see `lib/usePaneResize.ts`. Both measure against the same `sidebarRef`
- * (the `<aside>`), and both persist as global display prefs, same
- * convention as theme/wrap (see lib/uiState.ts).
+ * The sidebar's width drag handle (right edge, dragged horizontally) —
+ * see `lib/usePaneResize.ts`. Measures against `sidebarRef` (the `<aside>`),
+ * and persists as global display pref (purr.sidebarWidth, 200–600, default 260).
+ *
+ * Plus the commits/files split divider (horizontal, dragged vertically),
+ * persisted as purr.sidebarSplit (15–70, default 40).
  */
 const useSidebarResize = (
   sidebarRef: RefObject<HTMLElement | null>,
   maxWidth: number,
-): { style: SidebarStyle; widthHandle: UsePaneResizeResult; railHandle: UsePaneResizeResult } => {
+): { style: SidebarStyle; widthHandle: UsePaneResizeResult; splitHandle: UsePaneResizeResult } => {
   const width = usePaneResize({
     axis: "column",
     stored: readGlobal().sidebarWidth,
@@ -819,24 +845,24 @@ const useSidebarResize = (
     targetRef: sidebarRef,
     fromPointer: (clientX, rect) => clientX - rect.left,
   });
-  const rail = usePaneResize({
+  const split = usePaneResize({
     axis: "row",
-    stored: readGlobal().railHeight,
-    persist: (railHeight) => persistGlobal({ railHeight }),
-    defaultValue: RAIL_HEIGHT_DEFAULT,
-    min: RAIL_HEIGHT_MIN,
-    max: RAIL_HEIGHT_MAX,
+    stored: readGlobal().sidebarSplit,
+    persist: (sidebarSplit) => persistGlobal({ sidebarSplit }),
+    defaultValue: SIDEBAR_SPLIT_DEFAULT,
+    min: SIDEBAR_SPLIT_MIN,
+    max: SIDEBAR_SPLIT_MAX,
+    step: SIDEBAR_SPLIT_STEP,
     targetRef: sidebarRef,
     fromPointer: (clientY, rect) => ((clientY - rect.top) / rect.height) * 100,
-    step: RAIL_HEIGHT_STEP,
   });
   return {
     style: {
       "--sidebar-width": `${width.value}px`,
-      "--rail-height": `${rail.value}%`,
+      "--sidebar-split": `${split.value}%`,
     },
     widthHandle: width,
-    railHandle: rail,
+    splitHandle: split,
   };
 };
 
@@ -900,7 +926,8 @@ export const SessionLoadingView = ({
 export const App = (): ReactNode => {
   const pr = useUi((state) => state.pr);
   const selectorOpen = useUi((state) => state.activeModal === "selector");
-  const conversationOpen = useUi((state) => state.conversationOpen);
+  const inspectorOpen = useUi((state) => state.inspector.open);
+  const sidebarOpen = useUi((state) => state.sidebarOpen);
   const settled = usePrRoute();
   const session = useSession();
   const sidebarRef = useRef<HTMLElement | null>(null);
@@ -912,28 +939,32 @@ export const App = (): ReactNode => {
     viewport,
     absoluteMax: SIDEBAR_WIDTH_MAX,
     min: SIDEBAR_WIDTH_MIN,
-    reserved: conversationOpen ? CONVERSATION_WIDTH_MIN : 0,
-    handles: conversationOpen ? 2 * RESIZE_HANDLE_WIDTH : RESIZE_HANDLE_WIDTH,
+    reserved: inspectorOpen ? INSPECTOR_WIDTH_MIN : 0,
+    handles: inspectorOpen ? 2 * RESIZE_HANDLE_WIDTH : RESIZE_HANDLE_WIDTH,
   });
-  const { style: sidebarStyle, widthHandle, railHandle } = useSidebarResize(sidebarRef, sidebarMax);
-  // The Conversation column's own drag handle, on its LEFT edge — so the
+  const {
+    style: sidebarStyle,
+    widthHandle,
+    splitHandle,
+  } = useSidebarResize(sidebarRef, sidebarMax);
+  // The Inspector column's own drag handle, on its LEFT edge — so the
   // pointer's distance from the pane's right edge IS the width it asks for,
   // and (see `direction`) ArrowRight moves that edge right, narrowing it.
-  const conversationRef = useRef<HTMLElement | null>(null);
-  const conversationHandle = usePaneResize({
+  const inspectorRef = useRef<HTMLElement | null>(null);
+  const inspectorHandle = usePaneResize({
     axis: "column",
-    stored: readGlobal().conversationWidth,
-    persist: (conversationWidth) => persistGlobal({ conversationWidth }),
-    defaultValue: CONVERSATION_WIDTH_DEFAULT,
-    min: CONVERSATION_WIDTH_MIN,
+    stored: readGlobal().inspectorWidth ?? readGlobal().conversationWidth,
+    persist: (inspectorWidth) => persistGlobal({ inspectorWidth }),
+    defaultValue: INSPECTOR_WIDTH_DEFAULT,
+    min: INSPECTOR_WIDTH_MIN,
     max: columnBudget({
       viewport,
-      absoluteMax: CONVERSATION_WIDTH_MAX,
-      min: CONVERSATION_WIDTH_MIN,
+      absoluteMax: INSPECTOR_WIDTH_MAX,
+      min: INSPECTOR_WIDTH_MIN,
       reserved: widthHandle.value,
       handles: 2 * RESIZE_HANDLE_WIDTH,
     }),
-    targetRef: conversationRef,
+    targetRef: inspectorRef,
     fromPointer: (clientX, rect) => rect.right - clientX,
     direction: "reverse",
   });
@@ -945,37 +976,48 @@ export const App = (): ReactNode => {
   useFileBoot();
   useHashSync(settled);
   useKeyboard(pr !== null && session.data !== undefined);
-  useConversationFocus(conversationRef);
+  useConversationFocus(inspectorRef);
+  useEffect(() => {
+    try {
+      localStorage.removeItem("purr.railHeight");
+    } catch {
+      // Ignore blocked/unavailable localStorage
+    }
+  }, []);
+  // Navigation focus management: move focus to Browse heading on entry to Browse,
+  // or to the selected PR tab when navigating into a review.
+  const prevPrRef = useRef<PrRefPayload | null>(pr);
+  useEffect(() => {
+    if (prevPrRef.current !== pr) {
+      if (pr === null && prevPrRef.current !== null) {
+        document.querySelector<HTMLElement>(".tb-browse-heading")?.focus();
+      } else if (pr !== null && prevPrRef.current === null) {
+        document.querySelector<HTMLElement>(".tb-sessions-trigger")?.focus();
+      }
+      prevPrRef.current = pr;
+    }
+  }, [pr]);
+
   // Unsettled with no PR is the one true "nothing to show yet" state (the
   // boot query racing a restored tab, see `usePrRoute`'s own doc) — every
   // OTHER combination renders one of the four branches below, always
-  // wrapped in the SAME shared chrome (`PrTabs`, `Toast`, `BusyAnnouncer`,
+  // wrapped in the SAME shared chrome (`Toolbar`, `SessionTelemetry`, `Toast`, `BusyAnnouncer`,
   // `Help`, `SettingsModal`, the finder dialog) so none of the four can
-  // forget one — the loading-indicator review's own F-finding, folded in
-  // here too: a `<BusyAnnouncer/>` hand-copied into a branch instead of
-  // shared once is a second screen-reader announcer, same shape as the
-  // Settings/Help bug below. A structural fix (F2, second review pass):
-  // `⌘,`/`?` set global store state with nothing mounted to show it in the
-  // two session-error/session-building branches below, exactly the F1 bug
-  // repeated per branch — Settings then popped open minutes later once the
-  // session resolved.
+  // forget one.
   if (pr === null && !settled) return null;
 
-  // The landing is the dashboard now; the finder is never embedded in it —
-  // ⌘K, the tab strip's "+", and the dashboard toolbar's own search button
-  // all just set `selectorOpen` (via `openExclusiveModal`/`toggleExclusiveModal`,
-  // see store.ts), mounting the exact same dialog a PR view does.
-  const mainContent: ReactNode =
+  const panelId = "active-pr-panel";
+
+  const content: ReactNode =
     pr === null ? (
       <Landing />
     ) : session.data === undefined && session.isError ? (
-      // A tab whose session could not be built stays open and offers a retry. For a
-      // TRANSIENT failure this is the whole answer — the tab must not be closed (see
-      // `useSessionErrorEscape`), and reconnecting plus one click recovers it. For a
-      // permanent one the escape hatch closes the tab a tick later, so this shows
-      // for a frame; it is also the fallback if that hatch has already fired for
-      // this ref, which beats a spinner that never resolves.
-      <main className="pr-loading" role="alert">
+      <main
+        className="pr-loading"
+        role="alert"
+        id={panelId}
+        aria-label={pr ? `${pr.owner}/${pr.repo}#${pr.number}` : undefined}
+      >
         <p>
           Could not open {pr.owner}/{pr.repo}#{pr.number}
         </p>
@@ -999,65 +1041,69 @@ export const App = (): ReactNode => {
       // seconds) shows a lightweight loading view instead of empty PR chrome —
       // the tab strip stays fully interactive, so other tabs (and ⌘K) keep
       // working while the build runs.
-      <SessionLoadingView pr={pr} />
+      <main
+        className="pr-loading"
+        id={panelId}
+        aria-label={pr ? `${pr.owner}/${pr.repo}#${pr.number}` : undefined}
+      >
+        <SessionLoadingView pr={pr} />
+      </main>
     ) : (
-      <>
-        <Header />
-        <main className="layout">
-          <aside className="sidebar" ref={sidebarRef} style={sidebarStyle}>
-            <CommitRail />
-            <div
-              className="rail-resize-handle"
-              aria-label="Resize the commit list"
-              title="Drag to resize (double-click to reset)"
-              {...railHandle.handleProps}
+      <main
+        className="layout"
+        id={panelId}
+        aria-label={pr ? `${pr.owner}/${pr.repo}#${pr.number}` : undefined}
+      >
+        {sidebarOpen && (
+          <>
+            <Sidebar
+              sidebarRef={sidebarRef}
+              style={sidebarStyle}
+              splitHandleProps={splitHandle.handleProps}
             />
-            <FilePane />
-          </aside>
-          <div
-            className="sidebar-resize-handle"
-            aria-label="Resize the sidebar"
-            title="Drag to resize (double-click to reset)"
-            {...widthHandle.handleProps}
-          />
-          <section className="content">
-            <ContentHead />
-            {/* Keyed per PR: each tab gets its own Dockview instance, restored
-                from its serialized layout when the tab is (re)activated. */}
-            <PrDock key={prTabKey(pr)} prKey={prTabKey(pr)} />
-          </section>
-          {/* The Conversation is PR-level, so it sits OUTSIDE `.content`: the
-              dock stays a diff-only surface, and toggling this column never
-              touches a panel's file. */}
-          {conversationOpen && (
-            <>
-              <div
-                className="conversation-resize-handle"
-                aria-label="Resize the conversation"
-                title="Drag to resize (double-click to reset)"
-                {...conversationHandle.handleProps}
-              />
-              <ConversationPane width={conversationHandle.value} paneRef={conversationRef} />
-            </>
-          )}
-        </main>
-        <ReviewBar />
-        <NotesPanel />
-        <SearchPanel />
-        <InboxPanel />
-        <BlamePanel />
-      </>
+            <div
+              className="sidebar-resize-handle"
+              aria-label="Resize the sidebar"
+              title="Drag to resize (double-click to reset)"
+              {...widthHandle.handleProps}
+            />
+          </>
+        )}
+        <section className="content">
+          <JumpBar />
+          {/* Keyed per PR: each tab gets its own Dockview instance, restored
+              from its serialized layout when the tab is (re)activated. */}
+          <PrDock key={prTabKey(pr)} prKey={prTabKey(pr)} />
+        </section>
+        {/* The Inspector is PR-level, so it sits OUTSIDE `.content`: the
+            dock stays a diff-only surface, and toggling this column never
+            touches a panel's file. */}
+        {inspectorOpen && (
+          <>
+            <div
+              className="inspector-resize-handle conversation-resize-handle"
+              aria-label="Resize the inspector"
+              title="Drag to resize (double-click to reset)"
+              {...inspectorHandle.handleProps}
+            />
+            <Inspector width={inspectorHandle.value} paneRef={inspectorRef} />
+          </>
+        )}
+      </main>
     );
 
   return (
-    <>
-      <PrTabs />
-      {mainContent}
+    <LucideProvider strokeWidth={1.5} absoluteStrokeWidth>
+      <Toolbar />
+      <SessionTelemetry />
+      {content}
+      {pr !== null && <ReviewBar />}
+      {pr !== null && <SearchPanel />}
       <Toast />
       <BusyAnnouncer />
       <Help />
       <SettingsModal />
       {selectorOpen && <PrSelector variant="dialog" />}
-    </>
+    </LucideProvider>
   );
 };

@@ -1,0 +1,107 @@
+import { describe, expect, it } from "vitest";
+import type { PrActivityPayload, PrRefPayload } from "@purr/api-types";
+
+import { sessionAriaLabel, sessionLabel, sessionTitle, unseenSessionCount } from "./sessionRow.ts";
+
+const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
+const prB: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
+const prC: PrRefPayload = { owner: "other", repo: "tool", number: 42 };
+
+describe("sessionRow", () => {
+  describe("sessionLabel", () => {
+    it("formats repo#number", () => {
+      expect(sessionLabel(prA)).toBe("purr#7");
+      expect(sessionLabel(prB)).toBe("widgets#3");
+      expect(sessionLabel(prC)).toBe("tool#42");
+    });
+  });
+
+  describe("sessionTitle", () => {
+    it("formats owner/repo#number", () => {
+      expect(sessionTitle(prA)).toBe("octo/purr#7");
+      expect(sessionTitle(prB)).toBe("octo/widgets#3");
+      expect(sessionTitle(prC)).toBe("other/tool#42");
+    });
+  });
+
+  describe("sessionAriaLabel", () => {
+    it("returns owner/repo#number when title is absent and dot is not shown", () => {
+      expect(sessionAriaLabel(prA, undefined, { showDot: false, unseenCount: 0 })).toBe(
+        "octo/purr#7",
+      );
+      expect(sessionAriaLabel(prA, "", { showDot: false, unseenCount: 0 })).toBe("octo/purr#7");
+    });
+
+    it("returns owner/repo#number — title when title is present and dot is not shown", () => {
+      expect(sessionAriaLabel(prA, "Fix the widget", { showDot: false, unseenCount: 0 })).toBe(
+        "octo/purr#7 — Fix the widget",
+      );
+    });
+
+    it("appends · N new when dot is shown and unseenCount > 0", () => {
+      expect(sessionAriaLabel(prA, "Fix the widget", { showDot: true, unseenCount: 3 })).toBe(
+        "octo/purr#7 — Fix the widget · 3 new",
+      );
+      expect(sessionAriaLabel(prA, undefined, { showDot: true, unseenCount: 1 })).toBe(
+        "octo/purr#7 · 1 new",
+      );
+    });
+
+    it("appends · new when dot is shown and unseenCount is 0", () => {
+      expect(sessionAriaLabel(prA, "Fix the widget", { showDot: true, unseenCount: 0 })).toBe(
+        "octo/purr#7 — Fix the widget · new",
+      );
+      expect(sessionAriaLabel(prA, undefined, { showDot: true, unseenCount: 0 })).toBe(
+        "octo/purr#7 · new",
+      );
+    });
+  });
+
+  describe("unseenSessionCount", () => {
+    it("returns 0 for empty tabs", () => {
+      expect(unseenSessionCount([], undefined, undefined, null)).toBe(0);
+    });
+
+    it("returns 0 when activity is undefined or empty", () => {
+      expect(unseenSessionCount([prA, prB], undefined, undefined, null)).toBe(0);
+    });
+
+    it("counts only sessions where tabActivity yields showDot === true", () => {
+      const future = new Date(Date.now() + 60_000).toISOString();
+      const past = new Date(Date.now() - 60_000).toISOString();
+
+      const activity: Record<string, PrActivityPayload> = {
+        "octo/purr#7": {
+          updatedAt: future,
+          headOid: "bbb",
+          checksOverall: "none",
+          events: [{ type: "commits", at: future, from: "aaa", to: "bbb" }],
+        },
+        "octo/widgets#3": {
+          updatedAt: past,
+          headOid: "111",
+          checksOverall: "none",
+          events: [{ type: "commits", at: past, from: "000", to: "111" }],
+        },
+      };
+
+      const lastSeen = {
+        "octo/purr#7": {
+          seenAt: past,
+          updatedAt: past,
+          headOid: "aaa",
+        },
+        "octo/widgets#3": {
+          seenAt: future,
+          updatedAt: future,
+          headOid: "111",
+        },
+      };
+
+      // prA has unseen event -> showDot is true
+      // prB was seen in the future -> showDot is false
+      // prC has no activity -> showDot is false
+      expect(unseenSessionCount([prA, prB, prC], activity, lastSeen, "viewer")).toBe(1);
+    });
+  });
+});

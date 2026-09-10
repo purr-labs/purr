@@ -1,0 +1,109 @@
+.sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  background: var(--backdrop);
+  z-index: var(--z-backdrop);
+}
+
+.sheet {
+  position: fixed;
+  top: var(--sheet-top, var(--toolbar-h));
+  left: 50%;
+  transform: translateX(-50%);
+  width: 640px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - var(--toolbar-h) - 24px);
+  border-radius: var(--sheet-radius, 0 0 var(--r-lg) var(--r-lg));
+  box-shadow: var(--shadow-pop);
+  background: var(--bg-raised);
+  border: 1px solid var(--hairline);
+  border-top: none;
+  z-index: var(--z-sheet);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  transition:
+    opacity 150ms ease-out,
+    transform 150ms ease-out;
+}
+
+.drop {
+  border-radius: 0 0 var(--r-lg) var(--r-lg);
+}
+
+.help {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  row-gap: 14px;
+  width: 600px;
+  max-height: min(64vh, 560px);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  padding: 0 20px 16px;
+  top: calc(var(--toolbar-h) + 12px);
+  border-radius: var(--r-lg);
+  border-top: 1px solid var(--hairline);
+}
+
+.settings {
+  width: 480px;
+  max-height: min(80vh, 720px);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  padding: 0 16px 16px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  gap: 16px;
+  top: calc(var(--toolbar-h) + 12px);
+  border-radius: var(--r-lg);
+  border-top: 1px solid var(--hairline);
+}
+
+.review {
+  left: auto;
+  right: 16px;
+  transform: none;
+  width: 480px;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.sheet-title {
+  margin: 0;
+  font-size: var(--fs-body);
+  font-weight: var(--w-semibold);
+}
+
+.sheet-close-btn {
+  background: transparent;
+  border: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font: inherit;
+  padding: 4px 8px;
+  border-radius: var(--r-control);
+}
+
+.sheet-close-btn:hover {
+  background: var(--control-bg);
+  color: var(--text);
+}
+
+.sheet-keys {
+  display: flex;
+  gap: 14px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--hairline);
+  font-size: var(--fs-small);
+  color: var(--text-muted);
+}

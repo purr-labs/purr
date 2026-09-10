@@ -433,6 +433,15 @@ void test("POST review/submit rejects self-approval with 400 before creating pen
   const pr = `${base}/api/pr/octo/smoke/1`;
 
   // Respond to session boot: author = "smoke", viewer = "smoke"
+  gh.respondWhen(
+    "viewer",
+    JSON.stringify({
+      data: {
+        viewer: { login: "smoke" },
+        repository: { pullRequest: { reviews: { nodes: [] } } },
+      },
+    }),
+  );
   gh.respond(
     JSON.stringify({
       id: "PR_smoke1",
@@ -466,12 +475,6 @@ void test("POST review/submit rejects self-approval with 400 before creating pen
       assignees: [],
       updatedAt: "2026-09-01T00:00:00Z",
     }),
-    JSON.stringify({
-      data: {
-        viewer: { login: "smoke" },
-        repository: { pullRequest: { reviews: { nodes: [] } } },
-      },
-    }), // viewerLastReview -> viewerLogin: smoke
     "{}", // commitChecks
   );
 

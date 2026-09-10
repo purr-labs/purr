@@ -102,6 +102,18 @@ describe("loadUiState", () => {
     expect(readPr("octo/purr#7")).toMatchObject({ scope: "c1oid", path: "src/a.ts" });
   });
 
+  it("round-trips the sidebar split percent", async () => {
+    served = { global: { sidebarSplit: 55 }, prs: {} };
+    await loadUiState();
+    expect(readGlobal()).toMatchObject({ sidebarSplit: 55 });
+  });
+
+  it("imports the legacy sidebar split pref", async () => {
+    localStorage.setItem("purr.sidebarSplit", "55");
+    await loadUiState();
+    expect(readGlobal()).toMatchObject({ sidebarSplit: 55 });
+  });
+
   it("degrades to defaults when the fetch fails, without throwing", async () => {
     served = null;
     await expect(loadUiState()).resolves.toBeUndefined();
@@ -198,6 +210,7 @@ describe("validated reads", () => {
     expect(readPr("octo/purr#7").layout).toBeUndefined();
     // ...and the valid one comes back, with `dir` filled in for a pre-folder-view layout.
     expect(readPr("octo/purr#8").layout).toEqual({
+      version: 2,
       dock: null,
       panels: [{ id: "panel-1", path: "a.ts", dir: null }],
       active: "panel-1",

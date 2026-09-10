@@ -1,0 +1,316 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReviewPayload } from "@purr/api-types";
+
+import {
+  emptyReview,
+  fixtureRef,
+  makeConversationComment,
+  makeMergeBox,
+  makeNote,
+  makeNotes,
+  makeReview,
+  makeSession,
+  makeThread,
+  renderWithData,
+  resetUi,
+} from "../test/fixtures.tsx";
+import { queryClient } from "../queryClient.ts";
+import { reviewKey, sessionKey } from "../queries.ts";
+import { loadUiState, readGlobal, readPr, resetUiState } from "../lib/uiState.ts";
+import { openPr } from "../actions.ts";
+import { setInspectorTab, useUi } from "../store.ts";
+import { Inspector } from "./Inspector.tsx";
+import { App } from "../App.tsx";
+
+describe("Inspector", () => {
+  beforeEach(() => {
+    resetUi({ pr: fixtureRef, booted: true });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  it("renders 3 icon tabs for Conversation (d), Inbox (i), and Notes with badges", () => {
+    const review = makeReview({
+      conversation: [
+        makeConversationComment({ id: "c1", body: "Hello" }),
+        makeConversationComment({ id: "c2", body: "World" }),
+      ],
+      threads: [
+        makeThread({ id: "t1", isResolved: false }),
+        makeThread({ id: "t2", isResolved: true }),
+      ],
+    });
+    const notes = makeNotes([
+      makeNote({ id: "n1", name: "note 1" }),
+      makeNote({ id: "n2", name: "note 2" }),
+      makeNote({ id: "n3", name: "note 3" }),
+    ]);
+
+    renderWithData(<Inspector width={320} />, { review, notes });
+
+    const convoTab = screen.getByRole("tab", { name: /Conversation, 2 comments/ });
+    const inboxTab = screen.getByRole("tab", { name: /Review inbox, 1 unresolved/ });
+    const notesTab = screen.getByRole("tab", { name: /Notes, 3 notes/ });
+
+    expect(convoTab).toBeTruthy();
+    expect(inboxTab).toBeTruthy();
+    expect(notesTab).toBeTruthy();
+
+    expect(convoTab.textContent).toContain("2");
+    expect(inboxTab.textContent).toContain("1");
+    expect(notesTab.textContent).toContain("3");
+  });
+
+  it("switches tabs on tab button click and renders corresponding panels", () => {
+    const review = makeReview({
+      conversation: [makeConversationComment({ id: "c1", body: "Discussion body" })],
+      threads: [makeThread({ id: "t1", isResolved: false, path: "file.ts" })],
+    });
+    const notes = makeNotes([makeNote({ id: "n1", name: "Important note" })]);
+
+    const { container } = renderWithData(<Inspector width={320} />, {
+      review,
+      notes,
+      session: makeSession(),
+      mergeBox: makeMergeBox(),
+    });
+
+    // Initial tab is "convo"
+    expect(screen.getByRole("tab", { name: /Conversation/ }).getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    expect(container.querySelector(".conversation-pane")).not.toBeNull();
+    expect(container.querySelector(".merge-box")).not.toBeNull();
+
+    // Click Inbox tab
+    fireEvent.click(screen.getByRole("tab", { name: /Review inbox/ }));
+    expect(useUi.getState().inspector.tab).toBe("inbox");
+    expect(container.querySelector(".inbox-panel")).not.toBeNull();
+
+    // Click Notes tab
+    fireEvent.click(screen.getByRole("tab", { name: /Notes/ }));
+    expect(useUi.getState().inspector.tab).toBe("notes");
+    expect(container.querySelector(".notes-panel")).not.toBeNull();
+
+    // Click Conversation tab
+    fireEvent.click(screen.getByRole("tab", { name: /Conversation/ }));
+    expect(useUi.getState().inspector.tab).toBe("convo");
+    expect(container.querySelector(".conversation-pane")).not.toBeNull();
+  });
+
+  it("applies the width passed in props to the inspector aside element", () => {
+    const { container } = renderWithData(<Inspector width={450} />);
+    const aside = container.querySelector<HTMLElement>(".insp");
+    expect(aside).not.toBeNull();
+    expect(aside!.style.width).toBe("450px");
+  });
+
+  it("clicking the close button in Inbox or Notes panel returns to Conversation tab", () => {
+    setInspectorTab("inbox");
+    const { container } = renderWithData(<Inspector width={320} />, {
+      review: makeReview(),
+      session: makeSession(),
+    });
+
+    expect(container.querySelector(".inbox-panel")).not.toBeNull();
+    const closeBtn = container.querySelector(".inbox-panel .btn-ghost")!;
+    fireEvent.click(closeBtn);
+
+    expect(useUi.getState().inspector.tab).toBe("convo");
+    expect(container.querySelector(".conversation-pane")).not.toBeNull();
+  });
+});
+
+const renderAppInstance = (review: ReviewPayload = emptyReview) => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+  });
+  client.setQueryData(["boot"], {
+    currentRepo: null,
+    viewer: null,
+    historyPolicy: "eager" as const,
+    initialPr: fixtureRef,
+  });
+  client.setQueryData(["recent-prs"], { prs: [] });
+  client.setQueryData(sessionKey(fixtureRef), makeSession());
+  client.setQueryData(reviewKey(fixtureRef), review);
+  queryClient.setQueryData(reviewKey(fixtureRef), review);
+  queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+  return render(
+    <QueryClientProvider client={client}>
+      <App />
+    </QueryClientProvider>,
+  );
+};
+
+describe("Inspector Escape rule in App", () => {
+  beforeEach(() => {
+    resetUi({ pr: fixtureRef, booted: true, conversationOpen: true });
+    resetUiState();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  it("Escape from Inbox tab returns to Conversation tab; second Escape keeps Conversation", async () => {
+    renderAppInstance(makeReview());
+    await waitFor(() => expect(useUi.getState().booted).toBe(true));
+
+    // Open inspector on "inbox"
+    fireEvent.click(screen.getByRole("tab", { name: /Review inbox/ }));
+    expect(useUi.getState().inspector.open).toBe(true);
+    expect(useUi.getState().inspector.tab).toBe("inbox");
+    expect(document.querySelector(".inbox-panel")).not.toBeNull();
+
+    // First Escape: returns to Conversation tab
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(useUi.getState().inspector.open).toBe(true);
+    expect(useUi.getState().inspector.tab).toBe("convo");
+    expect(document.querySelector(".conversation-pane")).not.toBeNull();
+
+    // Second Escape: Conversation is never dismissed by Escape
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(useUi.getState().inspector.open).toBe(true);
+    expect(useUi.getState().inspector.tab).toBe("convo");
+    expect(document.querySelector(".conversation-pane")).not.toBeNull();
+  });
+
+  it("Escape from Notes tab returns to Conversation tab; second Escape keeps Conversation", async () => {
+    renderAppInstance(makeReview());
+    await waitFor(() => expect(useUi.getState().booted).toBe(true));
+
+    // Open inspector on "notes"
+    fireEvent.click(screen.getByRole("tab", { name: /Notes/ }));
+    expect(useUi.getState().inspector.open).toBe(true);
+    expect(useUi.getState().inspector.tab).toBe("notes");
+    expect(document.querySelector(".notes-panel")).not.toBeNull();
+
+    // First Escape: returns to Conversation tab
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(useUi.getState().inspector.open).toBe(true);
+    expect(useUi.getState().inspector.tab).toBe("convo");
+    expect(document.querySelector(".conversation-pane")).not.toBeNull();
+
+    // Second Escape: Conversation is never dismissed by Escape
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(useUi.getState().inspector.open).toBe(true);
+    expect(useUi.getState().inspector.tab).toBe("convo");
+    expect(document.querySelector(".conversation-pane")).not.toBeNull();
+  });
+});
+
+describe("Inspector per-PR state and seeding", () => {
+  const prA = { owner: "octo", repo: "purr", number: 7 };
+  const prB = { owner: "octo", repo: "purr", number: 8 };
+
+  beforeEach(() => {
+    resetUi({ pr: prA, tabs: [prA, prB], booted: true });
+    resetUiState();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  it("remembers inspector open and active tab per PR across tab switches", () => {
+    // PR A: set to inbox tab
+    setInspectorTab("inbox");
+    expect(useUi.getState().inspector).toEqual({ open: true, tab: "inbox" });
+
+    // Switch to PR B: defaults / seeded
+    openPr(prB);
+    setInspectorTab("notes");
+    expect(useUi.getState().inspector).toEqual({ open: true, tab: "notes" });
+
+    // Switch back to PR A: remembers inbox
+    openPr(prA);
+    expect(useUi.getState().inspector).toEqual({ open: true, tab: "inbox" });
+
+    // Switch back to PR B: remembers notes
+    openPr(prB);
+    expect(useUi.getState().inspector).toEqual({ open: true, tab: "notes" });
+  });
+
+  it("seeds inspector open/tab for a fresh PR from the global last value", () => {
+    setInspectorTab("inbox");
+    expect(readGlobal().inspectorDefault).toEqual({ open: true, tab: "inbox" });
+
+    const prC = { owner: "octo", repo: "purr", number: 9 };
+    openPr(prC);
+
+    // Seeded from last value (inbox)
+    expect(useUi.getState().inspector).toEqual({ open: true, tab: "inbox" });
+  });
+});
+
+describe("Inspector storage and state migrations", () => {
+  beforeEach(() => {
+    resetUiState();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("migrates purr.conversationWidth to purr.inspectorWidth on load", async () => {
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            global: { conversationWidth: 480 },
+            prs: {},
+            session: {},
+          }),
+      }),
+    );
+
+    await loadUiState();
+    expect(readGlobal().inspectorWidth).toBe(480);
+  });
+
+  it("migrates PrSnapshot.conversationOpen to inspector.open with tab 'convo' on load", async () => {
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            global: {},
+            prs: {
+              "octo/purr#7": { conversationOpen: true },
+              "octo/purr#8": { conversationOpen: false },
+            },
+            session: {},
+          }),
+      }),
+    );
+
+    await loadUiState();
+    expect(readPr("octo/purr#7").inspector).toEqual({ open: true, tab: "convo" });
+    expect(readPr("octo/purr#8").inspector).toEqual({ open: false, tab: "convo" });
+  });
+
+  it("migrates localStorage purr.conversationWidth to purr.inspectorWidth", async () => {
+    localStorage.setItem("purr.conversationWidth", "512");
+    localStorage.removeItem("purr.inspectorWidth");
+
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({ global: {}, prs: {}, session: {} }),
+      }),
+    );
+
+    await loadUiState();
+    expect(localStorage.getItem("purr.inspectorWidth")).toBe("512");
+    expect(localStorage.getItem("purr.conversationWidth")).toBeNull();
+  });
+});

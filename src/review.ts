@@ -369,7 +369,7 @@ const commitShapes = (session: Session): CommitShape[] => {
   if (cached) return cached;
 
   const { pr, dir } = session;
-  const shapes = pr.commits.map((commit) => {
+  const shapes = (pr.commits ?? []).map((commit) => {
     const meta = git.commitMeta(commit.oid, dir);
     const changed = git.filesInCommit(commit.oid, dir);
     const blobs = git.blobsAt(

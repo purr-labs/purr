@@ -1,9 +1,6 @@
 // The scope chip's dropdown — shared by `PrSelector`'s chip (the finder) and
 // `PrBrowser`'s (the dashboard toolbar's chip AND its global-scope
-// "Search in owner/repo…" stand-in), so the interactive contract can't drift
-// the way it already had: PrBrowser's own copy, before this extraction, had
-// no Escape dismissal, no outside-click dismissal, no arrow-key navigation,
-// and no focus-on-open — all four of which `PrSelector`'s always had.
+// "Search in owner/repo…" stand-in), re-implemented on Base UI Menu.
 //
 // Mounted ONLY while open (`{menuOpen && <ScopeMenu .../>}`, both callers) —
 // so its own mount/unmount IS the open/close transition, and a plain
@@ -13,9 +10,11 @@
 // `scopeMenuChoices`, shared for the same reason.
 
 import { useEffect, useRef, type ReactNode } from "react";
+import { Menu } from "@base-ui/react";
 
 import { pushDismissible } from "../lib/dismissStack.ts";
 import type { ScopeMenuChoice } from "../lib/finderScope.ts";
+import styles from "./ScopeMenu.module.css";
 
 /**
  * Moves DOM focus between the menu's own buttons. A real focus container,
@@ -62,7 +61,7 @@ export const ScopeMenu = ({
     // dismissed.
     const onPointerDown = (event: MouseEvent): void => {
       const target = event.target;
-      if (target instanceof Element && target.closest(".pr-scope-chip, .pr-scope-menu")) return;
+      if (target instanceof Element && target.closest("[data-scope-menu-part]")) return;
       onClose();
     };
     const untrack = pushDismissible(onClose);
@@ -80,42 +79,54 @@ export const ScopeMenu = ({
   }, []);
 
   return (
-    <ul
-      className="pr-scope-menu"
-      aria-label="Choose a scope"
-      ref={menuRef}
-      onKeyDown={(event) => {
-        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-          event.preventDefault();
-          event.stopPropagation();
-          moveMenuFocus(menuRef.current, event.key === "ArrowDown" ? 1 : -1);
-          return;
+    <Menu.Root
+      open={true}
+      modal={false}
+      onOpenChange={(open, details) => {
+        if (!open && (details as { reason?: string })?.reason !== "outside-press") {
+          onClose();
         }
-        // Enter/Space are the button's own activation; stopping them HERE is
-        // what keeps them from ALSO reaching a global handler. On the
-        // dashboard, an Enter on the focused "Everywhere" item bubbled to the
-        // row handler and opened a pull request instead of changing scope.
-        if (event.key === "Enter" || event.key === " ") event.stopPropagation();
       }}
     >
-      {choices.map((choice) => (
-        <li key={choice.key}>
-          <button
-            type="button"
-            // The action is on CLICK, not mousedown: keyboard activation
-            // synthesizes a click and never a mousedown, so a mousedown-only
-            // handler made every item mouse-only. mousedown still suppresses
-            // the focus shift so the trigger does not blur under a pointer.
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={(event) => {
-              event.stopPropagation();
-              choice.run();
-            }}
-          >
-            {choice.label}
-          </button>
-        </li>
-      ))}
-    </ul>
+      <ul
+        className={styles["pr-scope-menu"]}
+        data-scope-menu-part="menu"
+        role="list"
+        aria-label="Choose a scope"
+        ref={menuRef}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            event.stopPropagation();
+            moveMenuFocus(menuRef.current, event.key === "ArrowDown" ? 1 : -1);
+            return;
+          }
+          // Enter/Space are the button's own activation; stopping them HERE is
+          // what keeps them from ALSO reaching a global handler. On the
+          // dashboard, an Enter on the focused "Everywhere" item bubbled to the
+          // row handler and opened a pull request instead of changing scope.
+          if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+        }}
+      >
+        {choices.map((choice) => (
+          <li key={choice.key}>
+            <button
+              type="button"
+              // The action is on CLICK, not mousedown: keyboard activation
+              // synthesizes a click and never a mousedown, so a mousedown-only
+              // handler made every item mouse-only. mousedown still suppresses
+              // the focus shift so the trigger does not blur under a pointer.
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={(event) => {
+                event.stopPropagation();
+                choice.run();
+              }}
+            >
+              {choice.label}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </Menu.Root>
   );
 };

@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import type { ReactNode } from "react";
 import type { ChurnPayload } from "@purr/api-types";
 
@@ -48,11 +49,13 @@ export const ChurnIndicator = ({ churn }: { churn: ChurnPayload }): ReactNode =>
         <span className="plus">+{handwritten.additions}</span>{" "}
         <span className="minus">−{handwritten.deletions}</span>
         {hasGenerated && <span className="churn-gen"> ({compact(genTotal)} gen)</span>}
-        {open && (
-          <span {...churnTooltipProps(id, position, tooltipRef)}>
-            <ChurnBreakdownContent breakdown={churn} />
-          </span>
-        )}
+        {open &&
+          createPortal(
+            <span {...churnTooltipProps(id, position, tooltipRef)}>
+              <ChurnBreakdownContent breakdown={churn} />
+            </span>,
+            document.body,
+          )}
       </span>
     </TooltipAncestorsContext.Provider>
   );

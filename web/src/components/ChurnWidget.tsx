@@ -1,4 +1,4 @@
-import type { ReactNode, RefCallback } from "react";
+import type { CSSProperties, ReactNode, RefCallback } from "react";
 import type { ChurnPayload } from "@purr/api-types";
 
 import { placeTooltip, useTooltip, type TooltipPosition } from "../lib/useTooltip.ts";
@@ -7,6 +7,9 @@ import {
   TooltipAncestorsContext,
   useTooltipNesting,
 } from "../lib/tooltipNesting.ts";
+import { cx } from "../lib/cx.ts";
+import { positionStyle } from "../ui/surface.ts";
+import styles from "./ChurnWidget.module.css";
 
 /** How many generated files the tooltip lists before collapsing into "+N more". */
 export const MAX_LISTED = 10;
@@ -61,34 +64,34 @@ export const ChurnBreakdownContent = ({ breakdown }: { breakdown: ChurnPayload }
   const extra = generated.totalFiles - shown.length;
   return (
     <>
-      <div className="churn-tooltip-row">
+      <div className={styles["churn-tooltip-row"]}>
         <span>Hand-written</span>
         <span>
-          <span className="plus">+{handwritten.additions}</span>{" "}
-          <span className="minus">−{handwritten.deletions}</span>
+          <span className={styles["plus"]}>+{handwritten.additions}</span>{" "}
+          <span className={styles["minus"]}>−{handwritten.deletions}</span>
         </span>
       </div>
       {hasGenerated && (
-        <div className="churn-tooltip-row">
+        <div className={styles["churn-tooltip-row"]}>
           <span>Generated</span>
           <span>
-            <span className="plus">+{generated.additions}</span>{" "}
-            <span className="minus">−{generated.deletions}</span>
+            <span className={styles["plus"]}>+{generated.additions}</span>{" "}
+            <span className={styles["minus"]}>−{generated.deletions}</span>
           </span>
         </div>
       )}
       {showSuffixes && (
         <>
-          <div className="churn-tooltip-heading">By file type</div>
-          <ul className="churn-tooltip-suffixes">
+          <div className={styles["churn-tooltip-heading"]}>By file type</div>
+          <ul className={styles["churn-tooltip-suffixes"]}>
             {suffixes.map((suffix) => (
               <li key={suffix.ext}>
-                <span className="churn-tooltip-path">
+                <span className={styles["churn-tooltip-path"]}>
                   {suffix.ext} · {suffix.files} file{suffix.files === 1 ? "" : "s"}
                 </span>
                 <span>
-                  <span className="plus">+{suffix.additions}</span>{" "}
-                  <span className="minus">−{suffix.deletions}</span>
+                  <span className={styles["plus"]}>+{suffix.additions}</span>{" "}
+                  <span className={styles["minus"]}>−{suffix.deletions}</span>
                 </span>
               </li>
             ))}
@@ -97,35 +100,25 @@ export const ChurnBreakdownContent = ({ breakdown }: { breakdown: ChurnPayload }
       )}
       {hasGenerated && (
         <>
-          <div className="churn-tooltip-heading">Generated files</div>
-          <ul className="churn-tooltip-files">
+          <div className={styles["churn-tooltip-heading"]}>Generated files</div>
+          <ul className={styles["churn-tooltip-files"]}>
             {shown.map((file) => (
               <li key={file.path}>
-                <span className="churn-tooltip-path">{file.path}</span>
+                <span className={styles["churn-tooltip-path"]}>{file.path}</span>
                 <span>
-                  <span className="plus">+{file.additions}</span>{" "}
-                  <span className="minus">−{file.deletions}</span>
+                  <span className={styles["plus"]}>+{file.additions}</span>{" "}
+                  <span className={styles["minus"]}>−{file.deletions}</span>
                 </span>
               </li>
             ))}
           </ul>
-          {extra > 0 && <div className="churn-tooltip-more">+{extra} more</div>}
+          {extra > 0 && <div className={styles["churn-tooltip-more"]}>+{extra} more</div>}
         </>
       )}
     </>
   );
 };
 
-/**
- * The tooltip's own `<span>` attributes shared by every call site (header,
- * file, folder, commit): fixed positioning at the computed `position` (or
- * hidden-but-measurable while it's still `null`, i.e. the first render after
- * opening, before the layout effect above has measured this element and set
- * it — avoids a one-frame flash at the wrong spot rather than not rendering
- * at all, which is what lets that effect measure it in the first place), and
- * the `-above` class that flips the hover-bridging padding onto the
- * trigger-facing edge (styles.css) when there wasn't room below.
- */
 export const churnTooltipProps = (
   id: string,
   position: ChurnTooltipPosition | null,
@@ -135,18 +128,15 @@ export const churnTooltipProps = (
   ref: RefCallback<HTMLElement>;
   role: "tooltip";
   className: string;
-  style: { position: "fixed"; top: number; left: number; visibility: "visible" | "hidden" };
+  "data-surface": "tooltip";
+  style: CSSProperties;
 } => ({
   id,
   ref: tooltipRef,
   role: "tooltip",
-  className: `churn-tooltip${position?.above ? " churn-tooltip-above" : ""}`,
-  style: {
-    position: "fixed",
-    top: position?.top ?? 0,
-    left: position?.left ?? 0,
-    visibility: position ? "visible" : "hidden",
-  },
+  className: cx(styles["churn-tooltip"], position?.above && styles["churn-tooltip-above"]),
+  "data-surface": "tooltip",
+  style: positionStyle(position),
 });
 
 export interface ChurnWidgetProps {

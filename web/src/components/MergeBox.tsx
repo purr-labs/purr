@@ -19,6 +19,7 @@
 // Nothing here is load-bearing for safety on its own.
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Menu } from "@base-ui/react";
 
 import { deleteHeadBranch, mergePullRequest } from "../actions.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
@@ -44,6 +45,7 @@ import { useUi } from "../store.ts";
 import { useGithubReachable } from "./OfflineIndicator.tsx";
 import { ButtonProgress } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import styles from "./MergeBox.module.css";
 
 /**
  * How long after expansion Confirm ignores clicks (§3.1). Long enough to absorb a
@@ -70,19 +72,11 @@ const MethodMenu = ({
   disabled: boolean;
 }): ReactNode => {
   const [open, setOpen] = useState(false);
-  const [cursor, setCursor] = useState(0);
-  const items = useRef<(HTMLButtonElement | null)[]>([]);
 
   useEffect(() => {
     if (!open) return undefined;
     return pushDismissible(() => setOpen(false));
   }, [open]);
-
-  // Roving focus: the focused ITEM moves, so a screen reader announces each row's
-  // own explainer rather than re-reading the whole menu.
-  useEffect(() => {
-    if (open) items.current[cursor]?.focus();
-  }, [open, cursor]);
 
   // A repo with one allowed method has nothing to choose between — GitHub hides
   // the caret entirely rather than opening a one-row menu.
@@ -94,57 +88,40 @@ const MethodMenu = ({
   };
 
   return (
-    <div className="merge-method-menu">
-      <button
-        type="button"
-        className="btn merge-caret"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-label="Choose a merge method"
-        disabled={disabled}
-        onClick={() => {
-          setCursor(view.methods.findIndex((row) => row.selected) || 0);
-          setOpen((current) => !current);
-        }}
-      >
-        ▾
-      </button>
-      {open && (
-        <ul className="merge-method-list" role="menu" aria-label="Merge method">
-          {view.methods.map((row, index) => (
-            <li key={row.method} role="none">
-              <button
-                type="button"
-                role="menuitem"
-                className="merge-method-option"
-                aria-checked={row.selected}
-                ref={(node) => {
-                  items.current[index] = node;
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                    event.preventDefault();
-                    const step = event.key === "ArrowDown" ? 1 : -1;
-                    setCursor(
-                      (current) => (current + step + view.methods.length) % view.methods.length,
-                    );
-                  }
-                }}
-                // `onMouseDown` + preventDefault, like `PersonPicker`'s options:
-                // a click must not blur-then-close the menu out from under itself.
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  pick(row.method);
-                }}
-                onClick={() => pick(row.method)}
-              >
-                <span className="merge-method-title">{row.title}</span>
-                <span className="merge-method-explainer">{row.explainer}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
+    <div className={styles["merge-method-menu"]}>
+      <Menu.Root open={open} onOpenChange={setOpen}>
+        <Menu.Trigger
+          type="button"
+          className={`btn ${styles["merge-caret"]}`}
+          aria-haspopup="menu"
+          aria-label="Choose a merge method"
+          disabled={disabled}
+        >
+          ▾
+        </Menu.Trigger>
+        <Menu.Portal>
+          <Menu.Positioner side="bottom" align="end" sideOffset={4}>
+            <Menu.Popup
+              className={styles["merge-method-list"]}
+              role="menu"
+              aria-label="Merge method"
+            >
+              {view.methods.map((row) => (
+                <Menu.Item
+                  key={row.method}
+                  className={styles["merge-method-option"]}
+                  role="menuitem"
+                  aria-checked={row.selected}
+                  onClick={() => pick(row.method)}
+                >
+                  <span className={styles["merge-method-title"]}>{row.title}</span>
+                  <span className={styles["merge-method-explainer"]}>{row.explainer}</span>
+                </Menu.Item>
+              ))}
+            </Menu.Popup>
+          </Menu.Positioner>
+        </Menu.Portal>
+      </Menu.Root>
     </div>
   );
 };

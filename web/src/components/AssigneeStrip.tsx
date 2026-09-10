@@ -1,4 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import type { AssigneePayload } from "@purr/api-types";
 
 import { addAssignee, removeAssignee } from "../actions.ts";
@@ -10,10 +11,14 @@ import {
   useTooltipNesting,
 } from "../lib/tooltipNesting.ts";
 import { useTooltip } from "../lib/useTooltip.ts";
+import { cx } from "../lib/cx.ts";
+import { Surface } from "../ui/Surface/Surface.tsx";
+import { positionStyle } from "../ui/surface.ts";
 import { useUi } from "../store.ts";
 import { Avatar } from "./Avatar.tsx";
 import { PersonPicker } from "./PersonPicker.tsx";
 import { Spinner } from "./Spinner.tsx";
+import styles from "./AssigneeStrip.module.css";
 
 /**
  * The single pill's text — `octocat`, `octocat + 2`, or `Assign` when
@@ -61,10 +66,10 @@ const AssigneeRow = ({
   const pr = useUi((state) => state.pr);
   const pending = useInflight(pr ? assigneeKey(pr, assignee.login) : null);
   return (
-    <li className="assignee-row">
-      <span className="assignee-row-login">
+    <li className={styles["assignee-row"]}>
+      <span className={styles["assignee-row-login"]}>
         <Avatar login={assignee.login} size={16} />
-        <span className="assignee-row-login-text">{assignee.login}</span>
+        <span className={styles["assignee-row-login-text"]}>{assignee.login}</span>
       </span>
       {!locked && (
         // `title` matches `aria-label` exactly (adversarial review, cheap):
@@ -95,7 +100,7 @@ const AddAssigneeRow = ({ assignees }: { assignees: readonly AssigneePayload[] }
     [assignees],
   );
   return (
-    <li className="assignee-add-row">
+    <li className={styles["assignee-add-row"]}>
       <PersonPicker
         placeholder="Add assignee…"
         exclude={exclude}
@@ -119,11 +124,13 @@ const AddAssigneeRow = ({ assignees }: { assignees: readonly AssigneePayload[] }
 export const AssigneeStrip = ({
   assignees,
   locked = false,
+  portal = false,
 }: {
   assignees: AssigneePayload[];
   /** MERGED/CLOSED PR, or an unknown viewer — see `AssigneeRow`'s doc.
    * Withholds add/remove; rows stay read-only. */
   locked?: boolean;
+  portal?: boolean;
 }): ReactNode => {
   const { open, id, position, triggerRef, tooltipRef, triggerProps, close, registerPortal } =
     useTooltip({
@@ -141,7 +148,7 @@ export const AssigneeStrip = ({
           parser, so nothing breaks at runtime either way). */}
       <span
         ref={triggerRef}
-        className="chip assignee-pill"
+        className={cx("chip", styles["assignee-pill"])}
         {...{ [TOOLTIP_TRIGGER_ATTR]: "" }}
         {...triggerProps}
         aria-describedby={undefined}
@@ -154,38 +161,38 @@ export const AssigneeStrip = ({
         title={open ? undefined : "Assignees"}
       >
         {assigneePillLabel(assignees)}
-        {open && (
-          // A `<div>`, not a `<span>` — see ReviewStatusPill's identical doc
-          // (invalid nesting: `<span>` is phrasing content only, excluding
-          // the `<p>` heading and `<ul>` list this popover renders — a
-          // markup-conformance fix only, not a runtime one, same reasoning
-          // as the trigger's own note above).
-          <div
-            id={id}
-            ref={tooltipRef}
-            role="dialog"
-            aria-label="Assignees"
-            className={`assignee-popover${position?.above ? " assignee-popover-above" : ""}`}
-            style={{
-              position: "fixed",
-              top: position?.top ?? 0,
-              left: position?.left ?? 0,
-              visibility: position ? "visible" : "hidden",
-            }}
-          >
-            <p className="assignee-popover-heading">Assignees</p>
-            <ul className="assignee-popover-list">
-              {assignees.map((assignee) => (
-                <AssigneeRow key={assignee.login} assignee={assignee} locked={locked} />
-              ))}
-              {!locked && (
-                <TooltipPortalContext.Provider value={registerPortal}>
-                  <AddAssigneeRow assignees={assignees} />
-                </TooltipPortalContext.Provider>
-              )}
-            </ul>
-          </div>
-        )}
+        {open &&
+          (() => {
+            const popoverNode = (
+              <Surface
+                kind="popover"
+                tone="card"
+                as="div"
+                id={id}
+                ref={tooltipRef}
+                role="dialog"
+                aria-label="Assignees"
+                className={cx(
+                  styles["assignee-popover"],
+                  position?.above && styles["assignee-popover-above"],
+                )}
+                style={positionStyle(position)}
+              >
+                <p className={styles["assignee-popover-heading"]}>Assignees</p>
+                <ul className={styles["assignee-popover-list"]}>
+                  {assignees.map((assignee) => (
+                    <AssigneeRow key={assignee.login} assignee={assignee} locked={locked} />
+                  ))}
+                  {!locked && (
+                    <TooltipPortalContext.Provider value={registerPortal}>
+                      <AddAssigneeRow assignees={assignees} />
+                    </TooltipPortalContext.Provider>
+                  )}
+                </ul>
+              </Surface>
+            );
+            return portal ? createPortal(popoverNode, document.body) : popoverNode;
+          })()}
       </span>
     </TooltipAncestorsContext.Provider>
   );

@@ -13,6 +13,7 @@ import {
   submitReview,
   updateComment,
 } from "../actions.ts";
+import { cx } from "../lib/cx.ts";
 import {
   deleteCommentKey,
   discardKey,
@@ -25,6 +26,9 @@ import { commentSnippet, pendingComments, type PendingComment } from "../lib/thr
 import { eventBlockedReason } from "../lib/selfReview.ts";
 import { useReview, useSession } from "../queries.ts";
 import { toast, useUi } from "../store.ts";
+import { Button } from "../ui/Button/Button.tsx";
+import { Chip, Pill } from "../ui/Chip/Chip.tsx";
+import { Sheet } from "../ui/Sheet/Sheet.tsx";
 import { CommentEditor, DeleteButton } from "./DiffPane.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
@@ -32,6 +36,7 @@ import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
 import { ButtonProgress, LoadingLine } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import styles from "./ReviewBar.module.css";
 
 const EVENTS: Array<{ value: SubmitEvent; label: string }> = [
   { value: "APPROVE", label: "Approve" },
@@ -44,9 +49,9 @@ const close = (): void => useUi.setState({ drawerOpen: false });
 /** Marks an offline-outbox comment awaiting sync in the pending list. */
 const LocalChip = (): ReactNode => (
   <Tooltip content="Saved locally — will sync when back online">
-    <span className="chip local-chip">
+    <Chip className={styles["local-chip"]}>
       <CloudOffIcon /> pending sync
-    </span>
+    </Chip>
   </Tooltip>
 );
 
@@ -94,7 +99,10 @@ const PendingCommentRow = ({ comment }: { comment: PendingComment }): ReactNode 
   return (
     <li>
       <div
-        className={`review-bar-pending-item ${line === null ? "review-bar-pending-item-unanchored" : ""}`}
+        className={cx(
+          styles["review-bar-pending-item"],
+          line === null && styles["review-bar-pending-item-unanchored"],
+        )}
         role={line === null || editing ? undefined : "button"}
         tabIndex={line === null || editing ? undefined : 0}
         onClick={line === null || editing ? undefined : jump}
@@ -109,7 +117,7 @@ const PendingCommentRow = ({ comment }: { comment: PendingComment }): ReactNode 
               }
         }
       >
-        <span className="review-bar-pending-loc">
+        <span className={styles["review-bar-pending-loc"]}>
           {line === null ? `${comment.path} (no line anchor)` : `${comment.path}:${line}`}
           {comment.local && <LocalChip />}
         </span>
@@ -121,17 +129,19 @@ const PendingCommentRow = ({ comment }: { comment: PendingComment }): ReactNode 
             onSave={save}
           />
         ) : (
-          <span className="review-bar-pending-snippet">{commentSnippet(comment.body)}</span>
+          <span className={styles["review-bar-pending-snippet"]}>
+            {commentSnippet(comment.body)}
+          </span>
         )}
         {!editing && hasActions && (
           <span
-            className="row review-bar-pending-actions"
+            className={cx("row", styles["review-bar-pending-actions"])}
             onClick={(event) => event.stopPropagation()}
           >
             {comment.viewerCanUpdate && (
-              <button type="button" className="btn btn-ghost" onClick={() => setEditing(true)}>
+              <Button variant="ghost" onClick={() => setEditing(true)}>
                 Edit
-              </button>
+              </Button>
             )}
             {comment.viewerCanDelete && (
               <DeleteButton
@@ -161,6 +171,7 @@ export const ReviewBar = (): ReactNode => {
   const discarding = useInflight(pr ? discardKey(pr) : null);
   const savingBody = useInflight(pr ? reviewBodyKey(pr) : null);
   const mention = useMentionAutocomplete();
+
   /**
    * The PR this drawer's body belongs to, pinned when an upload starts rather
    * than resolved when it settles: `setReviewBody` would otherwise call
@@ -191,26 +202,34 @@ export const ReviewBar = (): ReactNode => {
   // exists — show the failure and keep every action disabled instead.
   if (query.isError || !review) {
     return (
-      <div className="drawer review-bar">
-        <div className="drawer-head">
+      <Sheet
+        open={open}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) close();
+        }}
+        variant="review"
+        backdrop
+        trap="manual"
+        aria-label="Review"
+        className={styles["review-bar"]}
+      >
+        <div className={styles["drawer-head"]}>
           <strong>Submit review</strong>
-          <button className="btn btn-ghost" onClick={close}>
+          <Button variant="ghost" onClick={close}>
             Close
-          </button>
+          </Button>
         </div>
         {query.isError ? (
-          <div className="review-error">
+          <div className={styles["review-error"]}>
             Couldn't load review data from GitHub
             {query.error instanceof Error ? ` — ${query.error.message}` : ""}. Submitting is
             disabled until it loads.
-            <button className="btn" onClick={() => void query.refetch()}>
-              Retry
-            </button>
+            <Button onClick={() => void query.refetch()}>Retry</Button>
           </div>
         ) : (
           <LoadingLine text="Loading review data…" size="sm" className="loc loading-line-inline" />
         )}
-      </div>
+      </Sheet>
     );
   }
 
@@ -245,25 +264,35 @@ export const ReviewBar = (): ReactNode => {
   };
 
   return (
-    <div className="drawer review-bar">
-      <div className="drawer-head">
+    <Sheet
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) close();
+      }}
+      variant="review"
+      backdrop
+      trap="manual"
+      aria-label="Review"
+      className={styles["review-bar"]}
+    >
+      <div className={styles["drawer-head"]}>
         <strong>
           Submit review
           {pendingCount > 0 && (
             <Tooltip content="Unsubmitted review comments">
-              <span className="pill">{pendingCount}</span>
+              <Pill>{pendingCount}</Pill>
             </Tooltip>
           )}
         </strong>
-        <button className="btn btn-ghost" onClick={close}>
+        <Button variant="ghost" onClick={close}>
           Close
-        </button>
+        </Button>
       </div>
       {!hasPending && (
         <div className="loc">No pending review — comments in the diff start one.</div>
       )}
       {pending.length > 0 && (
-        <ul className="review-bar-pending" aria-label="Pending comments">
+        <ul className={styles["review-bar-pending"]} aria-label="Pending comments">
           {pending.map((comment) => (
             <PendingCommentRow key={comment.id} comment={comment} />
           ))}
@@ -302,7 +331,7 @@ export const ReviewBar = (): ReactNode => {
           className="loc loading-line-inline"
         />
       )}
-      <div className="drawer-actions">
+      <div className={styles["drawer-actions"]}>
         {EVENTS.map((entry) => {
           const eventBusy = submitting === entry.value;
           const blocked = eventBlockedReason(
@@ -312,15 +341,15 @@ export const ReviewBar = (): ReactNode => {
             session?.pr.authorIsBot,
           );
           const button = (
-            <button
+            <Button
               key={entry.value}
-              className={`btn ${entry.value === "APPROVE" ? "btn-primary" : ""}`}
+              variant={entry.value === "APPROVE" ? "primary" : "default"}
               disabled={busy || blocked !== null}
               aria-busy={eventBusy || undefined}
               onClick={() => void submit(entry.value)}
             >
               <ButtonProgress busy={eventBusy} idleLabel={entry.label} busyLabel="Submitting…" />
-            </button>
+            </Button>
           );
           return blocked !== null ? (
             <Tooltip key={entry.value} content={blocked}>
@@ -330,8 +359,8 @@ export const ReviewBar = (): ReactNode => {
             button
           );
         })}
-        <button
-          className="btn btn-ghost"
+        <Button
+          variant="ghost"
           disabled={busy || !hasPending}
           aria-busy={discarding || undefined}
           onClick={() => void discard()}
@@ -341,8 +370,8 @@ export const ReviewBar = (): ReactNode => {
             idleLabel="Discard pending review"
             busyLabel="Discarding…"
           />
-        </button>
+        </Button>
       </div>
-    </div>
+    </Sheet>
   );
 };

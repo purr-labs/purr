@@ -5,6 +5,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -13,6 +14,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
+import { Popover } from "../ui/Popover/Popover.tsx";
 import type {
   CommentMode,
   DiffFile,
@@ -28,6 +30,7 @@ import type {
 import {
   addCommentAt,
   addFileComment,
+  closeBlame,
   createNote,
   deleteComment,
   deleteNote,
@@ -40,6 +43,7 @@ import {
   updateComment,
 } from "../actions.ts";
 import { highlight, languageFor } from "../highlight.ts";
+import { BlamePanelContent } from "./BlamePanel.tsx";
 import { FolderDiff } from "./FolderDiff.tsx";
 import { useMentionHovercards, UserHoverTrigger, type MentionHovercards } from "./Hovercard.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
@@ -1672,20 +1676,49 @@ const BlameButton = ({
   oldPath: string;
   side: Side;
   line: number;
-}): ReactNode => (
-  <Tooltip content="Who wrote this line, and its history">
-    <button
-      className="comment-button blame-button"
-      aria-label="Blame this line"
-      onClick={(event) => {
-        event.stopPropagation();
-        openBlame(side === "LEFT" ? oldPath : path, side, line);
+}): ReactNode => {
+  const targetPath = side === "LEFT" ? oldPath : path;
+  const blamePanelOpen = useUi((state) => state.blamePanelOpen);
+  const blameTarget = useUi((state) => state.blameTarget);
+  const isOpen =
+    blamePanelOpen &&
+    blameTarget?.path === targetPath &&
+    blameTarget?.side === side &&
+    blameTarget?.line === line;
+
+  return (
+    <Popover.Root
+      open={isOpen}
+      onOpenChange={(next) => {
+        if (next) openBlame(targetPath, side, line);
+        else closeBlame();
       }}
     >
-      B
-    </button>
-  </Tooltip>
-);
+      <Tooltip content="Who wrote this line, and its history">
+        <Popover.Trigger
+          className="comment-button blame-button"
+          aria-label="Blame this line"
+          data-blame-open={isOpen || undefined}
+          onClick={(event) => {
+            event.stopPropagation();
+            openBlame(targetPath, side, line);
+          }}
+        >
+          B
+        </Popover.Trigger>
+      </Tooltip>
+      {isOpen && (
+        <Popover.Portal>
+          <Popover.Positioner side="right" align="start" sideOffset={8}>
+            <Popover.Popup className="blame-popover" role="dialog" aria-label="Blame">
+              <BlamePanelContent path={targetPath} side={side} line={line} onClose={closeBlame} />
+            </Popover.Popup>
+          </Popover.Positioner>
+        </Popover.Portal>
+      )}
+    </Popover.Root>
+  );
+};
 
 /* ----------------------------------------------------------------- notes */
 
@@ -1957,12 +1990,51 @@ const gutterGestureProps = (
  * extends), dragging across cells with the button held grows it, and the
  * highlight class shows the in-progress range.
  */
+/**
+ * The hover action strip (comment / note / blame) hosted by a gutter number
+ * cell. The strip keeps its own target props and its own
+ * `keepCoveringSelection` gesture handling; its mousedown never reaches the
+ * host cell's bare-number handler (which would collapse a covering selection
+ * or double-handle the press), while mouse-enter still extends a drag exactly
+ * as if it had started on the numbers.
+ */
+const LineActionsStrip = ({
+  path,
+  oldPath,
+  side,
+  line,
+}: {
+  path: string;
+  oldPath: string;
+  side: Side;
+  line: number;
+}): ReactNode => {
+  const { onMouseDown, onMouseEnter } = gutterGestureProps(path, side, line, {
+    keepCoveringSelection: true,
+  });
+  return (
+    <span
+      className="line-actions"
+      onMouseDown={(event) => {
+        event.stopPropagation();
+        onMouseDown(event);
+      }}
+      onMouseEnter={onMouseEnter}
+    >
+      <CommentButton side={side} line={line} />
+      <NoteAddButton side={side} line={line} />
+      <BlameButton path={path} oldPath={oldPath} side={side} line={line} />
+    </span>
+  );
+};
+
 const GutterCell = ({
   path,
   side,
   line,
   display = line,
   tone = "",
+  actions,
 }: {
   path: string;
   side: Side;
@@ -1972,20 +2044,33 @@ const GutterCell = ({
   display?: number | null;
   /** Diff coloring for this cell: "add", "del", or "" (split view colors per cell). */
   tone?: string;
+  /** Optional action strip hosted by this cell (see LineActionsStrip). The
+      actions keep their own target props — physical placement never redefines
+      the target — and a blank-number host carries actions without gaining a
+      bogus selection target. */
+  actions?: ReactNode;
 }): ReactNode => {
   const selected = useUi(
     (state) => line !== null && inSelection(state.lineSelection, path, side, line),
   );
-  if (line === null || display === null) return <td className={`num ${tone}`} />;
+  if (line === null || display === null) {
+    return (
+      <td className={`num ${tone}`} data-side={side}>
+        {actions}
+      </td>
+    );
+  }
   return (
     <td
       className={`num ${tone} ${selected ? "range-selected" : ""}`}
+      data-side={side}
       // A Notes-panel jump scrolls to whichever gutter cell carries the
       // target's side+line — both unified's two per-row cells and split's
       // one-per-side cell expose the same key, so one selector covers both.
       data-line-key={`${side}:${line}`}
       {...gutterGestureProps(path, side, line)}
     >
+      {actions}
       {display}
     </td>
   );
@@ -2122,24 +2207,20 @@ const UnifiedRow = memo(function UnifiedRow({
           line={line.type === "context" ? line.newNumber : line.oldNumber}
           display={line.oldNumber}
         />
-        <GutterCell path={path} side="RIGHT" line={line.newNumber} />
+        <GutterCell
+          path={path}
+          side="RIGHT"
+          line={line.newNumber}
+          actions={
+            number !== null ? (
+              <LineActionsStrip path={path} oldPath={oldPath} side={side} line={number} />
+            ) : undefined
+          }
+        />
         <td className="code">
-          {number !== null && (
-            // The strip sits ON TOP of this row's line numbers, so it carries
-            // the gutter range gesture too — see `gutterGestureProps`.
-            <span
-              className="line-actions"
-              {...gutterGestureProps(path, side, number, { keepCoveringSelection: true })}
-            >
-              <CommentButton side={side} line={number} />
-              <NoteAddButton side={side} line={number} />
-              <BlameButton path={path} oldPath={oldPath} side={side} line={number} />
-            </span>
-          )}
           {/* Nowrap's horizontal scrollbox lives on THIS inner wrapper, not
-              the cell — `.line-actions` sits outside it, anchored to the
-              cell (see styles.css), so it's never clipped by the
-              scrollport. */}
+              the cell — the gutter-hosted `.line-actions` sits outside it, so
+              it's never clipped by the scrollport. */}
           <div className="code-body">
             <span className="marker">{marker}</span>
             <span dangerouslySetInnerHTML={{ __html: html }} />
@@ -2348,8 +2429,8 @@ const SplitCell = ({
   if (!line) {
     return (
       <>
-        <td className="num empty" />
-        <td className="code empty" />
+        <td className={`num empty ${side === "LEFT" ? "left" : "right"}`} data-side={side} />
+        <td className={`code empty ${side === "LEFT" ? "left" : "right"}`} data-side={side} />
       </>
     );
   }
@@ -2358,20 +2439,18 @@ const SplitCell = ({
     side === "LEFT" ? (line.type === "del" ? "del" : "") : line.type === "add" ? "add" : "";
   return (
     <>
-      <GutterCell path={path} side={side} line={number} tone={tone} />
-      <td className={`code ${tone}`}>
-        {number !== null && (
-          // Covers this side's line numbers, so it carries the same gutter
-          // range gesture — see `gutterGestureProps`.
-          <span
-            className="line-actions"
-            {...gutterGestureProps(path, side, number, { keepCoveringSelection: true })}
-          >
-            <CommentButton side={side} line={number} />
-            <NoteAddButton side={side} line={number} />
-            <BlameButton path={path} oldPath={oldPath} side={side} line={number} />
-          </span>
-        )}
+      <GutterCell
+        path={path}
+        side={side}
+        line={number}
+        tone={tone}
+        actions={
+          number !== null ? (
+            <LineActionsStrip path={path} oldPath={oldPath} side={side} line={number} />
+          ) : undefined
+        }
+      />
+      <td className={`code ${tone} ${side === "LEFT" ? "left" : "right"}`} data-side={side}>
         {/* See UnifiedRows' comment: nowrap scrolls this wrapper, not the cell. */}
         <div className="code-body">
           <span dangerouslySetInnerHTML={{ __html: html ?? highlight(line.text, language) }} />
@@ -2872,6 +2951,27 @@ export const FileDiffBody = ({
   // path in particular remounts the table fresh once `loadLargeDiff` lifts
   // the gate, and this hook's callback ref re-measures it from scratch then.
   const { wrapRef, tableWidthPx } = useSplitTableWidth();
+  const wrapContainerRef = useRef<HTMLDivElement | null>(null);
+  const leftScrollbarRef = useRef<HTMLDivElement | null>(null);
+  const rightScrollbarRef = useRef<HTMLDivElement | null>(null);
+  const [splitContentWidths, setSplitContentWidths] = useState<{ left: number; right: number }>({
+    left: 0,
+    right: 0,
+  });
+
+  const codeTotal = Math.max(0, (tableWidthPx ?? 800) - 2 * GUTTER_WIDTH);
+  const leftPx = codeTotal * (splitRatio / 100);
+  const rightPx = codeTotal - leftPx;
+  const leftColWidth = GUTTER_WIDTH + leftPx;
+  const rightColWidth = GUTTER_WIDTH + rightPx;
+
+  const setCombinedWrapRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      wrapContainerRef.current = node;
+      wrapRef(node);
+    },
+    [wrapRef],
+  );
   // A gated (collapsed) file never even fetches its diff — the fetch, parse,
   // and render all wait for an explicit "Load diff" (or a jump into the file).
   const gate = useLargeDiffGate(path);
@@ -2889,6 +2989,27 @@ export const FileDiffBody = ({
   // binary) still lists its LINE threads as unplaced — the placement hook
   // needs a file shape for that, and a stable one (it keys memos on it).
   const bareFile = useMemo(() => ({ path, oldPath: path, displayPath: path }), [path]);
+
+  useLayoutEffect(() => {
+    if (view !== "split" || wrap) return;
+    const wrapEl = wrapContainerRef.current;
+    if (!wrapEl) return;
+    const leftBodies = wrapEl.querySelectorAll<HTMLElement>(
+      "td.code.left .code-body, td.code[data-side='LEFT'] .code-body",
+    );
+    let maxLeft = 0;
+    for (const el of leftBodies) {
+      if (el.scrollWidth > maxLeft) maxLeft = el.scrollWidth;
+    }
+    const rightBodies = wrapEl.querySelectorAll<HTMLElement>(
+      "td.code.right .code-body, td.code[data-side='RIGHT'] .code-body",
+    );
+    let maxRight = 0;
+    for (const el of rightBodies) {
+      if (el.scrollWidth > maxRight) maxRight = el.scrollWidth;
+    }
+    setSplitContentWidths({ left: maxLeft, right: maxRight });
+  }, [file, view, wrap, tableWidthPx, splitRatio]);
   if (gate.collapsed && gate.reason) return <LargeDiffGate path={path} reason={gate.reason} />;
   if (diff.isPending || (diff.isPlaceholderData && !file)) return loading;
   if (!file) {
@@ -2922,13 +3043,38 @@ export const FileDiffBody = ({
         {(shown) => (
           <DiffFileContext.Provider value={shown}>
             <FileThreadsBlock path={path} />
-            <div className="diff-table-wrap" ref={wrapRef}>
+            <div
+              className="diff-table-wrap"
+              ref={setCombinedWrapRef}
+              onWheel={(event) => {
+                if (view !== "split" || wrap) return;
+                if (Math.abs(event.deltaX) === 0) return;
+                const target = event.target instanceof HTMLElement ? event.target : null;
+                const cell = target?.closest("td[data-side]");
+                const side =
+                  cell?.getAttribute("data-side") ??
+                  (event.clientX <
+                  (wrapContainerRef.current?.getBoundingClientRect().left ?? 0) + leftColWidth
+                    ? "LEFT"
+                    : "RIGHT");
+                // Set ONLY the scrollbar position here; its onScroll owns the
+                // --split-scroll-* var. Writing the var here too invalidated
+                // the whole table subtree twice per wheel event.
+                if (side === "LEFT" && leftScrollbarRef.current) {
+                  leftScrollbarRef.current.scrollLeft += event.deltaX;
+                } else if (side === "RIGHT" && rightScrollbarRef.current) {
+                  rightScrollbarRef.current.scrollLeft += event.deltaX;
+                }
+              }}
+            >
               {plain && (
                 <div className="plain-render-note">
                   Syntax highlighting disabled for this large diff
                 </div>
               )}
-              <table className={`diff-table${wrap ? "" : " nowrap"}`}>
+              <table
+                className={`diff-table${wrap ? "" : " nowrap"}${view === "split" ? " split" : ""}`}
+              >
                 {view === "split" ? (
                   <SplitColgroup ratio={splitRatio} tableWidthPx={tableWidthPx} />
                 ) : (
@@ -2958,6 +3104,48 @@ export const FileDiffBody = ({
                   onChange={setSplitRatio}
                   onReset={() => setSplitRatio(50)}
                 />
+              )}
+              {view === "split" && !wrap && (
+                <div className="split-scrollbars" data-testid="split-scrollbars">
+                  <div
+                    className="split-scrollbar left"
+                    data-testid="split-scrollbar-left"
+                    ref={leftScrollbarRef}
+                    style={{ width: leftColWidth }}
+                    onScroll={(e) => {
+                      wrapContainerRef.current?.style.setProperty(
+                        "--split-scroll-left",
+                        `${e.currentTarget.scrollLeft}px`,
+                      );
+                    }}
+                  >
+                    <div
+                      style={{
+                        width: Math.max(leftColWidth, GUTTER_WIDTH + splitContentWidths.left),
+                        height: 1,
+                      }}
+                    />
+                  </div>
+                  <div
+                    className="split-scrollbar right"
+                    data-testid="split-scrollbar-right"
+                    ref={rightScrollbarRef}
+                    style={{ width: rightColWidth }}
+                    onScroll={(e) => {
+                      wrapContainerRef.current?.style.setProperty(
+                        "--split-scroll-right",
+                        `${e.currentTarget.scrollLeft}px`,
+                      );
+                    }}
+                  >
+                    <div
+                      style={{
+                        width: Math.max(rightColWidth, GUTTER_WIDTH + splitContentWidths.right),
+                        height: 1,
+                      }}
+                    />
+                  </div>
+                </div>
               )}
             </div>
           </DiffFileContext.Provider>
@@ -3041,7 +3229,9 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   useEffect(() => {
     if (scrollKey === contentKey) return;
     setScrollKey(contentKey);
-    if (container.current) container.current.scrollTop = scrollMemory.get(scrollSlot) ?? 0;
+    if (container.current) {
+      container.current.scrollTop = scrollMemory.get(scrollSlot) ?? 0;
+    }
   }, [scrollKey, contentKey, scrollSlot]);
 
   // On (re)mount the state above starts equal to `contentKey`, so the effect
@@ -3070,8 +3260,9 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     const target = container.current.querySelector(
       `[data-line-key="${flashLine}"], [data-left-key="${flashLine}"], [data-right-key="${flashLine}"]`,
     );
-    if (target) target.scrollIntoView({ block: "center" });
-    else toast("Target line not visible");
+    if (target) {
+      target.scrollIntoView({ block: "center" });
+    } else toast("Target line not visible");
   }, [flashLine, active, file]);
 
   const body = (): ReactNode => {
@@ -3098,7 +3289,9 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     <div
       className="diff"
       ref={container}
-      onScroll={(event) => scrollMemory.set(scrollSlot, event.currentTarget.scrollTop)}
+      onScroll={(event) => {
+        scrollMemory.set(scrollSlot, event.currentTarget.scrollTop);
+      }}
     >
       {body()}
     </div>

@@ -1,4 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import type { ReviewerState, ReviewerStatusPayload, ReviewStatePayload } from "@purr/api-types";
 
 import { addReviewer, removeReviewer, requestReviewerAgain } from "../actions.ts";
@@ -19,10 +20,14 @@ import {
   useTooltipNesting,
 } from "../lib/tooltipNesting.ts";
 import { useTooltip } from "../lib/useTooltip.ts";
+import { cx } from "../lib/cx.ts";
+import { Surface } from "../ui/Surface/Surface.tsx";
+import { positionStyle } from "../ui/surface.ts";
 import { useUi } from "../store.ts";
 import { Avatar } from "./Avatar.tsx";
 import { PersonPicker } from "./PersonPicker.tsx";
 import { ButtonProgress, Spinner } from "./Spinner.tsx";
+import styles from "./ReviewStatusPill.module.css";
 
 const STATE_GLYPH: Record<ReviewerState, string> = {
   REQUESTED: "…",
@@ -194,18 +199,20 @@ const ReviewerRow = ({
     !sameLogin(reviewer.login, viewerLogin);
   const removable = !locked && isPendingRequest(reviewer);
   return (
-    <li className={`reviewer-row reviewer-row-${reviewer.state.toLowerCase()}`}>
-      <span className="reviewer-row-glyph" aria-hidden="true">
+    <li
+      className={cx(styles["reviewer-row"], styles[`reviewer-row-${reviewer.state.toLowerCase()}`])}
+    >
+      <span className={styles["reviewer-row-glyph"]} aria-hidden="true">
         {STATE_GLYPH[reviewer.state]}
       </span>
-      <span className="reviewer-row-login">
+      <span className={styles["reviewer-row-login"]}>
         <Avatar login={reviewer.login} size={16} />
-        <span className="reviewer-row-login-text">
+        <span className={styles["reviewer-row-login-text"]}>
           {reviewer.login}
           {sameLogin(reviewer.login, viewerLogin) ? " (you)" : ""}
         </span>
       </span>
-      <span className="reviewer-row-state">
+      <span className={styles["reviewer-row-state"]}>
         {STATE_LABEL[reviewer.state]}
         {reviewer.submittedAt && (
           <>
@@ -227,7 +234,7 @@ const ReviewerRow = ({
       {requestable && (
         <button
           type="button"
-          className="reviewer-request-btn"
+          className={styles["reviewer-request-btn"]}
           disabled={requestPending}
           aria-busy={requestPending || undefined}
           aria-label={`Re-request review from ${reviewer.login}`}
@@ -247,7 +254,7 @@ const ReviewerRow = ({
         // never say two different things for the same button.
         <button
           type="button"
-          className="reviewer-remove-btn"
+          className={styles["reviewer-remove-btn"]}
           title={`Remove the review request for ${reviewer.login}`}
           disabled={removePending}
           aria-busy={removePending || undefined}
@@ -290,7 +297,7 @@ const AddReviewerRow = ({
     return new Set(logins);
   }, [reviewers, viewerLogin, authorLogin]);
   return (
-    <li className="reviewer-add-row">
+    <li className={styles["reviewer-add-row"]}>
       <PersonPicker
         placeholder="Add reviewer…"
         exclude={exclude}
@@ -337,6 +344,7 @@ export const ReviewStatusPill = ({
   authorLogin = null,
   locked = false,
   reviewRequiredApplies = true,
+  portal = false,
 }: {
   review: ReviewStatePayload;
   viewerLogin?: string | null;
@@ -349,6 +357,7 @@ export const ReviewStatusPill = ({
   /** False on a MERGED/CLOSED/draft PR — see `githubLine`'s F9 doc. Default
    * `true` so every existing (open, non-draft) caller/test needs no change. */
   reviewRequiredApplies?: boolean;
+  portal?: boolean;
 }): ReactNode => {
   // Instant open, same as ChecksIndicator: the pill is deliberately terse,
   // so its hover IS the point of the interaction rather than an aside.
@@ -386,7 +395,7 @@ export const ReviewStatusPill = ({
           in every browser regardless. */}
       <span
         ref={triggerRef}
-        className={`chip reviewer-pill${stale ? " reviewer-pill-stale" : ""}`}
+        className={cx("chip reviewer-pill", stale && styles["reviewer-pill-stale"])}
         {...{ [TOOLTIP_TRIGGER_ATTR]: "" }}
         {...triggerProps}
         // NOT the tooltip contract the other useTooltip consumers use: this
@@ -407,58 +416,53 @@ export const ReviewStatusPill = ({
         title={open ? undefined : "Reviewers"}
       >
         {label}
-        {open && (
-          // A `<div>`, not a `<span>` (adversarial review): `<span>`'s
-          // content model is phrasing content only, which excludes the
-          // `<p>` heading and the `<ul>` list below. React never parses
-          // this as HTML text (see the trigger's own note above on why
-          // that matters) so nothing breaks at RUNTIME either way — this
-          // is a markup-conformance fix (a11y auditing tools, and anyone
-          // who serializes/copy-pastes this DOM, read tag semantics), not
-          // a rendering one. `role="dialog"` doesn't care about the tag;
-          // nothing here is styled off the tag name either (`.reviewer-
-          // -popover` is a class).
-          <div
-            id={id}
-            ref={tooltipRef}
-            role="dialog"
-            aria-label="Reviewers"
-            className={`reviewer-popover${position?.above ? " reviewer-popover-above" : ""}`}
-            style={{
-              position: "fixed",
-              top: position?.top ?? 0,
-              left: position?.left ?? 0,
-              visibility: position ? "visible" : "hidden",
-            }}
-          >
-            <p className="reviewer-popover-heading">Reviewers</p>
-            {(latest || github) && (
-              <div className="reviewer-popover-summary">
-                {latest && <p>{latest}</p>}
-                {github && <p>{github}</p>}
-              </div>
-            )}
-            <ul className="reviewer-popover-list">
-              {review.reviewers.map((reviewer) => (
-                <ReviewerRow
-                  key={reviewer.login}
-                  reviewer={reviewer}
-                  viewerLogin={viewerLogin}
-                  locked={locked}
-                />
-              ))}
-              {!locked && (
-                <TooltipPortalContext.Provider value={registerPortal}>
-                  <AddReviewerRow
-                    reviewers={review.reviewers}
-                    viewerLogin={viewerLogin}
-                    authorLogin={authorLogin}
-                  />
-                </TooltipPortalContext.Provider>
-              )}
-            </ul>
-          </div>
-        )}
+        {open &&
+          (() => {
+            const popoverNode = (
+              <Surface
+                kind="popover"
+                tone="card"
+                as="div"
+                id={id}
+                ref={tooltipRef}
+                role="dialog"
+                aria-label="Reviewers"
+                className={cx(
+                  styles["reviewer-popover"],
+                  position?.above && styles["reviewer-popover-above"],
+                )}
+                style={positionStyle(position)}
+              >
+                <p className={styles["reviewer-popover-heading"]}>Reviewers</p>
+                {(latest || github) && (
+                  <div className={styles["reviewer-popover-summary"]}>
+                    {latest && <p>{latest}</p>}
+                    {github && <p>{github}</p>}
+                  </div>
+                )}
+                <ul className={styles["reviewer-popover-list"]}>
+                  {review.reviewers.map((reviewer) => (
+                    <ReviewerRow
+                      key={reviewer.login}
+                      reviewer={reviewer}
+                      viewerLogin={viewerLogin}
+                      locked={locked}
+                    />
+                  ))}
+                  {!locked && (
+                    <TooltipPortalContext.Provider value={registerPortal}>
+                      <AddReviewerRow
+                        reviewers={review.reviewers}
+                        viewerLogin={viewerLogin}
+                        authorLogin={authorLogin}
+                      />
+                    </TooltipPortalContext.Provider>
+                  )}
+                </ul>
+              </Surface>
+            );
+            return portal ? createPortal(popoverNode, document.body) : popoverNode;
+          })()}
       </span>
     </TooltipAncestorsContext.Provider>
   );

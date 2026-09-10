@@ -1090,11 +1090,19 @@ const isSameOrigin = (
   return isLoopbackHostname(origin.hostname) && origin.host === hostHeader;
 };
 
-const serveStatic = async (res: ServerResponse, pathname: string): Promise<void> => {
+const serveStatic = async (
+  res: ServerResponse,
+  pathname: string,
+  shell?: "desktop",
+): Promise<void> => {
   const relative = normalize(pathname === "/" ? "index.html" : pathname.slice(1));
   if (relative.startsWith("..")) return sendJson(res, 403, { error: "forbidden" });
   try {
-    const body = await readFile(join(WEB_ROOT, relative));
+    let body = await readFile(join(WEB_ROOT, relative));
+    if (shell === "desktop" && relative === "index.html") {
+      const text = body.toString("utf-8");
+      body = Buffer.from(text.replace("<html", '<html data-shell="desktop"'));
+    }
     res.writeHead(200, { "content-type": MIME[extname(relative)] ?? "application/octet-stream" });
     res.end(body);
   } catch {
@@ -1509,6 +1517,8 @@ export interface StartServerOptions {
   initial?: PrRef | null;
   port?: number;
   open?: boolean;
+  /** Shell kind to stamp onto served HTML; "desktop" stamps data-shell="desktop". */
+  shell?: "desktop";
   /**
    * Wires up `GET /api/storage`, `PUT /api/storage/policy`, and
    * `POST /api/storage/gc`, and the post-clone cap-only sweep hook
@@ -1802,6 +1812,7 @@ export const startServer = async ({
   initial = null,
   port = 0,
   open = true,
+  shell,
   storage,
   deepen,
   cloneRemoteUrl,
@@ -3164,7 +3175,7 @@ export const startServer = async ({
         // `GET` reads, `POST …/deepen` and `POST …/cancel` act.
         const action = cloneAction(deepenTail);
         if ((req.method === "POST") !== (action !== null)) {
-          return await serveStatic(res, url.pathname);
+          return await serveStatic(res, url.pathname, shell);
         }
         if (!deepen) throw new DeepenDisabledError();
         const ref = { owner: owner.toLowerCase(), repo: name.toLowerCase(), number: 0 };
@@ -3286,7 +3297,7 @@ export const startServer = async ({
           throw error;
         }
       }
-      return await serveStatic(res, url.pathname);
+      return await serveStatic(res, url.pathname, shell);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const detail =

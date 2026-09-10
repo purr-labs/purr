@@ -1,0 +1,62 @@
+.btn-toggle {
+  position: relative;
+  font: inherit;
+  padding: var(--btn-pad, 5px 12px);
+  border-radius: var(--btn-radius, var(--r-control));
+  border: 1px solid var(--border);
+  background: var(--btn-bg, var(--bg-sunken));
+  color: var(--text);
+  cursor: pointer;
+}
+
+.btn-toggle:hover {
+  border-color: var(--text-muted);
+}
+
+.btn-toggle:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.btn-toggle:disabled:hover {
+  border-color: var(--border);
+}
+
+.btn-primary {
+  background: var(--btn-bg, var(--green));
+  border-color: transparent;
+  color: var(--green-fg);
+  font-weight: var(--w-semibold);
+}
+
+.btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-muted);
+}
+
+.btn-ghost:hover {
+  background: var(--control-bg);
+  color: var(--text);
+  border-color: transparent;
+}
+
+.btn-quiet {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-muted);
+}
+
+.btn-toggle[aria-pressed="true"],
+.btn-toggle[aria-pressed="true"]:hover {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--accent-fg);
+}
+
+.tone-tint[aria-pressed="true"],
+.tone-tint[aria-pressed="true"]:hover {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  border-color: transparent;
+}

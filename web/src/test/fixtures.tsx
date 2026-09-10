@@ -1,6 +1,7 @@
 import type { ReactElement, ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, type RenderResult } from "@testing-library/react";
+import { LucideProvider } from "lucide-react";
 import { vi } from "vitest";
 import type {
   ChecksRollupPayload,
@@ -430,6 +431,7 @@ export const fixtureRef: PrRefPayload = { owner: "octo", repo: "purr", number: 7
 const initialUi = (): Partial<UiState> => ({
   pr: fixtureRef,
   tabs: [fixtureRef],
+  lastReviewRef: fixtureRef,
   // Tests render into an already-decided route; only a real boot with a restored
   // active tab starts unsettled (see `routeSettled` in store.ts).
   routeSettled: true,
@@ -462,6 +464,7 @@ const initialUi = (): Partial<UiState> => ({
   // to reason about the pane unless it is what the suite is about. The SHIPPED
   // default (open) is exercised by App.test.tsx's own block and by
   // bootRestore.test.tsx.
+  inspector: { open: false, tab: "convo" },
   conversationOpen: false,
   inboxOpen: false,
   inboxCursor: null,
@@ -473,12 +476,14 @@ const initialUi = (): Partial<UiState> => ({
   modalOpenerFallback: null,
   notesPanelOpen: false,
   searchPanelOpen: false,
+  sessionsMenuOpen: false,
   searchMode: "diff",
   searchCtx: 3,
   toast: null,
   booted: true,
   hideWhitespace: false,
   wrap: true,
+  sidebarOpen: true,
   treeView: false,
   fileSort: "path",
   fileSortDirection: "asc",
@@ -523,9 +528,23 @@ export const resetUi = (overrides: Partial<UiState> = {}): void => {
       state.dir ?? null,
     );
   }
+  if (overrides.inboxOpen && overrides.inspector === undefined) {
+    state.inspector = { open: true, tab: "inbox" };
+  } else if (overrides.notesPanelOpen && overrides.inspector === undefined) {
+    state.inspector = { open: true, tab: "notes" };
+  } else if (overrides.conversationOpen !== undefined && overrides.inspector === undefined) {
+    state.inspector = { open: overrides.conversationOpen, tab: "convo" };
+  } else if (overrides.inspector !== undefined) {
+    state.conversationOpen = overrides.inspector.open;
+    state.inboxOpen = overrides.inspector.open && overrides.inspector.tab === "inbox";
+    state.notesPanelOpen = overrides.inspector.open && overrides.inspector.tab === "notes";
+  }
   // The tab list follows an overridden route: the active PR is always a tab.
   if (overrides.pr !== undefined && overrides.tabs === undefined) {
     state.tabs = overrides.pr ? [overrides.pr] : [];
+  }
+  if (overrides.pr !== undefined && overrides.lastReviewRef === undefined) {
+    state.lastReviewRef = overrides.pr;
   }
   useUi.setState(state);
   // AFTER the write, never before: `setState` fires the store's persistence
@@ -609,7 +628,11 @@ export const renderWithData = (
   if (mentionable) client.setQueryData(mentionableKey(fixtureRef, ""), mentionable);
   if (mergeBox) client.setQueryData(mergeBoxKey(fixtureRef), mergeBox);
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
-    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    <QueryClientProvider client={client}>
+      <LucideProvider strokeWidth={1.5} absoluteStrokeWidth>
+        {children}
+      </LucideProvider>
+    </QueryClientProvider>
   );
   return render(ui, { wrapper });
 };

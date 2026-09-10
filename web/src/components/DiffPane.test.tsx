@@ -458,6 +458,26 @@ describe("DiffPane blame gutter affordance", () => {
     fireEvent.click(buttons[1]!);
     expect(useUi.getState().blameTarget).toEqual({ path: "new.ts", side: "RIGHT", line: 1 });
   });
+
+  it("renders Blame popover anchored to the gutter button when clicked", () => {
+    renderDiffPane(DIFF_WITH_CONTEXT);
+    const buttons = screen.getAllByRole("button", { name: "Blame this line" });
+    fireEvent.click(buttons[buttons.length - 1]!);
+
+    expect(useUi.getState().blamePanelOpen).toBe(true);
+    const popover = screen.getByRole("dialog", { name: "Blame" });
+    expect(popover).toBeTruthy();
+    expect(popover.className).toContain("blame-popover");
+
+    // The open trigger stays mounted as the popover's anchor (the strip
+    // would otherwise unmount on mouse-leave and take the anchor with it).
+    expect(buttons[buttons.length - 1]!.getAttribute("data-blame-open")).toBe("true");
+
+    // Close button dismisses popover
+    const closeBtn = popover.querySelector("header button")!;
+    fireEvent.click(closeBtn);
+    expect(useUi.getState().blamePanelOpen).toBe(false);
+  });
 });
 
 describe("DiffPane notes", () => {
@@ -2005,23 +2025,163 @@ describe("DiffPane nowrap line-actions hit-testing", () => {
     }),
   );
 
-  it("keeps .line-actions a direct child of the cell, outside the scrolling .code-body wrapper", () => {
-    // The reported bug: `overflow-x: auto` directly on `td.code` turns the
-    // CELL into the scrollport, clipping the absolutely-positioned (and
-    // negatively-offset) `.line-actions` button — it becomes permanently
-    // unreachable in nowrap. `.line-actions` must stay a sibling of
-    // `.code-body` (the thing that actually scrolls), not nested inside it.
+  it("hosts .line-actions in the gutter cell, outside the scrolling .code-body wrapper", () => {
+    // The strip lives in a gutter number cell (positioned overlay), never
+    // inside `.code-body` (the thing that actually scrolls) — so no scroll
+    // container can clip it, in any view or wrap mode.
     renderDiffPane(LOPSIDED_DIFF);
     const cell = document.querySelector("td.code")!;
-    const actions = cell.querySelector(".line-actions");
-    expect(actions).toBeTruthy();
-    expect(actions!.parentElement).toBe(cell);
-    expect(actions!.closest(".code-body")).toBeNull();
+    expect(cell.querySelector(".line-actions")).toBeNull();
+    const strips = document.querySelectorAll("td.num > .line-actions");
+    expect(strips.length).toBeGreaterThan(0);
+    for (const strip of strips) {
+      expect(strip.closest(".code-body")).toBeNull();
+    }
     // The highlighted text IS inside `.code-body` — that's the part meant to
     // scroll.
     const body = cell.querySelector(".code-body");
     expect(body).toBeTruthy();
     expect(body!.querySelector("span")).toBeTruthy();
+  });
+
+  it("keeps the action target when the strip lives in the gutter, both sides", () => {
+    renderDiffPane(LOPSIDED_DIFF);
+    // Every strip's buttons target the row's own side/line, not the physical
+    // gutter they sit in.
+    for (const strip of document.querySelectorAll<HTMLElement>(".line-actions")) {
+      const host = strip.closest("td.num")!;
+      expect(host).toBeTruthy();
+      expect(strip.querySelector("button")).toBeTruthy();
+    }
+  });
+
+  it("does not double-handle a strip press as a bare-number press", () => {
+    // The strip sits inside its host gutter cell now: its mousedown must not
+    // bubble into the cell's own range handler (which would collapse a
+    // covering selection the strip deliberately preserved).
+    renderDiffPane(DIFF_WITH_CONTEXT);
+    const strip = document.querySelector(".line-actions")!;
+    // Seed a selection covering the FIRST strip's own line (the del row,
+    // LEFT:4 in the fixture).
+    useUi.setState({
+      lineSelection: { path: "src/widget.ts", side: "LEFT", anchor: 4, head: 4 },
+    });
+    const before = useUi.getState().lineSelection;
+    fireEvent.mouseDown(strip, { button: 0 });
+    expect(useUi.getState().lineSelection).toEqual(before);
+  });
+
+  it("hosts strips in each side's own gutter cell in split view", () => {
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "split",
+      wrap: true,
+    });
+    renderDiffPane(LOPSIDED_DIFF);
+    const table = document.querySelector("table.diff-table.split")!;
+    expect(table).toBeTruthy();
+    // del line 1 (LEFT) and add line 1 (RIGHT) each host their strip in
+    // their own side's number cell — never in a code cell.
+    const leftHost = table.querySelector('td.num[data-side="LEFT"] > .line-actions');
+    const rightHost = table.querySelector('td.num[data-side="RIGHT"] > .line-actions');
+    expect(leftHost).toBeTruthy();
+    expect(rightHost).toBeTruthy();
+    expect(leftHost!.closest(".code-body")).toBeNull();
+    expect(rightHost!.closest(".code-body")).toBeNull();
+    // Targets follow the row's side, not the physical cell.
+    fireEvent.mouseDown(leftHost!);
+    expect(useUi.getState().lineSelection).toMatchObject({ side: "LEFT", anchor: 1 });
+    fireEvent.mouseDown(rightHost!);
+    expect(useUi.getState().lineSelection).toMatchObject({ side: "RIGHT", anchor: 1 });
+  });
+
+  it("renders .diff-table-wrap around table.diff-table.nowrap for unified block scrolling", () => {
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+      wrap: false,
+    });
+    renderDiffPane(LOPSIDED_DIFF);
+    const wrap = document.querySelector(".diff-table-wrap");
+    expect(wrap).toBeTruthy();
+    const table = wrap!.querySelector("table.diff-table.nowrap");
+    expect(table).toBeTruthy();
+    expect(table!.classList.contains("split")).toBe(false);
+    expect(wrap!.contains(table)).toBe(true);
+  });
+
+  it("adds split and nowrap classes in split view with wrap disabled, renders per-side scrollbars, and has no per-line scrollers", () => {
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "split",
+      wrap: false,
+    });
+    renderDiffPane(LOPSIDED_DIFF);
+    const table = document.querySelector("table.diff-table")!;
+    expect(table.classList.contains("split")).toBe(true);
+    expect(table.classList.contains("nowrap")).toBe(true);
+
+    const scrollbars = document.querySelector(".split-scrollbars");
+    expect(scrollbars).toBeTruthy();
+    expect(document.querySelector("[data-testid='split-scrollbar-left']")).toBeTruthy();
+    expect(document.querySelector("[data-testid='split-scrollbar-right']")).toBeTruthy();
+
+    // Verify no per-line scrollbars exist in code-body elements
+    const codeBodies = Array.from(table.querySelectorAll<HTMLElement>(".code-body"));
+    expect(codeBodies.length).toBeGreaterThan(0);
+    for (const body of codeBodies) {
+      expect(body.style.overflowX).not.toBe("auto");
+    }
+
+    // Verify wheel event forwards horizontal scroll to the appropriate side's
+    // scrollbar, and only the scrollbar's onScroll writes the CSS var (the
+    // wheel handler moving scrollLeft must not write it, or every tick
+    // invalidates the whole table subtree twice).
+    const wrap = document.querySelector<HTMLElement>(".diff-table-wrap")!;
+    expect(wrap).toBeTruthy();
+    const setSpy = vi.spyOn(wrap.style, "setProperty");
+    const leftCell = table.querySelector("td.code.left")!;
+    fireEvent.wheel(leftCell, { deltaX: 40 });
+    const leftBar = document.querySelector<HTMLElement>("[data-testid='split-scrollbar-left']")!;
+    expect(leftBar.scrollLeft).toBe(40);
+    expect(setSpy).not.toHaveBeenCalled();
+    fireEvent.scroll(leftBar);
+    expect(setSpy).toHaveBeenCalledTimes(1);
+    expect(setSpy).toHaveBeenCalledWith("--split-scroll-left", "40px");
+
+    const rightCell = table.querySelector("td.code.right")!;
+    fireEvent.wheel(rightCell, { deltaX: 75 });
+    const rightBar = document.querySelector<HTMLElement>("[data-testid='split-scrollbar-right']")!;
+    expect(rightBar.scrollLeft).toBe(75);
+    fireEvent.scroll(rightBar);
+    expect(setSpy).toHaveBeenCalledTimes(2);
+    expect(setSpy).toHaveBeenCalledWith("--split-scroll-right", "75px");
+    setSpy.mockRestore();
+  });
+
+  it("keeps wrap-on mode without the nowrap class on diff-table in split view and omits split scrollbars", () => {
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "split",
+      wrap: true,
+    });
+    renderDiffPane(LOPSIDED_DIFF);
+    const table = document.querySelector("table.diff-table")!;
+    expect(table.classList.contains("split")).toBe(true);
+    expect(table.classList.contains("nowrap")).toBe(false);
+    expect(document.querySelector(".split-scrollbars")).toBeNull();
   });
 });
 
@@ -2176,23 +2336,26 @@ const gutterCell = (line: number): HTMLElement =>
   document.querySelector<HTMLElement>(`td.num[data-line-key="RIGHT:${line}"]`)!;
 
 /**
- * That line's hover action strip (the "+"/"L" buttons): the one in the code
- * cell that FOLLOWS its gutter cell, so split view picks the strip belonging to
- * this line's own side rather than the row's first (left-hand) one.
+ * That line's hover action strip (the "+"/"L" buttons): hosted by the row's
+ * gutter number cell (not the code cell), so split view picks the strip
+ * belonging to this line's own side rather than the row's first one. A
+ * unified context row has TWO cells keyed RIGHT:newNumber — pick the one
+ * that actually hosts the strip.
  */
 const actionStrip = (line: number): HTMLElement => {
-  let cell: Element | null = gutterCell(line);
-  while (cell && !cell.matches("td.code")) cell = cell.nextElementSibling;
-  return cell!.querySelector<HTMLElement>(".line-actions")!;
+  const cells = document.querySelectorAll<HTMLElement>(`td.num[data-line-key="RIGHT:${line}"]`);
+  for (const cell of cells) {
+    const strip = cell.querySelector<HTMLElement>(":scope > .line-actions");
+    if (strip) return strip;
+  }
+  throw new Error(`no action strip hosted in gutter for line ${line}`);
 };
 
 /**
  * What a REAL pointer aimed at that line's gutter NUMBER actually lands on:
- * `.line-actions` is absolutely positioned out of the code cell and translated
- * back over the line numbers, so the topmost element over the digits is the
- * hover-revealed "+" button — which lives in a different `<td>` than the
- * gutter cell, so a press there never reached the cell's own handlers. jsdom
- * does no layout, so the overlap itself can't be asserted geometrically here;
+ * `.line-actions` overlays its host number cell, so the topmost element over
+ * the digits is the hover-revealed "+" button. jsdom does no layout, so the
+ * overlap itself can't be asserted geometrically here;
  * what these tests pin is that the gesture works when it STARTS on this
  * element, which is what a browser hands a real press. That is exactly the
  * path the pure-`lineSelection` and store-action tests never touch — they call
@@ -2705,5 +2868,31 @@ describe("CommentBody mention resolution", () => {
     const mentionLink = document.querySelector("a.mention-link");
     expect(mentionLink?.textContent).toBe("@custom-ci-bot");
     expect(mentionLink?.getAttribute("href")).toBe("https://github.com/apps/custom-ci-bot");
+  });
+});
+
+describe("sticky hunk headers are CSS-only", () => {
+  beforeEach(() =>
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    }),
+  );
+
+  it("never sets inline transform/position styles on hunk rows (no JS sticky mechanism)", async () => {
+    renderDiffPane(DIFF_WITH_CONTEXT);
+    await waitFor(() => {
+      expect(document.querySelector("tr.hunk-head")).toBeTruthy();
+    });
+    const pane = document.querySelector(".diff")!;
+    fireEvent.scroll(pane, { target: { scrollTop: 300 } });
+    for (const hunk of document.querySelectorAll<HTMLElement>("tr.hunk-head")) {
+      expect(hunk.style.transform).toBe("");
+      expect(hunk.style.position).toBe("");
+      expect(hunk.style.zIndex).toBe("");
+    }
   });
 });

@@ -1,0 +1,525 @@
+/* ---------- content ---------- */
+
+.content {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* ---------- jump bar (28px) ---------- */
+
+.jumpbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 10px;
+  height: 28px;
+  min-height: 28px;
+  border-bottom: 1px solid var(--hairline);
+  font-size: 12px;
+  background: var(--bg);
+  position: relative;
+  min-width: 0;
+  box-sizing: border-box;
+  flex: none;
+}
+
+.jumpbar .path,
+.jb-path {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.jumpbar .path button,
+.jb-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px;
+  border-radius: var(--r-sm);
+  height: 20px;
+  white-space: nowrap;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.jumpbar .path button:first-child,
+.jb-commit-btn {
+  max-width: 220px;
+}
+
+.jumpbar .path button:last-child,
+.jb-file-btn {
+  max-width: none;
+  flex: none;
+  font-weight: var(--w-semibold);
+}
+
+.jumpbar .path button:hover,
+.jumpbar .path button[data-state="open"],
+.jb-seg-btn:hover,
+.jb-seg-btn[data-state="open"] {
+  background: var(--control-bg);
+}
+
+.jumpbar .path .sepc,
+.jb-sepc {
+  color: var(--text-muted);
+  user-select: none;
+  font-size: 12px;
+}
+
+.jumpbar .rule,
+.jb-rule {
+  width: 1px;
+  height: 16px;
+  background: var(--hairline);
+  margin: 0 4px;
+  flex: none;
+}
+
+.jumpbar .sp,
+.jb-spacer {
+  flex: 1;
+}
+
+.jb-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  margin-left: auto;
+}
+
+.jumpbar .content-actions .btn,
+.jb-actions .btn {
+  height: 20px;
+  font-size: 11px;
+  padding: 0 7px;
+  border-radius: var(--r-sm);
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.jumpbar .content-actions .btn:hover,
+.jb-actions .btn:hover {
+  background: var(--control-bg);
+  color: var(--text);
+}
+
+.jumpbar .content-actions .btn.btn-toggle.on,
+.jumpbar .content-actions .btn.btn-toggle[aria-pressed="true"],
+.jb-actions .btn.btn-toggle.on,
+.jb-actions .btn.btn-toggle[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 14%, transparent) !important;
+  color: var(--accent) !important;
+  border-color: transparent !important;
+}
+
+.jumpbar .btn-icon-btn {
+  height: 20px;
+  min-width: 22px;
+  padding: 0 4px;
+}
+
+.jb-context-seg {
+  display: inline-flex;
+  align-items: center;
+  background: var(--control-bg);
+  border-radius: var(--r-md);
+  padding: 1px;
+  margin-left: 6px;
+  gap: 1px;
+  height: 20px;
+  border: none;
+}
+
+.jb-context-seg button {
+  background: none;
+  border: none;
+  font: inherit;
+  font-size: 11px;
+  padding: 0 6px;
+  height: 18px;
+  border-radius: 5px;
+  color: color-mix(in srgb, var(--text) 78%, transparent);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+}
+
+.jb-context-seg button:hover {
+  color: var(--text);
+}
+
+.jb-context-seg button.on,
+.jb-context-seg button[aria-pressed="true"] {
+  background: var(--control-raised);
+  color: var(--text);
+  box-shadow:
+    0 0.5px 2px rgba(0, 0, 0, 0.18),
+    0 0 0 0.5px var(--hairline-soft);
+  font-weight: var(--w-medium);
+}
+
+/* Wraps to a second line — path row on top, actions below — rather than
+   letting either overflow: a fixed viewport-width `.btn-icon-btn` group
+   plus a dozen text-labeled action buttons can easily add up to more than
+   the diff pane's own width once the sidebar takes its share (confirmed at
+   760-780px: `.content-actions` alone wanted ~824px inside a ~434px box).
+   `flex-wrap: wrap` here is the SAME fix `.topbar-row2` already uses for
+   the header's own two-group row. */
+.content-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-raised);
+  flex: none;
+}
+
+/* The path/folder label + its chips — the thing in this bar that shrinks
+   FIRST (see `.content-path`'s ellipsis) — but never past a real floor: an
+   earlier `min-width: 0` let this collapse to literal ZERO width whenever
+   `.content-actions` didn't fit either, disappearing the path entirely
+   instead of just truncating it. ~12 characters is enough to keep a
+   filename recognizable (worst case, an ellipsis and a few chars) while
+   still yielding almost all its space to the actions before that floor. */
+.content-path-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 12ch;
+  overflow: hidden;
+  flex: 1 1 auto;
+}
+
+/* Only the path label itself (`.content-path`, flex: 1 1 auto above)
+   shrinks; its trailing chips/churn widget hold their size. */
+.content-path-row > .chip,
+.content-path-row > .churn-widget {
+  flex: none;
+}
+
+.content-path {
+  font-family: var(--mono);
+  font-size: 12px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* No individual button shrinks (each already floors at its own min-content
+   width, and every icon button is its own `flex: none` via `.btn-icon-btn`)
+   — but the GROUP now wraps onto extra rows rather than forcing the whole
+   bar wider than its container. A previous `flex: none` here pinned this
+   container to its unwrapped ~824px content width regardless of the space
+   `.content-head` actually had, which is what dragged the whole page into
+   horizontal scroll at 760-780px (`document.body.scrollWidth` past
+   `innerWidth`) — the bug this replaces. */
+.content-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.diff {
+  flex: 1;
+  overflow: auto;
+}
+
+/* ---------- folder ("document") view ---------- */
+
+.file-section {
+  border-bottom: 1px solid var(--border);
+}
+
+.file-section-head {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  /* Fixed single-line height: hunk headers stick below it at top: 37px
+     (diff.css), so lock the height instead of measuring it. */
+  height: 37px;
+  box-sizing: border-box;
+  overflow: hidden;
+  white-space: nowrap;
+  padding: 6px 10px;
+  background: var(--bg-raised);
+  border-bottom: 1px solid var(--border);
+}
+
+.file-section.active .file-section-head {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.file-section-chevron {
+  flex: none;
+  width: 20px;
+  padding: 2px 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.file-section-chevron:hover {
+  background: var(--bg-sunken);
+}
+
+.file-section-path {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.file-section-placeholder,
+.file-section-loading {
+  background: var(--bg-sunken);
+}
+
+.file-section-loading {
+  animation: section-pulse 1.2s ease-in-out infinite alternate;
+}
+
+@keyframes section-pulse {
+  from {
+    opacity: 0.4;
+  }
+  to {
+    opacity: 0.9;
+  }
+}
+
+/* Present to assistive tech (a live region text node, not `display: none`,
+   which some screen readers ignore for `aria-live` purposes) but invisible
+   and out of the flow — `BusyAnnouncer` (components/Spinner.tsx) is the one
+   consumer today. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.empty {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  color: var(--text-muted);
+}
+
+/* ---------- Document Tabs (PrDock tabs, 30px) ---------- */
+
+.doctab {
+  height: 30px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px 0 12px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 12px;
+  white-space: nowrap;
+  user-select: none;
+  touch-action: none;
+  position: relative;
+  min-width: 0;
+  max-width: 200px;
+  box-sizing: border-box;
+  flex: 1 1 auto;
+}
+
+.doctab.active,
+.doctab.on {
+  background: var(--bg);
+  color: var(--text);
+  border-bottom: 1px solid var(--bg);
+  margin-bottom: -1px;
+}
+
+.doctab.dragging {
+  z-index: 2;
+  opacity: 0.75;
+  cursor: grabbing;
+}
+
+.pr-tab-ref {
+  font-family: var(--mono);
+  font-size: 11px;
+  flex: none;
+}
+
+.doctab-title {
+  display: inline-block;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.doctab-close {
+  border: none;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 0 4px;
+  margin-right: 6px;
+  border-radius: 4px;
+  opacity: 0;
+  flex: none;
+}
+
+.doctab:hover .doctab-close,
+.doctab.active .doctab-close {
+  opacity: 0.6;
+}
+
+.doctab-close:hover {
+  opacity: 1 !important;
+  background: var(--control-hover);
+}
+
+/* The tab indicator: one dot, colored by the highest-priority unseen event
+   (see `lib/activity.ts#dotKind`) — never a typed badge stack (tabs are too
+   narrow, see the design doc's §4.4). */
+.pr-tab-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+.pr-tab-dot-state {
+  background: var(--purple);
+}
+.pr-tab-dot-changes-requested {
+  background: var(--red);
+}
+.pr-tab-dot-approved {
+  background: var(--green);
+}
+.pr-tab-dot-review-requested {
+  background: var(--accent);
+}
+.pr-tab-dot-checks-failure {
+  background: var(--red);
+}
+.pr-tab-dot-commits {
+  background: var(--accent);
+}
+.pr-tab-dot-checks-success {
+  background: var(--green);
+}
+.pr-tab-dot-commented {
+  background: var(--yellow);
+}
+.pr-tab-dot-activity {
+  background: var(--text-muted);
+}
+
+/* The PR tab tooltip's at-a-glance card (tab-tooltip-card layer) — replaces
+   the old `.pr-tab-tooltip*` (title + unseen-events-only) outright: ONE
+   tooltip per tab now, never a separate "dot tooltip". `tooltip-wide` (on
+   the shared `.tooltip` primitive) widens the card past the primitive's own
+   320px cap; every line but the title is single-line, ellipsized rather
+   than wrapped, and the card itself never scrolls. */
+.pr-tab-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.pr-tab-card-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-weight: var(--w-semibold);
+  white-space: normal;
+}
+.pr-tab-card-line {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* A never-activated tab has no title — the identity line becomes the
+   card's first line and takes on the title's own look (mono, 600), so the
+   degraded card reads as visibly "less", not broken (§1.2). */
+.pr-tab-card-identity-lead {
+  font-family: var(--mono);
+  font-weight: var(--w-semibold);
+}
+.pr-tab-card-ref {
+  font-family: var(--mono);
+}
+.pr-tab-card-chip {
+  font-size: 10px;
+  padding: 0 5px;
+  margin-left: 6px;
+}
+.pr-tab-card-add {
+  color: var(--green);
+}
+.pr-tab-card-del {
+  color: var(--red);
+}
+.pr-tab-card-verdict {
+  /* Reuses the review pill's own dashed-outline staleness modifier
+     (`.reviewer-pill-stale`) at tooltip scale, plus the appended "stale"
+     word the model bakes into the text — a dashed border alone isn't
+     legible this small (§1.2). `.reviewer-pill-stale` only overrides
+     border-STYLE/COLOR (by design — `.chip` supplies the 1px WIDTH on the
+     header's own pill); this span carries no `.chip`, so without an
+     explicit width here the browser's unset-width default ("medium", ~3px)
+     rendered a noticeably chunkier dashed box than the header's crisp 1px. */
+  padding: 0 2px;
+  border-width: 1px;
+}
+.pr-tab-card-rule {
+  height: 1px;
+  margin: 3px 0;
+  background: var(--border);
+}
+.pr-tab-card-muted {
+  color: var(--text-muted);
+}

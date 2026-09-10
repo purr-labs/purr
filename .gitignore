@@ -6,6 +6,8 @@ web/dist/
 # state and session files, regenerated on every `.smoke/run.sh`. The harness
 # itself (`.smoke/run.sh`, `.smoke/fake-gh.cjs`) IS tracked.
 .smoke/run/
+.smoke-shots/
 
 # deno desktop output (`pnpm build:desktop`)
 dist/
+purr/

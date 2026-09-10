@@ -39,6 +39,7 @@ const onKeyDown = (event: KeyboardEvent): void => {
   // never also react to the SAME Escape that just dismissed a popover.
   event.preventDefault();
   event.stopPropagation();
+  event.stopImmediatePropagation?.();
   top();
 };
 

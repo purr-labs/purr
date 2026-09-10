@@ -1,0 +1,68 @@
+.assignee-pill {
+  position: relative;
+  cursor: default;
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--text-muted);
+}
+
+.assignee-popover {
+  z-index: var(--z-tooltip);
+  padding: 6px 10px 8px;
+  min-width: 220px;
+  max-width: 360px;
+  white-space: normal;
+  font-weight: 400;
+}
+
+.assignee-popover-above {
+  padding-top: 0;
+  padding-bottom: 14px;
+}
+
+.assignee-popover-heading {
+  margin: 0 0 6px;
+  font-size: var(--fs-small);
+  font-weight: var(--w-semibold);
+  color: var(--text-muted);
+}
+
+.assignee-popover-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.assignee-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: var(--fs-small);
+}
+
+.assignee-row-login {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: 1;
+  min-width: 0;
+}
+
+.assignee-row-login-text {
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.assignee-add-row {
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-muted);
+}

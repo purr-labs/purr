@@ -1,14 +1,89 @@
-import { useState, type MouseEvent, type ReactNode } from "react";
+import { useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { Copy } from "lucide-react";
 
 import type { ChecksRollupPayload, LastReviewPayload } from "@purr/api-types";
 
 import { retryScopeView, scopeErrorKey, selectCommit, switchScope } from "../actions.ts";
 import { rangeViewOf, scopeIndexSpan, sinceScopeOf, type SessionWithRanges } from "../lib/scope.ts";
 import { useSession } from "../queries.ts";
-import { useUi } from "../store.ts";
+import { toast, useUi } from "../store.ts";
 import { ChecksIndicator } from "./ChecksIndicator.tsx";
 import { ChurnWidget } from "./ChurnWidget.tsx";
+import { HistoryIcon } from "./icons.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+
+/**
+ * Copies text to the clipboard via `navigator.clipboard.writeText`,
+ * with fallback to `document.execCommand("copy")` for non-secure contexts
+ * or when the Clipboard API is unavailable.
+ */
+export const copyToClipboard = async (text: string): Promise<boolean> => {
+  let clipboard: Clipboard | undefined;
+  try {
+    clipboard = navigator.clipboard;
+  } catch {
+    clipboard = undefined;
+  }
+  if (clipboard && typeof clipboard.writeText === "function") {
+    try {
+      await clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to fallback
+    }
+  }
+
+  try {
+    const textArea = document.createElement("textarea");
+    textArea.value = text;
+    textArea.style.position = "fixed";
+    textArea.style.top = "0";
+    textArea.style.left = "0";
+    textArea.style.width = "1px";
+    textArea.style.height = "1px";
+    textArea.style.padding = "0";
+    textArea.style.border = "none";
+    textArea.style.outline = "none";
+    textArea.style.boxShadow = "none";
+    textArea.style.background = "transparent";
+    textArea.style.opacity = "0";
+    textArea.setAttribute("readonly", "");
+    textArea.setAttribute("aria-hidden", "true");
+    document.body.appendChild(textArea);
+    textArea.select();
+    textArea.setSelectionRange(0, text.length);
+    let success = false;
+    if (typeof document.execCommand === "function") {
+      try {
+        success = document.execCommand("copy");
+      } catch {
+        success = false;
+      }
+    }
+    textArea.remove();
+    return success;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Copies a commit's full OID to the clipboard, preventing event propagation
+ * to parent commit-row selectors and showing a brief "Copied" toast feedback.
+ */
+export const copyCommitHash = async (
+  oid: string,
+  event?: MouseEvent | KeyboardEvent,
+): Promise<boolean> => {
+  event?.stopPropagation();
+  const success = await copyToClipboard(oid);
+  if (success) {
+    toast("Copied");
+  } else {
+    toast("Could not copy commit hash");
+  }
+  return success;
+};
 
 /**
  * `CommitView.checks` is `null` for a commit with no checks at all (no CI
@@ -82,33 +157,48 @@ const SinceReviewEntry = ({
     <Tooltip
       content={`Your last review (${last.state.toLowerCase().replace("_", " ")}) was submitted ${new Date(last.submittedAt).toLocaleString()} against ${last.reviewedOid.slice(0, 7)}`}
     >
-      <div
-        className={`commit ${inert ? "commit-inert" : ""} ${
-          !inert && scope === selectable ? "active" : ""
+      <li
+        className={`sb-row sb-row-two two commit ${inert ? "sb-inert commit-inert" : ""} ${
+          !inert && scope === selectable ? "sb-sel active" : ""
         }`}
+        tabIndex={inert ? undefined : 0}
         // Unselectable states stay in the rail (they explain themselves) but
         // are not buttons: no click, no pointer.
-        {...(inert ? {} : { onClick: retry ?? (() => switchScope(selectable)) })}
+        {...(inert
+          ? {}
+          : {
+              onClick: retry ?? (() => switchScope(selectable)),
+              onKeyDown: (event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  (retry ?? (() => switchScope(selectable)))();
+                }
+              },
+            })}
       >
-        <span className="commit-subject">
-          <strong>Since my review</strong> · {short}
+        <span className="sb-lead lead">
+          <HistoryIcon />
+        </span>
+        <span className="sb-name commit-subject">
+          <strong>Since my review</strong> · <span className="muted mono">{short}</span>
         </span>
         {view && (
-          <span className="commit-meta">
+          <span className="sb-meta commit-meta">
             <ChurnWidget
               additions={view.churn.handwritten.additions + view.churn.generated.additions}
               deletions={view.churn.handwritten.deletions + view.churn.generated.deletions}
               breakdown={view.churn}
             />
-            <span className={`commit-badge ${total > 0 && reviewed === total ? "done" : ""}`}>
+            <span
+              className={`sb-count count commit-badge ${total > 0 && reviewed === total ? "done" : ""}`}
+            >
               {reviewed}/{total}
             </span>
           </span>
         )}
-        <span className="commit-sub">
+        <span className="sb-sub sub commit-sub">
           {retry ? "couldn’t load these changes — click to retry" : sinceSubLine(last, short)}
         </span>
-      </div>
+      </li>
     </Tooltip>
   );
 };
@@ -128,45 +218,73 @@ export const CommitRail = (): ReactNode => {
       return next;
     });
   };
-  if (!session) return <nav className="commit-rail" />;
+  if (!session) return <ul className="sb-srclist srclist commit-rail" />;
   const { commits, summary } = session;
   const allDone = summary.reviewed === summary.total && summary.total > 0;
   // A multi-commit scope highlights every commit it spans, GitHub-style — for
   // the since scope, every commit after the reviewed one.
   const span = scopeIndexSpan(commits, scope);
   return (
-    <nav className="commit-rail">
-      <div
-        className={`commit ${scope === "head" ? "active" : ""}`}
+    <ul className="sb-srclist srclist commit-rail">
+      <li className="sb-group group">Scopes</li>
+      <li
+        className={`sb-row sb-row-two two commit ${scope === "head" ? "sb-sel active" : ""}`}
+        tabIndex={0}
         onClick={() => switchScope("head")}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") switchScope("head");
+        }}
       >
-        <span className="commit-subject">
+        <span className="sb-lead lead">
+          <svg
+            className="i sm"
+            viewBox="0 0 16 16"
+            width="14"
+            height="14"
+            fill="currentColor"
+            aria-hidden="true"
+          >
+            <path d="M7.177 3.073L9.573.677A.25.25 0 0110 .854v4.792a.25.25 0 01-.427.177L7.177 3.427a.25.25 0 010-.354zM3.75 2.5a.75.75 0 100 1.5.75.75 0 000-1.5zm-2.25.75a2.25 2.25 0 113 2.122v5.256a2.251 2.251 0 11-1.5 0V5.372A2.25 2.25 0 011.5 3.25zM11 2.5h-1V4h1a1 1 0 011 1v5.628a2.251 2.251 0 101.5 0V5A2.5 2.5 0 0011 2.5zm1 10.25a.75.75 0 111.5 0 .75.75 0 01-1.5 0zM3.75 12a.75.75 0 100 1.5.75.75 0 000-1.5z" />
+          </svg>
+        </span>
+        <span className="sb-name commit-subject">
           <strong>All changes</strong>
         </span>
-        <span className={`commit-badge ${allDone ? "done" : ""}`}>
+        <span className={`sb-count count commit-badge ${allDone ? "done" : ""}`}>
           {summary.reviewed}/{summary.total}
         </span>
-        <span className="commit-sub">cumulative diff at head</span>
-      </div>
+        <span className="sb-sub sub commit-sub">cumulative diff at head</span>
+      </li>
       <SinceReviewEntry session={session} scope={scope} />
+      <li className="sb-group group">Commits</li>
       {commits.map((commit, index) => {
         const done = commit.reviewedCount === commit.files.length && commit.files.length > 0;
         const hasBody = commit.body.length > 0;
         const isExpanded = expanded.has(commit.oid);
         const fullMessage = hasBody ? `${commit.subject}\n\n${commit.body}` : commit.subject;
         const inRange = span !== null && index >= span.from && index <= span.to;
+        const isSelected = scope === commit.oid || inRange;
         return (
-          <div
+          <li
             key={commit.oid}
-            className={`commit ${scope === commit.oid || inRange ? "active" : ""}`}
+            className={`sb-row sb-row-two two commit ${isSelected ? "sb-sel active" : ""}`}
+            tabIndex={0}
             // Shift-click extends the selection; suppress the browser's own
             // shift-click text selection so the range gesture stays clean.
             onMouseDown={(event) => {
               if (event.shiftKey) event.preventDefault();
             }}
             onClick={(event) => selectCommit(commit.oid, event.shiftKey)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                selectCommit(commit.oid, event.shiftKey);
+              }
+            }}
           >
-            <span className="commit-subject-row">
+            <span className="sb-lead lead">
+              <i className="sb-commit-dot commit-dot" />
+            </span>
+            <span className="sb-name commit-subject-row">
               <Tooltip content={fullMessage}>
                 <span className="commit-subject">{commit.subject}</span>
               </Tooltip>
@@ -174,7 +292,7 @@ export const CommitRail = (): ReactNode => {
                 <Tooltip content={isExpanded ? "Collapse commit message" : "Expand commit message"}>
                   <button
                     type="button"
-                    className="commit-expand"
+                    className="sb-more commit-expand"
                     aria-expanded={isExpanded}
                     aria-label={isExpanded ? "Collapse commit message" : "Expand commit message"}
                     onClick={(event) => toggleExpanded(commit.oid, event)}
@@ -186,7 +304,7 @@ export const CommitRail = (): ReactNode => {
             </span>
             {/* Grouped so the grid's second (`auto`) column still holds one
                 item, same as before the churn widget was added. */}
-            <span className="commit-meta">
+            <span className="sb-meta meta commit-meta">
               <ChurnWidget
                 additions={commit.churn.handwritten.additions + commit.churn.generated.additions}
                 deletions={commit.churn.handwritten.deletions + commit.churn.generated.deletions}
@@ -199,24 +317,48 @@ export const CommitRail = (): ReactNode => {
                   all, or the lookup never resolved — see `CommitView.checks`'s
                   doc), same as the header chip does for an empty rollup. */}
               <ChecksIndicator rollup={commit.checks ?? NO_COMMIT_CHECKS} />
-              <span className={`commit-badge ${done ? "done" : ""}`}>
+              <span className={`sb-count count commit-badge ${done ? "done" : ""}`}>
                 {commit.reviewedCount}/{commit.files.length}
               </span>
             </span>
-            <span className="commit-sub">
-              {index + 1}. {commit.short} · {commit.author}
+            <span className="sb-sub sub commit-sub">
+              {index + 1}. {commit.short}{" "}
+              <Tooltip content="Copy commit hash">
+                <button
+                  type="button"
+                  className="commit-copy"
+                  aria-label="Copy commit hash"
+                  onClick={(event) => {
+                    void copyCommitHash(commit.oid, event);
+                  }}
+                  onMouseDown={(event) => event.stopPropagation()}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      void copyCommitHash(commit.oid, event);
+                    }
+                  }}
+                >
+                  <Copy size={11} aria-hidden="true" />
+                </button>
+              </Tooltip>{" "}
+              · {commit.author}
             </span>
             {hasBody &&
               isExpanded && (
                 // Selecting/copying text inside the expanded body must not bubble
                 // to the row's own onClick and change the commit selection.
-                <pre className="commit-body" onClick={(event) => event.stopPropagation()}>
+                <pre
+                  className="sb-commit-body commit-body"
+                  onClick={(event) => event.stopPropagation()}
+                >
                   {commit.body}
                 </pre>
               )}
-          </div>
+          </li>
         );
       })}
-    </nav>
+    </ul>
   );
 };

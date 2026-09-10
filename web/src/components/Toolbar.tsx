@@ -1,0 +1,557 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { PrLifecyclePayload } from "@purr/api-types";
+
+import { refresh, openPr } from "../actions.ts";
+import { deriveCourt } from "../lib/court.ts";
+import { pushDismissible } from "../lib/dismissStack.ts";
+import { samePrRef } from "../lib/hash.ts";
+import { refreshKey, useInflight } from "../lib/inflight.ts";
+import { prStatusChip } from "../lib/prState.ts";
+import { pendingCommentCount } from "../lib/threads.ts";
+import { exactTime, relativeTime } from "../lib/time.ts";
+import { useIsTruncated } from "../lib/useIsTruncated.ts";
+import { useChecks, useReview, useSession, useStatus } from "../queries.ts";
+import {
+  openExclusiveModal,
+  prTabKey,
+  setProgressMode,
+  setSessionsMenuOpen,
+  setView,
+  showLanding,
+  toast,
+  toggleConversation,
+  toggleSidebar,
+  useUi,
+} from "../store.ts";
+import { ChecksIndicator } from "./ChecksIndicator.tsx";
+import { ChurnIndicator } from "./ChurnIndicator.tsx";
+import { CourtIndicator } from "./CourtIndicator.tsx";
+import { conversationAriaLabel } from "./ConversationPane.tsx";
+import { HeaderSettingsSlot } from "./HeaderSettingsSlot.tsx";
+import { UserHoverTrigger } from "./Hovercard.tsx";
+import {
+  BrowseIcon,
+  CommentDiscussionIcon,
+  SearchIcon,
+  SidebarIcon,
+  SplitViewIcon,
+  SyncIcon,
+  UnifiedViewIcon,
+} from "./icons.tsx";
+import { OfflineIndicator } from "./OfflineIndicator.tsx";
+import { PrDetailsPopover } from "./PrDetailsPopover.tsx";
+import { SessionsMenu } from "./SessionsMenu.tsx";
+import { Spinner } from "./Spinner.tsx";
+import { Tooltip } from "./Tooltip.tsx";
+import { cx } from "../lib/cx.ts";
+import styles from "./Toolbar.module.css";
+
+/**
+ * The Refresh button's tooltip, differentiating new commits from other PR
+ * activity. The button's accessible name stays the short "Refresh" /
+ * "Refreshing…" — this longer, situational message lives in the tooltip only.
+ */
+const refreshTitle = (status: { changed: boolean; headMoved: boolean } | undefined): string => {
+  if (status?.headMoved) return "New commits upstream — click to refresh (R)";
+  if (status?.changed) return "PR updated upstream — click to refresh (R)";
+  return "Re-fetch the PR (R)";
+};
+
+/**
+ * The status chip's tooltip: who merged this PR, into what, and when (with
+ * the merge commit's short oid linked) for a merged PR; a bare "Closed · Nd ago"
+ * for one closed without merging; null for draft/open.
+ */
+export const lifecycleTooltip = (
+  lifecycle: PrLifecyclePayload,
+  kind: string,
+  repoUrl: string | null,
+): ReactNode | null => {
+  if (kind === "merged" && lifecycle.merged) {
+    const { by, at, commitOid, into } = lifecycle.merged;
+    return (
+      <>
+        Merged by {by ?? "someone"} into <code>{into}</code> · {relativeTime(at)} ({exactTime(at)})
+        {commitOid &&
+          (repoUrl ? (
+            <>
+              {" · "}
+              <a href={`${repoUrl}/commit/${commitOid}`} target="_blank" rel="noreferrer">
+                <code>{commitOid.slice(0, 7)}</code>
+              </a>
+            </>
+          ) : (
+            <>
+              {" · "}
+              <code>{commitOid.slice(0, 7)}</code>
+            </>
+          ))}
+      </>
+    );
+  }
+  if (kind === "closed" && lifecycle.closedAt) {
+    return <>Closed · {relativeTime(lifecycle.closedAt)}</>;
+  }
+  return null;
+};
+
+export interface ToolbarProps {}
+
+export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
+  const session = useSession().data;
+  const review = useReview().data;
+  const status = useStatus().data;
+  const checks = useChecks().data;
+  const activeRef = useUi((state) => state.pr);
+  const sidebarOpen = useUi((state) => state.sidebarOpen);
+  const view = useUi((state) => state.view);
+  const conversationOpen = useUi((state) => state.conversationOpen);
+  const searchPanelOpen = useUi((state) => state.searchPanelOpen);
+  const progressMode = useUi((state) => state.progressMode);
+  const lastReviewRef = useUi((state) => state.lastReviewRef);
+  const tabs = useUi((state) => state.tabs);
+  const identities = useUi((state) => state.identities);
+
+  const refreshing = useInflight(activeRef ? refreshKey(activeRef) : null);
+  const pr = session?.pr;
+  const summary = session?.summary;
+  const pendingCount = review ? pendingCommentCount(review.threads) : 0;
+  const conversationCount = review?.conversation.length ?? 0;
+
+  // Progress computation
+  let progressTooltip = "Files reviewed at head";
+  let progressPercent = 0;
+  let progressLabel = progressMode === "files" ? "0 / 0" : "0%";
+  if (summary) {
+    if (progressMode === "size-excl-generated") {
+      progressTooltip =
+        "Share of human-written changed code reviewed (generated files count toward neither side)";
+      progressPercent = summary.sizeExcludingGenerated.total
+        ? (summary.sizeExcludingGenerated.reviewed / summary.sizeExcludingGenerated.total) * 100
+        : 0;
+      const isComplete =
+        summary.sizeExcludingGenerated.total > 0 &&
+        summary.sizeExcludingGenerated.reviewed === summary.sizeExcludingGenerated.total;
+      progressLabel = isComplete ? "100%" : `${Math.floor(progressPercent)}%`;
+    } else if (progressMode === "size") {
+      progressTooltip = "Share of all changed code reviewed (including generated files)";
+      progressPercent = summary.size.total ? (summary.size.reviewed / summary.size.total) * 100 : 0;
+      const isComplete = summary.size.total > 0 && summary.size.reviewed === summary.size.total;
+      progressLabel = isComplete ? "100%" : `${Math.floor(progressPercent)}%`;
+    } else {
+      progressTooltip = "Files reviewed at head";
+      progressPercent = summary.total ? (summary.reviewed / summary.total) * 100 : 0;
+      progressLabel = `${summary.reviewed} / ${summary.total}`;
+    }
+  }
+
+  // Toasts once per (PR, drift) pair
+  const notifiedDrift = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!activeRef || !status?.headMoved) return;
+    const key = `${prTabKey(activeRef)}:${status.updatedAt}`;
+    if (notifiedDrift.current.has(key)) return;
+    notifiedDrift.current.add(key);
+    toast("New commits on this PR — refresh");
+  }, [activeRef, status?.headMoved, status?.updatedAt]);
+
+  const stateChip = pr
+    ? prStatusChip(checks?.prState ?? pr.state, checks?.isDraft ?? pr.isDraft)
+    : null;
+
+  const viewerLogin = session?.viewerLogin ?? null;
+  const effectivePrState = pr ? (checks?.prState ?? pr.state) : null;
+  const reviewManagementLocked =
+    viewerLogin === null || effectivePrState === "MERGED" || effectivePrState === "CLOSED";
+  const effectiveIsDraft = pr ? (checks?.isDraft ?? pr.isDraft) : false;
+  const reviewRequiredApplies =
+    effectivePrState !== "MERGED" && effectivePrState !== "CLOSED" && !effectiveIsDraft;
+  const refreshLabel = refreshing ? "Refreshing…" : "Refresh";
+
+  const [titleRef, titleTruncated] = useIsTruncated();
+  const repoLabel = session?.repo ?? (activeRef ? `${activeRef.owner}/${activeRef.repo}` : "");
+  const repoUrl = pr?.url.replace(/\/pull\/\d+.*$/, "") ?? null;
+  const stateChipTooltip =
+    pr && stateChip
+      ? lifecycleTooltip(checks?.lifecycle ?? pr.lifecycle, stateChip.kind, repoUrl)
+      : null;
+
+  const courtVerdict = useMemo(() => {
+    if (!pr || !review) return null;
+    return deriveCourt({
+      review: checks?.review ?? pr.review,
+      prState: checks?.prState ?? pr.state,
+      isDraft: checks?.isDraft ?? pr.isDraft,
+      lifecycle: checks?.lifecycle ?? pr.lifecycle,
+      threads: review.threads,
+      author: pr.author ?? "",
+      viewerLogin,
+    });
+  }, [checks, pr, review, viewerLogin]);
+
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  useEffect(() => {
+    setDetailsOpen(false);
+  }, [activeRef]);
+
+  useEffect(() => {
+    if (detailsOpen) setSessionsMenuOpen(false);
+  }, [detailsOpen]);
+
+  useEffect(() => {
+    if (!detailsOpen) return undefined;
+    return pushDismissible(() => setDetailsOpen(false));
+  }, [detailsOpen]);
+
+  const cycleProgressMode = (): void => {
+    if (progressMode === "files") setProgressMode("size");
+    else if (progressMode === "size") setProgressMode("size-excl-generated");
+    else setProgressMode("files");
+  };
+
+  const progressElement = (
+    <div className={cx("tb-progress-group", styles["tb-progress-group"])}>
+      <Tooltip content={`${progressTooltip} (click to cycle mode)`}>
+        <button
+          type="button"
+          className={cx("tb-progress-btn", styles["tb-progress-btn"])}
+          aria-label={progressTooltip}
+          onClick={cycleProgressMode}
+        >
+          <span className="progress-bar tb-progress-bar">
+            <span style={{ width: `${progressPercent}%` }} />
+          </span>
+          <span className={cx("tb-progress-label progress-label", styles["tb-progress-label"])}>
+            {progressLabel}
+          </span>
+        </button>
+      </Tooltip>
+    </div>
+  );
+
+  if (activeRef === null) {
+    const returnTarget =
+      lastReviewRef && tabs.some((tab) => samePrRef(tab, lastReviewRef)) ? lastReviewRef : null;
+    const returnIdentity = returnTarget ? identities[prTabKey(returnTarget)] : undefined;
+    const returnTitle = returnIdentity?.title;
+    const returnTargetName = returnTarget
+      ? `${returnTarget.owner}/${returnTarget.repo}#${returnTarget.number}`
+      : "";
+    const returnTooltip = returnTarget
+      ? returnTitle
+        ? `${returnTargetName} — ${returnTitle}`
+        : returnTargetName
+      : "";
+    const returnAriaLabel = returnTarget
+      ? `Return to review: ${returnTooltip}`
+      : "Return to review";
+
+    return (
+      <header
+        className={cx(
+          "tb-toolbar tb-toolbar-browse",
+          styles["tb-toolbar"],
+          styles["tb-toolbar-browse"],
+        )}
+        data-toolbar=""
+        aria-label="Toolbar"
+      >
+        <div className={cx("tb-lead", styles["tb-lead"])}>
+          <h1 className={cx("tb-browse-heading", styles["tb-browse-heading"])} tabIndex={-1}>
+            Browse
+          </h1>
+          {returnTarget && (
+            <Tooltip content={returnTooltip}>
+              <button
+                type="button"
+                className={cx(
+                  "btn tb-btn tb-btn-return",
+                  styles["tb-btn"],
+                  styles["tb-btn-return"],
+                )}
+                aria-label={returnAriaLabel}
+                onClick={() => openPr(returnTarget)}
+              >
+                Return to review
+              </button>
+            </Tooltip>
+          )}
+        </div>
+        <div className={cx("tb-sessions-slot", styles["tb-sessions-slot"])}>
+          <SessionsMenu variant="browse" onOpen={() => setDetailsOpen(false)} />
+        </div>
+        <div className={cx("tb-trail", styles["tb-trail"])}>
+          <Tooltip content="Open a pull request (⌘K)">
+            <button
+              type="button"
+              className={cx("btn btn-icon-btn tb-btn", styles["tb-btn"])}
+              aria-label="Open a pull request"
+              onClick={() => openExclusiveModal("selector")}
+            >
+              <SearchIcon />
+            </button>
+          </Tooltip>
+          <HeaderSettingsSlot />
+        </div>
+      </header>
+    );
+  }
+
+  return (
+    <header className={cx("tb-toolbar", styles["tb-toolbar"])} data-toolbar="" aria-label="Toolbar">
+      {/* Leading controls */}
+      <div className={cx("tb-lead", styles["tb-lead"])}>
+        <Tooltip content={sidebarOpen ? "Hide sidebar" : "Show sidebar"}>
+          <button
+            type="button"
+            id="side-toggle"
+            className={cx(
+              "btn btn-icon-btn btn-toggle tb-btn",
+              styles["tb-btn"],
+              sidebarOpen && styles["on"],
+            )}
+            aria-pressed={sidebarOpen}
+            aria-label={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
+            title={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
+            onClick={toggleSidebar}
+          >
+            <SidebarIcon />
+          </button>
+        </Tooltip>
+        <Tooltip content="Browse pull requests">
+          <button
+            type="button"
+            className={cx("btn btn-icon-btn tb-btn", styles["tb-btn"])}
+            aria-label="Browse"
+            onClick={showLanding}
+          >
+            <BrowseIcon />
+          </button>
+        </Tooltip>
+      </div>
+
+      {/* Centre Activity Capsule */}
+      <div className={cx("tb-centre", styles["tb-centre"])}>
+        <div className={cx("tb-capsule", styles["tb-capsule"])}>
+          {pr && (
+            <PrDetailsPopover
+              open={detailsOpen}
+              onOpenChange={setDetailsOpen}
+              pr={pr}
+              repoLabel={repoLabel}
+              repoUrl={repoUrl}
+              session={session}
+              review={review}
+              checks={checks}
+              viewerLogin={viewerLogin}
+              reviewManagementLocked={reviewManagementLocked}
+              reviewRequiredApplies={reviewRequiredApplies}
+              stateChip={stateChip}
+              stateChipTooltip={stateChipTooltip}
+              progressLabel={progressLabel}
+              progressTooltip={progressTooltip}
+              progressPercent={progressPercent}
+              cycleProgressMode={cycleProgressMode}
+            />
+          )}
+
+          {stateChip &&
+            (stateChipTooltip ? (
+              <Tooltip content={stateChipTooltip}>
+                <span className={`chip pr-state-chip pr-state-${stateChip.kind}`} tabIndex={0}>
+                  {stateChip.label}
+                </span>
+              </Tooltip>
+            ) : (
+              <span className={`chip pr-state-chip pr-state-${stateChip.kind}`}>
+                {stateChip.label}
+              </span>
+            ))}
+
+          {pr ? (
+            titleTruncated ? (
+              <Tooltip content={pr.title}>
+                <a
+                  ref={titleRef}
+                  className={cx("pr-title tb-title", styles["pr-title"], styles["tb-title"])}
+                  href={pr.url}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {repoLabel ? (
+                    <span className={cx("pr-repo-muted", styles["pr-repo-muted"])}>
+                      {repoLabel}{" "}
+                    </span>
+                  ) : null}
+                  <span className={cx("pr-number", styles["pr-number"])}>#{pr.number}</span>
+                  <span className={cx("pr-title-text", styles["pr-title-text"])}>{pr.title}</span>
+                </a>
+              </Tooltip>
+            ) : (
+              <a
+                ref={titleRef}
+                className={cx("pr-title tb-title", styles["pr-title"], styles["tb-title"])}
+                href={pr.url}
+                target="_blank"
+                rel="noreferrer"
+              >
+                {repoLabel ? (
+                  <span className={cx("pr-repo-muted", styles["pr-repo-muted"])}>{repoLabel} </span>
+                ) : null}
+                <span className={cx("pr-number", styles["pr-number"])}>#{pr.number}</span>
+                <span className={cx("pr-title-text", styles["pr-title-text"])}>{pr.title}</span>
+              </a>
+            )
+          ) : (
+            <span
+              className={cx("pr-title", styles["pr-title"], styles["tb-loading"])}
+              role="status"
+              aria-live="polite"
+            >
+              <span className={cx("pr-number", styles["pr-number"])}>#—</span>
+              <span className={cx("pr-title-text", styles["pr-title-text"])}>
+                <Spinner size="sm" />
+                Loading…
+              </span>
+            </span>
+          )}
+
+          {pr && pr.author && (
+            <UserHoverTrigger
+              login={pr.author}
+              kind={pr.authorIsBot ? "bot" : undefined}
+              url={pr.authorUrl}
+              className={cx("pr-author tb-author", styles["pr-author"], styles["tb-author"])}
+            >
+              {pr.author}
+            </UserHoverTrigger>
+          )}
+
+          {pr && (
+            <div className={cx("tb-capsule-meta", styles["tb-capsule-meta"])}>
+              <OfflineIndicator />
+              {session?.churn && <ChurnIndicator churn={session.churn} />}
+              <ChecksIndicator rollup={checks?.checks ?? pr.checks} />
+              {courtVerdict && <CourtIndicator verdict={courtVerdict} />}
+              {progressElement}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className={cx("tb-sessions-slot", styles["tb-sessions-slot"])}>
+        <SessionsMenu variant="capsule" onOpen={() => setDetailsOpen(false)} />
+      </div>
+
+      {/* Trailing controls */}
+      <div className={cx("tb-trail", styles["tb-trail"])}>
+        {/* Unified/Split segmented control (v) */}
+        <span className={cx("tb-seg", styles["tb-seg"])} role="group" aria-label="View mode">
+          <Tooltip content="Unified view (v)">
+            <button
+              type="button"
+              className={view === "unified" ? "on" : ""}
+              aria-pressed={view === "unified"}
+              aria-label="Unified view"
+              onClick={() => setView("unified")}
+            >
+              <UnifiedViewIcon />
+            </button>
+          </Tooltip>
+          <Tooltip content="Split view (v)">
+            <button
+              type="button"
+              className={view === "split" ? "on" : ""}
+              aria-pressed={view === "split"}
+              aria-label="Split view"
+              onClick={() => setView("split")}
+            >
+              <SplitViewIcon />
+            </button>
+          </Tooltip>
+        </span>
+
+        {/* Search (s) */}
+        <Tooltip content="Search the PR diff or repo (s)">
+          <button
+            type="button"
+            className={cx(
+              "btn btn-icon-btn btn-toggle tb-btn",
+              styles["tb-btn"],
+              searchPanelOpen && "on",
+            )}
+            aria-pressed={searchPanelOpen}
+            aria-label="Search"
+            onClick={() => useUi.setState((state) => ({ searchPanelOpen: !state.searchPanelOpen }))}
+          >
+            <SearchIcon />
+          </button>
+        </Tooltip>
+
+        {/* Refresh with drift dot (R) */}
+        <Tooltip content={refreshTitle(status)}>
+          <button
+            type="button"
+            className={cx(
+              "btn btn-icon-btn tb-btn",
+              styles["tb-btn"],
+              refreshing && "btn-icon-spinning",
+            )}
+            disabled={refreshing}
+            aria-busy={refreshing || undefined}
+            aria-label={refreshLabel}
+            onClick={() => void refresh()}
+          >
+            <SyncIcon />
+            {status?.changed && (
+              <span className={cx("refresh-dot", styles["refresh-dot"])} aria-hidden="true" />
+            )}
+          </button>
+        </Tooltip>
+
+        {/* Inspector toggle (Conversation toggle) */}
+        <Tooltip content={conversationOpen ? "Hide inspector (d)" : "Show inspector (d)"}>
+          <button
+            type="button"
+            id="insp-toggle"
+            className={cx(
+              "btn btn-icon-btn btn-toggle tb-btn",
+              styles["tb-btn"],
+              conversationOpen && "on",
+            )}
+            aria-pressed={conversationOpen}
+            aria-label={conversationAriaLabel(conversationCount)}
+            title={conversationOpen ? "Hide inspector" : "Show inspector"}
+            onClick={toggleConversation}
+          >
+            <CommentDiscussionIcon />
+            {conversationCount > 0 && <span className="pill">{conversationCount}</span>}
+          </button>
+        </Tooltip>
+
+        {/* Review primary + pending pill (⌘↵) */}
+        <Tooltip content="Submit review (⌘↵)">
+          <button
+            type="button"
+            className={cx(
+              "btn btn-primary tb-btn tb-btn-primary",
+              styles["tb-btn"],
+              styles["tb-btn-primary"],
+            )}
+            onClick={() => useUi.setState({ drawerOpen: true })}
+          >
+            Review
+            {pendingCount > 0 && (
+              <Tooltip content="Unsubmitted pending comments">
+                <span className="pill">{pendingCount}</span>
+              </Tooltip>
+            )}
+          </button>
+        </Tooltip>
+
+        {/* Settings gear (⌘,) */}
+        <HeaderSettingsSlot />
+      </div>
+    </header>
+  );
+};

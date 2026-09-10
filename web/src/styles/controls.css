@@ -1,0 +1,192 @@
+.btn {
+  position: relative;
+  font: inherit;
+  padding: 5px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-sunken);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.btn:hover {
+  border-color: var(--text-muted);
+}
+
+/* Any control whose mutation is in flight (see `lib/inflight.ts`) renders
+   disabled, and every disabled control reads the same way — dimmed, with no
+   hover affordance and no "clickable" cursor. The label itself changes to the
+   progressive form ("Resolving…"), which is the house pending idiom the review
+   bar's "Submitting…" established; this is just the shared visual half. */
+.btn:disabled,
+input[type="checkbox"]:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.btn:disabled:hover {
+  border-color: var(--border);
+}
+
+/* Icon-only header buttons (Inbox, Notes, Search, Refresh, History): same
+   `.btn`/`.btn-toggle` box, just tighter/square since there's no label text
+   — the icon carries the meaning, the tooltip + `aria-label` carry the
+   words. `flex: none` keeps them from ever shrinking in a wrapping row. */
+.btn-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 5px 8px;
+  flex: none;
+}
+
+.btn-icon {
+  flex: none;
+}
+
+.btn-primary {
+  background: var(--green);
+  border-color: transparent;
+  color: var(--green-fg);
+  font-weight: var(--w-semibold);
+}
+
+.btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-muted);
+}
+
+/* Shared pressed-state styling for every toggle-shaped control — segmented
+   options (theme, flat/tree, path/size), binary feature toggles
+   (whitespace, folder view, hide-reviewed), and open/closed panel buttons
+   (Notes, Search) — driven by aria-pressed rather than parallel .active
+   classes, so the "is this currently on?" look is one rule everywhere. */
+.btn-toggle[aria-pressed="true"],
+.btn-toggle[aria-pressed="true"]:hover {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--accent-fg);
+}
+
+.pill {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.25);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Focus ring: 3px ring of accent 40% outside control (replacing 2px inset) */
+:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  outline-offset: 1px;
+}
+
+/* Motion: 120-180ms ease-out on popovers and sheets; none on selection; 0ms under prefers-reduced-motion */
+.popover-popup,
+.blame-popover,
+.sheet,
+.sheet-popup,
+.drawer,
+[data-popover-popup],
+[data-dialog-popup] {
+  transition:
+    opacity 150ms ease-out,
+    transform 150ms ease-out;
+}
+
+/* Blame popover surface: usable min size, viewport-bounded, content scrolls. */
+.blame-popover {
+  min-width: 380px;
+  max-width: min(560px, calc(100vw - 32px));
+  max-height: min(70vh, 560px);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-raised);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-pop);
+  overflow: hidden;
+}
+
+.sb-row,
+.commit-row,
+.file-row,
+.search-result,
+.jb-menu-item,
+.menu-item,
+[data-highlighted] {
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Base UI Dialog sheets dropping from toolbar */
+.sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.35);
+  z-index: 50;
+}
+
+.sheet {
+  position: fixed;
+  top: var(--toolbar-h);
+  left: 50%;
+  transform: translateX(-50%);
+  width: 640px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - var(--toolbar-h) - 24px);
+  border-radius: 0 0 var(--r-lg) var(--r-lg);
+  box-shadow: var(--shadow-pop);
+  background: var(--bg-raised);
+  border: 1px solid var(--hairline);
+  border-top: none;
+  z-index: 51;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.sheet-review {
+  left: auto;
+  right: 16px;
+  transform: none;
+  width: 480px;
+}
+
+.sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.sheet-head h2,
+.sheet-head h3 {
+  margin: 0;
+  font-size: var(--fs-body);
+  font-weight: var(--w-semibold);
+}
+
+.sheet-keys {
+  display: flex;
+  gap: 14px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--hairline);
+  font-size: var(--fs-small);
+  color: var(--text-muted);
+}

@@ -48,7 +48,6 @@ import { InboxPanel } from "./InboxPanel.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { PrBrowser } from "./PrBrowser.tsx";
 import { PrSelector } from "./PrSelector.tsx";
-import { PrTabs } from "./PrTabs.tsx";
 import { Help, SECTIONS } from "./Help.tsx";
 
 const emptyChurnPayload: ChurnPayload = emptyChurn;
@@ -224,6 +223,19 @@ describe("Global bindings", () => {
     expect(useUi.getState().activeModal).toBe("help");
   });
 
+  it("t toggles the sessions menu", async () => {
+    covers("t");
+    await bootApp();
+    expect(useUi.getState().sessionsMenuOpen).toBe(false);
+    fireEvent.keyDown(document.body, { key: "t" });
+    expect(useUi.getState().sessionsMenuOpen).toBe(true);
+    await waitFor(() => {
+      expect(screen.getByRole("dialog", { name: "Open pull requests" })).toBeTruthy();
+    });
+    fireEvent.keyDown(document.body, { key: "t" });
+    expect(useUi.getState().sessionsMenuOpen).toBe(false);
+  });
+
   it("s toggles the search panel", async () => {
     covers("s");
     await bootApp();
@@ -329,20 +341,37 @@ describe("Navigation bindings", () => {
     expect(useUi.getState().scope).toBe("aaaa11..cccc33");
   });
 
-  it("⌥⇧← / ⌥⇧→ move the focused PR tab along the strip", () => {
-    covers("⌥⇧← / ⌥⇧→");
+  it("↑ / ↓ in the sessions menu walks between sessions and footer", async () => {
+    covers("↑ / ↓ in the sessions menu");
     const other = { owner: "octo", repo: "widgets", number: 3 };
-    resetUi({ pr: fixtureRef, tabs: [fixtureRef, other] });
-    renderWithData(<PrTabs />);
-    const first = screen.getAllByRole("tab")[0]!;
+    resetUi({ pr: fixtureRef, tabs: [fixtureRef, other], sessionsMenuOpen: true });
+    renderWithData(<App />);
+    const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
+    const mains = popup.querySelectorAll<HTMLElement>(".sessions-row-main");
+    const first = mains[0];
+    const second = mains[1];
+    if (!first || !second) throw new Error("Expected session rows");
     first.focus();
-    fireEvent.keyDown(first, { key: "ArrowRight", altKey: true, shiftKey: true });
+    expect(document.activeElement).toBe(first);
+
+    fireEvent.keyDown(popup, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(second);
+  });
+
+  it("⌥⇧↑ / ⌥⇧↓ moves the focused session up / down in the sessions menu", async () => {
+    covers("⌥⇧↑ / ⌥⇧↓");
+    const other = { owner: "octo", repo: "widgets", number: 3 };
+    resetUi({ pr: fixtureRef, tabs: [fixtureRef, other], sessionsMenuOpen: true });
+    renderWithData(<App />);
+    const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
+    const first = popup.querySelector<HTMLElement>(".sessions-row-main");
+    if (!first) throw new Error("Expected session row");
+    first.focus();
+
+    fireEvent.keyDown(popup, { key: "ArrowDown", altKey: true, shiftKey: true });
     expect(useUi.getState().tabs).toEqual([other, fixtureRef]);
-    fireEvent.keyDown(screen.getAllByRole("tab")[1]!, {
-      key: "ArrowLeft",
-      altKey: true,
-      shiftKey: true,
-    });
+
+    fireEvent.keyDown(popup, { key: "ArrowUp", altKey: true, shiftKey: true });
     expect(useUi.getState().tabs).toEqual([fixtureRef, other]);
   });
 });

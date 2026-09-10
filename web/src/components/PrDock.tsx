@@ -14,13 +14,22 @@
 // relaunch on a different port — and restored when the PR is mounted again (tab
 // switch, reload, or a later session).
 
-import { useCallback, useEffect, useRef, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import {
   DockviewReact,
   Orientation,
   type DockviewApi,
   type DockviewReadyEvent,
   type DockviewTheme,
+  type IDockviewPanelHeaderProps,
   type IDockviewPanelProps,
   type SerializedDockview,
 } from "dockview-react";
@@ -31,12 +40,80 @@ import { persistPr, readPr } from "../lib/uiState.ts";
 import { closePanelById, prTabKey, setActivePanel, useUi } from "../store.ts";
 import { DiffPane } from "./DiffPane.tsx";
 
-/** Skinned via the `.dockview-theme-purr` variable block in styles.css. */
-const purrTheme: DockviewTheme = { name: "purr", className: "dockview-theme-purr" };
+/** Skinned via the `.dockview-theme-purr` variable block in dock.css. */
+const purrTheme: DockviewTheme = { name: "purr", className: "dockview-theme-purr", gap: 0 };
 
 const DiffPanel = (props: IDockviewPanelProps): ReactNode => <DiffPane panelId={props.api.id} />;
 
 const components = { diff: DiffPanel };
+
+export type PrDockTabApi = Pick<
+  IDockviewPanelHeaderProps["api"],
+  "close" | "isActive" | "onDidActiveChange" | "onDidTitleChange" | "setActive" | "title"
+>;
+
+export interface PrDockTabProps {
+  api: PrDockTabApi;
+}
+
+/**
+ * Custom tab component rendered for groups with 2+ panels, styled like document tabs.
+ */
+export const PrDockTab = ({ api }: PrDockTabProps): ReactNode => {
+  const [title, setTitle] = useState(api.title);
+  const [active, setActive] = useState(api.isActive);
+
+  useEffect(() => {
+    const d1 = api.onDidTitleChange((event) => setTitle(event.title));
+    const d2 = api.onDidActiveChange((event) => setActive(event.isActive));
+    setTitle(api.title);
+    setActive(api.isActive);
+    return () => {
+      d1.dispose();
+      d2.dispose();
+    };
+  }, [api]);
+
+  const onClose = (event: MouseEvent | KeyboardEvent): void => {
+    event.preventDefault();
+    event.stopPropagation();
+    api.close();
+  };
+
+  const onCloseKeyDown = (event: KeyboardEvent): void => {
+    if (event.key === "Enter" || event.key === " ") {
+      onClose(event);
+    }
+  };
+
+  return (
+    <div
+      className={`dock-tab doctab${active ? " active on" : ""}`}
+      onClick={() => api.setActive()}
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return;
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          api.setActive();
+        }
+      }}
+      tabIndex={0}
+      role="tab"
+      aria-selected={active}
+    >
+      <span className="dock-tab-title doctab-title">{title}</span>
+      <button
+        type="button"
+        className="dock-tab-close doctab-close"
+        aria-label={`Close ${title}`}
+        onClick={onClose}
+        onKeyDown={onCloseKeyDown}
+      >
+        ×
+      </button>
+    </div>
+  );
+};
 
 /**
  * A panel's tab title: its folder in folder view, else its file's basename.
@@ -211,6 +288,21 @@ export const PrDock = ({ prKey }: { prKey: string }): ReactNode => {
         return pr !== null && prTabKey(pr) === prKey;
       };
 
+      /**
+       * Hides the tab strip header for a lone panel in the dock, and shows
+       * it once two or more panels exist across the dock.
+       */
+      const updateHeaderVisibility = (): void => {
+        const total = typeof api.totalPanels === "number" ? api.totalPanels : api.panels.length;
+        const lone = total <= 1;
+        for (const group of api.groups) {
+          const header = group.model?.header ?? group.header;
+          if (header && header.hidden !== lone) {
+            header.hidden = lone;
+          }
+        }
+      };
+
       const seed = (layout: PanelLayout): void => {
         let previous: string | null = null;
         for (const panel of layout.panels) {
@@ -261,6 +353,7 @@ export const PrDock = ({ prKey }: { prKey: string }): ReactNode => {
         );
         for (const panel of stale) api.removePanel(panel);
         if (api.activePanel?.id !== layout.active) api.getPanel(layout.active)?.api.setActive();
+        updateHeaderVisibility();
       };
 
       // On unmount after a tab switch the store already points at the next
@@ -279,7 +372,12 @@ export const PrDock = ({ prKey }: { prKey: string }): ReactNode => {
         if (!ref) return;
         try {
           persistPr(ref, {
-            layout: { dock: api.toJSON(), panels: [...layout.panels], active: layout.active },
+            layout: {
+              version: 2,
+              dock: api.toJSON(),
+              panels: [...layout.panels],
+              active: layout.active,
+            },
           });
         } catch {
           // A disposed api (unmount race) just skips this save.
@@ -306,6 +404,7 @@ export const PrDock = ({ prKey }: { prKey: string }): ReactNode => {
         }
       }
       if (!seeded) seed(layout);
+      updateHeaderVisibility();
       reconcile();
 
       const disposables = [
@@ -314,6 +413,16 @@ export const PrDock = ({ prKey }: { prKey: string }): ReactNode => {
         }),
         api.onDidRemovePanel((panel) => {
           if (isCurrent()) closePanelById(panel.id);
+          updateHeaderVisibility();
+        }),
+        api.onDidAddPanel(() => {
+          updateHeaderVisibility();
+        }),
+        api.onDidAddGroup(() => {
+          updateHeaderVisibility();
+        }),
+        api.onDidRemoveGroup(() => {
+          updateHeaderVisibility();
         }),
         api.onDidLayoutChange(() => schedulePersist()),
       ];
@@ -344,6 +453,11 @@ export const PrDock = ({ prKey }: { prKey: string }): ReactNode => {
     <DockviewReact
       className="pr-dock"
       components={components}
+      defaultTabComponent={PrDockTab}
+      disableDnd
+      disableFloatingGroups
+      dndEdges={false}
+      hideBorders
       onReady={onReady}
       theme={purrTheme}
     />

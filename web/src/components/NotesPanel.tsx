@@ -103,16 +103,26 @@ const NoteRow = ({ note }: { note: NotePayload }): ReactNode => {
  * opens its file, and flashes its line; a stale note (no known blob match)
  * shows a "stale" badge with the jump disabled.
  */
-export const NotesPanel = (): ReactNode => {
-  const open = useUi((state) => state.notesPanelOpen);
+export const NotesPanel = ({
+  open: openProp,
+  onClose,
+  className,
+}: {
+  open?: boolean;
+  onClose?: () => void;
+  className?: string;
+} = {}): ReactNode => {
+  const storeOpen = useUi((state) => state.notesPanelOpen);
+  const open = openProp ?? storeOpen;
   const { data, isPending, isError } = useNotes();
+  const handleClose = onClose ?? (() => useUi.setState({ notesPanelOpen: false }));
   if (!open) return null;
   const notes = data?.notes ?? [];
   return (
-    <div className="notes-panel">
+    <div className={`notes-panel${className ? ` ${className}` : ""}`}>
       <header>
         <h3>Notes</h3>
-        <button className="btn btn-ghost" onClick={() => useUi.setState({ notesPanelOpen: false })}>
+        <button className="btn btn-ghost" onClick={handleClose}>
           ×
         </button>
       </header>

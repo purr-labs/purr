@@ -9,12 +9,16 @@ import {
 import type { SearchMode, SearchResult } from "@purr/api-types";
 
 import { jumpToSearchResult } from "../actions.ts";
+import { cx } from "../lib/cx.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
 import { isSearchResultOpenable } from "../lib/search.ts";
 import { useSearch, useSession } from "../queries.ts";
 import { SEARCH_MAX_CTX, setSearchCtx, setSearchMode, useUi } from "../store.ts";
+import { Button } from "../ui/Button/Button.tsx";
+import { Sheet, SheetKeys } from "../ui/Sheet/Sheet.tsx";
 import { LoadingLine } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import styles from "./SearchPanel.module.css";
 
 /** How long after the last keystroke a search actually fires. */
 const SEARCH_DEBOUNCE_MS = 300;
@@ -66,11 +70,10 @@ const ctxOnChange = (event: ChangeEvent<HTMLInputElement>): void => {
 };
 
 /**
- * The diff-search panel: search the head diff's changed lines, the same plus
- * nearby context lines, or the whole repo at head. Sidebar-style like the
- * Notes panel, and follows the same open/close conventions (header button,
- * `s`, and Escape). Query is transient; mode and (for `context`) the
- * adjacent-lines count persist across sessions (`store.ts`).
+ * The diff-search sheet (s): search the head diff's changed lines, the same plus
+ * nearby context lines, or the whole repo at head. Drops from the toolbar as a
+ * Base UI Dialog sheet, preserving the three segmented scopes, query debounce,
+ * keyboard navigation, and result opening behaviors.
  */
 export const SearchPanel = (): ReactNode => {
   const open = useUi((state) => state.searchPanelOpen);
@@ -89,8 +92,6 @@ export const SearchPanel = (): ReactNode => {
   // cursor back at the top.
   useEffect(() => setActiveIndex(0), [search.data]);
 
-  if (!open) return null;
-
   const openResult = (result: SearchResult, options?: { split?: boolean }): void => {
     if (!session || !isSearchResultOpenable(session.headFiles, result)) return;
     jumpToSearchResult(result, options);
@@ -108,24 +109,35 @@ export const SearchPanel = (): ReactNode => {
       const result = results[activeIndex];
       if (result) openResult(result);
     }
-    // Escape is left to the global keyboard handler, which closes the panel
-    // (and every other overlay) the same way it closes the Notes panel.
   };
 
+  if (!open) return null;
+
   return (
-    <div className="search-panel">
-      <header>
+    <Sheet
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) useUi.setState({ searchPanelOpen: false });
+      }}
+      variant="drop"
+      trap="manual"
+      restoreFocus={false}
+      aria-label="Search"
+      className={styles["search-panel"]}
+    >
+      <header className={styles["search-header"]}>
         <h3>Search</h3>
-        <button
-          className="btn btn-ghost"
+        <Button
+          variant="ghost"
+          aria-label="Close search"
           onClick={() => useUi.setState({ searchPanelOpen: false })}
         >
           ×
-        </button>
+        </Button>
       </header>
-      <div className="search-input-row">
+      <div className={styles["search-input-row"]}>
         <input
-          className="search-input"
+          className={styles["search-input"]}
           type="search"
           placeholder="Search…"
           autoFocus
@@ -140,18 +152,19 @@ export const SearchPanel = (): ReactNode => {
             took two presses. A separate "?" affordance keeps the hint one
             hover/focus away without hijacking the input's own focus state. */}
         <Tooltip content="Case-insensitive substring by default. Wrap in /regex/ for a regex — Repo mode runs it through git grep's POSIX ERE, not JS regex (e.g. \d/\w/\s are translated for you; lookaheads and other JS-only syntax aren't supported there).">
-          <button
-            type="button"
-            className="btn btn-ghost search-help"
+          <Button
+            variant="ghost"
+            tabIndex={0}
+            className={styles["search-help"]}
             aria-label="Search syntax help"
           >
             ?
-          </button>
+          </Button>
         </Tooltip>
       </div>
-      <div className="search-mode" role="radiogroup" aria-label="Search scope">
+      <div className={styles["search-mode"]} role="radiogroup" aria-label="Search scope">
         {MODES.map((value) => (
-          <label key={value} className="search-mode-option">
+          <label key={value} className={styles["search-mode-option"]}>
             <input
               type="radio"
               name="search-mode"
@@ -163,7 +176,7 @@ export const SearchPanel = (): ReactNode => {
         ))}
       </div>
       {mode === "context" && (
-        <label className="search-ctx">
+        <label className={styles["search-ctx"]}>
           Context lines
           <input type="number" min={0} max={SEARCH_MAX_CTX} value={ctx} onChange={ctxOnChange} />
         </label>
@@ -177,15 +190,15 @@ export const SearchPanel = (): ReactNode => {
         <div className="empty">No matches</div>
       )}
       {results.length > 0 && (
-        <div className="search-summary">
+        <div className={styles["search-summary"]}>
           {results.length} match{results.length === 1 ? "" : "es"}
           {search.data?.truncated && " — showing the first batch, refine your search"}
         </div>
       )}
-      <div className="search-results">
+      <div className={styles["search-results"]}>
         {groups.map((group) => (
-          <div key={group.path} className="search-group">
-            <div className="search-group-path">{group.path}</div>
+          <div key={group.path} className={styles["search-group"]}>
+            <div className={styles["search-group-path"]}>{group.path}</div>
             {group.results.map((result) => {
               const index = indexOfResult.get(result) ?? 0;
               const openable = session ? isSearchResultOpenable(session.headFiles, result) : true;
@@ -200,16 +213,18 @@ export const SearchPanel = (): ReactNode => {
                 >
                   <button
                     type="button"
-                    className={`search-result ${index === activeIndex ? "active" : ""} ${
-                      openable ? "" : "unopenable"
-                    }`}
+                    className={cx(
+                      styles["search-result"],
+                      index === activeIndex && styles["active"],
+                      !openable && styles["unopenable"],
+                    )}
                     disabled={!openable}
                     onClick={(event) =>
                       openResult(result, { split: event.metaKey || event.ctrlKey })
                     }
                   >
-                    <span className="search-result-line">{result.line}</span>
-                    <span className="search-result-text">
+                    <span className={styles["search-result-line"]}>{result.line}</span>
+                    <span className={styles["search-result-text"]}>
                       {highlighted(result.text, result.matchStart, result.matchEnd)}
                     </span>
                   </button>
@@ -219,6 +234,20 @@ export const SearchPanel = (): ReactNode => {
           </div>
         ))}
       </div>
-    </div>
+      <SheetKeys>
+        <span>
+          <kbd>↑↓</kbd> move
+        </span>
+        <span>
+          <kbd>↩</kbd> open in diff
+        </span>
+        <span>
+          <kbd>⌘↩</kbd> open in split
+        </span>
+        <span>
+          <kbd>esc</kbd> close
+        </span>
+      </SheetKeys>
+    </Sheet>
   );
 };

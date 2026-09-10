@@ -9,7 +9,7 @@ import { BusyAnnouncer, ButtonProgress, LoadingLine, SkeletonRows, Spinner } fro
 // Read the raw stylesheet the same way styles.test.ts does — vitest does not
 // process CSS, so the reduced-motion branch (a `@media` override, not a JS
 // code path) is verified by reading the source rather than rendering it.
-const css = readFileSync(join(dirname(__filename), "../styles.css"), "utf-8");
+const css = readFileSync(join(dirname(__filename), "../styles/base.css"), "utf-8");
 
 describe("Spinner", () => {
   it("renders an aria-hidden SVG glyph — decoration only, never a standalone status", () => {

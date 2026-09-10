@@ -1,0 +1,129 @@
+.review-bar {
+  padding: 12px;
+}
+
+.review-bar textarea {
+  width: 100%;
+  min-height: 80px;
+  margin: var(--space-4, 8px) 0;
+  font: inherit;
+  border-radius: var(--r-control);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  padding: var(--space-4, 8px);
+  resize: vertical;
+}
+
+.review-bar [class*="md-editor-preview"] {
+  min-height: 80px;
+  margin: var(--space-4, 8px) 0;
+}
+
+.drawer-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.drawer-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+
+.drawer-actions label {
+  color: var(--text-muted);
+  display: flex;
+  gap: var(--space-2, 4px);
+  align-items: center;
+}
+
+.drawer-actions button,
+.drawer-actions > [class*="tooltip-disabled-wrap"] {
+  margin-left: auto;
+}
+
+.review-bar-pending {
+  list-style: none;
+  margin: var(--space-4, 8px) 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 4px);
+  max-height: 160px;
+  overflow: auto;
+}
+
+.review-bar-pending-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1, 2px);
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--border-muted);
+  border-radius: var(--r-control);
+  padding: 6px var(--space-4, 8px);
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.review-bar-pending-item:hover {
+  background: var(--bg-sunken);
+}
+
+.review-bar-pending-item-unanchored {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.review-bar-pending-item-unanchored:hover {
+  background: none;
+}
+
+.review-bar-pending-loc {
+  font-family: var(--mono);
+  font-size: var(--fs-small);
+  color: var(--text-muted);
+}
+
+.review-bar-pending-snippet {
+  font-size: var(--fs-caption);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.review-bar-pending-actions {
+  display: flex;
+  gap: var(--space-4, 8px);
+  justify-content: flex-end;
+  margin-top: var(--space-2, 4px);
+  width: 100%;
+}
+
+.review-bar-pending-item textarea {
+  width: 100%;
+}
+
+.review-error {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: var(--space-4, 8px) 10px;
+  border: 1px solid var(--red);
+  border-radius: var(--r-control);
+  color: var(--red);
+  font-size: var(--fs-caption);
+}
+
+.local-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2, 4px);
+}

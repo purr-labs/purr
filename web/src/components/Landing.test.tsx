@@ -3,8 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, fireEvent } from "@testing-library/react";
 import type { RecentPrsPayload } from "@purr/api-types";
 
-import { resetUi } from "../test/fixtures.tsx";
-import { useUi } from "../store.ts";
+import { fixtureRef, resetUi } from "../test/fixtures.tsx";
 import { Landing } from "./Landing.tsx";
 
 /**
@@ -48,14 +47,11 @@ describe("Landing", () => {
     expect(screen.getByText(/No involved pull requests/)).toBeDefined();
   });
 
-  it("renders the toolbar's search button and settings cogwheel, and opens the dialog finder on click", () => {
+  it("does not duplicate finder and settings buttons, which are provided by the application toolbar", () => {
     renderLanding({ prs: [] });
-    expect(useUi.getState().activeModal).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Open a pull request" }));
-    // `Landing` itself only sets the flag — `App.tsx` is what actually mounts
-    // the dialog (see `App.test.tsx`'s own case for that half).
-    expect(useUi.getState().activeModal).toBe("selector");
-    expect(screen.getByRole("button", { name: "Settings" })).toBeDefined();
+    // Finder and settings live in the shared Toolbar, not duplicated in the landing body
+    expect(screen.queryByRole("button", { name: "Open a pull request" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Settings" })).toBeNull();
   });
 
   it("shows exactly ONE scope chip — the dashboard's own, shared via landingScope", () => {
@@ -66,5 +62,19 @@ describe("Landing", () => {
     expect(screen.getAllByLabelText("Scope: o/r. Change scope")).toHaveLength(1);
     fireEvent.click(screen.getByLabelText("Widen scope from o/r"));
     expect(screen.getAllByLabelText("Scope: o. Change scope")).toHaveLength(1);
+  });
+
+  it("renders the Open sessions band when open tabs exist", () => {
+    resetUi({ pr: null, tabs: [fixtureRef], booted: false });
+    renderLanding({ prs: [] });
+    expect(screen.getByRole("heading", { name: "Open sessions (1)" })).toBeDefined();
+    expect(screen.getByText("octo/purr#7")).toBeDefined();
+  });
+
+  it("omits the Open sessions band when tabs is empty", () => {
+    resetUi({ pr: null, tabs: [], booted: false });
+    renderLanding({ prs: [] });
+    expect(screen.queryByRole("heading", { name: /Open sessions/i })).toBeNull();
+    expect(document.querySelector(".session-list")).toBeNull();
   });
 });

@@ -5,14 +5,28 @@
 // proxies /api to a locally running purr server: start one on a fixed port
 // (`purr <pr> --port 7777 --no-open`) or point PURR_API at its printed URL.
 
-import { dirname } from "node:path";
+import { basename, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 
+export function generateScopedName(name: string, filename: string): string {
+  return `${basename(filename.split("?")[0] ?? filename).replace(/\.module\.css$/, "")}__${name}`;
+}
+
 export default defineConfig({
   root: dirname(fileURLToPath(import.meta.url)),
   plugins: [react()],
+  css: {
+    modules: {
+      // Readable + greppable in DevTools: `Sheet__sheet-head`. No hash: basenames
+      // of *.module.css are unique (enforced by test, §7.3). A function rather
+      // than "[name]__[local]": `[name]` for Sheet.module.css yields "Sheet.module".
+      generateScopedName,
+      // localsConvention deliberately unset: keys are the kebab-case class names
+      // exactly as written in the CSS, accessed as styles["sheet-head"]. See below.
+    },
+  },
   build: {
     outDir: "dist",
     emptyOutDir: true,
@@ -37,5 +51,8 @@ export default defineConfig({
     environment: "jsdom",
     include: ["src/**/*.test.{ts,tsx}"],
     setupFiles: ["src/test/setup.ts"],
+    // css.include stays at its default ([]): module files hit Vitest's Proxy,
+    // which returns the accessed key as the class name, unhashed.
+    css: { modules: { classNameStrategy: "non-scoped" } },
   },
 });

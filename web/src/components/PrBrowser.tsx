@@ -62,8 +62,7 @@ import type {
 
 import { openPr, openPrBackground } from "../actions.ts";
 import { api } from "../api.ts";
-import { HeaderSettingsSlot } from "./HeaderSettingsSlot.tsx";
-import { SearchIcon, SyncIcon } from "./icons.tsx";
+import { SyncIcon } from "./icons.tsx";
 import { OfflineIndicator } from "./OfflineIndicator.tsx";
 import { ScopeMenu } from "./ScopeMenu.tsx";
 import { ButtonProgress, LoadingLine, SkeletonRows } from "./Spinner.tsx";
@@ -120,7 +119,7 @@ import {
   useRecentPrs,
   type BrowseParams,
 } from "../queries.ts";
-import { openExclusiveModal, toast, upsertTabIdentity, useUi } from "../store.ts";
+import { toast, upsertTabIdentity, useUi } from "../store.ts";
 
 /** Statuses the design's degraded-mode banner covers (§3.7 / §2.7's vocabulary). */
 const DEGRADED: ReadonlySet<string> = new Set(["rate-limited", "budget", "offline", "error"]);
@@ -1357,7 +1356,7 @@ export const PrBrowser = (): ReactNode => {
       <div className="pr-browser-toolbar">
         <div className="pr-browser-toolbar-left">
           {scopeLabelText !== null ? (
-            <span className="pr-scope-chip">
+            <span className="pr-scope-chip" data-scope-menu-part="trigger">
               <button
                 type="button"
                 ref={scopeTriggerRef}
@@ -1390,6 +1389,7 @@ export const PrBrowser = (): ReactNode => {
               type="button"
               ref={scopeTriggerRef}
               className="pr-scope-chip pr-scope-chip-search"
+              data-scope-menu-part="trigger"
               aria-label="Search in a repo or owner"
               aria-expanded={menuOpen}
               onClick={() => setMenuOpen(!menuOpen)}
@@ -1413,24 +1413,6 @@ export const PrBrowser = (): ReactNode => {
           <OfflineIndicator variant="landing" />
         </div>
         <div className="pr-browser-toolbar-right">
-          {/* The one way to open the finder from here: same `dialog` variant
-              ⌘K and the tab strip's "+" open, never embedded inline — see
-              `Landing.tsx`'s own doc. */}
-          <Tooltip content="Open a pull request (⌘K)">
-            <button
-              type="button"
-              className="btn btn-icon-btn"
-              aria-label="Open a pull request"
-              // `openExclusiveModal`, not a bare `selectorOpen: true`: closes
-              // Settings or Help first if either was open (F1, second
-              // review pass) — otherwise this button could stack the
-              // finder's dialog on top of one of them.
-              onClick={() => openExclusiveModal("selector")}
-            >
-              <SearchIcon />
-            </button>
-          </Tooltip>
-          <HeaderSettingsSlot />
           <Tooltip
             content={
               degraded

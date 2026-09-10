@@ -10,11 +10,46 @@ import {
   type ThemeMode,
 } from "./lib/themeFamilies.ts";
 
-// Reads the raw stylesheet rather than importing it (vitest doesn't process
-// CSS) — just enough to assert the intraline emphasis tokens exist in BOTH
-// the light (`:root`) and dark (`[data-theme="dark"]`) blocks, and that
-// `.intraline` actually consumes them.
-const css = readFileSync(join(dirname(__filename), "styles.css"), "utf-8");
+// Reads the split stylesheets rather than importing them (vitest doesn't process
+// CSS). tokens.css + families.css are read and concatenated for token and
+// contrast pin parsing (spec §3.8); all style files are concatenated in exact
+// import order to verify whole-app rules and selectors.
+const tokensCss = readFileSync(join(dirname(__filename), "styles", "tokens.css"), "utf-8");
+const familiesCss = readFileSync(join(dirname(__filename), "styles", "families.css"), "utf-8");
+const tokensAndFamilies = tokensCss + familiesCss;
+
+const STYLES_ORDER = [
+  "tokens.css",
+  "families.css",
+  "base.css",
+  "controls.css",
+  "toolbar.css",
+  "sidebar.css",
+  "content.css",
+  "dock.css",
+  "diff.css",
+  "inspector.css",
+  "conversation.css",
+  "inbox.css",
+  "notes.css",
+  "merge.css",
+  "editor.css",
+  "search.css",
+  "shell.css",
+] as const;
+
+const MODULE_FILES = [
+  "components/Toolbar.module.css",
+  "components/Sidebar.module.css",
+  "components/JumpBar.module.css",
+  "components/Inspector.module.css",
+  "components/PrDetailsPopover.module.css",
+];
+
+const css = [
+  ...STYLES_ORDER.map((file) => readFileSync(join(dirname(__filename), "styles", file), "utf-8")),
+  ...MODULE_FILES.map((file) => readFileSync(join(dirname(__filename), file), "utf-8")),
+].join("\n");
 
 /**
  * Extracts one selector's rule BODY (between its `{` and matching `}`) by
@@ -28,9 +63,9 @@ const css = readFileSync(join(dirname(__filename), "styles.css"), "utf-8");
  * neither block below has any NESTED `{`/`}` of its own, which holds here —
  * both are flat custom-property declarations.
  */
-const ruleBody = (selector: string): string => {
+const ruleBody = (selector: string, source: string = css): string => {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const match = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(css);
+  const match = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(source);
   if (!match) throw new Error(`stylesheet has no rule for selector: ${selector}`);
   return match[1] ?? "";
 };
@@ -54,8 +89,8 @@ const tokenValues = (name: string): string[] =>
     (match[1] ?? "").trim(),
   );
 
-const rootBlock = ruleBody(':root,\n[data-theme="light"]');
-const darkBlock = ruleBody('[data-theme="dark"]');
+const rootBlock = ruleBody(':root,\n[data-theme="light"]', tokensAndFamilies);
+const darkBlock = ruleBody('[data-theme="dark"]', tokensAndFamilies);
 
 describe("intraline emphasis theme tokens", () => {
   it("defines --add-emph and --del-emph in the light theme block", () => {
@@ -283,11 +318,11 @@ const isMode = (value: string): value is ThemeMode => value === "light" || value
  * capture exactly (mode, id, body) in that order — the shape both the
  * family-block pattern and the per-family colorblind-override pattern
  * share (the latter just has one more literal attribute before its `{`). */
-const scanBlocks = (pattern: RegExp): FamilyBlock[] => {
+const scanBlocks = (pattern: RegExp, source: string = tokensAndFamilies): FamilyBlock[] => {
   const blocks: FamilyBlock[] = [];
   let m: RegExpExecArray | null;
   const re = new RegExp(pattern, "g");
-  while ((m = re.exec(css))) {
+  while ((m = re.exec(source))) {
     const [, mode, id, body] = m;
     if (!mode || !id || body === undefined || !isMode(mode)) continue;
     blocks.push({ mode, id, props: parseProps(body) });
@@ -315,10 +350,10 @@ const familyCbOverrides = scanBlocks(
 // (0,2,0) specificity as `[data-theme="light"][data-color-vision=
 // "colorblind"]` would have had, via `:not([data-theme="dark"])` instead.
 const lightColorblindBlock = parseProps(
-  ruleBody('[data-color-vision="colorblind"]:not([data-theme="dark"])'),
+  ruleBody('[data-color-vision="colorblind"]:not([data-theme="dark"])', tokensAndFamilies),
 );
 const darkColorblindBlock = parseProps(
-  ruleBody('[data-theme="dark"][data-color-vision="colorblind"]'),
+  ruleBody('[data-theme="dark"][data-color-vision="colorblind"]', tokensAndFamilies),
 );
 const rootProps = parseProps(rootBlock);
 const darkProps = parseProps(darkBlock);
@@ -509,15 +544,8 @@ describe("mode-default blocks stay complete (fallback for an unknown/missing fam
 });
 
 // The PR tab tooltip's at-a-glance card (tab-tooltip-card layer): the
-// widened `.tooltip-wide` modifier (past the primitive's own 320px cap) and
 // the card's own title-clamp/line-ellipsis rules.
 describe("tab-tooltip-card layout", () => {
-  it("widens the tooltip past the primitive's own max-width", () => {
-    const wide = ruleBody(".tooltip-wide");
-    expect(wide).toMatch(/max-width:\s*360px/);
-    expect(wide).toMatch(/width:\s*360px/);
-  });
-
   it("clamps the title to two lines instead of wrapping the whole card", () => {
     const title = ruleBody(".pr-tab-card-title");
     expect(title).toMatch(/-webkit-line-clamp:\s*2/);
@@ -537,38 +565,22 @@ describe("tab-tooltip-card layout", () => {
   it("pins the stale-verdict span to a crisp 1px border, not the browser's unset-width default", () => {
     expect(ruleBody(".pr-tab-card-verdict")).toMatch(/border-width:\s*1px/);
   });
-
-  // `role="tablist"` (PrTabs.tsx) wraps only the tab children now — this
-  // wrapper must cost nothing layout-wise, or the tabs would no longer be
-  // direct flex children of `.pr-tabs` and its `gap`/`align-items` would
-  // stop applying to them.
-  it("costs the tablist wrapper no layout box of its own", () => {
-    expect(ruleBody(".pr-tabs-list")).toMatch(/display:\s*contents/);
-  });
 });
 
-// The tab strip's own two-span label (tab-identity design §6): a mono ref that
-// never changes width, plus a CSS-truncated title.
-describe("tab label: ref + title", () => {
-  it("truncates the title with an ellipsis on one line, under a fixed cap", () => {
-    const title = ruleBody(".pr-tab-title");
-    expect(title).toMatch(/max-width:\s*200px/);
-    expect(title).toMatch(/overflow:\s*hidden/);
-    expect(title).toMatch(/text-overflow:\s*ellipsis/);
-    expect(title).toMatch(/white-space:\s*nowrap/);
-  });
-
+describe("session row and dropdown styles", () => {
   it("keeps the ref in the mono face, and never lets it shrink", () => {
     const refRule = ruleBody(".pr-tab-ref");
     expect(refRule).toMatch(/font-family:\s*var\(--mono\)/);
     expect(refRule).toMatch(/flex:\s*none/);
   });
 
-  it("gives the title NO color of its own, so it inherits the tab's pinned pair", () => {
-    // Both `.pr-tab`'s colors (`--text-muted`, `--text` when active) are already
-    // contrast-checked against `--bg-sunken`/`--bg` for every family ×
-    // color-vision pair below. A color here would be a new, unpinned pixel.
-    expect(ruleBody(".pr-tab-title")).not.toMatch(/(^|[^-])color:/);
+  it("clips capsule content to the capsule pill", () => {
+    expect(ruleBody(".tb-capsule")).toMatch(/overflow:\s*hidden/);
+  });
+
+  it("styles the sessions trigger unread pill badge", () => {
+    const pill = ruleBody(".tb-sessions-trigger .pill");
+    expect(pill).toMatch(/position:\s*absolute/);
   });
 });
 
@@ -934,9 +946,67 @@ describe("markdown editor toolbar row", () => {
 // #17: the help modal's key column wrapped mid-key ("⇧click a commit",
 // "drag / ⇧click line numbers") at the old 380px/80px-column sizing.
 describe("help modal sizing", () => {
-  it("is wide enough for the longest key to sit on one line", () => {
+  it("lets .sheet own the surface while .help owns the key grid", () => {
     const help = ruleBody(".help");
-    expect(help).toMatch(/width:\s*680px/);
+    expect(help).not.toMatch(/position:\s*fixed/);
+    expect(help).not.toMatch(/inset:\s*0/);
+  });
+
+  it("gives the help sheet its own grid, radii, cap and scroller", () => {
+    const sheet = ruleBody(".sheet.help-sheet");
+    expect(sheet).toMatch(/display:\s*grid/);
+    expect(sheet).toMatch(/overflow-y:\s*auto/);
+    expect(sheet).toMatch(/max-height:\s*min\(64vh,\s*560px\)/);
+    expect(sheet).toMatch(/border-radius:\s*var\(--r-lg\)/);
+  });
+
+  it("overlays gutter line-actions without per-row sticky boxes", () => {
+    const actions = ruleBody(".line-actions");
+    expect(actions).toMatch(/display:\s*none/);
+    // Geometry is unconditional (absolute overlay of the host gutter number
+    // cell): no sticky, no negative margin, no transform, no float.
+    expect(actions).toMatch(/position:\s*absolute/);
+    expect(actions).toMatch(/left:\s*4px/);
+    expect(actions).toMatch(/width:\s*60px/);
+    expect(actions).toMatch(/height:\s*18px/);
+    expect(actions).not.toMatch(/sticky/);
+    expect(actions).not.toMatch(/transform/);
+    expect(actions).not.toMatch(/float/);
+    // Visibility only: row hover OR an open blame popover keeps the strip
+    // mounted with identical geometry, so the anchor never moves
+    // mid-interaction.
+    expect(css).toMatch(
+      /tr:hover \.line-actions,\s*\n\.line-actions:has\(\[data-blame-open\]\)\s*\{[^}]*display:\s*flex/,
+    );
+    // Host gutters expose the strip; frozen nowrap gutters keep sticky.
+    expect(ruleBody("td.num:has(> .line-actions)")).toMatch(/overflow:\s*visible/);
+  });
+
+  it("freezes nowrap gutter numbers so actions stay over the gutter", () => {
+    expect(ruleBody('table.diff-table.nowrap:not(.split) td.num[data-side="LEFT"]')).toMatch(
+      /position:\s*sticky/,
+    );
+    expect(ruleBody('table.diff-table.nowrap:not(.split) td.num[data-side="RIGHT"]')).toMatch(
+      /left:\s*56px/,
+    );
+  });
+
+  it("pads the blame popover content", () => {
+    expect(ruleBody(".blame-panel")).toMatch(/padding:\s*12px 14px/);
+  });
+
+  it("styles the details progress bar in the popover module", () => {
+    const bar = ruleBody(".pr-details-progress-bar");
+    expect(bar).toMatch(/width:\s*120px/);
+    expect(bar).toMatch(/background:\s*var\(--bg-sunken\)/);
+  });
+
+  it("keeps the gutter strip mounted while its blame popover is open", () => {
+    expect(ruleBody(".line-actions:has([data-blame-open])")).toMatch(/display:\s*flex/);
+  });
+
+  it("spans the help header across both grid columns", () => {
+    expect(ruleBody(".sheet.help-sheet .help-head")).toMatch(/grid-column:\s*1 \/ -1/);
   });
 
   it("sizes the key column to content and never wraps a key", () => {
@@ -1173,6 +1243,14 @@ describe("the document is never the scroller (#11)", () => {
     }
   });
 
+  it("splits the sidebar into two flex regions with a row-resize divider", () => {
+    expect(ruleBody(".commit-rail")).toMatch(/flex:\s*0 1 var\(--sidebar-split, 40%\)/);
+    expect(ruleBody(".file-list")).toMatch(/flex:\s*1 1 0/);
+    expect(ruleBody(".sidebar-split-handle")).toMatch(/cursor:\s*row-resize/);
+    expect(ruleBody(".sidebar-split-handle")).toMatch(/flex:\s*none/);
+    expect(ruleBody(".sb-filetools,\n.filetools,\n.file-filter-controls")).toMatch(/flex:\s*none/);
+  });
+
   // The corollary the Settings modal was missing: a fixed overlay's dialog can
   // no more rely on the document scrolling than anything else can, so a dialog
   // that grows with its content needs a height cap AND its own scroller.
@@ -1180,13 +1258,15 @@ describe("the document is never the scroller (#11)", () => {
   // rect running -50 to 430 (the overlay centers it, so it overflowed off BOTH
   // ends), and a wheel over it scrolled nothing — the last Storage rows were
   // unreachable with no way to get to them.
-  it("caps every centered dialog's height and lets it scroll itself", () => {
-    for (const selector of [".settings-dialog", ".help"]) {
+  it("caps the sheet height and lets each sheet's content scroll itself", () => {
+    // The .sheet surface is viewport-capped; content columns scroll within it.
+    expect(ruleBody(".sheet")).toMatch(
+      /max-height:\s*calc\(100vh\s*-\s*var\(--toolbar-h\)\s*-\s*24px\)/,
+    );
+    for (const selector of [".settings-dialog", ".help", ".drawer"]) {
       const dialog = ruleBody(selector);
-      // Against the VIEWPORT, so the cap holds at any window height rather
-      // than at a hard-coded pixel budget.
-      expect(dialog, selector).toMatch(/max-height:\s*calc\(100vh\s*-\s*\d+px\)/);
       expect(dialog, selector).toMatch(/overflow-y:\s*auto/);
+      expect(dialog, selector).toMatch(/min-height:\s*0/);
     }
   });
 
@@ -1495,10 +1575,254 @@ describe("loader spacing tokens", () => {
     expect(ruleBody(".pr-selector-status")).toMatch(/padding-inline:\s*var\(--loading-inset\)/);
   });
 
-  it("styles a tooltip's key hint like the help modal's own key column", () => {
-    const kbd = ruleBody(".tooltip kbd");
-    expect(kbd).toMatch(/font-family:\s*var\(--mono\)/);
-    expect(kbd).toMatch(/color:\s*var\(--accent\)/);
+  it("styles the help modal's key column with accent color", () => {
     expect(ruleBody(".help dt")).toMatch(/color:\s*var\(--accent\)/);
+  });
+});
+
+describe("Phase 7 — shell scoping and overlay scrollbars (spec §3.3, §3.5)", () => {
+  const shellCss = readFileSync(join(dirname(__filename), "styles", "shell.css"), "utf-8");
+
+  it("carries the Deferred: vibrancy comment pointing to spec §3.5", () => {
+    expect(shellCss).toMatch(/Deferred: vibrancy/i);
+    expect(shellCss).toMatch(/spec §3\.5/i);
+  });
+
+  it('scopes overlay scrollbars to html[data-shell="desktop"] only', () => {
+    const sb = ruleBody('html[data-shell="desktop"] ::-webkit-scrollbar');
+    expect(sb).toMatch(/width:\s*8px/);
+    expect(sb).toMatch(/height:\s*8px/);
+
+    const track = ruleBody('html[data-shell="desktop"] ::-webkit-scrollbar-track');
+    expect(track).toMatch(/background:\s*transparent/);
+
+    const thumb = ruleBody('html[data-shell="desktop"] ::-webkit-scrollbar-thumb');
+    expect(thumb).toMatch(
+      /background:\s*color-mix\(in srgb,\s*var\(--text\)\s*25%,\s*transparent\)/,
+    );
+    expect(thumb).toMatch(/border-radius:\s*4px/);
+  });
+
+  it('disables text selection on chrome under html[data-shell="desktop"]', () => {
+    expect(css).toMatch(
+      /html\[data-shell="desktop"\]\s+\.tb-toolbar[^{]*\{[^}]*user-select:\s*none/s,
+    );
+    expect(css).toMatch(/html\[data-shell="desktop"\]\s+\.sidebar[^{]*\{[^}]*user-select:\s*none/s);
+  });
+
+  it("ships zero --glass-* tokens and zero backdrop-filter declarations across all styles", () => {
+    expect(css).not.toContain("--glass");
+    expect(css).not.toContain("backdrop-filter");
+  });
+});
+
+describe("Phase 7 — typography polish (spec §3.5)", () => {
+  it("uses 13px --w-semibold for PR titles, eliminating 15px UI text", () => {
+    const title = ruleBody(".pr-title");
+    expect(title).toMatch(/font-size:\s*(13px|var\(--fs-body\))/);
+    expect(title).toMatch(/font-weight:\s*var\(--w-semibold\)/);
+  });
+
+  it("uses 13px --w-semibold for dialog and sheet titles", () => {
+    const settingsHead = ruleBody(".settings-dialog-header h2");
+    expect(settingsHead).toMatch(/font-size:\s*13px/);
+    expect(settingsHead).toMatch(/font-weight:\s*var\(--w-semibold\)/);
+
+    const sheetHead = ruleBody(".sheet-head h2,\n.sheet-head h3");
+    expect(sheetHead).toMatch(/font-size:\s*(13px|var\(--fs-body\))/);
+    expect(sheetHead).toMatch(/font-weight:\s*var\(--w-semibold\)/);
+  });
+
+  it("uses 13px --w-semibold for markdown headings in conversation", () => {
+    const convoHeadings = ruleBody(
+      ".comment-body h1,\n.comment-body h2,\n.comment-body h3,\n.overview .comment-body h1,\n.overview .comment-body h2",
+    );
+    expect(convoHeadings).toMatch(/font-size:\s*13px/);
+    expect(convoHeadings).toMatch(/font-weight:\s*var\(--w-semibold\)/);
+  });
+
+  it("keeps markdown body in conversation at 13px/1.5", () => {
+    const convoCss = readFileSync(join(dirname(__filename), "styles", "conversation.css"), "utf-8");
+    const bodyMatch = /(?:^|\n)\.comment-body\s*\{([^}]*)\}/.exec(convoCss)?.[1];
+    expect(bodyMatch).toBeTruthy();
+    expect(bodyMatch).toMatch(/font-size:\s*13px/);
+    expect(bodyMatch).toMatch(/line-height:\s*1\.5/);
+  });
+
+  it("leaves no 15px font-size declarations anywhere in the stylesheet", () => {
+    const noCommentsCss = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(noCommentsCss).not.toMatch(/font-size:\s*15px/);
+  });
+
+  describe("sticky hunk header styles", () => {
+    it("sticks hunk-head rows (not cells) with opaque background and z-index", () => {
+      // position:sticky must live on the ROW: sticky table cells do not stick
+      // in Chromium, while sticky rows do.
+      const head = ruleBody(".hunk-head");
+      expect(head).toMatch(/position:\s*sticky/);
+      expect(head).toMatch(/top:\s*0/);
+      expect(head).toMatch(/z-index:\s*5/);
+      expect(head).toMatch(/background:\s*var\(--bg-raised\)/);
+
+      const td = ruleBody(".hunk-head td");
+      expect(td).not.toMatch(/position:\s*sticky/);
+      expect(td).toMatch(/background:\s*var\(--bg-raised\)/);
+
+      const cells = ruleBody(".hunk-head td.num");
+      expect(cells).toMatch(/background:\s*var\(--bg-raised\)/);
+
+      const folderTd = ruleBody(".file-section .hunk-head td");
+      expect(folderTd).toMatch(/top:\s*0/);
+
+      // Folder view: locked 37px file head with hunks sticking below it.
+      expect(ruleBody(".file-section-head")).toMatch(/height:\s*37px/);
+      expect(ruleBody(".file-section tr.hunk-head")).toMatch(/top:\s*37px/);
+    });
+  });
+
+  describe("diff horizontal scrolling and nowrap container behavior", () => {
+    it("keeps .diff-table-wrap a non-scroll container so CSS sticky keeps working", () => {
+      const wrap = ruleBody(".diff-table-wrap");
+      expect(wrap).not.toMatch(/overflow-x:\s*auto/);
+      expect(wrap).not.toMatch(/overflow:\s*auto/);
+      expect(wrap).toMatch(/position:\s*relative/);
+    });
+
+    it("scrolls both axes on .diff (one native bar per file, sticky context)", () => {
+      expect(ruleBody(".diff")).toMatch(/overflow:\s*auto/);
+    });
+
+    it("sizes table.diff-table.nowrap to max-content with min-width 100%", () => {
+      const nowrapTable = ruleBody("table.diff-table.nowrap");
+      expect(nowrapTable).toMatch(/width:\s*max-content/);
+      expect(nowrapTable).toMatch(/min-width:\s*100%/);
+    });
+
+    it("keeps nowrap lines from scrolling independently in .code-body", () => {
+      const nowrapBody = ruleBody(".diff-table.nowrap td.code .code-body");
+      expect(nowrapBody).toMatch(/white-space:\s*pre/);
+      expect(nowrapBody).toMatch(/overflow-wrap:\s*normal/);
+      expect(nowrapBody).not.toMatch(/overflow-x:\s*auto/);
+    });
+
+    it("constrains table.diff-table.split.nowrap to 100% width and prevents per-line code-body scrolling", () => {
+      const splitNowrapTable = ruleBody("table.diff-table.split.nowrap");
+      expect(splitNowrapTable).toMatch(/width:\s*100%/);
+      expect(splitNowrapTable).toMatch(/min-width:\s*0/);
+
+      const splitCode = ruleBody("table.diff-table.split.nowrap td.code");
+      expect(splitCode).toMatch(/overflow:\s*hidden/);
+
+      const leftBody = ruleBody("table.diff-table.split.nowrap td.code.left .code-body");
+      expect(leftBody).toMatch(
+        /transform:\s*translateX\(calc\(-1 \* var\(--split-scroll-left,\s*0px\)\)\)/,
+      );
+
+      const rightBody = ruleBody("table.diff-table.split.nowrap td.code.right .code-body");
+      expect(rightBody).toMatch(
+        /transform:\s*translateX\(calc\(-1 \* var\(--split-scroll-right,\s*0px\)\)\)/,
+      );
+
+      const scrollbars = ruleBody(".split-scrollbars");
+      expect(scrollbars).toMatch(/position:\s*sticky/);
+      expect(scrollbars).toMatch(/bottom:\s*0/);
+    });
+  });
+
+  describe("PR details chevron trigger alignment", () => {
+    it("left-aligns .tb-details-btn at capsule start", () => {
+      const btn = ruleBody(".tb-details-btn");
+      expect(btn).not.toMatch(/margin-left:\s*auto/);
+      expect(ruleBody(".tb-capsule-meta")).toMatch(/margin-left:\s*auto/);
+      expect(() => ruleBody(".tb-details-btn::before")).toThrow();
+    });
+
+    it("styles .tb-progress-bar as a native progress bar inside the toolbar capsule", () => {
+      const bar = ruleBody(".tb-progress-bar");
+      expect(bar).toMatch(/width:\s*40px/);
+      expect(bar).toMatch(/height:\s*5px/);
+      expect(bar).toMatch(/border-radius:\s*999px/);
+
+      const span = ruleBody(".tb-progress-bar span");
+      expect(span).toMatch(/background:\s*var\(--green\)/);
+    });
+  });
+
+  describe("capsule metadata chip colors", () => {
+    it("does not force color: inherit on capsule metadata chips", () => {
+      expect(ruleBody(".tb-capsule-meta .chip,\n.tb-capsule-meta .reviewer-pill")).not.toMatch(
+        /color:\s*inherit/,
+      );
+    });
+
+    it("pins status colors for checks, court, and offline chips", () => {
+      expect(ruleBody(".checks-chip-failure")).toMatch(/color:\s*var\(--red\)/);
+      expect(ruleBody(".checks-chip-running")).toMatch(/color:\s*var\(--yellow\)/);
+      expect(ruleBody(".court-yours")).toMatch(/color:\s*var\(--accent\)/);
+      expect(ruleBody(".offline-chip")).toMatch(/color:\s*var\(--yellow\)/);
+    });
+  });
+
+  describe("churn breakdown tooltip colors", () => {
+    it("keeps .churn .plus and .churn-widget .plus pinned to --green", () => {
+      expect(ruleBody(".churn .plus")).toMatch(/color:\s*var\(--green\)/);
+      expect(ruleBody(".churn-widget .plus")).toMatch(/color:\s*var\(--green\)/);
+    });
+  });
+
+  describe("Task 4 — toolbar shrink contract and sessions slot", () => {
+    it("styles .tb-sessions-slot as flex: none", () => {
+      expect(ruleBody(".tb-sessions-slot")).toMatch(/flex:\s*none/);
+    });
+
+    it("defines container-type: inline-size on .tb-centre", () => {
+      expect(ruleBody(".tb-centre")).toMatch(/container-type:\s*inline-size/);
+    });
+
+    it("stacks .tb-toolbar above sticky file banners so popovers paint over content", () => {
+      expect(ruleBody(".tb-toolbar")).toMatch(/z-index:\s*(20|var\(--z-sticky\))/);
+    });
+
+    it("pins min-width: 96px on .tb-capsule .pr-title", () => {
+      expect(ruleBody(".tb-capsule .pr-title")).toMatch(/min-width:\s*96px/);
+    });
+
+    it("tightens capsule spacing below 760px so progress never spills", () => {
+      expect(css).toMatch(/@container\s+tb-centre\s*\(\s*max-width:\s*760px\s*\)/);
+      expect(css).toMatch(/\.tb-capsule \.tb-progress-bar\s*{\s*width:\s*40px/);
+    });
+
+    it("enforces ordered removal container queries with a > r > c", () => {
+      const containerRegex =
+        /@container\s+tb-centre\s*\(\s*max-width:\s*(\d+)px\s*\)\s*{\s*([^{]+?)\s*{\s*display:\s*none;?\s*}\s*}/g;
+      const map: Record<string, number> = {};
+      let match;
+      while ((match = containerRegex.exec(css)) !== null) {
+        const threshold = parseInt(match[1]!, 10);
+        const selector = match[2]!.trim();
+        map[selector] = threshold;
+      }
+      expect(map).toEqual({
+        ".tb-author": expect.any(Number),
+        ".tb-capsule .pr-repo-muted": expect.any(Number),
+        ".tb-capsule-meta .court-chip": expect.any(Number),
+      });
+      const a = map[".tb-author"]!;
+      const r = map[".tb-capsule .pr-repo-muted"]!;
+      const c = map[".tb-capsule-meta .court-chip"]!;
+      expect(a).toBeGreaterThan(r);
+      expect(r).toBeGreaterThan(c);
+
+      expect(css).not.toMatch(/@container[^{]*{[^}]*\.churn\s*{[^}]*display:\s*none/);
+      expect(css).not.toMatch(/@container[^{]*{[^}]*\.checks-chip[^{]*{\s*display:\s*none/);
+      expect(css).not.toMatch(/@container[^{]*{[^}]*\.tb-progress-group[^{]*{\s*display:\s*none/);
+      expect(css).not.toMatch(/@container[^{]*{[^}]*\.tb-details-btn[^{]*{\s*display:\s*none/);
+      expect(css).not.toMatch(/@container[^{]*{[^}]*\.pr-state-chip[^{]*{\s*display:\s*none/);
+      expect(css).not.toMatch(/@container[^{]*{[^}]*\.offline-chip[^{]*{\s*display:\s*none/);
+    });
+
+    it("declares min-width: 960px on the shell root rule", () => {
+      expect(ruleBody("#root")).toMatch(/min-width:\s*960px/);
+    });
   });
 });

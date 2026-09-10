@@ -1,0 +1,216 @@
+/* ----------------------------------------------------- review inbox */
+
+.inbox-panel {
+  /* This surface's content inset: `.inbox-item-head` is padded 8px, so the
+     skeleton rows and the "Loading review data…" line that stand in for those
+     cards inherit the same 8px instead of falling back to the root's 0 and
+     starting 8px left of the cards they become. Declared on the SURFACE, like
+     `.pr-browser` and `.pr-selector` — the list and the loading box both
+     inherit it, and neither has to restate it. */
+  --loading-inset: 8px;
+  position: fixed;
+  top: 60px;
+  right: 16px;
+  bottom: 16px;
+  width: 440px;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-raised);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-lg);
+  padding: 12px 14px;
+  z-index: 40;
+  box-shadow: var(--shadow-pop);
+  overflow: hidden;
+  outline: none;
+}
+
+.inbox-panel header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+
+.inbox-panel h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: var(--w-semibold);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.inbox-progress {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-bottom: 8px;
+}
+
+.inbox-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+/* The queue scrolls; `min-height: 0` lets this flex child actually shrink to
+   its container (without it, a tall queue pushes the panel instead), and the
+   right padding keeps the scrollbar off the item borders — `scrollbar-gutter`
+   reserves that space so nothing shifts when it appears. */
+.inbox-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 8px;
+  scrollbar-gutter: stable;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.inbox-list-loading {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  /* Vertical only. The horizontal inset belongs to the loaders INSIDE this box
+     (they read `--loading-inset`, declared just above); padding it here as
+     well would count the same 8px twice and put the "Loading review data…"
+     line 16px in, against the 8px of the cards it stands in for. */
+  padding-block: 4px;
+}
+
+/* Both direct children of the scrolling column must keep their natural
+   height: flex items shrink by default, which squashed a long queue's cards
+   into thin unreadable lines instead of letting the list scroll. */
+.inbox-file {
+  flex-shrink: 0;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  margin: 6px 0 0;
+  word-break: break-all;
+}
+
+.inbox-item {
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.inbox-item.active {
+  border-color: var(--accent);
+}
+
+.inbox-item-head {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: none;
+  padding: 6px 8px;
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+}
+
+.inbox-item-head:hover {
+  background: var(--bg-sunken);
+}
+
+.inbox-item-loc {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.inbox-check {
+  color: var(--green);
+  font-weight: var(--w-semibold);
+}
+
+.inbox-item-snippet {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inbox-detail {
+  border-top: 1px solid var(--border-muted);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.inbox-excerpt,
+.suggestion-diff {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.5;
+  background: var(--bg);
+  border: 1px solid var(--border-muted);
+  border-radius: 6px;
+}
+
+.inbox-excerpt td,
+.suggestion-diff td {
+  padding: 0 6px;
+  white-space: pre;
+}
+
+.inbox-excerpt .excerpt-num,
+.suggestion-diff .excerpt-num {
+  color: var(--text-muted);
+  text-align: right;
+  user-select: none;
+  min-width: 2.5em;
+}
+
+.inbox-excerpt .excerpt-sign,
+.suggestion-diff .excerpt-sign {
+  user-select: none;
+  width: 1em;
+  padding: 0 2px;
+}
+
+.inbox-excerpt .excerpt-code,
+.suggestion-diff .excerpt-code {
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.inbox-excerpt tr.excerpt-add,
+.suggestion-diff tr.excerpt-add {
+  background: color-mix(in srgb, var(--green) 12%, transparent);
+}
+
+.inbox-excerpt tr.excerpt-del,
+.suggestion-diff tr.excerpt-del {
+  background: color-mix(in srgb, var(--red) 12%, transparent);
+}
+
+.inbox-excerpt tr.excerpt-anchor {
+  background: color-mix(in srgb, var(--yellow) 22%, transparent);
+}
+
+.inbox-excerpt-missing {
+  font-size: 12px;
+  color: var(--text-muted);
+  background: var(--bg);
+  border: 1px dashed var(--border-muted);
+  border-radius: 6px;
+  padding: 6px 8px;
+}

@@ -4,8 +4,8 @@
 // from when this page was a single search box with nothing behind it.
 //
 // The finder itself is never rendered here. It opens as the same `dialog`
-// variant used inside a PR — via ⌘K, the tab strip's "+", or the search icon
-// in `PrBrowser`'s own toolbar — mounted by `App.tsx` right alongside the
+// variant used inside a PR — via ⌘K, the window-level tab strip's "+", or the search icon
+// in the window-level Toolbar — mounted by `App.tsx` right alongside the
 // landing, exactly like it is alongside a PR. `PrBrowser.tsx` is the whole
 // body: its toolbar row carries the one shared scope chip (`landingScope.ts`)
 // and the involvement filter group; its own local text box (a plain filter
@@ -14,6 +14,7 @@
 import type { ReactNode } from "react";
 
 import { PrBrowser } from "./PrBrowser.tsx";
+import { SessionList } from "./SessionList.tsx";
 
 // The `.landing-scroll` wrapper is this view's scroll container. It used to
 // scroll the document instead, which is what made #11's shaking possible at
@@ -24,6 +25,7 @@ import { PrBrowser } from "./PrBrowser.tsx";
 export const Landing = (): ReactNode => (
   <div className="landing-scroll">
     <main className="landing landing-browse">
+      <SessionList />
       <PrBrowser />
     </main>
   </div>

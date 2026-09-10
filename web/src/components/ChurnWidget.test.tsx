@@ -1,8 +1,21 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { ChurnPayload } from "@purr/api-types";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { ChurnWidget } from "./ChurnWidget.tsx";
+
+const currentDir = dirname(fileURLToPath(import.meta.url));
+const churnCss = readFileSync(join(currentDir, "ChurnWidget.module.css"), "utf-8");
+
+const churnRuleBody = (selector: string, source: string = churnCss): string => {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(source);
+  if (!match) throw new Error(`stylesheet has no rule for selector: ${selector}`);
+  return match[1] ?? "";
+};
 
 const findWidget = (container: HTMLElement): HTMLElement => {
   const widget = container.querySelector<HTMLElement>(".churn-widget");
@@ -64,6 +77,14 @@ describe("ChurnWidget", () => {
     render(<ChurnWidget additions={12} deletions={4} />);
     expect(screen.getByText("+12")).toBeTruthy();
     expect(screen.getByText("−4")).toBeTruthy();
+  });
+
+  it("renders the tooltip on an opaque surface (not transparent)", () => {
+    const surface = churnRuleBody(".churn-tooltip");
+    expect(surface).toMatch(/background:\s*var\(--bg-raised\)/);
+    expect(surface).toMatch(/border:\s*1px solid var\(--hairline\)/);
+    expect(surface).toMatch(/border-radius:\s*var\(--r-md\)/);
+    expect(surface).toMatch(/box-shadow:\s*var\(--shadow-pop\)/);
   });
 
   it("with a breakdown, is keyboard-focusable (there's a tooltip to reveal)", () => {
@@ -456,6 +477,13 @@ describe("ChurnWidget", () => {
 
         expect(tooltip.style.top).toBe("110px"); // 260 - 150, moved UP, not frozen at 210
       });
+    });
+  });
+
+  describe("churn breakdown tooltip colors", () => {
+    it("pins green and red on .churn-tooltip .plus and .minus", () => {
+      expect(churnRuleBody(".churn-tooltip .plus")).toMatch(/color:\s*var\(--green\)/);
+      expect(churnRuleBody(".churn-tooltip .minus")).toMatch(/color:\s*var\(--red\)/);
     });
   });
 });

@@ -10,10 +10,11 @@ import type {
   ReviewPayload,
 } from "@purr/api-types";
 
-import { openInSplit, openPr } from "./actions.ts";
+import { openInSplit, openPr, openPrBackground } from "./actions.ts";
 import {
   emptyReview,
   fixtureRef,
+  makeChecksPayload,
   makeComment,
   makeMergeBox,
   makeReview,
@@ -35,7 +36,7 @@ import {
   statusKey,
 } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
-import { closeTab, setActivePanel, useUi } from "./store.ts";
+import { closeTab, setActivePanel, showLanding, useUi } from "./store.ts";
 import {
   App,
   columnBudget,
@@ -46,13 +47,14 @@ import {
 
 const sidebarWidthVar = (): string =>
   document.querySelector<HTMLElement>(".sidebar")!.style.getPropertyValue("--sidebar-width");
-const railHeightVar = (): string =>
-  document.querySelector<HTMLElement>(".sidebar")!.style.getPropertyValue("--rail-height");
+
+const sidebarSplitVar = (): string =>
+  document.querySelector<HTMLElement>(".sidebar")!.style.getPropertyValue("--sidebar-split");
 
 /** `.sidebar.getBoundingClientRect()` is unmocked-zero in jsdom; stub a fixed layout. */
 const stubSidebarRect = (): void => {
   const sidebar = document.querySelector<HTMLElement>(".sidebar")!;
-  vi.spyOn(sidebar, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 320, 600));
+  vi.spyOn(sidebar, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 260, 600));
 };
 
 /** A second PR (with its own seeded session) for multi-tab scenarios. */
@@ -523,13 +525,13 @@ describe("only one modal overlay is ever open at a time", () => {
    * field (F2), a future revert to the bare form is a type error, but this
    * still exercises the real button end to end.
    */
-  it("Settings open, then the tab strip's + opens the finder instead of stacking", async () => {
+  it("Settings open, then opening the finder opens the finder instead of stacking", async () => {
     renderApp({ initialPr: fixtureRef });
     await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
     fireEvent.keyDown(document.body, { key: ",", metaKey: true });
     expect(useUi.getState().activeModal).toBe("settings");
     expect(dialogs()).toHaveLength(1);
-    fireEvent.click(screen.getByRole("button", { name: "Open another PR" }));
+    fireEvent.keyDown(document.body, { key: "k", metaKey: true });
     expect(useUi.getState().activeModal).toBe("selector");
     expect(dialogs()).toHaveLength(1);
     expect(dialogs()[0]).toBe(screen.getByRole("dialog", { name: "Open a pull request" }));
@@ -1182,10 +1184,10 @@ describe("sidebar resize handles", () => {
     renderApp({ initialPr: fixtureRef });
     await waitFor(() => expect(prTitle()).toBeDefined());
     stubSidebarRect();
-    expect(sidebarWidthVar()).toBe("320px");
+    expect(sidebarWidthVar()).toBe("260px");
 
     const handle = document.querySelector(".sidebar-resize-handle")!;
-    fireEvent.pointerDown(handle, { clientX: 320, pointerId: 1 });
+    fireEvent.pointerDown(handle, { clientX: 260, pointerId: 1 });
     fireEvent(document, new PointerEvent("pointermove", { pointerId: 1, clientX: 420 }));
     fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
 
@@ -1193,52 +1195,94 @@ describe("sidebar resize handles", () => {
     expect(readGlobal().sidebarWidth).toBe(420);
   });
 
-  it("double-clicking the sidebar-resize-handle resets it to the 320px default", async () => {
+  it("double-clicking the sidebar-resize-handle resets it to the 260px default", async () => {
     renderApp({ initialPr: fixtureRef });
     await waitFor(() => expect(prTitle()).toBeDefined());
     stubSidebarRect();
 
     const handle = document.querySelector(".sidebar-resize-handle")!;
-    fireEvent.pointerDown(handle, { clientX: 320, pointerId: 1 });
+    fireEvent.pointerDown(handle, { clientX: 260, pointerId: 1 });
     fireEvent(document, new PointerEvent("pointermove", { pointerId: 1, clientX: 500 }));
     fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
     expect(sidebarWidthVar()).toBe("500px");
 
     fireEvent.dblClick(handle);
-    expect(sidebarWidthVar()).toBe("320px");
-    expect(readGlobal().sidebarWidth).toBe(320);
+    expect(sidebarWidthVar()).toBe("260px");
+    expect(readGlobal().sidebarWidth).toBe(260);
   });
 
-  it("dragging the rail-resize-handle updates --rail-height and persists it", async () => {
+  it("rail-resize-handle is removed and purr.railHeight is deleted on load", async () => {
+    localStorage.setItem("purr.railHeight", "50");
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() => expect(prTitle()).toBeDefined());
+    expect(document.querySelector(".rail-resize-handle")).toBeNull();
+    expect(localStorage.getItem("purr.railHeight")).toBeNull();
+  });
+
+  it("sidebar-split-handle is present and drags the commits/files split", async () => {
     renderApp({ initialPr: fixtureRef });
     await waitFor(() => expect(prTitle()).toBeDefined());
     stubSidebarRect();
-    expect(railHeightVar()).toBe("40%");
+    expect(sidebarSplitVar()).toBe("40%");
 
-    const handle = document.querySelector(".rail-resize-handle")!;
-    fireEvent.pointerDown(handle, { clientX: 0, clientY: 100, pointerId: 1 });
-    // rect top 0, height 600 -> 300/600 = 50%.
-    fireEvent(
-      document,
-      new PointerEvent("pointermove", { pointerId: 1, clientX: 0, clientY: 300 }),
-    );
+    const handle = document.querySelector(".sidebar-split-handle")!;
+    expect(handle.getAttribute("role")).toBe("separator");
+    expect(handle.getAttribute("aria-orientation")).toBe("horizontal");
+
+    fireEvent.pointerDown(handle, { clientY: 240, pointerId: 1 });
+    fireEvent(document, new PointerEvent("pointermove", { pointerId: 1, clientY: 300 }));
     fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
-
-    expect(railHeightVar()).toBe("50%");
-    expect(readGlobal().railHeight).toBe(50);
+    expect(sidebarSplitVar()).toBe("50%");
+    expect(readGlobal().sidebarSplit).toBe(50);
   });
 
-  it("keyboard arrows resize the handles without a pointer", async () => {
+  it("double-clicking the split handle resets it and arrows step it", async () => {
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() => expect(prTitle()).toBeDefined());
+    stubSidebarRect();
+
+    const handle = document.querySelector(".sidebar-split-handle")!;
+    fireEvent.pointerDown(handle, { clientY: 240, pointerId: 1 });
+    fireEvent(
+      document,
+      new PointerEvent("pointermove", { pointerId: 1, clientX: 0, clientY: 570 }),
+    );
+    fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
+    expect(sidebarSplitVar()).toBe("70%");
+
+    fireEvent.dblClick(handle);
+    expect(sidebarSplitVar()).toBe("40%");
+    expect(readGlobal().sidebarSplit).toBe(40);
+
+    fireEvent.keyDown(handle, { key: "ArrowDown" });
+    expect(sidebarSplitVar()).toBe("44%");
+  });
+
+  it("restores a persisted split on a fresh mount and clamps drags", async () => {
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() => expect(prTitle()).toBeDefined());
+    persistGlobal({ sidebarSplit: 55 });
+    cleanup();
+    resetUi({ pr: fixtureRef, booted: true });
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() => expect(prTitle()).toBeDefined());
+    stubSidebarRect();
+    expect(sidebarSplitVar()).toBe("55%");
+
+    const handle = document.querySelector(".sidebar-split-handle")!;
+    fireEvent.pointerDown(handle, { clientY: 240, pointerId: 1 });
+    fireEvent(document, new PointerEvent("pointermove", { pointerId: 1, clientY: 30 }));
+    fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
+    expect(sidebarSplitVar()).toBe("15%");
+  });
+
+  it("keyboard arrows resize the width handle without a pointer", async () => {
     renderApp({ initialPr: fixtureRef });
     await waitFor(() => expect(prTitle()).toBeDefined());
 
     const widthHandle = document.querySelector(".sidebar-resize-handle")!;
     fireEvent.keyDown(widthHandle, { key: "ArrowRight" });
-    expect(sidebarWidthVar()).toBe("336px"); // default 320 + 16px step
-
-    const railHandle = document.querySelector(".rail-resize-handle")!;
-    fireEvent.keyDown(railHandle, { key: "ArrowDown" });
-    expect(railHeightVar()).toBe("44%"); // default 40 + 4pp step
+    expect(sidebarWidthVar()).toBe("276px"); // default 260 + 16px step
   });
 
   it("restores both persisted values on a fresh mount", async () => {
@@ -1247,7 +1291,7 @@ describe("sidebar resize handles", () => {
     stubSidebarRect();
 
     fireEvent.pointerDown(document.querySelector(".sidebar-resize-handle")!, {
-      clientX: 320,
+      clientX: 260,
       pointerId: 1,
     });
     fireEvent(document, new PointerEvent("pointermove", { pointerId: 1, clientX: 450 }));
@@ -1255,21 +1299,13 @@ describe("sidebar resize handles", () => {
     expect(readGlobal().sidebarWidth).toBe(450);
 
     // Remount, as a fresh app boot would (a real reload, or a relaunch): the
-    // persisted width should be in effect, not the 320px default.
-    //
-    // The persisted value is re-seeded explicitly because `resetUi` also clears
-    // the durable cache (see test/persistenceIsolation.test.ts — leaving it
-    // populated is how UI-state writes leaked into other tests). That is a
-    // faithful stand-in for a real boot, where `loadUiState` fills the cache
-    // from the server before anything mounts; relying on the drag above to leave
-    // it behind was only ever testing cache residue.
+    // persisted width should be in effect, not the 260px default.
     cleanup();
     resetUi({ pr: fixtureRef, booted: true });
-    persistGlobal({ sidebarWidth: 450, railHeight: 55 });
+    persistGlobal({ sidebarWidth: 450 });
     renderApp({ initialPr: fixtureRef });
     await waitFor(() => expect(prTitle()).toBeDefined());
     expect(sidebarWidthVar()).toBe("450px");
-    expect(railHeightVar()).toBe("55%");
   });
 });
 
@@ -1404,26 +1440,26 @@ describe("conversation pane", () => {
     resetUi({ pr: fixtureRef, booted: true, conversationOpen: true });
     renderApp({ initialPr: fixtureRef });
     await waitFor(() => expect(conversationPane()).not.toBeNull());
-    expect(conversationPane()!.style.width).toBe("400px");
+    expect(conversationPane()!.style.width).toBe("320px");
     // jsdom reports a zero rect; stub the column's own geometry.
     vi.spyOn(conversationPane()!, "getBoundingClientRect").mockReturnValue(
-      new DOMRect(600, 0, 400, 600),
+      new DOMRect(680, 0, 320, 600),
     );
 
     const handle = document.querySelector(".conversation-resize-handle")!;
-    fireEvent.pointerDown(handle, { clientX: 600, pointerId: 1 });
+    fireEvent.pointerDown(handle, { clientX: 680, pointerId: 1 });
     // The handle is on the LEFT edge: dragging left widens the column.
     fireEvent(document, new PointerEvent("pointermove", { pointerId: 1, clientX: 500 }));
     fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
 
     expect(conversationPane()!.style.width).toBe("500px");
-    expect(readGlobal().conversationWidth).toBe(500);
+    expect(readGlobal().inspectorWidth).toBe(500);
 
     // Clamped at the 720px max, and reset by a double-click.
     fireEvent.keyDown(handle, { key: "End" });
     expect(conversationPane()!.style.width).toBe("720px");
     fireEvent.dblClick(handle);
-    expect(conversationPane()!.style.width).toBe("400px");
+    expect(conversationPane()!.style.width).toBe("320px");
   });
 });
 
@@ -1480,9 +1516,9 @@ describe("side-column budgets", () => {
     fireEvent.keyDown(document.querySelector(".conversation-resize-handle")!, { key: "End" });
     expect(conversationWidthPx()).toBe(720);
 
-    // 900 − 320 dock − 12 handles − 320 sidebar = 248, under the pane's own
+    // 840 − 320 dock − 12 handles − 260 sidebar = 248, under the pane's own
     // 280 minimum, so it lands there.
-    setViewportWidth(900);
+    setViewportWidth(840);
     expect(conversationWidthPx()).toBe(280);
     // …and the width the user actually asked for comes back with the room.
     setViewportWidth(1600);
@@ -1535,10 +1571,10 @@ describe("side-column budgets", () => {
     // right — narrowing it. (ArrowRight on the sidebar's right-edge handle
     // widens the sidebar; both move the separator rightwards.)
     fireEvent.keyDown(handle, { key: "ArrowRight" });
-    expect(conversationWidthPx()).toBe(384);
+    expect(conversationWidthPx()).toBe(304);
     fireEvent.keyDown(handle, { key: "ArrowLeft" });
     fireEvent.keyDown(handle, { key: "ArrowLeft" });
-    expect(conversationWidthPx()).toBe(416);
+    expect(conversationWidthPx()).toBe(336);
   });
 });
 
@@ -1755,12 +1791,14 @@ describe("conversation pane, shipped default", () => {
   it("never repeats the PR title inside the pane — the header (and the tab) already name it", async () => {
     renderApp({ initialPr: fixtureRef });
     await waitFor(() => expect(conversationPane()).not.toBeNull());
-    // The pane itself must not restate the title. The strip's own tab label
+    // The pane itself must not restate the title. The sessions menu
     // does carry it now (tab-identity design §6) — that is the point of the
     // label, and it is what makes an INACTIVE tab worth looking at — so the
     // assertion is scoped to the pane rather than counting the whole screen.
     expect(conversationPane()?.textContent).not.toContain("Add widgets");
-    expect(screen.getByRole("tab", { name: /octo\/purr#7 — Add widgets/ })).toBeDefined();
+    fireEvent.keyDown(document.body, { key: "t" });
+    const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
+    expect(popup.querySelector('[aria-label="octo/purr#7 — Add widgets"]')).toBeDefined();
   });
 
   it("keeps focus in the diff when switching to a tab whose pane is open", async () => {
@@ -1905,6 +1943,9 @@ describe("a restored tab never costs a PR-scoped request", () => {
             new Response(JSON.stringify(makeSession({ repo: "octo/widgets" }))),
           );
         }
+        if (path.endsWith("/checks")) {
+          return Promise.resolve(new Response(JSON.stringify(makeChecksPayload())));
+        }
         return Promise.resolve(new Response("{}"));
       }),
     );
@@ -1918,20 +1959,25 @@ describe("a restored tab never costs a PR-scoped request", () => {
     });
     renderAppNoSessions();
 
-    // Both titles are on screen from the FIRST render — synchronously, off the
-    // restored snapshots, with no session anywhere.
-    expect(screen.getByText("Add widgets to the settings modal")).toBeDefined();
-    expect(screen.getByText("Rework the gadget rail")).toBeDefined();
+    // Both titles are restored synchronously off the snapshots, with no session anywhere.
+    expect(useUi.getState().identities["octo/purr#7"]?.title).toBe(
+      "Add widgets to the settings modal",
+    );
+    expect(useUi.getState().identities["octo/widgets#3"]?.title).toBe("Rework the gadget rail");
+
+    fireEvent.keyDown(document.body, { key: "t" });
+    const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
+    expect(popup.textContent).toContain("Add widgets to the settings modal");
 
     await waitFor(() =>
       expect(requests.some((line) => line.includes("/api/prs/identity"))).toBe(true),
     );
 
-    // Hovering the INACTIVE tab must not change that (the tooltip design's own
+    // Hovering the INACTIVE tab via sessions menu must not change that (the tooltip design's own
     // rule, still true now that the card has more to show).
-    const inactive = screen
-      .getByText("purr#7", { selector: ".pr-tab-ref" })
-      .closest<HTMLElement>('[role="tab"]')!;
+    const inactive = popup.querySelector<HTMLElement>(
+      '[data-session-key="octo/purr#7"] .sessions-row-main',
+    )!;
     act(() => {
       fireEvent.mouseEnter(inactive);
     });
@@ -1975,20 +2021,26 @@ describe("a restored tab never costs a PR-scoped request", () => {
     renderAppColdCache();
     await waitFor(() => expect(screen.getByRole("alert")).toBeDefined());
 
-    // The strip survived, and it still says what these tabs ARE.
+    // The sessions survived, and the menu still says what these tabs ARE.
     expect(useUi.getState().tabs).toEqual([fixtureRef, otherRef]);
+
+    fireEvent.keyDown(document.body, { key: "t" });
+    const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
     expect(screen.getByText("Add widgets to the settings modal")).toBeDefined();
 
-    const inactive = screen
-      .getByText("purr#7", { selector: ".pr-tab-ref" })
-      .closest<HTMLElement>('[role="tab"]')!;
+    const inactive = popup.querySelector<HTMLElement>(
+      '[data-session-key="octo/purr#7"] .sessions-row-main',
+    )!;
     act(() => {
       fireEvent.mouseEnter(inactive);
     });
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 450));
     });
-    const card = screen.getByRole("tooltip").textContent ?? "";
+    const card =
+      [...document.querySelectorAll<HTMLElement>(".tooltip-wide")].find((el) =>
+        el.textContent?.includes("octo/purr#7"),
+      )?.textContent ?? "";
     expect(card).toContain("Add widgets to the settings modal");
     // ONE footer string for every tier now — not the tooltip layer's
     // "details as of … · open to refresh" (the card is non-interactive, and
@@ -2026,7 +2078,15 @@ describe("a restored tab never costs a PR-scoped request", () => {
         if (path.startsWith("/api/connectivity")) {
           return Promise.resolve(new Response(JSON.stringify(onlineConnectivity)));
         }
-        return Promise.resolve(new Response(JSON.stringify(makeSession({ repo: "octo/widgets" }))));
+        if (path.endsWith("/session")) {
+          return Promise.resolve(
+            new Response(JSON.stringify(makeSession({ repo: "octo/widgets" }))),
+          );
+        }
+        if (path.endsWith("/checks")) {
+          return Promise.resolve(new Response(JSON.stringify(makeChecksPayload())));
+        }
+        return Promise.resolve(new Response("{}"));
       }),
     );
     try {
@@ -2036,15 +2096,16 @@ describe("a restored tab never costs a PR-scoped request", () => {
 
       // Nothing to paint at first — this file has no snapshots…
       expect(screen.queryByText("Add widgets to the settings modal")).toBeNull();
-      // …and the batched call is what fills the INACTIVE tab's label in.
-      expect(await screen.findByText("Add widgets to the settings modal")).toBeDefined();
-      // The ACTIVE tab's own session lands too, and (being newer) is what its
-      // label ends up reading — either way, every tab is named.
+      // …and the batched call is what fills the INACTIVE tab's snapshot in.
       await waitFor(() =>
-        expect(screen.getByRole("tab", { name: /octo\/widgets#3 — / }).textContent).toContain(
-          "widgets#3",
+        expect(useUi.getState().identities["octo/purr#7"]?.title).toBe(
+          "Add widgets to the settings modal",
         ),
       );
+      fireEvent.keyDown(document.body, { key: "t" });
+      const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
+      expect(popup.textContent).toContain("Add widgets to the settings modal");
+      expect(popup.textContent).toContain("widgets#3");
 
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 400));
@@ -2058,5 +2119,385 @@ describe("a restored tab never costs a PR-scoped request", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("Global session navigation and Return to review integration", () => {
+  beforeEach(() => {
+    resetUi({ pr: null, tabs: [], booted: false });
+  });
+
+  it("exactly one sessions trigger and no strip in Browse, loading, error, and loaded states", async () => {
+    // Loaded review
+    resetUi({ pr: fixtureRef, tabs: [fixtureRef], booted: true });
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() =>
+      expect(screen.getByText("Add widgets", { selector: ".pr-title-text" })).toBeDefined(),
+    );
+    expect(document.querySelectorAll(".doctabs.pr-tabs")).toHaveLength(0);
+    expect(document.querySelectorAll(".tb-sessions-trigger")).toHaveLength(1);
+
+    // Browse mode
+    act(() => showLanding());
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Browse" })).toBeDefined());
+    expect(document.querySelectorAll(".doctabs.pr-tabs")).toHaveLength(0);
+    expect(document.querySelectorAll(".tb-sessions-trigger")).toHaveLength(1);
+
+    // Error state
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(["boot"], {
+      initialPr: fixtureRef,
+      currentRepo: null,
+      viewer: null,
+      historyPolicy: "eager",
+    } satisfies BootPayload);
+    client.setQueryData(sessionKey(fixtureRef), undefined);
+    queryClient.setQueryData(sessionKey(fixtureRef), undefined);
+    cleanup();
+    resetUi({ pr: fixtureRef, tabs: [fixtureRef], booted: true });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.reject(new Error("Network boom"))),
+    );
+    try {
+      render(
+        <QueryClientProvider client={client}>
+          <App />
+        </QueryClientProvider>,
+      );
+      await waitFor(() => expect(screen.getByRole("alert")).toBeDefined());
+      expect(document.querySelectorAll(".doctabs.pr-tabs")).toHaveLength(0);
+      expect(document.querySelectorAll(".tb-sessions-trigger")).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("navigates A → Browse → return A without losing scope, file, panels, or inspector state", async () => {
+    resetUi({ pr: fixtureRef, tabs: [fixtureRef], booted: true });
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() =>
+      expect(screen.getByText("Add widgets", { selector: ".pr-title-text" })).toBeDefined(),
+    );
+
+    // Configure review state on PR A
+    act(() => {
+      useUi.setState({
+        scope: "c1oid",
+        path: "src/widget.ts",
+        inspector: { open: true, tab: "convo" },
+        conversationOpen: true,
+      });
+    });
+
+    // Navigate to Browse via toolbar Browse action
+    const browseBtn = screen.getByRole("button", { name: "Browse" });
+    fireEvent.click(browseBtn);
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Browse" })).toBeDefined());
+    expect(useUi.getState().pr).toBeNull();
+
+    // Click Return to review button in Browse toolbar
+    const returnBtn = screen.getByRole("button", { name: /Return to review/i });
+    expect(returnBtn).toBeDefined();
+    fireEvent.click(returnBtn);
+
+    // Back in PR A review: state preserved
+    await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
+    expect(useUi.getState().scope).toBe("c1oid");
+    expect(useUi.getState().path).toBe("src/widget.ts");
+    expect(useUi.getState().inspector.open).toBe(true);
+  });
+
+  it("renders Open sessions band in Browse when a session is open and clicking row restores review", async () => {
+    resetUi({ pr: fixtureRef, tabs: [fixtureRef], booted: true });
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() =>
+      expect(screen.getByText("Add widgets", { selector: ".pr-title-text" })).toBeDefined(),
+    );
+
+    // Navigate to Browse via toolbar Browse action
+    const browseBtn = screen.getByRole("button", { name: "Browse" });
+    fireEvent.click(browseBtn);
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Browse" })).toBeDefined());
+    expect(useUi.getState().pr).toBeNull();
+
+    // SessionList band is visible with the open session
+    const sessionBand = await waitFor(() => {
+      const el = document.querySelector(".session-list");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(screen.getByRole("heading", { name: "Open sessions (1)" })).toBeDefined();
+    expect(sessionBand.querySelector(".session-list-row")).not.toBeNull();
+    expect(screen.getByText("octo/purr#7", { selector: ".session-list-row-ref" })).toBeDefined();
+
+    // Clicking the row restores the review session
+    const rowBtn = sessionBand.querySelector<HTMLButtonElement>(".session-list-row")!;
+    fireEvent.click(rowBtn);
+
+    await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
+    expect(document.querySelector(".session-list")).toBeNull();
+    expect(screen.getByText("Add widgets", { selector: ".pr-title-text" })).toBeDefined();
+  });
+
+  it("navigates A → Browse → B → Browse → return B", async () => {
+    resetUi({ pr: fixtureRef, tabs: [fixtureRef, otherRef], booted: true });
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() =>
+      expect(screen.getByText("Add widgets", { selector: ".pr-title-text" })).toBeDefined(),
+    );
+
+    // Browse from A
+    fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Browse" })).toBeDefined());
+    expect(screen.getByRole("button", { name: /Return to review.*purr#7/i })).toBeDefined();
+
+    // Open B from sessions menu
+    fireEvent.keyDown(document.body, { key: "t" });
+    const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
+    const tabB = popup.querySelector<HTMLElement>(
+      '[data-session-key="octo/widgets#3"] .sessions-row-main',
+    )!;
+    fireEvent.click(tabB);
+    await waitFor(() => expect(useUi.getState().pr).toEqual(otherRef));
+
+    // Browse from B
+    fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Browse" })).toBeDefined());
+
+    // Return now targets B
+    const returnBtn = screen.getByRole("button", { name: /Return to review.*widgets#3/i });
+    expect(returnBtn).toBeDefined();
+    fireEvent.click(returnBtn);
+    await waitFor(() => expect(useUi.getState().pr).toEqual(otherRef));
+  });
+
+  it("background open in Browse adds tab without navigating away", async () => {
+    resetUi({ pr: null, tabs: [fixtureRef], booted: true });
+    renderApp({ initialPr: null });
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Browse" })).toBeDefined());
+
+    // Background open otherRef
+    act(() => {
+      openPrBackground(otherRef);
+    });
+    // Still in Browse
+    expect(useUi.getState().pr).toBeNull();
+    expect(useUi.getState().tabs).toHaveLength(2);
+
+    // New tab visible in sessions menu
+    fireEvent.keyDown(document.body, { key: "t" });
+    await screen.findByRole("dialog", { name: "Open pull requests" });
+    expect(screen.getByText("widgets#3", { selector: ".sessions-row-ref" })).toBeDefined();
+  });
+
+  it("allows return from Browse to a loading or failed PR", async () => {
+    resetUi({ pr: fixtureRef, tabs: [fixtureRef], booted: true });
+    renderAppNoSessions();
+    // In loading or error
+    act(() => {
+      showLanding();
+    });
+    expect(useUi.getState().pr).toBeNull();
+    const returnBtn = screen.getByRole("button", { name: /Return to review/i });
+    expect(returnBtn).toBeDefined();
+    fireEvent.click(returnBtn);
+    expect(useUi.getState().pr).toEqual(fixtureRef);
+  });
+
+  it("closing remembered PR clears return button, and closing last tab leaves trigger with zero sessions", async () => {
+    resetUi({ pr: fixtureRef, tabs: [fixtureRef, otherRef], booted: true });
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() =>
+      expect(screen.getByText("Add widgets", { selector: ".pr-title-text" })).toBeDefined(),
+    );
+
+    act(() => showLanding());
+    expect(screen.getByRole("button", { name: /Return to review/i })).toBeDefined();
+
+    // Close the remembered PR while in Browse
+    act(() => closeTab(fixtureRef));
+    // Return button is gone
+    expect(screen.queryByRole("button", { name: /Return to review/i })).toBeNull();
+
+    // Close remaining tab
+    act(() => closeTab(otherRef));
+    // Strip collapses with zero tabs
+    expect(document.querySelector(".doctabs.pr-tabs")).toBeNull();
+
+    // Browse header still renders trigger, menu lists 0 session rows and only 2 footer rows
+    fireEvent.keyDown(document.body, { key: "t" });
+    const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
+    expect(popup.querySelectorAll(".sessions-row")).toHaveLength(0);
+    expect(popup.querySelectorAll(".sessions-foot-btn")).toHaveLength(2);
+  });
+
+  it("shared finder and Settings controls exist exactly once in Browse", async () => {
+    resetUi({ pr: null, tabs: [], booted: true });
+    renderApp({ initialPr: null });
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Browse" })).toBeDefined());
+
+    expect(screen.getAllByRole("button", { name: "Open a pull request" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "Settings" })).toHaveLength(1);
+  });
+
+  it("t opens the menu from Browse, loading and error states", async () => {
+    // 1. Browse mode
+    resetUi({ pr: null, tabs: [fixtureRef], booted: true, sessionsMenuOpen: false });
+    renderApp({ initialPr: null });
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Browse" })).toBeDefined());
+
+    fireEvent.keyDown(document.body, { key: "t" });
+    expect(useUi.getState().sessionsMenuOpen).toBe(true);
+    await screen.findByRole("dialog", { name: "Open pull requests" });
+    fireEvent.keyDown(document.body, { key: "t" });
+    expect(useUi.getState().sessionsMenuOpen).toBe(false);
+
+    // 2. Loading state
+    cleanup();
+    resetUi({ pr: fixtureRef, tabs: [fixtureRef], booted: true, sessionsMenuOpen: false });
+    renderAppNoSessions();
+    expect(screen.getByText("Loading…")).toBeDefined();
+    fireEvent.keyDown(document.body, { key: "t" });
+    expect(useUi.getState().sessionsMenuOpen).toBe(true);
+    await screen.findByRole("dialog", { name: "Open pull requests" });
+    fireEvent.keyDown(document.body, { key: "t" });
+
+    // 3. Error state
+    cleanup();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(["boot"], {
+      initialPr: fixtureRef,
+      currentRepo: null,
+      viewer: null,
+      historyPolicy: "eager",
+    } satisfies BootPayload);
+    client.setQueryData(sessionKey(fixtureRef), undefined);
+    queryClient.setQueryData(sessionKey(fixtureRef), undefined);
+    resetUi({ pr: fixtureRef, tabs: [fixtureRef], booted: true, sessionsMenuOpen: false });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.reject(new Error("Network boom"))),
+    );
+    try {
+      render(
+        <QueryClientProvider client={client}>
+          <App />
+        </QueryClientProvider>,
+      );
+      await waitFor(() => expect(screen.getByRole("alert")).toBeDefined());
+      fireEvent.keyDown(document.body, { key: "t" });
+      expect(useUi.getState().sessionsMenuOpen).toBe(true);
+      await screen.findByRole("dialog", { name: "Open pull requests" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("entering a review focuses .tb-sessions-trigger, never a PrDock tab", async () => {
+    resetUi({ pr: null, tabs: [fixtureRef], booted: true });
+    renderApp({ initialPr: null });
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Browse" })).toBeDefined());
+
+    act(() => {
+      openPr(fixtureRef);
+    });
+
+    await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
+    await waitFor(() => {
+      expect(document.activeElement?.classList.contains("tb-sessions-trigger")).toBe(true);
+    });
+    expect(document.activeElement?.closest(".dock-tab")).toBeNull();
+  });
+
+  it("active PR panels carry aria-label and have no dangling aria-labelledby", async () => {
+    resetUi({ pr: fixtureRef, tabs: [fixtureRef], booted: true });
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() =>
+      expect(screen.getByText("Add widgets", { selector: ".pr-title-text" })).toBeDefined(),
+    );
+
+    const panel = document.querySelector("#active-pr-panel");
+    expect(panel).not.toBeNull();
+    expect(panel?.getAttribute("aria-label")).toBe(
+      `${fixtureRef.owner}/${fixtureRef.repo}#${fixtureRef.number}`,
+    );
+    expect(panel?.getAttribute("aria-labelledby")).toBeNull();
+  });
+});
+
+describe("PR details popover integration", () => {
+  beforeEach(() => {
+    resetUi({ pr: fixtureRef, tabs: [fixtureRef, otherRef], booted: true });
+  });
+
+  it("nested details dismissal on Escape does not reset Inspector, search panel, or review state", async () => {
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() =>
+      expect(screen.getByText("Add widgets", { selector: ".pr-title-text" })).toBeDefined(),
+    );
+
+    // Open inspector and set review state
+    act(() => {
+      useUi.setState({
+        inspector: { open: true, tab: "convo" },
+        conversationOpen: true,
+        scope: "c1oid",
+      });
+    });
+    expect(useUi.getState().conversationOpen).toBe(true);
+    expect(useUi.getState().scope).toBe("c1oid");
+
+    // Open PR details
+    const detailsBtn = screen.getByRole("button", { name: "PR details" });
+    fireEvent.click(detailsBtn);
+    expect(screen.getByRole("dialog", { name: "PR details" })).toBeDefined();
+
+    // Dismiss PR details via Escape
+    const dialog = screen.getByRole("dialog", { name: "PR details" });
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "PR details" })).toBeNull();
+
+    // Inspector, scope, and PR state remain open and untouched
+    expect(useUi.getState().conversationOpen).toBe(true);
+    expect(useUi.getState().scope).toBe("c1oid");
+    expect(useUi.getState().pr).toEqual(fixtureRef);
+  });
+
+  it("switching PR or navigating to Browse with details open closes the popover and leaves no stale popover", async () => {
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() =>
+      expect(screen.getByText("Add widgets", { selector: ".pr-title-text" })).toBeDefined(),
+    );
+
+    // Open PR details
+    const detailsBtn = screen.getByRole("button", { name: "PR details" });
+    fireEvent.click(detailsBtn);
+    expect(screen.getByRole("dialog", { name: "PR details" })).toBeDefined();
+
+    // Switch PR to otherRef
+    act(() => {
+      openPr(otherRef);
+    });
+    await waitFor(() => expect(useUi.getState().pr).toEqual(otherRef));
+    // Popover is closed
+    expect(screen.queryByRole("dialog", { name: "PR details" })).toBeNull();
+
+    // Open PR details again on otherRef
+    const detailsBtn2 = screen.getByRole("button", { name: "PR details" });
+    fireEvent.click(detailsBtn2);
+    expect(screen.getByRole("dialog", { name: "PR details" })).toBeDefined();
+
+    // Navigate to Browse
+    act(() => {
+      showLanding();
+    });
+    await waitFor(() => expect(useUi.getState().pr).toBeNull());
+    // Popover is closed
+    expect(screen.queryByRole("dialog", { name: "PR details" })).toBeNull();
   });
 });

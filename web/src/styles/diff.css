@@ -1,0 +1,808 @@
+/* The collapsed large/generated-diff bar ("Load diff") — its height must
+   match sectionVirtualizer's COLLAPSED_SECTION_HEIGHT so folder-view
+   placeholder estimates stay honest. */
+.large-diff-gate {
+  box-sizing: border-box;
+  height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  background: var(--bg-sunken);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+/* An unmounted windowed-diff chunk: one fixed-height row standing in for
+   CHUNK_ROWS real rows until the IntersectionObserver mounts them. */
+.row-chunk-placeholder td {
+  background: var(--bg-sunken);
+}
+
+.plain-render-note {
+  padding: 4px 12px;
+  background: var(--bg-sunken);
+  color: var(--text-muted);
+  font-size: 11px;
+  border-bottom: 1px solid var(--border-muted);
+}
+
+/* The wrap must NOT be a scroll container (no overflow-x here): hunk header
+   cells use position:sticky and only stick relative to the nearest
+   scrollport, which must be `.diff`. Horizontal scrolling is owned by
+   `.diff` itself in unified view (one native bar per file, both axes) and
+   by the per-side custom scrollers in split view. Giving the wrap its own
+   overflow-x would silently disable all vertical sticking. */
+.diff-table-wrap {
+  position: relative;
+}
+
+table.diff-table {
+  /* separate (not collapse): position:sticky on header cells does not stick
+     under border-collapse in Chromium — separate with zero spacing renders
+     identically while keeping sticky functional. */
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+  width: 100%;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace, var(--mono);
+  font-size: 12px;
+  line-height: 20px;
+  tab-size: 2;
+}
+
+table.diff-table.nowrap {
+  width: max-content;
+  min-width: 100%;
+}
+
+table.diff-table.split.nowrap {
+  width: 100%;
+  min-width: 0;
+}
+
+table.diff-table td {
+  line-height: 20px;
+}
+
+/* The split-view drag handle sits on the boundary between the two code
+   columns (positioned in JS from the current ratio) — full height of the
+   table via the relatively-positioned wrap above. */
+.split-resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 7px;
+  margin-left: -3px;
+  cursor: col-resize;
+  z-index: 2;
+  background: transparent;
+}
+
+.split-resize-handle:hover,
+.split-resize-handle:active {
+  background: var(--accent);
+  opacity: 0.4;
+}
+
+/* CSS-only sticky hunk headers: `position: sticky` lives on the ROW, not the
+   cells — sticky table cells are unreliable in Chromium, while sticky rows
+   stick correctly. Cells carry only the opaque background. No JavaScript is
+   involved (a translateY transform on the row would fight the sticky
+   positioning and cause gaps or double offsets). In folder view the sticky
+   .file-section-head (z-index 6, content.css) sits above, so a hunk slides
+   underneath it instead of overlapping. */
+.hunk-head {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: var(--bg-raised);
+}
+
+/* Folder view: the sticky file-section-head is locked to 37px
+   (content.css), so hunk headers stick directly below the file name line
+   instead of sliding underneath it. */
+.file-section tr.hunk-head {
+  top: 37px;
+}
+
+.hunk-head td {
+  background: var(--bg-raised);
+  color: var(--text-muted);
+  padding: 3px 10px;
+  border-top: 1px solid var(--border-muted);
+  border-bottom: 1px solid var(--border-muted);
+  user-select: none;
+}
+
+.hunk-head th {
+  background: var(--bg-raised);
+  color: var(--text-muted);
+  padding: 3px 10px;
+  border-top: 1px solid var(--border-muted);
+  border-bottom: 1px solid var(--border-muted);
+  user-select: none;
+}
+
+.hunk-head td.num {
+  background: var(--bg-raised);
+}
+
+.hunk-head td.code {
+  background: var(--bg-raised);
+}
+
+.hunk-head th.num,
+.hunk-head th.code {
+  background: var(--bg-raised);
+}
+
+.file-section .hunk-head td {
+  top: 0;
+}
+
+.file-section .hunk-head th {
+  top: 0;
+}
+
+.diff-table td.num {
+  text-align: right;
+  padding: 0 8px;
+  /* Tinted text, not opacity: one transparency group per cell forces a
+     separate paint layer per row during main-thread scrolling. */
+  color: color-mix(in srgb, var(--text-muted) 75%, transparent);
+  user-select: none;
+  border-right: 1px solid var(--border-muted);
+  vertical-align: top;
+  overflow: hidden;
+  font-size: 11px;
+}
+
+/* Nowrap unified view: freeze the two line-number columns (each GUTTER_WIDTH,
+   56px — see DiffPane.tsx) so the gutter, and the line-actions strip pinned
+   over it, stay put while code scrolls beneath. Toned cells keep their
+   add/del gutter backgrounds; only neutral cells get the opaque base. Split
+   view excluded: its sides move via transforms, not scrolling, so numbers
+   never leave. */
+table.diff-table.nowrap:not(.split) td.num[data-side="LEFT"] {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+}
+
+table.diff-table.nowrap:not(.split) td.num[data-side="RIGHT"] {
+  position: sticky;
+  left: 56px;
+  z-index: 3;
+}
+
+table.diff-table.nowrap:not(.split) td.num:not(.add):not(.del) {
+  background: var(--bg);
+}
+
+.diff-table td.code {
+  position: relative;
+  padding: 0 10px 0 12px;
+  vertical-align: top;
+  /* Deliberately no overflow here (stays the initial `visible`): horizontal
+     scrolling in nowrap mode is owned by `.diff` (unified, one native bar per
+     file) and by the per-side scrollers (split, via transforms). */
+}
+
+.diff-table td.code .code-body {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Wrap toggled off: with line wrapping disabled, the wide table overflows and
+   `.diff` scrolls it as ONE block (single horizontal scrollbar per file, all
+   lines move together); wrap-on mode unchanged. The gutter-hosted
+   `.line-actions` strips are absolutely positioned overlays, unaffected by
+   which element scrolls. Individual `.code-body` elements never scroll
+   independently in unified view. */
+.diff-table.nowrap td.code .code-body {
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+/* Split view nowrap: table stays 100% width of the panel. Cells clip overflow
+   so long lines do not cross gutters or the divider. Each side scrolls
+   together via CSS variable transform driven by the per-side scroller.
+   No per-line scrollers exist on .code-body in either view. */
+table.diff-table.split.nowrap td.code {
+  overflow: hidden;
+}
+
+table.diff-table.split.nowrap td.code.left .code-body {
+  transform: translateX(calc(-1 * var(--split-scroll-left, 0px)));
+}
+
+table.diff-table.split.nowrap td.code[data-side="LEFT"] .code-body {
+  transform: translateX(calc(-1 * var(--split-scroll-left, 0px)));
+}
+
+table.diff-table.split.nowrap td.code.right .code-body {
+  transform: translateX(calc(-1 * var(--split-scroll-right, 0px)));
+}
+
+table.diff-table.split.nowrap td.code[data-side="RIGHT"] .code-body {
+  transform: translateX(calc(-1 * var(--split-scroll-right, 0px)));
+}
+
+.split-scrollbars {
+  position: sticky;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  width: 100%;
+  z-index: 10;
+  background: var(--bg-sunken);
+  border-top: 1px solid var(--border-muted);
+}
+
+.split-scrollbar {
+  overflow-x: auto;
+  overflow-y: hidden;
+  height: 12px;
+  box-sizing: border-box;
+}
+
+.split-scrollbar::-webkit-scrollbar {
+  height: 8px;
+}
+
+/* Unified view colors whole rows… */
+tr.add td.code {
+  background: var(--add-bg);
+}
+tr.add td.num {
+  background: var(--add-gutter);
+}
+tr.del td.code {
+  background: var(--del-bg);
+}
+tr.del td.num {
+  background: var(--del-gutter);
+}
+
+/* …split view colors per cell: a del/add pair shares one row (red left,
+   green right), and the missing side of a one-sided change stays neutral. */
+td.code.add {
+  background: var(--add-bg);
+}
+td.num.add {
+  background: var(--add-gutter);
+}
+td.code.del {
+  background: var(--del-bg);
+}
+td.num.del {
+  background: var(--del-gutter);
+}
+.diff-table td.empty {
+  background: var(--bg-sunken);
+  /* The generic `.empty` pane rule sets `display: grid`, which would pull
+     these placeholder cells out of table-cell layout — under the fixed
+     colgroup that shifts every later cell into the wrong column, collapsing
+     the code column on one-sided rows. Keep them real table cells. */
+  display: table-cell;
+}
+tr.focus td.code {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* Intraline emphasis: the changed WORDS within an already-add/del-colored
+   line get a darker, more saturated tone of the same hue — GitHub's
+   "light line, darker change" convention — so e.g. a single added comma
+   pops instead of the whole line looking uniformly green.
+   `color: inherit` here used to be the rule (the idea being it keeps
+   hljs's syntax colors legible on top) — it wasn't: an hljs span can sit on
+   EITHER side of the nesting (`<span class="hljs-name"><mark>…` or
+   `<mark><span class="hljs-string">…`), and hljs's own color rules are
+   more specific than an inherited value either way, so the emphasized
+   text routinely rendered in an hljs color never checked against
+   `--add-emph`/`--del-emph` (measured as low as ~1.9:1, confirmed live).
+   Forcing `--text` on the mark AND every descendant is the fix GitHub
+   itself uses: losing syntax color for the 2-5 emphasized characters is
+   the right trade for staying legible against the emphasis background.
+   `!important` because hljs's own selectors are just as capable of
+   out-specificity-ing a plain descendant selector (e.g. two-class
+   selectors like `.hljs-variable.language_`) — this has to win
+   unconditionally, not selector-golf against hljs's own stylesheet. */
+mark.intraline {
+  border-radius: 2px;
+  padding: 0 1px;
+}
+mark.intraline,
+mark.intraline * {
+  color: var(--text) !important;
+}
+tr.add mark.intraline,
+td.code.add mark.intraline {
+  background: var(--add-emph);
+}
+tr.del mark.intraline,
+td.code.del mark.intraline {
+  background: var(--del-emph);
+}
+
+td.code .marker {
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.line-actions {
+  /* Nothing mounted visually at rest (also removes thousands of layers).
+     Geometry is unconditional here; ONLY visibility is conditional (row
+     hover or an open blame popover below). The strip overlays its host
+     gutter number instead of being laid out beside anything: 60px starting
+     4px in extends 8px into the 12px code padding, leaving code text clear. */
+  position: absolute;
+  top: 0;
+  left: 4px;
+  width: 60px;
+  height: 18px;
+  margin: 0;
+  display: none;
+  gap: 3px;
+  z-index: 4;
+}
+
+/* Visibility only — geometry above applies identically whether hover or a
+   blame popover keeps the strip mounted, so the anchor never moves
+   mid-interaction. */
+tr:hover .line-actions,
+.line-actions:has([data-blame-open]) {
+  display: flex;
+  opacity: 1;
+}
+
+/* Action-host gutters are the strip's positioned containing block with
+   visible overflow, in every view/mode. Frozen nowrap gutters already carry
+   their sticky positioning; stationary wrap/split hosts get relative
+   positioning here without touching those sticky rules. */
+td.num:has(> .line-actions) {
+  overflow: visible;
+}
+
+table.diff-table:not(.nowrap) td.num:has(> .line-actions),
+table.diff-table.split td.num:has(> .line-actions) {
+  position: relative;
+  z-index: 4;
+}
+
+.comment-button {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  border: none;
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-weight: var(--w-semibold);
+  line-height: 1;
+  cursor: pointer;
+  font-size: 11px;
+  padding: 0;
+}
+
+.note-add-button {
+  background: var(--yellow);
+}
+
+.blame-button {
+  background: var(--text-muted);
+}
+
+/* The folder-view section header's "add a file comment" affordance — a
+   plain icon button (not `.comment-button`'s gutter-sized "+" pin, which is
+   line-anchored and absolutely positioned; this one sits inline in the
+   header's flex row). */
+.file-comment-button {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 13px;
+  padding: 0;
+}
+
+.file-comment-button:hover {
+  background: var(--bg-sunken);
+}
+
+/* The whole-file threads block, above the first hunk. */
+.file-threads-block {
+  padding: 8px 12px;
+  background: var(--bg-sunken);
+  border-bottom: 1px solid var(--border);
+}
+
+/* Threads whose commented line is not a row of THIS diff (outdated, moved by a
+   later commit, hidden by context/whitespace) — listed, collapsed, above the
+   hunks rather than drawn on a same-numbered row. See lib/threadPlacement.ts. */
+.unplaced-threads {
+  padding: 8px 12px;
+  background: var(--bg-sunken);
+  border-bottom: 1px solid var(--border);
+}
+
+.unplaced-threads > summary {
+  cursor: pointer;
+  font-weight: var(--w-semibold);
+  color: var(--text-muted);
+}
+
+/* One unplaced thread's "why": a sentence naming the commit/scope involved. */
+.unplaced-thread + .unplaced-thread {
+  margin-top: 8px;
+}
+
+.unplaced-reason {
+  margin: 0 0 4px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+/* A hunk the pane spliced in whole (context rows around a comment on an
+   unchanged line) — visually the same `@@` head, with a quiet note. A REAL
+   hunk that merely absorbed spliced rows keeps git's own upright head and
+   just gains the note (`expanded` without `synthetic`). */
+tr.hunk-head.synthetic td {
+  font-style: italic;
+}
+
+.hunk-head-note {
+  margin-left: 8px;
+  color: var(--text-muted);
+}
+
+.unplaced-threads-note {
+  margin: 6px 0 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+/* The way out of a failed line-map / context-row lookup (neither fetches again
+   on its own — see `retryThreadPlacement`). OUTSIDE the collapsed block, and a
+   live region: a reader must not have to expand a `<details>` whose summary
+   never mentions the failure to find out about it. */
+.unplaced-failed {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 12px;
+  background: var(--bg-sunken);
+  border-bottom: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+/* Every row inside a placed multi-line thread's range — GitHub shades the
+   whole span, not just the end line the thread card hangs under. */
+tr.thread-range td.code {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.comment-row td {
+  padding: 8px 12px;
+  background: var(--bg-sunken);
+  /* Deliberately NOT positioned/elevated here (see `.comment-row td > .thread,
+     .comment-row td > .comment-card` below) — elevating the whole cell used
+     to dead-zone the entire row's width against the split-resize handle,
+     including its own padding where no comment/composer content actually
+     sits (reported: with several threads open, most of the divider column
+     became unreachable). */
+}
+
+/* The split-resize handle (z-index: 2) is an absolutely-positioned overlay
+   spanning the WHOLE table height, so without elevating a comment row's
+   actual content it'd sit on top of every open thread/composer/note-form
+   too — a col-resize stripe crossing every textarea, intercepting clicks
+   that should place a caret instead of starting a drag (see `d1cfb69`).
+   Scoped to the row's DIRECT content wrapper (one `.thread` per open
+   thread, or the composer/note-form's `.comment-card`) rather than the
+   whole `<td>`: each wrapper's own box only covers its own rendered lines,
+   so the cell's padding and any gap between multiple threads stays
+   unelevated — the handle wins the hit-test there, same as a normal code
+   row. Neither the table nor its wrap establishes a stacking context, so
+   this positioned + higher z-index wins the hit-test in the same
+   (inherited) context the handle paints in. */
+.comment-row td > .thread,
+.comment-row td > .comment-card {
+  position: relative;
+  z-index: 3;
+}
+
+.comment-row td > .thread {
+  border-radius: 8px;
+  background: var(--bg-raised);
+  box-shadow:
+    0 0 0 0.5px var(--hairline),
+    0 1px 3px rgba(0, 0, 0, 0.06);
+  border: 1px solid var(--hairline);
+  overflow: hidden;
+}
+
+.comment-card {
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--bg-raised);
+  box-shadow:
+    0 0 0 0.5px var(--hairline),
+    0 1px 3px rgba(0, 0, 0, 0.06);
+  padding: 8px 10px;
+  margin: 4px 0;
+  font-family: -apple-system, sans-serif;
+  max-width: 820px;
+}
+
+.comment-card header {
+  display: flex;
+  justify-content: space-between;
+  color: var(--text-muted);
+  font-size: 11px;
+  margin-bottom: 4px;
+}
+
+.comment-card.draft {
+  border-color: var(--yellow);
+}
+
+.comment-card textarea {
+  width: 100%;
+  min-height: 68px;
+  font: inherit;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  padding: 6px 8px;
+  resize: vertical;
+}
+
+/* The Preview tab's rendered-markdown box matches its textarea's min-height
+   (per composer context — see the sibling `textarea` rule above/below in
+   each block) so switching Write/Preview never jumps the layout. */
+.comment-card .md-editor-preview {
+  min-height: 68px;
+}
+
+.comment-card .row {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 6px;
+}
+
+.comment-body summary {
+  cursor: pointer;
+  color: var(--text-muted);
+}
+.comment-body summary em {
+  color: var(--accent);
+  font-style: normal;
+}
+.comment-body details > div {
+  margin-top: 6px;
+}
+
+.blame-panel {
+  /* Surface + placement come from the Base UI popover (.blame-popover);
+     this is the scrolling content column. */
+  display: flex;
+  flex-direction: column;
+  padding: 12px 14px;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  max-height: min(70vh, 560px);
+}
+
+.blame-panel header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.blame-panel h3 {
+  margin: 0;
+}
+
+.blame-path {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-bottom: 10px;
+  word-break: break-all;
+}
+
+.blame-line-empty {
+  color: var(--text-muted);
+  font-size: 13px;
+  margin-bottom: 12px;
+}
+
+.blame-button-sample {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  line-height: 16px;
+  text-align: center;
+  border-radius: 4px;
+  background: var(--text-muted);
+  color: #fff;
+  font-weight: var(--w-semibold);
+  font-size: 10px;
+}
+
+.blame-line-info {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-bottom: 12px;
+}
+
+.blame-line-commit {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.blame-commit-link {
+  font-family: var(--mono);
+  background: none;
+  border: none;
+  color: var(--accent);
+  font-weight: var(--w-semibold);
+  cursor: pointer;
+  padding: 0;
+}
+
+.blame-line-author {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.blame-line-summary {
+  margin-top: 4px;
+}
+
+.blame-line-rename {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.blame-history-title {
+  margin: 4px 0 6px;
+}
+
+.blame-history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.blame-history-row {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.blame-history-subject {
+  font-size: 13px;
+}
+
+.blame-history-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.blame-history-rename {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.blame-history-more {
+  display: block;
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+/* ```suggestion blocks inside a comment body (see components/SuggestionDiff.tsx).
+   The table itself reuses the inbox excerpt's rules above — grouped selectors,
+   so the two stay in visual lockstep through one set of tokens. */
+.suggestion {
+  margin: 8px 0;
+}
+
+.suggestion-head {
+  font-size: 11px;
+  font-weight: var(--w-semibold);
+  color: var(--text-muted);
+  padding: 2px 0;
+}
+
+.suggestion-note {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 2px 0;
+}
+
+/* Why the composer is withholding its "Suggest a change" button (a gutter
+   selection spanning two hunks — see DiffPane's ComposerRow). */
+.composer-note {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 4px 2px 0;
+}
+
+/* Prose segments between suggestion blocks: no outer margins of their own —
+   the blocks bring their own spacing. */
+.comment-prose > :first-child {
+  margin-top: 0;
+}
+
+.comment-prose > :last-child {
+  margin-bottom: 0;
+}
+
+.inbox-keys {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding-top: 8px;
+  border-top: 1px solid var(--border-muted);
+  margin-top: 8px;
+}
+
+/* ---------- the Blame panel's clone banner + its `<= sha` rows ---------- */
+
+.blame-clone-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 0 0 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+  background: var(--bg-subtle, transparent);
+}
+.blame-clone-failed {
+  color: var(--yellow, var(--text-muted));
+}
+/* The download's percentage, deliberately OUTSIDE the banner's live region
+   (`LoadingLine`) so a poll's new number is not a new announcement — see
+   `BlamePanel.tsx`'s `CloneBanner`. Tabular figures so it doesn't jitter as the
+   digits change. */
+.blame-clone-progress {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+.blame-shallow-sha {
+  font-family: var(--mono);
+  /* The `<=` carries the meaning, so it must never be the thing that gets
+     visually dropped when the row is tight. */
+  white-space: nowrap;
+}
+.blame-history-shallow {
+  color: var(--text-muted);
+  font-size: 11px;
+}

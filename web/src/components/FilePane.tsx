@@ -16,7 +16,7 @@ import {
   withDirLabels,
   type SortDirection,
 } from "../lib/files.ts";
-import { isFetchedScope, rangeViewOf } from "../lib/scope.ts";
+import { isFetchedScope, rangeViewOf, scopeChipLabel } from "../lib/scope.ts";
 import { commentCountFor } from "../lib/threads.ts";
 import {
   buildTree,
@@ -58,7 +58,7 @@ const DirCheckbox = ({ dir }: { dir: DirNode }): ReactNode => {
   return (
     <input
       type="checkbox"
-      className="dir-check"
+      className="dir-check sb-dir-check"
       checked={allReviewed}
       disabled={busy}
       ref={(el) => {
@@ -71,7 +71,128 @@ const DirCheckbox = ({ dir }: { dir: DirNode }): ReactNode => {
   );
 };
 
-export const FilePane = (): ReactNode => {
+export const FileToolsRow = (): ReactNode => {
+  const treeView = useUi((state) => state.treeView);
+  const fileSort = useUi((state) => state.fileSort);
+  const fileSortDirection = useUi((state) => state.fileSortDirection);
+  const hideReviewed = useUi((state) => state.hideReviewed);
+
+  /** Each sort option's own name plus, only while it's the active one, its current
+   * direction word — the arrow glyph is decorative (aria-hidden) so this text alone
+   * carries the accessible name ("Diff size, descending"). */
+  const sortOptionLabel = (label: string, active: boolean): string =>
+    active ? `${label}, ${directionWord[fileSortDirection]}` : label;
+
+  const sortButton = (mode: "path" | "size", label: string, hint: string): ReactNode => {
+    const active = fileSort === mode;
+    return (
+      <Tooltip content={hint}>
+        <button
+          type="button"
+          className={`tree-toggle-btn btn-toggle sb-seg-btn${active ? " on active" : ""}`}
+          aria-pressed={active}
+          aria-label={sortOptionLabel(label, active)}
+          onClick={() => setFileSort(mode)}
+        >
+          {label}
+          {active && (
+            <span className="sort-arrow" aria-hidden="true">
+              {directionArrow[fileSortDirection]}
+            </span>
+          )}
+        </button>
+      </Tooltip>
+    );
+  };
+
+  return (
+    <div
+      className="filetools sb-filetools file-filter-controls"
+      role="toolbar"
+      aria-label="File tools"
+    >
+      <div className="seg mini tree-toggle sb-seg" role="group" aria-label="File list view">
+        <Tooltip content="Flat file list">
+          <button
+            type="button"
+            className={`tree-toggle-btn btn-toggle sb-seg-btn${!treeView ? " on active" : ""}`}
+            aria-pressed={!treeView}
+            onClick={() => setTreeView(false)}
+          >
+            Flat
+          </button>
+        </Tooltip>
+        <Tooltip content="Collapsible directory tree">
+          <button
+            type="button"
+            className={`tree-toggle-btn btn-toggle sb-seg-btn${treeView ? " on active" : ""}`}
+            aria-pressed={treeView}
+            onClick={() => setTreeView(true)}
+          >
+            Tree
+          </button>
+        </Tooltip>
+      </div>
+      <div className="seg mini tree-toggle sb-seg" role="group" aria-label="File sort order">
+        {sortButton("path", "Path", "Sort by path — click again to flip direction")}
+        {sortButton("size", "Diff size", "Sort by diff size — click again to flip direction")}
+      </div>
+      <Tooltip content="Hide files already marked reviewed">
+        <button
+          type="button"
+          className={`push quiet btn btn-toggle toggle-hide sb-tool-btn${hideReviewed ? " on" : ""}`}
+          aria-pressed={hideReviewed}
+          onClick={() => useUi.setState((state) => ({ hideReviewed: !state.hideReviewed }))}
+        >
+          <svg
+            className="i sm"
+            viewBox="0 0 16 16"
+            width="12"
+            height="12"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <polyline points="3.5 8.5 6.5 11.5 12.5 4.5" />
+          </svg>
+          Hide reviewed
+        </button>
+      </Tooltip>
+      <Tooltip content="View every file in this scope as one document">
+        <button
+          type="button"
+          className="push quiet btn view-all sb-tool-btn"
+          onClick={() => openFolderView("")}
+        >
+          <svg
+            className="i sm"
+            viewBox="0 0 16 16"
+            width="12"
+            height="12"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <polygon points="8 2 14 5 8 8 2 5 8 2" />
+            <polyline points="2 8 8 11 14 8" />
+            <polyline points="2 11 8 14 14 11" />
+          </svg>
+          View all
+        </button>
+      </Tooltip>
+    </div>
+  );
+};
+
+/** The files list on its own, so the sidebar can mount it as an independent
+    scroller with the file tools row fixed above it. */
+export const FileList = (): ReactNode => {
   const session = useSession().data;
   const review = useReview().data;
   const scope = useUi((state) => state.scope);
@@ -102,11 +223,23 @@ export const FilePane = (): ReactNode => {
   const commentCount = (filePath: string): number =>
     review ? commentCountFor(review.threads, filePath) : 0;
 
+  const scopeChip = session ? scopeChipLabel(session.commits, scope) : null;
+  const commit = session?.commits.find((c) => c.oid === scope);
+  const scopeDisplayName =
+    scope === "head" ? "All changes" : (scopeChip ?? (commit ? `commit ${commit.short}` : scope));
+
+  const allFilesInScope = session ? filesInScope(session, scope) : [];
+  const reviewedTotal = allFilesInScope.filter((file) => file.reviewed).length;
+  const filesTotal = allFilesInScope.length;
+
   const fileRow = (file: (typeof files)[number], indent = 0): ReactNode => (
     <Tooltip key={file.path} content={file.path}>
       <li
-        className={`file ${file.reviewed ? "reviewed" : ""} ${file.survivesToHead === false ? "reverted" : ""} ${path === file.path ? "active" : ""}`}
+        className={`sb-row sb-file row file ${file.reviewed ? "reviewed" : ""} ${
+          file.survivesToHead === false ? "reverted" : ""
+        } ${path === file.path ? "sb-sel sel active" : ""}`}
         style={indent ? { paddingLeft: indent } : undefined}
+        tabIndex={0}
         // Plain click replaces the active panel's file; ctrl/⌘-click (or
         // middle-click below) opens the file in a new split panel instead.
         onClick={(event) => {
@@ -116,39 +249,46 @@ export const FilePane = (): ReactNode => {
         onAuxClick={(event) => {
           if (isMiddleClick(event)) openInSplit(file.path);
         }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") selectFile(file.path);
+        }}
       >
-        <Tooltip
-          content={
-            file.survivesToHead === false
-              ? "This file was reverted/deleted in a later commit and will not be in the final PR"
-              : undefined
-          }
-        >
-          <input
-            type="checkbox"
-            className="file-check"
-            checked={file.reviewed}
-            disabled={activeRef !== null && inflight.has(reviewedKey(activeRef, file.path))}
-            onClick={(event) => event.stopPropagation()}
-            onChange={(event) =>
-              void setReviewed(file.path, event.target.checked, { advance: true })
+        <span className="sb-lead lead">
+          <Tooltip
+            content={
+              file.survivesToHead === false
+                ? "This file was reverted/deleted in a later commit and will not be in the final PR"
+                : undefined
             }
-          />
-        </Tooltip>
-        <span className={`status-dot status-${file.status}`}>
-          {statusLetter[file.status] ?? "M"}
+          >
+            <input
+              type="checkbox"
+              className="file-check sb-check check"
+              checked={file.reviewed}
+              disabled={activeRef !== null && inflight.has(reviewedKey(activeRef, file.path))}
+              onClick={(event) => event.stopPropagation()}
+              onChange={(event) =>
+                void setReviewed(file.path, event.target.checked, { advance: true })
+              }
+            />
+          </Tooltip>
         </span>
-        <span className="file-name">{file.path.split("/").pop()}</span>
+        <span className="sb-name name">
+          <span className={`status status-dot status-${file.status} ${file.status}`}>
+            {statusLetter[file.status] ?? "M"}
+          </span>
+          <span className="file-name">{file.path.split("/").pop()}</span>
+          {commentCount(file.path) > 0 && (
+            <Tooltip content={`${commentCount(file.path)} comment(s)`}>
+              <span className="cc churn">💬{commentCount(file.path)}</span>
+            </Tooltip>
+          )}
+        </span>
         <ChurnWidget
           additions={file.additions}
           deletions={file.deletions}
           generated={file.generated}
         />
-        {commentCount(file.path) > 0 && (
-          <Tooltip content={`${commentCount(file.path)} comment(s)`}>
-            <span className="churn">💬{commentCount(file.path)}</span>
-          </Tooltip>
-        )}
       </li>
     </Tooltip>
   );
@@ -161,7 +301,11 @@ export const FilePane = (): ReactNode => {
     const dir = row.node;
     const collapsed = collapsedDirs.has(dir.key) && filter === "";
     return (
-      <li key={`dir:${dir.key}`} className="dir-node" style={{ paddingLeft: 8 + row.depth * 14 }}>
+      <li
+        key={`dir:${dir.key}`}
+        className="dir-node sb-dir-node"
+        style={{ paddingLeft: 8 + row.depth * 14 }}
+      >
         <DirCheckbox dir={dir} />
         {/* Two separate buttons (never nested — overlapping-interactive
             markup is invalid): the CHEVRON collapses/expands the subtree in
@@ -169,16 +313,20 @@ export const FilePane = (): ReactNode => {
             folder as one scrollable document. */}
         <button
           type="button"
-          className="dir-toggle"
+          className="dir-toggle sb-dir-toggle"
           aria-expanded={!collapsed}
           aria-label={`${collapsed ? "Expand" : "Collapse"} ${dir.key}`}
           onClick={() => toggleDir(dir.key)}
         >
-          <span className="dir-chevron">{collapsed ? "▸" : "▾"}</span>
+          <span className="dir-chevron sb-dir-chevron">{collapsed ? "▸" : "▾"}</span>
         </button>
         <Tooltip content={dir.key}>
-          <button type="button" className="dir-open" onClick={() => openFolderView(dir.key)}>
-            <span className="dir-name">{dir.label}</span>
+          <button
+            type="button"
+            className="dir-open sb-dir-open"
+            onClick={() => openFolderView(dir.key)}
+          >
+            <span className="dir-name sb-dir-name">{dir.label}</span>
           </button>
         </Tooltip>
         <ChurnWidget
@@ -186,7 +334,7 @@ export const FilePane = (): ReactNode => {
           deletions={dir.churn.handwritten.deletions + dir.churn.generated.deletions}
           breakdown={dir.churn}
         />
-        <span className="dir-count">
+        <span className="dir-count sb-dir-count">
           {dir.reviewedCount}/{dir.fileCount}
         </span>
       </li>
@@ -204,111 +352,42 @@ export const FilePane = (): ReactNode => {
     ? isFetchedScope(scope) && rangeViewOf(session, scope) === undefined
     : false;
 
-  /** Each sort option's own name plus, only while it's the active one, its current
-   * direction word — the arrow glyph is decorative (aria-hidden) so this text alone
-   * carries the accessible name ("Diff size, descending"). */
-  const sortOptionLabel = (label: string, active: boolean): string =>
-    active ? `${label}, ${directionWord[fileSortDirection]}` : label;
-
-  const sortButton = (mode: "path" | "size", label: string, hint: string): ReactNode => {
-    const active = fileSort === mode;
-    return (
-      <Tooltip content={hint}>
-        <button
-          type="button"
-          className="tree-toggle-btn btn-toggle"
-          aria-pressed={active}
-          aria-label={sortOptionLabel(label, active)}
-          onClick={() => setFileSort(mode)}
-        >
-          {label}
-          {active && (
-            <span className="sort-arrow" aria-hidden="true">
-              {directionArrow[fileSortDirection]}
-            </span>
-          )}
-        </button>
-      </Tooltip>
-    );
-  };
-
   return (
-    <div className="file-pane">
-      <div className="file-filter">
-        <div className="file-filter-row file-filter-search">
-          <input
-            id="file-filter"
-            type="search"
-            placeholder="Filter files (s/c/a)"
-            value={filter}
-            onChange={(event) => useUi.setState({ filter: event.target.value })}
-          />
-        </div>
-        <div className="file-filter-row file-filter-controls">
-          <div className="tree-toggle" role="group" aria-label="File list view">
-            <Tooltip content="Flat file list">
-              <button
-                type="button"
-                className="tree-toggle-btn btn-toggle"
-                aria-pressed={!treeView}
-                onClick={() => setTreeView(false)}
-              >
-                Flat
-              </button>
-            </Tooltip>
-            <Tooltip content="Collapsible directory tree">
-              <button
-                type="button"
-                className="tree-toggle-btn btn-toggle"
-                aria-pressed={treeView}
-                onClick={() => setTreeView(true)}
-              >
-                Tree
-              </button>
-            </Tooltip>
-          </div>
-          <div className="tree-toggle" role="group" aria-label="File sort order">
-            {sortButton("path", "Path", "Sort by path — click again to flip direction")}
-            {sortButton("size", "Diff size", "Sort by diff size — click again to flip direction")}
-          </div>
-          <Tooltip content="Hide files already marked reviewed">
-            <button
-              type="button"
-              className="btn btn-toggle toggle-hide"
-              aria-pressed={hideReviewed}
-              onClick={() => useUi.setState((state) => ({ hideReviewed: !state.hideReviewed }))}
-            >
-              Hide reviewed
-            </button>
-          </Tooltip>
-          <Tooltip content="View every file in this scope as one document">
-            <button type="button" className="btn view-all" onClick={() => openFolderView("")}>
-              View all
-            </button>
-          </Tooltip>
-        </div>
-      </div>
-      <ul className="file-list">
-        {empty && scopeLoading && (
-          <li className="dir-label">
-            <LoadingLine text="Loading…" size="sm" className="loading-line-inline" />
-          </li>
-        )}
-        {empty && !scopeLoading && <li className="dir-label">no files match</li>}
-        {treeView
-          ? treeRows.map((row) => treeRow(row))
-          : rows.map((row) =>
-              row.kind === "dir" ? (
-                // One section per directory now (see `withDirLabels`) — the dir path is
-                // a stable, unique key.
-                <Tooltip key={`dir:${row.dir}`} content={row.dir || "/"}>
-                  <li className="dir-label">{row.dir || "/"}</li>
-                </Tooltip>
-              ) : (
-                fileRow(row.file)
-              ),
-            )}
-      </ul>
-    </div>
+    <ul className="file-list srclist sb-srclist">
+      <li className="group sb-group">
+        Files{" "}
+        <span className="muted sb-group-meta" style={{ fontWeight: 400 }}>
+          · {scopeDisplayName} · {reviewedTotal}/{filesTotal}
+        </span>
+      </li>
+      {empty && scopeLoading && (
+        <li className="dir-label sb-dirlabel dirlabel">
+          <LoadingLine text="Loading…" size="sm" className="loading-line-inline" />
+        </li>
+      )}
+      {empty && !scopeLoading && <li className="dir-label sb-dirlabel dirlabel">no files match</li>}
+      {treeView
+        ? treeRows.map((row) => treeRow(row))
+        : rows.map((row) =>
+            row.kind === "dir" ? (
+              // One section per directory now (see `withDirLabels`) — the dir path is
+              // a stable, unique key.
+              <Tooltip key={`dir:${row.dir}`} content={row.dir || "/"}>
+                <li className="dir-label sb-dirlabel dirlabel">{row.dir || "/"}</li>
+              </Tooltip>
+            ) : (
+              fileRow(row.file)
+            ),
+          )}
+    </ul>
   );
 };
+
+/** Files list plus tools row (legacy composition; the sidebar mounts the
+    pieces separately so each list scrolls on its own). */
+export const FilePane = (): ReactNode => (
+  <div className="file-pane sb-file-pane">
+    <FileToolsRow />
+    <FileList />
+  </div>
+);

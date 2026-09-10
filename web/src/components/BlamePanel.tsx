@@ -18,6 +18,8 @@ import { useUi } from "../store.ts";
 import { deepenLabel, useCloneHistory } from "./HistoryIndicator.tsx";
 import { LoadingLine } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { cx } from "../lib/cx.ts";
+import styles from "./BlamePanel.module.css";
 
 /**
  * The panel's one banner slot, above the results: what the clone's own state
@@ -310,32 +312,74 @@ const HistorySection = ({
   );
 };
 
-export const BlamePanel = (): ReactNode => {
-  const open = useUi((state) => state.blamePanelOpen);
-  const target = useUi((state) => state.blameTarget);
+export const HistoryPopoverContent = ({
+  path,
+  onClose = closeBlame,
+}: {
+  path: string;
+  onClose?: () => void;
+}): ReactNode => {
   const session = useSession().data;
-  if (!open || !target) return null;
   const repo = session?.repo ?? "";
   const prCommitOids = new Set(session?.commits.map((commit) => commit.oid) ?? []);
   return (
-    <div className="blame-panel" role="dialog" aria-label="Blame">
+    <div className={cx(styles["blame-panel"], "blame-popover-content")}>
       <header>
-        <h3>Blame</h3>
-        <button className="btn btn-ghost" onClick={closeBlame}>
+        <h3>History</h3>
+        <button className="btn btn-ghost" aria-label="Close" onClick={onClose}>
           ×
         </button>
       </header>
-      <div className="blame-path">{target.path}</div>
+      <div className="blame-path">{path}</div>
       <CloneBanner />
-      <BlameSection
+      <HistorySection path={path} repo={repo} prCommitOids={prCommitOids} />
+    </div>
+  );
+};
+
+export const BlamePanelContent = ({
+  path,
+  side,
+  line,
+  onClose = closeBlame,
+}: {
+  path: string;
+  side: Side | null;
+  line: number | null;
+  onClose?: () => void;
+}): ReactNode => {
+  const session = useSession().data;
+  const repo = session?.repo ?? "";
+  const prCommitOids = new Set(session?.commits.map((commit) => commit.oid) ?? []);
+  return (
+    <div className={cx(styles["blame-panel"], "blame-popover-content")}>
+      <header>
+        <h3>Blame</h3>
+        <button className="btn btn-ghost" aria-label="Close" onClick={onClose}>
+          ×
+        </button>
+      </header>
+      <div className="blame-path">{path}</div>
+      <CloneBanner />
+      <BlameSection path={path} side={side} line={line} repo={repo} prCommitOids={prCommitOids} />
+      <h4 className="blame-history-title">History</h4>
+      <HistorySection path={path} repo={repo} prCommitOids={prCommitOids} />
+    </div>
+  );
+};
+
+export const BlamePanel = ({ onClose }: { onClose?: () => void } = {}): ReactNode => {
+  const open = useUi((state) => state.blamePanelOpen);
+  const target = useUi((state) => state.blameTarget);
+  if (!open || !target) return null;
+  return (
+    <div role="dialog" aria-label="Blame">
+      <BlamePanelContent
         path={target.path}
         side={target.side}
         line={target.line}
-        repo={repo}
-        prCommitOids={prCommitOids}
+        onClose={onClose ?? closeBlame}
       />
-      <h4 className="blame-history-title">History</h4>
-      <HistorySection path={target.path} repo={repo} prCommitOids={prCommitOids} />
     </div>
   );
 };

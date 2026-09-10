@@ -24,7 +24,7 @@ import {
   setUiStateTransport,
   type UiStateTransport,
 } from "../lib/uiState.ts";
-import { useUi } from "../store.ts";
+import { setSessionsMenuOpen, toggleSessionsMenu, useUi } from "../store.ts";
 
 /** Records every write the store attempts, standing in for a test's fetch mock. */
 let writes: string[] = [];
@@ -76,5 +76,19 @@ describe("UI-state writes cannot leak between tests", () => {
     persistGlobal({ view: "split" });
     await vi.advanceTimersByTimeAsync(400);
     expect(writes).toEqual(["/api/ui-state/global"]);
+  });
+
+  it("sessionsMenuOpen is transient and never written to the durable store", async () => {
+    restoreUiStateTransport();
+    setUiStateTransport(recording);
+    resetUi({ pr: { owner: "octo", repo: "purr", number: 7 } });
+
+    toggleSessionsMenu();
+    expect(useUi.getState().sessionsMenuOpen).toBe(true);
+    setSessionsMenuOpen(false);
+    expect(useUi.getState().sessionsMenuOpen).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(writes).toEqual([]);
   });
 });

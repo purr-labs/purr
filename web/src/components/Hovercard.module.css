@@ -1,0 +1,70 @@
+.hovercard {
+  z-index: var(--z-hovercard);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  margin-top: var(--space-2);
+  padding: 10px 12px;
+  min-width: 220px;
+  max-width: 300px;
+  white-space: normal;
+}
+
+.hovercard-status {
+  color: var(--text-muted);
+}
+
+.hovercard-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.hovercard-avatar {
+  width: 40px;
+  height: 40px;
+}
+
+.hovercard-identity {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.hovercard-name {
+  font-weight: var(--w-semibold);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hovercard-login {
+  font-family: var(--mono);
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hovercard-app-label {
+  font-weight: var(--w-semibold);
+  color: var(--text-muted);
+  text-transform: uppercase;
+  font-size: var(--fs-small);
+  letter-spacing: 0.02em;
+}
+
+.hovercard-bio {
+  color: var(--text);
+}
+
+.hovercard-meta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  color: var(--text-muted);
+  font-size: var(--fs-caption);
+}
+
+.hovercard-meta-row {
+}

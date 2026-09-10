@@ -28,17 +28,17 @@ export const storageKey = ["storage"] as const;
 const fetchStorage = (): Promise<StoragePayload> => api<StoragePayload>("/api/storage");
 
 const IDLE_DAYS_OPTIONS: Array<{ value: number; label: string }> = [
-  { value: 7, label: "7" },
-  { value: 30, label: "30" },
-  { value: 90, label: "90" },
-  { value: 0, label: "never" },
+  { value: 7, label: "7 days" },
+  { value: 30, label: "30 days" },
+  { value: 90, label: "90 days" },
+  { value: 0, label: "Never" },
 ];
 
 const HISTORY_OPTIONS: Array<{ value: HistoryPolicy; label: string }> = [
   { value: "eager", label: "Up front" },
   { value: "after-open", label: "After opening" },
   { value: "on-demand", label: "When needed" },
-  { value: "never", label: "Never" },
+  { value: "never", label: "Never automatically" },
 ];
 
 /**
@@ -56,7 +56,7 @@ const MAX_BYTES_OPTIONS: Array<{ value: number; label: string }> = [
   { value: 2 * GB, label: "2 GB" },
   { value: 5 * GB, label: "5 GB" },
   { value: 10 * GB, label: "10 GB" },
-  { value: 0, label: "∞" },
+  { value: 0, label: "No limit" },
 ];
 
 /** A `Would remove …` sentence the plan's own rows drive — no separate wording per count. */
@@ -75,11 +75,38 @@ const describeResult = (result: GcResult): string => {
   return `${removed}, ${result.failed.length} failed: ${failures}.`;
 };
 
+export const historyPolicyExplanation = (policy: HistoryPolicy): string => {
+  switch (policy) {
+    case "eager":
+      return "Full repository history is downloaded up front when opening a pull request. Supports blame and file history immediately.";
+    case "after-open":
+      return "Opening a pull request fetches only its commits; the rest of the repository's history (for blame and file history) downloads in the background afterwards.";
+    case "on-demand":
+      return "Opening a pull request fetches only its commits; full history downloads when needed for blame or file history.";
+    case "never":
+    default:
+      return "Pull requests fetch only their commits. History is never downloaded automatically; manual download remains available per repository.";
+  }
+};
+
+export const repoEvictionVerdict = (repo: StorageRepoStatus): string => {
+  if (repo.protected) return "In use · kept";
+  switch (repo.evictable) {
+    case "idle":
+      return "Eligible for cleanup: idle";
+    case "over-cap":
+      return "Eligible for cleanup: over size target";
+    case "all":
+      return "Eligible for cleanup";
+    case "no":
+    default:
+      return "Kept under current policy";
+  }
+};
+
 /**
- * One repo in the cache: its size, how much of its history is downloaded, and
- * the one action that state affords. `Download now` and `Retry` are the SAME
- * request — `POST …/deepen` is idempotent and works under every policy, so the
- * button never needs to know why the history is missing.
+ * One repo in the cache: its size, relative last used, server-derived verdict,
+ * and a native <details> disclosure for full history download/retry actions.
  */
 const RepoRow = ({
   repo,
@@ -95,11 +122,6 @@ const RepoRow = ({
       await post(`/api/storage/clone/${repo.repo}/${verb}`);
       await onChanged();
     } catch (error) {
-      // Both verbs have real, reachable rejections — a cache slot that is not a
-      // clone purr created (409), a clone evicted since this row was rendered
-      // (404), a server with no downloads wired in (503). Unhandled, the button
-      // just stopped being busy and the row stayed exactly as it was, which
-      // reads as "the click did nothing".
       failureToast(verb === "deepen" ? "Couldn't start the download" : "Couldn't stop it", error);
     } finally {
       setBusy(false);
@@ -107,48 +129,93 @@ const RepoRow = ({
   };
   const download = (): Promise<void> => act("deepen");
   const cancel = (): Promise<void> => act("cancel");
+
+  const lastUsedText = repo.lastUsedAt
+    ? `Used ${relativeTime(repo.lastUsedAt)}`
+    : "Last use unknown";
+
+  const verdict = repoEvictionVerdict(repo);
+
+  const historySummary = (): ReactNode => {
+    switch (repo.history) {
+      case "deepening":
+        return (
+          <span className="settings-storage-repo-state">
+            <Spinner size="sm" />
+            Downloading history
+            {repo.deepenPercent === null ? "" : ` · ${repo.deepenPercent}%`}
+          </span>
+        );
+      case "failed":
+        return <span className="settings-storage-repo-failed">History download failed</span>;
+      case "large":
+        return <span>Full history not downloaded · large repository</span>;
+      case "full":
+        return <span>Full history available</span>;
+      case "shallow":
+      default:
+        return <span>PR commits only</span>;
+    }
+  };
+
   return (
     <li className="settings-storage-repo">
-      <span className="settings-storage-repo-name">{repo.repo}</span>
-      <span className="settings-storage-repo-bytes">{formatBytes(repo.bytes)}</span>
-      <span className="settings-storage-repo-state">
-        {repo.history === "deepening" ? (
-          <>
-            <Spinner size="sm" />
-            downloading history
-            {repo.deepenPercent === null ? "" : ` · ${repo.deepenPercent}%`}
-          </>
-        ) : repo.history === "failed" ? (
-          <span className="settings-storage-repo-failed">⚠ download failed</span>
-        ) : repo.history === "large" ? (
-          // Not a failure: purr stopped before starting a download this big on
-          // its own, and this row is where the offer lives.
-          <span>history not downloaded</span>
-        ) : (
-          repo.history
-        )}
-      </span>
-      {repo.history === "deepening" ? (
-        <button
-          type="button"
-          className="btn btn-ghost"
-          disabled={busy}
-          onClick={() => void cancel()}
-        >
-          Stop
-        </button>
-      ) : (
-        (repo.history === "shallow" || repo.history === "failed" || repo.history === "large") && (
+      <div className="settings-storage-repo-header">
+        <span className="settings-storage-repo-name">{repo.repo}</span>
+        <span className="settings-storage-repo-bytes">{formatBytes(repo.bytes)}</span>
+        <span className="settings-storage-repo-meta">
+          {lastUsedText} · {verdict}
+        </span>
+        {repo.history === "deepening" && (
           <button
             type="button"
             className="btn btn-ghost"
             disabled={busy}
-            onClick={() => void download()}
+            aria-label={`Stop history download for ${repo.repo}`}
+            onClick={() => void cancel()}
           >
-            {repo.history === "failed" ? "Retry" : "Download now"}
+            Stop history download
           </button>
-        )
-      )}
+        )}
+      </div>
+
+      <details className="settings-storage-details">
+        <summary className="settings-storage-summary">{historySummary()}</summary>
+        <div className="settings-storage-disclosure-body">
+          <h5>Full repository history</h5>
+          <p className="settings-hint">
+            This downloads additional history for this cached repository; it does not open a new PR.
+            {repo.history === "large" && (
+              <>
+                {" "}
+                This repository is unusually large, so full history is not downloaded automatically.
+              </>
+            )}
+          </p>
+          {(repo.history === "shallow" || repo.history === "large") && (
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={busy}
+              aria-label={`Download full history for ${repo.repo}`}
+              onClick={() => void download()}
+            >
+              Download full history
+            </button>
+          )}
+          {repo.history === "failed" && (
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={busy}
+              aria-label={`Retry history download for ${repo.repo}`}
+              onClick={() => void download()}
+            >
+              Retry history download
+            </button>
+          )}
+        </div>
+      </details>
     </li>
   );
 };
@@ -172,14 +239,6 @@ export const SettingsStorage = (): ReactNode => {
     await refetch();
   };
 
-  // "Clean up now" always runs the dry-run first and shows what would go
-  // BEFORE applying anything (design §5) — a real gc never fires from a
-  // click the user hasn't confirmed the plan for. The confirmed repo list
-  // from THIS dry-run is passed back on the apply call (`repos`), so a
-  // repo that becomes newly evictable in the gap between the two requests
-  // is never swept just because the user confirmed a different list a
-  // moment earlier — confirmed plan and applied plan are always the same
-  // set of repos, never more.
   const cleanUpNow = async (): Promise<void> => {
     setCleaning(true);
     try {
@@ -202,7 +261,7 @@ export const SettingsStorage = (): ReactNode => {
 
   if (isPending) {
     return (
-      <section className="settings-section">
+      <section className="settings-section settings-storage">
         <h3>Storage</h3>
         <LoadingLine text="Loading…" className="settings-hint loading-line-inline" />
       </section>
@@ -210,18 +269,13 @@ export const SettingsStorage = (): ReactNode => {
   }
   if (isError || !data) {
     return (
-      <section className="settings-section">
+      <section className="settings-section settings-storage">
         <h3>Storage</h3>
         <p className="settings-hint">Storage lifecycle management is unavailable on this server.</p>
       </section>
     );
   }
 
-  // `lastRun` only ever updates when a sweep actually freed something, so
-  // it's the one worth surfacing when it exists; `lastSweepAt` (every
-  // completed sweep, no-ops included) is the fallback for "the janitor DID
-  // run, it just found nothing to do" — otherwise a server that's been up
-  // for days with a small, fully-idle-free cache would show nothing at all.
   const cleanedLine = data.lastRun
     ? ` · last cleaned ${relativeTime(data.lastRun.at)} (freed ${formatBytes(data.lastRun.freedBytes)})`
     : data.lastSweepAt
@@ -229,63 +283,86 @@ export const SettingsStorage = (): ReactNode => {
       : "";
 
   return (
-    <section className="settings-section">
+    <section className="settings-section settings-storage">
       <h3>Storage</h3>
-      <p className="settings-hint">
-        {data.repos.length} repo{data.repos.length === 1 ? "" : "s"} ·{" "}
-        {formatBytes(data.totalBytes)} in {data.cacheDir}
-        {cleanedLine}
-      </p>
-      <p className="settings-hint">
-        Review state: {data.state.files} PR{data.state.files === 1 ? "" : "s"} ·{" "}
-        {formatBytes(data.state.bytes)} — kept forever
-      </p>
 
-      <div className="settings-storage-row">
-        <span>Remove unused repos after</span>
-        <div className="tree-toggle" role="group" aria-label="Remove unused repos after">
-          {IDLE_DAYS_OPTIONS.map((option) => (
-            <button
-              key={option.value}
-              type="button"
-              className="tree-toggle-btn btn-toggle"
-              aria-pressed={data.policy.idleDays === option.value}
-              onClick={() => void setPolicy({ ...data.policy, idleDays: option.value })}
-            >
-              {option.label}
-            </button>
-          ))}
-        </div>
+      {/* 1. Repository cache */}
+      <div className="settings-storage-block">
+        <h4>Repository cache</h4>
+        <p className="settings-hint">
+          Local copies created when you open pull requests. They help purr load diffs and repository
+          history. These repositories are already cached.
+        </p>
+        <p className="settings-hint settings-storage-stats">
+          {data.repos.length} cached {data.repos.length === 1 ? "repository" : "repositories"} ·{" "}
+          {formatBytes(data.totalBytes)}
+        </p>
+        <p className="settings-hint settings-storage-path">
+          {data.cacheDir}
+          {cleanedLine}
+        </p>
       </div>
 
-      <div className="settings-storage-row">
-        <span>Keep the cache under</span>
-        <div className="tree-toggle" role="group" aria-label="Keep the cache under">
-          {MAX_BYTES_OPTIONS.map((option) => (
-            <button
-              key={option.value}
-              type="button"
-              className="tree-toggle-btn btn-toggle"
-              aria-pressed={data.policy.maxBytes === option.value}
-              onClick={() => void setPolicy({ ...data.policy, maxBytes: option.value })}
-            >
-              {option.label}
-            </button>
-          ))}
+      {/* 2. Automatic cleanup */}
+      <div className="settings-storage-block">
+        <h4>Automatic cleanup</h4>
+        <div className="settings-storage-row">
+          <span>Remove unused cached repositories after</span>
+          <div
+            className="tree-toggle"
+            role="group"
+            aria-label="Remove unused cached repositories after"
+          >
+            {IDLE_DAYS_OPTIONS.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                className="tree-toggle-btn btn-toggle"
+                aria-pressed={data.policy.idleDays === option.value}
+                onClick={() => void setPolicy({ ...data.policy, idleDays: option.value })}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
         </div>
+
+        <div className="settings-storage-row">
+          <span>Cache size target</span>
+          <div className="tree-toggle" role="group" aria-label="Cache size target">
+            {MAX_BYTES_OPTIONS.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                className="tree-toggle-btn btn-toggle"
+                aria-pressed={data.policy.maxBytes === option.value}
+                onClick={() => void setPolicy({ ...data.policy, maxBytes: option.value })}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <p className="settings-hint">
+          Repositories in use are kept, so the cache may exceed this target.
+        </p>
+        <button
+          type="button"
+          className="btn settings-storage-clean-btn"
+          disabled={cleaning}
+          onClick={() => void cleanUpNow()}
+        >
+          Clean up now
+        </button>
       </div>
 
-      {/* A server from before this feature answers a policy with no `history`
-          at all (the field is required in the wire type, absent on the wire) —
-          the toggle would then render with nothing pressed and the sentence
-          below it would promise behaviour that server does not have. A new UI
-          talking to an old purr is a real pairing: `pnpm build:web` output is
-          served by whatever binary is running. */}
+      {/* 3. Repository history */}
       {data.policy.history !== undefined && (
-        <>
+        <div className="settings-storage-block">
+          <h4>Repository history</h4>
           <div className="settings-storage-row">
-            <span>Full history</span>
-            <div className="tree-toggle" role="group" aria-label="Full history">
+            <span>Repository history</span>
+            <div className="tree-toggle" role="group" aria-label="Repository history">
               {HISTORY_OPTIONS.map((option) => (
                 <button
                   key={option.value}
@@ -299,24 +376,36 @@ export const SettingsStorage = (): ReactNode => {
               ))}
             </div>
           </div>
-          <p className="settings-hint">
-            Shallow first: opening a PR fetches only its commits; the rest of the repo's history
-            (for blame and file history) downloads afterwards.
-          </p>
-        </>
+          <p className="settings-hint">{historyPolicyExplanation(data.policy.history)}</p>
+        </div>
       )}
 
-      {data.repos.length > 0 && (
-        <ul className="settings-storage-repos">
-          {data.repos.map((repo) => (
-            <RepoRow key={repo.repo} repo={repo} onChanged={refetch} />
-          ))}
-        </ul>
-      )}
+      {/* 4. Cached repositories */}
+      <div className="settings-storage-block">
+        <h4>Cached repositories</h4>
+        {data.repos.length === 0 ? (
+          <p className="settings-hint">No cached repositories.</p>
+        ) : (
+          <ul className="settings-storage-repos">
+            {data.repos.map((repo) => (
+              <RepoRow key={repo.repo} repo={repo} onChanged={refetch} />
+            ))}
+          </ul>
+        )}
+      </div>
 
-      <button type="button" className="btn" disabled={cleaning} onClick={() => void cleanUpNow()}>
-        Clean up now
-      </button>
+      {/* 5. Saved review data */}
+      <div className="settings-storage-block settings-storage-saved-data">
+        <h4>Saved review data</h4>
+        <p className="settings-hint">
+          {data.state.files} {data.state.files === 1 ? "PR" : "PRs"} ·{" "}
+          {formatBytes(data.state.bytes)}
+        </p>
+        <p className="settings-hint">
+          Cache cleanup deletes only cached repositories. Saved review data is preserved separately
+          and is not removed during cleanup.
+        </p>
+      </div>
     </section>
   );
 };

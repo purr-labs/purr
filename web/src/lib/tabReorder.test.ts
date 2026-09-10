@@ -109,3 +109,36 @@ describe("shiftExtents", () => {
     expect(dropIndexAt(150, shiftExtents(strip, 102))).toBe(2);
   });
 });
+
+describe("vertical geometry (Y axis)", () => {
+  const verticalList: TabExtent[] = [
+    { top: 10, bottom: 40 },
+    { top: 44, bottom: 74 },
+    { top: 78, bottom: 108 },
+  ];
+
+  it("dropIndexAt resolves vertical coordinates", () => {
+    expect(dropIndexAt(20, verticalList, "y")).toBe(0);
+    expect(dropIndexAt(40, verticalList, "y")).toBe(0);
+    expect(dropIndexAt(42, verticalList, "y")).toBe(1);
+    expect(dropIndexAt(60, verticalList, "y")).toBe(1);
+    expect(dropIndexAt(90, verticalList, "y")).toBe(2);
+    expect(dropIndexAt(-10, verticalList, "y")).toBe(0);
+    expect(dropIndexAt(200, verticalList, "y")).toBe(2);
+  });
+
+  it("autoscrollDirection scrolls up and down inside vertical edge zones", () => {
+    const listContainer: TabExtent = { top: 0, bottom: 300 };
+    expect(autoscrollDirection(150, listContainer, "y")).toBe(0);
+    expect(autoscrollDirection(10, listContainer, "y")).toBe(-1);
+    expect(autoscrollDirection(290, listContainer, "y")).toBe(1);
+  });
+
+  it("shiftExtents shifts top and bottom by delta", () => {
+    expect(shiftExtents(verticalList, 10, "y")).toEqual([
+      { top: 0, bottom: 30 },
+      { top: 34, bottom: 64 },
+      { top: 68, bottom: 98 },
+    ]);
+  });
+});

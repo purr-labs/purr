@@ -74,6 +74,15 @@ export type ProgressMode = "files" | "size" | "size-excl-generated";
 export const isProgressMode = (val: unknown): val is ProgressMode =>
   val === "files" || val === "size" || val === "size-excl-generated";
 
+export type InspectorTab = "convo" | "inbox" | "notes";
+export const isInspectorTab = (value: unknown): value is InspectorTab =>
+  value === "convo" || value === "inbox" || value === "notes";
+
+export interface InspectorState {
+  open: boolean;
+  tab: InspectorTab;
+}
+
 /** App-wide persisted state: display prefs, plus the open-tab session itself. */
 export interface GlobalUiState {
   /** Also mirrored to localStorage for the pre-paint snippet; this is the truth. */
@@ -87,6 +96,7 @@ export interface GlobalUiState {
   /** The dark-mode theme family pick. Also mirrored to localStorage. */
   darkTheme: DarkFamilyId;
   view: ViewMode;
+  sidebarOpen: boolean;
   progressMode: ProgressMode;
   hideWhitespace: boolean;
   wrap: boolean;
@@ -95,19 +105,24 @@ export interface GlobalUiState {
   fileSortDirection: SortDirection;
   /** Pixels; clamped to the sidebar's own [min, max] on read (App.tsx). */
   sidebarWidth: number;
+  /** Percent of the sidebar's height given to the commits region (15–70,
+      default 40); clamped like `sidebarWidth`. */
+  sidebarSplit: number;
   /** Percent of the sidebar's height; clamped like `sidebarWidth`. */
   railHeight: number;
   searchMode: SearchMode;
   searchCtx: number;
-  /** The Conversation pane's width in pixels; clamped like `sidebarWidth` (App.tsx). */
-  conversationWidth: number;
+  /** The Inspector pane's width in pixels (280–720px, default 320); replaces conversationWidth. */
+  inspectorWidth: number;
+  /** Seeded open/tab for a PR seen for the first time. */
+  inspectorDefault?: InspectorState;
+  /** The Conversation pane's width in pixels; migrated to inspectorWidth. */
+  conversationWidth?: number;
   /**
    * Whether the Conversation pane opens for a PR seen for the FIRST time — the
-   * last value any tab was toggled to, so a preference for reading with the
-   * description up follows the reviewer to the next PR. Per-PR state (below)
-   * wins for a PR that has its own.
+   * last value any tab was toggled to. Migrated to inspectorDefault.
    */
-  conversationDefault: boolean;
+  conversationDefault?: boolean;
   /**
    * The PR dashboard's own filter/sort/refinement choices (design §3,
    * `PrBrowser.tsx`) — everything the design calls out as persisted EXCEPT
@@ -204,7 +219,9 @@ export interface PrUiState {
   context: number;
   /** The Dockview split layout: panels, geometry, and the focused panel. */
   layout: SavedLayout;
-  /** Whether the Conversation pane is open for THIS PR (`d`, or the header toggle). */
+  /** The Inspector pane state for THIS PR: open flag and active tab. */
+  inspector: InspectorState;
+  /** Whether the Conversation pane is open for THIS PR (`d`, or the header toggle). Deprecated; mirrors inspector.open. */
   conversationOpen: boolean;
   /**
    * Where each scope was left, keyed by scope string (see `lib/scopeMemory.ts`)
@@ -272,6 +289,14 @@ const asGuarded = <T extends string>(
 ): T | undefined => {
   const text = asString(value);
   return text !== undefined && guard(text) ? text : undefined;
+};
+
+const asInspector = (value: unknown): InspectorState | undefined => {
+  if (!isRecord(value)) return undefined;
+  const open = asBoolean(value.open);
+  const tab = isInspectorTab(value.tab) ? value.tab : undefined;
+  if (open === undefined || tab === undefined) return undefined;
+  return { open, tab };
 };
 
 const asPrRef = (value: unknown): PrRefPayload | undefined => {
@@ -370,6 +395,7 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   set(out, "lightTheme", asGuarded(raw.lightTheme, isLightFamilyId));
   set(out, "darkTheme", asGuarded(raw.darkTheme, isDarkFamilyId));
   set(out, "view", asGuarded(raw.view, isViewMode));
+  set(out, "sidebarOpen", asBoolean(raw.sidebarOpen));
   set(out, "progressMode", asGuarded(raw.progressMode, isProgressMode));
   set(out, "hideWhitespace", asBoolean(raw.hideWhitespace));
   set(out, "wrap", asBoolean(raw.wrap));
@@ -377,11 +403,25 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   set(out, "fileSort", asGuarded(raw.fileSort, isFileSortMode));
   set(out, "fileSortDirection", asGuarded(raw.fileSortDirection, isSortDirection));
   set(out, "sidebarWidth", asFiniteNumber(raw.sidebarWidth));
+  set(out, "sidebarSplit", asFiniteNumber(raw.sidebarSplit));
   set(out, "railHeight", asFiniteNumber(raw.railHeight));
   set(out, "searchMode", asGuarded(raw.searchMode, isSearchMode));
   set(out, "searchCtx", asFiniteNumber(raw.searchCtx));
-  set(out, "conversationWidth", asFiniteNumber(raw.conversationWidth));
-  set(out, "conversationDefault", asBoolean(raw.conversationDefault));
+  const inspectorWidth =
+    asFiniteNumber(raw.inspectorWidth) ?? asFiniteNumber(raw.conversationWidth);
+  set(out, "inspectorWidth", inspectorWidth);
+  set(out, "conversationWidth", inspectorWidth);
+  const inspectorDefault = asInspector(raw.inspectorDefault);
+  if (inspectorDefault) {
+    set(out, "inspectorDefault", inspectorDefault);
+    set(out, "conversationDefault", inspectorDefault.open);
+  } else if (raw.conversationDefault !== undefined) {
+    const convoDef = asBoolean(raw.conversationDefault);
+    if (convoDef !== undefined) {
+      set(out, "inspectorDefault", { open: convoDef, tab: "convo" });
+      set(out, "conversationDefault", convoDef);
+    }
+  }
   set(out, "browseFilter", asGuarded(raw.browseFilter, isPrInvolvement));
   set(out, "browseState", asGuarded(raw.browseState, isBrowseState));
   set(out, "browseSortField", asGuarded(raw.browseSortField, isSortField));
@@ -429,7 +469,15 @@ export const readPr = (key: string): Partial<PrUiState> => {
   set(out, "inboxFilter", asGuarded(raw.inboxFilter, isInboxFilter));
   set(out, "context", asFiniteNumber(raw.context));
   set(out, "layout", parseSavedLayout(raw.layout) ?? undefined);
-  set(out, "conversationOpen", asBoolean(raw.conversationOpen));
+  const inspector = asInspector(raw.inspector);
+  if (inspector) {
+    set(out, "inspector", inspector);
+    set(out, "conversationOpen", inspector.open);
+  } else if (raw.conversationOpen !== undefined) {
+    const open = asBoolean(raw.conversationOpen) ?? true;
+    set(out, "inspector", { open, tab: "convo" });
+    set(out, "conversationOpen", open);
+  }
   set(out, "locations", parseLocations(raw.locations));
   set(out, "lastSeen", asLastSeenMark(raw.lastSeen));
   return out;
@@ -795,6 +843,8 @@ const legacyGlobal = (): Partial<GlobalUiState> => {
   set(out, "theme", asGuarded(legacyItem("purr.theme"), isThemePref));
   set(out, "colorVision", asGuarded(legacyItem("purr.colorVision"), isColorVisionPref));
   set(out, "view", asGuarded(legacyItem("purr.view"), isViewMode));
+  const sidebar = legacyItem("purr.sidebarOpen");
+  if (sidebar !== null) out.sidebarOpen = sidebar === "1" || sidebar === "true";
   // "1"/"0" flags, with the same defaults their old readers used: whitespace
   // and tree view default OFF, wrap defaults ON.
   const whitespace = legacyItem("purr.whitespace");
@@ -806,9 +856,14 @@ const legacyGlobal = (): Partial<GlobalUiState> => {
   set(out, "fileSort", asGuarded(legacyItem("purr.filesort"), isFileSortMode));
   set(out, "fileSortDirection", asGuarded(legacyItem("purr.filesortdir"), isSortDirection));
   set(out, "sidebarWidth", legacyNumber("purr.sidebarWidth"));
+  set(out, "sidebarSplit", legacyNumber("purr.sidebarSplit"));
   set(out, "railHeight", legacyNumber("purr.railHeight"));
   set(out, "searchMode", asGuarded(legacyItem("purr.searchMode"), isSearchMode));
   set(out, "searchCtx", legacyNumber("purr.searchCtx"));
+  const inspectorWidth =
+    legacyNumber("purr.inspectorWidth") ?? legacyNumber("purr.conversationWidth");
+  set(out, "inspectorWidth", inspectorWidth);
+  set(out, "conversationWidth", inspectorWidth);
   return out;
 };
 
@@ -843,6 +898,17 @@ const legacyLayouts = (): Map<string, SavedLayout> => {
  * condition it did not implement.)
  */
 const importLegacyState = (): void => {
+  try {
+    const oldWidth = legacyItem("purr.conversationWidth");
+    if (oldWidth !== null) {
+      if (legacyItem("purr.inspectorWidth") === null) {
+        localStorage.setItem("purr.inspectorWidth", oldWidth);
+      }
+      localStorage.removeItem("purr.conversationWidth");
+    }
+  } catch {
+    // Ignore localStorage exceptions
+  }
   const global = legacyGlobal();
   const layouts = legacyLayouts();
   if (Object.keys(global).length > 0) persistGlobal(global);
@@ -928,6 +994,29 @@ export const loadUiState = async (): Promise<void> => {
           }
         }
         cache = { global, prs, session };
+
+        // Migrate once on load:
+        // 1. purr.conversationWidth -> purr.inspectorWidth
+        if (
+          cache.global.inspectorWidth === undefined &&
+          cache.global.conversationWidth !== undefined
+        ) {
+          const w = asFiniteNumber(cache.global.conversationWidth);
+          if (w !== undefined) {
+            cache.global.inspectorWidth = w;
+            persistGlobal({ inspectorWidth: w });
+          }
+        }
+        // 2. PrSnapshot.conversationOpen -> inspector.open with tab "convo"
+        for (const [key, bucket] of Object.entries(cache.prs)) {
+          if (bucket.inspector === undefined && bucket.conversationOpen !== undefined) {
+            const open = Boolean(bucket.conversationOpen);
+            const inspector: InspectorState = { open, tab: "convo" };
+            bucket.inspector = inspector;
+            const ref = parsePrRefKey(key);
+            if (ref) persistPr(ref, { inspector });
+          }
+        }
       }
     }
   } catch {

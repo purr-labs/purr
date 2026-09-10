@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 
 import type { ChecksRollupPayload, RangeViewPayload } from "@purr/api-types";
 
@@ -680,5 +680,217 @@ describe("CommitRail without the Conversation row", () => {
     // Clamped at head — where the old walk had one more step to "overview".
     expect(walk(-1)).toBe("head");
     expect(walk(-1)).toBe("head");
+  });
+});
+
+/** Stubs `navigator.clipboard.writeText` so copy-commit tests can assert on it. */
+const stubClipboard = (): { writeText: ReturnType<typeof vi.fn> } => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  return { writeText };
+};
+
+describe("CommitRail copy commit hash", () => {
+  const fullOid = "c1_full_40_character_oid_1234567890abcdef12";
+  const session = () =>
+    makeSession({
+      commits: [
+        {
+          oid: fullOid,
+          short: "c1_shor",
+          author: "octocat",
+          date: "2026-08-30",
+          subject: "add widget core",
+          body: "Some detail about why.",
+          files: [],
+          reviewedCount: 0,
+          checks: null,
+          churn: emptyChurn,
+        },
+        {
+          oid: "c2_full_40_character_oid_abcdef123456789012",
+          short: "c2_shor",
+          author: "mona",
+          date: "2026-08-31",
+          subject: "add secondary feature",
+          body: "",
+          files: [],
+          reviewedCount: 0,
+          checks: null,
+          churn: emptyChurn,
+        },
+      ],
+    });
+
+  beforeEach(() => {
+    resetUi({ scope: "head" });
+    queryClient.setQueryData(sessionKey(fixtureRef), session());
+  });
+
+  afterEach(() => {
+    queryClient.clear();
+    Reflect.deleteProperty(navigator, "clipboard");
+    Reflect.deleteProperty(document, "execCommand");
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("renders a copy button with Copy icon and tooltip for each commit row", () => {
+    renderWithData(<CommitRail />, { session: session() });
+    const copyButtons = screen.getAllByRole("button", { name: "Copy commit hash" });
+    expect(copyButtons).toHaveLength(2);
+    expect(copyButtons[0]!.className).toContain("commit-copy");
+  });
+
+  it("copies the full OID via navigator.clipboard and provides brief 'Copied' toast", async () => {
+    const { writeText } = stubClipboard();
+    renderWithData(<CommitRail />, { session: session() });
+    const copyButtons = screen.getAllByRole("button", { name: "Copy commit hash" });
+
+    fireEvent.click(copyButtons[0]!);
+    expect(writeText).toHaveBeenCalledWith(fullOid);
+    await waitFor(() => expect(useUi.getState().toast).toBe("Copied"));
+  });
+
+  it("falls back to document.execCommand when navigator.clipboard is unavailable", async () => {
+    // navigator.clipboard is absent by default in jsdom
+    let copiedValue: string | undefined;
+    const execStub = vi.fn(() => {
+      const textarea = document.querySelector("textarea");
+      copiedValue = textarea?.value;
+      return true;
+    });
+    Object.defineProperty(document, "execCommand", { value: execStub, configurable: true });
+
+    renderWithData(<CommitRail />, { session: session() });
+    const copyButtons = screen.getAllByRole("button", { name: "Copy commit hash" });
+
+    fireEvent.click(copyButtons[0]!);
+    expect(execStub).toHaveBeenCalledWith("copy");
+    expect(copiedValue).toBe(fullOid);
+    await waitFor(() => expect(useUi.getState().toast).toBe("Copied"));
+  });
+
+  it("falls back to document.execCommand when navigator.clipboard.writeText rejects", async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error("Permission denied"));
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+
+    let copiedValue: string | undefined;
+    const execStub = vi.fn(() => {
+      const textarea = document.querySelector("textarea");
+      copiedValue = textarea?.value;
+      return true;
+    });
+    Object.defineProperty(document, "execCommand", { value: execStub, configurable: true });
+
+    renderWithData(<CommitRail />, { session: session() });
+    const copyButtons = screen.getAllByRole("button", { name: "Copy commit hash" });
+
+    fireEvent.click(copyButtons[0]!);
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(fullOid));
+    await waitFor(() => expect(execStub).toHaveBeenCalledWith("copy"));
+    expect(copiedValue).toBe(fullOid);
+    await waitFor(() => expect(useUi.getState().toast).toBe("Copied"));
+  });
+
+  it("surfaces failure toast when both navigator.clipboard and fallback fail", async () => {
+    const execStub = vi.fn(() => false);
+    Object.defineProperty(document, "execCommand", { value: execStub, configurable: true });
+
+    renderWithData(<CommitRail />, { session: session() });
+    const copyButtons = screen.getAllByRole("button", { name: "Copy commit hash" });
+
+    fireEvent.click(copyButtons[0]!);
+    await waitFor(() => expect(useUi.getState().toast).toBe("Could not copy commit hash"));
+  });
+
+  it("clicking the copy button does not select the commit or alter the current scope", async () => {
+    stubClipboard();
+    resetUi({ scope: "head" });
+    renderWithData(<CommitRail />, { session: session() });
+    const copyButtons = screen.getAllByRole("button", { name: "Copy commit hash" });
+
+    fireEvent.click(copyButtons[0]!);
+    expect(useUi.getState().scope).toBe("head");
+  });
+
+  it("shift-clicking the copy button does not select a commit range", async () => {
+    stubClipboard();
+    resetUi({ scope: fullOid });
+    renderWithData(<CommitRail />, { session: session() });
+    const copyButtons = screen.getAllByRole("button", { name: "Copy commit hash" });
+
+    fireEvent.mouseDown(copyButtons[1]!, { shiftKey: true });
+    fireEvent.click(copyButtons[1]!, { shiftKey: true });
+    // Scope must remain the single commit, NOT expand to a range
+    expect(useUi.getState().scope).toBe(fullOid);
+  });
+
+  it("shift-click range selection on the row still works", () => {
+    const threeSession = makeSession({
+      commits: [rangeCommit("aaaa11"), rangeCommit("bbbb22"), rangeCommit("cccc33")],
+    });
+    resetUi({ scope: "aaaa11" });
+    queryClient.setQueryData(sessionKey(fixtureRef), threeSession);
+    const { container } = renderWithData(<CommitRail />, { session: threeSession });
+    const rows = commitRows(container);
+
+    fireEvent.click(rows[2]!, { shiftKey: true });
+    expect(useUi.getState().scope).toBe("aaaa11..cccc33");
+  });
+
+  it("copying commit hash does not interfere with the … expand button, and clicking … does not copy", async () => {
+    const { writeText } = stubClipboard();
+    renderWithData(<CommitRail />, { session: session() });
+
+    const expandButton = screen.getByLabelText("Expand commit message");
+    expect(screen.queryByText("Some detail about why.")).toBeNull();
+
+    // Clicking copy does not expand the message
+    const copyButton = screen.getAllByRole("button", { name: "Copy commit hash" })[0]!;
+    fireEvent.click(copyButton);
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("Some detail about why.")).toBeNull();
+
+    // Clicking expand toggles message without calling copy again
+    fireEvent.click(expandButton);
+    expect(screen.getByText("Some detail about why.")).toBeTruthy();
+    expect(writeText).toHaveBeenCalledTimes(1);
+
+    // Clicking copy while expanded works and leaves body expanded
+    fireEvent.click(copyButton);
+    expect(writeText).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("Some detail about why.")).toBeTruthy();
+  });
+
+  it("keyboard activation (Enter / Space) on copy button copies hash and does not select the row", async () => {
+    const { writeText } = stubClipboard();
+    resetUi({ scope: "head" });
+    renderWithData(<CommitRail />, { session: session() });
+    const copyButton = screen.getAllByRole("button", { name: "Copy commit hash" })[0]!;
+
+    fireEvent.keyDown(copyButton, { key: "Enter" });
+    expect(writeText).toHaveBeenCalledWith(fullOid);
+    expect(useUi.getState().scope).toBe("head");
+    await waitFor(() => expect(useUi.getState().toast).toBe("Copied"));
+
+    fireEvent.keyDown(copyButton, { key: " " });
+    expect(writeText).toHaveBeenCalledTimes(2);
+    expect(useUi.getState().scope).toBe("head");
+  });
+
+  it("shows tooltip 'Copy commit hash' on hover", () => {
+    vi.useFakeTimers();
+    try {
+      renderWithData(<CommitRail />, { session: session() });
+      const copyButton = screen.getAllByRole("button", { name: "Copy commit hash" })[0]!;
+      fireEvent.mouseEnter(copyButton);
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+      expect(screen.getByRole("tooltip").textContent).toBe("Copy commit hash");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -1,0 +1,40 @@
+.tooltip {
+  z-index: var(--z-tooltip);
+  padding: 6px 10px;
+  font-size: var(--fs-caption);
+  line-height: 1.4;
+  color: var(--text);
+  max-width: 320px;
+  white-space: normal;
+}
+
+.tooltip kbd {
+  font-family: var(--mono);
+  font-size: var(--fs-small);
+  padding: 0 var(--space-2);
+  margin-left: var(--space-2);
+  border: 1px solid var(--border-muted);
+  border-radius: 3px;
+  background: var(--bg-sunken);
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.tooltip-disabled-wrap {
+  display: inline-block;
+}
+
+.tooltip-layer-popover {
+  z-index: var(--z-popover-layer);
+}
+
+.tooltip-beside {
+}
+
+.tooltip-above {
+}
+
+.tooltip-wide {
+  max-width: 360px;
+  width: 360px;
+}

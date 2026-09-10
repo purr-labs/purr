@@ -298,6 +298,7 @@ export const resetActionLatches = (): void => {
   rangeFetches.clear();
   staleToastedEpoch.clear();
   pendingResolve = null;
+  blameClosedAt = 0;
 };
 
 const getReviewFor = (ref: PrRefPayload): ReviewPayload | undefined =>
@@ -2008,14 +2009,24 @@ export const openFileHistory = (path: string): void => {
   useUi.setState({ blamePanelOpen: true, blameTarget: { path, side: null, line: null } });
 };
 
-export const closeBlame = (): void => useUi.setState({ blamePanelOpen: false });
+let blameClosedAt = 0;
+export const closeBlame = (): void => {
+  blameClosedAt = Date.now();
+  useUi.setState({ blamePanelOpen: false });
+};
 
 /** The header History button: toggles closed if the panel is already open
  * (matching Notes/Search's own toggle buttons — a plain "always open" click
  * handler made a second click on an already-open panel look like a no-op). */
 export const toggleFileHistory = (path: string): void => {
-  if (useUi.getState().blamePanelOpen) closeBlame();
-  else openFileHistory(path);
+  if (useUi.getState().blamePanelOpen) {
+    closeBlame();
+    return;
+  }
+  if (Date.now() - blameClosedAt < 100) {
+    return;
+  }
+  openFileHistory(path);
 };
 
 /**

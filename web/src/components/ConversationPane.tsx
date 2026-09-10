@@ -708,9 +708,11 @@ const scrollMemory = new Map<string, number>();
 export const ConversationPane = ({
   width,
   paneRef,
+  className,
 }: {
   width?: number;
   paneRef?: RefObject<HTMLElement | null>;
+  className?: string;
 } = {}): ReactNode => {
   const pr = useUi((state) => state.pr);
   const key = pr ? prTabKey(pr) : "none";
@@ -726,7 +728,7 @@ export const ConversationPane = ({
   }, [key]);
   return (
     <aside
-      className="conversation-pane"
+      className={`conversation-pane${className ? ` ${className}` : ""}`}
       aria-label="Conversation"
       tabIndex={-1}
       ref={attach}

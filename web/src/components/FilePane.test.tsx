@@ -416,20 +416,16 @@ describe("FilePane", () => {
   });
 });
 
-describe("FilePane header layout", () => {
+describe("FilePane file tools row layout", () => {
   beforeEach(() => resetUi());
 
-  it("puts the filter input alone on the first row, and the toggles/sort/view-all on the second", () => {
+  it("renders the toggles/sort/view-all controls in the file tools row", () => {
     renderWithData(<FilePane />);
-    const searchRow = document.querySelector(".file-filter-search")!;
     const controlsRow = document.querySelector(".file-filter-controls")!;
-    expect(searchRow.querySelector("#file-filter")).toBeTruthy();
     expect(controlsRow.contains(screen.getByRole("button", { name: "Flat" }))).toBe(true);
     expect(controlsRow.contains(screen.getByRole("button", { name: "Tree" }))).toBe(true);
     expect(controlsRow.contains(screen.getByText("Hide reviewed"))).toBe(true);
     expect(controlsRow.contains(screen.getByText("View all"))).toBe(true);
-    // Not on the search row.
-    expect(searchRow.contains(screen.getByText("View all"))).toBe(false);
   });
 });
 

@@ -15,7 +15,7 @@ import {
 
 // Same approach as styles.test.ts: read the raw stylesheet rather than
 // import it (vitest doesn't process CSS).
-const stylesCss = readFileSync(join(dirname(__filename), "..", "styles.css"), "utf-8");
+const stylesCss = readFileSync(join(dirname(__filename), "..", "styles", "families.css"), "utf-8");
 
 /** Counts a family's own token block: a rule whose WHOLE selector is
  * `[data-theme="<mode>"][data-theme-family="<id>"]` (anchored at line start

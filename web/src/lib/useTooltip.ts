@@ -6,9 +6,11 @@ import {
   useRef,
   useState,
   type RefCallback,
+  type RefObject,
 } from "react";
 
 import { pushDismissible } from "./dismissStack.ts";
+import { SURFACE_SELECTOR } from "../ui/surface.ts";
 
 /** Kept between a tooltip and the viewport edge when clamping it
  * horizontally, and how far above/below the trigger it's willing to sit
@@ -22,6 +24,7 @@ export interface TooltipPosition {
    * above it instead — callers add a class so the hover-bridging padding
    * swaps to the trigger-facing edge. */
   above: boolean;
+  side?: "right" | "left";
 }
 
 /**
@@ -38,11 +41,15 @@ export interface TooltipPosition {
  * the sidebar's file-pane/commit-rail panes do to a tooltip near their edge.
  */
 export const placeTooltip = (
-  triggerRect: DOMRect,
+  triggerRect: DOMRect | { top: number; left: number; right: number; bottom: number },
   tooltipSize: { width: number; height: number },
+  viewport: { width: number; height: number } = {
+    width: typeof window !== "undefined" ? window.innerWidth : 1024,
+    height: typeof window !== "undefined" ? window.innerHeight : 768,
+  },
 ): TooltipPosition => {
-  const viewportHeight = window.innerHeight;
-  const viewportWidth = window.innerWidth;
+  const viewportHeight = viewport.height;
+  const viewportWidth = viewport.width;
 
   const fitsBelow = triggerRect.bottom + tooltipSize.height <= viewportHeight;
   const above = !fitsBelow;
@@ -65,6 +72,44 @@ export const placeTooltip = (
   const left = Math.min(Math.max(triggerRect.left, VIEWPORT_MARGIN), maxLeft);
 
   return { top, left, above };
+};
+
+/**
+ * Fixed-position placement for a tooltip that sits BESIDE an anchor node (e.g.
+ * a dropdown menu popup) aligned with a trigger row inside it.
+ * Tries the right side first; if there isn't room, flips to the left side;
+ * if neither fits, falls back to standard `placeTooltip` (below/above).
+ */
+export const placeTooltipBeside = (
+  triggerRect: { top: number; left: number; right: number; bottom: number },
+  tooltipSize: { width: number; height: number },
+  anchorRect: { top: number; left: number; right: number; bottom: number },
+  viewport: { width: number; height: number } = {
+    width: typeof window !== "undefined" ? window.innerWidth : 1024,
+    height: typeof window !== "undefined" ? window.innerHeight : 768,
+  },
+): TooltipPosition => {
+  const margin = VIEWPORT_MARGIN;
+  const gap = 6;
+  const rightLeft = anchorRect.right + gap;
+  const rightFits = rightLeft + tooltipSize.width + margin <= viewport.width;
+
+  if (rightFits) {
+    const maxTop = Math.max(margin, viewport.height - tooltipSize.height - margin);
+    const top = Math.min(Math.max(triggerRect.top, margin), maxTop);
+    return { top, left: rightLeft, above: false, side: "right" };
+  }
+
+  const leftLeft = anchorRect.left - tooltipSize.width - gap;
+  const leftFits = leftLeft >= margin;
+
+  if (leftFits) {
+    const maxTop = Math.max(margin, viewport.height - tooltipSize.height - margin);
+    const top = Math.min(Math.max(triggerRect.top, margin), maxTop);
+    return { top, left: leftLeft, above: false, side: "left" };
+  }
+
+  return placeTooltip(triggerRect, tooltipSize, viewport);
 };
 
 /**
@@ -161,6 +206,12 @@ export interface UseTooltipOptions {
    * transition to consume.
    */
   suppressed?: boolean;
+  /** Whether the tooltip renders below/above the trigger (default "below")
+   * or beside an anchor element ("beside"). */
+  placement?: "below" | "beside";
+  /** An optional external anchor element ref to position beside when
+   * `placement === "beside"`. Defaults to the trigger element itself. */
+  besideOf?: RefObject<HTMLElement | null>;
 }
 
 /** The minimal shape this cares about from a leave/blur event — a
@@ -239,7 +290,7 @@ export interface UseTooltipResult {
  * actually opens.
  */
 export const useTooltip = (options: UseTooltipOptions = {}): UseTooltipResult => {
-  const { hoverDelayMs = 400, suppressed = false } = options;
+  const { hoverDelayMs = 400, suppressed = false, placement = "below", besideOf } = options;
   const id = useId();
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState<TooltipPosition | null>(null);
@@ -565,16 +616,35 @@ export const useTooltip = (options: UseTooltipOptions = {}): UseTooltipResult =>
   // Measures the trigger + the tooltip's own rendered size once both are
   // mounted, in a layout effect so the placement lands before the browser
   // paints (no visible jump from a wrong first guess to the right spot).
+  const computePosition = useCallback((): TooltipPosition | null => {
+    const trigger = triggerNode.current;
+    const tooltip = tooltipNode.current;
+    if (!trigger || !tooltip) return null;
+
+    const triggerRect = trigger.getBoundingClientRect();
+    const tooltipRect = tooltip.getBoundingClientRect();
+
+    if (placement === "beside") {
+      const anchorNode = besideOf?.current ?? trigger.closest(SURFACE_SELECTOR) ?? trigger;
+      const anchorRect = anchorNode ? anchorNode.getBoundingClientRect() : triggerRect;
+      return placeTooltipBeside(
+        triggerRect,
+        { width: tooltipRect.width, height: tooltipRect.height },
+        anchorRect,
+      );
+    }
+
+    return placeTooltip(triggerRect, { width: tooltipRect.width, height: tooltipRect.height });
+  }, [placement, besideOf]);
+
   useLayoutEffect(() => {
     if (!open) {
       setPosition(null);
       return;
     }
-    const trigger = triggerNode.current;
-    const tooltip = tooltipNode.current;
-    if (!trigger || !tooltip) return;
-    setPosition(placeTooltip(trigger.getBoundingClientRect(), tooltip.getBoundingClientRect()));
-  }, [open]);
+    const next = computePosition();
+    if (next) setPosition(next);
+  }, [open, computePosition]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -590,14 +660,12 @@ export const useTooltip = (options: UseTooltipOptions = {}): UseTooltipResult =>
     const tooltip = tooltipNode.current;
     if (!tooltip) return undefined;
     const observer = new ResizeObserver(() => {
-      const trigger = triggerNode.current;
-      const node = tooltipNode.current;
-      if (!trigger || !node) return;
-      setPosition(placeTooltip(trigger.getBoundingClientRect(), node.getBoundingClientRect()));
+      const next = computePosition();
+      if (next) setPosition(next);
     });
     observer.observe(tooltip);
     return () => observer.disconnect();
-  }, [open]);
+  }, [open, computePosition]);
 
   return {
     open,

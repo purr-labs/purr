@@ -29,11 +29,15 @@ import {
   type ReactNode,
   type RefCallback,
 } from "react";
+import { createPortal } from "react-dom";
 
 import { useUserProfile } from "../queries.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
+import { cx } from "../lib/cx.ts";
+import { Surface } from "../ui/Surface/Surface.tsx";
 import { Avatar } from "./Avatar.tsx";
 import { LoadingLine } from "./Spinner.tsx";
+import styles from "./Hovercard.module.css";
 
 /** Delay before a hover opens the card — long enough that a pointer merely
  * passing over a name doesn't pop one up. */
@@ -187,12 +191,12 @@ export const useHoverIntent = (): HoverIntent => {
  * @-mention popup's own fix for it.
  */
 const BotHovercardBody = ({ subject }: { subject: HoverSubject }): ReactNode => (
-  <div className="hovercard-head">
-    <Avatar login={subject.login} size={40} className="hovercard-avatar" />
-    <div className="hovercard-identity">
-      <div className="hovercard-app-label">GitHub App</div>
+  <div className={styles["hovercard-head"]}>
+    <Avatar login={subject.login} size={40} className={styles["hovercard-avatar"]} />
+    <div className={styles["hovercard-identity"]}>
+      <div className={styles["hovercard-app-label"]}>GitHub App</div>
       <a
-        className="hovercard-login"
+        className={styles["hovercard-login"]}
         href={subject.url ?? `https://github.com/apps/${subject.login}`}
         target="_blank"
         rel="noreferrer"
@@ -219,30 +223,34 @@ const HovercardBody = ({ subject }: { subject: HoverSubject }): ReactNode => {
   // (name/bio/company/location, below) resolves.
   if (isLoading)
     return (
-      <div className="hovercard-head">
-        <Avatar login={login} size={40} className="hovercard-avatar" />
-        <LoadingLine text="Loading…" size="sm" className="hovercard-status loading-line-inline" />
+      <div className={styles["hovercard-head"]}>
+        <Avatar login={login} size={40} className={styles["hovercard-avatar"]} />
+        <LoadingLine
+          text="Loading…"
+          size="sm"
+          className={cx(styles["hovercard-status"], "loading-line-inline")}
+        />
       </div>
     );
   if (isError || !data)
     return (
-      <div className="hovercard-head">
-        <Avatar login={login} size={40} className="hovercard-avatar" />
-        <div className="hovercard-status">@{login}</div>
+      <div className={styles["hovercard-head"]}>
+        <Avatar login={login} size={40} className={styles["hovercard-avatar"]} />
+        <div className={styles["hovercard-status"]}>@{login}</div>
       </div>
     );
   return (
     <>
-      <div className="hovercard-head">
+      <div className={styles["hovercard-head"]}>
         {/* `size=40` off `github.com/<login>.png` — see `Avatar.tsx`'s doc.
             No longer reads the profile's own `avatarUrl` field: that would
             leave the avatar blank until the (separate, `gh`-backed) profile
             fetch resolves, for a picture this needs no fetch to show. */}
-        <Avatar login={data.login} size={40} className="hovercard-avatar" />
-        <div className="hovercard-identity">
-          {data.name && <div className="hovercard-name">{data.name}</div>}
+        <Avatar login={data.login} size={40} className={styles["hovercard-avatar"]} />
+        <div className={styles["hovercard-identity"]}>
+          {data.name && <div className={styles["hovercard-name"]}>{data.name}</div>}
           <a
-            className="hovercard-login"
+            className={styles["hovercard-login"]}
             href={`https://github.com/${data.login}`}
             target="_blank"
             rel="noreferrer"
@@ -251,11 +259,11 @@ const HovercardBody = ({ subject }: { subject: HoverSubject }): ReactNode => {
           </a>
         </div>
       </div>
-      {data.bio && <div className="hovercard-bio">{data.bio}</div>}
+      {data.bio && <div className={styles["hovercard-bio"]}>{data.bio}</div>}
       {(data.company || data.location) && (
-        <div className="hovercard-meta">
-          {data.company && <div className="hovercard-meta-row">{data.company}</div>}
-          {data.location && <div className="hovercard-meta-row">{data.location}</div>}
+        <div className={styles["hovercard-meta"]}>
+          {data.company && <div className={styles["hovercard-meta-row"]}>{data.company}</div>}
+          {data.location && <div className={styles["hovercard-meta-row"]}>{data.location}</div>}
         </div>
       )}
     </>
@@ -282,20 +290,24 @@ export const Hovercard = ({
   onMouseLeave,
   onFocus,
   onBlur,
-}: HovercardProps): ReactNode => (
-  <div
-    id={id}
-    role="tooltip"
-    className="hovercard"
-    style={{ position: "fixed", top: position.top, left: position.left }}
-    onMouseEnter={onMouseEnter}
-    onMouseLeave={onMouseLeave}
-    onFocus={onFocus}
-    onBlur={onBlur}
-  >
-    <HovercardBody subject={subject} />
-  </div>
-);
+}: HovercardProps): ReactNode =>
+  createPortal(
+    <Surface
+      kind="hovercard"
+      tone="card"
+      id={id}
+      role="tooltip"
+      className={styles["hovercard"]}
+      style={{ position: "fixed", top: position.top, left: position.left }}
+      onMouseEnter={onMouseEnter}
+      onMouseLeave={onMouseLeave}
+      onFocus={onFocus}
+      onBlur={onBlur}
+    >
+      <HovercardBody subject={subject} />
+    </Surface>,
+    document.body,
+  );
 
 export interface UserHoverTriggerProps {
   login: string;
@@ -341,6 +353,7 @@ export const UserHoverTrigger = ({
     <span
       ref={ref}
       className={className}
+      data-hover-user={login}
       tabIndex={0}
       aria-describedby={open ? id : undefined}
       onMouseEnter={() => openHere(false)}

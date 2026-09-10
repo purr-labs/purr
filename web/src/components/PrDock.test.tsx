@@ -9,7 +9,7 @@
 // fresh replacement panel is ever added to dockview. The bug report: "close
 // a file tab, then subsequent opens don't work until a hard refresh."
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import type { SessionPayload } from "@purr/api-types";
 
@@ -32,6 +32,7 @@ import {
   useUi,
 } from "../store.ts";
 import { initialLayout } from "../lib/panels.ts";
+import { readPr } from "../lib/uiState.ts";
 
 /** Mirrors just the slice of `DockviewApi` PrDock's `onReady` closure touches. */
 interface FakePanel {
@@ -40,14 +41,36 @@ interface FakePanel {
   api: { setActive: () => void; setTitle: (title: string) => void };
 }
 
+interface FakeGroup {
+  id: string;
+  panels: FakePanel[];
+  model: {
+    header: { hidden: boolean };
+  };
+}
+
 class FakeDockviewApi {
   private readonly byId = new Map<string, FakePanel>();
+  private readonly groupList: FakeGroup[] = [];
+  private readonly panelToGroup = new Map<string, FakeGroup>();
   activePanelId: string | undefined;
-  groups: unknown[] = [{}];
+  private nextGroupId = 1;
+  private readonly addPanelListeners: Array<() => void> = [];
+  private readonly addGroupListeners: Array<() => void> = [];
+  private readonly removeGroupListeners: Array<() => void> = [];
+  private readonly layoutChangeListeners: Array<() => void> = [];
   private removeHandler: ((panel: FakePanel) => void) | undefined;
+
+  get groups(): FakeGroup[] {
+    return this.groupList;
+  }
 
   get panels(): FakePanel[] {
     return [...this.byId.values()];
+  }
+
+  get totalPanels(): number {
+    return this.byId.size;
   }
 
   get activePanel(): { id: string } | undefined {
@@ -87,6 +110,24 @@ class FakeDockviewApi {
     };
     this.byId.set(panel.id, panel);
     this.activePanelId = panel.id;
+
+    if (options.position || this.groupList.length === 0) {
+      const group: FakeGroup = {
+        id: `group-${this.nextGroupId++}`,
+        panels: [panel],
+        model: { header: { hidden: false } },
+      };
+      this.groupList.push(group);
+      this.panelToGroup.set(panel.id, group);
+      this.addGroupListeners.forEach((fn) => fn());
+    } else {
+      const targetGroup = this.groupList[0]!;
+      targetGroup.panels.push(panel);
+      this.panelToGroup.set(panel.id, targetGroup);
+    }
+
+    this.addPanelListeners.forEach((fn) => fn());
+    this.layoutChangeListeners.forEach((fn) => fn());
     return panel;
   }
 
@@ -94,14 +135,31 @@ class FakeDockviewApi {
   userClosesPanel(id: string): void {
     const panel = this.byId.get(id);
     if (!panel) return;
-    this.byId.delete(id);
+    this.removeInternal(panel);
     // Real dockview: `activePanel` isn't cleared before the removal event
     // fires — this is the crux of the bug being regression-tested.
     this.removeHandler?.(panel);
   }
 
   removePanel(panel: FakePanel): void {
+    this.removeInternal(panel);
+  }
+
+  private removeInternal(panel: FakePanel): void {
     this.byId.delete(panel.id);
+    const group = this.panelToGroup.get(panel.id);
+    if (group) {
+      group.panels = group.panels.filter((p) => p.id !== panel.id);
+      this.panelToGroup.delete(panel.id);
+      if (group.panels.length === 0) {
+        const index = this.groupList.indexOf(group);
+        if (index !== -1) {
+          this.groupList.splice(index, 1);
+          this.removeGroupListeners.forEach((fn) => fn());
+        }
+      }
+    }
+    this.layoutChangeListeners.forEach((fn) => fn());
   }
 
   onDidActivePanelChange(): { dispose: () => void } {
@@ -113,7 +171,23 @@ class FakeDockviewApi {
     return { dispose: () => {} };
   }
 
-  onDidLayoutChange(): { dispose: () => void } {
+  onDidAddPanel(handler: () => void): { dispose: () => void } {
+    this.addPanelListeners.push(handler);
+    return { dispose: () => {} };
+  }
+
+  onDidAddGroup(handler: () => void): { dispose: () => void } {
+    this.addGroupListeners.push(handler);
+    return { dispose: () => {} };
+  }
+
+  onDidRemoveGroup(handler: () => void): { dispose: () => void } {
+    this.removeGroupListeners.push(handler);
+    return { dispose: () => {} };
+  }
+
+  onDidLayoutChange(handler: () => void): { dispose: () => void } {
+    this.layoutChangeListeners.push(handler);
     return { dispose: () => {} };
   }
 
@@ -141,7 +215,8 @@ vi.mock("dockview-react", () => ({
 }));
 
 // Imported after the mock so PrDock picks up the faked `dockview-react`.
-const { PrDock } = await import("./PrDock.tsx");
+const { PrDock, PrDockTab } = await import("./PrDock.tsx");
+type PrDockTabApi = import("./PrDock.tsx").PrDockTabApi;
 
 const prKey = prTabKey({ owner: "octo", repo: "purr", number: 7 });
 
@@ -373,5 +448,192 @@ describe("PrDock panel titles across scope changes (bug #10)", () => {
     expect(useUi.getState().conversationOpen).toBe(false);
     expect(titles(api)).toEqual(before);
     expect(useUi.getState().path).toBe("README.md");
+  });
+});
+
+describe("PrDock lone-panel header visibility", () => {
+  it("hides header for lone panel, shows on second", async () => {
+    const layout = initialLayout("a.ts");
+    resetUi({ pr: { owner: "octo", repo: "purr", number: 7 }, panels: layout, booted: true });
+
+    render(<PrDock prKey={prKey} />);
+    await waitFor(() => expect(latestApi).toBeDefined());
+    const api = latestApi!;
+
+    // 1 panel initially -> header is hidden
+    expect(api.panels).toHaveLength(1);
+    expect(api.groups[0]!.model.header.hidden).toBe(true);
+
+    // Add a second panel -> header is shown for both groups in split
+    act(() => {
+      openSplitPanel("b.ts");
+    });
+    expect(api.panels).toHaveLength(2);
+    expect(api.groups).toHaveLength(2);
+    expect(api.groups[0]!.model.header.hidden).toBe(false);
+    expect(api.groups[1]!.model.header.hidden).toBe(false);
+
+    // Close the second panel -> lone panel again, group collapses, header is hidden
+    const secondPanelId = useUi.getState().panels.panels[1]!.id;
+    act(() => {
+      api.userClosesPanel(secondPanelId);
+    });
+    expect(api.panels).toHaveLength(1);
+    expect(api.groups).toHaveLength(1);
+    expect(api.groups[0]!.model.header.hidden).toBe(true);
+  });
+
+  it("closing the last panel of a split group collapses the group and persists layout", async () => {
+    vi.useFakeTimers();
+    try {
+      const layout = initialLayout("a.ts");
+      resetUi({ pr: { owner: "octo", repo: "purr", number: 7 }, panels: layout, booted: true });
+
+      render(<PrDock prKey={prKey} />);
+      const api = latestApi!;
+      expect(api).toBeDefined();
+
+      act(() => {
+        openSplitPanel("b.ts");
+      });
+      expect(api.groups).toHaveLength(2);
+
+      // Close the split panel: last panel of group 2
+      const splitPanelId = useUi.getState().panels.panels[1]!.id;
+      act(() => {
+        api.userClosesPanel(splitPanelId);
+      });
+
+      // Group 2 collapsed
+      expect(api.groups).toHaveLength(1);
+      expect(api.panels).toHaveLength(1);
+
+      // Advance timers to trigger debounced persistence
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+
+      const saved = readPr(prKey).layout;
+      expect(saved?.panels).toHaveLength(1);
+      expect(saved?.panels[0]?.id).toBe(layout.panels[0]!.id);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+interface MockTabApi extends PrDockTabApi {
+  setTitle: (title: string) => void;
+  setIsActive: (active: boolean) => void;
+}
+
+const createMockPanelApi = (overrides?: {
+  title?: string;
+  isActive?: boolean;
+  close?: () => void;
+  setActive?: () => void;
+}): MockTabApi => {
+  let title = overrides?.title ?? "file.ts";
+  let isActive = overrides?.isActive ?? true;
+  const titleListeners: Array<(event: { title: string }) => void> = [];
+  const activeListeners: Array<(event: { isActive: boolean }) => void> = [];
+  const closeFn = overrides?.close ?? vi.fn();
+  const setActiveFn = overrides?.setActive ?? vi.fn();
+
+  return {
+    get title() {
+      return title;
+    },
+    get isActive() {
+      return isActive;
+    },
+    close: closeFn,
+    setActive: setActiveFn,
+    onDidTitleChange: (handler: (event: { title: string }) => void) => {
+      titleListeners.push(handler);
+      return { dispose: () => {} };
+    },
+    onDidActiveChange: (handler: (event: { isActive: boolean }) => void) => {
+      activeListeners.push(handler);
+      return { dispose: () => {} };
+    },
+    setTitle: (newTitle: string) => {
+      title = newTitle;
+      titleListeners.forEach((fn) => fn({ title: newTitle }));
+    },
+    setIsActive: (active: boolean) => {
+      isActive = active;
+      activeListeners.forEach((fn) => fn({ isActive: active }));
+    },
+  };
+};
+
+const renderTab = (mockApi: PrDockTabApi) => {
+  return render(<PrDockTab api={mockApi} />);
+};
+
+describe("PrDockTab component", () => {
+  it("renders the title and a working × close button with accessible label", () => {
+    const api = createMockPanelApi({ title: "widget.ts", isActive: true });
+    renderTab(api);
+
+    expect(screen.getByText("widget.ts")).toBeDefined();
+    const closeButton = screen.getByRole("button", { name: "Close widget.ts" });
+    expect(closeButton).toBeDefined();
+    expect(closeButton.textContent).toBe("×");
+  });
+
+  it("closes the panel when the × button is clicked with the mouse", () => {
+    const api = createMockPanelApi({ title: "widget.ts" });
+    renderTab(api);
+
+    const closeButton = screen.getByRole("button", { name: "Close widget.ts" });
+    fireEvent.click(closeButton);
+    expect(api.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes the panel via keyboard (Enter and Space on the close button)", () => {
+    const api = createMockPanelApi({ title: "widget.ts" });
+    renderTab(api);
+
+    const closeButton = screen.getByRole("button", { name: "Close widget.ts" });
+
+    fireEvent.keyDown(closeButton, { key: "Enter" });
+    expect(api.close).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(closeButton, { key: " " });
+    expect(api.close).toHaveBeenCalledTimes(2);
+  });
+
+  it("activates the panel on tab click or Enter/Space keypress", () => {
+    const api = createMockPanelApi({ title: "widget.ts", isActive: false });
+    renderTab(api);
+
+    const tab = screen.getByRole("tab");
+    fireEvent.click(tab);
+    expect(api.setActive).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(tab, { key: "Enter" });
+    expect(api.setActive).toHaveBeenCalledTimes(2);
+
+    fireEvent.keyDown(tab, { key: " " });
+    expect(api.setActive).toHaveBeenCalledTimes(3);
+  });
+
+  it("updates title and active state dynamically from api events", () => {
+    const api = createMockPanelApi({ title: "first.ts", isActive: false });
+    renderTab(api);
+
+    expect(screen.getByText("first.ts")).toBeDefined();
+    const tab = screen.getByRole("tab");
+    expect(tab.classList.contains("active")).toBe(false);
+
+    act(() => {
+      api.setTitle("renamed.ts");
+      api.setIsActive(true);
+    });
+
+    expect(screen.getByText("renamed.ts")).toBeDefined();
+    expect(tab.classList.contains("active")).toBe(true);
   });
 });

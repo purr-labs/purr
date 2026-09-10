@@ -17,9 +17,12 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const dir = process.env.PURR_SMOKE_DIR;
-const state = path.join(dir, "state.json");
-const readState = () => JSON.parse(fs.readFileSync(state, "utf8"));
-const writeState = (next) => fs.writeFileSync(state, JSON.stringify(next));
+const state = dir ? path.join(dir, "state.json") : "";
+const readState = () =>
+  state && fs.existsSync(state) ? JSON.parse(fs.readFileSync(state, "utf8")) : {};
+const writeState = (next) => {
+  if (state) fs.writeFileSync(state, JSON.stringify(next));
+};
 
 const args = process.argv.slice(2);
 const inputAt = args.indexOf("--input");
@@ -60,7 +63,11 @@ if (args[0] === "repo" && args[1] === "view") {
 
 if (args[0] === "pr" && args[1] === "view") {
   const fields = args[args.indexOf("--json") + 1] ?? "";
-  const merged = readState().merged;
+  const st = readState();
+  const merged = Boolean(st.merged);
+  const title = st.title ?? "Teach the widget to purr";
+  const assignees = st.assignees ?? [];
+  const reviewRequests = st.reviewRequests ?? [];
   const lifecycle = merged
     ? {
         state: "MERGED",
@@ -76,35 +83,34 @@ if (args[0] === "pr" && args[1] === "view") {
   if (!fields.includes("title")) {
     return out({
       headRefOid: HEAD,
-      updatedAt:
-        readState().updatedAt ?? (merged ? "2026-09-02T12:00:00Z" : "2026-09-01T00:00:00Z"),
-      statusCheckRollup: readState().rollup,
-      reviewRequests: [],
+      updatedAt: st.updatedAt ?? (merged ? "2026-09-02T12:00:00Z" : "2026-09-01T00:00:00Z"),
+      statusCheckRollup: st.rollup,
+      reviewRequests,
       latestReviews: [{ author: { login: "reviewer1" }, state: "APPROVED", commit: { oid: HEAD } }],
       state: lifecycle.state,
-      isDraft: readState().isDraft,
-      assignees: [],
-      reviewDecision: readState().reviewDecision,
+      isDraft: st.isDraft,
+      assignees,
+      reviewDecision: st.reviewDecision,
       baseRefName: "main",
       mergedAt: lifecycle.mergedAt,
       mergedBy: lifecycle.mergedBy,
       mergeCommit: lifecycle.mergeCommit,
       closedAt: lifecycle.closedAt,
-      mergeStateStatus: readState().mergeStateStatus,
-      mergeable: readState().mergeable,
+      mergeStateStatus: st.mergeStateStatus,
+      mergeable: st.mergeable,
     });
   }
   return out({
     id: "PR_smoke",
     number: 42,
-    title: "Teach the widget to purr",
+    title,
     body: "Adds a **purring** mode to the widget, plus a regression test.",
     url: "https://github.com/octo/smoke/pull/42",
     author: { login: "octocat" },
     baseRefName: "main",
     headRefName: "widget-purr",
     headRefOid: HEAD,
-    isDraft: readState().isDraft,
+    isDraft: st.isDraft,
     state: lifecycle.state,
     additions: 12,
     deletions: 2,
@@ -112,7 +118,7 @@ if (args[0] === "pr" && args[1] === "view") {
     commits: [
       {
         oid: HEAD,
-        messageHeadline: "Teach the widget to purr",
+        messageHeadline: title,
         messageBody: "",
         authoredDate: "2026-09-01T00:00:00Z",
         committedDate: "2026-09-01T00:00:00Z",
@@ -120,11 +126,11 @@ if (args[0] === "pr" && args[1] === "view") {
       },
     ],
     files: [{ path: "widget.txt", additions: 12, deletions: 2 }],
-    reviewDecision: readState().reviewDecision,
-    statusCheckRollup: readState().rollup,
-    reviewRequests: [],
+    reviewDecision: st.reviewDecision,
+    statusCheckRollup: st.rollup,
+    reviewRequests,
     latestReviews: [{ author: { login: "reviewer1" }, state: "APPROVED", commit: { oid: HEAD } }],
-    assignees: [],
+    assignees,
     updatedAt: merged ? "2026-09-02T12:00:00Z" : "2026-09-01T00:00:00Z",
     mergedAt: lifecycle.mergedAt,
     mergedBy: lifecycle.mergedBy,
@@ -258,7 +264,122 @@ if (body.includes("reviews(states:[PENDING])") || body.includes("states:[PENDING
 }
 
 if (body.includes("viewer{login")) {
-  return out({ data: { viewer: { login: "octocat" } } });
+  return out({
+    data: {
+      viewer: { login: "octocat" },
+      repository: {
+        pullRequest: {
+          reviews: { nodes: [] },
+        },
+      },
+    },
+  });
+}
+
+/* ----------------------------------------------------- mentionable users */
+
+const FIXED_MENTIONABLE_USERS = [
+  {
+    login: "mona",
+    name: "Mona Lisa",
+    avatarUrl: "https://avatars.githubusercontent.com/u/1?v=4",
+  },
+  {
+    login: "hubot",
+    name: "Hubot",
+    avatarUrl: "https://avatars.githubusercontent.com/u/2?v=4",
+  },
+  {
+    login: "octocat",
+    name: "The Octocat",
+    avatarUrl: "https://avatars.githubusercontent.com/u/583231?v=4",
+  },
+  {
+    login: "heidi",
+    name: "Heidi",
+    avatarUrl: "https://avatars.githubusercontent.com/u/4?v=4",
+  },
+];
+
+if (body.includes("mentionableUsers")) {
+  return out({
+    data: {
+      repository: {
+        mentionableUsers: {
+          nodes: FIXED_MENTIONABLE_USERS,
+        },
+      },
+    },
+  });
+}
+
+/* -------------------------------------------------------- user profile */
+
+const PROFILES = {
+  octocat: {
+    login: "octocat",
+    name: "The Octocat",
+    bio: "Mona's loyal companion",
+    company: "@github",
+    location: "San Francisco, CA",
+    avatarUrl: "https://avatars.githubusercontent.com/u/583231?v=4",
+  },
+  reviewer1: {
+    login: "reviewer1",
+    name: "Reviewer One",
+    bio: "Code reviewer extraordinaire",
+    company: "@purr",
+    location: "Internet",
+    avatarUrl: "https://avatars.githubusercontent.com/u/10001?v=4",
+  },
+  mona: {
+    login: "mona",
+    name: "Mona Lisa",
+    bio: "GitHub mascot",
+    company: "@github",
+    location: "San Francisco, CA",
+    avatarUrl: "https://avatars.githubusercontent.com/u/1?v=4",
+  },
+  hubot: {
+    login: "hubot",
+    name: "Hubot",
+    bio: "A robot that does things",
+    company: "@github",
+    location: "Everywhere",
+    avatarUrl: "https://avatars.githubusercontent.com/u/2?v=4",
+  },
+  heidi: {
+    login: "heidi",
+    name: "Heidi",
+    bio: "Security & automation",
+    company: "@github",
+    location: "Zurich",
+    avatarUrl: "https://avatars.githubusercontent.com/u/4?v=4",
+  },
+};
+
+if (
+  body.includes("user(login:") ||
+  body.includes("user(login =") ||
+  body.includes("user(login:$login)")
+) {
+  let targetLogin = "";
+  const loginArg = args.find((a) => typeof a === "string" && a.startsWith("login="));
+  if (loginArg) {
+    targetLogin = loginArg.slice("login=".length);
+  } else if (stdin) {
+    try {
+      targetLogin = JSON.parse(stdin).variables?.login ?? "";
+    } catch {}
+  }
+  if (!targetLogin) {
+    const m = body.match(/user\s*\(\s*login\s*:\s*["']?([a-zA-Z0-9_-]+)["']?\s*\)/);
+    if (m && m[1] && m[1] !== "$login") {
+      targetLogin = m[1];
+    }
+  }
+  const user = targetLogin ? (PROFILES[targetLogin.toLowerCase()] ?? null) : null;
+  return out({ data: { user } });
 }
 
 /* ------------------------------------------------------------------ default */

@@ -24,6 +24,7 @@ import { create } from "zustand";
 import type { PrIdentity, PrRefPayload, SearchMode, Side } from "@purr/api-types";
 
 import type { LastSeenMark } from "./lib/activity.ts";
+import { FOCUSABLE } from "./lib/focusTrap.ts";
 import { mergeIdentity } from "./lib/tabIdentity.ts";
 import {
   defaultSortDirection,
@@ -45,6 +46,8 @@ import {
   readGlobal,
   readPr,
   readSession,
+  type InspectorState,
+  type InspectorTab,
   type PrUiState,
   type ProgressMode,
 } from "./lib/uiState.ts";
@@ -107,6 +110,8 @@ export interface BlameTarget {
  * mint the same key without an import cycle.
  */
 export const prTabKey = prRefKey;
+
+export type { InspectorState, InspectorTab };
 
 /**
  * The per-PR slice of UI state. The active tab's snapshot lives flattened on
@@ -180,13 +185,13 @@ export interface PrSnapshot {
   flashLine: string | null;
   drawerOpen: boolean;
   /**
-   * The Conversation pane (`d` / header button): a PR-level right-hand column
-   * beside the dock, NOT a scope — the diff never unmounts to show it. Per
-   * tab, so flipping between PRs remembers each one's own choice; persisted per
-   * PR, and a PR seen for the FIRST time inherits the global
-   * `conversationDefault` (the last value any tab was toggled to), which is how
-   * a preference for reading with the description up follows the reviewer to
-   * the next PR.
+   * The Inspector pane (`d` / `i` / header button): a PR-level right-hand column
+   * beside the dock holding Conversation, Inbox, and Notes tabs. Per tab, so
+   * flipping between PRs remembers each one's own choice; persisted per PR.
+   */
+  inspector: InspectorState;
+  /**
+   * Legacy alias for inspector.open: kept in lockstep with inspector.open.
    */
   conversationOpen: boolean;
   /** The review-inbox panel (`i` / header button) — per-tab, like the drawer. */
@@ -221,37 +226,46 @@ export interface PrSnapshot {
  * `readGlobal()` defaults) so a toggle in one tab is inherited by the next PR
  * opened in the same session, not only after a relaunch.
  */
-const conversationDefault = (): boolean => readGlobal().conversationDefault ?? true;
+export const inspectorDefault = (): InspectorState => {
+  const g = readGlobal();
+  if (g.inspectorDefault) return g.inspectorDefault;
+  if (g.conversationDefault !== undefined) return { open: g.conversationDefault, tab: "convo" };
+  return { open: true, tab: "convo" };
+};
 
-export const freshSnapshot = (): PrSnapshot => ({
-  scope: "head",
-  path: null,
-  dir: null,
-  panels: initialLayout(),
-  locations: {},
-  filter: "",
-  hideReviewed: false,
-  focusLine: null,
-  context: 3,
-  contextOverride: null,
-  composer: null,
-  fileComposerPath: null,
-  replyTo: null,
-  drafts: {},
-  lineSelection: null,
-  noteForm: null,
-  flashLine: null,
-  drawerOpen: false,
-  conversationOpen: conversationDefault(),
-  inboxOpen: false,
-  inboxCursor: null,
-  inboxFilter: "unresolved",
-  blamePanelOpen: false,
-  blameTarget: null,
-  booted: false,
-  collapsedDirs: new Set(),
-  loadedLargeDiffs: new Set(),
-});
+export const freshSnapshot = (): PrSnapshot => {
+  const inspector = inspectorDefault();
+  return {
+    scope: "head",
+    path: null,
+    dir: null,
+    panels: initialLayout(),
+    locations: {},
+    filter: "",
+    hideReviewed: false,
+    focusLine: null,
+    context: 3,
+    contextOverride: null,
+    composer: null,
+    fileComposerPath: null,
+    replyTo: null,
+    drafts: {},
+    lineSelection: null,
+    noteForm: null,
+    flashLine: null,
+    drawerOpen: false,
+    inspector,
+    conversationOpen: inspector.open,
+    inboxOpen: inspector.open && inspector.tab === "inbox",
+    inboxCursor: null,
+    inboxFilter: "unresolved",
+    blamePanelOpen: false,
+    blameTarget: null,
+    booted: false,
+    collapsedDirs: new Set(),
+    loadedLargeDiffs: new Set(),
+  };
+};
 
 const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   scope: state.scope,
@@ -276,6 +290,7 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   // stashed (and so always restored) as null.
   flashLine: null,
   drawerOpen: state.drawerOpen,
+  inspector: state.inspector,
   conversationOpen: state.conversationOpen,
   inboxOpen: state.inboxOpen,
   inboxCursor: state.inboxCursor,
@@ -295,6 +310,12 @@ export interface UiState extends PrSnapshot {
   pr: PrRefPayload | null;
   /** Every open PR tab, in strip order. `pr` is always one of these (or null). */
   tabs: readonly PrRefPayload[];
+  /**
+   * Transient target for "Return to review" in Browse mode. Remembers the last
+   * foreground review session visited in memory. Cleared when that PR is closed
+   * or when the last PR is closed, and never set on background-open or reorder.
+   */
+  lastReviewRef: PrRefPayload | null;
   /**
    * Whether the top-level route is final. False only during boot, and only when
    * an active tab was RESTORED from the saved session: `purr <pr>` outranks it,
@@ -374,6 +395,8 @@ export interface UiState extends PrSnapshot {
   notesPanelOpen: boolean;
   /** The diff-search panel — global like the Notes panel, not per-tab UI state. */
   searchPanelOpen: boolean;
+  /** Whether the sessions dropdown is open — transient, global like the PR selector. */
+  sessionsMenuOpen: boolean;
   /** The search panel's scope; persisted (see `setSearchMode`), query itself is not. */
   searchMode: SearchMode;
   /** The `context` mode's adjacent-lines count; persisted (see `setSearchCtx`). */
@@ -397,6 +420,8 @@ export interface UiState extends PrSnapshot {
   wrap: boolean;
   /** Flat vs collapsible directory tree for the file pane; persisted, applies globally. */
   treeView: boolean;
+  /** Whether the sidebar is open; persisted, applies globally. */
+  sidebarOpen: boolean;
   /** File pane sort: path (default) or diff size; persisted, applies globally. */
   fileSort: FileSortMode;
   /** Progress tracker mode: files, size, size-excl-generated; persisted, applies globally. */
@@ -462,6 +487,17 @@ const initialView = (): ViewMode =>
 /** Default ON: unwrapped/scrolling code is the opt-in, not the default. */
 const initialWrap = (): boolean => saved.wrap ?? true;
 
+const initialSidebarOpen = (): boolean => {
+  if (saved.sidebarOpen !== undefined) return saved.sidebarOpen;
+  try {
+    const raw = localStorage.getItem("purr.sidebarOpen");
+    if (raw !== null) return raw === "1" || raw === "true";
+  } catch {
+    // ignore
+  }
+  return true;
+};
+
 const initialFileSort = (): FileSortMode =>
   saved.fileSort && isFileSortMode(saved.fileSort) ? saved.fileSort : "path";
 
@@ -514,7 +550,21 @@ const snapshotForNewTab = (key: string): PrSnapshot => {
     ...(state.hideReviewed !== undefined ? { hideReviewed: state.hideReviewed } : {}),
     ...(state.inboxFilter !== undefined ? { inboxFilter: state.inboxFilter } : {}),
     ...(state.context !== undefined ? { context: state.context } : {}),
-    ...(state.conversationOpen !== undefined ? { conversationOpen: state.conversationOpen } : {}),
+    ...(state.inspector !== undefined
+      ? {
+          inspector: state.inspector,
+          conversationOpen: state.inspector.open,
+          inboxOpen: state.inspector.open && state.inspector.tab === "inbox",
+          notesPanelOpen: state.inspector.open && state.inspector.tab === "notes",
+        }
+      : state.conversationOpen !== undefined
+        ? {
+            inspector: { open: state.conversationOpen, tab: "convo" },
+            conversationOpen: state.conversationOpen,
+            inboxOpen: false,
+            notesPanelOpen: false,
+          }
+        : {}),
     // The saved layout carries the active panel's own file and folder root, so
     // it wins over the flat `path`/`dir` keys (which are what a tab persisted
     // before its dock ever mounted has).
@@ -604,6 +654,7 @@ const initialIdentities = (): Readonly<Record<string, PrIdentity>> => {
 export const useUi = create<UiState>(() => ({
   pr: initialPr,
   tabs: initialTabs,
+  lastReviewRef: initialPr,
   // A restored active tab is PROVISIONAL until `GET /api/boot` says whether
   // `purr <pr>` named a different PR (see `usePrRoute`). Every PR-scoped query
   // waits for this, or the restored tab's session — and its cold clone, a
@@ -628,12 +679,14 @@ export const useUi = create<UiState>(() => ({
   mergeFocusNonce: 0,
   notesPanelOpen: false,
   searchPanelOpen: false,
+  sessionsMenuOpen: false,
   searchMode: initialSearchMode(),
   searchCtx: initialSearchCtx(),
   toast: null,
   scopeErrors: new Set<string>(),
   hideWhitespace: saved.hideWhitespace ?? false,
   wrap: initialWrap(),
+  sidebarOpen: initialSidebarOpen(),
   treeView: saved.treeView ?? false,
   fileSort: initialFileSort(),
   progressMode: initialProgressMode(),
@@ -702,6 +755,7 @@ export const openTab = (ref: PrRefPayload, identity?: PrIdentity): void => {
         activeModal: null,
         modalOpener: null,
         modalOpenerFallback: null,
+        lastReviewRef: ref,
         ...identityPatch(state, ref, identity),
       };
     }
@@ -714,6 +768,7 @@ export const openTab = (ref: PrRefPayload, identity?: PrIdentity): void => {
       pr: ref,
       tabs,
       stash,
+      lastReviewRef: ref,
       ...identityPatch(state, ref, identity),
       // Opening a PR always closes whatever modal was open — the finder,
       // typically — WITHOUT trying to restore focus to its opener: the
@@ -765,16 +820,26 @@ export const closeTab = (ref: PrRefPayload): void => {
     // next read would drop anyway.
     const identities = { ...state.identities };
     delete identities[prTabKey(ref)];
-    if (!isActive) return { tabs, stash, identities };
+    const lastReviewRef =
+      state.lastReviewRef && sameKey(state.lastReviewRef, ref) ? null : state.lastReviewRef;
+    if (!isActive) return { tabs, stash, identities, lastReviewRef };
     const next = tabs[Math.min(Math.max(index, 0), tabs.length - 1)] ?? null;
-    if (!next) return { tabs, stash, identities, pr: null, ...freshSnapshot() };
+    if (!next)
+      return { tabs, stash, identities, pr: null, lastReviewRef: null, ...freshSnapshot() };
     const key = prTabKey(next);
     const restored = stash[key];
     delete stash[key];
     // `snapshotForNewTab`, not `freshSnapshot`: the neighbour being activated
     // may never have been open in THIS session (it was restored into the strip
     // at boot), in which case its saved place is all there is to go on.
-    return { tabs, stash, identities, pr: next, ...(restored ?? snapshotForNewTab(key)) };
+    return {
+      tabs,
+      stash,
+      identities,
+      pr: next,
+      lastReviewRef: next,
+      ...(restored ?? snapshotForNewTab(key)),
+    };
   });
 };
 
@@ -1092,23 +1157,72 @@ export const loadLargeDiff = (path: string): void => {
 };
 
 /**
- * Toggles the Conversation pane for the active tab (header button / `d`), and
- * records the new value as the global default the NEXT PR inherits.
+ * Toggles the Conversation tab / Inspector for the active tab (`d` / toolbar toggle).
+ * If the inspector is closed, opens it on the Conversation tab.
+ * If open on another tab (Inbox, Notes), switches to the Conversation tab.
+ * If open on Conversation tab, closes the inspector.
  */
 export const toggleConversation = (): void => {
   useUi.setState((state) => {
-    const conversationOpen = !state.conversationOpen;
-    // The GLOBAL default follows the last toggle; the per-PR value is written by
-    // the persistence subscription at the bottom of this file, like every other
-    // per-PR key.
-    persistGlobal({ conversationDefault: conversationOpen });
+    let nextOpen: boolean;
+    let nextTab: InspectorTab = "convo";
+    if (state.inspector.open) {
+      if (state.inspector.tab === "convo") {
+        nextOpen = false;
+      } else {
+        nextOpen = true;
+        nextTab = "convo";
+      }
+    } else {
+      nextOpen = true;
+      nextTab = "convo";
+    }
+    const nextInspector: InspectorState = { open: nextOpen, tab: nextTab };
+    persistGlobal({ inspectorDefault: nextInspector, conversationDefault: nextOpen });
     return {
-      conversationOpen,
-      // Opening is a request to go there; closing is not (and a tab switch that
-      // merely reveals an open pane is neither) — see `conversationFocusNonce`.
-      conversationFocusNonce: conversationOpen
+      inspector: nextInspector,
+      conversationOpen: nextOpen,
+      inboxOpen: false,
+      notesPanelOpen: false,
+      conversationFocusNonce: nextOpen
         ? state.conversationFocusNonce + 1
         : state.conversationFocusNonce,
+    };
+  });
+};
+
+/**
+ * Sets the active tab on the Inspector and ensures it is open.
+ */
+export const setInspectorTab = (tab: InspectorTab): void => {
+  useUi.setState((state) => {
+    const nextInspector: InspectorState = { open: true, tab };
+    persistGlobal({ inspectorDefault: nextInspector, conversationDefault: true });
+    return {
+      inspector: nextInspector,
+      conversationOpen: tab === "convo",
+      inboxOpen: tab === "inbox",
+      notesPanelOpen: tab === "notes",
+      conversationFocusNonce:
+        tab === "convo" ? state.conversationFocusNonce + 1 : state.conversationFocusNonce,
+    };
+  });
+};
+
+/**
+ * Toggles the Inspector open/closed, preserving or restoring its tab.
+ */
+export const toggleInspector = (): void => {
+  useUi.setState((state) => {
+    const nextOpen = !state.inspector.open;
+    const tab = state.inspector.tab;
+    const nextInspector: InspectorState = { open: nextOpen, tab };
+    persistGlobal({ inspectorDefault: nextInspector, conversationDefault: nextOpen });
+    return {
+      inspector: nextInspector,
+      conversationOpen: nextOpen && tab === "convo",
+      inboxOpen: nextOpen && tab === "inbox",
+      notesPanelOpen: nextOpen && tab === "notes",
     };
   });
 };
@@ -1126,8 +1240,15 @@ export const toggleConversation = (): void => {
  */
 export const focusMergeBox = (): void => {
   useUi.setState((state) => {
-    if (!state.conversationOpen) persistGlobal({ conversationDefault: true });
-    return { conversationOpen: true, mergeFocusNonce: state.mergeFocusNonce + 1 };
+    const nextInspector: InspectorState = { open: true, tab: "convo" };
+    persistGlobal({ inspectorDefault: nextInspector, conversationDefault: true });
+    return {
+      inspector: nextInspector,
+      conversationOpen: true,
+      inboxOpen: false,
+      notesPanelOpen: false,
+      mergeFocusNonce: state.mergeFocusNonce + 1,
+    };
   });
 };
 
@@ -1173,9 +1294,8 @@ export const toggleExclusiveModal = (which: ModalKind): void => {
   openExclusiveModal(which);
 };
 
-/** Every element a focus trap (`SettingsModal.tsx`, `PrSelector.tsx`) would
+/** Every element a focus trap would
  * consider — reused here for the LAST-resort fallback below. */
-const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
 /**
  * Restores focus to whichever of `modalOpener`/`modalOpenerFallback` is
@@ -1188,6 +1308,18 @@ const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabi
  * "focus left" and closes, unmounting the very node `modalOpener` pointed
  * to — and `.focus()` on a detached node is a silent no-op.
  */
+export const setSessionsMenuOpen = (open: boolean): void =>
+  useUi.setState({ sessionsMenuOpen: open });
+
+export const toggleSessionsMenu = (): void =>
+  useUi.setState((state) => ({ sessionsMenuOpen: !state.sessionsMenuOpen }));
+
+/**
+ * Focus-restoring last-resort chain: when a modal closes and NEITHER its
+ * captured opener nor the opener's tooltip-trigger fallback survives in the
+ * DOM, fall back to the sessions switcher trigger, and then to `#root`'s
+ * first focusable element.
+ */
 const focusSurvivingOpener = (opener: Element | null, fallback: Element | null): void => {
   for (const candidate of [opener, fallback]) {
     if (candidate instanceof HTMLElement && document.contains(candidate)) {
@@ -1195,11 +1327,10 @@ const focusSurvivingOpener = (opener: Element | null, fallback: Element | null):
       return;
     }
   }
-  // The active PR tab: roving `tabIndex` (`PrTabs.tsx`) guarantees exactly
-  // one at any time, and it survives anything a modal or popover could do.
-  const activeTab = document.querySelector<HTMLElement>('[role="tab"][tabindex="0"]');
-  if (activeTab) {
-    activeTab.focus();
+  // The sessions dropdown trigger: survives anything a modal or popover could do.
+  const trigger = document.querySelector<HTMLElement>(".tb-sessions-trigger");
+  if (trigger) {
+    trigger.focus();
     return;
   }
   // `#root`'s first focusable, not the bare document's: a test harness (or,
@@ -1225,7 +1356,27 @@ export const closeActiveModal = (): void =>
   });
 
 /** Toggles the review inbox for the active tab (header button / `i`). */
-export const toggleInbox = (): void => useUi.setState((state) => ({ inboxOpen: !state.inboxOpen }));
+export const toggleInbox = (): void => {
+  useUi.setState((state) => {
+    let nextOpen: boolean;
+    let nextTab: InspectorTab;
+    if (state.inspector.open && state.inspector.tab === "inbox") {
+      nextOpen = false;
+      nextTab = "convo";
+    } else {
+      nextOpen = true;
+      nextTab = "inbox";
+    }
+    const nextInspector: InspectorState = { open: nextOpen, tab: nextTab };
+    persistGlobal({ inspectorDefault: nextInspector, conversationDefault: nextOpen });
+    return {
+      inspector: nextInspector,
+      conversationOpen: nextOpen && nextTab === "convo",
+      inboxOpen: nextOpen && nextTab === "inbox",
+      notesPanelOpen: false,
+    };
+  });
+};
 
 /** Moves the inbox cursor to `id` (null collapses the expanded thread). */
 export const setInboxCursor = (id: string | null): void => useUi.setState({ inboxCursor: id });
@@ -1266,6 +1417,20 @@ export const setWrap = (wrap: boolean): void => {
 export const setTreeView = (treeView: boolean): void => {
   useUi.setState({ treeView });
   persistGlobal({ treeView });
+};
+
+export const setSidebarOpen = (sidebarOpen: boolean): void => {
+  useUi.setState({ sidebarOpen });
+  persistGlobal({ sidebarOpen });
+  try {
+    localStorage.setItem("purr.sidebarOpen", sidebarOpen ? "1" : "0");
+  } catch {
+    // localStorage might be unavailable
+  }
+};
+
+export const toggleSidebar = (): void => {
+  setSidebarOpen(!useUi.getState().sidebarOpen);
 };
 
 export const setProgressMode = (progressMode: ProgressMode): void => {
@@ -1337,6 +1502,14 @@ const identitiesForTabs = (state: UiState): Readonly<Record<string, PrIdentity>>
 };
 
 useUi.subscribe((state, previous) => {
+  if (state.sidebarOpen !== previous.sidebarOpen) {
+    persistGlobal({ sidebarOpen: state.sidebarOpen });
+    try {
+      localStorage.setItem("purr.sidebarOpen", state.sidebarOpen ? "1" : "0");
+    } catch {
+      // ignore
+    }
+  }
   if (
     state.tabs !== previous.tabs ||
     state.pr !== previous.pr ||
@@ -1361,6 +1534,12 @@ useUi.subscribe((state, previous) => {
   if (state.hideReviewed !== previous.hideReviewed) patch.hideReviewed = state.hideReviewed;
   if (state.inboxFilter !== previous.inboxFilter) patch.inboxFilter = state.inboxFilter;
   if (state.context !== previous.context) patch.context = state.context;
+  if (
+    state.inspector.open !== previous.inspector?.open ||
+    state.inspector.tab !== previous.inspector?.tab
+  ) {
+    patch.inspector = state.inspector;
+  }
   if (state.conversationOpen !== previous.conversationOpen) {
     patch.conversationOpen = state.conversationOpen;
   }

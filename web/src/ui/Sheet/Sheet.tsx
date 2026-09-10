@@ -1,0 +1,150 @@
+import { useEffect, useRef, type RefObject, type ReactNode } from "react";
+import { Dialog } from "@base-ui/react";
+import { cx } from "../../lib/cx.ts";
+import { pushDismissible } from "../../lib/dismissStack.ts";
+import { focusableIn, useFocusTrap } from "../../lib/focusTrap.ts";
+import styles from "./Sheet.module.css";
+
+export type SheetVariant = "drop" | "help" | "settings" | "review";
+export type SheetDismiss = "stack" | "keymap";
+export type SheetTrap = "manual" | "none";
+
+export interface SheetProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  variant?: SheetVariant;
+  backdrop?: boolean;
+  initialFocus?: RefObject<HTMLElement | null> | HTMLElement | null;
+  dismiss?: SheetDismiss;
+  trap?: SheetTrap;
+  restoreFocus?: boolean;
+  children?: ReactNode;
+  className?: string;
+  "aria-label"?: string;
+  "aria-labelledby"?: string;
+  "aria-modal"?: boolean | "true" | "false";
+}
+
+export function Sheet({
+  open,
+  onOpenChange,
+  variant = "drop",
+  backdrop = false,
+  initialFocus,
+  dismiss = "stack",
+  trap = "none",
+  restoreFocus = true,
+  children,
+  className,
+  "aria-label": ariaLabel,
+  "aria-labelledby": ariaLabelledby,
+  "aria-modal": ariaModal,
+}: SheetProps) {
+  const popupRef = useRef<HTMLDivElement | null>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
+
+  // House behavior: record active element when opening, restore on close
+  useEffect(() => {
+    if (open) {
+      if (document.activeElement instanceof HTMLElement) {
+        openerRef.current = document.activeElement;
+      }
+      if (initialFocus) {
+        const el = "current" in initialFocus ? initialFocus.current : initialFocus;
+        el?.focus();
+      }
+    } else if (restoreFocus && openerRef.current && document.contains(openerRef.current)) {
+      openerRef.current.focus();
+      openerRef.current = null;
+    }
+    return () => {
+      if (restoreFocus && openerRef.current && document.contains(openerRef.current)) {
+        openerRef.current.focus();
+        openerRef.current = null;
+      }
+    };
+  }, [open, initialFocus, restoreFocus]);
+
+  const setPopupRef = (node: HTMLDivElement | null): void => {
+    popupRef.current = node;
+    if (node && open && trap === "manual" && !node.contains(document.activeElement)) {
+      focusableIn(node)[0]?.focus();
+    }
+  };
+
+  // House behavior: dismiss stack integration
+  useEffect(() => {
+    if (!open || dismiss !== "stack") return undefined;
+    return pushDismissible(() => {
+      onOpenChange(false);
+    });
+  }, [open, dismiss, onOpenChange]);
+
+  // House behavior: manual focus trap
+  useFocusTrap(popupRef, open && trap === "manual");
+
+  return (
+    <Dialog.Root
+      open={open}
+      modal={false}
+      onOpenChange={(nextOpen) => {
+        onOpenChange(nextOpen);
+      }}
+    >
+      <Dialog.Portal>
+        {backdrop && (
+          <Dialog.Backdrop
+            className={styles["sheet-backdrop"]}
+            onClick={() => onOpenChange(false)}
+          />
+        )}
+        <Dialog.Popup
+          ref={setPopupRef}
+          role="dialog"
+          aria-label={ariaLabel}
+          aria-labelledby={ariaLabelledby}
+          aria-modal={ariaModal}
+          data-surface="sheet"
+          className={cx(styles["sheet"], styles[variant], className)}
+        >
+          {children}
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+export interface SheetHeadProps {
+  title: ReactNode;
+  children?: ReactNode;
+  className?: string;
+  onClose?: () => void;
+}
+
+export function SheetHead({ title, children, className, onClose }: SheetHeadProps) {
+  return (
+    <header className={cx(styles["sheet-head"], className)}>
+      {typeof title === "string" ? <h3 className={styles["sheet-title"]}>{title}</h3> : title}
+      {children}
+      {onClose && (
+        <button
+          type="button"
+          aria-label="Close"
+          onClick={onClose}
+          className={styles["sheet-close-btn"]}
+        >
+          ×
+        </button>
+      )}
+    </header>
+  );
+}
+
+export interface SheetKeysProps {
+  children?: ReactNode;
+  className?: string;
+}
+
+export function SheetKeys({ children, className }: SheetKeysProps) {
+  return <footer className={cx(styles["sheet-keys"], className)}>{children}</footer>;
+}

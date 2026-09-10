@@ -23,13 +23,16 @@ import {
   openExclusiveModal,
   openSplitPanel,
   openTab,
+  openTabBackground,
   prTabKey,
   setActivePanel,
   setActivePanelPath,
   setFileSort,
+  setSessionsMenuOpen,
   showLanding,
   toggleConversation,
   toggleExclusiveModal,
+  toggleSessionsMenu,
   upsertTabIdentity,
   useUi,
   type UiState,
@@ -706,11 +709,10 @@ describe("modal exclusivity and focus restore", () => {
     expect(document.activeElement).toBe(pill);
   });
 
-  it("falls back to the active PR tab when the opener recorded no fallback of its own", () => {
-    const tab = document.createElement("div");
-    tab.setAttribute("role", "tab");
-    tab.tabIndex = 0;
-    document.body.append(tab);
+  it("falls back to the sessions trigger when the opener recorded no fallback of its own", () => {
+    const trigger = document.createElement("button");
+    trigger.className = "tb-sessions-trigger";
+    document.body.append(trigger);
 
     const opener = document.createElement("button");
     document.body.append(opener);
@@ -720,7 +722,7 @@ describe("modal exclusivity and focus restore", () => {
 
     closeActiveModal();
 
-    expect(document.activeElement).toBe(tab);
+    expect(document.activeElement).toBe(trigger);
   });
 
   it("falls back to the first focusable element in #root when nothing else survives", () => {
@@ -739,5 +741,122 @@ describe("modal exclusivity and focus restore", () => {
     closeActiveModal();
 
     expect(document.activeElement).toBe(fallbackButton);
+  });
+});
+
+describe("lastReviewRef — transient Return to review target", () => {
+  beforeEach(() => resetUi({ pr: null, tabs: [], stash: {}, lastReviewRef: null }));
+
+  it("opening a PR sets lastReviewRef; opening it again preserves it", () => {
+    openTab(prA);
+    expect(useUi.getState().lastReviewRef).toEqual(prA);
+    openTab(prA);
+    expect(useUi.getState().lastReviewRef).toEqual(prA);
+  });
+
+  it("switching to another foreground PR updates lastReviewRef", () => {
+    openTab(prA);
+    expect(useUi.getState().lastReviewRef).toEqual(prA);
+    openTab(prB);
+    expect(useUi.getState().lastReviewRef).toEqual(prB);
+  });
+
+  it("navigating to Browse via showLanding keeps lastReviewRef and restores stash on return", () => {
+    openTab(prA);
+    useUi.setState({ scope: "c1oid", filter: "test-filter" });
+    showLanding();
+    expect(useUi.getState().pr).toBeNull();
+    expect(useUi.getState().lastReviewRef).toEqual(prA);
+    expect(useUi.getState().tabs).toEqual([prA]);
+
+    // Returning to prA restores stashed state
+    openTab(prA);
+    expect(useUi.getState().pr).toEqual(prA);
+    expect(useUi.getState().lastReviewRef).toEqual(prA);
+    expect(useUi.getState().filter).toBe("test-filter");
+  });
+
+  it("closing active tab updates lastReviewRef to active neighbor, or null if last tab", () => {
+    openTab(prA);
+    openTab(prB);
+    expect(useUi.getState().lastReviewRef).toEqual(prB);
+
+    closeTab(prB);
+    expect(useUi.getState().pr).toEqual(prA);
+    expect(useUi.getState().lastReviewRef).toEqual(prA);
+
+    closeTab(prA);
+    expect(useUi.getState().pr).toBeNull();
+    expect(useUi.getState().lastReviewRef).toBeNull();
+  });
+
+  it("closing remembered PR while browsing clears lastReviewRef to null without substituting another", () => {
+    openTab(prA);
+    openTab(prB);
+    showLanding();
+    expect(useUi.getState().pr).toBeNull();
+    expect(useUi.getState().lastReviewRef).toEqual(prB);
+
+    // Closing the remembered PR clears the target
+    closeTab(prB);
+    expect(useUi.getState().pr).toBeNull();
+    expect(useUi.getState().lastReviewRef).toBeNull();
+    // prA is still in tabs, but not quietly substituted
+    expect(useUi.getState().tabs).toEqual([prA]);
+  });
+
+  it("closing an unremembered PR while browsing preserves lastReviewRef", () => {
+    openTab(prA);
+    openTab(prB);
+    showLanding();
+    expect(useUi.getState().lastReviewRef).toEqual(prB);
+
+    closeTab(prA);
+    expect(useUi.getState().lastReviewRef).toEqual(prB);
+    expect(useUi.getState().tabs).toEqual([prB]);
+  });
+
+  it("background-open and reordering never update lastReviewRef", () => {
+    openTab(prA);
+    expect(useUi.getState().lastReviewRef).toEqual(prA);
+
+    openTabBackground(prB);
+    expect(useUi.getState().pr).toEqual(prA);
+    expect(useUi.getState().lastReviewRef).toEqual(prA);
+    expect(useUi.getState().tabs).toEqual([prA, prB]);
+
+    moveTab(0, 1);
+    expect(useUi.getState().lastReviewRef).toEqual(prA);
+    expect(useUi.getState().tabs).toEqual([prB, prA]);
+  });
+
+  it("lastReviewRef is strictly transient: never written to durable session or global store", () => {
+    openTab(prA);
+    expect(useUi.getState().lastReviewRef).toEqual(prA);
+
+    const sessionData = readSession() as Record<string, unknown>;
+    expect(sessionData.lastReviewRef).toBeUndefined();
+    const globalData = readGlobal() as Record<string, unknown>;
+    expect(globalData.lastReviewRef).toBeUndefined();
+  });
+});
+
+describe("sessionsMenuOpen — transient menu open state", () => {
+  beforeEach(() => resetUi({ sessionsMenuOpen: false }));
+
+  it("toggles and sets open state", () => {
+    expect(useUi.getState().sessionsMenuOpen).toBe(false);
+
+    toggleSessionsMenu();
+    expect(useUi.getState().sessionsMenuOpen).toBe(true);
+
+    toggleSessionsMenu();
+    expect(useUi.getState().sessionsMenuOpen).toBe(false);
+
+    setSessionsMenuOpen(true);
+    expect(useUi.getState().sessionsMenuOpen).toBe(true);
+
+    setSessionsMenuOpen(false);
+    expect(useUi.getState().sessionsMenuOpen).toBe(false);
   });
 });

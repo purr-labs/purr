@@ -1,0 +1,162 @@
+.jumpbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 10px;
+  height: 28px;
+  min-height: 28px;
+  border-bottom: 1px solid var(--hairline);
+  font-size: var(--fs-caption);
+  background: var(--bg);
+  position: relative;
+  min-width: 0;
+  box-sizing: border-box;
+  flex: none;
+}
+
+.jb-path {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.jb-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px;
+  border-radius: var(--r-sm);
+  height: 20px;
+  white-space: nowrap;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-caption);
+  cursor: pointer;
+}
+
+.jb-commit-btn {
+  max-width: 220px;
+}
+
+.jb-file-btn {
+  max-width: none;
+  flex: none;
+}
+
+.jb-seg-btn:hover,
+.jb-seg-btn[data-state="open"] {
+  background: var(--control-bg);
+}
+
+.jb-sepc {
+  color: var(--text-muted);
+  user-select: none;
+  font-size: var(--fs-caption);
+}
+
+.jb-rule {
+  width: 1px;
+  height: 16px;
+  background: var(--hairline);
+  margin: 0 4px;
+  flex: none;
+}
+
+.jb-spacer {
+  flex: 1;
+}
+
+.jb-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex: none;
+  margin-left: auto;
+}
+
+.jb-caret {
+  display: inline-block;
+  width: 0;
+  height: 0;
+  border-left: 3px solid transparent;
+  border-right: 3px solid transparent;
+  border-top: 4px solid var(--text-muted);
+  margin-left: 2px;
+  flex: none;
+}
+
+.jb-menu {
+  background: var(--bg-raised);
+  border: 1px solid var(--hairline);
+  box-shadow: var(--shadow-pop);
+  border-radius: var(--r-md);
+  padding: 4px;
+  min-width: 220px;
+  max-height: 360px;
+  overflow-y: auto;
+  z-index: var(--z-hovercard);
+  font-size: var(--fs-caption);
+  color: var(--text);
+  outline: none;
+}
+
+.jb-menu-lbl {
+  padding: 4px 8px;
+  font-size: var(--fs-small);
+  font-weight: var(--w-semibold);
+  color: var(--text-muted);
+}
+
+.jb-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  user-select: none;
+  outline: none;
+}
+
+.jb-menu-item:hover,
+.jb-menu-item[data-highlighted] {
+  background: var(--selection-quiet);
+}
+
+.jb-menu-item.checked,
+.jb-menu-item[data-checked] {
+  font-weight: var(--w-medium);
+}
+
+.jb-menu-sep {
+  height: 1px;
+  background: var(--hairline-soft);
+  margin: 4px 0;
+}
+
+.jb-menu-hint {
+  padding: 4px 8px;
+  font-size: var(--fs-small);
+  color: var(--text-muted);
+}
+
+.jb-menu-check {
+  width: 14px;
+  display: inline-block;
+  font-size: var(--fs-small);
+  color: var(--accent);
+}
+
+.jb-menu-count {
+  margin-left: auto;
+  font-size: var(--fs-small);
+  color: var(--text-muted);
+}

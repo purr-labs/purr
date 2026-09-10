@@ -129,4 +129,27 @@ describe("ChurnIndicator", () => {
     // 200 total, 10 shown → 190 more, not 40 (which `files.length - 10` would give).
     expect(tooltip.textContent).toContain("+190 more");
   });
+
+  it("renders .plus and .minus spans in handwritten and generated rows within body-portaled .churn-tooltip", () => {
+    const churn: ChurnPayload = {
+      handwritten: { additions: 10, deletions: 5 },
+      generated: {
+        additions: 20,
+        deletions: 4,
+        totalFiles: 1,
+        files: [{ path: "gen.js", additions: 20, deletions: 4 }],
+      },
+      suffixes: [],
+    };
+    const { container } = render(<ChurnIndicator churn={churn} />);
+    fireEvent.mouseEnter(findIndicator(container));
+    const tooltip = document.body.querySelector(".churn-tooltip");
+    expect(tooltip).toBeTruthy();
+    const rows = tooltip!.querySelectorAll(".churn-tooltip-row");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.querySelector(".plus")?.textContent).toBe("+10");
+    expect(rows[0]!.querySelector(".minus")?.textContent).toBe("−5");
+    expect(rows[1]!.querySelector(".plus")?.textContent).toBe("+20");
+    expect(rows[1]!.querySelector(".minus")?.textContent).toBe("−4");
+  });
 });

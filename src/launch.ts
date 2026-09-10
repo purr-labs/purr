@@ -17,6 +17,8 @@ export interface LaunchWebOptions {
   port: number;
   /** Whether to `open` the address in the default browser. */
   open: boolean;
+  /** Shell kind to stamp onto served HTML; "desktop" stamps data-shell="desktop". */
+  shell?: "desktop";
 }
 
 export interface LaunchedWeb {
@@ -65,6 +67,7 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
     initial: options.initial,
     port: options.port,
     open: options.open,
+    shell: options.shell,
     storage,
     deepen,
   });

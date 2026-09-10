@@ -610,3 +610,61 @@ void test("reopening a PR whose title changed upstream does not promote it in re
     "reopening a renamed PR must not promote it in recents",
   );
 });
+
+/**
+ * Mode 2 ("size") vs mode 3 ("size, excluding generated") consistency.
+ * Owner report: mode 3 showed a LOWER percentage than mode 2, which looked
+ * impossible under "mode 3 is mode 2 without generated files". It is in
+ * fact the correct ratio behaviour, pinned here: both modes share the same
+ * reviewed-set semantics, and excluding generated files removes them from
+ * BOTH the numerator and the denominator. Reviewing only generated files
+ * therefore raises mode 2 while mode 3 legitimately stays at 0.
+ */
+void test("size modes share reviewed-set semantics; generated-only reviews move only mode 2", (t) => {
+  isolateState(t);
+  const root = tmpDir(t, "purr-review-gen-");
+  const commit = (message: string): void => {
+    shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
+  };
+  shell(root, "git init -q -b main");
+  writeFileSync(join(root, "app.ts"), "export const app = 1;\n");
+  writeFileSync(join(root, "bundle.min.js"), "var bundle=1;\n");
+  commit("base");
+  const base = shell(root, "git rev-parse HEAD").trim();
+  writeFileSync(join(root, "app.ts"), "export const app = 2;\n");
+  writeFileSync(join(root, "bundle.min.js"), "var bundle=2;\n");
+  commit("head");
+  const head = shell(root, "git rev-parse HEAD").trim();
+  const session = fakeSession(root, base, head);
+
+  const files = headView(session);
+  const generated = files.find((file) => file.path === "bundle.min.js");
+  const hand = files.find((file) => file.path === "app.ts");
+  assert.ok(generated?.generated, "bundle.min.js must count as generated");
+  assert.equal(hand?.generated, false);
+  const genChurn = (generated?.additions ?? 0) + (generated?.deletions ?? 0);
+  assert.ok(genChurn > 0);
+
+  const s0 = summary(session);
+  // Excluding generated removes exactly the generated file's churn
+  // from both sides of the fraction.
+  assert.equal(s0.sizeExcludingGenerated.total, s0.size.total - genChurn);
+  assert.equal(s0.sizeExcludingGenerated.reviewed, 0);
+  assert.equal(s0.size.reviewed, 0);
+
+  // Review ONLY the generated file: mode 2 rises, mode 3 stays put.
+  setFileReviewed(session, { path: "bundle.min.js", reviewed: true });
+  const s1 = summary(session);
+  assert.equal(s1.size.reviewed, genChurn);
+  assert.equal(s1.sizeExcludingGenerated.reviewed, 0);
+
+  // Review the hand-written file too: both modes agree on its credit.
+  setFileReviewed(session, { path: "app.ts", reviewed: true });
+  const s2 = summary(session);
+  assert.equal(
+    s2.sizeExcludingGenerated.reviewed,
+    s2.size.reviewed - genChurn,
+    "mode 3 reviewed must equal mode 2 reviewed minus generated credit",
+  );
+  assert.equal(s2.sizeExcludingGenerated.total, s2.size.total - genChurn);
+});

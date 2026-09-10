@@ -18,38 +18,57 @@
  */
 export const DRAG_THRESHOLD_PX = 4;
 
-/** The horizontal extent of one tab — the only part of a `DOMRect` this needs. */
-export interface TabExtent {
+export interface HorizontalExtent {
   left: number;
   right: number;
 }
 
+export interface VerticalExtent {
+  top: number;
+  bottom: number;
+}
+
+/** The extent of one tab or row — along the X or Y axis. */
+export type TabExtent = HorizontalExtent | VerticalExtent;
+
+export const isVerticalExtent = (extent: TabExtent): extent is VerticalExtent =>
+  "top" in extent && "bottom" in extent;
+
+export const isHorizontalExtent = (extent: TabExtent): extent is HorizontalExtent =>
+  "left" in extent && "right" in extent;
+
 /**
- * The index a drop at `clientX` targets, in `moveTab`'s splice terms: the tab
- * the pointer is currently OVER (so a drag has to leave the source tab
- * entirely before the strip proposes any change at all — which is what keeps
- * a short, deliberate drag from flickering between two targets), clamped to
- * the strip at either end.
+ * The index a drop at `coord` targets, in `moveTab`'s splice terms: the tab
+ * or row the pointer is currently OVER, clamped to the list at either end.
+ *
+ * Supports both horizontal strips (X axis, default) and vertical lists (Y axis).
  *
  * `-1` when there are no tabs at all — a caller with no tabs has nothing to
  * drag, and returning 0 there would name an index that does not exist.
  */
-export const dropIndexAt = (clientX: number, extents: readonly TabExtent[]): number => {
+export const dropIndexAt = (
+  coord: number,
+  extents: readonly TabExtent[],
+  axis: "x" | "y" = "x",
+): number => {
   if (extents.length === 0) return -1;
-  // `extents` is in strip order, so the first tab the pointer has not yet
-  // passed the RIGHT edge of is the answer for all three cases at once: over
-  // that tab, in the gap just before it, or off the left end of the strip
-  // entirely.
+  const first = extents[0];
+  const isY = axis === "y" || (first !== undefined && isVerticalExtent(first));
   for (const [index, extent] of extents.entries()) {
-    if (clientX <= extent.right) return index;
+    const edge =
+      isY && isVerticalExtent(extent)
+        ? extent.bottom
+        : isHorizontalExtent(extent)
+          ? extent.right
+          : 0;
+    if (coord <= edge) return index;
   }
   return extents.length - 1;
 };
 
 /**
- * How close to the strip's own left/right edge the pointer has to get before
- * a drag starts scrolling the strip under it. Wider than the 2px inter-tab
- * gap by a lot — this is a zone the user aims INTO, not one they have to hit.
+ * How close to the strip's or popover's own edge the pointer has to get before
+ * a drag starts scrolling the container under it.
  */
 export const AUTOSCROLL_EDGE_PX = 36;
 
@@ -60,40 +79,46 @@ export const AUTOSCROLL_STEP_PX = 12;
 export const AUTOSCROLL_INTERVAL_MS = 16;
 
 /**
- * Which way a drag at `clientX` should scroll a strip occupying `strip`:
- * `-1` (left), `1` (right), or `0` for the whole middle of it.
- *
- * Why this exists at all: `.pr-tabs` is `overflow-x: auto`, so on a strip
- * with more tabs than fit, the tabs a drag wants to reach are off-screen —
- * and the dragged tab itself is CLIPPED at the edge rather than following the
- * pointer out of view. Nudging `scrollLeft` while the pointer sits in an edge
- * zone is what makes the far end of an overflowing strip reachable.
- *
- * Deliberately does not ask whether there is anywhere left to scroll: the
- * caller assigns to `scrollLeft`, which the DOM clamps for it, and comparing
- * against `scrollWidth` here would mean this function needed the element
- * rather than two numbers.
+ * Which way a drag at `coord` should scroll a container occupying `container`:
+ * `-1` (left/up), `1` (right/down), or `0` for the whole middle of it.
  */
-export const autoscrollDirection = (clientX: number, strip: TabExtent): -1 | 0 | 1 => {
-  if (clientX < strip.left + AUTOSCROLL_EDGE_PX) return -1;
-  if (clientX > strip.right - AUTOSCROLL_EDGE_PX) return 1;
+export const autoscrollDirection = (
+  coord: number,
+  container: TabExtent,
+  axis: "x" | "y" = "x",
+): -1 | 0 | 1 => {
+  const isY = axis === "y" || isVerticalExtent(container);
+  if (isY && isVerticalExtent(container)) {
+    if (coord < container.top + AUTOSCROLL_EDGE_PX) return -1;
+    if (coord > container.bottom - AUTOSCROLL_EDGE_PX) return 1;
+    return 0;
+  }
+  if (isHorizontalExtent(container)) {
+    if (coord < container.left + AUTOSCROLL_EDGE_PX) return -1;
+    if (coord > container.right - AUTOSCROLL_EDGE_PX) return 1;
+  }
   return 0;
 };
 
 /**
- * The snapshot shifted to account for the strip having scrolled by `delta`
- * CSS px since it was taken (positive = scrolled right, so the tabs moved
- * left).
- *
- * Shifting the snapshot rather than re-measuring is not an optimisation, it
- * is the only correct option: the dragged tab carries a `translateX` to
- * follow the pointer, so its live `getBoundingClientRect()` reports where the
- * transform put it, not where the strip's layout has it. A scroll moves every
- * tab by exactly the same amount, which is precisely what a uniform shift
- * expresses — and it keeps the "snapshot, never re-measure" invariant this
- * module is built on.
+ * The snapshot shifted to account for the container having scrolled by `delta`
+ * CSS px since it was taken.
  */
-export const shiftExtents = (extents: readonly TabExtent[], delta: number): readonly TabExtent[] =>
-  delta === 0
-    ? extents
-    : extents.map((extent) => ({ left: extent.left - delta, right: extent.right - delta }));
+export const shiftExtents = (
+  extents: readonly TabExtent[],
+  delta: number,
+  axis: "x" | "y" = "x",
+): readonly TabExtent[] => {
+  if (delta === 0) return extents;
+  const first = extents[0];
+  const isY = axis === "y" || (first !== undefined && isVerticalExtent(first));
+  return extents.map((extent) => {
+    if (isY && isVerticalExtent(extent)) {
+      return { top: extent.top - delta, bottom: extent.bottom - delta };
+    }
+    if (isHorizontalExtent(extent)) {
+      return { left: extent.left - delta, right: extent.right - delta };
+    }
+    return extent;
+  });
+};

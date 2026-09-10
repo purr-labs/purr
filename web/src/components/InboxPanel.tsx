@@ -471,12 +471,22 @@ const InboxItem = ({
   );
 };
 
-export const InboxPanel = (): ReactNode => {
-  const open = useUi((state) => state.inboxOpen);
+export const InboxPanel = ({
+  open: openProp,
+  onClose,
+  className,
+}: {
+  open?: boolean;
+  onClose?: () => void;
+  className?: string;
+} = {}): ReactNode => {
+  const storeOpen = useUi((state) => state.inboxOpen);
+  const open = openProp ?? storeOpen;
   const filter = useUi((state) => state.inboxFilter);
   const cursor = useUi((state) => state.inboxCursor);
   const query = useReview();
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const handleClose = onClose ?? close;
   // The panel takes focus on open so its scoped keys (n/p/o/e) work at once.
   useEffect(() => {
     if (open) rootRef.current?.focus();
@@ -485,10 +495,10 @@ export const InboxPanel = (): ReactNode => {
 
   if (query.isError || !query.data) {
     return (
-      <div className="inbox-panel" ref={rootRef} tabIndex={-1}>
+      <div className={`inbox-panel${className ? ` ${className}` : ""}`} ref={rootRef} tabIndex={-1}>
         <header>
           <h3>Review inbox</h3>
-          <button className="btn btn-ghost" onClick={close}>
+          <button className="btn btn-ghost" onClick={handleClose}>
             ×
           </button>
         </header>
@@ -562,7 +572,12 @@ export const InboxPanel = (): ReactNode => {
 
   return (
     // The keys are panel-scoped by focus, not global — see the design doc.
-    <div className="inbox-panel" ref={rootRef} tabIndex={-1} onKeyDown={onKeyDown}>
+    <div
+      className={`inbox-panel${className ? ` ${className}` : ""}`}
+      ref={rootRef}
+      tabIndex={-1}
+      onKeyDown={onKeyDown}
+    >
       <header>
         <h3>
           Review inbox
@@ -572,7 +587,7 @@ export const InboxPanel = (): ReactNode => {
             </Tooltip>
           )}
         </h3>
-        <button className="btn btn-ghost" onClick={close}>
+        <button className="btn btn-ghost" onClick={handleClose}>
           ×
         </button>
       </header>

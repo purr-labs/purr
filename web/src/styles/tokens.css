@@ -1,0 +1,237 @@
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #ffffff;
+  --bg-sunken: #f6f8fa;
+  --bg-raised: #ffffff;
+  --border: #d1d9e0;
+  --border-muted: #e6eaef;
+  --text: #1f2328;
+  --text-muted: #59636e;
+  --accent: #0969da;
+  --accent-fg: #ffffff;
+  /* Text on the primary (green) button — see the theme-families comment
+     below for why this is its own token rather than a hard-coded #fff. */
+  --green-fg: #ffffff;
+  /* Diff tints — a shared derivation over --green/--red/--bg (see the
+     theme-families block comment below), not GitHub's fixed hex: the
+     `github-light` family block just below re-pins those exact pixels as an
+     override, so the derivation here is only ever visible for a family that
+     omits its own tints or an unset/unknown family id. */
+  --add-bg: color-mix(in srgb, var(--green) 14%, var(--bg));
+  --add-gutter: color-mix(in srgb, var(--green) 28%, var(--bg));
+  --add-emph: color-mix(in srgb, var(--green) 40%, var(--bg));
+  --del-bg: color-mix(in srgb, var(--red) 12%, var(--bg));
+  --del-gutter: color-mix(in srgb, var(--red) 24%, var(--bg));
+  --del-emph: color-mix(in srgb, var(--red) 40%, var(--bg));
+  --green: #1a7f37;
+  --red: #cf222e;
+  --yellow: #9a6700;
+  /* GitHub's "done" hue — the merged-PR purple (light: done.fg). */
+  --purple: #8250df;
+  /* Syntax hues (see "syntax" section below) — highlight.js's GitHub Light
+     theme, ported onto seven semantic roles instead of hljs classes. */
+  --hl-keyword: #d73a49;
+  --hl-fn: #6f42c1;
+  --hl-attr: #005cc5;
+  --hl-string: #032f62;
+  --hl-builtin: #e36209;
+  --hl-comment: #6a737d;
+  --hl-tag: #22863a;
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  --fs-body: 13px;
+  --fs-small: 11px;
+  --fs-code: 12px;
+  --w-medium: 510;
+  --w-semibold: 590;
+  --r-sm: 5px;
+  --r-md: 7px;
+  --r-lg: 10px;
+  --hairline: color-mix(in srgb, var(--text) 12%, transparent);
+  --hairline-soft: color-mix(in srgb, var(--text) 7%, transparent);
+  --control-bg: color-mix(in srgb, var(--text) 6%, transparent);
+  --control-hover: color-mix(in srgb, var(--text) 10%, transparent);
+  --control-raised: var(--bg-raised);
+  --selection-quiet: color-mix(in srgb, var(--text) 8%, transparent);
+  --chrome: color-mix(in srgb, var(--bg-sunken) 55%, var(--bg-raised));
+  --toolbar-h: 44px;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 12px;
+  --space-6: 16px;
+  --r-control: 6px;
+  --r-card: 8px;
+  --fs-caption: 12px;
+  --shadow-card: 0 8px 24px rgba(0, 0, 0, 0.35);
+  --backdrop: rgba(0, 0, 0, 0.35);
+  --pill-bg: rgba(255, 255, 255, 0.25);
+  --z-raised: 10;
+  --z-sticky: 20;
+  --z-tooltip: 30;
+  --z-overlay: 40;
+  --z-backdrop: 50;
+  --z-sheet: 51;
+  --z-popover-layer: 60;
+  --z-hovercard: 1000;
+  --shadow-pop: 0 10px 40px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(0, 0, 0, 0.18);
+  --shadow-tb-primary: inset 0 0 0 0.5px rgba(0, 0, 0, 0.12), 0 0.5px 1px rgba(0, 0, 0, 0.18);
+  --shadow-seg-active: 0 0.5px 2px rgba(0, 0, 0, 0.18), 0 0 0 0.5px var(--hairline-soft);
+  --tb-primary-hover-bg: color-mix(in srgb, var(--accent) 90%, #000);
+}
+
+/*
+ * Theme resolution happens in JS (src/theme.ts + the inline snippet in
+ * index.html): `data-theme` is always set to "light" or "dark" before first
+ * paint — "system" is resolved against prefers-color-scheme there, live and
+ * once at boot — so CSS only ever keys off the attribute, never the media
+ * query directly. `:root` above holds the light values as the default; only
+ * the dark set needs an explicit override.
+ *
+ * Theme FAMILIES (feature: theme-families) layer on top of that scheme.
+ * `<html>` also carries `data-theme-family`, always the pick for the
+ * CURRENT effective mode (light/dark) — on a mode flip `theme.ts` rewrites
+ * it to the other pick, so CSS never has to reason about "the other" pick.
+ * `data-theme-family` is ALWAYS set (index.html's snippet and theme.ts both
+ * guarantee it, defaulting to the mode's GitHub id when nothing is stored),
+ * so every family — `github-light`/`github-dark` included — gets its own
+ * `[data-theme="<mode>"][data-theme-family="<id>"]` block below, one per row
+ * of the families table in the design doc. The `github-light`/`github-dark`
+ * blocks are deliberately tint-only (just the six `--add-*`/`--del-*` hex
+ * values GitHub has always shipped) because every OTHER chrome/syntax token
+ * they'd otherwise repeat is already correct by inheritance: this mode
+ * block and `:root` above are the fallback AND the shared "mode default" —
+ * they hold the full chrome/syntax token set plus a `color-mix(...)`
+ * DERIVATION for the six diff tints, so an unknown/missing family id (or a
+ * family that only overrides one tint) still renders a complete, legible
+ * theme instead of a hole in the cascade.
+ *
+ * Both this block and every family block below deliberately select on the
+ * `[data-theme="dark"]` ATTRIBUTE rather than `:root[data-theme="dark"]` —
+ * dropping `:root` is what lets the SAME blocks style any element carrying
+ * the attributes, not just the document root. That is how the settings
+ * picker's swatch buttons (see the "swatch" section far below) preview a
+ * family with zero duplicated color data: each swatch carries
+ * `data-theme="<mode>" data-theme-family="<id>"` itself, so the matching
+ * block's tokens cascade straight into it. The light default is
+ * `:root, [data-theme="light"]` for the same reason: a light swatch on a
+ * dark page would otherwise INHERIT the page's dark tokens (both `:root` and
+ * `[data-theme="dark"]` target <html>, and custom properties inherit), so
+ * the GitHub Light swatch needs a selector that re-applies the light set on
+ * the button itself. An unknown/missing family id matches no block and
+ * degrades to the mode's GitHub default, which is also what makes the
+ * pre-paint index.html snippet safe without a whitelist.
+ *
+ * --bg-raised is the hardest surface in every family — the LIGHTEST one in
+ * a dark family, the lightest of the three in a light family — and the
+ * v2.9 layers put colored text on it for the first time: the merge box's
+ * status strip (`.merge-strip-*`, --green/--red/--yellow/--text-muted
+ * headlines) and the PR tab tooltip card. styles.test.ts pins all four of
+ * those against --bg-raised for all 13 families × 2 color-vision settings,
+ * and eight values needed a lightness-only nudge to clear 4.5:1 (hue and
+ * saturation untouched, so each family still reads as itself):
+ *   paper/frost/dawn/latte --yellow  (2.48–3.63:1 — a bright gold is simply
+ *     not readable on a near-white surface; these now sit in the same dark
+ *     range as github-light's own #9a6700, and were solved against each
+ *     family's WORST surface, not just --bg-raised, because --yellow is
+ *     text in ~a dozen places on every surface)
+ *   ink/nord/gruvbox/one-dark --red  (3.29–4.08:1)
+ *   ink/nord/one-dark --text-muted   (4.04–4.27:1)
+ * plus one colorblind-only --green nudge for nord (see its override block
+ * below). The diff tints derived from the lifted --red/--green were
+ * re-checked against the same suite; only nord's colorblind --add-emph
+ * needed a re-pin.
+ */
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0d1117;
+  --bg-sunken: #010409;
+  --bg-raised: #151b23;
+  --border: #3d444d;
+  --border-muted: #21262d;
+  --text: #f0f6fc;
+  --text-muted: #9198a1;
+  --accent: #4493f8;
+  /* Re-declared explicitly (not left to inherit from :root) so every block
+     that can style a swatch is complete on its own — see the swatch
+     section far below, where a swatch button carries `data-theme="dark"`
+     with no ancestor guaranteed to have painted :root's value first. This
+     white only clears ~3.1:1 against this --accent — and white --green-fg
+     below only clears ~2.5:1 against --green — but both are the exact
+     pixels GitHub Dark has always painted (`.btn-toggle[aria-pressed=
+     "true"]`/`.btn-primary` used to hard-code these colors); this PR's own
+     contrast pins (styles.test.ts) carve out documented, looser 3:1 / 2.5:1
+     floors (measured ~3.10 and ~2.54) for just this one default, for both
+     color-vision variants, rather than recolor a shipped default that's
+     explicitly out of scope to fix. */
+  --accent-fg: #ffffff;
+  --green-fg: #ffffff;
+  /* Diff tints — a shared derivation, same idiom as :root above (see its
+     comment): the `github-dark` family block just below re-pins GitHub's
+     exact fixed hex as an override, so this is only visible for a family
+     that omits its own tints or an unset/unknown family id. The emph
+     percentage (32%, vs. :root's 40%) is tuned separately per mode — see
+     the theme-families comment further down, above the colorblind blocks —
+     because it was originally fit to THIS near-black --bg specifically. */
+  --add-bg: color-mix(in srgb, var(--green) 16%, var(--bg));
+  --add-gutter: color-mix(in srgb, var(--green) 30%, var(--bg));
+  --add-emph: color-mix(in srgb, var(--green) 32%, var(--bg));
+  --del-bg: color-mix(in srgb, var(--red) 16%, var(--bg));
+  --del-gutter: color-mix(in srgb, var(--red) 30%, var(--bg));
+  --del-emph: color-mix(in srgb, var(--red) 32%, var(--bg));
+  --green: #3fb950;
+  --red: #f85149;
+  --yellow: #d29922;
+  --purple: #ab7df8;
+  --hl-keyword: #ff7b72;
+  --hl-fn: #d2a8ff;
+  --hl-attr: #79c0ff;
+  --hl-string: #a5d6ff;
+  --hl-builtin: #ffa657;
+  --hl-comment: #8b949e;
+  --hl-tag: #7ee787;
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  --fs-body: 13px;
+  --fs-small: 11px;
+  --fs-code: 12px;
+  --w-medium: 510;
+  --w-semibold: 590;
+  --r-sm: 5px;
+  --r-md: 7px;
+  --r-lg: 10px;
+  --hairline: color-mix(in srgb, var(--text) 12%, transparent);
+  --hairline-soft: color-mix(in srgb, var(--text) 7%, transparent);
+  --control-bg: color-mix(in srgb, var(--text) 6%, transparent);
+  --control-hover: color-mix(in srgb, var(--text) 10%, transparent);
+  --control-raised: color-mix(in srgb, #ffffff 16%, transparent);
+  --selection-quiet: color-mix(in srgb, var(--text) 8%, transparent);
+  --chrome: color-mix(in srgb, var(--bg-raised) 70%, var(--bg));
+  --toolbar-h: 44px;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 12px;
+  --space-6: 16px;
+  --r-control: 6px;
+  --r-card: 8px;
+  --fs-caption: 12px;
+  --shadow-card: 0 8px 24px rgba(0, 0, 0, 0.35);
+  --backdrop: rgba(0, 0, 0, 0.35);
+  --pill-bg: rgba(255, 255, 255, 0.25);
+  --z-raised: 10;
+  --z-sticky: 20;
+  --z-tooltip: 30;
+  --z-overlay: 40;
+  --z-backdrop: 50;
+  --z-sheet: 51;
+  --z-popover-layer: 60;
+  --z-hovercard: 1000;
+  --shadow-pop: 0 10px 40px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(0, 0, 0, 0.18);
+  --shadow-tb-primary: inset 0 0 0 0.5px rgba(0, 0, 0, 0.12), 0 0.5px 1px rgba(0, 0, 0, 0.18);
+  --shadow-seg-active: 0 0.5px 2px rgba(0, 0, 0, 0.18), 0 0 0 0.5px var(--hairline-soft);
+  --tb-primary-hover-bg: color-mix(in srgb, var(--accent) 90%, #000);
+}

@@ -14,6 +14,7 @@ import type { SerializedDockview } from "dockview";
 import { claimPanelId, type PanelLayout, type PanelState } from "./panels.ts";
 
 export interface SavedLayout {
+  version?: 2;
   /** `DockviewApi.toJSON()` output — geometry only as far as purr cares. */
   dock: SerializedDockview | null;
   panels: PanelState[];
@@ -51,6 +52,14 @@ const toPanelState = (value: SavedPanel): PanelState => ({
 export const parseSavedLayout = (parsed: unknown): SavedLayout | null => {
   if (typeof parsed !== "object" || parsed === null) return null;
   if (!("panels" in parsed) || !("active" in parsed)) return null;
+  if (
+    "version" in parsed &&
+    parsed.version !== 1 &&
+    parsed.version !== 2 &&
+    parsed.version !== undefined
+  ) {
+    return null;
+  }
   const { panels, active } = parsed;
   if (!Array.isArray(panels) || panels.length === 0 || !panels.every(isSavedPanel)) return null;
   if (typeof active !== "string" || !panels.some((panel) => panel.id === active)) return null;
@@ -58,7 +67,7 @@ export const parseSavedLayout = (parsed: unknown): SavedLayout | null => {
   // (and PrDock calls that inside a try/catch with a manual-seed fallback).
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const dock = ("dock" in parsed ? parsed.dock : null) as SerializedDockview | null;
-  return { dock, panels: panels.map(toPanelState), active };
+  return { version: 2, dock, panels: panels.map(toPanelState), active };
 };
 
 /** A saved layout's panel list, with its ids claimed so new ids never collide. */

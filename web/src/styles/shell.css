@@ -1,0 +1,22 @@
+/* Shell-scoped rules for html[data-shell="desktop"] — see spec §3.5 "Deferred: vibrancy" */
+
+html[data-shell="desktop"] ::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+html[data-shell="desktop"] ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+html[data-shell="desktop"] ::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text) 25%, transparent);
+  border-radius: 4px;
+}
+
+html[data-shell="desktop"] .tb-toolbar,
+html[data-shell="desktop"] .sidebar,
+html[data-shell="desktop"] .icontabs,
+html[data-shell="desktop"] .insp-tabs {
+  user-select: none;
+}

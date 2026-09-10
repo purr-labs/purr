@@ -148,9 +148,9 @@ describe("SettingsModal", () => {
     expect(focusables.length).toBeGreaterThan(1);
     const first = focusables[0]!;
     const last = focusables[focusables.length - 1]!;
-    // Still last: the new Full history row sits ABOVE it, and neither fixture
-    // repo is shallow, so no row contributes a Download now/Retry button.
-    expect(last.textContent).toBe("Clean up now");
+    // Under the five-section order, Repository history sits after Automatic cleanup:
+    expect(last.textContent).toBe("Never automatically");
+    expect(focusables.some((button) => button.textContent === "Clean up now")).toBe(true);
     // …and the new policy row IS part of the walk.
     expect(focusables.some((button) => button.textContent === "After opening")).toBe(true);
 
@@ -171,7 +171,7 @@ describe("SettingsModal", () => {
     expect(useUi.getState().activeModal).toBeNull();
   });
 
-  it("closes on the close button and on clicking the backdrop", () => {
+  it("closes on the close button and on outside press", () => {
     useUi.setState({ activeModal: "settings" });
     const view = render(<SettingsModal />);
     fireEvent.click(
@@ -179,9 +179,13 @@ describe("SettingsModal", () => {
     );
     expect(useUi.getState().activeModal).toBeNull();
 
+    // No backdrop element exists (non-modal sheet); pressing outside the
+    // popup dismisses via the dialog's outside-press handling instead.
     useUi.setState({ activeModal: "settings" });
     view.rerender(<SettingsModal />);
-    fireEvent.click(document.querySelector(".settings-backdrop")!);
+    expect(document.querySelector(".sheet-backdrop")).toBeNull();
+    fireEvent.pointerDown(document.body);
+    fireEvent.click(document.body);
     expect(useUi.getState().activeModal).toBeNull();
   });
 
@@ -229,20 +233,22 @@ describe("SettingsModal", () => {
     it("renders the inventory line and the review-state line from the fetched payload", async () => {
       useUi.setState({ activeModal: "settings" });
       render(<SettingsModal />);
-      await screen.findByText(/2 repos · 86\.0 MB in \/home\/user\/\.cache\/purr/);
+      await screen.findByText(/2 cached repositories · 86\.0 MB/);
+      expect(screen.getByText(/\/home\/user\/\.cache\/purr/)).toBeTruthy();
       expect(screen.getByText(/last cleaned/)).toBeTruthy();
-      expect(screen.getByText(/Review state: 7 PRs · 1\.0 KB — kept forever/)).toBeTruthy();
+      expect(screen.getByText(/7 PRs · 1\.0 KB/)).toBeTruthy();
+      expect(screen.getByText(/Cache cleanup deletes only cached repositories/)).toBeTruthy();
     });
 
     it("choosing an idle-days TTL PUTs the whole policy exactly once", async () => {
       useUi.setState({ activeModal: "settings" });
       render(<SettingsModal />);
-      await screen.findByRole("group", { name: "Remove unused repos after" });
+      await screen.findByRole("group", { name: "Remove unused cached repositories after" });
 
       const putCalls = (): FetchCall[] =>
         fetchSpy.mock.calls.filter(([, init]) => init?.method === "PUT");
 
-      fireEvent.click(screen.getByRole("button", { name: "90" }));
+      fireEvent.click(screen.getByRole("button", { name: "90 days" }));
       await waitFor(() => expect(putCalls()).toHaveLength(1));
       const [url, init] = putCalls()[0]!;
       expect(url).toContain("/api/storage/policy");
@@ -402,7 +408,7 @@ describe("SettingsModal", () => {
       render(<SettingsModal />);
       const putCalls = (): FetchCall[] =>
         fetchSpy.mock.calls.filter(([, init]) => init?.method === "PUT");
-      const row = within(await screen.findByRole("group", { name: "Full history" }));
+      const row = within(await screen.findByRole("group", { name: "Repository history" }));
       // The saved value is reflected, not guessed.
       expect(row.getByRole("button", { name: "After opening" }).getAttribute("aria-pressed")).toBe(
         "true",
@@ -425,7 +431,7 @@ describe("SettingsModal", () => {
         serve(shallowPayload({ history: "deepening", deepenPercent: 43 }));
         useUi.setState({ activeModal: "settings" });
         const view = render(<SettingsModal />);
-        await vi.waitFor(() => expect(screen.getByText(/downloading history/)).toBeTruthy());
+        await vi.waitFor(() => expect(screen.getByText(/Downloading history/)).toBeTruthy());
         expect(screen.getByText(/· 43%/)).toBeTruthy();
         const inventoryCalls = (): number =>
           fetchSpy.mock.calls.filter(([url]) => url.endsWith("/api/storage")).length;
@@ -448,7 +454,11 @@ describe("SettingsModal", () => {
       serve(shallowPayload());
       useUi.setState({ activeModal: "settings" });
       render(<SettingsModal />);
-      const button = await screen.findByRole("button", { name: "Download now" });
+      await screen.findByText("acme/legacy");
+      fireEvent.click(screen.getByText("PR commits only"));
+      const button = await screen.findByRole("button", {
+        name: "Download full history for acme/legacy",
+      });
       fireEvent.click(button);
       await waitFor(() =>
         expect(
@@ -471,8 +481,11 @@ describe("SettingsModal", () => {
       serve(shallowPayload({ history: "failed" }));
       useUi.setState({ activeModal: "settings" });
       render(<SettingsModal />);
-      const button = await screen.findByRole("button", { name: "Retry" });
-      expect(screen.getByText(/download failed/)).toBeTruthy();
+      expect(await screen.findByText(/History download failed/)).toBeTruthy();
+      fireEvent.click(screen.getByText("History download failed"));
+      const button = await screen.findByRole("button", {
+        name: "Retry history download for acme/legacy",
+      });
       fireEvent.click(button);
       await waitFor(() =>
         expect(
@@ -504,16 +517,17 @@ describe("SettingsModal", () => {
       vi.stubGlobal("fetch", fetchSpy);
       useUi.setState({ activeModal: "settings" });
       render(<SettingsModal />);
-      fireEvent.click(await screen.findByRole("button", { name: "Download now" }));
+      await screen.findByText("acme/legacy");
+      fireEvent.click(screen.getByText("PR commits only"));
+      const downloadBtn = await screen.findByRole("button", {
+        name: "Download full history for acme/legacy",
+      });
+      fireEvent.click(downloadBtn);
       await waitFor(() =>
         expect(useUi.getState().toast).toMatch(/Couldn't start the download: .*not a clone purr/),
       );
       // And the button is usable again, rather than stuck busy.
-      await waitFor(() =>
-        expect(screen.getByRole("button", { name: "Download now" }).hasAttribute("disabled")).toBe(
-          false,
-        ),
-      );
+      await waitFor(() => expect(downloadBtn.hasAttribute("disabled")).toBe(false));
     });
 
     it("says nothing about shallow-first against a server that has no history policy", async () => {
@@ -528,10 +542,10 @@ describe("SettingsModal", () => {
       useUi.setState({ activeModal: "settings" });
       render(<SettingsModal />);
       await screen.findByText("acme/legacy");
-      expect(screen.queryByRole("group", { name: "Full history" })).toBeNull();
-      expect(screen.queryByText(/Shallow first/)).toBeNull();
+      expect(screen.queryByRole("group", { name: "Repository history" })).toBeNull();
+      expect(screen.queryByText(/Full repository history is downloaded up front/)).toBeNull();
       // The knobs that server DOES have are untouched.
-      expect(screen.getByRole("group", { name: "Keep the cache under" })).toBeTruthy();
+      expect(screen.getByRole("group", { name: "Cache size target" })).toBeTruthy();
     });
 
     it("a complete row offers no download action at all", async () => {
@@ -539,8 +553,190 @@ describe("SettingsModal", () => {
       useUi.setState({ activeModal: "settings" });
       render(<SettingsModal />);
       await screen.findByText("acme/legacy");
-      expect(screen.queryByRole("button", { name: "Download now" })).toBeNull();
-      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      fireEvent.click(screen.getByText("Full history available"));
+      expect(screen.queryByRole("button", { name: /Download full history/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: /Retry history download/ })).toBeNull();
+    });
+
+    it("renders all five history states with informative summary copy", async () => {
+      serve({
+        ...FIXTURE_PAYLOAD,
+        repos: [
+          { ...shallowPayload().repos[0]!, repo: "repo/shallow", history: "shallow" },
+          { ...shallowPayload().repos[0]!, repo: "repo/full", history: "full" },
+          {
+            ...shallowPayload().repos[0]!,
+            repo: "repo/deepening",
+            history: "deepening",
+            deepenPercent: 43,
+          },
+          { ...shallowPayload().repos[0]!, repo: "repo/failed", history: "failed" },
+          { ...shallowPayload().repos[0]!, repo: "repo/large", history: "large" },
+        ],
+      });
+      useUi.setState({ activeModal: "settings" });
+      render(<SettingsModal />);
+
+      expect(await screen.findByText("PR commits only")).toBeTruthy();
+      expect(screen.getByText("Full history available")).toBeTruthy();
+      expect(screen.getByText(/Downloading history · 43%/)).toBeTruthy();
+      expect(screen.getByText("History download failed")).toBeTruthy();
+      expect(screen.getByText("Full history not downloaded · large repository")).toBeTruthy();
+    });
+
+    it("handles indeterminate download percentage when deepenPercent is null", async () => {
+      serve(shallowPayload({ history: "deepening", deepenPercent: null }));
+      useUi.setState({ activeModal: "settings" });
+      render(<SettingsModal />);
+      const text = await screen.findByText("Downloading history");
+      expect(text).toBeTruthy();
+      expect(screen.queryByText(/· %/)).toBeNull();
+    });
+
+    it("exposes Stop history download button outside collapsed disclosure with working cancel endpoint", async () => {
+      serve(shallowPayload({ history: "deepening", deepenPercent: 25 }));
+      useUi.setState({ activeModal: "settings" });
+      render(<SettingsModal />);
+
+      // Button is visible and outside the <details> summary
+      const stopBtn = await screen.findByRole("button", {
+        name: "Stop history download for acme/legacy",
+      });
+      expect(stopBtn).toBeTruthy();
+
+      fireEvent.click(stopBtn);
+      await waitFor(() =>
+        expect(
+          fetchSpy.mock.calls.some(([url]) => url === "/api/storage/clone/acme/legacy/cancel"),
+        ).toBe(true),
+      );
+    });
+
+    it("toasts an error when Stop history download fails", async () => {
+      serve(shallowPayload({ history: "deepening", deepenPercent: 25 }));
+      fetchSpy = vi.fn<FakeFetch>((url, init) => {
+        if (init?.method === "POST" && url.endsWith("/cancel")) {
+          return Promise.resolve({
+            ok: false,
+            json: () => Promise.resolve({ error: "Cannot stop download", code: "cancel_failed" }),
+          });
+        }
+        return Promise.resolve(
+          jsonResponse(
+            url.endsWith("/api/storage")
+              ? shallowPayload({ history: "deepening", deepenPercent: 25 })
+              : {},
+          ),
+        );
+      });
+      vi.stubGlobal("fetch", fetchSpy);
+      useUi.setState({ activeModal: "settings" });
+      render(<SettingsModal />);
+
+      const stopBtn = await screen.findByRole("button", {
+        name: "Stop history download for acme/legacy",
+      });
+      fireEvent.click(stopBtn);
+      await waitFor(() => expect(useUi.getState().toast).toMatch(/Couldn't stop it/));
+    });
+
+    it("expanding and collapsing details never issues a fetch or download request", async () => {
+      serve(shallowPayload());
+      useUi.setState({ activeModal: "settings" });
+      render(<SettingsModal />);
+      await screen.findByText("acme/legacy");
+      const initialFetchCount = fetchSpy.mock.calls.length;
+
+      // Expand disclosure
+      const summary = screen.getByText("PR commits only");
+      fireEvent.click(summary);
+      expect(fetchSpy.mock.calls.length).toBe(initialFetchCount);
+
+      // Collapse disclosure
+      fireEvent.click(summary);
+      expect(fetchSpy.mock.calls.length).toBe(initialFetchCount);
+    });
+
+    it("displays 'Last use unknown' when lastUsedAt is null", async () => {
+      serve(shallowPayload({ lastUsedAt: null }));
+      useUi.setState({ activeModal: "settings" });
+      render(<SettingsModal />);
+      expect(await screen.findByText(/Last use unknown/)).toBeTruthy();
+    });
+
+    it("gives protected status precedence over evictable verdicts", async () => {
+      serve(
+        shallowPayload({
+          protected: true,
+          evictable: "idle",
+        }),
+      );
+      useUi.setState({ activeModal: "settings" });
+      render(<SettingsModal />);
+      expect(await screen.findByText(/In use · kept/)).toBeTruthy();
+    });
+
+    it("displays server verdicts for evictable states accurately", async () => {
+      serve({
+        ...FIXTURE_PAYLOAD,
+        repos: [
+          {
+            ...shallowPayload().repos[0]!,
+            repo: "repo/idle",
+            protected: false,
+            evictable: "idle",
+          },
+          {
+            ...shallowPayload().repos[0]!,
+            repo: "repo/cap",
+            protected: false,
+            evictable: "over-cap",
+          },
+          { ...shallowPayload().repos[0]!, repo: "repo/all", protected: false, evictable: "all" },
+          { ...shallowPayload().repos[0]!, repo: "repo/no", protected: false, evictable: "no" },
+        ],
+      });
+      useUi.setState({ activeModal: "settings" });
+      render(<SettingsModal />);
+
+      expect(await screen.findByText(/Eligible for cleanup: idle/)).toBeTruthy();
+      expect(screen.getByText(/Eligible for cleanup: over size target/)).toBeTruthy();
+      expect(screen.getByText(/Eligible for cleanup$/)).toBeTruthy();
+      expect(screen.getByText(/Kept under current policy/)).toBeTruthy();
+    });
+
+    it("displays 'No cached repositories.' when cache is empty", async () => {
+      serve({
+        ...FIXTURE_PAYLOAD,
+        repos: [],
+      });
+      useUi.setState({ activeModal: "settings" });
+      render(<SettingsModal />);
+      expect(await screen.findByText("No cached repositories.")).toBeTruthy();
+    });
+
+    it("displays accurate explanations for all four history policy values", async () => {
+      for (const policy of ["eager", "after-open", "on-demand", "never"] as const) {
+        const payload = shallowPayload();
+        payload.policy.history = policy;
+        serve(payload);
+        useUi.setState({ activeModal: "settings" });
+        const { unmount } = render(<SettingsModal />);
+        if (policy === "eager") {
+          expect(
+            await screen.findByText(/Full repository history is downloaded up front/),
+          ).toBeTruthy();
+        } else if (policy === "after-open") {
+          expect(await screen.findByText(/downloads in the background afterwards/)).toBeTruthy();
+        } else if (policy === "on-demand") {
+          expect(
+            await screen.findByText(/downloads when needed for blame or file history/),
+          ).toBeTruthy();
+        } else if (policy === "never") {
+          expect(await screen.findByText(/History is never downloaded automatically/)).toBeTruthy();
+        }
+        unmount();
+      }
     });
   });
 });

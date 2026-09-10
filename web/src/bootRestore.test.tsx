@@ -12,7 +12,7 @@
 
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { BootPayload, PrRefPayload, UiStatePayload } from "@purr/api-types";
 
 const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
@@ -275,10 +275,15 @@ describe("restoring the saved session", () => {
         },
         { initialPr: null, seedSessions: false },
       );
-      // `getByText`, deliberately not `findByText`: nothing may need to resolve.
-      expect(screen.getByText("Add widgets to the settings modal")).toBeDefined();
-      expect(screen.getByText("Rework the gadget rail")).toBeDefined();
+      expect(useUi.getState().identities[key(prA)]?.title).toBe(
+        "Add widgets to the settings modal",
+      );
+      expect(useUi.getState().identities[key(prB)]?.title).toBe("Rework the gadget rail");
       expect(useUi.getState().tabs).toEqual([prA, prB]);
+      fireEvent.keyDown(document.body, { key: "t" });
+      const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
+      expect(popup.textContent).toContain("Add widgets to the settings modal");
+      expect(popup.textContent).toContain("Rework the gadget rail");
     },
     BOOT_APP_TIMEOUT_MS,
   );

@@ -1,0 +1,79 @@
+import { forwardRef, type ElementType, type ReactNode } from "react";
+import { Menu as BaseMenu } from "@base-ui/react";
+import { cx } from "../../lib/cx.ts";
+import { Surface, type SurfaceTone } from "../Surface/Surface.tsx";
+import styles from "./Menu.module.css";
+
+export const MenuRoot = BaseMenu.Root;
+export const MenuTrigger = BaseMenu.Trigger;
+export const MenuPortal = BaseMenu.Portal;
+export const MenuPositioner = BaseMenu.Positioner;
+export const MenuSeparator = BaseMenu.Separator;
+export const MenuGroup = BaseMenu.Group;
+export const MenuGroupLabel = BaseMenu.GroupLabel;
+
+export interface MenuPopupProps extends BaseMenu.Popup.Props {
+  tone?: SurfaceTone;
+  as?: ElementType;
+}
+
+export const MenuPopup = forwardRef<HTMLDivElement, MenuPopupProps>(function MenuPopup(
+  { tone = "pop", as, className, children, ...props },
+  ref,
+) {
+  return (
+    <BaseMenu.Popup
+      ref={ref}
+      {...props}
+      render={(popupProps: any) => {
+        const popupClassName =
+          typeof popupProps.className === "string" ? popupProps.className : undefined;
+        const selfClassName = typeof className === "string" ? className : undefined;
+        return (
+          <Surface
+            kind="menu"
+            tone={tone}
+            as={as}
+            {...popupProps}
+            className={cx(styles["menu-popup"], popupClassName, selfClassName)}
+          >
+            {children}
+          </Surface>
+        );
+      }}
+    />
+  );
+});
+
+export interface MenuItemProps extends Omit<BaseMenu.Item.Props, "label"> {
+  icon?: ReactNode;
+  label?: ReactNode;
+  shortcut?: ReactNode;
+}
+
+export const MenuItem = forwardRef<HTMLElement, MenuItemProps>(function MenuItem(
+  { icon, label, shortcut, className, children, ...props },
+  ref,
+) {
+  const itemClassName = typeof className === "string" ? className : undefined;
+  return (
+    <BaseMenu.Item ref={ref} className={cx(styles["menu-item"], itemClassName)} {...props}>
+      {icon && <span className={styles["menu-item-icon"]}>{icon}</span>}
+      {label && <span className={styles["menu-item-label"]}>{label}</span>}
+      {shortcut && <span className={styles["menu-item-shortcut"]}>{shortcut}</span>}
+      {children}
+    </BaseMenu.Item>
+  );
+});
+
+export const Menu = Object.assign(BaseMenu.Root, {
+  Root: MenuRoot,
+  Trigger: MenuTrigger,
+  Portal: MenuPortal,
+  Positioner: MenuPositioner,
+  Popup: MenuPopup,
+  Item: MenuItem,
+  Separator: MenuSeparator,
+  Group: MenuGroup,
+  GroupLabel: MenuGroupLabel,
+});

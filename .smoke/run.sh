@@ -11,7 +11,11 @@ PORT="${1:?usage: run.sh <port> [state-json]}"
 OVERRIDES="${2:-{\}}"
 
 SMOKE="$ROOT/.smoke/run"
-rm -rf "$SMOKE"
+if [ -d "$SMOKE/chrome" ]; then
+  find "$SMOKE" -mindepth 1 -maxdepth 1 ! -name chrome -exec rm -rf {} +
+else
+  rm -rf "$SMOKE"
+fi
 mkdir -p "$SMOKE/bin" "$SMOKE/state"
 
 # A scratch origin + clone, so the diff and the commit rail are real git.
@@ -22,6 +26,8 @@ CLONE="$SMOKE/clone"
 git clone -q "$ORIGIN" "$CLONE" 2>/dev/null
 git -C "$CLONE" config user.email s@s
 git -C "$CLONE" config user.name smoke
+export GIT_AUTHOR_DATE="2026-09-01T00:00:00Z"
+export GIT_COMMITTER_DATE="2026-09-01T00:00:00Z"
 printf 'the widget sits\nthe widget waits\n' > "$CLONE/widget.txt"
 git -C "$CLONE" add .
 git -C "$CLONE" commit -qm base
@@ -45,6 +51,9 @@ const base = {
   mergeable: 'MERGEABLE',
   reviewDecision: 'APPROVED',
   headRefDeleted: false,
+  title: 'Teach the widget to purr',
+  assignees: [],
+  reviewRequests: [],
   rollup: [
     { __typename: 'CheckRun', name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS' },
     { __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'SUCCESS' },

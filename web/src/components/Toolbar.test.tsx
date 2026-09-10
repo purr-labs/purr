@@ -1,0 +1,1203 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { PrGithubState, PrRefPayload } from "@purr/api-types";
+
+import {
+  emptyReview,
+  fixtureRef,
+  makeChecksPayload,
+  makeChecksRollup,
+  makeComment,
+  makeLifecycle,
+  makeReview,
+  makeReviewer,
+  makeReviewState,
+  makeSession,
+  makeStatus,
+  makeThread,
+  onlineConnectivity,
+  renderWithData,
+  resetUi,
+  unchangedStatus,
+  withTruncatedElements,
+} from "../test/fixtures.tsx";
+import { checksKey, connectivityKey, reviewKey, sessionKey, statusKey } from "../queries.ts";
+import { resetDismissStackForTests } from "../lib/dismissStack.ts";
+import { queryClient as appQueryClient } from "../queryClient.ts";
+import { useUi } from "../store.ts";
+import { Toolbar } from "./Toolbar.tsx";
+
+/** Focus opens the shared tooltip primitive instantly (no hover-intent
+ * delay), so this reads a trigger's tooltip content without needing fake
+ * timers — the rich-tooltip equivalent of the old `element.title` check. */
+const tooltipTextOf = (trigger: HTMLElement): string | null => {
+  fireEvent.focus(trigger);
+  const text = screen.getByRole("tooltip").textContent;
+  fireEvent.blur(trigger);
+  return text;
+};
+
+describe("Toolbar", () => {
+  beforeEach(() => resetUi());
+
+  it("renders the PR meta, churn in capsule summary, and reviewed progress", () => {
+    renderWithData(<Toolbar />);
+    expect(screen.getByText("#7")).toBeTruthy();
+    expect(screen.getByText("Add widgets")).toBeTruthy();
+    expect(screen.getByText("1 / 2")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "PR details" })).toBeTruthy();
+
+    // Churn is in the always-visible capsule summary
+    const capsuleChurn = document.querySelector(".tb-capsule-meta .churn")!;
+    expect(capsuleChurn).toBeTruthy();
+    expect(capsuleChurn.textContent).toContain("+12");
+    expect(capsuleChurn.textContent).toContain("−4");
+
+    // Author and Court are in the always-visible capsule
+    expect(document.querySelector(".tb-capsule .pr-author")?.textContent).toBe("octocat");
+    const capsuleCourt = document.querySelector(".tb-capsule-meta .court-chip")!;
+    expect(capsuleCourt).toBeTruthy();
+    expect(capsuleCourt.textContent).toContain("court");
+
+    // Hovering churn opens its breakdown tooltip
+    fireEvent.mouseEnter(capsuleChurn);
+    expect(document.querySelector(".churn-tooltip")).toBeTruthy();
+    expect(document.querySelector(".churn-tooltip")!.textContent).toContain("Hand-written");
+
+    const dialog = openDetails();
+    expect(dialog.textContent).toContain("widgets → main");
+    expect(dialog.textContent).toContain("+12");
+    expect(dialog.textContent).toContain("−4");
+  });
+
+  // The title + number ARE the GitHub affordance now — the separate
+  // "open on GitHub" chip was dropped to declutter the bar.
+  it("links the title + number to the PR on GitHub, in a new tab", () => {
+    renderWithData(<Toolbar />);
+    const link = screen.getByRole("link", { name: /#7.*Add widgets/ });
+    expect(link.getAttribute("href")).toBe("https://github.com/octo/purr/pull/7");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noreferrer");
+    expect(screen.queryByRole("link", { name: "open on GitHub" })).toBeNull();
+  });
+
+  it("hides the pending-count pill when nothing is pending", () => {
+    renderWithData(<Toolbar />);
+    const submit = screen.getByRole("button", { name: /Review/ });
+    expect(submit.querySelector(".pill")).toBeNull();
+  });
+
+  it("shows the pending-count pill for unsubmitted review comments", () => {
+    renderWithData(<Toolbar />, {
+      review: makeReview({
+        pending: { id: "PRR_1", body: "" },
+        threads: [
+          makeThread({
+            comments: [makeComment({ pending: true }), makeComment({ id: "PRRC_2" })],
+          }),
+        ],
+      }),
+    });
+    const submit = screen.getByRole("button", { name: /Review/ });
+    expect(submit.querySelector(".pill")?.textContent).toBe("1");
+  });
+
+  it("has no manual Sync button — implicit sync replaced it", () => {
+    renderWithData(<Toolbar />);
+    expect(screen.queryByRole("button", { name: /sync/i })).toBeNull();
+  });
+
+  // The Switch PR button was dropped — ⌘K and the tab strip's "+" both open
+  // the selector already, and topbar real estate is scarce.
+  it("has no Switch PR button — ⌘K and the tab strip's + replaced it", () => {
+    renderWithData(<Toolbar />);
+    expect(screen.queryByRole("button", { name: "Switch PR" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open PR" })).toBeNull();
+  });
+
+  // Pins the momentary-action convention: Refresh never carries a
+  // persistent pressed/active state — the dot badge (asserted elsewhere)
+  // is the only affordance for "there's something new", not a fill.
+  it("the Refresh button never carries aria-pressed, even with a pending change badge", () => {
+    renderWithData(<Toolbar />, { status: makeStatus({ changed: true, headMoved: true }) });
+    const refreshButton = screen.getByRole("button", { name: "Refresh" });
+    expect(refreshButton.hasAttribute("aria-pressed")).toBe(false);
+    expect(refreshButton.className).not.toContain("btn-toggle");
+  });
+
+  it("shows no refresh badge while the PR is unchanged", () => {
+    renderWithData(<Toolbar />, { status: makeStatus({ changed: false }) });
+    const refreshButton = screen.getByRole("button", { name: "Refresh" });
+    expect(refreshButton.querySelector(".refresh-dot")).toBeNull();
+    expect(tooltipTextOf(refreshButton)).toBe("Re-fetch the PR (R)");
+  });
+
+  it("shows the refresh badge, with a head-move tooltip, once new commits are detected", () => {
+    renderWithData(<Toolbar />, {
+      status: makeStatus({ changed: true, headMoved: true }),
+    });
+    const refreshButton = screen.getByRole("button", { name: "Refresh" });
+    expect(refreshButton.querySelector(".refresh-dot")).toBeTruthy();
+    expect(tooltipTextOf(refreshButton)).toBe("New commits upstream — click to refresh (R)");
+  });
+
+  it("shows the refresh badge, with a different tooltip, for a non-head-move change", () => {
+    renderWithData(<Toolbar />, {
+      status: makeStatus({ changed: true, headMoved: false }),
+    });
+    const refreshButton = screen.getByRole("button", { name: "Refresh" });
+    expect(refreshButton.querySelector(".refresh-dot")).toBeTruthy();
+    expect(tooltipTextOf(refreshButton)).toBe("PR updated upstream — click to refresh (R)");
+  });
+
+  it("shows Refresh as pending and disabled while the rebuild is in flight", async () => {
+    const spy = vi.fn<(url: string) => Promise<never>>(() => new Promise(() => {}));
+    vi.stubGlobal("fetch", spy);
+    try {
+      renderWithData(<Toolbar />);
+      fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+      const pending = await screen.findByRole("button", { name: "Refreshing…" });
+      expect(pending.hasAttribute("disabled")).toBe(true);
+      expect(spy.mock.calls.filter(([url]) => url.includes("/refresh"))).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+/** Opens the PR details popover and returns its dialog element. */
+const openDetails = (): HTMLElement => {
+  let dialog = screen.queryByRole("dialog", { name: "PR details" });
+  if (!dialog) {
+    const detailsBtn = screen.getByRole("button", { name: "PR details" });
+    fireEvent.click(detailsBtn);
+    dialog = screen.getByRole("dialog", { name: "PR details" });
+  }
+  return dialog;
+};
+
+/** Opens the reviewer pill's popover (instant on focus) and reads its text. */
+const reviewerPopoverText = (_container: HTMLElement): string | null => {
+  let pill = document.querySelector<HTMLElement>(".reviewer-pill");
+  if (!pill) {
+    openDetails();
+    pill = document.querySelector<HTMLElement>(".reviewer-pill");
+  }
+  if (!pill) throw new Error("no reviewer pill rendered");
+  fireEvent.focus(pill);
+  return document.querySelector(".reviewer-popover")?.textContent ?? null;
+};
+
+/** A session whose PR carries the given state/draftness, for the status chip. */
+const sessionWith = (state: PrGithubState, isDraft = false): ReturnType<typeof makeSession> =>
+  makeSession({ pr: { ...makeSession().pr, state, isDraft } });
+
+describe("Toolbar — checks chip and review pill", () => {
+  beforeEach(() => resetUi());
+
+  it("falls back to the session's own checks/review before the poller's GET checks lands", () => {
+    const { container } = renderWithData(<Toolbar />, {
+      session: makeSession({
+        viewerLogin: "octouser",
+        pr: {
+          ...makeSession().pr,
+          checks: makeChecksRollup({
+            overall: "failure",
+            checks: [
+              {
+                name: "build",
+                status: "COMPLETED",
+                conclusion: "FAILURE",
+                url: "https://x/runs/1",
+                startedAt: null,
+                completedAt: null,
+              },
+            ],
+          }),
+          review: makeReviewState({
+            decision: "approved",
+            approvedBy: ["alice"],
+            reviewers: [makeReviewer({ login: "alice", state: "APPROVED" })],
+          }),
+        },
+      }),
+    });
+    expect(screen.getByText("✗ 1")).toBeTruthy();
+    const capsuleChecks = container.querySelector(".tb-capsule-meta .checks-chip");
+    expect(capsuleChecks?.classList.contains("checks-chip-failure")).toBe(true);
+    openDetails();
+    const detailsChecks = document.querySelector(".pr-details-popover .checks-chip");
+    expect(detailsChecks?.classList.contains("checks-chip-failure")).toBe(true);
+    expect(screen.getByText("✓ alice")).toBeTruthy();
+    expect(reviewerPopoverText(container)).toContain("alice");
+  });
+
+  it("prefers the poller-backed GET checks response once it lands, over the session's own snapshot", () => {
+    const { container } = renderWithData(<Toolbar />, {
+      session: makeSession({
+        viewerLogin: "octouser",
+        pr: {
+          ...makeSession().pr,
+          checks: makeChecksRollup({ overall: "failure", checks: [] }),
+          review: makeReviewState({
+            decision: "changes_requested",
+            changesRequestedBy: ["alice"],
+            reviewers: [makeReviewer({ login: "alice", state: "CHANGES_REQUESTED" })],
+          }),
+        },
+      }),
+      checks: makeChecksPayload({
+        checks: makeChecksRollup({
+          overall: "success",
+          checks: [
+            {
+              name: "build",
+              status: "COMPLETED",
+              conclusion: "SUCCESS",
+              url: "https://x/runs/1",
+              startedAt: null,
+              completedAt: null,
+            },
+          ],
+        }),
+        review: makeReviewState({
+          decision: "requested",
+          awaiting: ["bob"],
+          reviewers: [makeReviewer({ login: "bob", state: "REQUESTED" })],
+        }),
+      }),
+    });
+    expect(screen.getByText("✓ 1")).toBeTruthy();
+    const capsuleChecks = container.querySelector(".tb-capsule-meta .checks-chip");
+    expect(capsuleChecks?.classList.contains("checks-chip-success")).toBe(true);
+    openDetails();
+    const detailsChecks = document.querySelector(".pr-details-popover .checks-chip");
+    expect(detailsChecks?.classList.contains("checks-chip-success")).toBe(true);
+    expect(screen.getByText("… bob")).toBeTruthy();
+    const popover = reviewerPopoverText(container);
+    expect(popover).toContain("bob");
+    expect(popover).not.toContain("alice");
+  });
+
+  it("renders checks-chip-running on both capsule and details chips when checks are running", () => {
+    const { container } = renderWithData(<Toolbar />, {
+      session: makeSession({
+        pr: {
+          ...makeSession().pr,
+          checks: makeChecksRollup({
+            overall: "running",
+            checks: [
+              {
+                name: "test",
+                status: "IN_PROGRESS",
+                conclusion: null,
+                url: "https://x/runs/2",
+                startedAt: null,
+                completedAt: null,
+              },
+            ],
+          }),
+        },
+      }),
+    });
+    const capsuleChecks = container.querySelector(".tb-capsule-meta .checks-chip");
+    expect(capsuleChecks?.classList.contains("checks-chip-running")).toBe(true);
+    openDetails();
+    const detailsChecks = document.querySelector(".pr-details-popover .checks-chip");
+    expect(detailsChecks?.classList.contains("checks-chip-running")).toBe(true);
+  });
+
+  it("renders no checks chip when there are no checks, but still a reviewer pill", () => {
+    const { container } = renderWithData(<Toolbar />);
+    expect(container.querySelector(".checks-chip")).toBeNull();
+    openDetails();
+    expect(document.querySelector(".reviewer-pill")!.textContent).toBe("No reviewers");
+  });
+
+  it("still says 'Add reviewer' when the viewer IS known and the PR is open, for contrast", () => {
+    renderWithData(<Toolbar />, {
+      session: makeSession({ viewerLogin: "octouser" }),
+    });
+    openDetails();
+    expect(document.querySelector(".reviewer-pill")!.textContent).toBe("Add reviewer");
+  });
+
+  it("locks reviewer/assignee add-remove-request on a MERGED PR — GitHub 422s those mutations once it's no longer open", () => {
+    const session = makeSession({
+      viewerLogin: "octouser",
+      pr: {
+        ...makeSession().pr,
+        state: "MERGED",
+        review: makeReviewState({
+          decision: "approved",
+          approvedBy: ["alice"],
+          reviewers: [makeReviewer({ login: "alice", state: "APPROVED" })],
+        }),
+        assignees: [{ login: "bob" }],
+      },
+    });
+    renderWithData(<Toolbar />, { session });
+    openDetails();
+    const reviewerPill = document.querySelector<HTMLElement>(".reviewer-pill")!;
+    fireEvent.focus(reviewerPill);
+    const reviewerPopover = document.querySelector(".reviewer-popover")!;
+    expect(reviewerPopover.textContent).toContain("alice");
+    expect(reviewerPopover.querySelector(".reviewer-request-btn")).toBeNull();
+    expect(reviewerPopover.querySelector(".person-picker-input")).toBeNull();
+
+    const assigneePill = document.querySelector<HTMLElement>(".assignee-pill")!;
+    fireEvent.focus(assigneePill);
+    const assigneePopover = document.querySelector(".assignee-popover")!;
+    expect(assigneePopover.textContent).toContain("bob");
+    expect(assigneePopover.querySelector(".reviewer-remove-btn")).toBeNull();
+    expect(assigneePopover.querySelector(".person-picker-input")).toBeNull();
+  });
+
+  it("locks reviewer/assignee add-remove-request while the viewer is unknown (session built offline)", () => {
+    const session = makeSession({
+      viewerLogin: null,
+      pr: {
+        ...makeSession().pr,
+        review: makeReviewState({
+          decision: "approved",
+          approvedBy: ["alice"],
+          reviewers: [makeReviewer({ login: "alice", state: "APPROVED" })],
+        }),
+        assignees: [{ login: "bob" }],
+      },
+    });
+    renderWithData(<Toolbar />, { session });
+    openDetails();
+    const reviewerPill = document.querySelector<HTMLElement>(".reviewer-pill")!;
+    fireEvent.focus(reviewerPill);
+    const reviewerPopover = document.querySelector(".reviewer-popover")!;
+    expect(reviewerPopover.querySelector(".reviewer-request-btn")).toBeNull();
+    expect(reviewerPopover.querySelector(".person-picker-input")).toBeNull();
+  });
+
+  it("does NOT lock a normal OPEN PR with a known viewer", () => {
+    const session = makeSession({
+      viewerLogin: "octouser",
+      pr: {
+        ...makeSession().pr,
+        state: "OPEN",
+        review: makeReviewState({
+          decision: "approved",
+          approvedBy: ["alice"],
+          reviewers: [makeReviewer({ login: "alice", state: "APPROVED" })],
+        }),
+      },
+    });
+    renderWithData(<Toolbar />, { session });
+    openDetails();
+    const reviewerPill = document.querySelector<HTMLElement>(".reviewer-pill")!;
+    fireEvent.focus(reviewerPill);
+    const reviewerPopover = document.querySelector(".reviewer-popover")!;
+    expect(reviewerPopover.querySelector(".reviewer-request-btn")).toBeTruthy();
+    expect(reviewerPopover.querySelector(".person-picker-input")).toBeTruthy();
+  });
+
+  it("excludes the PR author from the reviewer typeahead", () => {
+    const session = makeSession({
+      viewerLogin: "octouser",
+      pr: { ...makeSession().pr, author: "octocat", review: makeReviewState({ reviewers: [] }) },
+    });
+    renderWithData(<Toolbar />, {
+      session,
+      mentionable: {
+        users: [
+          { login: "octocat", name: "The Author" },
+          { login: "dana", name: "Dana" },
+        ],
+      },
+    });
+    openDetails();
+    const reviewerPill = document.querySelector<HTMLElement>(".reviewer-pill")!;
+    fireEvent.focus(reviewerPill);
+    const reviewerPopover = document.querySelector(".reviewer-popover")!;
+    const input = reviewerPopover.querySelector<HTMLInputElement>(".person-picker-input")!;
+    fireEvent.focus(input);
+    const logins = [...document.body.querySelectorAll(".person-picker-login")].map(
+      (el) => el.textContent,
+    );
+    expect(logins).toEqual(["@dana"]);
+  });
+});
+
+describe("Toolbar — PR status chip", () => {
+  beforeEach(() => resetUi());
+
+  it.each([
+    ["OPEN", false, "open"],
+    ["MERGED", false, "merged"],
+    ["CLOSED", false, "closed"],
+    ["OPEN", true, "draft"],
+    ["MERGED", true, "merged"],
+  ] as const)("renders %s (draft: %s) as a '%s' chip", (state, isDraft, label) => {
+    const { container } = renderWithData(<Toolbar />, { session: sessionWith(state, isDraft) });
+    const chip = container.querySelector(".pr-state-chip");
+    expect(chip?.textContent).toBe(label);
+    expect(chip?.className).toContain(`pr-state-${label}`);
+  });
+
+  it("has no separate draft chip — draftness lives in the status chip", () => {
+    const { container } = renderWithData(<Toolbar />, { session: sessionWith("OPEN", true) });
+    expect(container.querySelectorAll(".pr-state-chip")).toHaveLength(1);
+    expect(screen.getByText("draft").className).toContain("pr-state-chip");
+  });
+
+  it("prefers the poller-refreshed state, so a merge while viewing flips the chip", () => {
+    const { container } = renderWithData(<Toolbar />, {
+      session: sessionWith("OPEN"),
+      checks: makeChecksPayload({ prState: "MERGED", isDraft: false }),
+    });
+    expect(container.querySelector(".pr-state-chip")?.textContent).toBe("merged");
+  });
+
+  it("falls back to the session's state while the poller has never reported one", () => {
+    const { container } = renderWithData(<Toolbar />, {
+      session: sessionWith("CLOSED"),
+      checks: makeChecksPayload({}),
+    });
+    expect(container.querySelector(".pr-state-chip")?.textContent).toBe("closed");
+  });
+
+  it("clicking Refresh flips a stale chip to the rebuilt session's state immediately", async () => {
+    const merged = sessionWith("MERGED");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve(
+              url.includes("/refresh")
+                ? merged
+                : url.includes("/checks")
+                  ? makeChecksPayload({ prState: "MERGED" })
+                  : url.includes("/review")
+                    ? emptyReview
+                    : url.includes("/notes")
+                      ? { notes: [] }
+                      : {},
+            ),
+        }),
+      ),
+    );
+    try {
+      appQueryClient.setQueryData(connectivityKey, onlineConnectivity);
+      appQueryClient.setQueryData(sessionKey(fixtureRef), sessionWith("OPEN"));
+      appQueryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+      appQueryClient.setQueryData(statusKey(fixtureRef), unchangedStatus);
+      appQueryClient.setQueryData(checksKey(fixtureRef), makeChecksPayload({ prState: "OPEN" }));
+      const { container } = render(
+        <QueryClientProvider client={appQueryClient}>
+          <Toolbar />
+        </QueryClientProvider>,
+      );
+      expect(container.querySelector(".pr-state-chip")?.textContent).toBe("open");
+      fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+      await waitFor(() =>
+        expect(container.querySelector(".pr-state-chip")?.textContent).toBe("merged"),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+      appQueryClient.clear();
+    }
+  });
+});
+
+const hoverTooltipTextOf = (trigger: HTMLElement): string | null => {
+  vi.useFakeTimers();
+  fireEvent.mouseEnter(trigger);
+  act(() => {
+    vi.advanceTimersByTime(400);
+  });
+  const tooltip = screen.queryByRole("tooltip");
+  return tooltip?.textContent ?? null;
+};
+
+describe("Toolbar — status chip tooltip (#9)", () => {
+  beforeEach(() => resetUi());
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("shows who merged, into what, and when, with the commit oid linked", () => {
+    const { container } = renderWithData(<Toolbar />, {
+      session: makeSession({
+        pr: {
+          ...makeSession().pr,
+          state: "MERGED",
+          lifecycle: makeLifecycle({
+            merged: {
+              by: "octocat",
+              at: "2026-08-31T17:46:38Z",
+              commitOid: "66fbcf378682285ca51c75a55563974792db53cf",
+              into: "main",
+            },
+          }),
+        },
+      }),
+    });
+    const chip = container.querySelector<HTMLElement>(".pr-state-chip")!;
+    const text = hoverTooltipTextOf(chip);
+    expect(text).toContain("Merged by octocat into main");
+    const link = screen.getByRole("link", { name: "66fbcf3" });
+    expect(link.getAttribute("href")).toBe(
+      "https://github.com/octo/purr/commit/66fbcf378682285ca51c75a55563974792db53cf",
+    );
+  });
+
+  it("shows a bare 'Closed' tooltip for a PR closed without merging", () => {
+    const { container } = renderWithData(<Toolbar />, {
+      session: makeSession({
+        pr: {
+          ...makeSession().pr,
+          state: "CLOSED",
+          lifecycle: makeLifecycle({ closedAt: "2026-08-31T18:00:00Z" }),
+        },
+      }),
+    });
+    const chip = container.querySelector<HTMLElement>(".pr-state-chip")!;
+    expect(hoverTooltipTextOf(chip)).toContain("Closed");
+  });
+
+  it("shows no tooltip for an open or draft PR", () => {
+    const { container } = renderWithData(<Toolbar />, { session: sessionWith("OPEN") });
+    const chip = container.querySelector<HTMLElement>(".pr-state-chip")!;
+    expect(hoverTooltipTextOf(chip)).toBeNull();
+  });
+
+  it("the merged-by chip is keyboard-focusable, and focus opens the tooltip (F8)", () => {
+    const { container } = renderWithData(<Toolbar />, {
+      session: makeSession({
+        pr: {
+          ...makeSession().pr,
+          state: "MERGED",
+          lifecycle: makeLifecycle({
+            merged: { by: "octocat", at: "2026-08-31T17:46:38Z", commitOid: null, into: "main" },
+          }),
+        },
+      }),
+    });
+    const chip = container.querySelector<HTMLElement>(".pr-state-chip")!;
+    expect(chip.getAttribute("tabindex")).toBe("0");
+    fireEvent.focus(chip);
+    expect(screen.getByRole("tooltip").textContent).toContain("Merged by octocat into main");
+  });
+});
+
+describe("Toolbar — court chip held until the review payload loads (F4)", () => {
+  beforeEach(() => resetUi());
+
+  it("renders no court chip before useReview resolves, then the real verdict once it does", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(sessionKey(fixtureRef), makeSession({ viewerLogin: "octouser" }));
+    client.setQueryData(statusKey(fixtureRef), unchangedStatus);
+
+    render(
+      <QueryClientProvider client={client}>
+        <Toolbar />
+      </QueryClientProvider>,
+    );
+    openDetails();
+    expect(document.querySelector(".court-chip")).toBeNull();
+
+    client.setQueryData(
+      reviewKey(fixtureRef),
+      makeReview({ threads: [makeThread({ comments: [makeComment({ author: "alice" })] })] }),
+    );
+
+    await waitFor(() => expect(document.querySelector(".court-chip")).toBeTruthy());
+  });
+});
+
+describe("headMoved toast", () => {
+  const otherRef: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
+
+  beforeEach(() => resetUi());
+
+  it("toasts once, but never again for the same drift on an A→B→A tab switch, and tracks PRs independently", () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(sessionKey(fixtureRef), makeSession());
+    client.setQueryData(reviewKey(fixtureRef), emptyReview);
+    client.setQueryData(
+      statusKey(fixtureRef),
+      makeStatus({ changed: true, headMoved: true, updatedAt: "t1" }),
+    );
+    client.setQueryData(sessionKey(otherRef), makeSession({ repo: "octo/widgets" }));
+    client.setQueryData(reviewKey(otherRef), emptyReview);
+    client.setQueryData(statusKey(otherRef), unchangedStatus);
+
+    render(
+      <QueryClientProvider client={client}>
+        <Toolbar />
+      </QueryClientProvider>,
+    );
+
+    expect(useUi.getState().toast).toBe("New commits on this PR — refresh");
+    act(() => useUi.setState({ toast: null }));
+
+    act(() => useUi.setState({ pr: otherRef }));
+    expect(useUi.getState().toast).toBeNull();
+
+    act(() => useUi.setState({ pr: fixtureRef }));
+    expect(useUi.getState().toast).toBeNull();
+  });
+
+  it("toasts again for a genuinely new drift once the previous one is resolved", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(sessionKey(fixtureRef), makeSession());
+    client.setQueryData(reviewKey(fixtureRef), emptyReview);
+    client.setQueryData(
+      statusKey(fixtureRef),
+      makeStatus({ changed: true, headMoved: true, updatedAt: "t1" }),
+    );
+
+    render(
+      <QueryClientProvider client={client}>
+        <Toolbar />
+      </QueryClientProvider>,
+    );
+    expect(useUi.getState().toast).toBe("New commits on this PR — refresh");
+    act(() => useUi.setState({ toast: null }));
+
+    act(() => {
+      client.setQueryData(statusKey(fixtureRef), unchangedStatus);
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Refresh" }).querySelector(".refresh-dot"),
+      ).toBeNull();
+    });
+    expect(tooltipTextOf(screen.getByRole("button", { name: "Refresh" }))).toBe(
+      "Re-fetch the PR (R)",
+    );
+    expect(useUi.getState().toast).toBeNull();
+
+    act(() => {
+      client.setQueryData(
+        statusKey(fixtureRef),
+        makeStatus({ changed: true, headMoved: true, updatedAt: "t2" }),
+      );
+    });
+    await waitFor(() => {
+      expect(useUi.getState().toast).toBe("New commits on this PR — refresh");
+    });
+  });
+});
+
+describe("Toolbar no longer has a History button", () => {
+  beforeEach(() => resetUi());
+
+  it("has no History button — it moved to ContentHead, next to Folder view", () => {
+    resetUi({ path: "src/widget.ts" });
+    renderWithData(<Toolbar />);
+    expect(screen.queryByRole("button", { name: "History" })).toBeNull();
+  });
+});
+
+describe("Toolbar title ellipsis + the settings slot", () => {
+  beforeEach(() => resetUi());
+
+  it("hovering/focusing an actually-truncated title reveals the full title in a rich tooltip", () => {
+    withTruncatedElements(() => {
+      renderWithData(<Toolbar />);
+      const link = screen.getByRole("link", { name: /#7.*Add widgets/ });
+      expect(tooltipTextOf(link)).toBe("Add widgets");
+    });
+  });
+
+  it("renders no tooltip at all on a title that isn't actually truncated", () => {
+    renderWithData(<Toolbar />);
+    const link = screen.getByRole("link", { name: /#7.*Add widgets/ });
+    fireEvent.focus(link);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    fireEvent.blur(link);
+  });
+
+  it("renders the settings cogwheel in the settings slot", () => {
+    const { container } = renderWithData(<Toolbar />);
+    const slot = container.querySelector(".header-settings-slot");
+    expect(slot).toBeTruthy();
+    expect(container.querySelector(".theme-toggle")).toBeNull();
+    const gear = slot?.querySelector('button[aria-label="Settings"]');
+    expect(gear).toBeTruthy();
+    fireEvent.click(gear!);
+    expect(useUi.getState().activeModal).toBe("settings");
+  });
+});
+
+describe("Toolbar trailing controls — Search, Refresh, Inspector, Settings", () => {
+  beforeEach(() => resetUi());
+
+  it.each([
+    ["Search", "Search the PR diff or repo (s)"],
+    ["Refresh", "Re-fetch the PR (R)"],
+  ])("the %s button has an aria-label and a tooltip explaining it", (name, tooltip) => {
+    renderWithData(<Toolbar />);
+    const button = screen.getByRole("button", { name });
+    expect(button.getAttribute("aria-label")).toBe(name);
+    expect(tooltipTextOf(button)).toBe(tooltip);
+  });
+
+  it("Inspector button reflects conversationOpen state and toggles it on click", () => {
+    renderWithData(<Toolbar />);
+    const inspectorBtn = screen.getByRole("button", { name: "Conversation" });
+    expect(inspectorBtn.className).toContain("btn-toggle");
+    expect(inspectorBtn.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(inspectorBtn);
+    expect(useUi.getState().conversationOpen).toBe(true);
+    expect(screen.getByRole("button", { name: "Conversation" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+  });
+
+  it("keeps the refresh dot on the Refresh button when updated", () => {
+    renderWithData(<Toolbar />, {
+      status: makeStatus({ changed: true, headMoved: true }),
+    });
+    const refreshButton = screen.getByRole("button", { name: "Refresh" });
+    expect(refreshButton.querySelector(".refresh-dot")).toBeTruthy();
+  });
+});
+
+describe("Toolbar leading — sidebar toggle and browse", () => {
+  beforeEach(() => resetUi());
+
+  it("toggles ui.sidebarOpen when clicking the sidebar button", () => {
+    renderWithData(<Toolbar />);
+    const sidebarBtn = screen.getByRole("button", { name: "Hide sidebar" });
+    expect(sidebarBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(useUi.getState().sidebarOpen).toBe(true);
+
+    fireEvent.click(sidebarBtn);
+    expect(useUi.getState().sidebarOpen).toBe(false);
+    expect(screen.getByRole("button", { name: "Show sidebar" }).getAttribute("aria-pressed")).toBe(
+      "false",
+    );
+  });
+
+  it("clicking Browse shows the landing page", () => {
+    resetUi({ pr: fixtureRef });
+    renderWithData(<Toolbar />);
+    const browseBtn = screen.getByRole("button", { name: "Browse" });
+    fireEvent.click(browseBtn);
+    expect(useUi.getState().pr).toBeNull();
+  });
+
+  it("clicking Unified or Split view updates the view mode", () => {
+    renderWithData(<Toolbar />);
+    const splitBtn = screen.getByRole("button", { name: "Split view" });
+    fireEvent.click(splitBtn);
+    expect(useUi.getState().view).toBe("split");
+
+    const unifiedBtn = screen.getByRole("button", { name: "Unified view" });
+    fireEvent.click(unifiedBtn);
+    expect(useUi.getState().view).toBe("unified");
+  });
+});
+
+describe("Toolbar loading state", () => {
+  beforeEach(() => resetUi());
+
+  it("renders #—, spinner, and Loading… when session has no PR", () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(connectivityKey, onlineConnectivity);
+    render(
+      <QueryClientProvider client={client}>
+        <Toolbar />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByText("#—")).toBeTruthy();
+    expect(screen.getByText("Loading…")).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toContain("Loading…");
+  });
+});
+
+describe("Toolbar — activity capsule summary and stable PR details", () => {
+  beforeEach(() => resetUi());
+
+  it("always presents compact summary and permanent PR details trigger at all widths", () => {
+    renderWithData(<Toolbar />);
+    expect(screen.getByRole("button", { name: "PR details" })).toBeTruthy();
+    expect(screen.getByText("#7")).toBeTruthy();
+    expect(screen.getByText("Add widgets")).toBeTruthy();
+    expect(document.querySelector(".tb-capsule .pr-author")?.textContent).toBe("octocat");
+    expect(document.querySelector(".tb-capsule-meta .court-chip")).toBeTruthy();
+    expect(screen.getByText("1 / 2")).toBeTruthy();
+  });
+
+  it("opens complete PR details popover on click and dismisses on Escape", () => {
+    renderWithData(<Toolbar />);
+    const trigger = screen.getByRole("button", { name: "PR details" });
+    expect(screen.queryByRole("dialog", { name: "PR details" })).toBeNull();
+
+    fireEvent.click(trigger);
+    const dialog = screen.getByRole("dialog", { name: "PR details" });
+    expect(dialog).toBeTruthy();
+    expect(dialog.textContent).toContain("octocat");
+    expect(dialog.textContent).toContain("widgets → main");
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "PR details" })).toBeNull();
+  });
+
+  it("renders compact offline warning in the toolbar capsule when offline, and reports reconnect error info on sync failure", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    const offlinePayload = {
+      online: false,
+      since: "2026-09-01T00:00:00Z",
+      outboxCount: 2,
+      lastSync: null,
+    };
+    renderWithData(<Toolbar />, { client, connectivity: offlinePayload });
+    const capsuleWarning = document.querySelector(".tb-capsule-meta .offline-chip")!;
+    expect(capsuleWarning).toBeTruthy();
+    expect(capsuleWarning.textContent).toContain("Offline");
+    expect(capsuleWarning.textContent).toContain("2 pending");
+
+    // Details popover has NO offline row
+    const detailsBtn = screen.getByRole("button", { name: "PR details" });
+    fireEvent.click(detailsBtn);
+    const dialog = screen.getByRole("dialog", { name: "PR details" });
+    expect(dialog.querySelector(".pr-details-grid")?.textContent).not.toContain("Offline");
+    expect(dialog.querySelector(".pr-details-grid")?.textContent).not.toContain("Connectivity");
+
+    // Reconnect with failed sync toasts reconnect error info
+    await act(async () => {
+      client.setQueryData(connectivityKey, {
+        online: true,
+        since: "2026-09-01T00:00:00Z",
+        outboxCount: 0,
+        lastSync: { at: "2026-09-01T00:00:00Z", synced: 1, failed: 3 },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(useUi.getState().toast).toBe("Couldn't sync 3 comments — kept locally (1 synced)");
+  });
+
+  it("open details → open picker → details still open; Escape closes picker first", async () => {
+    resetDismissStackForTests();
+    renderWithData(<Toolbar />, {
+      session: makeSession({ viewerLogin: "octouser" }),
+      mentionable: {
+        users: [{ login: "dana", name: "Dana" }],
+      },
+    });
+    openDetails();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("dialog", { name: "PR details" })).toBeTruthy();
+
+    const reviewerPill = document.querySelector<HTMLElement>(".pr-details-popover .reviewer-pill")!;
+    fireEvent.focus(reviewerPill);
+    const input = document.querySelector<HTMLInputElement>(
+      ".reviewer-popover .person-picker-input",
+    )!;
+    expect(input).toBeTruthy();
+
+    fireEvent.pointerDown(input);
+    fireEvent.focus(input);
+    await act(async () => {
+      input.focus();
+      await Promise.resolve();
+    });
+    expect(document.querySelector(".reviewer-popover")).toBeTruthy();
+    expect(document.querySelector(".person-picker-list")).toBeTruthy();
+    // Parent details popover is STILL open
+    expect(screen.getByRole("dialog", { name: "PR details" })).toBeTruthy();
+
+    // First Escape closes candidate list
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(document.querySelector(".person-picker-list")).toBeNull();
+    // Details still open
+    expect(screen.getByRole("dialog", { name: "PR details" })).toBeTruthy();
+
+    // Second Escape closes reviewer popover
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(document.querySelector(".reviewer-popover")).toBeNull();
+    // Details still open
+    expect(screen.getByRole("dialog", { name: "PR details" })).toBeTruthy();
+
+    // Third Escape closes details popover
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "PR details" })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "PR details" }));
+  });
+});
+
+describe("Toolbar in Browse mode", () => {
+  beforeEach(() => resetUi({ pr: null, tabs: [], lastReviewRef: null }));
+
+  it("renders the Browse heading, finder button, and settings in Browse mode", () => {
+    renderWithData(<Toolbar />);
+    expect(screen.getByRole("heading", { name: "Browse" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open a pull request" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Settings" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open pull requests: 0 open" })).toBeTruthy();
+  });
+
+  it("omits all review-only controls in Browse mode", () => {
+    renderWithData(<Toolbar />);
+    // No review controls
+    expect(screen.queryByRole("button", { name: /sidebar/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Browse" })).toBeNull(); // Browse action only in review
+    expect(screen.queryByRole("group", { name: "View mode" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Search" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /refresh/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /inspector/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /submit review/i })).toBeNull();
+    expect(screen.queryByText(/loading…/i)).toBeNull();
+    expect(screen.queryByText("#—")).toBeNull();
+  });
+
+  it("renders Return to review button when a valid returnTarget exists, with full identity in accessible name", () => {
+    resetUi({
+      pr: null,
+      tabs: [fixtureRef],
+      lastReviewRef: fixtureRef,
+      identities: { "octo/purr#7": { title: "Add widgets", asOf: "2026-09-01T00:00:00Z" } },
+    });
+    renderWithData(<Toolbar />);
+    const returnBtn = screen.getByRole("button", {
+      name: "Return to review: octo/purr#7 — Add widgets",
+    });
+    expect(returnBtn).toBeTruthy();
+    expect(returnBtn.textContent).toContain("Return to review");
+
+    fireEvent.click(returnBtn);
+    expect(useUi.getState().pr).toEqual(fixtureRef);
+  });
+
+  it("hides Return to review button when lastReviewRef is null or no longer in tabs", () => {
+    resetUi({ pr: null, tabs: [fixtureRef], lastReviewRef: null });
+    renderWithData(<Toolbar />);
+    expect(screen.queryByRole("button", { name: /return to review/i })).toBeNull();
+
+    // lastReviewRef closed/not in tabs
+    resetUi({
+      pr: null,
+      tabs: [{ owner: "octo", repo: "other", number: 1 }],
+      lastReviewRef: fixtureRef,
+    });
+    renderWithData(<Toolbar />);
+    expect(screen.queryByRole("button", { name: /return to review/i })).toBeNull();
+  });
+
+  it("renders the review toolbar (not browse mode) when a PR is active but session is loading", () => {
+    resetUi({ pr: fixtureRef, tabs: [fixtureRef] });
+    // Empty session query data simulates loading
+    const client = new QueryClient();
+    render(
+      <QueryClientProvider client={client}>
+        <Toolbar />
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByRole("heading", { name: "Browse" })).toBeNull();
+    expect(screen.getByText("#—")).toBeTruthy();
+    expect(screen.getByText("Loading…")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /sidebar/i })).toBeTruthy();
+    // In loading state without session/summary, never show a broken/placeholder progress control
+    expect(screen.queryByRole("button", { name: /files reviewed/i })).toBeNull();
+  });
+});
+
+describe("always-visible files-reviewed progress", () => {
+  beforeEach(() => resetUi());
+
+  it("renders files-reviewed progress (visual bar + label + cycle control) inside the toolbar capsule", () => {
+    renderWithData(<Toolbar />);
+    const progressBtn = screen.getByRole("button", { name: /Files reviewed at head/ });
+    expect(progressBtn).toBeTruthy();
+    expect(progressBtn.textContent).toBe("1 / 2");
+
+    const bar = progressBtn.querySelector(".progress-bar");
+    expect(bar).toBeTruthy();
+    const fill = bar!.querySelector("span");
+    expect(fill).toBeTruthy();
+    expect(fill!.style.width).toBe("50%");
+
+    // Cycle mode from files to size
+    fireEvent.click(progressBtn);
+    expect(useUi.getState().progressMode).toBe("size");
+
+    // Verify the button label updated to percentage and bar remains
+    const sizeBtn = screen.getByRole("button", { name: /Share of all changed code reviewed/ });
+    expect(sizeBtn).toBeTruthy();
+    expect(sizeBtn.querySelector(".progress-bar span")).toBeTruthy();
+
+    // Cycle mode from size to size-excl-generated
+    fireEvent.click(sizeBtn);
+    expect(useUi.getState().progressMode).toBe("size-excl-generated");
+    const exclBtn = screen.getByRole("button", {
+      name: /Share of human-written changed code reviewed/,
+    });
+    expect(exclBtn).toBeTruthy();
+    expect(exclBtn.querySelector(".progress-bar span")).toBeTruthy();
+
+    // Cycle back to files
+    fireEvent.click(exclBtn);
+    expect(useUi.getState().progressMode).toBe("files");
+  });
+
+  it("renders the PR details chevron trigger inside the capsule with tb-details-btn class", () => {
+    renderWithData(<Toolbar />);
+    const detailsBtn = screen.getByRole("button", { name: "PR details" });
+    expect(detailsBtn).toBeTruthy();
+    expect(detailsBtn.classList.contains("tb-details-btn")).toBe(true);
+
+    const capsule = detailsBtn.closest(".tb-capsule")!;
+    expect(capsule).toBeTruthy();
+    expect(detailsBtn.closest(".tb-capsule-meta")).toBeNull();
+
+    // Details trigger is the first focusable inside the capsule
+    const firstFocusable = capsule.querySelector("button, a[href], [tabindex]");
+    expect(firstFocusable).toBe(detailsBtn);
+
+    // Details trigger precedes the state chip and the title
+    const stateChip = capsule.querySelector(".pr-state-chip")!;
+    const titleLink = capsule.querySelector(".pr-title")!;
+    expect(
+      detailsBtn.compareDocumentPosition(stateChip) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      detailsBtn.compareDocumentPosition(titleLink) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("all summary items are in the DOM regardless of width (removal is CSS-only)", () => {
+    renderWithData(<Toolbar />, {
+      session: makeSession({
+        pr: {
+          ...makeSession().pr,
+          checks: makeChecksRollup({
+            overall: "success",
+            checks: [
+              {
+                name: "build",
+                status: "COMPLETED",
+                conclusion: "SUCCESS",
+                url: "https://x/runs/1",
+                startedAt: null,
+                completedAt: null,
+              },
+            ],
+          }),
+        },
+      }),
+    });
+    const capsule = document.querySelector(".tb-capsule")!;
+    expect(capsule).toBeTruthy();
+    expect(document.querySelector(".tb-capsule .pr-author")?.textContent).toBe("octocat");
+    expect(document.querySelector(".tb-capsule .pr-repo-muted")).toBeTruthy();
+    expect(document.querySelector(".tb-capsule-meta .court-chip")).toBeTruthy();
+    expect(document.querySelector(".tb-capsule-meta .churn")).toBeTruthy();
+    expect(document.querySelector(".tb-capsule-meta .checks-chip")).toBeTruthy();
+    expect(document.querySelector(".tb-capsule-meta .tb-progress-group")).toBeTruthy();
+    expect(document.querySelector(".tb-capsule .tb-details-btn")).toBeTruthy();
+  });
+
+  it("omits progress control in Browse mode rather than showing a placeholder", () => {
+    resetUi({ pr: null, tabs: [], lastReviewRef: null });
+    renderWithData(<Toolbar />);
+    expect(screen.queryByRole("button", { name: /reviewed/i })).toBeNull();
+    expect(screen.queryByText(/0 \/ 0/)).toBeNull();
+  });
+});
+
+describe("Sessions dropdown in Toolbar", () => {
+  const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
+  const prB: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
+
+  it("renders trigger with aria-label count in review mode and browse mode", () => {
+    resetUi({ pr: prA, tabs: [prA, prB], sessionsMenuOpen: false });
+    const { unmount } = renderWithData(<Toolbar />);
+    expect(screen.getByRole("button", { name: "Open pull requests: 2 open" })).toBeTruthy();
+    unmount();
+
+    resetUi({ pr: null, tabs: [prA, prB], sessionsMenuOpen: false });
+    renderWithData(<Toolbar />);
+    const browseTrigger = screen.getByRole("button", {
+      name: "Open pull requests: 2 open",
+    });
+    expect(browseTrigger).toBeTruthy();
+    expect(browseTrigger.classList.contains("tb-sessions-trigger-browse")).toBe(true);
+  });
+
+  it("places sessions trigger in .tb-sessions-slot outside .tb-capsule between .tb-centre and .tb-trail in both modes", () => {
+    resetUi({ pr: prA, tabs: [prA, prB], sessionsMenuOpen: false });
+    const { unmount } = renderWithData(<Toolbar />);
+    const reviewTrigger = screen.getByRole("button", { name: "Open pull requests: 2 open" });
+    expect(reviewTrigger.closest(".tb-capsule")).toBeNull();
+    const reviewSlot = reviewTrigger.closest(".tb-sessions-slot")!;
+    expect(reviewSlot).toBeTruthy();
+    const centre = document.querySelector(".tb-centre")!;
+    const trail = document.querySelector(".tb-trail")!;
+    expect(
+      centre.compareDocumentPosition(reviewSlot) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      reviewSlot.compareDocumentPosition(trail) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    unmount();
+
+    resetUi({ pr: null, tabs: [prA, prB], sessionsMenuOpen: false });
+    renderWithData(<Toolbar />);
+    const browseTrigger = screen.getByRole("button", { name: "Open pull requests: 2 open" });
+    expect(browseTrigger.classList.contains("tb-sessions-trigger-browse")).toBe(true);
+    const browseSlot = browseTrigger.closest(".tb-sessions-slot")!;
+    expect(browseSlot).toBeTruthy();
+    const browseLead = document.querySelector(".tb-lead")!;
+    const browseTrail = document.querySelector(".tb-trail")!;
+    expect(
+      browseLead.compareDocumentPosition(browseSlot) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      browseSlot.compareDocumentPosition(browseTrail) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("opening sessions dropdown closes PR details and vice versa", async () => {
+    resetUi({ pr: prA, tabs: [prA, prB], sessionsMenuOpen: false });
+    renderWithData(<Toolbar />);
+
+    const detailsBtn = screen.getByRole("button", { name: "PR details" });
+    const sessionsBtn = screen.getByRole("button", { name: "Open pull requests: 2 open" });
+
+    // Open PR details
+    fireEvent.click(detailsBtn);
+    await waitFor(() => {
+      expect(screen.getByRole("dialog", { name: "PR details" })).toBeTruthy();
+    });
+    expect(useUi.getState().sessionsMenuOpen).toBe(false);
+
+    // Opening sessions closes PR details
+    fireEvent.click(sessionsBtn);
+    await waitFor(() => {
+      expect(screen.getByRole("dialog", { name: "Open pull requests" })).toBeTruthy();
+      expect(screen.queryByRole("dialog", { name: "PR details" })).toBeNull();
+    });
+
+    // Opening details closes sessions
+    fireEvent.click(detailsBtn);
+    await waitFor(() => {
+      expect(screen.getByRole("dialog", { name: "PR details" })).toBeTruthy();
+      expect(screen.queryByRole("dialog", { name: "Open pull requests" })).toBeNull();
+    });
+  });
+});

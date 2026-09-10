@@ -53,6 +53,7 @@ import { parsePrText } from "../lib/prRef.ts";
 import { identityFromSearchHit } from "../lib/tabIdentity.ts";
 import { relativeTime, secondsUntil } from "../lib/time.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
+import { focusableIn } from "../lib/focusTrap.ts";
 import { useModalDismiss } from "../lib/useModalDismiss.ts";
 import { useBoot, usePrSearch, useRecentPrs } from "../queries.ts";
 import { closeActiveModal, useUi } from "../store.ts";
@@ -60,19 +61,6 @@ import { ScopeMenu } from "./ScopeMenu.tsx";
 import { LoadingLine, Spinner } from "./Spinner.tsx";
 
 const MAX_RESULTS = 20;
-
-/**
- * Every element the `dialog` variant's focus trap cares about — same
- * contract as `SettingsModal.tsx`'s own `FOCUSABLE`/`focusableIn` (kept as a
- * separate copy rather than a shared import: two small self-contained
- * modals, not a dependency worth introducing for four lines).
- */
-const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
-
-const focusableIn = (root: HTMLElement): HTMLElement[] =>
-  [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
-    (node) => !node.hasAttribute("disabled"),
-  );
 
 /**
  * 300 ms, up from 250: every settled query is a potential gh call, and the
@@ -667,7 +655,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
     >
       <div className="pr-selector-field">
         {chipLabel !== null && (
-          <span className="pr-scope-chip">
+          <span className="pr-scope-chip" data-scope-menu-part="trigger">
             <button
               type="button"
               className="pr-scope-chip-name"

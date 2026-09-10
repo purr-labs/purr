@@ -1,0 +1,64 @@
+.person-picker {
+  position: relative;
+}
+
+.person-picker-input {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--bg);
+  border: 1px solid var(--border-muted);
+  border-radius: var(--r-control);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: var(--fs-small);
+  padding: 3px 6px;
+}
+
+.person-picker-input:disabled {
+  opacity: 0.5;
+}
+
+.person-picker-list {
+  z-index: var(--z-overlay);
+  margin: 2px 0 0;
+  padding: var(--space-2);
+  list-style: none;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--r-control);
+  max-height: 180px;
+  overflow-y: auto;
+  box-shadow: var(--shadow-card);
+  box-sizing: border-box;
+}
+
+.person-picker-option {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  font-family: var(--mono);
+  font-size: var(--fs-small);
+  padding: var(--space-2) 6px;
+  border-radius: 4px;
+  text-align: left;
+}
+
+.person-picker-option:hover,
+.person-picker-option.active {
+  background: var(--bg-sunken);
+}
+
+.person-picker-name {
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.person-picker-login {
+}

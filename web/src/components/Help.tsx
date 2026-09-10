@@ -1,7 +1,9 @@
 import { Fragment, type ReactNode } from "react";
 
-import { useModalDismiss } from "../lib/useModalDismiss.ts";
-import { useUi } from "../store.ts";
+import { Button } from "../ui/Button/Button.tsx";
+import { Sheet, SheetHead } from "../ui/Sheet/Sheet.tsx";
+import { closeActiveModal, useUi } from "../store.ts";
+import styles from "./Help.module.css";
 
 interface KeySection {
   title: string;
@@ -31,6 +33,7 @@ export const SECTIONS: KeySection[] = [
       ["⇥", "in the PR finder, on a highlighted row: narrow the chip to that row's repo"],
       ["?", "this help"],
       ["⌘,", "settings — theme and color vision"],
+      ["t", "sessions menu — switch between open pull requests, close one, or reorder them"],
       ["d", "conversation pane — the PR description, comments and timeline, beside the diff"],
       [
         "m",
@@ -50,9 +53,10 @@ export const SECTIONS: KeySection[] = [
       ],
       ["⇧click a commit", "select a range of commits, viewed as one combined diff"],
       [
-        "⌥⇧← / ⌥⇧→",
-        "move the focused PR tab left / right in the strip (or just drag it) — the order is remembered",
+        "⌥⇧↑ / ⌥⇧↓",
+        "move the focused session up / down in the sessions menu — the order is remembered",
       ],
+      ["↑ / ↓ in the sessions menu", "next / previous session (↵ opens it)"],
     ],
   },
   {
@@ -102,20 +106,30 @@ export const SECTIONS: KeySection[] = [
   },
 ];
 
+/**
+ * The Help sheet (?): keyboard shortcut reference.
+ * Drops from the toolbar as a Base UI Dialog sheet.
+ */
 export const Help = (): ReactNode => {
   const open = useUi((state) => state.activeModal === "help");
-  // Escape, via the shared dismiss stack (C1, whole-batch review): Help
-  // used to handle Escape only through App.tsx's global bubble-phase
-  // keymap, so ANY already-open dismissible (a tooltip, a hovercard, the
-  // merge box's editor-collapse) consumed the SAME Escape first, at
-  // document capture, and Help never saw it at all.
-  useModalDismiss("help", true);
-  if (!open) return null;
+
   return (
-    <div className="help">
-      <h3>Keyboard</h3>
+    <Sheet
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) closeActiveModal();
+      }}
+      variant="help"
+      trap="manual"
+      aria-label="Help"
+    >
+      <SheetHead title="Keyboard" className={styles["help-head"]}>
+        <Button variant="ghost" aria-label="Close help" onClick={closeActiveModal}>
+          ×
+        </Button>
+      </SheetHead>
       {SECTIONS.map((section) => (
-        <section key={section.title} className="help-section">
+        <section key={section.title} className={styles["help-section"]}>
           <h4>{section.title}</h4>
           <dl>
             {section.keys.map(([key, description]) => (
@@ -127,6 +141,6 @@ export const Help = (): ReactNode => {
           </dl>
         </section>
       ))}
-    </div>
+    </Sheet>
   );
 };

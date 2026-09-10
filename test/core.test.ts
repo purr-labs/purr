@@ -366,7 +366,7 @@ void test("commitMeta tolerates an empty subject rather than throwing", (t) => {
   process.chdir(root);
   t.after(() => process.chdir(cwd));
 
-  shell(root, "git commit -q --allow-empty --allow-empty-message");
+  shell(root, "git -c core.editor=true commit -q --allow-empty --allow-empty-message");
   const emptySubject = shell(root, "git rev-parse HEAD").trim();
 
   const meta = commitMeta(emptySubject);
