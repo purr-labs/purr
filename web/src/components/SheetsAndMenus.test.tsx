@@ -126,6 +126,19 @@ describe("Phase 6 — Base UI Sheets and Menus", () => {
       expect(screen.queryByRole("dialog", { name: "Review" })).toBeNull();
     });
 
+    it("does not open with '⌘↵' when searchPanelOpen is true or an activeModal is open", () => {
+      renderWithData(<App />);
+      expect(useUi.getState().drawerOpen).toBe(false);
+
+      useUi.setState({ searchPanelOpen: true });
+      fireEvent.keyDown(document.body, { key: "Enter", metaKey: true });
+      expect(useUi.getState().drawerOpen).toBe(false);
+
+      useUi.setState({ searchPanelOpen: false, activeModal: "settings" });
+      fireEvent.keyDown(document.body, { key: "Enter", metaKey: true });
+      expect(useUi.getState().drawerOpen).toBe(false);
+    });
+
     it("has review submission actions and discard button", () => {
       useUi.setState({ drawerOpen: true });
       renderWithData(<ReviewBar />);

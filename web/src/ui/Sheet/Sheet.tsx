@@ -1,4 +1,10 @@
-import { useEffect, useRef, type RefObject, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { Dialog } from "@base-ui/react";
 import { cx } from "../../lib/cx.ts";
 import { pushDismissible } from "../../lib/dismissStack.ts";
@@ -23,6 +29,7 @@ export interface SheetProps {
   "aria-label"?: string;
   "aria-labelledby"?: string;
   "aria-modal"?: boolean | "true" | "false";
+  onKeyDown?: (event: ReactKeyboardEvent<HTMLElement>) => void;
 }
 
 export function Sheet({
@@ -39,6 +46,7 @@ export function Sheet({
   "aria-label": ariaLabel,
   "aria-labelledby": ariaLabelledby,
   "aria-modal": ariaModal,
+  onKeyDown,
 }: SheetProps) {
   const popupRef = useRef<HTMLDivElement | null>(null);
   const openerRef = useRef<HTMLElement | null>(null);
@@ -106,6 +114,7 @@ export function Sheet({
           aria-modal={ariaModal}
           data-surface="sheet"
           className={cx(styles["sheet"], styles[variant], className)}
+          onKeyDown={onKeyDown}
         >
           {children}
         </Dialog.Popup>

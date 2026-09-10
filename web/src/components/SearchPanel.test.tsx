@@ -269,6 +269,126 @@ describe("SearchPanel", () => {
     expect(useUi.getState().path).toBe("b.ts");
   });
 
+  it("Cmd+Enter on input opens the active result in split view and closes the search panel", () => {
+    resetUi({ searchPanelOpen: true, scope: "head", path: "a.ts" });
+    const session = makeSession({ headFiles: [makeFile("a.ts"), makeFile("b.ts")] });
+    const client = renderPanel(session);
+    client.setQueryData(
+      searchKey(fixtureRef, "x", "diff", 3),
+      makeSearchResponse([
+        makeSearchResult({
+          path: "a.ts",
+          line: 1,
+          side: "RIGHT",
+          text: "x one",
+          matchStart: 0,
+          matchEnd: 1,
+          kind: "add",
+        }),
+        makeSearchResult({
+          path: "b.ts",
+          line: 2,
+          side: "RIGHT",
+          text: "x two",
+          matchStart: 0,
+          matchEnd: 1,
+          kind: "add",
+        }),
+      ]),
+    );
+    type("x");
+    settle();
+    fireEvent.keyDown(input(), { key: "ArrowDown" });
+    expect(useUi.getState().panels.panels).toHaveLength(1);
+
+    fireEvent.keyDown(input(), { key: "Enter", metaKey: true });
+    expect(useUi.getState().path).toBe("b.ts");
+    expect(useUi.getState().panels.panels).toHaveLength(2);
+    expect(useUi.getState().searchPanelOpen).toBe(false);
+    expect(useUi.getState().drawerOpen).toBe(false);
+  });
+
+  it("Ctrl+Enter on input opens the active result in split view", () => {
+    resetUi({ searchPanelOpen: true, scope: "head", path: "a.ts" });
+    const session = makeSession({ headFiles: [makeFile("a.ts"), makeFile("b.ts")] });
+    const client = renderPanel(session);
+    client.setQueryData(
+      searchKey(fixtureRef, "x", "diff", 3),
+      makeSearchResponse([
+        makeSearchResult({
+          path: "b.ts",
+          line: 2,
+          side: "RIGHT",
+          text: "x two",
+          matchStart: 0,
+          matchEnd: 1,
+          kind: "add",
+        }),
+      ]),
+    );
+    type("x");
+    settle();
+    expect(useUi.getState().panels.panels).toHaveLength(1);
+
+    fireEvent.keyDown(input(), { key: "Enter", ctrlKey: true });
+    expect(useUi.getState().path).toBe("b.ts");
+    expect(useUi.getState().panels.panels).toHaveLength(2);
+    expect(useUi.getState().searchPanelOpen).toBe(false);
+  });
+
+  it("Cmd+Enter on a focused result button opens it in split view", () => {
+    resetUi({ searchPanelOpen: true, scope: "head", path: "a.ts" });
+    const session = makeSession({ headFiles: [makeFile("a.ts"), makeFile("b.ts")] });
+    const client = renderPanel(session);
+    client.setQueryData(
+      searchKey(fixtureRef, "x", "diff", 3),
+      makeSearchResponse([
+        makeSearchResult({
+          path: "a.ts",
+          line: 1,
+          side: "RIGHT",
+          text: "x one",
+          matchStart: 0,
+          matchEnd: 1,
+          kind: "add",
+        }),
+        makeSearchResult({
+          path: "b.ts",
+          line: 2,
+          side: "RIGHT",
+          text: "x two",
+          matchStart: 0,
+          matchEnd: 1,
+          kind: "add",
+        }),
+      ]),
+    );
+    type("x");
+    settle();
+    const buttons = screen.getAllByRole("button", { name: /x (one|two)/ });
+    expect(useUi.getState().panels.panels).toHaveLength(1);
+
+    fireEvent.keyDown(buttons[1]!, { key: "Enter", metaKey: true });
+    expect(useUi.getState().path).toBe("b.ts");
+    expect(useUi.getState().panels.panels).toHaveLength(2);
+    expect(useUi.getState().searchPanelOpen).toBe(false);
+  });
+
+  it("Cmd+Enter with no search results does not open any file or drawer", () => {
+    resetUi({ searchPanelOpen: true, scope: "head", path: "a.ts" });
+    const session = makeSession({ headFiles: [makeFile("a.ts")] });
+    const client = renderPanel(session);
+    client.setQueryData(searchKey(fixtureRef, "nomatch", "diff", 3), makeSearchResponse([]));
+    type("nomatch");
+    settle();
+
+    fireEvent.keyDown(input(), { key: "Enter", metaKey: true });
+    expect(useUi.getState().path).toBe("a.ts");
+    expect(useUi.getState().panels.panels).toHaveLength(1);
+    expect(useUi.getState().searchPanelOpen).toBe(true);
+    expect(useUi.getState().drawerOpen).toBe(false);
+  });
+
   describe("the search-syntax hint is a separate '?' affordance, not a tooltip on the input itself", () => {
     it("does not open any tooltip just from the panel (and its autoFocus'd input) mounting", () => {
       renderPanel();

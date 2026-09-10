@@ -106,8 +106,18 @@ export const SearchPanel = (): ReactNode => {
       setActiveIndex((index) => Math.max(index - 1, 0));
     } else if (event.key === "Enter") {
       event.preventDefault();
+      event.stopPropagation();
       const result = results[activeIndex];
-      if (result) openResult(result);
+      if (result) openResult(result, { split: event.metaKey || event.ctrlKey });
+    }
+  };
+
+  const onPanelKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
+    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      const result = results[activeIndex];
+      if (result) openResult(result, { split: true });
     }
   };
 
@@ -124,6 +134,7 @@ export const SearchPanel = (): ReactNode => {
       restoreFocus={false}
       aria-label="Search"
       className={styles["search-panel"]}
+      onKeyDown={onPanelKeyDown}
     >
       <header className={styles["search-header"]}>
         <h3>Search</h3>
@@ -219,9 +230,17 @@ export const SearchPanel = (): ReactNode => {
                       !openable && styles["unopenable"],
                     )}
                     disabled={!openable}
+                    onFocus={() => setActiveIndex(index)}
                     onClick={(event) =>
                       openResult(result, { split: event.metaKey || event.ctrlKey })
                     }
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        openResult(result, { split: event.metaKey || event.ctrlKey });
+                      }
+                    }}
                   >
                     <span className={styles["search-result-line"]}>{result.line}</span>
                     <span className={styles["search-result-text"]}>

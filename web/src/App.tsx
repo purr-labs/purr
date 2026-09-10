@@ -490,11 +490,21 @@ const useKeyboard = (ready: boolean): void => {
         return;
       }
       if (!ready) return;
-      if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+      if (typing) return;
+      // ⌘↵ elsewhere opens the review bar. Bails when typing, when an
+      // event was already handled (e.g. search split or comment submission),
+      // or when an overlay/modal (finder, settings, help, search) is open.
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        event.key === "Enter" &&
+        !event.defaultPrevented &&
+        useUi.getState().activeModal === null &&
+        !useUi.getState().searchPanelOpen
+      ) {
+        event.preventDefault();
         useUi.setState({ drawerOpen: true });
         return;
       }
-      if (typing) return;
       // The single-key bindings below (j/k/r/a/v/w/x/l/f/c/d/[]//) must leave
       // modified keystrokes to the browser/OS — ⌘C (copy), Ctrl+C,
       // ⌥-prefixed combos, etc. Only a bare keypress (shiftKey allowed —
