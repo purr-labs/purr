@@ -732,6 +732,23 @@ describe("color-vision (colorblind) recolors --green/--red the same way for ever
     },
   );
 
+  it.each(palettes)(
+    "$name: diff emphasis (intraline) has a distinct color from the line background",
+    ({ props }) => {
+      const addBg = resolveToken(props, "--add-bg");
+      const addEmph = resolveToken(props, "--add-emph");
+      const delBg = resolveToken(props, "--del-bg");
+      const delEmph = resolveToken(props, "--del-emph");
+      const colorDist = (c1: string, c2: string): number => {
+        const [r1, g1, b1] = hexToRgb(c1);
+        const [r2, g2, b2] = hexToRgb(c2);
+        return Math.hypot(r1 - r2, g1 - g2, b1 - b2);
+      };
+      expect(colorDist(addBg, addEmph)).toBeGreaterThan(20);
+      expect(colorDist(delBg, delEmph)).toBeGreaterThan(20);
+    },
+  );
+
   it("the two mode-wide colorblind pairs themselves are a real hue swap (the historical pin, kept verbatim)", () => {
     const defaultGreenHue = hue(readVar(rootBlock, "--green"));
     const defaultRedHue = hue(readVar(rootBlock, "--red"));

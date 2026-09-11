@@ -139,6 +139,8 @@
  *     text in ~a dozen places on every surface)
  *   ink/nord/gruvbox/one-dark --red  (3.29–4.08:1)
  *   ink/nord/one-dark --text-muted   (4.04–4.27:1)
+ *   one-dark --text                  (lifted so --add-emph/--del-emph diff
+ *     highlights clear 4.5:1 without darkening them into the line background)
  * plus one colorblind-only --green nudge for nord (see its override block
  * below). The diff tints derived from the lifted --red/--green were
  * re-checked against the same suite; only nord's colorblind --add-emph

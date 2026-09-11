@@ -287,7 +287,7 @@
   --bg-raised: #2c313c;
   --border: #3e4452;
   --border-muted: #333842;
-  --text: #abb2bf;
+  --text: #d7dae0;
   --text-muted: #969aa2;
   --accent: #61afef;
   --accent-fg: #282c34;
@@ -296,10 +296,6 @@
   --yellow: #e5c07b;
   --purple: #c678dd;
   --green-fg: #282c34;
-  /* Overridden — even the mode default's retuned 32% derivation still dips
-     under 4.5:1 for --text against this family's lighter dark --bg. */
-  --add-emph: #3c4740;
-  --del-emph: #583d45;
   --hl-keyword: #c678dd;
   --hl-fn: #61afef;
   --hl-attr: #d19a66;
@@ -351,9 +347,7 @@
  * the theme-families work (see the mode-default derivation's comment,
  * further up): they keep the ORIGINAL 46%/44% emph split, unchanged — the
  * fixed colorblind hues (blue/orange) are unaffected by the mode-default
- * tuning that fixed the dark default palette's near-black-specific 46%/44%
- * (see one-dark's family block above for the one default-vision exception
- * that tuning didn't fully absorb).
+ * tuning that fixed the dark default palette's near-black-specific 46%/44%.
  *
  * `--green`/`--red` on `--bg-sunken` (chip text) and `--text` on
  * `--add-emph`/`--del-emph`/`--add-bg`/`--del-bg` all clear WCAG AA
@@ -433,6 +427,6 @@
   --del-emph: #7c593a;
 }
 [data-theme="dark"][data-theme-family="one-dark"][data-color-vision="colorblind"] {
-  --add-emph: #32465f;
-  --del-emph: #4f423a;
+  --add-emph: #355885;
+  --del-emph: #78543e;
 }
