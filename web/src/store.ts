@@ -420,6 +420,7 @@ export interface UiState extends PrSnapshot {
   wrap: boolean;
   /** Flat vs collapsible directory tree for the file pane; persisted, applies globally. */
   treeView: boolean;
+  groupByDirectory: boolean;
   /** Whether the sidebar is open; persisted, applies globally. */
   sidebarOpen: boolean;
   /** File pane sort: path (default) or diff size; persisted, applies globally. */
@@ -688,6 +689,8 @@ export const useUi = create<UiState>(() => ({
   wrap: initialWrap(),
   sidebarOpen: initialSidebarOpen(),
   treeView: saved.treeView ?? false,
+  groupByDirectory:
+    saved.groupByDirectory !== undefined ? saved.groupByDirectory : initialFileSort() !== "size",
   fileSort: initialFileSort(),
   progressMode: initialProgressMode(),
   fileSortDirection: initialFileSortDirection(initialFileSort()),
@@ -1445,15 +1448,26 @@ export const setProgressMode = (progressMode: ProgressMode): void => {
  * persist.
  */
 export const setFileSort = (fileSort: FileSortMode): void => {
-  const { fileSort: current, fileSortDirection: currentDirection } = useUi.getState();
+  const {
+    fileSort: current,
+    fileSortDirection: currentDirection,
+    groupByDirectory: currentGrouping,
+  } = useUi.getState();
   const fileSortDirection: SortDirection =
     current === fileSort
       ? currentDirection === "asc"
         ? "desc"
         : "asc"
       : defaultSortDirection(fileSort);
-  useUi.setState({ fileSort, fileSortDirection });
-  persistGlobal({ fileSort, fileSortDirection });
+  const groupByDirectory =
+    saved.groupByDirectory !== undefined ? currentGrouping : fileSort !== "size";
+  useUi.setState({ fileSort, fileSortDirection, groupByDirectory });
+  persistGlobal({ fileSort, fileSortDirection, groupByDirectory });
+};
+
+export const setGroupByDirectory = (groupByDirectory: boolean): void => {
+  useUi.setState({ groupByDirectory });
+  persistGlobal({ groupByDirectory });
 };
 
 export const setSearchMode = (searchMode: SearchMode): void => {

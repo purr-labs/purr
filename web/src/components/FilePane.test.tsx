@@ -474,7 +474,7 @@ describe("FilePane sort direction", () => {
 });
 
 describe("FilePane flat-view directory grouping", () => {
-  it("groups a directory's files into one section even when size-sort interleaves them with another directory", () => {
+  it("does not group by directory by default under size-sort, keeping pure diff-size order", () => {
     const session = makeSession({
       headFiles: [
         makeFile("hot/big.ts", { additions: 100 }),
@@ -483,6 +483,24 @@ describe("FilePane flat-view directory grouping", () => {
       ],
     });
     resetUi({ fileSort: "size", fileSortDirection: "desc" });
+    renderWithData(<FilePane />, { session });
+    const labels = [...document.querySelectorAll(".dir-label")].map((node) => node.textContent);
+    expect(labels).toEqual([]);
+    const fileNames = [...document.querySelectorAll(".file .file-name")].map(
+      (node) => node.textContent,
+    );
+    expect(fileNames).toEqual(["hot/big.ts", "hot/also-big.ts", "cold/small.ts"]);
+  });
+
+  it("groups a directory's files into one section when groupByDirectory is toggled on", () => {
+    const session = makeSession({
+      headFiles: [
+        makeFile("hot/big.ts", { additions: 100 }),
+        makeFile("cold/small.ts", { additions: 1 }),
+        makeFile("hot/also-big.ts", { additions: 90 }),
+      ],
+    });
+    resetUi({ fileSort: "size", fileSortDirection: "desc", groupByDirectory: true });
     renderWithData(<FilePane />, { session });
     const labels = [...document.querySelectorAll(".dir-label")].map((node) => node.textContent);
     // "hot" appears exactly once, ahead of "cold" (its best-ranked file leads).

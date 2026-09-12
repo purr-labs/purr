@@ -361,13 +361,13 @@ describe("DiffPane unified view anchoring", () => {
       side: "RIGHT",
       line: 7,
     });
-    expect(screen.getByText("New comment on line 7")).toBeTruthy();
+    expect(screen.getByText("New comment on line R7")).toBeTruthy();
   });
 
   it("never leaves a LEFT composer on a del row unrenderable", () => {
     renderDiffPane(DIFF_WITH_CONTEXT);
     act(() => openComposer("LEFT", 4));
-    expect(screen.getByText("New comment on line 4")).toBeTruthy();
+    expect(screen.getByText("New comment on line L4")).toBeTruthy();
   });
 });
 
@@ -2405,7 +2405,7 @@ describe.each(["unified", "split"] as const)(
       fireEvent.mouseUp(overlappingAction(4), { button: 0, buttons: 0 });
       // …and the composer opened over that range is a MULTI-line comment.
       fireEvent.click(overlappingAction(4));
-      expect(composerHeading()).toBe("New comment on lines 2–4");
+      expect(composerHeading()).toBe("New comment on lines R2–R4");
     });
 
     it("shift-clicking the action strip extends the range from the first click", () => {
@@ -2416,7 +2416,7 @@ describe.each(["unified", "split"] as const)(
       fireEvent.mouseDown(overlappingAction(4), { button: 0, buttons: 1, shiftKey: true });
       expect(selectedLines()).toEqual(["RIGHT:2", "RIGHT:3", "RIGHT:4"]);
       fireEvent.click(overlappingAction(4), { shiftKey: true });
-      expect(composerHeading()).toBe("New comment on lines 2–4");
+      expect(composerHeading()).toBe("New comment on lines R2–R4");
     });
 
     it("pressing '+' inside a dragged range keeps the range instead of collapsing it", () => {
@@ -2432,7 +2432,7 @@ describe.each(["unified", "split"] as const)(
       expect(selectedLines()).toEqual(["RIGHT:2", "RIGHT:3", "RIGHT:4"]);
       fireEvent.mouseUp(overlappingAction(4), { button: 0, buttons: 0 });
       fireEvent.click(overlappingAction(4));
-      expect(composerHeading()).toBe("New comment on lines 2–4");
+      expect(composerHeading()).toBe("New comment on lines R2–R4");
     });
 
     it("pressing '+' outside the current range starts a fresh single-line selection", () => {
@@ -2442,7 +2442,7 @@ describe.each(["unified", "split"] as const)(
       fireEvent.mouseDown(overlappingAction(5), { button: 0, buttons: 1 });
       expect(selectedLines()).toEqual(["RIGHT:5"]);
       fireEvent.click(overlappingAction(5));
-      expect(composerHeading()).toBe("New comment on line 5");
+      expect(composerHeading()).toBe("New comment on line R5");
     });
 
     it("a plain click on the action strip still opens a single-line composer", () => {
@@ -2450,7 +2450,7 @@ describe.each(["unified", "split"] as const)(
       fireEvent.mouseDown(overlappingAction(3), { button: 0, buttons: 1 });
       fireEvent.mouseUp(overlappingAction(3), { button: 0, buttons: 0 });
       fireEvent.click(overlappingAction(3));
-      expect(composerHeading()).toBe("New comment on line 3");
+      expect(composerHeading()).toBe("New comment on line R3");
     });
 
     it("still drags a range from the bare line-number cell", () => {
@@ -2460,7 +2460,7 @@ describe.each(["unified", "split"] as const)(
       fireEvent.mouseEnter(gutterCell(4), { buttons: 1 });
       expect(selectedLines()).toEqual(["RIGHT:2", "RIGHT:3", "RIGHT:4"]);
       fireEvent.click(overlappingAction(4));
-      expect(composerHeading()).toBe("New comment on lines 2–4");
+      expect(composerHeading()).toBe("New comment on lines R2–R4");
     });
 
     it("shift-clicking the bare line-number cell extends the range", () => {
@@ -2469,7 +2469,7 @@ describe.each(["unified", "split"] as const)(
       fireEvent.mouseDown(gutterCell(2), { button: 0, buttons: 1, shiftKey: true });
       expect(selectedLines()).toEqual(["RIGHT:2", "RIGHT:3", "RIGHT:4"]);
       fireEvent.click(overlappingAction(2));
-      expect(composerHeading()).toBe("New comment on lines 2–4");
+      expect(composerHeading()).toBe("New comment on lines R2–R4");
     });
 
     it("ignores a right-click on the gutter, which is not a range gesture", () => {

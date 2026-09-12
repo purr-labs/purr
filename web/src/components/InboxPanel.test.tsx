@@ -4,15 +4,18 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { DiffFile, DiffLine, DiffResponse } from "@purr/api-types";
 
 import {
+  emptyChurn,
   fixtureRef,
   makeComment,
+  makeFile,
   makeFileThread,
   makeReview,
+  makeSession,
   makeThread,
   resetUi,
 } from "../test/fixtures.tsx";
 import { renderWithData } from "../test/fixtures.tsx";
-import { reviewKey } from "../queries.ts";
+import { reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { InboxPanel } from "./InboxPanel.tsx";
@@ -280,6 +283,40 @@ describe("InboxPanel file-level threads", () => {
     fireEvent.click(screen.getByRole("button", { name: "Jump to diff" }));
     expect(useUi.getState().path).toBe("a.ts");
     expect(useUi.getState().flashLine).toBeNull();
+  });
+
+  it("an outdated thread offers 'Changes since' and 'View commit' actions", () => {
+    const session = makeSession({
+      commits: [
+        {
+          oid: "c1oid",
+          short: "c1oid00",
+          author: "octocat",
+          date: "2026-08-30",
+          subject: "first commit",
+          body: "",
+          files: [makeFile("src/widget.ts")],
+          reviewedCount: 0,
+          checks: null,
+          churn: emptyChurn,
+        },
+      ],
+    });
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    const outdated = makeThread({
+      id: "T_outdated",
+      path: "src/widget.ts",
+      originalCommit: "c1oid",
+      isOutdated: true,
+      line: null,
+      originalLine: 5,
+    });
+    openInbox({ inboxCursor: "T_outdated" }, [outdated]);
+    expect(screen.getByRole("button", { name: "Changes since c1oid00" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "View commit c1oid00" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Changes since c1oid00" }));
+    expect(useUi.getState().scope).toBe("since:c1oid");
   });
 });
 

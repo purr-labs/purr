@@ -27,6 +27,8 @@ import {
   jumpToPendingComment,
   jumpToSearchResult,
   jumpToThread,
+  jumpToChangesSince,
+  jumpToOriginalCommit,
   markAllInScope,
   moveCommit,
   moveFile,
@@ -1462,6 +1464,111 @@ describe("review inbox actions", () => {
     expect(state.flashLine).toBe("RIGHT:5");
     // The inbox stays open — stepping through the queue is the point.
     expect(state.inboxOpen).toBe(true);
+  });
+
+  it("jumpToThread opens the specific version the comment was made on when on an earlier commit", () => {
+    queryClient.setQueryData(
+      sessionKey(fixtureRef),
+      makeSession({
+        head: "c2oid",
+        commits: [
+          {
+            oid: "c1oid",
+            short: "c1oid00",
+            author: "octocat",
+            date: "2026-08-30",
+            subject: "first commit",
+            body: "",
+            files: [makeFile("src/widget.ts")],
+            reviewedCount: 0,
+            checks: null,
+            churn: emptyChurn,
+          },
+          {
+            oid: "c2oid",
+            short: "c2oid00",
+            author: "octocat",
+            date: "2026-08-31",
+            subject: "second commit",
+            body: "",
+            files: [makeFile("src/widget.ts")],
+            reviewedCount: 0,
+            checks: null,
+            churn: emptyChurn,
+          },
+        ],
+      }),
+    );
+    useUi.setState({ scope: "head" });
+    const thread = makeThread({
+      id: "T_c1",
+      path: "src/widget.ts",
+      originalCommit: "c1oid",
+      originalLine: 12,
+      line: 15,
+      isOutdated: false,
+    });
+    jumpToThread(thread);
+    const state = useUi.getState();
+    expect(state.scope).toBe("c1oid");
+    expect(state.path).toBe("src/widget.ts");
+    expect(state.focusLine).toBe("RIGHT:12");
+    expect(state.flashLine).toBe("RIGHT:12");
+  });
+
+  it("jumpToThread opens changes since the commented version for an outdated comment on deleted code", () => {
+    queryClient.setQueryData(
+      sessionKey(fixtureRef),
+      makeSession({
+        head: "c2oid",
+        commits: [
+          {
+            oid: "c1oid",
+            short: "c1oid00",
+            author: "octocat",
+            date: "2026-08-30",
+            subject: "first commit",
+            body: "",
+            files: [makeFile("src/widget.ts")],
+            reviewedCount: 0,
+            checks: null,
+            churn: emptyChurn,
+          },
+          {
+            oid: "c2oid",
+            short: "c2oid00",
+            author: "octocat",
+            date: "2026-08-31",
+            subject: "second commit",
+            body: "",
+            files: [makeFile("src/widget.ts")],
+            reviewedCount: 0,
+            checks: null,
+            churn: emptyChurn,
+          },
+        ],
+      }),
+    );
+    useUi.setState({ scope: "head" });
+    const thread = makeThread({
+      id: "T_deleted",
+      path: "src/widget.ts",
+      originalCommit: "c1oid",
+      originalLine: 8,
+      line: null,
+      isOutdated: true,
+    });
+    jumpToThread(thread);
+    expect(useUi.getState().scope).toBe("since:c1oid");
+    expect(useUi.getState().path).toBe("src/widget.ts");
+
+    jumpToChangesSince(thread);
+    expect(useUi.getState().scope).toBe("since:c1oid");
+
+    jumpToOriginalCommit(thread);
+    expect(useUi.getState().scope).toBe("c1oid");
+    expect(useUi.getState().path).toBe("src/widget.ts");
+    expect(useUi.getState().focusLine).toBe("RIGHT:8");
   });
 
   it("jumpToThread on an anchor-less thread toasts and touches nothing", () => {

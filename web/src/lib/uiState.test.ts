@@ -143,6 +143,7 @@ describe("validated reads", () => {
       global: {
         view: "sideways", // not a ViewMode
         wrap: "yes", // not a boolean
+        groupByDirectory: "no", // not a boolean
         fileSortDirection: "sideways", // not a SortDirection
         sidebarWidth: "420", // not a number
         searchMode: "diff", // valid, to prove the rest isn't just all-or-nothing
@@ -155,6 +156,7 @@ describe("validated reads", () => {
     const global = readGlobal();
     expect(global.view).toBeUndefined();
     expect(global.wrap).toBeUndefined();
+    expect(global.groupByDirectory).toBeUndefined();
     expect(global.fileSortDirection).toBeUndefined();
     expect(global.sidebarWidth).toBeUndefined();
     expect(global.searchMode).toBe("diff");

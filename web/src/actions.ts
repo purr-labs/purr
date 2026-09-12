@@ -67,7 +67,7 @@ import {
 import { mapLine } from "./lib/lineMap.ts";
 import { mergedToast } from "./lib/mergeCopy.ts";
 import { threadAnchorLine } from "./lib/threads.ts";
-import { headPathOf, type BlobRef } from "./lib/threadPlacement.ts";
+import { headPathOf, pathAtScope, type BlobRef } from "./lib/threadPlacement.ts";
 import { toggleReactionInPayload, viewerHasReaction } from "./lib/reactions.ts";
 import { withPatchedReviewers } from "./lib/reviewBuckets.ts";
 import { isSearchResultOpenable } from "./lib/search.ts";
@@ -79,6 +79,7 @@ import {
   parseSinceScope,
   rangeViewOf,
   scopeRevs,
+  sinceScope,
   sinceScopeOf,
   type SessionWithRanges,
 } from "./lib/scope.ts";
@@ -364,9 +365,10 @@ const currentVisible = (): FileView[] => {
  * with it too.
  */
 const orderedVisible = (): FileView[] => {
-  const { treeView, collapsedDirs, filter, fileSort, fileSortDirection } = useUi.getState();
+  const { treeView, collapsedDirs, filter, fileSort, fileSortDirection, groupByDirectory } =
+    useUi.getState();
   const files = currentVisible();
-  if (!treeView) return flatFileOrder(files);
+  if (!treeView) return flatFileOrder(files, groupByDirectory);
   return visibleFilesInTree(
     buildTree(files, fileSort, fileSortDirection),
     collapsedDirs,
@@ -2135,17 +2137,38 @@ export const jumpToSearchResult = (result: SearchResult, { split = false } = {})
  */
 export const jumpToThread = (
   thread: ReviewThreadPayload,
-  options: { split?: boolean } = {},
+  options: { split?: boolean; scope?: string } = {},
 ): void => {
-  const line = threadAnchorLine(thread);
+  const session = getSession();
+  const isEarlierCommit =
+    thread.originalCommit !== null &&
+    thread.originalCommit !== session?.head &&
+    session?.commits.some((c) => c.oid === thread.originalCommit);
+  const isOutdatedOnKnownCommit =
+    thread.isOutdated &&
+    thread.originalCommit !== null &&
+    session?.commits.some((c) => c.oid === thread.originalCommit);
+
+  const defaultScope = isOutdatedOnKnownCommit
+    ? sinceScope(thread.originalCommit!)
+    : isEarlierCommit
+      ? thread.originalCommit!
+      : "head";
+
+  const targetScope = options.scope ?? defaultScope;
+
+  const targetPath =
+    session && targetScope !== "head"
+      ? pathAtScope(session, targetScope, thread.path)
+      : thread.path;
+
+  const targetLine =
+    targetScope !== "head" ? (thread.originalLine ?? thread.line) : threadAnchorLine(thread);
+
   // A file-level thread has no line to flash, but the file itself is still a
   // valid jump target — GitHub opens the file header, not nothing. An
-  // OUTDATED thread has no head line either (`threadAnchorLine` is null for
-  // it — its content is at `originalCommit:originalLine`, a different blob;
-  // flashing head's same-numbered row would light up an unrelated line), but
-  // the file is still worth opening: the head diff lists it in its "not in
-  // this view" block. Only a LINE thread with neither goes nowhere.
-  if (line === null && thread.subjectType !== "FILE") {
+  // OUTDATED thread with no resolvable anchor goes nowhere.
+  if (targetLine === null && thread.subjectType !== "FILE") {
     if (!thread.isOutdated) {
       toast("This thread has no line anchor — nothing to jump to");
       return;
@@ -2154,15 +2177,33 @@ export const jumpToThread = (
       "Outdated thread — its line is not in the current diff; see the file's “not in this view” block",
     );
   }
-  switchScope("head");
+  switchScope(targetScope);
   // As in `jumpToSearchResult`: a transient widening, never the durable pref.
   useUi.setState({ contextOverride: FULL_FILE_CONTEXT });
-  if (options.split) openSplitPanel(thread.path);
-  else setActivePanelPath(thread.path);
-  expandAncestors(thread.path);
+  if (options.split) openSplitPanel(targetPath);
+  else setActivePanelPath(targetPath);
+  expandAncestors(targetPath);
   // Same as every jump: a collapsed large/generated diff must load to flash.
-  loadLargeDiff(thread.path);
-  if (line !== null) focusAndFlash(thread.side, line);
+  loadLargeDiff(targetPath);
+  if (targetLine !== null) focusAndFlash(thread.side, targetLine);
+};
+
+/** Jumps to the exclusive `since:<originalCommit>` scope comparing the commented revision to HEAD. */
+export const jumpToChangesSince = (
+  thread: ReviewThreadPayload,
+  options: { split?: boolean } = {},
+): void => {
+  if (!thread.originalCommit) return jumpToThread(thread, options);
+  jumpToThread(thread, { ...options, scope: sinceScope(thread.originalCommit) });
+};
+
+/** Jumps directly to the historical commit the comment was drafted against. */
+export const jumpToOriginalCommit = (
+  thread: ReviewThreadPayload,
+  options: { split?: boolean } = {},
+): void => {
+  if (!thread.originalCommit) return jumpToThread(thread, options);
+  jumpToThread(thread, { ...options, scope: thread.originalCommit });
 };
 
 /**

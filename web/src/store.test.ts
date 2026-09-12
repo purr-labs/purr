@@ -28,6 +28,7 @@ import {
   setActivePanel,
   setActivePanelPath,
   setFileSort,
+  setGroupByDirectory,
   setSessionsMenuOpen,
   showLanding,
   toggleConversation,
@@ -444,6 +445,16 @@ describe("setFileSort", () => {
     const state = await bootWith({ fileSort: "size", fileSortDirection: "asc" });
     expect(state.fileSort).toBe("size");
     expect(state.fileSortDirection).toBe("asc");
+  });
+
+  it("toggling groupByDirectory updates store and persists globally", () => {
+    expect(useUi.getState().groupByDirectory).toBe(true);
+    setGroupByDirectory(false);
+    expect(useUi.getState().groupByDirectory).toBe(false);
+    expect(readGlobal().groupByDirectory).toBe(false);
+    setGroupByDirectory(true);
+    expect(useUi.getState().groupByDirectory).toBe(true);
+    expect(readGlobal().groupByDirectory).toBe(true);
   });
 });
 

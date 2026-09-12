@@ -149,7 +149,10 @@ export type FileRow = { kind: "dir"; dir: string } | { kind: "file"; file: FileV
  * several times; now every file under a directory lands under that directory's one
  * section.
  */
-export const withDirLabels = (files: FileView[]): FileRow[] => {
+export const withDirLabels = (files: FileView[], groupByDirectory: boolean = true): FileRow[] => {
+  if (!groupByDirectory) {
+    return files.map((file): FileRow => ({ kind: "file", file }));
+  }
   const order: string[] = [];
   const groups = new Map<string, FileView[]>();
   for (const file of files) {
@@ -173,5 +176,5 @@ export const withDirLabels = (files: FileView[]): FileRow[] => {
  * `orderedVisible` in actions.ts) so keyboard traversal always matches what's on screen,
  * even though it differs from `files`' raw sort order whenever grouping reorders (size
  * sort scattering a directory's files into more than one run — see `withDirLabels`). */
-export const flatFileOrder = (files: FileView[]): FileView[] =>
-  withDirLabels(files).flatMap((row) => (row.kind === "file" ? [row.file] : []));
+export const flatFileOrder = (files: FileView[], groupByDirectory: boolean = true): FileView[] =>
+  withDirLabels(files, groupByDirectory).flatMap((row) => (row.kind === "file" ? [row.file] : []));

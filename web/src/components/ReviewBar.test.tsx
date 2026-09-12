@@ -366,6 +366,32 @@ describe("ReviewBar", () => {
     await waitFor(() => expect(screen.queryByText("Save")).toBeNull());
   });
 
+  it("pressing Enter on Edit button opens editor and does not close drawer or jump", () => {
+    renderOnSharedClient(
+      makeReview({
+        threads: [
+          makeThread({
+            path: "src/widget.ts",
+            line: 3,
+            comments: [
+              makeComment({
+                id: "c1",
+                pending: true,
+                body: "look here",
+                viewerCanUpdate: true,
+              }),
+            ],
+          }),
+        ],
+      }),
+    );
+    const editBtn = screen.getByRole("button", { name: "Edit" });
+    fireEvent.keyDown(editBtn, { key: "Enter" });
+    fireEvent.click(editBtn);
+    expect(useUi.getState().drawerOpen).toBe(true);
+    expect(document.querySelector(".review-bar-pending-item textarea")).toBeTruthy();
+  });
+
   // `updateComment` used to be void, and this row's editor closed
   // unconditionally on Save (`.finally(() => setEditing(false))`) — a failed
   // PATCH discarded the revised body regardless of outcome. The SAME pending

@@ -5,7 +5,8 @@
 
 import type { DiffFile, DiffLine, ReviewThreadPayload, Side } from "@purr/api-types";
 
-import { threadLocationLine } from "./threads.ts";
+import { parseDiffHunk } from "./lineMap.ts";
+import { threadLocationLine, threadLocationStart } from "./threads.ts";
 
 /**
  * The inbox's single-select filter chips. "pending" means threads holding at
@@ -167,4 +168,30 @@ export const excerptAround = (
     return { lines, anchorStart, anchorEnd: anchor - from };
   }
   return null;
+};
+
+/**
+ * The diff excerpt for a thread the head diff does NOT place — an outdated
+ * one, typically: GitHub's own `diffHunk` (the hunk at the commit the comment
+ * was written against, cut off at the commented line), sliced like a live
+ * excerpt and highlighted at the ORIGINAL range. Null when GitHub has no
+ * snippet either.
+ */
+export const originalExcerpt = (thread: ReviewThreadPayload): Excerpt | null => {
+  const lines = parseDiffHunk(thread.diffHunk);
+  const last = lines.at(-1);
+  if (!last) return null;
+  const anchor = (thread.side === "RIGHT" ? last.newNumber : last.oldNumber) ?? null;
+  if (anchor === null) return null;
+  const file: DiffFile = {
+    oldPath: thread.path,
+    path: thread.path,
+    status: "modified",
+    binary: false,
+    hunks: [{ header: "", oldStart: 0, newStart: 0, lines }],
+    displayPath: thread.path,
+    additions: 0,
+    deletions: 0,
+  };
+  return excerptAround(file, thread.side, anchor, threadLocationStart(thread));
 };

@@ -485,6 +485,7 @@ const initialUi = (): Partial<UiState> => ({
   wrap: true,
   sidebarOpen: true,
   treeView: false,
+  groupByDirectory: true,
   fileSort: "path",
   fileSortDirection: "asc",
   collapsedDirs: new Set(),
@@ -518,6 +519,9 @@ export const resetUi = (overrides: Partial<UiState> = {}): void => {
   // silently inheriting whatever direction an earlier test left on the shared store.
   if (overrides.fileSort !== undefined && overrides.fileSortDirection === undefined) {
     state.fileSortDirection = defaultSortDirection(overrides.fileSort);
+  }
+  if (overrides.fileSort !== undefined && overrides.groupByDirectory === undefined) {
+    state.groupByDirectory = overrides.fileSort !== "size";
   }
   // `path`/`dir` mirror the active panel's location; keep the invariant for
   // tests that set them directly without building a panel layout.

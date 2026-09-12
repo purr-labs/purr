@@ -227,6 +227,19 @@ describe("flatFileOrder", () => {
       "cold/small.ts",
     ]);
   });
+
+  it("preserves raw sorted order when groupByDirectory is false", () => {
+    const files = [
+      file("hot/big.ts", false, { additions: 100 }),
+      file("cold/small.ts", false, { additions: 1 }),
+      file("hot/also-big.ts", false, { additions: 90 }),
+    ];
+    expect(flatFileOrder(files, false).map((entry) => entry.path)).toEqual([
+      "hot/big.ts",
+      "cold/small.ts",
+      "hot/also-big.ts",
+    ]);
+  });
 });
 
 describe("withDirLabels", () => {
@@ -261,6 +274,15 @@ describe("withDirLabels", () => {
       file("hot/also-big.ts", false, { additions: 90 }),
     ]);
     expect(rows.filter((row) => row.kind === "dir").map((row) => row.dir)).toEqual(["hot", "cold"]);
+  });
+
+  it("emits only file rows in incoming order without dir headers when groupByDirectory is false", () => {
+    const rows = withDirLabels([file("a/x.ts"), file("b/y.ts"), file("a/z.ts")], false);
+    expect(rows.map((row) => (row.kind === "dir" ? `[${row.dir}]` : row.file.path))).toEqual([
+      "a/x.ts",
+      "b/y.ts",
+      "a/z.ts",
+    ]);
   });
 
   it("is a no-op under path order, where a directory's files are already contiguous — pins the pre-fix output exactly", () => {

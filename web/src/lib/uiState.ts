@@ -101,6 +101,7 @@ export interface GlobalUiState {
   hideWhitespace: boolean;
   wrap: boolean;
   treeView: boolean;
+  groupByDirectory?: boolean;
   fileSort: FileSortMode;
   fileSortDirection: SortDirection;
   /** Pixels; clamped to the sidebar's own [min, max] on read (App.tsx). */
@@ -400,6 +401,7 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   set(out, "hideWhitespace", asBoolean(raw.hideWhitespace));
   set(out, "wrap", asBoolean(raw.wrap));
   set(out, "treeView", asBoolean(raw.treeView));
+  set(out, "groupByDirectory", asBoolean(raw.groupByDirectory));
   set(out, "fileSort", asGuarded(raw.fileSort, isFileSortMode));
   set(out, "fileSortDirection", asGuarded(raw.fileSortDirection, isSortDirection));
   set(out, "sidebarWidth", asFiniteNumber(raw.sidebarWidth));

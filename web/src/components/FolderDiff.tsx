@@ -139,6 +139,7 @@ export const FolderDiff = ({
   const hideReviewed = useUi((state) => state.hideReviewed);
   const fileSort = useUi((state) => state.fileSort);
   const fileSortDirection = useUi((state) => state.fileSortDirection);
+  const groupByDirectory = useUi((state) => state.groupByDirectory);
   // This PANEL's own active section — an inactive panel must not highlight
   // (or pin) the active panel's file.
   const activePath = useUi((state) =>
@@ -166,11 +167,12 @@ export const FolderDiff = ({
                 fileSort,
                 fileSortDirection,
               ),
+              groupByDirectory,
             ),
             dir,
           )
         : [],
-    [session, scope, filter, hideReviewed, fileSort, fileSortDirection, dir],
+    [session, scope, filter, hideReviewed, fileSort, fileSortDirection, groupByDirectory, dir],
   );
 
   const wrap = useRef<HTMLDivElement>(null);

@@ -34,21 +34,26 @@ import {
   createNote,
   deleteComment,
   deleteNote,
+  jumpToChangesSince,
+  jumpToOriginalCommit,
   openBlame,
   renameNote,
   replyToThread,
   retryThreadPlacement,
   setThreadResolved,
   toggleReaction,
+  switchScope,
   updateComment,
 } from "../actions.ts";
 import { highlight, languageFor } from "../highlight.ts";
 import { BlamePanelContent } from "./BlamePanel.tsx";
+import { ExcerptTable } from "./ExcerptTable.tsx";
 import { FolderDiff } from "./FolderDiff.tsx";
 import { useMentionHovercards, UserHoverTrigger, type MentionHovercards } from "./Hovercard.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
+import { originalExcerpt } from "../lib/inbox.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
 import { ButtonProgress, LoadingLine, Spinner } from "./Spinner.tsx";
 import {
@@ -109,7 +114,7 @@ import {
   type ThreadPlacements,
   type UnplacedReason,
 } from "../lib/threadPlacement.ts";
-import { scopeChipLabel } from "../lib/scope.ts";
+import { parseSinceScope, scopeChipLabel, sinceScope } from "../lib/scope.ts";
 import { exactTime, relativeTimeLong } from "../lib/time.ts";
 import {
   useBlobLines,
@@ -1064,8 +1069,8 @@ const ComposerRow = ({
   };
   const location =
     target.startLine === undefined
-      ? `line ${target.line}`
-      : `lines ${target.startLine}–${target.line}`;
+      ? `line ${target.side === "LEFT" ? "L" : "R"}${target.line}`
+      : `lines ${target.side === "LEFT" ? "L" : "R"}${target.startLine}–${target.side === "LEFT" ? "L" : "R"}${target.line}`;
   // The composer's own target range — for a multi-line selection that's every
   // line in it, which is exactly what a suggestion has to replace. A range the
   // loaded diff covers only PARTIALLY (a gutter selection may span two hunks;
@@ -1589,19 +1594,49 @@ const UnplacedThreadsBlock = ({
           row to show them under — each says why. Line numbers are GitHub's (head, or the original
           commit for outdated threads); nothing is placed on a guessed row.
         </p>
-        {placements.unplaced.map((thread) => (
-          <div key={thread.id} className="unplaced-thread">
-            <div className="unplaced-reason">
-              {unplacedReasonText(
-                placements.reasons.get(thread.id) ?? "not-in-blob",
-                thread,
-                scope,
-                session,
+        {placements.unplaced.map((thread) => {
+          const original = originalExcerpt(thread);
+          const commit = thread.originalCommit
+            ? session?.commits.find((c) => c.oid === thread.originalCommit)
+            : undefined;
+          const short = commit?.short ?? thread.originalCommit?.slice(0, 7);
+          return (
+            <div key={thread.id} className="unplaced-thread">
+              <div className="unplaced-reason">
+                {unplacedReasonText(
+                  placements.reasons.get(thread.id) ?? "not-in-blob",
+                  thread,
+                  scope,
+                  session,
+                )}
+              </div>
+              {original && (
+                <div className="unplaced-excerpt">
+                  <ExcerptTable excerpt={original} />
+                </div>
               )}
+              {thread.originalCommit && commit && (
+                <div className="unplaced-actions row">
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => jumpToChangesSince(thread)}
+                  >
+                    Changes since {short}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => jumpToOriginalCommit(thread)}
+                  >
+                    View commit {short}
+                  </button>
+                </div>
+              )}
+              <ThreadCard thread={thread} />
             </div>
-            <ThreadCard thread={thread} />
-          </div>
-        ))}
+          );
+        })}
       </details>
     </>
   );
@@ -3177,6 +3212,47 @@ export const FileDiffBody = ({
  */
 const scrollMemory = new Map<string, number>();
 
+const ScopeContextBanner = ({ scope }: { scope: string }): ReactNode => {
+  const session = useSession().data;
+  const since = parseSinceScope(scope);
+  if (since !== null) {
+    const commit = session?.commits.find((c) => c.oid === since);
+    const short = commit?.short ?? since.slice(0, 7);
+    return (
+      <div className="scope-context-banner">
+        <span>
+          Showing changes since <strong>{short}</strong> → Latest (HEAD) · Earlier code on left,
+          latest on right
+        </span>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => switchScope("head")}>
+          Back to All changes
+        </button>
+      </div>
+    );
+  }
+  const commit = session?.commits.find((c) => c.oid === scope);
+  if (commit && commit.oid !== session?.head) {
+    return (
+      <div className="scope-context-banner">
+        <span>
+          Viewing historical commit <strong>{commit.short}</strong>: {commit.subject}
+        </span>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          onClick={() => switchScope(sinceScope(commit.oid))}
+        >
+          Compare with HEAD
+        </button>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => switchScope("head")}>
+          Back to All changes
+        </button>
+      </div>
+    );
+  }
+  return null;
+};
+
 /**
  * One diff view. Inside a PR it is always hosted by a Dockview panel
  * (`panelId` names it, and its file comes from that panel's slot in the
@@ -3274,14 +3350,24 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       );
     }
     if (!booted) return null;
-    if (dir !== null) return <FolderDiff dir={dir} active={active} panelId={panelId} />;
+    if (dir !== null) {
+      return (
+        <>
+          <ScopeContextBanner scope={scope} />
+          <FolderDiff dir={dir} active={active} panelId={panelId} />
+        </>
+      );
+    }
     if (!path) return <div className="empty">Select a file</div>;
     return (
-      <FileDiffBody
-        path={path}
-        active={active}
-        loading={<LoadingLine text="Loading diff…" className="empty" />}
-      />
+      <>
+        <ScopeContextBanner scope={scope} />
+        <FileDiffBody
+          path={path}
+          active={active}
+          loading={<LoadingLine text="Loading diff…" className="empty" />}
+        />
+      </>
     );
   };
 

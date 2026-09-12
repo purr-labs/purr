@@ -214,9 +214,9 @@ describe("FolderDiff", () => {
   it("opens the composer in the ACTIVE section only", () => {
     renderFolder();
     act(() => openComposer("RIGHT", 8));
-    expect(screen.getAllByText("New comment on line 8")).toHaveLength(1);
+    expect(screen.getAllByText("New comment on line R8")).toHaveLength(1);
     const active = sectionFor("src/widget.ts");
-    expect(active.textContent).toContain("New comment on line 8");
+    expect(active.textContent).toContain("New comment on line R8");
   });
 
   it("a click inside another section makes it the active file (hash/composer target)", () => {

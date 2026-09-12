@@ -102,6 +102,7 @@ const PendingCommentRow = ({ comment }: { comment: PendingComment }): ReactNode 
         className={cx(
           styles["review-bar-pending-item"],
           line === null && styles["review-bar-pending-item-unanchored"],
+          editing && styles["review-bar-pending-item-editing"],
         )}
         role={line === null || editing ? undefined : "button"}
         tabIndex={line === null || editing ? undefined : 0}
@@ -110,6 +111,7 @@ const PendingCommentRow = ({ comment }: { comment: PendingComment }): ReactNode 
           line === null || editing
             ? undefined
             : (event) => {
+                if (event.target !== event.currentTarget) return;
                 if (event.key === "Enter" || event.key === " ") {
                   event.preventDefault();
                   jump();
@@ -137,6 +139,7 @@ const PendingCommentRow = ({ comment }: { comment: PendingComment }): ReactNode 
           <span
             className={cx("row", styles["review-bar-pending-actions"])}
             onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => event.stopPropagation()}
           >
             {comment.viewerCanUpdate && (
               <Button variant="ghost" onClick={() => setEditing(true)}>

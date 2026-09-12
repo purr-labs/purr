@@ -318,6 +318,7 @@ const useFileBoot = (): void => {
       hideReviewed,
       fileSort,
       fileSortDirection,
+      groupByDirectory,
       path: restored,
       dir: restoredDir,
     } = useUi.getState();
@@ -329,6 +330,7 @@ const useFileBoot = (): void => {
     const { file: requested, dir: requestedDir } = parseHash(location.hash);
     const files = flatFileOrder(
       visibleFiles(filesInScope(session, scope), filter, hideReviewed, fileSort, fileSortDirection),
+      groupByDirectory,
     );
     const valid = (candidate: string | null): string | null =>
       candidate !== null && files.some((file) => file.path === candidate) ? candidate : null;

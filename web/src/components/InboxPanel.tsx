@@ -16,6 +16,8 @@ import {
 import type { DiffFile, ReviewThreadPayload } from "@purr/api-types";
 
 import {
+  jumpToChangesSince,
+  jumpToOriginalCommit,
   jumpToThread,
   replyToThreadFromInbox,
   resolveThreadFromInbox,
@@ -25,13 +27,12 @@ import {
   excerptAround,
   inboxItems,
   inboxProgress,
+  originalExcerpt,
   stepCursor,
   INBOX_FILTERS,
-  type Excerpt,
   type InboxFilter,
 } from "../lib/inbox.ts";
 import { replyKey, resolveKey, useInflight } from "../lib/inflight.ts";
-import { parseDiffHunk } from "../lib/lineMap.ts";
 import {
   commentSnippet,
   isLocalThread,
@@ -40,9 +41,10 @@ import {
   threadLocationStart,
 } from "../lib/threads.ts";
 import type { Placement } from "../lib/threadPlacement.ts";
-import { useExcerptDiff, useReview } from "../queries.ts";
+import { useExcerptDiff, useReview, useSession } from "../queries.ts";
 import { setInboxCursor, setInboxFilter, useUi } from "../store.ts";
 import { ThreadComment, threadAnchor, useThreadPlacements } from "./DiffPane.tsx";
+import { ExcerptTable } from "./ExcerptTable.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
@@ -72,36 +74,10 @@ const locationLabel = (thread: ReviewThreadPayload): string => {
   const line = threadLocationLine(thread);
   if (line === null) return "no line anchor";
   const start = threadLocationStart(thread);
-  return start !== null ? `lines ${start}–${line}` : `line ${line}`;
-};
-
-/**
- * The diff excerpt for a thread the head diff does NOT place — an outdated
- * one, typically: GitHub's own `diffHunk` (the hunk at the commit the comment
- * was written against, cut off at the commented line), sliced like a live
- * excerpt and highlighted at the ORIGINAL range. Null when GitHub has no
- * snippet either.
- */
-const originalExcerpt = (thread: ReviewThreadPayload): Excerpt | null => {
-  const lines = parseDiffHunk(thread.diffHunk);
-  const last = lines.at(-1);
-  if (!last) return null;
-  // The snippet ends AT the commented line, so its last row is the anchor
-  // whatever GitHub reports as `originalLine` — but only a row numbered on
-  // the thread's side can be marked on that side.
-  const anchor = (thread.side === "RIGHT" ? last.newNumber : last.oldNumber) ?? null;
-  if (anchor === null) return null;
-  const file: DiffFile = {
-    oldPath: thread.path,
-    path: thread.path,
-    status: "modified",
-    binary: false,
-    hunks: [{ header: "", oldStart: 0, newStart: 0, lines }],
-    displayPath: thread.path,
-    additions: 0,
-    deletions: 0,
-  };
-  return excerptAround(file, thread.side, anchor, threadLocationStart(thread));
+  const sideLetter = thread.side === "LEFT" ? "L" : "R";
+  return start !== null
+    ? `lines ${sideLetter}${start}–${sideLetter}${line}`
+    : `line ${sideLetter}${line}`;
 };
 
 /**
@@ -171,31 +147,6 @@ const ExcerptView = ({
       </div>
       <ExcerptTable excerpt={original} />
     </>
-  );
-};
-
-const ExcerptTable = ({ excerpt }: { excerpt: Excerpt }): ReactNode => {
-  return (
-    <table className="inbox-excerpt">
-      <tbody>
-        {excerpt.lines.map((row, index) => (
-          <tr
-            // Excerpts are read-only snapshots; the index is stable within one render.
-            key={index}
-            className={`excerpt-${row.type}${
-              index >= excerpt.anchorStart && index <= excerpt.anchorEnd ? " excerpt-anchor" : ""
-            }`}
-          >
-            <td className="excerpt-num">{row.oldNumber ?? ""}</td>
-            <td className="excerpt-num">{row.newNumber ?? ""}</td>
-            <td className="excerpt-sign">
-              {row.type === "add" ? "+" : row.type === "del" ? "−" : ""}
-            </td>
-            <td className="excerpt-code">{row.text}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
   );
 };
 
@@ -300,6 +251,10 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
   // `displayPath`, not `path`: a deleted file's diff has `path: null` and
   // lives under its old path — which is the path GitHub gives its threads.
   const file = excerpt.data?.files.find((entry) => entry.displayPath === thread.path) ?? null;
+  const session = useSession().data;
+  const commitShort =
+    session?.commits.find((c) => c.oid === thread.originalCommit)?.short ??
+    thread.originalCommit?.slice(0, 7);
   // The head-scope placement — the SAME rule the diff panes apply (see
   // `useThreadPlacements`), so the excerpt's row is the row the head diff
   // shows the thread under. A file with no head diff still needs a file
@@ -394,27 +349,54 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
               still opens — so it gets the jump action too, worded for a file.
               Same for an OUTDATED thread: no head line to flash (see
               `jumpToThread`), but the file's "not in this view" block lists it. */}
-            {(threadAnchorLine(thread) !== null ||
-              thread.subjectType === "FILE" ||
-              thread.isOutdated) && (
-              <Tooltip
-                content={
-                  thread.subjectType === "FILE"
-                    ? "Open this file in the diff (o) — ⌘-click splits"
-                    : thread.isOutdated
-                      ? "Open this file in the diff (o) — the thread is listed under “not in this view”"
-                      : "Open this line in the diff (o) — ⌘-click splits"
-                }
-              >
-                <button
-                  className="btn btn-ghost"
-                  onClick={(event) =>
-                    jumpToThread(thread, { split: event.metaKey || event.ctrlKey })
+            {thread.isOutdated &&
+            thread.originalCommit &&
+            session?.commits.some((c) => c.oid === thread.originalCommit) ? (
+              <>
+                <Tooltip content={`Show changes since ${commitShort} to HEAD (o) — ⌘-click splits`}>
+                  <button
+                    className="btn btn-ghost"
+                    onClick={(event) =>
+                      jumpToChangesSince(thread, { split: event.metaKey || event.ctrlKey })
+                    }
+                  >
+                    Changes since {commitShort}
+                  </button>
+                </Tooltip>
+                <Tooltip content={`View the file as of commit ${commitShort} — ⌘-click splits`}>
+                  <button
+                    className="btn btn-ghost"
+                    onClick={(event) =>
+                      jumpToOriginalCommit(thread, { split: event.metaKey || event.ctrlKey })
+                    }
+                  >
+                    View commit {commitShort}
+                  </button>
+                </Tooltip>
+              </>
+            ) : (
+              (threadAnchorLine(thread) !== null ||
+                thread.subjectType === "FILE" ||
+                thread.isOutdated) && (
+                <Tooltip
+                  content={
+                    thread.subjectType === "FILE"
+                      ? "Open this file in the diff (o) — ⌘-click splits"
+                      : thread.isOutdated
+                        ? "Open this file in the diff (o) — the thread is listed under “not in this view”"
+                        : "Open this line in the diff (o) — ⌘-click splits"
                   }
                 >
-                  Jump to diff
-                </button>
-              </Tooltip>
+                  <button
+                    className="btn btn-ghost"
+                    onClick={(event) =>
+                      jumpToThread(thread, { split: event.metaKey || event.ctrlKey })
+                    }
+                  >
+                    Jump to diff
+                  </button>
+                </Tooltip>
+              )
             )}
           </div>
         )}

@@ -10,6 +10,7 @@ import {
 import { isMiddleClick, isSplitClick } from "../lib/clicks.ts";
 import { bulkReviewedKey, reviewedKey, useInflight, useInflightKeys } from "../lib/inflight.ts";
 import {
+  directoryOf,
   filesInScope,
   statusLetter,
   visibleFiles,
@@ -27,7 +28,7 @@ import {
   type TreeRow,
 } from "../lib/tree.ts";
 import { useReview, useSession } from "../queries.ts";
-import { setFileSort, setTreeView, toggleDir, useUi } from "../store.ts";
+import { setFileSort, setGroupByDirectory, setTreeView, toggleDir, useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 import { LoadingLine } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -73,6 +74,7 @@ const DirCheckbox = ({ dir }: { dir: DirNode }): ReactNode => {
 
 export const FileToolsRow = (): ReactNode => {
   const treeView = useUi((state) => state.treeView);
+  const groupByDirectory = useUi((state) => state.groupByDirectory);
   const fileSort = useUi((state) => state.fileSort);
   const fileSortDirection = useUi((state) => state.fileSortDirection);
   const hideReviewed = useUi((state) => state.hideReviewed);
@@ -137,6 +139,21 @@ export const FileToolsRow = (): ReactNode => {
         {sortButton("path", "Path", "Sort by path — click again to flip direction")}
         {sortButton("size", "Diff size", "Sort by diff size — click again to flip direction")}
       </div>
+      {!treeView && (
+        <Tooltip
+          content={groupByDirectory ? "Group by directory (on)" : "Group by directory (off)"}
+        >
+          <button
+            type="button"
+            className={`push quiet btn btn-toggle sb-tool-btn${groupByDirectory ? " on active" : ""}`}
+            aria-pressed={groupByDirectory}
+            aria-label="Group by directory"
+            onClick={() => setGroupByDirectory(!groupByDirectory)}
+          >
+            Group
+          </button>
+        </Tooltip>
+      )}
       <Tooltip content="Hide files already marked reviewed">
         <button
           type="button"
@@ -200,6 +217,7 @@ export const FileList = (): ReactNode => {
   const filter = useUi((state) => state.filter);
   const hideReviewed = useUi((state) => state.hideReviewed);
   const treeView = useUi((state) => state.treeView);
+  const groupByDirectory = useUi((state) => state.groupByDirectory);
   const fileSort = useUi((state) => state.fileSort);
   const fileSortDirection = useUi((state) => state.fileSortDirection);
   const collapsedDirs = useUi((state) => state.collapsedDirs);
@@ -211,7 +229,7 @@ export const FileList = (): ReactNode => {
   const files = session
     ? visibleFiles(filesInScope(session, scope), filter, hideReviewed, fileSort, fileSortDirection)
     : [];
-  const rows = withDirLabels(files);
+  const rows = withDirLabels(files, groupByDirectory);
   const tree = useMemo(
     () => buildTree(files, fileSort, fileSortDirection),
     [files, fileSort, fileSortDirection],
@@ -277,7 +295,12 @@ export const FileList = (): ReactNode => {
           <span className={`status status-dot status-${file.status} ${file.status}`}>
             {statusLetter[file.status] ?? "M"}
           </span>
-          <span className="file-name">{file.path.split("/").pop()}</span>
+          <span className="file-name">
+            {!treeView && !groupByDirectory && directoryOf(file.path) ? (
+              <span className="file-dir-prefix muted">{directoryOf(file.path)}/</span>
+            ) : null}
+            {file.path.split("/").pop()}
+          </span>
           {commentCount(file.path) > 0 && (
             <Tooltip content={`${commentCount(file.path)} comment(s)`}>
               <span className="cc churn">💬{commentCount(file.path)}</span>
