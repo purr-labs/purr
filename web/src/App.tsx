@@ -1027,7 +1027,10 @@ export const App = (): ReactNode => {
 
   const content: ReactNode =
     activeCommit !== null ? (
-      <CommitViewer commit={activeCommit} />
+      <CommitViewer
+        key={`${activeCommit.owner}/${activeCommit.repo}@${activeCommit.oid}`}
+        commit={activeCommit}
+      />
     ) : pr === null ? (
       <Landing />
     ) : session.data === undefined && session.isError ? (

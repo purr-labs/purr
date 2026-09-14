@@ -737,7 +737,7 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
                         cursor: "pointer",
                       }}
                       onClick={() => {
-                        openCommitSession(c.owner, c.repo, c.oid);
+                        openCommitSession(c.owner, c.repo, c.oid, c.path);
                         setSessionsMenuOpen(false);
                       }}
                       role="button"

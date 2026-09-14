@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { CommitRefPayload, DiffFile, DiffLine } from "@purr/api-types";
 import { ArrowUpDown, FileCode, GitCommit, Split } from "lucide-react";
 
@@ -23,15 +23,37 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
   const [filterQuery, setFilterQuery] = useState("");
   const [sortBy, setSortBy] = useState<"path" | "churn">("path");
 
+  const prevCommitOidRef = useRef(commit.oid);
+  const prevPropPathRef = useRef(commit.path);
+
+  if (commit.oid !== prevCommitOidRef.current) {
+    prevCommitOidRef.current = commit.oid;
+    prevPropPathRef.current = commit.path;
+    setSelectedPath(commit.path ?? null);
+  } else if (commit.path !== prevPropPathRef.current) {
+    prevPropPathRef.current = commit.path;
+    setSelectedPath(commit.path ?? null);
+  }
+
   const detail = detailQuery.data;
 
   useEffect(() => {
-    if (commit.path) {
-      setSelectedPath(commit.path);
-    } else if (detail && detail.files.length > 0 && selectedPath === null) {
-      setSelectedPath(detail.files[0]!.path);
+    if (detail && detail.files.length > 0) {
+      setSelectedPath((current) => {
+        if (current !== null && detail.files.some((f) => f.path === current)) {
+          return current;
+        }
+        if (commit.path && detail.files.some((f) => f.path === commit.path)) {
+          return commit.path;
+        }
+        return detail.files[0]!.path;
+      });
     }
-  }, [commit.path, detail, selectedPath]);
+  }, [detail, commit.path]);
+
+  const handleSelectPath = (path: string): void => {
+    setSelectedPath(path);
+  };
 
   const filteredFiles = useMemo(() => {
     if (!detail) return [];
@@ -140,13 +162,13 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
               <li
                 key={file.path}
                 className={`${styles.fileItem}${isSelected ? ` ${styles.selected}` : ""}`}
-                onClick={() => setSelectedPath(file.path)}
+                onClick={() => handleSelectPath(file.path)}
                 role="button"
                 tabIndex={0}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
-                    setSelectedPath(file.path);
+                    handleSelectPath(file.path);
                   }
                 }}
               >

@@ -144,4 +144,140 @@ describe("CommitViewer", () => {
     expect(blobPanel?.path).toBe("src/blame.ts");
     expect(blobPanel?.rev).toBe(commitRef.oid);
   });
+
+  it("allows switching files when opened from a specific file (e.g. from blame)", async () => {
+    resetUi({
+      pr: { owner: "octo", repo: "purr", number: 1 },
+      activeCommit: { ...commitRef, path: "src/blame.ts" },
+    });
+
+    const viewerDiff: DiffResponse = {
+      files: [
+        {
+          path: "src/viewer.ts",
+          oldPath: "src/viewer.ts",
+          displayPath: "src/viewer.ts",
+          status: "added",
+          binary: false,
+          additions: 1,
+          deletions: 0,
+          hunks: [
+            {
+              header: "class Viewer",
+              oldStart: 0,
+              newStart: 1,
+              lines: [
+                {
+                  type: "add",
+                  text: "+ export const Viewer = true;",
+                  oldNumber: null,
+                  newNumber: 1,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      whitespaceOnly: false,
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url: string) => {
+        if (url.includes("/diff")) {
+          if (url.includes("src%2Fviewer.ts") || url.includes("src/viewer.ts")) {
+            return { status: 200, ok: true, json: async () => viewerDiff };
+          }
+          return { status: 200, ok: true, json: async () => commitDiff };
+        }
+        return { status: 200, ok: true, json: async () => commitDetail };
+      }),
+    );
+
+    renderWithData(<CommitViewer commit={{ ...commitRef, path: "src/blame.ts" }} />, { session });
+
+    await waitFor(() => expect(screen.getByText("feat: add super blame feature")).toBeTruthy());
+
+    const blameItem = screen.getByText("src/blame.ts").closest("li")!;
+    const viewerItem = screen.getByText("src/viewer.ts").closest("li")!;
+
+    expect(blameItem.className).toMatch(/selected/);
+    expect(viewerItem.className).not.toMatch(/selected/);
+
+    // Switch to second file
+    fireEvent.click(viewerItem);
+
+    await waitFor(() => {
+      expect(viewerItem.className).toMatch(/selected/);
+      expect(blameItem.className).not.toMatch(/selected/);
+    });
+
+    await waitFor(() =>
+      expect(
+        screen.getByText((_content, node) => node?.textContent === "+ export const Viewer = true;"),
+      ).toBeTruthy(),
+    );
+
+    // Switch back with keyboard
+    fireEvent.keyDown(blameItem, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(blameItem.className).toMatch(/selected/);
+      expect(viewerItem.className).not.toMatch(/selected/);
+    });
+  });
+
+  it("falls back to the first available file if the requested path is not in the commit", async () => {
+    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url: string) => {
+        if (url.includes("/diff")) {
+          return { status: 200, ok: true, json: async () => commitDiff };
+        }
+        return { status: 200, ok: true, json: async () => commitDetail };
+      }),
+    );
+
+    renderWithData(<CommitViewer commit={{ ...commitRef, path: "nonexistent.ts" }} />, { session });
+
+    await waitFor(() => expect(screen.getByText("feat: add super blame feature")).toBeTruthy());
+
+    const blameItem = screen.getByText("src/blame.ts").closest("li")!;
+    await waitFor(() => {
+      expect(blameItem.className).toMatch(/selected/);
+    });
+  });
+
+  it("updates selected path when commit prop changes", async () => {
+    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url: string) => {
+        if (url.includes("/diff")) {
+          return { status: 200, ok: true, json: async () => commitDiff };
+        }
+        return { status: 200, ok: true, json: async () => commitDetail };
+      }),
+    );
+
+    const { rerender } = renderWithData(
+      <CommitViewer commit={{ ...commitRef, path: "src/blame.ts" }} />,
+      { session },
+    );
+
+    await waitFor(() => expect(screen.getByText("feat: add super blame feature")).toBeTruthy());
+    const blameItem = screen.getByText("src/blame.ts").closest("li")!;
+    const viewerItem = screen.getByText("src/viewer.ts").closest("li")!;
+    expect(blameItem.className).toMatch(/selected/);
+
+    rerender(<CommitViewer commit={{ ...commitRef, path: "src/viewer.ts" }} />);
+
+    await waitFor(() => {
+      expect(viewerItem.className).toMatch(/selected/);
+      expect(blameItem.className).not.toMatch(/selected/);
+    });
+  });
 });
