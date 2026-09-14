@@ -245,6 +245,15 @@ describe("Sidebar selection", () => {
     const fileRow = container.querySelector(".file.sb-sel")!;
     expect(fileRow).toBeTruthy();
     expect(fileRow.textContent).toContain("widget.ts");
+    expect(fileRow.querySelector(".churn-widget")).toBeTruthy();
+  });
+
+  it("renders file-dir-prefix when groupByDirectory is off", () => {
+    resetUi({ scope: "head", path: "src/widget.ts", groupByDirectory: false });
+    const { container } = renderWithData(<Sidebar />);
+
+    const fileRow = container.querySelector(".file.sb-sel")!;
+    expect(fileRow.querySelector(".file-dir-prefix")?.textContent).toBe("src/");
   });
 });
 

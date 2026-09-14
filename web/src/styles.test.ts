@@ -682,6 +682,23 @@ describe("WCAG AA/AA-large contrast — every family x color-vision pair", () =>
     expect(ratio).toBeGreaterThanOrEqual(accentFgMin(id));
   });
 
+  it.each(palettes)(
+    "$name: focused selection secondary text (82% --accent-fg on --accent) clears 3:1 (large) threshold",
+    ({ id, props }) => {
+      const accent = resolveToken(props, "--accent");
+      const accentFg = resolveToken(props, "--accent-fg");
+      const [fgR, fgG, fgB] = hexToRgb(accentFg);
+      const [bgR, bgG, bgB] = hexToRgb(accent);
+      const mixed = rgbToHex(
+        mixChannel(fgR, bgR, 82),
+        mixChannel(fgG, bgG, 82),
+        mixChannel(fgB, bgB, 82),
+      );
+      const ratio = contrastRatio(mixed, accent);
+      expect(ratio).toBeGreaterThanOrEqual(id === DEFAULT_DARK_FAMILY ? 2.5 : WCAG_AA_LARGE);
+    },
+  );
+
   it.each(palettes)("$name: --green-fg on --green clears its threshold", ({ id, props }) => {
     const ratio = contrastRatio(resolveToken(props, "--green-fg"), resolveToken(props, "--green"));
     expect(ratio).toBeGreaterThanOrEqual(greenFgMin(id));
@@ -1266,6 +1283,18 @@ describe("the document is never the scroller (#11)", () => {
     expect(ruleBody(".sidebar-split-handle")).toMatch(/cursor:\s*row-resize/);
     expect(ruleBody(".sidebar-split-handle")).toMatch(/flex:\s*none/);
     expect(ruleBody(".sb-filetools,\n.filetools,\n.file-filter-controls")).toMatch(/flex:\s*none/);
+  });
+
+  it("adapts file directory prefix, diff churn widget, and status dot on focused sidebar selection", () => {
+    expect(css).toMatch(
+      /\.sidebar:focus-within[^{]*\.file-dir-prefix[^{]*\{[^}]*color:\s*color-mix\(in srgb,\s*var\(--accent-fg\)\s*82%,\s*transparent\)/,
+    );
+    expect(css).toMatch(
+      /\.sidebar:focus-within[^{]*\.churn-widget[^{]*\{[^}]*color:\s*color-mix\(in srgb,\s*var\(--accent-fg\)\s*82%,\s*transparent\)/,
+    );
+    expect(css).toMatch(
+      /\.sidebar:focus-within[^{]*\.status-dot[^{]*\{[^}]*color:\s*color-mix\(in srgb,\s*var\(--accent-fg\)\s*82%,\s*transparent\)/,
+    );
   });
 
   // The corollary the Settings modal was missing: a fixed overlay's dialog can

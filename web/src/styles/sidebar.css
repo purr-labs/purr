@@ -687,3 +687,39 @@
   text-decoration: none;
   display: inline-block;
 }
+
+.sidebar:focus-within .sb-row.sb-sel .file-dir-prefix,
+.sidebar:focus-within .sb-row.active .file-dir-prefix,
+.sidebar:focus-within .srclist .row.sel .file-dir-prefix,
+.sidebar:focus-within .file.active .file-dir-prefix,
+.sidebar:focus-within .sb-row.sb-sel .reverted-badge,
+.sidebar:focus-within .sb-row.active .reverted-badge,
+.sidebar:focus-within .file.active .reverted-badge,
+.sidebar:focus-within .sb-row.sb-sel .churn-widget,
+.sidebar:focus-within .sb-row.sb-sel .churn-widget .plus,
+.sidebar:focus-within .sb-row.sb-sel .churn-widget .minus,
+.sidebar:focus-within .sb-row.active .churn-widget,
+.sidebar:focus-within .sb-row.active .churn-widget .plus,
+.sidebar:focus-within .sb-row.active .churn-widget .minus,
+.sidebar:focus-within .srclist .row.sel .churn-widget,
+.sidebar:focus-within .srclist .row.sel .churn-widget .plus,
+.sidebar:focus-within .srclist .row.sel .churn-widget .minus,
+.sidebar:focus-within .file.active .churn-widget,
+.sidebar:focus-within .file.active .churn-widget .plus,
+.sidebar:focus-within .file.active .churn-widget .minus,
+.sidebar:focus-within .commit.active .churn-widget,
+.sidebar:focus-within .commit.active .churn-widget .plus,
+.sidebar:focus-within .commit.active .churn-widget .minus,
+.sidebar:focus-within .sb-row.sb-sel .churn .plus,
+.sidebar:focus-within .sb-row.sb-sel .churn .minus,
+.sidebar:focus-within .sb-row.active .churn .plus,
+.sidebar:focus-within .sb-row.active .churn .minus,
+.sidebar:focus-within .srclist .row.sel .churn .plus,
+.sidebar:focus-within .srclist .row.sel .churn .minus,
+.sidebar:focus-within .sb-row.sb-sel .status-dot,
+.sidebar:focus-within .sb-row.sb-sel .sb-status,
+.sidebar:focus-within .sb-row.active .status-dot,
+.sidebar:focus-within .srclist .row.sel .status,
+.sidebar:focus-within .file.active .status-dot {
+  color: color-mix(in srgb, var(--accent-fg) 82%, transparent);
+}
