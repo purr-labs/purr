@@ -281,6 +281,41 @@ describe("BlamePanel", () => {
     expect(useUi.getState().scope).toBe("c1oid");
   });
 
+  it("offers 'View file at commit' which opens a pinned blob split panel", async () => {
+    open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+    vi.stubGlobal("fetch", routedFetch([]));
+    renderWithData(<BlamePanel />, { session });
+
+    await waitFor(() => expect(screen.getByText("add widget core")).toBeTruthy());
+    const viewFileBtn = screen.getAllByRole("button", { name: "View file at commit" })[0]!;
+    expect(viewFileBtn).toBeTruthy();
+    fireEvent.click(viewFileBtn);
+
+    expect(useUi.getState().blamePanelOpen).toBe(false);
+    const panels = useUi.getState().panels.panels;
+    const blobPanel = panels.find((p) => p.kind === "blob");
+    expect(blobPanel).toBeDefined();
+    expect(blobPanel?.path).toBe("src/widget.ts");
+    expect(blobPanel?.rev).toBe("c1oid");
+    expect(blobPanel?.pinned).toBe(true);
+  });
+
+  it("offers 'View commit changes' which opens a commit session", async () => {
+    open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+    vi.stubGlobal("fetch", routedFetch([]));
+    renderWithData(<BlamePanel />, { session });
+
+    await waitFor(() => expect(screen.getByText("add widget core")).toBeTruthy());
+    const viewCommitBtn = screen.getAllByRole("button", { name: "View commit changes" })[0]!;
+    expect(viewCommitBtn).toBeTruthy();
+    fireEvent.click(viewCommitBtn);
+
+    expect(useUi.getState().blamePanelOpen).toBe(false);
+    expect(useUi.getState().activeCommit?.oid).toBe("c1oid");
+    expect(useUi.getState().activeCommit?.owner).toBe("octo");
+    expect(useUi.getState().activeCommit?.repo).toBe("purr");
+  });
+
   it("Escape closes the panel (blameTarget survives, so reopening remembers it)", () => {
     open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
     vi.stubGlobal("fetch", routedFetch([]));

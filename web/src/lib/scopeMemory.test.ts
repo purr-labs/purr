@@ -256,6 +256,29 @@ describe("resolvePanels across a split", () => {
     );
     expect(resolved.panels.map((panel) => panel.path)).toEqual(["docs/four.md", "src/two.ts"]);
   });
+
+  it("leaves pinned and blob panels untouched during scope retargeting", () => {
+    const blobPanel = {
+      id: "p2",
+      kind: "blob" as const,
+      path: "historical.ts",
+      dir: null,
+      rev: "def9999",
+      line: 12,
+      pinned: true,
+    };
+    const inputLayout = {
+      panels: [{ id: "p1", kind: "diff" as const, path: "src/one.ts", dir: null }, blobPanel],
+      active: "p1",
+    };
+    const resolved = resolvePanels(
+      location({ p1: { path: "docs/four.md" }, p2: { path: "src/two.ts" } }, "p1"),
+      inputLayout,
+      FILES,
+    );
+    expect(resolved.panels[0]?.path).toBe("docs/four.md");
+    expect(resolved.panels[1]).toEqual(blobPanel);
+  });
 });
 
 describe("prune", () => {

@@ -6,6 +6,7 @@
 import type {
   AttachmentPayload,
   CommentMode,
+  CommitRefPayload,
   DiffFile,
   FileView,
   DeleteBranchResultPayload,
@@ -118,6 +119,7 @@ import {
   lineDraftKey,
   loadLargeDiff,
   markSeen,
+  openBlobPanel,
   openSplitPanel,
   openTab,
   openTabBackground,
@@ -471,6 +473,57 @@ export const selectFile = (path: string | null): void => {
 export const openInSplit = (path: string): void => {
   openSplitPanel(path);
   expandAncestors(path);
+};
+
+/** Opens a historical file snapshot at an exact revision in a pinned split panel. */
+export const viewFileAtCommit = (path: string, rev: string, line?: number | null): void => {
+  openBlobPanel(path, rev, line);
+};
+
+/** Opens a dedicated commit inspection session. */
+export const openCommitSession = (
+  owner: string,
+  repo: string,
+  oid: string,
+  path?: string,
+): void => {
+  const currentPr = useUi.getState().pr;
+  const targetPath = path ?? useUi.getState().path ?? undefined;
+  const commitRef: CommitRefPayload = { owner, repo, oid, path: targetPath };
+  const currentCommits = useUi.getState().commitTabs ?? [];
+  const exists = currentCommits.some((c) => c.owner === owner && c.repo === repo && c.oid === oid);
+  const nextCommits = exists
+    ? currentCommits.map((c) =>
+        c.owner === owner && c.repo === repo && c.oid === oid ? commitRef : c,
+      )
+    : [...currentCommits, commitRef];
+  useUi.setState((state) => ({
+    activeCommit: commitRef,
+    commitTabs: nextCommits,
+    lastReviewRef: currentPr ?? state.lastReviewRef,
+    blamePanelOpen: false,
+  }));
+};
+
+/** Closes a commit inspection tab. */
+export const closeCommitSession = (oid: string): void => {
+  useUi.setState((state) => {
+    const nextCommits = (state.commitTabs ?? []).filter((c) => c.oid !== oid);
+    const wasActive = state.activeCommit?.oid === oid;
+    return {
+      commitTabs: nextCommits,
+      activeCommit: wasActive ? (nextCommits[0] ?? null) : state.activeCommit,
+    };
+  });
+};
+
+/** Returns from commit inspection to the active PR review. */
+export const returnToPrReview = (): void => {
+  const lastPr = useUi.getState().lastReviewRef;
+  useUi.setState({
+    activeCommit: null,
+    pr: lastPr ?? useUi.getState().tabs[0] ?? null,
+  });
 };
 
 /**

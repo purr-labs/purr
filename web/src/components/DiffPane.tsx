@@ -16,6 +16,7 @@ import {
 } from "react";
 import { Popover } from "../ui/Popover/Popover.tsx";
 import type {
+  BlameLine,
   CommentMode,
   DiffFile,
   DiffLine,
@@ -114,11 +115,12 @@ import {
   type ThreadPlacements,
   type UnplacedReason,
 } from "../lib/threadPlacement.ts";
-import { parseSinceScope, scopeChipLabel, sinceScope } from "../lib/scope.ts";
-import { exactTime, relativeTimeLong } from "../lib/time.ts";
+import { parseSinceScope, scopeChipLabel, scopeRevs, sinceScope } from "../lib/scope.ts";
+import { exactTime, relativeTime, relativeTimeLong } from "../lib/time.ts";
 import {
   useBlobLines,
   useDiff,
+  useFileBlame,
   useLineMaps,
   useMentionUrlResolver,
   useNotes,
@@ -141,6 +143,7 @@ import {
   prTabKey,
   registerEditing,
   saveDraft,
+  setHoveredBlameOid,
   toast,
   unregisterEditing,
   useUi,
@@ -2063,6 +2066,76 @@ const LineActionsStrip = ({
   );
 };
 
+export const blameAgeBucket = (authorTime: string): 0 | 1 | 2 | 3 | 4 => {
+  const ageMs = Math.max(0, Date.now() - new Date(authorTime).getTime());
+  const ageDays = ageMs / (1000 * 60 * 60 * 24);
+  if (ageDays < 1) return 0;
+  if (ageDays < 7) return 1;
+  if (ageDays < 30) return 2;
+  if (ageDays < 180) return 3;
+  return 4;
+};
+
+export interface BlameGutterState {
+  blameMap: Map<number, BlameLine> | null;
+  active: boolean;
+}
+
+export const BlameGutterContext = createContext<BlameGutterState>({
+  blameMap: null,
+  active: false,
+});
+
+export const BlameGutterCell = ({
+  path,
+  side,
+  line,
+  prevLine,
+}: {
+  path: string;
+  side: Side;
+  line: number | null;
+  prevLine?: number | null;
+}): ReactNode => {
+  const { blameMap, active: blameGutterOpen } = useContext(BlameGutterContext);
+  const hoveredBlameOid = useUi((state) => state.hoveredBlameOid);
+  if (!blameGutterOpen) return null;
+  if (line === null) {
+    return <td className="blame-col empty" />;
+  }
+  const blameLine = blameMap?.get(line);
+  if (!blameLine) {
+    return <td className="blame-col empty" />;
+  }
+  const prevBlame = prevLine ? blameMap?.get(prevLine) : undefined;
+  const isFirstInRun = !prevBlame || prevBlame.oid !== blameLine.oid;
+  const isHovered = Boolean(hoveredBlameOid && blameLine.oid === hoveredBlameOid);
+  const bucket = blameAgeBucket(blameLine.authorTime);
+
+  return (
+    <td
+      className={`blame-col${isHovered ? " blame-commit-match" : ""}`}
+      title={`${blameLine.short} · ${blameLine.author} · ${relativeTimeLong(blameLine.authorTime)}: ${blameLine.summary}`}
+      onMouseEnter={() => setHoveredBlameOid(blameLine.oid)}
+      onMouseLeave={() => setHoveredBlameOid(null)}
+      onClick={() => openBlame(path, side, line)}
+    >
+      <span
+        className={`blame-gutter-stripe blame-age-${bucket}${isHovered ? " blame-highlight" : ""}`}
+      />
+      {isFirstInRun && (
+        <div className="blame-col-content">
+          <span className="blame-col-author" title={blameLine.author}>
+            {blameLine.author}
+          </span>
+          <span className="blame-col-date">{relativeTime(blameLine.authorTime)}</span>
+          <span className="blame-col-sha">{blameLine.short}</span>
+        </div>
+      )}
+    </td>
+  );
+};
+
 const GutterCell = ({
   path,
   side,
@@ -2088,6 +2161,26 @@ const GutterCell = ({
   const selected = useUi(
     (state) => line !== null && inSelection(state.lineSelection, path, side, line),
   );
+  const { blameMap, active: blameGutterOpen } = useContext(BlameGutterContext);
+  const hoveredBlameOid = useUi((state) => state.hoveredBlameOid);
+  const blameLine = blameGutterOpen && line !== null ? blameMap?.get(line) : undefined;
+  const isHoveredCommit = Boolean(
+    blameLine && hoveredBlameOid && blameLine.oid === hoveredBlameOid,
+  );
+
+  const stripe = blameLine ? (
+    <span
+      className={`blame-gutter-stripe blame-age-${blameAgeBucket(blameLine.authorTime)}${isHoveredCommit ? " blame-highlight" : ""}`}
+      title={`${blameLine.short} · ${blameLine.author} · ${relativeTimeLong(blameLine.authorTime)}: ${blameLine.summary}`}
+      onMouseEnter={() => setHoveredBlameOid(blameLine.oid)}
+      onMouseLeave={() => setHoveredBlameOid(null)}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (line !== null) openBlame(path, side, line);
+      }}
+    />
+  ) : null;
+
   if (line === null || display === null) {
     return (
       <td className={`num ${tone}`} data-side={side}>
@@ -2097,7 +2190,7 @@ const GutterCell = ({
   }
   return (
     <td
-      className={`num ${tone} ${selected ? "range-selected" : ""}`}
+      className={`num ${tone} ${selected ? "range-selected" : ""} ${isHoveredCommit ? "blame-commit-match" : ""}`}
       data-side={side}
       // A Notes-panel jump scrolls to whichever gutter cell carries the
       // target's side+line — both unified's two per-row cells and split's
@@ -2105,6 +2198,7 @@ const GutterCell = ({
       data-line-key={`${side}:${line}`}
       {...gutterGestureProps(path, side, line)}
     >
+      {stripe}
       {actions}
       {display}
     </td>
@@ -2147,6 +2241,7 @@ const UnifiedRow = memo(function UnifiedRow({
   path,
   oldPath,
   line,
+  prevLine,
   partner,
   language,
   active,
@@ -2157,6 +2252,7 @@ const UnifiedRow = memo(function UnifiedRow({
   /** The file's pre-image path (see `BlameButton`'s doc) — same as `path` unless renamed. */
   oldPath: string;
   line: DiffLine;
+  prevLine?: DiffLine;
   /** The line's intraline pair on the other side, when it has exactly one. */
   partner: DiffLine | undefined;
   language: string | null;
@@ -2166,6 +2262,8 @@ const UnifiedRow = memo(function UnifiedRow({
 }): ReactNode {
   const side: Side = line.type === "del" ? "LEFT" : "RIGHT";
   const number = line.type === "del" ? line.oldNumber : line.newNumber;
+  const { active: blameGutterOpen } = useContext(BlameGutterContext);
+  const totalCols = 3 + (blameGutterOpen ? 1 : 0);
   const marker = line.type === "add" ? "+" : line.type === "del" ? "−" : " ";
   // A unified context row stands for BOTH sides of the line: existing
   // LEFT-side threads (and notes) must render here — they have no
@@ -2236,6 +2334,14 @@ const UnifiedRow = memo(function UnifiedRow({
           if (number !== null) focusOn(side, number);
         }}
       >
+        <BlameGutterCell
+          path={path}
+          side={side}
+          line={number}
+          prevLine={
+            prevLine ? (prevLine.type === "del" ? prevLine.oldNumber : prevLine.newNumber) : null
+          }
+        />
         <GutterCell
           path={path}
           side={line.type === "context" ? "RIGHT" : "LEFT"}
@@ -2263,11 +2369,11 @@ const UnifiedRow = memo(function UnifiedRow({
           </div>
         </td>
       </tr>
-      {composer && <ComposerRow target={composer} columns={3} />}
+      {composer && <ComposerRow target={composer} columns={totalCols} />}
       {noteFormOpen && number !== null && (
-        <NoteFormRow target={{ side, line: number }} columns={3} />
+        <NoteFormRow target={{ side, line: number }} columns={totalCols} />
       )}
-      <ThreadsRow threads={threads} columns={3} />
+      <ThreadsRow threads={threads} columns={totalCols} />
     </>
   );
 });
@@ -2395,12 +2501,15 @@ const UnifiedRows = ({
     }
     return built;
   }, [file, windowed]);
-  const row = (line: DiffLine, hunkIndex: number, key: number): ReactNode => (
+  const { active: blameGutterOpen } = useContext(BlameGutterContext);
+  const totalCols = 3 + (blameGutterOpen ? 1 : 0);
+  const row = (line: DiffLine, hunkIndex: number, key: number, prevLine?: DiffLine): ReactNode => (
     <UnifiedRow
       key={key}
       path={path}
       oldPath={oldPath}
       line={line}
+      prevLine={prevLine}
       partner={partnersByHunk?.[hunkIndex]?.get(line)}
       language={language}
       active={active}
@@ -2413,15 +2522,22 @@ const UnifiedRows = ({
     return chunks.map((chunk, chunkIndex) => (
       <RowChunk
         key={chunkIndex}
-        columns={3}
+        columns={totalCols}
         rowCount={chunk.rows.length + (chunk.head ? 1 : 0)}
         ranges={chunk.ranges}
         active={active}
         initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
         render={() => (
           <>
-            {chunk.head && <HunkHead hunk={chunk.head} columns={3} />}
-            {chunk.rows.map((line, lineIndex) => row(line, chunk.hunkIndex, lineIndex))}
+            {chunk.head && <HunkHead hunk={chunk.head} columns={totalCols} />}
+            {chunk.rows.map((line, lineIndex) =>
+              row(
+                line,
+                chunk.hunkIndex,
+                lineIndex,
+                lineIndex > 0 ? chunk.rows[lineIndex - 1] : undefined,
+              ),
+            )}
           </>
         )}
       />
@@ -2431,8 +2547,10 @@ const UnifiedRows = ({
     <tbody>
       {file.hunks.map((hunk, hunkIndex) => (
         <Fragment key={hunkIndex}>
-          <HunkHead hunk={hunk} columns={3} />
-          {hunk.lines.map((line, lineIndex) => row(line, hunkIndex, lineIndex))}
+          <HunkHead hunk={hunk} columns={totalCols} />
+          {hunk.lines.map((line, lineIndex) =>
+            row(line, hunkIndex, lineIndex, lineIndex > 0 ? hunk.lines[lineIndex - 1] : undefined),
+          )}
         </Fragment>
       ))}
     </tbody>
@@ -2443,6 +2561,7 @@ const SplitCell = ({
   path,
   oldPath,
   line,
+  prevLine,
   language,
   side,
   notes,
@@ -2452,18 +2571,21 @@ const SplitCell = ({
   /** The file's pre-image path (see `BlameButton`'s doc) — same as `path` unless renamed. */
   oldPath: string;
   line: DiffLine | null;
+  prevLine?: DiffLine | null;
   language: string | null;
   side: Side;
   notes: NotePayload[];
   /** Precomputed highlighted (+ intraline-marked, if paired) HTML for `line`. */
   html: string | null;
 }): ReactNode => {
+  const { active: blameGutterOpen } = useContext(BlameGutterContext);
   // Split view colors diff state per CELL, not per row: a del/add pair shares
   // one row (red left, green right), and the missing side of a one-sided
   // change must stay neutral — a row-level add/del class would paint both.
   if (!line) {
     return (
       <>
+        {side === "RIGHT" && blameGutterOpen && <td className="blame-col empty" />}
         <td className={`num empty ${side === "LEFT" ? "left" : "right"}`} data-side={side} />
         <td className={`code empty ${side === "LEFT" ? "left" : "right"}`} data-side={side} />
       </>
@@ -2474,6 +2596,14 @@ const SplitCell = ({
     side === "LEFT" ? (line.type === "del" ? "del" : "") : line.type === "add" ? "add" : "";
   return (
     <>
+      {side === "RIGHT" && (
+        <BlameGutterCell
+          path={path}
+          side="RIGHT"
+          line={number}
+          prevLine={prevLine ? prevLine.newNumber : null}
+        />
+      )}
       <GutterCell
         path={path}
         side={side}
@@ -2534,6 +2664,7 @@ const SplitRow = memo(function SplitRow({
   oldPath,
   left,
   right,
+  prevRight,
   plain,
   language,
   active,
@@ -2545,6 +2676,7 @@ const SplitRow = memo(function SplitRow({
   oldPath: string;
   left: DiffLine | null;
   right: DiffLine | null;
+  prevRight?: DiffLine | null;
   /** Skip intraline pairing entirely (huge diffs render plain — see lib/largeDiff). */
   plain: boolean;
   language: string | null;
@@ -2552,6 +2684,8 @@ const SplitRow = memo(function SplitRow({
   placements: ThreadPlacements;
   noteGroups: Map<string, NotePayload[]>;
 }): ReactNode {
+  const { active: blameGutterOpen } = useContext(BlameGutterContext);
+  const totalCols = 4 + (blameGutterOpen ? 1 : 0);
   // No add/del class on the ROW: `tr.add td.code` (unified's coloring)
   // would paint BOTH columns, empty placeholder included. SplitCell
   // tones each cell instead.
@@ -2618,15 +2752,16 @@ const SplitRow = memo(function SplitRow({
           path={path}
           oldPath={oldPath}
           line={right}
+          prevLine={prevRight}
           language={language}
           side="RIGHT"
           notes={anchor === null ? [] : notesAt(noteGroups, "RIGHT", anchor)}
           html={rightHtml}
         />
       </tr>
-      {open && <ComposerRow target={open} columns={4} />}
-      {noteFormTarget && <NoteFormRow target={noteFormTarget} columns={4} />}
-      <ThreadsRow threads={threads} columns={4} />
+      {open && <ComposerRow target={open} columns={totalCols} />}
+      {noteFormTarget && <NoteFormRow target={noteFormTarget} columns={totalCols} />}
+      <ThreadsRow threads={threads} columns={totalCols} />
     </>
   );
 });
@@ -2650,6 +2785,8 @@ const SplitRows = ({
   const oldPath = file.oldPath ?? path;
   const placements = useContext(PlacementsContext);
   const noteGroups = useNoteGroups(path);
+  const { active: blameGutterOpen } = useContext(BlameGutterContext);
+  const totalCols = 4 + (blameGutterOpen ? 1 : 0);
   // Memoized per file so re-renders hand every row its previous left/right
   // references (the rows' memo props must stay stable).
   const pairsByHunk = useMemo(() => file.hunks.map((hunk) => splitPairs(hunk.lines)), [file]);
@@ -2669,6 +2806,7 @@ const SplitRows = ({
   const row = (
     { left, right }: { left: DiffLine | null; right: DiffLine | null },
     key: number,
+    prevRight?: DiffLine | null,
   ): ReactNode => (
     <SplitRow
       key={key}
@@ -2676,6 +2814,7 @@ const SplitRows = ({
       oldPath={oldPath}
       left={left}
       right={right}
+      prevRight={prevRight}
       plain={plain}
       language={language}
       active={active}
@@ -2688,15 +2827,17 @@ const SplitRows = ({
     return chunks.map((chunk, chunkIndex) => (
       <RowChunk
         key={chunkIndex}
-        columns={4}
+        columns={totalCols}
         rowCount={chunk.rows.length + (chunk.head ? 1 : 0)}
         ranges={chunk.ranges}
         active={active}
         initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
         render={() => (
           <>
-            {chunk.head && <HunkHead hunk={chunk.head} columns={4} />}
-            {chunk.rows.map((pair, pairIndex) => row(pair, pairIndex))}
+            {chunk.head && <HunkHead hunk={chunk.head} columns={totalCols} />}
+            {chunk.rows.map((pair, pairIndex) =>
+              row(pair, pairIndex, pairIndex > 0 ? chunk.rows[pairIndex - 1]?.right : undefined),
+            )}
           </>
         )}
       />
@@ -2704,12 +2845,17 @@ const SplitRows = ({
   }
   return (
     <tbody>
-      {file.hunks.map((hunk, hunkIndex) => (
-        <Fragment key={hunkIndex}>
-          <HunkHead hunk={hunk} columns={4} />
-          {(pairsByHunk[hunkIndex] ?? []).map((pair, pairIndex) => row(pair, pairIndex))}
-        </Fragment>
-      ))}
+      {pairsByHunk.map((pairs, hunkIndex) => {
+        const hunk = file.hunks[hunkIndex];
+        return (
+          <Fragment key={hunkIndex}>
+            {hunk && <HunkHead hunk={hunk} columns={totalCols} />}
+            {pairs.map((pair, pairIndex) =>
+              row(pair, pairIndex, pairIndex > 0 ? pairs[pairIndex - 1]?.right : undefined),
+            )}
+          </Fragment>
+        );
+      })}
     </tbody>
   );
 };
@@ -2811,17 +2957,21 @@ const useSplitTableWidth = (): {
 const SplitColgroup = ({
   ratio,
   tableWidthPx,
+  blameOpen,
 }: {
   ratio: number;
   tableWidthPx: number | null;
+  blameOpen?: boolean;
 }): ReactNode => {
+  const blameExtra = blameOpen ? 200 : 0;
   if (tableWidthPx !== null) {
-    const codeTotal = Math.max(0, tableWidthPx - 2 * GUTTER_WIDTH);
+    const codeTotal = Math.max(0, tableWidthPx - 2 * GUTTER_WIDTH - blameExtra);
     const leftPx = codeTotal * (ratio / 100);
     return (
       <colgroup>
         <col style={{ width: GUTTER_WIDTH }} />
         <col style={{ width: leftPx }} />
+        {blameOpen && <col style={{ width: 200 }} />}
         <col style={{ width: GUTTER_WIDTH }} />
         <col style={{ width: codeTotal - leftPx }} />
       </colgroup>
@@ -2831,18 +2981,20 @@ const SplitColgroup = ({
     <colgroup>
       <col style={{ width: GUTTER_WIDTH }} />
       <col style={{ width: splitCodeWidth(ratio) }} />
+      {blameOpen && <col style={{ width: 200 }} />}
       <col style={{ width: GUTTER_WIDTH }} />
       <col style={{ width: splitCodeWidth(100 - ratio) }} />
     </colgroup>
   );
 };
 
-/** Unified view's three columns — two fixed gutters, one flexible code column. */
-const UnifiedColgroup = (): ReactNode => (
+/** Unified view's columns — two fixed gutters, optional blame gutter, one flexible code column. */
+const UnifiedColgroup = ({ blameOpen }: { blameOpen?: boolean }): ReactNode => (
   <colgroup>
+    {blameOpen && <col style={{ width: 200 }} />}
     <col style={{ width: GUTTER_WIDTH }} />
     <col style={{ width: GUTTER_WIDTH }} />
-    <col style={{ width: `calc(100% - ${2 * GUTTER_WIDTH}px)` }} />
+    <col style={{ width: `calc(100% - ${2 * GUTTER_WIDTH + (blameOpen ? 200 : 0)}px)` }} />
   </colgroup>
 );
 
@@ -3011,6 +3163,16 @@ export const FileDiffBody = ({
   // and render all wait for an explicit "Load diff" (or a jump into the file).
   const gate = useLargeDiffGate(path);
   const diff = useDiff(gate.collapsed ? null : path);
+  const blameGutterOpen = useUi((state) => state.blameGutterOpen);
+  const session = useSession().data;
+  const scope = useUi((state) => state.scope);
+  const revs = session ? scopeRevs(session, scope) : null;
+  const blameRev = revs?.head ?? null;
+  const fileBlame = useFileBlame(path, blameRev, blameGutterOpen);
+  const blameMap = useMemo(() => {
+    if (!fileBlame.data?.lines) return null;
+    return new Map(fileBlame.data.lines.map((l) => [l.line, l]));
+  }, [fileBlame.data]);
   // While a new file's diff loads, `diff.data` is the previous file's
   // (keepPreviousData). Rendering that under the new file's header would show
   // the wrong hunks, so mismatched placeholder data never falls back to [0].
@@ -3073,120 +3235,126 @@ export const FileDiffBody = ({
   const plain = renderPlain(diffLineCount(file));
   const language = plain ? null : languageFor(path);
   return (
-    <FilePathContext.Provider value={path}>
-      <PlacementsProvider file={file}>
-        {(shown) => (
-          <DiffFileContext.Provider value={shown}>
-            <FileThreadsBlock path={path} />
-            <div
-              className="diff-table-wrap"
-              ref={setCombinedWrapRef}
-              onWheel={(event) => {
-                if (view !== "split" || wrap) return;
-                if (Math.abs(event.deltaX) === 0) return;
-                const target = event.target instanceof HTMLElement ? event.target : null;
-                const cell = target?.closest("td[data-side]");
-                const side =
-                  cell?.getAttribute("data-side") ??
-                  (event.clientX <
-                  (wrapContainerRef.current?.getBoundingClientRect().left ?? 0) + leftColWidth
-                    ? "LEFT"
-                    : "RIGHT");
-                // Set ONLY the scrollbar position here; its onScroll owns the
-                // --split-scroll-* var. Writing the var here too invalidated
-                // the whole table subtree twice per wheel event.
-                if (side === "LEFT" && leftScrollbarRef.current) {
-                  leftScrollbarRef.current.scrollLeft += event.deltaX;
-                } else if (side === "RIGHT" && rightScrollbarRef.current) {
-                  rightScrollbarRef.current.scrollLeft += event.deltaX;
-                }
-              }}
-            >
-              {plain && (
-                <div className="plain-render-note">
-                  Syntax highlighting disabled for this large diff
-                </div>
-              )}
-              <table
-                className={`diff-table${wrap ? "" : " nowrap"}${view === "split" ? " split" : ""}`}
+    <BlameGutterContext.Provider value={{ blameMap, active: blameGutterOpen }}>
+      <FilePathContext.Provider value={path}>
+        <PlacementsProvider file={file}>
+          {(shown) => (
+            <DiffFileContext.Provider value={shown}>
+              <FileThreadsBlock path={path} />
+              <div
+                className="diff-table-wrap"
+                ref={setCombinedWrapRef}
+                onWheel={(event) => {
+                  if (view !== "split" || wrap) return;
+                  if (Math.abs(event.deltaX) === 0) return;
+                  const target = event.target instanceof HTMLElement ? event.target : null;
+                  const cell = target?.closest("td[data-side]");
+                  const side =
+                    cell?.getAttribute("data-side") ??
+                    (event.clientX <
+                    (wrapContainerRef.current?.getBoundingClientRect().left ?? 0) + leftColWidth
+                      ? "LEFT"
+                      : "RIGHT");
+                  // Set ONLY the scrollbar position here; its onScroll owns the
+                  // --split-scroll-* var. Writing the var here too invalidated
+                  // the whole table subtree twice per wheel event.
+                  if (side === "LEFT" && leftScrollbarRef.current) {
+                    leftScrollbarRef.current.scrollLeft += event.deltaX;
+                  } else if (side === "RIGHT" && rightScrollbarRef.current) {
+                    rightScrollbarRef.current.scrollLeft += event.deltaX;
+                  }
+                }}
               >
-                {view === "split" ? (
-                  <SplitColgroup ratio={splitRatio} tableWidthPx={tableWidthPx} />
-                ) : (
-                  <UnifiedColgroup />
-                )}
-                {view === "split" ? (
-                  <SplitRows
-                    file={shown}
-                    language={language}
-                    plain={plain}
-                    windowed={plain}
-                    active={active}
-                  />
-                ) : (
-                  <UnifiedRows
-                    file={shown}
-                    language={language}
-                    plain={plain}
-                    windowed={plain}
-                    active={active}
-                  />
-                )}
-              </table>
-              {view === "split" && (
-                <SplitResizeHandle
-                  ratio={splitRatio}
-                  onChange={setSplitRatio}
-                  onReset={() => setSplitRatio(50)}
-                />
-              )}
-              {view === "split" && !wrap && (
-                <div className="split-scrollbars" data-testid="split-scrollbars">
-                  <div
-                    className="split-scrollbar left"
-                    data-testid="split-scrollbar-left"
-                    ref={leftScrollbarRef}
-                    style={{ width: leftColWidth }}
-                    onScroll={(e) => {
-                      wrapContainerRef.current?.style.setProperty(
-                        "--split-scroll-left",
-                        `${e.currentTarget.scrollLeft}px`,
-                      );
-                    }}
-                  >
-                    <div
-                      style={{
-                        width: Math.max(leftColWidth, GUTTER_WIDTH + splitContentWidths.left),
-                        height: 1,
-                      }}
-                    />
+                {plain && (
+                  <div className="plain-render-note">
+                    Syntax highlighting disabled for this large diff
                   </div>
-                  <div
-                    className="split-scrollbar right"
-                    data-testid="split-scrollbar-right"
-                    ref={rightScrollbarRef}
-                    style={{ width: rightColWidth }}
-                    onScroll={(e) => {
-                      wrapContainerRef.current?.style.setProperty(
-                        "--split-scroll-right",
-                        `${e.currentTarget.scrollLeft}px`,
-                      );
-                    }}
-                  >
-                    <div
-                      style={{
-                        width: Math.max(rightColWidth, GUTTER_WIDTH + splitContentWidths.right),
-                        height: 1,
-                      }}
+                )}
+                <table
+                  className={`diff-table${wrap ? "" : " nowrap"}${view === "split" ? " split" : ""}`}
+                >
+                  {view === "split" ? (
+                    <SplitColgroup
+                      ratio={splitRatio}
+                      tableWidthPx={tableWidthPx}
+                      blameOpen={blameGutterOpen}
                     />
+                  ) : (
+                    <UnifiedColgroup blameOpen={blameGutterOpen} />
+                  )}
+                  {view === "split" ? (
+                    <SplitRows
+                      file={shown}
+                      language={language}
+                      plain={plain}
+                      windowed={plain}
+                      active={active}
+                    />
+                  ) : (
+                    <UnifiedRows
+                      file={shown}
+                      language={language}
+                      plain={plain}
+                      windowed={plain}
+                      active={active}
+                    />
+                  )}
+                </table>
+                {view === "split" && (
+                  <SplitResizeHandle
+                    ratio={splitRatio}
+                    onChange={setSplitRatio}
+                    onReset={() => setSplitRatio(50)}
+                  />
+                )}
+                {view === "split" && !wrap && (
+                  <div className="split-scrollbars" data-testid="split-scrollbars">
+                    <div
+                      className="split-scrollbar left"
+                      data-testid="split-scrollbar-left"
+                      ref={leftScrollbarRef}
+                      style={{ width: leftColWidth }}
+                      onScroll={(e) => {
+                        wrapContainerRef.current?.style.setProperty(
+                          "--split-scroll-left",
+                          `${e.currentTarget.scrollLeft}px`,
+                        );
+                      }}
+                    >
+                      <div
+                        style={{
+                          width: Math.max(leftColWidth, GUTTER_WIDTH + splitContentWidths.left),
+                          height: 1,
+                        }}
+                      />
+                    </div>
+                    <div
+                      className="split-scrollbar right"
+                      data-testid="split-scrollbar-right"
+                      ref={rightScrollbarRef}
+                      style={{ width: rightColWidth }}
+                      onScroll={(e) => {
+                        wrapContainerRef.current?.style.setProperty(
+                          "--split-scroll-right",
+                          `${e.currentTarget.scrollLeft}px`,
+                        );
+                      }}
+                    >
+                      <div
+                        style={{
+                          width: Math.max(rightColWidth, GUTTER_WIDTH + splitContentWidths.right),
+                          height: 1,
+                        }}
+                      />
+                    </div>
                   </div>
-                </div>
-              )}
-            </div>
-          </DiffFileContext.Provider>
-        )}
-      </PlacementsProvider>
-    </FilePathContext.Provider>
+                )}
+              </div>
+            </DiffFileContext.Provider>
+          )}
+        </PlacementsProvider>
+      </FilePathContext.Provider>
+    </BlameGutterContext.Provider>
   );
 };
 

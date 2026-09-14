@@ -60,11 +60,14 @@ import type {
   AttachmentPayload,
   AttachmentRequest,
   BlamePayload,
+  BlobPayload,
   BootPayload,
   BrowsePayload,
   CommentMode,
+  CommitDetailPayload,
   ConnectivityPayload,
   DeleteBranchResultPayload,
+  DiffResponse,
   GcResult,
   HistoryPayload,
   NotesPayload,
@@ -127,6 +130,9 @@ const sendJson = (res: ServerResponse, status: number, payload: unknown): void =
 
 /** Thrown by the request validators below; mapped to an HTTP 400. */
 class BadRequest extends Error {}
+
+/** Thrown when a requested resource is not found; mapped to an HTTP 404. */
+class NotFound extends Error {}
 
 /**
  * The one message every not-outboxable-while-offline mutation fails with —
@@ -1655,6 +1661,9 @@ const cloneAction = (tail: string | undefined): "deepen" | "cancel" | null => {
   return null;
 };
 
+/** `/api/repos/:owner/:repo/<tail>` — repository-level inspection routes. */
+const REPOS_PATH = /^\/api\/repos\/([\w.-]+)\/([\w.-]+)\/(.+)$/;
+
 /**
  * Validates a POST /api/attachments body. The repo is validated with the same
  * segment rules PR paths use — it reaches gh argv, so `..` and leading-`-`
@@ -2199,10 +2208,18 @@ export const startServer = async ({
       const path = requireKnownPath(entry, url.searchParams.get("path"));
       ensureHistoryOnDemand(entry.session);
       const rev = requireKnownRev(entry.session, url.searchParams.get("rev"));
-      const { from, to } = requireLineRange(
-        url.searchParams.get("from"),
-        url.searchParams.get("to"),
-      );
+      const isAll = url.searchParams.get("all") === "true";
+      let from: number;
+      let to: number;
+      if (isAll) {
+        const fileLines = git.blobLineArray(git.fileContentAt(rev, path, entry.session.dir));
+        from = 1;
+        to = Math.max(1, fileLines.length);
+      } else {
+        const range = requireLineRange(url.searchParams.get("from"), url.searchParams.get("to"));
+        from = range.from;
+        to = range.to;
+      }
       try {
         return review.blameFor(entry.session, { path, rev, from, to });
       } catch (error) {
@@ -2250,6 +2267,52 @@ export const startServer = async ({
         if (error instanceof git.HistoryError) throw new BadRequest(error.message);
         throw error;
       }
+    },
+
+    "GET blob": (entry, ref, url): BlobPayload => {
+      const path = requireString(url.searchParams.get("path"), "path");
+      const rev = requireString(url.searchParams.get("rev"), "rev");
+      const resolved =
+        git
+          .gitOrNull(...git.inDir(entry.session.dir, ["rev-parse", "--verify", `${rev}^{commit}`]))
+          ?.trim() ??
+        git.gitOrNull(...git.inDir(entry.session.dir, ["rev-parse", "--verify", rev]))?.trim();
+      if (!resolved) throw new BadRequest(`unknown revision: ${rev}`);
+      const blob = git.fileBlobAt(resolved, path, entry.session.dir);
+      if (!blob) throw new NotFound(`file not found: ${path} at ${rev}`);
+      return {
+        owner: ref.owner,
+        repo: ref.repo,
+        rev,
+        oid: resolved,
+        path,
+        content: blob.content,
+        lines: blob.lines,
+        totalLines: blob.totalLines,
+        binary: blob.binary,
+        size: blob.size,
+      };
+    },
+
+    "GET commit": (entry, ref, url): CommitDetailPayload => {
+      const oid = requireString(url.searchParams.get("oid"), "oid");
+      const resolved = git
+        .gitOrNull(...git.inDir(entry.session.dir, ["rev-parse", "--verify", `${oid}^{commit}`]))
+        ?.trim();
+      if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
+      return review.commitDetailFor(entry.session.dir, resolved, ref.owner, ref.repo);
+    },
+
+    "GET commit/diff": (entry, _ref, url): DiffResponse => {
+      const oid = requireString(url.searchParams.get("oid"), "oid");
+      const resolved = git
+        .gitOrNull(...git.inDir(entry.session.dir, ["rev-parse", "--verify", `${oid}^{commit}`]))
+        ?.trim();
+      if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
+      const path = url.searchParams.get("path") || undefined;
+      const context = requireContext(url.searchParams.get("context"));
+      const ignoreWhitespace = isWhitespaceHidden(url.searchParams.get("ws"));
+      return review.commitDiffFor(entry.session.dir, resolved, { path, context, ignoreWhitespace });
     },
 
     "GET search": ({ session }, ref, url): SearchResponse =>
@@ -3230,6 +3293,133 @@ export const startServer = async ({
         };
         return sendJson(res, 200, payload);
       }
+      const reposMatch = req.method === "GET" ? REPOS_PATH.exec(url.pathname) : null;
+      if (reposMatch?.[1] && reposMatch[2] && reposMatch[3]) {
+        const [, ownerRaw, repoRaw, tail] = reposMatch;
+        if (!isValidRepoSegment(ownerRaw) || !isValidRepoSegment(repoRaw)) {
+          throw new BadRequest(`invalid repo: ${ownerRaw}/${repoRaw}`);
+        }
+        const owner = ownerRaw.toLowerCase();
+        const repo = repoRaw.toLowerCase();
+        const ref = { owner, repo, number: 0 };
+        let dir: string | null = null;
+        const openRef = sessions.openRefs().find((r) => r.owner === owner && r.repo === repo);
+        if (openRef) {
+          const entry = await sessions.open(openRef);
+          dir = entry.session.dir;
+        } else {
+          const cacheDir = cloneCachePath(ref);
+          if (existsSync(cacheDir)) {
+            dir = cacheDir;
+          } else {
+            const cwd = process.cwd();
+            if (git.insideRepo() && git.remoteRepoOf(cwd)?.toLowerCase() === `${owner}/${repo}`) {
+              dir = cwd;
+            } else {
+              for (const saved of store.listSessions()) {
+                if (
+                  saved.repo.toLowerCase() === `${owner}/${repo}` &&
+                  saved.repoPath &&
+                  existsSync(saved.repoPath)
+                ) {
+                  dir = saved.repoPath;
+                  break;
+                }
+              }
+            }
+          }
+        }
+        if (!dir) {
+          return sendJson(res, 404, { error: `no clone found for ${owner}/${repo}` });
+        }
+
+        if (tail === "blob") {
+          const path = requireString(url.searchParams.get("path"), "path");
+          const rev = requireString(url.searchParams.get("rev"), "rev");
+          const resolved =
+            git
+              .gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${rev}^{commit}`]))
+              ?.trim() ?? git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", rev]))?.trim();
+          if (!resolved) throw new BadRequest(`unknown revision: ${rev}`);
+          const blob = git.fileBlobAt(resolved, path, dir);
+          if (!blob) throw new NotFound(`file not found: ${path} at ${rev}`);
+          return sendJson(res, 200, {
+            owner,
+            repo,
+            rev,
+            oid: resolved,
+            path,
+            content: blob.content,
+            lines: blob.lines,
+            totalLines: blob.totalLines,
+            binary: blob.binary,
+            size: blob.size,
+          });
+        }
+
+        if (tail === "blame") {
+          const path = requireString(url.searchParams.get("path"), "path");
+          const rev = requireString(url.searchParams.get("rev"), "rev");
+          const resolved =
+            git
+              .gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${rev}^{commit}`]))
+              ?.trim() ?? git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", rev]))?.trim();
+          if (!resolved) throw new BadRequest(`unknown revision: ${rev}`);
+          const isAll = url.searchParams.get("all") === "true";
+          let from = 1;
+          let to = 1;
+          if (isAll) {
+            const fileLines = git.blobLineArray(git.fileContentAt(resolved, path, dir));
+            to = Math.max(1, fileLines.length);
+          } else {
+            const range = requireLineRange(
+              url.searchParams.get("from"),
+              url.searchParams.get("to"),
+            );
+            from = range.from;
+            to = range.to;
+          }
+          const lines = git.blameLines(resolved, path, from, to, dir);
+          const historyScope = git.cloneHistoryOf(dir);
+          return sendJson(res, 200, {
+            path,
+            rev: resolved,
+            from,
+            to,
+            lines,
+            history: historyScope,
+          });
+        }
+
+        const commitDiffMatch = /^commits\/([0-9a-f]{7,64})\/diff$/.exec(tail);
+        if (commitDiffMatch?.[1]) {
+          const oid = commitDiffMatch[1];
+          const resolved = git
+            .gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${oid}^{commit}`]))
+            ?.trim();
+          if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
+          const path = url.searchParams.get("path") || undefined;
+          const context = requireContext(url.searchParams.get("context"));
+          const ignoreWhitespace = isWhitespaceHidden(url.searchParams.get("ws"));
+          return sendJson(
+            res,
+            200,
+            review.commitDiffFor(dir, resolved, { path, context, ignoreWhitespace }),
+          );
+        }
+
+        const commitMatch = /^commits\/([0-9a-f]{7,64})$/.exec(tail);
+        if (commitMatch?.[1]) {
+          const oid = commitMatch[1];
+          const resolved = git
+            .gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${oid}^{commit}`]))
+            ?.trim();
+          if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
+          return sendJson(res, 200, review.commitDetailFor(dir, resolved, owner, repo));
+        }
+
+        return sendJson(res, 404, { error: `unknown route: ${tail}` });
+      }
       const scoped = parsePrPath(url.pathname);
       // Every PR-scoped request opens (or reuses) its session, then reports
       // that access to the poller via `touch` — marking the PR hot and
@@ -3306,6 +3496,9 @@ export const startServer = async ({
             ? github.describeGhFailure(error)
             : stringifyStderr(error.stderr)
           : undefined;
+      if (error instanceof NotFound) {
+        return sendJson(res, 404, { error: message });
+      }
       // Validation failures FIRST: a BadRequest whose message happens to echo
       // a network-looking string (e.g. user input quoting gh stderr) is still
       // the client's 400, never an offline 503.

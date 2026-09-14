@@ -140,6 +140,7 @@ export const resolvePanels = (
 ): PanelLayout => {
   const fallback: PanelLocation = { path: firstPick(files), dir: null };
   const panels = layout.panels.map((panel) => {
+    if (panel.pinned || panel.kind === "blob") return panel;
     const memory = remembered?.panels[panel.id];
     const current: PanelLocation = { path: panel.path, dir: panel.dir };
     const order = prefer === "current" ? [current, memory] : [memory, current];

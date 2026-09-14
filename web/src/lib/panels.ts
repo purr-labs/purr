@@ -3,14 +3,23 @@
 // (PrDock) mirrors this state into real dockview panels; keeping the
 // transitions here keeps them testable without Dockview's DOM machinery.
 
+export type PanelKind = "diff" | "blob";
+
 export interface PanelState {
   readonly id: string;
+  readonly kind?: PanelKind;
   /** The file this panel shows; null renders the "select a file" empty state.
    * In folder view (`dir` non-null) this is the ACTIVE section's file. */
   readonly path: string | null;
   /** Folder-view root ("" = whole scope) — the panel renders every file under
    * it as one document. Null is the ordinary single-file view. */
   readonly dir: string | null;
+  /** Revision to inspect for blob panels. */
+  readonly rev?: string | null;
+  /** Optional line number to scroll to / highlight in blob panels. */
+  readonly line?: number | null;
+  /** Pinned panels are exempt from PR scopeMemory retargeting. */
+  readonly pinned?: boolean;
 }
 
 export interface PanelLayout {
@@ -80,6 +89,36 @@ export const openSplit = (layout: PanelLayout, path: string | null): PanelLayout
   const index = layout.panels.findIndex((panel) => panel.id === layout.active);
   const panels = [...layout.panels];
   panels.splice(index + 1, 0, { id, path, dir: null });
+  return { panels, active: id };
+};
+
+/** Adds or focuses a pinned blob panel displaying a file at a commit rev. */
+export const openBlobSplit = (
+  layout: PanelLayout,
+  path: string,
+  rev: string,
+  line?: number | null,
+): PanelLayout => {
+  const existing = layout.panels.find((p) => p.kind === "blob" && p.path === path && p.rev === rev);
+  if (existing) {
+    return {
+      panels: layout.panels.map((p) => (p.id === existing.id ? { ...p, line: line ?? p.line } : p)),
+      active: existing.id,
+    };
+  }
+  const id = newPanelId();
+  const index = layout.panels.findIndex((panel) => panel.id === layout.active);
+  const panels = [...layout.panels];
+  const insertIndex = index === -1 ? panels.length : index + 1;
+  panels.splice(insertIndex, 0, {
+    id,
+    kind: "blob",
+    path,
+    dir: null,
+    rev,
+    line: line ?? null,
+    pinned: true,
+  });
   return { panels, active: id };
 };
 

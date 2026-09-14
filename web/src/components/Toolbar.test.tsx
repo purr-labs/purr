@@ -1200,4 +1200,57 @@ describe("Sessions dropdown in Toolbar", () => {
       expect(screen.queryByRole("dialog", { name: "Open pull requests" })).toBeNull();
     });
   });
+
+  it("in commit inspection mode: renders Return to PR button, commit capsule, and returns to PR on click", async () => {
+    resetUi({
+      pr: null,
+      tabs: [fixtureRef],
+      lastReviewRef: fixtureRef,
+      activeCommit: {
+        owner: "octo",
+        repo: "purr",
+        oid: "abcdef1234567890abcdef1234567890abcdef12",
+      },
+      commitTabs: [
+        { owner: "octo", repo: "purr", oid: "abcdef1234567890abcdef1234567890abcdef12" },
+      ],
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        status: 200,
+        ok: true,
+        json: async () => ({
+          owner: "octo",
+          repo: "purr",
+          oid: "abcdef1234567890abcdef1234567890abcdef12",
+          short: "abcdef1",
+          subject: "commit inspection test subject",
+          body: "",
+          author: "octocat",
+          authorTime: "2026-09-10T00:00:00Z",
+          parents: [],
+          files: [],
+          churn: {
+            handwritten: { additions: 0, deletions: 0 },
+            generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
+            suffixes: [],
+          },
+        }),
+      }),
+    );
+
+    renderWithData(<Toolbar />);
+
+    const returnBtn = screen.getByRole("button", { name: `← Return to PR #${fixtureRef.number}` });
+    expect(returnBtn).toBeTruthy();
+
+    await waitFor(() => expect(screen.getByText("commit inspection test subject")).toBeTruthy());
+    expect(screen.getByText("@abcdef1")).toBeTruthy();
+
+    fireEvent.click(returnBtn);
+    expect(useUi.getState().activeCommit).toBeNull();
+    expect(useUi.getState().pr).toEqual(fixtureRef);
+  });
 });

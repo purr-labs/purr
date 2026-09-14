@@ -7,9 +7,10 @@
 // stashed with the tab.
 
 import { type ReactNode } from "react";
+import { X } from "lucide-react";
 import type { HistoryEntry, Side } from "@purr/api-types";
 
-import { closeBlame, jumpToBlameCommit } from "../actions.ts";
+import { closeBlame, jumpToBlameCommit, openCommitSession, viewFileAtCommit } from "../actions.ts";
 import { scopeRevs } from "../lib/scope.ts";
 import { exactTime, relativeTimeLong } from "../lib/time.ts";
 import { useBlame, useHistory, useSession } from "../queries.ts";
@@ -234,6 +235,33 @@ const BlameSection = ({
           that commit.
         </div>
       )}
+      <div className="blame-line-actions">
+        <button
+          type="button"
+          className="btn btn-sm btn-ghost"
+          onClick={() => {
+            viewFileAtCommit(blamed.pathAtCommit || path, blamed.oid, blamed.originalLine ?? line);
+            closeBlame();
+          }}
+          title="View this entire file as it was at this commit in a split panel"
+        >
+          View file at commit
+        </button>
+        <button
+          type="button"
+          className="btn btn-sm btn-ghost"
+          onClick={() => {
+            const [owner, name] = repo.split("/");
+            if (owner && name) {
+              openCommitSession(owner, name, blamed.oid, blamed.pathAtCommit || path);
+              closeBlame();
+            }
+          }}
+          title="Inspect all files changed by this commit in a dedicated session"
+        >
+          View commit changes
+        </button>
+      </div>
     </div>
   );
 };
@@ -246,18 +274,54 @@ const HistoryRow = ({
   entry: HistoryEntry;
   repo: string;
   prCommitOids: ReadonlySet<string>;
-}): ReactNode => (
-  <li className="blame-history-row">
-    <CommitRef oid={entry.oid} short={entry.short} repo={repo} inPr={prCommitOids.has(entry.oid)} />
-    <span className="blame-history-subject">{entry.subject}</span>
-    <span className="blame-history-meta">
-      {entry.author} · <Timestamp iso={entry.date} />
-    </span>
-    {entry.previousPath && (
-      <span className="blame-history-rename">renamed from {entry.previousPath}</span>
-    )}
-  </li>
-);
+}): ReactNode => {
+  const [owner, name] = repo.split("/");
+  return (
+    <li className="blame-history-row">
+      <div className="blame-history-header">
+        <CommitRef
+          oid={entry.oid}
+          short={entry.short}
+          repo={repo}
+          inPr={prCommitOids.has(entry.oid)}
+        />
+        <span className="blame-history-meta">
+          {entry.author} · <Timestamp iso={entry.date} />
+        </span>
+      </div>
+      <span className="blame-history-subject">{entry.subject}</span>
+      {entry.previousPath && (
+        <span className="blame-history-rename">renamed from {entry.previousPath}</span>
+      )}
+      <div className="blame-history-actions">
+        <button
+          type="button"
+          className="btn btn-xs btn-ghost"
+          onClick={() => {
+            viewFileAtCommit(entry.path, entry.oid);
+            closeBlame();
+          }}
+          title="View this file at this commit"
+        >
+          View file at commit
+        </button>
+        {owner && name && (
+          <button
+            type="button"
+            className="btn btn-xs btn-ghost"
+            onClick={() => {
+              openCommitSession(owner, name, entry.oid, entry.path);
+              closeBlame();
+            }}
+            title="Inspect this commit's changes"
+          >
+            View commit changes
+          </button>
+        )}
+      </div>
+    </li>
+  );
+};
 
 /** The file's rename-aware commit history, up to the scope's head-side rev —
  * always fetched once the panel has a target file, regardless of whether a
@@ -324,10 +388,15 @@ export const HistoryPopoverContent = ({
   const prCommitOids = new Set(session?.commits.map((commit) => commit.oid) ?? []);
   return (
     <div className={cx(styles["blame-panel"], "blame-popover-content")}>
-      <header>
+      <header className="blame-header">
         <h3>History</h3>
-        <button className="btn btn-ghost" aria-label="Close" onClick={onClose}>
-          ×
+        <button
+          type="button"
+          className="btn btn-icon-btn btn-ghost blame-close-btn"
+          aria-label="Close"
+          onClick={onClose}
+        >
+          <X size={14} />
         </button>
       </header>
       <div className="blame-path">{path}</div>
@@ -353,10 +422,15 @@ export const BlamePanelContent = ({
   const prCommitOids = new Set(session?.commits.map((commit) => commit.oid) ?? []);
   return (
     <div className={cx(styles["blame-panel"], "blame-popover-content")}>
-      <header>
+      <header className="blame-header">
         <h3>Blame</h3>
-        <button className="btn btn-ghost" aria-label="Close" onClick={onClose}>
-          ×
+        <button
+          type="button"
+          className="btn btn-icon-btn btn-ghost blame-close-btn"
+          aria-label="Close"
+          onClick={onClose}
+        >
+          <X size={14} />
         </button>
       </header>
       <div className="blame-path">{path}</div>

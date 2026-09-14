@@ -9,10 +9,10 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { ChevronsUpDown } from "lucide-react";
+import { ChevronsUpDown, GitCommit } from "lucide-react";
 import type { PrActivityPayload, PrRefPayload } from "@purr/api-types";
 
-import { openPr } from "../actions.ts";
+import { closeCommitSession, openCommitSession, openPr } from "../actions.ts";
 import { tabActivity, type LastSeenMark } from "../lib/activity.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { cx } from "../lib/cx.ts";
@@ -251,6 +251,8 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
   const open = useUi((state) => state.sessionsMenuOpen);
   const tabs = useUi((state) => state.tabs);
   const pr = useUi((state) => state.pr);
+  const commitTabs = useUi((state) => state.commitTabs);
+  const activeCommit = useUi((state) => state.activeCommit);
   const lastSeen = useUi((state) => state.lastSeen);
   const identities = useUi((state) => state.identities);
 
@@ -719,6 +721,55 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
                       onClose={onClose}
                       popupRef={popupRef}
                     />
+                  );
+                })}
+                {commitTabs.map((c) => {
+                  const isActive = activeCommit?.oid === c.oid;
+                  return (
+                    <li
+                      key={`commit-${c.oid}`}
+                      className={cx(styles["session-row"], isActive && styles["active"])}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        padding: "6px 10px",
+                        cursor: "pointer",
+                      }}
+                      onClick={() => {
+                        openCommitSession(c.owner, c.repo, c.oid);
+                        setSessionsMenuOpen(false);
+                      }}
+                      role="button"
+                      tabIndex={0}
+                    >
+                      <span
+                        className={styles["session-title"]}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 6,
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                        }}
+                      >
+                        <GitCommit size={14} style={{ flexShrink: 0 }} />
+                        <span style={{ fontFamily: "var(--font-mono, monospace)", fontSize: 12 }}>
+                          {c.owner}/{c.repo} @ {c.oid.slice(0, 7)}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        className={styles["session-close"]}
+                        aria-label={`Close commit ${c.oid.slice(0, 7)}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          closeCommitSession(c.oid);
+                        }}
+                      >
+                        ×
+                      </button>
+                    </li>
                   );
                 })}
               </ul>

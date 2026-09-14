@@ -15,7 +15,13 @@ import { installFakeGh } from "./helpers/fakeGh.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { startServer, requireKnownRev, requireKnownPath, requireLineRange } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
-import type { BlamePayload, HistoryPayload } from "@purr/api-types";
+import type {
+  BlamePayload,
+  BlobPayload,
+  CommitDetailPayload,
+  DiffResponse,
+  HistoryPayload,
+} from "@purr/api-types";
 import type { Session } from "../src/review.ts";
 import type { SessionEntry } from "../src/sessions.ts";
 
@@ -229,6 +235,57 @@ void test("GET .../blame and GET .../history: success, and validation of path/re
     history.commits.map((c) => c.oid),
     [headOid, midOid],
   );
+
+  // Whole file blame using all=true
+  const blameAllRes = await fetch(`${pr}/blame?path=src%2Fapp.ts&all=true`);
+  assert.equal(blameAllRes.status, 200);
+  const blameAll = await json<BlamePayload>(blameAllRes);
+  assert.equal(blameAll.lines.length, 3);
+  assert.equal(blameAll.from, 1);
+  assert.equal(blameAll.to, 3);
+
+  // Blob endpoint in PR route
+  const blobRes = await fetch(`${pr}/blob?path=src%2Fapp.ts&rev=${midOid}`);
+  assert.equal(blobRes.status, 200);
+  const blob = await json<BlobPayload>(blobRes);
+  assert.equal(blob.lines.length, 3);
+  assert.equal(blob.lines[1], "line two");
+  assert.equal(blob.binary, false);
+
+  // Commit endpoint in PR route
+  const commitRes = await fetch(`${pr}/commit?oid=${midOid}`);
+  assert.equal(commitRes.status, 200);
+  const commitDetail = await json<CommitDetailPayload>(commitRes);
+  assert.equal(commitDetail.oid, midOid);
+  assert.equal(commitDetail.subject, "add app.ts");
+  assert.equal(commitDetail.files.length, 1);
+
+  // Commit diff endpoint in PR route
+  const commitDiffRes = await fetch(`${pr}/commit/diff?oid=${midOid}`);
+  assert.equal(commitDiffRes.status, 200);
+  const commitDiff = await json<DiffResponse>(commitDiffRes);
+  assert.equal(commitDiff.files.length, 1);
+  assert.equal(commitDiff.files[0]?.path, "src/app.ts");
+
+  // Repository-scoped routes
+  const repoBlobRes = await fetch(
+    `${base}/api/repos/octo/blamesmoke/blob?path=src%2Fapp.ts&rev=${headOid}`,
+  );
+  assert.equal(repoBlobRes.status, 200);
+  const repoBlob = await json<BlobPayload>(repoBlobRes);
+  assert.equal(repoBlob.lines[1], "CHANGED");
+
+  const repoCommitRes = await fetch(`${base}/api/repos/octo/blamesmoke/commits/${headOid}`);
+  assert.equal(repoCommitRes.status, 200);
+  const repoCommit = await json<CommitDetailPayload>(repoCommitRes);
+  assert.equal(repoCommit.subject, "edit line two");
+
+  const repoCommitDiffRes = await fetch(
+    `${base}/api/repos/octo/blamesmoke/commits/${headOid}/diff`,
+  );
+  assert.equal(repoCommitDiffRes.status, 200);
+  const repoCommitDiff = await json<DiffResponse>(repoCommitDiffRes);
+  assert.equal(repoCommitDiff.files.length, 1);
 
   // A path this PR never touched: 400, not a git spawn on an untrusted path.
   const badPath = await fetch(`${pr}/blame?path=README.md&from=1&to=1`);

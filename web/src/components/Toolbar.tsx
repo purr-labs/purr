@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { PrLifecyclePayload } from "@purr/api-types";
 
-import { refresh, openPr } from "../actions.ts";
+import { refresh, openPr, returnToPrReview } from "../actions.ts";
 import { deriveCourt } from "../lib/court.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { samePrRef } from "../lib/hash.ts";
@@ -10,7 +10,7 @@ import { prStatusChip } from "../lib/prState.ts";
 import { pendingCommentCount } from "../lib/threads.ts";
 import { exactTime, relativeTime } from "../lib/time.ts";
 import { useIsTruncated } from "../lib/useIsTruncated.ts";
-import { useChecks, useReview, useSession, useStatus } from "../queries.ts";
+import { useChecks, useCommitDetail, useReview, useSession, useStatus } from "../queries.ts";
 import {
   openExclusiveModal,
   prTabKey,
@@ -228,6 +228,127 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
       </Tooltip>
     </div>
   );
+
+  const activeCommit = useUi((state) => state.activeCommit);
+  const commitDetail = useCommitDetail(
+    activeCommit?.owner ?? "",
+    activeCommit?.repo ?? "",
+    activeCommit?.oid ?? null,
+    activeCommit !== null,
+  );
+
+  if (activeCommit !== null) {
+    const returnTarget =
+      lastReviewRef && tabs.some((tab) => samePrRef(tab, lastReviewRef))
+        ? lastReviewRef
+        : (tabs[0] ?? null);
+    const returnIdentity = returnTarget ? identities[prTabKey(returnTarget)] : undefined;
+    const returnTitle = returnIdentity?.title;
+    const returnTargetName = returnTarget
+      ? `${returnTarget.owner}/${returnTarget.repo}#${returnTarget.number}`
+      : "";
+    const returnTooltip = returnTarget
+      ? returnTitle
+        ? `${returnTargetName} — ${returnTitle}`
+        : returnTargetName
+      : "";
+    const returnLabel = returnTarget ? `← Return to PR #${returnTarget.number}` : "← Return to PR";
+
+    return (
+      <header
+        className={cx("tb-toolbar", styles["tb-toolbar"])}
+        data-toolbar=""
+        aria-label="Toolbar"
+      >
+        <div className={cx("tb-lead", styles["tb-lead"])}>
+          {returnTarget && (
+            <Tooltip
+              content={returnTooltip ? `Return to review: ${returnTooltip}` : "Return to review"}
+            >
+              <button
+                type="button"
+                className={cx(
+                  "btn tb-btn tb-btn-return",
+                  styles["tb-btn"],
+                  styles["tb-btn-return"],
+                )}
+                aria-label={returnLabel}
+                onClick={returnToPrReview}
+              >
+                {returnLabel}
+              </button>
+            </Tooltip>
+          )}
+        </div>
+
+        <div className={cx("tb-center", styles["tb-center"])}>
+          <div className={cx("tb-capsule", styles["tb-capsule"])}>
+            <span className={cx("pr-number", styles["pr-number"])}>
+              @{activeCommit.oid.slice(0, 7)}
+            </span>
+            <span className={cx("pr-title-text", styles["pr-title-text"])}>
+              {commitDetail.data ? (
+                commitDetail.data.subject
+              ) : (
+                <>
+                  <Spinner size="sm" />
+                  Loading…
+                </>
+              )}
+            </span>
+            {commitDetail.data?.author && (
+              <span className={cx("pr-author tb-author", styles["pr-author"], styles["tb-author"])}>
+                {commitDetail.data.author}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className={cx("tb-sessions-slot", styles["tb-sessions-slot"])}>
+          <SessionsMenu variant="capsule" onOpen={() => setDetailsOpen(false)} />
+        </div>
+
+        <div className={cx("tb-trail", styles["tb-trail"])}>
+          {/* Unified/Split segmented control (v) */}
+          <span className={cx("tb-seg", styles["tb-seg"])} role="group" aria-label="View mode">
+            <Tooltip content="Unified view (v)">
+              <button
+                type="button"
+                className={view === "unified" ? "on" : ""}
+                aria-pressed={view === "unified"}
+                aria-label="Unified view"
+                onClick={() => setView("unified")}
+              >
+                <UnifiedViewIcon />
+              </button>
+            </Tooltip>
+            <Tooltip content="Split view (v)">
+              <button
+                type="button"
+                className={view === "split" ? "on" : ""}
+                aria-pressed={view === "split"}
+                aria-label="Split view"
+                onClick={() => setView("split")}
+              >
+                <SplitViewIcon />
+              </button>
+            </Tooltip>
+          </span>
+          <Tooltip content="Open a pull request (⌘K)">
+            <button
+              type="button"
+              className={cx("btn btn-icon-btn tb-btn", styles["tb-btn"])}
+              aria-label="Open a pull request"
+              onClick={() => openExclusiveModal("selector")}
+            >
+              <SearchIcon />
+            </button>
+          </Tooltip>
+          <HeaderSettingsSlot />
+        </div>
+      </header>
+    );
+  }
 
   if (activeRef === null) {
     const returnTarget =

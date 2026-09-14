@@ -1,0 +1,147 @@
+import { describe, expect, it, vi } from "vitest";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
+import type { CommitDetailPayload, DiffResponse } from "@purr/api-types";
+
+import { makeSession, renderWithData, resetUi } from "../test/fixtures.tsx";
+import { useUi } from "../store.ts";
+import { CommitViewer } from "./CommitViewer.tsx";
+
+const session = makeSession({
+  repo: "octo/purr",
+  base: "base-sha",
+  head: "head-sha",
+});
+
+const commitRef = {
+  owner: "octo",
+  repo: "purr",
+  oid: "abcdef1234567890abcdef1234567890abcdef12",
+};
+
+const commitDetail: CommitDetailPayload = {
+  owner: "octo",
+  repo: "purr",
+  oid: commitRef.oid,
+  short: "abcdef1",
+  subject: "feat: add super blame feature",
+  body: "This is the body of the commit explaining why.",
+  author: "Alice Developer",
+  authorTime: "2026-09-10T12:00:00Z",
+  parents: ["1234567"],
+  files: [
+    {
+      path: "src/blame.ts",
+      status: "modified",
+      oldPath: "src/blame.ts",
+      blob: "blob1",
+      additions: 10,
+      deletions: 2,
+      generated: false,
+      reviewed: false,
+    },
+    {
+      path: "src/viewer.ts",
+      status: "added",
+      oldPath: "src/viewer.ts",
+      blob: "blob2",
+      additions: 25,
+      deletions: 0,
+      generated: false,
+      reviewed: false,
+    },
+  ],
+  churn: {
+    handwritten: { additions: 35, deletions: 2 },
+    generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
+    suffixes: [],
+  },
+};
+
+const commitDiff: DiffResponse = {
+  files: [
+    {
+      path: "src/blame.ts",
+      oldPath: "src/blame.ts",
+      displayPath: "src/blame.ts",
+      status: "modified",
+      binary: false,
+      additions: 1,
+      deletions: 1,
+      hunks: [
+        {
+          header: "class BlameGutter",
+          oldStart: 1,
+          newStart: 1,
+          lines: [
+            {
+              type: "context",
+              text: "import { useState } from 'react';",
+              oldNumber: 1,
+              newNumber: 1,
+            },
+            { type: "del", text: "- const old = true;", oldNumber: 2, newNumber: null },
+            { type: "add", text: "+ const newBlame = true;", oldNumber: null, newNumber: 2 },
+          ],
+        },
+      ],
+    },
+  ],
+  whitespaceOnly: false,
+};
+
+describe("CommitViewer", () => {
+  it("renders commit metadata, changed files, and diff", async () => {
+    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url: string) => {
+        if (url.includes("/diff")) {
+          return { status: 200, ok: true, json: async () => commitDiff };
+        }
+        return { status: 200, ok: true, json: async () => commitDetail };
+      }),
+    );
+
+    renderWithData(<CommitViewer commit={commitRef} />, { session });
+
+    await waitFor(() => expect(screen.getByText("feat: add super blame feature")).toBeTruthy());
+    expect(screen.getByText("Alice Developer")).toBeTruthy();
+    expect(screen.getByText("abcdef1")).toBeTruthy();
+    expect(screen.getByText("Files Changed (2)")).toBeTruthy();
+    expect(screen.getByText("src/blame.ts")).toBeTruthy();
+    expect(screen.getByText("src/viewer.ts")).toBeTruthy();
+
+    await waitFor(() => expect(screen.getByText("@@ -1 +1 @@ class BlameGutter")).toBeTruthy());
+    expect(
+      screen.getByText((_content, node) => node?.textContent === "+ const newBlame = true;"),
+    ).toBeTruthy();
+  });
+
+  it("offers 'View file snapshot' which opens a pinned blob split panel", async () => {
+    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url: string) => {
+        if (url.includes("/diff")) {
+          return { status: 200, ok: true, json: async () => commitDiff };
+        }
+        return { status: 200, ok: true, json: async () => commitDetail };
+      }),
+    );
+
+    renderWithData(<CommitViewer commit={commitRef} />, { session });
+
+    await waitFor(() => expect(screen.getByText("feat: add super blame feature")).toBeTruthy());
+    const snapshotBtn = screen.getByRole("button", { name: "View file at commit" });
+    expect(snapshotBtn).toBeTruthy();
+    fireEvent.click(snapshotBtn);
+
+    const panels = useUi.getState().panels.panels;
+    const blobPanel = panels.find((p) => p.kind === "blob");
+    expect(blobPanel).toBeDefined();
+    expect(blobPanel?.path).toBe("src/blame.ts");
+    expect(blobPanel?.rev).toBe(commitRef.oid);
+  });
+});

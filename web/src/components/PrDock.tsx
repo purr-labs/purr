@@ -39,13 +39,15 @@ import { parsePrRefKey } from "../lib/prRef.ts";
 import { persistPr, readPr } from "../lib/uiState.ts";
 import { closePanelById, prTabKey, setActivePanel, useUi } from "../store.ts";
 import { DiffPane } from "./DiffPane.tsx";
+import { BlobPane } from "./BlobPane.tsx";
 
 /** Skinned via the `.dockview-theme-purr` variable block in dock.css. */
 const purrTheme: DockviewTheme = { name: "purr", className: "dockview-theme-purr", gap: 0 };
 
 const DiffPanel = (props: IDockviewPanelProps): ReactNode => <DiffPane panelId={props.api.id} />;
+const BlobPanel = (props: IDockviewPanelProps): ReactNode => <BlobPane panelId={props.api.id} />;
 
-const components = { diff: DiffPanel };
+const components = { diff: DiffPanel, blob: BlobPanel };
 
 export type PrDockTabApi = Pick<
   IDockviewPanelHeaderProps["api"],
@@ -127,6 +129,11 @@ export const PrDockTab = ({ api }: PrDockTabProps): ReactNode => {
  * wording matches the body's own empty state.
  */
 const panelTitle = (panel: PanelState): string => {
+  if (panel.kind === "blob" && panel.path && panel.rev) {
+    const filename = panel.path.split("/").pop() ?? panel.path;
+    const shortRev = panel.rev.slice(0, 7);
+    return `${filename} @ ${shortRev}`;
+  }
   if (panel.dir !== null)
     return panel.dir === "" ? "All files" : (panel.dir.split("/").pop() ?? "");
   return panel.path?.split("/").pop() ?? "Select a file";
@@ -308,7 +315,7 @@ export const PrDock = ({ prKey }: { prKey: string }): ReactNode => {
         for (const panel of layout.panels) {
           api.addPanel({
             id: panel.id,
-            component: "diff",
+            component: panel.kind === "blob" ? "blob" : "diff",
             title: panelTitle(panel),
             ...(previous ? { position: { referencePanel: previous, direction: "right" } } : {}),
           });
@@ -333,15 +340,16 @@ export const PrDock = ({ prKey }: { prKey: string }): ReactNode => {
             // ever added. Confirm the candidate still exists first.
             const activeId = api.activePanel?.id;
             const reference = activeId && api.getPanel(activeId) ? activeId : undefined;
+            const component = panel.kind === "blob" ? "blob" : "diff";
             if (reference) {
               addPanelWithEqualShare(api, {
                 id: panel.id,
-                component: "diff",
+                component,
                 title: panelTitle(panel),
                 referencePanel: reference,
               });
             } else {
-              api.addPanel({ id: panel.id, component: "diff", title: panelTitle(panel) });
+              api.addPanel({ id: panel.id, component, title: panelTitle(panel) });
             }
           } else if (existing.title !== panelTitle(panel)) {
             existing.api.setTitle(panelTitle(panel));

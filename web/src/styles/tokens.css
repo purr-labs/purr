@@ -29,6 +29,11 @@
   --yellow: #9a6700;
   /* GitHub's "done" hue — the merged-PR purple (light: done.fg). */
   --purple: #8250df;
+  --blame-0: #0284c7;
+  --blame-1: #2563eb;
+  --blame-2: #7c3aed;
+  --blame-3: #c026d3;
+  --blame-4: #94a3b8;
   /* Syntax hues (see "syntax" section below) — highlight.js's GitHub Light
      theme, ported onto seven semantic roles instead of hljs classes. */
   --hl-keyword: #d73a49;
@@ -188,6 +193,11 @@
   --red: #f85149;
   --yellow: #d29922;
   --purple: #ab7df8;
+  --blame-0: #38bdf8;
+  --blame-1: #3b82f6;
+  --blame-2: #8b5cf6;
+  --blame-3: #d946ef;
+  --blame-4: #64748b;
   --hl-keyword: #ff7b72;
   --hl-fn: #d2a8ff;
   --hl-attr: #79c0ff;

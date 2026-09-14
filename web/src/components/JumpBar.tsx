@@ -19,7 +19,13 @@ import { reviewedKey, useInflight } from "../lib/inflight.ts";
 import { rangeViewOf, scopeChipLabel, sinceScopeOf } from "../lib/scope.ts";
 import { useIsTruncated } from "../lib/useIsTruncated.ts";
 import { useSession } from "../queries.ts";
-import { effectiveContext, openFileComposer, setActivePanelPath, useUi } from "../store.ts";
+import {
+  effectiveContext,
+  openFileComposer,
+  setActivePanelPath,
+  toggleBlameGutter,
+  useUi,
+} from "../store.ts";
 import { HistoryPopoverContent } from "./BlamePanel.tsx";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 import { CommitIcon, FileIcon, FolderIcon, HistoryIcon } from "./icons.tsx";
@@ -41,6 +47,7 @@ export const JumpBar = (): ReactNode => {
   const wrap = useUi((state) => state.wrap);
   const blamePanelOpen = useUi((state) => state.blamePanelOpen);
   const blameTarget = useUi((state) => state.blameTarget);
+  const blameGutterOpen = useUi((state) => state.blameGutterOpen);
   const activeRef = useUi((state) => state.pr);
 
   const historyButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -419,6 +426,18 @@ export const JumpBar = (): ReactNode => {
             onClick={toggleFolderView}
           >
             Folder view
+          </button>
+        </Tooltip>
+        <Tooltip content={path ? "Toggle commit heatmap gutter (b)" : "Open a file first"}>
+          <button
+            type="button"
+            className={`btn btn-icon-btn btn-toggle${blameGutterOpen ? " on" : ""}`}
+            aria-pressed={blameGutterOpen}
+            aria-label="Blame gutter"
+            disabled={!path}
+            onClick={toggleBlameGutter}
+          >
+            <CommitIcon />
           </button>
         </Tooltip>
         {path && (

@@ -39,6 +39,7 @@ import { SessionTelemetry } from "./components/SessionTelemetry.tsx";
 import { SearchPanel } from "./components/SearchPanel.tsx";
 import { SettingsModal } from "./components/SettingsModal.tsx";
 import { BusyAnnouncer, LoadingLine } from "./components/Spinner.tsx";
+import { CommitViewer } from "./components/CommitViewer.tsx";
 import { Toast } from "./components/Toast.tsx";
 import { buildHash, parseHash, samePrRef } from "./lib/hash.ts";
 import { filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
@@ -59,6 +60,7 @@ import {
   setInspectorTab,
   showLanding,
   toast,
+  toggleBlameGutter,
   toggleConversation,
   toggleExclusiveModal,
   toggleInbox,
@@ -530,6 +532,7 @@ const useKeyboard = (ready: boolean): void => {
         x: cycleContext,
         "/": () => document.getElementById("file-filter")?.focus(),
         s: () => useUi.setState((state) => ({ searchPanelOpen: !state.searchPanelOpen })),
+        b: toggleBlameGutter,
         i: toggleInbox,
         // "d" for discussion: every letter with a better mnemonic is taken
         // ("c" comments, "o" is the inbox's own open-in-diff key).
@@ -937,6 +940,7 @@ export const SessionLoadingView = ({
 
 export const App = (): ReactNode => {
   const pr = useUi((state) => state.pr);
+  const activeCommit = useUi((state) => state.activeCommit);
   const selectorOpen = useUi((state) => state.activeModal === "selector");
   const inspectorOpen = useUi((state) => state.inspector.open);
   const sidebarOpen = useUi((state) => state.sidebarOpen);
@@ -1021,7 +1025,9 @@ export const App = (): ReactNode => {
   const panelId = "active-pr-panel";
 
   const content: ReactNode =
-    pr === null ? (
+    activeCommit !== null ? (
+      <CommitViewer commit={activeCommit} />
+    ) : pr === null ? (
       <Landing />
     ) : session.data === undefined && session.isError ? (
       <main
@@ -1109,8 +1115,8 @@ export const App = (): ReactNode => {
       <Toolbar />
       <SessionTelemetry />
       {content}
-      {pr !== null && <ReviewBar />}
-      {pr !== null && <SearchPanel />}
+      {pr !== null && activeCommit === null && <ReviewBar />}
+      {pr !== null && activeCommit === null && <SearchPanel />}
       <Toast />
       <BusyAnnouncer />
       <Help />

@@ -9,9 +9,11 @@ import {
 import type {
   BlamePayload,
   BlobLinesPayload,
+  BlobPayload,
   BootPayload,
   ClonePayload,
   BrowsePayload,
+  CommitDetailPayload,
   ConnectivityPayload,
   DiffResponse,
   HistoryPayload,
@@ -968,6 +970,144 @@ export const useBlame = (
   // A shallow answer is also news about the CLONE — see `useArmClonePoll`.
   useArmClonePoll(query.data?.history === "shallow", query.dataUpdatedAt);
   return query;
+};
+
+export const fileBlameKey = (
+  ref: PrRefPayload | null,
+  owner: string,
+  repo: string,
+  path: string,
+  rev: string,
+) => ["fileBlame", ref ? prKey(ref) : `${owner}/${repo}`, path, rev] as const;
+
+export const useFileBlame = (
+  path: string | null,
+  rev: string | null,
+  enabled: boolean,
+): UseQueryResult<BlamePayload> => {
+  const pr = useUi((state) => state.pr);
+  const session = useSession().data;
+  const owner = pr?.owner ?? session?.repo.split("/")[0] ?? "";
+  const repo = pr?.repo ?? session?.repo.split("/")[1] ?? "";
+  const ready = enabled && path !== null && rev !== null && owner !== "" && repo !== "";
+  return useQuery({
+    queryKey: ready ? fileBlameKey(pr, owner, repo, path, rev) : ["fileBlame", "none"],
+    enabled: ready,
+    staleTime: 60_000,
+    queryFn: () => {
+      if (pr) {
+        return api<BlamePayload>(
+          `${prPath(pr)}/blame?path=${encodeURIComponent(path!)}&rev=${encodeURIComponent(rev!)}&all=true`,
+        );
+      }
+      return api<BlamePayload>(
+        `/api/repos/${owner}/${repo}/blame?path=${encodeURIComponent(path!)}&rev=${encodeURIComponent(rev!)}&all=true`,
+      );
+    },
+  });
+};
+
+export const blobKey = (
+  owner: string,
+  repo: string,
+  path: string,
+  rev: string,
+  pr: PrRefPayload | null,
+) => ["blob", owner, repo, path, rev, pr ? prKey(pr) : "none"] as const;
+
+export const useBlob = (
+  owner: string,
+  repo: string,
+  path: string | null,
+  rev: string | null,
+  enabled: boolean = true,
+): UseQueryResult<BlobPayload> => {
+  const pr = useUi((state) => state.pr);
+  const ready = enabled && path !== null && rev !== null && owner !== "" && repo !== "";
+  return useQuery({
+    queryKey: ready ? blobKey(owner, repo, path, rev, pr) : ["blob", "none"],
+    enabled: ready,
+    staleTime: 5 * 60_000,
+    queryFn: () => {
+      if (pr && pr.owner === owner && pr.repo === repo) {
+        return api<BlobPayload>(
+          `${prPath(pr)}/blob?path=${encodeURIComponent(path!)}&rev=${encodeURIComponent(rev!)}`,
+        );
+      }
+      return api<BlobPayload>(
+        `/api/repos/${owner}/${repo}/blob?path=${encodeURIComponent(path!)}&rev=${encodeURIComponent(rev!)}`,
+      );
+    },
+  });
+};
+
+export const commitDetailKey = (
+  owner: string,
+  repo: string,
+  oid: string,
+  pr: PrRefPayload | null,
+) => ["commitDetail", owner, repo, oid, pr ? prKey(pr) : "none"] as const;
+
+export const useCommitDetail = (
+  owner: string,
+  repo: string,
+  oid: string | null,
+  enabled: boolean = true,
+): UseQueryResult<CommitDetailPayload> => {
+  const pr = useUi((state) => state.pr);
+  const ready = enabled && oid !== null && owner !== "" && repo !== "";
+  return useQuery({
+    queryKey: ready ? commitDetailKey(owner, repo, oid, pr) : ["commitDetail", "none"],
+    enabled: ready,
+    staleTime: 5 * 60_000,
+    queryFn: () => {
+      if (pr && pr.owner === owner && pr.repo === repo) {
+        return api<CommitDetailPayload>(`${prPath(pr)}/commit?oid=${encodeURIComponent(oid!)}`);
+      }
+      return api<CommitDetailPayload>(
+        `/api/repos/${owner}/${repo}/commits/${encodeURIComponent(oid!)}`,
+      );
+    },
+  });
+};
+
+export const commitDiffKey = (
+  owner: string,
+  repo: string,
+  oid: string,
+  path: string | undefined,
+  ws: boolean | undefined,
+  pr: PrRefPayload | null,
+) => ["commitDiff", owner, repo, oid, path ?? "", ws ?? false, pr ? prKey(pr) : "none"] as const;
+
+export const useCommitDiff = (
+  owner: string,
+  repo: string,
+  oid: string | null,
+  options: { path?: string; ws?: boolean; enabled?: boolean } = {},
+): UseQueryResult<DiffResponse> => {
+  const pr = useUi((state) => state.pr);
+  const enabled = (options.enabled ?? true) && oid !== null && owner !== "" && repo !== "";
+  return useQuery({
+    queryKey: enabled
+      ? commitDiffKey(owner, repo, oid, options.path, options.ws, pr)
+      : ["commitDiff", "none"],
+    enabled,
+    staleTime: 5 * 60_000,
+    queryFn: () => {
+      const params = new URLSearchParams();
+      if (options.path) params.set("path", options.path);
+      if (options.ws) params.set("ws", "hide");
+      const qs = params.toString() ? `?${params.toString()}` : "";
+      if (pr && pr.owner === owner && pr.repo === repo) {
+        params.set("oid", oid!);
+        return api<DiffResponse>(`${prPath(pr)}/commit/diff?${params.toString()}`);
+      }
+      return api<DiffResponse>(
+        `/api/repos/${owner}/${repo}/commits/${encodeURIComponent(oid!)}/diff${qs}`,
+      );
+    },
+  });
 };
 
 export const historyKey = (ref: PrRefPayload, path: string, rev: string) =>

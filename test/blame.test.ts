@@ -80,10 +80,13 @@ void test("parseBlamePorcelain: a multi-line block from one commit shares its me
   const lines = parseBlamePorcelain(raw, "a.ts");
   assert.equal(lines.length, 2);
   assert.equal(lines[0]!.line, 1);
+  assert.equal(lines[0]!.originalLine, 1);
   assert.equal(lines[1]!.line, 2);
+  assert.equal(lines[1]!.originalLine, 2);
   assert.equal(lines[0]!.author, "Alice");
   assert.equal(lines[0]!.summary, "first commit");
   assert.equal(lines[0]!.short, "abc1230");
+  assert.equal(lines[0]!.pathAtCommit, "a.ts");
   assert.equal(lines[0]!.authorTime, new Date(1700000000 * 1000).toISOString());
   assert.equal(lines[0]!.previousPath, undefined);
 });
@@ -101,6 +104,8 @@ void test("parseBlamePorcelain: a boundary commit (no 'previous' line) still par
   const lines = parseBlamePorcelain(raw, "a.ts");
   assert.equal(lines.length, 1);
   assert.equal(lines[0]!.author, "Root");
+  assert.equal(lines[0]!.originalLine, 5);
+  assert.equal(lines[0]!.pathAtCommit, "a.ts");
 });
 
 void test("parseBlamePorcelain: sets previousPath when the blamed commit's filename differs", () => {
@@ -115,6 +120,8 @@ void test("parseBlamePorcelain: sets previousPath when the blamed commit's filen
   ].join("\n");
   const lines = parseBlamePorcelain(raw, "new.ts");
   assert.equal(lines[0]!.previousPath, "old.ts");
+  assert.equal(lines[0]!.pathAtCommit, "old.ts");
+  assert.equal(lines[0]!.originalLine, 1);
 });
 
 void test("parseBlamePorcelain: throws on a malformed header rather than silently misparsing", () => {

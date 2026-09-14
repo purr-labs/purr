@@ -1,0 +1,247 @@
+.container {
+  display: flex;
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  box-sizing: border-box;
+}
+
+.sidebar {
+  width: 280px;
+  min-width: 220px;
+  max-width: 400px;
+  border-right: 1px solid var(--border);
+  background: var(--bg-sunken);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.sidebarHeader {
+  padding: 10px 14px;
+  font-size: var(--fs-small);
+  font-weight: var(--w-semibold);
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border-muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.sidebarControls {
+  padding: 8px 10px;
+  display: flex;
+  gap: 6px;
+  border-bottom: 1px solid var(--border-muted);
+  background: var(--bg-sunken);
+}
+
+.searchInput {
+  flex: 1;
+  padding: 4px 8px;
+  font-size: var(--fs-small);
+  font-family: inherit;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  outline: none;
+}
+
+.searchInput:focus {
+  border-color: var(--accent);
+}
+
+.sortBtn {
+  font-size: var(--fs-small);
+  padding: 2px 8px;
+  background: var(--control-bg);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sortBtn:hover {
+  background: var(--control-hover);
+  color: var(--text);
+}
+
+.fileList {
+  flex: 1;
+  overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  padding: 4px 0;
+}
+
+.fileItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  font-size: var(--fs-small);
+  cursor: pointer;
+  color: var(--text);
+  border-radius: var(--r-sm);
+  margin: 0 4px;
+  user-select: none;
+}
+
+.fileItem:hover {
+  background: var(--control-hover);
+}
+
+.fileItem.selected {
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  color: var(--accent);
+  font-weight: var(--w-semibold);
+}
+
+.filePath {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fileChurn {
+  font-family: var(--mono);
+  font-size: var(--fs-small);
+  display: flex;
+  gap: 4px;
+}
+
+.churnAdd {
+  color: var(--green);
+}
+
+.churnDel {
+  color: var(--red);
+}
+
+.mainContent {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.commitCard {
+  padding: 14px 20px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.commitSubject {
+  margin: 0 0 6px;
+  font-size: var(--fs-body);
+  font-weight: var(--w-semibold);
+  color: var(--text);
+}
+
+.commitBody {
+  font-size: var(--fs-small);
+  color: var(--text-muted);
+  white-space: pre-wrap;
+  margin: 6px 0;
+  max-height: 120px;
+  overflow-y: auto;
+}
+
+.commitMeta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: var(--fs-small);
+  color: var(--text-muted);
+  flex-wrap: wrap;
+}
+
+.shaBadge {
+  font-family: var(--mono);
+  font-size: var(--fs-small);
+  padding: 2px 6px;
+  border-radius: var(--r-sm);
+  background: var(--border-muted);
+  color: var(--text);
+}
+
+.diffScroll {
+  flex: 1;
+  overflow: auto;
+  position: relative;
+  background: var(--bg);
+}
+
+.diffTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--mono);
+  font-size: var(--fs-code);
+  line-height: 20px;
+}
+
+.hunkHeader {
+  background: var(--bg-sunken);
+  color: var(--text-muted);
+  font-size: var(--fs-small);
+  padding: 4px 12px;
+  border-top: 1px solid var(--border-muted);
+  border-bottom: 1px solid var(--border-muted);
+  font-family: var(--mono);
+}
+
+.lineno {
+  width: 50px;
+  min-width: 50px;
+  max-width: 50px;
+  text-align: right;
+  padding: 0 8px;
+  user-select: none;
+  color: color-mix(in srgb, var(--text-muted) 75%, transparent);
+  border-right: 1px solid var(--border-muted);
+  vertical-align: top;
+  font-size: var(--fs-small);
+}
+
+.codeCell {
+  padding: 0 12px;
+  white-space: pre;
+  overflow-wrap: normal;
+  vertical-align: top;
+  color: var(--text);
+}
+
+.rowAdd {
+  background: var(--add-bg);
+}
+
+.rowAdd .lineno {
+  background: var(--add-gutter);
+  color: var(--green);
+}
+
+.rowDel {
+  background: var(--del-bg);
+}
+
+.rowDel .lineno {
+  background: var(--del-gutter);
+  color: var(--red);
+}
+
+.emptyState {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 32px;
+  color: var(--text-muted);
+  font-size: var(--fs-small);
+}

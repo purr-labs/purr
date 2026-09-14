@@ -483,11 +483,13 @@ export type CloneHistoryScope = "full" | "shallow";
  */
 export interface BlameLine {
   line: number;
+  originalLine?: number;
   oid: string;
   short: string;
   author: string;
   authorTime: string;
   summary: string;
+  pathAtCommit?: string;
   previousPath?: string;
   /**
    * The line is attributed to a shallow root: its true commit is this one
@@ -496,6 +498,44 @@ export interface BlameLine {
    * never on a line the PR itself wrote.
    */
   shallow?: true;
+}
+
+/** The GET .../blob response: full file content at an arbitrary commit/rev. */
+export interface BlobPayload {
+  owner: string;
+  repo: string;
+  rev: string;
+  oid: string;
+  path: string;
+  content: string;
+  lines: string[];
+  totalLines: number;
+  binary: boolean;
+  size: number;
+}
+
+/** An arbitrary commit reference for repository-level commit inspection. */
+export interface CommitRefPayload {
+  owner: string;
+  repo: string;
+  oid: string;
+  /** Optional file path being inspected in this commit. */
+  path?: string;
+}
+
+/** The GET .../commits/:oid response: commit metadata and touched file views. */
+export interface CommitDetailPayload {
+  owner: string;
+  repo: string;
+  oid: string;
+  short: string;
+  subject: string;
+  body: string;
+  author: string;
+  authorTime: string;
+  parents: string[];
+  files: CommitView["files"];
+  churn: ChurnPayload;
 }
 
 /** The GET .../blame response: one file's blame over an inclusive line range. */

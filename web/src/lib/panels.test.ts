@@ -8,6 +8,7 @@ import {
   initialLayout,
   newPanelId,
   claimPanelId,
+  openBlobSplit,
   openSplit,
   setActiveLocation,
   setActivePath,
@@ -100,5 +101,27 @@ describe("panel layout", () => {
     // Non-matching ids are ignored.
     claimPanelId("weird-id");
     expect(newPanelId()).toBe("panel-9002");
+  });
+
+  it("openBlobSplit adds a pinned blob panel and activates it", () => {
+    const base = initialLayout("a.ts");
+    const layout = openBlobSplit(base, "src/widget.ts", "abc1234", 42);
+    expect(layout.panels).toHaveLength(2);
+    const blob = layout.panels[1]!;
+    expect(blob.kind).toBe("blob");
+    expect(blob.path).toBe("src/widget.ts");
+    expect(blob.rev).toBe("abc1234");
+    expect(blob.line).toBe(42);
+    expect(blob.pinned).toBe(true);
+    expect(layout.active).toBe(blob.id);
+  });
+
+  it("openBlobSplit focuses and updates line on an existing blob panel with the same path and rev", () => {
+    const base = initialLayout("a.ts");
+    const layout1 = openBlobSplit(base, "src/widget.ts", "abc1234", 10);
+    const layout2 = openBlobSplit(layout1, "src/widget.ts", "abc1234", 25);
+    expect(layout2.panels).toHaveLength(2);
+    expect(layout2.panels[1]!.line).toBe(25);
+    expect(layout2.active).toBe(layout1.panels[1]!.id);
   });
 });

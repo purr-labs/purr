@@ -71,7 +71,7 @@ export interface RawDiffOptions {
  * so a session can point at any clone — the cwd, a saved path, or the bare
  * auto-clone cache — without changing the process working directory.
  */
-const inDir = (dir: string | undefined, args: string[]): string[] =>
+export const inDir = (dir: string | undefined, args: string[]): string[] =>
   dir ? ["-C", dir, ...args] : args;
 
 /**
@@ -667,6 +667,13 @@ export const commitMeta = (sha: string, dir?: string): CommitMeta => {
   return { oid, short, author, date, subject: subject ?? "", body: (body ?? "").trim() };
 };
 
+export const commitParents = (sha: string, dir?: string): string[] => {
+  const raw = gitOrNull(...inDir(dir, ["show", "-s", "--format=%P", sha]))?.trim();
+  return raw ? raw.split(/\s+/).filter(Boolean) : [];
+};
+
+export const EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
 const STATUS_NAMES: Record<string, FileStatus> = {
   A: "added",
   M: "modified",
@@ -954,6 +961,31 @@ export const blobLineArray = (content: string): string[] => {
   return all;
 };
 
+export interface FileBlobResult {
+  oid: string;
+  content: string;
+  lines: string[];
+  totalLines: number;
+  binary: boolean;
+  size: number;
+}
+
+export const fileBlobAt = (rev: string, path: string, dir?: string): FileBlobResult | null => {
+  const oid = blobAt(rev, path, dir);
+  if (oid === ABSENT_BLOB) return null;
+  const content = fileContentAt(rev, path, dir);
+  const binary = content.slice(0, 8000).includes("\0");
+  const lines = binary ? [] : blobLineArray(content);
+  return {
+    oid,
+    content,
+    lines,
+    totalLines: lines.length,
+    binary,
+    size: Buffer.byteLength(content, "utf8"),
+  };
+};
+
 /** The raw result of a `grepAtRev` call — the caller decides how to read the exit code. */
 export interface GrepResult {
   status: number;
@@ -1025,6 +1057,7 @@ export interface BlameLine {
    * a real precedent rather than inventing purr's own convention.
    */
   short: string;
+  originalLine?: number;
   author: string;
   /** ISO 8601, reconstructed from the porcelain's `author-time` (epoch seconds) —
    * `author-tz` is intentionally dropped: every consumer (`relativeTime`/
@@ -1032,6 +1065,7 @@ export interface BlameLine {
    * commit's original offset never surfaces regardless. */
   authorTime: string;
   summary: string;
+  pathAtCommit?: string;
   /**
    * The path this line's blamed commit knew the file by, when that differs
    * from the path the caller requested — i.e. this line's history crosses a
@@ -1101,6 +1135,7 @@ export const parseBlamePorcelain = (
       throw new BlameError(`malformed git blame porcelain header: ${headerLine}`);
     }
     const oid = header[1];
+    const origLine = Number(header[2]);
     const finalLine = Number(header[3]);
     index++;
     let author = "";
@@ -1131,11 +1166,13 @@ export const parseBlamePorcelain = (
     }
     result.push({
       line: finalLine,
+      originalLine: origLine,
       oid,
       short: oid.slice(0, 7),
       author,
       authorTime: new Date(authorTimeEpoch * 1000).toISOString(),
       summary,
+      pathAtCommit: filename,
       ...(filename !== requestedPath ? { previousPath: filename } : {}),
       ...(boundary && roots.has(oid) ? { shallow: true as const } : {}),
     });

@@ -15,6 +15,7 @@ import type {
   ChecksRollupPayload,
   ChurnFileEntry,
   ChurnPayload,
+  CommitDetailPayload,
   CommitView,
   DiffResponse,
   FileReviewResult,
@@ -1124,6 +1125,95 @@ export const diffFor = (
         path,
         context,
         dir: session.dir,
+      }),
+    ).length > 0;
+  return { files, whitespaceOnly };
+};
+
+export const commitDetailFor = (
+  dir: string,
+  oid: string,
+  owner: string,
+  repo: string,
+): CommitDetailPayload => {
+  const resolved = git
+    .gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${oid}^{commit}`]))
+    ?.trim();
+  if (!resolved) {
+    throw new Error(`unknown commit: ${oid}`);
+  }
+  const meta = git.commitMeta(resolved, dir);
+  const parents = git.commitParents(resolved, dir);
+  const parentSha = parents[0] ? `${resolved}^` : git.EMPTY_TREE_SHA;
+  const changed = git.filesInCommit(resolved, dir);
+  const blobs = git.blobsAt(
+    resolved,
+    changed.map((f) => f.path),
+    dir,
+  );
+  const numstats = git.numstatInRange(parentSha, resolved, dir);
+  const churnInfo = churnInfoByPath(numstats, resolved, dir);
+  const files: FileView[] = changed.map((file) => {
+    const blob = blobs[file.path] ?? store.ABSENT_BLOB;
+    const info = churnInfo[file.path] ?? ZERO_CHURN;
+    return {
+      path: file.path,
+      status: file.status,
+      oldPath: file.oldPath ?? file.path,
+      blob,
+      additions: info.additions,
+      deletions: info.deletions,
+      generated: info.generated,
+      reviewed: false,
+    };
+  });
+  return {
+    owner,
+    repo,
+    oid: meta.oid,
+    short: meta.short,
+    subject: meta.subject,
+    body: meta.body,
+    author: meta.author,
+    authorTime: meta.date,
+    parents,
+    files,
+    churn: buildChurnPayload(numstats, churnInfo),
+  };
+};
+
+export const commitDiffFor = (
+  dir: string,
+  oid: string,
+  {
+    path,
+    context = 3,
+    ignoreWhitespace,
+  }: { path?: string; context?: number; ignoreWhitespace?: boolean } = {},
+): DiffResponse => {
+  const parents = git.commitParents(oid, dir);
+  const base = parents[0] ? `${oid}^` : git.EMPTY_TREE_SHA;
+  const files = git.parseDiff(
+    git.rawDiff({
+      base,
+      head: oid,
+      path,
+      context,
+      dir,
+      ignoreWhitespace,
+    }),
+  );
+  const whitespaceOnly =
+    ignoreWhitespace === true &&
+    files.length === 0 &&
+    path !== undefined &&
+    git.parseDiff(
+      git.rawDiff({
+        base,
+        head: oid,
+        path,
+        context,
+        dir,
       }),
     ).length > 0;
   return { files, whitespaceOnly };

@@ -25,8 +25,12 @@ export interface SavedLayout {
 /** A panel as serialized — `dir` may be absent in layouts saved before the folder view. */
 interface SavedPanel {
   id: string;
+  kind?: unknown;
   path: string | null;
   dir?: unknown;
+  rev?: unknown;
+  line?: unknown;
+  pinned?: unknown;
 }
 
 const isSavedPanel = (value: unknown): value is SavedPanel =>
@@ -42,6 +46,10 @@ const toPanelState = (value: SavedPanel): PanelState => ({
   id: value.id,
   path: value.path,
   dir: typeof value.dir === "string" ? value.dir : null,
+  ...(value.kind === "blob" ? { kind: "blob" as const } : {}),
+  ...(typeof value.rev === "string" ? { rev: value.rev } : {}),
+  ...(typeof value.line === "number" ? { line: value.line } : {}),
+  ...(typeof value.pinned === "boolean" ? { pinned: value.pinned } : {}),
 });
 
 /**

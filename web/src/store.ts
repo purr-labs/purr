@@ -21,7 +21,7 @@
 // ---------------------------------------------------------------------------
 
 import { create } from "zustand";
-import type { PrIdentity, PrRefPayload, SearchMode, Side } from "@purr/api-types";
+import type { CommitRefPayload, PrIdentity, PrRefPayload, SearchMode, Side } from "@purr/api-types";
 
 import type { LastSeenMark } from "./lib/activity.ts";
 import { FOCUSABLE } from "./lib/focusTrap.ts";
@@ -58,6 +58,7 @@ import {
   activePanelPath,
   closePanel,
   initialLayout,
+  openBlobSplit,
   openSplit,
   setActiveLocation,
   setActivePath,
@@ -202,6 +203,10 @@ export interface PrSnapshot {
   blamePanelOpen: boolean;
   /** The Blame panel's current target file/line, if open. */
   blameTarget: BlameTarget | null;
+  /** Whether the full-file commit heatmap gutter is open. */
+  blameGutterOpen: boolean;
+  /** Commit SHA currently hovered in the blame heatmap gutter (for block highlight). */
+  hoveredBlameOid: string | null;
   /** The inbox's single-select filter chip; survives tab switches like `hideReviewed`. */
   inboxFilter: InboxFilter;
   /** True once the initial session load has picked a file. */
@@ -261,6 +266,8 @@ export const freshSnapshot = (): PrSnapshot => {
     inboxFilter: "unresolved",
     blamePanelOpen: false,
     blameTarget: null,
+    blameGutterOpen: false,
+    hoveredBlameOid: null,
     booted: false,
     collapsedDirs: new Set(),
     loadedLargeDiffs: new Set(),
@@ -297,6 +304,8 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   inboxFilter: state.inboxFilter,
   blamePanelOpen: state.blamePanelOpen,
   blameTarget: state.blameTarget,
+  blameGutterOpen: state.blameGutterOpen,
+  hoveredBlameOid: null,
   booted: state.booted,
   collapsedDirs: state.collapsedDirs,
   loadedLargeDiffs: state.loadedLargeDiffs,
@@ -310,6 +319,10 @@ export interface UiState extends PrSnapshot {
   pr: PrRefPayload | null;
   /** Every open PR tab, in strip order. `pr` is always one of these (or null). */
   tabs: readonly PrRefPayload[];
+  /** The commit currently being inspected in Commit mode, or null when viewing a PR. */
+  activeCommit: CommitRefPayload | null;
+  /** Open commit inspection tabs. */
+  commitTabs: readonly CommitRefPayload[];
   /**
    * Transient target for "Return to review" in Browse mode. Remembers the last
    * foreground review session visited in memory. Cleared when that PR is closed
@@ -655,6 +668,8 @@ const initialIdentities = (): Readonly<Record<string, PrIdentity>> => {
 export const useUi = create<UiState>(() => ({
   pr: initialPr,
   tabs: initialTabs,
+  activeCommit: null,
+  commitTabs: [],
   lastReviewRef: initialPr,
   // A restored active tab is PROVISIONAL until `GET /api/boot` says whether
   // `purr <pr>` named a different PR (see `usePrRoute`). Every PR-scoped query
@@ -983,6 +998,20 @@ export const openSplitPanel = (path: string | null): string => {
     panels,
     path: activePanelPath(panels),
     dir: activePanelDir(panels),
+    focusLine: null,
+    composer: null,
+    fileComposerPath: null,
+    lineSelection: null,
+    noteForm: null,
+  });
+  return panels.active;
+};
+
+/** Opens a pinned historical blob panel for `path` at `rev`. */
+export const openBlobPanel = (path: string, rev: string, line?: number | null): string => {
+  const panels = openBlobSplit(useUi.getState().panels, path, rev, line);
+  useUi.setState({
+    panels,
     focusLine: null,
     composer: null,
     fileComposerPath: null,
@@ -1434,6 +1463,14 @@ export const setSidebarOpen = (sidebarOpen: boolean): void => {
 
 export const toggleSidebar = (): void => {
   setSidebarOpen(!useUi.getState().sidebarOpen);
+};
+
+export const toggleBlameGutter = (): void => {
+  useUi.setState((state) => ({ blameGutterOpen: !state.blameGutterOpen }));
+};
+
+export const setHoveredBlameOid = (oid: string | null): void => {
+  useUi.setState({ hoveredBlameOid: oid });
 };
 
 export const setProgressMode = (progressMode: ProgressMode): void => {
