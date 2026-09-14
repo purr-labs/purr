@@ -3380,6 +3380,83 @@ export const FileDiffBody = ({
  */
 const scrollMemory = new Map<string, number>();
 
+interface VisibleAnchor {
+  key: string;
+  sectionPath: string | null;
+  offsetTop: number;
+}
+
+interface CapturedContext {
+  focusLine: string | null;
+  focusedOffsetTop: number | null;
+  focusedInView: boolean;
+  focusedSectionPath: string | null;
+  anchors: VisibleAnchor[];
+}
+
+const captureContextAnchors = (
+  containerEl: HTMLElement,
+  currentFocusLine: string | null,
+): CapturedContext => {
+  const containerRect = containerEl.getBoundingClientRect();
+  let focusedOffsetTop: number | null = null;
+  let focusedInView = false;
+  let focusedSectionPath: string | null = null;
+
+  if (currentFocusLine) {
+    const focusedEl = containerEl.querySelector<HTMLElement>(
+      `[data-line-key="${currentFocusLine}"], [data-left-key="${currentFocusLine}"], [data-right-key="${currentFocusLine}"]`,
+    );
+    if (focusedEl) {
+      focusedSectionPath =
+        focusedEl.closest("[data-section-path]")?.getAttribute("data-section-path") ?? null;
+      const rect = focusedEl.getBoundingClientRect();
+      if (containerRect.height > 0) {
+        focusedOffsetTop = rect.top - containerRect.top;
+        focusedInView = rect.bottom > containerRect.top && rect.top < containerRect.bottom;
+      } else {
+        focusedInView = true;
+        focusedOffsetTop = 0;
+      }
+    }
+  }
+
+  const rows = containerEl.querySelectorAll<HTMLElement>("tr[data-right-key], tr[data-left-key]");
+  const anchors: VisibleAnchor[] = [];
+
+  for (const row of rows) {
+    const key = row.getAttribute("data-right-key") ?? row.getAttribute("data-left-key");
+    if (!key) continue;
+    const sectionPath =
+      row.closest("[data-section-path]")?.getAttribute("data-section-path") ?? null;
+    const rect = row.getBoundingClientRect();
+
+    if (containerRect.height > 0) {
+      if (rect.bottom > containerRect.top && rect.top < containerRect.bottom) {
+        anchors.push({
+          key,
+          sectionPath,
+          offsetTop: rect.top - containerRect.top,
+        });
+      }
+    } else {
+      anchors.push({
+        key,
+        sectionPath,
+        offsetTop: 0,
+      });
+    }
+  }
+
+  return {
+    focusLine: currentFocusLine,
+    focusedOffsetTop,
+    focusedInView,
+    focusedSectionPath,
+    anchors,
+  };
+};
+
 const ScopeContextBanner = ({ scope }: { scope: string }): ReactNode => {
   const session = useSession().data;
   const since = parseSinceScope(scope);
@@ -3465,18 +3542,47 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   // panel. `hasContent` is part of it on purpose: the restore below can only
   // land once the rows exist, and the "n" → "y" flip when the diff arrives is
   // what re-runs it at that moment.
+  const navKey = `${scope} ${viewedKey} ${view}`;
   const contentKey = `${scope} ${viewedKey} ${context} ${view} ${hasContent ? "y" : "n"}`;
   const scrollSlot = `${memoryKey}|${contentKey}`;
+
+  const prevNavKeyRef = useRef(navKey);
+  const prevContextRef = useRef(context);
+  const latestAnchorsRef = useRef<CapturedContext | null>(null);
+  const pendingContextCycleRef = useRef<CapturedContext | null>(null);
+
+  // Capture lines in view before layout commits if context changed on the same document
+  if (prevContextRef.current !== context && prevNavKeyRef.current === navKey) {
+    if (!pendingContextCycleRef.current) {
+      pendingContextCycleRef.current =
+        latestAnchorsRef.current ??
+        (container.current
+          ? captureContextAnchors(container.current, active ? useUi.getState().focusLine : null)
+          : null);
+    }
+  }
+
   // Content the reader has been at before comes back where they left it;
   // anything new starts at the top.
   const [scrollKey, setScrollKey] = useState(contentKey);
   useEffect(() => {
     if (scrollKey === contentKey) return;
+    const prevNav = prevNavKeyRef.current;
+    const prevCtx = prevContextRef.current;
+    prevNavKeyRef.current = navKey;
     setScrollKey(contentKey);
+
+    // If only context changed on the same document, do not reset scroll to 0
+    // or restore old scrollMemory — context cycling keeps current lines in view.
+    if (prevNav === navKey && prevCtx !== context) {
+      return;
+    }
+    prevContextRef.current = context;
+
     if (container.current) {
       container.current.scrollTop = scrollMemory.get(scrollSlot) ?? 0;
     }
-  }, [scrollKey, contentKey, scrollSlot]);
+  }, [scrollKey, contentKey, scrollSlot, navKey, context]);
 
   // On (re)mount the state above starts equal to `contentKey`, so the effect
   // never fires — restore this slot once the content is up.
@@ -3486,6 +3592,95 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     restored.current = true;
     container.current.scrollTop = scrollMemory.get(scrollSlot) ?? 0;
   }, [hasContent, scrollSlot]);
+
+  const prevIsPlaceholderRef = useRef(diff.isPlaceholderData);
+
+  // Keep current lines in view when cycling diff context (especially if there's a line in focus)
+  useLayoutEffect(() => {
+    if (!container.current || !hasContent) return;
+
+    prevIsPlaceholderRef.current = diff.isPlaceholderData;
+
+    const isContextCycle =
+      pendingContextCycleRef.current !== null ||
+      (prevContextRef.current !== context && prevNavKeyRef.current === navKey);
+
+    if (isContextCycle) {
+      const saved = pendingContextCycleRef.current ?? latestAnchorsRef.current;
+      if (!diff.isPlaceholderData) {
+        pendingContextCycleRef.current = null;
+      }
+      prevContextRef.current = context;
+
+      let targetEl: HTMLElement | null = null;
+      let targetOffsetTop: number | null = null;
+      let preserveExactOffset = false;
+
+      // 1. Priority: line in focus ("especially if there's a line in focus")
+      const focusTarget = (active ? useUi.getState().focusLine : null) ?? saved?.focusLine;
+      if (focusTarget) {
+        const esc =
+          typeof CSS !== "undefined" && typeof CSS.escape === "function"
+            ? CSS.escape
+            : (s: string) => s.replace(/"/g, '\\"');
+        const selector = saved?.focusedSectionPath
+          ? `[data-section-path="${esc(saved.focusedSectionPath)}"] [data-line-key="${focusTarget}"], [data-section-path="${esc(saved.focusedSectionPath)}"] [data-left-key="${focusTarget}"], [data-section-path="${esc(saved.focusedSectionPath)}"] [data-right-key="${focusTarget}"]`
+          : `[data-line-key="${focusTarget}"], [data-left-key="${focusTarget}"], [data-right-key="${focusTarget}"]`;
+        targetEl = container.current.querySelector<HTMLElement>(selector);
+        if (!targetEl && saved?.focusedSectionPath) {
+          targetEl = container.current.querySelector<HTMLElement>(
+            `[data-line-key="${focusTarget}"], [data-left-key="${focusTarget}"], [data-right-key="${focusTarget}"]`,
+          );
+        }
+        if (targetEl && saved?.focusedInView && saved.focusedOffsetTop !== null) {
+          targetOffsetTop = saved.focusedOffsetTop;
+          preserveExactOffset = true;
+        }
+      }
+
+      // 2. Priority: lines that were previously visible in view
+      if (!targetEl && saved && saved.anchors.length > 0) {
+        const esc =
+          typeof CSS !== "undefined" && typeof CSS.escape === "function"
+            ? CSS.escape
+            : (s: string) => s.replace(/"/g, '\\"');
+        for (const anchor of saved.anchors) {
+          const selector = anchor.sectionPath
+            ? `[data-section-path="${esc(anchor.sectionPath)}"] [data-line-key="${anchor.key}"], [data-section-path="${esc(anchor.sectionPath)}"] [data-left-key="${anchor.key}"], [data-section-path="${esc(anchor.sectionPath)}"] [data-right-key="${anchor.key}"]`
+            : `[data-line-key="${anchor.key}"], [data-left-key="${anchor.key}"], [data-right-key="${anchor.key}"]`;
+          const candidate = container.current.querySelector<HTMLElement>(selector);
+          if (candidate) {
+            targetEl = candidate;
+            targetOffsetTop = anchor.offsetTop;
+            preserveExactOffset = true;
+            break;
+          }
+        }
+      }
+
+      if (targetEl) {
+        const containerRect = container.current.getBoundingClientRect();
+        if (preserveExactOffset && targetOffsetTop !== null && containerRect.height > 0) {
+          const newOffset = targetEl.getBoundingClientRect().top - containerRect.top;
+          container.current.scrollTop += newOffset - targetOffsetTop;
+          const afterRect = targetEl.getBoundingClientRect();
+          const cRect = container.current.getBoundingClientRect();
+          if (afterRect.bottom <= cRect.top || afterRect.top >= cRect.bottom) {
+            targetEl.scrollIntoView({ block: "center" });
+          }
+        } else {
+          targetEl.scrollIntoView({ block: "center" });
+        }
+      }
+
+      scrollMemory.set(scrollSlot, container.current.scrollTop);
+    }
+
+    latestAnchorsRef.current = captureContextAnchors(
+      container.current,
+      active ? useUi.getState().focusLine : null,
+    );
+  }, [hasContent, diff.isPlaceholderData, context, scrollSlot, active, navKey]);
 
   // Any "jump to a line" action (`jumpToNote`, `jumpToPendingComment`,
   // `jumpToSearchResult`) sets `flashLine` after switching to this line's
@@ -3545,6 +3740,12 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       ref={container}
       onScroll={(event) => {
         scrollMemory.set(scrollSlot, event.currentTarget.scrollTop);
+        if (container.current && !pendingContextCycleRef.current) {
+          latestAnchorsRef.current = captureContextAnchors(
+            container.current,
+            active ? useUi.getState().focusLine : null,
+          );
+        }
       }}
     >
       {body()}

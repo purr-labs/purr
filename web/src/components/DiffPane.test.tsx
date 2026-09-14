@@ -2632,7 +2632,7 @@ describe("DiffPane scroll memory keyed by content", () => {
     expect(scroller().scrollTop).toBe(60);
   });
 
-  it("starts a different file, and a different context, at the top", () => {
+  it("starts a different file at the top, and keeps position when cycling context", () => {
     renderBothScopes();
     scrollTo(140);
     act(() => selectFile("README.md"));
@@ -2640,10 +2640,63 @@ describe("DiffPane scroll memory keyed by content", () => {
     act(() => selectFile("src/widget.ts"));
     expect(scroller().scrollTop).toBe(140);
 
-    // Same file, re-laid-out: a position from the old context would land the
-    // reader somewhere unrelated.
+    // Same file: cycling context keeps the current lines in view rather than resetting to top.
     act(() => useUi.setState({ context: 12 }));
-    expect(scroller().scrollTop).toBe(0);
+    expect(scroller().scrollTop).toBe(140);
+  });
+
+  it("keeps the focused line in view when cycling diff context", () => {
+    renderBothScopes();
+    act(() => useUi.setState({ focusLine: "RIGHT:8" }));
+    const spy = vi.spyOn(Element.prototype, "scrollIntoView");
+    act(() => useUi.setState({ context: 12 }));
+    expect(spy).toHaveBeenCalled();
+    const target = document.querySelector('[data-right-key="RIGHT:8"]');
+    expect(target).toBeTruthy();
+    spy.mockRestore();
+  });
+
+  it("keeps visible lines in view when cycling diff context without focusLine", () => {
+    renderBothScopes();
+    const spy = vi.spyOn(Element.prototype, "scrollIntoView");
+    act(() => useUi.setState({ context: 12 }));
+    expect(spy).toHaveBeenCalled();
+    spy.mockRestore();
+  });
+
+  it("keeps focused line in view when cycling via cycleContext action", () => {
+    renderBothScopes();
+    act(() => useUi.setState({ focusLine: "RIGHT:7" }));
+    const spy = vi.spyOn(Element.prototype, "scrollIntoView");
+    act(() => appActions.cycleContext());
+    expect(spy).toHaveBeenCalled();
+    expect(useUi.getState().context).toBe(12);
+    spy.mockRestore();
+  });
+
+  it("preserves exact screen offset of the focused line when layout geometry is available", () => {
+    renderBothScopes();
+    const scrollerEl = scroller();
+    vi.spyOn(scrollerEl, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 500));
+    Object.defineProperty(scrollerEl, "clientHeight", { value: 500, configurable: true });
+
+    act(() => useUi.setState({ focusLine: "RIGHT:8" }));
+    const target = document.querySelector<HTMLElement>('[data-right-key="RIGHT:8"]')!;
+    expect(target).toBeTruthy();
+
+    let targetTop = 200;
+    vi.spyOn(target, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(0, targetTop, 800, 20),
+    );
+
+    fireEvent.scroll(scrollerEl, { target: { scrollTop: 50 } });
+    scrollerEl.scrollTop = 50;
+
+    targetTop = 350;
+
+    act(() => useUi.setState({ context: 12 }));
+
+    expect(scrollerEl.scrollTop).toBe(200);
   });
 });
 
