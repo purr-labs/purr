@@ -3,6 +3,9 @@
 // (PrDock) mirrors this state into real dockview panels; keeping the
 // transitions here keeps them testable without Dockview's DOM machinery.
 
+import type { PrRefPayload } from "@purr/api-types";
+import { prRefKey } from "./prRef.ts";
+
 export type PanelKind = "diff" | "blob";
 
 export interface PanelState {
@@ -137,4 +140,136 @@ export const closePanel = (layout: PanelLayout, id: string): PanelLayout => {
       ? (panels[Math.min(index, panels.length - 1)]?.id ?? layout.active)
       : layout.active;
   return { panels, active };
+};
+
+export interface VisibleAnchor {
+  key: string;
+  sectionPath: string | null;
+  offsetTop: number;
+}
+
+export interface CapturedContext {
+  focusLine: string | null;
+  focusedOffsetTop: number | null;
+  focusedInView: boolean;
+  focusedSectionPath: string | null;
+  anchors: VisibleAnchor[];
+}
+
+export const scrollMemory = new Map<string, number>();
+export const panelAnchors = new Map<string, CapturedContext>();
+
+export const captureContextAnchors = (
+  containerEl: HTMLElement,
+  currentFocusLine: string | null,
+): CapturedContext => {
+  const containerRect = containerEl.getBoundingClientRect();
+  let focusedOffsetTop: number | null = null;
+  let focusedInView = false;
+  let focusedSectionPath: string | null = null;
+
+  if (currentFocusLine) {
+    const focusedEl = containerEl.querySelector<HTMLElement>(
+      `[data-line-key="${currentFocusLine}"], [data-left-key="${currentFocusLine}"], [data-right-key="${currentFocusLine}"]`,
+    );
+    if (focusedEl) {
+      focusedSectionPath =
+        focusedEl.closest("[data-section-path]")?.getAttribute("data-section-path") ?? null;
+      const rect = focusedEl.getBoundingClientRect();
+      if (containerRect.height > 0) {
+        focusedOffsetTop = rect.top - containerRect.top;
+        focusedInView = rect.bottom > containerRect.top && rect.top < containerRect.bottom;
+      } else {
+        focusedInView = true;
+        focusedOffsetTop = 0;
+      }
+    }
+  }
+
+  const rows = containerEl.querySelectorAll<HTMLElement>("tr[data-right-key], tr[data-left-key]");
+  const anchors: VisibleAnchor[] = [];
+
+  for (const row of rows) {
+    const key = row.getAttribute("data-right-key") ?? row.getAttribute("data-left-key");
+    if (!key) continue;
+    const sectionPath =
+      row.closest("[data-section-path]")?.getAttribute("data-section-path") ?? null;
+    const rect = row.getBoundingClientRect();
+
+    if (containerRect.height > 0) {
+      if (rect.bottom > containerRect.top && rect.top < containerRect.bottom) {
+        anchors.push({
+          key,
+          sectionPath,
+          offsetTop: rect.top - containerRect.top,
+        });
+      }
+    } else {
+      anchors.push({
+        key,
+        sectionPath,
+        offsetTop: 0,
+      });
+    }
+  }
+
+  return {
+    focusLine: currentFocusLine,
+    focusedOffsetTop,
+    focusedInView,
+    focusedSectionPath,
+    anchors,
+  };
+};
+
+export const copyPanelScrollMemory = (
+  prRef: PrRefPayload | null,
+  sourcePanelId: string | null,
+  targetPanelId: string,
+  targetPath?: string | null,
+): string | null => {
+  const prKey = prRef ? prRefKey(prRef) : "none";
+  const sourceMemoryKey = `${prKey}|${sourcePanelId ?? "main"}`;
+  const targetMemoryKey = `${prKey}|${targetPanelId}`;
+  const sourcePrefix = `${sourceMemoryKey}|`;
+  const targetPrefix = `${targetMemoryKey}|`;
+
+  let copied = false;
+  for (const [key, val] of scrollMemory.entries()) {
+    if (key.startsWith(sourcePrefix)) {
+      const suffix = key.slice(sourcePrefix.length);
+      scrollMemory.set(`${targetPrefix}${suffix}`, val);
+      copied = true;
+    }
+  }
+
+  if (!copied) {
+    for (const [key, val] of scrollMemory.entries()) {
+      if (key.startsWith(`${prKey}|`)) {
+        const parts = key.split("|");
+        if (parts.length >= 3) {
+          const contentKey = parts.slice(2).join("|");
+          scrollMemory.set(`${targetPrefix}${contentKey}`, val);
+        }
+      }
+    }
+  }
+
+  const saved = panelAnchors.get(sourceMemoryKey);
+  if (saved) {
+    panelAnchors.set(targetMemoryKey, saved);
+    if (saved.focusLine) {
+      if (!targetPath || !saved.focusedSectionPath || targetPath === saved.focusedSectionPath) {
+        return saved.focusLine;
+      }
+    }
+    if (targetPath) {
+      const match = saved.anchors.find((a) => a.sectionPath === targetPath);
+      if (match) return match.key;
+    }
+    if (saved.anchors.length > 0) {
+      return saved.anchors[0]!.key;
+    }
+  }
+  return null;
 };

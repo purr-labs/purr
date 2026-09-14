@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { ReactElement, ReactNode } from "react";
 import type { ReviewPayload, SessionPayload } from "@purr/api-types";
 
-import { moveFile } from "../actions.ts";
+import { moveFile, toggleFolderView } from "../actions.ts";
 import type { PanelLayout } from "../lib/panels.ts";
 import type { SessionWithRanges } from "../lib/scope.ts";
 import { notesKey, reviewKey, sessionKey } from "../queries.ts";
@@ -797,5 +797,85 @@ describe("FolderDiff range-scope loading", () => {
     render(<DiffPane />, { wrapper });
     expect(screen.getByText("(reverted later)")).toBeTruthy();
     expect(screen.getByText(/This file was reverted or deleted in a later commit/)).toBeTruthy();
+  });
+});
+
+describe("FolderDiff position preservation on display preference changes", () => {
+  beforeEach(() => {
+    resetUi({
+      scope: "head",
+      dir: "src",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+      context: 3,
+    });
+    queryClient.setQueryData(sessionKey(fixtureRef), folderSession());
+    queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    seedDiff("src/widget.ts");
+    seedDiff("src/other.ts");
+  });
+
+  afterEach(() => queryClient.clear());
+
+  it("keeps focused line in view when cycling diff context in folder view", () => {
+    render(<DiffPane />, { wrapper });
+    act(() => useUi.setState({ focusLine: "RIGHT:8" }));
+    const spy = vi.spyOn(Element.prototype, "scrollIntoView");
+    act(() => useUi.setState({ context: 12 }));
+    expect(spy).toHaveBeenCalled();
+    spy.mockRestore();
+  });
+
+  it("keeps focused line in view when toggling view mode (unified <-> split) in folder view", () => {
+    render(<DiffPane />, { wrapper });
+    act(() => useUi.setState({ focusLine: "RIGHT:8" }));
+    const spy = vi.spyOn(Element.prototype, "scrollIntoView");
+    act(() => useUi.setState({ view: "split" }));
+    expect(spy).toHaveBeenCalled();
+    spy.mockRestore();
+  });
+
+  it("preserves focusLine and position when entering folder view", () => {
+    resetUi({
+      scope: "head",
+      dir: null,
+      path: "src/widget.ts",
+      focusLine: "RIGHT:8",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+    queryClient.setQueryData(sessionKey(fixtureRef), folderSession());
+    queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    seedDiff("src/widget.ts");
+    render(<DiffPane />, { wrapper });
+    act(() => toggleFolderView());
+    expect(useUi.getState().dir).toBe("src");
+    expect(useUi.getState().focusLine).toBe("RIGHT:8");
+  });
+
+  it("preserves focusLine and position when exiting folder view to single-file view", () => {
+    resetUi({
+      scope: "head",
+      dir: "src",
+      path: "src/widget.ts",
+      focusLine: "RIGHT:8",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+    queryClient.setQueryData(sessionKey(fixtureRef), folderSession());
+    queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    seedDiff("src/widget.ts");
+    render(<DiffPane />, { wrapper });
+    act(() => toggleFolderView());
+    expect(useUi.getState().dir).toBeNull();
+    expect(useUi.getState().path).toBe("src/widget.ts");
+    expect(useUi.getState().focusLine).toBe("RIGHT:8");
   });
 });

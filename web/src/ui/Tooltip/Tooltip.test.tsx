@@ -228,6 +228,36 @@ describe("Tooltip", () => {
     expect(screen.getByRole("tooltip").textContent).toBe("Hint");
   });
 
+  it("does not render or open when content is null, undefined, or empty", () => {
+    const { rerender } = render(
+      <Tooltip content={undefined}>
+        <button>Trigger</button>
+      </Tooltip>,
+    );
+    const button = screen.getByRole("button");
+    fireEvent.mouseEnter(button);
+    fireEvent.focus(button);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    rerender(
+      <Tooltip content="">
+        <button>Trigger</button>
+      </Tooltip>,
+    );
+    fireEvent.mouseEnter(button);
+    fireEvent.focus(button);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    rerender(
+      <Tooltip content={null}>
+        <button>Trigger</button>
+      </Tooltip>,
+    );
+    fireEvent.mouseEnter(button);
+    fireEvent.focus(button);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
   it("blur closes it", () => {
     render(
       <Tooltip content="Hint">

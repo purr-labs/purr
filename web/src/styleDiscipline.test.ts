@@ -257,9 +257,9 @@ const CLASS_QUERY_ALLOWLIST = new Set([
   "web/src/App.tsx:1010",
   "web/src/App.tsx:1012",
   "web/src/components/DiffPane.tsx:2503",
-  "web/src/components/FolderDiff.tsx:282",
-  "web/src/components/FolderDiff.tsx:385",
-  "web/src/store.ts:1380",
+  "web/src/components/FolderDiff.tsx:279",
+  "web/src/components/FolderDiff.tsx:394",
+  "web/src/store.ts:1424",
 ]);
 
 const STYLES_ORDER = [

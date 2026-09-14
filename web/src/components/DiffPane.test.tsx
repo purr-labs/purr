@@ -35,7 +35,7 @@ import {
   renderWithData,
   resetUi,
 } from "../test/fixtures.tsx";
-import { openFileComposer, openNoteForm, useUi } from "../store.ts";
+import { closePanelById, openFileComposer, openNoteForm, useUi } from "../store.ts";
 import { CommentBody, DiffPane, openComposer } from "./DiffPane.tsx";
 
 /** `queries.ts`'s `prKey` isn't exported; the diff query key mirrors it directly. */
@@ -2697,6 +2697,42 @@ describe("DiffPane scroll memory keyed by content", () => {
     act(() => useUi.setState({ context: 12 }));
 
     expect(scrollerEl.scrollTop).toBe(200);
+  });
+
+  it("keeps focused line in view and preserves scroll when toggling view mode (unified <-> split)", () => {
+    renderBothScopes();
+    scrollTo(140);
+    act(() => useUi.setState({ focusLine: "RIGHT:8" }));
+    const spy = vi.spyOn(Element.prototype, "scrollIntoView");
+    act(() => appActions.toggleView());
+    expect(useUi.getState().view).toBe("split");
+    expect(scroller().scrollTop).toBe(140);
+    expect(spy).toHaveBeenCalled();
+    spy.mockRestore();
+  });
+
+  it("preserves position and focusLine when opening a split panel for the same file", () => {
+    renderBothScopes();
+    scrollTo(140);
+    act(() => useUi.setState({ focusLine: "RIGHT:8" }));
+    act(() => appActions.openInSplit("src/widget.ts"));
+    expect(useUi.getState().focusLine).toBe("RIGHT:8");
+    expect(useUi.getState().panels.panels.length).toBe(2);
+  });
+
+  it("preserves focusLine and position when closing an adjacent split panel", () => {
+    renderBothScopes();
+    scrollTo(140);
+    act(() => useUi.setState({ focusLine: "RIGHT:8" }));
+    act(() => appActions.openInSplit("src/widget.ts"));
+    const panels = useUi.getState().panels;
+    expect(panels.panels).toHaveLength(2);
+    expect(useUi.getState().focusLine).toBe("RIGHT:8");
+
+    const secondPanelId = panels.panels[1]!.id;
+    act(() => closePanelById(secondPanelId));
+    expect(useUi.getState().panels.panels).toHaveLength(1);
+    expect(useUi.getState().focusLine).toBe("RIGHT:8");
   });
 });
 

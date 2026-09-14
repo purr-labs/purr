@@ -109,7 +109,7 @@ import {
   statusKey,
 } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
-import { activePanelPath } from "./lib/panels.ts";
+import { activePanelPath, panelAnchors } from "./lib/panels.ts";
 import {
   adoptPanelLayout,
   closeNoteForm,
@@ -835,20 +835,49 @@ export const moveCommit = (delta: number): void => {
  * under the folder; otherwise the first unreviewed file under it is picked.
  */
 export const openFolderView = (dir: string): void => {
+  const { path: current, focusLine, pr, panels } = useUi.getState();
+  const prKey = pr ? prTabKey(pr) : "none";
+  const currentPanelId = panels.active;
+  const saved = panelAnchors.get(`${prKey}|${currentPanelId}`) ?? panelAnchors.get(`${prKey}|main`);
+
   const files = filesUnderDir(currentVisible(), dir);
-  const current = useUi.getState().path;
   const path =
     current !== null && underDir(current, dir)
       ? current
       : (files.find((file) => !file.reviewed)?.path ?? files[0]?.path ?? null);
+
+  let targetFocusLine = current === path ? focusLine : null;
+  if (!targetFocusLine && saved && path) {
+    const match = saved.anchors.find((a) => a.sectionPath === path);
+    if (match) targetFocusLine = match.key;
+    else if (current === path && saved.focusLine) targetFocusLine = saved.focusLine;
+  }
+
   setActivePanelLocation(path, dir);
   if (path) expandAncestors(path);
+  if (targetFocusLine) {
+    useUi.setState({ focusLine: targetFocusLine });
+  }
 };
 
 /** Leaves folder view, keeping the active section's file as the single file. */
 export const closeFolderView = (): void => {
-  const { path, dir } = useUi.getState();
+  const { path, dir, focusLine, pr, panels } = useUi.getState();
+  const prKey = pr ? prTabKey(pr) : "none";
+  const currentPanelId = panels.active;
+  const saved = panelAnchors.get(`${prKey}|${currentPanelId}`) ?? panelAnchors.get(`${prKey}|main`);
+
+  let targetFocusLine = focusLine;
+  if (!targetFocusLine && saved && path) {
+    const match = saved.anchors.find((a) => a.sectionPath === path);
+    if (match) targetFocusLine = match.key;
+    else if (saved.anchors.length > 0) targetFocusLine = saved.anchors[0]!.key;
+  }
+
   if (dir !== null) setActivePanelPath(path);
+  if (targetFocusLine) {
+    useUi.setState({ focusLine: targetFocusLine });
+  }
 };
 
 /** Single-file ↔ folder view for the active panel (`f`, or the header button).

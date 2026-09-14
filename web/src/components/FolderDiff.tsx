@@ -205,14 +205,12 @@ export const FolderDiff = ({
   if (seededFor !== dir) {
     setSeededFor(dir);
     setNear(seedNear(files, loadedLargeDiffs));
+    measured.current.clear();
   }
 
-  // Measured heights are only valid for the rendering they were taken under:
-  // unified vs split, the context setting, the whitespace toggle, and the
-  // wrap toggle all change a section's real height (the churn-based ESTIMATE
-  // deliberately ignores them — it only needs to be scrollbar-honest, and the
-  // measurement replaces it as soon as a section has been seen). Drop stale
-  // measurements whenever any of those change.
+  // Measured heights are updated when sections leave the near set. Keep existing
+  // measurements across display preference changes (context, view mode) to avoid
+  // jarring scroll jumps caused by collapsing off-screen sections to crude estimates.
   const view = useUi((state) => state.view);
   const context = useUi(effectiveContext);
   const hideWhitespace = useUi((state) => state.hideWhitespace);
@@ -221,7 +219,6 @@ export const FolderDiff = ({
   const [measuredFor, setMeasuredFor] = useState(measureKey);
   if (measuredFor !== measureKey) {
     setMeasuredFor(measureKey);
-    measured.current.clear();
   }
 
   // Sections that must NEVER unmount, even far outside the viewport: the
@@ -322,7 +319,19 @@ export const FolderDiff = ({
       suppressScroll.current = false;
       return;
     }
-    sections.current.get(activePath)?.scrollIntoView({ block: "start" });
+    const section = sections.current.get(activePath);
+    const currentFocus = useUi.getState().focusLine;
+    let target: HTMLElement | null = null;
+    if (currentFocus && section) {
+      target = section.querySelector<HTMLElement>(
+        `[data-line-key="${currentFocus}"], [data-left-key="${currentFocus}"], [data-right-key="${currentFocus}"]`,
+      );
+    }
+    if (target) {
+      target.scrollIntoView({ block: "center" });
+    } else {
+      section?.scrollIntoView({ block: "start" });
+    }
   }, [active, activePath]);
 
   const toggleCollapsed = (path: string): void => {

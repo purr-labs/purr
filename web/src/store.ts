@@ -57,9 +57,11 @@ import {
   activePanelDir,
   activePanelPath,
   closePanel,
+  copyPanelScrollMemory,
   initialLayout,
   openBlobSplit,
   openSplit,
+  panelAnchors,
   setActiveLocation,
   setActivePath,
   setLocation,
@@ -943,16 +945,19 @@ export const effectiveContext = (state: UiState): number => state.contextOverrid
 
 /** Points the active panel at `path` in single-file view, resetting line focus and the composer. */
 export const setActivePanelPath = (path: string | null): void => {
-  useUi.setState((state) => ({
-    panels: setActivePath(state.panels, path),
-    path,
-    dir: null,
-    focusLine: null,
-    composer: null,
-    fileComposerPath: null,
-    lineSelection: null,
-    noteForm: null,
-  }));
+  useUi.setState((state) => {
+    const isSamePath = state.path === path;
+    return {
+      panels: setActivePath(state.panels, path),
+      path,
+      dir: null,
+      focusLine: isSamePath ? state.focusLine : null,
+      composer: isSamePath ? state.composer : null,
+      fileComposerPath: isSamePath ? state.fileComposerPath : null,
+      lineSelection: isSamePath ? state.lineSelection : null,
+      noteForm: isSamePath ? state.noteForm : null,
+    };
+  });
 };
 
 /**
@@ -962,16 +967,19 @@ export const setActivePanelPath = (path: string | null): void => {
  * WITHOUT leaving the document.
  */
 export const setActivePanelLocation = (path: string | null, dir: string | null): void => {
-  useUi.setState((state) => ({
-    panels: setActiveLocation(state.panels, path, dir),
-    path,
-    dir,
-    focusLine: null,
-    composer: null,
-    fileComposerPath: null,
-    lineSelection: null,
-    noteForm: null,
-  }));
+  useUi.setState((state) => {
+    const isSamePath = state.path === path;
+    return {
+      panels: setActiveLocation(state.panels, path, dir),
+      path,
+      dir,
+      focusLine: isSamePath ? state.focusLine : null,
+      composer: isSamePath ? state.composer : null,
+      fileComposerPath: isSamePath ? state.fileComposerPath : null,
+      lineSelection: isSamePath ? state.lineSelection : null,
+      noteForm: isSamePath ? state.noteForm : null,
+    };
+  });
 };
 
 /**
@@ -1002,12 +1010,29 @@ export const setPanelLocation = (id: string, path: string | null, dir: string | 
 
 /** Opens `path` in a new split panel next to the active one, and activates it. */
 export const openSplitPanel = (path: string | null): string => {
-  const panels = openSplit(useUi.getState().panels, path);
+  const currentPanels = useUi.getState().panels;
+  const sourcePanelId = currentPanels.active;
+  const sourcePath = activePanelPath(currentPanels);
+  const currentFocusLine = useUi.getState().focusLine;
+  const pr = useUi.getState().pr;
+  const panels = openSplit(currentPanels, path);
+  const newPanelId = panels.active;
+
+  let inheritedFocus: string | null = null;
+  if (sourcePanelId && newPanelId) {
+    inheritedFocus = copyPanelScrollMemory(pr, sourcePanelId, newPanelId, path);
+  }
+
+  const focusLine =
+    path !== null && path === sourcePath && currentFocusLine !== null
+      ? currentFocusLine
+      : inheritedFocus;
+
   useUi.setState({
     panels,
     path: activePanelPath(panels),
     dir: activePanelDir(panels),
-    focusLine: null,
+    focusLine: focusLine ?? null,
     composer: null,
     fileComposerPath: null,
     lineSelection: null,
@@ -1018,10 +1043,19 @@ export const openSplitPanel = (path: string | null): string => {
 
 /** Opens a pinned historical blob panel for `path` at `rev`. */
 export const openBlobPanel = (path: string, rev: string, line?: number | null): string => {
-  const panels = openBlobSplit(useUi.getState().panels, path, rev, line);
+  const currentPanels = useUi.getState().panels;
+  const sourcePanelId = currentPanels.active;
+  const pr = useUi.getState().pr;
+  const panels = openBlobSplit(currentPanels, path, rev, line);
+  const newPanelId = panels.active;
+
+  if (sourcePanelId && newPanelId && sourcePanelId !== newPanelId) {
+    copyPanelScrollMemory(pr, sourcePanelId, newPanelId, path);
+  }
+
   useUi.setState({
     panels,
-    focusLine: null,
+    focusLine: line != null ? `RIGHT:${line}` : null,
     composer: null,
     fileComposerPath: null,
     lineSelection: null,
@@ -1052,6 +1086,16 @@ export const closePanelById = (id: string): void => {
   useUi.setState((state) => {
     const panels = closePanel(state.panels, id);
     if (panels === state.panels) return state;
+
+    const survivingId = panels.active;
+    const isSameActive = state.panels.active === survivingId;
+    const isSamePath = activePanelPath(panels) === state.path;
+    const prKey = state.pr ? prRefKey(state.pr) : "none";
+    const survivingAnchors =
+      panelAnchors.get(`${prKey}|${survivingId}`) ?? panelAnchors.get(`${prKey}|main`);
+    const nextFocusLine =
+      (isSameActive || isSamePath ? state.focusLine : null) ?? survivingAnchors?.focusLine ?? null;
+
     return {
       panels,
       // A closed panel's id can never come back (ids are minted, never reused),
@@ -1060,11 +1104,11 @@ export const closePanelById = (id: string): void => {
       locations: prune(state.locations, null, new Set(panels.panels.map((panel) => panel.id))),
       path: activePanelPath(panels),
       dir: activePanelDir(panels),
-      focusLine: null,
-      composer: null,
-      fileComposerPath: null,
-      lineSelection: null,
-      noteForm: null,
+      focusLine: nextFocusLine,
+      composer: isSameActive || isSamePath ? state.composer : null,
+      fileComposerPath: isSameActive || isSamePath ? state.fileComposerPath : null,
+      lineSelection: isSameActive || isSamePath ? state.lineSelection : null,
+      noteForm: isSameActive || isSamePath ? state.noteForm : null,
     };
   });
 };

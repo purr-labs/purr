@@ -3474,84 +3474,19 @@ export const FileDiffBody = ({
  * position on every refresh, which is the worse trade for the common case (a
  * refresh that changes nothing about the file being read).
  */
-const scrollMemory = new Map<string, number>();
+import {
+  captureContextAnchors,
+  copyPanelScrollMemory,
+  panelAnchors,
+  scrollMemory,
+  type CapturedContext,
+} from "../lib/panels.ts";
+export { copyPanelScrollMemory };
 
-interface VisibleAnchor {
-  key: string;
-  sectionPath: string | null;
-  offsetTop: number;
-}
-
-interface CapturedContext {
-  focusLine: string | null;
-  focusedOffsetTop: number | null;
-  focusedInView: boolean;
-  focusedSectionPath: string | null;
-  anchors: VisibleAnchor[];
-}
-
-const captureContextAnchors = (
-  containerEl: HTMLElement,
-  currentFocusLine: string | null,
-): CapturedContext => {
-  const containerRect = containerEl.getBoundingClientRect();
-  let focusedOffsetTop: number | null = null;
-  let focusedInView = false;
-  let focusedSectionPath: string | null = null;
-
-  if (currentFocusLine) {
-    const focusedEl = containerEl.querySelector<HTMLElement>(
-      `[data-line-key="${currentFocusLine}"], [data-left-key="${currentFocusLine}"], [data-right-key="${currentFocusLine}"]`,
-    );
-    if (focusedEl) {
-      focusedSectionPath =
-        focusedEl.closest("[data-section-path]")?.getAttribute("data-section-path") ?? null;
-      const rect = focusedEl.getBoundingClientRect();
-      if (containerRect.height > 0) {
-        focusedOffsetTop = rect.top - containerRect.top;
-        focusedInView = rect.bottom > containerRect.top && rect.top < containerRect.bottom;
-      } else {
-        focusedInView = true;
-        focusedOffsetTop = 0;
-      }
-    }
-  }
-
-  const rows = containerEl.querySelectorAll<HTMLElement>("tr[data-right-key], tr[data-left-key]");
-  const anchors: VisibleAnchor[] = [];
-
-  for (const row of rows) {
-    const key = row.getAttribute("data-right-key") ?? row.getAttribute("data-left-key");
-    if (!key) continue;
-    const sectionPath =
-      row.closest("[data-section-path]")?.getAttribute("data-section-path") ?? null;
-    const rect = row.getBoundingClientRect();
-
-    if (containerRect.height > 0) {
-      if (rect.bottom > containerRect.top && rect.top < containerRect.bottom) {
-        anchors.push({
-          key,
-          sectionPath,
-          offsetTop: rect.top - containerRect.top,
-        });
-      }
-    } else {
-      anchors.push({
-        key,
-        sectionPath,
-        offsetTop: 0,
-      });
-    }
-  }
-
-  return {
-    focusLine: currentFocusLine,
-    focusedOffsetTop,
-    focusedInView,
-    focusedSectionPath,
-    anchors,
-  };
-};
+const cssEscape = (s: string): string =>
+  typeof CSS !== "undefined" && typeof CSS.escape === "function"
+    ? CSS.escape(s)
+    : s.replace(/"/g, '\\"');
 
 const ScopeContextBanner = ({ scope }: { scope: string }): ReactNode => {
   const session = useSession().data;
@@ -3638,19 +3573,23 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   // panel. `hasContent` is part of it on purpose: the restore below can only
   // land once the rows exist, and the "n" → "y" flip when the diff arrives is
   // what re-runs it at that moment.
-  const navKey = `${scope} ${viewedKey} ${view}`;
+  const navKey = `${scope} ${viewedKey}`;
   const contentKey = `${scope} ${viewedKey} ${context} ${view} ${hasContent ? "y" : "n"}`;
   const scrollSlot = `${memoryKey}|${contentKey}`;
 
   const prevNavKeyRef = useRef(navKey);
   const prevContextRef = useRef(context);
+  const prevViewRef = useRef(view);
   const latestAnchorsRef = useRef<CapturedContext | null>(null);
-  const pendingContextCycleRef = useRef<CapturedContext | null>(null);
+  const pendingDisplayPrefCycleRef = useRef<CapturedContext | null>(null);
 
-  // Capture lines in view before layout commits if context changed on the same document
-  if (prevContextRef.current !== context && prevNavKeyRef.current === navKey) {
-    if (!pendingContextCycleRef.current) {
-      pendingContextCycleRef.current =
+  // Capture lines in view before layout commits if context or view changed on the same document
+  if (
+    (prevContextRef.current !== context || prevViewRef.current !== view) &&
+    prevNavKeyRef.current === navKey
+  ) {
+    if (!pendingDisplayPrefCycleRef.current) {
+      pendingDisplayPrefCycleRef.current =
         latestAnchorsRef.current ??
         (container.current
           ? captureContextAnchors(container.current, active ? useUi.getState().focusLine : null)
@@ -3665,20 +3604,31 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     if (scrollKey === contentKey) return;
     const prevNav = prevNavKeyRef.current;
     const prevCtx = prevContextRef.current;
+    const prevV = prevViewRef.current;
     prevNavKeyRef.current = navKey;
     setScrollKey(contentKey);
 
-    // If only context changed on the same document, do not reset scroll to 0
-    // or restore old scrollMemory — context cycling keeps current lines in view.
-    if (prevNav === navKey && prevCtx !== context) {
+    // If only context or view changed on the same document, do not reset scroll to 0
+    // or restore old scrollMemory — display pref cycling keeps current lines in view.
+    if (prevNav === navKey && (prevCtx !== context || prevV !== view)) {
       return;
     }
     prevContextRef.current = context;
+    prevViewRef.current = view;
 
     if (container.current) {
       container.current.scrollTop = scrollMemory.get(scrollSlot) ?? 0;
+      const currentFocus = active ? useUi.getState().focusLine : null;
+      if (currentFocus) {
+        const target = container.current.querySelector<HTMLElement>(
+          `[data-line-key="${currentFocus}"], [data-left-key="${currentFocus}"], [data-right-key="${currentFocus}"]`,
+        );
+        if (target) {
+          target.scrollIntoView({ block: "center" });
+        }
+      }
     }
-  }, [scrollKey, contentKey, scrollSlot, navKey, context]);
+  }, [scrollKey, contentKey, scrollSlot, navKey, context, view]);
 
   // On (re)mount the state above starts equal to `contentKey`, so the effect
   // never fires — restore this slot once the content is up.
@@ -3686,63 +3636,53 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   useEffect(() => {
     if (restored.current || !hasContent || !container.current) return;
     restored.current = true;
-    container.current.scrollTop = scrollMemory.get(scrollSlot) ?? 0;
-  }, [hasContent, scrollSlot]);
+    const remembered = scrollMemory.get(scrollSlot);
+    if (remembered !== undefined) {
+      container.current.scrollTop = remembered;
+    }
+    const currentFocus = active ? useUi.getState().focusLine : null;
+    if (currentFocus) {
+      const target = container.current.querySelector<HTMLElement>(
+        `[data-line-key="${currentFocus}"], [data-left-key="${currentFocus}"], [data-right-key="${currentFocus}"]`,
+      );
+      if (target) {
+        target.scrollIntoView({ block: "center" });
+      }
+    }
+  }, [hasContent, scrollSlot, active]);
 
   const prevIsPlaceholderRef = useRef(diff.isPlaceholderData);
 
-  // Keep current lines in view when cycling diff context (especially if there's a line in focus)
-  useLayoutEffect(() => {
-    if (!container.current || !hasContent) return;
-
-    prevIsPlaceholderRef.current = diff.isPlaceholderData;
-
-    const isContextCycle =
-      pendingContextCycleRef.current !== null ||
-      (prevContextRef.current !== context && prevNavKeyRef.current === navKey);
-
-    if (isContextCycle) {
-      const saved = pendingContextCycleRef.current ?? latestAnchorsRef.current;
-      if (!diff.isPlaceholderData) {
-        pendingContextCycleRef.current = null;
-      }
-      prevContextRef.current = context;
-
+  const alignTargetInView = useCallback(
+    (saved: CapturedContext): boolean => {
+      if (!container.current) return false;
       let targetEl: HTMLElement | null = null;
       let targetOffsetTop: number | null = null;
       let preserveExactOffset = false;
 
       // 1. Priority: line in focus ("especially if there's a line in focus")
-      const focusTarget = (active ? useUi.getState().focusLine : null) ?? saved?.focusLine;
+      const focusTarget = (active ? useUi.getState().focusLine : null) ?? saved.focusLine;
       if (focusTarget) {
-        const esc =
-          typeof CSS !== "undefined" && typeof CSS.escape === "function"
-            ? CSS.escape
-            : (s: string) => s.replace(/"/g, '\\"');
-        const selector = saved?.focusedSectionPath
-          ? `[data-section-path="${esc(saved.focusedSectionPath)}"] [data-line-key="${focusTarget}"], [data-section-path="${esc(saved.focusedSectionPath)}"] [data-left-key="${focusTarget}"], [data-section-path="${esc(saved.focusedSectionPath)}"] [data-right-key="${focusTarget}"]`
+        const selector = saved.focusedSectionPath
+          ? `[data-section-path="${cssEscape(saved.focusedSectionPath)}"] [data-line-key="${focusTarget}"], [data-section-path="${cssEscape(saved.focusedSectionPath)}"] [data-left-key="${focusTarget}"], [data-section-path="${cssEscape(saved.focusedSectionPath)}"] [data-right-key="${focusTarget}"]`
           : `[data-line-key="${focusTarget}"], [data-left-key="${focusTarget}"], [data-right-key="${focusTarget}"]`;
         targetEl = container.current.querySelector<HTMLElement>(selector);
-        if (!targetEl && saved?.focusedSectionPath) {
+        if (!targetEl && saved.focusedSectionPath) {
           targetEl = container.current.querySelector<HTMLElement>(
             `[data-line-key="${focusTarget}"], [data-left-key="${focusTarget}"], [data-right-key="${focusTarget}"]`,
           );
         }
-        if (targetEl && saved?.focusedInView && saved.focusedOffsetTop !== null) {
+        if (targetEl && saved.focusedInView && saved.focusedOffsetTop !== null) {
           targetOffsetTop = saved.focusedOffsetTop;
           preserveExactOffset = true;
         }
       }
 
       // 2. Priority: lines that were previously visible in view
-      if (!targetEl && saved && saved.anchors.length > 0) {
-        const esc =
-          typeof CSS !== "undefined" && typeof CSS.escape === "function"
-            ? CSS.escape
-            : (s: string) => s.replace(/"/g, '\\"');
+      if (!targetEl && saved.anchors.length > 0) {
         for (const anchor of saved.anchors) {
           const selector = anchor.sectionPath
-            ? `[data-section-path="${esc(anchor.sectionPath)}"] [data-line-key="${anchor.key}"], [data-section-path="${esc(anchor.sectionPath)}"] [data-left-key="${anchor.key}"], [data-section-path="${esc(anchor.sectionPath)}"] [data-right-key="${anchor.key}"]`
+            ? `[data-section-path="${cssEscape(anchor.sectionPath)}"] [data-line-key="${anchor.key}"], [data-section-path="${cssEscape(anchor.sectionPath)}"] [data-left-key="${anchor.key}"], [data-section-path="${cssEscape(anchor.sectionPath)}"] [data-right-key="${anchor.key}"]`
             : `[data-line-key="${anchor.key}"], [data-left-key="${anchor.key}"], [data-right-key="${anchor.key}"]`;
           const candidate = container.current.querySelector<HTMLElement>(selector);
           if (candidate) {
@@ -3767,16 +3707,134 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
         } else {
           targetEl.scrollIntoView({ block: "center" });
         }
+        scrollMemory.set(scrollSlot, container.current.scrollTop);
+        return true;
       }
+      return false;
+    },
+    [active, scrollSlot],
+  );
 
-      scrollMemory.set(scrollSlot, container.current.scrollTop);
+  // Keep current lines in view when cycling diff context or toggling view mode (split/unified)
+  useLayoutEffect(() => {
+    if (!container.current || !hasContent) return;
+
+    prevIsPlaceholderRef.current = diff.isPlaceholderData;
+
+    const isDisplayPrefCycle =
+      pendingDisplayPrefCycleRef.current !== null ||
+      ((prevContextRef.current !== context || prevViewRef.current !== view) &&
+        prevNavKeyRef.current === navKey);
+
+    if (isDisplayPrefCycle) {
+      const saved = pendingDisplayPrefCycleRef.current ?? latestAnchorsRef.current;
+      prevContextRef.current = context;
+      prevViewRef.current = view;
+
+      if (saved) {
+        const aligned = alignTargetInView(saved);
+        if (aligned && dir === null && !diff.isPlaceholderData) {
+          pendingDisplayPrefCycleRef.current = null;
+        }
+      }
     }
 
-    latestAnchorsRef.current = captureContextAnchors(
+    const captured = captureContextAnchors(
       container.current,
       active ? useUi.getState().focusLine : null,
     );
-  }, [hasContent, diff.isPlaceholderData, context, scrollSlot, active, navKey]);
+    latestAnchorsRef.current = captured;
+    panelAnchors.set(memoryKey, captured);
+  }, [
+    hasContent,
+    diff.isPlaceholderData,
+    context,
+    view,
+    active,
+    navKey,
+    dir,
+    alignTargetInView,
+    memoryKey,
+  ]);
+
+  // In Folder View (or when diffs load asynchronously), observe DOM mutations to keep
+  // the target line in view as sections expand/render their diff rows.
+  useEffect(() => {
+    if (!pendingDisplayPrefCycleRef.current || !container.current) return undefined;
+    if (typeof MutationObserver === "undefined") return undefined;
+
+    const saved = pendingDisplayPrefCycleRef.current;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const observer = new MutationObserver(() => {
+      const aligned = alignTargetInView(saved);
+      if (aligned && dir === null && !diff.isPlaceholderData) {
+        pendingDisplayPrefCycleRef.current = null;
+        observer.disconnect();
+        return;
+      }
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        pendingDisplayPrefCycleRef.current = null;
+        observer.disconnect();
+      }, 300);
+    });
+
+    observer.observe(container.current, {
+      childList: true,
+      subtree: true,
+    });
+
+    const maxTimer = setTimeout(() => {
+      pendingDisplayPrefCycleRef.current = null;
+      observer.disconnect();
+    }, 2000);
+
+    return () => {
+      observer.disconnect();
+      if (timer) clearTimeout(timer);
+      clearTimeout(maxTimer);
+    };
+  }, [context, view, alignTargetInView, dir, diff.isPlaceholderData]);
+
+  const panelCount = useUi((state) => state.panels.panels.length);
+  const prevPanelCountRef = useRef(panelCount);
+
+  // When panel count changes (a split pane was opened or closed beside this one),
+  // keep the currently focused or in-view line in view.
+  useLayoutEffect(() => {
+    if (!container.current || !hasContent) return;
+    if (prevPanelCountRef.current !== panelCount) {
+      prevPanelCountRef.current = panelCount;
+      const saved = latestAnchorsRef.current;
+      if (saved) {
+        alignTargetInView(saved);
+      } else {
+        const currentFocus = active ? useUi.getState().focusLine : null;
+        if (currentFocus) {
+          const target = container.current.querySelector<HTMLElement>(
+            `[data-line-key="${currentFocus}"], [data-left-key="${currentFocus}"], [data-right-key="${currentFocus}"]`,
+          );
+          if (target) {
+            target.scrollIntoView({ block: "center" });
+          }
+        }
+      }
+    }
+  }, [panelCount, hasContent, active, alignTargetInView]);
+
+  // When active single-file diff content renders, if a focusLine is set, keep it centered in view
+  useEffect(() => {
+    if (!active || !file || !container.current || dir !== null) return;
+    const currentFocus = useUi.getState().focusLine;
+    if (!currentFocus) return;
+    const target = container.current.querySelector<HTMLElement>(
+      `[data-line-key="${currentFocus}"], [data-left-key="${currentFocus}"], [data-right-key="${currentFocus}"]`,
+    );
+    if (target) {
+      target.scrollIntoView({ block: "center" });
+    }
+  }, [active, file, dir]);
 
   // Any "jump to a line" action (`jumpToNote`, `jumpToPendingComment`,
   // `jumpToSearchResult`) sets `flashLine` after switching to this line's
@@ -3836,11 +3894,13 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       ref={container}
       onScroll={(event) => {
         scrollMemory.set(scrollSlot, event.currentTarget.scrollTop);
-        if (container.current && !pendingContextCycleRef.current) {
-          latestAnchorsRef.current = captureContextAnchors(
+        if (container.current && !pendingDisplayPrefCycleRef.current) {
+          const captured = captureContextAnchors(
             container.current,
             active ? useUi.getState().focusLine : null,
           );
+          latestAnchorsRef.current = captured;
+          panelAnchors.set(memoryKey, captured);
         }
       }}
     >

@@ -169,6 +169,7 @@ export const Tooltip = ({
   );
 
   if (!isValidElement(children)) return children;
+  if (content == null || content === "" || content === false) return children;
 
   const childProps = children.props;
   const disabled = childProps.disabled === true;
