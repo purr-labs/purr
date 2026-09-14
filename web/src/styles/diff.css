@@ -977,3 +977,8 @@ td.blame-commit-match {
   color: var(--text-muted);
   margin-left: auto;
 }
+
+.reverted-file-banner {
+  background: var(--del-bg);
+  border-bottom: 1px solid var(--border-muted);
+}

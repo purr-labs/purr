@@ -208,6 +208,24 @@ describe("filesFromTransfer", () => {
     const blob = new File([new Uint8Array([1])], "", { type: "image/svg+xml" });
     expect(filesFromTransfer(transfer(blob))[0]?.name).toBe("image.svg");
   });
+
+  it("extracts files from transfer.items when transfer.files is empty", () => {
+    const blob = new File([new Uint8Array([1, 2, 3])], "pasted.png", { type: "image/png" });
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double for DataTransfer.items
+    const mockTransfer = {
+      files: [],
+      items: [
+        {
+          kind: "file",
+          type: "image/png",
+          getAsFile: () => blob,
+        },
+      ],
+    } as unknown as DataTransfer;
+    const [file] = filesFromTransfer(mockTransfer);
+    expect(file?.name).toBe("pasted.png");
+    expect(file?.type).toBe("image/png");
+  });
 });
 
 describe("encodeBase64", () => {

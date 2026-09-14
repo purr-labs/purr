@@ -775,4 +775,27 @@ describe("FolderDiff range-scope loading", () => {
     expect(screen.getByText(/No files under/)).toBeTruthy();
     expect(screen.queryByRole("status")).toBeNull();
   });
+
+  it("renders (reverted later) badge in section header when survivesToHead is false", () => {
+    resetUi({
+      scope: "head",
+      dir: "src",
+      path: "src/reverted.png",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+    const session = makeSession({
+      headFiles: [
+        makeFile("src/reverted.png", { additions: 1, deletions: 1, survivesToHead: false }),
+      ],
+    });
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    seedDiff("src/reverted.png");
+    render(<DiffPane />, { wrapper });
+    expect(screen.getByText("(reverted later)")).toBeTruthy();
+    expect(screen.getByText(/This file was reverted or deleted in a later commit/)).toBeTruthy();
+  });
 });

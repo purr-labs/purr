@@ -104,6 +104,39 @@ rename to moved.ts
   );
 });
 
+void test("parseDiff reads binary files retaining paths and status", () => {
+  const files = parseDiff(`diff --git a/img.png b/img.png
+index 1111111..2222222 100644
+Binary files a/img.png and b/img.png differ
+diff --git a/new.png b/new.png
+new file mode 100644
+index 0000000..3333333
+Binary files /dev/null and b/new.png differ
+diff --git a/del.png b/del.png
+deleted file mode 100644
+index 4444444..0000000
+Binary files a/del.png and /dev/null differ
+`);
+  assert.equal(files.length, 3);
+  assert.equal(files[0]!.binary, true);
+  assert.equal(files[0]!.path, "img.png");
+  assert.equal(files[0]!.oldPath, "img.png");
+  assert.equal(files[0]!.displayPath, "img.png");
+  assert.equal(files[0]!.status, "modified");
+
+  assert.equal(files[1]!.binary, true);
+  assert.equal(files[1]!.path, "new.png");
+  assert.equal(files[1]!.oldPath, null);
+  assert.equal(files[1]!.displayPath, "new.png");
+  assert.equal(files[1]!.status, "added");
+
+  assert.equal(files[2]!.binary, true);
+  assert.equal(files[2]!.path, null);
+  assert.equal(files[2]!.oldPath, "del.png");
+  assert.equal(files[2]!.displayPath, "del.png");
+  assert.equal(files[2]!.status, "removed");
+});
+
 /* ------------------------------------------------------- blob-keyed verdict */
 
 void test("approval is keyed by blob, so a later rewrite clears it", () => {

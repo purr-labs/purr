@@ -116,6 +116,14 @@ const MIME: Record<string, string> = {
   ".svg": "image/svg+xml",
   ".ico": "image/x-icon",
   ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".bmp": "image/bmp",
+  ".avif": "image/avif",
+  ".tif": "image/tiff",
+  ".tiff": "image/tiff",
   ".webmanifest": "application/manifest+json",
 };
 
@@ -547,6 +555,7 @@ export const requireLineRange = (
  */
 export const requireKnownRev = (session: Session, raw: string | null): string => {
   if (raw === null || raw === "head") return session.head;
+  if (raw === "base") return session.base;
   if (raw === session.base || raw === session.head) return raw;
   if (session.pr.commits.some((commit) => commit.oid === raw)) return raw;
   if (raw !== null && raw.endsWith("^")) {
@@ -691,6 +700,16 @@ export interface CommentEditBody {
 export const asCommentEditBody = (body: unknown): CommentEditBody => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
   return { id: requireString(body.id, "id"), body: requireString(body.body, "body") };
+};
+
+export interface DescriptionBody {
+  body: string;
+}
+
+export const asDescriptionBody = (body: unknown): DescriptionBody => {
+  if (!isRecord(body)) throw new BadRequest("expected an object body");
+  if (typeof body.body !== "string") throw new BadRequest("expected string property 'body'");
+  return { body: body.body };
 };
 
 /** DELETE review/comments — delete one comment by node id. */
@@ -2661,6 +2680,17 @@ export const startServer = async ({
       return reviewPayload(session);
     },
 
+    "PATCH review/description": async ({ session }, ref, url, body) => {
+      const { body: text } = asDescriptionBody(body);
+      requireOnline();
+      await withOwnMutation(ref, async () => {
+        await github.updatePullRequestBody(session.pr.id, text);
+        session.pr.body = text;
+        await acknowledgeOwnUpdate(ref);
+      });
+      return { ok: true, body: text };
+    },
+
     "POST refresh": async (entry, ref) => {
       // A refresh rebuilds the session from `gh pr view` + git fetch — pure
       // GitHub round-trips; failing fast beats a rebuild that can't succeed.
@@ -2993,6 +3023,7 @@ export const startServer = async ({
       // No background downloads wired in ⇒ every clone really is eager, which
       // is what the opening view's copy should say.
       historyPolicy: deepen ? effectiveHistoryPolicy() : "eager",
+      ghVersion: await github.ghVersionAsync(),
     }),
 
     "GET /api/connectivity": (): ConnectivityPayload => ({
@@ -3210,6 +3241,47 @@ export const startServer = async ({
           if (!res.writableEnded) abandoned.abort();
         });
         return sendJson(res, 200, (await route(url, body, abandoned.signal)) ?? { ok: true });
+      }
+      if (req.method === "GET" && url.pathname === "/api/asset-proxy") {
+        const targetUrl = url.searchParams.get("url");
+        if (!targetUrl) throw new BadRequest("missing url parameter");
+        let parsed: URL;
+        try {
+          parsed = new URL(targetUrl);
+        } catch {
+          throw new BadRequest("invalid url");
+        }
+        if (
+          parsed.protocol !== "https:" ||
+          (!parsed.hostname.endsWith("github.com") &&
+            !parsed.hostname.endsWith("githubusercontent.com") &&
+            !parsed.hostname.endsWith(".amazonaws.com"))
+        ) {
+          throw new BadRequest("disallowed asset host");
+        }
+        const token = await github.ghTokenAsync();
+        const headers: Record<string, string> = { "User-Agent": "purr" };
+        if (token && parsed.hostname.endsWith("github.com")) {
+          headers["Authorization"] = `Bearer ${token}`;
+        }
+        const upstream = await fetch(parsed.toString(), {
+          headers,
+          redirect: "follow",
+        });
+        if (!upstream.ok) {
+          return sendJson(res, upstream.status, {
+            error: `upstream returned ${String(upstream.status)}`,
+          });
+        }
+        const contentType = upstream.headers.get("content-type") ?? "application/octet-stream";
+        const buf = Buffer.from(await upstream.arrayBuffer());
+        res.writeHead(200, {
+          "content-type": contentType,
+          "content-length": buf.length,
+          "x-content-type-options": "nosniff",
+          "cache-control": "private, max-age=86400",
+        });
+        return res.end(buf);
       }
       const userMatch = req.method === "GET" ? USER_PATH.exec(url.pathname) : null;
       if (userMatch?.[1]) {
@@ -3472,6 +3544,33 @@ export const startServer = async ({
         const id = decodeURIComponent(noteIdMatch[1]);
         try {
           return sendJson(res, 200, await noteIdRoute(req.method, entry, id, body));
+        } catch (error) {
+          if (error instanceof git.RepoMissingError) return repoMissingResponse(scoped.ref);
+          throw error;
+        }
+      }
+      if (scoped && scoped.tail === "raw" && req.method === "GET") {
+        const entry = await openTracked(scoped.ref);
+        const rawPath = url.searchParams.get("path");
+        const path = requireString(rawPath, "path").replace(/^\/+/, "");
+        if (path.includes("..")) {
+          throw new BadRequest(`invalid path: ${path}`);
+        }
+        const rev = requireKnownRev(entry.session, url.searchParams.get("rev"));
+        try {
+          const buf = git.rawBlob(rev, path, entry.session.dir);
+          if (buf === null) {
+            return sendJson(res, 404, { error: `file not found at ${rev}: ${path}` });
+          }
+          const ext = extname(path).toLowerCase();
+          const mimeType = MIME[ext] ?? "application/octet-stream";
+          res.writeHead(200, {
+            "content-type": mimeType,
+            "content-length": buf.length,
+            "x-content-type-options": "nosniff",
+            "cache-control": "private, immutable, max-age=31536000",
+          });
+          return res.end(buf);
         } catch (error) {
           if (error instanceof git.RepoMissingError) return repoMissingResponse(scoped.ref);
           throw error;

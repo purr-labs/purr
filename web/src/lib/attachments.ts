@@ -169,7 +169,17 @@ export const attachmentRejection = (file: {
  */
 export const filesFromTransfer = (transfer: DataTransfer | null | undefined): File[] => {
   if (!transfer) return [];
-  const files = Array.from(transfer.files ?? []);
+  let files = Array.from(transfer.files ?? []);
+  if (files.length === 0 && transfer.items) {
+    const fromItems: File[] = [];
+    for (const item of Array.from(transfer.items)) {
+      if (item.kind === "file") {
+        const file = item.getAsFile();
+        if (file) fromItems.push(file);
+      }
+    }
+    if (fromItems.length > 0) files = fromItems;
+  }
   return files.map((file) => (file.name ? file : namedClipboardFile(file)));
 };
 

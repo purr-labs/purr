@@ -480,6 +480,7 @@ const initialUi = (): Partial<UiState> => ({
   searchMode: "diff",
   searchCtx: 3,
   toast: null,
+  lightboxImage: null,
   booted: true,
   hideWhitespace: false,
   wrap: true,

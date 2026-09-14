@@ -54,6 +54,7 @@ import { useMentionHovercards, UserHoverTrigger, type MentionHovercards } from "
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
+import { ImageDiffView, isImageFilename } from "./ImageDiffView.tsx";
 import { originalExcerpt } from "../lib/inbox.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
 import { ButtonProgress, LoadingLine, Spinner } from "./Spinner.tsx";
@@ -122,6 +123,7 @@ import {
   useDiff,
   useFileBlame,
   useLineMaps,
+  useImageUrlResolver,
   useMentionUrlResolver,
   useNotes,
   useReview,
@@ -140,6 +142,7 @@ import {
   lineDraftKey,
   loadLargeDiff,
   openNoteForm,
+  openLightbox,
   prTabKey,
   registerEditing,
   saveDraft,
@@ -163,6 +166,21 @@ const LONG_COMMENT = 600;
  * inbox / review bar (pending-comment rows).
  */
 
+const handleMarkdownImageClick = (e: React.MouseEvent<HTMLDivElement>): void => {
+  const target = e.target instanceof HTMLElement ? e.target : null;
+  if (target instanceof HTMLImageElement && target.classList.contains("comment-image")) {
+    if (target.closest("a")) return;
+    if (target.src) {
+      e.preventDefault();
+      openLightbox({
+        url: target.src,
+        alt: target.alt || undefined,
+        title: target.title || undefined,
+      });
+    }
+  }
+};
+
 /**
  * The rendered-markdown element itself, split out so its
  * `dangerouslySetInnerHTML` object is memoized on `text`: an inline
@@ -183,11 +201,51 @@ const RenderedMarkdown = ({
   containerRef: MentionHovercards["containerRef"];
 } & Omit<ComponentPropsWithoutRef<"div">, "ref" | "dangerouslySetInnerHTML">): ReactNode => {
   const resolveMentionUrl = useMentionUrlResolver();
+  const resolveImageUrl = useImageUrlResolver();
   const html = useMemo(
-    () => ({ __html: markdown(text, resolveMentionUrl) }),
-    [text, resolveMentionUrl],
+    () => ({ __html: markdown(text, resolveMentionUrl, resolveImageUrl) }),
+    [text, resolveMentionUrl, resolveImageUrl],
   );
-  return <div ref={containerRef} dangerouslySetInnerHTML={html} {...rest} />;
+
+  const localRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = localRef.current;
+    if (!el) return undefined;
+    const handleError = (e: Event): void => {
+      const target = e.target;
+      if (target instanceof HTMLImageElement && target.classList.contains("comment-image")) {
+        if (!target.dataset.hasError) {
+          target.dataset.hasError = "true";
+          const altText = target.alt ? ` "${target.alt}"` : "";
+          const errorBox = document.createElement("div");
+          errorBox.className = "comment-image-error-box";
+          errorBox.innerHTML = `<span>⚠️ Failed to load image${altText}</span>`;
+          target.parentNode?.insertBefore(errorBox, target.nextSibling);
+          target.style.display = "none";
+        }
+      }
+    };
+    el.addEventListener("error", handleError, true);
+    return () => el.removeEventListener("error", handleError, true);
+  }, []);
+
+  const setRefs = useCallback(
+    (node: HTMLDivElement | null) => {
+      localRef.current = node;
+      if (containerRef) containerRef(node);
+    },
+    [containerRef],
+  );
+
+  return (
+    <div
+      ref={setRefs}
+      dangerouslySetInnerHTML={html}
+      onClick={handleMarkdownImageClick}
+      {...rest}
+    />
+  );
 };
 
 /**
@@ -621,6 +679,7 @@ export const CommentEditor = ({
         mentionRef={mention.ref}
         after={mention.popup}
         {...attach.handlers}
+        attachFiles={attach.attachFiles}
         suggestion={anchor?.lines}
         onKeyDown={(event) => {
           // Mirrors each button's own `disabled` condition exactly, so the
@@ -812,6 +871,7 @@ const ReplyBox = ({ threadId }: { threadId: string }): ReactNode => {
         mentionRef={mention.ref}
         after={mention.popup}
         {...attach.handlers}
+        attachFiles={attach.attachFiles}
         suggestion={anchor?.lines}
         onKeyDown={(event) => {
           // See `CommentEditor`'s onKeyDown comment: without stopping both
@@ -1105,6 +1165,7 @@ const ComposerRow = ({
             mentionRef={mention.ref}
             after={mention.popup}
             {...attach.handlers}
+            attachFiles={attach.attachFiles}
             suggestion={anchor?.lines}
             onKeyDown={(event) => {
               // Both keys stop here (not just the one that does something):
@@ -3110,6 +3171,22 @@ const LargeDiffGate = ({
   </div>
 );
 
+const RevertedFileBanner = ({ path }: { path: string }): ReactNode => {
+  const session = useSession().data;
+  const scope = useUi((state) => state.scope);
+  const allFilesInScope = session ? filesInScope(session, scope) : [];
+  const fileInScope = allFilesInScope.find((f) => f.path === path);
+  if (fileInScope?.survivesToHead !== false) return null;
+  return (
+    <div className="scope-context-banner reverted-file-banner" role="status">
+      <span>
+        ⚠️ <strong>This file was reverted or deleted in a later commit</strong> and will not be in
+        the final PR.
+      </span>
+    </div>
+  );
+};
+
 /**
  * One file's diff body: the empty/binary/whitespace states plus the actual
  * unified/split diff table — everything below a file's header. Reused by the
@@ -3207,11 +3284,19 @@ export const FileDiffBody = ({
     }
     setSplitContentWidths({ left: maxLeft, right: maxRight });
   }, [file, view, wrap, tableWidthPx, splitRatio]);
-  if (gate.collapsed && gate.reason) return <LargeDiffGate path={path} reason={gate.reason} />;
+  const banner = <RevertedFileBanner path={path} />;
+  if (gate.collapsed && gate.reason)
+    return (
+      <>
+        {banner}
+        <LargeDiffGate path={path} reason={gate.reason} />
+      </>
+    );
   if (diff.isPending || (diff.isPlaceholderData && !file)) return loading;
   if (!file) {
     return (
       <PlacementsProvider file={bareFile}>
+        {banner}
         <FileThreadsBlock path={path} />
         <div className="empty">
           {whitespaceOnly ? "Only whitespace changes (hidden)" : "No textual diff for this file"}
@@ -3220,8 +3305,18 @@ export const FileDiffBody = ({
     );
   }
   if (file.binary) {
+    if (isImageFilename(file.path ?? file.oldPath ?? file.displayPath)) {
+      return (
+        <PlacementsProvider file={file}>
+          {banner}
+          <FileThreadsBlock path={path} />
+          <ImageDiffView file={file} scope={scope} session={session} />
+        </PlacementsProvider>
+      );
+    }
     return (
       <PlacementsProvider file={file}>
+        {banner}
         <FileThreadsBlock path={path} />
         <div className="empty">Binary file</div>
       </PlacementsProvider>
@@ -3240,6 +3335,7 @@ export const FileDiffBody = ({
         <PlacementsProvider file={file}>
           {(shown) => (
             <DiffFileContext.Provider value={shown}>
+              {banner}
               <FileThreadsBlock path={path} />
               <div
                 className="diff-table-wrap"

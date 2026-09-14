@@ -1220,6 +1220,8 @@ export interface BootPayload {
    * with no background downloads wired in at all.
    */
   historyPolicy: HistoryPolicy;
+  /** Installed GitHub CLI (gh) version string if available. */
+  ghVersion?: string | null;
 }
 
 /**

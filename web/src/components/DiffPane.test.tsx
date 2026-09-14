@@ -2949,3 +2949,67 @@ describe("sticky hunk headers are CSS-only", () => {
     }
   });
 });
+
+describe("reverted file banner", () => {
+  it("renders a banner on top of the file when survivesToHead is false", async () => {
+    const baseCommit = makeSession().commits[0]!;
+    const session: SessionPayload = {
+      ...makeSession(),
+      commits: [
+        {
+          ...baseCommit,
+          oid: "commit1",
+          files: [
+            {
+              oldPath: "temp.png",
+              path: "temp.png",
+              status: "modified",
+              additions: 10,
+              deletions: 0,
+              blob: "blob1",
+              reviewed: false,
+              generated: false,
+              survivesToHead: false,
+            },
+          ],
+        },
+      ],
+    };
+    resetUi({
+      scope: "commit1",
+      path: "temp.png",
+      booted: true,
+      view: "unified",
+      hideWhitespace: true,
+    });
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(sessionKey(fixtureRef), session);
+    client.setQueryData(reviewKey(fixtureRef), emptyReview);
+    client.setQueryData(notesKey(fixtureRef), emptyNotes);
+    client.setQueryData(["diff", prKey, "commit1", "temp.png", 3, true], {
+      files: [
+        {
+          oldPath: "temp.png",
+          path: "temp.png",
+          displayPath: "temp.png",
+          status: "modified",
+          binary: true,
+          hunks: [],
+          additions: 0,
+          deletions: 0,
+        },
+      ],
+      whitespaceOnly: false,
+    });
+    const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    render(<DiffPane />, { wrapper });
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toBeTruthy();
+      expect(screen.getByText(/This file was reverted or deleted in a later commit/)).toBeTruthy();
+    });
+  });
+});

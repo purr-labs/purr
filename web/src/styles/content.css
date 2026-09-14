@@ -523,3 +523,8 @@
 .pr-tab-card-muted {
   color: var(--text-muted);
 }
+
+.file-section-path.reverted {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}

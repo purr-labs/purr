@@ -808,3 +808,69 @@ describe("Overview mention resolution", () => {
     expect(mentionLink?.getAttribute("href")).toBe("https://github.com/claude");
   });
 });
+
+describe("PR description editing", () => {
+  beforeEach(() => {
+    resetUi({ booted: true, pr: fixtureRef });
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+  });
+
+  it("clicking Edit description toggles into editor with current description", () => {
+    const session = makeSession({ pr: { ...makeSession().pr, body: "Original description" } });
+    renderPane(emptyReview, session);
+
+    const editBtn = screen.getByRole("button", { name: "Edit description" });
+    expect(editBtn).not.toBeNull();
+    fireEvent.click(editBtn);
+
+    const textarea = document.querySelector<HTMLTextAreaElement>(
+      ".overview-description-editor textarea",
+    );
+    expect(textarea).not.toBeNull();
+    expect(textarea?.value).toBe("Original description");
+  });
+
+  it("saving an edited description PATCHes description endpoint and closes editor", async () => {
+    const fetchSpy = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ ok: true, body: "Updated description" }),
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const session = makeSession({ pr: { ...makeSession().pr, body: "Original description" } });
+    renderPane(emptyReview, session);
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit description" }));
+    const textarea = document.querySelector<HTMLTextAreaElement>(
+      ".overview-description-editor textarea",
+    )!;
+    fireEvent.change(textarea, { target: { value: "Updated description" } });
+
+    const saveBtn = screen.getByRole("button", { name: "Save" });
+    fireEvent.click(saveBtn);
+
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining("/review/description"),
+        expect.objectContaining({
+          method: "PATCH",
+          body: JSON.stringify({ body: "Updated description" }),
+        }),
+      );
+    });
+
+    vi.unstubAllGlobals();
+  });
+
+  it("cancel button closes the editor without saving", () => {
+    const session = makeSession({ pr: { ...makeSession().pr, body: "Original description" } });
+    renderPane(emptyReview, session);
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit description" }));
+    expect(document.querySelector(".overview-description-editor")).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(document.querySelector(".overview-description-editor")).toBeNull();
+    expect(screen.getByRole("button", { name: "Edit description" })).not.toBeNull();
+  });
+});

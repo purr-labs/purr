@@ -314,9 +314,17 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
 /** The three modal overlays `UiState.activeModal` can name — see its own doc. */
 export type ModalKind = "selector" | "settings" | "help";
 
+export interface LightboxImage {
+  url: string;
+  alt?: string;
+  title?: string;
+}
+
 export interface UiState extends PrSnapshot {
   /** The open PR — the app's top-level route key. Null shows the landing. */
   pr: PrRefPayload | null;
+  /** Image currently displayed in the in-app lightbox modal, or null when closed. */
+  lightboxImage: LightboxImage | null;
   /** Every open PR tab, in strip order. `pr` is always one of these (or null). */
   tabs: readonly PrRefPayload[];
   /** The commit currently being inspected in Commit mode, or null when viewing a PR. */
@@ -667,6 +675,7 @@ const initialIdentities = (): Readonly<Record<string, PrIdentity>> => {
 
 export const useUi = create<UiState>(() => ({
   pr: initialPr,
+  lightboxImage: null,
   tabs: initialTabs,
   activeCommit: null,
   commitTabs: [],
@@ -1324,6 +1333,14 @@ export const toggleExclusiveModal = (which: ModalKind): void => {
     return;
   }
   openExclusiveModal(which);
+};
+
+export const openLightbox = (image: LightboxImage): void => {
+  useUi.setState({ lightboxImage: image });
+};
+
+export const closeLightbox = (): void => {
+  useUi.setState({ lightboxImage: null });
 };
 
 /** Every element a focus trap would

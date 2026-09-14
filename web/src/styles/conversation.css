@@ -313,6 +313,9 @@ td.num {
 /* The description's own byline — see `Overview`'s comment on why this
    exists at all. */
 .overview-description-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   margin-bottom: 8px;
   font-size: 12px;
   color: var(--text-muted);
@@ -337,6 +340,7 @@ td.num {
    comment column or the diff table's width. */
 .comment-image {
   display: block;
+  cursor: pointer;
   max-width: 100%;
   height: auto;
   margin: 6px 0;
@@ -374,4 +378,34 @@ td.num {
   white-space: pre-wrap;
   font-size: 13px;
   line-height: 1.5;
+}
+
+.overview-description-edit {
+  font-size: var(--fs-small);
+  padding: var(--space-1) var(--space-2);
+  height: auto;
+}
+
+.overview-description-editor {
+  margin-bottom: var(--space-5);
+}
+
+.overview-description-editor .row {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+}
+
+.comment-image-error-box {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-4);
+  background: var(--del-bg);
+  border: 1px solid var(--border-muted);
+  border-radius: var(--r-md);
+  color: var(--text-muted);
+  font-size: var(--fs-caption);
+  margin: var(--space-3) 0;
 }

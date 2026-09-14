@@ -311,6 +311,22 @@ void test("GET .../linemap: maps between PR blobs; rejects unknown revs/paths (4
   assert.equal(binary.status, 200, await binary.clone().text());
   assert.deepEqual(await json<LineMapPayload>(binary), { status: "absent", hunks: [] });
 
+  // GET .../raw: serves raw binary blob bytes
+  const rawHead = await fetch(`${pr}/raw?path=img.png&rev=head`);
+  assert.equal(rawHead.status, 200);
+  assert.equal(rawHead.headers.get("content-type"), "image/png");
+  assert.equal(rawHead.headers.get("x-content-type-options"), "nosniff");
+  const rawBytes = await rawHead.arrayBuffer();
+  assert.ok(rawBytes.byteLength > 0);
+
+  // Missing file at rev: 404
+  const rawMissing = await fetch(`${pr}/raw?path=nonexistent.png&rev=head`);
+  assert.equal(rawMissing.status, 404);
+
+  // Path traversal: 400
+  const rawTraversal = await fetch(`${pr}/raw?path=../etc/passwd&rev=head`);
+  assert.equal(rawTraversal.status, 400);
+
   // A rev outside the PR's commits (e.g. a force-pushed-away originalCommit): 400.
   assert.equal((await fetch(query("deadbeef", "src/app.ts", midOid, "src/app.ts"))).status, 400);
   assert.equal((await fetch(query("head", "src/app.ts", "deadbeef", "src/app.ts"))).status, 400);

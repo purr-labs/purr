@@ -2942,6 +2942,55 @@ const resolveUserId = async (login: string): Promise<string> => {
  * asking one more reviewer (or re-asking a stale one) never silently
  * un-requests everyone else still pending.
  */
+export const MIN_GH_VERSION = "2.99.0";
+
+/**
+ * Returns the installed gh CLI version string (e.g. "2.100.0"), or null if gh is not installed.
+ */
+export const ghVersionAsync = async (): Promise<string | null> => {
+  try {
+    const { stdout } = await execFileAsync("gh", ["--version"]);
+    const m = stdout.match(/gh version ([0-9]+\.[0-9]+\.[0-9]+)/);
+    return m?.[1] ?? null;
+  } catch {
+    return null;
+  }
+};
+
+let cachedGhToken: string | null = null;
+
+/**
+ * Returns the current gh authentication token, or null if unauthenticated.
+ */
+export const ghTokenAsync = async (): Promise<string | null> => {
+  if (cachedGhToken) return cachedGhToken;
+  try {
+    const { stdout } = await execFileAsync("gh", ["auth", "token"]);
+    const token = stdout.trim();
+    if (token) cachedGhToken = token;
+    return token || null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Updates the pull request's body description.
+ */
+export const updatePullRequestBody = async (pullRequestId: string, body: string): Promise<void> => {
+  await ghGraphqlStdinAsync(
+    `mutation($input: UpdatePullRequestInput!) {
+      updatePullRequest(input: $input) {
+        pullRequest {
+          id
+          body
+        }
+      }
+    }`,
+    { input: { pullRequestId, body } },
+  );
+};
+
 export const requestReview = async (pullRequestId: string, login: string): Promise<void> => {
   const userId = await resolveUserId(login);
   await ghGraphqlStdinAsync(

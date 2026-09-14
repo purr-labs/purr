@@ -307,6 +307,7 @@ export const ReviewBar = (): ReactNode => {
         mentionRef={mention.ref}
         after={mention.popup}
         {...attach.handlers}
+        attachFiles={attach.attachFiles}
         onBlur={(blurEvent) => {
           const value = blurEvent.target.value;
           // Never persist an in-flight `![Uploading …]()` placeholder. Hand the

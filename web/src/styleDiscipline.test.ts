@@ -139,12 +139,12 @@ const LEGACY_PX_ALLOWLIST = new Set([
   "web/src/styles/conversation.css:275",
   "web/src/styles/conversation.css:277",
   "web/src/styles/conversation.css:288",
-  "web/src/styles/conversation.css:317",
-  "web/src/styles/conversation.css:331",
-  "web/src/styles/conversation.css:344",
-  "web/src/styles/conversation.css:358",
-  "web/src/styles/conversation.css:365",
-  "web/src/styles/conversation.css:375",
+  "web/src/styles/conversation.css:320",
+  "web/src/styles/conversation.css:334",
+  "web/src/styles/conversation.css:348",
+  "web/src/styles/conversation.css:362",
+  "web/src/styles/conversation.css:369",
+  "web/src/styles/conversation.css:379",
   "web/src/styles/diff.css:13",
   "web/src/styles/diff.css:26",
   "web/src/styles/diff.css:49",
@@ -254,12 +254,12 @@ const LEGACY_PX_ALLOWLIST = new Set([
 
 // Current allowlisted runtime class queries in non-test TS/TSX
 const CLASS_QUERY_ALLOWLIST = new Set([
-  "web/src/App.tsx:1009",
-  "web/src/App.tsx:1011",
-  "web/src/components/DiffPane.tsx:2442",
-  "web/src/components/FolderDiff.tsx:270",
-  "web/src/components/FolderDiff.tsx:373",
-  "web/src/store.ts:1363",
+  "web/src/App.tsx:1010",
+  "web/src/App.tsx:1012",
+  "web/src/components/DiffPane.tsx:2503",
+  "web/src/components/FolderDiff.tsx:282",
+  "web/src/components/FolderDiff.tsx:385",
+  "web/src/store.ts:1380",
 ]);
 
 const STYLES_ORDER = [

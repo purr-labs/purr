@@ -86,22 +86,19 @@ const STRIP_MARKS_RE = new RegExp(`[${MARKS}]`, "g");
  * truncated them into garbage.
  */
 const URL_CHARS = `[^()\\s"<${MARKS}]`;
-const URL_PATTERN = `https?:(?:${URL_CHARS}|\\(${URL_CHARS}*\\))+`;
+const ABS_URL_PATTERN = `https?:\\/\\/(?:${URL_CHARS}|\\(${URL_CHARS}*\\))+`;
+const REL_URL_PATTERN = `(?:\\.{1,2}\\/|\\/(?!\\/)|[a-zA-Z0-9_.-]+\\/)[^()\\s"<${MARKS}]+\\.(?:png|jpe?g|gif|webp|svg|ico|bmp|avif|tiff?)(?:\\?[^()\\s"<${MARKS}]*)?`;
+const URL_PATTERN = `(?:${ABS_URL_PATTERN}|${REL_URL_PATTERN})`;
+const TITLE_PATTERN = `(?:\\s+(?:&quot;([^\\n"<>]*?)&quot;|&#39;([^\\n'<>]*?)&#39;|"([^\\n"<>]*?)"|'([^\\n'<>]*?)'))?`;
 
 /**
- * `![alt](url)`. The alt class excludes `"`, `<` and the stash marks, which is
- * what makes the safety invariant TRUE BY CONSTRUCTION rather than by
- * argument: `escapeHtml` has already turned every user-typed `"`/`<` into an
- * entity, so those characters can only come from markup this module generated
- * — and the capture simply refuses them. Combined with running this rule
- * BEFORE the mention/emphasis rules (so there is no generated markup to
- * refuse yet), the alt attribute can only ever hold escaped user text.
- *
- * The cost is that a pathological alt containing a backtick, `<` or `"`
- * (e.g. ``![`a`](u)``) does not render as an image and falls through to
- * literal text. That is the safe direction to fail.
+ * `![alt](url "title")`. The alt class excludes `"`, `<`, and stash marks.
+ * Supports optional title in quotes, and both absolute and relative image URLs.
  */
-const IMAGE_RE = new RegExp(`!\\[([^\\]<"${MARKS}]*)\\]\\((${URL_PATTERN})\\)`, "g");
+const IMAGE_RE = new RegExp(
+  `!\\[([^\\]<"${MARKS}]*)\\]\\((${URL_PATTERN})${TITLE_PATTERN}\\s*\\)`,
+  "g",
+);
 const LINK_RE = new RegExp(`\\[([^\\]]+)\\]\\((${URL_PATTERN})\\)`, "g");
 
 /**
@@ -236,6 +233,8 @@ const getDigitAttr = (attrs: string, name: string): string | null => {
 
 /** Same anchoring as the markdown image rule's `URL_PATTERN`: a literal `https?://` scheme, nothing else — no `javascript:`, `data:`, or protocol-relative `//host/path`. */
 const HTML_IMG_SRC_RE = /^https?:\/\/\S+$/i;
+const REL_IMG_SRC_RE =
+  /^(?:\.{1,2}\/|\/(?!\/)|[a-zA-Z0-9_.-]+\/)[^()\s"<>]+\.(?:png|jpe?g|gif|webp|svg|ico|bmp|avif|tiff?)(?:\?[^()\s"<>]*)?$/i;
 
 /** No `g` flag — a fresh, stateless test each call (a global regex's `lastIndex` would otherwise make repeated `.test()` calls on different strings unreliable). */
 const ANY_MARK_RE = new RegExp(`[${MARKS}]`);
@@ -269,17 +268,33 @@ const ANY_MARK_RE = new RegExp(`[${MARKS}]`);
  * and all — means the stashed content still restores normally in that plain
  * text run instead, so nothing is lost, just not turned into an image.
  */
-const sanitizeImgAttrs = (attrs: string): string | null => {
+const sanitizeImgAttrs = (
+  attrs: string,
+  resolveImageUrl?: (url: string) => string,
+): string | null => {
   if (ANY_MARK_RE.test(attrs)) return null;
-  const src = getQuotedAttr(attrs, "src");
-  if (!src || !HTML_IMG_SRC_RE.test(src)) return null;
+  const rawSrc = getQuotedAttr(attrs, "src");
+  if (!rawSrc || (!HTML_IMG_SRC_RE.test(rawSrc) && !REL_IMG_SRC_RE.test(rawSrc))) return null;
+  const src = resolveImageUrl ? resolveImageUrl(rawSrc) : rawSrc;
   const alt = getQuotedAttr(attrs, "alt") ?? "";
+  const title = getQuotedAttr(attrs, "title");
+  const titleAttr = title ? ` title="${title}"` : "";
   const width = getDigitAttr(attrs, "width");
   const height = getDigitAttr(attrs, "height");
   const widthAttr = width ? ` width="${width}"` : "";
   const heightAttr = height ? ` height="${height}"` : "";
-  return `<img src="${src}" alt="${alt}"${widthAttr}${heightAttr} class="comment-image" loading="lazy" referrerpolicy="no-referrer">`;
+  return `<img src="${src}" alt="${alt}"${titleAttr}${widthAttr}${heightAttr} class="comment-image" loading="lazy" referrerpolicy="no-referrer">`;
 };
+
+/**
+ * Sanitizes safe `<a href="https://...">...</a>` HTML links that wrap content (such as images).
+ */
+const sanitizeHtmlLinks = (text: string): string =>
+  text.replace(/&lt;a\b([\s\S]*?)&gt;([\s\S]*?)&lt;\/a&gt;/gi, (match, attrs, inner) => {
+    const href = getQuotedAttr(attrs, "href");
+    if (!href || !HTML_IMG_SRC_RE.test(href)) return match;
+    return `<a href="${href}" target="_blank" rel="noreferrer">${inner}</a>`;
+  });
 
 /**
  * Finds every raw `&lt;img…&gt;` occurrence, stashing a sanitized
@@ -288,7 +303,11 @@ const sanitizeImgAttrs = (attrs: string): string | null => {
  * leaving everything else — malformed tags, tags with no usable `src`,
  * unterminated tags — untouched as literal escaped text.
  */
-const stashHtmlImgTags = (text: string, tags: string[]): string => {
+const stashHtmlImgTags = (
+  text: string,
+  tags: string[],
+  resolveImageUrl?: (url: string) => string,
+): string => {
   const openRe = new RegExp(HTML_IMG_OPEN_RE);
   let out = "";
   let cursor = 0;
@@ -305,7 +324,7 @@ const stashHtmlImgTags = (text: string, tags: string[]): string => {
       // must not cost every later, well-formed one.
       continue;
     }
-    const sanitized = sanitizeImgAttrs(scanned.attrs);
+    const sanitized = sanitizeImgAttrs(scanned.attrs, resolveImageUrl);
     if (!sanitized) {
       // No valid src: leave this occurrence as literal text and resume
       // scanning right after it, rather than re-entering its own attrs.
@@ -337,24 +356,37 @@ const stashHtmlImgTags = (text: string, tags: string[]): string => {
 export const markdown = (
   text: string | null | undefined,
   resolveUrl: (login: string) => string = (login) => resolveMentionUrl(login, NO_PARTICIPANT_KINDS),
+  resolveImageUrl?: (url: string) => string,
 ): string => {
   const blocks: string[] = [];
-  // Real input could (implausibly, but possibly) already contain a literal
-  // NUL/SOH byte; strip both up front so they can never masquerade as one of
-  // the placeholder markers below. Also normalize `\r\n`/lone `\r` to `\n`
-  // here, ONCE, before any rule below ever sees a line ending — GitHub API
-  // bodies commonly carry `\r\n` (verified: suggestion blocks, `lib/
-  // suggestions.ts`'s own doc), and every rule downstream assumes bare `\n`:
-  // `scanImgTag`'s blank-line-abort checked literal `\n\n` only, so a `\r\n
-  // \r\n` paragraph break didn't count as one, letting an unrelated `>` two
-  // CRLF paragraphs later swallow everything between as one `<img`'s attrs
-  // (the same silent-deletion bug fixed for `\n\n`, just re-opened by the
-  // other common line ending) — and `^...$` anchored rules (headings, list
-  // items) fail to match at all on a `\r`-terminated line, since `.` and `$`
-  // in JS regex both treat `\r` as its own line terminator, not part of the
-  // line's content.
   const clean = (text ?? "").replace(STRIP_MARKS_RE, "").replace(/\r\n?/g, "\n");
-  const fenced = escapeHtml(clean).replace(/```([\s\S]*?)```/g, (_match, code) => {
+
+  // Extract reference-style link definitions: [id]: url "optional title"
+  const refs = new Map<string, { url: string; title?: string }>();
+  const unreferenced = clean.replace(
+    /^[ ]{0,3}\[([^\]]+)\]:\s*(\S+)(?:[ \t]+(?:"([^"]*)"|'([^']*)'))?/gm,
+    (_match, id: string, url: string, t1?: string, t2?: string) => {
+      refs.set(id.toLowerCase(), { url, title: t1 ?? t2 });
+      return "";
+    },
+  );
+  // Expand reference-style images and links
+  const expandedRefs = unreferenced
+    .replace(/!\[([^\]]*)\]\[([^\]]*)\]/g, (match, alt: string, id: string) => {
+      const targetId = (id || alt).toLowerCase();
+      const target = refs.get(targetId);
+      if (!target) return match;
+      const titlePart = target.title ? ` "${target.title}"` : "";
+      return `![${alt}](${target.url}${titlePart})`;
+    })
+    .replace(/\[([^\]]+)\]\[([^\]]*)\]/g, (match, linkText: string, id: string) => {
+      const targetId = (id || linkText).toLowerCase();
+      const target = refs.get(targetId);
+      if (!target) return match;
+      return `[${linkText}](${target.url})`;
+    });
+
+  const fenced = escapeHtml(expandedRefs).replace(/```([\s\S]*?)```/g, (_match, code) => {
     blocks.push(code.replace(/^\w*\n/, ""));
     return `${FENCE_MARK}${blocks.length - 1}${FENCE_MARK}`;
   });
@@ -376,16 +408,23 @@ export const markdown = (
   // `referrerpolicy="no-referrer"`, same reasoning as `sanitizeImgAttrs`'s
   // own raw-`<img>` template: `url` is an arbitrary attacker-chosen host.
   const tags: string[] = [];
-  const withImages = stashed.replace(IMAGE_RE, (_match, alt: string, url: string) => {
-    tags.push(
-      `<img src="${url}" alt="${alt}" class="comment-image" loading="lazy" referrerpolicy="no-referrer">`,
-    );
-    return `${TAG_MARK}${tags.length - 1}${TAG_MARK}`;
-  });
+  const withImages = stashed.replace(
+    IMAGE_RE,
+    (_match, alt: string, rawUrl: string, t1?: string, t2?: string, t3?: string, t4?: string) => {
+      const title = t1 ?? t2 ?? t3 ?? t4;
+      const titleAttr = title ? ` title="${title}"` : "";
+      const url = resolveImageUrl ? resolveImageUrl(rawUrl) : rawUrl;
+      tags.push(
+        `<img src="${url}" alt="${alt}"${titleAttr} class="comment-image" loading="lazy" referrerpolicy="no-referrer">`,
+      );
+      return `${TAG_MARK}${tags.length - 1}${TAG_MARK}`;
+    },
+  );
   // Raw HTML `<img>` tags (GitHub's pasted-screenshot markup) get the same
   // treatment, stashed into the same `tags` array — see `stashHtmlImgTags`.
-  const withHtmlImages = stashHtmlImgTags(withImages, tags);
-  const inline = linkifyMentions(withHtmlImages, resolveUrl)
+  const withHtmlImages = stashHtmlImgTags(withImages, tags, resolveImageUrl);
+  const withHtmlLinks = sanitizeHtmlLinks(withHtmlImages);
+  const inline = linkifyMentions(withHtmlLinks, resolveUrl)
     .replace(/^###### (.*)$/gm, "<h6>$1</h6>")
     .replace(/^##### (.*)$/gm, "<h5>$1</h5>")
     .replace(/^#### (.*)$/gm, "<h4>$1</h4>")

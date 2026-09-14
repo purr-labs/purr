@@ -601,4 +601,36 @@ describe("FilePane range-scope loading", () => {
     expect(screen.getByText("no files match")).toBeTruthy();
     expect(screen.queryByRole("status")).toBeNull();
   });
+
+  it("renders strikethrough and (reverted later) badge when survivesToHead is false", () => {
+    const baseCommit = makeSession().commits[0]!;
+    const session: SessionWithRanges = {
+      ...makeSession(),
+      commits: [
+        {
+          ...baseCommit,
+          oid: "commit1",
+          files: [
+            {
+              oldPath: "temp.png",
+              path: "temp.png",
+              status: "modified",
+              additions: 10,
+              deletions: 0,
+              blob: "blob1",
+              reviewed: false,
+              generated: false,
+              survivesToHead: false,
+            },
+          ],
+        },
+      ],
+    };
+    resetUi({ scope: "commit1" });
+    renderWithData(<FilePane />, { session });
+
+    const fileRow = screen.getByText("temp.png").closest("li")!;
+    expect(fileRow.className).toContain("reverted");
+    expect(screen.getByText("(reverted later)")).toBeTruthy();
+  });
 });

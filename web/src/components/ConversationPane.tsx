@@ -24,6 +24,7 @@ import {
   deleteConversationComment,
   selectCommit,
   updateConversationComment,
+  updatePrDescription,
 } from "../actions.ts";
 import { isPrAuthor } from "../lib/author.ts";
 import {
@@ -43,8 +44,7 @@ import { ButtonProgress } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { conversationCommentKey, editCommentKey, useInflight } from "../lib/inflight.ts";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
-import { markdown } from "../markdown.ts";
-import { useMentionUrlResolver, useReview, useSession } from "../queries.ts";
+import { useReview, useSession } from "../queries.ts";
 import { prTabKey, toggleConversation, useUi } from "../store.ts";
 
 const ConversationComment = ({ comment }: { comment: ConversationCommentPayload }): ReactNode => {
@@ -606,6 +606,7 @@ const ConversationReply = (): ReactNode => {
         mentionRef={mention.ref}
         after={mention.popup}
         {...attach.handlers}
+        attachFiles={attach.attachFiles}
         onKeyDown={(event) => {
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             // See `CommentEditor`'s onKeyDown for why both keys stop here.
@@ -636,6 +637,101 @@ const ConversationReply = (): ReactNode => {
   );
 };
 
+const PrDescription = (): ReactNode => {
+  const session = useSession().data;
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const mention = useMentionAutocomplete();
+  const attach = useAttachmentPaste(mention.textareaRef);
+
+  if (!session) return null;
+
+  const save = async (): Promise<void> => {
+    const text = mention.textareaRef.current?.value ?? "";
+    setSaving(true);
+    try {
+      const ok = await updatePrDescription(text);
+      if (ok) setEditing(false);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const busy = saving || attach.uploading;
+
+  return (
+    <div className="overview-description-section">
+      <div className="overview-description-header">
+        <span>
+          {session.pr.author && (
+            <UserHoverTrigger
+              login={session.pr.author}
+              kind={session.pr.authorIsBot ? "bot" : undefined}
+              url={session.pr.authorUrl}
+              className="comment-author"
+            >
+              {session.pr.author}
+            </UserHoverTrigger>
+          )}
+        </span>
+        {!editing && (
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm overview-description-edit"
+            onClick={() => setEditing(true)}
+            aria-label="Edit description"
+          >
+            Edit description
+          </button>
+        )}
+      </div>
+      {editing ? (
+        <div className="overview-description-editor">
+          <MarkdownEditor
+            defaultValue={session.pr.body ?? ""}
+            autoFocus
+            mentionRef={mention.ref}
+            after={mention.popup}
+            {...attach.handlers}
+            attachFiles={attach.attachFiles}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (!busy) void save();
+              } else if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                if (!busy) setEditing(false);
+              }
+            }}
+          />
+          <div className="row">
+            <button type="button" className="btn" onClick={() => setEditing(false)} disabled={busy}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy}
+              aria-busy={busy || undefined}
+              onClick={() => void save()}
+            >
+              <ButtonProgress
+                busy={busy}
+                idleLabel="Save"
+                busyLabel={attach.uploading ? "Uploading…" : "Saving…"}
+              />
+            </button>
+          </div>
+        </div>
+      ) : (
+        <CommentBody text={session.pr.body ?? ""} />
+      )}
+    </div>
+  );
+};
+
 /**
  * The conversation document itself. Named `Overview` since the days it was a
  * scope rendered inside every diff panel; `ConversationPane` below is the
@@ -644,34 +740,10 @@ const ConversationReply = (): ReactNode => {
 const Overview = (): ReactNode => {
   const session = useSession().data;
   const review = useReview().data;
-  const resolveMentionUrl = useMentionUrlResolver();
   if (!session) return null;
   return (
     <div className="overview">
-      {/* No PR title here: the header names the PR permanently, one row above
-          this column, and the pane's own head says "Conversation" — a third
-          copy of the same string cost ~90px at the top of a 400px column, and
-          made the title ambiguous to anything (a test, a screen reader walking
-          headings) looking for it. An author byline is different: unlike the
-          title, nothing else on screen shows who opened the PR, and every
-          other comment/timeline row below gets one — the description was
-          the one place a login (and its avatar) never appeared at all. */}
-      {session.pr.author && (
-        <div className="overview-description-header">
-          <UserHoverTrigger
-            login={session.pr.author}
-            kind={session.pr.authorIsBot ? "bot" : undefined}
-            url={session.pr.authorUrl}
-            className="comment-author"
-          >
-            {session.pr.author}
-          </UserHoverTrigger>
-        </div>
-      )}
-      <div
-        className="comment-body"
-        dangerouslySetInnerHTML={{ __html: markdown(session.pr.body ?? "", resolveMentionUrl) }}
-      />
+      <PrDescription />
       <hr />
       {overviewRows(review?.conversation ?? [], review?.timeline ?? []).map((row) =>
         row.kind === "comment" ? (

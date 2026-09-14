@@ -118,6 +118,30 @@ export const useMentionUrlResolver = (): ((login: string) => string) => {
   );
 };
 
+/**
+ * Resolves an image URL: absolute URLs pass through; relative URLs are resolved
+ * to the PR-scoped raw blob endpoint.
+ */
+export const useImageUrlResolver = (): ((url: string) => string) => {
+  const pr = useRoutedPr();
+  return useCallback(
+    (url: string) => {
+      if (
+        /^https:\/\/(?:[a-zA-Z0-9-]+\.)?(?:github\.com\/user-attachments\/assets\/|githubusercontent\.com\/)/i.test(
+          url,
+        )
+      ) {
+        return `/api/asset-proxy?url=${encodeURIComponent(url)}`;
+      }
+      if (/^https?:\/\//i.test(url)) return url;
+      if (!pr) return url;
+      const cleanPath = url.replace(/^\.?\//, "");
+      return `/api/pr/${pr.owner}/${pr.repo}/${String(pr.number)}/raw?path=${encodeURIComponent(cleanPath)}&rev=head`;
+    },
+    [pr],
+  );
+};
+
 /** Every purr-local note in the PR, resolved fresh against head/known commits. */
 export const useNotes = (): UseQueryResult<NotesPayload> => {
   const pr = useRoutedPr();

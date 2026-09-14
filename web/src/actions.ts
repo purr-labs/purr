@@ -208,17 +208,43 @@ export const failureToast = (prefix: string, error: unknown): void => {
  * Throws — the caller (useAttachmentPaste) owns the placeholder cleanup and
  * the toast, since it must undo its own text edit.
  */
-export const uploadAttachment = async (file: File): Promise<string> => {
+export const uploadAttachment = async (file: File, repo?: string): Promise<string> => {
   const pr = useUi.getState().pr;
-  if (!pr) throw new Error("no pull request is open");
+  const targetRepo = repo ?? (pr ? `${pr.owner}/${pr.repo}` : null);
+  if (!targetRepo) throw new Error("no pull request is open");
   const data = encodeBase64(await file.arrayBuffer());
   const payload = await post<AttachmentPayload>("/api/attachments", {
-    repo: `${pr.owner}/${pr.repo}`,
+    repo: targetRepo,
     name: file.name,
     contentType: file.type,
     data,
   });
   return payload.url;
+};
+
+/**
+ * Updates the pull request description body.
+ */
+export const updatePrDescription = async (body: string): Promise<boolean> => {
+  const pr = activePr();
+  try {
+    await send<{ ok: boolean; body: string }>("PATCH", prUrl(pr, "/review/description"), { body });
+    queryClient.setQueryData(sessionKey(pr), (old: SessionWithRanges | undefined) => {
+      if (!old) return old;
+      return {
+        ...old,
+        pr: {
+          ...old.pr,
+          body,
+        },
+      };
+    });
+    toast("PR description updated");
+    return true;
+  } catch (error) {
+    failureToast("Couldn't update PR description", error);
+    return false;
+  }
 };
 
 const getSessionFor = (ref: PrRefPayload): SessionWithRanges | undefined =>

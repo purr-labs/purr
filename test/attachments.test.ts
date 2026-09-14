@@ -384,3 +384,25 @@ void test("the attachments route 400s for a repo purr is not reviewing, before c
   // Nothing was uploaded: the refusal happens before any gh invocation.
   assert.equal(gh.calls().length, callsBefore);
 });
+
+void test("the asset-proxy route validates URL parameters and hosts", async (t) => {
+  const server = await startServer({ port: 0, open: false });
+  t.after(() => void server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${String(address.port)}`;
+
+  // Missing url
+  const missing = await fetch(`${base}/api/asset-proxy`);
+  assert.equal(missing.status, 400);
+
+  // Invalid url
+  const invalid = await fetch(`${base}/api/asset-proxy?url=not-a-url`);
+  assert.equal(invalid.status, 400);
+
+  // Disallowed host
+  const disallowed = await fetch(
+    `${base}/api/asset-proxy?url=https%3A%2F%2Fevil.example%2Fmalware.png`,
+  );
+  assert.equal(disallowed.status, 400);
+});

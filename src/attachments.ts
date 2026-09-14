@@ -4,7 +4,7 @@
  * ## Why this transport (research, 2026-09)
  *
  * GitHub has no *documented* REST/GraphQL API for comment attachments, and
- * for years the only answer was "use the browser". That changed: `gh` 2.98.0
+ * for years the only answer was "use the browser". That changed: `gh` 2.99.0
  * ships GA `--attach` on `gh issue comment` / `gh pr comment` / `…create`,
  * and its implementation (cli/cli `internal/attachments/client.go`) uploads to
  *

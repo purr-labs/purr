@@ -45,6 +45,7 @@ const MUST_WRAP: readonly string[] = [
   "POST review/reviewers/request",
   "POST review/assignees",
   "DELETE review/assignees",
+  "PATCH review/description",
 ];
 
 /**

@@ -33,6 +33,13 @@ describe("escapeHtml", () => {
   });
 });
 
+const proxyResolver = (url: string): string => {
+  if (url.startsWith("https://github.com/user-attachments/assets/")) {
+    return `/api/asset-proxy?url=${encodeURIComponent(url)}`;
+  }
+  return url;
+};
+
 describe("markdown", () => {
   it("renders inline code and headings", () => {
     expect(markdown("# Title\nuse `foo()`")).toBe("<h1>Title</h1>use <code>foo()</code>");
@@ -235,6 +242,61 @@ describe("markdown", () => {
         '<img src="https://x.test/a.png" alt="a" class="comment-image" loading="lazy" referrerpolicy="no-referrer"> see ' +
           '<a href="https://x.test/d" target="_blank" rel="noreferrer">docs</a>',
       );
+    });
+
+    it("renders an image with a title attribute", () => {
+      const img = parse('![a](https://x.test/a.png "my screenshot")').querySelector("img");
+      expect(img?.getAttribute("src")).toBe("https://x.test/a.png");
+      expect(img?.getAttribute("alt")).toBe("a");
+      expect(img?.getAttribute("title")).toBe("my screenshot");
+      expect(img?.getAttribute("class")).toBe("comment-image");
+    });
+
+    it("renders reference-style images", () => {
+      const input = "![Architecture][arch]\n\n[arch]: https://x.test/arch.png";
+      const img = parse(input).querySelector("img");
+      expect(img?.getAttribute("src")).toBe("https://x.test/arch.png");
+      expect(img?.getAttribute("alt")).toBe("Architecture");
+    });
+
+    it("renders reference-style images with title", () => {
+      const input = '![Architecture][arch]\n\n[arch]: https://x.test/arch.png "System Diagram"';
+      const img = parse(input).querySelector("img");
+      expect(img?.getAttribute("src")).toBe("https://x.test/arch.png");
+      expect(img?.getAttribute("title")).toBe("System Diagram");
+    });
+
+    it("renders relative image paths and respects resolveImageUrl", () => {
+      const rendered = markdown(
+        "![local](./docs/icon.png)",
+        undefined,
+        (url) => `https://custom.test/${url.replace(/^\.\//, "")}`,
+      );
+      expect(rendered).toContain('src="https://custom.test/docs/icon.png"');
+    });
+
+    it("rewrites user-attachments URLs to /api/asset-proxy when resolveImageUrl proxies them", () => {
+      const rendered = markdown(
+        '<img src="https://github.com/user-attachments/assets/df3559e8-27fe-4c6d-b65a-34050d30b873" alt="image" />',
+        undefined,
+        proxyResolver,
+      );
+      expect(rendered).toContain(
+        'src="/api/asset-proxy?url=https%3A%2F%2Fgithub.com%2Fuser-attachments%2Fassets%2Fdf3559e8-27fe-4c6d-b65a-34050d30b873"',
+      );
+    });
+
+    it("renders HTML <a> links wrapping <img> tags without escaping to &lt;a", () => {
+      const input =
+        '<a href="https://x.test/full.png"><img src="https://x.test/thumb.png" alt="thumb"></a>';
+      const parsed = parse(input);
+      const a = parsed.querySelector("a");
+      const img = a?.querySelector("img");
+      expect(a).not.toBeNull();
+      expect(a?.getAttribute("href")).toBe("https://x.test/full.png");
+      expect(a?.getAttribute("target")).toBe("_blank");
+      expect(img?.getAttribute("src")).toBe("https://x.test/thumb.png");
+      expect(parsed.innerHTML).not.toContain("&lt;a");
     });
 
     // The scheme is anchored to https?:, so no script-ish URL reaches `src`.

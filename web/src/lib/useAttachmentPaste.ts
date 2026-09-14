@@ -8,7 +8,7 @@ import {
 } from "react";
 
 import { failureToast, uploadAttachment } from "../actions.ts";
-import { toast } from "../store.ts";
+import { toast, useUi } from "../store.ts";
 import {
   attachmentMarkdown,
   attachmentRejection,
@@ -53,6 +53,10 @@ export interface UseAttachmentPasteResult {
    * have saved — rather than nothing at all.
    */
   noteValue: (value: string) => void;
+  /**
+   * Manually attach files (e.g. from an explicit file picker / file input).
+   */
+  attachFiles: (files: File[] | FileList) => void;
 }
 
 export interface UseAttachmentPasteOptions {
@@ -130,6 +134,8 @@ export const useAttachmentPaste = (
     (files: File[]) => {
       const node = textareaRef.current;
       if (!node || files.length === 0) return;
+      const activePr = useUi.getState().pr;
+      const targetRepo = activePr ? `${activePr.owner}/${activePr.repo}` : undefined;
       for (const file of files) {
         const rejection = attachmentRejection(file);
         if (rejection) {
@@ -155,7 +161,7 @@ export const useAttachmentPaste = (
             // Serialized through a shared queue: a 20-file drop would
             // otherwise base64 20 files on the main thread at once and fire 20
             // concurrent POSTs (each spawning gh child processes).
-            const url = await enqueueUpload(() => uploadAttachment(file));
+            const url = await enqueueUpload(() => uploadAttachment(file, targetRepo));
             settle(placeholder, attachmentMarkdown(name, url, file.type));
           } catch (error) {
             // Failure removes the placeholder: leaving `![Uploading …]()` in
@@ -199,7 +205,19 @@ export const useAttachmentPaste = (
     if (Array.from(event.dataTransfer?.types ?? []).includes("Files")) event.preventDefault();
   }, []);
 
-  return { handlers: { onPaste, onDrop, onDragOver }, uploading: inFlight > 0, noteValue };
+  const attachFiles = useCallback(
+    (files: File[] | FileList) => {
+      handleFiles(Array.from(files));
+    },
+    [handleFiles],
+  );
+
+  return {
+    handlers: { onPaste, onDrop, onDragOver },
+    uploading: inFlight > 0,
+    noteValue,
+    attachFiles,
+  };
 };
 
 /**

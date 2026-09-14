@@ -74,10 +74,14 @@ const SectionHeader = ({
       </button>
       <span className={`status-dot status-${file.status}`}>{statusLetter[file.status] ?? "M"}</span>
       <Tooltip
-        content={`${file.path} (ctrl/⌘-click or middle-click to open as its own split panel)`}
+        content={
+          file.survivesToHead === false
+            ? `${file.path} — Reverted or deleted in a later commit and will not be in the final PR`
+            : `${file.path} (ctrl/⌘-click or middle-click to open as its own split panel)`
+        }
       >
         <span
-          className="file-section-path"
+          className={`file-section-path${file.survivesToHead === false ? " reverted" : ""}`}
           // A plain click just falls through to the section's own mousedown
           // (below) — that already activates this section in place. ctrl/⌘ or
           // middle-click instead opens the file as its own single-file split,
@@ -90,6 +94,14 @@ const SectionHeader = ({
           }}
         >
           {file.path}
+          {file.survivesToHead === false && (
+            <span
+              className="reverted-badge"
+              title="Reverted or deleted in a later commit and will not be in the final PR"
+            >
+              (reverted later)
+            </span>
+          )}
         </span>
       </Tooltip>
       <ChurnWidget

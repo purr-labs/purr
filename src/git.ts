@@ -1421,6 +1421,30 @@ const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
  */
 type DiffFileDraft = Omit<DiffFile, "displayPath" | "additions" | "deletions">;
 
+/**
+ * Reads a git blob's raw bytes at `rev:path`. Returns null if missing or not a blob.
+ */
+export const rawBlob = (rev: string, path: string, dir?: string): Buffer | null => {
+  try {
+    const result = spawnSync("git", inDir(dir, ["cat-file", "-p", `${rev}:${path}`]), {
+      ...gitSpawnOptions(),
+      encoding: "buffer",
+      maxBuffer: 50 * 1024 * 1024,
+    });
+    if (result.status !== 0 || !result.stdout) return null;
+    return result.stdout;
+  } catch {
+    return null;
+  }
+};
+
+const parseDiffGitHeader = (line: string): { oldPath: string | null; path: string | null } => {
+  const rest = line.slice("diff --git ".length);
+  const m = rest.match(/^(?:"a\/(.+?)"|a\/(.+?))\s+(?:"b\/(.+?)"|b\/(.+?))$/);
+  if (!m) return { oldPath: null, path: null };
+  return { oldPath: m[1] ?? m[2] ?? null, path: m[3] ?? m[4] ?? null };
+};
+
 export const parseDiff = (text: string): DiffFile[] => {
   const files: DiffFileDraft[] = [];
   let file: DiffFileDraft | null = null;
@@ -1430,7 +1454,14 @@ export const parseDiff = (text: string): DiffFile[] => {
 
   for (const line of text.split("\n")) {
     if (line.startsWith("diff --git ")) {
-      file = { oldPath: null, path: null, status: "modified", binary: false, hunks: [] };
+      const parsed = parseDiffGitHeader(line);
+      file = {
+        oldPath: parsed.oldPath,
+        path: parsed.path,
+        status: "modified",
+        binary: false,
+        hunks: [],
+      };
       files.push(file);
       hunk = null;
       continue;
@@ -1449,10 +1480,12 @@ export const parseDiff = (text: string): DiffFile[] => {
     }
     if (line.startsWith("new file mode")) {
       file.status = "added";
+      file.oldPath = null;
       continue;
     }
     if (line.startsWith("deleted file mode")) {
       file.status = "removed";
+      file.path = null;
       continue;
     }
     if (line.startsWith("rename from ")) {
@@ -1467,6 +1500,17 @@ export const parseDiff = (text: string): DiffFile[] => {
     }
     if (line.startsWith("Binary files")) {
       file.binary = true;
+      const binMatch = line.match(
+        /^Binary files (?:a\/(.+)|"a\/(.+)"|\/dev\/null) and (?:b\/(.+)|"b\/(.+)"|\/dev\/null) differ/,
+      );
+      if (binMatch) {
+        const binOld = binMatch[1] ?? binMatch[2] ?? null;
+        const binNew = binMatch[3] ?? binMatch[4] ?? null;
+        if (binOld) file.oldPath = binOld;
+        if (binNew) file.path = binNew;
+        if (!binOld && binNew) file.status = "added";
+        if (binOld && !binNew) file.status = "removed";
+      }
       continue;
     }
 

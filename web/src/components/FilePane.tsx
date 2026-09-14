@@ -250,71 +250,85 @@ export const FileList = (): ReactNode => {
   const reviewedTotal = allFilesInScope.filter((file) => file.reviewed).length;
   const filesTotal = allFilesInScope.length;
 
-  const fileRow = (file: (typeof files)[number], indent = 0): ReactNode => (
-    <Tooltip key={file.path} content={file.path}>
-      <li
-        className={`sb-row sb-file row file ${file.reviewed ? "reviewed" : ""} ${
-          file.survivesToHead === false ? "reverted" : ""
-        } ${path === file.path ? "sb-sel sel active" : ""}`}
-        style={indent ? { paddingLeft: indent } : undefined}
-        tabIndex={0}
-        // Plain click replaces the active panel's file; ctrl/⌘-click (or
-        // middle-click below) opens the file in a new split panel instead.
-        onClick={(event) => {
-          if (isSplitClick(event)) openInSplit(file.path);
-          else selectFile(file.path);
-        }}
-        onAuxClick={(event) => {
-          if (isMiddleClick(event)) openInSplit(file.path);
-        }}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") selectFile(file.path);
-        }}
-      >
-        <span className="sb-lead lead">
-          <Tooltip
-            content={
-              file.survivesToHead === false
-                ? "This file was reverted/deleted in a later commit and will not be in the final PR"
-                : undefined
-            }
-          >
-            <input
-              type="checkbox"
-              className="file-check sb-check check"
-              checked={file.reviewed}
-              disabled={activeRef !== null && inflight.has(reviewedKey(activeRef, file.path))}
-              onClick={(event) => event.stopPropagation()}
-              onChange={(event) =>
-                void setReviewed(file.path, event.target.checked, { advance: true })
+  const fileRow = (file: (typeof files)[number], indent = 0): ReactNode => {
+    const isReverted = file.survivesToHead === false;
+    const tooltipContent = isReverted
+      ? `${file.path} — Reverted or deleted in a later commit and will not be in the final PR`
+      : file.path;
+    return (
+      <Tooltip key={file.path} content={tooltipContent}>
+        <li
+          className={`sb-row sb-file row file ${file.reviewed ? "reviewed" : ""} ${
+            isReverted ? "reverted" : ""
+          } ${path === file.path ? "sb-sel sel active" : ""}`}
+          style={indent ? { paddingLeft: indent } : undefined}
+          tabIndex={0}
+          // Plain click replaces the active panel's file; ctrl/⌘-click (or
+          // middle-click below) opens the file in a new split panel instead.
+          onClick={(event) => {
+            if (isSplitClick(event)) openInSplit(file.path);
+            else selectFile(file.path);
+          }}
+          onAuxClick={(event) => {
+            if (isMiddleClick(event)) openInSplit(file.path);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") selectFile(file.path);
+          }}
+        >
+          <span className="sb-lead lead">
+            <Tooltip
+              content={
+                isReverted
+                  ? "This file was reverted/deleted in a later commit and will not be in the final PR"
+                  : undefined
               }
-            />
-          </Tooltip>
-        </span>
-        <span className="sb-name name">
-          <span className={`status status-dot status-${file.status} ${file.status}`}>
-            {statusLetter[file.status] ?? "M"}
-          </span>
-          <span className="file-name">
-            {!treeView && !groupByDirectory && directoryOf(file.path) ? (
-              <span className="file-dir-prefix muted">{directoryOf(file.path)}/</span>
-            ) : null}
-            {file.path.split("/").pop()}
-          </span>
-          {commentCount(file.path) > 0 && (
-            <Tooltip content={`${commentCount(file.path)} comment(s)`}>
-              <span className="cc churn">💬{commentCount(file.path)}</span>
+            >
+              <input
+                type="checkbox"
+                className="file-check sb-check check"
+                checked={file.reviewed}
+                disabled={activeRef !== null && inflight.has(reviewedKey(activeRef, file.path))}
+                onClick={(event) => event.stopPropagation()}
+                onChange={(event) =>
+                  void setReviewed(file.path, event.target.checked, { advance: true })
+                }
+              />
             </Tooltip>
-          )}
-        </span>
-        <ChurnWidget
-          additions={file.additions}
-          deletions={file.deletions}
-          generated={file.generated}
-        />
-      </li>
-    </Tooltip>
-  );
+          </span>
+          <span className="sb-name name">
+            <span className={`status status-dot status-${file.status} ${file.status}`}>
+              {statusLetter[file.status] ?? "M"}
+            </span>
+            <span className="file-name">
+              {!treeView && !groupByDirectory && directoryOf(file.path) ? (
+                <span className="file-dir-prefix muted">{directoryOf(file.path)}/</span>
+              ) : null}
+              {file.path.split("/").pop()}
+              {isReverted && (
+                <span
+                  className="reverted-badge"
+                  title="Reverted or deleted in a later commit and will not be in the final PR"
+                >
+                  (reverted later)
+                </span>
+              )}
+            </span>
+            {commentCount(file.path) > 0 && (
+              <Tooltip content={`${commentCount(file.path)} comment(s)`}>
+                <span className="cc churn">💬{commentCount(file.path)}</span>
+              </Tooltip>
+            )}
+          </span>
+          <ChurnWidget
+            additions={file.additions}
+            deletions={file.deletions}
+            generated={file.generated}
+          />
+        </li>
+      </Tooltip>
+    );
+  };
 
   const treeRow = (row: TreeRow): ReactNode => {
     if (row.node.kind === "file") {

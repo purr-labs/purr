@@ -184,6 +184,7 @@ const InboxReplyBox = ({
         mentionRef={mention.ref}
         after={mention.popup}
         {...attach.handlers}
+        attachFiles={attach.attachFiles}
         suggestion={anchor?.lines}
         onKeyDown={(event) => {
           // Escape closes just the reply box (like the diff composer), not

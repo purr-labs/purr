@@ -14,6 +14,7 @@ import {
   asCommentDeleteBody,
   asCommentEditBody,
   asConversationBody,
+  asDescriptionBody,
   asReactionBody,
   asReviewBodyBody,
   asReviewCommentBody,
@@ -496,4 +497,15 @@ void test("POST review/submit rejects self-approval with 400 before creating pen
   const calls = gh.calls();
   assert.ok(!calls.some((c) => c.some((arg) => arg.includes("submitPullRequestReview"))));
   assert.ok(!calls.some((c) => c.some((arg) => arg.includes("addPullRequestReview"))));
+});
+
+void test("asDescriptionBody accepts an empty or non-empty string body", () => {
+  assert.deepEqual(asDescriptionBody({ body: "New description" }), { body: "New description" });
+  assert.deepEqual(asDescriptionBody({ body: "" }), { body: "" });
+});
+
+void test("asDescriptionBody rejects non-object or non-string body", () => {
+  assert.throws(() => asDescriptionBody(null), /expected an object body/);
+  assert.throws(() => asDescriptionBody({ body: 123 }), /expected string property 'body'/);
+  assert.throws(() => asDescriptionBody({}), /expected string property 'body'/);
 });

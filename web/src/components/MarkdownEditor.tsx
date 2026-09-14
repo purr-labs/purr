@@ -38,7 +38,8 @@ import {
 import { markdown } from "../markdown.ts";
 import { applyLink, prefixLines, wrapCode, wrapSelection } from "../lib/markdownEditing.ts";
 import { hasSuggestion, insertSuggestion } from "../lib/suggestions.ts";
-import { useMentionUrlResolver } from "../queries.ts";
+import { useImageUrlResolver, useMentionUrlResolver } from "../queries.ts";
+import { openLightbox } from "../store.ts";
 import { SuggestionBody } from "./SuggestionDiff.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -159,7 +160,24 @@ export interface MarkdownEditorProps {
    */
   suggestion?: readonly string[];
   "aria-label"?: string;
+  /** Callback to attach files when user clicks the image/attach button or drops files. */
+  attachFiles?: (files: File[] | FileList) => void;
 }
+
+const handlePreviewClick = (e: React.MouseEvent<HTMLDivElement>): void => {
+  const target = e.target instanceof HTMLElement ? e.target : null;
+  if (target instanceof HTMLImageElement && target.classList.contains("comment-image")) {
+    if (target.closest("a")) return;
+    if (target.src) {
+      e.preventDefault();
+      openLightbox({
+        url: target.src,
+        alt: target.alt || undefined,
+        title: target.title || undefined,
+      });
+    }
+  }
+};
 
 /**
  * GitHub-style Write/Preview comment editor: a segmented tab pair, a compact
@@ -182,8 +200,10 @@ export const MarkdownEditor = ({
   onDragOver,
   suggestion,
   "aria-label": ariaLabel,
+  attachFiles,
 }: MarkdownEditorProps): ReactNode => {
   const resolveMentionUrl = useMentionUrlResolver();
+  const resolveImageUrl = useImageUrlResolver();
   const [tab, setTab] = useState<Tab>("write");
   // A plain counter, not a value mirror: bumping it just forces a re-render,
   // so Preview always reads `nodeRef.current.value` FRESH at render time
@@ -197,6 +217,7 @@ export const MarkdownEditor = ({
   // second source of truth to drift from.
   const [, bumpRevision] = useState(0);
   const nodeRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const actions =
     suggestion && suggestion.length > 0
       ? [...TOOLBAR_ACTIONS, suggestAction(suggestion)]
@@ -280,6 +301,33 @@ export const MarkdownEditor = ({
                 </button>
               </Tooltip>
             ))}
+            {attachFiles && (
+              <>
+                <Tooltip content="Attach an image or file">
+                  <button
+                    type="button"
+                    className="btn md-editor-toolbar-btn"
+                    aria-label="Attach an image or file"
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    🖼️
+                  </button>
+                </Tooltip>
+                <input
+                  type="file"
+                  ref={fileInputRef}
+                  multiple
+                  accept="image/*,application/pdf,.zip,.csv,.txt"
+                  style={{ display: "none" }}
+                  onChange={(e) => {
+                    if (e.target.files && e.target.files.length > 0) {
+                      attachFiles(e.target.files);
+                      e.target.value = "";
+                    }
+                  }}
+                />
+              </>
+            )}
           </div>
         )}
       </div>
@@ -317,7 +365,10 @@ export const MarkdownEditor = ({
                 className="md-editor-preview comment-body"
                 // See the module doc above: `markdown()` is the same pipeline
                 // every posted comment renders through — no new sink.
-                dangerouslySetInnerHTML={{ __html: markdown(liveText, resolveMentionUrl) }}
+                dangerouslySetInnerHTML={{
+                  __html: markdown(liveText, resolveMentionUrl, resolveImageUrl),
+                }}
+                onClick={handlePreviewClick}
               />
             )
           ) : (

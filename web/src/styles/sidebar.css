@@ -678,3 +678,12 @@
   color: var(--text-muted);
   font-weight: 400;
 }
+
+.reverted-badge {
+  font-size: var(--fs-small);
+  color: var(--text-muted);
+  font-style: italic;
+  margin-left: var(--space-2);
+  text-decoration: none;
+  display: inline-block;
+}

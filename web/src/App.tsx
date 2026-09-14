@@ -32,6 +32,7 @@ import { ReviewBar } from "./components/ReviewBar.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
 import { Toolbar } from "./components/Toolbar.tsx";
 import { Help } from "./components/Help.tsx";
+import { ImageLightbox } from "./components/ImageLightbox.tsx";
 import { Landing } from "./components/Landing.tsx";
 import { PrDock } from "./components/PrDock.tsx";
 import { PrSelector } from "./components/PrSelector.tsx";
@@ -1122,6 +1123,7 @@ export const App = (): ReactNode => {
       <Help />
       <SettingsModal />
       {selectorOpen && <PrSelector variant="dialog" />}
+      <ImageLightbox />
     </LucideProvider>
   );
 };
