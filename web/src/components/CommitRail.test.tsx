@@ -83,12 +83,17 @@ describe("CommitRail", () => {
       ],
     });
     renderWithData(<CommitRail />, { session });
+    const expandBtn = screen.getByLabelText("Expand commit message");
+    const row = expandBtn.closest(".commit")!;
+    expect(row.classList.contains("expanded")).toBe(false);
 
-    fireEvent.click(screen.getByLabelText("Expand commit message"));
+    fireEvent.click(expandBtn);
     expect(screen.getByText("Some detail about why.")).toBeTruthy();
+    expect(row.classList.contains("expanded")).toBe(true);
 
     fireEvent.click(screen.getByLabelText("Collapse commit message"));
     expect(screen.queryByText("Some detail about why.")).toBeNull();
+    expect(row.classList.contains("expanded")).toBe(false);
   });
 
   it("clicking the expand button does not change the selected scope", () => {
@@ -137,6 +142,8 @@ describe("CommitRail", () => {
 
     fireEvent.click(screen.getByLabelText("Expand commit message"));
     fireEvent.click(screen.getByText("Some detail about why."));
+    expect(useUi.getState().scope).toBe("head");
+    fireEvent.keyDown(screen.getByText("Some detail about why."), { key: "Enter" });
     expect(useUi.getState().scope).toBe("head");
   });
 

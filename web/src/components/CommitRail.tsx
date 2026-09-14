@@ -267,7 +267,7 @@ export const CommitRail = (): ReactNode => {
         return (
           <li
             key={commit.oid}
-            className={`sb-row sb-row-two two commit ${isSelected ? "sb-sel active" : ""}`}
+            className={`sb-row sb-row-two two commit ${isExpanded ? "expanded" : ""} ${isSelected ? "sb-sel active" : ""}`}
             tabIndex={0}
             // Shift-click extends the selection; suppress the browser's own
             // shift-click text selection so the range gesture stays clean.
@@ -352,6 +352,7 @@ export const CommitRail = (): ReactNode => {
                 <pre
                   className="sb-commit-body commit-body"
                   onClick={(event) => event.stopPropagation()}
+                  onKeyDown={(event) => event.stopPropagation()}
                 >
                   {commit.body}
                 </pre>

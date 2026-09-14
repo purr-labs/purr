@@ -94,6 +94,18 @@
   align-content: center;
 }
 
+.sb-row.sb-row-two.expanded,
+.sb-row.two.expanded,
+.commit.expanded,
+.sb-row.sb-row-two:has(.commit-body),
+.sb-row.two:has(.commit-body) {
+  height: auto;
+  min-height: 40px;
+  padding-top: 4px;
+  padding-bottom: 6px;
+  align-content: start;
+}
+
 .sb-row:hover,
 .srclist .row:hover {
   background: var(--selection-quiet);
@@ -331,12 +343,18 @@
   margin: 4px 0 2px;
   padding: 6px 8px;
   background: var(--bg-sunken);
+  border: 1px solid var(--hairline-soft);
   border-radius: var(--r-sm);
   font-family: var(--mono);
   font-size: 11px;
   white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
   color: var(--text);
   user-select: text;
+  max-height: 200px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .commit-sub {
