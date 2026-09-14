@@ -1,0 +1,259 @@
+// End-to-end route integration test for session & review disk caching:
+//
+// 1. Initial PR open builds session from gh + git and caches to disk.
+// 2. Restarting the server (desktop app reopen) serves both /session and /review
+//    from disk cache with ZERO network/gh calls.
+// 3. POST /refresh re-fetches from GitHub and updates the disk cache.
+// 4. Opening offline succeeds from disk cache.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Server } from "node:http";
+
+import { installFakeGh } from "./helpers/fakeGh.ts";
+import { tmpDir } from "./helpers/tmp.ts";
+import { startServer, type StartServerOptions } from "../src/server.ts";
+import { reportGhFailure, resetForTests as resetConnectivity } from "../src/connectivity.ts";
+import type { ReviewPayload, SessionPayload } from "@purr/api-types";
+
+const git = (dir: string, ...args: string[]): string =>
+  execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
+
+const makeScratchRepos = (root: string): { cloneDir: string; headOid: string } => {
+  const originDir = join(root, "github.com", "octo", "diskcacheroute.git");
+  mkdirSync(originDir, { recursive: true });
+  execFileSync("git", ["init", "-q", "--bare", originDir]);
+  const cloneDir = join(root, "clone");
+  execFileSync("git", ["clone", "-q", originDir, cloneDir], {
+    stdio: ["ignore", "ignore", "ignore"],
+  });
+  git(cloneDir, "config", "user.email", "s@s");
+  git(cloneDir, "config", "user.name", "smoke");
+  writeFileSync(join(cloneDir, "file.txt"), "base\n");
+  git(cloneDir, "add", ".");
+  git(cloneDir, "commit", "-qm", "base");
+  const baseOid = git(cloneDir, "rev-parse", "HEAD");
+  writeFileSync(join(cloneDir, "file.txt"), "changed\n");
+  git(cloneDir, "commit", "-aqm", "pr change");
+  const headOid = git(cloneDir, "rev-parse", "HEAD");
+  git(cloneDir, "push", "-q", "origin", `${baseOid}:refs/heads/main`);
+  git(cloneDir, "push", "-q", "origin", `${headOid}:refs/pull/1/head`);
+  git(cloneDir, "checkout", "-qB", "main", baseOid);
+  return { cloneDir, headOid };
+};
+
+const prJson = (headOid: string, title = "Smoke PR"): string =>
+  JSON.stringify({
+    id: "PR_smoke1",
+    number: 1,
+    title,
+    body: "",
+    url: "https://github.com/octo/diskcacheroute/pull/1",
+    author: { login: "smoke" },
+    baseRefName: "main",
+    headRefName: "feature",
+    headRefOid: headOid,
+    isDraft: false,
+    state: "OPEN",
+    additions: 1,
+    deletions: 1,
+    changedFiles: 1,
+    commits: [
+      {
+        oid: headOid,
+        messageHeadline: "pr change",
+        messageBody: "",
+        authoredDate: "2026-09-01T00:00:00Z",
+        committedDate: "2026-09-01T00:00:00Z",
+        authors: [{ login: "smoke" }],
+      },
+    ],
+    files: [{ path: "file.txt", additions: 1, deletions: 1 }],
+    reviewDecision: null,
+    statusCheckRollup: [],
+    reviewRequests: [],
+    latestReviews: [],
+    assignees: [],
+    updatedAt: "2026-09-01T00:00:00Z",
+    mergedAt: null,
+    mergedBy: null,
+    mergeCommit: null,
+    closedAt: null,
+  });
+
+// oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses, mirroring the client's `api<T>`
+const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
+
+const mockGhReviewResponses = (
+  fakeGh: ReturnType<typeof installFakeGh>,
+  headOid: string,
+  title = "Smoke PR",
+): void => {
+  fakeGh.respondWhen("view", prJson(headOid, title));
+  fakeGh.respondWhen(
+    "reviews(states:[PENDING]",
+    JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes: [] } } } } }),
+  );
+  fakeGh.respondWhen(
+    "reviewThreads(first:50",
+    JSON.stringify([{ data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } }]),
+  );
+  fakeGh.respondWhen(
+    "comments(first:100",
+    JSON.stringify([{ data: { repository: { pullRequest: { comments: { nodes: [] } } } } }]),
+  );
+  fakeGh.respondWhen(
+    "timelineItems(first:100",
+    JSON.stringify([{ data: { repository: { pullRequest: { timelineItems: { nodes: [] } } } } }]),
+  );
+  fakeGh.respondWhen(
+    "query ViewerLastReview",
+    JSON.stringify({
+      data: {
+        viewer: { login: "smoke" },
+        repository: { pullRequest: { reviews: { nodes: [] } } },
+      },
+    }),
+  );
+  fakeGh.respondWhen(
+    "statusCheckRollup",
+    JSON.stringify({ data: { repository: { pullRequest: { commits: { nodes: [] } } } } }),
+  );
+};
+
+const startTestServer = async (
+  options: StartServerOptions = {},
+): Promise<{ server: Server; url: string }> => {
+  const server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    sessionCache: true,
+    ...options,
+  });
+  const address = server.address();
+  if (address === null || typeof address === "string") {
+    throw new Error("server.address() did not return an AddressInfo");
+  }
+  return { server, url: `http://127.0.0.1:${address.port}` };
+};
+
+void test("disk session cache allows instant restore on server reopen without calling gh", async (t) => {
+  const root = tmpDir(t, "purr-cache-smoke-");
+  const cacheDir = join(root, "cache");
+  const stateDir = join(root, "state");
+  mkdirSync(cacheDir, { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
+
+  process.env.PURR_CACHE_DIR = cacheDir;
+  process.env.PURR_STATE_DIR = stateDir;
+  t.after(() => {
+    delete process.env.PURR_CACHE_DIR;
+    delete process.env.PURR_STATE_DIR;
+    resetConnectivity();
+  });
+
+  const { cloneDir, headOid } = makeScratchRepos(root);
+  const fakeGh = installFakeGh(t);
+
+  // Setup saved session pointing to cloneDir so resolveRepoDir uses it
+  const store = await import("../src/state.ts");
+  store.save("octo/diskcacheroute", 1, {
+    approved: {},
+    collapsed: [],
+    notes: [],
+    repoPath: cloneDir,
+    title: "Smoke PR",
+  });
+
+  // Respond for first open
+  mockGhReviewResponses(fakeGh, headOid);
+
+  // Run 1: first server open
+  const run1 = await startTestServer();
+  const res1 = await fetch(`${run1.url}/api/pr/octo/diskcacheroute/1/session`);
+  assert.equal(res1.status, 200);
+  const session1 = await json<SessionPayload>(res1);
+  assert.equal(session1.repo, "octo/diskcacheroute");
+  assert.equal(session1.head, headOid);
+
+  const reviewRes1 = await fetch(`${run1.url}/api/pr/octo/diskcacheroute/1/review`);
+  assert.equal(reviewRes1.status, 200);
+  const review1 = await json<ReviewPayload>(reviewRes1);
+  assert.ok(Array.isArray(review1.threads));
+
+  // Close server 1
+  await new Promise<void>((resolve) => run1.server.close(() => resolve()));
+
+  // Reset fakeGh recorded calls and clear queued responses.
+  // We do NOT queue any responses for "pr view" or "reviewThreads" — if the server
+  // calls gh unexpectedly, fakeGh has no response and will fail/throw.
+  const callsBeforeRun2 = fakeGh.calls().length;
+
+  // Run 2: start fresh server (simulating app relaunch)
+  const run2 = await startTestServer();
+  t.after(() => run2.server.close());
+
+  // GET session on run2 should hit disk cache!
+  const res2 = await fetch(`${run2.url}/api/pr/octo/diskcacheroute/1/session`);
+  assert.equal(res2.status, 200);
+  const session2 = await json<SessionPayload>(res2);
+  assert.equal(session2.repo, "octo/diskcacheroute");
+  assert.equal(session2.head, headOid);
+
+  // GET review on run2 should also hit disk cache!
+  const reviewRes2 = await fetch(`${run2.url}/api/pr/octo/diskcacheroute/1/review`);
+  assert.equal(reviewRes2.status, 200);
+  const review2 = await json<ReviewPayload>(reviewRes2);
+  assert.deepEqual(review2.threads, review1.threads);
+
+  // Assert that NO new gh calls were made for session or review!
+  const callsAfterRun2 = fakeGh.calls().length;
+  assert.equal(
+    callsAfterRun2,
+    callsBeforeRun2,
+    "reopening purr must restore session and review from disk cache without spawning gh",
+  );
+
+  // Now test POST /refresh on run2: user explicitly asks for refresh
+  mockGhReviewResponses(fakeGh, headOid, "Smoke PR (Updated)");
+
+  const refreshRes = await fetch(`${run2.url}/api/pr/octo/diskcacheroute/1/refresh`, {
+    method: "POST",
+  });
+  assert.equal(refreshRes.status, 200);
+  const refreshedSession = await json<SessionPayload>(refreshRes);
+  assert.equal(refreshedSession.pr.title, "Smoke PR (Updated)");
+
+  // Subsequent GET review fetches fresh
+  const refreshedReviewRes = await fetch(`${run2.url}/api/pr/octo/diskcacheroute/1/review`);
+  assert.equal(refreshedReviewRes.status, 200);
+  assert.ok(fakeGh.calls().length > callsAfterRun2, "POST refresh made real gh calls to rebuild");
+
+  await new Promise<void>((resolve) => run2.server.close(() => resolve()));
+
+  // Run 3: test offline restore from disk cache
+  reportGhFailure(new Error("check your internet connection"));
+  const run3 = await startTestServer();
+  t.after(() => run3.server.close());
+
+  const offlineSessionRes = await fetch(`${run3.url}/api/pr/octo/diskcacheroute/1/session`);
+  assert.equal(offlineSessionRes.status, 200);
+  const offlineSession = await json<SessionPayload>(offlineSessionRes);
+  assert.equal(offlineSession.repo, "octo/diskcacheroute");
+  assert.equal(offlineSession.pr.title, "Smoke PR (Updated)");
+
+  const offlineReviewRes = await fetch(`${run3.url}/api/pr/octo/diskcacheroute/1/review`);
+  assert.equal(offlineReviewRes.status, 200);
+  const offlineReview = await json<ReviewPayload>(offlineReviewRes);
+  assert.equal(offlineReview.offline, true);
+
+  // Local git diff also works offline from the local clone!
+  const diffRes = await fetch(`${run3.url}/api/pr/octo/diskcacheroute/1/diff`);
+  assert.equal(diffRes.status, 200);
+
+  await new Promise<void>((resolve) => run3.server.close(() => resolve()));
+});

@@ -428,6 +428,110 @@ void test("a failed open is evicted, so the next open retries", async () => {
   assert.equal(opens, 2);
 });
 
+void test("session manager serves from cache when available without calling openFn", async () => {
+  let opens = 0;
+  const cached = fakeSession(REF);
+  const cacheMap = new Map<string, Session>([[refKey(REF), cached]]);
+
+  const manager = createSessionManager(
+    () => {
+      opens += 1;
+      return fakeSession(REF);
+    },
+    {
+      load: (ref) => cacheMap.get(refKey(ref)) ?? null,
+      save: (ref, s) => {
+        cacheMap.set(refKey(ref), s);
+      },
+      delete: (ref) => {
+        cacheMap.delete(refKey(ref));
+      },
+    },
+  );
+
+  const entry = await manager.open(REF);
+  assert.equal(entry.session, cached);
+  assert.equal(opens, 0, "openFn must not be called when cache hits");
+});
+
+void test("session manager calls openFn and saves to cache on cache miss", async () => {
+  let opens = 0;
+  const cacheMap = new Map<string, Session>();
+  let saved = 0;
+
+  const manager = createSessionManager(
+    () => {
+      opens += 1;
+      return fakeSession(REF);
+    },
+    {
+      load: (ref) => cacheMap.get(refKey(ref)) ?? null,
+      save: (ref, s) => {
+        saved += 1;
+        cacheMap.set(refKey(ref), s);
+      },
+      delete: (ref) => {
+        cacheMap.delete(refKey(ref));
+      },
+    },
+  );
+
+  const entry = await manager.open(REF);
+  assert.equal(opens, 1);
+  assert.equal(saved, 1);
+  assert.equal(cacheMap.get(refKey(REF)), entry.session);
+});
+
+void test("rebuild bypasses cache, calls openFn, and updates cache", async () => {
+  let opens = 0;
+  const original = fakeSession(REF);
+  const cacheMap = new Map<string, Session>([[refKey(REF), original]]);
+
+  const manager = createSessionManager(
+    () => {
+      opens += 1;
+      return fakeSession({ ...REF, number: 999 });
+    },
+    {
+      load: (ref) => cacheMap.get(refKey(ref)) ?? null,
+      save: (ref, s) => {
+        cacheMap.set(refKey(ref), s);
+      },
+      delete: (ref) => {
+        cacheMap.delete(refKey(ref));
+      },
+    },
+  );
+
+  const rebuilt = await manager.rebuild(REF);
+  assert.equal(opens, 1, "rebuild calls openFn even when cache exists");
+  assert.equal(cacheMap.get(refKey(REF)), rebuilt.session);
+});
+
+void test("invalidate removes session from in-memory entries and deletes from cache", async () => {
+  const cacheMap = new Map<string, Session>([[refKey(REF), fakeSession(REF)]]);
+  let deletes = 0;
+
+  const manager = createSessionManager(() => fakeSession(REF), {
+    load: (ref) => cacheMap.get(refKey(ref)) ?? null,
+    save: (ref, s) => {
+      cacheMap.set(refKey(ref), s);
+    },
+    delete: (ref) => {
+      deletes += 1;
+      cacheMap.delete(refKey(ref));
+    },
+  });
+
+  await manager.open(REF);
+  assert.equal(manager.openRefs().length, 1);
+
+  manager.invalidate(REF);
+  assert.equal(manager.openRefs().length, 0);
+  assert.equal(deletes, 1);
+  assert.equal(cacheMap.has(refKey(REF)), false);
+});
+
 /* ------------------------------------------------------------ recent merge */
 
 void test("mergeRecentPrs lists cwd open PRs first, then saved sessions, deduped", () => {

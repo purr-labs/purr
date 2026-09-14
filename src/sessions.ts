@@ -13,7 +13,13 @@ import * as review from "./review.ts";
 import type { Session } from "./review.ts";
 import * as store from "./state.ts";
 import type { SessionSummary } from "./state.ts";
-import type { CommitView, HistoryPolicy, PrRefPayload, RecentPr } from "@purr/api-types";
+import type {
+  CommitView,
+  HistoryPolicy,
+  PrRefPayload,
+  RecentPr,
+  ReviewPayload,
+} from "@purr/api-types";
 
 /** A fully-qualified PR reference — the key everything here is scoped by. */
 export type PrRef = PrRefPayload;
@@ -195,6 +201,7 @@ export const resolveRepoDir = async (
 export interface SessionEntry {
   session: Session;
   commitViews: () => CommitView[];
+  reviewPayload?: ReviewPayload;
 }
 
 export interface SessionManager {
@@ -353,18 +360,31 @@ interface OpenRecord {
   managed?: ManagedEntry;
 }
 
-const build = (session: Session): ManagedEntry => {
+const build = (session: Session, reviewPayload?: ReviewPayload): ManagedEntry => {
   let commits: CommitView[] | null = null;
   return {
     entry: {
       session,
       commitViews: () => (commits ??= review.commitViews(session)),
+      ...(reviewPayload ? { reviewPayload } : {}),
     },
     resetViews: () => {
       commits = null;
     },
   };
 };
+
+export interface SessionCacheOps {
+  load?: (
+    ref: PrRef,
+  ) =>
+    | { session: Session; reviewPayload?: ReviewPayload }
+    | Session
+    | null
+    | Promise<{ session: Session; reviewPayload?: ReviewPayload } | Session | null>;
+  save?: (ref: PrRef, session: Session) => void | Promise<void>;
+  delete?: (ref: PrRef) => void | Promise<void>;
+}
 
 export const createSessionManager = (
   /**
@@ -373,6 +393,7 @@ export const createSessionManager = (
    * the old answer over instead of dropping it.
    */
   openFn: (ref: PrRef, previous?: Session) => Session | Promise<Session> = defaultOpen,
+  cache?: SessionCacheOps,
 ): SessionManager => {
   const entries = new Map<string, OpenRecord>();
 
@@ -387,8 +408,31 @@ export const createSessionManager = (
       const record: OpenRecord = {
         ref,
         promise: Promise.resolve()
-          .then(() => openFn(ref))
-          .then((session) => (record.managed = build(session))),
+          .then(async () => {
+            if (cache?.load) {
+              try {
+                const cached = await cache.load(ref);
+                if (cached) {
+                  const session = "session" in cached ? cached.session : cached;
+                  const reviewPayload =
+                    "reviewPayload" in cached ? cached.reviewPayload : undefined;
+                  return build(session, reviewPayload);
+                }
+              } catch {
+                // Best-effort cache load; on failure fall through to openFn
+              }
+            }
+            const session = await openFn(ref);
+            if (cache?.save) {
+              try {
+                await cache.save(ref, session);
+              } catch {
+                // Best-effort cache save
+              }
+            }
+            return build(session);
+          })
+          .then((managed) => (record.managed = managed)),
       };
       entries.set(key, record);
       record.promise.catch(() => {
@@ -403,6 +447,13 @@ export const createSessionManager = (
     rebuild: async (ref) => {
       const key = refKey(ref);
       const session = await openFn(ref, entries.get(key)?.managed?.entry.session);
+      if (cache?.save) {
+        try {
+          await cache.save(ref, session);
+        } catch {
+          // Best-effort cache save
+        }
+      }
       const managed = build(session);
       const record: OpenRecord = { ref, promise: Promise.resolve(managed), managed };
       entries.set(key, record);
@@ -410,6 +461,13 @@ export const createSessionManager = (
     },
     invalidate: (ref) => {
       entries.delete(refKey(ref));
+      if (cache?.delete) {
+        try {
+          void cache.delete(ref);
+        } catch {
+          // Best-effort cache delete
+        }
+      }
     },
     invalidateViews: (ref) => {
       entries.get(refKey(ref))?.managed?.resetViews();

@@ -151,6 +151,15 @@ export const gitOrNull = (...args: string[]): string | null => {
 
 export const insideRepo = (): boolean => gitOrNull("rev-parse", "--git-dir") !== null;
 
+/** Whether `oid` exists and resolves to a commit object in `dir`. */
+export const hasCommit = (oid: string, dir?: string): boolean => {
+  try {
+    return gitOrNull(...inDir(dir, ["cat-file", "-e", `${oid}^{commit}`])) !== null;
+  } catch {
+    return false;
+  }
+};
+
 /** The `owner/repo` a clone's `origin` points at, or null if unreadable. */
 export const remoteRepoOf = (dir: string): string | null => {
   const url = gitOrNull(...inDir(dir, ["remote", "get-url", "origin"]))?.trim();

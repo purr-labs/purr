@@ -1,0 +1,323 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+
+import type {
+  ConversationCommentPayload,
+  LastReviewPayload,
+  ReviewPayload,
+  ReviewThreadPayload,
+} from "@purr/api-types";
+
+import type { PullRequest, StatusCheckRollupItem } from "../src/github.ts";
+import type { Session } from "../src/review.ts";
+import * as sessionCache from "../src/sessionCache.ts";
+import type { SessionCacheDeps } from "../src/sessionCache.ts";
+import type { PrRef } from "../src/sessions.ts";
+import type { ReviewState } from "../src/state.ts";
+import { tmpDir } from "./helpers/tmp.ts";
+
+const fakePullRequest = (repo: string, number: number): PullRequest => ({
+  id: "PR_kwDOtest",
+  number,
+  title: "Test PR title",
+  body: "Test PR body",
+  url: `https://github.com/${repo}/pull/${number}`,
+  author: { login: "alice", is_bot: false, url: "https://github.com/alice" },
+  baseRefName: "main",
+  headRefName: "feature",
+  headRefOid: "1111111111111111111111111111111111111111",
+  isDraft: false,
+  state: "OPEN",
+  additions: 10,
+  deletions: 2,
+  changedFiles: 1,
+  commits: [
+    {
+      oid: "1111111111111111111111111111111111111111",
+      messageHeadline: "Commit 1",
+      authoredDate: "2026-09-01T00:00:00Z",
+    },
+  ],
+  files: [{ path: "foo.ts", additions: 10, deletions: 2 }],
+  reviewDecision: "APPROVED",
+  statusCheckRollup: [],
+  reviewRequests: [],
+  latestReviews: [],
+  assignees: [],
+  updatedAt: "2026-09-01T12:00:00Z",
+  mergedAt: null,
+  mergedBy: null,
+  mergeCommit: null,
+  closedAt: null,
+});
+
+const fakeLastReview: LastReviewPayload = {
+  reviewedOid: "0000000000000000000000000000000000000000",
+  submittedAt: "2026-08-30T00:00:00Z",
+  state: "APPROVED",
+  status: "at-head",
+  sinceOid: null,
+  sinceShort: null,
+  anchor: null,
+};
+
+const makeFakeSession = (
+  repo: string,
+  number: number,
+  dir: string,
+  extra?: Partial<Session>,
+): Session => ({
+  repo,
+  pr: fakePullRequest(repo, number),
+  head: "1111111111111111111111111111111111111111",
+  base: "0000000000000000000000000000000000000000",
+  state: { approved: {}, collapsed: [], notes: [] },
+  dir,
+  clone: { managed: true, history: "full" },
+  viewerLogin: "viewer",
+  lastReview: fakeLastReview,
+  ...extra,
+});
+
+const makeThread = (id: string, isResolved = false): ReviewThreadPayload => ({
+  id,
+  path: "src/a.ts",
+  subjectType: "LINE",
+  line: 3,
+  startLine: null,
+  originalLine: 3,
+  originalStartLine: null,
+  originalCommit: null,
+  diffHunk: "",
+  side: "RIGHT",
+  startSide: null,
+  isResolved,
+  isOutdated: false,
+  viewerCanResolve: true,
+  viewerCanUnresolve: false,
+  commentsTruncated: false,
+  comments: [],
+});
+
+const makeConversationComment = (id: string, body: string): ConversationCommentPayload => ({
+  id,
+  databaseId: 1,
+  body,
+  createdAt: "2026-09-01T00:00:00Z",
+  viewerCanUpdate: false,
+  viewerCanDelete: false,
+  url: null,
+  reactions: [],
+});
+
+void test("sessionCacheFile canonicalizes owner and repo to lowercase", (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const ref: PrRef = { owner: "OctoCat", repo: "MyRepo", number: 42 };
+  const deps: SessionCacheDeps = {
+    cacheDir: () => cache,
+    existsSync,
+    readFileSync: (p) => readFileSync(p, "utf8"),
+    writeFileSync,
+    renameSync,
+    unlinkSync,
+    mkdirSync,
+    remoteRepoOf: () => "octocat/myrepo",
+    hasCommit: () => true,
+    loadReviewState: () => ({ approved: {}, collapsed: [], notes: [] }),
+  };
+
+  const file = sessionCache.sessionCacheFile(ref, deps);
+  assert.equal(file, join(cache, "sessions", "octocat__myrepo__42.json"));
+});
+
+void test("saveSession and loadSession round-trip session data and review payload", (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const cloneDir = tmpDir(t, "purr-repo-");
+  const ref: PrRef = { owner: "octo", repo: "widget", number: 7 };
+
+  const fakeChecks = new Map<string, StatusCheckRollupItem[] | null>([
+    [
+      "1111111111111111111111111111111111111111",
+      [{ __typename: "CheckRun", name: "ci", conclusion: "SUCCESS" }],
+    ],
+  ]);
+
+  const session = makeFakeSession("octo/widget", 7, cloneDir, { commitChecks: fakeChecks });
+
+  const fakeReview: ReviewPayload = {
+    pending: null,
+    threads: [makeThread("t1", false)],
+    conversation: [makeConversationComment("c1", "Hello")],
+    timeline: [],
+  };
+
+  const savedState: ReviewState = {
+    approved: { "foo.ts": ["blob123"] },
+    collapsed: ["bar.ts"],
+    notes: [],
+  };
+
+  const deps: SessionCacheDeps = {
+    cacheDir: () => cache,
+    existsSync,
+    readFileSync: (p) => readFileSync(p, "utf8"),
+    writeFileSync,
+    renameSync,
+    unlinkSync,
+    mkdirSync,
+    remoteRepoOf: (d) => (d === cloneDir ? "octo/widget" : null),
+    hasCommit: () => true,
+    loadReviewState: () => savedState,
+  };
+
+  sessionCache.saveSession(ref, session, fakeReview, deps);
+
+  const restored = sessionCache.loadSession(ref, deps);
+  assert.ok(restored);
+  assert.equal(restored.session.repo, "octo/widget");
+  assert.equal(restored.session.head, session.head);
+  assert.equal(restored.session.base, session.base);
+  assert.equal(restored.session.dir, cloneDir);
+  assert.equal(restored.session.viewerLogin, "viewer");
+  assert.deepEqual(restored.session.lastReview, session.lastReview);
+  assert.ok(restored.session.commitChecks instanceof Map);
+  assert.equal(restored.session.commitChecks.size, 1);
+  assert.deepEqual(restored.session.state, savedState);
+  assert.deepEqual(restored.reviewPayload, fakeReview);
+});
+
+void test("loadSession returns null when clone directory does not exist", (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const ref: PrRef = { owner: "octo", repo: "widget", number: 7 };
+  const session = makeFakeSession("octo/widget", 7, "/nonexistent/repo/dir");
+
+  const deps: SessionCacheDeps = {
+    cacheDir: () => cache,
+    existsSync,
+    readFileSync: (p) => readFileSync(p, "utf8"),
+    writeFileSync,
+    renameSync,
+    unlinkSync,
+    mkdirSync,
+    remoteRepoOf: () => "octo/widget",
+    hasCommit: () => true,
+    loadReviewState: () => ({ approved: {}, collapsed: [], notes: [] }),
+  };
+
+  sessionCache.saveSession(ref, session, undefined, deps);
+  const restored = sessionCache.loadSession(ref, deps);
+  assert.equal(restored, null);
+});
+
+void test("loadSession returns null when local git repository is missing head or base commits", (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const cloneDir = tmpDir(t, "purr-repo-");
+  const ref: PrRef = { owner: "octo", repo: "widget", number: 7 };
+  const session = makeFakeSession("octo/widget", 7, cloneDir);
+
+  const deps: SessionCacheDeps = {
+    cacheDir: () => cache,
+    existsSync,
+    readFileSync: (p) => readFileSync(p, "utf8"),
+    writeFileSync,
+    renameSync,
+    unlinkSync,
+    mkdirSync,
+    remoteRepoOf: () => "octo/widget",
+    // Simulate commit missing locally (e.g. after branch rebase or prune)
+    hasCommit: (oid) => oid !== session.head,
+    loadReviewState: () => ({ approved: {}, collapsed: [], notes: [] }),
+  };
+
+  sessionCache.saveSession(ref, session, undefined, deps);
+  const restored = sessionCache.loadSession(ref, deps);
+  assert.equal(restored, null);
+});
+
+void test("loadSession returns null for corrupt JSON or mismatched version", (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const ref: PrRef = { owner: "octo", repo: "widget", number: 7 };
+  const deps: SessionCacheDeps = {
+    cacheDir: () => cache,
+    existsSync,
+    readFileSync: (p) => readFileSync(p, "utf8"),
+    writeFileSync,
+    renameSync,
+    unlinkSync,
+    mkdirSync,
+    remoteRepoOf: () => "octo/widget",
+    hasCommit: () => true,
+    loadReviewState: () => ({ approved: {}, collapsed: [], notes: [] }),
+  };
+
+  const file = sessionCache.sessionCacheFile(ref, deps);
+
+  // 1. Missing file returns null
+  assert.equal(sessionCache.loadSession(ref, deps), null);
+
+  // 2. Corrupt JSON returns null
+  mkdirSync(sessionCache.sessionCacheDir(deps), { recursive: true });
+  writeFileSync(file, "{ bad json");
+  assert.equal(sessionCache.loadSession(ref, deps), null);
+
+  // 3. Version mismatch returns null
+  writeFileSync(file, JSON.stringify({ version: 999, repo: "octo/widget" }));
+  assert.equal(sessionCache.loadSession(ref, deps), null);
+});
+
+void test("saveReviewPayload and invalidateReviewPayload manage review payload in cache", (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const cloneDir = tmpDir(t, "purr-repo-");
+  const ref: PrRef = { owner: "octo", repo: "widget", number: 7 };
+  const session = makeFakeSession("octo/widget", 7, cloneDir);
+
+  const deps: SessionCacheDeps = {
+    cacheDir: () => cache,
+    existsSync,
+    readFileSync: (p) => readFileSync(p, "utf8"),
+    writeFileSync,
+    renameSync,
+    unlinkSync,
+    mkdirSync,
+    remoteRepoOf: () => "octo/widget",
+    hasCommit: () => true,
+    loadReviewState: () => ({ approved: {}, collapsed: [], notes: [] }),
+  };
+
+  // Initially save session with no review payload
+  sessionCache.saveSession(ref, session, undefined, deps);
+  assert.equal(sessionCache.loadReviewPayload(ref, deps), null);
+
+  // Save review payload
+  const review: ReviewPayload = {
+    pending: null,
+    threads: [makeThread("t1", true)],
+    conversation: [],
+    timeline: [],
+  };
+  sessionCache.saveReviewPayload(ref, review, deps);
+  assert.deepEqual(sessionCache.loadReviewPayload(ref, deps), review);
+
+  // Invalidate review payload clears it while keeping session data
+  sessionCache.invalidateReviewPayload(ref, deps);
+  assert.equal(sessionCache.loadReviewPayload(ref, deps), null);
+
+  // Session itself still loads
+  const restored = sessionCache.loadSession(ref, deps);
+  assert.ok(restored);
+  assert.equal(restored.session.repo, "octo/widget");
+  assert.equal(restored.reviewPayload, undefined);
+
+  // Delete session removes file completely
+  sessionCache.deleteSession(ref, deps);
+  assert.equal(sessionCache.loadSession(ref, deps), null);
+});

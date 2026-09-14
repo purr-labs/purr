@@ -56,6 +56,7 @@ import {
 } from "./storage.ts";
 import type { Deepener } from "./deepen.ts";
 import { LaneBusyError } from "./fetchQueue.ts";
+import * as sessionCache from "./sessionCache.ts";
 import type {
   AttachmentPayload,
   AttachmentRequest,
@@ -1275,13 +1276,13 @@ export const reconcilePendingComments = (
   isRecentPendingDiscard(key, now) ? dropStalePendingComments(payload) : payload;
 
 /** Per-PR key for pending-review discard bookkeeping. */
-const prKey = (session: Session): string => `${session.repo}#${session.pr.number}`;
+const prKey = (session: Session): string => `${session.repo}#${session.pr.number}`.toLowerCase();
 
 /**
  * The whole comment picture for a PR, fetched fresh from GitHub — pending
- * review, threads, and conversation in parallel. Never cached server-side:
- * other reviewers change this data at any time, and React Query already
- * caches it client-side; every mutation route returns this refetched.
+ * review, threads, and conversation in parallel. Cached in memory and on disk
+ * so reopening purr or switching between routes does not block on repeated
+ * network calls.
  *
  * `reconcile` attempts `reconcilePendingComments` and is only set on plain
  * reads and after an explicit discard; it only actually strips anything when
@@ -1296,12 +1297,8 @@ const prKey = (session: Session): string => `${session.repo}#${session.pr.number
 const EMPTY_REVIEW: ReviewPayload = { pending: null, threads: [], conversation: [], timeline: [] };
 
 /**
- * The last successfully fetched review payload per PR — NOT a read cache
- * (online reads always refetch; other reviewers change this data at any
- * time), only the offline fallback: while GitHub is unreachable the UI keeps
- * showing the threads it last saw instead of a spurious error or an empty
- * list. In-memory on purpose — the session is too, and a restarted server
- * degrades to outbox-only until GitHub answers again.
+ * The last successfully fetched review payload per PR — used as the offline
+ * fallback.
  */
 const lastReviewPayloads = new Map<string, ReviewPayload>();
 
@@ -1576,6 +1573,11 @@ export interface StartServerOptions {
    * clones through gh exactly as before.
    */
   cloneRemoteUrl?: (repo: string) => string;
+  /**
+   * Whether to use the on-disk session cache for instant startup without
+   * network blocking. Defaults to true.
+   */
+  sessionCache?: boolean;
 }
 
 /**
@@ -1844,7 +1846,9 @@ export const startServer = async ({
   storage,
   deepen,
   cloneRemoteUrl,
+  sessionCache: sessionCacheOption,
 }: StartServerOptions): Promise<Server> => {
+  const useSessionCache = sessionCacheOption ?? storage !== undefined;
   // The cap-only post-clone sweep (design §3) only exists to wire up when a
   // janitor was actually handed in — `createOpenFn()` with no argument (the
   // default `defaultOpen` inside sessions.ts) is exactly today's behavior.
@@ -1855,6 +1859,13 @@ export const startServer = async ({
           ...(deepen ? { deepen, historyPolicy: effectiveHistoryPolicy } : {}),
           ...(cloneRemoteUrl ? { cloneRemoteUrl } : {}),
         })
+      : undefined,
+    useSessionCache
+      ? {
+          load: (ref) => sessionCache.loadSession(ref),
+          save: (ref, s) => sessionCache.saveSession(ref, s),
+          delete: (ref) => sessionCache.deleteSession(ref),
+        }
       : undefined,
   );
   // Storage's own methods read this reference lazily (at call time), so
@@ -2190,6 +2201,19 @@ export const startServer = async ({
     deepen.ensure(session.dir, session.repo);
   };
 
+  const updateReviewPayload = async (
+    entry: SessionEntry,
+    ref: PrRef,
+    reconcile = false,
+  ): Promise<ReviewPayload> => {
+    const payload = await reviewPayload(entry.session, reconcile);
+    entry.reviewPayload = payload;
+    if (useSessionCache) {
+      sessionCache.saveReviewPayload(ref, payload);
+    }
+    return payload;
+  };
+
   const prRoutes: Record<string, PrRouteHandler> = {
     "GET session": (entry) => sessionPayload(entry),
 
@@ -2367,9 +2391,21 @@ export const startServer = async ({
 
     "GET sync-status": (entry, ref): SyncStatusPayload => viewedSync.syncStatus(refKey(ref)),
 
-    "GET review": ({ session }) => reviewPayload(session, true),
+    "GET review": async (entry, ref, url) => {
+      const force = url.searchParams.get("refresh") === "1";
+      if (entry.reviewPayload && !force) {
+        const key = prKey(entry.session);
+        const reconciled = reconcilePendingComments(entry.reviewPayload, key);
+        return {
+          ...outbox.mergeOutbox(reconciled, outboxFor(entry.session)),
+          ...(connectivity.isOnline() ? {} : { offline: true }),
+        };
+      }
+      return updateReviewPayload(entry, ref, true);
+    },
 
-    "POST review/comments": async ({ session }, ref, url, body) => {
+    "POST review/comments": async (entry, ref, url, body) => {
+      const session = entry.session;
       const comment = asReviewCommentBody(body);
       const mode = comment.mode ?? "review";
       // Normalized once, shared verbatim by the online mutation and the
@@ -2430,10 +2466,11 @@ export const startServer = async ({
         }
         throw error;
       }
-      return reviewPayload(session);
+      return updateReviewPayload(entry, ref);
     },
 
-    "PATCH review/comments": async ({ session }, ref, url, body) => {
+    "PATCH review/comments": async (entry, ref, url, body) => {
+      const session = entry.session;
       const { id, body: text } = asCommentEditBody(body);
       // A local (unsynced) comment's edit is an outbox write — no GitHub
       // round-trip, so it works offline AND online (a kept syncError entry).
@@ -2455,10 +2492,11 @@ export const startServer = async ({
         await github.updateReviewComment(id, text);
         await acknowledgeOwnUpdate(ref);
       });
-      return reviewPayload(session);
+      return updateReviewPayload(entry, ref);
     },
 
-    "DELETE review/comments": async ({ session }, ref, url, body) => {
+    "DELETE review/comments": async (entry, ref, url, body) => {
+      const session = entry.session;
       const { id } = asCommentDeleteBody(body);
       // Deleting a local comment (a stuck syncError entry included) just
       // removes it from the outbox — it never existed on GitHub.
@@ -2473,10 +2511,11 @@ export const startServer = async ({
         await github.deleteReviewComment(id);
         await acknowledgeOwnUpdate(ref);
       });
-      return reviewPayload(session);
+      return updateReviewPayload(entry, ref);
     },
 
-    "POST review/replies": async ({ session }, ref, url, body) => {
+    "POST review/replies": async (entry, ref, url, body) => {
+      const session = entry.session;
       const { threadId, body: text } = asThreadReplyBody(body);
       // A local thread has no GitHub node id to anchor a reply to until its
       // own replay lands — replaying a reply before/without its thread would
@@ -2502,26 +2541,26 @@ export const startServer = async ({
           throw error;
         }
         await acknowledgeOwnUpdate(ref);
-        return reviewPayload(session);
+        return updateReviewPayload(entry, ref);
       });
     },
 
-    "POST review/resolve": async ({ session }, ref, url, body) => {
+    "POST review/resolve": async (entry, ref, url, body) => {
       requireOnline();
       await withOwnMutation(ref, async () => {
         await github.resolveReviewThread(asThreadBody(body).threadId);
         await acknowledgeOwnUpdate(ref);
       });
-      return reviewPayload(session);
+      return updateReviewPayload(entry, ref);
     },
 
-    "POST review/unresolve": async ({ session }, ref, url, body) => {
+    "POST review/unresolve": async (entry, ref, url, body) => {
       requireOnline();
       await withOwnMutation(ref, async () => {
         await github.unresolveReviewThread(asThreadBody(body).threadId);
         await acknowledgeOwnUpdate(ref);
       });
-      return reviewPayload(session);
+      return updateReviewPayload(entry, ref);
     },
 
     "POST review/reactions": async (entry, ref, url, body) => {
@@ -2541,7 +2580,8 @@ export const startServer = async ({
       return { ok: true };
     },
 
-    "POST review/body": async ({ session }, ref, url, body) => {
+    "POST review/body": async (entry, ref, url, body) => {
+      const session = entry.session;
       requireOnline();
       const text = asReviewBodyBody(body).body ?? "";
       const pending = await github.getPendingReview(session.repo, session.pr.number);
@@ -2560,7 +2600,7 @@ export const startServer = async ({
           if (!isMissingBodyQuirk(error)) throw error;
         }
       }
-      return reviewPayload(session);
+      return updateReviewPayload(entry, ref);
     },
 
     "POST review/submit": async ({ session }, ref, url, body): Promise<SubmitResult> => {
@@ -2609,7 +2649,8 @@ export const startServer = async ({
       return { state: result.state, url: result.url };
     },
 
-    "DELETE review": async ({ session }) => {
+    "DELETE review": async (entry, ref) => {
+      const session = entry.session;
       requireOnline();
       const pending = await github.getPendingReview(session.repo, session.pr.number);
       if (pending) await github.deletePendingReview(pending.id);
@@ -2619,10 +2660,11 @@ export const startServer = async ({
       // write lag, observed live) — without this evidence, a later plain GET
       // racing another client's pending review must not strip anything.
       recordPendingDiscard(prKey(session));
-      return reviewPayload(session, true);
+      return updateReviewPayload(entry, ref, true);
     },
 
-    "POST review/conversation": async ({ session }, ref, url, body) => {
+    "POST review/conversation": async (entry, ref, url, body) => {
+      const session = entry.session;
       const { body: text } = asConversationBody(body);
       if (!connectivity.isOnline()) {
         return acceptIntoOutbox(session, { kind: "conversation", body: text });
@@ -2637,11 +2679,12 @@ export const startServer = async ({
           throw error;
         }
         await acknowledgeOwnUpdate(ref);
-        return reviewPayload(session);
+        return updateReviewPayload(entry, ref);
       });
     },
 
-    "PATCH review/conversation": async ({ session }, ref, url, body) => {
+    "PATCH review/conversation": async (entry, ref, url, body) => {
+      const session = entry.session;
       const { id, body: text } = asCommentEditBody(body);
       // Local (unsynced) conversation comments edit in the outbox, same as
       // local review comments do in PATCH review/comments above.
@@ -2661,10 +2704,11 @@ export const startServer = async ({
         await github.updateIssueComment(id, text);
         await acknowledgeOwnUpdate(ref);
       });
-      return reviewPayload(session);
+      return updateReviewPayload(entry, ref);
     },
 
-    "DELETE review/conversation": async ({ session }, ref, url, body) => {
+    "DELETE review/conversation": async (entry, ref, url, body) => {
+      const session = entry.session;
       const { id } = asCommentDeleteBody(body);
       if (outbox.isLocalId(id)) {
         if (!outbox.removeEntry(session.repo, session.pr.number, outbox.fromLocalId(id))) {
@@ -2677,7 +2721,7 @@ export const startServer = async ({
         await github.deleteIssueComment(id);
         await acknowledgeOwnUpdate(ref);
       });
-      return reviewPayload(session);
+      return updateReviewPayload(entry, ref);
     },
 
     "PATCH review/description": async ({ session }, ref, url, body) => {
@@ -2686,6 +2730,9 @@ export const startServer = async ({
       await withOwnMutation(ref, async () => {
         await github.updatePullRequestBody(session.pr.id, text);
         session.pr.body = text;
+        if (useSessionCache) {
+          sessionCache.saveSession(ref, session);
+        }
         await acknowledgeOwnUpdate(ref);
       });
       return { ok: true, body: text };
@@ -2714,6 +2761,9 @@ export const startServer = async ({
         // The catch-all maps network-shaped failures to the offline 503 —
         // the client keeps the old session and toasts "You're offline".
         throw error;
+      }
+      if (useSessionCache) {
+        sessionCache.invalidateReviewPayload(ref);
       }
       // Rebuilding the session is the explicit "I've seen the changes" signal
       // — reset the poller's baseline to it so the badge clears immediately,
@@ -3532,6 +3582,10 @@ export const startServer = async ({
        */
       const repoMissingResponse = (ref: PrRef): void => {
         sessions.invalidate(ref);
+        lastReviewPayloads.delete(refKey(ref));
+        if (useSessionCache) {
+          sessionCache.deleteSession(ref);
+        }
         sendJson(res, 503, {
           error:
             "This PR's local clone is gone — evicted from the cache, or removed by `purr gc` from elsewhere. Reopening it will re-clone automatically.",
