@@ -185,6 +185,14 @@ void test("disk session cache allows instant restore on server reopen without ca
   const review1 = await json<ReviewPayload>(reviewRes1);
   assert.ok(Array.isArray(review1.threads));
 
+  // Mark file.txt as reviewed in run 1
+  const markRes = await fetch(`${run1.url}/api/pr/octo/diskcacheroute/1/reviewed`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path: "file.txt", reviewed: true }),
+  });
+  assert.equal(markRes.status, 200);
+
   // Close server 1
   await new Promise<void>((resolve) => run1.server.close(() => resolve()));
 
@@ -203,6 +211,19 @@ void test("disk session cache allows instant restore on server reopen without ca
   const session2 = await json<SessionPayload>(res2);
   assert.equal(session2.repo, "octo/diskcacheroute");
   assert.equal(session2.head, headOid);
+
+  // File review state must survive server close and reopen!
+  assert.equal(session2.summary.reviewed, 1, "summary must reflect reviewed file on reopen");
+  assert.equal(
+    session2.headFiles[0]?.reviewed,
+    true,
+    "headFiles must reflect reviewed state on reopen",
+  );
+  assert.equal(
+    session2.commits[0]?.files[0]?.reviewed,
+    true,
+    "commitViews must reflect reviewed state on reopen",
+  );
 
   // GET review on run2 should also hit disk cache!
   const reviewRes2 = await fetch(`${run2.url}/api/pr/octo/diskcacheroute/1/review`);

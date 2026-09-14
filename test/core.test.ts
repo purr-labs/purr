@@ -30,6 +30,7 @@ import {
   listSessions,
   savedIdentity,
   ABSENT_BLOB,
+  normalizeRepo,
 } from "../src/state.ts";
 import type { ReviewState } from "../src/state.ts";
 
@@ -221,6 +222,30 @@ void test("listSessions surfaces a session's recorded title", (t) => {
     pr: 42,
     title: "Fix the thing",
   });
+});
+
+void test("normalizeRepo accepts { owner, repo } objects and full owner/repo strings", () => {
+  assert.equal(normalizeRepo({ owner: "octo", repo: "widget" }), "octo/widget");
+  assert.equal(normalizeRepo("octo/widget"), "octo/widget");
+  assert.throws(
+    () => normalizeRepo("widget"),
+    /store requires an { owner, repo } object or full "owner\/repo" slug, got: "widget"/,
+  );
+});
+
+void test("save and load accept { owner, repo } objects interchangeably with owner/repo strings", (t) => {
+  const dir = tmpDir(t, "purr-state-");
+  withEnv(t, { PURR_STATE_DIR: dir });
+
+  const state: ReviewState = { approved: {}, collapsed: [], notes: [] };
+  approve(state, "src/foo.ts", "blob-123");
+  save({ owner: "octo", repo: "widget" }, 42, state);
+
+  const fromString = load("octo/widget", 42);
+  assert.equal(isApproved(fromString, "src/foo.ts", "blob-123"), true);
+
+  const fromObject = load({ owner: "octo", repo: "widget" }, 42);
+  assert.equal(isApproved(fromObject, "src/foo.ts", "blob-123"), true);
 });
 
 void test("listSessions omits title honestly when the state file predates recording one", (t) => {

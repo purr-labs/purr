@@ -90,10 +90,30 @@ export const stateDir = (): string =>
   process.env.PURR_STATE_DIR ||
   join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "purr");
 
+/** A repository reference: either an `{ owner, repo }` object or a full `"owner/repo"` string. */
+export interface RepoIdentity {
+  owner: string;
+  repo: string;
+}
+
+export type RepoTarget = RepoIdentity | string;
+
+export const normalizeRepo = (target: RepoTarget): string => {
+  if (typeof target === "object" && target !== null) {
+    return `${target.owner}/${target.repo}`;
+  }
+  if (!target.includes("/")) {
+    throw new Error(
+      `store requires an { owner, repo } object or full "owner/repo" slug, got: "${target}"`,
+    );
+  }
+  return target;
+};
+
 // GitHub repo names are case-insensitive, so the filename is lowercased —
 // otherwise case-variant refs would split one PR's history across two files.
-const fileFor = (repo: string, pr: number): string =>
-  join(stateDir(), `${repo.toLowerCase().replace("/", "__")}__${pr}.json`);
+const fileFor = (repo: RepoTarget, pr: number): string =>
+  join(stateDir(), `${normalizeRepo(repo).toLowerCase().replace("/", "__")}__${pr}.json`);
 
 const EMPTY: ReviewState = { approved: {}, collapsed: [], notes: [] };
 
@@ -129,7 +149,7 @@ const legacyLabels = (parsed: unknown): Note[] | undefined => {
  * its title drifted upstream — or now, for a brand-new session with no prior
  * position to preserve.
  */
-export const currentInteractionStamp = (repo: string, pr: number): string => {
+export const currentInteractionStamp = (repo: RepoTarget, pr: number): string => {
   try {
     return new Date(statSync(fileFor(repo, pr)).mtimeMs).toISOString();
   } catch {
@@ -137,7 +157,7 @@ export const currentInteractionStamp = (repo: string, pr: number): string => {
   }
 };
 
-export const load = (repo: string, pr: number): ReviewState => {
+export const load = (repo: RepoTarget, pr: number): ReviewState => {
   const path = fileFor(repo, pr);
   if (!existsSync(path)) return { ...EMPTY, approved: {}, collapsed: [], notes: [] };
   // Unknown keys (e.g. a pre-native-reviews `drafts` array) ride along in the
@@ -158,7 +178,7 @@ export const load = (repo: string, pr: number): ReviewState => {
   return state;
 };
 
-export const save = (repo: string, pr: number, state: ReviewState): void => {
+export const save = (repo: RepoTarget, pr: number, state: ReviewState): void => {
   mkdirSync(stateDir(), { recursive: true });
   writeFileSync(fileFor(repo, pr), JSON.stringify(state, null, 2));
 };
@@ -253,7 +273,7 @@ export const listSessions = (): SessionSummary[] => {
  * reports: the card's footer then says `as of 3d ago` instead of implying the
  * title was confirmed now. An accepted imprecision (design §11).
  */
-export const savedIdentity = (repo: string, pr: number): PrIdentity | null => {
+export const savedIdentity = (repo: RepoTarget, pr: number): PrIdentity | null => {
   const path = fileFor(repo, pr);
   try {
     const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));

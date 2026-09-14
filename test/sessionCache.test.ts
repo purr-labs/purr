@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import {
   existsSync,
@@ -22,8 +22,23 @@ import type { Session } from "../src/review.ts";
 import * as sessionCache from "../src/sessionCache.ts";
 import type { SessionCacheDeps } from "../src/sessionCache.ts";
 import type { PrRef } from "../src/sessions.ts";
+import * as store from "../src/state.ts";
 import type { ReviewState } from "../src/state.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+
+const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {
+  const original = { ...process.env };
+  for (const [k, v] of Object.entries(values)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  t.after(() => {
+    for (const k of Object.keys(values)) {
+      if (original[k] === undefined) delete process.env[k];
+      else process.env[k] = original[k];
+    }
+  });
+};
 
 const fakePullRequest = (repo: string, number: number): PullRequest => ({
   id: "PR_kwDOtest",
@@ -176,7 +191,15 @@ void test("saveSession and loadSession round-trip session data and review payloa
     mkdirSync,
     remoteRepoOf: (d) => (d === cloneDir ? "octo/widget" : null),
     hasCommit: () => true,
-    loadReviewState: () => savedState,
+    loadReviewState: (repo, pr) => {
+      assert.deepEqual(
+        repo,
+        { owner: "octo", repo: "widget" },
+        "loadReviewState must receive owner and repo",
+      );
+      assert.equal(pr, 7);
+      return savedState;
+    },
   };
 
   sessionCache.saveSession(ref, session, fakeReview, deps);
@@ -320,4 +343,48 @@ void test("saveReviewPayload and invalidateReviewPayload manage review payload i
   // Delete session removes file completely
   sessionCache.deleteSession(ref, deps);
   assert.equal(sessionCache.loadSession(ref, deps), null);
+});
+
+void test("loadSession restores review state saved before or after disk cache creation", (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const cloneDir = tmpDir(t, "purr-repo-");
+  const stateHome = tmpDir(t, "purr-state-");
+  const ref: PrRef = { owner: "octo", repo: "widget", number: 7 };
+
+  // 1. Simulate review state saved by a build BEFORE disk caching existed:
+  // Written to <stateDir>/octo__widget__7.json via store.save
+  const preDiskCacheState: ReviewState = {
+    approved: { "legacy.ts": ["blob-pre-cache"] },
+    collapsed: ["legacy.ts"],
+    notes: [],
+  };
+  withEnv(t, { PURR_STATE_DIR: stateHome });
+  store.save({ owner: "octo", repo: "widget" }, 7, preDiskCacheState);
+
+  const deps: SessionCacheDeps = {
+    cacheDir: () => cache,
+    existsSync,
+    readFileSync: (p) => readFileSync(p, "utf8"),
+    writeFileSync,
+    renameSync,
+    unlinkSync,
+    mkdirSync,
+    remoteRepoOf: () => "octo/widget",
+    hasCommit: () => true,
+    loadReviewState: (repo, pr) => store.load(repo, pr),
+  };
+
+  // Case A: No cache file exists yet (PR opened for the first time in new version)
+  assert.equal(sessionCache.loadSession(ref, deps), null);
+  // store.load directly loads the pre-existing state
+  assert.deepEqual(store.load(ref, 7), preDiskCacheState);
+
+  // Case B: Session was cached by a build after disk caching landed
+  const session = makeFakeSession("octo/widget", 7, cloneDir);
+  sessionCache.saveSession(ref, session, undefined, deps);
+
+  const restored = sessionCache.loadSession(ref, deps);
+  assert.ok(restored);
+  assert.deepEqual(restored.session.state, preDiskCacheState);
+  assert.equal(store.isApproved(restored.session.state, "legacy.ts", "blob-pre-cache"), true);
 });

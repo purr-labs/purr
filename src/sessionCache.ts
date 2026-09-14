@@ -59,7 +59,7 @@ export interface SessionCacheDeps {
   mkdirSync: (path: string, options: { recursive: boolean }) => void;
   remoteRepoOf: (dir: string) => string | null;
   hasCommit: (oid: string, dir: string) => boolean;
-  loadReviewState: (repo: string, pr: number) => ReviewState;
+  loadReviewState: (repo: store.RepoIdentity, pr: number) => ReviewState;
 }
 
 const defaultDeps: SessionCacheDeps = {
@@ -72,7 +72,7 @@ const defaultDeps: SessionCacheDeps = {
   mkdirSync,
   remoteRepoOf: git.remoteRepoOf,
   hasCommit: git.hasCommit,
-  loadReviewState: store.load,
+  loadReviewState: (repo, pr) => store.load(repo, pr),
 };
 
 const sameRepo = (a: string | null, b: string): boolean =>
@@ -156,7 +156,7 @@ export const loadSession = (
     return null;
   }
 
-  const state = deps.loadReviewState(ref.repo, ref.number);
+  const state = deps.loadReviewState({ owner: ref.owner, repo: ref.repo }, data.pr.number);
   const clone: SessionClonePayload = data.clone ?? {
     managed: isManagedCloneDir(dir),
     history: "full",
