@@ -36,7 +36,7 @@ import {
   resetUi,
 } from "../test/fixtures.tsx";
 import { closePanelById, openFileComposer, openNoteForm, useUi } from "../store.ts";
-import { CommentBody, DiffPane, openComposer } from "./DiffPane.tsx";
+import { cleanupGutterDrag, CommentBody, DiffPane, openComposer } from "./DiffPane.tsx";
 
 /** `queries.ts`'s `prKey` isn't exported; the diff query key mirrors it directly. */
 const prKey = "octo/purr#7";
@@ -2512,6 +2512,17 @@ describe.each(["unified", "split"] as const)(
       expect(composerHeading()).toBe("New comment on lines R2–R4");
     });
 
+    it("opens composer immediately when done dragging, without needing click or 'c'", () => {
+      renderDiffPane(RANGE_DIFF);
+      fireEvent.mouseDown(gutterCell(2), { button: 0, buttons: 1 });
+      fireEvent.mouseEnter(gutterCell(3), { buttons: 1 });
+      fireEvent.mouseEnter(gutterCell(4), { buttons: 1 });
+      expect(selectedLines()).toEqual(["RIGHT:2", "RIGHT:3", "RIGHT:4"]);
+      expect(composerHeading()).toBeNull();
+      fireEvent.mouseUp(gutterCell(4), { button: 0, buttons: 0 });
+      expect(composerHeading()).toBe("New comment on lines R2–R4");
+    });
+
     it("ignores a right-click on the gutter, which is not a range gesture", () => {
       renderDiffPane(RANGE_DIFF);
       fireEvent.mouseDown(gutterCell(2), { button: 2, buttons: 2 });
@@ -2519,6 +2530,132 @@ describe.each(["unified", "split"] as const)(
     });
   },
 );
+
+const UNIFIED_DELETIONS_DIFF = {
+  whitespaceOnly: false,
+  files: [
+    {
+      oldPath: "src/widget.ts",
+      path: "src/widget.ts",
+      displayPath: "src/widget.ts",
+      status: "modified",
+      binary: false,
+      additions: 2,
+      deletions: 3,
+      hunks: [
+        {
+          header: "",
+          oldStart: 10,
+          newStart: 20,
+          lines: [
+            { type: "context", oldNumber: 10, newNumber: 20, text: "c1" },
+            { type: "del", oldNumber: 11, newNumber: null, text: "d1" },
+            { type: "del", oldNumber: 12, newNumber: null, text: "d2" },
+            { type: "del", oldNumber: 13, newNumber: null, text: "d3" },
+            { type: "add", oldNumber: null, newNumber: 21, text: "a1" },
+            { type: "add", oldNumber: null, newNumber: 22, text: "a2" },
+            { type: "context", oldNumber: 14, newNumber: 23, text: "c2" },
+          ],
+        },
+      ],
+    },
+  ],
+};
+
+const actionStripFor = (lineKey: string): HTMLElement => {
+  const cells = document.querySelectorAll<HTMLElement>(`td.num[data-line-key="${lineKey}"]`);
+  for (const cell of cells) {
+    const strip = cell.querySelector<HTMLElement>(":scope > .line-actions");
+    if (strip) return strip;
+  }
+  throw new Error(`no action strip found for ${lineKey}`);
+};
+
+const overlappingActionFor = (lineKey: string): HTMLElement =>
+  actionStripFor(lineKey).querySelector<HTMLElement>('button[aria-label="Comment on this line"]')!;
+
+const gutterCellFor = (lineKey: string, side: "LEFT" | "RIGHT" = "LEFT"): HTMLElement => {
+  const cell = document.querySelector<HTMLElement>(
+    `td.num[data-line-key="${lineKey}"][data-side="${side}"]`,
+  );
+  if (cell) return cell;
+  return document.querySelector<HTMLElement>(`td.num[data-line-key="${lineKey}"]`)!;
+};
+
+describe("multi-line gutter range gesture in unified view with deletions", () => {
+  beforeEach(() => {
+    cleanupGutterDrag();
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      booted: true,
+      hideWhitespace: true,
+      view: "unified",
+      wrap: true,
+    });
+  });
+
+  it("drags across deleted lines starting on the action strip and opens composer on mouseup", () => {
+    renderDiffPane(UNIFIED_DELETIONS_DIFF);
+    fireEvent.mouseDown(overlappingActionFor("LEFT:11"), { button: 0, buttons: 1 });
+    expect(selectedLines()).toEqual(["LEFT:11"]);
+    fireEvent.mouseEnter(gutterCellFor("LEFT:12", "RIGHT"), { buttons: 1 });
+    fireEvent.mouseEnter(gutterCellFor("LEFT:13", "RIGHT"), { buttons: 1 });
+    expect(selectedLines()).toEqual(["LEFT:11", "LEFT:12", "LEFT:13"]);
+    expect(composerHeading()).toBeNull();
+    fireEvent.mouseUp(gutterCellFor("LEFT:13", "RIGHT"), { button: 0, buttons: 0 });
+    expect(composerHeading()).toBe("New comment on lines L11–L13");
+  });
+
+  it("drags across deleted lines starting on the line-number gutter cell (Col 1)", () => {
+    renderDiffPane(UNIFIED_DELETIONS_DIFF);
+    fireEvent.mouseDown(gutterCellFor("LEFT:11", "LEFT"), { button: 0, buttons: 1 });
+    fireEvent.mouseEnter(gutterCellFor("LEFT:12", "LEFT"), { buttons: 1 });
+    fireEvent.mouseEnter(gutterCellFor("LEFT:13", "LEFT"), { buttons: 1 });
+    expect(selectedLines()).toEqual(["LEFT:11", "LEFT:12", "LEFT:13"]);
+    fireEvent.mouseUp(gutterCellFor("LEFT:13", "LEFT"), { button: 0, buttons: 0 });
+    expect(composerHeading()).toBe("New comment on lines L11–L13");
+  });
+
+  it("drags from context line into deleted lines extending on LEFT", () => {
+    renderDiffPane(UNIFIED_DELETIONS_DIFF);
+    // Dragging UP from del 12 to context 10
+    fireEvent.mouseDown(gutterCellFor("LEFT:12", "LEFT"), { button: 0, buttons: 1 });
+    fireEvent.mouseEnter(gutterCellFor("LEFT:11", "LEFT"), { buttons: 1 });
+    // Context line 10 has oldNumber 10
+    const contextCell = document.querySelector<HTMLElement>('tr.context td.num[data-side="LEFT"]')!;
+    fireEvent.mouseEnter(contextCell, { buttons: 1 });
+    expect(selectedLines()).toEqual(["LEFT:10", "LEFT:11", "LEFT:12"]);
+    fireEvent.mouseUp(contextCell, { button: 0, buttons: 0 });
+    expect(composerHeading()).toBe("New comment on lines L10–L12");
+  });
+
+  it("drags across added lines in Col 1 without dead zones", () => {
+    renderDiffPane(UNIFIED_DELETIONS_DIFF);
+    const add1Col1 = document.querySelectorAll("tr.add td.num[data-side='LEFT']")[0]!;
+    const add2Col1 = document.querySelectorAll("tr.add td.num[data-side='LEFT']")[1]!;
+    fireEvent.mouseDown(add1Col1, { button: 0, buttons: 1 });
+    fireEvent.mouseEnter(add2Col1, { buttons: 1 });
+    expect(selectedLines()).toEqual(["RIGHT:21", "RIGHT:22"]);
+    fireEvent.mouseUp(add2Col1, { button: 0, buttons: 0 });
+    expect(composerHeading()).toBe("New comment on lines R21–R22");
+  });
+
+  it("highlights both gutter columns with range-selected on selected deleted lines", () => {
+    renderDiffPane(UNIFIED_DELETIONS_DIFF);
+    fireEvent.mouseDown(overlappingActionFor("LEFT:11"), { button: 0, buttons: 1 });
+    fireEvent.mouseEnter(gutterCellFor("LEFT:12", "RIGHT"), { buttons: 1 });
+    const delRows = document.querySelectorAll("tr.del");
+    const row1Cells = delRows[0]!.querySelectorAll("td.num");
+    const row2Cells = delRows[1]!.querySelectorAll("td.num");
+    expect(delRows[0]!.classList.contains("range-selected")).toBe(true);
+    expect(delRows[1]!.classList.contains("range-selected")).toBe(true);
+    expect(row1Cells[0]!.classList.contains("range-selected")).toBe(true);
+    expect(row1Cells[1]!.classList.contains("range-selected")).toBe(true);
+    expect(row2Cells[0]!.classList.contains("range-selected")).toBe(true);
+    expect(row2Cells[1]!.classList.contains("range-selected")).toBe(true);
+  });
+});
 
 type FetchSpy = ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<unknown>>>;
 

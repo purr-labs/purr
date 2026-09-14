@@ -1025,6 +1025,14 @@ describe("help modal sizing", () => {
     );
   });
 
+  it("highlights range-selected gutter cells with accent background across unified and split rows", () => {
+    expect(
+      ruleBody(
+        ".diff-table td.num.range-selected,\ntr.add td.num.range-selected,\ntr.del td.num.range-selected,\ntr.range-selected td.num,\ntable.diff-table.nowrap:not(.split) td.num.range-selected",
+      ),
+    ).toMatch(/color-mix\(in srgb, var\(--accent\) 28%, transparent\)/);
+  });
+
   it("pads the blame popover content", () => {
     expect(ruleBody(".blame-panel")).toMatch(/padding:\s*12px 14px/);
   });

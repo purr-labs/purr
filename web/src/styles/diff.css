@@ -176,7 +176,7 @@ table.diff-table.nowrap:not(.split) td.num[data-side="RIGHT"] {
   z-index: 3;
 }
 
-table.diff-table.nowrap:not(.split) td.num:not(.add):not(.del) {
+table.diff-table.nowrap:not(.split) td.num:not(.add):not(.del):not(.range-selected) {
   background: var(--bg);
 }
 
@@ -995,4 +995,16 @@ table.diff-table.split[data-selecting-side="LEFT"] td.code[data-side="RIGHT"] {
 table.diff-table.split[data-selecting-side="RIGHT"] td.code.left,
 table.diff-table.split[data-selecting-side="RIGHT"] td.code[data-side="LEFT"] {
   user-select: none;
+}
+
+/* Range selection in diff table (split and unified views):
+   Must override tone backgrounds (.add/.del) and nowrap base backgrounds
+   so selected line numbers are clearly marked in all views. */
+.diff-table td.num.range-selected,
+tr.add td.num.range-selected,
+tr.del td.num.range-selected,
+tr.range-selected td.num,
+table.diff-table.nowrap:not(.split) td.num.range-selected {
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+  color: var(--text);
 }

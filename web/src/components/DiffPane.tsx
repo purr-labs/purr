@@ -2062,6 +2062,62 @@ const NoteFormRow = ({
  * and a press anywhere outside the range starts a fresh one as usual. The bare
  * line-number cell keeps the plain "press restarts" behavior.
  */
+let isGutterDragging = false;
+let gutterDragMoved = false;
+
+const onWindowMouseUp = (event: MouseEvent): void => {
+  if (event.button !== 0) return;
+  if (!isGutterDragging) return;
+  isGutterDragging = false;
+  window.removeEventListener("mouseup", onWindowMouseUp);
+  window.removeEventListener("pointerup", onWindowMouseUp);
+  window.removeEventListener("pointercancel", onWindowPointerCancel);
+  if (gutterDragMoved) {
+    gutterDragMoved = false;
+    const { lineSelection } = useUi.getState();
+    if (lineSelection && lineSelection.anchor !== lineSelection.head) {
+      openComposer(lineSelection.side, lineSelection.head);
+    }
+  }
+};
+
+const onWindowPointerCancel = (): void => {
+  isGutterDragging = false;
+  gutterDragMoved = false;
+  window.removeEventListener("mouseup", onWindowMouseUp);
+  window.removeEventListener("pointerup", onWindowMouseUp);
+  window.removeEventListener("pointercancel", onWindowPointerCancel);
+};
+
+export const cleanupGutterDrag = (): void => {
+  isGutterDragging = false;
+  gutterDragMoved = false;
+  if (typeof window !== "undefined") {
+    window.removeEventListener("mouseup", onWindowMouseUp);
+    window.removeEventListener("pointerup", onWindowMouseUp);
+    window.removeEventListener("pointercancel", onWindowPointerCancel);
+  }
+};
+
+const startGutterDrag = (): void => {
+  isGutterDragging = true;
+  gutterDragMoved = false;
+  if (typeof window !== "undefined") {
+    window.removeEventListener("mouseup", onWindowMouseUp);
+    window.removeEventListener("pointerup", onWindowMouseUp);
+    window.removeEventListener("pointercancel", onWindowPointerCancel);
+    window.addEventListener("mouseup", onWindowMouseUp);
+    window.addEventListener("pointerup", onWindowMouseUp);
+    window.addEventListener("pointercancel", onWindowPointerCancel);
+  }
+};
+
+const markGutterDragMoved = (): void => {
+  if (isGutterDragging) {
+    gutterDragMoved = true;
+  }
+};
+
 const gutterGestureProps = (
   path: string,
   side: Side,
@@ -2078,10 +2134,15 @@ const gutterGestureProps = (
     ) {
       return;
     }
+    startGutterDrag();
     beginLineSelection(path, side, line, event.shiftKey);
   },
   onMouseEnter: (event) => {
-    if (event.buttons === 1) dragLineSelection(path, side, line);
+    if (event.buttons === 1) {
+      if (!isGutterDragging) startGutterDrag();
+      markGutterDragMoved();
+      dragLineSelection(path, side, line);
+    }
   },
 });
 
@@ -2103,11 +2164,13 @@ const LineActionsStrip = ({
   oldPath,
   side,
   line,
+  onMouseEnter: customOnMouseEnter,
 }: {
   path: string;
   oldPath: string;
   side: Side;
   line: number;
+  onMouseEnter?: MouseEventHandler;
 }): ReactNode => {
   const { onMouseDown, onMouseEnter } = gutterGestureProps(path, side, line, {
     keepCoveringSelection: true,
@@ -2119,7 +2182,7 @@ const LineActionsStrip = ({
         event.stopPropagation();
         onMouseDown(event);
       }}
-      onMouseEnter={onMouseEnter}
+      onMouseEnter={customOnMouseEnter ?? onMouseEnter}
     >
       <CommentButton side={side} line={line} />
       <NoteAddButton side={side} line={line} />
@@ -2387,14 +2450,90 @@ const UnifiedRow = memo(function UnifiedRow({
       : partner && line.type === "add"
         ? renderPairHtml(partner.text, line.text, language).newHtml
         : highlight(line.text, language);
+  const rowSelected = useUi((state) => {
+    const sel = state.lineSelection;
+    if (!sel || sel.path !== path) return false;
+    if (line.type === "del") {
+      return line.oldNumber !== null && inSelection(sel, path, "LEFT", line.oldNumber);
+    }
+    if (line.type === "add") {
+      return line.newNumber !== null && inSelection(sel, path, "RIGHT", line.newNumber);
+    }
+    if (sel.side === "LEFT") {
+      return line.oldNumber !== null && inSelection(sel, path, "LEFT", line.oldNumber);
+    }
+    return line.newNumber !== null && inSelection(sel, path, "RIGHT", line.newNumber);
+  });
+
+  const gutterLineKey = useUi((state) => {
+    if (line.type === "del") return line.oldNumber !== null ? `LEFT:${line.oldNumber}` : null;
+    if (line.type === "add") return line.newNumber !== null ? `RIGHT:${line.newNumber}` : null;
+    return state.lineSelection?.side === "LEFT"
+      ? line.oldNumber !== null
+        ? `LEFT:${line.oldNumber}`
+        : null
+      : line.newNumber !== null
+        ? `RIGHT:${line.newNumber}`
+        : null;
+  });
+
+  const tone = line.type === "del" ? "del" : line.type === "add" ? "add" : "";
+
+  const onUnifiedGutterEnter = (event: React.MouseEvent): void => {
+    if (event.buttons === 1) {
+      if (!isGutterDragging) startGutterDrag();
+      markGutterDragMoved();
+      const sel = useUi.getState().lineSelection;
+      if (line.type === "del") {
+        if (line.oldNumber !== null) dragLineSelection(path, "LEFT", line.oldNumber);
+      } else if (line.type === "add") {
+        if (line.newNumber !== null) dragLineSelection(path, "RIGHT", line.newNumber);
+      } else {
+        if (sel?.side === "LEFT") {
+          if (line.oldNumber !== null) dragLineSelection(path, "LEFT", line.oldNumber);
+        } else {
+          if (line.newNumber !== null) dragLineSelection(path, "RIGHT", line.newNumber);
+        }
+      }
+    }
+  };
+
+  const onUnifiedGutterMouseDown = (event: React.MouseEvent, colSide: Side): void => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    startGutterDrag();
+    if (line.type === "del") {
+      if (line.oldNumber !== null) beginLineSelection(path, "LEFT", line.oldNumber, event.shiftKey);
+    } else if (line.type === "add") {
+      if (line.newNumber !== null)
+        beginLineSelection(path, "RIGHT", line.newNumber, event.shiftKey);
+    } else {
+      const sel = useUi.getState().lineSelection;
+      if (event.shiftKey && sel?.side === "LEFT") {
+        if (line.oldNumber !== null) beginLineSelection(path, "LEFT", line.oldNumber, true);
+      } else if (event.shiftKey && sel?.side === "RIGHT") {
+        if (line.newNumber !== null) beginLineSelection(path, "RIGHT", line.newNumber, true);
+      } else if (!event.shiftKey && colSide === "LEFT" && sel?.side === "LEFT") {
+        if (line.oldNumber !== null) beginLineSelection(path, "LEFT", line.oldNumber, false);
+      } else {
+        if (line.newNumber !== null) beginLineSelection(path, "RIGHT", line.newNumber, false);
+      }
+    }
+  };
+
   return (
     <>
       <tr
-        className={`${line.type} ${focused ? "focus" : ""} ${flashed ? "note-flash" : ""} ${inRange ? "thread-range" : ""}`}
+        className={`${line.type} ${rowSelected ? "range-selected" : ""} ${focused ? "focus" : ""} ${flashed ? "note-flash" : ""} ${inRange ? "thread-range" : ""}`}
         data-left-key={leftKey ?? undefined}
         data-right-key={rightKey ?? undefined}
         onClick={() => {
           if (number !== null) focusOn(side, number);
+        }}
+        onMouseEnter={(event) => {
+          if (event.buttons === 1) {
+            onUnifiedGutterEnter(event);
+          }
         }}
       >
         <BlameGutterCell
@@ -2405,22 +2544,33 @@ const UnifiedRow = memo(function UnifiedRow({
             prevLine ? (prevLine.type === "del" ? prevLine.oldNumber : prevLine.newNumber) : null
           }
         />
-        <GutterCell
-          path={path}
-          side={line.type === "context" ? "RIGHT" : "LEFT"}
-          line={line.type === "context" ? line.newNumber : line.oldNumber}
-          display={line.oldNumber}
-        />
-        <GutterCell
-          path={path}
-          side="RIGHT"
-          line={line.newNumber}
-          actions={
-            number !== null ? (
-              <LineActionsStrip path={path} oldPath={oldPath} side={side} line={number} />
-            ) : undefined
-          }
-        />
+        <td
+          className={`num ${tone} ${rowSelected ? "range-selected" : ""}`}
+          data-side="LEFT"
+          data-line-key={gutterLineKey ?? undefined}
+          onMouseDown={(e) => onUnifiedGutterMouseDown(e, "LEFT")}
+          onMouseEnter={onUnifiedGutterEnter}
+        >
+          {line.oldNumber}
+        </td>
+        <td
+          className={`num ${tone} ${rowSelected ? "range-selected" : ""}`}
+          data-side="RIGHT"
+          data-line-key={gutterLineKey ?? undefined}
+          onMouseDown={(e) => onUnifiedGutterMouseDown(e, "RIGHT")}
+          onMouseEnter={onUnifiedGutterEnter}
+        >
+          {number !== null ? (
+            <LineActionsStrip
+              path={path}
+              oldPath={oldPath}
+              side={side}
+              line={number}
+              onMouseEnter={onUnifiedGutterEnter}
+            />
+          ) : undefined}
+          {line.newNumber}
+        </td>
         <td className="code">
           {/* Nowrap's horizontal scrollbox lives on THIS inner wrapper, not
               the cell — the gutter-hosted `.line-actions` sits outside it, so
@@ -3862,6 +4012,12 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       target.scrollIntoView({ block: "center" });
     } else toast("Target line not visible");
   }, [flashLine, active, file]);
+
+  useEffect(() => {
+    return () => {
+      cleanupGutterDrag();
+    };
+  }, []);
 
   const body = (): ReactNode => {
     if (session.isError) {
