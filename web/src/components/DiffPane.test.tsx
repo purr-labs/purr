@@ -2185,6 +2185,46 @@ describe("DiffPane nowrap line-actions hit-testing", () => {
   });
 });
 
+describe("DiffPane split view selection isolation", () => {
+  beforeEach(() =>
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "split",
+      wrap: true,
+    }),
+  );
+
+  it("isolates selection side to RIGHT on mousedown in a right cell, and LEFT on mousedown in a left cell", () => {
+    renderDiffPane(DIFF_WITH_CONTEXT);
+    const table = document.querySelector<HTMLTableElement>("table.diff-table.split")!;
+    expect(table).toBeTruthy();
+
+    const rightCell = table.querySelector<HTMLElement>('td.code[data-side="RIGHT"]')!;
+    const leftCell = table.querySelector<HTMLElement>('td.code[data-side="LEFT"]')!;
+
+    rightCell.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    expect(table.dataset.selectingSide).toBe("RIGHT");
+
+    leftCell.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    expect(table.dataset.selectingSide).toBe("LEFT");
+  });
+
+  it("clears selecting side when clicking outside the split table", () => {
+    renderDiffPane(DIFF_WITH_CONTEXT);
+    const table = document.querySelector<HTMLTableElement>("table.diff-table.split")!;
+    const rightCell = table.querySelector<HTMLElement>('td.code[data-side="RIGHT"]')!;
+
+    rightCell.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    expect(table.dataset.selectingSide).toBe("RIGHT");
+
+    document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    expect(table.dataset.selectingSide).toBeUndefined();
+  });
+});
+
 const localThread = (): ReviewPayload["threads"][number] =>
   makeThread({
     id: "local:abc",

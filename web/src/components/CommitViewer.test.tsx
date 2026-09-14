@@ -280,4 +280,33 @@ describe("CommitViewer", () => {
       expect(blameItem.className).not.toMatch(/selected/);
     });
   });
+
+  it("isolates split view selection side via data-selecting-side", async () => {
+    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 }, view: "split" });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url: string) => {
+        if (url.includes("/diff")) {
+          return { status: 200, ok: true, json: async () => commitDiff };
+        }
+        return { status: 200, ok: true, json: async () => commitDetail };
+      }),
+    );
+
+    renderWithData(<CommitViewer commit={{ ...commitRef, path: "src/blame.ts" }} />, { session });
+
+    await waitFor(() => expect(screen.getByText("feat: add super blame feature")).toBeTruthy());
+    const table = document.querySelector<HTMLTableElement>("table")!;
+    expect(table).toBeTruthy();
+
+    const rightCell = table.querySelector<HTMLElement>('td[data-side="RIGHT"]')!;
+    const leftCell = table.querySelector<HTMLElement>('td[data-side="LEFT"]')!;
+
+    rightCell.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    expect(table.dataset.selectingSide).toBe("RIGHT");
+
+    leftCell.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    expect(table.dataset.selectingSide).toBe("LEFT");
+  });
 });

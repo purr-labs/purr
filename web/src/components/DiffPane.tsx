@@ -97,6 +97,7 @@ import {
   useInflight,
 } from "../lib/inflight.ts";
 import { inSelection, selectionAnchor } from "../lib/lineSelection.ts";
+import { useSplitSelectionIsolation } from "../lib/useSplitSelectionIsolation.ts";
 import { REACTION_CONTENTS, REACTION_EMOJI } from "../lib/reactions.ts";
 import { hasSuggestion, rangeText } from "../lib/suggestions.ts";
 import { isLocalThread, threadLocationLine, threadLocationStart } from "../lib/threads.ts";
@@ -2162,11 +2163,11 @@ export const BlameGutterCell = ({
   const hoveredBlameOid = useUi((state) => state.hoveredBlameOid);
   if (!blameGutterOpen) return null;
   if (line === null) {
-    return <td className="blame-col empty" />;
+    return <td className="blame-col empty" data-side={side} />;
   }
   const blameLine = blameMap?.get(line);
   if (!blameLine) {
-    return <td className="blame-col empty" />;
+    return <td className="blame-col empty" data-side={side} />;
   }
   const prevBlame = prevLine ? blameMap?.get(prevLine) : undefined;
   const isFirstInRun = !prevBlame || prevBlame.oid !== blameLine.oid;
@@ -2176,6 +2177,7 @@ export const BlameGutterCell = ({
   return (
     <td
       className={`blame-col${isHovered ? " blame-commit-match" : ""}`}
+      data-side={side}
       title={`${blameLine.short} · ${blameLine.author} · ${relativeTimeLong(blameLine.authorTime)}: ${blameLine.summary}`}
       onMouseEnter={() => setHoveredBlameOid(blameLine.oid)}
       onMouseLeave={() => setHoveredBlameOid(null)}
@@ -2646,7 +2648,7 @@ const SplitCell = ({
   if (!line) {
     return (
       <>
-        {side === "RIGHT" && blameGutterOpen && <td className="blame-col empty" />}
+        {side === "RIGHT" && blameGutterOpen && <td className="blame-col empty" data-side={side} />}
         <td className={`num empty ${side === "LEFT" ? "left" : "right"}`} data-side={side} />
         <td className={`code empty ${side === "LEFT" ? "left" : "right"}`} data-side={side} />
       </>
@@ -3210,6 +3212,8 @@ export const FileDiffBody = ({
   // Not persisted — a lightweight per-pane, per-file preference (see
   // `SplitResizeHandle`); resets to 50/50 whenever this body remounts.
   const [splitRatio, setSplitRatio] = useState(50);
+  const splitTableRef = useRef<HTMLTableElement | null>(null);
+  useSplitSelectionIsolation(splitTableRef, view === "split");
   // Called unconditionally (rules of hooks) even though the table itself is
   // reached by only some of the early returns below — the gated-then-loaded
   // path in particular remounts the table fresh once `loadLargeDiff` lifts
@@ -3367,6 +3371,7 @@ export const FileDiffBody = ({
                   </div>
                 )}
                 <table
+                  ref={splitTableRef}
                   className={`diff-table${wrap ? "" : " nowrap"}${view === "split" ? " split" : ""}`}
                 >
                   {view === "split" ? (

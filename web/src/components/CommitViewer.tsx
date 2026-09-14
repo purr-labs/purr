@@ -5,6 +5,7 @@ import { ArrowUpDown, FileCode, GitCommit, Split } from "lucide-react";
 import { viewFileAtCommit } from "../actions.ts";
 import { highlight, languageFor } from "../highlight.ts";
 import { relativeTimeLong } from "../lib/time.ts";
+import { useSplitSelectionIsolation } from "../lib/useSplitSelectionIsolation.ts";
 import { useCommitDetail, useCommitDiff } from "../queries.ts";
 import { useUi } from "../store.ts";
 import { LoadingLine } from "./Spinner.tsx";
@@ -78,6 +79,9 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
     diffQuery.data?.files.find((f: DiffFile) => f.path === selectedPath) ??
     diffQuery.data?.files[0];
   const language = selectedPath ? languageFor(selectedPath) : null;
+
+  const splitTableRef = useRef<HTMLTableElement | null>(null);
+  useSplitSelectionIsolation(splitTableRef, Boolean(currentFile && view === "split"));
 
   const splitHunks = useMemo(() => {
     if (!currentFile) return [];
@@ -226,7 +230,7 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
             <div className={styles.emptyState}>Failed to load diff: {diffQuery.error.message}</div>
           )}
           {currentFile && view === "split" && (
-            <table className={styles.diffTable}>
+            <table ref={splitTableRef} className={styles.diffTable}>
               <tbody>
                 {splitHunks.flatMap(({ hunk, pairs }, hIdx) => [
                   <tr key={`hunk-${hIdx}`}>
@@ -239,20 +243,28 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
                     const rightAdd = pair.right?.type === "add";
                     return (
                       <tr key={`pair-${hIdx}-${pIdx}`}>
-                        <td className={`${styles.lineno}${leftDel ? ` ${styles.rowDel}` : ""}`}>
+                        <td
+                          className={`${styles.lineno}${leftDel ? ` ${styles.rowDel}` : ""}`}
+                          data-side="LEFT"
+                        >
                           {pair.left?.oldNumber ?? ""}
                         </td>
                         <td
                           className={`${styles.codeCell}${leftDel ? ` ${styles.rowDel}` : ""}`}
+                          data-side="LEFT"
                           dangerouslySetInnerHTML={{
                             __html: pair.left ? highlight(pair.left.text, language) : "",
                           }}
                         />
-                        <td className={`${styles.lineno}${rightAdd ? ` ${styles.rowAdd}` : ""}`}>
+                        <td
+                          className={`${styles.lineno}${rightAdd ? ` ${styles.rowAdd}` : ""}`}
+                          data-side="RIGHT"
+                        >
                           {pair.right?.newNumber ?? ""}
                         </td>
                         <td
                           className={`${styles.codeCell}${rightAdd ? ` ${styles.rowAdd}` : ""}`}
+                          data-side="RIGHT"
                           dangerouslySetInnerHTML={{
                             __html: pair.right ? highlight(pair.right.text, language) : "",
                           }}

@@ -245,3 +245,11 @@
   color: var(--text-muted);
   font-size: var(--fs-small);
 }
+
+.diffTable[data-selecting-side="LEFT"] .codeCell[data-side="RIGHT"] {
+  user-select: none;
+}
+
+.diffTable[data-selecting-side="RIGHT"] .codeCell[data-side="LEFT"] {
+  user-select: none;
+}

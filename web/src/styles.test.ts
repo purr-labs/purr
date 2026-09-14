@@ -1773,6 +1773,18 @@ describe("Phase 7 — typography polish (spec §3.5)", () => {
       expect(scrollbars).toMatch(/position:\s*sticky/);
       expect(scrollbars).toMatch(/bottom:\s*0/);
     });
+
+    it("isolates split view column selection via data-selecting-side", () => {
+      const leftSelectingRule = ruleBody(
+        'table.diff-table.split[data-selecting-side="LEFT"] td.code.right,\ntable.diff-table.split[data-selecting-side="LEFT"] td.code[data-side="RIGHT"]',
+      );
+      expect(leftSelectingRule).toMatch(/user-select:\s*none/);
+
+      const rightSelectingRule = ruleBody(
+        'table.diff-table.split[data-selecting-side="RIGHT"] td.code.left,\ntable.diff-table.split[data-selecting-side="RIGHT"] td.code[data-side="LEFT"]',
+      );
+      expect(rightSelectingRule).toMatch(/user-select:\s*none/);
+    });
   });
 
   describe("PR details chevron trigger alignment", () => {

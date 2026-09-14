@@ -982,3 +982,17 @@ td.blame-commit-match {
   background: var(--del-bg);
   border-bottom: 1px solid var(--border-muted);
 }
+
+/* Split view column selection isolation: selecting lines on one side must
+   never drag across and highlight/copy lines from the opposite side. When a
+   selection starts on one side, the opposite code column is excluded from
+   selection until the selection clears. */
+table.diff-table.split[data-selecting-side="LEFT"] td.code.right,
+table.diff-table.split[data-selecting-side="LEFT"] td.code[data-side="RIGHT"] {
+  user-select: none;
+}
+
+table.diff-table.split[data-selecting-side="RIGHT"] td.code.left,
+table.diff-table.split[data-selecting-side="RIGHT"] td.code[data-side="LEFT"] {
+  user-select: none;
+}
