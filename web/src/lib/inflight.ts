@@ -70,12 +70,18 @@ export const runExclusive = <T>(key: string, fn: () => Promise<T>): Promise<T> =
   // oxlint-disable-next-line no-unsafe-type-assertion -- the promise stored under a key was produced by the call that owns that key, so its value type IS this call's T; a heterogeneous key→promise map cannot express that
   const existing = running.get(key) as Promise<T> | undefined;
   if (existing) return existing;
-  const promise = (async () => await fn())().finally(() => {
+  let resolveRun!: (value: T) => void;
+  let rejectRun!: (reason: unknown) => void;
+  const promise = new Promise<T>((resolve, reject) => {
+    resolveRun = resolve;
+    rejectRun = reject;
+  }).finally(() => {
     running.delete(key);
     publish();
   });
   running.set(key, promise);
   publish();
+  (async () => await fn())().then(resolveRun, rejectRun);
   return promise;
 };
 

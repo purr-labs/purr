@@ -44,10 +44,11 @@ import {
   switchScope,
   setReviewed,
   setThreadResolved,
+  submitReview,
   toggleFolderView,
 } from "./actions.ts";
 import { CONTEXT_STEPS } from "./lib/diff.ts";
-import { commentKey, deleteBranchKey, isInflight, mergeKey } from "./lib/inflight.ts";
+import { commentKey, deleteBranchKey, isInflight, mergeKey, refreshKey } from "./lib/inflight.ts";
 import { checksKey, excerptKey, reviewKey, sessionKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import {
@@ -55,6 +56,7 @@ import {
   emptyReview,
   fixtureRef,
   makeChecksPayload,
+  makeComment,
   makeConversationComment,
   makeFile,
   makeNote,
@@ -2799,5 +2801,129 @@ describe("deleteHeadBranch", () => {
     );
     await deleteHeadBranch();
     expect(useUi.getState().toast).toMatch(/Couldn't delete the branch: Branch is protected/);
+  });
+});
+
+describe("submitReview", () => {
+  it("submits the review and refreshes the PR so pending state is replaced with fresh data", async () => {
+    resetUi({ path: "src/widget.ts", drawerOpen: true });
+    const initialSession = makeSession();
+    queryClient.setQueryData(sessionKey(fixtureRef), initialSession);
+    const staleChecks = makeChecksPayload({
+      review: makeReviewState({ awaiting: ["octouser"] }),
+    });
+    queryClient.setQueryData(checksKey(fixtureRef), staleChecks);
+    const pendingRev = makeReview({
+      pending: { id: "REV_1", body: "my review" },
+      threads: [makeThread({ comments: [makeComment({ pending: true })] })],
+    });
+    queryClient.setQueryData(reviewKey(fixtureRef), pendingRev);
+
+    const refreshedReview = makeReview({ pending: null, threads: [] });
+    const refreshedChecks = makeChecksPayload({
+      review: makeReviewState({ approvedBy: ["octouser"], awaiting: [] }),
+    });
+    const refreshedSession = makeSession({
+      pr: {
+        ...initialSession.pr,
+        review: refreshedChecks.review,
+        checks: refreshedChecks.checks,
+      },
+    });
+
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        calls.push(url);
+        if (url.includes("/review/submit")) {
+          expect(init?.method).toBe("POST");
+          const parsed = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+          expect(parsed).toEqual({
+            event: "APPROVE",
+            body: "looks great",
+          });
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ state: "APPROVED", url: "https://github.com/..." }),
+          });
+        }
+        if (url.includes("/refresh")) {
+          expect(init?.method).toBe("POST");
+          expect(isInflight(refreshKey(fixtureRef))).toBe(true);
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve(refreshedSession),
+          });
+        }
+        if (url.endsWith("/review")) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve(refreshedReview),
+          });
+        }
+        if (url.includes("/activity")) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({}),
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({}),
+        });
+      }),
+    );
+
+    try {
+      await submitReview("APPROVE", "looks great");
+
+      expect(calls.some((u) => u.includes("/review/submit"))).toBe(true);
+      expect(calls.some((u) => u.includes("/refresh"))).toBe(true);
+      expect(calls.some((u) => u.includes("/review"))).toBe(true);
+
+      expect(useUi.getState().drawerOpen).toBe(false);
+      expect(useUi.getState().toast).toBe("Review submitted (approved)");
+      expect(isInflight(refreshKey(fixtureRef))).toBe(false);
+
+      expect(queryClient.getQueryData(sessionKey(fixtureRef))).toEqual(refreshedSession);
+      expect(queryClient.getQueryData(checksKey(fixtureRef))).toEqual({
+        checks: refreshedSession.pr.checks,
+        review: refreshedSession.pr.review,
+        lifecycle: refreshedSession.pr.lifecycle,
+        prState: refreshedSession.pr.state,
+        isDraft: refreshedSession.pr.isDraft,
+      });
+      expect(queryClient.getQueryData(reviewKey(fixtureRef))).toEqual(refreshedReview);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("handles a failed submit by rejecting without refreshing", async () => {
+    resetUi({ path: "src/widget.ts", drawerOpen: true });
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        calls.push(url);
+        if (url.includes("/review/submit")) {
+          return Promise.resolve({
+            ok: false,
+            status: 400,
+            json: () => Promise.resolve({ error: "review already submitted" }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      }),
+    );
+
+    try {
+      await expect(submitReview("COMMENT", "")).rejects.toThrow();
+      expect(calls.some((u) => u.includes("/refresh"))).toBe(false);
+      expect(useUi.getState().drawerOpen).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

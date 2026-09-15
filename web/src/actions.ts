@@ -2431,8 +2431,12 @@ const waitOutFinisher = async (repo: string): Promise<boolean> => {
   return false;
 };
 
-const refreshPr = async (pr: PrRefPayload, retryWhenBusy = true): Promise<void> => {
-  toast("Refreshing…");
+const refreshPr = async (
+  pr: PrRefPayload,
+  retryWhenBusy = true,
+  options?: { quiet?: boolean },
+): Promise<void> => {
+  if (!options?.quiet) toast("Refreshing…");
   let refreshed: SessionPayload;
   try {
     refreshed = await post<SessionPayload>(prUrl(pr, "/refresh"));
@@ -2444,7 +2448,7 @@ const refreshPr = async (pr: PrRefPayload, retryWhenBusy = true): Promise<void> 
     // happening, and run it then, once.
     if (isCloneBusyError(error) && retryWhenBusy) {
       toast(CLONE_BUSY_REFRESH_TOAST);
-      if (await waitOutFinisher(`${pr.owner}/${pr.repo}`)) return refreshPr(pr, false);
+      if (await waitOutFinisher(`${pr.owner}/${pr.repo}`)) return refreshPr(pr, false, options);
       toast(CLONE_BUSY_GAVE_UP_TOAST);
       return;
     }
@@ -2512,7 +2516,11 @@ const refreshPr = async (pr: PrRefPayload, retryWhenBusy = true): Promise<void> 
   // unplaced block's "refresh the PR" points at. Invalidated, not reset, and
   // never across other tabs — see `invalidatePlacementFetches`.
   await invalidatePlacementFetches(pr);
-  toast(commentsError ? `Refresh failed: ${commentsError.message}` : "Up to date");
+  if (!options?.quiet) {
+    toast(commentsError ? `Refresh failed: ${commentsError.message}` : "Up to date");
+  } else if (commentsError) {
+    toast(`Refresh failed: ${commentsError.message}`);
+  }
   // An explicit Refresh is "I've seen it" — advance the tab watermark too
   // (design §4.3). The server's own refresh route just reset the poller's
   // baseline (and cleared its event ring, see `Poller.track`'s doc) to this
@@ -2597,8 +2605,7 @@ export const submitReview = (event: SubmitEvent, body: string): Promise<void> =>
     const result = await post<SubmitResult>(prUrl(pr, "/review/submit"), { event, body });
     toast(`Review submitted (${result.state?.toLowerCase() ?? "ok"})`);
     if (isActive(pr)) useUi.setState({ drawerOpen: false });
-    setReviewFor(pr, await fetchReview(pr));
-    setSessionFor(pr, await api<SessionPayload>(prUrl(pr, "/session")));
+    await runExclusive(refreshKey(pr), () => refreshPr(pr, true, { quiet: true }));
   });
 };
 
