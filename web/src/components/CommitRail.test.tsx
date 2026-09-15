@@ -13,6 +13,7 @@ import {
   resetUi,
 } from "../test/fixtures.tsx";
 import type { SessionWithRanges } from "../lib/scope.ts";
+import { exactTime, relativeTime } from "../lib/time.ts";
 import { moveCommit, scopeErrorKey } from "../actions.ts";
 import { sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
@@ -899,5 +900,108 @@ describe("CommitRail copy commit hash", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("shows relative creation time in the commit row sub-line", () => {
+    const testSession = makeSession({
+      commits: [
+        {
+          oid: "c1",
+          short: "c1",
+          author: "octocat",
+          date: "2026-08-30T10:00:00Z",
+          subject: "add widget core",
+          body: "",
+          files: [],
+          reviewedCount: 0,
+          checks: null,
+          churn: emptyChurn,
+        },
+      ],
+    });
+    const { container } = renderWithData(<CommitRail />, { session: testSession });
+    const timeEl = container.querySelector(".commit-time");
+    expect(timeEl).toBeTruthy();
+    expect(timeEl?.textContent).toBe(relativeTime("2026-08-30T10:00:00Z"));
+  });
+
+  it("shows tooltip with exact commit creation time on hover", () => {
+    vi.useFakeTimers();
+    try {
+      const date = "2026-08-30T10:00:00Z";
+      const testSession = makeSession({
+        commits: [
+          {
+            oid: "c1",
+            short: "c1",
+            author: "octocat",
+            date,
+            subject: "add widget core",
+            body: "",
+            files: [],
+            reviewedCount: 0,
+            checks: null,
+            churn: emptyChurn,
+          },
+        ],
+      });
+      const { container } = renderWithData(<CommitRail />, { session: testSession });
+      const timeEl = container.querySelector(".commit-time")!;
+      fireEvent.mouseEnter(timeEl);
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+      expect(screen.getByRole("tooltip").textContent).toBe(exactTime(date));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("omits commit time when commit.date is empty or unparseable", () => {
+    const testSession = makeSession({
+      commits: [
+        {
+          oid: "c1",
+          short: "c1",
+          author: "octocat",
+          date: "",
+          subject: "add widget core",
+          body: "",
+          files: [],
+          reviewedCount: 0,
+          checks: null,
+          churn: emptyChurn,
+        },
+      ],
+    });
+    const { container } = renderWithData(<CommitRail />, { session: testSession });
+    expect(container.querySelector(".commit-time")).toBeNull();
+    const sub = commitRows(container)[0]!.querySelector(".commit-sub")!;
+    expect(sub.textContent).toContain("octocat");
+    expect(sub.textContent).not.toMatch(/·\s*$/);
+  });
+
+  it("clicking the commit time selects the commit scope", () => {
+    const testSession = makeSession({
+      commits: [
+        {
+          oid: "c1",
+          short: "c1",
+          author: "octocat",
+          date: "2026-08-30T10:00:00Z",
+          subject: "add widget core",
+          body: "",
+          files: [],
+          reviewedCount: 0,
+          checks: null,
+          churn: emptyChurn,
+        },
+      ],
+    });
+    resetUi({ scope: "head" });
+    const { container } = renderWithData(<CommitRail />, { session: testSession });
+    const timeEl = container.querySelector(".commit-time")!;
+    fireEvent.click(timeEl);
+    expect(useUi.getState().scope).toBe("c1");
   });
 });

@@ -5,6 +5,7 @@ import type { ChecksRollupPayload, LastReviewPayload } from "@purr/api-types";
 
 import { retryScopeView, scopeErrorKey, selectCommit, switchScope } from "../actions.ts";
 import { rangeViewOf, scopeIndexSpan, sinceScopeOf, type SessionWithRanges } from "../lib/scope.ts";
+import { exactTime, relativeTime } from "../lib/time.ts";
 import { useSession } from "../queries.ts";
 import { toast, useUi } from "../store.ts";
 import { ChecksIndicator } from "./ChecksIndicator.tsx";
@@ -264,6 +265,8 @@ export const CommitRail = (): ReactNode => {
         const fullMessage = hasBody ? `${commit.subject}\n\n${commit.body}` : commit.subject;
         const inRange = span !== null && index >= span.from && index <= span.to;
         const isSelected = scope === commit.oid || inRange;
+        const commitTime = commit.date ? relativeTime(commit.date) : "";
+        const commitExactTime = commit.date ? exactTime(commit.date) : "";
         return (
           <li
             key={commit.oid}
@@ -342,8 +345,16 @@ export const CommitRail = (): ReactNode => {
                 >
                   <Copy size={11} aria-hidden="true" />
                 </button>
-              </Tooltip>{" "}
-              · {commit.author}
+              </Tooltip>
+              {commit.author && <> · {commit.author}</>}
+              {commitTime && (
+                <>
+                  {" · "}
+                  <Tooltip content={commitExactTime}>
+                    <span className="commit-time">{commitTime}</span>
+                  </Tooltip>
+                </>
+              )}
             </span>
             {hasBody &&
               isExpanded && (
