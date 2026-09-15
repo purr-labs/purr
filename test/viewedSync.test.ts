@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  hasPendingUnmark,
   needsReconcile,
   pushViewedChanges,
   queueViewedChanges,
@@ -653,4 +654,45 @@ void test("a stale episode that begins mid-reconcile survives the reconcile's su
 
   await reconcileAfterRefresh("o/r#1", async () => {});
   assert.equal(needsReconcile("o/r#1"), false, "the next refresh clears episode 2");
+});
+
+void test("hasPendingUnmark reports true for buffered, pending, and failed unmark intents", async (t) => {
+  t.after(resetForTests);
+  const head = headSource(SESSION_HEAD);
+
+  assert.equal(hasPendingUnmark("o/r#1", "a.ts"), false, "unknown PR reports false");
+
+  // 1. Buffered unmark
+  const { pusher, calls } = controllablePusher();
+  const unmarkPromise = queueViewedChanges("o/r#1", "PR_id", [{ path: "a.ts", reviewed: false }], {
+    sessionHeadOid: SESSION_HEAD,
+    fetchHeadOid: head.fetch,
+    push: pusher,
+    debounceMs: 100,
+  });
+  assert.equal(hasPendingUnmark("o/r#1", "a.ts"), true, "buffered unmark reports true");
+  assert.equal(hasPendingUnmark("o/r#1", "b.ts"), false, "unrelated path reports false");
+
+  // Buffered mark (not unmark)
+  void queueViewedChanges("o/r#1", "PR_id", [{ path: "b.ts", reviewed: true }], {
+    sessionHeadOid: SESSION_HEAD,
+    fetchHeadOid: head.fetch,
+    push: pusher,
+    debounceMs: 100,
+  });
+  assert.equal(hasPendingUnmark("o/r#1", "b.ts"), false, "buffered mark reports false");
+
+  // Let debounce expire and start dispatch
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  assert.equal(hasPendingUnmark("o/r#1", "a.ts"), true, "in-flight unmark reports true");
+
+  // Settle with failure
+  await pushViewedChanges("o/r#2", "PR_id", [{ path: "fail.ts", reviewed: false }], async () => {
+    throw new Error("gh failed");
+  });
+  assert.equal(hasPendingUnmark("o/r#2", "fail.ts"), true, "failed unmark retry reports true");
+
+  // Settle unmarkPromise to clean up
+  for (const call of calls) call.resolve();
+  await unmarkPromise;
 });

@@ -321,14 +321,14 @@ export const createOpenFn =
     // Drafts saved by a pre-native-reviews purr become a GitHub pending
     // review on first open; failure keeps them local and never fails the open.
     await review.migrateLocalDrafts(session);
-    // The "since my last review" anchor and the per-commit checks rollup each
-    // ride their own GraphQL call, independent of each other — run together
-    // rather than sequentially, so a session build/refresh pays for the
-    // slower of the two, not their sum. Neither polls; see each attach
-    // function's own doc for why.
+    // The "since my last review" anchor, per-commit checks rollup, and GitHub
+    // Viewed states each ride their own GraphQL call, independent of each
+    // other — run together rather than sequentially, so a session build/refresh
+    // pays for the slower of the calls, not their sum.
     await Promise.all([
       review.attachLastReview(session, previous?.lastReview, previous?.viewerLogin),
       review.attachCommitChecks(session, previous?.commitChecks),
+      review.importViewedStates(session),
     ]);
     // The `after-open` trigger, fired HERE — after every git spawn the build
     // needs has run and the session is about to be served — so the first

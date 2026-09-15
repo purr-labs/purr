@@ -384,6 +384,19 @@ export const needsReconcile = (key: string): boolean => {
 };
 
 /**
+ * True when `path` has a buffered, in-flight, or failed unmark intent that
+ * has not yet landed on GitHub. Remote "VIEWED" must not resurrect it.
+ */
+export const hasPendingUnmark = (key: string, path: string): boolean => {
+  const state = statesByKey.get(key);
+  if (!state) return false;
+  if (state.buffered.get(path) === false) return true;
+  if (state.failed.get(path) === false) return true;
+  if (state.pending.has(path) && state.paths.get(path)?.latest === false) return true;
+  return false;
+};
+
+/**
  * Runs `reconcile` (the server passes `review.syncViewedAsync` against the
  * just-rebuilt session) if — and only if — this PR owes one: a batch was
  * stale-dropped and no reconciliation has converged GitHub since. Success

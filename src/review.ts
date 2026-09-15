@@ -11,6 +11,7 @@ import type { PullRequest, StatusCheckRollupItem } from "./github.ts";
 import * as store from "./state.ts";
 import type { ReviewState } from "./state.ts";
 import type { CommitRange } from "./range.ts";
+import * as viewedSync from "./viewedSync.ts";
 import type {
   ChecksRollupPayload,
   ChurnFileEntry,
@@ -1291,6 +1292,60 @@ export const syncViewedAsync = async (session: Session): Promise<SyncViewedResul
     await github.setViewedAsync(session.pr.id, file.path, file.reviewed);
   }
   return { pushed: changes.length, total: files.length };
+};
+
+/**
+ * Imports GitHub's native Viewed checkboxes into purr's reviewed state.
+ * Any file marked "VIEWED" on GitHub whose head blob is not yet approved
+ * in purr becomes approved at head. Non-blocking and failure-tolerant:
+ * runs on session open/refresh, and an offline/failed lookup never fails the open.
+ */
+export const importViewedStates = async (session: Session): Promise<void> => {
+  if (!connectivity.isOnline()) return;
+  try {
+    const remote = await github.viewedStatesAsync(session.repo, session.pr.number);
+    if (!Object.values(remote).some((status) => status === "VIEWED")) return;
+
+    const sessionKey = `${session.repo}#${session.pr.number}`.toLowerCase();
+    const shape = headShape(session);
+    let changed = false;
+    for (const file of shape.files) {
+      if (
+        remote[file.path] === "VIEWED" &&
+        !store.isApproved(session.state, file.path, file.blob) &&
+        !viewedSync.hasPendingUnmark(sessionKey, file.path)
+      ) {
+        store.approve(session.state, file.path, file.blob);
+        changed = true;
+      }
+    }
+    if (changed) {
+      // Reload fresh state from disk before saving so we never clobber
+      // notes or other user interactions written during the async fetch.
+      const freshState = store.load(session.repo, session.pr.number);
+      for (const file of shape.files) {
+        if (store.isApproved(session.state, file.path, file.blob)) {
+          store.approve(freshState, file.path, file.blob);
+        }
+      }
+      session.state.approved = freshState.approved;
+      session.state.notes = freshState.notes;
+      session.state.collapsed = freshState.collapsed;
+      if (freshState.lastInteractionAt !== undefined) {
+        session.state.lastInteractionAt = freshState.lastInteractionAt;
+      } else if (session.state.lastInteractionAt === undefined) {
+        session.state.lastInteractionAt = store.currentInteractionStamp(
+          session.repo,
+          session.pr.number,
+        );
+        freshState.lastInteractionAt = session.state.lastInteractionAt;
+      }
+      store.save(session.repo, session.pr.number, freshState);
+    }
+  } catch {
+    // Non-blocking and failure-tolerant: errors must never fail session open/refresh.
+    return;
+  }
 };
 
 /** A legacy local draft as the pending-review thread it becomes. */

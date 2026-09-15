@@ -10,9 +10,11 @@ import {
   churnBreakdown,
   commitViews,
   headView,
+  importViewedStates,
   openSessionFor,
   setFileReviewed,
   summary,
+  syncViewed,
   toggleFile,
 } from "../src/review.ts";
 import type { Session } from "../src/review.ts";
@@ -20,7 +22,8 @@ import type { StatusCheckRollupItem } from "../src/github.ts";
 import * as connectivity from "../src/connectivity.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { tmpDir } from "./helpers/tmp.ts";
-import { listSessions, load, save } from "../src/state.ts";
+import { addNote, listSessions, load, save } from "../src/state.ts";
+import { queueViewedChanges, resetForTests as resetViewedSync } from "../src/viewedSync.ts";
 
 const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {
   const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
@@ -667,4 +670,327 @@ void test("size modes share reviewed-set semantics; generated-only reviews move 
     "mode 3 reviewed must equal mode 2 reviewed minus generated credit",
   );
   assert.equal(s2.sizeExcludingGenerated.total, s2.size.total - genChurn);
+});
+
+void test("importViewedStates approves files marked VIEWED on GitHub at head and persists them", async (t) => {
+  isolateState(t);
+  const gh = installFakeGh(t);
+  const { root, base, head } = buildFixture(t);
+  const session = fakeSession(root, base, head);
+
+  gh.respondWhen(
+    "viewerViewedState",
+    JSON.stringify([
+      {
+        data: {
+          repository: {
+            pullRequest: {
+              files: {
+                nodes: [
+                  { path: "stable.ts", viewerViewedState: "VIEWED" },
+                  { path: "churn.ts", viewerViewedState: "UNVIEWED" },
+                ],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+          },
+        },
+      },
+    ]),
+  );
+
+  await importViewedStates(session);
+
+  const files = headView(session);
+  const stable = files.find((file) => file.path === "stable.ts");
+  const churn = files.find((file) => file.path === "churn.ts");
+  assert.equal(
+    stable?.reviewed,
+    true,
+    "stable.ts should be marked reviewed from GitHub VIEWED state",
+  );
+  assert.equal(churn?.reviewed, false, "churn.ts should stay unreviewed");
+  assert.equal(summary(session).reviewed, 1);
+
+  // Verifying persistence to state dir
+  const persisted = load(session.repo, session.pr.number);
+  assert.ok(stable);
+  assert.ok(persisted.approved["stable.ts"]?.includes(stable.blob));
+});
+
+void test("importViewedStates does not unmark already approved files when remote is UNVIEWED", async (t) => {
+  isolateState(t);
+  const gh = installFakeGh(t);
+  const { root, base, head } = buildFixture(t);
+  const session = fakeSession(root, base, head);
+
+  // Approve stable.ts locally in purr first
+  setFileReviewed(session, { path: "stable.ts", reviewed: true });
+  assert.equal(summary(session).reviewed, 1);
+
+  // GitHub reports stable.ts as UNVIEWED
+  gh.respondWhen(
+    "viewerViewedState",
+    JSON.stringify([
+      {
+        data: {
+          repository: {
+            pullRequest: {
+              files: {
+                nodes: [{ path: "stable.ts", viewerViewedState: "UNVIEWED" }],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+          },
+        },
+      },
+    ]),
+  );
+
+  await importViewedStates(session);
+
+  const files = headView(session);
+  const stable = files.find((file) => file.path === "stable.ts");
+  assert.equal(
+    stable?.reviewed,
+    true,
+    "locally approved file must not be unmarked by UNVIEWED remote state",
+  );
+  assert.equal(summary(session).reviewed, 1);
+});
+
+void test("importViewedStates preserves lastInteractionAt and does not bump recents order", async (t) => {
+  isolateState(t);
+  const gh = installFakeGh(t);
+  const { root, base, head } = buildFixture(t);
+  const session = fakeSession(root, base, head);
+
+  const oldStamp = "2026-08-01T00:00:00.000Z";
+  session.state.lastInteractionAt = oldStamp;
+  save(session.repo, session.pr.number, session.state);
+
+  gh.respondWhen(
+    "viewerViewedState",
+    JSON.stringify([
+      {
+        data: {
+          repository: {
+            pullRequest: {
+              files: {
+                nodes: [{ path: "stable.ts", viewerViewedState: "VIEWED" }],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+          },
+        },
+      },
+    ]),
+  );
+
+  await importViewedStates(session);
+
+  const persisted = load(session.repo, session.pr.number);
+  assert.equal(
+    persisted.lastInteractionAt,
+    oldStamp,
+    "importViewedStates must not bump lastInteractionAt",
+  );
+});
+
+void test("importViewedStates is a no-op when offline", async (t) => {
+  isolateState(t);
+  connectivity.resetForTests();
+  connectivity.reportGhFailure(new Error("dial tcp: lookup api.github.com: no such host"));
+  t.after(() => connectivity.resetForTests());
+
+  const { root, base, head } = buildFixture(t);
+  const session = fakeSession(root, base, head);
+
+  await importViewedStates(session);
+
+  assert.equal(summary(session).reviewed, 0, "no changes when offline");
+});
+
+void test("importViewedStates gracefully handles empty or failing GitHub responses without throwing", async (t) => {
+  isolateState(t);
+  const gh = installFakeGh(t);
+  const { root, base, head } = buildFixture(t);
+  const session = fakeSession(root, base, head);
+
+  gh.respondWhen("viewerViewedState", "!error:API error");
+  await importViewedStates(session);
+  assert.equal(summary(session).reviewed, 0);
+});
+
+void test("importViewedStates does not resurrect a file with a pending unmark intent", async (t) => {
+  isolateState(t);
+  resetViewedSync();
+  t.after(resetViewedSync);
+  const gh = installFakeGh(t);
+  const { root, base, head } = buildFixture(t);
+  const session = fakeSession(root, base, head);
+
+  // Buffer a pending unmark for stable.ts via viewedSync
+  const sessionKey = `${session.repo}#${session.pr.number}`.toLowerCase();
+  void queueViewedChanges(sessionKey, session.pr.id, [{ path: "stable.ts", reviewed: false }], {
+    sessionHeadOid: head,
+    fetchHeadOid: async () => head,
+    push: async () => {},
+    debounceMs: 5000,
+  });
+
+  // GitHub still returns VIEWED because the unmark hasn't settled yet
+  gh.respondWhen(
+    "viewerViewedState",
+    JSON.stringify([
+      {
+        data: {
+          repository: {
+            pullRequest: {
+              files: {
+                nodes: [{ path: "stable.ts", viewerViewedState: "VIEWED" }],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+          },
+        },
+      },
+    ]),
+  );
+
+  await importViewedStates(session);
+
+  const files = headView(session);
+  const stable = files.find((file) => file.path === "stable.ts");
+  assert.equal(
+    stable?.reviewed,
+    false,
+    "file with a pending unmark push must not be resurrected by stale remote VIEWED state",
+  );
+  assert.equal(summary(session).reviewed, 0);
+});
+
+void test("importViewedStates merges onto fresh state on disk, preserving notes added during the fetch", async (t) => {
+  isolateState(t);
+  const gh = installFakeGh(t);
+  const { root, base, head } = buildFixture(t);
+  const session = fakeSession(root, base, head);
+
+  gh.respondWhen(
+    "viewerViewedState",
+    JSON.stringify([
+      {
+        data: {
+          repository: {
+            pullRequest: {
+              files: {
+                nodes: [{ path: "stable.ts", viewerViewedState: "VIEWED" }],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+          },
+        },
+      },
+    ]),
+  );
+
+  // Simulate a user concurrently adding a note to the state file while viewedStatesAsync is in flight
+  const concurrentState = load(session.repo, session.pr.number);
+  addNote(concurrentState, {
+    blobSha: "blob123",
+    line: 10,
+    side: "RIGHT",
+    name: "Important note",
+    note: "Please review carefully",
+  });
+  save(session.repo, session.pr.number, concurrentState);
+
+  await importViewedStates(session);
+
+  // Verify that the note was NOT overwritten or dropped
+  const persisted = load(session.repo, session.pr.number);
+  assert.equal(persisted.notes.length, 1, "concurrent note must be preserved");
+  assert.equal(persisted.notes[0]?.name, "Important note");
+  assert.equal(
+    session.state.notes.length,
+    1,
+    "session.state.notes must also reflect the preserved note",
+  );
+
+  // And verify the viewed file was still approved
+  const files = headView(session);
+  const stable = files.find((file) => file.path === "stable.ts");
+  assert.equal(stable?.reviewed, true);
+});
+
+void test("importViewedStates exits early and touches nothing if remote has no VIEWED files", async (t) => {
+  isolateState(t);
+  const gh = installFakeGh(t);
+  const { root, base, head } = buildFixture(t);
+  const session = fakeSession(root, base, head);
+
+  gh.respondWhen(
+    "viewerViewedState",
+    JSON.stringify([
+      {
+        data: {
+          repository: {
+            pullRequest: {
+              files: {
+                nodes: [
+                  { path: "stable.ts", viewerViewedState: "UNVIEWED" },
+                  { path: "churn.ts", viewerViewedState: "UNVIEWED" },
+                ],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+          },
+        },
+      },
+    ]),
+  );
+
+  await importViewedStates(session);
+  assert.equal(summary(session).reviewed, 0);
+  const persisted = load(session.repo, session.pr.number);
+  assert.deepEqual(persisted.approved, {});
+});
+
+void test("syncViewed pushes local unapproved state to GitHub even when remote is VIEWED", (t) => {
+  isolateState(t);
+  const gh = installFakeGh(t);
+  const { root, base, head } = buildFixture(t);
+  const session = fakeSession(root, base, head);
+
+  // File is unreviewed locally in session
+  assert.equal(summary(session).reviewed, 0);
+
+  // GitHub currently has it as VIEWED
+  gh.respondWhen(
+    "viewerViewedState",
+    JSON.stringify([
+      {
+        data: {
+          repository: {
+            pullRequest: {
+              files: {
+                nodes: [{ path: "stable.ts", viewerViewedState: "VIEWED" }],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+          },
+        },
+      },
+    ]),
+  );
+  gh.respondWhen(
+    "unmarkFileAsViewed",
+    JSON.stringify({ data: { unmarkFileAsViewed: { clientMutationId: null } } }),
+  );
+
+  const result = syncViewed(session);
+  assert.equal(result.pushed, 1);
+
+  const mutationCall = gh.calls().find((c) => c.some((arg) => arg.includes("unmarkFileAsViewed")));
+  assert.ok(mutationCall, "syncViewed must push unmark to GitHub when local file is unreviewed");
 });

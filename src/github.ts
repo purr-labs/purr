@@ -1277,6 +1277,23 @@ export const setViewedAsync = async (
   );
 };
 
+const splitRepo = (repo: string): { owner: string; name: string } => {
+  const [owner, name] = repo.split("/");
+  if (!owner || !name) throw new Error(`not an owner/repo name: ${repo}`);
+  return { owner, name };
+};
+
+/**
+ * Classifies a failed GraphQL call into the meter, so a rate limit hit by ANY
+ * call site — a session build, a mutation — stops the others from walking into
+ * the same closed window. Rethrows unchanged: this is metering, not handling,
+ * and every existing caller's error contract stays exactly as it was.
+ */
+const reportGraphqlFailure = async (error: unknown): Promise<never> => {
+  await ghBudget.noteFailure("graphql", failureMessage(error));
+  throw error;
+};
+
 const VIEWED_STATES_QUERY = `query($owner:String!,$name:String!,$number:Int!,$endCursor:String){
     repository(owner:$owner,name:$name){
       pullRequest(number:$number){
@@ -1289,7 +1306,7 @@ const VIEWED_STATES_QUERY = `query($owner:String!,$name:String!,$number:Int!,$en
   }`;
 
 const viewedStatesArgs = (repo: string, number: number): string[] => {
-  const [owner, name] = repo.split("/");
+  const { owner, name } = splitRepo(repo);
   return [
     "api",
     "graphql",
@@ -1306,14 +1323,19 @@ const viewedStatesArgs = (repo: string, number: number): string[] => {
   ];
 };
 
-const flattenViewedStates = (result: ViewedStatesPage | ViewedStatesPage[]): ViewedStatesMap => {
+const flattenViewedStates = (
+  result: ViewedStatesPage | ViewedStatesPage[] | undefined | null,
+): ViewedStatesMap => {
+  if (!result || typeof result !== "object") return {};
   const pages = Array.isArray(result) ? result : [result];
   return Object.fromEntries(
-    pages.flatMap((page) =>
-      page.data.repository.pullRequest.files.nodes.map((node) => [
-        node.path,
-        node.viewerViewedState,
-      ]),
+    pages.flatMap(
+      (page) =>
+        page?.data?.repository?.pullRequest?.files?.nodes
+          ?.filter((node): node is { path: string; viewerViewedState: string } =>
+            Boolean(node?.path),
+          )
+          .map((node) => [node.path, node.viewerViewedState]) ?? [],
     ),
   );
 };
@@ -1326,7 +1348,9 @@ export const viewedStates = (repo: string, number: number): ViewedStatesMap =>
 /** Async `viewedStates`, for the post-refresh reconciliation fired off the refresh route. */
 export const viewedStatesAsync = async (repo: string, number: number): Promise<ViewedStatesMap> =>
   flattenViewedStates(
-    await ghJsonAsync<ViewedStatesPage | ViewedStatesPage[]>(...viewedStatesArgs(repo, number)),
+    await ghJsonAsync<ViewedStatesPage | ViewedStatesPage[]>(
+      ...viewedStatesArgs(repo, number),
+    ).catch(reportGraphqlFailure),
   );
 
 /* --------------------------------------------------- native review support
@@ -1418,17 +1442,6 @@ const reportRateLimit = (payload: unknown): void => {
 };
 
 /**
- * Classifies a failed GraphQL call into the meter, so a rate limit hit by ANY
- * call site — a session build, a mutation — stops the others from walking into
- * the same closed window. Rethrows unchanged: this is metering, not handling,
- * and every existing caller's error contract stays exactly as it was.
- */
-const reportGraphqlFailure = async (error: unknown): Promise<never> => {
-  await ghBudget.noteFailure("graphql", failureMessage(error));
-  throw error;
-};
-
-/**
  * Runs a GraphQL query/mutation through `gh api graphql`, async. Variables
  * ride gh's typed `-F` flag (numbers and booleans) or raw `-f` (strings);
  * `undefined` variables are omitted, which GraphQL treats as "not provided" —
@@ -1469,12 +1482,6 @@ const ghGraphqlStdinAsync = async <T>(
   const payload = JSON.parse(stdout) as T;
   reportRateLimit(payload);
   return payload;
-};
-
-const splitRepo = (repo: string): { owner: string; name: string } => {
-  const [owner, name] = repo.split("/");
-  if (!owner || !name) throw new Error(`not an owner/repo name: ${repo}`);
-  return { owner, name };
 };
 
 const DEFAULT_BRANCH_COMMITS_QUERY = `query($owner:String!,$name:String!){
