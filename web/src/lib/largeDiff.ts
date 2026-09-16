@@ -58,6 +58,16 @@ export const diffLineCount = (file: Pick<DiffFile, "hunks">): number =>
 /** Whether a loaded diff of `renderedLines` lines renders without highlighting. */
 export const renderPlain = (renderedLines: number): boolean => renderedLines > PLAIN_RENDER_LINES;
 
+/**
+ * Above this many RENDERED diff lines (changed + context), rows are rendered
+ * in windowed (CHUNK_ROWS) chunks so the initial DOM stays small and scrolling stays snappy.
+ */
+export const WINDOWED_RENDER_LINES = 800;
+
+/** Whether a loaded diff of `renderedLines` lines renders in windowed chunks. */
+export const renderWindowed = (renderedLines: number): boolean =>
+  renderedLines > WINDOWED_RENDER_LINES;
+
 /* --------------------------------------------------------- row windowing */
 
 // The same huge-diff class that renders plain also renders WINDOWED: rows are

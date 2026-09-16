@@ -95,6 +95,7 @@ import {
 import { ancestorDirKeys, buildTree, visibleFilesInTree } from "./lib/tree.ts";
 import {
   checksKey,
+  fetchBulkDiff,
   fetchCloneState,
   fetchLineMap,
   fetchReview,
@@ -102,6 +103,7 @@ import {
   notesKey,
   lineMapKey,
   mergeBoxKey,
+  prefetchFullDiff,
   prPath,
   retryFailedPlacementFetches,
   reviewKey,
@@ -2625,10 +2627,22 @@ export const cycleContext = (): void => {
   // Cycles from whatever is on screen, and drops any jump-imposed widening:
   // pressing `x` is the user stating a preference, which is exactly what
   // `contextOverride` is not.
-  useUi.setState((state) => ({
-    context: nextContext(effectiveContext(state)),
+  const state = useUi.getState();
+  const next = nextContext(effectiveContext(state));
+  useUi.setState({
+    context: next,
     contextOverride: null,
-  }));
+  });
+  if (state.pr) {
+    if (state.dir !== null) {
+      void fetchBulkDiff(state.pr, state.scope, next, state.hideWhitespace);
+      if (next < 100000) {
+        void fetchBulkDiff(state.pr, state.scope, 100000, state.hideWhitespace);
+      }
+    } else if (state.path && next < 100000) {
+      prefetchFullDiff(state.pr, state.scope, state.path, state.hideWhitespace);
+    }
+  }
 };
 
 export const toggleView = (): void => {

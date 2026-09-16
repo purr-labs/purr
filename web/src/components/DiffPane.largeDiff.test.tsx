@@ -29,7 +29,11 @@ import { DiffPane } from "./DiffPane.tsx";
 // diff exercises the plain-render PATH (note + no hljs + no intraline).
 vi.mock("../lib/largeDiff.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/largeDiff.ts")>();
-  return { ...actual, renderPlain: (lines: number) => lines > 3 };
+  return {
+    ...actual,
+    renderPlain: (lines: number) => lines > 3,
+    renderWindowed: (lines: number) => lines > 3,
+  };
 });
 
 /** `queries.ts`'s `prKey` isn't exported; the diff query key mirrors it directly. */

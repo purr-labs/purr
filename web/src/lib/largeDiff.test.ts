@@ -12,6 +12,8 @@ import {
   keyInRanges,
   PLAIN_RENDER_LINES,
   renderPlain,
+  renderWindowed,
+  WINDOWED_RENDER_LINES,
   type RowAnchors,
 } from "./largeDiff.ts";
 
@@ -63,6 +65,13 @@ describe("renderPlain", () => {
   it("keeps highlighting up to the threshold, drops it past it", () => {
     expect(renderPlain(PLAIN_RENDER_LINES)).toBe(false);
     expect(renderPlain(PLAIN_RENDER_LINES + 1)).toBe(true);
+  });
+});
+
+describe("renderWindowed", () => {
+  it("keeps flat rendering up to the threshold, windows past it", () => {
+    expect(renderWindowed(WINDOWED_RENDER_LINES)).toBe(false);
+    expect(renderWindowed(WINDOWED_RENDER_LINES + 1)).toBe(true);
   });
 });
 

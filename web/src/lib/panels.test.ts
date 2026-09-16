@@ -1,9 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   activatePanel,
   activePanelDir,
   activePanelPath,
+  captureContextAnchors,
   closePanel,
   initialLayout,
   newPanelId,
@@ -123,5 +124,150 @@ describe("panel layout", () => {
     expect(layout2.panels).toHaveLength(2);
     expect(layout2.panels[1]!.line).toBe(25);
     expect(layout2.active).toBe(layout1.panels[1]!.id);
+  });
+});
+
+const twoSectionDoc = (): { container: HTMLElement } => {
+  const container = document.createElement("div");
+  vi.spyOn(container, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 500));
+  // Two files, each with a RIGHT:5 row. The first is scrolled far above the
+  // viewport; the second sits inside it.
+  const place = (path: string, top: number): void => {
+    const section = document.createElement("section");
+    section.setAttribute("data-section-path", path);
+    vi.spyOn(section, "getBoundingClientRect").mockReturnValue(new DOMRect(0, top, 800, 400));
+    const table = document.createElement("table");
+    const tbody = document.createElement("tbody");
+    const tr = document.createElement("tr");
+    tr.setAttribute("data-right-key", "RIGHT:5");
+    vi.spyOn(tr, "getBoundingClientRect").mockReturnValue(new DOMRect(0, top + 20, 800, 20));
+    const td = document.createElement("td");
+    td.setAttribute("data-line-key", "RIGHT:5");
+    vi.spyOn(td, "getBoundingClientRect").mockReturnValue(new DOMRect(0, top + 20, 800, 20));
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+    table.appendChild(tbody);
+    section.appendChild(table);
+    container.appendChild(section);
+  };
+  place("first/far-above.ts", -4000);
+  place("second/in-view.ts", 100);
+  return { container };
+};
+
+describe("captureContextAnchors", () => {
+  it("captures visible anchors efficiently on large files using binary search", () => {
+    const container = document.createElement("div");
+    const table = document.createElement("table");
+    const tbody = document.createElement("tbody");
+    table.appendChild(tbody);
+    container.appendChild(table);
+
+    const rowCount = 3000;
+    const rowHeight = 20;
+    const containerTop = 0;
+    const containerHeight = 500;
+    const scrollTop = 1000; // lines 50-75 visible
+
+    vi.spyOn(container, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, containerTop, 800, containerHeight),
+    );
+
+    let getBoundingClientRectCalls = 0;
+    for (let i = 0; i < rowCount; i++) {
+      const tr = document.createElement("tr");
+      tr.setAttribute("data-right-key", `RIGHT:${i}`);
+      const top = i * rowHeight - scrollTop;
+      vi.spyOn(tr, "getBoundingClientRect").mockImplementation(() => {
+        getBoundingClientRectCalls++;
+        return new DOMRect(0, top, 800, rowHeight);
+      });
+      tbody.appendChild(tr);
+    }
+
+    const captured = captureContextAnchors(container, null);
+
+    // Anchors should contain only visible rows (~25 rows)
+    expect(captured.anchors.length).toBeGreaterThanOrEqual(20);
+    expect(captured.anchors.length).toBeLessThanOrEqual(30);
+    expect(captured.anchors[0]?.key).toBe("RIGHT:50");
+
+    // In a 3k row table, getBoundingClientRect should be called ~40-60 times, NOT 3,000 times!
+    expect(getBoundingClientRectCalls).toBeLessThan(100);
+  });
+
+  /**
+   * A folder document holds many files, and a `"SIDE:line"` key is not unique
+   * across them — essentially every file has a line 5. Resolving the focused
+   * line without saying WHICH file it belongs to found whichever section came
+   * first in the document, which was the wrong file and usually scrolled out of
+   * view. The damage was twofold: `focusedInView` came back false, so
+   * `alignTargetInView` skipped its "hold the focused line exactly where it is"
+   * rule and fell back to merely preserving the topmost visible row; and
+   * `focusedSectionPath` named the wrong file, which the fallback branch would
+   * then scroll to. Clicking a line and widening the context threw the reader
+   * thousands of pixels off the line they had just clicked.
+   */
+  /**
+   * `alignTargetInView` takes the first anchor it can resolve, so anchor ORDER
+   * decides what "keep my place" means. A row straddling the top edge is a poor
+   * choice: it is half cut off, and in a folder document it usually belongs to
+   * the PREVIOUS file. Holding it is geometrically correct and visually wrong —
+   * measured on a wrap toggle, the straddling anchor was held at -13px exactly
+   * while the first readable line of the file the reader was on moved 81px,
+   * because the content between them re-wrapped.
+   */
+  it("orders fully visible rows ahead of one straddling the viewport top", () => {
+    const container = document.createElement("div");
+    const table = document.createElement("table");
+    const tbody = document.createElement("tbody");
+    table.appendChild(tbody);
+    container.appendChild(table);
+    vi.spyOn(container, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 500));
+
+    // First row straddles the top edge; the rest are fully inside.
+    const tops = [-13, 7, 27, 47];
+    tops.forEach((top, i) => {
+      const tr = document.createElement("tr");
+      tr.setAttribute("data-right-key", `RIGHT:${i + 1}`);
+      vi.spyOn(tr, "getBoundingClientRect").mockReturnValue(new DOMRect(0, top, 800, 20));
+      tbody.appendChild(tr);
+    });
+
+    const captured = captureContextAnchors(container, null);
+    expect(captured.anchors[0]?.key, "first fully visible row leads").toBe("RIGHT:2");
+    expect(captured.anchors[0]?.offsetTop).toBe(7);
+    // The straddling row is still available, just last — it is the only
+    // anchor left when nothing is fully visible.
+    expect(captured.anchors.map((a) => a.key)).toEqual([
+      "RIGHT:2",
+      "RIGHT:3",
+      "RIGHT:4",
+      "RIGHT:1",
+    ]);
+  });
+
+  it("resolves the focused line inside its OWN section, not the first matching one", () => {
+    const { container } = twoSectionDoc();
+    const captured = captureContextAnchors(container, "RIGHT:5", "second/in-view.ts");
+    expect(captured.focusedSectionPath).toBe("second/in-view.ts");
+    expect(captured.focusedInView).toBe(true);
+    expect(captured.focusedOffsetTop).toBe(120);
+  });
+
+  it("without a focus section path, the same key resolves to the first section", () => {
+    // Documents the pre-fix behaviour that the single-file pane still relies on:
+    // with only one file on screen there is no ambiguity to resolve.
+    const { container } = twoSectionDoc();
+    const captured = captureContextAnchors(container, "RIGHT:5", null);
+    expect(captured.focusedSectionPath).toBe("first/far-above.ts");
+    expect(captured.focusedInView).toBe(false);
+  });
+
+  it("reports the focus out of view when its own section is scrolled away", () => {
+    const { container } = twoSectionDoc();
+    const captured = captureContextAnchors(container, "RIGHT:5", "first/far-above.ts");
+    expect(captured.focusedSectionPath).toBe("first/far-above.ts");
+    expect(captured.focusedInView).toBe(false);
   });
 });

@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -851,6 +852,10 @@ const useSidebarResize = (
   sidebarRef: RefObject<HTMLElement | null>,
   maxWidth: number,
 ): { style: SidebarStyle; widthHandle: UsePaneResizeResult; splitHandle: UsePaneResizeResult } => {
+  // Both handles paint themselves mid-drag (see `onLive`): the two values are
+  // nothing but these CSS variables on the `<aside>` `sidebarRef` already
+  // points at, so a drag writes that one property directly and React commits
+  // the same value once, on pointerup.
   const width = usePaneResize({
     axis: "column",
     stored: readGlobal().sidebarWidth,
@@ -860,6 +865,7 @@ const useSidebarResize = (
     max: maxWidth,
     targetRef: sidebarRef,
     fromPointer: (clientX, rect) => clientX - rect.left,
+    onLive: (value) => sidebarRef.current?.style.setProperty("--sidebar-width", `${value}px`),
   });
   const split = usePaneResize({
     axis: "row",
@@ -871,15 +877,19 @@ const useSidebarResize = (
     step: SIDEBAR_SPLIT_STEP,
     targetRef: sidebarRef,
     fromPointer: (clientY, rect) => ((clientY - rect.top) / rect.height) * 100,
+    onLive: (value) => sidebarRef.current?.style.setProperty("--sidebar-split", `${value}%`),
   });
-  return {
-    style: {
+  // Memoized so a re-render that leaves both values alone hands `Sidebar` the
+  // same object: the style prop used to be a fresh literal every render, which
+  // invalidated the whole (un-memoized) sidebar subtree on every App render.
+  const style = useMemo(
+    (): SidebarStyle => ({
       "--sidebar-width": `${width.value}px`,
       "--sidebar-split": `${split.value}%`,
-    },
-    widthHandle: width,
-    splitHandle: split,
-  };
+    }),
+    [width.value, split.value],
+  );
+  return { style, widthHandle: width, splitHandle: split };
 };
 
 /** How long a cold auto-clone stays on the plain "may clone" hint before the
@@ -984,6 +994,10 @@ export const App = (): ReactNode => {
     targetRef: inspectorRef,
     fromPointer: (clientX, rect) => rect.right - clientX,
     direction: "reverse",
+    // Same live path as the sidebar: the value is only this pane's width.
+    onLive: (value) => {
+      if (inspectorRef.current) inspectorRef.current.style.width = `${value}px`;
+    },
   });
   useHashRoute();
   useCloneBusyRetry();

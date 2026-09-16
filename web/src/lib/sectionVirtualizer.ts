@@ -2,15 +2,31 @@
 // document can hold tens of thousands of diff rows, so only sections near the
 // viewport render real diff tables — everything else is a fixed-height
 // placeholder that keeps the scrollbar honest. Heights are estimated from the
-// per-file churn the session already carries (additions/deletions), refined
+// per-file churn the session already carries (additions/deletions), widened by
+// the real row count once that file's diff is in the query cache, and refined
 // to the real measured height once a section has rendered. The component
 // layer (FolderDiff) drives the ongoing near-set with an IntersectionObserver;
 // `nearIndices` computes the same answer from geometry — used for the initial
 // render (before any observer fires) and as the tested specification of
 // "near".
 
-/** One diff row's approximate rendered height (px, mono 12px + padding). */
-export const ROW_HEIGHT = 19;
+/**
+ * One diff row's rendered height, in px.
+ *
+ * Exactly 20, not an approximation: `table.diff-table` and `.diff-table td` both
+ * set `line-height: 20px`, and the gutter/code cells carry only HORIZONTAL
+ * padding (`styles/diff.css`), so an unwrapped row is 20px on the nose. This was
+ * 19, which under-reserved every placeholder — section and windowed-chunk alike
+ * — by 5%: a 200-row chunk grew 200px the instant it mounted, and a 5,000-row
+ * file's placeholder was 5,000px short. That is a permanent, one-directional
+ * source of scroll drift, and it is the drift the alignment machinery was
+ * chasing rather than something it could ever settle.
+ *
+ * Note this is the NOWRAP height. With `wrap` on (the default) a long line
+ * occupies several rows' worth of height, which no constant can capture — see
+ * `sectionHeightEstimate`.
+ */
+export const ROW_HEIGHT = 20;
 
 /** Per-hunk overhead: the `@@` header row plus surrounding context lines. */
 const HUNK_OVERHEAD_ROWS = 8;
@@ -29,13 +45,28 @@ export const COLLAPSED_SECTION_HEIGHT = 48;
 
 /**
  * One section body's height estimate, collapse-aware: a gated (collapsed)
- * section reserves only its gate bar; anything else reserves its churn-based
- * diff estimate (see `estimateSectionHeight`).
+ * section reserves only its gate bar; anything else reserves its diff estimate
+ * (see `estimateSectionHeight`).
+ *
+ * `knownRows`, when given, is the file's ACTUAL rendered row count, taken from
+ * an already-fetched diff. It is what makes the estimate survive a context
+ * change: churn alone describes a 3-line-context diff, and at full context the
+ * same file renders its whole length — a 3,000-line file with 10 changed lines
+ * estimated at ~360px and rendered at ~60,000px. The near-set observer's
+ * 1,200px overscan is measured against these placeholders, so under-reserving
+ * by that margin made a single overscan band span dozens of sections and mount
+ * every one of them: virtualization quietly switching itself off exactly when
+ * it was needed most.
+ *
+ * Churn stays a FLOOR rather than being replaced, because a cached diff can
+ * legitimately be narrower than the file's churn (a bulk fetch at a narrow
+ * context, a stale entry), and under-reserving is the failure mode that hurts.
  */
 export const sectionHeightEstimate = (
   file: { additions: number; deletions: number },
   collapsed: boolean,
-): number => (collapsed ? COLLAPSED_SECTION_HEIGHT : estimateSectionHeight(file));
+  knownRows?: number,
+): number => (collapsed ? COLLAPSED_SECTION_HEIGHT : estimateSectionHeight(file, knownRows));
 
 /** How far beyond the viewport sections still count as "near" (px). */
 export const OVERSCAN_PX = 1200;
@@ -47,8 +78,12 @@ export const OVERSCAN_PX = 1200;
  * the fetch, so a single-hunk allowance is used — close enough for scrollbar
  * honesty, and the real height replaces it once the section renders.
  */
-export const estimateSectionHeight = (file: { additions: number; deletions: number }): number => {
-  const rows = file.additions + file.deletions + HUNK_OVERHEAD_ROWS;
+export const estimateSectionHeight = (
+  file: { additions: number; deletions: number },
+  knownRows?: number,
+): number => {
+  const churnRows = file.additions + file.deletions + HUNK_OVERHEAD_ROWS;
+  const rows = Math.max(churnRows, knownRows ?? 0);
   return Math.max(MIN_SECTION_HEIGHT, rows * ROW_HEIGHT);
 };
 

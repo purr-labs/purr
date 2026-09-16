@@ -38,6 +38,8 @@ import type {
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { notifyManager } from "@tanstack/react-query";
+
 import { api, post } from "./api.ts";
 import { deriveCourt, type CourtVerdict } from "./lib/court.ts";
 import { buildParticipantKinds, resolveMentionUrl } from "./lib/mentionLinks.ts";
@@ -594,6 +596,122 @@ export const useDiff = (path: string | null): UseQueryResult<DiffResponse> => {
       return api<DiffResponse>(`${prPath(pr!)}/diff?${params}`);
     },
   });
+};
+
+/** Prefetches full context in the background so switching context is instantaneous. */
+export const prefetchFullDiff = (
+  pr: PrRefPayload | null,
+  scope: string,
+  path: string | null,
+  hideWhitespace: boolean,
+): void => {
+  if (!pr || !path) return;
+  void queryClient.prefetchQuery({
+    queryKey: ["diff", prKey(pr), scope, path, 100000, hideWhitespace] as const,
+    queryFn: ({ queryKey }) => {
+      const [, , queryScope, queryPath, queryContext, queryWs] = queryKey;
+      const params = new URLSearchParams({ path: queryPath, context: String(queryContext) });
+      if (queryScope !== "head") params.set("commit", queryScope);
+      if (queryWs) params.set("ws", "hide");
+      return api<DiffResponse>(`${prPath(pr)}/diff?${params}`);
+    },
+    staleTime: 1000 * 60 * 5,
+  });
+};
+
+/**
+ * How many rows one file's diff renders at the current display prefs, if that
+ * diff is already in the cache — otherwise `undefined`.
+ *
+ * The folder view's section placeholders need this. Churn (`additions +
+ * deletions`, all `FileView` carries) describes a narrow-context diff; at full
+ * context the same file renders its whole length, and a placeholder sized from
+ * churn under-reserves by a factor that switches the near-set virtualizer off.
+ * Anything already fetched — which, after a bulk fetch, is every file in the PR
+ * — can answer exactly instead of guessing.
+ *
+ * A plain cache read, deliberately not a subscription: it only ever widens a
+ * placeholder estimate, and a section that has rendered has a real measurement
+ * anyway.
+ */
+export const cachedDiffRowCount = (
+  pr: PrRefPayload | null,
+  scope: string,
+  path: string,
+  context: number,
+  hideWhitespace: boolean,
+): number | undefined => {
+  if (!pr) return undefined;
+  const cached = queryClient.getQueryData<DiffResponse>([
+    "diff",
+    prKey(pr),
+    scope,
+    path,
+    context,
+    hideWhitespace,
+  ]);
+  const file = cached?.files.find((entry) => (entry.displayPath ?? entry.path) === path);
+  return file ? file.hunks.reduce((total, hunk) => total + hunk.lines.length, 0) : undefined;
+};
+
+/** The whole-PR diff at one set of display prefs — the folder view's warm-up
+ * fetch, and its own cache entry so repeat callers dedupe. */
+export const bulkDiffKey = (
+  pr: PrRefPayload,
+  scope: string,
+  context: number,
+  hideWhitespace: boolean,
+) => ["diff-bulk", prKey(pr), scope, context, hideWhitespace] as const;
+
+/**
+ * Fetches ONE diff covering every file and seeds the per-file query cache from
+ * it, so the folder view's sections find their diffs already there instead of
+ * each issuing its own request.
+ *
+ * Routed through `ensureQueryData` rather than a bare `api()` call. As a raw
+ * fetch it had no dedupe, no in-flight coalescing and no `staleTime` check, so
+ * every caller re-issued the entire multi-MB payload — and one of the callers
+ * is a `mouseenter` on the "Full" button, which meant re-fetching the whole PR
+ * on every hover.
+ */
+export const fetchBulkDiff = async (
+  pr: PrRefPayload,
+  scope: string,
+  context: number,
+  hideWhitespace: boolean,
+): Promise<DiffResponse> => {
+  const response = await queryClient.ensureQueryData({
+    queryKey: bulkDiffKey(pr, scope, context, hideWhitespace),
+    queryFn: () => {
+      const params = new URLSearchParams({ context: String(context) });
+      if (scope !== "head") params.set("commit", scope);
+      if (hideWhitespace) params.set("ws", "hide");
+      return api<DiffResponse>(`${prPath(pr)}/diff?${params}`);
+    },
+  });
+  const prTab = prKey(pr);
+  // One notification pass for the whole seed, not one per file: an F-file PR
+  // was F separate cache writes, each waking its own observers.
+  notifyManager.batch(() => {
+    for (const file of response.files) {
+      const filePath = file.displayPath ?? file.path;
+      if (!filePath) continue;
+      const key = ["diff", prTab, scope, filePath, context, hideWhitespace] as const;
+      // Don't clobber a per-file entry that is already there: it was fetched
+      // for this exact key and carries its own `whitespaceOnly`, which a bulk
+      // response cannot reconstruct per file.
+      if (queryClient.getQueryData<DiffResponse>(key) !== undefined) continue;
+      queryClient.setQueryData(key, {
+        files: [file],
+        // A bulk response reports `whitespaceOnly` for the REQUEST, not per
+        // file, so it is genuinely unknown here. `false` is the honest default
+        // for a file that has hunks — and a file with no hunks under `ws=hide`
+        // is exactly the whitespace-only case, so flag that one.
+        whitespaceOnly: hideWhitespace && file.hunks.length === 0,
+      });
+    }
+  });
+  return response;
 };
 
 /** How wide the excerpt diff is fetched — mirrors the widest `x` context step. */

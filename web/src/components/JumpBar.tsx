@@ -18,7 +18,7 @@ import { folderViewLabel } from "../lib/folderView.ts";
 import { reviewedKey, useInflight } from "../lib/inflight.ts";
 import { rangeViewOf, scopeChipLabel, sinceScopeOf } from "../lib/scope.ts";
 import { useIsTruncated } from "../lib/useIsTruncated.ts";
-import { useSession } from "../queries.ts";
+import { fetchBulkDiff, prefetchFullDiff, useSession } from "../queries.ts";
 import {
   effectiveContext,
   openFileComposer,
@@ -35,6 +35,14 @@ import styles from "./JumpBar.module.css";
 
 const setDiffContext = (lines: number): void => {
   useUi.setState({ context: lines, contextOverride: null });
+  const state = useUi.getState();
+  if (state.pr) {
+    if (state.dir !== null) {
+      void fetchBulkDiff(state.pr, state.scope, lines, state.hideWhitespace);
+    } else if (state.path && lines < 100000) {
+      prefetchFullDiff(state.pr, state.scope, state.path, state.hideWhitespace);
+    }
+  }
 };
 
 export const JumpBar = (): ReactNode => {
@@ -503,6 +511,13 @@ export const JumpBar = (): ReactNode => {
               className={context >= 100000 ? "on" : ""}
               aria-pressed={context >= 100000}
               onClick={() => setDiffContext(100000)}
+              onMouseEnter={() => {
+                if (dir !== null && activeRef) {
+                  void fetchBulkDiff(activeRef, scope, 100000, hideWhitespace);
+                } else {
+                  prefetchFullDiff(activeRef, scope, path, hideWhitespace);
+                }
+              }}
             >
               Full
             </button>

@@ -11,7 +11,16 @@
 // churn (lib/sectionVirtualizer), replaced by the measured height once a
 // section has rendered, keeping the scrollbar honest either way.
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from "react";
 import type { FileView } from "@purr/api-types";
 
 import { activateSection, openInSplit, setReviewed } from "../actions.ts";
@@ -22,7 +31,7 @@ import { reviewedKey, useInflight } from "../lib/inflight.ts";
 import { collapseReason } from "../lib/largeDiff.ts";
 import { isFetchedScope, rangeViewOf } from "../lib/scope.ts";
 import { nearIndices, OVERSCAN_PX, sectionHeightEstimate } from "../lib/sectionVirtualizer.ts";
-import { useReview, useSession } from "../queries.ts";
+import { cachedDiffRowCount, useReview, useSession } from "../queries.ts";
 import { effectiveContext, openFileComposer, useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 import { FileDiffBody } from "./DiffPane.tsx";
@@ -48,15 +57,20 @@ const seedNear = (files: FileView[], loaded: ReadonlySet<string>): ReadonlySet<s
   );
 };
 
-const SectionHeader = ({
+/**
+ * Memoized, and takes a PATH-taking `onToggle` rather than a pre-bound
+ * closure: a folder document renders one header per file — including for every
+ * placeholdered section — so both of those matter on a scroll-driven re-render.
+ */
+const SectionHeader = memo(function SectionHeader({
   file,
   collapsed,
   onToggle,
 }: {
   file: FileView;
   collapsed: boolean;
-  onToggle: () => void;
-}): ReactNode => {
+  onToggle: (path: string) => void;
+}): ReactNode {
   const activeRef = useUi((state) => state.pr);
   // Same key as the file pane's row and the content head's checkbox for this
   // file: whichever one the user clicked, all three go inert until it lands.
@@ -68,7 +82,7 @@ const SectionHeader = ({
         className="file-section-chevron"
         aria-expanded={!collapsed}
         aria-label={`${collapsed ? "Expand" : "Collapse"} ${file.path}`}
-        onClick={onToggle}
+        onClick={() => onToggle(file.path)}
       >
         {collapsed ? "▸" : "▾"}
       </button>
@@ -132,7 +146,15 @@ const SectionHeader = ({
       </label>
     </header>
   );
-};
+});
+
+const SECTION_HEADER_HEIGHT = 37;
+
+/** Width granularity for the measured-height cache key. Wrapped rows make
+ * height depend on width, so a measurement is only valid near the width it was
+ * taken at — but keying on exact px would throw the cache away on every frame
+ * of a resize drag. */
+const MEASURE_WIDTH_BUCKET_PX = 120;
 
 export const FolderDiff = ({
   dir,
@@ -187,11 +209,27 @@ export const FolderDiff = ({
     [session, scope, filter, hideReviewed, fileSort, fileSortDirection, groupByDirectory, dir],
   );
 
+  // For the cached-row-count lookup that widens placeholder estimates.
+  const pr = useUi((state) => state.pr);
   const wrap = useRef<HTMLDivElement>(null);
+  const anyFiles = files.length > 0;
   const sections = useRef(new Map<string, Element>());
   const observer = useRef<IntersectionObserver | null>(null);
-  /** Real body heights recorded when a section leaves the near set, so its
-   * placeholder is exact from then on instead of estimated. */
+  /**
+   * Real body heights, recorded once a section has actually rendered its diff,
+   * so its placeholder is exact from then on instead of estimated.
+   *
+   * Keyed `<measureKey>|<path>` — the display prefs that change a rendered
+   * height are part of the key (see `measureKey`). Before, one flat map was
+   * kept across context changes on purpose, to avoid a jump from collapsing
+   * off-screen sections back to crude estimates. That traded a visible jump for
+   * a much worse invariant: after switching to full context every off-screen
+   * placeholder kept its 3-line-context height, so the document's whole scroll
+   * geometry was a lie and the scrollbar shrank to a fraction of the real
+   * content. Keying by prefs keeps the old measurements available if the user
+   * switches back, while a context the section has never rendered at falls
+   * through to the (now row-count-aware) estimate instead of a stale number.
+   */
   const measured = useRef(new Map<string, number>());
   // Which large/generated diffs were loaded this session — a gated section's
   // body is just its "Load diff" bar, so its height estimate must be, too.
@@ -208,18 +246,39 @@ export const FolderDiff = ({
     measured.current.clear();
   }
 
-  // Measured heights are updated when sections leave the near set. Keep existing
-  // measurements across display preference changes (context, view mode) to avoid
-  // jarring scroll jumps caused by collapsing off-screen sections to crude estimates.
+  // Every display pref that changes a section's rendered height. `wrap` is in
+  // here because it is on by default and makes height a function of WIDTH, so a
+  // measurement only describes the width it was taken at — hence the width
+  // bucket below. (This key used to exist, paired with a `measuredFor` state
+  // that was set and never read: it forced one extra render of the whole
+  // document per pref change and gated nothing at all.)
   const view = useUi((state) => state.view);
   const context = useUi(effectiveContext);
   const hideWhitespace = useUi((state) => state.hideWhitespace);
   const wrapEnabled = useUi((state) => state.wrap);
-  const measureKey = `${view} ${context} ${hideWhitespace} ${wrapEnabled}`;
-  const [measuredFor, setMeasuredFor] = useState(measureKey);
-  if (measuredFor !== measureKey) {
-    setMeasuredFor(measureKey);
-  }
+  const [widthBucket, setWidthBucket] = useState(0);
+  const measureKey = `${view} ${context} ${hideWhitespace} ${wrapEnabled} ${widthBucket}`;
+  const measureKeyRef = useRef(measureKey);
+  measureKeyRef.current = measureKey;
+
+  // With `wrap` on, a narrower pane re-wraps (and re-heights) every line, so a
+  // height measured at one width says nothing about another. Bucketing rather
+  // than tracking exact px keeps a drag from invalidating the whole cache on
+  // every frame while still noticing a real change of layout.
+  useEffect(() => {
+    // The document wrapper itself, not the `.diff` scrollport: its width tracks
+    // the pane's, and observing it needs no class-string lookup.
+    const node = wrap.current;
+    if (!node || typeof ResizeObserver === "undefined") return undefined;
+    const widthObserver = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width;
+      if (width === undefined) return;
+      const bucket = Math.round(width / MEASURE_WIDTH_BUCKET_PX);
+      setWidthBucket((previous) => (previous === bucket ? previous : bucket));
+    });
+    widthObserver.observe(node);
+    return () => widthObserver.disconnect();
+  }, [anyFiles]);
 
   // Sections that must NEVER unmount, even far outside the viewport: the
   // panel's active section (the composer targets the active file, and its
@@ -258,19 +317,34 @@ export const FolderDiff = ({
           if (entry.isIntersecting) continue;
           const path = entry.target.getAttribute("data-section-path");
           if (!path) continue;
-          const header = entry.target.firstElementChild?.getBoundingClientRect().height ?? 0;
+          // Only a section that actually rendered its diff is worth recording.
+          // A still-loading skeleton and a "Load diff" gate bar both have a
+          // height, and both used to be cached as if they were the real thing:
+          // scroll past a section mid-fetch and its placeholder was pinned to
+          // the skeleton's height forever, and a gated file's ~48px bar became
+          // the remembered height of what might be a 20k-line diff the moment
+          // the user loaded it.
+          if (entry.target.querySelector("[data-measurable-body]") === null) continue;
+          const first = entry.target.firstElementChild;
+          const header = first instanceof HTMLElement ? first.offsetHeight : SECTION_HEADER_HEIGHT;
           const body = entry.boundingClientRect.height - header;
-          if (body > 0) measured.current.set(path, body);
+          if (body > 0) measured.current.set(`${measureKeyRef.current}|${path}`, body);
         }
         setNear((previous) => {
+          let changed = false;
           const next = new Set(previous);
           for (const entry of entries) {
             const path = entry.target.getAttribute("data-section-path");
             if (!path) continue;
-            if (entry.isIntersecting) next.add(path);
-            else next.delete(path);
+            if (entry.isIntersecting && !previous.has(path)) {
+              next.add(path);
+              changed = true;
+            } else if (!entry.isIntersecting && previous.has(path)) {
+              next.delete(path);
+              changed = true;
+            }
           }
-          return next;
+          return changed ? next : previous;
         });
       },
       // The scrollable pane is DiffPane's .diff container; the margin is the
@@ -334,14 +408,24 @@ export const FolderDiff = ({
     }
   }, [active, activePath]);
 
-  const toggleCollapsed = (path: string): void => {
+  // Stable, path-taking handlers: the section component is memoized, so a
+  // fresh closure per file per render would defeat it entirely.
+  const toggleCollapsed = useCallback((path: string): void => {
     setCollapsed((previous) => {
       const next = new Set(previous);
       if (next.has(path)) next.delete(path);
       else next.add(path);
       return next;
     });
-  };
+  }, []);
+
+  const activate = useCallback(
+    (path: string): void => {
+      suppressScroll.current = true;
+      activateSection(path, panelId);
+    },
+    [panelId],
+  );
 
   if (files.length === 0) {
     // Same "in flight, not actually empty" check `FilePane` makes: a fetched
@@ -357,57 +441,106 @@ export const FolderDiff = ({
   return (
     <div className="folder-diff" ref={wrap}>
       {files.map((file) => {
-        const isCollapsed = collapsed.has(file.path);
         const gated = gatedCollapsed(file, loadedLargeDiffs);
+        // A real measurement for THESE display prefs first; failing that, the
+        // estimate — widened by the file's actual row count when its diff is
+        // already cached, so a context change re-reserves honestly instead of
+        // keeping a narrow-context height (see `sectionHeightEstimate`).
         const height =
-          (gated ? null : measured.current.get(file.path)) ?? sectionHeightEstimate(file, gated);
-        const body = (): ReactNode => {
-          if (isCollapsed) return null;
-          if (!near.has(file.path) && !pinned.has(file.path)) {
-            return <div className="file-section-placeholder" style={{ height }} />;
-          }
-          return (
-            <FileDiffBody
-              path={file.path}
-              active={active && activePath === file.path}
-              loading={<div className="file-section-loading" style={{ height }} />}
-            />
+          (gated ? undefined : measured.current.get(`${measureKey}|${file.path}`)) ??
+          sectionHeightEstimate(
+            file,
+            gated,
+            gated ? undefined : cachedDiffRowCount(pr, scope, file.path, context, hideWhitespace),
           );
-        };
         return (
-          <section
+          <FileSection
             key={file.path}
-            className={`file-section ${activePath === file.path ? "active" : ""}`}
-            data-section-path={file.path}
-            ref={register}
-            onMouseDownCapture={(event) => {
-              // A split click (ctrl/⌘/middle) on the path TITLE opens a NEW
-              // panel instead (see SectionHeader) — this document's own
-              // active section must stay put, not follow that mousedown too.
-              // Scoped to the title itself: a modifier held while clicking
-              // anywhere else in the section (body text selection, a gutter
-              // click, …) must still behave like a normal activating click —
-              // bailing section-wide would silently skip activation there,
-              // leaving stray focus/selection state pointed at a file that
-              // was never made active.
-              const onTitle =
-                event.target instanceof Element && event.target.closest(".file-section-path");
-              if (onTitle && (isSplitClick(event) || isMiddleClick(event))) return;
-              if (activePath !== file.path) {
-                suppressScroll.current = true;
-                activateSection(file.path, panelId);
-              }
-            }}
-          >
-            <SectionHeader
-              file={file}
-              collapsed={isCollapsed}
-              onToggle={() => toggleCollapsed(file.path)}
-            />
-            {body()}
-          </section>
+            file={file}
+            collapsed={collapsed.has(file.path)}
+            mounted={near.has(file.path) || pinned.has(file.path)}
+            isActive={activePath === file.path}
+            active={active && activePath === file.path}
+            placeholderHeight={height}
+            register={register}
+            onToggle={toggleCollapsed}
+            onActivate={activate}
+          />
         );
       })}
     </div>
   );
 };
+
+/**
+ * One file's `<section>` in a folder document — header, plus either the real
+ * diff body or a fixed-height placeholder.
+ *
+ * Memoized on primitives, which is the point. `setNear` fires on every scroll
+ * batch, and this used to be an inline `files.map` body with per-file closures
+ * and a freshly-built `loading` element, so one scroll re-rendered and
+ * reconciled EVERY mounted section in the document. Now a scroll re-renders
+ * only the sections whose own membership actually flipped.
+ *
+ * `placeholderHeight` is passed as a number rather than a ready-made node for
+ * the same reason: a JSX element prop is a new object every render.
+ */
+const FileSection = memo(function FileSection({
+  file,
+  collapsed,
+  mounted,
+  isActive,
+  active,
+  placeholderHeight,
+  register,
+  onToggle,
+  onActivate,
+}: {
+  file: FileView;
+  collapsed: boolean;
+  /** In the near set, or pinned — i.e. renders a real `FileDiffBody`. */
+  mounted: boolean;
+  /** This document's active section (drives the header's accent). */
+  isActive: boolean;
+  /** …and this pane is the active one, so the body mirrors focus/composer. */
+  active: boolean;
+  placeholderHeight: number;
+  register: (element: HTMLElement | null) => (() => void) | undefined;
+  onToggle: (path: string) => void;
+  onActivate: (path: string) => void;
+}): ReactNode {
+  const path = file.path;
+  const onMouseDownCapture = (event: ReactMouseEvent<HTMLElement>): void => {
+    // A split click (ctrl/⌘/middle) on the path TITLE opens a NEW
+    // panel instead (see SectionHeader) — this document's own
+    // active section must stay put, not follow that mousedown too.
+    // Scoped to the title itself: a modifier held while clicking
+    // anywhere else in the section (body text selection, a gutter
+    // click, …) must still behave like a normal activating click —
+    // bailing section-wide would silently skip activation there,
+    // leaving stray focus/selection state pointed at a file that
+    // was never made active.
+    const onTitle = event.target instanceof Element && event.target.closest(".file-section-path");
+    if (onTitle && (isSplitClick(event) || isMiddleClick(event))) return;
+    if (!isActive) onActivate(path);
+  };
+  return (
+    <section
+      className={`file-section ${isActive ? "active" : ""}`}
+      data-section-path={path}
+      ref={register}
+      onMouseDownCapture={onMouseDownCapture}
+    >
+      <SectionHeader file={file} collapsed={collapsed} onToggle={onToggle} />
+      {collapsed ? null : mounted ? (
+        <FileDiffBody
+          path={path}
+          active={active}
+          loading={<div className="file-section-loading" style={{ height: placeholderHeight }} />}
+        />
+      ) : (
+        <div className="file-section-placeholder" style={{ height: placeholderHeight }} />
+      )}
+    </section>
+  );
+});

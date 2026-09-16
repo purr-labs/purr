@@ -120,10 +120,10 @@ const LEGACY_PX_ALLOWLIST = new Set([
   "web/src/styles/content.css:157",
   "web/src/styles/content.css:160",
   "web/src/styles/content.css:225",
-  "web/src/styles/content.css:302",
-  "web/src/styles/content.css:359",
-  "web/src/styles/content.css:386",
+  "web/src/styles/content.css:320",
+  "web/src/styles/content.css:377",
   "web/src/styles/content.css:404",
+  "web/src/styles/content.css:422",
   "web/src/styles/controls.css:5",
   "web/src/styles/controls.css:141",
   "web/src/styles/controls.css:157",
@@ -254,11 +254,11 @@ const LEGACY_PX_ALLOWLIST = new Set([
 
 // Current allowlisted runtime class queries in non-test TS/TSX
 const CLASS_QUERY_ALLOWLIST = new Set([
-  "web/src/App.tsx:1010",
-  "web/src/App.tsx:1012",
-  "web/src/components/DiffPane.tsx:2655",
-  "web/src/components/FolderDiff.tsx:279",
-  "web/src/components/FolderDiff.tsx:394",
+  "web/src/App.tsx:1024",
+  "web/src/App.tsx:1026",
+  "web/src/components/DiffPane.tsx:2709",
+  "web/src/components/FolderDiff.tsx:353",
+  "web/src/components/FolderDiff.tsx:523",
   "web/src/store.ts:1424",
 ]);
 

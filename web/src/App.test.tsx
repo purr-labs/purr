@@ -1704,11 +1704,19 @@ describe("viewport width flip guard (#11)", () => {
   it("holds the sidebar's budget through a real ResizeObserver-driven flip, then catches it up to the DOM", async () => {
     setViewportWidth(1024);
     let fire: (() => void) | null = null;
+    // Capture the observer watching `document.documentElement` specifically —
+    // the one `useViewportWidth` installs. Other observers exist (each diff
+    // pane watches its own scroll container, each split section its table
+    // wrapper), and blindly keeping the LAST-constructed callback silently
+    // pointed this test at whichever of those happened to mount last.
     class CapturingResizeObserver implements ResizeObserver {
+      private readonly callback: ResizeObserverCallback;
       constructor(callback: ResizeObserverCallback) {
-        fire = () => callback([], this);
+        this.callback = callback;
       }
-      observe(): void {}
+      observe(target: Element): void {
+        if (target === document.documentElement) fire = () => this.callback([], this);
+      }
       unobserve(): void {}
       disconnect(): void {}
     }

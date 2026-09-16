@@ -1,3 +1,19 @@
+/**
+ * DiffPane — Main diff viewer for single-file and folder views.
+ *
+ * NOTE FOR FUTURE AGENTS:
+ * Scroll preservation, line focus alignment, and drag resize performance in this
+ * component are governed by strict invariants documented in:
+ * `docs/superpowers/specs/2026-09-16-diff-rendering-scroll-reconciliation-and-resize-performance.md`
+ *
+ * Key invariants that must never be broken:
+ * 1. Intent-gated corrections: Never run scroll reconciliation without an active `correctionRef` session.
+ * 2. Gestures always win: Direct user scroll gestures (`wheel`, `touch`, `pointerdown`) terminate active correction sessions immediately.
+ * 3. Section-scoped focus: `SIDE:line` keys are not unique in folder view; lookups MUST be scoped to `focusSectionPath`.
+ * 4. Self-sufficient imperative styles: Never assume React will re-render after an imperative style write (e.g. split drag release).
+ * 5. Display pref pipeline: `context`, `view`, `wrap`, and `hideWhitespace` all participate in `contentKey` and pre-commit capture.
+ */
+
 import {
   createContext,
   Fragment,
@@ -13,6 +29,7 @@ import {
   type MouseEventHandler,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { Popover } from "../ui/Popover/Popover.tsx";
 import type {
@@ -69,7 +86,7 @@ import { markdown } from "../markdown.ts";
 import { isPrAuthor } from "../lib/author.ts";
 import { pairedLines, splitPairs } from "../lib/diff.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
-import { filesInScope } from "../lib/files.ts";
+import { fileInScope } from "../lib/files.ts";
 import {
   anchorInRanges,
   buildChunks,
@@ -77,6 +94,7 @@ import {
   diffLineCount,
   keyInRanges,
   renderPlain,
+  renderWindowed,
   type ChunkRanges,
   type CollapseReason,
 } from "../lib/largeDiff.ts";
@@ -1470,7 +1488,15 @@ export const useThreadPlacements = <F extends PlacementFile>(
     });
     return filled.length === 0 ? file : spliceContext({ ...file, hunks }, filled);
   }, [file, hunks, lineRequests, linesFor]);
-  const shownPresent = useMemo(() => presentRows(shown.hunks ?? []), [shown]);
+  // `shown` is `file` itself unless context actually got spliced in (no hidden
+  // threads to expand -> nothing to splice), and `presentRows` is a walk over
+  // EVERY row of the file. Reusing `present` in that case drops a second
+  // full-file walk per mounted section on every `file` identity change — which
+  // is every context switch, times every section the folder view has mounted.
+  const shownPresent = useMemo(
+    () => (shown === file ? present : presentRows(shown.hunks ?? [])),
+    [shown, file, present],
+  );
   // Why a thread the rule DID place still has no row after expansion — the
   // fate of the region that would have shown it, so the unplaced block's
   // sentence claims only what is actually known. A region still in flight is
@@ -1837,7 +1863,7 @@ const useNoteGroups = (path: string): Map<string, NotePayload[]> => {
   const scope = useUi((state) => state.scope);
   const blob = useMemo(() => {
     if (!session) return null;
-    return filesInScope(session, scope).find((file) => file.path === path)?.blob ?? null;
+    return fileInScope(session, scope, path)?.blob ?? null;
   }, [session, scope, path]);
   return useMemo(() => {
     const groups = new Map<string, NotePayload[]>();
@@ -2591,6 +2617,30 @@ const UnifiedRow = memo(function UnifiedRow({
   );
 });
 
+/** Consecutive frames needing no meaningful scroll correction before the
+ * anchor reconciler considers the geometry settled and stands down. Two rather
+ * than one so a single quiet frame in the middle of an avalanche of mounting
+ * sections does not end the loop early. */
+const RECONCILE_QUIET_FRAMES = 2;
+
+/** `performance.now()` where available (monotonic), else the wall clock. */
+const now = (): number =>
+  typeof performance !== "undefined" && typeof performance.now === "function"
+    ? performance.now()
+    : Date.now();
+
+/**
+ * How long a context/view cycle keeps correcting for late geometry. Folder
+ * sections fetch and mount over seconds, and each arrival moves content above
+ * the anchor, so the window has to outlast them. A user scroll gesture closes
+ * the session well before this.
+ */
+const CONTEXT_CORRECTION_MS = 4000;
+
+/** A pane toggle or resize relays out within a frame or two; it needs only
+ * enough window to cover the re-wrap that follows. */
+const LAYOUT_CORRECTION_MS = 600;
+
 /** How far down (px) chunks start out mounted before any IntersectionObserver
  * has fired: the estimated first viewport plus the shared section overscan. */
 const chunkSeedPx = (): number =>
@@ -2615,6 +2665,7 @@ const RowChunk = ({
   ranges,
   active,
   initiallyMounted,
+  targetAnchor,
   render,
 }: {
   columns: number;
@@ -2623,16 +2674,19 @@ const RowChunk = ({
   ranges: ChunkRanges;
   active: boolean;
   initiallyMounted: boolean;
+  targetAnchor?: string | null;
   /** The chunk's real rows — a callback so unmounted chunks never even build elements. */
   render: () => ReactNode;
 }): ReactNode => {
+  const isTarget = targetAnchor ? keyInRanges(targetAnchor, ranges) : false;
   // jsdom has no IntersectionObserver; everything mounts (tests see all rows).
   const [mounted, setMounted] = useState(
-    initiallyMounted || typeof IntersectionObserver === "undefined",
+    initiallyMounted || isTarget || typeof IntersectionObserver === "undefined",
   );
   const ref = useRef<HTMLTableSectionElement>(null);
   const mustMount = useUi((state) => {
     if (!active || mounted) return false;
+    if (isTarget) return true;
     if (keyInRanges(state.focusLine, ranges) || keyInRanges(state.flashLine, ranges)) return true;
     if (state.composer !== null && anchorInRanges(state.composer.side, state.composer.line, ranges))
       return true;
@@ -2643,7 +2697,7 @@ const RowChunk = ({
   // Render-phase upgrade (React's sanctioned setState-during-render pattern):
   // the jump that set flashLine must find this chunk's rows in the SAME
   // render pass its scroll-into-view effect runs after.
-  if (mustMount && !mounted) setMounted(true);
+  if ((mustMount || isTarget) && !mounted) setMounted(true);
   useEffect(() => {
     if (mounted) return undefined;
     const element = ref.current;
@@ -2670,12 +2724,13 @@ const RowChunk = ({
   );
 };
 
-const UnifiedRows = ({
+const UnifiedRows = memo(function UnifiedRows({
   file,
   language,
   plain,
   windowed,
   active,
+  targetAnchor,
 }: {
   file: DiffFile;
   language: string | null;
@@ -2684,7 +2739,8 @@ const UnifiedRows = ({
   /** Render rows in IntersectionObserver-mounted chunks (huge diffs). */
   windowed: boolean;
   active: boolean;
-}): ReactNode => {
+  targetAnchor?: string | null;
+}): ReactNode {
   const path = file.displayPath ?? "";
   const oldPath = file.oldPath ?? path;
   const placements = useContext(PlacementsContext);
@@ -2740,6 +2796,7 @@ const UnifiedRows = ({
         ranges={chunk.ranges}
         active={active}
         initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
+        targetAnchor={targetAnchor}
         render={() => (
           <>
             {chunk.head && <HunkHead hunk={chunk.head} columns={totalCols} />}
@@ -2768,7 +2825,7 @@ const UnifiedRows = ({
       ))}
     </tbody>
   );
-};
+});
 
 const SplitCell = ({
   path,
@@ -2979,12 +3036,13 @@ const SplitRow = memo(function SplitRow({
   );
 });
 
-const SplitRows = ({
+const SplitRows = memo(function SplitRows({
   file,
   language,
   plain,
   windowed,
   active,
+  targetAnchor,
 }: {
   file: DiffFile;
   language: string | null;
@@ -2993,7 +3051,8 @@ const SplitRows = ({
   /** See `UnifiedRows`. */
   windowed: boolean;
   active: boolean;
-}): ReactNode => {
+  targetAnchor?: string | null;
+}): ReactNode {
   const path = file.displayPath ?? "";
   const oldPath = file.oldPath ?? path;
   const placements = useContext(PlacementsContext);
@@ -3045,6 +3104,7 @@ const SplitRows = ({
         ranges={chunk.ranges}
         active={active}
         initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
+        targetAnchor={targetAnchor}
         render={() => (
           <>
             {chunk.head && <HunkHead hunk={chunk.head} columns={totalCols} />}
@@ -3071,7 +3131,7 @@ const SplitRows = ({
       })}
     </tbody>
   );
-};
+});
 
 /**
  * Fixed width of every gutter (line-number) column, in px — wide enough for
@@ -3081,6 +3141,13 @@ const SplitRows = ({
  * td.num`'s CSS width.
  */
 const GUTTER_WIDTH = 56;
+
+/** The blame gutter's own column, when it is open (`blameGutterOpen`). */
+const BLAME_GUTTER_WIDTH = 200;
+
+/** How many of the longest-by-character-count code cells per side get their
+ * width measured for real — see the scan in `FileDiffBody`. */
+const WIDEST_LINE_SAMPLE = 3;
 
 /** One split code column's width: its share of whatever's left after both gutters. */
 const splitCodeWidth = (percent: number): string =>
@@ -3129,27 +3196,106 @@ const splitCodeWidth = (percent: number): string =>
  * `0` in jsdom, which would zero out `tableWidthPx` and, via `SplitColgroup`,
  * the code columns themselves.
  */
-const useSplitTableWidth = (): {
+/**
+ * How long the width has to hold still before React is told about it. A drag
+ * produces one `ResizeObserver` callback per frame; each one paints
+ * imperatively via `apply`, and only the last one of a gesture commits to
+ * state. See the note on `apply` for why that split exists.
+ */
+const WIDTH_SETTLE_MS = 100;
+
+const useSplitTableWidth = (
+  /**
+   * Paints a new width straight to the DOM, synchronously, inside the
+   * `ResizeObserver` callback.
+   *
+   * This is the whole point of the hook's shape. A folder document mounts one
+   * of these per section, and a sidebar or dockview drag changes every one of
+   * their wrappers on every frame — so a `setState` per callback was N React
+   * renders per frame, each re-reconciling a whole diff table, plus (until this
+   * refactor) N forced layout reads and N scroll corrections on top. Those
+   * renders are SELF-originated, so no amount of memoizing the tree above
+   * removes them; the width has to stop being React state on the hot path.
+   *
+   * Writing plain px from here is also the spec-compliant path for the
+   * documented Chromium quirk below: a reassignment to a plain length is
+   * exactly what re-triggers fixed-table column layout.
+   */
+  apply: (widthPx: number) => void,
+): {
   wrapRef: (node: HTMLDivElement | null) => void;
   tableWidthPx: number | null;
 } => {
   const [tableWidthPx, setTableWidthPx] = useState<number | null>(null);
+  const wrapNodeRef = useRef<HTMLDivElement | null>(null);
   const stopObserving = useRef<(() => void) | null>(null);
+  const applyRef = useRef(apply);
+  applyRef.current = apply;
+  // The last width actually painted, and the committed one, both readable from
+  // inside the observer callback without re-subscribing it.
+  const painted = useRef<number | null>(null);
+  const committed = useRef<number | null>(tableWidthPx);
+  committed.current = tableWidthPx;
+  const settle = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const measure = useCallback((width: number): void => {
+    if (width <= 0 || width === painted.current) return;
+    painted.current = width;
+    // Paint first, always synchronously: the DOM is the authority mid-gesture.
+    applyRef.current(width);
+    if (committed.current === null) {
+      // The FIRST measurement must reach React right away — it is what flips
+      // `SplitColgroup` out of its `calc()` fallback and into the px path, and
+      // until it lands a re-render would overwrite the px we just painted.
+      setTableWidthPx(width);
+      return;
+    }
+    // Afterwards, coalesce. A render that slips in mid-gesture renders a width
+    // at most one settle-window stale, and the next observer callback repaints
+    // over it, so this is self-healing rather than a source of drift.
+    if (settle.current) clearTimeout(settle.current);
+    settle.current = setTimeout(() => {
+      settle.current = null;
+      setTableWidthPx(painted.current);
+    }, WIDTH_SETTLE_MS);
+  }, []);
+
+  // First measurement only. This used to run on EVERY render with no dependency
+  // array — a forced layout read per render, per mounted section, and in
+  // unified view too, where the result is never read. Its actual job (from
+  // `57505e6`) is to get a synchronous, pre-paint first width so the initial
+  // frame is not laid out with the `calc()` fallback and then corrected; once a
+  // width exists, the ResizeObserver owns every later change.
+  useLayoutEffect(() => {
+    if (tableWidthPx !== null) return;
+    const node = wrapNodeRef.current;
+    if (!node) return;
+    measure(node.getBoundingClientRect().width);
+  }, [tableWidthPx, measure]);
+
   const wrapRef = useMemo(
     () => (node: HTMLDivElement | null) => {
+      wrapNodeRef.current = node;
       stopObserving.current?.();
       stopObserving.current = null;
       if (!node) return;
+      measure(node.getBoundingClientRect().width);
       const observer = new ResizeObserver((entries) => {
         const width = entries[0]?.contentRect.width;
-        if (width !== undefined) setTableWidthPx(width);
+        if (width !== undefined) measure(width);
       });
       observer.observe(node);
       stopObserving.current = () => observer.disconnect();
     },
+    [measure],
+  );
+  useEffect(
+    () => () => {
+      stopObserving.current?.();
+      if (settle.current) clearTimeout(settle.current);
+    },
     [],
   );
-  useEffect(() => () => stopObserving.current?.(), []);
   return { wrapRef, tableWidthPx };
 };
 
@@ -3171,30 +3317,34 @@ const SplitColgroup = ({
   ratio,
   tableWidthPx,
   blameOpen,
+  colgroupRef,
 }: {
   ratio: number;
   tableWidthPx: number | null;
   blameOpen?: boolean;
+  /** Handed to `paintSplitWidth`, which rewrites these same `<col>` widths in
+   * plain px on every resize frame without going through React. */
+  colgroupRef?: RefObject<HTMLTableColElement | null>;
 }): ReactNode => {
-  const blameExtra = blameOpen ? 200 : 0;
+  const blameExtra = blameOpen ? BLAME_GUTTER_WIDTH : 0;
   if (tableWidthPx !== null) {
     const codeTotal = Math.max(0, tableWidthPx - 2 * GUTTER_WIDTH - blameExtra);
     const leftPx = codeTotal * (ratio / 100);
     return (
-      <colgroup>
+      <colgroup ref={colgroupRef}>
         <col style={{ width: GUTTER_WIDTH }} />
         <col style={{ width: leftPx }} />
-        {blameOpen && <col style={{ width: 200 }} />}
+        {blameOpen && <col style={{ width: BLAME_GUTTER_WIDTH }} />}
         <col style={{ width: GUTTER_WIDTH }} />
         <col style={{ width: codeTotal - leftPx }} />
       </colgroup>
     );
   }
   return (
-    <colgroup>
+    <colgroup ref={colgroupRef}>
       <col style={{ width: GUTTER_WIDTH }} />
       <col style={{ width: splitCodeWidth(ratio) }} />
-      {blameOpen && <col style={{ width: 200 }} />}
+      {blameOpen && <col style={{ width: BLAME_GUTTER_WIDTH }} />}
       <col style={{ width: GUTTER_WIDTH }} />
       <col style={{ width: splitCodeWidth(100 - ratio) }} />
     </colgroup>
@@ -3204,7 +3354,7 @@ const SplitColgroup = ({
 /** Unified view's columns — two fixed gutters, optional blame gutter, one flexible code column. */
 const UnifiedColgroup = ({ blameOpen }: { blameOpen?: boolean }): ReactNode => (
   <colgroup>
-    {blameOpen && <col style={{ width: 200 }} />}
+    {blameOpen && <col style={{ width: BLAME_GUTTER_WIDTH }} />}
     <col style={{ width: GUTTER_WIDTH }} />
     <col style={{ width: GUTTER_WIDTH }} />
     <col style={{ width: `calc(100% - ${2 * GUTTER_WIDTH + (blameOpen ? 200 : 0)}px)` }} />
@@ -3217,12 +3367,31 @@ const UnifiedColgroup = ({ blameOpen }: { blameOpen?: boolean }): ReactNode => (
  * 50/50. Ratio state is local to the hosting `FileDiffBody` — a per-pane,
  * per-file session preference, not persisted.
  */
+/**
+ * The handle's resting offset: the split boundary, as a percentage `calc()` so
+ * it keeps tracking the table's width without JS.
+ *
+ * Shared by the render and by the end of a drag on purpose — the drag writes a
+ * plain px offset while the pointer is down, and has to hand back exactly the
+ * string React would have rendered, or the two disagree about where the handle
+ * lives.
+ */
+const splitHandleLeft = (ratio: number): string =>
+  `calc(${GUTTER_WIDTH}px + (100% - ${2 * GUTTER_WIDTH}px) * ${ratio / 100})`;
+
 const SplitResizeHandle = ({
   ratio,
+  onLiveRatio,
   onChange,
   onReset,
 }: {
   ratio: number;
+  /**
+   * Paints a mid-drag ratio straight to the DOM (see `paintSplitRatio`).
+   * Called at most once per animation frame.
+   */
+  onLiveRatio: (ratio: number) => void;
+  /** Commits the gesture's final ratio to React state, once. */
   onChange: (ratio: number) => void;
   onReset: () => void;
 }): ReactNode => {
@@ -3243,18 +3412,86 @@ const SplitResizeHandle = ({
     // have it, but the drag still works fine without it either way.
     event.currentTarget.setPointerCapture?.(event.pointerId);
     endDrag.current?.(); // a stray previous drag's listeners, just in case
-    const move = (moveEvent: PointerEvent): void => {
-      const rect = table.getBoundingClientRect();
-      const usable = rect.width - 2 * GUTTER_WIDTH;
-      if (usable <= 0) return;
-      const x = moveEvent.clientX - rect.left - GUTTER_WIDTH;
-      onChange(Math.min(90, Math.max(10, (x / usable) * 100)));
+    const self = event.currentTarget;
+    /**
+     * Measured ONCE for the whole gesture. The table's box cannot move while
+     * its own columns are being rebalanced — the drag changes how the width is
+     * divided, not the width itself — and reading it per `pointermove` meant
+     * reading layout that the previous move had just dirtied: a forced
+     * synchronous reflow on every pointer event, over a table that can be
+     * thousands of rows tall.
+     */
+    const rect = table.getBoundingClientRect();
+    const usable = rect.width - 2 * GUTTER_WIDTH;
+    if (usable <= 0) return;
+    const dragPointer = event.pointerId;
+    let latest = ratio;
+    let frame: number | null = null;
+    /**
+     * Whether the pointer actually moved the divider.
+     *
+     * A press with no movement is a CLICK — every click, and so both halves of
+     * a double-click — and must leave the handle completely alone. The release
+     * path used to run regardless, which is what broke the divider (see `end`).
+     *
+     * Keyed off the MOVE, not off the rAF paint: a drag can be released in the
+     * same frame it started (a quick flick), and gating on the paint would
+     * silently discard it.
+     */
+    let moved = false;
+    const canRaf = typeof requestAnimationFrame !== "undefined";
+    const flush = (): void => {
+      frame = null;
+      onLiveRatio(latest);
+      // A plain px offset while the pointer is down, so the handle tracks it
+      // without a React render.
+      self.style.left = `${GUTTER_WIDTH + usable * (latest / 100)}px`;
     };
-    const end = (): void => {
+    const move = (moveEvent: PointerEvent): void => {
+      if (moveEvent.pointerId !== dragPointer) return;
+      const x = moveEvent.clientX - rect.left - GUTTER_WIDTH;
+      const next = Math.min(90, Math.max(10, (x / usable) * 100));
+      if (next === latest) return;
+      latest = next;
+      moved = true;
+      if (!canRaf) {
+        flush();
+        return;
+      }
+      // One paint per frame: a high-rate pointer delivers several moves per
+      // frame, and every paint past the first in a frame is invisible work.
+      if (frame === null) frame = requestAnimationFrame(flush);
+    };
+    const end = (endEvent?: PointerEvent): void => {
+      if (endEvent && endEvent.pointerId !== dragPointer) return;
       document.removeEventListener("pointermove", move);
       document.removeEventListener("pointerup", end);
       document.removeEventListener("pointercancel", end);
       endDrag.current = null;
+      if (frame !== null && typeof cancelAnimationFrame !== "undefined") {
+        cancelAnimationFrame(frame);
+        frame = null;
+      }
+      // Nothing moved: this was a click, not a drag. Leave both the DOM and
+      // React state untouched — the double-click reset is what a click pair is
+      // for.
+      if (!moved) return;
+      /**
+       * Hand the inline offset back to the percentage form React renders,
+       * rather than REMOVING it.
+       *
+       * Removing it looked equivalent and was not: React only writes a style
+       * property when the rendered value changes, so after a release that
+       * commits the ratio it already had, React never re-applied its
+       * `style={{ left }}` and the handle was left with no `left` at all. It
+       * then fell back to `auto` — computed `0px` — and sat at the far left
+       * edge of the wrapper, hundreds of px from the divider, where it could
+       * never be grabbed again. A single click was enough to trigger it, and
+       * double-clicking could not recover because resetting to a ratio that is
+       * already 50 is likewise a no-op for React.
+       */
+      self.style.left = splitHandleLeft(latest);
+      onChange(latest);
     };
     document.addEventListener("pointermove", move);
     document.addEventListener("pointerup", end);
@@ -3265,12 +3502,11 @@ const SplitResizeHandle = ({
     document.addEventListener("pointercancel", end);
     endDrag.current = end;
   };
-  const left = `calc(${GUTTER_WIDTH}px + (100% - ${2 * GUTTER_WIDTH}px) * ${ratio / 100})`;
   return (
     <Tooltip content="Drag to resize the split (double-click to reset to 50/50)">
       <div
         className="split-resize-handle"
-        style={{ left }}
+        style={{ left: splitHandleLeft(ratio) }}
         aria-label="Drag to resize the split"
         onPointerDown={onPointerDown}
         onDoubleClick={onReset}
@@ -3293,7 +3529,7 @@ export const useLargeDiffGate = (
   const loaded = useUi((state) => path !== null && state.loadedLargeDiffs.has(path));
   const reason = useMemo(() => {
     if (!session || path === null) return null;
-    const file = filesInScope(session, scope).find((entry) => entry.path === path);
+    const file = fileInScope(session, scope, path);
     return file ? collapseReason(file) : null;
   }, [session, scope, path]);
   return { reason, collapsed: reason !== null && !loaded };
@@ -3323,12 +3559,18 @@ const LargeDiffGate = ({
   </div>
 );
 
-const RevertedFileBanner = ({ path }: { path: string }): ReactNode => {
+/**
+ * `memo` + the cached `fileInScope` lookup are both load-bearing: this banner is
+ * rendered by EVERY `FileDiffBody` return path, so in the folder view it exists
+ * once per mounted section. It used to scan the whole scope's file list on every
+ * render with no memo of any kind — O(sections x files) per render pass, and in
+ * "View all" the list is the entire PR.
+ */
+const RevertedFileBanner = memo(function RevertedFileBanner({ path }: { path: string }): ReactNode {
   const session = useSession().data;
   const scope = useUi((state) => state.scope);
-  const allFilesInScope = session ? filesInScope(session, scope) : [];
-  const fileInScope = allFilesInScope.find((f) => f.path === path);
-  if (fileInScope?.survivesToHead !== false) return null;
+  const file = session ? fileInScope(session, scope, path) : null;
+  if (file?.survivesToHead !== false) return null;
   return (
     <div className="scope-context-banner reverted-file-banner" role="status">
       <span>
@@ -3337,7 +3579,7 @@ const RevertedFileBanner = ({ path }: { path: string }): ReactNode => {
       </span>
     </div>
   );
-};
+});
 
 /**
  * One file's diff body: the empty/binary/whitespace states plus the actual
@@ -3347,16 +3589,18 @@ const RevertedFileBanner = ({ path }: { path: string }): ReactNode => {
  * against the store's current scope by `useDiff`; only the pane whose section
  * is `active` mirrors line focus and the open composer.
  */
-export const FileDiffBody = ({
+export const FileDiffBody = memo(function FileDiffBody({
   path,
   active,
+  targetAnchor,
   loading = null,
 }: {
   path: string;
   active: boolean;
+  targetAnchor?: string | null;
   /** Rendered while the diff is in flight (folder sections show a skeleton). */
   loading?: ReactNode;
-}): ReactNode => {
+}): ReactNode {
   const view = useUi((state) => state.view);
   const wrap = useUi((state) => state.wrap);
   // Not persisted — a lightweight per-pane, per-file preference (see
@@ -3368,15 +3612,138 @@ export const FileDiffBody = ({
   // reached by only some of the early returns below — the gated-then-loaded
   // path in particular remounts the table fresh once `loadLargeDiff` lifts
   // the gate, and this hook's callback ref re-measures it from scratch then.
-  const { wrapRef, tableWidthPx } = useSplitTableWidth();
   const wrapContainerRef = useRef<HTMLDivElement | null>(null);
   const leftScrollbarRef = useRef<HTMLDivElement | null>(null);
   const rightScrollbarRef = useRef<HTMLDivElement | null>(null);
+  const colgroupRef = useRef<HTMLTableColElement | null>(null);
   const [splitContentWidths, setSplitContentWidths] = useState<{ left: number; right: number }>({
     left: 0,
     right: 0,
   });
 
+  // Everything the imperative width paint needs that lives in React state, so
+  // the paint can read the CURRENT values without the observer callback having
+  // to be torn down and re-subscribed whenever one of them changes.
+  const blameGutterOpen = useUi((state) => state.blameGutterOpen);
+  const paintInputs = useRef({ blameOpen: blameGutterOpen, view });
+  paintInputs.current = { blameOpen: blameGutterOpen, view };
+  /**
+   * The split ratio the DOM is currently painted at.
+   *
+   * Separate from `splitRatio` state because a divider drag paints through
+   * this ref and commits to state only once, on pointerup — so mid-gesture the
+   * ref leads and the state lags. It is re-synced from state whenever a drag
+   * is NOT in progress, which covers the commit itself, a double-click reset,
+   * and a remount.
+   */
+  const ratioRef = useRef(splitRatio);
+  const draggingRatioRef = useRef(false);
+  if (!draggingRatioRef.current) ratioRef.current = splitRatio;
+  /** The last width `paintSplitWidth` painted, so a ratio-only change can
+   * repaint without waiting for another measurement. */
+  const lastPaintedWidthRef = useRef<number | null>(null);
+  const contentWidthsRef = useRef(splitContentWidths);
+  contentWidthsRef.current = splitContentWidths;
+
+  /**
+   * Writes a measured table width straight into the DOM — the two code `<col>`
+   * widths and the two fake scrollbars — bypassing React entirely. Mirrors
+   * exactly what `SplitColgroup`'s measured branch and the scrollbar styles
+   * below render from state; see `useSplitTableWidth`'s `apply` for why the hot
+   * path cannot go through state.
+   */
+  const paintSplitWidth = useCallback((widthPx: number): void => {
+    const { blameOpen, view: currentView } = paintInputs.current;
+    const ratio = ratioRef.current;
+    if (currentView !== "split") return;
+    lastPaintedWidthRef.current = widthPx;
+    const blameExtra = blameOpen ? BLAME_GUTTER_WIDTH : 0;
+    // Columns: blame-adjusted (mirrors `SplitColgroup`).
+    const colTotal = Math.max(0, widthPx - 2 * GUTTER_WIDTH - blameExtra);
+    const left = colTotal * (ratio / 100);
+    const right = colTotal - left;
+    // Scrollbars: NOT blame-adjusted (mirrors `codeTotal` below).
+    const barTotal = Math.max(0, widthPx - 2 * GUTTER_WIDTH);
+    const barLeft = barTotal * (ratio / 100);
+    const barRight = barTotal - barLeft;
+    const cols = colgroupRef.current?.children;
+    if (cols) {
+      // [gutter, leftCode, (blame), gutter, rightCode] — same order the
+      // measured branch of `SplitColgroup` emits.
+      const leftCol = cols[1];
+      const rightCol = cols[blameOpen ? 4 : 3];
+      if (leftCol instanceof HTMLElement) leftCol.style.width = `${left}px`;
+      if (rightCol instanceof HTMLElement) rightCol.style.width = `${right}px`;
+    }
+    const leftBar = leftScrollbarRef.current;
+    const rightBar = rightScrollbarRef.current;
+    const content = contentWidthsRef.current;
+    if (leftBar) {
+      leftBar.style.width = `${GUTTER_WIDTH + barLeft}px`;
+      const spacer = leftBar.firstElementChild;
+      if (spacer instanceof HTMLElement) {
+        spacer.style.width = `${Math.max(GUTTER_WIDTH + barLeft, GUTTER_WIDTH + content.left)}px`;
+      }
+    }
+    if (rightBar) {
+      rightBar.style.width = `${GUTTER_WIDTH + barRight}px`;
+      const spacer = rightBar.firstElementChild;
+      if (spacer instanceof HTMLElement) {
+        spacer.style.width = `${Math.max(GUTTER_WIDTH + barRight, GUTTER_WIDTH + content.right)}px`;
+      }
+    }
+  }, []);
+
+  const { wrapRef, tableWidthPx } = useSplitTableWidth(paintSplitWidth);
+
+  /**
+   * Paints a mid-drag split ratio straight to the DOM — the two code `<col>`
+   * widths and the two fake scrollbars — with no React render.
+   *
+   * The divider used to call `setSplitRatio` on every `pointermove`, so each
+   * event re-rendered `FileDiffBody`: a fresh `SplitColgroup`, a walk over
+   * every row element in the file (the memoized rows bail out, but React still
+   * reconciles the tree), and `useThreadPlacements`/`useNoteGroups` re-running
+   * their memo checks. Measured on a 2,000-row diff, that was a React commit
+   * per pointer event. Only the two column widths actually change, so the
+   * gesture paints those directly and tells React once, at the end.
+   */
+  const paintSplitRatio = useCallback(
+    (ratio: number): void => {
+      draggingRatioRef.current = true;
+      ratioRef.current = ratio;
+      const width = lastPaintedWidthRef.current;
+      if (width !== null) paintSplitWidth(width);
+    },
+    [paintSplitWidth],
+  );
+
+  /**
+   * Commit a ratio to React state, once — the end of a drag, or the
+   * double-click reset.
+   *
+   * It paints first and sets state second, deliberately. Committing a ratio
+   * React already holds (releasing a drag that ended where it began, or
+   * resetting a split that is already 50/50) re-renders nothing, so state
+   * alone cannot be relied on to bring the DOM into line. Painting makes the
+   * columns match unconditionally.
+   */
+  const commitSplitRatio = useCallback(
+    (ratio: number): void => {
+      draggingRatioRef.current = false;
+      ratioRef.current = ratio;
+      const width = lastPaintedWidthRef.current;
+      if (width !== null) paintSplitWidth(width);
+      setSplitRatio(ratio);
+    },
+    [paintSplitWidth],
+  );
+
+  // NB: unlike `SplitColgroup`'s measured branch, this does not subtract the
+  // blame gutter. That asymmetry is pre-existing — the fake scrollbars and the
+  // real columns disagree by 200px while blame is open — and is left exactly as
+  // it was: `paintSplitWidth` reproduces both formulas rather than unifying
+  // them, so this refactor changes no rendered geometry.
   const codeTotal = Math.max(0, (tableWidthPx ?? 800) - 2 * GUTTER_WIDTH);
   const leftPx = codeTotal * (splitRatio / 100);
   const rightPx = codeTotal - leftPx;
@@ -3394,7 +3761,6 @@ export const FileDiffBody = ({
   // and render all wait for an explicit "Load diff" (or a jump into the file).
   const gate = useLargeDiffGate(path);
   const diff = useDiff(gate.collapsed ? null : path);
-  const blameGutterOpen = useUi((state) => state.blameGutterOpen);
   const session = useSession().data;
   const scope = useUi((state) => state.scope);
   const revs = session ? scopeRevs(session, scope) : null;
@@ -3422,22 +3788,54 @@ export const FileDiffBody = ({
     if (view !== "split" || wrap) return;
     const wrapEl = wrapContainerRef.current;
     if (!wrapEl) return;
-    const leftBodies = wrapEl.querySelectorAll<HTMLElement>(
-      "td.code.left .code-body, td.code[data-side='LEFT'] .code-body",
+    /**
+     * The widest rendered line on one side, for that side's fake scrollbar.
+     *
+     * Only the few longest-by-CHARACTER-COUNT cells are measured. Character
+     * count is a free (layout-free) proxy for rendered width in a monospace
+     * cell, but only a proxy — tabs, and any proportional fallback glyph, break
+     * it — so the shortlist is measured for real rather than estimated. An
+     * UNDER-estimate here would make the end of the longest line unreachable,
+     * which is why this stays a measurement.
+     *
+     * The previous version walked every cell on the side, short-circuiting on a
+     * `len * 15` heuristic. The reads themselves were cheap (no interleaved
+     * writes, so one forced layout and the rest cached), but the traversal was
+     * proportional to the mounted rows of every section in the document.
+     */
+    const widestOf = (selector: string): number => {
+      const bodies = wrapEl.querySelectorAll<HTMLElement>(selector);
+      const longest: HTMLElement[] = [];
+      let shortestKept = -1;
+      for (const el of bodies) {
+        const len = el.textContent?.length ?? 0;
+        if (longest.length < WIDEST_LINE_SAMPLE) {
+          longest.push(el);
+          if (longest.length === WIDEST_LINE_SAMPLE) {
+            longest.sort((a, b) => (b.textContent?.length ?? 0) - (a.textContent?.length ?? 0));
+            shortestKept = longest[WIDEST_LINE_SAMPLE - 1]?.textContent?.length ?? -1;
+          }
+          continue;
+        }
+        if (len <= shortestKept) continue;
+        longest[WIDEST_LINE_SAMPLE - 1] = el;
+        longest.sort((a, b) => (b.textContent?.length ?? 0) - (a.textContent?.length ?? 0));
+        shortestKept = longest[WIDEST_LINE_SAMPLE - 1]?.textContent?.length ?? -1;
+      }
+      let widest = 0;
+      for (const el of longest) {
+        const sw = el.scrollWidth;
+        if (sw > widest) widest = sw;
+      }
+      return widest;
+    };
+    const maxLeft = widestOf("td.code.left .code-body, td.code[data-side='LEFT'] .code-body");
+    const maxRight = widestOf("td.code.right .code-body, td.code[data-side='RIGHT'] .code-body");
+    setSplitContentWidths((prev) =>
+      prev.left === maxLeft && prev.right === maxRight ? prev : { left: maxLeft, right: maxRight },
     );
-    let maxLeft = 0;
-    for (const el of leftBodies) {
-      if (el.scrollWidth > maxLeft) maxLeft = el.scrollWidth;
-    }
-    const rightBodies = wrapEl.querySelectorAll<HTMLElement>(
-      "td.code.right .code-body, td.code[data-side='RIGHT'] .code-body",
-    );
-    let maxRight = 0;
-    for (const el of rightBodies) {
-      if (el.scrollWidth > maxRight) maxRight = el.scrollWidth;
-    }
-    setSplitContentWidths({ left: maxLeft, right: maxRight });
-  }, [file, view, wrap, tableWidthPx, splitRatio]);
+  }, [file, view, wrap]);
+
   const banner = <RevertedFileBanner path={path} />;
   if (gate.collapsed && gate.reason)
     return (
@@ -3481,7 +3879,9 @@ export const FileDiffBody = ({
   // and the same huge-diff class renders its rows WINDOWED (RowChunk), so
   // the DOM holds only the chunks near the viewport. The rows components own
   // their <tbody> elements (one flat tbody, or one per chunk).
-  const plain = renderPlain(diffLineCount(file));
+  const lineCount = diffLineCount(file);
+  const plain = renderPlain(lineCount);
+  const windowed = renderWindowed(lineCount);
   const language = plain ? null : languageFor(path);
   return (
     <BlameGutterContext.Provider value={{ blameMap, active: blameGutterOpen }}>
@@ -3493,6 +3893,10 @@ export const FileDiffBody = ({
               <FileThreadsBlock path={path} />
               <div
                 className="diff-table-wrap"
+                /* Marks a section body as a REAL rendered diff, so the folder
+                   view's height cache records only genuine heights — never a
+                   loading skeleton's, never a "Load diff" gate bar's. */
+                data-measurable-body=""
                 ref={setCombinedWrapRef}
                 onWheel={(event) => {
                   if (view !== "split" || wrap) return;
@@ -3529,6 +3933,7 @@ export const FileDiffBody = ({
                       ratio={splitRatio}
                       tableWidthPx={tableWidthPx}
                       blameOpen={blameGutterOpen}
+                      colgroupRef={colgroupRef}
                     />
                   ) : (
                     <UnifiedColgroup blameOpen={blameGutterOpen} />
@@ -3538,24 +3943,27 @@ export const FileDiffBody = ({
                       file={shown}
                       language={language}
                       plain={plain}
-                      windowed={plain}
+                      windowed={windowed}
                       active={active}
+                      targetAnchor={targetAnchor}
                     />
                   ) : (
                     <UnifiedRows
                       file={shown}
                       language={language}
                       plain={plain}
-                      windowed={plain}
+                      windowed={windowed}
                       active={active}
+                      targetAnchor={targetAnchor}
                     />
                   )}
                 </table>
                 {view === "split" && (
                   <SplitResizeHandle
                     ratio={splitRatio}
-                    onChange={setSplitRatio}
-                    onReset={() => setSplitRatio(50)}
+                    onLiveRatio={paintSplitRatio}
+                    onChange={commitSplitRatio}
+                    onReset={() => commitSplitRatio(50)}
                   />
                 )}
                 {view === "split" && !wrap && (
@@ -3607,7 +4015,7 @@ export const FileDiffBody = ({
       </FilePathContext.Provider>
     </BlameGutterContext.Provider>
   );
-};
+});
 
 /**
  * Diff scroll positions keyed `<prTabKey>|<panelId>|<contentKey>` — so a tab
@@ -3705,6 +4113,11 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   const active = useUi((state) => (panelId ? state.panels.active === panelId : true));
   const view = useUi((state) => state.view);
   const context = useUi(effectiveContext);
+  // Subscribed here, not just inside `FileDiffBody`, because both are display
+  // preferences that move the reader's content and so must open a scroll
+  // correction — see `displayPrefsChanged`.
+  const wrapEnabled = useUi((state) => state.wrap);
+  const hideWhitespace = useUi((state) => state.hideWhitespace);
   const booted = useUi((state) => state.booted);
   // In folder view the sections fetch their own diffs; this query only feeds
   // the single-file scroll gating below. A gated (collapsed) large diff is
@@ -3729,26 +4142,118 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   // land once the rows exist, and the "n" → "y" flip when the diff arrives is
   // what re-runs it at that moment.
   const navKey = `${scope} ${viewedKey}`;
-  const contentKey = `${scope} ${viewedKey} ${context} ${view} ${hasContent ? "y" : "n"}`;
+  const contentKey = `${scope} ${viewedKey} ${context} ${view} ${wrapEnabled ? "w" : "-"} ${
+    hideWhitespace ? "s" : "-"
+  } ${hasContent ? "y" : "n"}`;
   const scrollSlot = `${memoryKey}|${contentKey}`;
 
   const prevNavKeyRef = useRef(navKey);
   const prevContextRef = useRef(context);
   const prevViewRef = useRef(view);
-  const latestAnchorsRef = useRef<CapturedContext | null>(null);
-  const pendingDisplayPrefCycleRef = useRef<CapturedContext | null>(null);
+  const prevWrapRef = useRef(wrapEnabled);
+  const prevHideWhitespaceRef = useRef(hideWhitespace);
 
-  // Capture lines in view before layout commits if context or view changed on the same document
-  if (
-    (prevContextRef.current !== context || prevViewRef.current !== view) &&
-    prevNavKeyRef.current === navKey
-  ) {
+  /**
+   * Whether a DISPLAY PREFERENCE changed — as opposed to the reader navigating
+   * somewhere new. Every one of these keeps the same document on screen while
+   * moving its content, so each has to hold the reader's place:
+   *
+   *  - `context`  — reveals or hides context lines (refetches).
+   *  - `view`     — rebuilds the table as split or unified.
+   *  - `wrap`     — re-wraps every line, so every row changes height.
+   *  - `hideWhitespace` — whitespace-only hunks appear or vanish (refetches).
+   *
+   * `wrap` and `hideWhitespace` were missing from all of this, and the effect
+   * was exactly what you would predict: no anchor was captured before the
+   * commit, no correction session opened, and the height observer had no
+   * session to extend, so toggling either one simply dropped the reader
+   * wherever the new layout happened to put them. Measured on a 900-row split
+   * diff: -3,099px for wrap and -3,086px for whitespace.
+   */
+  const displayPrefsChanged =
+    prevContextRef.current !== context ||
+    prevViewRef.current !== view ||
+    prevWrapRef.current !== wrapEnabled ||
+    prevHideWhitespaceRef.current !== hideWhitespace;
+
+  /**
+   * How long the correction session for the CURRENT cycle should stay open,
+   * decided while the `prev*` refs still describe the old state.
+   *
+   * `context` and `hideWhitespace` both re-key the diff query, so their new
+   * rows arrive over the network and in folder view keep arriving section by
+   * section — that needs the long window. `view` rebuilds the whole table and
+   * is given the same. A `wrap` toggle is a synchronous re-wrap: it is done by
+   * the next frame, and a long window would only leave a correction armed
+   * across a gesture the reader might start.
+   */
+  const correctionWindowForCycle = (): number =>
+    prevContextRef.current !== context ||
+    prevHideWhitespaceRef.current !== hideWhitespace ||
+    prevViewRef.current !== view
+      ? CONTEXT_CORRECTION_MS
+      : LAYOUT_CORRECTION_MS;
+  const pendingWindowRef = useRef(CONTEXT_CORRECTION_MS);
+  const latestAnchorsRef = useRef<CapturedContext | null>(null);
+  /**
+   * The file a focused line belongs to, for scoping anchor lookups.
+   *
+   * In folder view `path` is the active SECTION's file (`activateSection`
+   * writes it), which is exactly the file whose gutter the user clicked — and
+   * `"SIDE:line"` keys repeat across a folder document, so without this the
+   * focus line resolves to whichever mounted section happens to come first.
+   */
+  const focusSectionPath = path;
+
+  const pendingDisplayPrefCycleRef = useRef<CapturedContext | null>(null);
+  const lastCapturedScrollTopRef = useRef<number | null>(null);
+  /** The scroll delta the last `alignTargetInView` pass had to apply. */
+  const lastAlignDeltaRef = useRef(0);
+
+  // Capture the lines in view BEFORE layout commits, whenever a display
+  // preference changed on the same document (see `displayPrefsChanged`).
+  if (displayPrefsChanged && prevNavKeyRef.current === navKey) {
     if (!pendingDisplayPrefCycleRef.current) {
+      pendingWindowRef.current = correctionWindowForCycle();
+      // The remembered capture is PREFERRED, because the offset has to predate
+      // whatever is about to change the geometry — that is the whole point of
+      // an anchor, and by the time this render runs the DOM may already have
+      // moved.
+      //
+      // But only if it actually names a row to aim at. Sections mount their
+      // rows asynchronously, after the scroll that captured them, and mounting
+      // fires no scroll event — so the remembered capture can describe a moment
+      // when nothing on screen had rows yet. Reusing one of those left the
+      // reconciler with no anchors, or with only a section box that cannot
+      // move (an image diff, say); it measured no drift and concluded it was
+      // finished, which is how a 192-file folder document ended up ~1000px out
+      // on every context change. A bare `visibleSectionPath` is deliberately
+      // NOT enough to count as usable, for exactly that reason.
+      const remembered = latestAnchorsRef.current;
+      const currentFocus = active ? useUi.getState().focusLine : null;
+      const usable =
+        remembered !== null &&
+        // A remembered capture is only usable if it knows about the CURRENT
+        // focus. Clicking a line sets `focusLine` and fires no scroll event, so
+        // the last capture predates the click and carries `focusLine: null` —
+        // reusing it skipped the "keep the focused line put" rule entirely and
+        // fell back to preserving the topmost visible row instead. At a wider
+        // context the rows between the two expand, so the line the user had
+        // just clicked was thrown thousands of pixels down the document. This
+        // is the case the user hit.
+        remembered.focusLine === currentFocus &&
+        (remembered.anchors.length > 0 ||
+          (remembered.focusLine !== null &&
+            remembered.focusedInView &&
+            remembered.focusedOffsetTop !== null));
       pendingDisplayPrefCycleRef.current =
-        latestAnchorsRef.current ??
-        (container.current
-          ? captureContextAnchors(container.current, active ? useUi.getState().focusLine : null)
-          : null);
+        usable || !container.current
+          ? remembered
+          : captureContextAnchors(
+              container.current,
+              active ? useUi.getState().focusLine : null,
+              focusSectionPath,
+            );
     }
   }
 
@@ -3758,18 +4263,23 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   useEffect(() => {
     if (scrollKey === contentKey) return;
     const prevNav = prevNavKeyRef.current;
-    const prevCtx = prevContextRef.current;
-    const prevV = prevViewRef.current;
+    const prefsChanged = displayPrefsChanged;
     prevNavKeyRef.current = navKey;
     setScrollKey(contentKey);
 
-    // If only context or view changed on the same document, do not reset scroll to 0
-    // or restore old scrollMemory — display pref cycling keeps current lines in view.
-    if (prevNav === navKey && (prevCtx !== context || prevV !== view)) {
+    // A display-pref cycle on the same document must NOT reset the scroll to 0
+    // or restore an old remembered offset — the correction keeps the reader's
+    // current lines in view instead. `wrap` and `hideWhitespace` are part of
+    // `contentKey` now, so without them here this effect would fire on those
+    // toggles and hard-reset the scroll, which is worse than the drift it
+    // replaces.
+    if (prevNav === navKey && prefsChanged) {
       return;
     }
     prevContextRef.current = context;
     prevViewRef.current = view;
+    prevWrapRef.current = wrapEnabled;
+    prevHideWhitespaceRef.current = hideWhitespace;
 
     if (container.current) {
       container.current.scrollTop = scrollMemory.get(scrollSlot) ?? 0;
@@ -3806,8 +4316,6 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     }
   }, [hasContent, scrollSlot, active]);
 
-  const prevIsPlaceholderRef = useRef(diff.isPlaceholderData);
-
   const alignTargetInView = useCallback(
     (saved: CapturedContext): boolean => {
       if (!container.current) return false;
@@ -3815,19 +4323,20 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       let targetOffsetTop: number | null = null;
       let preserveExactOffset = false;
 
-      // 1. Priority: line in focus ("especially if there's a line in focus")
+      // 1. Priority: line in focus ONLY IF IT WAS IN VIEW
       const focusTarget = (active ? useUi.getState().focusLine : null) ?? saved.focusLine;
-      if (focusTarget) {
+      if (focusTarget && saved.focusedInView && saved.focusedOffsetTop !== null) {
         const selector = saved.focusedSectionPath
           ? `[data-section-path="${cssEscape(saved.focusedSectionPath)}"] [data-line-key="${focusTarget}"], [data-section-path="${cssEscape(saved.focusedSectionPath)}"] [data-left-key="${focusTarget}"], [data-section-path="${cssEscape(saved.focusedSectionPath)}"] [data-right-key="${focusTarget}"]`
           : `[data-line-key="${focusTarget}"], [data-left-key="${focusTarget}"], [data-right-key="${focusTarget}"]`;
+        // No unscoped fallback. A `"SIDE:line"` key repeats across a folder
+        // document, so widening the search to the whole container would find
+        // the same line number in a different FILE and scroll there — the very
+        // failure this anchor exists to prevent. If the row is not in its own
+        // section yet (its chunk has not mounted), the reconciler simply tries
+        // again on the next frame.
         targetEl = container.current.querySelector<HTMLElement>(selector);
-        if (!targetEl && saved.focusedSectionPath) {
-          targetEl = container.current.querySelector<HTMLElement>(
-            `[data-line-key="${focusTarget}"], [data-left-key="${focusTarget}"], [data-right-key="${focusTarget}"]`,
-          );
-        }
-        if (targetEl && saved.focusedInView && saved.focusedOffsetTop !== null) {
+        if (targetEl) {
           targetOffsetTop = saved.focusedOffsetTop;
           preserveExactOffset = true;
         }
@@ -3849,22 +4358,64 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
         }
       }
 
+      // 3. Priority: visible section in Folder View if no code row matched (e.g. section header/placeholder in view)
+      if (!targetEl && saved.visibleSectionPath) {
+        const sectionEl = container.current.querySelector<HTMLElement>(
+          `[data-section-path="${cssEscape(saved.visibleSectionPath)}"]`,
+        );
+        if (sectionEl) {
+          targetEl = sectionEl;
+          if (saved.sectionOffsetTop !== null && saved.sectionOffsetTop !== undefined) {
+            targetOffsetTop = saved.sectionOffsetTop;
+            preserveExactOffset = true;
+          }
+        }
+      }
+
+      // 4. Fallback: line in focus even if previously out of view. Scoped to
+      // its own file for the same reason as priority 1 — an unscoped match
+      // here scrolled to a same-numbered line in a different file, which in a
+      // folder document is a jump of thousands of pixels.
+      if (!targetEl && focusTarget) {
+        const selector = saved.focusedSectionPath
+          ? `[data-section-path="${cssEscape(saved.focusedSectionPath)}"] [data-line-key="${focusTarget}"], [data-section-path="${cssEscape(saved.focusedSectionPath)}"] [data-left-key="${focusTarget}"], [data-section-path="${cssEscape(saved.focusedSectionPath)}"] [data-right-key="${focusTarget}"]`
+          : `[data-line-key="${focusTarget}"], [data-left-key="${focusTarget}"], [data-right-key="${focusTarget}"]`;
+        targetEl = container.current.querySelector<HTMLElement>(selector);
+      }
+
       if (targetEl) {
         const containerRect = container.current.getBoundingClientRect();
         if (preserveExactOffset && targetOffsetTop !== null && containerRect.height > 0) {
           const newOffset = targetEl.getBoundingClientRect().top - containerRect.top;
-          container.current.scrollTop += newOffset - targetOffsetTop;
+          const delta = newOffset - targetOffsetTop;
+          container.current.scrollTop += delta;
+          // How far this pass had to move things. The reconciler reads it to
+          // decide whether the geometry has settled; a residual near zero means
+          // the anchor is where it was asked to be and the loop can stop.
+          lastAlignDeltaRef.current = delta;
           const afterRect = targetEl.getBoundingClientRect();
           const cRect = container.current.getBoundingClientRect();
           if (afterRect.bottom <= cRect.top || afterRect.top >= cRect.bottom) {
             targetEl.scrollIntoView({ block: "center" });
+            lastAlignDeltaRef.current = Infinity;
           }
         } else {
+          // No usable geometry (jsdom, a zero-height pane) or no remembered
+          // offset: centring is the only meaningful answer, and it is not a
+          // measurable correction, so the reconciler must not treat it as
+          // convergence evidence either way.
           targetEl.scrollIntoView({ block: "center" });
+          lastAlignDeltaRef.current = 0;
         }
         scrollMemory.set(scrollSlot, container.current.scrollTop);
+        // Our own write must not read back as a user scroll on the next scroll
+        // event. Without this the handler re-captured the anchor from the
+        // POST-correction position, so each pass re-based the target it was
+        // converging on and repeated corrections drifted.
+        lastCapturedScrollTopRef.current = container.current.scrollTop;
         return true;
       }
+      lastAlignDeltaRef.current = 0;
       return false;
     },
     [active, scrollSlot],
@@ -3874,17 +4425,16 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   useLayoutEffect(() => {
     if (!container.current || !hasContent) return;
 
-    prevIsPlaceholderRef.current = diff.isPlaceholderData;
-
     const isDisplayPrefCycle =
       pendingDisplayPrefCycleRef.current !== null ||
-      ((prevContextRef.current !== context || prevViewRef.current !== view) &&
-        prevNavKeyRef.current === navKey);
+      (displayPrefsChanged && prevNavKeyRef.current === navKey);
 
     if (isDisplayPrefCycle) {
       const saved = pendingDisplayPrefCycleRef.current ?? latestAnchorsRef.current;
       prevContextRef.current = context;
       prevViewRef.current = view;
+      prevWrapRef.current = wrapEnabled;
+      prevHideWhitespaceRef.current = hideWhitespace;
 
       if (saved) {
         const aligned = alignTargetInView(saved);
@@ -3897,9 +4447,11 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     const captured = captureContextAnchors(
       container.current,
       active ? useUi.getState().focusLine : null,
+      focusSectionPath,
     );
     latestAnchorsRef.current = captured;
     panelAnchors.set(memoryKey, captured);
+    lastCapturedScrollTopRef.current = container.current.scrollTop;
   }, [
     hasContent,
     diff.isPlaceholderData,
@@ -3912,71 +4464,279 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     memoryKey,
   ]);
 
-  // In Folder View (or when diffs load asynchronously), observe DOM mutations to keep
-  // the target line in view as sections expand/render their diff rows.
-  useEffect(() => {
-    if (!pendingDisplayPrefCycleRef.current || !container.current) return undefined;
-    if (typeof MutationObserver === "undefined") return undefined;
+  /**
+   * The pane's one scroll-anchor reconciler.
+   *
+   * Replaces a `MutationObserver` on the whole `.diff` subtree that re-ran
+   * `alignTargetInView` on every mutation batch and switched itself off after
+   * 400ms of quiet, capped at 2500ms. Two things were wrong with that shape:
+   *
+   *  - It stopped on a CLOCK, not on being finished. In a folder document at
+   *    full context, sections and row chunks keep mounting well past 2.5s, so
+   *    the observer disconnected while content above the anchor was still
+   *    growing and left the final resting position simply wrong.
+   *  - While it ran it was a non-contractive loop: align writes `scrollTop`,
+   *    that moves the near set, the observer mounts sections, those are
+   *    mutations, which align again — each pass re-deriving its target from a
+   *    seconds-old captured offset.
+   *
+   * This version converges instead. Each pass applies the residual between
+   * where the anchor is and where it was, and stops once two consecutive
+   * frames need no meaningful correction. Geometry that keeps changing keeps it
+   * armed for as long as that takes — which is the point.
+   */
+  const reconcileFrameRef = useRef<number | null>(null);
+  /**
+   * Whether a correction pass is already scheduled.
+   *
+   * Tracked separately from the frame handle because the handle is assigned
+   * AFTER `requestAnimationFrame` returns — which, with a synchronous
+   * scheduler, is after the callback has already run and cleared it. Keying
+   * the "already scheduled" test off the handle therefore left it looking
+   * permanently pending and silently dropped every later pass.
+   */
+  const scheduledRef = useRef(false);
+  const quietFramesRef = useRef(0);
+  /**
+   * True while a correction loop is in flight.
+   *
+   * Anchor re-capture must be frozen for the duration. A correction writes
+   * `scrollTop`, and content mounting under it fires more scroll events, so the
+   * scroll handler would re-capture the anchor from the half-corrected position
+   * and the loop would then faithfully converge on that — measurably: the
+   * focused line was restored correctly, then drifted ~300px and settled there.
+   * `alignTargetInView` suppressing its own single write was not enough,
+   * because the events that matter arrive on later frames.
+   */
+  const reconcilingRef = useRef(false);
 
-    const saved = pendingDisplayPrefCycleRef.current;
-    let timer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * The open correction SESSION, if any: `until` is when it lapses.
+   *
+   * Corrections are only ever allowed inside one of these, and only an explicit
+   * intent opens one — a context/view cycle, a sidebar/inspector toggle, a pane
+   * resize. This gate is the whole reason the session exists.
+   *
+   * Without it, the content-height observer opened a correction on ANY height
+   * change. In folder view, scrolling is itself a height change: the near-set
+   * observer mounts and unmounts sections as they pass the viewport. So a fast
+   * scroll fed itself — height changes, a correction runs, it writes
+   * `scrollTop` back toward an anchor the reader has already left, that moves
+   * the near set, more sections mount, the height changes again. The view
+   * shook and dragged itself backwards against the scroll; measured, 48 of 50
+   * scroll steps were pulled back, by up to 600px.
+   *
+   * Free scrolling now performs no corrections at all. The observer may only
+   * EXTEND a session that an intent already opened, which is what keeps late
+   * content (sections still arriving seconds after a context switch) correct.
+   */
+  const correctionRef = useRef<{ until: number } | null>(null);
 
-    const observer = new MutationObserver(() => {
-      const aligned = alignTargetInView(saved);
-      if (aligned && dir === null && !diff.isPlaceholderData) {
-        pendingDisplayPrefCycleRef.current = null;
-        observer.disconnect();
-        return;
+  /** Abandon any correction in flight and re-arm normal anchor tracking. */
+  const endCorrection = useCallback(() => {
+    correctionRef.current = null;
+    reconcilingRef.current = false;
+    scheduledRef.current = false;
+    quietFramesRef.current = 0;
+    pendingDisplayPrefCycleRef.current = null;
+    if (reconcileFrameRef.current !== null && typeof cancelAnimationFrame !== "undefined") {
+      cancelAnimationFrame(reconcileFrameRef.current);
+    }
+    reconcileFrameRef.current = null;
+  }, []);
+
+  const reconcile = useCallback(() => {
+    scheduledRef.current = false;
+    reconcileFrameRef.current = null;
+    const correction = correctionRef.current;
+    // The session may have been closed under us by a user scroll, or lapsed.
+    if (!correction || now() > correction.until) {
+      endCorrection();
+      return;
+    }
+    const saved = pendingDisplayPrefCycleRef.current ?? latestAnchorsRef.current;
+    if (!saved || !container.current) {
+      endCorrection();
+      return;
+    }
+    const before = container.current.scrollTop;
+    alignTargetInView(saved);
+    const moved = Math.abs(container.current.scrollTop - before);
+    // `Infinity` means the pass gave up on offset preservation and centred the
+    // target instead; that is a deliberate jump, not a residual to chase.
+    const settled = moved < 1 || lastAlignDeltaRef.current === Infinity;
+    quietFramesRef.current = settled ? quietFramesRef.current + 1 : 0;
+    if (quietFramesRef.current >= RECONCILE_QUIET_FRAMES) {
+      // The loop stops, but the session stays open until it lapses, so a later
+      // burst of content — a folder section whose fetch lands seconds after the
+      // context switch — can still be corrected for. Re-capture stays frozen
+      // meanwhile, so the anchor cannot be re-based onto corrected geometry.
+      reconcilingRef.current = false;
+      if (reconcileFrameRef.current !== null && typeof cancelAnimationFrame !== "undefined") {
+        cancelAnimationFrame(reconcileFrameRef.current);
       }
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
-        pendingDisplayPrefCycleRef.current = null;
-        observer.disconnect();
-      }, 300);
+      reconcileFrameRef.current = null;
+      scheduledRef.current = false;
+      return;
+    }
+    if (typeof requestAnimationFrame !== "undefined") {
+      scheduledRef.current = true;
+      reconcileFrameRef.current = requestAnimationFrame(reconcile);
+    }
+  }, [alignTargetInView, endCorrection]);
+
+  /** Schedule a correction pass inside the OPEN session. Coalesced per frame. */
+  const runCorrection = useCallback(() => {
+    if (!hasContent || !correctionRef.current) return;
+    quietFramesRef.current = 0;
+    reconcilingRef.current = true;
+    if (scheduledRef.current) return;
+    if (typeof requestAnimationFrame === "undefined") {
+      reconcile();
+      return;
+    }
+    scheduledRef.current = true;
+    reconcileFrameRef.current = requestAnimationFrame(reconcile);
+  }, [hasContent, reconcile]);
+
+  /**
+   * Open a correction session and start correcting.
+   *
+   * `windowMs` is how long late geometry changes may still be corrected for.
+   * A context cycle needs seconds, because folder sections fetch and mount
+   * over that long; a pane toggle or resize settles within a frame or two, so
+   * its window is short. A user scroll gesture closes the session early
+   * regardless — see the cancel handlers on the scroll container.
+   */
+  const beginCorrection = useCallback(
+    (windowMs: number) => {
+      if (!hasContent) return;
+      correctionRef.current = { until: now() + windowMs };
+      runCorrection();
+    },
+    [hasContent, runCorrection],
+  );
+
+  useEffect(
+    () => () => {
+      if (reconcileFrameRef.current !== null && typeof cancelAnimationFrame !== "undefined") {
+        cancelAnimationFrame(reconcileFrameRef.current);
+      }
+    },
+    [],
+  );
+
+  /**
+   * `armReconcile` behind a ref, so the observers that drive it install ONCE.
+   *
+   * `alignTargetInView` depends on `scrollSlot`, which contains `context` — so
+   * `armReconcile`'s identity changes on exactly the events the reconciler
+   * exists to handle. With the callback in a dependency list, each of those
+   * events tore its observers down and rebuilt them, and a rebuilt observer
+   * takes the CURRENT size as its baseline. When that re-subscribe landed after
+   * the new content had already grown, the growth was folded into the baseline
+   * and never reported: the anchor sat ~1000px out with no further correction
+   * pass. Caught by driving a 192-file PR in a real browser — whether the
+   * correction happened at all came down to the timing of that re-subscribe.
+   */
+  const armRef = useRef(runCorrection);
+  armRef.current = runCorrection;
+  const beginRef = useRef(beginCorrection);
+  beginRef.current = beginCorrection;
+  const endRef = useRef(endCorrection);
+  endRef.current = endCorrection;
+
+  // A display-pref cycle (context / view) changes every row in the document,
+  // and in folder view the replacement arrives section by section over as long
+  // as the fetches take. Arm the reconciler and let it converge.
+  useEffect(() => {
+    if (!pendingDisplayPrefCycleRef.current) return;
+    // The window was chosen when the cycle was captured, while the `prev*`
+    // refs still described the old state — a `wrap` toggle settles in a frame,
+    // a context or whitespace change keeps arriving over the network.
+    beginCorrection(pendingWindowRef.current);
+  }, [context, view, wrapEnabled, hideWhitespace, beginCorrection]);
+
+  /**
+   * Content-height changes: sections mounting, row chunks mounting, threads
+   * expanding, placeholders swapping for real bodies. Any of those can change
+   * the height ABOVE the anchor and slide it.
+   *
+   * A `ResizeObserver` on the document wrapper answers this for a fraction of
+   * the cost of the `MutationObserver` it replaces — no `childList`/`subtree`
+   * traversal, one coalesced callback per frame — and it catches height changes
+   * that are not DOM mutations at all (a re-wrap, an image loading).
+   */
+  const contentHeightRef = useRef<number | null>(null);
+  useEffect(() => {
+    const node = container.current;
+    if (!node || typeof ResizeObserver === "undefined") return undefined;
+    const observer = new ResizeObserver(() => {
+      // The container's own `scrollHeight` IS the content height, so read that
+      // rather than trusting any one child's box. Observing only
+      // `firstElementChild` was wrong: that child is the scope banner whenever
+      // one renders (a commit or range scope), in which case the document's
+      // growth was never observed at all and late-arriving content could
+      // strand the anchor with no correction.
+      const next = node.scrollHeight;
+      if (contentHeightRef.current === next) return;
+      // Baseline in a ref, not a closure variable, so it survives the
+      // re-subscribes this effect does — see `armRef`.
+      contentHeightRef.current = next;
+      // Extend an open session only. A height change on its own is NOT a
+      // reason to move the reader: in folder view, scrolling changes the
+      // height continuously as sections mount and unmount, and correcting
+      // for that fought the scroll (see `correctionRef`).
+      if (!correctionRef.current) return;
+      armRef.current();
     });
-
-    observer.observe(container.current, {
-      childList: true,
-      subtree: true,
-    });
-
-    const maxTimer = setTimeout(() => {
-      pendingDisplayPrefCycleRef.current = null;
-      observer.disconnect();
-    }, 2000);
-
-    return () => {
-      observer.disconnect();
-      if (timer) clearTimeout(timer);
-      clearTimeout(maxTimer);
-    };
-  }, [context, view, alignTargetInView, dir, diff.isPlaceholderData]);
+    // Every element child, so the content is covered whatever the pane is
+    // rendering — folder document, single-file body, banner above either.
+    for (const child of node.children) observer.observe(child);
+    return () => observer.disconnect();
+  }, [hasContent, dir, path]);
 
   const panelCount = useUi((state) => state.panels.panels.length);
-  const prevPanelCountRef = useRef(panelCount);
+  const sidebarOpen = useUi((state) => state.sidebarOpen);
+  const inspectorOpen = useUi((state) => state.inspector.open);
+  const layoutSig = `${panelCount}|${sidebarOpen}|${inspectorOpen}`;
+  const prevLayoutSigRef = useRef(layoutSig);
 
-  // When panel count changes (a split pane was opened or closed beside this one),
-  // keep the currently focused or in-view line in view.
+  /**
+   * Panel count, sidebar, inspector: a discrete layout change that resizes this
+   * pane. Align immediately (the width is already in the DOM by the time a
+   * layout effect runs, so this pass is correct for the frame), THEN arm the
+   * reconciler.
+   *
+   * The arming is the fix for the folder-view case. This effect used to be the
+   * whole story, and it fires before the near-set observer has recomputed for
+   * the new viewport — so milliseconds later the observer swapped sections
+   * above the anchor between placeholders and real bodies, the content above
+   * changed height, and the anchor slid. Nothing corrected it, because the
+   * mutation-chasing loop was armed only for context/view cycles, never for a
+   * pane toggle. That is exactly the reported "positioning doesn't work when
+   * opening/closing panes".
+   */
   useLayoutEffect(() => {
     if (!container.current || !hasContent) return;
-    if (prevPanelCountRef.current !== panelCount) {
-      prevPanelCountRef.current = panelCount;
-      const saved = latestAnchorsRef.current;
-      if (saved) {
-        alignTargetInView(saved);
-      } else {
-        const currentFocus = active ? useUi.getState().focusLine : null;
-        if (currentFocus) {
-          const target = container.current.querySelector<HTMLElement>(
-            `[data-line-key="${currentFocus}"], [data-left-key="${currentFocus}"], [data-right-key="${currentFocus}"]`,
-          );
-          if (target) {
-            target.scrollIntoView({ block: "center" });
-          }
+    if (prevLayoutSigRef.current === layoutSig) return;
+    prevLayoutSigRef.current = layoutSig;
+    const saved = latestAnchorsRef.current;
+    if (saved) {
+      alignTargetInView(saved);
+      beginCorrection(LAYOUT_CORRECTION_MS);
+    } else {
+      const currentFocus = active ? useUi.getState().focusLine : null;
+      if (currentFocus) {
+        const target = container.current.querySelector<HTMLElement>(
+          `[data-line-key="${currentFocus}"], [data-left-key="${currentFocus}"], [data-right-key="${currentFocus}"]`,
+        );
+        if (target) {
+          target.scrollIntoView({ block: "center" });
         }
       }
     }
-  }, [panelCount, hasContent, active, alignTargetInView]);
+  }, [layoutSig, hasContent, active, alignTargetInView, beginCorrection]);
 
   // When active single-file diff content renders, if a focusLine is set, keep it centered in view
   useEffect(() => {
@@ -3998,6 +4758,28 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   // file must not steal the scroll. A search jump to a `context`/`repo`
   // result also widens the diff context first (see `jumpToSearchResult`) so
   // the row exists at all — an add/del row always does, regardless of context.
+  /**
+   * Re-capture the scroll anchor whenever the focused line changes.
+   *
+   * Clicking a gutter number sets `focusLine` (`beginLineSelection`) and fires
+   * no scroll event, so the last capture — taken on the previous scroll — knows
+   * nothing about it. Everything that later tries to hold the reader's place
+   * reads that capture: the context-cycle path and the sidebar/inspector
+   * `layoutSig` path both did, so both fell back to preserving the topmost
+   * visible ROW instead of the clicked line. At a wider context the rows
+   * between the two expand, and the line the user had just clicked ended up
+   * ~1000-3500px away. Refreshing here means the anchor always knows the
+   * current focus, and it is captured while the geometry is still the
+   * pre-change one, which is what an anchor has to be.
+   */
+  const focusedLine = useUi((state) => (active ? state.focusLine : null));
+  useEffect(() => {
+    if (!container.current || !hasContent) return;
+    const captured = captureContextAnchors(container.current, focusedLine, focusSectionPath);
+    latestAnchorsRef.current = captured;
+    panelAnchors.set(memoryKey, captured);
+  }, [focusedLine, focusSectionPath, hasContent, memoryKey]);
+
   const flashLine = useUi((state) => (active ? state.flashLine : null));
   useEffect(() => {
     if (!flashLine || !active || !file || !container.current) return;
@@ -4017,6 +4799,77 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     return () => {
       cleanupGutterDrag();
     };
+  }, []);
+
+  const targetAnchor =
+    (active ? useUi.getState().focusLine : null) ??
+    pendingDisplayPrefCycleRef.current?.focusLine ??
+    pendingDisplayPrefCycleRef.current?.anchors[0]?.key ??
+    latestAnchorsRef.current?.focusLine ??
+    latestAnchorsRef.current?.anchors[0]?.key ??
+    null;
+
+  const onAlign = useCallback(() => {
+    const saved = latestAnchorsRef.current;
+    if (saved) {
+      alignTargetInView(saved);
+    } else {
+      const currentFocus = active ? useUi.getState().focusLine : null;
+      if (currentFocus && container.current) {
+        const target = container.current.querySelector<HTMLElement>(
+          `[data-line-key="${currentFocus}"], [data-left-key="${currentFocus}"], [data-right-key="${currentFocus}"]`,
+        );
+        if (target) {
+          target.scrollIntoView({ block: "center" });
+        }
+      }
+    }
+  }, [active, alignTargetInView]);
+
+  /**
+   * Width-driven realignment, for the whole pane, once per resize.
+   *
+   * This replaces a per-section effect that fired `onAlign` from inside every
+   * mounted `FileDiffBody` whenever its own measured table width changed. In a
+   * folder document that meant N `alignTargetInView` passes per resize frame —
+   * N whole-document `querySelector` sweeps and N `scrollTop` writes competing
+   * inside a single frame, each one invalidating the layout the next was about
+   * to read. One observer on the scroll container answers the same question
+   * once, and it also covers the cases the per-section version missed: unified
+   * view (which has no measured width at all) and a pane that resizes without
+   * any section remeasuring.
+   *
+   * Width matters here even in unified view because `wrap` defaults to on
+   * (`store.ts`), so a narrower pane genuinely re-wraps — and re-heights — every
+   * line above the viewport. That is why this cannot be dropped once section
+   * heights are honest: the correction is permanent infrastructure, not a
+   * transitional patch.
+   */
+  const paneWidthRef = useRef<number | null>(null);
+  const onAlignRef = useRef(onAlign);
+  onAlignRef.current = onAlign;
+  useEffect(() => {
+    const node = container.current;
+    if (!node || typeof ResizeObserver === "undefined") return undefined;
+    const observer = new ResizeObserver((entries) => {
+      const next = entries[0]?.contentRect.width;
+      // Height-only changes are the document growing under us as sections and
+      // chunks mount; those are the scroll-anchor reconciler's business, not a
+      // relayout of the lines themselves.
+      if (next === undefined || paneWidthRef.current === next) return;
+      const first = paneWidthRef.current === null;
+      paneWidthRef.current = next;
+      // The first measurement is just this pane learning its own size; there
+      // is nothing to hold in place yet, and opening a session for it would
+      // correct against an anchor captured before anything rendered.
+      if (first) return;
+      onAlignRef.current();
+      // A width change is a real intent (a drag, a dock split, a window
+      // resize): it re-wraps every line, so the reader's place must be held.
+      beginRef.current(LAYOUT_CORRECTION_MS);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
   }, []);
 
   const body = (): ReactNode => {
@@ -4043,6 +4896,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
         <FileDiffBody
           path={path}
           active={active}
+          targetAnchor={targetAnchor}
           loading={<LoadingLine text="Loading diff…" className="empty" />}
         />
       </>
@@ -4053,12 +4907,36 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     <div
       className="diff"
       ref={container}
+      /**
+       * A scroll GESTURE always wins over a correction in flight.
+       *
+       * These are the inputs that mean "I am driving the scroll now": the
+       * wheel, a touch drag, a scrollbar/middle-click press. Without this, a
+       * correction session opened by a context switch could still be settling
+       * when the reader starts scrolling, and it would drag them back toward
+       * an anchor they had deliberately left. `onScroll` is deliberately NOT
+       * one of these — a correction writes `scrollTop` and so fires it too,
+       * which would cancel the very session doing the work.
+       */
+      onWheelCapture={() => endRef.current()}
+      onTouchStartCapture={() => endRef.current()}
+      onPointerDownCapture={() => endRef.current()}
       onScroll={(event) => {
-        scrollMemory.set(scrollSlot, event.currentTarget.scrollTop);
-        if (container.current && !pendingDisplayPrefCycleRef.current) {
+        const scrollTop = event.currentTarget.scrollTop;
+        scrollMemory.set(scrollSlot, scrollTop);
+        if (
+          container.current &&
+          !pendingDisplayPrefCycleRef.current &&
+          // Never re-baseline the anchor from a position the reconciler is
+          // still in the middle of correcting — see `reconcilingRef`.
+          !reconcilingRef.current &&
+          lastCapturedScrollTopRef.current !== scrollTop
+        ) {
+          lastCapturedScrollTopRef.current = scrollTop;
           const captured = captureContextAnchors(
             container.current,
             active ? useUi.getState().focusLine : null,
+            focusSectionPath,
           );
           latestAnchorsRef.current = captured;
           panelAnchors.set(memoryKey, captured);

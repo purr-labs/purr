@@ -255,6 +255,24 @@
 
 .file-section {
   border-bottom: 1px solid var(--border);
+  /* A folder document is one very tall scroller holding many independent diff
+     tables. Without containment, anything that changes one section's layout —
+     a section mounting, a chunk mounting, the pane getting narrower — dirties
+     layout for the whole document, every table in it included. `layout`
+     isolates each section's internal reflow from its siblings; `paint` lets the
+     browser skip painting sections that are scrolled out of view.
+
+     Deliberately NOT `size` (the section's height must still come from its
+     content — that is what keeps the scrollbar honest) and NOT
+     `content-visibility: auto`: skipping layout for off-screen sections would
+     make `getBoundingClientRect` inside them return intrinsic-size fiction,
+     which is exactly what the scroll-anchor capture and alignment read.
+
+     Sticky is unaffected: both sticky layers here (`.file-section-head` and
+     `tr.hunk-head`) resolve against the nearest scrollport, `.diff`, which
+     containment on the section does not change, and each is bounded by its own
+     section anyway. */
+  contain: layout paint;
 }
 
 .file-section-head {

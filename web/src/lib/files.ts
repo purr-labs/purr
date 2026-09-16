@@ -23,6 +23,45 @@ export const filesInScope = (session: SessionWithRanges, scope: string): FileVie
 };
 
 /**
+ * `filesInScope` as a path -> file lookup, built once per file LIST and cached
+ * against it.
+ *
+ * Why this exists: the folder view mounts many `FileDiffBody` sections at once,
+ * and several per-file facts (the large-diff gate, the blob oid, the reverted
+ * banner) were each doing `filesInScope(...).find(entry => entry.path === path)`.
+ * That is O(files) per section per render — O(sections x files) for the document,
+ * and in "View all" the file list is the whole PR. Memoizing inside each caller
+ * did not fix it either: those memos key on `session`, so one session refetch
+ * invalidated every one of them in the same render pass.
+ *
+ * The cache is a `WeakMap` on the ARRAY `filesInScope` returns, not on
+ * `(session, scope)`: every scope's list is a stable reference owned by the
+ * session payload (`headFiles`, a commit's `files`, a fetched range view), so
+ * the array doubles as the cache key and the invalidation signal — a new session
+ * payload brings new arrays, and the old maps become garbage on their own.
+ */
+const fileMaps = new WeakMap<readonly FileView[], Map<string, FileView>>();
+
+export const fileMapInScope = (
+  session: SessionWithRanges,
+  scope: string,
+): Map<string, FileView> => {
+  const files = filesInScope(session, scope);
+  const cached = fileMaps.get(files);
+  if (cached) return cached;
+  const map = new Map(files.map((file) => [file.path, file]));
+  fileMaps.set(files, map);
+  return map;
+};
+
+/** One file's `FileView` in `scope`, via the cached lookup. */
+export const fileInScope = (
+  session: SessionWithRanges,
+  scope: string,
+  path: string,
+): FileView | null => fileMapInScope(session, scope).get(path) ?? null;
+
+/**
  * Fuzzy path-shard matching: `query` splits on whitespace and `/` into shards, which
  * must match the path's `/`-segments IN ORDER (each shard substring-matches a segment
  * at the same-or-later depth than the previous shard) — like GitHub/VS Code, order is

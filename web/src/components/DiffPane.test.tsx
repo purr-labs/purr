@@ -35,7 +35,14 @@ import {
   renderWithData,
   resetUi,
 } from "../test/fixtures.tsx";
-import { closePanelById, openFileComposer, openNoteForm, useUi } from "../store.ts";
+import {
+  closePanelById,
+  openFileComposer,
+  openNoteForm,
+  setHideWhitespace,
+  setWrap,
+  useUi,
+} from "../store.ts";
 import { cleanupGutterDrag, CommentBody, DiffPane, openComposer } from "./DiffPane.tsx";
 
 /** `queries.ts`'s `prKey` isn't exported; the diff query key mirrors it directly. */
@@ -1658,12 +1665,87 @@ describe("DiffPane split resize handle", () => {
 
     fireEvent.pointerDown(handle, { clientX: 500, pointerId: 1 });
     // Drag near the right edge — left should end up with the larger share.
-    fireEvent(document, new PointerEvent("pointermove", { clientX: 800 }));
-    fireEvent(document, new PointerEvent("pointerup", {}));
+    fireEvent(document, new PointerEvent("pointermove", { clientX: 800, pointerId: 1 }));
+    fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
 
     const [, leftCodeAfter, , rightCodeAfter] = colWidths();
     expect(leftCodeAfter).not.toBe(leftCodeBefore);
     expect(leftCodeAfter).not.toBe(rightCodeAfter);
+  });
+
+  /**
+   * A press with no movement is a CLICK, and must leave the handle exactly
+   * where it was.
+   *
+   * The release path used to run regardless and `removeProperty("left")` on the
+   * way out, on the theory that React would re-apply its `style={{ left }}`.
+   * React only writes a style property when the rendered value CHANGES, and a
+   * release that commits the ratio it already had changes nothing — so the
+   * handle was left with no `left` at all, fell back to `auto` (computed 0px),
+   * and sat at the far left edge of the wrapper hundreds of px from the
+   * divider, where it could never be grabbed again. One click was enough, and
+   * double-clicking could not recover, because resetting a split that is
+   * already 50/50 is likewise a no-op for React.
+   */
+  it("leaves the handle in place after a click that is not a drag", () => {
+    renderDiffPane(LOPSIDED_DIFF);
+    stubTableRect();
+    const handle = document.querySelector<HTMLElement>(".split-resize-handle")!;
+    const leftBefore = handle.style.left;
+    expect(leftBefore).toContain("calc");
+
+    fireEvent.pointerDown(handle, { clientX: 500, pointerId: 1 });
+    fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
+
+    expect(handle.style.left, "a click must not strip the offset").toBe(leftBefore);
+    // …and the divider is still usable afterwards.
+    const [, leftCodeBefore] = colWidths();
+    fireEvent.pointerDown(handle, { clientX: 500, pointerId: 2 });
+    fireEvent(document, new PointerEvent("pointermove", { clientX: 800, pointerId: 2 }));
+    fireEvent(document, new PointerEvent("pointerup", { pointerId: 2 }));
+    expect(colWidths()[1], "still draggable after a click").not.toBe(leftCodeBefore);
+  });
+
+  /**
+   * The reported case: double-clicking an already-centred divider. Both halves
+   * of the gesture are clicks, and resetting to a ratio React already holds
+   * re-renders nothing — so nothing may depend on a render to put the handle
+   * back.
+   */
+  it("double-clicking an already-centred divider keeps it on the boundary", () => {
+    renderDiffPane(LOPSIDED_DIFF);
+    stubTableRect();
+    const handle = document.querySelector<HTMLElement>(".split-resize-handle")!;
+    const leftAtFifty = handle.style.left;
+    expect(leftAtFifty).toContain("calc");
+
+    fireEvent.pointerDown(handle, { clientX: 500, pointerId: 1 });
+    fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
+    fireEvent.pointerDown(handle, { clientX: 500, pointerId: 1 });
+    fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
+    fireEvent.dblClick(handle);
+
+    expect(handle.style.left, "handle is still on the boundary").toBe(leftAtFifty);
+    const [, leftCode, , rightCode] = colWidths();
+    expect(leftCode, "and the split is still even").toBe(rightCode);
+  });
+
+  it("double-click after a drag resets the split and the handle together", () => {
+    renderDiffPane(LOPSIDED_DIFF);
+    stubTableRect();
+    const handle = document.querySelector<HTMLElement>(".split-resize-handle")!;
+    const leftAtFifty = handle.style.left;
+
+    fireEvent.pointerDown(handle, { clientX: 500, pointerId: 1 });
+    fireEvent(document, new PointerEvent("pointermove", { clientX: 850, pointerId: 1 }));
+    fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
+    expect(handle.style.left).not.toBe(leftAtFifty);
+
+    fireEvent.dblClick(handle);
+
+    const [, leftCode, , rightCode] = colWidths();
+    expect(leftCode, "columns are even again").toBe(rightCode);
+    expect(handle.style.left, "handle is back on the boundary").toBe(leftAtFifty);
   });
 
   it("double-clicking the handle resets to 50/50", () => {
@@ -1672,8 +1754,8 @@ describe("DiffPane split resize handle", () => {
     const handle = document.querySelector(".split-resize-handle")!;
 
     fireEvent.pointerDown(handle, { clientX: 500, pointerId: 1 });
-    fireEvent(document, new PointerEvent("pointermove", { clientX: 900 }));
-    fireEvent(document, new PointerEvent("pointerup", {}));
+    fireEvent(document, new PointerEvent("pointermove", { clientX: 900, pointerId: 1 }));
+    fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
     const [, leftCodeMoved] = colWidths();
 
     fireEvent.dblClick(handle);
@@ -1765,6 +1847,13 @@ class FakeResizeObserver {
   disconnect(): void {}
 }
 
+/** The observers watching a `.diff-table-wrap`, i.e. the split-table-width
+ * ones — as opposed to the pane's single `.diff` container observer. */
+const tableWrapObservers = (): FakeResizeObserver[] =>
+  FakeResizeObserver.instances.filter((instance) =>
+    instance.observed.some((element) => element.classList.contains("diff-table-wrap")),
+  );
+
 const fireMeasurement = (widthPx: number): void => {
   expect(FakeResizeObserver.instances.length).toBeGreaterThan(0);
   act(() => {
@@ -1828,13 +1917,76 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
 
     const handle = document.querySelector(".split-resize-handle")!;
     fireEvent.pointerDown(handle, { clientX: 500, pointerId: 1 });
-    fireEvent(document, new PointerEvent("pointermove", { clientX: 800 }));
-    fireEvent(document, new PointerEvent("pointerup", {}));
+    fireEvent(document, new PointerEvent("pointermove", { clientX: 800, pointerId: 1 }));
+    fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
 
     const [, leftAfterDrag, , rightAfterDrag] = colWidths();
     expect(leftAfterDrag).not.toContain("calc");
     expect(leftAfterDrag).not.toBe(leftMeasured);
     expect(leftAfterDrag).not.toBe(rightAfterDrag);
+  });
+
+  /**
+   * Dragging the divider must not re-render on every pointer event.
+   *
+   * It used to call `setSplitRatio` per `pointermove`, so each event committed
+   * React state: a fresh `SplitColgroup` plus a walk over every row element in
+   * the file. Measured on a 2,000-row diff, that was ~2 `<col>` style writes
+   * per pointer event — one React commit each. Only two column widths actually
+   * change, so the gesture paints them directly and tells React once, at the
+   * end.
+   *
+   * `requestAnimationFrame` is deliberately NOT run here: that suppresses the
+   * imperative paint too, so any `<col>` write observed mid-gesture can only
+   * have come from a React commit.
+   */
+  it("commits split ratio state once per gesture, not once per pointermove", () => {
+    renderDiffPane(LOPSIDED_DIFF);
+    stubTableRect();
+    fireMeasurement(1000);
+    const [, leftBefore] = colWidths();
+    expect(leftBefore).toBe("444px");
+
+    const colgroup = document.querySelector(".diff-table > colgroup")!;
+    const observer = new MutationObserver(() => {});
+    observer.observe(colgroup, { attributes: true, subtree: true, attributeFilter: ["style"] });
+
+    const handle = document.querySelector(".split-resize-handle")!;
+    fireEvent.pointerDown(handle, { clientX: 500, pointerId: 1 });
+    for (const clientX of [560, 620, 680, 740, 800]) {
+      fireEvent(document, new PointerEvent("pointermove", { clientX, pointerId: 1 }));
+    }
+    // Five pointer events, no frame yet: nothing may have reached React.
+    // `takeRecords` drains synchronously — the observer's own callback is a
+    // microtask and would not have run inside this test body.
+    expect(observer.takeRecords(), "no React commit during the gesture").toHaveLength(0);
+
+    fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
+    expect(
+      observer.takeRecords().length,
+      "the gesture's single commit lands on pointerup",
+    ).toBeGreaterThan(0);
+    observer.disconnect();
+
+    const [, leftAfter, , rightAfter] = colWidths();
+    expect(leftAfter).not.toBe(leftBefore);
+    expect(leftAfter).not.toBe(rightAfter);
+    expect(leftAfter).not.toContain("calc");
+  });
+
+  it("ignores pointermoves from a different pointer than the one that started the drag", () => {
+    renderDiffPane(LOPSIDED_DIFF);
+    stubTableRect();
+    fireMeasurement(1000);
+    const [, leftBefore] = colWidths();
+
+    const handle = document.querySelector(".split-resize-handle")!;
+    fireEvent.pointerDown(handle, { clientX: 500, pointerId: 1 });
+    // A second finger moving elsewhere must not yank the divider.
+    fireEvent(document, new PointerEvent("pointermove", { clientX: 900, pointerId: 2 }));
+    fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
+
+    expect(colWidths()[1]).toBe(leftBefore);
   });
 
   it("observes the block-level wrapper, NOT the table — a px-pinned table can't report its own shrink", () => {
@@ -1848,8 +2000,16 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
     // whose width always tracks the panel.
     const observed = FakeResizeObserver.instances.flatMap((instance) => instance.observed);
     expect(observed.length).toBeGreaterThan(0);
-    for (const element of observed) {
+    // The pane also runs ONE observer on its own `.diff` scroll container, for
+    // width-driven realignment (it replaced a per-section `onAlign` fan-out).
+    // That one is not a table-width observer, so it is not what this pins.
+    const tableWidthObserved = observed.filter((element) => !element.classList.contains("diff"));
+    expect(tableWidthObserved.length).toBeGreaterThan(0);
+    for (const element of tableWidthObserved) {
       expect(element.classList.contains("diff-table-wrap")).toBe(true);
+    }
+    // The real invariant, across every observer: never the table itself.
+    for (const element of observed) {
       expect(element.tagName).not.toBe("TABLE");
     }
   });
@@ -1861,8 +2021,8 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
     // Drag the divider off-centre so there's a real ratio to preserve.
     const handle = document.querySelector(".split-resize-handle")!;
     fireEvent.pointerDown(handle, { clientX: 500, pointerId: 1 });
-    fireEvent(document, new PointerEvent("pointermove", { clientX: 700 }));
-    fireEvent(document, new PointerEvent("pointerup", {}));
+    fireEvent(document, new PointerEvent("pointermove", { clientX: 700, pointerId: 1 }));
+    fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
 
     const wide = colWidths().map((width) => parseFloat(width));
     const [leftWide, rightWide] = [wide[1]!, wide[3]!];
@@ -1902,8 +2062,8 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
 
     const handle = document.querySelector(".split-resize-handle")!;
     fireEvent.pointerDown(handle, { clientX: 500, pointerId: 1 });
-    fireEvent(document, new PointerEvent("pointermove", { clientX: 900 }));
-    fireEvent(document, new PointerEvent("pointerup", {}));
+    fireEvent(document, new PointerEvent("pointermove", { clientX: 900, pointerId: 1 }));
+    fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
 
     const [, leftAfter] = colWidths();
     expect(leftAfter).not.toContain("calc");
@@ -1954,8 +2114,8 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
 
     const handle = document.querySelector(".split-resize-handle")!;
     fireEvent.pointerDown(handle, { clientX: 500, pointerId: 1 });
-    fireEvent(document, new PointerEvent("pointermove", { clientX: 800 }));
-    fireEvent(document, new PointerEvent("pointerup", {}));
+    fireEvent(document, new PointerEvent("pointermove", { clientX: 800, pointerId: 1 }));
+    fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
 
     const [, leftAfterDrag] = colWidths();
     expect(leftAfterDrag).not.toContain("calc");
@@ -1992,7 +2152,9 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
     });
     renderDiffPane(gatedDiff, emptyReview, emptyNotes, gatedSession);
     expect(document.querySelector("table.diff-table")).toBeNull();
-    expect(FakeResizeObserver.instances).toHaveLength(0);
+    // No TABLE-width observer yet — the gated file has no table to measure.
+    // (The pane's own `.diff` container observer is a separate concern.)
+    expect(tableWrapObservers()).toHaveLength(0);
 
     fireEvent.click(screen.getByText("Load diff"));
     expect(document.querySelector("table.diff-table")).toBeTruthy();
@@ -2004,8 +2166,8 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
 
     const handle = document.querySelector(".split-resize-handle")!;
     fireEvent.pointerDown(handle, { clientX: 500, pointerId: 1 });
-    fireEvent(document, new PointerEvent("pointermove", { clientX: 800 }));
-    fireEvent(document, new PointerEvent("pointerup", {}));
+    fireEvent(document, new PointerEvent("pointermove", { clientX: 800, pointerId: 1 }));
+    fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
 
     const [, leftAfterDrag] = colWidths();
     expect(leftAfterDrag).not.toContain("calc");
@@ -2888,6 +3050,40 @@ describe("DiffPane scroll memory keyed by content", () => {
     spy.mockRestore();
   });
 
+  /**
+   * Wrap and whitespace are display preferences exactly like context and view:
+   * they keep the same document on screen while moving its content, so they
+   * have to hold the reader's place. Both were missing from every part of the
+   * cycle — `contentKey`, the pre-commit anchor capture, `isDisplayPrefCycle`,
+   * and the effect that opens a correction session — so toggling either simply
+   * dropped the reader wherever the new layout landed. Measured on a 900-row
+   * split diff before the fix: -3,099px for wrap, -3,086px for whitespace.
+   */
+  it("preserves scroll and realigns when toggling wrap", () => {
+    renderBothScopes();
+    scrollTo(140);
+    act(() => useUi.setState({ focusLine: "RIGHT:8" }));
+    const spy = vi.spyOn(Element.prototype, "scrollIntoView");
+    act(() => setWrap(!useUi.getState().wrap));
+    // Not reset to 0 and not restored from another slot: `wrap` is part of
+    // `contentKey`, so without the display-pref guard the scroll-restore
+    // effect would fire on this toggle and hard-reset the position.
+    expect(scroller().scrollTop).toBe(140);
+    expect(spy, "the toggle opens a correction and realigns").toHaveBeenCalled();
+    spy.mockRestore();
+  });
+
+  it("preserves scroll and realigns when toggling whitespace", () => {
+    renderBothScopes();
+    scrollTo(140);
+    act(() => useUi.setState({ focusLine: "RIGHT:8" }));
+    const spy = vi.spyOn(Element.prototype, "scrollIntoView");
+    act(() => setHideWhitespace(!useUi.getState().hideWhitespace));
+    expect(scroller().scrollTop).toBe(140);
+    expect(spy, "the toggle opens a correction and realigns").toHaveBeenCalled();
+    spy.mockRestore();
+  });
+
   it("preserves position and focusLine when opening a split panel for the same file", () => {
     renderBothScopes();
     scrollTo(140);
@@ -2910,6 +3106,37 @@ describe("DiffPane scroll memory keyed by content", () => {
     act(() => closePanelById(secondPanelId));
     expect(useUi.getState().panels.panels).toHaveLength(1);
     expect(useUi.getState().focusLine).toBe("RIGHT:8");
+  });
+
+  it("preserves focusLine and position when collapsing the left sidebar", () => {
+    renderBothScopes();
+    scrollTo(140);
+    act(() => useUi.setState({ focusLine: "RIGHT:8", sidebarOpen: true }));
+    const spy = vi.spyOn(Element.prototype, "scrollIntoView");
+    act(() => useUi.setState({ sidebarOpen: false }));
+    expect(useUi.getState().focusLine).toBe("RIGHT:8");
+    expect(spy).toHaveBeenCalled();
+    spy.mockRestore();
+  });
+
+  it("preserves focusLine and position when collapsing the inspector right sidebar", () => {
+    renderBothScopes();
+    scrollTo(140);
+    act(() =>
+      useUi.setState({
+        focusLine: "RIGHT:8",
+        inspector: { open: true, tab: "convo" },
+      }),
+    );
+    const spy = vi.spyOn(Element.prototype, "scrollIntoView");
+    act(() =>
+      useUi.setState({
+        inspector: { open: false, tab: "convo" },
+      }),
+    );
+    expect(useUi.getState().focusLine).toBe("RIGHT:8");
+    expect(spy).toHaveBeenCalled();
+    spy.mockRestore();
   });
 });
 

@@ -5,7 +5,7 @@ import type { ReactElement, ReactNode } from "react";
 import type { ReviewPayload, SessionPayload } from "@purr/api-types";
 
 import { moveFile, toggleFolderView } from "../actions.ts";
-import type { PanelLayout } from "../lib/panels.ts";
+import { panelAnchors, type PanelLayout } from "../lib/panels.ts";
 import type { SessionWithRanges } from "../lib/scope.ts";
 import { notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
@@ -94,6 +94,10 @@ const renderFolder = (review: ReviewPayload = emptyReview): void => {
 const codeCol = (table: HTMLTableElement): HTMLElement =>
   table.querySelector<HTMLElement>("colgroup col:nth-child(2)")!;
 
+/** The pane's stored anchor capture. `panelAnchors` is keyed
+ * `<prTabKey>|<panelId>` and these suites run a single pane. */
+const anchorFor = (): { focusLine: string | null } | undefined => [...panelAnchors.values()][0];
+
 const sectionFor = (path: string): HTMLElement => {
   const section = document.querySelector<HTMLElement>(`[data-section-path="${path}"]`);
   expect(section, path).toBeTruthy();
@@ -119,6 +123,109 @@ describe("FolderDiff", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     queryClient.clear();
+  });
+
+  /**
+   * Clicking a gutter number sets `focusLine` and fires no scroll event, so the
+   * anchor capture taken on the previous scroll knows nothing about it.
+   * Everything that later holds the reader's place reads that capture — the
+   * context-cycle path and the sidebar/inspector path both do — so a stale one
+   * meant falling back to preserving the topmost visible ROW instead of the
+   * clicked line. At a wider context the rows in between expand, and the line
+   * the user had just clicked ended up ~1000-3500px away. The pane therefore
+   * re-captures whenever the focused line changes.
+   */
+  /**
+   * A content-height change on its own must never move the reader.
+   *
+   * In folder view, scrolling IS a height change: the near-set observer mounts
+   * and unmounts sections as they cross the viewport. An earlier version armed
+   * a scroll correction from that observer unconditionally, so a fast scroll
+   * fed itself — height changes, a correction writes `scrollTop` back toward an
+   * anchor the reader has already left, that moves the near set, more sections
+   * mount, the height changes again. The view shook and dragged itself
+   * backwards against the scroll (measured: 48 of 50 scroll steps pulled back,
+   * by up to 600px). Corrections are now gated on an explicit intent — a
+   * context/view cycle, a pane toggle, a resize — and a height change may only
+   * EXTEND a session one of those opened.
+   */
+  it("does not scroll when content height changes during ordinary scrolling", () => {
+    const fires: (() => void)[] = [];
+    class CapturingResizeObserver implements ResizeObserver {
+      private readonly callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+      }
+      observe(target: Element): void {
+        // The pane observes every child of its `.diff` scrollport to notice
+        // content-height changes; those are the callbacks this test drives.
+        if (target.parentElement?.classList.contains("diff")) {
+          fires.push(() => this.callback([], this));
+        }
+      }
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal("ResizeObserver", CapturingResizeObserver);
+    // Run correction frames inline so any correction is observable here.
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      cb(0);
+      return 0;
+    });
+    renderFolder();
+
+    expect(fires.length, "the pane observes its content's height").toBeGreaterThan(0);
+    const scroller = document.querySelector<HTMLElement>(".diff")!;
+    let contentHeight = 100_000;
+    Object.defineProperty(scroller, "scrollHeight", {
+      configurable: true,
+      get: () => contentHeight,
+    });
+    const growContent = (): void => {
+      contentHeight += 5_000;
+      act(() => {
+        for (const fire of fires) fire();
+      });
+    };
+
+    // Give the pane a real anchor to aim at, otherwise a correction would bail
+    // for want of one and this would pass without proving anything.
+    act(() => useUi.setState({ focusLine: "RIGHT:8" }));
+    expect(anchorFor()?.focusLine).toBe("RIGHT:8");
+
+    const intoView = vi.spyOn(Element.prototype, "scrollIntoView");
+    // Content height changing with no intent behind it — sections mounting
+    // under a scroll. Nothing may move.
+    growContent();
+    expect(intoView).not.toHaveBeenCalled();
+
+    // The same signal while a pane toggle's session is open must still
+    // correct: that is what keeps late geometry from stranding the anchor.
+    // (A pane toggle rather than a context cycle, because the fixture seeds
+    // diffs only at context 3 — re-keying the query would leave no rows to aim
+    // at.) The spy is cleared after the toggle's own correction so this
+    // asserts the OBSERVER path specifically.
+    act(() => useUi.setState({ sidebarOpen: !useUi.getState().sidebarOpen }));
+    expect(intoView, "the toggle itself corrects").toHaveBeenCalled();
+    intoView.mockClear();
+    growContent();
+    expect(intoView, "late content inside an open session corrects").toHaveBeenCalled();
+
+    intoView.mockRestore();
+  });
+
+  it("re-captures the scroll anchor when the focused line changes", () => {
+    renderFolder();
+
+    act(() => useUi.setState({ focusLine: "RIGHT:2" }));
+    expect(anchorFor()?.focusLine).toBe("RIGHT:2");
+
+    // A different line must not leave the previous one cached.
+    act(() => useUi.setState({ focusLine: "RIGHT:3" }));
+    expect(anchorFor()?.focusLine).toBe("RIGHT:3");
+
+    act(() => useUi.setState({ focusLine: null }));
+    expect(anchorFor()?.focusLine).toBeNull();
   });
 
   it("renders one section per file under the folder, in list order", () => {
@@ -728,8 +835,8 @@ describe("FolderDiff split resize handle — measured-width px path, per section
     const widgetHandle =
       sectionFor("src/widget.ts").querySelector<HTMLElement>(".split-resize-handle")!;
     fireEvent.pointerDown(widgetHandle, { clientX: 500, pointerId: 1 });
-    fireEvent(document, new PointerEvent("pointermove", { clientX: 800 }));
-    fireEvent(document, new PointerEvent("pointerup", {}));
+    fireEvent(document, new PointerEvent("pointermove", { clientX: 800, pointerId: 1 }));
+    fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
 
     expect(codeCol(widgetTable).style.width).not.toContain("calc");
     expect(codeCol(widgetTable).style.width).not.toBe(widgetColBefore);
@@ -877,5 +984,34 @@ describe("FolderDiff position preservation on display preference changes", () =>
     expect(useUi.getState().dir).toBeNull();
     expect(useUi.getState().path).toBe("src/widget.ts");
     expect(useUi.getState().focusLine).toBe("RIGHT:8");
+  });
+
+  it("preserves focusLine and position when collapsing the left sidebar in folder view", () => {
+    render(<DiffPane />, { wrapper });
+    act(() => useUi.setState({ focusLine: "RIGHT:8", sidebarOpen: true }));
+    const spy = vi.spyOn(Element.prototype, "scrollIntoView");
+    act(() => useUi.setState({ sidebarOpen: false }));
+    expect(useUi.getState().focusLine).toBe("RIGHT:8");
+    expect(spy).toHaveBeenCalled();
+    spy.mockRestore();
+  });
+
+  it("preserves focusLine and position when collapsing the inspector right sidebar in folder view", () => {
+    render(<DiffPane />, { wrapper });
+    act(() =>
+      useUi.setState({
+        focusLine: "RIGHT:8",
+        inspector: { open: true, tab: "convo" },
+      }),
+    );
+    const spy = vi.spyOn(Element.prototype, "scrollIntoView");
+    act(() =>
+      useUi.setState({
+        inspector: { open: false, tab: "convo" },
+      }),
+    );
+    expect(useUi.getState().focusLine).toBe("RIGHT:8");
+    expect(spy).toHaveBeenCalled();
+    spy.mockRestore();
   });
 });
