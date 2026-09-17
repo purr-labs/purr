@@ -143,6 +143,7 @@ import {
 } from "../lib/threadPlacement.ts";
 import { parseSinceScope, scopeChipLabel, scopeRevs, sinceScope } from "../lib/scope.ts";
 import { exactTime, relativeTime, relativeTimeLong } from "../lib/time.ts";
+import { activatePanel, setLocation, setActiveLocation } from "../lib/panels.ts";
 import {
   useBlobLines,
   useDiff,
@@ -173,6 +174,7 @@ import {
   prTabKey,
   registerEditing,
   saveDraft,
+  setActivePanel,
   setHoveredBlameOid,
   toast,
   unregisterEditing,
@@ -614,6 +616,11 @@ export const EditControls = ({
 };
 
 /**
+ * The dock panel ID this DiffPane is rendered in (if part of a dockview layout).
+ */
+export const PanelIdContext = createContext<string | undefined>(undefined);
+
+/**
  * The file whose diff body the current subtree renders under — null wherever
  * a comment card renders outside a diff (the Conversation pane's issue
  * comments have no file section to pin, nor do the inbox's excerpt rows).
@@ -959,6 +966,7 @@ const threadRange = (thread: ReviewThreadPayload): string => {
  * outdated marker. Resolved threads collapse to an expandable summary row.
  */
 const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
+  const panelId = useContext(PanelIdContext);
   const replyTo = useUi((state) => state.replyTo);
   // Resolve and unresolve share one key (two directions of one toggle), so both
   // buttons — only one is ever rendered — read the same pending state.
@@ -990,7 +998,12 @@ const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
           {!isLocalThread(thread) && (
             <button
               className="btn btn-ghost"
-              onClick={() => useUi.setState({ replyTo: thread.id })}
+              onClick={() => {
+                if (panelId && useUi.getState().panels.active !== panelId) {
+                  setActivePanel(panelId);
+                }
+                useUi.setState({ replyTo: thread.id });
+              }}
             >
               Reply
             </button>
@@ -1131,7 +1144,7 @@ const ComposerRow = ({
   // keyboard-specific code. The key spans BOTH modes on purpose (see
   // `addComment`): one draft, one comment, whichever button was clicked.
   const pr = useUi((state) => state.pr);
-  const path = useUi((state) => state.path);
+  const path = target.path;
   const anchorKey = pr ? commentKey(pr, path ?? "", target.side, target.line) : null;
   const posting = useInflight(anchorKey);
   /** WHICH button is posting — purely for the label, like the review bar's `submitting`. */
@@ -1754,18 +1767,63 @@ const UnplacedThreadsBlock = ({
 };
 
 /**
- * Opens the composer at a line of the ACTIVE file. A gutter range selection
+ * Opens the composer at a line of the file. A gutter range selection
  * covering that side+line — in the SAME file — turns it into a multi-line
  * comment for the selected range; a leftover selection from another file is
  * ignored (comments post to the active file's path).
+ *
+ * If targetPath or panelId are provided, the panel is activated so split
+ * panels (including inactive / left panes) can open composers directly.
  */
-export const openComposer = (side: Side, line: number): void => {
-  const { lineSelection, path } = useUi.getState();
-  const target: ComposerTarget =
-    lineSelection && path !== null && inSelection(lineSelection, path, side, line)
-      ? { path, ...selectionAnchor(lineSelection) }
-      : { path, side, line };
-  useUi.setState({ composer: target });
+export const openComposer = (
+  side: Side,
+  line: number,
+  targetPath?: string,
+  panelId?: string,
+): void => {
+  useUi.setState((state) => {
+    let panels = state.panels;
+    let path = targetPath ?? state.path;
+    let dir = state.dir;
+
+    let lineSelection = state.lineSelection;
+
+    if (panelId && state.panels.active !== panelId) {
+      panels = activatePanel(panels, panelId);
+      const panel = panels.panels.find((p) => p.id === panelId);
+      if (panel) {
+        if (targetPath && panel.dir !== null && panel.path !== targetPath) {
+          panels = setLocation(panels, panelId, targetPath, panel.dir);
+        }
+        path = targetPath ?? panel.path;
+        dir = panel.dir;
+      }
+      lineSelection = null;
+    } else if (targetPath && state.path !== targetPath) {
+      if (state.dir !== null) {
+        panels = setActiveLocation(panels, targetPath, state.dir);
+        path = targetPath;
+      }
+    }
+
+    const target: ComposerTarget =
+      lineSelection && path !== null && inSelection(lineSelection, path, side, line)
+        ? { path, ...selectionAnchor(lineSelection) }
+        : { path: path ?? "", side, line };
+
+    return {
+      panels,
+      path,
+      dir,
+      focusLine: `${side}:${line}`,
+      composer: target,
+      lineSelection:
+        lineSelection && path !== null && inSelection(lineSelection, path, side, line)
+          ? lineSelection
+          : null,
+      noteForm: null,
+    };
+  });
 };
 
 const MarkButton = ({
@@ -1777,6 +1835,7 @@ const MarkButton = ({
   side: Side;
   line: number;
 }): ReactNode => {
+  const panelId = useContext(PanelIdContext);
   const { coveredNew, coveredOld } = useContext(MarksCoverageContext);
   const isCovered = side === "RIGHT" ? coveredNew.has(line) : coveredOld.has(line);
   const lineSelection = useUi((state) => state.lineSelection);
@@ -1806,7 +1865,8 @@ const MarkButton = ({
           if (event.button !== 0) return;
           event.preventDefault();
           event.stopPropagation();
-          const activeSel = useUi.getState().lineSelection;
+          const isPanelSwitch = Boolean(panelId && useUi.getState().panels.active !== panelId);
+          const activeSel = isPanelSwitch ? null : useUi.getState().lineSelection;
           const isCoveredBySelection = Boolean(
             activeSel &&
             !event.shiftKey &&
@@ -1816,14 +1876,15 @@ const MarkButton = ({
           );
           startGutterDrag("mark", !isCovered, event.pointerId, asHtmlElement(event.currentTarget));
           if (!isCoveredBySelection) {
-            beginLineSelection(path, side, line, event.shiftKey);
+            beginLineSelection(path, side, line, event.shiftKey, panelId);
           }
         }}
         onMouseDown={(event) => {
           if (event.button !== 0) return;
           event.preventDefault();
           event.stopPropagation();
-          const activeSel = useUi.getState().lineSelection;
+          const isPanelSwitch = Boolean(panelId && useUi.getState().panels.active !== panelId);
+          const activeSel = isPanelSwitch ? null : useUi.getState().lineSelection;
           const isCoveredBySelection = Boolean(
             activeSel &&
             !event.shiftKey &&
@@ -1833,12 +1894,15 @@ const MarkButton = ({
           );
           startGutterDrag("mark", !isCovered, null, asHtmlElement(event.currentTarget));
           if (!isCoveredBySelection) {
-            beginLineSelection(path, side, line, event.shiftKey);
+            beginLineSelection(path, side, line, event.shiftKey, panelId);
           }
         }}
         onClick={(event) => {
           event.stopPropagation();
-          void toggleLineMark(path, side, line, event.shiftKey);
+          if (panelId && useUi.getState().panels.active !== panelId) {
+            setActivePanel(panelId);
+          }
+          void toggleLineMark(path, side, line, event.shiftKey, panelId);
         }}
       >
         <Check size={11} strokeWidth={2.6} aria-hidden="true" />
@@ -1847,35 +1911,57 @@ const MarkButton = ({
   );
 };
 
-const CommentButton = ({ side, line }: { side: Side; line: number }): ReactNode => (
-  <Tooltip content="Comment on this line (c)">
-    <button
-      className="comment-button"
-      aria-label="Comment on this line"
-      onClick={(event) => {
-        event.stopPropagation();
-        openComposer(side, line);
-      }}
-    >
-      +
-    </button>
-  </Tooltip>
-);
+const CommentButton = ({
+  path,
+  side,
+  line,
+}: {
+  path: string;
+  side: Side;
+  line: number;
+}): ReactNode => {
+  const panelId = useContext(PanelIdContext);
+  return (
+    <Tooltip content="Comment on this line (c)">
+      <button
+        className="comment-button"
+        aria-label="Comment on this line"
+        onClick={(event) => {
+          event.stopPropagation();
+          openComposer(side, line, path, panelId);
+        }}
+      >
+        +
+      </button>
+    </Tooltip>
+  );
+};
 
-const NoteAddButton = ({ side, line }: { side: Side; line: number }): ReactNode => (
-  <Tooltip content="Note this line (l)">
-    <button
-      className="comment-button note-add-button"
-      aria-label="Note this line"
-      onClick={(event) => {
-        event.stopPropagation();
-        openNoteForm(side, line);
-      }}
-    >
-      N
-    </button>
-  </Tooltip>
-);
+const NoteAddButton = ({
+  path,
+  side,
+  line,
+}: {
+  path: string;
+  side: Side;
+  line: number;
+}): ReactNode => {
+  const panelId = useContext(PanelIdContext);
+  return (
+    <Tooltip content="Note this line (l)">
+      <button
+        className="comment-button note-add-button"
+        aria-label="Note this line"
+        onClick={(event) => {
+          event.stopPropagation();
+          openNoteForm(side, line, path, panelId);
+        }}
+      >
+        N
+      </button>
+    </Tooltip>
+  );
+};
 
 /**
  * The third gutter affordance beside Comment (+) and Note (N): opens the
@@ -2249,7 +2335,7 @@ const handleGutterDragEnd = (): void => {
         ]);
         clearLineSelection();
       } else if (lineSelection.anchor !== lineSelection.head) {
-        openComposer(lineSelection.side, lineSelection.head);
+        openComposer(lineSelection.side, lineSelection.head, lineSelection.path);
       }
     }
   }
@@ -2355,7 +2441,10 @@ const gutterGestureProps = (
   path: string,
   side: Side,
   line: number,
-  { keepCoveringSelection = false }: { keepCoveringSelection?: boolean } = {},
+  {
+    keepCoveringSelection = false,
+    panelId,
+  }: { keepCoveringSelection?: boolean; panelId?: string } = {},
 ): {
   onPointerDown: PointerEventHandler;
   onMouseDown: MouseEventHandler;
@@ -2364,7 +2453,9 @@ const gutterGestureProps = (
   onPointerDown: (event) => {
     if (event.button !== 0) return;
     event.preventDefault();
+    const isPanelSwitch = Boolean(panelId && useUi.getState().panels.active !== panelId);
     if (
+      !isPanelSwitch &&
       keepCoveringSelection &&
       !event.shiftKey &&
       inSelection(useUi.getState().lineSelection, path, side, line)
@@ -2372,12 +2463,14 @@ const gutterGestureProps = (
       return;
     }
     startGutterDrag("comment", true, event.pointerId, asHtmlElement(event.currentTarget));
-    beginLineSelection(path, side, line, event.shiftKey);
+    beginLineSelection(path, side, line, event.shiftKey, panelId);
   },
   onMouseDown: (event) => {
     if (event.button !== 0) return;
     event.preventDefault();
+    const isPanelSwitch = Boolean(panelId && useUi.getState().panels.active !== panelId);
     if (
+      !isPanelSwitch &&
       keepCoveringSelection &&
       !event.shiftKey &&
       inSelection(useUi.getState().lineSelection, path, side, line)
@@ -2385,7 +2478,7 @@ const gutterGestureProps = (
       return;
     }
     startGutterDrag("comment", true, null, asHtmlElement(event.currentTarget));
-    beginLineSelection(path, side, line, event.shiftKey);
+    beginLineSelection(path, side, line, event.shiftKey, panelId);
   },
   onMouseEnter: (event) => {
     if (event.buttons === 1) {
@@ -2425,8 +2518,10 @@ const LineActionsStrip = ({
   isChanged?: boolean;
   onMouseEnter?: MouseEventHandler;
 }): ReactNode => {
+  const panelId = useContext(PanelIdContext);
   const { onPointerDown, onMouseDown, onMouseEnter } = gutterGestureProps(path, side, line, {
     keepCoveringSelection: true,
+    panelId,
   });
   return (
     <span
@@ -2441,9 +2536,9 @@ const LineActionsStrip = ({
       }}
       onMouseEnter={customOnMouseEnter ?? onMouseEnter}
     >
-      <CommentButton side={side} line={line} />
+      <CommentButton path={path} side={side} line={line} />
       {isChanged && <MarkButton path={path} side={side} line={line} />}
-      <NoteAddButton side={side} line={line} />
+      <NoteAddButton path={path} side={side} line={line} />
       <BlameButton path={path} oldPath={oldPath} side={side} line={line} />
     </span>
   );
@@ -2542,6 +2637,7 @@ const GutterCell = ({
       bogus selection target. */
   actions?: ReactNode;
 }): ReactNode => {
+  const panelId = useContext(PanelIdContext);
   const selected = useUi(
     (state) => line !== null && inSelection(state.lineSelection, path, side, line),
   );
@@ -2580,7 +2676,7 @@ const GutterCell = ({
       // target's side+line — both unified's two per-row cells and split's
       // one-per-side cell expose the same key, so one selector covers both.
       data-line-key={`${side}:${line}`}
-      {...gutterGestureProps(path, side, line)}
+      {...gutterGestureProps(path, side, line, { panelId })}
     >
       {stripe}
       {actions}
@@ -2598,6 +2694,7 @@ const HunkHead = ({
   columns: number;
   path: string;
 }): ReactNode => {
+  const panelId = useContext(PanelIdContext);
   const { coveredNew, coveredOld } = useContext(MarksCoverageContext);
   const pr = useUi((state) => state.pr);
   const busy = useInflight(pr ? marksWriteKey(pr) : null);
@@ -2631,7 +2728,12 @@ const HunkHead = ({
             ref={(el) => {
               if (el) el.indeterminate = isPartiallyCovered;
             }}
-            onClick={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation();
+              if (panelId && useUi.getState().panels.active !== panelId) {
+                setActivePanel(panelId);
+              }
+            }}
             onChange={() => void toggleHunkMark(path, hunk)}
           />
         )}
@@ -2682,6 +2784,7 @@ const UnifiedRow = memo(function UnifiedRow({
   placements: ThreadPlacements;
   noteGroups: Map<string, NotePayload[]>;
 }): ReactNode {
+  const panelId = useContext(PanelIdContext);
   const side: Side = line.type === "del" ? "LEFT" : "RIGHT";
   const number = line.type === "del" ? line.oldNumber : line.newNumber;
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
@@ -2797,19 +2900,25 @@ const UnifiedRow = memo(function UnifiedRow({
 
   const handleUnifiedGutterPress = (colSide: Side, shiftKey: boolean): void => {
     if (line.type === "del") {
-      if (line.oldNumber !== null) beginLineSelection(path, "LEFT", line.oldNumber, shiftKey);
+      if (line.oldNumber !== null)
+        beginLineSelection(path, "LEFT", line.oldNumber, shiftKey, panelId);
     } else if (line.type === "add") {
-      if (line.newNumber !== null) beginLineSelection(path, "RIGHT", line.newNumber, shiftKey);
+      if (line.newNumber !== null)
+        beginLineSelection(path, "RIGHT", line.newNumber, shiftKey, panelId);
     } else {
       const sel = useUi.getState().lineSelection;
       if (shiftKey && sel?.side === "LEFT") {
-        if (line.oldNumber !== null) beginLineSelection(path, "LEFT", line.oldNumber, true);
+        if (line.oldNumber !== null)
+          beginLineSelection(path, "LEFT", line.oldNumber, true, panelId);
       } else if (shiftKey && sel?.side === "RIGHT") {
-        if (line.newNumber !== null) beginLineSelection(path, "RIGHT", line.newNumber, true);
+        if (line.newNumber !== null)
+          beginLineSelection(path, "RIGHT", line.newNumber, true, panelId);
       } else if (!shiftKey && colSide === "LEFT" && sel?.side === "LEFT") {
-        if (line.oldNumber !== null) beginLineSelection(path, "LEFT", line.oldNumber, false);
+        if (line.oldNumber !== null)
+          beginLineSelection(path, "LEFT", line.oldNumber, false, panelId);
       } else {
-        if (line.newNumber !== null) beginLineSelection(path, "RIGHT", line.newNumber, false);
+        if (line.newNumber !== null)
+          beginLineSelection(path, "RIGHT", line.newNumber, false, panelId);
       }
     }
   };
@@ -2841,7 +2950,7 @@ const UnifiedRow = memo(function UnifiedRow({
         data-right-key={rightKey ?? undefined}
         data-reviewed={isCovered ? "true" : undefined}
         onClick={() => {
-          if (number !== null) focusOn(side, number);
+          if (number !== null) focusOn(side, number, path, panelId);
         }}
         onMouseEnter={(event) => {
           if (event.buttons === 1) {
@@ -3138,6 +3247,7 @@ const SplitCell = ({
   /** Precomputed highlighted (+ intraline-marked, if paired) HTML for `line`. */
   html: string | null;
 }): ReactNode => {
+  const panelId = useContext(PanelIdContext);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
   // Split view colors diff state per CELL, not per row: a del/add pair shares
   // one row (red left, green right), and the missing side of a one-sided
@@ -3191,6 +3301,12 @@ const SplitCell = ({
         className={`code ${tone} ${side === "LEFT" ? "left" : "right"}`}
         data-side={side}
         data-reviewed={isCovered ? "true" : undefined}
+        onClick={(e) => {
+          if (number !== null) {
+            e.stopPropagation();
+            focusOn(side, number, path, panelId);
+          }
+        }}
       >
         {/* See UnifiedRows' comment: nowrap scrolls this wrapper, not the cell. */}
         <div className="code-body">
@@ -3260,6 +3376,7 @@ const SplitRow = memo(function SplitRow({
   placements: ThreadPlacements;
   noteGroups: Map<string, NotePayload[]>;
 }): ReactNode {
+  const panelId = useContext(PanelIdContext);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
   const totalCols = 4 + (blameGutterOpen ? 1 : 0);
   // No add/del class on the ROW: `tr.add td.code` (unified's coloring)
@@ -3268,7 +3385,10 @@ const SplitRow = memo(function SplitRow({
   const anchor = right?.newNumber ?? null;
   const leftAnchor = left?.oldNumber ?? null;
   const focused = useUi(
-    (state) => active && anchor !== null && state.focusLine === `RIGHT:${anchor}`,
+    (state) =>
+      active &&
+      ((anchor !== null && state.focusLine === `RIGHT:${anchor}`) ||
+        (leftAnchor !== null && state.focusLine === `LEFT:${leftAnchor}`)),
   );
   const flashed = useUi(
     (state) =>
@@ -3313,7 +3433,8 @@ const SplitRow = memo(function SplitRow({
         data-left-key={leftAnchor === null ? undefined : `LEFT:${leftAnchor}`}
         data-right-key={anchor === null ? undefined : `RIGHT:${anchor}`}
         onClick={() => {
-          if (anchor !== null) focusOn("RIGHT", anchor);
+          if (anchor !== null) focusOn("RIGHT", anchor, path, panelId);
+          else if (leftAnchor !== null) focusOn("LEFT", leftAnchor, path, panelId);
         }}
       >
         <SplitCell
@@ -5294,46 +5415,58 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   };
 
   return (
-    <div
-      className="diff"
-      ref={container}
-      /**
-       * A scroll GESTURE always wins over a correction in flight.
-       *
-       * These are the inputs that mean "I am driving the scroll now": the
-       * wheel, a touch drag, a scrollbar/middle-click press. Without this, a
-       * correction session opened by a context switch could still be settling
-       * when the reader starts scrolling, and it would drag them back toward
-       * an anchor they had deliberately left. `onScroll` is deliberately NOT
-       * one of these — a correction writes `scrollTop` and so fires it too,
-       * which would cancel the very session doing the work.
-       */
-      onWheelCapture={() => endRef.current()}
-      onTouchStartCapture={() => endRef.current()}
-      onPointerDownCapture={() => endRef.current()}
-      onScroll={(event) => {
-        const scrollTop = event.currentTarget.scrollTop;
-        scrollMemory.set(scrollSlot, scrollTop);
-        if (
-          container.current &&
-          !pendingDisplayPrefCycleRef.current &&
-          // Never re-baseline the anchor from a position the reconciler is
-          // still in the middle of correcting — see `reconcilingRef`.
-          !reconcilingRef.current &&
-          lastCapturedScrollTopRef.current !== scrollTop
-        ) {
-          lastCapturedScrollTopRef.current = scrollTop;
-          const captured = captureContextAnchors(
-            container.current,
-            active ? useUi.getState().focusLine : null,
-            focusSectionPath,
-          );
-          latestAnchorsRef.current = captured;
-          panelAnchors.set(memoryKey, captured);
-        }
-      }}
-    >
-      {body()}
-    </div>
+    <PanelIdContext.Provider value={panelId}>
+      <div
+        className="diff"
+        ref={container}
+        /**
+         * A scroll GESTURE always wins over a correction in flight.
+         *
+         * These are the inputs that mean "I am driving the scroll now": the
+         * wheel, a touch drag, a scrollbar/middle-click press. Without this, a
+         * correction session opened by a context switch could still be settling
+         * when the reader starts scrolling, and it would drag them back toward
+         * an anchor they had deliberately left. `onScroll` is deliberately NOT
+         * one of these — a correction writes `scrollTop` and so fires it too,
+         * which would cancel the very session doing the work.
+         */
+        onWheelCapture={() => endRef.current()}
+        onTouchStartCapture={() => endRef.current()}
+        onPointerDownCapture={() => {
+          endRef.current();
+          if (panelId && useUi.getState().panels.active !== panelId && dir === null) {
+            setActivePanel(panelId);
+          }
+        }}
+        onClickCapture={() => {
+          if (panelId && useUi.getState().panels.active !== panelId && dir === null) {
+            setActivePanel(panelId);
+          }
+        }}
+        onScroll={(event) => {
+          const scrollTop = event.currentTarget.scrollTop;
+          scrollMemory.set(scrollSlot, scrollTop);
+          if (
+            container.current &&
+            !pendingDisplayPrefCycleRef.current &&
+            // Never re-baseline the anchor from a position the reconciler is
+            // still in the middle of correcting — see `reconcilingRef`.
+            !reconcilingRef.current &&
+            lastCapturedScrollTopRef.current !== scrollTop
+          ) {
+            lastCapturedScrollTopRef.current = scrollTop;
+            const captured = captureContextAnchors(
+              container.current,
+              active ? useUi.getState().focusLine : null,
+              focusSectionPath,
+            );
+            latestAnchorsRef.current = captured;
+            panelAnchors.set(memoryKey, captured);
+          }
+        }}
+      >
+        {body()}
+      </div>
+    </PanelIdContext.Provider>
   );
 };

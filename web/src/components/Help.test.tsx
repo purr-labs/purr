@@ -394,6 +394,22 @@ describe("Files & diff bindings", () => {
     });
   });
 
+  it("R toggles hunk or line marks reviewed", async () => {
+    covers("R");
+    await bootApp();
+    useUi.setState({
+      scope: "head",
+      path: "a.ts",
+      lineSelection: { path: "a.ts", side: "RIGHT", anchor: 1, head: 3 },
+    });
+    const fetchSpy = vi.fn((_url: string, _init?: RequestInit) => new Promise<Response>(() => {}));
+    vi.stubGlobal("fetch", fetchSpy);
+    fireEvent.keyDown(document.body, { key: "R" });
+    await waitFor(() => {
+      expect(fetchSpy.mock.calls.some(([url]) => url.includes("/marks/batch"))).toBe(true);
+    });
+  });
+
   it("a marks every file in the commit scope reviewed", async () => {
     covers("a");
     await bootApp();

@@ -548,9 +548,9 @@ const useKeyboard = (ready: boolean): void => {
         // would be exactly the hazard the box is laid out to prevent.
         m: focusMergeBox,
         c: () => {
-          const { focusLine, lineSelection } = useUi.getState();
+          const { focusLine, lineSelection, path } = useUi.getState();
           // An active gutter range selection wins: comment on the range.
-          if (lineSelection) {
+          if (lineSelection && path && lineSelection.path === path) {
             openComposer(lineSelection.side, lineSelection.head);
             return;
           }

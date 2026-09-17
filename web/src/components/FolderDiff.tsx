@@ -66,10 +66,12 @@ const SectionHeader = memo(function SectionHeader({
   file,
   collapsed,
   onToggle,
+  panelId,
 }: {
   file: FileView;
   collapsed: boolean;
   onToggle: (path: string) => void;
+  panelId?: string;
 }): ReactNode {
   const activeRef = useUi((state) => state.pr);
   // Same key as the file pane's row and the content head's checkbox for this
@@ -143,7 +145,7 @@ const SectionHeader = memo(function SectionHeader({
           type="button"
           className="file-comment-button"
           aria-label={`Add a comment on ${file.path}`}
-          onClick={() => openFileComposer(file.path)}
+          onClick={() => openFileComposer(file.path, panelId)}
         >
           💬
         </button>
@@ -478,6 +480,7 @@ export const FolderDiff = ({
             register={register}
             onToggle={toggleCollapsed}
             onActivate={activate}
+            panelId={panelId}
           />
         );
       })}
@@ -508,6 +511,7 @@ const FileSection = memo(function FileSection({
   register,
   onToggle,
   onActivate,
+  panelId,
 }: {
   file: FileView;
   collapsed: boolean;
@@ -521,6 +525,7 @@ const FileSection = memo(function FileSection({
   register: (element: HTMLElement | null) => (() => void) | undefined;
   onToggle: (path: string) => void;
   onActivate: (path: string) => void;
+  panelId?: string;
 }): ReactNode {
   const path = file.path;
   const onMouseDownCapture = (event: ReactMouseEvent<HTMLElement>): void => {
@@ -544,7 +549,7 @@ const FileSection = memo(function FileSection({
       ref={register}
       onMouseDownCapture={onMouseDownCapture}
     >
-      <SectionHeader file={file} collapsed={collapsed} onToggle={onToggle} />
+      <SectionHeader file={file} collapsed={collapsed} onToggle={onToggle} panelId={panelId} />
       {collapsed ? null : mounted ? (
         <FileDiffBody
           path={path}

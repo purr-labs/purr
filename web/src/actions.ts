@@ -1082,11 +1082,7 @@ export const setReviewed = (
 };
 
 export const toggleReviewed = (): void => {
-  const { path, lineSelection } = useUi.getState();
-  if (lineSelection && path && lineSelection.path === path) {
-    void toggleLineMark(path, lineSelection.side, lineSelection.head);
-    return;
-  }
+  const { path } = useUi.getState();
   if (path) void setReviewed(path, !fileEntry(path)?.reviewed, { advance: true });
 };
 
@@ -1321,19 +1317,20 @@ export const NOT_AT_HEAD_TOAST =
  */
 export const addCommentAt = (
   file: Pick<DiffFile, "path" | "oldPath" | "displayPath"> | null,
-  target: { side: Side; line: number; startLine?: number },
+  target: { side: Side; line: number; startLine?: number; path?: string | null },
   body: string,
   mode: CommentMode = "review",
 ): Promise<void> => {
   const pr = activePr();
   const { path, scope } = useUi.getState();
-  return runExclusive(commentKey(pr, path ?? "", target.side, target.line), () => {
+  const targetPath = target.path ?? file?.displayPath ?? file?.path ?? path ?? "";
+  return runExclusive(commentKey(pr, targetPath, target.side, target.line), () => {
     const session = queryClient.getQueryData<SessionPayload>(sessionKey(pr));
     const resolved = resolveHeadAnchor(
       pr,
       session,
       scope,
-      file ?? { path, oldPath: path, displayPath: path },
+      file ?? { path: targetPath, oldPath: targetPath, displayPath: targetPath },
       target,
     );
     const postAt = (anchor: HeadAnchor | null): Promise<void> => {
@@ -2313,6 +2310,7 @@ export const toggleLineMark = async (
   side: Side,
   line: number,
   shiftKey = false,
+  panelId?: string,
 ): Promise<void> => {
   const pr = useUi.getState().pr;
   if (!pr) return;
@@ -2347,7 +2345,7 @@ export const toggleLineMark = async (
     end = bounds.end;
     clearLineSelection();
   } else if (shiftKey) {
-    beginLineSelection(path, side, line, true);
+    beginLineSelection(path, side, line, true, panelId);
     const sel = useUi.getState().lineSelection;
     if (sel && sel.path === path && sel.side === side) {
       const bounds = selectionBounds(sel);
@@ -2356,7 +2354,7 @@ export const toggleLineMark = async (
     }
     clearLineSelection();
   } else {
-    focusOn(side, line);
+    focusOn(side, line, path, panelId);
   }
 
   await batchSetMarks([{ path, side, start, end, on: !isCovered }]);
@@ -2411,8 +2409,14 @@ export const toggleHunkMark = async (path: string, hunk: DiffHunk): Promise<void
 };
 
 export const toggleCurrentHunkReviewed = async (): Promise<void> => {
-  const { pr, path, scope, focusLine, hideWhitespace } = useUi.getState();
+  const { pr, path, scope, focusLine, lineSelection, hideWhitespace } = useUi.getState();
   if (!pr || !path || isInflight(marksWriteKey(pr))) return;
+
+  if (lineSelection && lineSelection.path === path && lineSelection.anchor !== lineSelection.head) {
+    await toggleLineMark(path, lineSelection.side, lineSelection.head);
+    return;
+  }
+
   const context = effectiveContext(useUi.getState());
   const diffData = queryClient.getQueryData<DiffResponse>([
     "diff",

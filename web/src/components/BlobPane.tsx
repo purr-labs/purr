@@ -3,7 +3,7 @@ import { Pin, GitCommit, X } from "lucide-react";
 
 import { highlight, languageFor } from "../highlight.ts";
 import { useBlob, useCommitDiff, useSession } from "../queries.ts";
-import { closePanelById, useUi } from "../store.ts";
+import { closePanelById, setActivePanel, useUi } from "../store.ts";
 import { openCommitSession } from "../actions.ts";
 import { LoadingLine } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -71,7 +71,16 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
   };
 
   return (
-    <div className={styles.container} role="region" aria-label={`${path} at ${shortRev}`}>
+    <div
+      className={styles.container}
+      role="region"
+      aria-label={`${path} at ${shortRev}`}
+      onPointerDownCapture={() => {
+        if (panelId && useUi.getState().panels.active !== panelId) {
+          setActivePanel(panelId);
+        }
+      }}
+    >
       <header className={styles.header}>
         <div className={styles.headerLeft}>
           <Tooltip content="Pinned snapshot (immune to PR scope changes)">

@@ -1156,8 +1156,32 @@ export const clearDraft = (key: string): void => {
   });
 };
 
-export const openFileComposer = (path: string): void => {
-  useUi.setState({ fileComposerPath: path, composer: null });
+export const openFileComposer = (path: string, panelId?: string): void => {
+  useUi.setState((state) => {
+    let panels = state.panels;
+    let currentPath = path;
+    let dir = state.dir;
+
+    if (panelId && state.panels.active !== panelId) {
+      panels = activatePanel(panels, panelId);
+      const panel = panels.panels.find((p) => p.id === panelId);
+      if (panel) {
+        if (panel.dir !== null && panel.path !== path) {
+          panels = setLocation(panels, panelId, path, panel.dir);
+        }
+        currentPath = path;
+        dir = panel.dir;
+      }
+    }
+
+    return {
+      panels,
+      path: currentPath,
+      dir,
+      fileComposerPath: path,
+      composer: null,
+    };
+  });
 };
 
 export const closeFileComposer = (): void => useUi.setState({ fileComposerPath: null });
@@ -1174,17 +1198,46 @@ export const beginLineSelection = (
   side: Side,
   line: number,
   extend: boolean,
+  panelId?: string,
 ): void => {
   useUi.setState((state) => {
-    if (!extend) {
-      return { lineSelection: startSelection(path, side, line), focusLine: `${side}:${line}` };
+    let panels = state.panels;
+    let currentPath = path;
+    let dir = state.dir;
+
+    const isPanelSwitch = Boolean(panelId && state.panels.active !== panelId);
+    if (isPanelSwitch) {
+      panels = activatePanel(panels, panelId!);
+      const panel = panels.panels.find((p) => p.id === panelId);
+      if (panel) {
+        if (panel.dir !== null && panel.path !== path) {
+          panels = setLocation(panels, panelId!, path, panel.dir);
+        }
+        currentPath = path;
+        dir = panel.dir;
+      }
+    }
+
+    if (!extend || isPanelSwitch) {
+      return {
+        panels,
+        path: currentPath,
+        dir,
+        lineSelection: startSelection(path, side, line),
+        focusLine: `${side}:${line}`,
+      };
     }
     const anchor =
       state.lineSelection ??
       (state.path === path && state.focusLine?.startsWith(`${side}:`)
         ? startSelection(path, side, Number(state.focusLine.slice(side.length + 1)))
         : null);
-    return { lineSelection: extendSelection(anchor, path, side, line) };
+    return {
+      panels,
+      path: currentPath,
+      dir,
+      lineSelection: extendSelection(anchor, path, side, line),
+    };
   });
 };
 
@@ -1202,8 +1255,31 @@ export const clearLineSelection = (): void => {
 };
 
 /** Sets the focused gutter line, shared by click-to-focus and Notes-panel jumps. */
-export const focusOn = (side: Side, line: number): void =>
-  useUi.setState({ focusLine: `${side}:${line}` });
+export const focusOn = (side: Side, line: number, targetPath?: string, panelId?: string): void =>
+  useUi.setState((state) => {
+    let panels = state.panels;
+    let path = targetPath ?? state.path;
+    let dir = state.dir;
+
+    if (panelId && state.panels.active !== panelId) {
+      panels = activatePanel(panels, panelId);
+      const panel = panels.panels.find((p) => p.id === panelId);
+      if (panel) {
+        if (targetPath && panel.dir !== null && panel.path !== targetPath) {
+          panels = setLocation(panels, panelId, targetPath, panel.dir);
+        }
+        path = targetPath ?? panel.path;
+        dir = panel.dir;
+      }
+    }
+
+    return {
+      panels,
+      path,
+      dir,
+      focusLine: `${side}:${line}`,
+    };
+  });
 
 /** Registers an open inline comment editor on `path` (see `editingPaths`). */
 export const registerEditing = (path: string): void => {
@@ -1477,8 +1553,43 @@ export const setInboxCursor = (id: string | null): void => useUi.setState({ inbo
 export const setInboxFilter = (inboxFilter: InboxFilter): void => useUi.setState({ inboxFilter });
 
 /** Opens the inline "new note" form on one line, closing any other open form. */
-export const openNoteForm = (side: Side, line: number): void =>
-  useUi.setState({ noteForm: { side, line } });
+export const openNoteForm = (
+  side: Side,
+  line: number,
+  targetPath?: string,
+  panelId?: string,
+): void =>
+  useUi.setState((state) => {
+    let panels = state.panels;
+    let path = targetPath ?? state.path;
+    let dir = state.dir;
+
+    if (panelId && state.panels.active !== panelId) {
+      panels = activatePanel(panels, panelId);
+      const panel = panels.panels.find((p) => p.id === panelId);
+      if (panel) {
+        if (targetPath && panel.dir !== null && panel.path !== targetPath) {
+          panels = setLocation(panels, panelId, targetPath, panel.dir);
+        }
+        path = targetPath ?? panel.path;
+        dir = panel.dir;
+      }
+    } else if (targetPath && state.path !== targetPath) {
+      if (state.dir !== null) {
+        panels = setActiveLocation(panels, targetPath, state.dir);
+        path = targetPath;
+      }
+    }
+
+    return {
+      panels,
+      path,
+      dir,
+      focusLine: `${side}:${line}`,
+      noteForm: { side, line },
+      composer: null,
+    };
+  });
 
 export const closeNoteForm = (): void => useUi.setState({ noteForm: null });
 

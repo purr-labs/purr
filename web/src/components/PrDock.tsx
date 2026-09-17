@@ -44,8 +44,30 @@ import { BlobPane } from "./BlobPane.tsx";
 /** Skinned via the `.dockview-theme-purr` variable block in dock.css. */
 const purrTheme: DockviewTheme = { name: "purr", className: "dockview-theme-purr", gap: 0 };
 
-const DiffPanel = (props: IDockviewPanelProps): ReactNode => <DiffPane panelId={props.api.id} />;
-const BlobPanel = (props: IDockviewPanelProps): ReactNode => <BlobPane panelId={props.api.id} />;
+const DiffPanel = (props: IDockviewPanelProps): ReactNode => (
+  <div
+    style={{ height: "100%", width: "100%" }}
+    onPointerDownCapture={() => {
+      if (props.api.id && useUi.getState().panels.active !== props.api.id) {
+        setActivePanel(props.api.id);
+      }
+    }}
+  >
+    <DiffPane panelId={props.api.id} />
+  </div>
+);
+const BlobPanel = (props: IDockviewPanelProps): ReactNode => (
+  <div
+    style={{ height: "100%", width: "100%" }}
+    onPointerDownCapture={() => {
+      if (props.api.id && useUi.getState().panels.active !== props.api.id) {
+        setActivePanel(props.api.id);
+      }
+    }}
+  >
+    <BlobPane panelId={props.api.id} />
+  </div>
+);
 
 const components = { diff: DiffPanel, blob: BlobPanel };
 

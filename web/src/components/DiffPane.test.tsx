@@ -3479,3 +3479,388 @@ describe("reverted file banner", () => {
     });
   });
 });
+
+describe("adding comments on inactive left split panes in multiple split panes", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  const renderMultiSplit = (view: "unified" | "split" = "unified") => {
+    resetUi({
+      pr: fixtureRef,
+      scope: "head",
+      path: "src/other.ts",
+      booted: true,
+      hideWhitespace: true,
+      view,
+      wrap: true,
+      panels: {
+        panels: [
+          { id: "p1", path: "src/widget.ts", dir: null },
+          { id: "p2", path: "src/other.ts", dir: null },
+        ],
+        active: "p2",
+      },
+    });
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    const session = makeSession();
+    client.setQueryData(sessionKey(fixtureRef), session);
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    client.setQueryData(reviewKey(fixtureRef), emptyReview);
+    queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+    client.setQueryData(notesKey(fixtureRef), emptyNotes);
+    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    client.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
+    queryClient.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
+    client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], DIFF_WITH_CONTEXT);
+    client.setQueryData(["diff", prKey, "head", "src/other.ts", 3, true], DIFF_WITH_CONTEXT);
+
+    const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+
+    return render(<DiffPane panelId="p1" />, { wrapper });
+  };
+
+  it("clicking the comment button (+) on the inactive left pane activates it and opens composer", () => {
+    renderMultiSplit();
+    expect(useUi.getState().panels.active).toBe("p2");
+    expect(useUi.getState().path).toBe("src/other.ts");
+
+    const commentBtn = actionStrip(7).querySelector<HTMLElement>(
+      'button[aria-label="Comment on this line"]',
+    )!;
+    fireEvent.click(commentBtn);
+
+    expect(useUi.getState().panels.active).toBe("p1");
+    expect(useUi.getState().path).toBe("src/widget.ts");
+    expect(composerHeading()).toBe("New comment on line R7");
+    expect(screen.getByPlaceholderText("Leave a comment…")).toBeTruthy();
+  });
+
+  it("submitting a comment started from the left pane posts to that pane's file", async () => {
+    renderMultiSplit();
+    const fetchSpy = vi
+      .fn()
+      .mockResolvedValue({ ok: true, json: () => Promise.resolve(emptyReview) });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const commentBtn = actionStrip(7).querySelector<HTMLElement>(
+      'button[aria-label="Comment on this line"]',
+    )!;
+    fireEvent.click(commentBtn);
+
+    const textarea = screen.getByPlaceholderText("Leave a comment…");
+    fireEvent.change(textarea, { target: { value: "comment on left pane" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add single comment" }));
+
+    await waitFor(() => expect(useUi.getState().composer).toBeNull());
+    const sent = jsonCommentBody(fetchSpy.mock.calls[0]?.[1]);
+    expect(sent.body).toBe("comment on left pane");
+    expect(fetchSpy.mock.calls[0]?.[0]).toContain("/review/comments");
+  });
+
+  it("clicking comment button (+) on the LEFT (deletion) side in split view on the inactive left pane opens composer", () => {
+    renderMultiSplit("split");
+    expect(useUi.getState().panels.active).toBe("p2");
+
+    const leftDelAction = actionStripFor("LEFT:4").querySelector<HTMLElement>(
+      'button[aria-label="Comment on this line"]',
+    )!;
+    fireEvent.click(leftDelAction);
+
+    expect(useUi.getState().panels.active).toBe("p1");
+    expect(useUi.getState().path).toBe("src/widget.ts");
+    expect(composerHeading()).toBe("New comment on line L4");
+    expect(screen.getByPlaceholderText("Leave a comment…")).toBeTruthy();
+  });
+
+  it("clicking a line in the inactive left pane activates it and sets focus", () => {
+    renderMultiSplit();
+    expect(useUi.getState().panels.active).toBe("p2");
+
+    const targetRow = document.querySelector('tr[data-right-key="RIGHT:7"]')!;
+    fireEvent.click(targetRow);
+
+    expect(useUi.getState().panels.active).toBe("p1");
+    expect(useUi.getState().path).toBe("src/widget.ts");
+    expect(useUi.getState().focusLine).toBe("RIGHT:7");
+    expect(targetRow.className).toContain("focus");
+  });
+
+  it("clicking the left deletion cell in split view on the inactive left pane focuses LEFT and activates panel", () => {
+    renderMultiSplit("split");
+    expect(useUi.getState().panels.active).toBe("p2");
+
+    const leftDelCell = document.querySelector('td.code[data-side="LEFT"]')!;
+    fireEvent.click(leftDelCell);
+
+    expect(useUi.getState().panels.active).toBe("p1");
+    expect(useUi.getState().path).toBe("src/widget.ts");
+    expect(useUi.getState().focusLine).toBe("LEFT:4");
+  });
+
+  it("dragging line selection in the inactive left pane activates it and opens multi-line composer on mouseup", () => {
+    renderMultiSplit();
+    expect(useUi.getState().panels.active).toBe("p2");
+
+    fireEvent.mouseDown(gutterCell(7), { button: 0, buttons: 1 });
+    expect(useUi.getState().panels.active).toBe("p1");
+    expect(useUi.getState().path).toBe("src/widget.ts");
+
+    fireEvent.mouseEnter(gutterCell(8), { buttons: 1 });
+    fireEvent.mouseUp(gutterCell(8), { button: 0, buttons: 0 });
+
+    expect(composerHeading()).toBe("New comment on lines R7–R8");
+    expect(screen.getByPlaceholderText("Leave a comment…")).toBeTruthy();
+  });
+
+  it("clicking the note button (N) on the inactive left pane activates it and opens note form", () => {
+    renderMultiSplit();
+    expect(useUi.getState().panels.active).toBe("p2");
+
+    const noteBtn = actionStrip(7).querySelector<HTMLElement>(
+      'button[aria-label="Note this line"]',
+    )!;
+    fireEvent.click(noteBtn);
+
+    expect(useUi.getState().panels.active).toBe("p1");
+    expect(useUi.getState().path).toBe("src/widget.ts");
+    expect(useUi.getState().noteForm).toEqual({ side: "RIGHT", line: 7 });
+    expect(document.querySelector(".note-form")).toBeTruthy();
+  });
+
+  it("when focus is on the right pane, clicking add comment on the left pane opens for the left pane line, not the focused right line", () => {
+    renderMultiSplit();
+    // Simulate right pane having focus and selection on line 8 of its file
+    useUi.setState({
+      panels: {
+        panels: [
+          { id: "p1", path: "src/widget.ts", dir: null },
+          { id: "p2", path: "src/other.ts", dir: null },
+        ],
+        active: "p2",
+      },
+      path: "src/other.ts",
+      focusLine: "RIGHT:8",
+      lineSelection: { path: "src/other.ts", side: "RIGHT", anchor: 8, head: 8 },
+    });
+
+    expect(useUi.getState().panels.active).toBe("p2");
+    expect(useUi.getState().focusLine).toBe("RIGHT:8");
+
+    // Click comment button on line 7 of the left pane
+    const commentBtn = actionStrip(7).querySelector<HTMLElement>(
+      'button[aria-label="Comment on this line"]',
+    )!;
+    fireEvent.click(commentBtn);
+
+    // Left pane is activated, composer is on line 7 of left pane's file (NOT line 8 from right pane)
+    expect(useUi.getState().panels.active).toBe("p1");
+    expect(useUi.getState().path).toBe("src/widget.ts");
+    expect(useUi.getState().focusLine).toBe("RIGHT:7");
+    expect(composerHeading()).toBe("New comment on line R7");
+    expect(useUi.getState().composer).toEqual({
+      path: "src/widget.ts",
+      side: "RIGHT",
+      line: 7,
+    });
+  });
+
+  it("when both split panes show the same file, clicking add comment on left pane opens for clicked line, ignoring right pane focus", () => {
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      booted: true,
+      hideWhitespace: true,
+      view: "unified",
+      wrap: true,
+      panels: {
+        panels: [
+          { id: "p1", path: "src/widget.ts", dir: null },
+          { id: "p2", path: "src/widget.ts", dir: null },
+        ],
+        active: "p2",
+      },
+      focusLine: "RIGHT:8",
+      lineSelection: { path: "src/widget.ts", side: "RIGHT", anchor: 8, head: 8 },
+    });
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(sessionKey(fixtureRef), makeSession());
+    client.setQueryData(reviewKey(fixtureRef), emptyReview);
+    client.setQueryData(notesKey(fixtureRef), emptyNotes);
+    client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], DIFF_WITH_CONTEXT);
+
+    const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+
+    render(<DiffPane panelId="p1" />, { wrapper });
+
+    expect(useUi.getState().panels.active).toBe("p2");
+    expect(useUi.getState().focusLine).toBe("RIGHT:8");
+
+    // Click comment button on line 7 of left pane
+    const commentBtn = actionStrip(7).querySelector<HTMLElement>(
+      'button[aria-label="Comment on this line"]',
+    )!;
+    fireEvent.click(commentBtn);
+
+    expect(useUi.getState().panels.active).toBe("p1");
+    expect(useUi.getState().focusLine).toBe("RIGHT:7");
+    expect(composerHeading()).toBe("New comment on line R7");
+    expect(useUi.getState().composer).toEqual({
+      path: "src/widget.ts",
+      side: "RIGHT",
+      line: 7,
+    });
+  });
+
+  it("clicking the mark button on an inactive left pane activates it and marks line reviewed for that file", async () => {
+    renderMultiSplit();
+    let posted: {
+      changes: Array<{ path: string; side: string; start: number; end: number; on: boolean }>;
+    } | null = null;
+    const fetchSpy = vi.fn().mockImplementation((_url: string, opts: RequestInit) => {
+      if (typeof opts?.body === "string") {
+        try {
+          posted = JSON.parse(opts.body);
+        } catch {
+          // ignore
+        }
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            base: "base-sha",
+            head: "head-sha",
+            coverage: { "src/widget.ts": { newLines: [8], oldLines: [] } },
+            files: [],
+            summary: {
+              total: 1,
+              reviewed: 1,
+              remaining: 0,
+              size: { total: 2, reviewed: 1 },
+              sizeExcludingGenerated: { total: 2, reviewed: 1 },
+            },
+            staleCount: 0,
+          }),
+      });
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    expect(useUi.getState().panels.active).toBe("p2");
+    expect(useUi.getState().path).toBe("src/other.ts");
+
+    // Line 8 is an 'add' line in DIFF_WITH_CONTEXT, so it has a mark button
+    const markBtn = document.querySelector('tr[data-right-key="RIGHT:8"] button.mark-button')!;
+    expect(markBtn).toBeTruthy();
+    fireEvent.click(markBtn);
+
+    // Left pane is activated and mark posted for src/widget.ts (not src/other.ts)
+    expect(useUi.getState().panels.active).toBe("p1");
+    expect(useUi.getState().path).toBe("src/widget.ts");
+    await waitFor(() => {
+      expect(posted?.changes).toContainEqual({
+        path: "src/widget.ts",
+        side: "RIGHT",
+        start: 8,
+        end: 8,
+        on: true,
+      });
+    });
+  });
+
+  it("clicking the hunk checkbox on an inactive left pane activates it and toggles hunk reviewed for that file", async () => {
+    renderMultiSplit();
+    let posted: {
+      changes: Array<{ path: string; side: string; start: number; end: number; on: boolean }>;
+    } | null = null;
+    const fetchSpy = vi.fn().mockImplementation((_url: string, opts: RequestInit) => {
+      if (typeof opts?.body === "string") {
+        try {
+          posted = JSON.parse(opts.body);
+        } catch {
+          // ignore
+        }
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            base: "base-sha",
+            head: "head-sha",
+            coverage: { "src/widget.ts": { newLines: [8], oldLines: [4] } },
+            files: [],
+            summary: {
+              total: 1,
+              reviewed: 1,
+              remaining: 0,
+              size: { total: 2, reviewed: 1 },
+              sizeExcludingGenerated: { total: 2, reviewed: 1 },
+            },
+            staleCount: 0,
+          }),
+      });
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    expect(useUi.getState().panels.active).toBe("p2");
+
+    const hunkCheck = document.querySelector<HTMLInputElement>("input.hunk-check")!;
+    expect(hunkCheck).toBeTruthy();
+    fireEvent.click(hunkCheck);
+
+    // Left pane is activated and hunk marks posted for src/widget.ts
+    expect(useUi.getState().panels.active).toBe("p1");
+    expect(useUi.getState().path).toBe("src/widget.ts");
+    await waitFor(() => {
+      expect(posted?.changes).toEqual(
+        expect.arrayContaining([expect.objectContaining({ path: "src/widget.ts" })]),
+      );
+    });
+  });
+
+  it("dragging the mark button on an inactive left pane activates it and marks range reviewed", () => {
+    renderMultiSplit();
+    const fetchSpy = vi.fn().mockImplementation(() => {
+      return Promise.resolve({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            base: "base-sha",
+            head: "head-sha",
+            coverage: { "src/widget.ts": { newLines: [8], oldLines: [4] } },
+            files: [],
+            summary: {
+              total: 1,
+              reviewed: 1,
+              remaining: 0,
+              size: { total: 2, reviewed: 1 },
+              sizeExcludingGenerated: { total: 2, reviewed: 1 },
+            },
+            staleCount: 0,
+          }),
+      });
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    expect(useUi.getState().panels.active).toBe("p2");
+
+    const markBtn = document.querySelector('tr[data-right-key="RIGHT:8"] button.mark-button')!;
+    fireEvent.pointerDown(markBtn, { button: 0, buttons: 1, pointerId: 1 });
+
+    expect(useUi.getState().panels.active).toBe("p1");
+    expect(useUi.getState().path).toBe("src/widget.ts");
+
+    fireEvent.pointerUp(window, { button: 0, buttons: 0, pointerId: 1 });
+  });
+});

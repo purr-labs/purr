@@ -63,13 +63,14 @@ export const SECTIONS: KeySection[] = [
     title: "Files & diff",
     keys: [
       ["r", "toggle reviewed"],
+      ["R", "toggle hunk or selected lines reviewed"],
       ["a", "mark every file in this commit reviewed"],
       ["v", "unified / split"],
       ["f", "single file / folder document view"],
       ["w", "hide / show whitespace-only changes"],
       ["x", "cycle diff context (3 / 12 / all lines)"],
       ["/", "filter files"],
-      ["drag / ⇧click line numbers", "select a range of lines for a multi-line comment"],
+      ["drag / ⇧click line numbers", "select a range of lines for a comment or review mark"],
     ],
   },
   {

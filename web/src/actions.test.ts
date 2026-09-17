@@ -54,6 +54,7 @@ import {
   submitReview,
   toggleFolderView,
   toggleReviewed,
+  toggleCurrentHunkReviewed,
 } from "./actions.ts";
 import { CONTEXT_STEPS } from "./lib/diff.ts";
 import {
@@ -3266,7 +3267,31 @@ describe("marks actions", () => {
     expect(useUi.getState().lineSelection).toBeNull();
   });
 
-  it("toggleReviewed with active lineSelection toggles the selected range instead of whole file", async () => {
+  it("toggleReviewed always marks whole file reviewed and advances, even with active lineSelection", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        urls.push(url);
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve(emptyReview),
+        });
+      }),
+    );
+
+    useUi.setState({
+      path: "src/widget.ts",
+      lineSelection: { path: "src/widget.ts", side: "RIGHT", anchor: 3, head: 4 },
+    });
+
+    toggleReviewed();
+    await vi.waitFor(() => expect(urls.length).toBeGreaterThan(0));
+    expect(urls.some((u) => u.includes("/reviewed"))).toBe(true);
+    expect(urls.some((u) => u.includes("/marks/batch"))).toBe(false);
+  });
+
+  it("toggleCurrentHunkReviewed with real lineSelection range toggles the selected range", async () => {
     const calls: any[] = [];
     vi.stubGlobal(
       "fetch",
@@ -3298,7 +3323,7 @@ describe("marks actions", () => {
       lineSelection: { path: "src/widget.ts", side: "RIGHT", anchor: 3, head: 4 },
     });
 
-    toggleReviewed();
+    await toggleCurrentHunkReviewed();
     await vi.waitFor(() => expect(calls.length).toBe(1));
     expect(calls[0].changes).toEqual([
       { path: "src/widget.ts", side: "RIGHT", start: 3, end: 4, on: true },
