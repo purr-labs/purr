@@ -1494,3 +1494,68 @@ void test("clearMarksForFileInScope clears LEFT marks on renamed file", (t) => {
     "LEFT mark on renamed file must be cleared when unchecking",
   );
 });
+
+void test("materializeApprovalForFile resolves a rename against the SCOPE, not head", (t) => {
+  // A file added AFTER the PR base and renamed later is NOT a rename in the
+  // base..head shape — it is a plain add of the new path. Resolving the diff
+  // pathspec from `headShape` therefore hands `git diff` only the new path
+  // for a since/range scope, where the file genuinely IS a rename, and git
+  // (with nothing to pair it against) reports the whole file as added.
+  const root = tmpDir(t, "purr-marks-scope-rename-");
+  execFileSync("git", ["init", "-q", "-b", "main", root]);
+  execFileSync("git", ["-C", root, "config", "user.name", "tester"]);
+  execFileSync("git", ["-C", root, "config", "user.email", "tester@example.com"]);
+
+  // Base: old.ts does not exist yet.
+  writeFileSync(join(root, "other.txt"), "untouched\n");
+  execFileSync("git", ["-C", root, "add", "other.txt"]);
+  execFileSync("git", ["-C", root, "commit", "-qm", "base commit"]);
+  const baseOid = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], {
+    encoding: "utf8",
+  }).trim();
+
+  // C1 — the review anchor: adds old.ts.
+  const content = Array.from({ length: 10 }, (_, i) => `line ${i + 1}`).join("\n") + "\n";
+  writeFileSync(join(root, "old.ts"), content);
+  execFileSync("git", ["-C", root, "add", "old.ts"]);
+  execFileSync("git", ["-C", root, "commit", "-qm", "commit 1"]);
+  const c1Oid = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+
+  // Head: a PURE rename, no content change.
+  execFileSync("git", ["-C", root, "mv", "old.ts", "new.ts"]);
+  execFileSync("git", ["-C", root, "commit", "-qm", "rename only"]);
+  const headOid = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], {
+    encoding: "utf8",
+  }).trim();
+
+  const state = freshState();
+  const session: Session = {
+    repo: "octo/repo",
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    pr: {
+      id: "pr_1",
+      number: 1,
+      commits: [
+        { oid: c1Oid, messageHeadline: "c1" },
+        { oid: headOid, messageHeadline: "c2" },
+      ],
+    } as unknown as Session["pr"],
+    base: baseOid,
+    head: headOid,
+    state,
+    dir: root,
+  };
+
+  const { oldBlob } = materializeApprovalForFile(session, "new.ts", `since:${c1Oid}`);
+
+  // Nothing CHANGED between the anchor and head — only the path moved — so
+  // approving the file in that scope must materialize no line coverage.
+  assert.deepEqual(
+    session.state.marks,
+    [],
+    "a pure rename in the scope has no changed lines to materialize",
+  );
+  // And the pre-image must resolve to old.ts's blob at the anchor, not to
+  // "new.ts did not exist there".
+  assert.notEqual(oldBlob, ABSENT_BLOB, "the pre-image blob must resolve through the rename");
+});

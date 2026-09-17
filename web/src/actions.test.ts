@@ -1140,6 +1140,59 @@ describe("since-my-review scope", () => {
     expect(spy.mock.calls.map(([url]) => url).join()).toContain("/range?since=aaaa11");
   });
 
+  it.each([true, false])("ignores an old range response after refresh (ok=%s)", async (ok) => {
+    let resolveOld!: (response: Response) => void;
+    let resolveNew!: (response: Response) => void;
+    const oldRequest = new Promise<Response>((resolve) => {
+      resolveOld = resolve;
+    });
+    const newRequest = new Promise<Response>((resolve) => {
+      resolveNew = resolve;
+    });
+    const freshView = { ...sinceView(), to: "dddd44", files: [makeFile("src/new.ts")] };
+    const rangeFetch = vi.fn().mockReturnValueOnce(oldRequest).mockReturnValue(newRequest);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        if (url.includes("/range?")) return rangeFetch();
+        return Promise.resolve(
+          new Response(
+            JSON.stringify(
+              url.includes("/review") ? emptyReview : sinceSession({ head: "dddd44" }),
+            ),
+          ),
+        );
+      }),
+    );
+    useUi.setState({ scope: SINCE });
+    ensureRangeView(fixtureRef, SINCE);
+    await refresh();
+    ensureRangeView(fixtureRef, SINCE);
+    resolveOld(
+      new Response(JSON.stringify(ok ? sinceView() : { error: "old failure" }), {
+        status: ok ? 200 : 400,
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    try {
+      expect(rangeFetch).toHaveBeenCalledTimes(2);
+      expect(
+        queryClient.getQueryData<SessionWithRanges>(sessionKey(fixtureRef))?.ranges?.[SINCE],
+      ).toBeUndefined();
+      expect(useUi.getState().scope).toBe(SINCE);
+      expect(useUi.getState().scopeErrors.size).toBe(0);
+      ensureRangeView(fixtureRef, SINCE);
+      expect(rangeFetch).toHaveBeenCalledTimes(2);
+    } finally {
+      resolveNew(new Response(JSON.stringify(freshView)));
+    }
+    await vi.waitFor(() => {
+      expect(
+        queryClient.getQueryData<SessionWithRanges>(sessionKey(fixtureRef))?.ranges?.[SINCE],
+      ).toEqual(freshView);
+    });
+  });
+
   it("selecting it keeps the current file when the scope still shows it", () => {
     queryClient.setQueryData(
       sessionKey(fixtureRef),
@@ -3388,6 +3441,76 @@ describe("marks actions", () => {
     // 3. Head file is NOT marked reviewed (headFiles not corrupted)
     const headFile = updatedSession?.headFiles.find((f) => f.path === "src/widget.ts");
     expect(headFile?.reviewed).toBe(false);
+  });
+
+  it("batchSetMarks updates the fetched range view a since scope renders from", async () => {
+    const SINCE = "since:aaaa11";
+    resetUi({ scope: SINCE, path: "src/widget.ts", booted: true });
+    // A since (or commit-range) scope does NOT read its files from `headFiles`
+    // or from `commits` — `filesForScope` routes a fetched scope to
+    // `ranges[scope].files` (web/src/lib/files.ts), which is where the file
+    // tree's tri-state coverage checkbox reads `coverage` from.
+    const session: SessionWithRanges = {
+      ...makeSession({
+        base: "base-sha",
+        head: "head-sha",
+        headFiles: [makeFile("src/widget.ts", { additions: 10, deletions: 5, reviewed: false })],
+      }),
+      ranges: {
+        [SINCE]: {
+          from: "aaaa11",
+          to: "head-sha",
+          files: [makeFile("src/widget.ts", { additions: 2, deletions: 0, reviewed: false })],
+          churn: emptyChurn,
+        },
+      },
+    };
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        if (url.includes("/marks/batch")) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                base: "aaaa11",
+                head: "head-sha",
+                coverage: { "src/widget.ts": { newLines: [1, 2], oldLines: [] } },
+                files: [
+                  {
+                    path: "src/widget.ts",
+                    reviewed: false,
+                    headReviewed: false,
+                    coverage: { covered: 2, total: 2 },
+                    headCoverage: { covered: 2, total: 15 },
+                    headChanged: true,
+                  },
+                ],
+                summary: {
+                  total: 1,
+                  reviewed: 0,
+                  remaining: 1,
+                  size: { total: 15, reviewed: 2 },
+                  sizeExcludingGenerated: { total: 15, reviewed: 2 },
+                },
+                staleCount: 0,
+              }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      }),
+    );
+
+    await batchSetMarks([{ path: "src/widget.ts", side: "RIGHT", start: 1, end: 2, on: true }]);
+
+    const updated = queryClient.getQueryData<SessionWithRanges>(sessionKey(fixtureRef));
+    const rangeFile = updated?.ranges?.[SINCE]?.files.find((f) => f.path === "src/widget.ts");
+    expect(rangeFile?.coverage).toEqual({ covered: 2, total: 2 });
+    // The head rollup still tracks the same write, via `headCoverage`.
+    const headFileAfter = updated?.headFiles.find((f) => f.path === "src/widget.ts");
+    expect(headFileAfter?.coverage).toEqual({ covered: 2, total: 15 });
   });
 
   it("setReviewed invalidates the marks query cache", async () => {

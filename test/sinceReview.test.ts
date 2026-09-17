@@ -175,11 +175,12 @@ void test("viewerLastReview takes ONE gh call and excludes only PENDING reviews"
   assert.match(query, /commit\{oid\}/);
 });
 
-void test("viewerLastReview prefers the reviewer strip's own latestReviews entry", async (t) => {
+void test("viewerLastReview prefers the reviewer strip when its review is newer", async (t) => {
   const gh = installFakeGh(t);
-  gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([reviewNode()]));
-  // The strip's entry for the viewer wins over the query's own list, so the
-  // header and the scope can't disagree about the viewer's row.
+  gh.respondWhen(
+    "reviews(last:100",
+    REVIEWS_RESPONSE([reviewNode({ submittedAt: "2026-08-30T10:00:00Z" })]),
+  );
   const lookup = await viewerLastReview("octo/purr", 7, [
     latestReview("someone-else", "e".repeat(40)),
     latestReview("octocat", "a".repeat(40), "APPROVED"),
@@ -192,6 +193,22 @@ void test("viewerLastReview prefers the reviewer strip's own latestReviews entry
       state: "APPROVED",
     },
   });
+});
+
+void test("attachLastReview advances past stale latestReviews after submission", async (t) => {
+  resetConnectivity();
+  t.after(resetConnectivity);
+  const { root, base, c1, c3 } = buildFixture(t);
+  const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c3 }]);
+  session.pr.latestReviews = [latestReview("octocat", c1)];
+  const gh = installFakeGh(t);
+  gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([reviewNode({ commit: { oid: c3 } })]));
+
+  await attachLastReview(session);
+
+  assert.equal(session.lastReview?.reviewedOid, c3);
+  assert.equal(session.lastReview?.status, "at-head");
+  assert.equal(session.lastReview?.sinceOid, null);
 });
 
 void test("viewerLastReview falls back to its own list for a self-review", async (t) => {

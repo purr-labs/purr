@@ -458,22 +458,10 @@ export const clearMarksForFileInScope = (
     fileDiff = options.diffFiles.find((f) => (f.path ?? f.oldPath) === path || f.oldPath === path);
   } else if (session.dir) {
     try {
-      let diffPath: string | undefined = path;
-      let diffPaths: string[] | undefined;
-      try {
-        const hFiles = review.headShape(session).files;
-        const hFile = hFiles.find((f) => f.path === path || f.oldPath === path);
-        if (hFile?.oldPath && hFile.oldPath !== path) {
-          diffPaths = [hFile.oldPath, path];
-          diffPath = undefined;
-        }
-      } catch {}
-
       const raw = git.rawDiff({
         base: revs.base,
         head: revs.head,
-        path: diffPath,
-        paths: diffPaths,
+        paths: review.resolveDiffPaths(session, [revs.base, revs.head], undefined, path),
         context: 0,
         dir: session.dir,
         ignoreWhitespace: false,
@@ -609,22 +597,10 @@ export const materializeApprovalForFile = (
   if (diffFiles) {
     fileDiff = diffFiles.find((f) => (f.path ?? f.oldPath) === path || f.oldPath === path);
   } else {
-    let diffPath: string | undefined = path;
-    let diffPaths: string[] | undefined;
-    try {
-      const hFiles = review.headShape(session).files;
-      const hFile = hFiles.find((f) => f.path === path || f.oldPath === path);
-      if (hFile?.oldPath && hFile.oldPath !== path) {
-        diffPaths = [hFile.oldPath, path];
-        diffPath = undefined;
-      }
-    } catch {}
-
     const raw = git.rawDiff({
       base: revs.base,
       head: revs.head,
-      path: diffPath,
-      paths: diffPaths,
+      paths: review.resolveDiffPaths(session, [revs.base, revs.head], undefined, path),
       context: 0,
       dir: session.dir,
       ignoreWhitespace: false,

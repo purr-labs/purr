@@ -334,7 +334,7 @@ const adoptReview = async (
  * look stale (and so trigger a phantom refetch); `rangeFetches` would make a
  * scope refuse to fetch because a previous test "already was" fetching it;
  * `staleToastedEpoch` would swallow a stale-viewed toast a later test asserts
- * on. All four are latent today only because no two tests happen to collide yet.
+ * on. All five are latent today only because no two tests happen to collide yet.
  */
 export const resetActionLatches = (): void => {
   reviewWrites.clear();
@@ -738,7 +738,7 @@ export const selectCommit = (oid: string, extend = false): void => {
 };
 
 /** In-flight range fetches, so re-renders can't double-fetch one range. */
-const rangeFetches = new Set<string>();
+const rangeFetches = new Map<string, SessionWithRanges>();
 
 /**
  * Merges a fetched range view into the cached session and, when that range is
@@ -794,11 +794,18 @@ export const ensureRangeView = (ref: PrRefPayload, scope: string): void => {
   const session = getSessionFor(ref);
   if (!session || rangeViewOf(session, scope)) return;
   const key = scopeErrorKey(ref, scope);
-  if (rangeFetches.has(key) || useUi.getState().scopeErrors.has(key)) return;
-  rangeFetches.add(key);
+  const sameHistory = (other: SessionWithRanges | undefined): boolean =>
+    other?.head === session.head && other.base === session.base;
+  if (sameHistory(rangeFetches.get(key)) || useUi.getState().scopeErrors.has(key)) return;
+  rangeFetches.set(key, session);
+  const isCurrent = (): boolean =>
+    rangeFetches.get(key) === session && sameHistory(getSessionFor(ref));
   api<RangeViewPayload>(prUrl(ref, `/range?${query}`))
-    .then((payload) => adoptRangeView(ref, scope, payload))
+    .then((payload) => {
+      if (isCurrent()) adoptRangeView(ref, scope, payload);
+    })
     .catch((error: unknown) => {
+      if (!isCurrent()) return;
       // The view will never arrive, so the switch that was waiting for it is
       // over: a later refetch of this same scope must read as a plain refetch,
       // not as a switch into it (which would yank the selection back to
@@ -811,7 +818,9 @@ export const ensureRangeView = (ref: PrRefPayload, scope: string): void => {
       }
       markScopeError(key, true);
     })
-    .finally(() => rangeFetches.delete(key));
+    .finally(() => {
+      if (rangeFetches.get(key) === session) rangeFetches.delete(key);
+    });
 };
 
 /** Clears a fetched scope's recorded failure and asks for it again. */
@@ -2212,7 +2221,7 @@ export const batchSetMarks = async (
           staleCount: res.staleCount,
         });
 
-        queryClient.setQueryData(sessionKey(pr), (old: SessionPayload | undefined) => {
+        queryClient.setQueryData(sessionKey(pr), (old: SessionWithRanges | undefined) => {
           if (!old) return old;
           const filesMap = new Map(res.files.map((f) => [f.path, f]));
           if (scope === "head") {
@@ -2227,8 +2236,38 @@ export const batchSetMarks = async (
               summary: res.summary,
             };
           } else {
+            // A FETCHED scope — a commit range, or "since my last review" —
+            // renders neither `headFiles` nor `commits`: `filesForScope`
+            // (lib/files.ts) routes it to `ranges[scope].files`, which is the
+            // only place the file tree's tri-state coverage checkbox reads a
+            // `coverage` from for that scope. Updating just the two buckets
+            // below would leave a line marked in a since scope invisible in
+            // its own file tree until the next session refetch.
+            //
+            // Only THIS scope's range, unlike `setReviewedFor`'s sweep over
+            // every range: a whole-file verdict is per blob and so true in
+            // every view showing that blob, but `res.files[].coverage` was
+            // projected onto this scope's own revisions and means nothing
+            // against another range's.
+            const cachedRange = old.ranges?.[scope];
             return {
               ...old,
+              ...(cachedRange
+                ? {
+                    ranges: {
+                      ...old.ranges,
+                      [scope]: {
+                        ...cachedRange,
+                        files: cachedRange.files.map((f) => {
+                          const updated = filesMap.get(f.path);
+                          return updated
+                            ? { ...f, reviewed: updated.reviewed, coverage: updated.coverage }
+                            : f;
+                        }),
+                      },
+                    },
+                  }
+                : {}),
               headFiles: old.headFiles.map((f) => {
                 const updated = filesMap.get(f.path);
                 if (updated?.headChanged) {

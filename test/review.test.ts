@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 
@@ -12,6 +12,8 @@ import {
   headView,
   importViewedStates,
   openSessionFor,
+  buildRenameLookup,
+  resolveDiffPaths,
   setFileReviewed,
   summary,
   syncViewed,
@@ -1220,4 +1222,80 @@ void test("syncViewed pushes local unapproved state to GitHub even when remote i
 
   const mutationCall = gh.calls().find((c) => c.some((arg) => arg.includes("unmarkFileAsViewed")));
   assert.ok(mutationCall, "syncViewed must push unmark to GitHub when local file is unreviewed");
+});
+
+/* --------------------------------------------------- resolveDiffPaths caching */
+
+void test("buildRenameLookup keeps the first entry when a path collides", () => {
+  const rename = { path: "b.ts", oldPath: "a.ts" };
+  const added = { path: "a.ts" };
+  const lookup = buildRenameLookup([rename, added]);
+  // "a.ts" matches the rename (as its oldPath) and the add (as its path);
+  // the first-listed entry wins, as the `.find` this replaced did.
+  assert.equal(lookup.get("a.ts"), rename);
+  assert.equal(lookup.get("b.ts"), rename);
+  // Reversed input order flips the winner the same way `.find` would.
+  assert.equal(buildRenameLookup([added, rename]).get("a.ts"), added);
+});
+
+void test("resolveDiffPaths caches a span's lookup per session", (t) => {
+  const root = tmpDir(t, "purr-resolve-paths-cache-");
+  execFileSync("git", ["init", "-q", "-b", "main", root]);
+  execFileSync("git", ["-C", root, "config", "user.name", "tester"]);
+  execFileSync("git", ["-C", root, "config", "user.email", "tester@example.com"]);
+  writeFileSync(join(root, "other.txt"), "untouched\n");
+  execFileSync("git", ["-C", root, "add", "other.txt"]);
+  execFileSync("git", ["-C", root, "commit", "-qm", "base"]);
+  const baseOid = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], {
+    encoding: "utf8",
+  }).trim();
+
+  writeFileSync(join(root, "old.ts"), "one\ntwo\nthree\n");
+  execFileSync("git", ["-C", root, "add", "old.ts"]);
+  execFileSync("git", ["-C", root, "commit", "-qm", "add old.ts"]);
+  const c1Oid = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+
+  execFileSync("git", ["-C", root, "mv", "old.ts", "new.ts"]);
+  execFileSync("git", ["-C", root, "commit", "-qm", "rename"]);
+  const headOid = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], {
+    encoding: "utf8",
+  }).trim();
+
+  const session: Session = {
+    repo: "octo/repo",
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    pr: {
+      id: "pr_1",
+      number: 1,
+      commits: [
+        { oid: c1Oid, messageHeadline: "c1" },
+        { oid: headOid, messageHeadline: "c2" },
+      ],
+    } as unknown as Session["pr"],
+    base: baseOid,
+    head: headOid,
+    state: { approved: {}, collapsed: [], notes: [], marks: [] },
+    dir: root,
+  };
+  const span: [string, string] = [c1Oid, headOid];
+
+  assert.deepEqual(
+    resolveDiffPaths(session, span, undefined, "new.ts"),
+    ["old.ts", "new.ts"],
+    "the rename resolves inside the c1..head span",
+  );
+
+  // Make every further git spawn in this repo fail. The answer can only still
+  // be right if the first call's lookup was cached — a second spawn would
+  // throw, and the documented fallback is the bare path.
+  rmSync(join(root, ".git"), { recursive: true, force: true });
+
+  assert.deepEqual(
+    resolveDiffPaths(session, span, undefined, "new.ts"),
+    ["old.ts", "new.ts"],
+    "the cached span lookup answers without spawning git again",
+  );
+  // A different span was never cached, so it degrades to the fallback rather
+  // than borrowing this span's answer.
+  assert.deepEqual(resolveDiffPaths(session, [baseOid, c1Oid], undefined, "new.ts"), ["new.ts"]);
 });

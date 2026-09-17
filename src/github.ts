@@ -2572,14 +2572,18 @@ const anchorFromLatest = (
  * The viewer's most recent submitted review on `repo#number`, or null when
  * they have never submitted one.
  *
- * `latestReviews` — which the session build already fetched, and which the
- * header's reviewer strip renders — is the PREFERRED source, so the strip and
- * this scope cannot disagree about the viewer's own row. It is not sufficient
- * on its own, though: verified live against GitHub, `latestReviews` omits the
- * PR author's own self-reviews entirely (purr's whole stacked-PR workflow is
- * self-review), and it holds one review per reviewer, which is null-commit on
- * some very old reviews. So the query's own list is the fallback, walked from
- * the newest backwards for the first entry that has a commit to anchor on.
+ * `latestReviews` — already fetched by the session build, and what the
+ * header's reviewer strip renders — SEEDS the answer, so the strip and this
+ * scope cannot disagree about the viewer's own row. It is only a seed, never
+ * the verdict: verified live against GitHub, it omits the PR author's own
+ * self-reviews entirely (purr's whole stacked-PR workflow is self-review),
+ * and it holds one review per reviewer, which is null-commit on some very old
+ * reviews. So the query's own list is merged over it and the newest
+ * `submittedAt` wins — a seed that has gone stale (the strip is built from a
+ * cached `gh pr view`, so a review submitted since that fetch is missing from
+ * it) loses to the review the query just returned. Ordering by `submittedAt`
+ * rather than by list position also survives a review created early and
+ * submitted late.
  */
 export const viewerLastReview = async (
   repo: string,
@@ -2594,19 +2598,18 @@ export const viewerLastReview = async (
   });
   const login = page.data.viewer.login;
   const fromStrip = anchorFromLatest(latestReviews, login);
-  if (fromStrip) return { login, review: fromStrip };
-  const mine = page.data.repository.pullRequest.reviews.nodes.filter(
-    (node) => node.viewerDidAuthor,
-  );
-  for (const node of mine.toReversed()) {
-    if (node.commit && node.submittedAt) {
-      return {
-        login,
-        review: { oid: node.commit.oid, submittedAt: node.submittedAt, state: node.state },
-      };
+  let review = fromStrip;
+  for (const node of page.data.repository.pullRequest.reviews.nodes) {
+    if (
+      node.viewerDidAuthor &&
+      node.commit &&
+      node.submittedAt &&
+      (!review || Date.parse(node.submittedAt) > Date.parse(review.submittedAt))
+    ) {
+      review = { oid: node.commit.oid, submittedAt: node.submittedAt, state: node.state };
     }
   }
-  return { login, review: null };
+  return { login, review };
 };
 
 /**

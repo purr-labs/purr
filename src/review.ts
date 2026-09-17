@@ -746,8 +746,6 @@ export const attachLastReview = async (
     return;
   }
   try {
-    // The reviewer strip's own `latestReviews` (already on `session.pr`) is
-    // the preferred source — see `viewerLastReview`.
     const lookup = await github.viewerLastReview(
       session.repo,
       session.pr.number,
@@ -1150,7 +1148,87 @@ export const summary = (session: Session): ReviewSummary => {
   };
 };
 
-const resolveDiffPaths = (
+/** The subset of a file's change entry `resolveDiffPaths` reads. */
+type RenameEntry = { path: string; oldPath?: string | null };
+
+/**
+ * One span's files as a `path`-OR-`oldPath` → entry lookup.
+ *
+ * Insert-if-absent, in git's own output order, is what keeps this identical to
+ * the `.find(f => f.path === p || f.oldPath === p)` it replaces: if one file's
+ * `oldPath` ever collides with another's `path`, the FIRST entry git listed
+ * must still win. Plain `-M` rename detection only pairs a DELETED source with
+ * an added target, so it cannot emit such a pair today — this preserves the
+ * ordering guarantee rather than betting that no future flag (`-C`, a
+ * combined-merge diff) ever produces one. Pure; exported for direct unit-testing.
+ */
+export const buildRenameLookup = (
+  files: readonly RenameEntry[],
+): ReadonlyMap<string, RenameEntry> => {
+  const lookup = new Map<string, RenameEntry>();
+  for (const file of files) {
+    if (!lookup.has(file.path)) lookup.set(file.path, file);
+    if (file.oldPath && !lookup.has(file.oldPath)) lookup.set(file.oldPath, file);
+  }
+  return lookup;
+};
+
+/**
+ * `resolveDiffPaths`' per-span lookup, cached per session.
+ *
+ * A span is two immutable oids and `session.dir` never changes for a live
+ * session, so a span's answer cannot change underneath one — and a refresh
+ * always builds a brand-new `Session`, which misses this `WeakMap` and starts
+ * a fresh entry while the old one is collected. That is the same
+ * identity-as-invalidation contract `headShapeCache` above documents.
+ *
+ * Without this, every single-file diff request in a commit, range or
+ * since-my-review scope re-spawned `git diff --name-status -M` over the whole
+ * span just to ask whether ONE path was renamed; the head span alone was
+ * cheap, because it reads the already-cached `headShape`. (The folder/bulk
+ * diff never paid it — that request carries no `path`, so the lookup returns
+ * early.)
+ *
+ * Only SUCCESSFUL lookups are cached: a span whose objects are not fetched yet
+ * throws, and a later `deepen` must be free to answer it properly rather than
+ * inherit a cached miss.
+ */
+const renameLookupCache = new WeakMap<Session, Map<string, ReadonlyMap<string, RenameEntry>>>();
+
+const renameLookupFor = (
+  session: Session,
+  span: [string, string],
+  commit?: string,
+): ReadonlyMap<string, RenameEntry> => {
+  const isHeadSpan = span[0] === session.base && span[1] === session.head;
+  const key = isHeadSpan ? "head" : commit ? `commit:${commit}` : `${span[0]}..${span[1]}`;
+  const cached = renameLookupCache.get(session)?.get(key);
+  if (cached) return cached;
+  const files = isHeadSpan
+    ? headShape(session).files
+    : commit
+      ? git.filesInCommit(commit, session.dir)
+      : git.filesInRange(span[0], span[1], session.dir);
+  const lookup = buildRenameLookup(files);
+  let perSession = renameLookupCache.get(session);
+  if (!perSession) {
+    perSession = new Map();
+    renameLookupCache.set(session, perSession);
+  }
+  perSession.set(key, lookup);
+  return lookup;
+};
+
+/**
+ * The pathspec `git diff` needs to see a file's rename across `span`, as
+ * `[oldPath, path]` when the file was renamed WITHIN that span and `[path]`
+ * otherwise. Resolved against the span's OWN shape, never against base..head:
+ * a file added after the PR base and renamed later is a plain add at head but
+ * a genuine rename inside a commit/range/since scope, and handing git only
+ * the new path there leaves it nothing to pair against, so it reports the
+ * whole file as added (which is the bug this resolution exists to prevent).
+ */
+export const resolveDiffPaths = (
   session: Session,
   span: [string, string],
   commit?: string,
@@ -1158,18 +1236,7 @@ const resolveDiffPaths = (
 ): string[] | undefined => {
   if (!path) return undefined;
   try {
-    let match: { path: string; oldPath?: string | null } | undefined;
-    if (span[0] === session.base && span[1] === session.head) {
-      match = headShape(session).files.find((f) => f.path === path || f.oldPath === path);
-    } else if (commit) {
-      match = git
-        .filesInCommit(commit, session.dir)
-        .find((f) => f.path === path || f.oldPath === path);
-    } else {
-      match = git
-        .filesInRange(span[0], span[1], session.dir)
-        .find((f) => f.path === path || f.oldPath === path);
-    }
+    const match = renameLookupFor(session, span, commit).get(path);
     if (match?.oldPath && match.oldPath !== match.path) {
       return [match.oldPath, match.path];
     }
