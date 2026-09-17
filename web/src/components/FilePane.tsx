@@ -252,9 +252,13 @@ export const FileList = (): ReactNode => {
 
   const fileRow = (file: (typeof files)[number], indent = 0): ReactNode => {
     const isReverted = file.survivesToHead === false;
+    const isRenamed =
+      file.status === "renamed" && Boolean(file.oldPath) && file.oldPath !== file.path;
     const tooltipContent = isReverted
       ? `${file.path} — Reverted or deleted in a later commit and will not be in the final PR`
-      : file.path;
+      : isRenamed
+        ? `${file.oldPath} → ${file.path}`
+        : file.path;
     return (
       <Tooltip key={file.path} content={tooltipContent}>
         <li
@@ -312,10 +316,28 @@ export const FileList = (): ReactNode => {
               {statusLetter[file.status] ?? "M"}
             </span>
             <span className="file-name">
-              {!treeView && !groupByDirectory && directoryOf(file.path) ? (
-                <span className="file-dir-prefix muted">{directoryOf(file.path)}/</span>
-              ) : null}
-              {file.path.split("/").pop()}
+              {isRenamed ? (
+                !treeView && !groupByDirectory ? (
+                  <>
+                    <span className="file-old-path muted">{file.oldPath}</span>
+                    <span className="rename-arrow muted"> → </span>
+                    <span>{file.path}</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="file-old-path muted">{file.oldPath.split("/").pop()}</span>
+                    <span className="rename-arrow muted"> → </span>
+                    <span>{file.path.split("/").pop()}</span>
+                  </>
+                )
+              ) : (
+                <>
+                  {!treeView && !groupByDirectory && directoryOf(file.path) ? (
+                    <span className="file-dir-prefix muted">{directoryOf(file.path)}/</span>
+                  ) : null}
+                  {file.path.split("/").pop()}
+                </>
+              )}
               {isReverted && (
                 <span
                   className="reverted-badge"

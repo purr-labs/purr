@@ -118,6 +118,38 @@ describe("FilePane", () => {
     expect(screen.queryByText("Reducer.ts")).toBeNull();
   });
 
+  it("displays renamed file with old and new names and arrow", () => {
+    const session = makeSession({
+      headFiles: [
+        makeFile("src/renamed.ts", {
+          status: "renamed",
+          oldPath: "src/original.ts",
+        }),
+      ],
+    });
+    renderWithData(<FilePane />, { session });
+    const row = screen.getByText("renamed.ts").closest("li")!;
+    expect(row.querySelector(".file-old-path")?.textContent).toBe("original.ts");
+    expect(row.querySelector(".rename-arrow")?.textContent?.trim()).toBe("→");
+    expect(row.querySelector(".file-name")?.textContent).toContain("renamed.ts");
+  });
+
+  it("displays full paths for renamed file in flat view", () => {
+    const session = makeSession({
+      headFiles: [
+        makeFile("dest/renamed.ts", {
+          status: "renamed",
+          oldPath: "src/original.ts",
+        }),
+      ],
+    });
+    resetUi({ treeView: false, groupByDirectory: false });
+    renderWithData(<FilePane />, { session });
+    const row = screen.getByText("dest/renamed.ts").closest("li")!;
+    expect(row.querySelector(".file-old-path")?.textContent).toBe("src/original.ts");
+    expect(row.querySelector(".rename-arrow")?.textContent?.trim()).toBe("→");
+  });
+
   it("ctrl-clicking a file row opens it in a new split panel instead of selecting it in place", () => {
     resetUi({ path: "README.md" });
     renderWithData(<FilePane />);

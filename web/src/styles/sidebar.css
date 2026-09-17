@@ -697,6 +697,17 @@
   font-weight: 400;
 }
 
+.file-old-path {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.rename-arrow {
+  color: var(--text-muted);
+  font-weight: 400;
+  margin: 0 var(--space-1);
+}
+
 .reverted-badge {
   font-size: var(--fs-small);
   color: var(--text-muted);
@@ -710,6 +721,14 @@
 .sidebar:focus-within .sb-row.active .file-dir-prefix,
 .sidebar:focus-within .srclist .row.sel .file-dir-prefix,
 .sidebar:focus-within .file.active .file-dir-prefix,
+.sidebar:focus-within .sb-row.sb-sel .file-old-path,
+.sidebar:focus-within .sb-row.active .file-old-path,
+.sidebar:focus-within .srclist .row.sel .file-old-path,
+.sidebar:focus-within .file.active .file-old-path,
+.sidebar:focus-within .sb-row.sb-sel .rename-arrow,
+.sidebar:focus-within .sb-row.active .rename-arrow,
+.sidebar:focus-within .srclist .row.sel .rename-arrow,
+.sidebar:focus-within .file.active .rename-arrow,
 .sidebar:focus-within .sb-row.sb-sel .reverted-badge,
 .sidebar:focus-within .sb-row.active .reverted-badge,
 .sidebar:focus-within .file.active .reverted-badge,

@@ -91,7 +91,9 @@ const SectionHeader = memo(function SectionHeader({
         content={
           file.survivesToHead === false
             ? `${file.path} — Reverted or deleted in a later commit and will not be in the final PR`
-            : `${file.path} (ctrl/⌘-click or middle-click to open as its own split panel)`
+            : file.status === "renamed" && Boolean(file.oldPath) && file.oldPath !== file.path
+              ? `${file.oldPath} → ${file.path} (ctrl/⌘-click or middle-click to open as its own split panel)`
+              : `${file.path} (ctrl/⌘-click or middle-click to open as its own split panel)`
         }
       >
         <span
@@ -107,7 +109,18 @@ const SectionHeader = memo(function SectionHeader({
             if (isMiddleClick(event)) openInSplit(file.path);
           }}
         >
-          {file.path}
+          {file.status === "renamed" && Boolean(file.oldPath) && file.oldPath !== file.path ? (
+            <span className="file-section-rename">
+              <span className="file-section-old-path">{file.oldPath}</span>
+              <span className="file-section-rename-arrow" aria-hidden="true">
+                {" "}
+                →{" "}
+              </span>
+              <span className="file-section-new-path">{file.path}</span>
+            </span>
+          ) : (
+            file.path
+          )}
           {file.survivesToHead === false && (
             <span
               className="reverted-badge"

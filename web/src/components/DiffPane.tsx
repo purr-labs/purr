@@ -4163,18 +4163,34 @@ export const FileDiffBody = memo(function FileDiffBody({
       </PlacementsProvider>
     );
   }
-  if (file.binary) {
-    if (isImageFilename(file.path ?? file.oldPath ?? file.displayPath)) {
+  const sessionFile = session ? fileInScope(session, scope, path) : null;
+  const activeFile =
+    sessionFile?.status === "renamed" && sessionFile.oldPath
+      ? { ...file, status: "renamed" as const, oldPath: sessionFile.oldPath }
+      : file;
+  if (activeFile.status === "renamed" && !activeFile.binary && activeFile.hunks.length === 0) {
+    return (
+      <PlacementsProvider file={activeFile}>
+        {banner}
+        <FileThreadsBlock path={path} />
+        <div className="empty renamed-without-changes" data-measurable-body="">
+          File renamed without changes
+        </div>
+      </PlacementsProvider>
+    );
+  }
+  if (activeFile.binary) {
+    if (isImageFilename(activeFile.path ?? activeFile.oldPath ?? activeFile.displayPath)) {
       return (
-        <PlacementsProvider file={file}>
+        <PlacementsProvider file={activeFile}>
           {banner}
           <FileThreadsBlock path={path} />
-          <ImageDiffView file={file} scope={scope} session={session} />
+          <ImageDiffView file={activeFile} scope={scope} session={session} />
         </PlacementsProvider>
       );
     }
     return (
-      <PlacementsProvider file={file}>
+      <PlacementsProvider file={activeFile}>
         {banner}
         <FileThreadsBlock path={path} />
         <div className="empty">Binary file</div>
@@ -4186,14 +4202,14 @@ export const FileDiffBody = memo(function FileDiffBody({
   // and the same huge-diff class renders its rows WINDOWED (RowChunk), so
   // the DOM holds only the chunks near the viewport. The rows components own
   // their <tbody> elements (one flat tbody, or one per chunk).
-  const lineCount = diffLineCount(file);
+  const lineCount = diffLineCount(activeFile);
   const plain = renderPlain(lineCount);
   const windowed = renderWindowed(lineCount);
   const language = plain ? null : languageFor(path);
   return (
     <BlameGutterContext.Provider value={{ blameMap, active: blameGutterOpen }}>
       <FilePathContext.Provider value={path}>
-        <PlacementsProvider file={file}>
+        <PlacementsProvider file={activeFile}>
           {(shown) => (
             <DiffFileContext.Provider value={shown}>
               {banner}

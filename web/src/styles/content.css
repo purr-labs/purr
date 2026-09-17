@@ -546,3 +546,22 @@
   text-decoration: line-through;
   color: var(--text-muted);
 }
+
+.file-section-old-path {
+  color: var(--text-muted);
+}
+
+.file-section-rename-arrow {
+  color: var(--text-muted);
+  margin: 0 var(--space-2);
+}
+
+.file-section .empty {
+  padding: var(--space-6) var(--space-5);
+  box-sizing: border-box;
+}
+
+.empty.renamed-without-changes {
+  font-size: var(--fs-body);
+  color: var(--text-muted);
+}

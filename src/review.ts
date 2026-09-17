@@ -1150,6 +1150,35 @@ export const summary = (session: Session): ReviewSummary => {
   };
 };
 
+const resolveDiffPaths = (
+  session: Session,
+  span: [string, string],
+  commit?: string,
+  path?: string,
+): string[] | undefined => {
+  if (!path) return undefined;
+  try {
+    let match: { path: string; oldPath?: string | null } | undefined;
+    if (span[0] === session.base && span[1] === session.head) {
+      match = headShape(session).files.find((f) => f.path === path || f.oldPath === path);
+    } else if (commit) {
+      match = git
+        .filesInCommit(commit, session.dir)
+        .find((f) => f.path === path || f.oldPath === path);
+    } else {
+      match = git
+        .filesInRange(span[0], span[1], session.dir)
+        .find((f) => f.path === path || f.oldPath === path);
+    }
+    if (match?.oldPath && match.oldPath !== match.path) {
+      return [match.oldPath, match.path];
+    }
+  } catch {
+    // If resolving shapes fails (e.g. bare test double), fall back to path alone
+  }
+  return [path];
+};
+
 /**
  * The file's diff, honoring the whitespace toggle. When hiding whitespace
  * empties out an otherwise-changed file, `whitespaceOnly` is set so the
@@ -1161,13 +1190,19 @@ export const diffFor = (
   session: Session,
   { commit, range, path, context, ignoreWhitespace }: DiffForOptions,
 ): DiffResponse => {
+  const span: [string, string] = range
+    ? [range.exclusiveFrom ? range.from : `${range.from}^`, range.to]
+    : commit
+      ? [`${commit}^`, commit]
+      : [session.base, session.head];
+  const paths = resolveDiffPaths(session, span, commit, path);
   const files = git.parseDiff(
     git.rawDiff({
       base: session.base,
       head: session.head,
       commit,
       range,
-      path,
+      paths,
       context,
       dir: session.dir,
       ignoreWhitespace,
@@ -1183,7 +1218,7 @@ export const diffFor = (
         head: session.head,
         commit,
         range,
-        path,
+        paths,
         context,
         dir: session.dir,
       }),
@@ -1254,11 +1289,23 @@ export const commitDiffFor = (
 ): DiffResponse => {
   const parents = git.commitParents(oid, dir);
   const base = parents[0] ? `${oid}^` : git.EMPTY_TREE_SHA;
+  let paths: string[] | undefined = path ? [path] : undefined;
+  if (path) {
+    try {
+      const changed = git.filesInCommit(oid, dir);
+      const match = changed.find((f) => f.path === path || f.oldPath === path);
+      if (match?.oldPath && match.oldPath !== match.path) {
+        paths = [match.oldPath, match.path];
+      }
+    } catch {
+      // test doubles or bare shas may fail git show
+    }
+  }
   const files = git.parseDiff(
     git.rawDiff({
       base,
       head: oid,
-      path,
+      paths,
       context,
       dir,
       ignoreWhitespace,
@@ -1272,7 +1319,7 @@ export const commitDiffFor = (
       git.rawDiff({
         base,
         head: oid,
-        path,
+        paths,
         context,
         dir,
       }),

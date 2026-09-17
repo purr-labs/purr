@@ -321,11 +321,29 @@ export const JumpBar = (): ReactNode => {
               styles["jb-file-btn"],
             )}
             aria-label="File"
-            title={path ?? fileLabel}
+            title={
+              dir === null &&
+              file?.status === "renamed" &&
+              Boolean(file.oldPath) &&
+              file.oldPath !== file.path
+                ? `Renamed from ${file.oldPath} to ${file.path}`
+                : (path ?? fileLabel)
+            }
           >
             <FileIcon />
             <span className={cx("jb-seg-label jb-file-label", styles["jb-seg-label"])}>
-              {fileLabel}
+              {dir === null &&
+              file?.status === "renamed" &&
+              Boolean(file.oldPath) &&
+              file.oldPath !== file.path ? (
+                <>
+                  <span className="muted">{file.oldPath.split("/").pop()}</span>
+                  <span> → </span>
+                  <span>{file.path.split("/").pop()}</span>
+                </>
+              ) : (
+                fileLabel
+              )}
             </span>
             <span className={styles["jb-caret"]} />
           </Menu.Trigger>

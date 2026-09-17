@@ -643,3 +643,57 @@ void test("diffFor flags whitespaceOnly only when hiding whitespace emptied an o
   assert.deepEqual(diffFor(fakeSession, { path: "a.ts", ignoreWhitespace: true }).files, []);
   assert.equal(diffFor(fakeSession, { path: "a.ts", ignoreWhitespace: false }).files.length, 1);
 });
+
+void test("diffFor detects renames without changes and with changes when queried by new path", async (t) => {
+  const root = tmpDir(t, "purr-rename-");
+  const commit = (msg: string): void => {
+    shell(root, "git add -A");
+    shell(root, `git commit -q -m "${msg}"`);
+  };
+
+  shell(root, "git init -q -b main");
+  writeFileSync(join(root, "pure.ts"), "const a = 1;\nconst b = 2;\n");
+  writeFileSync(join(root, "modified.ts"), "line 1\nline 2\nline 3\nline 4\nline 5\n");
+  commit("base");
+  const base = shell(root, "git rev-parse HEAD").trim();
+
+  shell(root, "git mv pure.ts pure-renamed.ts");
+  shell(root, "git mv modified.ts modified-renamed.ts");
+  writeFileSync(
+    join(root, "modified-renamed.ts"),
+    "line 1\nline 2 edited\nline 3\nline 4\nline 5\n",
+  );
+  commit("renames");
+  const head = shell(root, "git rev-parse HEAD").trim();
+
+  const { diffFor } = await import("../src/review.ts");
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+  const fakeSession = {
+    repo: "o/r",
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    pr: {} as import("../src/review.ts").Session["pr"],
+    head,
+    base,
+    state: { approved: {}, collapsed: [], notes: [], marks: [] },
+    dir: root,
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+  } as import("../src/review.ts").Session;
+
+  const pureDiff = diffFor(fakeSession, { path: "pure-renamed.ts" });
+  assert.equal(pureDiff.files.length, 1);
+  assert.equal(pureDiff.files[0]!.status, "renamed");
+  assert.equal(pureDiff.files[0]!.oldPath, "pure.ts");
+  assert.equal(pureDiff.files[0]!.path, "pure-renamed.ts");
+  assert.equal(pureDiff.files[0]!.hunks.length, 0, "a pure rename has no diff hunks");
+  assert.equal(pureDiff.files[0]!.additions, 0);
+  assert.equal(pureDiff.files[0]!.deletions, 0);
+
+  const modDiff = diffFor(fakeSession, { path: "modified-renamed.ts" });
+  assert.equal(modDiff.files.length, 1);
+  assert.equal(modDiff.files[0]!.status, "renamed");
+  assert.equal(modDiff.files[0]!.oldPath, "modified.ts");
+  assert.equal(modDiff.files[0]!.path, "modified-renamed.ts");
+  assert.equal(modDiff.files[0]!.hunks.length, 1, "only the modified line is in the hunk");
+  assert.equal(modDiff.files[0]!.additions, 1);
+  assert.equal(modDiff.files[0]!.deletions, 1);
+});

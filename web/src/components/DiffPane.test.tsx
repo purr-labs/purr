@@ -408,6 +408,22 @@ const DIFF_RENAMED = {
   ],
 };
 
+const DIFF_RENAMED_WITHOUT_CHANGES = {
+  whitespaceOnly: false,
+  files: [
+    {
+      oldPath: "old.ts",
+      path: "new.ts",
+      displayPath: "new.ts",
+      status: "renamed",
+      binary: false,
+      additions: 0,
+      deletions: 0,
+      hunks: [],
+    },
+  ],
+};
+
 describe("DiffPane blame gutter affordance", () => {
   beforeEach(() =>
     resetUi({
@@ -467,6 +483,13 @@ describe("DiffPane blame gutter affordance", () => {
     expect(useUi.getState().blameTarget).toEqual({ path: "old.ts", side: "LEFT", line: 1 });
     fireEvent.click(buttons[1]!);
     expect(useUi.getState().blameTarget).toEqual({ path: "new.ts", side: "RIGHT", line: 1 });
+  });
+
+  it("renders 'File renamed without changes' instead of diff table when renamed file has no changes", () => {
+    resetUi({ scope: "head", path: "new.ts", hideWhitespace: true, booted: true, view: "unified" });
+    renderDiffPane(DIFF_RENAMED_WITHOUT_CHANGES, emptyReview, emptyNotes, makeSession(), "new.ts");
+    expect(screen.getByText("File renamed without changes")).toBeTruthy();
+    expect(document.querySelector(".diff-table")).toBeNull();
   });
 
   it("renders Blame popover anchored to the gutter button when clicked", () => {

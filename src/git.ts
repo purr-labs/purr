@@ -60,6 +60,7 @@ export interface RawDiffOptions {
    */
   range?: { from: string; to: string; exclusiveFrom?: boolean };
   path?: string;
+  paths?: string[];
   context?: number;
   dir?: string;
   /** Runs `git diff -w`, dropping whitespace-only changes from the output. */
@@ -824,6 +825,7 @@ export const rawDiff = ({
   commit,
   range,
   path,
+  paths,
   context = 3,
   dir,
   ignoreWhitespace,
@@ -836,7 +838,8 @@ export const rawDiff = ({
   const args = ["diff", `--unified=${context}`, "-M", "--no-color"];
   if (ignoreWhitespace) args.push("-w");
   args.push(...span);
-  if (path) args.push("--", path);
+  const targets = paths ?? (path ? [path] : []);
+  if (targets.length > 0) args.push("--", ...targets);
   return gitOrNull(...inDir(dir, args)) ?? "";
 };
 

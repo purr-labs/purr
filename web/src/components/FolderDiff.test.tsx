@@ -1017,4 +1017,33 @@ describe("FolderDiff position preservation on display preference changes", () =>
     expect(spy).toHaveBeenCalled();
     spy.mockRestore();
   });
+
+  it("shows rename in section header with oldPath and newPath", () => {
+    const sessionWithRename = makeSession({
+      headFiles: [
+        makeFile("src/moved.ts", {
+          status: "renamed",
+          oldPath: "src/old-name.ts",
+          additions: 0,
+          deletions: 0,
+        }),
+      ],
+    });
+    queryClient.setQueryData(sessionKey(fixtureRef), sessionWithRename);
+    queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    resetUi({
+      scope: "head",
+      dir: "src",
+      path: "src/moved.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+    render(<DiffPane />, { wrapper });
+    const section = sectionFor("src/moved.ts");
+    expect(section.querySelector(".file-section-old-path")?.textContent).toBe("src/old-name.ts");
+    expect(section.querySelector(".file-section-rename-arrow")?.textContent?.trim()).toBe("→");
+    expect(section.querySelector(".file-section-new-path")?.textContent).toBe("src/moved.ts");
+  });
 });
