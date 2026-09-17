@@ -7,6 +7,9 @@ import type {
   PrRefPayload,
   ReviewPayload,
   SessionPayload,
+  DiffHunk,
+  MarkBatchResponse,
+  MarksPayload,
 } from "@purr/api-types";
 
 import {
@@ -16,6 +19,10 @@ import {
   CLONE_BUSY_REFRESH_TOAST,
   cycleContext,
   bulkSetReviewed,
+  batchSetMarks,
+  resetActionLatches,
+  toggleHunkMark,
+  toggleLineMark,
   deleteHeadBranch,
   mergePullRequest,
   ensureRangeView,
@@ -46,10 +53,18 @@ import {
   setThreadResolved,
   submitReview,
   toggleFolderView,
+  toggleReviewed,
 } from "./actions.ts";
 import { CONTEXT_STEPS } from "./lib/diff.ts";
-import { commentKey, deleteBranchKey, isInflight, mergeKey, refreshKey } from "./lib/inflight.ts";
-import { checksKey, excerptKey, reviewKey, sessionKey } from "./queries.ts";
+import {
+  commentKey,
+  deleteBranchKey,
+  isInflight,
+  marksWriteKey,
+  mergeKey,
+  refreshKey,
+} from "./lib/inflight.ts";
+import { checksKey, excerptKey, marksKey, reviewKey, sessionKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import {
   emptyChurn,
@@ -2925,5 +2940,495 @@ describe("submitReview", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("marks actions", () => {
+  beforeEach(() => {
+    resetUi({ path: "src/widget.ts", scope: "head" });
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    queryClient.setQueryData(marksKey(fixtureRef, "head"), {
+      base: "base-sha",
+      head: "head-sha",
+      coverage: {
+        "src/widget.ts": { newLines: [1, 2], oldLines: [] },
+      },
+      staleCount: 0,
+    });
+    resetActionLatches();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  it("batchSetMarks applies optimistic coverage update and adopts response", async () => {
+    const responsePayload: MarkBatchResponse = {
+      base: "base-sha",
+      head: "head-sha",
+      coverage: {
+        "src/widget.ts": { newLines: [1, 2, 3], oldLines: [] },
+      },
+      files: [
+        {
+          path: "src/widget.ts",
+          reviewed: false,
+          coverage: { covered: 3, total: 5 },
+          headChanged: false,
+        },
+      ],
+      summary: {
+        total: 1,
+        reviewed: 0,
+        remaining: 1,
+        size: { total: 5, reviewed: 3 },
+        sizeExcludingGenerated: { total: 5, reviewed: 3 },
+      },
+      staleCount: 0,
+    };
+
+    let requestCaptured: any = null;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.includes("/marks/batch")) {
+          requestCaptured = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve(responsePayload),
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      }),
+    );
+
+    const pending = batchSetMarks([
+      { path: "src/widget.ts", side: "RIGHT", start: 3, end: 3, on: true },
+    ]);
+
+    // Optimistic coverage is already reflected in query cache
+    const optimistic = queryClient.getQueryData<MarksPayload>(marksKey(fixtureRef, "head"));
+    expect(optimistic?.coverage["src/widget.ts"]?.newLines).toContain(3);
+
+    const res = await pending;
+    expect(res).toEqual(responsePayload);
+    expect(requestCaptured?.changes).toEqual([
+      { path: "src/widget.ts", side: "RIGHT", start: 3, end: 3, on: true },
+    ]);
+
+    // Session query cache is updated with new file coverage and summary
+    const updatedSession = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef));
+    const file = updatedSession?.headFiles.find((f) => f.path === "src/widget.ts");
+    expect(file?.coverage?.covered).toBe(3);
+  });
+
+  it("batchSetMarks rolls back optimistic updates on failure", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve({
+          ok: false,
+          status: 400,
+          json: () => Promise.resolve({ error: "batch failure" }),
+        }),
+      ),
+    );
+
+    await expect(
+      batchSetMarks([{ path: "src/widget.ts", side: "RIGHT", start: 3, end: 3, on: true }]),
+    ).rejects.toThrow();
+
+    // Reverted back to initial coverage
+    const restored = queryClient.getQueryData<MarksPayload>(marksKey(fixtureRef, "head"));
+    expect(restored?.coverage["src/widget.ts"]?.newLines).toEqual([1, 2]);
+  });
+
+  it("batchSetMarks locks under marksWriteKey via runExclusive", async () => {
+    let release!: () => void;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        () =>
+          new Promise((resolve) => {
+            release = () =>
+              resolve({
+                ok: true,
+                json: () =>
+                  Promise.resolve({
+                    base: "base-sha",
+                    head: "head-sha",
+                    coverage: {},
+                    files: [],
+                    summary: {
+                      total: 1,
+                      reviewed: 0,
+                      remaining: 1,
+                      size: { total: 0, reviewed: 0 },
+                      sizeExcludingGenerated: { total: 0, reviewed: 0 },
+                    },
+                    staleCount: 0,
+                  }),
+              });
+          }),
+      ),
+    );
+
+    const pending = batchSetMarks([
+      { path: "src/widget.ts", side: "RIGHT", start: 3, end: 3, on: true },
+    ]);
+    expect(isInflight(marksWriteKey(fixtureRef))).toBe(true);
+    release();
+    await pending;
+    expect(isInflight(marksWriteKey(fixtureRef))).toBe(false);
+  });
+
+  it("consecutive rapid mark writes are all enqueued and none are dropped", async () => {
+    const bodies: any[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.includes("/marks/batch")) {
+          const body = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+          bodies.push(body);
+          const line = body.changes[0].start;
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                base: "base-sha",
+                head: "head-sha",
+                coverage: { "src/widget.ts": { newLines: [line], oldLines: [] } },
+                files: [],
+                summary: {
+                  total: 1,
+                  reviewed: 0,
+                  remaining: 1,
+                  size: { total: 4, reviewed: 1 },
+                  sizeExcludingGenerated: { total: 4, reviewed: 1 },
+                },
+                staleCount: 0,
+              }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      }),
+    );
+
+    // Issue three rapid writes in sequence without awaiting
+    const p1 = batchSetMarks([
+      { path: "src/widget.ts", side: "RIGHT", start: 3, end: 3, on: true },
+    ]);
+    const p2 = batchSetMarks([
+      { path: "src/widget.ts", side: "RIGHT", start: 4, end: 4, on: true },
+    ]);
+    const p3 = batchSetMarks([
+      { path: "src/widget.ts", side: "RIGHT", start: 5, end: 5, on: true },
+    ]);
+
+    await Promise.all([p1, p2, p3]);
+
+    expect(bodies.length).toBe(3);
+    expect(bodies[0].changes[0].start).toBe(3);
+    expect(bodies[1].changes[0].start).toBe(4);
+    expect(bodies[2].changes[0].start).toBe(5);
+  });
+
+  it("toggleLineMark toggles single line and extends to range on shift-click", async () => {
+    const calls: any[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        calls.push(typeof init?.body === "string" ? JSON.parse(init.body) : null);
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              base: "base-sha",
+              head: "head-sha",
+              coverage: { "src/widget.ts": { newLines: [1, 2, 5], oldLines: [] } },
+              files: [],
+              summary: {
+                total: 1,
+                reviewed: 0,
+                remaining: 1,
+                size: { total: 0, reviewed: 0 },
+                sizeExcludingGenerated: { total: 0, reviewed: 0 },
+              },
+              staleCount: 0,
+            }),
+        });
+      }),
+    );
+
+    // 1. Click line 5
+    await toggleLineMark("src/widget.ts", "RIGHT", 5, false);
+    expect(calls[0].changes).toEqual([
+      { path: "src/widget.ts", side: "RIGHT", start: 5, end: 5, on: true },
+    ]);
+
+    // 2. Shift-click line 8 -> extends from 5 to 8
+    await toggleLineMark("src/widget.ts", "RIGHT", 8, true);
+    expect(calls[1].changes).toEqual([
+      { path: "src/widget.ts", side: "RIGHT", start: 5, end: 8, on: true },
+    ]);
+  });
+
+  it("toggleLineMark with pre-existing lineSelection toggles the selected range and clears selection", async () => {
+    const calls: any[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        calls.push(typeof init?.body === "string" ? JSON.parse(init.body) : null);
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              base: "base-sha",
+              head: "head-sha",
+              coverage: { "src/widget.ts": { newLines: [2, 3, 4], oldLines: [] } },
+              files: [],
+              summary: {
+                total: 1,
+                reviewed: 0,
+                remaining: 1,
+                size: { total: 0, reviewed: 0 },
+                sizeExcludingGenerated: { total: 0, reviewed: 0 },
+              },
+              staleCount: 0,
+            }),
+        });
+      }),
+    );
+
+    useUi.setState({
+      path: "src/widget.ts",
+      lineSelection: { path: "src/widget.ts", side: "RIGHT", anchor: 2, head: 4 },
+    });
+
+    await toggleLineMark("src/widget.ts", "RIGHT", 3, false);
+    expect(calls[0].changes).toEqual([
+      { path: "src/widget.ts", side: "RIGHT", start: 2, end: 4, on: true },
+    ]);
+    expect(useUi.getState().lineSelection).toBeNull();
+  });
+
+  it("toggleReviewed with active lineSelection toggles the selected range instead of whole file", async () => {
+    const calls: any[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        calls.push(typeof init?.body === "string" ? JSON.parse(init.body) : null);
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              base: "base-sha",
+              head: "head-sha",
+              coverage: { "src/widget.ts": { newLines: [1, 2], oldLines: [] } },
+              files: [],
+              summary: {
+                total: 1,
+                reviewed: 0,
+                remaining: 1,
+                size: { total: 0, reviewed: 0 },
+                sizeExcludingGenerated: { total: 0, reviewed: 0 },
+              },
+              staleCount: 0,
+            }),
+        });
+      }),
+    );
+
+    useUi.setState({
+      path: "src/widget.ts",
+      lineSelection: { path: "src/widget.ts", side: "RIGHT", anchor: 3, head: 4 },
+    });
+
+    toggleReviewed();
+    await vi.waitFor(() => expect(calls.length).toBe(1));
+    expect(calls[0].changes).toEqual([
+      { path: "src/widget.ts", side: "RIGHT", start: 3, end: 4, on: true },
+    ]);
+    expect(useUi.getState().lineSelection).toBeNull();
+  });
+
+  it("toggleHunkMark marks all changed lines when partial, unmarks when all covered", async () => {
+    const hunk: DiffHunk = {
+      header: "@@ -1,3 +1,4 @@",
+      oldStart: 1,
+      newStart: 1,
+      lines: [
+        { type: "del", oldNumber: 1, newNumber: null, text: "-old" },
+        { type: "add", oldNumber: null, newNumber: 1, text: "+new1" },
+        { type: "add", oldNumber: null, newNumber: 2, text: "+new2" },
+      ],
+    };
+
+    const calls: any[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        calls.push(typeof init?.body === "string" ? JSON.parse(init.body) : null);
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              base: "base-sha",
+              head: "head-sha",
+              coverage: { "src/widget.ts": { newLines: [1, 2], oldLines: [1] } },
+              files: [],
+              summary: {
+                total: 1,
+                reviewed: 0,
+                remaining: 1,
+                size: { total: 0, reviewed: 0 },
+                sizeExcludingGenerated: { total: 0, reviewed: 0 },
+              },
+              staleCount: 0,
+            }),
+        });
+      }),
+    );
+
+    // Initial state has only newLines: [1, 2] covered (oldLine 1 not covered) -> partial
+    await toggleHunkMark("src/widget.ts", hunk);
+    expect(calls[0].changes).toContainEqual({
+      path: "src/widget.ts",
+      side: "RIGHT",
+      start: 1,
+      end: 2,
+      on: true,
+    });
+    expect(calls[0].changes).toContainEqual({
+      path: "src/widget.ts",
+      side: "LEFT",
+      start: 1,
+      end: 1,
+      on: true,
+    });
+  });
+
+  it("batchSetMarks in non-head scope derives expectedBase and expectedHead from scopeRevs and does not corrupt headFiles", async () => {
+    resetUi({ scope: "c1oid", path: "src/widget.ts", booted: true });
+    const session = makeSession({
+      base: "base-sha",
+      head: "head-sha",
+      commits: [
+        {
+          oid: "c1oid",
+          short: "c1",
+          author: "a",
+          date: "2026-09-01",
+          subject: "c1",
+          body: "",
+          files: [makeFile("src/widget.ts", { additions: 2, deletions: 0, reviewed: false })],
+          reviewedCount: 0,
+          churn: {
+            handwritten: { additions: 2, deletions: 0 },
+            generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
+            suffixes: [],
+          },
+          checks: null,
+        },
+      ],
+      headFiles: [makeFile("src/widget.ts", { additions: 10, deletions: 5, reviewed: false })],
+    });
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
+
+    let sentBody: any = null;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.includes("/marks/batch")) {
+          sentBody = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                base: "c1oid^",
+                head: "c1oid",
+                coverage: { "src/widget.ts": { newLines: [1, 2], oldLines: [] } },
+                files: [
+                  {
+                    path: "src/widget.ts",
+                    reviewed: true, // reviewed in this commit scope
+                    headReviewed: false, // NOT reviewed at head
+                    coverage: { covered: 2, total: 2 },
+                    headCoverage: { covered: 2, total: 15 },
+                    headChanged: false,
+                  },
+                ],
+                summary: {
+                  total: 1,
+                  reviewed: 0,
+                  remaining: 1,
+                  size: { total: 15, reviewed: 2 },
+                  sizeExcludingGenerated: { total: 15, reviewed: 2 },
+                },
+                staleCount: 0,
+              }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      }),
+    );
+
+    await batchSetMarks([{ path: "src/widget.ts", side: "RIGHT", start: 1, end: 2, on: true }]);
+
+    // 1. Sent body has expectedBase = "c1oid^" and expectedHead = "c1oid"
+    expect(sentBody?.expectedBase).toBe("c1oid^");
+    expect(sentBody?.expectedHead).toBe("c1oid");
+
+    // 2. Commit file is marked reviewed in session cache
+    const updatedSession = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef));
+    const commitFile = updatedSession?.commits[0]?.files.find((f) => f.path === "src/widget.ts");
+    expect(commitFile?.reviewed).toBe(true);
+
+    // 3. Head file is NOT marked reviewed (headFiles not corrupted)
+    const headFile = updatedSession?.headFiles.find((f) => f.path === "src/widget.ts");
+    expect(headFile?.reviewed).toBe(false);
+  });
+
+  it("setReviewed invalidates the marks query cache", async () => {
+    resetUi({ scope: "head", path: "src/widget.ts", booted: true });
+    const session = makeSession();
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
+
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        if (url.includes("/reviewed")) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                path: "src/widget.ts",
+                blob: "blob-src/widget.ts",
+                reviewed: true,
+                headChanged: true,
+                summary: {
+                  total: 1,
+                  reviewed: 1,
+                  remaining: 0,
+                  size: { total: 2, reviewed: 2 },
+                  sizeExcludingGenerated: { total: 2, reviewed: 2 },
+                },
+              }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      }),
+    );
+
+    await setReviewed("src/widget.ts", true);
+
+    expect(invalidateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: expect.arrayContaining(["marks"]),
+      }),
+    );
   });
 });

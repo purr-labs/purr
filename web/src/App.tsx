@@ -22,6 +22,7 @@ import {
   switchScope,
   toggleFolderView,
   toggleReviewed,
+  toggleCurrentHunkReviewed,
   toggleView,
   toggleWhitespace,
 } from "./actions.ts";
@@ -527,6 +528,7 @@ const useKeyboard = (ready: boolean): void => {
         "]": () => moveCommit(1),
         "[": () => moveCommit(-1),
         r: toggleReviewed,
+        R: toggleCurrentHunkReviewed,
         a: markAllInScope,
         v: toggleView,
         f: toggleFolderView,

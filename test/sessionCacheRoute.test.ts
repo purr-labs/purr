@@ -165,6 +165,7 @@ void test("disk session cache allows instant restore on server reopen without ca
     approved: {},
     collapsed: [],
     notes: [],
+    marks: [],
     repoPath: cloneDir,
     title: "Smoke PR",
   });

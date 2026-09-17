@@ -7,10 +7,11 @@ import type { ReviewPayload, SessionPayload } from "@purr/api-types";
 import { moveFile, toggleFolderView } from "../actions.ts";
 import { panelAnchors, type PanelLayout } from "../lib/panels.ts";
 import type { SessionWithRanges } from "../lib/scope.ts";
-import { notesKey, reviewKey, sessionKey } from "../queries.ts";
+import { marksKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   emptyChurn,
+  emptyMarks,
   emptyNotes,
   emptyReview,
   fixtureRef,
@@ -82,6 +83,8 @@ const renderFolder = (review: ReviewPayload = emptyReview): void => {
   queryClient.setQueryData(sessionKey(fixtureRef), folderSession());
   queryClient.setQueryData(reviewKey(fixtureRef), review);
   queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+  queryClient.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
+  queryClient.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
   // Near sections' diffs; src/tail.ts is deliberately NOT seeded — if it were
   // mounted (or fetched) the fetch spy would trip.
   seedDiff("src/widget.ts");

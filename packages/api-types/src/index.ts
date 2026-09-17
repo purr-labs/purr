@@ -57,6 +57,8 @@ export interface FileView {
    * when viewed inside an intermediate commit scope.
    */
   survivesToHead?: boolean;
+  /** Changed-line coverage from projected marks in this scope. */
+  coverage?: { covered: number; total: number };
 }
 
 /**
@@ -1961,4 +1963,78 @@ export interface DeleteBranchResultPayload {
   checks: PrChecksPayload;
   branchDeleted: boolean;
   branchDeleteError?: string;
+}
+
+/** A purr-local "I have seen these lines" mark. Immutable once written. */
+export interface Mark {
+  id: string; // randomUUID
+  newBlob: string; // post-image blob at the scope where marked, or ABSENT_BLOB
+  oldBlob: string; // pre-image blob at that scope, or ABSENT_BLOB
+  newRange: [number, number] | null; // inclusive 1-based lines in newBlob; null if no RIGHT lines marked
+  oldRange: [number, number] | null; // inclusive 1-based lines in oldBlob; null if no LEFT lines marked
+  markedAt: string; // commit oid the user was viewing ("head" resolves to the head oid)
+  path?: string;
+}
+
+/** One line range change within a batch marks request. */
+export interface MarkChange {
+  path: string;
+  side: Side;
+  start: number;
+  end: number;
+  on: boolean;
+}
+
+/** The POST .../marks/batch request body. */
+export interface MarkBatchRequest {
+  scope?: string;
+  expectedBase: string;
+  expectedHead: string;
+  changes: MarkChange[];
+}
+
+/** The POST .../marks convenience request body. */
+export interface MarkSingleRequest {
+  scope?: string;
+  expectedBase: string;
+  expectedHead: string;
+  path: string;
+  side: Side;
+  start: number;
+  end: number;
+  on: boolean;
+}
+
+/** Projected line coverage for one file. */
+export interface FileCoveragePayload {
+  newLines: number[];
+  oldLines: number[];
+}
+
+/** Resulting review/coverage status for one affected file after a marks write. */
+export interface FileRollupResult {
+  path: string;
+  reviewed: boolean;
+  headReviewed?: boolean;
+  coverage?: { covered: number; total: number };
+  headCoverage?: { covered: number; total: number };
+  headChanged: boolean;
+}
+
+/** The POST .../marks/batch and POST .../marks response payload. */
+export interface MarkBatchResponse {
+  base: string;
+  head: string;
+  coverage: Record<string, FileCoveragePayload>;
+  files: FileRollupResult[];
+  summary: ReviewSummary;
+  staleCount: number;
+}
+
+/** The GET .../marks response payload. */
+export interface MarksPayload {
+  base: string;
+  head: string;
+  coverage: Record<string, FileCoveragePayload>;
+  staleCount: number;
 }

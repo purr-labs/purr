@@ -31,6 +31,12 @@ import type {
   SubmitEvent,
   SubmitResult,
   SyncStatusPayload,
+  DiffHunk,
+  DiffLine,
+  DiffResponse,
+  MarkBatchResponse,
+  MarkChange,
+  MarksPayload,
 } from "@purr/api-types";
 
 import { api, isCloneBusyError, isOfflineError, post, send } from "./api.ts";
@@ -50,8 +56,10 @@ import {
   discardKey,
   editCommentKey,
   fileCommentKey,
+  isInflight,
   noteKey,
   openPrKey,
+  marksWriteKey,
   placementRetryKey,
   reactionKey,
   refreshKey,
@@ -63,6 +71,7 @@ import {
   reviewerKey,
   reviewedKey,
   runExclusive,
+  runQueued,
   submitKey,
 } from "./lib/inflight.ts";
 import { mapLine } from "./lib/lineMap.ts";
@@ -100,6 +109,7 @@ import {
   fetchLineMap,
   fetchReview,
   invalidatePlacementFetches,
+  marksKey,
   notesKey,
   lineMapKey,
   mergeBoxKey,
@@ -111,9 +121,12 @@ import {
   statusKey,
 } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
+import { inSelection, selectionBounds } from "./lib/lineSelection.ts";
 import { activePanelPath, panelAnchors } from "./lib/panels.ts";
 import {
   adoptPanelLayout,
+  beginLineSelection,
+  clearLineSelection,
   closeNoteForm,
   effectiveContext,
   fileDraftKey,
@@ -326,6 +339,7 @@ const adoptReview = async (
 export const resetActionLatches = (): void => {
   reviewWrites.clear();
   checksWrites.clear();
+  marksWrites.clear();
   rangeFetches.clear();
   staleToastedEpoch.clear();
   pendingResolve = null;
@@ -337,6 +351,21 @@ const getReviewFor = (ref: PrRefPayload): ReviewPayload | undefined =>
 
 const setNotesFor = (ref: PrRefPayload, notes: NotesPayload): void => {
   queryClient.setQueryData(notesKey(ref), notes);
+};
+
+const marksWrites = new Map<string, number>();
+export const marksWriteSeq = (ref: PrRefPayload): number => marksWrites.get(prTabKey(ref)) ?? 0;
+
+export const setMarksFor = (
+  ref: PrRefPayload,
+  scope: string,
+  baseOrMarks: string | MarksPayload,
+  _head?: string,
+  maybeMarks?: MarksPayload,
+): void => {
+  const marks = typeof baseOrMarks === "object" ? baseOrMarks : maybeMarks!;
+  queryClient.setQueryData(marksKey(ref, scope), marks);
+  marksWrites.set(prTabKey(ref), marksWriteSeq(ref) + 1);
 };
 
 /**
@@ -960,18 +989,16 @@ const setReviewedFor = async (
 ): Promise<void> => {
   const before = orderedVisible().map((file) => file.path);
   const syncStatusUrl = prUrl(pr, "/sync-status");
-  const result = await post<ReviewedResult>(prUrl(pr, "/reviewed"), {
-    path,
-    commit: currentCommit(),
-    reviewed,
-  });
   const cached = getSessionFor(pr);
+
   if (cached) {
     const session = structuredClone(cached);
-    session.summary = result.summary;
-    // The verdict is per blob, so every view showing that same blob flips with it.
     const applyTo = (entry: FileView): void => {
-      if (entry.path === path && entry.blob === result.blob) entry.reviewed = reviewed;
+      if (entry.path === path) {
+        entry.reviewed = reviewed;
+        const churn = entry.additions + entry.deletions;
+        entry.coverage = { covered: reviewed ? churn : 0, total: churn };
+      }
     };
     session.headFiles.forEach(applyTo);
     for (const commit of session.commits) {
@@ -981,9 +1008,10 @@ const setReviewedFor = async (
     for (const range of Object.values(session.ranges ?? {})) range.files.forEach(applyTo);
     setSessionFor(pr, session);
   }
-  // Auto-advance moves the ACTIVE tab's selection — skip it if the user has
-  // switched tabs while the toggle was in flight. In folder view the advance
-  // stays inside the document (selectFile then scrolls to the next section).
+
+  // Auto-advance moves the ACTIVE tab's selection immediately — in folder
+  // view the advance stays inside the document (selectFile then scrolls to
+  // the next section).
   if (advance && reviewed && isActive(pr)) {
     const { dir } = useUi.getState();
     const remainingAll = orderedVisible();
@@ -994,7 +1022,39 @@ const setReviewedFor = async (
       ) ?? remaining.find((entry) => !entry.reviewed);
     if (next) selectFile(next.path);
   }
-  if (result.headChanged) checkSyncStatus(syncStatusUrl, [path]);
+
+  try {
+    const result = await post<ReviewedResult>(prUrl(pr, "/reviewed"), {
+      path,
+      commit: currentCommit(),
+      reviewed,
+    });
+    const currentCached = getSessionFor(pr);
+    if (currentCached) {
+      const session = structuredClone(currentCached);
+      session.summary = result.summary;
+      // The verdict is per blob, so every view showing that same blob flips with it.
+      const applyTo = (entry: FileView): void => {
+        if (entry.path === path && entry.blob === result.blob) {
+          entry.reviewed = reviewed;
+          const churn = entry.additions + entry.deletions;
+          entry.coverage = { covered: reviewed ? churn : 0, total: churn };
+        }
+      };
+      session.headFiles.forEach(applyTo);
+      for (const commit of session.commits) {
+        commit.files.forEach(applyTo);
+        commit.reviewedCount = commit.files.filter((entry) => entry.reviewed).length;
+      }
+      for (const range of Object.values(session.ranges ?? {})) range.files.forEach(applyTo);
+      setSessionFor(pr, session);
+      void queryClient.invalidateQueries({ queryKey: ["marks", prTabKey(pr)] });
+    }
+    if (result.headChanged) checkSyncStatus(syncStatusUrl, [path]);
+  } catch (err) {
+    if (cached) setSessionFor(pr, cached);
+    throw err;
+  }
 };
 
 /**
@@ -1013,7 +1073,11 @@ export const setReviewed = (
 };
 
 export const toggleReviewed = (): void => {
-  const { path } = useUi.getState();
+  const { path, lineSelection } = useUi.getState();
+  if (lineSelection && path && lineSelection.path === path) {
+    void toggleLineMark(path, lineSelection.side, lineSelection.head);
+    return;
+  }
   if (path) void setReviewed(path, !fileEntry(path)?.reviewed, { advance: true });
 };
 
@@ -1038,6 +1102,7 @@ const bulkSetReviewedFor = async (
     reviewed,
   });
   setSessionFor(pr, await api<SessionPayload>(prUrl(pr, "/session")));
+  void queryClient.invalidateQueries({ queryKey: ["marks", prTabKey(pr)] });
   toast(`Marked ${paths.length} file(s) ${reviewed ? "reviewed" : "unreviewed"}`);
   checkSyncStatus(syncStatusUrl, result.syncPaths);
 };
@@ -2031,6 +2096,314 @@ export const deleteNote = (id: string): Promise<void> => {
   });
 };
 
+/* ---------------------------------------------------------------- marks */
+
+export const batchSetMarks = async (
+  changes: MarkChange[],
+): Promise<MarkBatchResponse | undefined> => {
+  const pr = useUi.getState().pr;
+  if (!pr || changes.length === 0) return undefined;
+  const session = queryClient.getQueryData<SessionPayload>(sessionKey(pr));
+  if (!session) return undefined;
+  const scope = useUi.getState().scope ?? "head";
+
+  const currentMarksKey = marksKey(pr, scope);
+  const prevMarks = queryClient.getQueryData<MarksPayload>(currentMarksKey);
+  const prevSession = queryClient.getQueryData<SessionPayload>(sessionKey(pr));
+  // 1. Optimistic update (runs synchronously immediately upon user action)
+  const existingCoverage = prevMarks?.coverage ?? {};
+  const nextCoverage: Record<string, { newLines: number[]; oldLines: number[] }> = {};
+  for (const [p, cov] of Object.entries(existingCoverage)) {
+    nextCoverage[p] = { newLines: [...cov.newLines], oldLines: [...cov.oldLines] };
+  }
+  for (const ch of changes) {
+    const fileCov = nextCoverage[ch.path] ?? { newLines: [], oldLines: [] };
+    if (ch.side === "RIGHT") {
+      const set = new Set(fileCov.newLines);
+      for (let l = ch.start; l <= ch.end; l++) {
+        if (ch.on) set.add(l);
+        else set.delete(l);
+      }
+      fileCov.newLines = Array.from(set).toSorted((a, b) => a - b);
+    } else {
+      const set = new Set(fileCov.oldLines);
+      for (let l = ch.start; l <= ch.end; l++) {
+        if (ch.on) set.add(l);
+        else set.delete(l);
+      }
+      fileCov.oldLines = Array.from(set).toSorted((a, b) => a - b);
+    }
+    nextCoverage[ch.path] = fileCov;
+  }
+  queryClient.setQueryData(currentMarksKey, {
+    base: prevMarks?.base ?? "",
+    head: prevMarks?.head ?? "",
+    staleCount: prevMarks?.staleCount ?? 0,
+    ...prevMarks,
+    coverage: nextCoverage,
+  });
+
+  const hasUnmarks = changes.some((c) => !c.on);
+  if (hasUnmarks && prevSession) {
+    const pathsToUnreview = new Set(changes.filter((c) => !c.on).map((c) => c.path));
+    queryClient.setQueryData<SessionPayload>(sessionKey(pr), (old) => {
+      if (!old) return old;
+      return {
+        ...old,
+        headFiles: old.headFiles.map((f) =>
+          pathsToUnreview.has(f.path) ? { ...f, reviewed: false } : f,
+        ),
+        commits: old.commits.map((c) => {
+          if (c.oid !== scope) return c;
+          return {
+            ...c,
+            files: c.files.map((f) =>
+              pathsToUnreview.has(f.path) ? { ...f, reviewed: false } : f,
+            ),
+          };
+        }),
+      };
+    });
+  }
+
+  return runQueued(marksWriteKey(pr), async () => {
+    const since = marksWriteSeq(pr);
+    try {
+      const currentSession = queryClient.getQueryData<SessionPayload>(sessionKey(pr)) ?? session;
+      const { base: sBase, head: sHead } = scopeRevs(currentSession, scope);
+      const latestMarks = queryClient.getQueryData<MarksPayload>(currentMarksKey);
+      const expectedBase =
+        latestMarks?.head === sHead && latestMarks.base ? latestMarks.base : sBase;
+      const expectedHead = sHead;
+
+      const res = await post<MarkBatchResponse>(prUrl(pr, "/marks/batch"), {
+        scope,
+        expectedBase,
+        expectedHead,
+        changes,
+      });
+
+      if (marksWriteSeq(pr) === since) {
+        const currentData = queryClient.getQueryData<MarksPayload>(currentMarksKey);
+        const merged: Record<string, { newLines: number[]; oldLines: number[] }> = {};
+        for (const [p, cov] of Object.entries(res.coverage)) {
+          merged[p] = { newLines: [...cov.newLines], oldLines: [...cov.oldLines] };
+        }
+        if (currentData?.coverage) {
+          for (const [p, cov] of Object.entries(currentData.coverage)) {
+            const existing = merged[p];
+            if (!existing) {
+              merged[p] = cov;
+            } else {
+              const newSet = new Set([...existing.newLines, ...cov.newLines]);
+              const oldSet = new Set([...existing.oldLines, ...cov.oldLines]);
+              merged[p] = {
+                newLines: Array.from(newSet).toSorted((a, b) => a - b),
+                oldLines: Array.from(oldSet).toSorted((a, b) => a - b),
+              };
+            }
+          }
+        }
+
+        setMarksFor(pr, scope, {
+          base: res.base,
+          head: res.head,
+          coverage: merged,
+          staleCount: res.staleCount,
+        });
+
+        queryClient.setQueryData(sessionKey(pr), (old: SessionPayload | undefined) => {
+          if (!old) return old;
+          const filesMap = new Map(res.files.map((f) => [f.path, f]));
+          if (scope === "head") {
+            return {
+              ...old,
+              headFiles: old.headFiles.map((f) => {
+                const updated = filesMap.get(f.path);
+                return updated
+                  ? { ...f, reviewed: updated.reviewed, coverage: updated.coverage }
+                  : f;
+              }),
+              summary: res.summary,
+            };
+          } else {
+            return {
+              ...old,
+              headFiles: old.headFiles.map((f) => {
+                const updated = filesMap.get(f.path);
+                if (updated?.headChanged) {
+                  return {
+                    ...f,
+                    reviewed: updated.headReviewed ?? f.reviewed,
+                    ...(updated.headCoverage ? { coverage: updated.headCoverage } : {}),
+                  };
+                }
+                return f;
+              }),
+              commits: old.commits.map((c) => {
+                if (c.oid !== scope) return c;
+                const updatedFiles = c.files.map((f) => {
+                  const updated = filesMap.get(f.path);
+                  return updated
+                    ? { ...f, reviewed: updated.reviewed, coverage: updated.coverage }
+                    : f;
+                });
+                return {
+                  ...c,
+                  files: updatedFiles,
+                  reviewedCount: updatedFiles.filter((f) => f.reviewed).length,
+                };
+              }),
+              summary: res.summary,
+            };
+          }
+        });
+      }
+
+      return res;
+    } catch (err) {
+      queryClient.setQueryData(currentMarksKey, prevMarks);
+      queryClient.setQueryData(sessionKey(pr), prevSession);
+      throw err;
+    }
+  });
+};
+
+export const toggleLineMark = async (
+  path: string,
+  side: Side,
+  line: number,
+  shiftKey = false,
+): Promise<void> => {
+  const pr = useUi.getState().pr;
+  if (!pr) return;
+  const scope = useUi.getState().scope ?? "head";
+  const session = queryClient.getQueryData<SessionPayload>(sessionKey(pr));
+  const isFileReviewed = session
+    ? (filesInScope(session, scope).find((f) => f.path === path || f.oldPath === path)?.reviewed ??
+      false)
+    : false;
+
+  const marksData = queryClient.getQueryData<MarksPayload>(marksKey(pr, scope));
+
+  const fileCov = marksData?.coverage ? marksData.coverage[path] : undefined;
+  const isCovered =
+    isFileReviewed ||
+    (side === "RIGHT"
+      ? Boolean(fileCov?.newLines.includes(line))
+      : Boolean(fileCov?.oldLines.includes(line)));
+
+  const { lineSelection } = useUi.getState();
+  let start = line;
+  let end = line;
+
+  if (
+    lineSelection &&
+    lineSelection.path === path &&
+    lineSelection.side === side &&
+    inSelection(lineSelection, path, side, line)
+  ) {
+    const bounds = selectionBounds(lineSelection);
+    start = bounds.start;
+    end = bounds.end;
+    clearLineSelection();
+  } else if (shiftKey) {
+    beginLineSelection(path, side, line, true);
+    const sel = useUi.getState().lineSelection;
+    if (sel && sel.path === path && sel.side === side) {
+      const bounds = selectionBounds(sel);
+      start = bounds.start;
+      end = bounds.end;
+    }
+    clearLineSelection();
+  } else {
+    focusOn(side, line);
+  }
+
+  await batchSetMarks([{ path, side, start, end, on: !isCovered }]);
+};
+
+export const toggleHunkMark = async (path: string, hunk: DiffHunk): Promise<void> => {
+  const pr = useUi.getState().pr;
+  if (!pr) return;
+  const scope = useUi.getState().scope ?? "head";
+  const session = queryClient.getQueryData<SessionPayload>(sessionKey(pr));
+  const isFileReviewed = session
+    ? (filesInScope(session, scope).find((f) => f.path === path || f.oldPath === path)?.reviewed ??
+      false)
+    : false;
+
+  const marksData = queryClient.getQueryData<MarksPayload>(marksKey(pr, scope));
+
+  const hunkAddLines = hunk.lines
+    .filter((l) => l.type === "add" && l.newNumber !== null)
+    .map((l) => l.newNumber!);
+  const hunkDelLines = hunk.lines
+    .filter((l) => l.type === "del" && l.oldNumber !== null)
+    .map((l) => l.oldNumber!);
+
+  const totalChanged = hunkAddLines.length + hunkDelLines.length;
+  if (totalChanged === 0) return;
+
+  const fileCov = marksData?.coverage ? marksData.coverage[path] : undefined;
+  const coveredAdds = isFileReviewed
+    ? hunkAddLines.length
+    : hunkAddLines.filter((l) => fileCov?.newLines.includes(l)).length;
+  const coveredDels = isFileReviewed
+    ? hunkDelLines.length
+    : hunkDelLines.filter((l) => fileCov?.oldLines.includes(l)).length;
+  const totalCovered = coveredAdds + coveredDels;
+
+  const nextOn = totalCovered !== totalChanged;
+
+  const changes: MarkChange[] = [];
+  if (hunkAddLines.length > 0) {
+    const minAdd = Math.min(...hunkAddLines);
+    const maxAdd = Math.max(...hunkAddLines);
+    changes.push({ path, side: "RIGHT", start: minAdd, end: maxAdd, on: nextOn });
+  }
+  if (hunkDelLines.length > 0) {
+    const minDel = Math.min(...hunkDelLines);
+    const maxDel = Math.max(...hunkDelLines);
+    changes.push({ path, side: "LEFT", start: minDel, end: maxDel, on: nextOn });
+  }
+
+  await batchSetMarks(changes);
+};
+
+export const toggleCurrentHunkReviewed = async (): Promise<void> => {
+  const { pr, path, scope, focusLine, hideWhitespace } = useUi.getState();
+  if (!pr || !path || isInflight(marksWriteKey(pr))) return;
+  const context = effectiveContext(useUi.getState());
+  const diffData = queryClient.getQueryData<DiffResponse>([
+    "diff",
+    prTabKey(pr),
+    scope,
+    path,
+    context,
+    hideWhitespace,
+  ]);
+  const diffFile = diffData?.files.find((f: DiffFile) => (f.path ?? f.oldPath) === path);
+  if (!diffFile || diffFile.hunks.length === 0) return;
+
+  let targetHunk: DiffHunk | undefined;
+  if (focusLine) {
+    const [side, lineStr] = focusLine.split(":");
+    const lineNum = Number(lineStr);
+    targetHunk = diffFile.hunks.find((h: DiffHunk) =>
+      h.lines.some(
+        (l: DiffLine) =>
+          (side === "LEFT" && l.oldNumber === lineNum) ||
+          (side === "RIGHT" && l.newNumber === lineNum),
+      ),
+    );
+  }
+  targetHunk ??= diffFile.hunks[0];
+  if (targetHunk) {
+    await toggleHunkMark(path, targetHunk);
+  }
+};
+
 /** How long a jump's target-line highlight stays visible. */
 const JUMP_FLASH_MS = 1500;
 
@@ -2512,6 +2885,7 @@ const refreshPr = async (
   // leave excerpts slicing the old diff forever).
   await queryClient.invalidateQueries({ queryKey: ["diff"] });
   await queryClient.invalidateQueries({ queryKey: ["excerpt"] });
+  await queryClient.invalidateQueries({ queryKey: ["marks"] });
   // THIS PR's two placement lookups, which the panes cache forever (blobs are
   // immutable, so `staleTime: Infinity`, `retry: false`): a FAILED one
   // otherwise sticks for the life of the tab, which is exactly what the

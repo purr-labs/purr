@@ -288,6 +288,17 @@ export const FileList = (): ReactNode => {
                 type="checkbox"
                 className="file-check sb-check check"
                 checked={file.reviewed}
+                ref={(el) => {
+                  if (el) {
+                    el.indeterminate =
+                      !file.reviewed &&
+                      Boolean(
+                        file.coverage &&
+                        file.coverage.covered > 0 &&
+                        file.coverage.covered < file.coverage.total,
+                      );
+                  }
+                }}
                 disabled={activeRef !== null && inflight.has(reviewedKey(activeRef, file.path))}
                 onClick={(event) => event.stopPropagation()}
                 onChange={(event) =>

@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import * as git from "./git.ts";
 import * as review from "./review.ts";
 import type { Session } from "./review.ts";
+import * as marks from "./marks.ts";
 import { computeChecksRollup } from "./checks.ts";
 import { deriveMergeBox, headRefIdOf, pullRequestIdOf } from "./mergeBox.ts";
 import { classifyMergeError } from "./mergeErrors.ts";
@@ -68,10 +69,17 @@ import type {
   CommitDetailPayload,
   ConnectivityPayload,
   DeleteBranchResultPayload,
+  DiffFile,
   DiffResponse,
+  FileRollupResult,
   GcResult,
   HistoryPayload,
   NotesPayload,
+  MarkBatchRequest,
+  MarkBatchResponse,
+  MarkChange,
+  MarksPayload,
+  MarkSingleRequest,
   BlobLinesPayload,
   LineMapPayload,
   MentionablePayload,
@@ -500,6 +508,16 @@ export const parseCommitParam = (
   const parsed = parseRangeScope(raw);
   if (!parsed) throw new BadRequest("commit range must be two full 40-hex oids as from..to");
   return { range: requireRange(commits, parsed.from, parsed.to) };
+};
+
+export const parseScopeCommitParam = (
+  commits: readonly { oid: string }[],
+  head: string,
+  raw: string | null | undefined,
+  base?: string,
+): { commit?: string; range?: CommitRange } => {
+  if (!raw || raw === "head") return {};
+  return parseCommitParam(commits, head, raw, base);
 };
 
 /** The most lines GET .../blame will blame in one request — the gutter
@@ -991,6 +1009,91 @@ export const asNotePatchBody = (body: unknown): NotePatchBody => {
   return {
     ...(body.name === undefined ? {} : { name: requireNoteName(body.name, "name") }),
     ...(body.note === undefined ? {} : { note: optionalString(body.note, "note") }),
+  };
+};
+
+const MAX_MARK_CHANGES = 1000;
+
+export const asMarkChange = (item: unknown, index?: number): MarkChange => {
+  const prefix = index !== undefined ? `changes[${index}].` : "";
+  if (!isRecord(item)) throw new BadRequest(`${prefix}must be an object`);
+  const path = requireString(item.path, `${prefix}path`).trim();
+  if (!path) throw new BadRequest(`${prefix}path must not be empty`);
+  const side = requireSide(item.side, `${prefix}side`);
+  const start = requirePositiveInteger(item.start, `${prefix}start`);
+  const end = requirePositiveInteger(item.end, `${prefix}end`);
+  if (start > MAX_LINE_NUMBER || end > MAX_LINE_NUMBER) {
+    throw new BadRequest(`${prefix}start and end must be ${MAX_LINE_NUMBER} or less`);
+  }
+  if (start > end) {
+    throw new BadRequest(`${prefix}start must be <= end`);
+  }
+  const on = requireBoolean(item.on, `${prefix}on`);
+  return { path, side, start, end, on };
+};
+
+export const asMarkBatchBody = (body: unknown): MarkBatchRequest => {
+  if (!isRecord(body)) throw new BadRequest("expected an object body");
+  const expectedBase = requireString(body.expectedBase, "expectedBase");
+  const expectedHead = requireString(body.expectedHead, "expectedHead");
+  if (!expectedBase || !expectedHead) {
+    throw new BadRequest("expectedBase and expectedHead must not be empty");
+  }
+  const scope = optionalString(body.scope, "scope");
+  if (!Array.isArray(body.changes)) {
+    throw new BadRequest("changes must be an array");
+  }
+  if (body.changes.length === 0) {
+    throw new BadRequest("changes must not be empty");
+  }
+  if (body.changes.length > MAX_MARK_CHANGES) {
+    throw new BadRequest(`changes must not exceed ${MAX_MARK_CHANGES} entries`);
+  }
+
+  const changes: MarkChange[] = [];
+  for (let i = 0; i < body.changes.length; i++) {
+    changes.push(asMarkChange(body.changes[i], i));
+  }
+
+  // Reject contradictory overlapping on/off operations in one batch
+  for (let i = 0; i < changes.length; i++) {
+    for (let j = i + 1; j < changes.length; j++) {
+      const c1 = changes[i]!;
+      const c2 = changes[j]!;
+      if (c1.path === c2.path && c1.side === c2.side) {
+        const overlaps = Math.max(c1.start, c2.start) <= Math.min(c1.end, c2.end);
+        if (overlaps && c1.on !== c2.on) {
+          throw new BadRequest(
+            `changes contain contradictory overlapping operations on ${c1.path} (${c1.side}:${c1.start}..${c1.end})`,
+          );
+        }
+      }
+    }
+  }
+
+  return {
+    expectedBase,
+    expectedHead,
+    ...(scope ? { scope } : {}),
+    changes,
+  };
+};
+
+export const asMarkBody = (body: unknown): MarkSingleRequest => {
+  if (!isRecord(body)) throw new BadRequest("expected an object body");
+  const expectedBase = requireString(body.expectedBase, "expectedBase");
+  const expectedHead = requireString(body.expectedHead, "expectedHead");
+  if (!expectedBase || !expectedHead) {
+    throw new BadRequest("expectedBase and expectedHead must not be empty");
+  }
+  const scope = optionalString(body.scope, "scope");
+  const change = asMarkChange(body);
+
+  return {
+    expectedBase,
+    expectedHead,
+    ...(scope ? { scope } : {}),
+    ...change,
   };
 };
 
@@ -2214,6 +2317,249 @@ export const startServer = async ({
     return payload;
   };
 
+  const scopeDiffCache = new WeakMap<Session, Map<string, DiffFile[]>>();
+  const scopeBlobsCache = new WeakMap<Session, Map<string, Record<string, string>>>();
+
+  const handleMarksBatch = (
+    entry: SessionEntry,
+    ref: PrRef,
+    batch: MarkBatchRequest,
+  ): MarkBatchResponse => {
+    const session = entry.session;
+    const parsedScope = parseScopeCommitParam(
+      session.pr.commits,
+      session.head,
+      batch.scope ?? null,
+      session.base,
+    );
+    const revs = marks.resolveScopeRevisions(session, parsedScope);
+
+    const baseMatches =
+      revs.base === batch.expectedBase ||
+      (revs.base === git.EMPTY_TREE_SHA && batch.expectedBase === `${revs.head}^`);
+    if (!baseMatches || revs.head !== batch.expectedHead) {
+      throw new BadRequest(
+        `stale revisions: expected base ${batch.expectedBase}, head ${batch.expectedHead}, got base ${revs.base}, head ${revs.head}`,
+      );
+    }
+
+    const scopeKey = `${revs.base}\x1f${revs.head}`;
+    let diffCache = scopeDiffCache.get(session);
+    if (!diffCache) {
+      diffCache = new Map();
+      scopeDiffCache.set(session, diffCache);
+    }
+    let diffFiles = diffCache.get(scopeKey);
+    if (!diffFiles) {
+      const scopeDiff = review.diffFor(session, {
+        ...parsedScope,
+        context: 0,
+        ignoreWhitespace: false,
+      });
+      diffFiles = scopeDiff.files;
+      diffCache.set(scopeKey, diffFiles);
+    }
+
+    let blobsCache = scopeBlobsCache.get(session);
+    if (!blobsCache) {
+      blobsCache = new Map();
+      scopeBlobsCache.set(session, blobsCache);
+    }
+    let headBlobs = blobsCache.get(revs.head);
+    if (!headBlobs) {
+      const headPaths = diffFiles
+        .filter((f) => f.path && f.status !== "removed")
+        .map((f) => f.path!);
+      headBlobs = git.blobsAt(revs.head, headPaths, session.dir);
+      blobsCache.set(revs.head, headBlobs);
+    }
+    let baseBlobs = blobsCache.get(revs.base);
+    if (!baseBlobs) {
+      const basePaths = diffFiles
+        .filter((f) => (f.oldPath || f.path) && f.status !== "added")
+        .map((f) => (f.oldPath ?? f.path)!);
+      baseBlobs = git.blobsAt(revs.base, basePaths, session.dir);
+      blobsCache.set(revs.base, baseBlobs);
+    }
+
+    // Save current state for atomic rollback on any error
+    session.state.marks ??= [];
+    const savedMarks = session.state.marks.map((m) => ({ ...m }));
+    const savedApproved: store.ApprovedMap = Object.fromEntries(
+      Object.entries(session.state.approved).map(([k, v]) => [k, [...v]]),
+    );
+
+    try {
+      interface ResolvedEndpoint {
+        filePath: string;
+        oldBlob: string;
+        newBlob: string;
+        diffFile: DiffFile;
+        sideChanges: marks.SideChange[];
+      }
+      const endpoints = new Map<string, ResolvedEndpoint>();
+      const wasHeadReviewedMap = new Map<string, boolean>();
+
+      for (const ch of batch.changes) {
+        let diffFile: DiffFile | undefined;
+        let oldBlob = store.ABSENT_BLOB;
+        let newBlob = store.ABSENT_BLOB;
+        let filePath = "";
+
+        diffFile = diffFiles.find(
+          (f) => f.path === ch.path || f.oldPath === ch.path || f.displayPath === ch.path,
+        );
+        if (!diffFile) {
+          throw new BadRequest(`unknown ${ch.side} path in scope: ${ch.path}`);
+        }
+        filePath = diffFile.path ?? diffFile.oldPath ?? ch.path;
+        const beforeFileRef = diffFile.oldPath ?? filePath;
+        const afterFileRef = diffFile.path ?? filePath;
+
+        oldBlob =
+          diffFile.status === "added"
+            ? store.ABSENT_BLOB
+            : (baseBlobs[beforeFileRef] ?? store.ABSENT_BLOB);
+        newBlob =
+          diffFile.status === "removed"
+            ? store.ABSENT_BLOB
+            : (headBlobs[afterFileRef] ?? store.ABSENT_BLOB);
+
+        if (!wasHeadReviewedMap.has(filePath)) {
+          const fileHeadBlob = git.blobAt(session.head, filePath, session.dir);
+          wasHeadReviewedMap.set(filePath, review.isHeadReviewed(session, filePath, fileHeadBlob));
+        }
+
+        // Intersect ranges with actual changed lines, excluding context
+        const addLines = new Set<number>();
+        const delLines = new Set<number>();
+        for (const hunk of diffFile.hunks) {
+          for (const line of hunk.lines) {
+            if (line.type === "add" && line.newNumber !== null) addLines.add(line.newNumber);
+            if (line.type === "del" && line.oldNumber !== null) delLines.add(line.oldNumber);
+          }
+        }
+
+        const endpointKey = `${filePath}\x1f${oldBlob}\x1f${newBlob}`;
+        let ep = endpoints.get(endpointKey);
+        if (!ep) {
+          ep = {
+            filePath,
+            oldBlob,
+            newBlob,
+            diffFile,
+            sideChanges: [],
+          };
+          endpoints.set(endpointKey, ep);
+        }
+
+        if (ch.on) {
+          const targetLines = ch.side === "RIGHT" ? addLines : delLines;
+          const matchingLines: number[] = [];
+          for (let l = ch.start; l <= ch.end; l++) {
+            if (targetLines.has(l)) matchingLines.push(l);
+          }
+          const intervals = marks.setToIntervals(matchingLines);
+          for (const [start, end] of intervals) {
+            ep.sideChanges.push({ side: ch.side, start, end, on: true });
+          }
+        } else {
+          ep.sideChanges.push({ side: ch.side, start: ch.start, end: ch.end, on: false });
+        }
+      }
+
+      // Check if unmarking lines in an approved file requires materializing approval
+      for (const ep of endpoints.values()) {
+        const hasUnmark = ep.sideChanges.some((c) => !c.on);
+        if (hasUnmark && store.isApproved(session.state, ep.filePath, ep.newBlob)) {
+          marks.materializeApprovalForFile(session, ep.filePath, parsedScope, diffFiles);
+          store.unapprove(session.state, ep.filePath, ep.newBlob);
+        }
+      }
+
+      // Apply all grouped changes
+      const lineage = marks.buildRenameLineage(session, diffFiles);
+      for (const ep of endpoints.values()) {
+        marks.updateMarksForBlobPair(
+          session.state,
+          {
+            oldBlob: ep.oldBlob,
+            newBlob: ep.newBlob,
+            changes: ep.sideChanges,
+            markedAt: revs.head,
+            path: ep.filePath,
+          },
+          lineage,
+          session,
+        );
+      }
+
+      const headChanges: ViewedChange[] = [];
+      const filesRollup: FileRollupResult[] = [];
+      const projected = marks.projectMarks(session, parsedScope, {
+        diffFiles,
+        renameLineage: lineage,
+      });
+
+      for (const [filePath, wasHeadReviewed] of wasHeadReviewedMap.entries()) {
+        const fileHeadBlob = git.blobAt(session.head, filePath, session.dir);
+        const nowHeadReviewed = review.isHeadReviewed(session, filePath, fileHeadBlob);
+        const headChanged = nowHeadReviewed !== wasHeadReviewed;
+        if (headChanged) {
+          headChanges.push({ path: filePath, reviewed: nowHeadReviewed });
+        }
+
+        const targetFile = diffFiles.find((f) => (f.path ?? f.oldPath) === filePath);
+        const churn = (targetFile?.additions ?? 0) + (targetFile?.deletions ?? 0);
+        const targetBlob = headBlobs[filePath] ?? store.ABSENT_BLOB;
+        const approved = store.isApproved(session.state, filePath, targetBlob);
+
+        if (approved) {
+          filesRollup.push({
+            path: filePath,
+            reviewed: true,
+            headReviewed: nowHeadReviewed,
+            coverage: { covered: churn, total: churn },
+            headCoverage: { covered: churn, total: churn },
+            headChanged,
+          });
+        } else {
+          const cov = projected.get(filePath);
+          const covered = (cov?.newLines.size ?? 0) + (cov?.oldLines.size ?? 0);
+          const reviewed = churn > 0 && covered === churn;
+          filesRollup.push({
+            path: filePath,
+            reviewed,
+            headReviewed: nowHeadReviewed,
+            coverage: { covered, total: churn },
+            headChanged,
+          });
+        }
+      }
+
+      review.persist(session);
+      sessions.invalidateViews(ref);
+
+      if (headChanges.length > 0) {
+        pushImplicitViewed(session, ref, headChanges);
+      }
+
+      return {
+        base: revs.base,
+        head: revs.head,
+        coverage: marks.serializeCoverage(projected),
+        files: filesRollup,
+        summary: review.summary(session),
+        staleCount: marks.staleMarksCount(session),
+      };
+    } catch (err) {
+      session.state.marks = savedMarks;
+      session.state.approved = savedApproved;
+      review.persist(session);
+      throw err;
+    }
+  };
+
   const prRoutes: Record<string, PrRouteHandler> = {
     "GET session": (entry) => sessionPayload(entry),
 
@@ -3040,6 +3386,46 @@ export const startServer = async ({
       store.addNote(entry.session.state, asNoteCreateBody(body));
       review.persist(entry.session);
       return { notes: review.resolveNotes(entry.session, entry.commitViews()) };
+    },
+
+    "GET marks": ({ session }, ref, url): MarksPayload => {
+      const parsedScope = parseScopeCommitParam(
+        session.pr.commits,
+        session.head,
+        url.searchParams.get("scope"),
+        session.base,
+      );
+      const revs = marks.resolveScopeRevisions(session, parsedScope);
+      const projected = marks.projectMarks(session, parsedScope);
+      return {
+        base: revs.base,
+        head: revs.head,
+        coverage: marks.serializeCoverage(projected),
+        staleCount: marks.staleMarksCount(session),
+      };
+    },
+
+    "POST marks/batch": (entry, ref, url, body): MarkBatchResponse => {
+      const batch = asMarkBatchBody(body);
+      return handleMarksBatch(entry, ref, batch);
+    },
+
+    "POST marks": (entry, ref, url, body): MarkBatchResponse => {
+      const single = asMarkBody(body);
+      return handleMarksBatch(entry, ref, {
+        expectedBase: single.expectedBase,
+        expectedHead: single.expectedHead,
+        scope: single.scope,
+        changes: [
+          {
+            path: single.path,
+            side: single.side,
+            start: single.start,
+            end: single.end,
+            on: single.on,
+          },
+        ],
+      });
     },
   };
 

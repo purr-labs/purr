@@ -651,7 +651,7 @@ void test("the UI-state file never becomes a phantom PR in the recents list", as
   // file was `<stateDir>/ui-state.json`, which `listSessions` reverse-parsed
   // into `{ repo: "ui-state/undefined", pr: NaN }` — and ranked FIRST, because it
   // is rewritten on every flush and so always has the newest mtime.
-  store.save("octo/purr", 7, { approved: {}, collapsed: [], notes: [] });
+  store.save("octo/purr", 7, { approved: {}, collapsed: [], notes: [], marks: [] });
   await putJson(base, "/api/ui-state/global", { view: "split" });
   await putJson(base, "/api/ui-state/pr/octo/purr/7", { path: "a.ts" });
 
@@ -669,7 +669,7 @@ void test("the UI-state file never becomes a phantom PR in the recents list", as
 void test("an outbox file is not reported as a session either", (t) => {
   const dir = useTempStateDir(t);
   mkdirSync(dir, { recursive: true });
-  store.save("octo/purr", 7, { approved: {}, collapsed: [], notes: [] });
+  store.save("octo/purr", 7, { approved: {}, collapsed: [], notes: [], marks: [] });
   // Same misparse class: `Number("7.outbox")` is NaN.
   writeFileSync(join(dir, "octo__purr__7.outbox.json"), JSON.stringify({ entries: [] }));
   assert.deepEqual(

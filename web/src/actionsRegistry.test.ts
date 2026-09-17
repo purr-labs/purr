@@ -83,6 +83,11 @@ const MUTATIONS: Array<{ name: string; call: () => unknown }> = [
   },
   { name: "deleteHeadBranch", call: () => actions.deleteHeadBranch() },
   { name: "retryThreadPlacement", call: () => actions.retryThreadPlacement() },
+  {
+    name: "batchSetMarks",
+    call: () =>
+      actions.batchSetMarks([{ path: "src/widget.ts", side: "RIGHT", start: 1, end: 1, on: true }]),
+  },
 ];
 
 describe("every exported server write registers an in-flight key", () => {
@@ -124,7 +129,9 @@ describe("every exported server write registers an in-flight key", () => {
     // grepping for `post<` is not (the requests live in private helpers). Pin it:
     // adding a mutation introduces a builder, which fails this until the
     // MUTATIONS list above covers it.
-    const guarded = [...new Set([...source.matchAll(/runExclusive\(\s*(\w+)/g)].map((m) => m[1]!))];
+    const guarded = [
+      ...new Set([...source.matchAll(/run(?:Exclusive|Queued)\(\s*(\w+)/g)].map((m) => m[1]!)),
+    ];
     expect(guarded.toSorted()).toEqual(
       [
         "assigneeKey",
@@ -137,6 +144,7 @@ describe("every exported server write registers an in-flight key", () => {
         "discardKey",
         "editCommentKey",
         "fileCommentKey",
+        "marksWriteKey",
         "noteKey",
         "mergeKey",
         "openPrKey",

@@ -435,13 +435,39 @@ void test("POST review/submit rejects self-approval with 400 before creating pen
 
   // Respond to session boot: author = "smoke", viewer = "smoke"
   gh.respondWhen(
-    "viewer",
+    "reviews(last:100",
     JSON.stringify({
       data: {
         viewer: { login: "smoke" },
         repository: { pullRequest: { reviews: { nodes: [] } } },
       },
     }),
+  );
+  gh.respondWhen(
+    "rateLimit",
+    JSON.stringify({
+      data: {
+        viewer: { login: "smoke" },
+        rateLimit: { remaining: 5000, resetAt: "2026-09-01T01:00:00Z" },
+      },
+    }),
+  );
+  gh.respondWhen(
+    "viewerViewedState",
+    JSON.stringify([
+      {
+        data: {
+          repository: {
+            pullRequest: {
+              files: {
+                nodes: [],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+          },
+        },
+      },
+    ]),
   );
   gh.respond(
     JSON.stringify({

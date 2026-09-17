@@ -1,0 +1,813 @@
+import { cleanup, fireEvent, render } from "@testing-library/react";
+import type { ReactElement, ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+
+import type { DiffResponse, MarksPayload, SessionPayload } from "@purr/api-types";
+import { cleanupGutterDrag, DiffPane } from "./DiffPane.tsx";
+import { FilePane } from "./FilePane.tsx";
+import { Toolbar } from "./Toolbar.tsx";
+import { useUi } from "../store.ts";
+import { marksKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
+import { queryClient } from "../queryClient.ts";
+import {
+  emptyChurn,
+  emptyNotes,
+  emptyReview,
+  fixtureRef,
+  makeFile,
+  makeSession,
+  resetUi,
+} from "../test/fixtures.tsx";
+import { resetActionLatches } from "../actions.ts";
+import { isInflight, marksWriteKey } from "../lib/inflight.ts";
+import type { SessionWithRanges } from "../lib/scope.ts";
+
+const prKey = "octo/purr#7";
+
+const emptyMarks: MarksPayload = {
+  base: "base-sha",
+  head: "head-sha",
+  coverage: {},
+  staleCount: 0,
+};
+
+const SAMPLE_DIFF: DiffResponse = {
+  files: [
+    {
+      path: "src/widget.ts",
+      oldPath: "src/widget.ts",
+      status: "modified",
+      binary: false,
+      additions: 3,
+      deletions: 1,
+      displayPath: "src/widget.ts",
+      hunks: [
+        {
+          header: "@@ -1,3 +1,5 @@",
+          oldStart: 1,
+          newStart: 1,
+          lines: [
+            { type: "context", oldNumber: 1, newNumber: 1, text: "context line" },
+            { type: "del", oldNumber: 2, newNumber: null, text: "-old line" },
+            { type: "add", oldNumber: null, newNumber: 2, text: "+new line 2" },
+            { type: "add", oldNumber: null, newNumber: 3, text: "+new line 3" },
+            { type: "add", oldNumber: null, newNumber: 4, text: "+new line 4" },
+          ],
+        },
+      ],
+    },
+  ],
+  whitespaceOnly: false,
+};
+
+const renderWithMarks = (
+  diffData: DiffResponse,
+  marks: MarksPayload,
+  _view: "unified" | "split" = "unified",
+  customSession?: SessionPayload,
+) => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+  });
+  const session = customSession ?? makeSession();
+  client.setQueryData(sessionKey(fixtureRef), session);
+  client.setQueryData(reviewKey(fixtureRef), emptyReview);
+  client.setQueryData(notesKey(fixtureRef), emptyNotes);
+  client.setQueryData(marksKey(fixtureRef, "head"), marks);
+  client.setQueriesData({ queryKey: ["marks"] }, marks);
+  client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diffData);
+
+  // Also seed singleton for actions
+  queryClient.setQueryData(sessionKey(fixtureRef), session);
+  queryClient.setQueryData(marksKey(fixtureRef, "head"), marks);
+  queryClient.setQueriesData({ queryKey: ["marks"] }, marks);
+  queryClient.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diffData);
+
+  const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  return render(<DiffPane />, { wrapper });
+};
+
+describe("DiffPane marks shading & interactions", () => {
+  beforeEach(() => {
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+    resetActionLatches();
+  });
+
+  afterEach(() => {
+    cleanup();
+    cleanupGutterDrag();
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  it("shades covered lines with data-reviewed attribute on unified rows", () => {
+    const marks: MarksPayload = {
+      base: "base-sha",
+      head: "head-sha",
+      coverage: {
+        "src/widget.ts": {
+          newLines: [2, 3], // lines 2 and 3 covered, line 4 uncovered
+          oldLines: [],
+        },
+      },
+      staleCount: 0,
+    };
+
+    renderWithMarks(SAMPLE_DIFF, marks, "unified");
+
+    const row2 = document.querySelector('tr[data-right-key="RIGHT:2"]');
+    const row3 = document.querySelector('tr[data-right-key="RIGHT:3"]');
+    const row4 = document.querySelector('tr[data-right-key="RIGHT:4"]');
+    const delRow = document.querySelector('tr[data-left-key="LEFT:2"]');
+
+    expect(row2?.getAttribute("data-reviewed")).toBe("true");
+    expect(row3?.getAttribute("data-reviewed")).toBe("true");
+    expect(row4?.getAttribute("data-reviewed")).toBeNull();
+    expect(delRow?.getAttribute("data-reviewed")).toBeNull();
+  });
+
+  it("shades covered lines on split rows and cells", () => {
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "split",
+    });
+    const marks: MarksPayload = {
+      base: "base-sha",
+      head: "head-sha",
+      coverage: {
+        "src/widget.ts": {
+          newLines: [2],
+          oldLines: [2],
+        },
+      },
+      staleCount: 0,
+    };
+
+    renderWithMarks(SAMPLE_DIFF, marks, "split");
+
+    const row = document.querySelector('tr[data-left-key="LEFT:2"]');
+    expect(row?.getAttribute("data-reviewed")).toBeNull();
+
+    const leftCell = row?.querySelector('td.code[data-side="LEFT"]');
+    const rightCell = row?.querySelector('td.code[data-side="RIGHT"]');
+    expect(leftCell?.getAttribute("data-reviewed")).toBe("true");
+    expect(rightCell?.getAttribute("data-reviewed")).toBe("true");
+  });
+
+  it("renders hunk header control with indeterminate state when partially covered", () => {
+    const marks: MarksPayload = {
+      base: "base-sha",
+      head: "head-sha",
+      coverage: {
+        "src/widget.ts": {
+          newLines: [2],
+          oldLines: [],
+        },
+      },
+      staleCount: 0,
+    };
+
+    renderWithMarks(SAMPLE_DIFF, marks, "unified");
+
+    const hunkCheck = document.querySelector<HTMLInputElement>("input.hunk-check");
+    expect(hunkCheck).toBeTruthy();
+    expect(hunkCheck?.indeterminate).toBe(true);
+    expect(hunkCheck?.checked).toBe(false);
+  });
+
+  it("renders hunk header control checked when all changed lines are covered", () => {
+    const marks: MarksPayload = {
+      base: "base-sha",
+      head: "head-sha",
+      coverage: {
+        "src/widget.ts": {
+          newLines: [2, 3, 4],
+          oldLines: [2],
+        },
+      },
+      staleCount: 0,
+    };
+
+    renderWithMarks(SAMPLE_DIFF, marks, "unified");
+
+    const hunkCheck = document.querySelector<HTMLInputElement>("input.hunk-check");
+    expect(hunkCheck).toBeTruthy();
+    expect(hunkCheck?.checked).toBe(true);
+    expect(hunkCheck?.indeterminate).toBe(false);
+  });
+
+  it("clicking hunk header control toggles all changed lines in the hunk", async () => {
+    const marks: MarksPayload = {
+      base: "base-sha",
+      head: "head-sha",
+      coverage: {
+        "src/widget.ts": {
+          newLines: [2],
+          oldLines: [],
+        },
+      },
+      staleCount: 0,
+    };
+
+    let postedBody: any = null;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.includes("/marks/batch")) {
+          postedBody = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                base: "base-sha",
+                head: "head-sha",
+                coverage: { "src/widget.ts": { newLines: [2, 3, 4], oldLines: [2] } },
+                files: [],
+                summary: {
+                  total: 1,
+                  reviewed: 1,
+                  remaining: 0,
+                  size: { total: 4, reviewed: 4 },
+                  sizeExcludingGenerated: { total: 4, reviewed: 4 },
+                },
+                staleCount: 0,
+              }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      }),
+    );
+
+    renderWithMarks(SAMPLE_DIFF, marks, "unified");
+
+    const hunkCheck = document.querySelector<HTMLInputElement>("input.hunk-check")!;
+    fireEvent.click(hunkCheck);
+
+    expect(postedBody?.changes).toContainEqual({
+      path: "src/widget.ts",
+      side: "RIGHT",
+      start: 2,
+      end: 4,
+      on: true,
+    });
+    expect(postedBody?.changes).toContainEqual({
+      path: "src/widget.ts",
+      side: "LEFT",
+      start: 2,
+      end: 2,
+      on: true,
+    });
+  });
+
+  it("an approved file renders all lines covered, hunk checked, and mark button sends on: false", async () => {
+    const marks: MarksPayload = {
+      base: "base-sha",
+      head: "head-sha",
+      coverage: {}, // Server returned no explicit marks because file was approved
+      staleCount: 0,
+    };
+
+    let postedBody: any = null;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.includes("/marks/batch")) {
+          postedBody = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                base: "base-sha",
+                head: "head-sha",
+                coverage: { "src/widget.ts": { newLines: [3, 4], oldLines: [2] } },
+                files: [
+                  {
+                    path: "src/widget.ts",
+                    reviewed: false,
+                    headReviewed: false,
+                    coverage: { covered: 3, total: 4 },
+                    headChanged: true,
+                  },
+                ],
+                summary: {
+                  total: 1,
+                  reviewed: 0,
+                  remaining: 1,
+                  size: { total: 4, reviewed: 3 },
+                  sizeExcludingGenerated: { total: 4, reviewed: 3 },
+                },
+                staleCount: 0,
+              }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      }),
+    );
+
+    const session = makeSession({
+      headFiles: [makeFile("src/widget.ts", { reviewed: true, additions: 3, deletions: 1 })],
+    });
+
+    renderWithMarks(SAMPLE_DIFF, marks, "unified", session);
+
+    // 1. Hunk checkbox is checked
+    const hunkCheck = document.querySelector<HTMLInputElement>("input.hunk-check")!;
+    expect(hunkCheck.checked).toBe(true);
+
+    // 2. Click mark button on line 2 -> sends on: false (an unmark)
+    const addRow = document.querySelector('tr[data-right-key="RIGHT:2"]')!;
+    const markBtn = addRow.querySelector<HTMLButtonElement>("button.mark-button")!;
+    fireEvent.click(markBtn);
+
+    expect(postedBody?.changes).toContainEqual({
+      path: "src/widget.ts",
+      side: "RIGHT",
+      start: 2,
+      end: 2,
+      on: false,
+    });
+  });
+
+  it("clicking gutter mark button toggles single line and shift-click extends to range", async () => {
+    const marks: MarksPayload = {
+      base: "base-sha",
+      head: "head-sha",
+      coverage: {
+        "src/widget.ts": {
+          newLines: [],
+          oldLines: [],
+        },
+      },
+      staleCount: 0,
+    };
+
+    const requests: any[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.includes("/marks/batch")) {
+          requests.push(typeof init?.body === "string" ? JSON.parse(init.body) : null);
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                base: "base-sha",
+                head: "head-sha",
+                coverage: { "src/widget.ts": { newLines: [2], oldLines: [] } },
+                files: [],
+                summary: {
+                  total: 1,
+                  reviewed: 0,
+                  remaining: 1,
+                  size: { total: 4, reviewed: 1 },
+                  sizeExcludingGenerated: { total: 4, reviewed: 1 },
+                },
+                staleCount: 0,
+              }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      }),
+    );
+
+    renderWithMarks(SAMPLE_DIFF, marks, "unified");
+
+    // Click mark button on line 2
+    const row2 = document.querySelector('tr[data-right-key="RIGHT:2"]');
+    const markBtn2 = row2?.querySelector<HTMLButtonElement>("button.mark-button");
+    expect(markBtn2).toBeTruthy();
+    fireEvent.click(markBtn2!);
+
+    await vi.waitFor(() => expect(isInflight(marksWriteKey(fixtureRef))).toBe(false));
+    expect(requests[0]?.changes).toEqual([
+      { path: "src/widget.ts", side: "RIGHT", start: 2, end: 2, on: true },
+    ]);
+
+    // Shift-click mark button on line 4
+    const row4 = document.querySelector('tr[data-right-key="RIGHT:4"]');
+    const markBtn4 = row4?.querySelector<HTMLButtonElement>("button.mark-button");
+    expect(markBtn4).toBeTruthy();
+    fireEvent.click(markBtn4!, { shiftKey: true });
+
+    await vi.waitFor(() => expect(isInflight(marksWriteKey(fixtureRef))).toBe(false));
+    expect(requests[1]?.changes).toEqual([
+      { path: "src/widget.ts", side: "RIGHT", start: 2, end: 4, on: true },
+    ]);
+  });
+
+  it("mark button has comment-button class, is absent on context lines, and honors active lineSelection", async () => {
+    const marks: MarksPayload = {
+      base: "base-sha",
+      head: "head-sha",
+      coverage: {},
+      staleCount: 0,
+    };
+
+    const requests: any[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.includes("/marks/batch")) {
+          requests.push(typeof init?.body === "string" ? JSON.parse(init.body) : null);
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                base: "base-sha",
+                head: "head-sha",
+                coverage: { "src/widget.ts": { newLines: [2, 3], oldLines: [] } },
+                files: [],
+                summary: {
+                  total: 1,
+                  reviewed: 0,
+                  remaining: 1,
+                  size: { total: 4, reviewed: 2 },
+                  sizeExcludingGenerated: { total: 4, reviewed: 2 },
+                },
+                staleCount: 0,
+              }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      }),
+    );
+
+    renderWithMarks(SAMPLE_DIFF, marks, "unified");
+
+    // 1. Mark button on added line has comment-button class
+    const addRow = document.querySelector('tr[data-right-key="RIGHT:2"]');
+    const markBtn = addRow?.querySelector<HTMLButtonElement>("button.mark-button");
+    expect(markBtn).toBeTruthy();
+    expect(markBtn?.classList.contains("comment-button")).toBe(true);
+
+    // 2. Context line does not render mark button
+    const ctxRow = document.querySelector('tr[data-right-key="RIGHT:1"]');
+    expect(ctxRow?.querySelector("button.mark-button")).toBeNull();
+
+    // 3. Set lineSelection to lines 2..3 and click mark button
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+      lineSelection: { path: "src/widget.ts", side: "RIGHT", anchor: 2, head: 3 },
+    });
+
+    fireEvent.click(markBtn!);
+    await vi.waitFor(() => expect(isInflight(marksWriteKey(fixtureRef))).toBe(false));
+    expect(requests[0]?.changes).toEqual([
+      { path: "src/widget.ts", side: "RIGHT", start: 2, end: 3, on: true },
+    ]);
+  });
+
+  it("dragging the mark button across lines marks the dragged range as reviewed without opening composer", async () => {
+    const marks: MarksPayload = {
+      base: "base-sha",
+      head: "head-sha",
+      coverage: {},
+      staleCount: 0,
+    };
+
+    const requests: any[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.includes("/marks/batch")) {
+          requests.push(typeof init?.body === "string" ? JSON.parse(init.body) : null);
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                base: "base-sha",
+                head: "head-sha",
+                coverage: { "src/widget.ts": { newLines: [2, 3, 4], oldLines: [] } },
+                files: [],
+                summary: {
+                  total: 1,
+                  reviewed: 0,
+                  remaining: 1,
+                  size: { total: 4, reviewed: 3 },
+                  sizeExcludingGenerated: { total: 4, reviewed: 3 },
+                },
+                staleCount: 0,
+              }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      }),
+    );
+
+    renderWithMarks(SAMPLE_DIFF, marks, "unified");
+
+    // 1. Mouse down on line 2 mark button
+    expect(document.documentElement.dataset.gutterDragging).toBeUndefined();
+    const row2 = document.querySelector<HTMLElement>('tr[data-right-key="RIGHT:2"]');
+    const markBtn2 = row2?.querySelector<HTMLButtonElement>("button.mark-button");
+    expect(markBtn2).toBeTruthy();
+    fireEvent.mouseDown(markBtn2!, { button: 0, buttons: 1 });
+    // Still not dragging until cursor moves to another line
+    expect(document.documentElement.dataset.gutterDragging).toBeUndefined();
+
+    // 2. Drag to line 3 then line 4 (suppresses line actions during drag)
+    const row3 = document.querySelector<HTMLElement>('tr[data-right-key="RIGHT:3"]');
+    const row4 = document.querySelector<HTMLElement>('tr[data-right-key="RIGHT:4"]');
+    expect(row2).toBeTruthy();
+    expect(row3).toBeTruthy();
+    expect(row4).toBeTruthy();
+    fireEvent.mouseEnter(row3!, { buttons: 1 });
+    expect(document.documentElement.dataset.gutterDragging).toBe("true");
+    fireEvent.mouseEnter(row4!, { buttons: 1 });
+    expect(document.documentElement.dataset.gutterDragging).toBe("true");
+
+    // 3. Mouse up on row 4 (drag ends; line actions restored cleanly)
+    fireEvent.mouseUp(row4!, { button: 0, buttons: 0 });
+    expect(document.documentElement.dataset.gutterDragging).toBeUndefined();
+
+    await vi.waitFor(() => expect(isInflight(marksWriteKey(fixtureRef))).toBe(false));
+    expect(requests[0]?.changes).toEqual([
+      { path: "src/widget.ts", side: "RIGHT", start: 2, end: 4, on: true },
+    ]);
+
+    // Composer must NOT be open!
+    expect(useUi.getState().composer).toBeNull();
+  });
+
+  it("renamed file: LEFT gutter mark button submits oldPath, and hunk toggle submits both paths", async () => {
+    const renamedDiff: DiffResponse = {
+      files: [
+        {
+          path: "src/new-widget.ts",
+          oldPath: "src/old-widget.ts",
+          status: "renamed",
+          binary: false,
+          additions: 1,
+          deletions: 1,
+          displayPath: "src/new-widget.ts",
+          hunks: [
+            {
+              header: "@@ -1,1 +1,1 @@",
+              oldStart: 1,
+              newStart: 1,
+              lines: [
+                { type: "del", oldNumber: 1, newNumber: null, text: "-old line" },
+                { type: "add", oldNumber: null, newNumber: 1, text: "+new line" },
+              ],
+            },
+          ],
+        },
+      ],
+      whitespaceOnly: false,
+    };
+
+    const requests: any[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.includes("/marks/batch")) {
+          requests.push(typeof init?.body === "string" ? JSON.parse(init.body) : null);
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                base: "base-sha",
+                head: "head-sha",
+                coverage: { "src/new-widget.ts": { newLines: [1], oldLines: [1] } },
+                files: [],
+                summary: {
+                  total: 1,
+                  reviewed: 1,
+                  remaining: 0,
+                  size: { total: 2, reviewed: 2 },
+                  sizeExcludingGenerated: { total: 2, reviewed: 2 },
+                },
+                staleCount: 0,
+              }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      }),
+    );
+
+    resetUi({
+      scope: "head",
+      path: "src/new-widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    const session = makeSession();
+    client.setQueryData(sessionKey(fixtureRef), session);
+    client.setQueryData(reviewKey(fixtureRef), emptyReview);
+    client.setQueryData(notesKey(fixtureRef), emptyNotes);
+    client.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
+    client.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
+    client.setQueryData(["diff", prKey, "head", "src/new-widget.ts", 3, true], renamedDiff);
+
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    queryClient.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
+
+    const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    render(<DiffPane />, { wrapper });
+
+    // 1. Click LEFT mark button (on del line 1)
+    const delRow = document.querySelector('tr[data-left-key="LEFT:1"]');
+    const delMarkBtn = delRow?.querySelector<HTMLButtonElement>("button.mark-button");
+    expect(delMarkBtn).toBeTruthy();
+    fireEvent.click(delMarkBtn!);
+
+    await vi.waitFor(() => expect(isInflight(marksWriteKey(fixtureRef))).toBe(false));
+    expect(requests[0]?.changes).toEqual([
+      { path: "src/new-widget.ts", side: "LEFT", start: 1, end: 1, on: true },
+    ]);
+
+    // 2. Click hunk toggle
+    const hunkCheck = document.querySelector<HTMLInputElement>("input.hunk-check")!;
+    fireEvent.click(hunkCheck);
+
+    await vi.waitFor(() => expect(isInflight(marksWriteKey(fixtureRef))).toBe(false));
+    expect(requests[1]?.changes).toContainEqual({
+      path: "src/new-widget.ts",
+      side: "RIGHT",
+      start: 1,
+      end: 1,
+      on: false,
+    });
+    expect(requests[1]?.changes).toContainEqual({
+      path: "src/new-widget.ts",
+      side: "LEFT",
+      start: 1,
+      end: 1,
+      on: false,
+    });
+
+    // 3. When line 1 is marked, clicking LEFT mark button unmarks it (sends on: false)
+    client.setQueryData(marksKey(fixtureRef, "head"), {
+      base: session.base,
+      head: session.head,
+      coverage: {
+        "src/new-widget.ts": { newLines: [], oldLines: [1] },
+      },
+      staleCount: 0,
+    });
+    queryClient.setQueryData(marksKey(fixtureRef, "head"), {
+      base: session.base,
+      head: session.head,
+      coverage: {
+        "src/new-widget.ts": { newLines: [], oldLines: [1] },
+      },
+      staleCount: 0,
+    });
+
+    const freshDelBtn = document.querySelector('tr[data-left-key="LEFT:1"] button.mark-button');
+    expect(freshDelBtn).toBeTruthy();
+    fireEvent.click(freshDelBtn!);
+    await vi.waitFor(() => expect(isInflight(marksWriteKey(fixtureRef))).toBe(false));
+    expect(requests[requests.length - 1]?.changes).toEqual([
+      { path: "src/new-widget.ts", side: "LEFT", start: 1, end: 1, on: false },
+    ]);
+  });
+
+  it("does not paint file fully covered in range scope when file is only reviewed at head", () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    const session = makeSession();
+    // Head file is marked reviewed
+    session.headFiles[0]!.reviewed = true;
+    // But in range scope c1..c2, the range view has reviewed: false
+    const rangeScope = "c1oid..c2oid";
+    (session as SessionWithRanges).ranges = {
+      [rangeScope]: {
+        from: "c1oid",
+        to: "c2oid",
+        churn: emptyChurn,
+        files: [{ ...session.headFiles[0]!, reviewed: false }],
+      },
+    };
+
+    client.setQueryData(sessionKey(fixtureRef), session);
+    client.setQueryData(reviewKey(fixtureRef), emptyReview);
+    client.setQueryData(notesKey(fixtureRef), emptyNotes);
+    client.setQueryData(marksKey(fixtureRef, rangeScope), emptyMarks);
+    client.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
+    client.setQueryData(["diff", prKey, rangeScope, "src/widget.ts", 3, true], SAMPLE_DIFF);
+
+    resetUi({ scope: rangeScope, path: "src/widget.ts", booted: true });
+
+    const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    render(<DiffPane />, { wrapper });
+
+    // Lines in range scope should NOT have data-reviewed="true"
+    const reviewedLines = document.querySelectorAll('tr[data-reviewed="true"]');
+    expect(reviewedLines.length).toBe(0);
+  });
+});
+
+describe("FilePane checkbox indeterminate state", () => {
+  beforeEach(() => {
+    resetUi({ scope: "head", path: "src/widget.ts", booted: true });
+  });
+
+  afterEach(() => {
+    cleanup();
+    queryClient.clear();
+  });
+
+  it("renders indeterminate file checkbox when file has partial coverage and no approval", () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    const session = makeSession({
+      headFiles: [
+        makeFile("src/widget.ts", {
+          reviewed: false,
+          coverage: { covered: 2, total: 4 },
+        }),
+      ],
+    });
+    client.setQueryData(sessionKey(fixtureRef), session);
+
+    render(
+      <QueryClientProvider client={client}>
+        <FilePane />
+      </QueryClientProvider>,
+    );
+
+    const check = document.querySelector<HTMLInputElement>("input.file-check");
+    expect(check).toBeTruthy();
+    expect(check?.indeterminate).toBe(true);
+    expect(check?.checked).toBe(false);
+  });
+});
+
+describe("Toolbar stale marks indicator", () => {
+  beforeEach(() => {
+    resetUi({ scope: "head", path: "src/widget.ts", booted: true });
+  });
+
+  afterEach(() => {
+    cleanup();
+    queryClient.clear();
+  });
+
+  it("shows stale marks indicator when staleCount > 0 and hides when 0", () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    const session = makeSession();
+    client.setQueryData(sessionKey(fixtureRef), session);
+    client.setQueryData(marksKey(fixtureRef, "head"), {
+      base: session.base,
+      head: session.head,
+      coverage: {},
+      staleCount: 3,
+    });
+
+    const { rerender } = render(
+      <QueryClientProvider client={client}>
+        <Toolbar />
+      </QueryClientProvider>,
+    );
+
+    const indicator = document.querySelector<HTMLElement>(".tb-stale-marks");
+    expect(indicator).toBeTruthy();
+    expect(indicator?.textContent).toContain("3 stale");
+
+    // Re-render with 0 stale marks
+    client.setQueryData(marksKey(fixtureRef, "head"), {
+      base: session.base,
+      head: session.head,
+      coverage: {},
+      staleCount: 0,
+    });
+
+    rerender(
+      <QueryClientProvider client={client}>
+        <Toolbar />
+      </QueryClientProvider>,
+    );
+
+    expect(document.querySelector(".tb-stale-marks")).toBeNull();
+  });
+});

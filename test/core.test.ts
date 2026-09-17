@@ -141,7 +141,7 @@ Binary files a/del.png and /dev/null differ
 /* ------------------------------------------------------- blob-keyed verdict */
 
 void test("approval is keyed by blob, so a later rewrite clears it", () => {
-  const state: ReviewState = { approved: {}, collapsed: [], notes: [] };
+  const state: ReviewState = { approved: {}, collapsed: [], notes: [], marks: [] };
   approve(state, "a.ts", "blob-v1");
 
   assert.equal(isApproved(state, "a.ts", "blob-v1"), true);
@@ -191,7 +191,7 @@ void test("sessions round-trip through the resolved state dir", (t) => {
 
   assert.deepEqual(listSessions(), [], "a fresh dir has no sessions");
 
-  const state: ReviewState = { approved: {}, collapsed: [], notes: [] };
+  const state: ReviewState = { approved: {}, collapsed: [], notes: [], marks: [] };
   approve(state, "src/a.ts", "blob-v1");
   save("owner/repo", 42, state);
 
@@ -213,7 +213,13 @@ void test("listSessions surfaces a session's recorded title", (t) => {
   const dir = tmpDir(t, "purr-state-");
   withEnv(t, { PURR_STATE_DIR: dir });
 
-  const state: ReviewState = { approved: {}, collapsed: [], notes: [], title: "Fix the thing" };
+  const state: ReviewState = {
+    approved: {},
+    collapsed: [],
+    notes: [],
+    marks: [],
+    title: "Fix the thing",
+  };
   save("owner/repo", 42, state);
 
   const [summary] = listSessions();
@@ -237,7 +243,7 @@ void test("save and load accept { owner, repo } objects interchangeably with own
   const dir = tmpDir(t, "purr-state-");
   withEnv(t, { PURR_STATE_DIR: dir });
 
-  const state: ReviewState = { approved: {}, collapsed: [], notes: [] };
+  const state: ReviewState = { approved: {}, collapsed: [], notes: [], marks: [] };
   approve(state, "src/foo.ts", "blob-123");
   save({ owner: "octo", repo: "widget" }, 42, state);
 
@@ -252,7 +258,7 @@ void test("listSessions omits title honestly when the state file predates record
   const dir = tmpDir(t, "purr-state-");
   withEnv(t, { PURR_STATE_DIR: dir });
 
-  const state: ReviewState = { approved: {}, collapsed: [], notes: [] };
+  const state: ReviewState = { approved: {}, collapsed: [], notes: [], marks: [] };
   save("owner/repo", 42, state);
 
   const [summary] = listSessions();
@@ -268,7 +274,13 @@ void test("listSessions omits title honestly when the state file predates record
 void test("savedIdentity reports a state file's title, dated by its mtime", (t) => {
   const dir = tmpDir(t, "purr-state-");
   withEnv(t, { PURR_STATE_DIR: dir });
-  save("owner/repo", 42, { approved: {}, collapsed: [], notes: [], title: "Fix the thing" });
+  save("owner/repo", 42, {
+    approved: {},
+    collapsed: [],
+    notes: [],
+    marks: [],
+    title: "Fix the thing",
+  });
   // A distinctly old mtime, so "the file's own time" is distinguishable from "now".
   const mtime = new Date("2026-08-30T12:00:00Z");
   utimesSync(join(dir, "owner__repo__42.json"), mtime, mtime);
@@ -285,9 +297,9 @@ void test("savedIdentity is null for no file, no title, and unreadable JSON", (t
   const dir = tmpDir(t, "purr-state-");
   withEnv(t, { PURR_STATE_DIR: dir });
   assert.equal(savedIdentity("owner/repo", 1), null, "no state file at all");
-  save("owner/repo", 2, { approved: {}, collapsed: [], notes: [] });
+  save("owner/repo", 2, { approved: {}, collapsed: [], notes: [], marks: [] });
   assert.equal(savedIdentity("owner/repo", 2), null, "a file written before titles were recorded");
-  save("owner/repo", 3, { approved: {}, collapsed: [], notes: [], title: "" });
+  save("owner/repo", 3, { approved: {}, collapsed: [], notes: [], marks: [], title: "" });
   assert.equal(savedIdentity("owner/repo", 3), null, "an empty title is not a title");
   writeFileSync(join(dir, "owner__repo__4.json"), "{ not json");
   assert.equal(savedIdentity("owner/repo", 4), null, "a torn file degrades, never throws");
@@ -297,7 +309,7 @@ void test("case-variant repo names map to one state file", (t) => {
   const dir = tmpDir(t, "purr-state-");
   withEnv(t, { PURR_STATE_DIR: dir });
 
-  const state: ReviewState = { approved: {}, collapsed: [], notes: [] };
+  const state: ReviewState = { approved: {}, collapsed: [], notes: [], marks: [] };
   approve(state, "src/a.ts", "blob-v1");
   save("Faux-Org/Demo", 1, state);
 
@@ -320,7 +332,7 @@ void test("listSessions orders by last interaction, most recent first", (t) => {
   const dir = tmpDir(t, "purr-state-");
   withEnv(t, { PURR_STATE_DIR: dir });
 
-  const state: ReviewState = { approved: {}, collapsed: [], notes: [] };
+  const state: ReviewState = { approved: {}, collapsed: [], notes: [], marks: [] };
   save("first/repo", 1, state);
   save("second/repo", 2, state);
   // Backdate the second's file: mtime, not filename order, decides recency —
@@ -383,7 +395,7 @@ void test("a file reviewed at an earlier commit stays reviewed only if untouched
     ["src/churn.ts", "src/stable.ts"],
   );
 
-  const state: ReviewState = { approved: {}, collapsed: [], notes: [] };
+  const state: ReviewState = { approved: {}, collapsed: [], notes: [], marks: [] };
   const atFirst = blobsAt(first, ["src/stable.ts", "src/churn.ts"]);
   approve(state, "src/stable.ts", atFirst["src/stable.ts"] ?? ABSENT_BLOB);
   approve(state, "src/churn.ts", atFirst["src/churn.ts"] ?? ABSENT_BLOB);
@@ -609,7 +621,7 @@ void test("diffFor flags whitespaceOnly only when hiding whitespace emptied an o
     pr: {} as import("../src/review.ts").Session["pr"],
     head,
     base,
-    state: { approved: {}, collapsed: [], notes: [] },
+    state: { approved: {}, collapsed: [], notes: [], marks: [] },
     dir: root,
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   } as import("../src/review.ts").Session;

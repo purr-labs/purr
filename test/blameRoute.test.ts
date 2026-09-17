@@ -53,7 +53,7 @@ void test("requireKnownRev: head/base/PR-commit oids pass; anything else rejects
     pr: { commits: [{ oid: "commit-oid" }] } as Session["pr"],
     base: "base-oid",
     head: "head-oid",
-    state: { approved: {}, collapsed: [], notes: [] },
+    state: { approved: {}, collapsed: [], notes: [], marks: [] },
     dir: process.cwd(),
   };
   assert.equal(requireKnownRev(session, null), "head-oid");
@@ -70,7 +70,7 @@ void test("requireKnownRev: accepts <oid>^ for a known PR commit (LEFT-side blam
     pr: { id: "PR_kwDO_fake", commits: [{ oid: "commit-oid" }] } as Session["pr"],
     base: "base-oid",
     head: "head-oid",
-    state: { approved: {}, collapsed: [], notes: [] },
+    state: { approved: {}, collapsed: [], notes: [], marks: [] },
     dir: process.cwd(),
   };
   assert.equal(requireKnownRev(session, "commit-oid^"), "commit-oid^");
@@ -85,7 +85,7 @@ void test("requireKnownPath: rejects a path this PR never touched", () => {
     pr: { id: "PR_kwDO_fake", commits: [] as { oid: string }[] } as Session["pr"],
     base: head,
     head,
-    state: { approved: {}, collapsed: [], notes: [] },
+    state: { approved: {}, collapsed: [], notes: [], marks: [] },
     dir: process.cwd(),
   };
   const entry: SessionEntry = { session, commitViews: () => [] };

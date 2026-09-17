@@ -95,7 +95,7 @@ const makeFakeSession = (
   pr: fakePullRequest(repo, number),
   head: "1111111111111111111111111111111111111111",
   base: "0000000000000000000000000000000000000000",
-  state: { approved: {}, collapsed: [], notes: [] },
+  state: { approved: {}, collapsed: [], notes: [], marks: [] },
   dir,
   clone: { managed: true, history: "full" },
   viewerLogin: "viewer",
@@ -147,7 +147,7 @@ void test("sessionCacheFile canonicalizes owner and repo to lowercase", (t) => {
     mkdirSync,
     remoteRepoOf: () => "octocat/myrepo",
     hasCommit: () => true,
-    loadReviewState: () => ({ approved: {}, collapsed: [], notes: [] }),
+    loadReviewState: () => ({ approved: {}, collapsed: [], notes: [], marks: [] }),
   };
 
   const file = sessionCache.sessionCacheFile(ref, deps);
@@ -179,6 +179,7 @@ void test("saveSession and loadSession round-trip session data and review payloa
     approved: { "foo.ts": ["blob123"] },
     collapsed: ["bar.ts"],
     notes: [],
+    marks: [],
   };
 
   const deps: SessionCacheDeps = {
@@ -233,7 +234,7 @@ void test("loadSession returns null when clone directory does not exist", (t) =>
     mkdirSync,
     remoteRepoOf: () => "octo/widget",
     hasCommit: () => true,
-    loadReviewState: () => ({ approved: {}, collapsed: [], notes: [] }),
+    loadReviewState: () => ({ approved: {}, collapsed: [], notes: [], marks: [] }),
   };
 
   sessionCache.saveSession(ref, session, undefined, deps);
@@ -258,7 +259,7 @@ void test("loadSession returns null when local git repository is missing head or
     remoteRepoOf: () => "octo/widget",
     // Simulate commit missing locally (e.g. after branch rebase or prune)
     hasCommit: (oid) => oid !== session.head,
-    loadReviewState: () => ({ approved: {}, collapsed: [], notes: [] }),
+    loadReviewState: () => ({ approved: {}, collapsed: [], notes: [], marks: [] }),
   };
 
   sessionCache.saveSession(ref, session, undefined, deps);
@@ -279,7 +280,7 @@ void test("loadSession returns null for corrupt JSON or mismatched version", (t)
     mkdirSync,
     remoteRepoOf: () => "octo/widget",
     hasCommit: () => true,
-    loadReviewState: () => ({ approved: {}, collapsed: [], notes: [] }),
+    loadReviewState: () => ({ approved: {}, collapsed: [], notes: [], marks: [] }),
   };
 
   const file = sessionCache.sessionCacheFile(ref, deps);
@@ -313,7 +314,7 @@ void test("saveReviewPayload and invalidateReviewPayload manage review payload i
     mkdirSync,
     remoteRepoOf: () => "octo/widget",
     hasCommit: () => true,
-    loadReviewState: () => ({ approved: {}, collapsed: [], notes: [] }),
+    loadReviewState: () => ({ approved: {}, collapsed: [], notes: [], marks: [] }),
   };
 
   // Initially save session with no review payload
@@ -357,6 +358,7 @@ void test("loadSession restores review state saved before or after disk cache cr
     approved: { "legacy.ts": ["blob-pre-cache"] },
     collapsed: ["legacy.ts"],
     notes: [],
+    marks: [],
   };
   withEnv(t, { PURR_STATE_DIR: stateHome });
   store.save({ owner: "octo", repo: "widget" }, 7, preDiskCacheState);

@@ -1008,3 +1008,61 @@ table.diff-table.nowrap:not(.split) td.num.range-selected {
   background: color-mix(in srgb, var(--accent) 28%, transparent);
   color: var(--text);
 }
+
+/* Line-level mark reviewed shading */
+tr[data-reviewed="true"] td.code,
+td.code[data-reviewed="true"] {
+  opacity: 0.65;
+}
+
+tr[data-reviewed="true"] td.num,
+td.num[data-reviewed="true"] {
+  opacity: 0.65;
+}
+
+.hunk-head input.hunk-check {
+  margin-right: 8px;
+  cursor: pointer;
+  vertical-align: middle;
+}
+
+.line-actions:has(.mark-button) {
+  width: 81px;
+}
+
+.line-actions .comment-button {
+  flex: none;
+}
+
+.comment-button.mark-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--green) 18%, var(--bg-raised));
+  color: var(--green);
+  border: 1px solid var(--green);
+  line-height: 1;
+  padding: 0;
+}
+
+.comment-button.mark-button:hover {
+  opacity: 0.85;
+}
+
+.comment-button.mark-button.covered,
+.comment-button.mark-button.reviewed {
+  background: var(--green);
+  border-color: var(--green);
+  color: var(--green-fg);
+}
+
+.comment-button.mark-button.selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg-raised));
+  color: var(--accent);
+}
+
+[data-gutter-dragging="true"] .line-actions {
+  display: none !important;
+  pointer-events: none !important;
+}

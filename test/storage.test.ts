@@ -155,7 +155,7 @@ void test("scanCache's lastUsedAt is the LATER of FETCH_HEAD's mtime and a point
   const { cache } = useTempDirs(t);
   const dir = makeClone(cache, "o", "r", daysAgo(40)); // FETCH_HEAD says stale
 
-  const state: ReviewState = { approved: {}, collapsed: [], notes: [], repoPath: dir };
+  const state: ReviewState = { approved: {}, collapsed: [], notes: [], marks: [], repoPath: dir };
   save("o/r", 1, state); // lastInteractionAt defaults to "now" for a brand-new file
 
   const [entry] = scanCache().repos;
@@ -900,7 +900,7 @@ const fakeSession = (dir: string): Session => ({
   pr: { number: 1 } as Session["pr"],
   head: "head",
   base: "base",
-  state: { approved: {}, collapsed: [], notes: [] },
+  state: { approved: {}, collapsed: [], notes: [], marks: [] },
   dir,
 });
 

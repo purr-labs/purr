@@ -22,8 +22,22 @@ import type { StatusCheckRollupItem } from "../src/github.ts";
 import * as connectivity from "../src/connectivity.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { tmpDir } from "./helpers/tmp.ts";
-import { addNote, listSessions, load, save } from "../src/state.ts";
+import { addNote, listSessions, load, save, ABSENT_BLOB, type ReviewState } from "../src/state.ts";
+import * as store from "../src/state.ts";
+import * as marks from "../src/marks.ts";
+import * as git from "../src/git.ts";
 import { queueViewedChanges, resetForTests as resetViewedSync } from "../src/viewedSync.ts";
+import type { DiffFile, LineMapPayload } from "@purr/api-types";
+
+const dummySession = (state: ReviewState): Session => ({
+  repo: "o/r",
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+  pr: { id: "pr_1", number: 1, commits: [] } as unknown as Session["pr"],
+  base: "base_sha",
+  head: "head_sha",
+  state,
+  dir: "",
+});
 
 const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {
   const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
@@ -75,12 +89,14 @@ const fakeSession = (root: string, base: string, head: string): Session => ({
   // Only `.id` is read (for the GitHub Viewed push); the rest of the real
   // shape is irrelevant to setFileReviewed/toggleFile.
   // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-  pr: { id: "PR_kwDO_fake", number: 1 } as Session["pr"],
+  pr: { id: "PR_kwDO_fake", number: 1, commits: [] } as unknown as Session["pr"],
   head,
   base,
-  state: { approved: {}, collapsed: [], notes: [] },
+  state: { approved: {}, collapsed: [], notes: [], marks: [] },
   dir: root,
 });
+
+const freshState = (): ReviewState => ({ approved: {}, collapsed: [], notes: [], marks: [] });
 
 /** Like `fakeSession`, but with real commit oids too, for `commitViews`. */
 const fakeSessionWithCommits = (
@@ -588,6 +604,7 @@ void test("reopening a PR whose title changed upstream does not promote it in re
     approved: {},
     collapsed: [],
     notes: [],
+    marks: [],
     lastInteractionAt: new Date(Date.now() + 1000).toISOString(),
   });
   assert.deepEqual(
@@ -670,6 +687,216 @@ void test("size modes share reviewed-set semantics; generated-only reviews move 
     "mode 3 reviewed must equal mode 2 reviewed minus generated credit",
   );
   assert.equal(s2.sizeExcludingGenerated.total, s2.size.total - genChurn);
+});
+
+/* ----------------------------------------------------------- marks & rollup */
+
+void test("file rollup: full coverage makes file reviewed without file approval, partial coverage leaves it unreviewed", (t) => {
+  isolateState(t);
+  const { root, base, head } = buildFixture(t);
+  const session = fakeSession(root, base, head);
+  // churn.ts modified: 1 deletion, 1 addition = 2 churn
+  const headBlob = git.blobAt(head, "churn.ts", root);
+  const baseBlob = git.blobAt(base, "churn.ts", root);
+
+  // 1. Initially unreviewed
+  const f0 = headView(session).find((f) => f.path === "churn.ts");
+  assert.equal(f0?.reviewed, false);
+  assert.deepEqual(f0?.coverage, { covered: 0, total: 2 });
+  assert.equal(summary(session).reviewed, 0);
+
+  // 2. Mark only the addition (RIGHT line 1) -> partial coverage
+  marks.updateMarksForBlobPair(session.state, {
+    oldBlob: baseBlob,
+    newBlob: headBlob,
+    changes: [{ side: "RIGHT", start: 1, end: 1, on: true }],
+    markedAt: head,
+    path: "churn.ts",
+  });
+
+  const f1 = headView(session).find((f) => f.path === "churn.ts");
+  assert.equal(f1?.reviewed, false);
+  assert.deepEqual(f1?.coverage, { covered: 1, total: 2 });
+  // files mode stays all-or-nothing
+  assert.equal(summary(session).reviewed, 0);
+  // size mode reflects partial covered changed lines
+  assert.equal(summary(session).size.reviewed, 1);
+
+  // 3. Mark deletion line on LEFT as well -> all 2 churn lines covered
+  marks.updateMarksForBlobPair(session.state, {
+    oldBlob: baseBlob,
+    newBlob: headBlob,
+    changes: [{ side: "LEFT", start: 1, end: 1, on: true }],
+    markedAt: head,
+    path: "churn.ts",
+  });
+
+  const f2 = headView(session).find((f) => f.path === "churn.ts");
+  assert.equal(f2?.reviewed, true);
+  assert.deepEqual(f2?.coverage, { covered: 2, total: 2 });
+  // now reviewed count in files mode is 1
+  assert.equal(summary(session).reviewed, 1);
+  assert.equal(summary(session).size.reviewed, 2);
+});
+
+void test("checking file writes approval and deletes marks in scope; unchecking deletes both", (t) => {
+  isolateState(t);
+  const { root, base, head } = buildFixture(t);
+  const session = fakeSession(root, base, head);
+  const headBlob = git.blobAt(head, "churn.ts", root);
+  const baseBlob = git.blobAt(base, "churn.ts", root);
+
+  marks.updateMarksForBlobPair(session.state, {
+    oldBlob: baseBlob,
+    newBlob: headBlob,
+    changes: [{ side: "RIGHT", start: 1, end: 1, on: true }],
+    markedAt: head,
+    path: "churn.ts",
+  });
+  assert.equal(session.state.marks.length, 1);
+
+  // Check file
+  setFileReviewed(session, { path: "churn.ts", reviewed: true });
+  assert.equal(store.isApproved(session.state, "churn.ts", headBlob), true);
+  assert.equal(
+    session.state.marks.length,
+    0,
+    "marks contributing in scope must be deleted on approval",
+  );
+
+  // Uncheck file
+  setFileReviewed(session, { path: "churn.ts", reviewed: false });
+  assert.equal(store.isApproved(session.state, "churn.ts", headBlob), false);
+  assert.equal(session.state.marks.length, 0);
+});
+
+void test("unmarking subset of approved file materializes approval and preserves remaining coverage", (t) => {
+  isolateState(t);
+  const { root, base, head } = buildFixture(t);
+  const session = fakeSession(root, base, head);
+  const headBlob = git.blobAt(head, "churn.ts", root);
+
+  // 1. Fully approve file
+  setFileReviewed(session, { path: "churn.ts", reviewed: true });
+  assert.equal(headView(session).find((f) => f.path === "churn.ts")?.reviewed, true);
+
+  // 2. Materialize approval, remove approval, and unmark RIGHT line 1
+  const { oldBlob, newBlob } = marks.materializeApprovalForFile(session, "churn.ts");
+  store.unapprove(session.state, "churn.ts", headBlob);
+  marks.updateMarksForBlobPair(session.state, {
+    oldBlob,
+    newBlob,
+    changes: [{ side: "RIGHT", start: 1, end: 1, on: false }],
+    markedAt: head,
+    path: "churn.ts",
+  });
+
+  // 3. Verify approval no longer overrides; remaining LEFT line 1 coverage is retained
+  const f = headView(session).find((entry) => entry.path === "churn.ts");
+  assert.equal(f?.reviewed, false, "file must be unreviewed after unmarking a line");
+  assert.deepEqual(f?.coverage, { covered: 1, total: 2 });
+  assert.equal(summary(session).reviewed, 0);
+  assert.equal(summary(session).size.reviewed, 1);
+});
+
+void test("cross-file move marks: unmarking one endpoint does not erase the other", (t) => {
+  isolateState(t);
+  const { root, base, head } = buildFixture(t);
+  const session = fakeSession(root, base, head);
+
+  // Source deletion mark on file A (LEFT only)
+  marks.updateMarksForBlobPair(session.state, {
+    oldBlob: "source_old_blob",
+    newBlob: ABSENT_BLOB,
+    changes: [{ side: "LEFT", start: 10, end: 20, on: true }],
+    markedAt: head,
+    path: "src/source.ts",
+  });
+
+  // Destination addition mark on file B (RIGHT only)
+  marks.updateMarksForBlobPair(session.state, {
+    oldBlob: ABSENT_BLOB,
+    newBlob: "dest_new_blob",
+    changes: [{ side: "RIGHT", start: 30, end: 40, on: true }],
+    markedAt: head,
+    path: "src/dest.ts",
+  });
+
+  assert.equal(session.state.marks.length, 2);
+
+  // Unmark source
+  marks.updateMarksForBlobPair(session.state, {
+    oldBlob: "source_old_blob",
+    newBlob: ABSENT_BLOB,
+    changes: [{ side: "LEFT", start: 10, end: 20, on: false }],
+    markedAt: head,
+    path: "src/source.ts",
+  });
+
+  assert.equal(session.state.marks.length, 1);
+  assert.equal(session.state.marks[0]?.path, "src/dest.ts");
+  assert.deepEqual(session.state.marks[0]?.newRange, [30, 40]);
+});
+
+void test("push projection: destination edit invalidates only modified lines, unchanged lines survive", () => {
+  const state = freshState();
+  // Mark on lines 1..10
+  state.marks.push({
+    id: "m1",
+    oldBlob: ABSENT_BLOB,
+    newBlob: "dest_v1",
+    oldRange: null,
+    newRange: [1, 10],
+    markedAt: "commit1",
+    path: "src/dest.ts",
+  });
+
+  const session = dummySession(state);
+  // Later push replaces lines 5..6 with a 3-line edit (+5..7)
+  const lineMapPayload: LineMapPayload = {
+    status: "mapped",
+    hunks: [{ fromStart: 5, fromCount: 2, toStart: 5, toCount: 3 }],
+  };
+
+  const diffFiles: DiffFile[] = [
+    {
+      path: "src/dest.ts",
+      oldPath: null,
+      status: "added",
+      binary: false,
+      additions: 11,
+      deletions: 0,
+      displayPath: "src/dest.ts",
+      hunks: [
+        {
+          header: "@@ -0,0 +1,11 @@",
+          oldStart: 0,
+          newStart: 1,
+          lines: Array.from({ length: 11 }, (_, i) => ({
+            type: "add" as const,
+            oldNumber: null,
+            newNumber: i + 1,
+            text: `+line ${i + 1}`,
+          })),
+        },
+      ],
+    },
+  ];
+
+  const coverage = marks.projectMarks(session, undefined, {
+    diffFiles: [{ ...diffFiles[0]!, blob: "dest_v2", oldBlob: ABSENT_BLOB }],
+    lineMapFn: (from, to) => {
+      if (from === "dest_v1" && to === "dest_v2") return lineMapPayload;
+      return { status: "absent", hunks: [] };
+    },
+  });
+
+  const fileCov = coverage.get("src/dest.ts");
+  assert.ok(fileCov);
+  // Lines 1..4 unchanged (mapped to 1..4)
+  // Lines 5..6 modified (null, lost)
+  // Lines 7..10 shifted by +1 (mapped to 8..11)
+  assert.deepEqual(Array.from(fileCov.newLines), [1, 2, 3, 4, 8, 9, 10, 11]);
 });
 
 void test("importViewedStates approves files marked VIEWED on GitHub at head and persists them", async (t) => {

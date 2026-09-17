@@ -9,6 +9,7 @@ import type {
   ConnectivityPayload,
   ConversationCommentPayload,
   FileView,
+  MarksPayload,
   NotePayload,
   NotesPayload,
   LastReviewPayload,
@@ -38,6 +39,7 @@ import { initialLayout, setActiveLocation } from "../lib/panels.ts";
 import {
   checksKey,
   connectivityKey,
+  marksKey,
   notesKey,
   mentionableKey,
   mergeBoxKey,
@@ -346,6 +348,22 @@ export const emptyNotes: NotesPayload = { notes: [] };
 
 export const makeNotes = (notes: NotePayload[]): NotesPayload => ({ notes });
 
+export const emptyMarks: MarksPayload = {
+  base: "base",
+  head: "head",
+  coverage: {},
+  staleCount: 0,
+};
+
+export const makeMarks = (
+  coverage: MarksPayload["coverage"] = {},
+  overrides: Partial<MarksPayload> = {},
+): MarksPayload => ({
+  ...emptyMarks,
+  coverage,
+  ...overrides,
+});
+
 export const makeSearchResult = (overrides: Partial<SearchResult> = {}): SearchResult => ({
   path: "src/widget.ts",
   line: 3,
@@ -583,6 +601,7 @@ export const renderWithData = (
     session = makeSession(),
     review = emptyReview,
     notes,
+    marks = emptyMarks,
     status = unchangedStatus,
     checks,
     mentionable,
@@ -593,6 +612,7 @@ export const renderWithData = (
     session?: SessionPayload;
     review?: ReviewPayload;
     notes?: NotesPayload;
+    marks?: MarksPayload;
     status?: PrStatusPayload;
     /** Omit to let the header fall back to `session.pr.checks`/`.review`
      * (the un-polled case); pass to simulate the poller's own, possibly
@@ -630,6 +650,8 @@ export const renderWithData = (
   client.setQueryData(statusKey(fixtureRef), status);
   if (checks) client.setQueryData(checksKey(fixtureRef), checks);
   if (notes) client.setQueryData(notesKey(fixtureRef), notes);
+  client.setQueryData(marksKey(fixtureRef, "head"), marks);
+  client.setQueriesData({ queryKey: ["marks"] }, marks);
   if (mentionable) client.setQueryData(mentionableKey(fixtureRef, ""), mentionable);
   if (mergeBox) client.setQueryData(mergeBoxKey(fixtureRef), mergeBox);
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (

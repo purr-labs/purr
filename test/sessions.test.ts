@@ -289,7 +289,7 @@ const fakeSession = (ref: PrRef): Session => ({
   pr: { number: ref.number } as Session["pr"],
   head: "head",
   base: "base",
-  state: { approved: {}, collapsed: [], notes: [] },
+  state: { approved: {}, collapsed: [], notes: [], marks: [] },
   dir: "/tmp/fake",
 });
 

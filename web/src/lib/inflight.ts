@@ -85,6 +85,72 @@ export const runExclusive = <T>(key: string, fn: () => Promise<T>): Promise<T> =
   return promise;
 };
 
+const queues = new Map<string, Promise<unknown>>();
+const queueCounts = new Map<string, number>();
+
+/**
+ * Runs `fn` in a sequential FIFO queue per `key`. Unlike `runExclusive`,
+ * subsequent calls are not dropped; they wait in line and execute in order.
+ * `key` is considered in-flight as long as any calls are running or queued.
+ */
+export const runQueued = <T>(key: string, fn: () => Promise<T>): Promise<T> => {
+  const currentCount = (queueCounts.get(key) ?? 0) + 1;
+  queueCounts.set(key, currentCount);
+
+  let resolveRun!: (value: T) => void;
+  let rejectRun!: (reason: unknown) => void;
+  const resultPromise = new Promise<T>((resolve, reject) => {
+    resolveRun = resolve;
+    rejectRun = reject;
+  });
+
+  const onComplete = (): void => {
+    const remaining = (queueCounts.get(key) ?? 1) - 1;
+    if (remaining <= 0) {
+      queueCounts.delete(key);
+      queues.delete(key);
+      running.delete(key);
+      publish();
+    } else {
+      queueCounts.set(key, remaining);
+    }
+  };
+
+  const prev = queues.get(key);
+  let next: Promise<unknown>;
+
+  if (!prev) {
+    running.set(key, resultPromise);
+    publish();
+    next = (async () => {
+      try {
+        const val = await fn();
+        resolveRun(val);
+      } catch (err) {
+        rejectRun(err);
+      } finally {
+        onComplete();
+      }
+    })();
+  } else {
+    next = prev
+      .catch(() => {})
+      .then(async () => {
+        try {
+          const val = await fn();
+          resolveRun(val);
+        } catch (err) {
+          rejectRun(err);
+        } finally {
+          onComplete();
+        }
+      });
+  }
+
+  queues.set(key, next);
+  return resultPromise;
+};
+
 /**
  * Whether `key` is in flight, re-rendering when that changes. `null` (no key
  * yet — e.g. a per-PR key with no PR open) is never in flight, so callers
@@ -111,6 +177,8 @@ export const useInflightKeys = (): ReadonlySet<string> => useInflightStore((stat
 /** Drops all registry state — test isolation only (see `resetUi`). */
 export const resetInflight = (): void => {
   running.clear();
+  queues.clear();
+  queueCounts.clear();
   publish();
 };
 
@@ -178,6 +246,9 @@ export const reviewedKey = (ref: PrRefPayload, path: string): string =>
 
 /** Any bulk reviewed write in one PR — "mark all in scope" and every folder checkbox. */
 export const bulkReviewedKey = (ref: PrRefPayload): string => `bulkReviewed:${prTabKey(ref)}`;
+
+/** Any marks write in one PR — single line, hunk, or batch write. */
+export const marksWriteKey = (ref: PrRefPayload): string => `marksWrite:${prTabKey(ref)}`;
 
 /** Renaming or deleting one purr-local note (ids are purr-local and unique). */
 export const noteKey = (id: string): string => `note:${id}`;

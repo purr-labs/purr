@@ -18,6 +18,7 @@ import type {
   DiffResponse,
   HistoryPayload,
   NotesPayload,
+  MarksPayload,
   LineMapPayload,
   MentionablePayload,
   MergeBoxPayload,
@@ -59,6 +60,8 @@ const prKey = ({ owner, repo, number }: PrRefPayload): string => `${owner}/${rep
 export const sessionKey = (ref: PrRefPayload) => ["session", prKey(ref)] as const;
 export const reviewKey = (ref: PrRefPayload) => ["review", prKey(ref)] as const;
 export const notesKey = (ref: PrRefPayload) => ["notes", prKey(ref)] as const;
+export const marksKey = (ref: PrRefPayload, scope: string) =>
+  ["marks", prKey(ref), scope || "head"] as const;
 export const statusKey = (ref: PrRefPayload) => ["pr-status", prKey(ref)] as const;
 export const checksKey = (ref: PrRefPayload) => ["pr-checks", prKey(ref)] as const;
 export const mergeBoxKey = (ref: PrRefPayload) => ["pr-merge", prKey(ref)] as const;
@@ -151,6 +154,22 @@ export const useNotes = (): UseQueryResult<NotesPayload> => {
     queryKey: pr ? notesKey(pr) : ["notes", "none"],
     enabled: pr !== null,
     queryFn: () => api<NotesPayload>(`${prPath(pr!)}/notes`),
+  });
+};
+
+/**
+ * Projected line-level coverage for the current scope.
+ */
+export const useMarks = (scope: string): UseQueryResult<MarksPayload> => {
+  const pr = useRoutedPr();
+  const normalizedScope = scope || "head";
+  return useQuery({
+    queryKey: pr ? marksKey(pr, normalizedScope) : ["marks", "none", normalizedScope],
+    enabled: pr !== null,
+    queryFn: () =>
+      api<MarksPayload>(
+        `${prPath(pr!)}/marks${normalizedScope !== "head" ? `?scope=${encodeURIComponent(normalizedScope)}` : ""}`,
+      ),
   });
 };
 

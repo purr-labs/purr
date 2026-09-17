@@ -27,11 +27,13 @@ import {
   useState,
   type ComponentPropsWithoutRef,
   type MouseEventHandler,
+  type PointerEventHandler,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
 } from "react";
 import { Popover } from "../ui/Popover/Popover.tsx";
+import { Check } from "lucide-react";
 import type {
   BlameLine,
   CommentMode,
@@ -48,6 +50,7 @@ import type {
 import {
   addCommentAt,
   addFileComment,
+  batchSetMarks,
   closeBlame,
   createNote,
   deleteComment,
@@ -60,6 +63,8 @@ import {
   retryThreadPlacement,
   setThreadResolved,
   toggleReaction,
+  toggleHunkMark,
+  toggleLineMark,
   switchScope,
   updateComment,
 } from "../actions.ts";
@@ -107,6 +112,7 @@ import {
   editCommentKey,
   fileCommentKey,
   isInflight,
+  marksWriteKey,
   noteKey,
   placementRetryKey,
   reactionKey,
@@ -114,7 +120,7 @@ import {
   resolveKey,
   useInflight,
 } from "../lib/inflight.ts";
-import { inSelection, selectionAnchor } from "../lib/lineSelection.ts";
+import { inSelection, selectionAnchor, selectionBounds } from "../lib/lineSelection.ts";
 import { useSplitSelectionIsolation } from "../lib/useSplitSelectionIsolation.ts";
 import { REACTION_CONTENTS, REACTION_EMOJI } from "../lib/reactions.ts";
 import { hasSuggestion, rangeText } from "../lib/suggestions.ts";
@@ -144,6 +150,7 @@ import {
   useLineMaps,
   useImageUrlResolver,
   useMentionUrlResolver,
+  useMarks,
   useNotes,
   useReview,
   useSession,
@@ -152,6 +159,7 @@ import {
 import {
   beginLineSelection,
   clearDraft,
+  clearLineSelection,
   closeFileComposer,
   closeNoteForm,
   dragLineSelection,
@@ -199,6 +207,18 @@ const handleMarkdownImageClick = (e: React.MouseEvent<HTMLDivElement>): void => 
     }
   }
 };
+
+export interface MarksCoverageState {
+  coveredNew: ReadonlySet<number>;
+  coveredOld: ReadonlySet<number>;
+  path: string;
+}
+
+export const MarksCoverageContext = createContext<MarksCoverageState>({
+  coveredNew: new Set(),
+  coveredOld: new Set(),
+  path: "",
+});
 
 /**
  * The rendered-markdown element itself, split out so its
@@ -1748,6 +1768,85 @@ export const openComposer = (side: Side, line: number): void => {
   useUi.setState({ composer: target });
 };
 
+const MarkButton = ({
+  path,
+  side,
+  line,
+}: {
+  path: string;
+  side: Side;
+  line: number;
+}): ReactNode => {
+  const { coveredNew, coveredOld } = useContext(MarksCoverageContext);
+  const isCovered = side === "RIGHT" ? coveredNew.has(line) : coveredOld.has(line);
+  const lineSelection = useUi((state) => state.lineSelection);
+  const isSelected = Boolean(lineSelection && inSelection(lineSelection, path, side, line));
+
+  return (
+    <Tooltip
+      content={
+        isSelected
+          ? "Toggle selected lines reviewed"
+          : isCovered
+            ? "Unmark line reviewed"
+            : "Mark line reviewed"
+      }
+    >
+      <button
+        type="button"
+        className={`comment-button mark-button${isCovered ? " covered reviewed" : ""}${isSelected ? " selected" : ""}`}
+        aria-label={
+          isSelected
+            ? "Toggle selected lines reviewed"
+            : isCovered
+              ? "Unmark line reviewed"
+              : "Mark line reviewed"
+        }
+        onPointerDown={(event) => {
+          if (event.button !== 0) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const activeSel = useUi.getState().lineSelection;
+          const isCoveredBySelection = Boolean(
+            activeSel &&
+            !event.shiftKey &&
+            activeSel.path === path &&
+            activeSel.side === side &&
+            inSelection(activeSel, path, side, line),
+          );
+          startGutterDrag("mark", !isCovered, event.pointerId, asHtmlElement(event.currentTarget));
+          if (!isCoveredBySelection) {
+            beginLineSelection(path, side, line, event.shiftKey);
+          }
+        }}
+        onMouseDown={(event) => {
+          if (event.button !== 0) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const activeSel = useUi.getState().lineSelection;
+          const isCoveredBySelection = Boolean(
+            activeSel &&
+            !event.shiftKey &&
+            activeSel.path === path &&
+            activeSel.side === side &&
+            inSelection(activeSel, path, side, line),
+          );
+          startGutterDrag("mark", !isCovered, null, asHtmlElement(event.currentTarget));
+          if (!isCoveredBySelection) {
+            beginLineSelection(path, side, line, event.shiftKey);
+          }
+        }}
+        onClick={(event) => {
+          event.stopPropagation();
+          void toggleLineMark(path, side, line, event.shiftKey);
+        }}
+      >
+        <Check size={11} strokeWidth={2.6} aria-hidden="true" />
+      </button>
+    </Tooltip>
+  );
+};
+
 const CommentButton = ({ side, line }: { side: Side; line: number }): ReactNode => (
   <Tooltip content="Comment on this line (c)">
     <button
@@ -2090,57 +2189,165 @@ const NoteFormRow = ({
  */
 let isGutterDragging = false;
 let gutterDragMoved = false;
+let gutterDragSource: "comment" | "mark" = "comment";
+let markDragIntent = true;
+let gutterPointerId: number | null = null;
+let gutterCaptureElement: HTMLElement | null = null;
+let gutterHasCaptured = false;
+let gutterDragHead: number | null = null;
 
-const onWindowMouseUp = (event: MouseEvent): void => {
-  if (event.button !== 0) return;
-  if (!isGutterDragging) return;
+const asHtmlElement = (target: unknown): HTMLElement | null =>
+  target instanceof HTMLElement ? target : null;
+
+const endGutterDrag = (): boolean => {
+  if (!isGutterDragging) return false;
+  const hadMoved = gutterDragMoved;
+  if (gutterHasCaptured && gutterCaptureElement && gutterPointerId !== null) {
+    try {
+      gutterCaptureElement.releasePointerCapture(gutterPointerId);
+    } catch {
+      // Safe fallback in test or constrained environments
+    }
+  }
   isGutterDragging = false;
-  window.removeEventListener("mouseup", onWindowMouseUp);
-  window.removeEventListener("pointerup", onWindowMouseUp);
-  window.removeEventListener("pointercancel", onWindowPointerCancel);
-  if (gutterDragMoved) {
-    gutterDragMoved = false;
+  gutterDragMoved = false;
+  gutterDragSource = "comment";
+  gutterPointerId = null;
+  gutterCaptureElement = null;
+  gutterHasCaptured = false;
+  gutterDragHead = null;
+  if (typeof window !== "undefined") {
+    window.removeEventListener("pointermove", onWindowPointerMove);
+    window.removeEventListener("pointerup", onWindowPointerUp);
+    window.removeEventListener("pointercancel", onWindowPointerCancel);
+    window.removeEventListener("mouseup", onWindowMouseUp);
+  }
+  if (typeof document !== "undefined") {
+    delete document.documentElement.dataset.gutterDragging;
+  }
+  return hadMoved;
+};
+
+const handleGutterDragEnd = (): void => {
+  if (!isGutterDragging) return;
+  const source = gutterDragSource;
+  const intent = markDragIntent;
+  const hadMoved = endGutterDrag();
+  if (hadMoved) {
     const { lineSelection } = useUi.getState();
-    if (lineSelection && lineSelection.anchor !== lineSelection.head) {
-      openComposer(lineSelection.side, lineSelection.head);
+    if (lineSelection) {
+      if (source === "mark") {
+        const bounds = selectionBounds(lineSelection);
+        void batchSetMarks([
+          {
+            path: lineSelection.path,
+            side: lineSelection.side,
+            start: bounds.start,
+            end: bounds.end,
+            on: intent,
+          },
+        ]);
+        clearLineSelection();
+      } else if (lineSelection.anchor !== lineSelection.head) {
+        openComposer(lineSelection.side, lineSelection.head);
+      }
     }
   }
 };
 
+const onWindowPointerUp = (event: PointerEvent): void => {
+  if (event.button !== 0) return;
+  if (gutterPointerId !== null && event.pointerId !== gutterPointerId) return;
+  handleGutterDragEnd();
+};
+
+const onWindowMouseUp = (event: MouseEvent): void => {
+  if (event.button !== 0) return;
+  handleGutterDragEnd();
+};
+
 const onWindowPointerCancel = (): void => {
-  isGutterDragging = false;
-  gutterDragMoved = false;
-  window.removeEventListener("mouseup", onWindowMouseUp);
-  window.removeEventListener("pointerup", onWindowMouseUp);
-  window.removeEventListener("pointercancel", onWindowPointerCancel);
+  endGutterDrag();
 };
 
 export const cleanupGutterDrag = (): void => {
-  isGutterDragging = false;
-  gutterDragMoved = false;
-  if (typeof window !== "undefined") {
-    window.removeEventListener("mouseup", onWindowMouseUp);
-    window.removeEventListener("pointerup", onWindowMouseUp);
-    window.removeEventListener("pointercancel", onWindowPointerCancel);
-  }
+  endGutterDrag();
 };
 
-const startGutterDrag = (): void => {
+const startGutterDrag = (
+  source: "comment" | "mark" = "comment",
+  intent = true,
+  pointerId: number | null = null,
+  element: HTMLElement | null = null,
+): void => {
   isGutterDragging = true;
   gutterDragMoved = false;
+  gutterDragSource = source;
+  markDragIntent = intent;
+  gutterPointerId = pointerId;
+  // Always capture on the persistent td[data-line-key] host, never on .line-actions
+  // which becomes display: none and cancels pointer capture!
+  gutterCaptureElement = element?.closest<HTMLElement>("td[data-line-key]") ?? element;
+  gutterHasCaptured = false;
+  gutterDragHead = null;
   if (typeof window !== "undefined") {
-    window.removeEventListener("mouseup", onWindowMouseUp);
-    window.removeEventListener("pointerup", onWindowMouseUp);
+    window.removeEventListener("pointermove", onWindowPointerMove);
+    window.removeEventListener("pointerup", onWindowPointerUp);
     window.removeEventListener("pointercancel", onWindowPointerCancel);
-    window.addEventListener("mouseup", onWindowMouseUp);
-    window.addEventListener("pointerup", onWindowMouseUp);
+    window.removeEventListener("mouseup", onWindowMouseUp);
+    window.addEventListener("pointermove", onWindowPointerMove);
+    window.addEventListener("pointerup", onWindowPointerUp);
     window.addEventListener("pointercancel", onWindowPointerCancel);
+    window.addEventListener("mouseup", onWindowMouseUp);
   }
 };
 
 const markGutterDragMoved = (): void => {
-  if (isGutterDragging) {
+  if (isGutterDragging && !gutterDragMoved) {
     gutterDragMoved = true;
+    if (typeof document !== "undefined") {
+      document.documentElement.dataset.gutterDragging = "true";
+    }
+  }
+};
+
+const onWindowPointerMove = (event: PointerEvent): void => {
+  if (!isGutterDragging) return;
+  if (gutterPointerId !== null && event.pointerId !== gutterPointerId) return;
+
+  if (!gutterHasCaptured && gutterCaptureElement && gutterPointerId !== null) {
+    try {
+      gutterCaptureElement.setPointerCapture(gutterPointerId);
+      gutterHasCaptured = true;
+    } catch {
+      // Safe fallback
+    }
+  }
+
+  markGutterDragMoved();
+
+  if (typeof document !== "undefined" && typeof document.elementFromPoint === "function") {
+    const target = document.elementFromPoint(event.clientX, event.clientY);
+    const cell = target?.closest<HTMLElement>("td[data-line-key]");
+    const lineKey =
+      cell?.dataset.lineKey ??
+      target?.closest<HTMLElement>("tr[data-right-key], tr[data-left-key]")?.dataset.rightKey ??
+      target?.closest<HTMLElement>("tr[data-right-key], tr[data-left-key]")?.dataset.leftKey;
+
+    if (lineKey) {
+      const colon = lineKey.indexOf(":");
+      if (colon !== -1) {
+        const side: Side = lineKey.startsWith("LEFT:") ? "LEFT" : "RIGHT";
+        const lineNum = parseInt(lineKey.slice(colon + 1), 10);
+        if (!Number.isNaN(lineNum) && lineNum !== gutterDragHead) {
+          gutterDragHead = lineNum;
+          const { path } = useUi.getState();
+          if (path) {
+            dragLineSelection(path, side, lineNum);
+          }
+        }
+      }
+    }
   }
 };
 
@@ -2149,10 +2356,14 @@ const gutterGestureProps = (
   side: Side,
   line: number,
   { keepCoveringSelection = false }: { keepCoveringSelection?: boolean } = {},
-): { onMouseDown: MouseEventHandler; onMouseEnter: MouseEventHandler } => ({
-  onMouseDown: (event) => {
-    if (event.button !== 0) return; // right/middle click is not a range gesture
-    event.preventDefault(); // no text selection while dragging the gutter
+): {
+  onPointerDown: PointerEventHandler;
+  onMouseDown: MouseEventHandler;
+  onMouseEnter: MouseEventHandler;
+} => ({
+  onPointerDown: (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
     if (
       keepCoveringSelection &&
       !event.shiftKey &&
@@ -2160,12 +2371,26 @@ const gutterGestureProps = (
     ) {
       return;
     }
-    startGutterDrag();
+    startGutterDrag("comment", true, event.pointerId, asHtmlElement(event.currentTarget));
+    beginLineSelection(path, side, line, event.shiftKey);
+  },
+  onMouseDown: (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    if (
+      keepCoveringSelection &&
+      !event.shiftKey &&
+      inSelection(useUi.getState().lineSelection, path, side, line)
+    ) {
+      return;
+    }
+    startGutterDrag("comment", true, null, asHtmlElement(event.currentTarget));
     beginLineSelection(path, side, line, event.shiftKey);
   },
   onMouseEnter: (event) => {
     if (event.buttons === 1) {
-      if (!isGutterDragging) startGutterDrag();
+      if (!isGutterDragging)
+        startGutterDrag("comment", true, null, asHtmlElement(event.currentTarget));
       markGutterDragMoved();
       dragLineSelection(path, side, line);
     }
@@ -2190,20 +2415,26 @@ const LineActionsStrip = ({
   oldPath,
   side,
   line,
+  isChanged = true,
   onMouseEnter: customOnMouseEnter,
 }: {
   path: string;
   oldPath: string;
   side: Side;
   line: number;
+  isChanged?: boolean;
   onMouseEnter?: MouseEventHandler;
 }): ReactNode => {
-  const { onMouseDown, onMouseEnter } = gutterGestureProps(path, side, line, {
+  const { onPointerDown, onMouseDown, onMouseEnter } = gutterGestureProps(path, side, line, {
     keepCoveringSelection: true,
   });
   return (
     <span
       className="line-actions"
+      onPointerDown={(event) => {
+        event.stopPropagation();
+        onPointerDown(event);
+      }}
       onMouseDown={(event) => {
         event.stopPropagation();
         onMouseDown(event);
@@ -2211,6 +2442,7 @@ const LineActionsStrip = ({
       onMouseEnter={customOnMouseEnter ?? onMouseEnter}
     >
       <CommentButton side={side} line={line} />
+      {isChanged && <MarkButton path={path} side={side} line={line} />}
       <NoteAddButton side={side} line={line} />
       <BlameButton path={path} oldPath={oldPath} side={side} line={line} />
     </span>
@@ -2360,23 +2592,61 @@ const GutterCell = ({
 const HunkHead = ({
   hunk,
   columns,
+  path,
 }: {
   hunk: DiffFile["hunks"][number];
   columns: number;
-}): ReactNode => (
-  <tr className={`hunk-head${hunk.synthetic ? " synthetic" : ""}`}>
-    <td colSpan={columns}>
-      @@ -{hunk.oldStart} +{hunk.newStart} @@ {hunk.header}
-      {hunk.expanded && (
-        // Rows git's diff did not include, shown because a comment sits on
-        // one of them (see lib/threadPlacement.ts `spliceContext`) — including
-        // when they were merged INTO this real hunk, which drops `synthetic`
-        // but keeps `expanded`.
-        <span className="hunk-head-note">context expanded around a comment</span>
-      )}
-    </td>
-  </tr>
-);
+  path: string;
+}): ReactNode => {
+  const { coveredNew, coveredOld } = useContext(MarksCoverageContext);
+  const pr = useUi((state) => state.pr);
+  const busy = useInflight(pr ? marksWriteKey(pr) : null);
+
+  let totalChanged = 0;
+  let totalCovered = 0;
+  for (const l of hunk.lines) {
+    if (l.type === "add" && l.newNumber !== null) {
+      totalChanged++;
+      if (coveredNew.has(l.newNumber)) totalCovered++;
+    } else if (l.type === "del" && l.oldNumber !== null) {
+      totalChanged++;
+      if (coveredOld.has(l.oldNumber)) totalCovered++;
+    }
+  }
+
+  const isAllCovered = totalChanged > 0 && totalCovered === totalChanged;
+  const isPartiallyCovered = totalCovered > 0 && totalCovered < totalChanged;
+
+  return (
+    <tr className={`hunk-head${hunk.synthetic ? " synthetic" : ""}`}>
+      <td colSpan={columns}>
+        {totalChanged > 0 && (
+          <input
+            type="checkbox"
+            disabled={busy}
+            className="hunk-check"
+            aria-label={isAllCovered ? "Unmark hunk reviewed" : "Mark hunk reviewed"}
+            title={isAllCovered ? "Unmark hunk reviewed" : "Mark hunk reviewed"}
+            checked={isAllCovered}
+            ref={(el) => {
+              if (el) el.indeterminate = isPartiallyCovered;
+            }}
+            onClick={(event) => event.stopPropagation()}
+            onChange={() => void toggleHunkMark(path, hunk)}
+          />
+        )}
+        @@ -{hunk.oldStart} +{hunk.newStart} @@ {hunk.header}
+        {hunk.expanded && (
+          // Rows git's diff did not include, shown because a comment sits on
+          // one of them (see lib/threadPlacement.ts `spliceContext`) — including
+          // when they were merged INTO this real hunk, which drops `synthetic`
+          // but keeps `expanded`.
+          <span className="hunk-head-note">context expanded around a comment</span>
+        )}
+      </td>
+    </tr>
+  );
+};
 
 /**
  * One unified-view diff row (plus its adjacent composer/note-form/threads
@@ -2507,7 +2777,8 @@ const UnifiedRow = memo(function UnifiedRow({
 
   const onUnifiedGutterEnter = (event: React.MouseEvent): void => {
     if (event.buttons === 1) {
-      if (!isGutterDragging) startGutterDrag();
+      if (!isGutterDragging)
+        startGutterDrag("comment", true, null, asHtmlElement(event.currentTarget));
       markGutterDragMoved();
       const sel = useUi.getState().lineSelection;
       if (line.type === "del") {
@@ -2524,22 +2795,18 @@ const UnifiedRow = memo(function UnifiedRow({
     }
   };
 
-  const onUnifiedGutterMouseDown = (event: React.MouseEvent, colSide: Side): void => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    startGutterDrag();
+  const handleUnifiedGutterPress = (colSide: Side, shiftKey: boolean): void => {
     if (line.type === "del") {
-      if (line.oldNumber !== null) beginLineSelection(path, "LEFT", line.oldNumber, event.shiftKey);
+      if (line.oldNumber !== null) beginLineSelection(path, "LEFT", line.oldNumber, shiftKey);
     } else if (line.type === "add") {
-      if (line.newNumber !== null)
-        beginLineSelection(path, "RIGHT", line.newNumber, event.shiftKey);
+      if (line.newNumber !== null) beginLineSelection(path, "RIGHT", line.newNumber, shiftKey);
     } else {
       const sel = useUi.getState().lineSelection;
-      if (event.shiftKey && sel?.side === "LEFT") {
+      if (shiftKey && sel?.side === "LEFT") {
         if (line.oldNumber !== null) beginLineSelection(path, "LEFT", line.oldNumber, true);
-      } else if (event.shiftKey && sel?.side === "RIGHT") {
+      } else if (shiftKey && sel?.side === "RIGHT") {
         if (line.newNumber !== null) beginLineSelection(path, "RIGHT", line.newNumber, true);
-      } else if (!event.shiftKey && colSide === "LEFT" && sel?.side === "LEFT") {
+      } else if (!shiftKey && colSide === "LEFT" && sel?.side === "LEFT") {
         if (line.oldNumber !== null) beginLineSelection(path, "LEFT", line.oldNumber, false);
       } else {
         if (line.newNumber !== null) beginLineSelection(path, "RIGHT", line.newNumber, false);
@@ -2547,12 +2814,32 @@ const UnifiedRow = memo(function UnifiedRow({
     }
   };
 
+  const onUnifiedGutterPointerDown = (event: React.PointerEvent, colSide: Side): void => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    startGutterDrag("comment", true, event.pointerId, asHtmlElement(event.currentTarget));
+    handleUnifiedGutterPress(colSide, event.shiftKey);
+  };
+
+  const onUnifiedGutterMouseDown = (event: React.MouseEvent, colSide: Side): void => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    startGutterDrag("comment", true, null, asHtmlElement(event.currentTarget));
+    handleUnifiedGutterPress(colSide, event.shiftKey);
+  };
+
+  const { coveredNew, coveredOld } = useContext(MarksCoverageContext);
+  const isCovered =
+    (line.type === "add" && line.newNumber !== null && coveredNew.has(line.newNumber)) ||
+    (line.type === "del" && line.oldNumber !== null && coveredOld.has(line.oldNumber));
+
   return (
     <>
       <tr
         className={`${line.type} ${rowSelected ? "range-selected" : ""} ${focused ? "focus" : ""} ${flashed ? "note-flash" : ""} ${inRange ? "thread-range" : ""}`}
         data-left-key={leftKey ?? undefined}
         data-right-key={rightKey ?? undefined}
+        data-reviewed={isCovered ? "true" : undefined}
         onClick={() => {
           if (number !== null) focusOn(side, number);
         }}
@@ -2574,6 +2861,7 @@ const UnifiedRow = memo(function UnifiedRow({
           className={`num ${tone} ${rowSelected ? "range-selected" : ""}`}
           data-side="LEFT"
           data-line-key={gutterLineKey ?? undefined}
+          onPointerDown={(e) => onUnifiedGutterPointerDown(e, "LEFT")}
           onMouseDown={(e) => onUnifiedGutterMouseDown(e, "LEFT")}
           onMouseEnter={onUnifiedGutterEnter}
         >
@@ -2583,6 +2871,7 @@ const UnifiedRow = memo(function UnifiedRow({
           className={`num ${tone} ${rowSelected ? "range-selected" : ""}`}
           data-side="RIGHT"
           data-line-key={gutterLineKey ?? undefined}
+          onPointerDown={(e) => onUnifiedGutterPointerDown(e, "RIGHT")}
           onMouseDown={(e) => onUnifiedGutterMouseDown(e, "RIGHT")}
           onMouseEnter={onUnifiedGutterEnter}
         >
@@ -2592,6 +2881,7 @@ const UnifiedRow = memo(function UnifiedRow({
               oldPath={oldPath}
               side={side}
               line={number}
+              isChanged={line.type === "add" || line.type === "del"}
               onMouseEnter={onUnifiedGutterEnter}
             />
           ) : undefined}
@@ -2799,7 +3089,7 @@ const UnifiedRows = memo(function UnifiedRows({
         targetAnchor={targetAnchor}
         render={() => (
           <>
-            {chunk.head && <HunkHead hunk={chunk.head} columns={totalCols} />}
+            {chunk.head && <HunkHead hunk={chunk.head} columns={totalCols} path={path} />}
             {chunk.rows.map((line, lineIndex) =>
               row(
                 line,
@@ -2817,7 +3107,7 @@ const UnifiedRows = memo(function UnifiedRows({
     <tbody>
       {file.hunks.map((hunk, hunkIndex) => (
         <Fragment key={hunkIndex}>
-          <HunkHead hunk={hunk} columns={totalCols} />
+          <HunkHead hunk={hunk} columns={totalCols} path={path} />
           {hunk.lines.map((line, lineIndex) =>
             row(line, hunkIndex, lineIndex, lineIndex > 0 ? hunk.lines[lineIndex - 1] : undefined),
           )}
@@ -2864,6 +3154,12 @@ const SplitCell = ({
   const number = side === "LEFT" ? line.oldNumber : line.newNumber;
   const tone =
     side === "LEFT" ? (line.type === "del" ? "del" : "") : line.type === "add" ? "add" : "";
+  const { coveredNew, coveredOld } = useContext(MarksCoverageContext);
+  const isCovered =
+    number !== null &&
+    (side === "RIGHT"
+      ? line.type === "add" && coveredNew.has(number)
+      : line.type === "del" && coveredOld.has(number));
   return (
     <>
       {side === "RIGHT" && (
@@ -2881,11 +3177,21 @@ const SplitCell = ({
         tone={tone}
         actions={
           number !== null ? (
-            <LineActionsStrip path={path} oldPath={oldPath} side={side} line={number} />
+            <LineActionsStrip
+              path={path}
+              oldPath={oldPath}
+              side={side}
+              line={number}
+              isChanged={line.type === "add" || line.type === "del"}
+            />
           ) : undefined
         }
       />
-      <td className={`code ${tone} ${side === "LEFT" ? "left" : "right"}`} data-side={side}>
+      <td
+        className={`code ${tone} ${side === "LEFT" ? "left" : "right"}`}
+        data-side={side}
+        data-reviewed={isCovered ? "true" : undefined}
+      >
         {/* See UnifiedRows' comment: nowrap scrolls this wrapper, not the cell. */}
         <div className="code-body">
           <span dangerouslySetInnerHTML={{ __html: html ?? highlight(line.text, language) }} />
@@ -2999,6 +3305,7 @@ const SplitRow = memo(function SplitRow({
       ? renderPairHtml(left.text, right.text, language).newHtml
       : highlight(right.text, language)
     : null;
+
   return (
     <>
       <tr
@@ -3107,7 +3414,7 @@ const SplitRows = memo(function SplitRows({
         targetAnchor={targetAnchor}
         render={() => (
           <>
-            {chunk.head && <HunkHead hunk={chunk.head} columns={totalCols} />}
+            {chunk.head && <HunkHead hunk={chunk.head} columns={totalCols} path={path} />}
             {chunk.rows.map((pair, pairIndex) =>
               row(pair, pairIndex, pairIndex > 0 ? chunk.rows[pairIndex - 1]?.right : undefined),
             )}
@@ -3122,7 +3429,7 @@ const SplitRows = memo(function SplitRows({
         const hunk = file.hunks[hunkIndex];
         return (
           <Fragment key={hunkIndex}>
-            {hunk && <HunkHead hunk={hunk} columns={totalCols} />}
+            {hunk && <HunkHead hunk={hunk} columns={totalCols} path={path} />}
             {pairs.map((pair, pairIndex) =>
               row(pair, pairIndex, pairIndex > 0 ? pairs[pairIndex - 1]?.right : undefined),
             )}
@@ -3924,40 +4231,42 @@ export const FileDiffBody = memo(function FileDiffBody({
                     Syntax highlighting disabled for this large diff
                   </div>
                 )}
-                <table
-                  ref={splitTableRef}
-                  className={`diff-table${wrap ? "" : " nowrap"}${view === "split" ? " split" : ""}`}
-                >
-                  {view === "split" ? (
-                    <SplitColgroup
-                      ratio={splitRatio}
-                      tableWidthPx={tableWidthPx}
-                      blameOpen={blameGutterOpen}
-                      colgroupRef={colgroupRef}
-                    />
-                  ) : (
-                    <UnifiedColgroup blameOpen={blameGutterOpen} />
-                  )}
-                  {view === "split" ? (
-                    <SplitRows
-                      file={shown}
-                      language={language}
-                      plain={plain}
-                      windowed={windowed}
-                      active={active}
-                      targetAnchor={targetAnchor}
-                    />
-                  ) : (
-                    <UnifiedRows
-                      file={shown}
-                      language={language}
-                      plain={plain}
-                      windowed={windowed}
-                      active={active}
-                      targetAnchor={targetAnchor}
-                    />
-                  )}
-                </table>
+                <DiffTableWithMarks shown={shown} scope={scope}>
+                  <table
+                    ref={splitTableRef}
+                    className={`diff-table${wrap ? "" : " nowrap"}${view === "split" ? " split" : ""}`}
+                  >
+                    {view === "split" ? (
+                      <SplitColgroup
+                        ratio={splitRatio}
+                        tableWidthPx={tableWidthPx}
+                        blameOpen={blameGutterOpen}
+                        colgroupRef={colgroupRef}
+                      />
+                    ) : (
+                      <UnifiedColgroup blameOpen={blameGutterOpen} />
+                    )}
+                    {view === "split" ? (
+                      <SplitRows
+                        file={shown}
+                        language={language}
+                        plain={plain}
+                        windowed={windowed}
+                        active={active}
+                        targetAnchor={targetAnchor}
+                      />
+                    ) : (
+                      <UnifiedRows
+                        file={shown}
+                        language={language}
+                        plain={plain}
+                        windowed={windowed}
+                        active={active}
+                        targetAnchor={targetAnchor}
+                      />
+                    )}
+                  </table>
+                </DiffTableWithMarks>
                 {view === "split" && (
                   <SplitResizeHandle
                     ratio={splitRatio}
@@ -4098,6 +4407,71 @@ const ScopeContextBanner = ({ scope }: { scope: string }): ReactNode => {
  * store layout); without a `panelId` it follows the active panel — the
  * single-panel behavior, kept for tests.
  */
+const DiffTableWithMarks = ({
+  shown,
+  scope,
+  children,
+}: {
+  shown: DiffFile;
+  scope: string;
+  children: ReactNode;
+}): ReactNode => {
+  const { data: marksPayload } = useMarks(scope);
+  const session = useSession().data;
+  const targetPath = shown.path ?? shown.oldPath ?? "";
+  const isReviewed = useMemo(() => {
+    if (!session || !targetPath) return false;
+    const file =
+      fileInScope(session, scope, targetPath) ??
+      (shown.oldPath ? fileInScope(session, scope, shown.oldPath) : null);
+    return file?.reviewed ?? false;
+  }, [session, targetPath, scope, shown.oldPath]);
+
+  const fileCov =
+    targetPath && marksPayload?.coverage ? marksPayload.coverage[targetPath] : undefined;
+
+  const coveredNew = useMemo(() => {
+    if (fileCov) {
+      return new Set(fileCov.newLines);
+    }
+    if (isReviewed) {
+      const adds = new Set<number>();
+      for (const h of shown.hunks) {
+        for (const l of h.lines) {
+          if (l.type === "add" && l.newNumber !== null) adds.add(l.newNumber);
+        }
+      }
+      return adds;
+    }
+    return new Set<number>();
+  }, [isReviewed, shown.hunks, fileCov]);
+
+  const coveredOld = useMemo(() => {
+    if (fileCov) {
+      return new Set(fileCov.oldLines);
+    }
+    if (isReviewed) {
+      const dels = new Set<number>();
+      for (const h of shown.hunks) {
+        for (const l of h.lines) {
+          if (l.type === "del" && l.oldNumber !== null) dels.add(l.oldNumber);
+        }
+      }
+      return dels;
+    }
+    return new Set<number>();
+  }, [isReviewed, shown.hunks, fileCov]);
+
+  const marksCoverage = useMemo(
+    () => ({ coveredNew, coveredOld, path: targetPath }),
+    [coveredNew, coveredOld, targetPath],
+  );
+
+  return (
+    <MarksCoverageContext.Provider value={marksCoverage}>{children}</MarksCoverageContext.Provider>
+  );
+};
+
 export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   const session = useSession();
   const pr = useUi((state) => state.pr);

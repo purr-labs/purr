@@ -897,24 +897,18 @@ export const lineMapFromDiff = (text: string): LineMapPayload => {
  * closed on any remaining "no hunks" output rather than mapping every line to
  * itself.
  */
-export const lineMap = (
-  fromRev: string,
-  fromPath: string,
-  toRev: string,
-  toPath: string,
+/**
+ * How lines between two blobs correspond to each other: identical blobs
+ * (`same`), a side with no such file (`absent`), or `-U0` changed regions (`mapped`).
+ */
+export const lineMapBlobs = (
+  fromBlob: string,
+  toBlob: string,
   dir?: string,
+  forcedText = false,
 ): LineMapPayload => {
-  const fromBlob = blobAt(fromRev, fromPath, dir);
-  const toBlob = blobAt(toRev, toPath, dir);
   if (fromBlob === ABSENT_BLOB || toBlob === ABSENT_BLOB) return { status: "absent", hunks: [] };
   if (fromBlob === toBlob) return { status: "same", hunks: [] };
-  // `--text` is only legitimate where the repo itself declares the file text
-  // (a `diff` attribute — the pane's path-level diff honours it, so its rows
-  // are lines). Otherwise git's own binary sniff decides: a genuinely binary
-  // pair (an image, an archive) has no meaningful line map, and forcing a
-  // byte diff would split it on stray 0x0A bytes into dozens of garbage
-  // hunks that `lineMapFromDiff` would happily call `mapped`.
-  const forcedText = diffAttrForcesText(fromPath, dir) || diffAttrForcesText(toPath, dir);
   if (!forcedText && blobsAreBinary(fromBlob, toBlob, dir)) return { status: "absent", hunks: [] };
   const text =
     gitOrNull(
@@ -932,6 +926,19 @@ export const lineMap = (
   return lineMapFromDiff(text);
 };
 
+export const lineMap = (
+  fromRev: string,
+  fromPath: string,
+  toRev: string,
+  toPath: string,
+  dir?: string,
+): LineMapPayload => {
+  const fromBlob = blobAt(fromRev, fromPath, dir);
+  const toBlob = blobAt(toRev, toPath, dir);
+  const forcedText = diffAttrForcesText(fromPath, dir) || diffAttrForcesText(toPath, dir);
+  return lineMapBlobs(fromBlob, toBlob, dir, forcedText);
+};
+
 /**
  * Whether a `diff` attribute (`*.dat diff` in .gitattributes) declares `path`
  * text — `set`, as opposed to unset, unspecified, or a driver name (a driver
@@ -939,7 +946,7 @@ export const lineMap = (
  * the clone's working tree/index; a bare auto-clone has neither, so this
  * answers false there and a NUL-bearing blob stays `absent` — failing closed.
  */
-const diffAttrForcesText = (path: string, dir?: string): boolean =>
+export const diffAttrForcesText = (path: string, dir?: string): boolean =>
   gitOrNull(...inDir(dir, ["check-attr", "diff", "--", path]))
     ?.trim()
     .endsWith(": diff: set") ?? false;

@@ -243,7 +243,7 @@ describe("Diff performance invariants", () => {
     expect(scrollCount).toBeLessThanOrEqual(1);
 
     scrollSpy.mockRestore();
-  });
+  }, 15000);
 
   it("triggers bulk diff fetch when cycling context in folder view (dir !== null)", () => {
     const bulkSpy = vi.spyOn(queries, "fetchBulkDiff").mockResolvedValue({

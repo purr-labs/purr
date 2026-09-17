@@ -11,6 +11,7 @@ import type { PullRequest, StatusCheckRollupItem } from "./github.ts";
 import * as store from "./state.ts";
 import type { ReviewState } from "./state.ts";
 import type { CommitRange } from "./range.ts";
+import * as marks from "./marks.ts";
 import * as viewedSync from "./viewedSync.ts";
 import type {
   ChecksRollupPayload,
@@ -366,7 +367,7 @@ type CommitShape = Omit<CommitView, "files" | "reviewedCount" | "checks"> & {
 
 const commitShapeCache = new WeakMap<Session, CommitShape[]>();
 
-const commitShapes = (session: Session): CommitShape[] => {
+export const commitShapes = (session: Session): CommitShape[] => {
   const cached = commitShapeCache.get(session);
   if (cached) return cached;
 
@@ -430,12 +431,46 @@ export const commitViews = (session: Session): CommitView[] => {
     headPaths.add(find(f.path));
   }
 
-  return shapes.map((shape) => {
-    const files = shape.files.map((file) => ({
-      ...file,
-      reviewed: store.isApproved(session.state, file.path, file.blob),
-      survivesToHead: headPaths.has(find(file.path)),
-    }));
+  const hasMarks = (session.state.marks?.length ?? 0) > 0;
+  const lineage = hasMarks ? marks.buildRenameLineage(session) : null;
+
+  const views = shapes.map((shape) => {
+    const hasUnapprovedMarks =
+      hasMarks &&
+      shape.files.some(
+        (f) =>
+          !store.isApproved(session.state, f.path, f.blob) &&
+          session.state.marks.some(
+            (m) => !m.path || (lineage && lineage.find(m.path) === lineage.find(f.path)),
+          ),
+      );
+    const projected = hasUnapprovedMarks
+      ? marks.projectMarks(session, { commit: shape.oid })
+      : null;
+
+    const files = shape.files.map((file) => {
+      const churn = file.additions + file.deletions;
+      const approved = store.isApproved(session.state, file.path, file.blob);
+      if (approved) {
+        return {
+          ...file,
+          reviewed: true,
+          survivesToHead: headPaths.has(find(file.path)),
+          coverage: { covered: churn, total: churn },
+        };
+      }
+
+      const fileCov = projected?.get(file.path);
+      const covered = fileCov ? fileCov.newLines.size + fileCov.oldLines.size : 0;
+      const fullyCovered = churn > 0 && covered === churn;
+
+      return {
+        ...file,
+        reviewed: fullyCovered,
+        survivesToHead: headPaths.has(find(file.path)),
+        coverage: { covered, total: churn },
+      };
+    });
     return {
       ...shape,
       files,
@@ -443,6 +478,7 @@ export const commitViews = (session: Session): CommitView[] => {
       checks: commitChecksFor(session.commitChecks, shape.oid),
     };
   });
+  return views;
 };
 
 /**
@@ -502,7 +538,7 @@ const headShapeCache = new WeakMap<
   { base: string; head: string; files: FileShape[]; churn: ChurnPayload }
 >();
 
-const headShape = (session: Session): { files: FileShape[]; churn: ChurnPayload } => {
+export const headShape = (session: Session): { files: FileShape[]; churn: ChurnPayload } => {
   const cached = headShapeCache.get(session);
   if (cached && cached.base === session.base && cached.head === session.head) return cached;
   const shape = viewShapeBetween(session.dir, session.base, session.head);
@@ -516,6 +552,7 @@ const headShape = (session: Session): { files: FileShape[]; churn: ChurnPayload 
 const applyReviewed = (
   session: Session,
   shape: { files: FileShape[]; churn: ChurnPayload },
+  commitOrRange?: { commit?: string; range?: CommitRange },
 ): {
   files: FileView[];
   churn: ChurnPayload;
@@ -543,12 +580,33 @@ const applyReviewed = (
     headPaths.add(find(f.path));
   }
 
+  const hasMarks = (session.state.marks?.length ?? 0) > 0;
+  const projected = hasMarks ? marks.projectMarks(session, commitOrRange) : null;
+
   return {
-    files: shape.files.map((file) => ({
-      ...file,
-      reviewed: store.isApproved(session.state, file.path, file.blob),
-      survivesToHead: headPaths.has(find(file.path)),
-    })),
+    files: shape.files.map((file) => {
+      const churn = file.additions + file.deletions;
+      const approved = store.isApproved(session.state, file.path, file.blob);
+      if (approved) {
+        return {
+          ...file,
+          reviewed: true,
+          survivesToHead: headPaths.has(find(file.path)),
+          coverage: { covered: churn, total: churn },
+        };
+      }
+
+      const fileCov = projected?.get(file.path);
+      const covered = fileCov ? fileCov.newLines.size + fileCov.oldLines.size : 0;
+      const fullyCovered = churn > 0 && covered === churn;
+
+      return {
+        ...file,
+        reviewed: fullyCovered,
+        survivesToHead: headPaths.has(find(file.path)),
+        coverage: { covered, total: churn },
+      };
+    }),
     churn: shape.churn,
   };
 };
@@ -564,12 +622,13 @@ const viewBetween = (
   session: Session,
   base: string,
   rev: string,
+  commitOrRange?: { commit?: string; range?: CommitRange },
 ): { files: FileView[]; churn: ChurnPayload } => {
   const shape =
     base === session.base && rev === session.head
       ? headShape(session)
       : viewShapeBetween(session.dir, base, rev);
-  return applyReviewed(session, shape);
+  return applyReviewed(session, shape, commitOrRange);
 };
 
 /** The cumulative diff's files, reviewed against the blob each has at head,
@@ -586,13 +645,12 @@ export const headView = (session: Session): FileView[] =>
  * `range` must already be validated against the PR's commit list (see
  * `resolveRange` in `src/range.ts`).
  */
-export const rangeView = (
-  session: Session,
-  { from, to, exclusiveFrom }: CommitRange,
-): RangeViewPayload => ({
-  from,
-  to,
-  ...viewBetween(session, exclusiveFrom === true ? from : `${from}^`, to),
+export const rangeView = (session: Session, range: CommitRange): RangeViewPayload => ({
+  from: range.from,
+  to: range.to,
+  ...viewBetween(session, range.exclusiveFrom === true ? range.from : `${range.from}^`, range.to, {
+    range,
+  }),
 });
 
 /**
@@ -1031,6 +1089,7 @@ export const summary = (session: Session): ReviewSummary => {
   for (const cv of cViews) {
     for (const file of cv.files) {
       const churn = file.additions + file.deletions;
+      const covered = file.reviewed ? churn : (file.coverage?.covered ?? 0);
       const key = find(file.path);
       const stats = statsByPath.get(key) ?? {
         total: 0,
@@ -1039,10 +1098,10 @@ export const summary = (session: Session): ReviewSummary => {
         reviewedExclGen: 0,
       };
       stats.total += churn;
-      if (file.reviewed) stats.reviewed += churn;
+      stats.reviewed += covered;
       if (!file.generated) {
         stats.totalExclGen += churn;
-        if (file.reviewed) stats.reviewedExclGen += churn;
+        stats.reviewedExclGen += covered;
       }
       statsByPath.set(key, stats);
     }
@@ -1054,11 +1113,12 @@ export const summary = (session: Session): ReviewSummary => {
     const key = find(file.path);
     if (!statsByPath.has(key)) {
       const churn = file.additions + file.deletions;
+      const covered = file.reviewed ? churn : (file.coverage?.covered ?? 0);
       statsByPath.set(key, {
         total: churn,
-        reviewed: 0,
+        reviewed: covered,
         totalExclGen: file.generated ? 0 : churn,
-        reviewedExclGen: 0,
+        reviewedExclGen: file.generated ? 0 : covered,
       });
     }
   }
@@ -1220,14 +1280,36 @@ export const commitDiffFor = (
   return { files, whitespaceOnly };
 };
 
+export const headProjectedMarks = (
+  session: Session,
+): Map<string, { newLines: Set<number>; oldLines: Set<number> }> =>
+  marks.projectMarks(session, undefined);
+
 /**
  * Whether `path`'s blob at PR head ("all changes") is currently marked
- * reviewed. The head blob itself never moves within a session — only the
- * approved-blobs set does — so callers compute this before and after a
- * mutation off one `git.blobAt` call.
+ * reviewed (either approved, or all changed lines covered by projected marks).
  */
-const isHeadReviewed = (session: Session, path: string, headBlob: string): boolean =>
-  store.isApproved(session.state, path, headBlob);
+export const isHeadReviewed = (session: Session, path: string, headBlob: string): boolean => {
+  if (store.isApproved(session.state, path, headBlob)) return true;
+  if (!session.state.marks || session.state.marks.length === 0) return false;
+  const lineage = marks.buildRenameLineage(session);
+  const targetLineage = lineage.find(path);
+  const hasMatchingMark = session.state.marks.some((m) => {
+    if (!m.path) return true;
+    return lineage.find(m.path) === targetLineage;
+  });
+  if (!hasMatchingMark) return false;
+
+  const headFiles = headShape(session).files;
+  const file = headFiles.find((f) => f.path === path);
+  if (!file) return false;
+  const churn = file.additions + file.deletions;
+  if (churn === 0) return false;
+  const projected = headProjectedMarks(session);
+  const cov = projected.get(path);
+  const covered = (cov?.newLines.size ?? 0) + (cov?.oldLines.size ?? 0);
+  return covered === churn;
+};
 
 export const toggleFile = (
   session: Session,
@@ -1237,10 +1319,35 @@ export const toggleFile = (
   const wasHeadReviewed = isHeadReviewed(session, path, headBlob);
   const rev = commit ?? session.head;
   const blob = git.blobAt(rev, path, session.dir);
-  const reviewed = store.toggle(session.state, path, blob);
+  const scope = commit ? { commit } : undefined;
+
+  let isCurrentlyReviewed = false;
+  if (commit) {
+    if (store.isApproved(session.state, path, blob)) {
+      isCurrentlyReviewed = true;
+    } else if ((session.state.marks?.length ?? 0) > 0) {
+      const fileCov = marks.projectMarks(session, { commit }).get(path);
+      if (fileCov) {
+        const cShape = commitShapes(session).find((c) => c.oid === commit);
+        const fShape = cShape?.files.find((f) => f.path === path);
+        const churn = (fShape?.additions ?? 0) + (fShape?.deletions ?? 0);
+        isCurrentlyReviewed = churn > 0 && fileCov.newLines.size + fileCov.oldLines.size === churn;
+      }
+    }
+  } else {
+    isCurrentlyReviewed = wasHeadReviewed;
+  }
+  const nextReviewed = !isCurrentlyReviewed;
+  if (nextReviewed) {
+    store.approve(session.state, path, blob);
+    marks.clearMarksForFileInScope(session, path, scope);
+  } else {
+    store.unapprove(session.state, path, blob);
+    marks.clearMarksForFileInScope(session, path, scope);
+  }
   persist(session);
   const headChanged = isHeadReviewed(session, path, headBlob) !== wasHeadReviewed;
-  return { path, blob, reviewed, headChanged };
+  return { path, blob, reviewed: nextReviewed, headChanged };
 };
 
 /**
@@ -1258,8 +1365,14 @@ export const setFileReviewed = (
   const wasHeadReviewed = isHeadReviewed(session, path, headBlob);
   const rev = commit ?? session.head;
   const blob = git.blobAt(rev, path, session.dir);
-  if (reviewed) store.approve(session.state, path, blob);
-  else store.unapprove(session.state, path, blob);
+  const scope = commit ? { commit } : undefined;
+  if (reviewed) {
+    store.approve(session.state, path, blob);
+    marks.clearMarksForFileInScope(session, path, scope);
+  } else {
+    store.unapprove(session.state, path, blob);
+    marks.clearMarksForFileInScope(session, path, scope);
+  }
   persist(session);
   const headChanged = isHeadReviewed(session, path, headBlob) !== wasHeadReviewed;
   return { path, blob, reviewed, headChanged };

@@ -18,7 +18,7 @@ import type { Session } from "../src/review.ts";
 
 /* --------------------------------------------------------------- state CRUD */
 
-const freshState = (): ReviewState => ({ approved: {}, collapsed: [], notes: [] });
+const freshState = (): ReviewState => ({ approved: {}, collapsed: [], notes: [], marks: [] });
 
 void test("addNote appends a note with a generated id", () => {
   const state = freshState();

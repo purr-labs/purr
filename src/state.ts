@@ -9,7 +9,8 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, statSy
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { PrIdentity, Side } from "@purr/api-types";
+import type { Mark, PrIdentity, Side } from "@purr/api-types";
+export type { Mark } from "@purr/api-types";
 
 export const ABSENT_BLOB = "absent";
 
@@ -40,6 +41,8 @@ export interface ReviewState {
   collapsed: string[];
   /** Purr-local named notes on diff lines (feature 7 of the v2 design). */
   notes: Note[];
+  /** A purr-local "I have seen these lines" mark. Immutable once written. */
+  marks: Mark[];
   /** The local clone this PR was last reviewed from, so reopening can reuse it. */
   repoPath?: string;
   /**
@@ -115,7 +118,7 @@ export const normalizeRepo = (target: RepoTarget): string => {
 const fileFor = (repo: RepoTarget, pr: number): string =>
   join(stateDir(), `${normalizeRepo(repo).toLowerCase().replace("/", "__")}__${pr}.json`);
 
-const EMPTY: ReviewState = { approved: {}, collapsed: [], notes: [] };
+const EMPTY: ReviewState = { approved: {}, collapsed: [], notes: [], marks: [] };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
@@ -129,6 +132,27 @@ const isNoteLike = (value: unknown): value is Note =>
   typeof value.line === "number" &&
   (value.side === "LEFT" || value.side === "RIGHT") &&
   typeof value.name === "string";
+
+const isRange = (value: unknown): value is [number, number] =>
+  Array.isArray(value) &&
+  value.length === 2 &&
+  typeof value[0] === "number" &&
+  typeof value[1] === "number" &&
+  Number.isInteger(value[0]) &&
+  Number.isInteger(value[1]) &&
+  value[0] >= 1 &&
+  value[0] <= value[1];
+
+export const isMarkLike = (value: unknown): value is Mark =>
+  isRecord(value) &&
+  typeof value.id === "string" &&
+  typeof value.newBlob === "string" &&
+  typeof value.oldBlob === "string" &&
+  (value.newRange === null || isRange(value.newRange)) &&
+  (value.oldRange === null || isRange(value.oldRange)) &&
+  (value.newRange !== null || value.oldRange !== null) &&
+  typeof value.markedAt === "string" &&
+  (value.path === undefined || typeof value.path === "string");
 
 /**
  * Narrows a freshly `JSON.parse`'d value enough to read its legacy `labels`
@@ -159,7 +183,7 @@ export const currentInteractionStamp = (repo: RepoTarget, pr: number): string =>
 
 export const load = (repo: RepoTarget, pr: number): ReviewState => {
   const path = fileFor(repo, pr);
-  if (!existsSync(path)) return { ...EMPTY, approved: {}, collapsed: [], notes: [] };
+  if (!existsSync(path)) return { ...EMPTY, approved: {}, collapsed: [], notes: [], marks: [] };
   // Unknown keys (e.g. a pre-native-reviews `drafts` array) ride along in the
   // loaded object so `legacyLocalDrafts` can migrate them. Files written by a
   // pre-notes purr have no `notes` key, so EMPTY's `[]` fills in for them.
@@ -173,6 +197,11 @@ export const load = (repo: RepoTarget, pr: number): ReviewState => {
   if (!isRecord(parsed) || !("notes" in parsed)) {
     const labels = legacyLabels(parsed);
     if (labels) state.notes = labels;
+  }
+  if (!Array.isArray(state.marks)) {
+    state.marks = [];
+  } else {
+    state.marks = state.marks.filter(isMarkLike);
   }
   delete state.labels;
   return state;

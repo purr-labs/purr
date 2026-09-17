@@ -58,6 +58,8 @@ const EXEMPT: readonly (readonly [route: string, why: string])[] = [
   ["POST reviewed", "purr-local reviewed state; the Viewed push is its own off-path sync"],
   ["POST reviewed/bulk", "as above"],
   ["POST notes", "purr-local notes; never leaves the machine"],
+  ["POST marks", "purr-local marks; never leaves the machine"],
+  ["POST marks/batch", "purr-local marks; never leaves the machine"],
   ["POST review/body", "a PENDING review's body — private to its author, no `updatedAt` bump"],
   ["DELETE review", "discards a PENDING review — same privacy, same absence of a bump"],
   ["POST refresh", "a rebuild, not a mutation; it re-seeds the poller via `track` directly"],

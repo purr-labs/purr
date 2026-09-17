@@ -10,7 +10,14 @@ import { prStatusChip } from "../lib/prState.ts";
 import { pendingCommentCount } from "../lib/threads.ts";
 import { exactTime, relativeTime } from "../lib/time.ts";
 import { useIsTruncated } from "../lib/useIsTruncated.ts";
-import { useChecks, useCommitDetail, useReview, useSession, useStatus } from "../queries.ts";
+import {
+  useChecks,
+  useCommitDetail,
+  useMarks,
+  useReview,
+  useSession,
+  useStatus,
+} from "../queries.ts";
 import {
   openExclusiveModal,
   prTabKey,
@@ -209,6 +216,10 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
     else setProgressMode("files");
   };
 
+  const currentScope = useUi((state) => state.scope ?? "head");
+  const marksPayload = useMarks(currentScope).data;
+  const staleMarksCount = marksPayload?.staleCount ?? 0;
+
   const progressElement = (
     <div className={cx("tb-progress-group", styles["tb-progress-group"])}>
       <Tooltip content={`${progressTooltip} (click to cycle mode)`}>
@@ -226,6 +237,18 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
           </span>
         </button>
       </Tooltip>
+      {staleMarksCount > 0 && (
+        <Tooltip
+          content={`${staleMarksCount} mark${staleMarksCount === 1 ? "" : "s"} went stale on this push (no longer matches any file)`}
+        >
+          <span
+            className={cx("tb-stale-marks", styles["tb-stale-marks"])}
+            aria-label={`${staleMarksCount} marks went stale on this push`}
+          >
+            {staleMarksCount} stale
+          </span>
+        </Tooltip>
+      )}
     </div>
   );
 

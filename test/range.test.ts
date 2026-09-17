@@ -86,7 +86,7 @@ const fakeSession = (
   pr: { id: "PR_kwDO_fake", number: 1, commits } as Session["pr"],
   head,
   base,
-  state: { approved: {}, collapsed: [], notes: [] },
+  state: { approved: {}, collapsed: [], notes: [], marks: [] },
   dir: root,
 });
 
