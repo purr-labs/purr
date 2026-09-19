@@ -424,8 +424,13 @@ export const reconcileAfterRefresh = async (
   }
 };
 
-/** Test-only: drops all tracked state, so tests don't leak between PR keys. */
-export const resetForTests = (): void => {
+/**
+ * Cancels every pending debounced batch and drops all tracked state. Called when a
+ * server closes: a debounce timer that outlives its server fires `gh` calls against
+ * whatever environment the next server installed, which is both wrong and, in tests,
+ * a cross-test flake.
+ */
+export const stop = (): void => {
   for (const state of statesByKey.values()) {
     if (state.batchTimer) clearTimeout(state.batchTimer);
     state.batchDone?.resolve();
@@ -434,3 +439,6 @@ export const resetForTests = (): void => {
   activePushes = 0;
   pushWaiters.length = 0;
 };
+
+/** Test-only alias for {@link stop}, so tests don't leak between PR keys. */
+export const resetForTests = stop;

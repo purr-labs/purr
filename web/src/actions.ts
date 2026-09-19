@@ -14,6 +14,7 @@ import type {
   NotesPayload,
   MergeRequestBody,
   MergeResultPayload,
+  MoveLocation,
   OpenPrResult,
   PrActivityPayload,
   PrChecksPayload,
@@ -84,12 +85,11 @@ import { isSearchResultOpenable } from "./lib/search.ts";
 import {
   extendScopeTo,
   fetchedScopeQuery,
+  formatScope,
   isFetchedScope,
-  parseRangeScope,
-  parseSinceScope,
+  parseScope,
   rangeViewOf,
   scopeRevs,
-  sinceScope,
   sinceScopeOf,
   type SessionWithRanges,
 } from "./lib/scope.ts";
@@ -467,8 +467,9 @@ const fileEntry = (path: string | null): FileView | null =>
  */
 const currentCommit = (): string | undefined => {
   const { scope } = useUi.getState();
-  if (scope === "head" || parseSinceScope(scope) !== null) return undefined;
-  return parseRangeScope(scope)?.to ?? scope;
+  const parsed = parseScope(scope);
+  if (!parsed || parsed.kind === "head" || parsed.kind === "since") return undefined;
+  return parsed.kind === "range" ? parsed.to : parsed.oid;
 };
 
 /* ------------------------------------------------------------- selection */
@@ -849,9 +850,9 @@ export const moveCommit = (delta: number): void => {
   const scope = useUi.getState().scope;
   // From a range, [ / ] collapse to the range's edge commit — simple and
   // predictable, and a second press walks on from there as usual.
-  const range = parseRangeScope(scope);
-  if (range) {
-    switchScope(delta < 0 ? range.from : range.to);
+  const parsed = parseScope(scope);
+  if (parsed?.kind === "range") {
+    switchScope(delta < 0 ? parsed.from : parsed.to);
     return;
   }
   // Rail order, so [ / ] walk exactly what the rail shows — the since entry
@@ -2106,6 +2107,7 @@ export const deleteNote = (id: string): Promise<void> => {
 
 export const batchSetMarks = async (
   changes: MarkChange[],
+  options?: { expectedBase?: string; expectedHead?: string },
 ): Promise<MarkBatchResponse | undefined> => {
   const pr = useUi.getState().pr;
   if (!pr || changes.length === 0) return undefined;
@@ -2115,6 +2117,20 @@ export const batchSetMarks = async (
 
   const currentMarksKey = marksKey(pr, scope);
   const prevMarks = queryClient.getQueryData<MarksPayload>(currentMarksKey);
+
+  // Require server-provided base and head revisions. When unavailable, do not attempt the write
+  // or guess locally; surface as not-ready rather than attempting a doomed write.
+  const isHeadScope = !scope || scope === "head";
+  const expectedBase =
+    options?.expectedBase ?? prevMarks?.base ?? (isHeadScope ? session.base : undefined);
+  const expectedHead =
+    options?.expectedHead ?? prevMarks?.head ?? (isHeadScope ? session.head : undefined);
+
+  if (!expectedBase || !expectedHead) {
+    toast("Review marks are not ready yet");
+    return undefined;
+  }
+
   const prevSession = queryClient.getQueryData<SessionPayload>(sessionKey(pr));
   // 1. Optimistic update (runs synchronously immediately upon user action)
   const existingCoverage = prevMarks?.coverage ?? {};
@@ -2175,13 +2191,6 @@ export const batchSetMarks = async (
   return runQueued(marksWriteKey(pr), async () => {
     const since = marksWriteSeq(pr);
     try {
-      const currentSession = queryClient.getQueryData<SessionPayload>(sessionKey(pr)) ?? session;
-      const { base: sBase, head: sHead } = scopeRevs(currentSession, scope);
-      const latestMarks = queryClient.getQueryData<MarksPayload>(currentMarksKey);
-      const expectedBase =
-        latestMarks?.head === sHead && latestMarks.base ? latestMarks.base : sBase;
-      const expectedHead = sHead;
-
       const res = await post<MarkBatchResponse>(prUrl(pr, "/marks/batch"), {
         scope,
         expectedBase,
@@ -2507,6 +2516,45 @@ export const jumpToNote = (note: NotePayload, options: { split?: boolean } = {})
   focusAndFlash(note.side, note.line);
 };
 
+/**
+ * Jumps to a moved code location (source or target) in the current review scope:
+ * selects the file, expands ancestors, loads large diff if gated,
+ * and focuses+flashes the line. Preserves current review scope.
+ */
+export const jumpToMoveLocation = (
+  location: MoveLocation,
+  side: Side,
+  options: { split?: boolean } = {},
+): void => {
+  const session = getSession();
+  const currentScope = useUi.getState().scope;
+  const inScope = session
+    ? (() => {
+        const files = filesInScope(session, currentScope);
+        if (side === "LEFT") {
+          return (
+            files.find((f) => f.status === "renamed" && f.oldPath === location.path) ??
+            files.find(
+              (f) =>
+                f.status !== "added" && (f.oldPath === location.path || f.path === location.path),
+            ) ??
+            files.find((f) => f.path === location.path)
+          );
+        }
+        return (
+          files.find((f) => f.status !== "removed" && f.path === location.path) ??
+          files.find((f) => f.path === location.path)
+        );
+      })()
+    : undefined;
+  const targetPath = inScope?.path ?? location.path;
+  if (options.split) openSplitPanel(targetPath);
+  else selectFile(targetPath);
+  expandAncestors(targetPath);
+  loadLargeDiff(targetPath);
+  focusAndFlash(side, location.startLine);
+};
+
 /* ---------------------------------------------------------------- blame */
 
 /**
@@ -2676,7 +2724,7 @@ export const jumpToThread = (
     session?.commits.some((c) => c.oid === thread.originalCommit);
 
   const defaultScope = isOutdatedOnKnownCommit
-    ? sinceScope(thread.originalCommit!)
+    ? formatScope({ kind: "since", oid: thread.originalCommit! })
     : isEarlierCommit
       ? thread.originalCommit!
       : "head";
@@ -2720,7 +2768,10 @@ export const jumpToChangesSince = (
   options: { split?: boolean } = {},
 ): void => {
   if (!thread.originalCommit) return jumpToThread(thread, options);
-  jumpToThread(thread, { ...options, scope: sinceScope(thread.originalCommit) });
+  jumpToThread(thread, {
+    ...options,
+    scope: formatScope({ kind: "since", oid: thread.originalCommit }),
+  });
 };
 
 /** Jumps directly to the historical commit the comment was drafted against. */

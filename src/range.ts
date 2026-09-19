@@ -1,3 +1,5 @@
+import { parseScope } from "@purr/scope";
+
 // Commit-range scope resolution: GitHub's "Files changed for a span of
 // commits" view diffs `from^..to` where from/to are two commits of the PR,
 // inclusive, in PR commit order. The server validates every range against
@@ -20,14 +22,13 @@ export interface CommitRange {
   exclusiveFrom?: boolean;
 }
 
-/** The wire spelling of a range scope (`commit=` hash param, `?commit=` diff param). */
-const RANGE_SCOPE = /^([0-9a-f]{40})\.\.([0-9a-f]{40})$/;
-
-/** Parses `from..to` (two full 40-hex oids) — null for anything else, single oids included. */
+/** Parses `from..to` (two full 40-hex oids) using the shared @purr/scope parser. */
 export const parseRangeScope = (value: string): CommitRange | null => {
-  const match = RANGE_SCOPE.exec(value);
-  if (!match?.[1] || !match[2]) return null;
-  return { from: match[1], to: match[2] };
+  const parsed = parseScope(value);
+  if (parsed?.kind === "range") {
+    return { from: parsed.from, to: parsed.to };
+  }
+  return null;
 };
 
 /**

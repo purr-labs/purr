@@ -1,6 +1,6 @@
-// Wire types shared between purr's local HTTP server (src/server.ts) and the
-// browser UI (web/app.ts). Types only — nothing here is a runtime value, so
-// this package must never be imported except via `import type`.
+// Wire types and runtime schemas shared between purr's local HTTP server (src/server.ts)
+// and the browser UI (web/app.ts).
+import { z } from "zod";
 
 /** Which side of a diff a comment or draft anchors to. */
 export type Side = "LEFT" | "RIGHT";
@@ -1963,6 +1963,136 @@ export interface DeleteBranchResultPayload {
   checks: PrChecksPayload;
   branchDeleted: boolean;
   branchDeleteError?: string;
+}
+
+/* ------------------------------------------------------------- moved code
+ *
+ * Detected code moves across a review scope (base..head, parent..commit,
+ * from^..to, or since..head). Line ranges are 1-based and inclusive.
+ * See docs/superpowers/specs/2026-09-15-moved-code-design.md.
+ */
+
+/** One side of a code move with 1-based inclusive line numbers. */
+export interface MoveLocation {
+  path: string;
+  startLine: number;
+  endLine: number;
+  /**
+   * 1-based inclusive column on startLine where the moved text begins.
+   * Omitted when the whole of startLine moved. Present when the block was
+   * absorbed into a line that also carries code which stayed behind, e.g.
+   * `const arr = [{ foo: 1,` where only `[{ foo: 1,` moved.
+   */
+  startColumn?: number;
+  /**
+   * 1-based inclusive column on endLine where the moved text ends.
+   * Omitted when the whole of endLine moved.
+   */
+  endColumn?: number;
+}
+
+/** A detected code move between source and target locations. */
+export interface CodeMove {
+  id: string;
+  source: MoveLocation;
+  target: MoveLocation;
+  kind: "exact" | "edited";
+  /**
+   * Shared by every pair originating from one source block. Present only when a
+   * source has more than one destination — a duplication rather than a move.
+   * The pair stays the unit of comparison and navigation; this groups them.
+   * See docs/superpowers/specs/2026-09-18-duplicated-code-detection-design.md.
+   */
+}
+
+/**
+ * Server-sent event names on `GET /api/events`. The stream notifies; it never
+ * carries state. A client receiving an event refetches through the ordinary
+ * endpoint, which keeps one read path and makes events idempotent.
+ * See docs/superpowers/specs/2026-09-18-progressive-move-detection-design.md.
+ */
+export type PurrEventName = "move-index-updated";
+
+/** Payload of `move-index-updated`: which scope's move index changed. */
+export interface MoveIndexUpdatedEvent {
+  owner: string;
+  repo: string;
+  number: number;
+  /**
+   * The scope string the requester asked for, normalized: "head" for the whole
+   * pull request, a commit oid, a range, or a since-review scope. Clients match
+   * on this rather than on the oids below.
+   *
+   * The oids are NOT usable for matching: server and client resolve a scope into
+   * different string forms. For a single commit the server resolves the base to
+   * the parent's oid while the client holds the symbolic `<oid>^`, so comparing
+   * them never matches and every event for that scope is silently discarded.
+   */
+  scope: string;
+  /** Resolved base oid of the scope whose index changed. Diagnostic, not for matching. */
+  base: string;
+  /** Resolved head oid of the scope whose index changed. Diagnostic, not for matching. */
+  head: string;
+}
+
+/** Runtime zod schema validating untrusted `move-index-updated` event payloads. */
+export const moveIndexUpdatedEventSchema: z.ZodType<MoveIndexUpdatedEvent> = z.object({
+  owner: z.string(),
+  repo: z.string(),
+  number: z.number(),
+  scope: z.string(),
+  base: z.string(),
+  head: z.string(),
+});
+
+export const MoveIndexUpdatedEventSchema = moveIndexUpdatedEventSchema;
+
+// Compile-time check ensuring the schema output and interface never drift.
+type _AssertEqual<T, U> = [T] extends [U] ? ([U] extends [T] ? true : never) : never;
+// oxlint-disable-next-line @typescript-eslint/no-unused-vars
+type _CheckMoveIndexUpdatedEvent = _AssertEqual<
+  MoveIndexUpdatedEvent,
+  z.infer<typeof moveIndexUpdatedEventSchema>
+>;
+
+/** The GET /api/pr/:owner/:repo/:number/moves response. */
+export interface MovesResponse {
+  base: string;
+  head: string;
+  moves: CodeMove[];
+  /**
+   * True when a hard ceiling was hit during the FINAL phase, so results are
+   * genuinely incomplete. A curtailed first pass is not "limited" — that is the
+   * design — so this stays false while `complete` is false.
+   */
+  limited: boolean;
+  /**
+   * False while a fuller background pass is still running for this scope. The
+   * client waits for a `move-index-updated` event rather than polling.
+   */
+  complete: boolean;
+  /**
+   * Total number of files excluded from analysis because a limit or budget was hit
+   * (e.g. per-file diff line cap `maxDiffLinesPerFile`, or total file cap `maxFiles`).
+   * Structural non-events like binary files or pure renames without hunks are
+   * excluded by nature and do not count toward this total.
+   */
+  skippedFiles: number;
+  /**
+   * Sample of paths of files excluded from analysis because a limit or budget was hit,
+   * capped at 10 entries. When skippedFiles exceeds 10, skippedPaths contains the first 10
+   * excluded paths (i.e. skippedPaths.length < skippedFiles indicates truncation).
+   */
+  skippedPaths: string[];
+}
+
+/** The GET /api/pr/:owner/:repo/:number/moves/compare response. */
+export interface MoveComparisonResponse {
+  base: string;
+  head: string;
+  move: CodeMove;
+  sourceLines: string[];
+  targetLines: string[];
 }
 
 /** A purr-local "I have seen these lines" mark. Immutable once written. */

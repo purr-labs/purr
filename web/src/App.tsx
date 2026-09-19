@@ -47,6 +47,7 @@ import { Toast } from "./components/Toast.tsx";
 import { buildHash, parseHash, samePrRef } from "./lib/hash.ts";
 import { filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
 import { filesUnderDir, underDir } from "./lib/folderView.ts";
+import { usePurrEvents } from "./lib/events.ts";
 import { usePaneResize, type UsePaneResizeResult } from "./lib/usePaneResize.ts";
 import { isFetchedScope, rangeViewOf, sinceScopeOf } from "./lib/scope.ts";
 import { useBoot as useBootQuery, useClone, useReview, useSession } from "./queries.ts";
@@ -1010,6 +1011,7 @@ export const App = (): ReactNode => {
   useHashSync(settled);
   useKeyboard(pr !== null && session.data !== undefined);
   useConversationFocus(inspectorRef);
+  usePurrEvents();
   useEffect(() => {
     try {
       localStorage.removeItem("purr.railHeight");

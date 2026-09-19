@@ -1,0 +1,191 @@
+// Server-sent events broker and channel for live notifications.
+// See docs/superpowers/specs/2026-09-18-progressive-move-detection-design.md §Transport.
+//
+// The stream is general, with typed event names. Moves detection is the first consumer.
+// Events notify; they never carry state. A client receiving an event refetches through
+// the ordinary endpoint, preserving a single read path and ensuring idempotent delivery.
+//
+// Broadcasting is honest and cheap: Purr is a local single-user review tool serving a
+// handful of browser tabs. All active clients receive broadcast notifications; clients
+// filter by the PR reference they currently have open.
+
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { MoveIndexUpdatedEvent, PurrEventName } from "@purr/api-types";
+
+export type PurrEventPayloadMap = {
+  "move-index-updated": MoveIndexUpdatedEvent;
+};
+
+export interface EventConnection {
+  req: IncomingMessage;
+  res: ServerResponse;
+  heartbeatTimer: NodeJS.Timeout | null;
+  cleanup: () => void;
+}
+
+export interface EventBrokerOptions {
+  /**
+   * Heartbeat interval in milliseconds.
+   * Sends SSE comment line `: heartbeat\n\n` to keep connection alive and detect dead peers.
+   * Default: 15_000 (15s).
+   */
+  heartbeatIntervalMs?: number;
+}
+
+const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000;
+
+const activeBrokers = new Set<EventBroker>();
+
+export class EventBroker {
+  private connections = new Set<EventConnection>();
+  private heartbeatIntervalMs: number;
+  private closed = false;
+
+  constructor(options?: EventBrokerOptions) {
+    this.heartbeatIntervalMs = options?.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
+    activeBrokers.add(this);
+  }
+
+  get connectionCount(): number {
+    return this.connections.size;
+  }
+
+  get heartbeatCount(): number {
+    let count = 0;
+    for (const conn of this.connections) {
+      if (conn.heartbeatTimer !== null) count++;
+    }
+    return count;
+  }
+
+  get isClosed(): boolean {
+    return this.closed;
+  }
+
+  handleConnection(req: IncomingMessage, res: ServerResponse): void {
+    if (this.closed) {
+      res.writeHead(503, { "content-type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify({ error: "server is shutting down" }));
+      return;
+    }
+
+    res.writeHead(200, {
+      "content-type": "text/event-stream",
+      "cache-control": "no-cache",
+      connection: "keep-alive",
+    });
+    res.flushHeaders?.();
+    res.write(": connected\n\n");
+
+    let heartbeatTimer: NodeJS.Timeout | null = null;
+    let cleanedUp = false;
+
+    const cleanup = (): void => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      if (heartbeatTimer !== null) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+      this.connections.delete(connection);
+      try {
+        if (!res.writableEnded && !res.destroyed) {
+          res.end();
+        }
+      } catch {
+        // Socket errors during client disconnect teardown are ignored
+      }
+    };
+
+    heartbeatTimer = setInterval(() => {
+      if (res.writableEnded || res.destroyed) {
+        cleanup();
+        return;
+      }
+      try {
+        res.write(": heartbeat\n\n", (err) => {
+          if (err) cleanup();
+        });
+      } catch {
+        cleanup();
+      }
+    }, this.heartbeatIntervalMs);
+    heartbeatTimer.unref();
+
+    const connection: EventConnection = {
+      req,
+      res,
+      get heartbeatTimer() {
+        return heartbeatTimer;
+      },
+      cleanup,
+    };
+
+    req.on("close", cleanup);
+    res.on("close", cleanup);
+    req.on("error", cleanup);
+    res.on("error", cleanup);
+
+    this.connections.add(connection);
+  }
+
+  broadcast<K extends PurrEventName>(eventName: K, data: PurrEventPayloadMap[K]): void {
+    if (this.closed || this.connections.size === 0) return;
+    const chunk = `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const conn of Array.from(this.connections)) {
+      if (conn.res.writableEnded || conn.res.destroyed) {
+        conn.cleanup();
+        continue;
+      }
+      try {
+        conn.res.write(chunk, (err) => {
+          if (err) conn.cleanup();
+        });
+      } catch {
+        conn.cleanup();
+      }
+    }
+  }
+
+  publishMoveIndexUpdated(event: MoveIndexUpdatedEvent): void {
+    this.broadcast("move-index-updated", event);
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    activeBrokers.delete(this);
+    for (const conn of Array.from(this.connections)) {
+      conn.cleanup();
+    }
+    this.connections.clear();
+  }
+}
+
+export const getActiveBrokers = (): ReadonlySet<EventBroker> => activeBrokers;
+
+export function broadcastEvent<K extends PurrEventName>(
+  name: K,
+  data: PurrEventPayloadMap[K],
+): void {
+  for (const broker of activeBrokers) {
+    broker.broadcast(name, data);
+  }
+}
+
+/**
+ * Publish a `move-index-updated` event to all active SSE streams across all running brokers.
+ *
+ * Exact signature called by MoveService:
+ * `publishMoveIndexUpdated(event: MoveIndexUpdatedEvent): void`
+ */
+export function publishMoveIndexUpdated(event: MoveIndexUpdatedEvent): void {
+  broadcastEvent("move-index-updated", event);
+}
+
+export const resetForTests = (): void => {
+  for (const broker of Array.from(activeBrokers)) {
+    broker.close();
+  }
+  activeBrokers.clear();
+};

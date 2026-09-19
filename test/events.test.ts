@@ -1,0 +1,296 @@
+import { test } from "node:test";
+import type { TestContext } from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+
+import { startServer } from "../src/server.ts";
+import { EventBroker, publishMoveIndexUpdated, resetForTests } from "../src/events.ts";
+import type { MoveIndexUpdatedEvent } from "@purr/api-types";
+
+interface TestSseClient {
+  chunks: string[];
+  ended: boolean;
+  req: http.ClientRequest;
+  res: http.IncomingMessage;
+  close: () => void;
+  waitFor: (predicate: (chunks: string[]) => boolean, timeoutMs?: number) => Promise<string>;
+}
+
+const waitFor = async (
+  predicate: () => boolean,
+  what: string,
+  timeoutMs = 3_000,
+): Promise<void> => {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+  assert.fail(`timed out waiting for: ${what}`);
+};
+
+const connectSse = async (
+  baseUrl: string,
+  options?: { headers?: http.OutgoingHttpHeaders },
+): Promise<TestSseClient> => {
+  return new Promise((resolve, _reject) => {
+    const chunks: string[] = [];
+    let ended = false;
+    const req = http.get(
+      `${baseUrl}/api/events`,
+      { headers: { origin: baseUrl, ...options?.headers } },
+      (res) => {
+        res.setEncoding("utf8");
+        res.on("data", (chunk: string) => {
+          chunks.push(chunk);
+        });
+        res.on("end", () => {
+          ended = true;
+        });
+        const client: TestSseClient = {
+          chunks,
+          get ended() {
+            return ended;
+          },
+          req,
+          res,
+          close: () => {
+            req.destroy();
+          },
+          waitFor: async (predicate, timeoutMs = 3_000) => {
+            const deadline = Date.now() + timeoutMs;
+            while (Date.now() < deadline) {
+              if (predicate(chunks)) return chunks.join("");
+              await new Promise((r) => setTimeout(r, 15));
+            }
+            throw new Error(`Timeout waiting for chunks. Got: ${JSON.stringify(chunks)}`);
+          },
+        };
+        resolve(client);
+      },
+    );
+    req.on("error", (_err) => {
+      if (!ended) {
+        // In case error happened during connect
+        // Note: req.destroy() will emit ECONNRESET on req, which is expected after connect
+      }
+    });
+  });
+};
+
+const startTestServer = async (
+  t: TestContext,
+  brokerOrOptions?: EventBroker | { heartbeatIntervalMs?: number },
+): Promise<{
+  url: string;
+  server: http.Server;
+  broker: EventBroker;
+}> => {
+  resetForTests();
+  const eventBroker =
+    brokerOrOptions instanceof EventBroker ? brokerOrOptions : new EventBroker(brokerOrOptions);
+  const server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    eventBroker,
+  });
+
+  t.after(() => {
+    try {
+      server.close();
+    } catch {
+      // already closed
+    }
+    resetForTests();
+  });
+
+  const address = server.address();
+  if (address === null || typeof address === "string") {
+    throw new Error("server.address() did not return an AddressInfo");
+  }
+  return {
+    url: `http://127.0.0.1:${address.port}`,
+    server,
+    broker: eventBroker,
+  };
+};
+
+void test("a client connects and receives a broadcast event with correct SSE framing", async (t) => {
+  const { url, broker } = await startTestServer(t);
+
+  const client = await connectSse(url);
+  t.after(() => client.close());
+
+  assert.equal(client.res.statusCode, 200);
+  assert.equal(client.res.headers["content-type"], "text/event-stream");
+  assert.equal(client.res.headers["cache-control"], "no-cache");
+  assert.equal(client.res.headers["connection"], "keep-alive");
+
+  // Immediate flush comment
+  await client.waitFor((chunks) => chunks.some((c) => c.includes(": connected\n\n")));
+  assert.equal(broker.connectionCount, 1);
+
+  const payload: MoveIndexUpdatedEvent = {
+    owner: "octo",
+    repo: "purr",
+    number: 173,
+    scope: "head",
+    base: "0123456789abcdef0123456789abcdef01234567",
+    head: "fedcba9876543210fedcba9876543210fedcba98",
+  };
+
+  publishMoveIndexUpdated(payload);
+
+  const raw = await client.waitFor((chunks) =>
+    chunks.some((c) => c.includes("event: move-index-updated\n")),
+  );
+
+  const expectedFraming = `event: move-index-updated\ndata: ${JSON.stringify(payload)}\n\n`;
+  assert.ok(
+    raw.includes(expectedFraming),
+    `expected SSE framing ${JSON.stringify(expectedFraming)}, got ${JSON.stringify(raw)}`,
+  );
+});
+
+void test("two clients both receive a broadcast", async (t) => {
+  const { url, broker } = await startTestServer(t);
+
+  const client1 = await connectSse(url);
+  t.after(() => client1.close());
+  const client2 = await connectSse(url);
+  t.after(() => client2.close());
+
+  await client1.waitFor((chunks) => chunks.some((c) => c.includes(": connected\n\n")));
+  await client2.waitFor((chunks) => chunks.some((c) => c.includes(": connected\n\n")));
+  assert.equal(broker.connectionCount, 2);
+
+  const payload: MoveIndexUpdatedEvent = {
+    owner: "octo",
+    repo: "purr",
+    number: 200,
+    scope: "head",
+    base: "base-sha",
+    head: "head-sha",
+  };
+
+  publishMoveIndexUpdated(payload);
+
+  const expectedFraming = `event: move-index-updated\ndata: ${JSON.stringify(payload)}\n\n`;
+
+  const raw1 = await client1.waitFor((chunks) => chunks.some((c) => c.includes(expectedFraming)));
+  const raw2 = await client2.waitFor((chunks) => chunks.some((c) => c.includes(expectedFraming)));
+
+  assert.ok(raw1.includes(expectedFraming));
+  assert.ok(raw2.includes(expectedFraming));
+});
+
+void test("a disconnected client is deregistered and does not break a later broadcast", async (t) => {
+  const { url, broker } = await startTestServer(t);
+
+  const client1 = await connectSse(url);
+  const client2 = await connectSse(url);
+  t.after(() => client2.close());
+
+  await client1.waitFor((chunks) => chunks.some((c) => c.includes(": connected\n\n")));
+  await client2.waitFor((chunks) => chunks.some((c) => c.includes(": connected\n\n")));
+  assert.equal(broker.connectionCount, 2);
+
+  // Disconnect client 1
+  client1.close();
+
+  // Wait for client1 to be deregistered from the broker
+  await waitFor(() => broker.connectionCount === 1, "client1 deregistration");
+
+  // Broadcast another event
+  const payload: MoveIndexUpdatedEvent = {
+    owner: "octo",
+    repo: "purr",
+    number: 201,
+    scope: "head",
+    base: "base-2",
+    head: "head-2",
+  };
+
+  assert.doesNotThrow(() => {
+    publishMoveIndexUpdated(payload);
+  });
+
+  const expectedFraming = `event: move-index-updated\ndata: ${JSON.stringify(payload)}\n\n`;
+  const raw2 = await client2.waitFor((chunks) => chunks.some((c) => c.includes(expectedFraming)));
+  assert.ok(raw2.includes(expectedFraming));
+});
+
+void test("after server.close(), no stream remains open and no heartbeat timer is still scheduled", async (t) => {
+  const { url, server, broker } = await startTestServer(t);
+
+  const client1 = await connectSse(url);
+  const client2 = await connectSse(url);
+
+  await client1.waitFor((chunks) => chunks.some((c) => c.includes(": connected\n\n")));
+  await client2.waitFor((chunks) => chunks.some((c) => c.includes(": connected\n\n")));
+
+  assert.equal(broker.connectionCount, 2);
+  assert.equal(broker.heartbeatCount, 2);
+
+  // Close the server cleanly
+  await new Promise<void>((resolve, reject) => {
+    server.close((err) => {
+      if (err) reject(err);
+      else resolve();
+    });
+  });
+
+  // Client response streams must end promptly because the server ended them
+  await waitFor(() => client1.ended && client2.ended, "client streams to end on server.close()");
+
+  // Direct assertions on the broker's lifecycle state
+  assert.equal(broker.connectionCount, 0, "expected 0 open connections after server.close()");
+  assert.equal(
+    broker.heartbeatCount,
+    0,
+    "expected 0 scheduled heartbeat timers after server.close()",
+  );
+  assert.equal(broker.isClosed, true, "expected broker to be marked closed");
+  assert.equal(client1.ended, true, "expected client1 stream to be ended");
+  assert.equal(client2.ended, true, "expected client2 stream to be ended");
+});
+
+void test("broadcasting with no listeners is a no-op, not an error", async (t) => {
+  const { broker } = await startTestServer(t);
+
+  assert.equal(broker.connectionCount, 0);
+
+  const payload: MoveIndexUpdatedEvent = {
+    owner: "octo",
+    repo: "purr",
+    number: 1,
+    scope: "head",
+    base: "b1",
+    head: "h1",
+  };
+
+  // Must not throw when 0 listeners exist
+  assert.doesNotThrow(() => {
+    publishMoveIndexUpdated(payload);
+  });
+  assert.doesNotThrow(() => {
+    broker.broadcast("move-index-updated", payload);
+  });
+});
+
+void test("heartbeat comment line is emitted on an interval without keeping event loop alive", async (t) => {
+  // Use a short interval for testing heartbeat emissions
+  const { url } = await startTestServer(t, { heartbeatIntervalMs: 40 });
+
+  const client = await connectSse(url);
+  t.after(() => client.close());
+
+  // Wait for at least one heartbeat comment line
+  const raw = await client.waitFor(
+    (chunks) => chunks.some((c) => c.includes(": heartbeat\n\n")),
+    2_000,
+  );
+
+  assert.ok(raw.includes(": heartbeat\n\n"), `expected heartbeat line, got ${raw}`);
+});

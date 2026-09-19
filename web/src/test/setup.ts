@@ -5,6 +5,9 @@ import { cleanup } from "@testing-library/react";
 
 import { resetLandingScope } from "../lib/landingScope.ts";
 import { resetUiState, setUiStateTransport } from "../lib/uiState.ts";
+import { resetGestureTrackingForTests } from "../lib/gesture.ts";
+import { resetEventsCoalescingForTests } from "../lib/events.ts";
+import { resetMovesSequenceForTests } from "../lib/moveContext.ts";
 
 // Pin the test runner's timezone before anything touches Date/Intl — several
 // tests (e.g. lib/time.test.ts's exactTime assertions) assert a literal GMT
@@ -39,6 +42,9 @@ afterEach(cleanup);
 beforeEach(() => {
   resetUiState();
   setUiStateTransport(null);
+  resetGestureTrackingForTests();
+  resetEventsCoalescingForTests();
+  resetMovesSequenceForTests();
   // `lib/landingScope.ts`'s shared chip is module-level state, deliberately —
   // that is what lets the finder's inline selector and the PR dashboard see
   // the SAME live choice. Without a reset here, a scope chosen by one test's

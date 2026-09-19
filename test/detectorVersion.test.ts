@@ -1,0 +1,143 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { join } from "node:path";
+import { DETECTOR_VERSION, DETECTOR_SOURCE_HASH, detectMoves } from "../src/movedCode.ts";
+import { parseDiff } from "../src/git.ts";
+
+/**
+ * Computes the canonical SHA-256 hash of the detector source files.
+ * Normalizes CRLF to LF and strips the self-referential `DETECTOR_SOURCE_HASH` line.
+ */
+export function computeCurrentDetectorSourceHash(root = process.cwd()): string {
+  const movedCodePath = join(root, "src", "movedCode.ts");
+  const moveWorkerPath = join(root, "src", "moveWorker.ts");
+
+  const movedCodeRaw = readFileSync(movedCodePath, "utf8").replace(/\r\n/g, "\n");
+  const moveWorkerRaw = readFileSync(moveWorkerPath, "utf8").replace(/\r\n/g, "\n");
+
+  const normalizedMovedCode = movedCodeRaw.replace(
+    /export const DETECTOR_SOURCE_HASH\s*=\s*(?:\r?\n\s*)?"[^"]*";\r?\n?/,
+    "",
+  );
+
+  const hasher = createHash("sha256");
+  hasher.update("src/movedCode.ts:\n");
+  hasher.update(normalizedMovedCode);
+  hasher.update("\nsrc/moveWorker.ts:\n");
+  hasher.update(moveWorkerRaw);
+  return hasher.digest("hex");
+}
+
+void test("detector source hash matches DETECTOR_SOURCE_HASH (version bump guard)", () => {
+  const actualHash = computeCurrentDetectorSourceHash();
+
+  if (actualHash !== DETECTOR_SOURCE_HASH) {
+    const message = `
+======================================================================
+DETECTOR SOURCE CODE HAS CHANGED WITHOUT UPDATING VERSION / HASH
+======================================================================
+The cryptographic hash of src/movedCode.ts and/or src/moveWorker.ts
+does not match DETECTOR_SOURCE_HASH in src/movedCode.ts.
+
+Expected: "${DETECTOR_SOURCE_HASH}"
+Actual:   "${actualHash}"
+
+This guard ensures that any change that could alter moved code detection
+forces an explicit decision to bump DETECTOR_VERSION, retiring stale
+on-disk cache entries (<base>-<head>-<detectorVersion>.json).
+
+DECISION REQUIRED:
+Could your change alter detection output for identical input?
+  - Matching algorithm changes (token snapping, affixes, similarity)
+  - Ceilings / caps / budgets (maxMoves, maxCandidates, maxFiles)
+  - Copy group detection (1 -> N fan-out) or claiming rules
+  - Move ID or copy group ID computation
+
+ACTION TO FIX:
+1. If detection output CAN change:
+   - In src/movedCode.ts, bump DETECTOR_VERSION (e.g. from "${DETECTOR_VERSION}" to "v${Number.parseInt(DETECTOR_VERSION.replace(/^v/, ""), 10) + 1 || 4}")
+   - In src/movedCode.ts, update:
+     export const DETECTOR_SOURCE_HASH = "${actualHash}";
+
+2. If your change is purely cosmetic (comments, internal non-behavioral refactoring):
+   - Keep DETECTOR_VERSION = "${DETECTOR_VERSION}";
+   - In src/movedCode.ts, update:
+     export const DETECTOR_SOURCE_HASH = "${actualHash}";
+======================================================================
+`;
+    assert.fail(message);
+  }
+
+  assert.equal(actualHash, DETECTOR_SOURCE_HASH);
+});
+
+void test("a version change retires cache entries written under the old one", () => {
+  const base = "1111111111111111111111111111111111111111";
+  const head = "2222222222222222222222222222222222222222";
+
+  // The property that matters is that the version participates in the key at all, so
+  // changing it cannot reuse an older entry. Comparing against a hardcoded literal
+  // would silently become vacuous the moment the constant equals that literal — which
+  // is exactly what happened when the version was pinned back to "v1".
+  const pathFor = (version: string): string => `moves/octo/repo/${base}-${head}-${version}.json`;
+  const memoryKeyFor = (version: string): string => `dir::${base}::${head}::${version}::options`;
+
+  assert.notEqual(pathFor(DETECTOR_VERSION), pathFor(`${DETECTOR_VERSION}-next`));
+  assert.notEqual(memoryKeyFor(DETECTOR_VERSION), memoryKeyFor(`${DETECTOR_VERSION}-next`));
+  assert.ok(
+    pathFor(DETECTOR_VERSION).includes(DETECTOR_VERSION),
+    "the version must appear in the on-disk key, or stale entries are served as current",
+  );
+});
+
+void test("DETECTOR_VERSION is a well-formed constant", () => {
+  // The value itself is not pinned here. The guard that matters is the source hash
+  // above: it fails when the detector changes, forcing an explicit decision about
+  // whether output changed. Asserting an exact version here would just be a second
+  // place to update and a first place to forget.
+  assert.equal(typeof DETECTOR_VERSION, "string");
+  assert.match(DETECTOR_VERSION, /^v\d+$/);
+});
+
+void test("canonical fixture behavioural fingerprint verifies output stability", () => {
+  const fixtureDiff = `diff --git a/source.ts b/source.ts
+--- a/source.ts
++++ b/source.ts
+@@ -10,6 +10,1 @@
+-function calculateTax(subtotal: number, rate: number): number {
+-  const taxAmount = subtotal * rate;
+-  trackTaxCalculation(taxAmount);
+-  return taxAmount;
+-}
+context
+diff --git a/dest1.ts b/dest1.ts
+--- /dev/null
++++ b/dest1.ts
+@@ -0,0 +1,5 @@
++function calculateTax(subtotal: number, rate: number): number {
++  const taxAmount = subtotal * rate;
++  trackTaxCalculation(taxAmount);
++  return taxAmount;
++}
+diff --git a/dest2.ts b/dest2.ts
+--- /dev/null
++++ b/dest2.ts
+@@ -0,0 +1,5 @@
++function calculateTax(subtotal: number, rate: number): number {
++  const taxAmount = subtotal * rate;
++  trackTaxCalculation(taxAmount);
++  return taxAmount;
++}
++`;
+  const files = parseDiff(fixtureDiff);
+  const result = detectMoves(files);
+
+  // Verifies that 1 -> 2 copy group is detected and emits groupId + groupSize
+  assert.equal(result.moves.length, 2);
+  assert.equal(result.moves[0]!.groupSize, 2);
+  assert.equal(result.moves[1]!.groupSize, 2);
+  assert.equal(result.moves[0]!.groupId, result.moves[1]!.groupId);
+  assert.ok(typeof result.moves[0]!.groupId === "string");
+});

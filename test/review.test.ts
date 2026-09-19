@@ -9,6 +9,7 @@ import {
   attachCommitChecks,
   churnBreakdown,
   commitViews,
+  diffFor,
   headView,
   importViewedStates,
   openSessionFor,
@@ -689,6 +690,102 @@ void test("size modes share reviewed-set semantics; generated-only reviews move 
     "mode 3 reviewed must equal mode 2 reviewed minus generated credit",
   );
   assert.equal(s2.sizeExcludingGenerated.total, s2.size.total - genChurn);
+});
+
+void test("diffFor with path filter: renamed+extracted file preserves rename status and source deleted lines", (t) => {
+  isolateState(t);
+  const root = tmpDir(t, "purr-rename-diff-");
+  const commit = (message: string) =>
+    shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
+
+  shell(root, "git init -q -b main");
+
+  // Create base with a substantive file
+  const baseLines = [
+    ...Array.from({ length: 15 }, (_, i) => `export const prefixLine${i} = ${i};`),
+    "export function createOrderSlug(id: string): string {",
+    "  const clean = id.trim().toLowerCase();",
+    "  return `order-${clean}-${Date.now()}`;",
+    "}",
+    ...Array.from({ length: 15 }, (_, i) => `export const suffixLine${i} = ${i};`),
+  ];
+  writeFileSync(join(root, "orders.ts"), baseLines.join("\n") + "\n");
+  writeFileSync(join(root, "renameOnly.ts"), "export const immutableValue = 42;\n");
+  commit("base");
+  const base = shell(root, "git rev-parse HEAD").trim();
+
+  // Commit 1: rename orders.ts to fulfillment/orders.ts, extract createOrderSlug to fulfillment/orderSlug.ts
+  mkdirSync(join(root, "fulfillment"), { recursive: true });
+  shell(root, "git mv orders.ts fulfillment/orders.ts");
+  shell(root, "git mv renameOnly.ts fulfillment/renameOnly.ts");
+
+  const remainingLines = baseLines.filter(
+    (line) =>
+      !line.includes("createOrderSlug") &&
+      !line.includes("clean =") &&
+      !line.includes("order-${clean}"),
+  );
+  writeFileSync(join(root, "fulfillment/orders.ts"), remainingLines.join("\n") + "\n");
+  writeFileSync(
+    join(root, "fulfillment/orderSlug.ts"),
+    `export function createOrderSlug(id: string): string {
+  const clean = id.trim().toLowerCase();
+  return \`order-\${clean}-\${Date.now()}\`;
+}
+`,
+  );
+  commit("rename and extract");
+  const head = shell(root, "git rev-parse HEAD").trim();
+
+  const session: Session = {
+    repo: "o/r",
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    pr: { id: "PR_1", number: 1, commits: [{ oid: head }] } as Session["pr"],
+    head,
+    base,
+    state: { approved: {}, collapsed: [], notes: [], marks: [] },
+    dir: root,
+  };
+
+  // 1. Requesting the renamed file by its new path in commit scope
+  const commitDiff = diffFor(session, {
+    commit: head,
+    path: "fulfillment/orders.ts",
+  });
+  assert.equal(commitDiff.files.length, 1);
+  const file1 = commitDiff.files[0]!;
+  assert.equal(file1.status, "renamed");
+  assert.equal(file1.oldPath, "orders.ts");
+  assert.equal(file1.path, "fulfillment/orders.ts");
+
+  // The deleted source lines from orders.ts must appear in hunks
+  const delLines = file1.hunks.flatMap((h) => h.lines).filter((l) => l.type === "del");
+  assert.ok(delLines.length >= 3, `Expected at least 3 deleted lines, found ${delLines.length}`);
+  assert.ok(delLines.some((l) => l.text.includes("export function createOrderSlug")));
+
+  // 2. Requesting a rename-only file by its new path
+  const renameOnlyDiff = diffFor(session, {
+    commit: head,
+    path: "fulfillment/renameOnly.ts",
+  });
+  assert.equal(renameOnlyDiff.files.length, 1);
+  const file2 = renameOnlyDiff.files[0]!;
+  assert.equal(file2.status, "renamed");
+  assert.equal(file2.oldPath, "renameOnly.ts");
+  assert.equal(file2.path, "fulfillment/renameOnly.ts");
+  assert.equal(file2.hunks.length, 0, "Rename-only file should have no diff hunks");
+
+  // 3. Requesting the renamed file in head scope (without commit param)
+  const headDiff = diffFor(session, {
+    path: "fulfillment/orders.ts",
+  });
+  assert.equal(headDiff.files.length, 1);
+  const file3 = headDiff.files[0]!;
+  assert.equal(file3.status, "renamed");
+  assert.equal(file3.oldPath, "orders.ts");
+  assert.equal(file3.path, "fulfillment/orders.ts");
+  const headDelLines = file3.hunks.flatMap((h) => h.lines).filter((l) => l.type === "del");
+  assert.ok(headDelLines.some((l) => l.text.includes("export function createOrderSlug")));
 });
 
 /* ----------------------------------------------------------- marks & rollup */

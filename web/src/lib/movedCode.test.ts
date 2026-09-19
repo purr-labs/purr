@@ -1,0 +1,318 @@
+import { describe, expect, it } from "vitest";
+import type { CodeMove } from "@purr/api-types";
+import { alignMoveLines, getMovesForFile, getMoveGroup, isGroupMove } from "./movedCode.ts";
+
+describe("alignMoveLines", () => {
+  it("aligns identical lines 1-to-1 with unchanged status and real line numbers", () => {
+    const sourceLines = ["function add(a: number, b: number): number {", "  return a + b;", "}"];
+    const targetLines = ["function add(a: number, b: number): number {", "  return a + b;", "}"];
+
+    const aligned = alignMoveLines(sourceLines, targetLines, 10, 50);
+
+    expect(aligned).toEqual([
+      {
+        sourceLineNumber: 10,
+        sourceText: "function add(a: number, b: number): number {",
+        targetLineNumber: 50,
+        targetText: "function add(a: number, b: number): number {",
+        status: "unchanged",
+      },
+      {
+        sourceLineNumber: 11,
+        sourceText: "  return a + b;",
+        targetLineNumber: 51,
+        targetText: "  return a + b;",
+        status: "unchanged",
+      },
+      {
+        sourceLineNumber: 12,
+        sourceText: "}",
+        targetLineNumber: 52,
+        targetText: "}",
+        status: "unchanged",
+      },
+    ]);
+  });
+
+  it("marks edited lines with edited status", () => {
+    const sourceLines = ["const greeting = 'hello';", "const count = 1;"];
+    const targetLines = ["const greeting = 'hello world';", "const count = 2;"];
+
+    const aligned = alignMoveLines(sourceLines, targetLines, 1, 100);
+
+    expect(aligned).toEqual([
+      {
+        sourceLineNumber: 1,
+        sourceText: "const greeting = 'hello';",
+        targetLineNumber: 100,
+        targetText: "const greeting = 'hello world';",
+        status: "edited",
+      },
+      {
+        sourceLineNumber: 2,
+        sourceText: "const count = 1;",
+        targetLineNumber: 101,
+        targetText: "const count = 2;",
+        status: "edited",
+      },
+    ]);
+  });
+
+  it("handles insertions aware of alignment, creating spacer on source", () => {
+    const sourceLines = ["function compute() {", "  return 42;", "}"];
+    const targetLines = [
+      "function compute() {",
+      "  console.log('computing');",
+      "  return 42;",
+      "}",
+    ];
+
+    const aligned = alignMoveLines(sourceLines, targetLines, 5, 20);
+
+    expect(aligned).toHaveLength(4);
+    expect(aligned[0]).toEqual({
+      sourceLineNumber: 5,
+      sourceText: "function compute() {",
+      targetLineNumber: 20,
+      targetText: "function compute() {",
+      status: "unchanged",
+    });
+    // Inserted line in target: spacer on source
+    expect(aligned[1]).toEqual({
+      sourceLineNumber: null,
+      sourceText: null,
+      targetLineNumber: 21,
+      targetText: "  console.log('computing');",
+      status: "added",
+    });
+    expect(aligned[2]).toEqual({
+      sourceLineNumber: 6,
+      sourceText: "  return 42;",
+      targetLineNumber: 22,
+      targetText: "  return 42;",
+      status: "unchanged",
+    });
+    expect(aligned[3]).toEqual({
+      sourceLineNumber: 7,
+      sourceText: "}",
+      targetLineNumber: 23,
+      targetText: "}",
+      status: "unchanged",
+    });
+  });
+
+  it("handles deletions aware of alignment, creating spacer on target", () => {
+    const sourceLines = [
+      "function compute() {",
+      "  console.log('deprecated log');",
+      "  return 42;",
+      "}",
+    ];
+    const targetLines = ["function compute() {", "  return 42;", "}"];
+
+    const aligned = alignMoveLines(sourceLines, targetLines, 5, 20);
+
+    expect(aligned).toHaveLength(4);
+    expect(aligned[0]).toEqual({
+      sourceLineNumber: 5,
+      sourceText: "function compute() {",
+      targetLineNumber: 20,
+      targetText: "function compute() {",
+      status: "unchanged",
+    });
+    expect(aligned[1]).toEqual({
+      sourceLineNumber: 6,
+      sourceText: "  console.log('deprecated log');",
+      targetLineNumber: null,
+      targetText: null,
+      status: "deleted",
+    });
+    expect(aligned[2]).toEqual({
+      sourceLineNumber: 7,
+      sourceText: "  return 42;",
+      targetLineNumber: 21,
+      targetText: "  return 42;",
+      status: "unchanged",
+    });
+    expect(aligned[3]).toEqual({
+      sourceLineNumber: 8,
+      sourceText: "}",
+      targetLineNumber: 22,
+      targetText: "}",
+      status: "unchanged",
+    });
+  });
+
+  it("handles empty source or target lines safely", () => {
+    expect(alignMoveLines([], [], 1, 1)).toEqual([]);
+    expect(alignMoveLines(["a"], [], 1, 1)).toEqual([
+      {
+        sourceLineNumber: 1,
+        sourceText: "a",
+        targetLineNumber: null,
+        targetText: null,
+        status: "deleted",
+      },
+    ]);
+    expect(alignMoveLines([], ["b"], 1, 1)).toEqual([
+      {
+        sourceLineNumber: null,
+        sourceText: null,
+        targetLineNumber: 1,
+        targetText: "b",
+        status: "added",
+      },
+    ]);
+  });
+});
+
+describe("getMovesForFile", () => {
+  const move1: CodeMove = {
+    id: "m1",
+    kind: "exact",
+    source: { path: "src/old.ts", startLine: 10, endLine: 15 },
+    target: { path: "src/new.ts", startLine: 30, endLine: 35 },
+  };
+  const move2: CodeMove = {
+    id: "m2",
+    kind: "edited",
+    source: { path: "src/same.ts", startLine: 5, endLine: 8 },
+    target: { path: "src/same.ts", startLine: 50, endLine: 53 },
+  };
+
+  it("filters moves where file matches source or target", () => {
+    const fileMoves = getMovesForFile([move1, move2], "src/old.ts");
+    expect(fileMoves.sources.get(10)).toEqual([move1]);
+    expect(fileMoves.targets.size).toBe(0);
+    expect(fileMoves.sourceRangeLines.has(10)).toBe(true);
+    expect(fileMoves.sourceRangeLines.has(15)).toBe(true);
+    expect(fileMoves.sourceRangeLines.has(16)).toBe(false);
+  });
+
+  it("handles same-file moves with both source and target markers", () => {
+    const fileMoves = getMovesForFile([move1, move2], "src/same.ts");
+    expect(fileMoves.sources.get(5)).toEqual([move2]);
+    expect(fileMoves.targets.get(50)).toEqual([move2]);
+    expect(fileMoves.sourceRangeLines.has(5)).toBe(true);
+    expect(fileMoves.targetRangeLines.has(50)).toBe(true);
+  });
+
+  it("returns empty mappings when no moves match the file", () => {
+    const fileMoves = getMovesForFile([move1, move2], "src/unrelated.ts");
+    expect(fileMoves.sources.size).toBe(0);
+    expect(fileMoves.targets.size).toBe(0);
+    expect(fileMoves.all).toEqual([]);
+  });
+
+  it("discriminates between renamed file and recreated file reusing old path", () => {
+    const moveFromRenamed: CodeMove = {
+      id: "m-extract",
+      kind: "exact",
+      source: { path: "orders.ts", startLine: 10, endLine: 20 },
+      target: { path: "fulfillment/orderSlug.ts", startLine: 1, endLine: 11 },
+    };
+    const moveIntoRecreated: CodeMove = {
+      id: "m-into-recreated",
+      kind: "exact",
+      source: { path: "legacy.ts", startLine: 5, endLine: 15 },
+      target: { path: "orders.ts", startLine: 1, endLine: 11 },
+    };
+    const moves = [moveFromRenamed, moveIntoRecreated];
+
+    // Renamed file: oldPath is orders.ts, path is fulfillment/orders.ts, status is "renamed"
+    const renamedMoves = getMovesForFile(
+      moves,
+      "fulfillment/orders.ts",
+      "orders.ts",
+      "fulfillment/orders.ts",
+      "renamed",
+    );
+    // Source should match because oldPath === "orders.ts"
+    expect(renamedMoves.sources.get(10)).toEqual([moveFromRenamed]);
+    // Target should NOT match orders.ts move into recreated file
+    expect(renamedMoves.targets.size).toBe(0);
+
+    // Recreated file: path is orders.ts, status is "added" (did not exist in before tree)
+    const addedMoves = getMovesForFile(moves, "orders.ts", null, "orders.ts", "added");
+    // Source should NOT match because added files have no before-path
+    expect(addedMoves.sources.size).toBe(0);
+    // Target matches move into orders.ts
+    expect(addedMoves.targets.get(1)).toEqual([moveIntoRecreated]);
+
+    // Removed file: oldPath is orders.ts, status is "removed"
+    const removedMoves = getMovesForFile(moves, null, "orders.ts", "orders.ts", "removed");
+    expect(removedMoves.sources.get(10)).toEqual([moveFromRenamed]);
+    // Target should NOT match because removed files have no after-path
+    expect(removedMoves.targets.size).toBe(0);
+  });
+});
+
+describe("isGroupMove and getMoveGroup", () => {
+  const singlePairMove: CodeMove = {
+    id: "m-single",
+    kind: "exact",
+    source: { path: "src/a.ts", startLine: 1, endLine: 5 },
+    target: { path: "src/b.ts", startLine: 1, endLine: 5 },
+  };
+
+  it("a single-pair move is still not treated as a group", () => {
+    // 1. Without any group fields
+    expect(isGroupMove(singlePairMove)).toBe(false);
+    expect(getMoveGroup(singlePairMove)).toBeNull();
+
+    // 2. With groupSize === 1
+    const singleWithCount1: CodeMove = {
+      ...singlePairMove,
+      groupId: "cg-1",
+      groupSize: 1,
+    };
+    expect(isGroupMove(singleWithCount1)).toBe(false);
+    expect(getMoveGroup(singleWithCount1)).toBeNull();
+
+    // 3. With groupSize === 1
+    const singleWithGroupSize1: CodeMove = {
+      ...singlePairMove,
+      groupId: "g-1",
+      groupSize: 1,
+    };
+    expect(isGroupMove(singleWithGroupSize1)).toBe(false);
+    expect(getMoveGroup(singleWithGroupSize1)).toBeNull();
+  });
+
+  it("a pair carrying only the NEW fields (groupId / groupRole / groupSize, no copy*) is handled correctly", () => {
+    const newFieldMove: CodeMove = {
+      id: "m-new-group",
+      kind: "exact",
+      source: { path: "src/a.ts", startLine: 1, endLine: 5 },
+      target: { path: "src/b.ts", startLine: 1, endLine: 5 },
+      groupId: "group-fan-in-or-out",
+      groupRole: "target",
+      groupSize: 3,
+    };
+
+    expect(isGroupMove(newFieldMove)).toBe(true);
+    expect(getMoveGroup(newFieldMove)).toEqual({
+      groupId: "group-fan-in-or-out",
+      groupRole: "target",
+      groupSize: 3,
+    });
+  });
+
+  it("handles legacy copy aliases (groupId / groupSize) correctly", () => {
+    const legacyCopyMove: CodeMove = {
+      id: "m-legacy",
+      kind: "exact",
+      source: { path: "src/a.ts", startLine: 1, endLine: 5 },
+      target: { path: "src/b.ts", startLine: 1, endLine: 5 },
+      groupId: "copy-grp-1",
+      groupSize: 2,
+    };
+
+    expect(isGroupMove(legacyCopyMove)).toBe(true);
+    expect(getMoveGroup(legacyCopyMove)).toEqual({
+      groupId: "copy-grp-1",
+      groupRole: "source",
+      groupSize: 2,
+    });
+  });
+});

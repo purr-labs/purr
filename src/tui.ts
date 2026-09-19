@@ -6,6 +6,7 @@ import { emitKeypressEvents } from "node:readline";
 
 import * as review from "./review.ts";
 import * as git from "./git.ts";
+import { resolveScopeOids } from "./scope.ts";
 import type { CommitView, FileStatus, FileView } from "@purr/api-types";
 import { VIEWERS, resolveViewer, availableViewers } from "./viewers.ts";
 import type { Viewer } from "./viewers.ts";
@@ -186,7 +187,8 @@ export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions)
     const file = fileCache[fileIndex];
     if (!file) return;
     const commit = scope().oid;
-    const range = commit ? [`${commit}^`, commit] : [session.base, session.head];
+    const { base, head } = resolveScopeOids(session, commit ?? null);
+    const range = [base, head];
     const diff = git.rawDiff({
       base: session.base,
       head: session.head,

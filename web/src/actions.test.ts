@@ -3387,7 +3387,7 @@ describe("marks actions", () => {
     });
   });
 
-  it("batchSetMarks in non-head scope derives expectedBase and expectedHead from scopeRevs and does not corrupt headFiles", async () => {
+  it("expectedBase sent with a marks batch comes from the server payload, not from a local computation", async () => {
     resetUi({ scope: "c1oid", path: "src/widget.ts", booted: true });
     const session = makeSession({
       base: "base-sha",
@@ -3414,6 +3414,14 @@ describe("marks actions", () => {
     });
     queryClient.setQueryData(sessionKey(fixtureRef), session);
 
+    // Seed marks cache with the server's real resolved parent base (NOT the local symbolic "c1oid^")
+    queryClient.setQueryData(marksKey(fixtureRef, "c1oid"), {
+      base: "server-resolved-parent-sha",
+      head: "c1oid",
+      coverage: {},
+      staleCount: 0,
+    });
+
     let sentBody: any = null;
     vi.stubGlobal(
       "fetch",
@@ -3424,7 +3432,7 @@ describe("marks actions", () => {
             ok: true,
             json: () =>
               Promise.resolve({
-                base: "c1oid^",
+                base: "server-resolved-parent-sha",
                 head: "c1oid",
                 coverage: { "src/widget.ts": { newLines: [1, 2], oldLines: [] } },
                 files: [
@@ -3454,8 +3462,9 @@ describe("marks actions", () => {
 
     await batchSetMarks([{ path: "src/widget.ts", side: "RIGHT", start: 1, end: 2, on: true }]);
 
-    // 1. Sent body has expectedBase = "c1oid^" and expectedHead = "c1oid"
-    expect(sentBody?.expectedBase).toBe("c1oid^");
+    // 1. Sent body has expectedBase from the server marks payload, not from local scopeRevs derivation
+    expect(sentBody?.expectedBase).toBe("server-resolved-parent-sha");
+    expect(sentBody?.expectedBase).not.toContain("^");
     expect(sentBody?.expectedHead).toBe("c1oid");
 
     // 2. Commit file is marked reviewed in session cache
@@ -3466,6 +3475,28 @@ describe("marks actions", () => {
     // 3. Head file is NOT marked reviewed (headFiles not corrupted)
     const headFile = updatedSession?.headFiles.find((f) => f.path === "src/widget.ts");
     expect(headFile?.reviewed).toBe(false);
+  });
+
+  it("a marks write is not attempted without a server-provided base, and the user-visible result distinguishes not ready from rejected", async () => {
+    resetUi({ scope: "c1oid", path: "src/widget.ts", booted: true });
+    const session = makeSession();
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    // Explicitly do NOT seed marks for c1oid (server base unavailable)
+    queryClient.removeQueries({ queryKey: marksKey(fixtureRef, "c1oid") });
+
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const result = await batchSetMarks([
+      { path: "src/widget.ts", side: "RIGHT", start: 1, end: 2, on: true },
+    ]);
+
+    // 1. Write was not attempted (no network request)
+    expect(result).toBeUndefined();
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // 2. User visible toast distinguishes not-ready from a failure/rejection
+    expect(useUi.getState().toast).toBe("Review marks are not ready yet");
   });
 
   it("batchSetMarks updates the fetched range view a since scope renders from", async () => {
@@ -3491,6 +3522,12 @@ describe("marks actions", () => {
       },
     };
     queryClient.setQueryData(sessionKey(fixtureRef), session);
+    queryClient.setQueryData(marksKey(fixtureRef, SINCE), {
+      base: "aaaa11",
+      head: "head-sha",
+      coverage: {},
+      staleCount: 0,
+    });
 
     vi.stubGlobal(
       "fetch",

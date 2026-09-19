@@ -7,7 +7,7 @@ import type { ReviewPayload, SessionPayload } from "@purr/api-types";
 import { moveFile, toggleFolderView } from "../actions.ts";
 import { panelAnchors, type PanelLayout } from "../lib/panels.ts";
 import type { SessionWithRanges } from "../lib/scope.ts";
-import { marksKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
+import { marksKey, movesKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   emptyChurn,
@@ -80,9 +80,18 @@ const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
 );
 
 const renderFolder = (review: ReviewPayload = emptyReview): void => {
-  queryClient.setQueryData(sessionKey(fixtureRef), folderSession());
+  const session = folderSession();
+  queryClient.setQueryData(sessionKey(fixtureRef), session);
   queryClient.setQueryData(reviewKey(fixtureRef), review);
   queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+  queryClient.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), {
+    base: session.base,
+    head: session.head,
+    moves: [],
+    limited: false,
+    skippedFiles: 0,
+    skippedPaths: [],
+  });
   queryClient.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
   queryClient.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
   // Near sections' diffs; src/tail.ts is deliberately NOT seeded — if it were
@@ -1045,5 +1054,188 @@ describe("FolderDiff position preservation on display preference changes", () =>
     expect(section.querySelector(".file-section-old-path")?.textContent).toBe("src/old-name.ts");
     expect(section.querySelector(".file-section-rename-arrow")?.textContent?.trim()).toBe("→");
     expect(section.querySelector(".file-section-new-path")?.textContent).toBe("src/moved.ts");
+  });
+
+  it("folder view with several files renders the limited banner exactly once, while single-file view still renders it", () => {
+    const session = folderSession();
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    queryClient.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), {
+      base: session.base,
+      head: session.head,
+      moves: [],
+      limited: true,
+      skippedFiles: 1,
+      skippedPaths: ["src/generated/schema.ts"],
+    });
+    queryClient.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
+    queryClient.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
+    seedDiff("src/widget.ts");
+    seedDiff("src/other.ts");
+    seedDiff("src/huge.ts");
+
+    // 1. Folder view with multiple files under src
+    resetUi({
+      scope: "head",
+      dir: "src",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+    const { unmount } = render(<DiffPane />, { wrapper });
+
+    const banners = document.querySelectorAll(".move-index-status.move-limited");
+    expect(banners.length).toBe(1);
+    expect(banners[0]?.textContent).toContain(
+      "Move analysis stopped early — src/generated/schema.ts wasn't scanned",
+    );
+
+    // Verify it is placed at the top of .folder-diff and not repeated in .file-section bodies
+    const folderDiff = document.querySelector(".folder-diff");
+    expect(folderDiff?.firstElementChild).toBe(banners[0]);
+    expect(document.querySelectorAll(".file-section .move-index-status").length).toBe(0);
+
+    unmount();
+
+    // 2. Single-file view still renders it
+    resetUi({
+      scope: "head",
+      dir: null,
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+    render(<DiffPane />, { wrapper });
+
+    const singleBanners = document.querySelectorAll(".move-index-status.move-limited");
+    expect(singleBanners.length).toBe(1);
+    expect(singleBanners[0]?.textContent).toContain(
+      "Move analysis stopped early — src/generated/schema.ts wasn't scanned",
+    );
+  });
+
+  it("folder view renders the loading state exactly once", () => {
+    const session = folderSession();
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    queryClient.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
+    queryClient.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
+    seedDiff("src/widget.ts");
+    seedDiff("src/other.ts");
+    seedDiff("src/huge.ts");
+
+    resetUi({
+      scope: "head",
+      dir: "src",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/moves")) {
+        return new Promise<Response>(() => {}); // Stays pending
+      }
+      return new Response(JSON.stringify({ files: [] }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    render(<DiffPane />, { wrapper });
+
+    const loadingBanners = document.querySelectorAll(".move-index-status.move-loading");
+    expect(loadingBanners.length).toBe(1);
+    expect(loadingBanners[0]?.textContent).toContain("Checking for moved code…");
+    expect(document.querySelectorAll(".file-section .move-index-status").length).toBe(0);
+  });
+
+  it("folder view renders the error state exactly once", async () => {
+    const session = folderSession();
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    queryClient.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
+    queryClient.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
+    seedDiff("src/widget.ts");
+    seedDiff("src/other.ts");
+    seedDiff("src/huge.ts");
+
+    resetUi({
+      scope: "head",
+      dir: "src",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+
+    const errorFetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/moves")) {
+        return new Response(JSON.stringify({ error: "moves daemon disconnected" }), {
+          status: 500,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ files: [] }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", errorFetchSpy);
+
+    render(<DiffPane />, { wrapper });
+
+    await waitFor(() => {
+      const errorBanners = document.querySelectorAll(".move-index-status.move-error");
+      expect(errorBanners.length).toBe(1);
+      expect(errorBanners[0]?.textContent).toContain(
+        "Moved code detection unavailable: moves daemon disconnected",
+      );
+    });
+    expect(document.querySelectorAll(".file-section .move-index-status").length).toBe(0);
+  });
+
+  it("folder view renders the in-progress complete: false state exactly once", () => {
+    const session = folderSession();
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    queryClient.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
+    queryClient.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
+    queryClient.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), {
+      base: session.base,
+      head: session.head,
+      moves: [],
+      complete: false,
+      limited: false,
+      skippedFiles: 0,
+      skippedPaths: [],
+    });
+    seedDiff("src/widget.ts");
+    seedDiff("src/other.ts");
+    seedDiff("src/huge.ts");
+
+    resetUi({
+      scope: "head",
+      dir: "src",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+
+    render(<DiffPane />, { wrapper });
+
+    const banners = document.querySelectorAll(".move-index-status.move-loading");
+    expect(banners.length).toBe(1);
+    expect(banners[0]?.textContent).toContain("Move analysis is still running…");
+
+    // Placed once at the top of .folder-diff and not inside individual file sections
+    const folderDiff = document.querySelector(".folder-diff");
+    expect(folderDiff?.firstElementChild).toBe(banners[0]);
+    expect(document.querySelectorAll(".file-section .move-index-status").length).toBe(0);
   });
 });

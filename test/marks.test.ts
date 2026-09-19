@@ -24,6 +24,7 @@ import { type Session } from "../src/review.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
+import { resetForTests as resetViewedSync } from "../src/viewedSync.ts";
 
 /* ------------------------------------------------------------- state / isolation */
 
@@ -738,10 +739,7 @@ void test("POST /api/pr/.../marks/batch applies marks atomically and returns pro
   const prev = process.env.PURR_STATE_DIR;
   process.env.PURR_STATE_DIR = stateDirectory;
   resetConnectivity();
-  t.after(() => {
-    process.env.PURR_STATE_DIR = prev;
-    resetConnectivity();
-  });
+  resetViewedSync();
 
   const { cloneDir, headOid, baseOid } = makeScratchRepos(root);
   writeFileSync(
@@ -751,7 +749,12 @@ void test("POST /api/pr/.../marks/batch applies marks atomically and returns pro
 
   const gh = installFakeGh(t);
   const server = await startServer({ initial: null, port: 0, open: false });
-  t.after(() => server.close());
+  t.after(async () => {
+    resetViewedSync();
+    resetConnectivity();
+    process.env.PURR_STATE_DIR = prev;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
@@ -785,10 +788,17 @@ void test("POST /api/pr/.../marks/batch applies marks atomically and returns pro
       changedFiles: 1,
       commits: [
         {
-          oid: headOid,
-          messageHeadline: "update",
+          oid: baseOid,
+          messageHeadline: "initial",
           authoredDate: "2026-09-01T00:00:00Z",
           committedDate: "2026-09-01T00:00:00Z",
+          authors: [{ login: "author" }],
+        },
+        {
+          oid: headOid,
+          messageHeadline: "update",
+          authoredDate: "2026-09-01T00:01:00Z",
+          committedDate: "2026-09-01T00:01:00Z",
           authors: [{ login: "author" }],
         },
       ],
@@ -884,6 +894,67 @@ void test("POST /api/pr/.../marks/batch applies marks atomically and returns pro
   assert.equal(fullPayload.files[0]?.reviewed, true);
   assert.equal(fullPayload.files[0]?.headChanged, true);
   assert.equal(fullPayload.summary.reviewed, 1);
+
+  // 7. Commit-scoped batch where expectedBase is the resolved 40-hex parent OID (baseOid),
+  // while the route resolves scope to headOid^.
+  // Must SUCCEED and write the marks.
+  const commitScopeRes = await fetch(`${pr}/marks/batch`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      scope: headOid,
+      expectedBase: baseOid, // 40-hex parent oid, not `${headOid}^`
+      expectedHead: headOid,
+      changes: [{ path: "file.ts", side: "RIGHT", start: 2, end: 2, on: true }],
+    }),
+  });
+  assert.equal(commitScopeRes.status, 200, await commitScopeRes.clone().text());
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+  const commitScopePayload = (await commitScopeRes.json()) as MarkBatchResponse;
+  assert.ok(commitScopePayload.coverage["file.ts"]?.newLines.includes(2));
+
+  // 8. The same request with a genuinely wrong expectedBase must still 400
+  const wrongBaseRes = await fetch(`${pr}/marks/batch`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      scope: headOid,
+      expectedBase: "1111111111111111111111111111111111111111", // genuinely stale/different commit
+      expectedHead: headOid,
+      changes: [{ path: "file.ts", side: "RIGHT", start: 2, end: 2, on: true }],
+    }),
+  });
+  assert.equal(wrongBaseRes.status, 400);
+
+  // 9. A garbage expectedBase (not a valid rev) must still 400
+  const garbageBaseRes = await fetch(`${pr}/marks/batch`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      scope: headOid,
+      expectedBase: "not-a-valid-sha-or-rev",
+      expectedHead: headOid,
+      changes: [{ path: "file.ts", side: "RIGHT", start: 2, end: 2, on: true }],
+    }),
+  });
+  assert.equal(garbageBaseRes.status, 400);
+
+  // 10. The existing empty-tree / first-commit path: root commit (baseOid) has no parents in git
+  // When scope is baseOid, revs.base resolves to EMPTY_TREE_SHA and expectedBase is baseOid^
+  const emptyTreeRes = await fetch(`${pr}/marks/batch`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      scope: baseOid,
+      expectedBase: `${baseOid}^`, // symbolic root parent matching EMPTY_TREE_SHA
+      expectedHead: baseOid,
+      changes: [{ path: "file.ts", side: "RIGHT", start: 1, end: 1, on: true }],
+    }),
+  });
+  assert.equal(emptyTreeRes.status, 200, await emptyTreeRes.clone().text());
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+  const emptyTreePayload = (await emptyTreeRes.json()) as MarkBatchResponse;
+  assert.deepEqual(emptyTreePayload.coverage["file.ts"]?.newLines, [1]);
 });
 
 void test("marks on byte-identical files do not hijack each other", () => {
@@ -1023,10 +1094,7 @@ void test("POST /marks/batch handles LEFT marks on renamed file using destinatio
   const prev = process.env.PURR_STATE_DIR;
   process.env.PURR_STATE_DIR = stateDirectory;
   resetConnectivity();
-  t.after(() => {
-    process.env.PURR_STATE_DIR = prev;
-    resetConnectivity();
-  });
+  resetViewedSync();
 
   const originDir = join(root, "github.com", "octo", "renamesmoke.git");
   mkdirSync(originDir, { recursive: true });
@@ -1065,7 +1133,12 @@ void test("POST /marks/batch handles LEFT marks on renamed file using destinatio
 
   const gh = installFakeGh(t);
   const server = await startServer({ initial: null, port: 0, open: false });
-  t.after(() => server.close());
+  t.after(async () => {
+    resetViewedSync();
+    resetConnectivity();
+    process.env.PURR_STATE_DIR = prev;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
@@ -1082,7 +1155,7 @@ void test("POST /marks/batch handles LEFT marks on renamed file using destinatio
   );
 
   gh.respondWhen(
-    "view",
+    "pr view",
     JSON.stringify({
       id: "PR_smoke1",
       number: 1,

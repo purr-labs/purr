@@ -61,6 +61,7 @@ export interface RawDiffOptions {
   range?: { from: string; to: string; exclusiveFrom?: boolean };
   path?: string;
   paths?: string[];
+  oldPath?: string;
   context?: number;
   dir?: string;
   /** Runs `git diff -w`, dropping whitespace-only changes from the output. */
@@ -826,6 +827,7 @@ export const rawDiff = ({
   range,
   path,
   paths,
+  oldPath,
   context = 3,
   dir,
   ignoreWhitespace,
@@ -838,9 +840,22 @@ export const rawDiff = ({
   const args = ["diff", `--unified=${context}`, "-M", "--no-color"];
   if (ignoreWhitespace) args.push("-w");
   args.push(...span);
-  const targets = paths ?? (path ? [path] : []);
+  const targets = paths ?? (path ? (oldPath && oldPath !== path ? [oldPath, path] : [path]) : []);
   if (targets.length > 0) args.push("--", ...targets);
-  return gitOrNull(...inDir(dir, args)) ?? "";
+  const diffOutput = gitOrNull(...inDir(dir, args));
+  if (diffOutput !== null) {
+    return diffOutput;
+  }
+  // Lazy fallback for root commit: only if diffing against `${commit}^` failed,
+  // check if `commit` is a valid root commit (has no parents).
+  if (commit && hasCommit(commit, dir) && commitParents(commit, dir).length === 0) {
+    const fallbackArgs = ["diff", `--unified=${context}`, "-M", "--no-color"];
+    if (ignoreWhitespace) fallbackArgs.push("-w");
+    fallbackArgs.push(EMPTY_TREE_SHA, commit);
+    if (targets.length > 0) fallbackArgs.push("--", ...targets);
+    return gitOrNull(...inDir(dir, fallbackArgs)) ?? "";
+  }
+  return "";
 };
 
 /** `@@ -a[,b] +c[,d] @@` — a unified-diff hunk header; counts default to 1. */

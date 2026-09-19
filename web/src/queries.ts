@@ -22,6 +22,8 @@ import type {
   LineMapPayload,
   MentionablePayload,
   MergeBoxPayload,
+  MoveComparisonResponse,
+  MovesResponse,
   PrActivityPayload,
   PrChecksPayload,
   PrIdentitiesPayload,
@@ -45,6 +47,8 @@ import { api, post } from "./api.ts";
 import { deriveCourt, type CourtVerdict } from "./lib/court.ts";
 import { buildParticipantKinds, resolveMentionUrl } from "./lib/mentionLinks.ts";
 import { parsePrRefKey, prRefKey } from "./lib/prRef.ts";
+import { formatScope, parseScope, HEAD_SCOPE } from "./lib/scope.ts";
+import { nextMovesRequestSeq, tagMovesResponse } from "./lib/moveContext.ts";
 import { identityFromSession } from "./lib/tabIdentity.ts";
 import { useCachedQueries, useCachedQuery } from "./lib/useCachedQuery.ts";
 import type { BlobRef, LineMapLookup } from "./lib/threadPlacement.ts";
@@ -160,12 +164,15 @@ export const useNotes = (): UseQueryResult<NotesPayload> => {
 /**
  * Projected line-level coverage for the current scope.
  */
-export const useMarks = (scope: string): UseQueryResult<MarksPayload> => {
+export const useMarks = (
+  scope: string,
+  options?: { enabled?: boolean },
+): UseQueryResult<MarksPayload> => {
   const pr = useRoutedPr();
   const normalizedScope = scope || "head";
   return useQuery({
     queryKey: pr ? marksKey(pr, normalizedScope) : ["marks", "none", normalizedScope],
-    enabled: pr !== null,
+    enabled: pr !== null && (options?.enabled ?? true),
     queryFn: () =>
       api<MarksPayload>(
         `${prPath(pr!)}/marks${normalizedScope !== "head" ? `?scope=${encodeURIComponent(normalizedScope)}` : ""}`,
@@ -617,6 +624,85 @@ export const useDiff = (path: string | null): UseQueryResult<DiffResponse> => {
   });
 };
 
+export const canonicalScope = (raw: string | null | undefined): string => {
+  const parsed = parseScope(raw);
+  return parsed ? formatScope(parsed) : raw || HEAD_SCOPE;
+};
+
+export const movesKey = (ref: PrRefPayload, scope: string, _base?: string, _head?: string) =>
+  ["moves", prKey(ref), canonicalScope(scope)] as const;
+
+/**
+ * Detected code moves across the current review scope.
+ * Keyed by PR and canonical scope string so that query key identity is stable,
+ * distinct per scope, and avoids client-side revision resolution.
+ */
+export const useMoves = (options: { enabled?: boolean } = {}): UseQueryResult<MovesResponse> => {
+  const pr = useUi((state) => state.pr);
+  const scope = useUi((state) => state.scope);
+  const booted = useUi((state) => state.booted);
+  const isEnabled = (options.enabled ?? true) && pr !== null && booted;
+  return useQuery({
+    queryKey: pr ? movesKey(pr, scope) : ["moves", "none"],
+    enabled: isEnabled,
+    // Deliberately NO placeholderData: keepPreviousData so stale-scope data never decorates current rows.
+    queryFn: async () => {
+      const params = new URLSearchParams();
+      const parsed = parseScope(scope);
+      if (parsed && parsed.kind !== "head") {
+        params.set("commit", formatScope(parsed));
+      } else if (scope && scope !== "head") {
+        params.set("commit", scope);
+      }
+      const query = params.toString();
+      const scopeKey = canonicalScope(scope);
+      const seq = nextMovesRequestSeq(scopeKey);
+      const res = await api<MovesResponse>(`${prPath(pr!)}/moves${query ? `?${query}` : ""}`);
+      return tagMovesResponse(res, seq);
+    },
+  });
+};
+
+export const moveComparisonKey = (
+  ref: PrRefPayload,
+  id: string,
+  scope: string,
+  base: string,
+  head: string,
+) => ["move-compare", prKey(ref), id, scope, base, head] as const;
+
+/**
+ * On-demand comparison details for one detected code move.
+ * Validates expected revisions against current scope.
+ */
+export const useMoveComparison = (
+  id: string | null,
+  expectedBase?: string,
+  expectedHead?: string,
+): UseQueryResult<MoveComparisonResponse> => {
+  const pr = useUi((state) => state.pr);
+  const scope = useUi((state) => state.scope);
+  const booted = useUi((state) => state.booted);
+  const base = expectedBase && expectedBase.length > 0 ? expectedBase : undefined;
+  const head = expectedHead && expectedHead.length > 0 ? expectedHead : undefined;
+  return useQuery({
+    queryKey:
+      pr && id && base && head
+        ? moveComparisonKey(pr, id, scope, base, head)
+        : ["move-compare", "none"],
+    enabled: pr !== null && booted && Boolean(id && base && head),
+    queryFn: () => {
+      const params = new URLSearchParams({
+        id: id!,
+        base: base!,
+        head: head!,
+      });
+      if (scope !== "head") params.set("commit", scope);
+      return api<MoveComparisonResponse>(`${prPath(pr!)}/moves/compare?${params}`);
+    },
+  });
+};
+
 /** Prefetches full context in the background so switching context is instantaneous. */
 export const prefetchFullDiff = (
   pr: PrRefPayload | null,
@@ -732,7 +818,6 @@ export const fetchBulkDiff = async (
   });
   return response;
 };
-
 /** How wide the excerpt diff is fetched — mirrors the widest `x` context step. */
 const EXCERPT_CONTEXT = 100000;
 
@@ -924,6 +1009,7 @@ export const useBlobLines = (
       },
     })),
   });
+  const resultsSig = results.map((r) => (r.data ? 1 : r.isError ? 2 : 0)).join(",");
   return useMemo(() => {
     const states = new Map<string, BlobLinesState>();
     requests.forEach(({ rev, path, from, to }, index) => {
@@ -937,9 +1023,8 @@ export const useBlobLines = (
     });
     return ({ rev, path, from, to }) =>
       states.get(`${rev}\0${path}\0${from}\0${to}`) ?? LINES_LOADING;
-    // `results` is a fresh array every render; its data/error states are what matter.
-    // oxlint-disable-next-line react-hooks/exhaustive-deps
-  }, [requests, ...results.map((result) => result.data ?? result.isError)]);
+    // `results` is a fresh array every render; `resultsSig` captures data/error transitions with a fixed-size dependency array.
+  }, [requests, resultsSig]);
 };
 
 /**

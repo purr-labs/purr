@@ -11,7 +11,8 @@ import type {
 } from "@purr/api-types";
 import * as git from "./git.ts";
 import * as review from "./review.ts";
-import { parseRangeScope, parseSinceScope, type CommitRange } from "./range.ts";
+import type { CommitRange } from "./range.ts";
+import { resolveScopeOids, formatScope, type Scope } from "./scope.ts";
 import type { Session } from "./review.ts";
 import { ABSENT_BLOB, type ReviewState } from "./state.ts";
 
@@ -451,7 +452,7 @@ export const clearMarksForFileInScope = (
   });
   if (!hasMatchingMark) return;
 
-  const revs = resolveScopeRevisions(session, scope);
+  const revs = resolveScopeOids(session, scope);
 
   let fileDiff: DiffFileInput | undefined;
   if (options?.diffFiles) {
@@ -590,7 +591,7 @@ export const materializeApprovalForFile = (
   scope?: string | { commit?: string; range?: CommitRange } | null,
   diffFiles?: DiffFileInput[],
 ): { oldBlob: string; newBlob: string } => {
-  const revs = resolveScopeRevisions(session, scope);
+  const revs = resolveScopeOids(session, scope);
   session.state.marks ??= [];
 
   let fileDiff: DiffFileInput | undefined;
@@ -668,50 +669,6 @@ export interface ProjectMarksOptions {
   renameLineage?: RenameLineage;
 }
 
-export interface ScopeRevisions {
-  base: string;
-  head: string;
-}
-
-/**
- * Resolves a scope string into its base and head revisions.
- */
-export const resolveScopeRevisions = (
-  session: Session,
-  commitOrRange?: string | { commit?: string; range?: CommitRange } | null,
-): ScopeRevisions => {
-  if (!commitOrRange || commitOrRange === "head") {
-    return { base: session.base, head: session.head };
-  }
-  if (typeof commitOrRange === "string") {
-    if (commitOrRange.startsWith("since:")) {
-      const oid = parseSinceScope(commitOrRange);
-      return { base: oid ?? session.base, head: session.head };
-    }
-    if (commitOrRange.includes("..")) {
-      const parsed = parseRangeScope(commitOrRange);
-      if (parsed) {
-        const base = parsed.exclusiveFrom === true ? parsed.from : `${parsed.from}^`;
-        return { base, head: parsed.to };
-      }
-    }
-    const parents = git.commitParents(commitOrRange, session.dir);
-    const base = parents[0] ? `${commitOrRange}^` : git.EMPTY_TREE_SHA;
-    return { base, head: commitOrRange };
-  }
-  if (commitOrRange.commit) {
-    const parents = git.commitParents(commitOrRange.commit, session.dir);
-    const base = parents[0] ? `${commitOrRange.commit}^` : git.EMPTY_TREE_SHA;
-    return { base, head: commitOrRange.commit };
-  }
-  if (commitOrRange.range) {
-    const range = commitOrRange.range;
-    const base = range.exclusiveFrom === true ? range.from : `${range.from}^`;
-    return { base, head: range.to };
-  }
-  return { base: session.base, head: session.head };
-};
-
 /**
  * Projects all marks onto the target scope's diff.
  * Server, pure, unit-tested.
@@ -736,17 +693,19 @@ const projectMarksCache = new WeakMap<
 
 export const projectMarks = (
   session: Session,
-  commitOrRange?: string | { commit?: string; range?: CommitRange } | null,
+  commitOrRange?: string | Scope | { commit?: string; range?: CommitRange } | null,
   options?: ProjectMarksOptions,
 ): Map<string, { newLines: Set<number>; oldLines: Set<number> }> => {
   const scopeKey =
     typeof commitOrRange === "string"
       ? commitOrRange
-      : commitOrRange?.commit
-        ? `commit:${commitOrRange.commit}`
-        : commitOrRange?.range
-          ? `range:${commitOrRange.range.from}..${commitOrRange.range.to}:${commitOrRange.range.exclusiveFrom ? "ex" : "inc"}`
-          : "head";
+      : typeof commitOrRange === "object" && commitOrRange !== null && "kind" in commitOrRange
+        ? formatScope(commitOrRange)
+        : commitOrRange?.commit
+          ? `commit:${commitOrRange.commit}`
+          : commitOrRange?.range
+            ? `range:${commitOrRange.range.from}..${commitOrRange.range.to}:${commitOrRange.range.exclusiveFrom ? "ex" : "inc"}`
+            : "head";
 
   let sessionCache = projectMarksCache.get(session);
   if (!options?.diffFiles && !options?.lineMapFn) {
@@ -760,7 +719,7 @@ export const projectMarks = (
     }
   }
 
-  const revs = resolveScopeRevisions(session, commitOrRange);
+  const revs = resolveScopeOids(session, commitOrRange);
   let diffFiles: DiffFileInput[];
   if (options?.diffFiles) {
     diffFiles = options.diffFiles;

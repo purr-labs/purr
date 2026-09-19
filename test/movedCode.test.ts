@@ -1,0 +1,3032 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parseDiff } from "../src/git.ts";
+import {
+  computeMoveId,
+  detectMoves,
+  qualifiesBoundaryAffix,
+  MAX_SKIPPED_PATHS,
+  DETECTOR_VERSION,
+  PHASE_A_OPTIONS,
+  PHASE_B_OPTIONS,
+  isGroupMove,
+  getMoveGroup,
+} from "../src/movedCode.ts";
+import type { MoveDetectionOptions, MoveDetectionProgress } from "../src/movedCode.ts";
+import type { CodeMove, DiffFile } from "@purr/api-types";
+
+/* ------------------------------------------------------------- exact moves */
+
+void test("detectMoves finds an exact function moved between files with inclusive line ranges", () => {
+  const diff = `diff --git a/a.ts b/a.ts
+index 1111111..2222222 100644
+--- a/a.ts
++++ b/a.ts
+@@ -10,6 +10,1 @@
+-function calculateTotal(items: number[]): number {
+-  let sum = 0;
+-  for (const n of items) {
+-    sum += n;
+-  }
+-  return sum;
+-}
+ context
+diff --git a/b.ts b/b.ts
+index 3333333..4444444 100644
+--- a/b.ts
++++ b/b.ts
+@@ -25,1 +25,7 @@
+ context
++function calculateTotal(items: number[]): number {
++  let sum = 0;
++  for (const n of items) {
++    sum += n;
++  }
++  return sum;
++}
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.curtailed, false);
+  assert.equal(result.skippedFiles, 0);
+  assert.equal(result.moves.length, 1);
+
+  const move = result.moves[0]!;
+  assert.equal(move.kind, "exact");
+  assert.deepEqual(move.source, {
+    path: "a.ts",
+    startLine: 10,
+    endLine: 16,
+  });
+  assert.deepEqual(move.target, {
+    path: "b.ts",
+    startLine: 26,
+    endLine: 32,
+  });
+  assert.ok(typeof move.id === "string" && move.id.length > 0);
+});
+
+void test("detectMoves supports extraction into a brand new file", () => {
+  const diff = `diff --git a/src/old.ts b/src/old.ts
+index 1111111..2222222 100644
+--- a/src/old.ts
++++ b/src/old.ts
+@@ -50,5 +50,1 @@
+-export function formatCurrency(cents: number): string {
+-  const dollars = cents / 100;
+-  return dollars.toFixed(2);
+-}
+ context
+diff --git a/src/currency.ts b/src/currency.ts
+new file mode 100644
+index 0000000..3333333
+--- /dev/null
++++ b/src/currency.ts
+@@ -0,0 +1,4 @@
++export function formatCurrency(cents: number): string {
++  const dollars = cents / 100;
++  return dollars.toFixed(2);
++}
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  const move = result.moves[0]!;
+  assert.equal(move.kind, "exact");
+  assert.deepEqual(move.source, {
+    path: "src/old.ts",
+    startLine: 50,
+    endLine: 53,
+  });
+  assert.deepEqual(move.target, {
+    path: "src/currency.ts",
+    startLine: 1,
+    endLine: 4,
+  });
+});
+
+/* ------------------------------------------------------------- sub-block matching */
+
+void test("detectMoves finds sub-blocks inside larger deletion hunks without excluding the region", () => {
+  const diff = `diff --git a/src/large.ts b/src/large.ts
+index 1111111..2222222 100644
+--- a/src/large.ts
++++ b/src/large.ts
+@@ -1,15 +1,1 @@
+-const prefix = "pre";
+-const count = 42;
+-function helperExtracted(x: number): number {
+-  const factor = 10;
+-  return x * factor + 1;
+-}
+-const suffix = "post";
+-const unused = true;
+-const anotherOne = false;
+-const finalVal = 999;
+ context
+diff --git a/src/extracted.ts b/src/extracted.ts
+new file mode 100644
+index 0000000..4444444
+--- /dev/null
++++ b/src/extracted.ts
+@@ -0,0 +1,4 @@
++function helperExtracted(x: number): number {
++  const factor = 10;
++  return x * factor + 1;
++}
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  const move = result.moves[0]!;
+  assert.equal(move.kind, "exact");
+  assert.deepEqual(move.source, {
+    path: "src/large.ts",
+    startLine: 3,
+    endLine: 6,
+  });
+  assert.deepEqual(move.target, {
+    path: "src/extracted.ts",
+    startLine: 1,
+    endLine: 4,
+  });
+});
+
+void test("detectMoves finds multiple independent sub-blocks extracted to different targets", () => {
+  const diff = `diff --git a/src/monolith.ts b/src/monolith.ts
+index 1111111..2222222 100644
+--- a/src/monolith.ts
++++ b/src/monolith.ts
+@@ -10,16 +10,1 @@
+-function firstModuleLogic(a: string): string {
+-  const res = a.trim();
+-  return res.toLowerCase();
+-}
+-const spacer = "----";
+-function secondModuleLogic(b: number): number {
+-  const mult = 2;
+-  return b * mult;
+-}
+ context
+diff --git a/src/sub1.ts b/src/sub1.ts
+new file mode 100644
+--- /dev/null
++++ b/src/sub1.ts
+@@ -0,0 +1,4 @@
++function firstModuleLogic(a: string): string {
++  const res = a.trim();
++  return res.toLowerCase();
++}
+diff --git a/src/sub2.ts b/src/sub2.ts
+new file mode 100644
+--- /dev/null
++++ b/src/sub2.ts
+@@ -0,0 +1,4 @@
++function secondModuleLogic(b: number): number {
++  const mult = 2;
++  return b * mult;
++}
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 2);
+  assert.deepEqual(result.moves[0]!.source, {
+    path: "src/monolith.ts",
+    startLine: 10,
+    endLine: 13,
+  });
+  assert.equal(result.moves[0]!.target.path, "src/sub1.ts");
+
+  assert.deepEqual(result.moves[1]!.source, {
+    path: "src/monolith.ts",
+    startLine: 15,
+    endLine: 18,
+  });
+  assert.equal(result.moves[1]!.target.path, "src/sub2.ts");
+});
+
+/* ------------------------------------------------------------- reindented and edited */
+
+void test("detectMoves marks reindented moves as edited kind", () => {
+  const diff = `diff --git a/src/old.ts b/src/old.ts
+index 1111111..2222222 100644
+--- a/src/old.ts
++++ b/src/old.ts
+@@ -1,5 +1,1 @@
+-function parseConfig(raw: string): object {
+-  const parsed = JSON.parse(raw);
+-  return parsed;
+-}
+ context
+diff --git a/src/new.ts b/src/new.ts
+new file mode 100644
+--- /dev/null
++++ b/src/new.ts
+@@ -0,0 +1,6 @@
++class ConfigService {
++  function parseConfig(raw: string): object {
++    const parsed = JSON.parse(raw);
++    return parsed;
++  }
++}
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  const move = result.moves[0]!;
+  assert.equal(move.kind, "edited");
+  assert.deepEqual(move.source, {
+    path: "src/old.ts",
+    startLine: 1,
+    endLine: 4,
+  });
+  assert.deepEqual(move.target, {
+    path: "src/new.ts",
+    startLine: 2,
+    endLine: 5,
+  });
+});
+
+void test("detectMoves identifies lightly edited moves across files as edited kind", () => {
+  const diff = `diff --git a/src/builder.ts b/src/builder.ts
+index 1111111..2222222 100644
+--- a/src/builder.ts
++++ b/src/builder.ts
+@@ -10,6 +10,1 @@
+-function buildSqlQuery(table: string, id: number): string {
+-  const selectClause = "SELECT id, count FROM " + table;
+-  const whereClause = "WHERE id = " + id;
+-  const orderClause = "ORDER BY id ASC";
+-  return selectClause + " " + whereClause + " " + orderClause;
+-}
+ context
+diff --git a/src/queries.ts b/src/queries.ts
+new file mode 100644
+--- /dev/null
++++ b/src/queries.ts
+@@ -0,0 +1,6 @@
++function buildSqlQuery(table: string, id: string): string {
++  const selectClause = "SELECT id, title FROM " + table;
++  const whereClause = "WHERE id = " + id;
++  const orderClause = "ORDER BY id DESC";
++  return selectClause + " " + whereClause + " " + orderClause;
++}
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  const move = result.moves[0]!;
+  assert.equal(move.kind, "edited");
+  assert.deepEqual(move.source, {
+    path: "src/builder.ts",
+    startLine: 10,
+    endLine: 15,
+  });
+  assert.deepEqual(move.target, {
+    path: "src/queries.ts",
+    startLine: 1,
+    endLine: 6,
+  });
+});
+
+void test("detectMoves handles moved functions with an internal line insertion as a single edited range", () => {
+  const diff = `diff --git a/src/oldService.ts b/src/oldService.ts
+index 1111111..2222222 100644
+--- a/src/oldService.ts
++++ b/src/oldService.ts
+@@ -1,7 +1,1 @@
+-function processOrder(orderId: string, amount: number) {
+-  validateOrder(orderId);
+-  chargeCard(amount);
+-  sendReceipt(orderId);
+-  return { status: "completed" };
+-}
+ context
+diff --git a/src/newService.ts b/src/newService.ts
+new file mode 100644
+--- /dev/null
++++ b/src/newService.ts
+@@ -0,0 +1,7 @@
++function processOrder(orderId: string, amount: number) {
++  validateOrder(orderId);
++  auditLog("process_order", orderId);
++  chargeCard(amount);
++  sendReceipt(orderId);
++  return { status: "completed" };
++}
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  const move = result.moves[0]!;
+  assert.equal(move.kind, "edited");
+  assert.deepEqual(move.source, {
+    path: "src/oldService.ts",
+    startLine: 1,
+    endLine: 6,
+  });
+  assert.deepEqual(move.target, {
+    path: "src/newService.ts",
+    startLine: 1,
+    endLine: 7,
+  });
+});
+
+void test("detectMoves suppresses in-place edits in renamed files", () => {
+  const diff = `diff --git a/old.ts b/renamed.ts
+similarity index 90%
+rename from old.ts
+rename to renamed.ts
+@@ -10,3 +10,3 @@
+-const x = 100;
+-const y = 200;
+-const z = 300;
++const x = 100;
++const y = 205;
++const z = 300;
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 0);
+});
+
+void test("detectMoves does not absorb adjacent unrelated lines into an exact move", () => {
+  const diff = `diff --git a/a.ts b/a.ts
+--- a/a.ts
++++ b/a.ts
+@@ -10,8 +10,1 @@
+-const scoreOld = 100;
+-function calculateTotal(items: number[]): number {
+-  let sum = 0;
+-  for (const n of items) {
+-    sum += n;
+-  }
+-  return sum;
+-}
+ context
+diff --git a/b.ts b/b.ts
+--- /dev/null
++++ b/b.ts
+@@ -0,0 +1,8 @@
++const scoreNew = 100;
++function calculateTotal(items: number[]): number {
++  let sum = 0;
++  for (const n of items) {
++    sum += n;
++  }
++  return sum;
++}
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  const move = result.moves[0]!;
+  assert.equal(move.kind, "exact");
+  assert.deepEqual(move.source, {
+    path: "a.ts",
+    startLine: 11,
+    endLine: 17,
+  });
+  assert.deepEqual(move.target, {
+    path: "b.ts",
+    startLine: 2,
+    endLine: 8,
+  });
+});
+
+/* ------------------------------------------------------------- same-file moves vs replacements */
+
+void test("detectMoves finds same-file moves between different hunks", () => {
+  const diff = `diff --git a/src/app.ts b/src/app.ts
+index 1111111..2222222 100644
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -10,5 +10,1 @@
+-function internalWorker(): void {
+-  const active = true;
+-  runTask(active);
+-}
+ contextLineOne
+@@ -80,1 +76,5 @@
+ contextLineTwo
++function internalWorker(): void {
++  const active = true;
++  runTask(active);
++}
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  const move = result.moves[0]!;
+  assert.equal(move.kind, "exact");
+  assert.equal(move.source.path, "src/app.ts");
+  assert.equal(move.target.path, "src/app.ts");
+  assert.equal(move.source.startLine, 10);
+  assert.equal(move.source.endLine, 13);
+  assert.equal(move.target.startLine, 77);
+  assert.equal(move.target.endLine, 80);
+});
+
+void test("detectMoves recognizes same-hunk function reordering/swap", () => {
+  const diff = `diff --git a/src/swap.ts b/src/swap.ts
+index 1111111..2222222 100644
+--- a/src/swap.ts
++++ b/src/swap.ts
+@@ -1,8 +1,8 @@
+-function alphaOrder(): string {
+-  const msg = "alpha";
+-  return msg;
+-}
+-function betaOrder(): string {
+-  const msg = "beta";
+-  return msg;
+-}
++function betaOrder(): string {
++  const msg = "beta";
++  return msg;
++}
++function alphaOrder(): string {
++  const msg = "alpha";
++  return msg;
++}
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 2);
+  const [m1, m2] = result.moves;
+  assert.equal(m1!.kind, "exact");
+  assert.equal(m2!.kind, "exact");
+  assert.deepEqual(m1!.source, { path: "src/swap.ts", startLine: 1, endLine: 4 });
+  assert.deepEqual(m1!.target, { path: "src/swap.ts", startLine: 5, endLine: 8 });
+
+  assert.deepEqual(m2!.source, { path: "src/swap.ts", startLine: 5, endLine: 8 });
+  assert.deepEqual(m2!.target, { path: "src/swap.ts", startLine: 1, endLine: 4 });
+});
+
+void test("detectMoves suppresses in-place same-hunk ordinary replacements", () => {
+  const diff = `diff --git a/src/replace.ts b/src/replace.ts
+index 1111111..2222222 100644
+--- a/src/replace.ts
++++ b/src/replace.ts
+@@ -10,6 +10,6 @@
+-function computeRatio(a: number, b: number): number {
+-  const numerator = a * 10;
+-  const denominator = b * 10;
+-  return numerator / denominator;
+-}
++function computeRatio(a: number, b: number): number {
++  const numerator = a * 100;
++  const denominator = b * 100;
++  return numerator / denominator;
++}
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  // An in-place edit in the same hunk is an ordinary replacement, NOT a move!
+  assert.equal(result.moves.length, 0);
+});
+
+void test("detectMoves suppresses same-hunk in-place reindentation", () => {
+  const diff = `diff --git a/src/indent.ts b/src/indent.ts
+index 1111111..2222222 100644
+--- a/src/indent.ts
++++ b/src/indent.ts
+@@ -5,5 +5,5 @@
+-  const itemA = 1;
+-  const itemB = 2;
+-  const itemC = 3;
+-  const itemD = 4;
++    const itemA = 1;
++    const itemB = 2;
++    const itemC = 3;
++    const itemD = 4;
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  // In-place reindentation in the same hunk is not a move!
+  assert.equal(result.moves.length, 0);
+});
+
+/* ------------------------------------------------------------- ambiguity & boilerplate suppression */
+
+void test("detectMoves rejects M x N ambiguous candidates (2 deleted, 2 added)", () => {
+  const diff = `diff --git a/src/source1.ts b/src/source1.ts
+index 1111111..2222222 100644
+--- a/src/source1.ts
++++ b/src/source1.ts
+@@ -1,5 +1,1 @@
+-function commonSnippet(): string {
+-  const value = "duplicate";
+-  return value;
+-}
+ context
+diff --git a/src/source2.ts b/src/source2.ts
+index 3333333..4444444 100644
+--- a/src/source2.ts
++++ b/src/source2.ts
+@@ -1,5 +1,1 @@
+-function commonSnippet(): string {
+-  const value = "duplicate";
+-  return value;
+-}
+ context
+diff --git a/src/dest1.ts b/src/dest1.ts
+new file mode 100644
+--- /dev/null
++++ b/src/dest1.ts
+@@ -0,0 +1,4 @@
++function commonSnippet(): string {
++  const value = "duplicate";
++  return value;
++}
+diff --git a/src/dest2.ts b/src/dest2.ts
+new file mode 100644
+--- /dev/null
++++ b/src/dest2.ts
+@@ -0,0 +1,4 @@
++function commonSnippet(): string {
++  const value = "duplicate";
++  return value;
++}
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  // M x N: two identical blocks deleted and two added is genuinely ambiguous; emit nothing!
+  assert.equal(result.moves.length, 0);
+});
+
+void test("detectMoves suppresses copies when source was not deleted", () => {
+  const diff = `diff --git a/src/dest.ts b/src/dest.ts
+new file mode 100644
+--- /dev/null
++++ b/src/dest.ts
+@@ -0,0 +1,4 @@
++function copiedFunction(): string {
++  const value = "hello";
++  return value;
++}
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  // Code was added, but no source deletion exists
+  assert.equal(result.moves.length, 0);
+});
+
+void test("detectMoves suppresses tiny or boilerplate non-substantive lines", () => {
+  const diff = `diff --git a/src/old.ts b/src/old.ts
+index 1111111..2222222 100644
+--- a/src/old.ts
++++ b/src/old.ts
+@@ -1,4 +1,1 @@
+-}
+-}
+-}
+ context
+diff --git a/src/new.ts b/src/new.ts
+new file mode 100644
+--- /dev/null
++++ b/src/new.ts
+@@ -0,0 +1,3 @@
++}
++}
++}
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 0);
+});
+
+/* ------------------------------------------------------------- renames and binaries */
+
+void test("detectMoves ignores whole-file rename-only changes", () => {
+  const diff = `diff --git a/old.ts b/renamed.ts
+similarity index 100%
+rename from old.ts
+rename to renamed.ts
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 0);
+  assert.equal(result.skippedFiles, 0);
+});
+
+void test("detectMoves skips binary files without counting them in skippedFiles or skippedPaths", () => {
+  const diff = `diff --git a/image.png b/image.png
+index 1111111..2222222 100644
+Binary files a/image.png and b/image.png differ
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 0);
+  assert.equal(result.skippedFiles, 0);
+  assert.deepEqual(result.skippedPaths, []);
+  assert.equal(result.curtailed, false);
+});
+
+/* ------------------------------------------------------------- deterministic ordering and IDs */
+
+void test("detectMoves produces deterministic ordering and stable IDs", () => {
+  const diff = `diff --git a/z.ts b/z.ts
+index 1111111..2222222 100644
+--- a/z.ts
++++ b/z.ts
+@@ -50,5 +50,1 @@
+-function zFunction(): string {
+-  const val = "zzz";
+-  return val;
+-}
+ context
+diff --git a/a.ts b/a.ts
+index 3333333..4444444 100644
+--- a/a.ts
++++ b/a.ts
+@@ -10,5 +10,1 @@
+-function aFunction(): string {
+-  const val = "aaa";
+-  return val;
+-}
+ context
+diff --git a/out.ts b/out.ts
+new file mode 100644
+--- /dev/null
++++ b/out.ts
+@@ -0,0 +1,8 @@
++function aFunction(): string {
++  const val = "aaa";
++  return val;
++}
++function zFunction(): string {
++  const val = "zzz";
++  return val;
++}
+`;
+  const files = parseDiff(diff);
+  const result1 = detectMoves(files);
+  const result2 = detectMoves(files);
+
+  assert.equal(result1.moves.length, 2);
+  assert.deepEqual(result1.moves, result2.moves);
+
+  // a.ts must precede z.ts deterministically
+  assert.equal(result1.moves[0]!.source.path, "a.ts");
+  assert.equal(result1.moves[1]!.source.path, "z.ts");
+
+  const expectedId0 = computeMoveId(result1.moves[0]!.source, result1.moves[0]!.target);
+  assert.equal(result1.moves[0]!.id, expectedId0);
+});
+
+/* ------------------------------------------------------------- limit budgets */
+
+void test("detectMoves honors maxMoves budget and sets limited flag", () => {
+  const diff = `diff --git a/a.ts b/a.ts
+index 1111111..2222222 100644
+--- a/a.ts
++++ b/a.ts
+@@ -1,4 +1,1 @@
+-function funcOne(): string {
+-  const a = "one";
+-  return a;
+-}
+ context
+diff --git a/b.ts b/b.ts
+index 3333333..4444444 100644
+--- a/b.ts
++++ b/b.ts
+@@ -1,4 +1,1 @@
+-function funcTwo(): string {
+-  const b = "two";
+-  return b;
+-}
+ context
+diff --git a/outA.ts b/outA.ts
+new file mode 100644
+--- /dev/null
++++ b/outA.ts
+@@ -0,0 +1,4 @@
++function funcOne(): string {
++  const a = "one";
++  return a;
++}
+diff --git a/outB.ts b/outB.ts
+new file mode 100644
+--- /dev/null
++++ b/outB.ts
+@@ -0,0 +1,4 @@
++function funcTwo(): string {
++  const b = "two";
++  return b;
++}
+`;
+  const files = parseDiff(diff);
+  const options: MoveDetectionOptions = { maxMoves: 1 };
+  const result = detectMoves(files, options);
+
+  assert.equal(result.moves.length, 1);
+  assert.equal(result.curtailed, true);
+});
+
+void test("detectMoves honors maxDiffLinesPerFile budget", () => {
+  const diff = `diff --git a/huge.ts b/huge.ts
+index 1111111..2222222 100644
+--- a/huge.ts
++++ b/huge.ts
+@@ -1,10 +1,1 @@
+-line1
+-line2
+-line3
+-line4
+-line5
+-line6
+-line7
+-line8
+-line9
+-line10
+ context
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files, { maxDiffLinesPerFile: 5 });
+
+  assert.equal(result.skippedFiles, 1);
+  assert.deepEqual(result.skippedPaths, ["huge.ts"]);
+  assert.equal(result.curtailed, true);
+  assert.equal(result.skippedFiles, result.skippedPaths.length);
+});
+
+void test("detectMoves honors maxTimeMs budget", () => {
+  const diff = `diff --git a/a.ts b/a.ts
+index 1111111..2222222 100644
+--- a/a.ts
++++ b/a.ts
+@@ -1,5 +1,1 @@
+-function funcTiming(): string {
+  const t = "test";
+  return t;
+}
+ context
+diff --git a/b.ts b/b.ts
+new file mode 100644
+--- /dev/null
++++ b/b.ts
+@@ -0,0 +1,4 @@
++function funcTiming(): string {
++  const t = "test";
++  return t;
++}
+`;
+  const files = parseDiff(diff);
+  // Setting maxTimeMs to 0 forces the budget check to trip immediately
+  const result = detectMoves(files, { maxTimeMs: 0 });
+
+  assert.equal(result.curtailed, true);
+});
+
+void test("detectMoves honors maxCandidates budget and sets limited flag", () => {
+  const diff = `diff --git a/a.ts b/a.ts
+index 1111111..2222222 100644
+--- a/a.ts
++++ b/a.ts
+@@ -1,5 +1,1 @@
+-function funcCandidate(): string {
+  const t = "test";
+  return t;
+}
+ context
+diff --git a/b.ts b/b.ts
+new file mode 100644
+--- /dev/null
++++ b/b.ts
+@@ -0,0 +1,4 @@
++function funcCandidate(): string {
+  const t = "test";
+  return t;
+}
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files, { maxCandidates: 0 });
+
+  assert.equal(result.curtailed, true);
+});
+
+void test("detectMoves Pass 3 backward lookahead handles line insertions with asymmetric source and target offsets", () => {
+  const diff = `diff --git a/src/calc_old.ts b/src/calc_old.ts
+--- a/src/calc_old.ts
++++ b/src/calc_old.ts
+@@ -10,6 +10,1 @@
+-function computeMetrics(a: number, b: number) {
+-  const stepOne = a * 2;
+-  const stepTwo = b * 3;
+-  const stepThree = stepOne + stepTwo;
+-  return stepThree;
+-}
+ context
+diff --git a/src/calc_new.ts b/src/calc_new.ts
+--- /dev/null
++++ b/src/calc_new.ts
+@@ -0,0 +1,12 @@
++const pad1 = "unrelated padding line 1";
++const pad2 = "unrelated padding line 2";
++const pad3 = "unrelated padding line 3";
++const pad4 = "unrelated padding line 4";
++const pad5 = "unrelated padding line 5";
++function computeMetrics(a: number, b: number) {
++  const stepOne = a * 2;
++  const insertedAudit = logOperation("audit");
++  const stepTwo = b * 3;
++  const stepThree = stepOne + stepTwo;
++  return stepThree;
++}
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  const move = result.moves[0]!;
+  assert.equal(move.kind, "edited");
+  assert.deepEqual(move.source, {
+    path: "src/calc_old.ts",
+    startLine: 10,
+    endLine: 15,
+  });
+  assert.deepEqual(move.target, {
+    path: "src/calc_new.ts",
+    startLine: 6,
+    endLine: 12,
+  });
+});
+
+/* ------------------------------------------------------------- boundary absorption */
+
+void test("detectMoves absorbs leading and trailing boundaries with column markers on partial line extraction", () => {
+  const diff = `diff --git a/a.ts b/a.ts
+--- a/a.ts
++++ b/a.ts
+@@ -1,8 +1,3 @@
+-const arr = [{ foo: 1,
+-  bar: 2,
+-  baz: 3 },
+-{ foo: 2,
+-  bar: 3,
+-  baz: 5 }].map(a => {
++const arr = objArr.map(a => {
+   return a.bar;
+ })
+diff --git a/b.ts b/b.ts
+new file mode 100644
+--- /dev/null
++++ b/b.ts
+@@ -0,0 +1,6 @@
++export const objArr = [{ foo: 1,
++  bar: 2,
++  baz: 3 },
++{ foo: 2,
++  bar: 3,
++  baz: 5 }];
++`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  const move = result.moves[0]!;
+  assert.equal(move.kind, "exact");
+  assert.deepEqual(move.source, {
+    path: "a.ts",
+    startLine: 1,
+    endLine: 6,
+    startColumn: 13,
+    endColumn: 11,
+  });
+  assert.deepEqual(move.target, {
+    path: "b.ts",
+    startLine: 1,
+    endLine: 6,
+    startColumn: 23,
+    endColumn: 11,
+  });
+
+  const delLine1 = "const arr = [{ foo: 1,";
+  const addLine1 = "export const objArr = [{ foo: 1,";
+  const delLine6 = "  baz: 5 }].map(a => {";
+  const addLine6 = "  baz: 5 }];";
+  assert.equal(delLine1.slice(move.source.startColumn - 1), "[{ foo: 1,");
+  assert.equal(addLine1.slice(move.target.startColumn - 1), "[{ foo: 1,");
+  assert.equal(delLine6.slice(0, move.source.endColumn), "  baz: 5 }]");
+  assert.equal(addLine6.slice(0, move.target.endColumn), "  baz: 5 }]");
+});
+
+void test("detectMoves does not absorb boundary lines when they share only whitespace", () => {
+  const diff = `diff --git a/src/orig.ts b/src/orig.ts
+--- a/src/orig.ts
++++ b/src/orig.ts
+@@ -1,6 +1,1 @@
+-    // original unshared heading
+-    const alpha = 1;
+-    const beta = 2;
+-    const gamma = 3;
+-    const delta = 4;
+-    origFooterAction();
++    context
+diff --git a/src/dest.ts b/src/dest.ts
+new file mode 100644
+--- /dev/null
++++ b/src/dest.ts
+@@ -0,0 +1,6 @@
++    // different unshared header
++    const alpha = 1;
++    const beta = 2;
++    const gamma = 3;
++    const delta = 4;
++    destFooterOther();
++`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  const move = result.moves[0]!;
+  assert.deepEqual(move.source, {
+    path: "src/orig.ts",
+    startLine: 2,
+    endLine: 5,
+  });
+  assert.deepEqual(move.target, {
+    path: "src/dest.ts",
+    startLine: 2,
+    endLine: 5,
+  });
+});
+
+void test("detectMoves does not absorb boundary lines when shared affix is lone punctuation like });", () => {
+  const diff = `diff --git a/src/caller.ts b/src/caller.ts
+--- a/src/caller.ts
++++ b/src/caller.ts
+@@ -1,5 +1,1 @@
+-    item.process();
+-    item.validate();
+-    item.save();
+-  }); return first;
++    context
+diff --git a/src/worker.ts b/src/worker.ts
+new file mode 100644
+--- /dev/null
++++ b/src/worker.ts
+@@ -0,0 +1,4 @@
++    item.process();
++    item.validate();
++    item.save();
++  }); throw err;
++`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  const move = result.moves[0]!;
+  assert.deepEqual(move.source, {
+    path: "src/caller.ts",
+    startLine: 1,
+    endLine: 3,
+  });
+  assert.deepEqual(move.target, {
+    path: "src/worker.ts",
+    startLine: 1,
+    endLine: 3,
+  });
+});
+
+void test("detectMoves absorbs only one boundary when only one end qualifies", () => {
+  const diff = `diff --git a/src/init_old.ts b/src/init_old.ts
+--- a/src/init_old.ts
++++ b/src/init_old.ts
+@@ -1,6 +1,1 @@
+-const config = initializeApp({
+-  host: "localhost",
+-  port: 8080,
+-  timeout: 5000,
+-}); console.log("old");
++context
+diff --git a/src/init_new.ts b/src/init_new.ts
+new file mode 100644
+--- /dev/null
++++ b/src/init_new.ts
+@@ -0,0 +1,5 @@
++export const appConfig = initializeApp({
++  host: "localhost",
++  port: 8080,
++  timeout: 5000,
++}); return instance;
++`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  const move = result.moves[0]!;
+  assert.deepEqual(move.source, {
+    path: "src/init_old.ts",
+    startLine: 1,
+    endLine: 4,
+    startColumn: 16,
+  });
+  assert.deepEqual(move.target, {
+    path: "src/init_new.ts",
+    startLine: 1,
+    endLine: 4,
+    startColumn: 26,
+  });
+});
+
+void test("detectMoves absorbs boundaries on edited indentation-adjusted moves", () => {
+  const diff = `diff --git a/src/setup_old.ts b/src/setup_old.ts
+--- a/src/setup_old.ts
++++ b/src/setup_old.ts
+@@ -1,5 +1,1 @@
+-const settings = buildEnvironment({
+-  enableCache: true,
+-  retryAttempts: 3,
+-  fallbackMode: null,
+-}); console.log("old");
++context
+diff --git a/src/setup_new.ts b/src/setup_new.ts
+new file mode 100644
+--- /dev/null
++++ b/src/setup_new.ts
+@@ -0,0 +1,5 @@
++export const envSettings = buildEnvironment({
++    enableCache: true,
++    retryAttempts: 3,
++    fallbackMode: null,
++}); return result;
++`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  const move = result.moves[0]!;
+  assert.equal(move.kind, "edited");
+  assert.deepEqual(move.source, {
+    path: "src/setup_old.ts",
+    startLine: 1,
+    endLine: 4,
+    startColumn: 18,
+  });
+  assert.deepEqual(move.target, {
+    path: "src/setup_new.ts",
+    startLine: 1,
+    endLine: 4,
+    startColumn: 28,
+  });
+});
+
+void test("detectMoves snaps leading boundary affix to avoid identifier-overlap trap", () => {
+  const diff = `diff --git a/src/view_old.ts b/src/view_old.ts
+--- a/src/view_old.ts
++++ b/src/view_old.ts
+@@ -1,6 +1,1 @@
+-const fooBar = renderWidget(id);
+-  const propA = 10;
+-  const propB = 20;
+-  const propC = 30;
+-  displayView();
++context
+diff --git a/src/view_new.ts b/src/view_new.ts
+new file mode 100644
+--- /dev/null
++++ b/src/view_new.ts
+@@ -0,0 +1,6 @@
++export const customBar = renderWidget(id);
++  const propA = 10;
++  const propB = 20;
++  const propC = 30;
++  displayView();
++`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  const move = result.moves[0]!;
+  // "fooBar" vs "customBar" share "Bar = renderWidget(id);"
+  // Snapping drops "Bar" and " = ", landing column on token "renderWidget", not inside the identifier
+  assert.equal(move.source.startLine, 1);
+  assert.equal(move.source.startColumn, 16);
+  assert.equal(move.target.startLine, 1);
+  assert.equal(move.target.startColumn, 26);
+});
+
+void test("detectMoves suppresses boundary absorption when snapping shrinks affix below qualification threshold", () => {
+  const diff = `diff --git a/src/shrink_old.ts b/src/shrink_old.ts
+--- a/src/shrink_old.ts
++++ b/src/shrink_old.ts
+@@ -1,6 +1,1 @@
+-const items = [1, 2];
+-  const step1 = 1;
+-  const step2 = 2;
+-  const step3 = 3;
+-  const step4 = 4;
+-  finish();
++context
+diff --git a/src/shrink_new.ts b/src/shrink_new.ts
+new file mode 100644
+--- /dev/null
++++ b/src/shrink_new.ts
+@@ -0,0 +1,6 @@
++export const oldItems = [1, 2];
++  const step1 = 1;
++  const step2 = 2;
++  const step3 = 3;
++  const step4 = 4;
++  finish();
++`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  const move = result.moves[0]!;
+  // "items" vs "oldItems" share "Items = [1, 2];"
+  // Snapping drops "Items" and " = ", leaving "[1, 2];" which has no substantive identifier sequence.
+  // Below qualification threshold -> no absorption occurs!
+  assert.deepEqual(move.source, {
+    path: "src/shrink_old.ts",
+    startLine: 2,
+    endLine: 6,
+  });
+  assert.deepEqual(move.target, {
+    path: "src/shrink_new.ts",
+    startLine: 2,
+    endLine: 6,
+  });
+  assert.equal("startColumn" in move.source, false);
+  assert.equal("startColumn" in move.target, false);
+});
+
+void test("detectMoves keeps same-hunk in-place replacements rejected even if boundaries share affixes", () => {
+  const diff = `diff --git a/src/mod.ts b/src/mod.ts
+--- a/src/mod.ts
++++ b/src/mod.ts
+@@ -10,10 +10,10 @@
+-const oldHandler = setupListener({
+-  listenPort: 3000,
+-  maxConnections: 100,
+-  bufferSize: 4096,
+-});
++const newHandler = setupListener({
++  listenPort: 3000,
++  maxConnections: 100,
++  bufferSize: 4096,
++});
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 0);
+});
+
+void test("detectMoves emits no column properties on whole-line moves and maintains stable IDs", () => {
+  const diff = `diff --git a/src/service_old.ts b/src/service_old.ts
+--- a/src/service_old.ts
++++ b/src/service_old.ts
+@@ -10,5 +10,1 @@
+-function runWorkerTask(): void {
+-  const a = 10;
+-  const b = 20;
+-  return a + b;
+-}
++context
+diff --git a/src/service_new.ts b/src/service_new.ts
+new file mode 100644
+--- /dev/null
++++ b/src/service_new.ts
+@@ -0,0 +1,5 @@
++function runWorkerTask(): void {
++  const a = 10;
++  const b = 20;
++  return a + b;
++}
++`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  const move = result.moves[0]!;
+  assert.equal(move.source.startColumn, undefined);
+  assert.equal(move.source.endColumn, undefined);
+  assert.equal(move.target.startColumn, undefined);
+  assert.equal(move.target.endColumn, undefined);
+  assert.equal("startColumn" in move.source, false);
+  assert.equal("endColumn" in move.source, false);
+  assert.equal("startColumn" in move.target, false);
+  assert.equal("endColumn" in move.target, false);
+
+  const baselineId = computeMoveId(
+    { path: "src/service_old.ts", startLine: 10, endLine: 14 },
+    { path: "src/service_new.ts", startLine: 1, endLine: 5 },
+  );
+  assert.equal(move.id, baselineId);
+
+  const withColsId = computeMoveId(
+    { path: "src/service_old.ts", startLine: 10, endLine: 14, startColumn: 5 },
+    { path: "src/service_new.ts", startLine: 1, endLine: 5, endColumn: 20 },
+  );
+  assert.notEqual(withColsId, baselineId);
+});
+
+void test("detectMoves absorbs leading boundary when destination line moved in its entirety", () => {
+  const diff = `diff --git a/src/asym_old.ts b/src/asym_old.ts
+--- a/src/asym_old.ts
++++ b/src/asym_old.ts
+@@ -1,6 +1,1 @@
+-const config = initializeApp({
+-  host: "localhost",
+-  port: 8080,
+-  timeout: 5000,
+-});
++context
+diff --git a/src/asym_new.ts b/src/asym_new.ts
+new file mode 100644
+--- /dev/null
++++ b/src/asym_new.ts
+@@ -0,0 +1,5 @@
++initializeApp({
++  host: "localhost",
++  port: 8080,
++  timeout: 5000,
++});
++`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  const move = result.moves[0]!;
+  assert.equal(move.source.startLine, 1);
+  assert.equal(move.source.startColumn, 16);
+  assert.equal(move.target.startLine, 1);
+  assert.equal(move.target.startColumn, undefined);
+  assert.equal("startColumn" in move.target, false);
+
+  const delLine = "const config = initializeApp({";
+  const addLine = "initializeApp({";
+  assert.equal(delLine.slice(move.source.startColumn - 1), "initializeApp({");
+  assert.equal(addLine, "initializeApp({");
+});
+
+void test("detectMoves absorbs trailing boundary when destination line moved in its entirety", () => {
+  const diff = `diff --git a/src/asym_trail_old.ts b/src/asym_trail_old.ts
+--- a/src/asym_trail_old.ts
++++ b/src/asym_trail_old.ts
+@@ -1,6 +1,1 @@
+-  const a = 1;
+-  const b = 2;
+-  const c = 3;
+-  baz: 5 }].map(a => {
++context
+diff --git a/src/asym_trail_new.ts b/src/asym_trail_new.ts
+new file mode 100644
+--- /dev/null
++++ b/src/asym_trail_new.ts
+@@ -0,0 +1,5 @@
++  const a = 1;
++  const b = 2;
++  const c = 3;
++  baz: 5 }]
++`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  const move = result.moves[0]!;
+  assert.equal(move.source.endLine, 4);
+  assert.equal(move.source.endColumn, 11);
+  assert.equal(move.target.endLine, 4);
+  assert.equal(move.target.endColumn, undefined);
+  assert.equal("endColumn" in move.target, false);
+
+  const delLine = "  baz: 5 }].map(a => {";
+  const addLine = "  baz: 5 }]";
+  assert.equal(delLine.slice(0, move.source.endColumn), "  baz: 5 }]");
+  assert.equal(addLine, "  baz: 5 }]");
+});
+
+void test("detectMoves treats < as an opening bracket for JSX element boundary absorption", () => {
+  const diff = `diff --git a/src/jsx_old.tsx b/src/jsx_old.tsx
+--- a/src/jsx_old.tsx
++++ b/src/jsx_old.tsx
+@@ -1,6 +1,1 @@
+-const dialog = <ModalDialog title="test"
+-  isOpen={true}
+-  onClose={handleClose}
+-  theme="dark"
+->;
++context
+diff --git a/src/jsx_new.tsx b/src/jsx_new.tsx
+new file mode 100644
+--- /dev/null
++++ b/src/jsx_new.tsx
+@@ -0,0 +1,6 @@
++export const popup = <ModalDialog title="test"
++  isOpen={true}
++  onClose={handleClose}
++  theme="dark"
++>;
++`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  const move = result.moves[0]!;
+  assert.equal(move.source.startLine, 1);
+  assert.equal(move.source.startColumn, 16);
+  assert.equal(move.target.startLine, 1);
+  assert.equal(move.target.startColumn, 22);
+
+  const delLine = 'const dialog = <ModalDialog title="test"';
+  const addLine = 'export const popup = <ModalDialog title="test"';
+  assert.equal(delLine.slice(move.source.startColumn - 1), '<ModalDialog title="test"');
+  assert.equal(addLine.slice(move.target.startColumn - 1), '<ModalDialog title="test"');
+});
+
+void test("detectMoves absorbs trailing boundary on re-indented moves tolerating leading whitespace differences", () => {
+  const diff = `diff --git a/src/reindent_old.ts b/src/reindent_old.ts
+--- a/src/reindent_old.ts
++++ b/src/reindent_old.ts
+@@ -1,5 +1,1 @@
+-  const step1 = computeA();
+-  const step2 = computeB();
+-  const step3 = computeC();
+-  finalizeProcess(step3).then(done);
++context
+diff --git a/src/reindent_new.ts b/src/reindent_new.ts
+new file mode 100644
+--- /dev/null
++++ b/src/reindent_new.ts
+@@ -0,0 +1,5 @@
++    const step1 = computeA();
++    const step2 = computeB();
++    const step3 = computeC();
++    finalizeProcess(step3).catch(err);
++`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  const move = result.moves[0]!;
+  assert.equal(move.kind, "edited");
+  assert.equal(move.source.endLine, 4);
+  assert.equal(move.source.endColumn, 24);
+  assert.equal(move.target.endLine, 4);
+  assert.equal(move.target.endColumn, 26);
+
+  const delLine = "  finalizeProcess(step3).then(done);";
+  const addLine = "    finalizeProcess(step3).catch(err);";
+  assert.equal(delLine.slice(0, move.source.endColumn), "  finalizeProcess(step3)");
+  assert.equal(addLine.slice(0, move.target.endColumn), "    finalizeProcess(step3)");
+  assert.equal(delLine[move.source.endColumn - 1], ")");
+  assert.equal(addLine[move.target.endColumn - 1], ")");
+});
+
+void test("detectMoves refuses boundary absorption when neither side has a remainder", () => {
+  // If adjacent lines are identical and completely consumed by the affix (no remainder on either side),
+  // boundary absorption refuses to absorb them (identical lines must be handled as whole lines)
+  assert.equal(qualifiesBoundaryAffix("const identical = 1;", 20, 20, 20, 20), false);
+  // But if at least one side has a non-empty remainder, it qualifies
+  assert.equal(qualifiesBoundaryAffix("const identical = 1;", 30, 20, 20, 20), true);
+  assert.equal(qualifiesBoundaryAffix("const identical = 1;", 20, 30, 20, 20), true);
+});
+
+void test("detectMoves ignores binary files while detecting moves in normal files", () => {
+  const diff = `diff --git a/image.png b/image.png
+index 1111111..2222222 100644
+Binary files a/image.png and b/image.png differ
+diff --git a/src/old.ts b/src/old.ts
+--- a/src/old.ts
++++ b/src/old.ts
+@@ -10,5 +10,1 @@
+-function movedFunction(): number {
+-  const val = 123;
+-  return val;
+-}
+ context
+diff --git a/src/new.ts b/src/new.ts
+new file mode 100644
+--- /dev/null
++++ b/src/new.ts
+@@ -0,0 +1,4 @@
++function movedFunction(): number {
++  const val = 123;
++  return val;
++}
++`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  assert.equal(result.skippedFiles, 0);
+  assert.deepEqual(result.skippedPaths, []);
+  assert.equal(result.curtailed, false);
+});
+
+void test("detectMoves reports only oversized files in skippedPaths and skippedFiles when binary files are also present", () => {
+  const diff = `diff --git a/screenshot.png b/screenshot.png
+index 1111111..2222222 100644
+Binary files a/screenshot.png and b/screenshot.png differ
+diff --git a/src/huge.ts b/src/huge.ts
+--- a/src/huge.ts
++++ b/src/huge.ts
+@@ -1,10 +1,1 @@
+-line1
+-line2
+-line3
+-line4
+-line5
+-line6
+-line7
+-line8
+-line9
+-line10
+ context
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files, { maxDiffLinesPerFile: 5 });
+
+  assert.equal(result.skippedFiles, 1);
+  assert.deepEqual(result.skippedPaths, ["src/huge.ts"]);
+  assert.equal(result.curtailed, true);
+  assert.equal(result.skippedFiles, result.skippedPaths.length);
+});
+
+void test("detectMoves caps skippedPaths at MAX_SKIPPED_PATHS while reporting true skippedFiles total", () => {
+  // Construct a diff with 12 oversized files (cap is 10)
+  const diffParts: string[] = [];
+  for (let i = 1; i <= 12; i++) {
+    diffParts.push(`diff --git a/file${i}.ts b/file${i}.ts
+--- a/file${i}.ts
++++ b/file${i}.ts
+@@ -1,10 +1,1 @@
+-l1
+-l2
+-l3
+-l4
+-l5
+-l6
+-l7
+-l8
+-l9
+-l10
+ context
+`);
+  }
+  const files = parseDiff(diffParts.join(""));
+  const result = detectMoves(files, { maxDiffLinesPerFile: 5 });
+
+  assert.equal(result.skippedFiles, 12);
+  assert.equal(result.skippedPaths.length, MAX_SKIPPED_PATHS);
+  assert.equal(result.skippedPaths.length, 10);
+  assert.deepEqual(result.skippedPaths, [
+    "file1.ts",
+    "file2.ts",
+    "file3.ts",
+    "file4.ts",
+    "file5.ts",
+    "file6.ts",
+    "file7.ts",
+    "file8.ts",
+    "file9.ts",
+    "file10.ts",
+  ]);
+  assert.equal(result.curtailed, true);
+});
+
+void test("detectMoves pure rename with no hunks does not count toward skippedFiles or skippedPaths", () => {
+  const diff = `diff --git a/old-name.ts b/new-name.ts
+similarity index 100%
+rename from old-name.ts
+rename to new-name.ts
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.skippedFiles, 0);
+  assert.deepEqual(result.skippedPaths, []);
+  assert.equal(result.curtailed, false);
+});
+
+/* ------------------------------------------------------------- progressive phases and ceilings */
+
+function makeDiffFile(
+  path: string,
+  hunks: Array<{
+    oldStart: number;
+    oldLines: number;
+    newStart: number;
+    newLines: number;
+    lines: Array<{
+      type: "del" | "add" | "context";
+      oldNumber?: number;
+      newNumber?: number;
+      text: string;
+    }>;
+  }>,
+): DiffFile {
+  let additions = 0;
+  let deletions = 0;
+  for (const h of hunks) {
+    for (const l of h.lines) {
+      if (l.type === "add") additions++;
+      else if (l.type === "del") deletions++;
+    }
+  }
+  return {
+    path,
+    oldPath: path,
+    status: "modified",
+    binary: false,
+    displayPath: path,
+    additions,
+    deletions,
+    hunks: hunks.map((h) => ({
+      oldStart: h.oldStart,
+      oldLines: h.oldLines,
+      newStart: h.newStart,
+      newLines: h.newLines,
+      header: `@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@`,
+      lines: h.lines.map((l) => ({
+        type: l.type,
+        oldNumber: l.oldNumber ?? null,
+        newNumber: l.newNumber ?? null,
+        text: l.text,
+      })),
+    })),
+  };
+}
+
+void test("phase A with a large scope returns within its wall clock and reports itself curtailed", () => {
+  // Construct a large scope with 600 moved functions
+  const delLines = [];
+  const addLines = [];
+  for (let f = 0; f < 600; f++) {
+    delLines.push({
+      type: "del" as const,
+      oldNumber: f * 5 + 1,
+      text: `function largeScopeHelper_${f}(val: number): number {`,
+    });
+    delLines.push({
+      type: "del" as const,
+      oldNumber: f * 5 + 2,
+      text: `  const multiplied = val * 3;`,
+    });
+    delLines.push({
+      type: "del" as const,
+      oldNumber: f * 5 + 3,
+      text: `  return multiplied + ${f};`,
+    });
+    delLines.push({ type: "del" as const, oldNumber: f * 5 + 4, text: `}` });
+    delLines.push({
+      type: "context" as const,
+      oldNumber: f * 5 + 5,
+      newNumber: f * 5 + 5,
+      text: `// separator`,
+    });
+
+    addLines.push({
+      type: "add" as const,
+      newNumber: f * 5 + 1,
+      text: `function largeScopeHelper_${f}(val: number): number {`,
+    });
+    addLines.push({
+      type: "add" as const,
+      newNumber: f * 5 + 2,
+      text: `  const multiplied = val * 3;`,
+    });
+    addLines.push({
+      type: "add" as const,
+      newNumber: f * 5 + 3,
+      text: `  return multiplied + ${f};`,
+    });
+    addLines.push({ type: "add" as const, newNumber: f * 5 + 4, text: `}` });
+    addLines.push({
+      type: "context" as const,
+      oldNumber: f * 5 + 5,
+      newNumber: f * 5 + 5,
+      text: `// separator`,
+    });
+  }
+
+  const fileA = makeDiffFile("source.ts", [
+    { oldStart: 1, oldLines: delLines.length, newStart: 1, newLines: 0, lines: delLines },
+  ]);
+  const fileB = makeDiffFile("target.ts", [
+    { oldStart: 1, oldLines: 0, newStart: 1, newLines: addLines.length, lines: addLines },
+  ]);
+
+  const start = Date.now();
+  const resultA = detectMoves([fileA, fileB], PHASE_A_OPTIONS);
+  const elapsed = Date.now() - start;
+
+  // Phase A has a 300 ms wall clock budget; ensure it returns promptly within budget
+  assert.ok(elapsed <= 450, `Phase A took ${elapsed}ms, expected <= 450ms`);
+  assert.equal(resultA.curtailed, true);
+  assert.equal(resultA.curtailed, true);
+});
+
+void test("phase B on the same input finds at least as many moves as phase A, never fewer", () => {
+  // Use the same 600-function input where Phase A was curtailed by maxMoves (500)
+  const delLines = [];
+  const addLines = [];
+  for (let f = 0; f < 600; f++) {
+    delLines.push({
+      type: "del" as const,
+      oldNumber: f * 5 + 1,
+      text: `function largeScopeHelper_${f}(val: number): number {`,
+    });
+    delLines.push({
+      type: "del" as const,
+      oldNumber: f * 5 + 2,
+      text: `  const multiplied = val * 3;`,
+    });
+    delLines.push({
+      type: "del" as const,
+      oldNumber: f * 5 + 3,
+      text: `  return multiplied + ${f};`,
+    });
+    delLines.push({ type: "del" as const, oldNumber: f * 5 + 4, text: `}` });
+    delLines.push({
+      type: "context" as const,
+      oldNumber: f * 5 + 5,
+      newNumber: f * 5 + 5,
+      text: `// separator`,
+    });
+
+    addLines.push({
+      type: "add" as const,
+      newNumber: f * 5 + 1,
+      text: `function largeScopeHelper_${f}(val: number): number {`,
+    });
+    addLines.push({
+      type: "add" as const,
+      newNumber: f * 5 + 2,
+      text: `  const multiplied = val * 3;`,
+    });
+    addLines.push({
+      type: "add" as const,
+      newNumber: f * 5 + 3,
+      text: `  return multiplied + ${f};`,
+    });
+    addLines.push({ type: "add" as const, newNumber: f * 5 + 4, text: `}` });
+    addLines.push({
+      type: "context" as const,
+      oldNumber: f * 5 + 5,
+      newNumber: f * 5 + 5,
+      text: `// separator`,
+    });
+  }
+
+  const fileA = makeDiffFile("source.ts", [
+    { oldStart: 1, oldLines: delLines.length, newStart: 1, newLines: 0, lines: delLines },
+  ]);
+  const fileB = makeDiffFile("target.ts", [
+    { oldStart: 1, oldLines: 0, newStart: 1, newLines: addLines.length, lines: addLines },
+  ]);
+
+  const resultA = detectMoves([fileA, fileB], PHASE_A_OPTIONS);
+  const resultB = detectMoves([fileA, fileB], PHASE_B_OPTIONS);
+
+  assert.equal(resultA.moves.length, 500);
+  assert.equal(resultB.moves.length, 600);
+  assert.ok(
+    resultB.moves.length >= resultA.moves.length,
+    `Phase B found ${resultB.moves.length} moves, less than Phase A (${resultA.moves.length})`,
+  );
+});
+
+void test("a file just under the per-file cap is analysed; just over is excluded, in BOTH phases identically", () => {
+  // Cap is 25,000 diff lines in both phases
+  // Just under: exactly 25,000 lines
+  const linesUnder = [];
+  for (let i = 0; i < 25000; i++) {
+    linesUnder.push({ type: "del" as const, oldNumber: i + 1, text: `const line_${i} = ${i};` });
+  }
+  const fileUnder = makeDiffFile("underCap.ts", [
+    { oldStart: 1, oldLines: 25000, newStart: 1, newLines: 0, lines: linesUnder },
+  ]);
+
+  // Just over: exactly 25,001 lines
+  const linesOver = [];
+  for (let i = 0; i < 25001; i++) {
+    linesOver.push({ type: "del" as const, oldNumber: i + 1, text: `const line_${i} = ${i};` });
+  }
+  const fileOver = makeDiffFile("overCap.ts", [
+    { oldStart: 1, oldLines: 25001, newStart: 1, newLines: 0, lines: linesOver },
+  ]);
+
+  // Run Phase A
+  const resAUnder = detectMoves([fileUnder], PHASE_A_OPTIONS);
+  assert.equal(resAUnder.skippedFiles, 0);
+  assert.deepEqual(resAUnder.skippedPaths, []);
+
+  const resAOver = detectMoves([fileOver], PHASE_A_OPTIONS);
+  assert.equal(resAOver.skippedFiles, 1);
+  assert.deepEqual(resAOver.skippedPaths, ["overCap.ts"]);
+  assert.equal(resAOver.curtailed, true);
+  assert.equal(resAOver.curtailed, true);
+
+  // Run Phase B
+  const resBUnder = detectMoves([fileUnder], PHASE_B_OPTIONS);
+  assert.equal(resBUnder.skippedFiles, 0);
+  assert.deepEqual(resBUnder.skippedPaths, []);
+
+  const resBOver = detectMoves([fileOver], PHASE_B_OPTIONS);
+  assert.equal(resBOver.skippedFiles, 1);
+  assert.deepEqual(resBOver.skippedPaths, ["overCap.ts"]);
+  assert.equal(resBOver.curtailed, true);
+  assert.equal(resBOver.curtailed, true);
+
+  // Inclusion decisions must be IDENTICAL across phases
+  assert.equal(resAUnder.skippedFiles, resBUnder.skippedFiles);
+  assert.deepEqual(resAUnder.skippedPaths, resBUnder.skippedPaths);
+  assert.equal(resAOver.skippedFiles, resBOver.skippedFiles);
+  assert.deepEqual(resAOver.skippedPaths, resBOver.skippedPaths);
+});
+
+void test("budget exhaustion by candidate count and by wall clock each report correctly", () => {
+  const diff = `diff --git a/a.ts b/a.ts
+--- a/a.ts
++++ b/a.ts
+@@ -1,5 +1,1 @@
+-function funcTiming(): string {
+-  const t = "test";
+-  return t;
+-}
+context
+diff --git a/b.ts b/b.ts
+--- /dev/null
++++ b/b.ts
+@@ -0,0 +1,4 @@
++function funcTiming(): string {
++  const t = "test";
++  return t;
++}
+`;
+  const files = parseDiff(diff);
+
+  // Wall clock budget exhaustion
+  const timeCurtailed = detectMoves(files, { maxTimeMs: 0 });
+  assert.equal(timeCurtailed.curtailed, true);
+  assert.equal(timeCurtailed.curtailed, true);
+
+  // Candidate count budget exhaustion
+  const candidateCurtailed = detectMoves(files, { maxCandidates: 0 });
+  assert.equal(candidateCurtailed.curtailed, true);
+  assert.equal(candidateCurtailed.curtailed, true);
+});
+
+void test("DETECTOR_VERSION is a non-empty stable constant", () => {
+  // The exact value is pinned in test/detectorVersion.test.ts, which owns the policy.
+  // Asserting it here too would mean two places to update and one to forget.
+  assert.equal(typeof DETECTOR_VERSION, "string");
+  assert.match(DETECTOR_VERSION, /^v\d+$/);
+});
+
+/* ------------------------------------------------------------- progress streaming & retraction */
+
+void test("progress fires once per completed pass with cumulative, never-shrinking moves", () => {
+  // Diff containing Pass 1 (exact), Pass 2 (re-indented), and Pass 3 (lightly edited) moves
+  const diff = `diff --git a/source.ts b/source.ts
+--- a/source.ts
++++ b/source.ts
+@@ -1,25 +1,1 @@
+-function exactAlpha(x: number): number {
+-  const factor = 10;
+-  return x * factor;
+-}
+-function indentBeta(y: number): number {
+-  const step = 20;
+-  return y + step;
+-}
+-function buildSqlQuery(table: string, id: number): string {
+-  const selectClause = "SELECT id, count FROM " + table;
+-  const whereClause = "WHERE id = " + id;
+-  const orderClause = "ORDER BY id ASC";
+-  return selectClause + " " + whereClause + " " + orderClause;
+-}
+context
+diff --git a/target.ts b/target.ts
+--- /dev/null
++++ b/target.ts
+@@ -0,0 +1,24 @@
++function exactAlpha(x: number): number {
++  const factor = 10;
++  return x * factor;
++}
++class ServiceContainer {
++  function indentBeta(y: number): number {
++    const step = 20;
++    return y + step;
++  }
++}
++function buildSqlQuery(table: string, id: string): string {
++  const selectClause = "SELECT id, title FROM " + table;
++  const whereClause = "WHERE id = " + id;
++  const orderClause = "ORDER BY id DESC";
++  return selectClause + " " + whereClause + " " + orderClause;
++}
++`;
+  const files = parseDiff(diff);
+  const progressList: MoveDetectionProgress[] = [];
+
+  const result = detectMoves(files, undefined, (p) => {
+    progressList.push(p);
+  });
+
+  // Exactly 3 passes executed and fired
+  assert.equal(progressList.length, 3);
+  assert.equal(progressList[0]!.pass, 1);
+  assert.equal(progressList[1]!.pass, 2);
+  assert.equal(progressList[2]!.pass, 3);
+
+  // Cumulative and never-shrinking
+  const count1 = progressList[0]!.moves.length;
+  const count2 = progressList[1]!.moves.length;
+  const count3 = progressList[2]!.moves.length;
+
+  assert.ok(count1 >= 1, "Pass 1 should have exact moves");
+  assert.ok(count2 > count1, "Pass 2 should append indentation moves");
+  assert.ok(count3 > count2, "Pass 3 should append lightly edited moves");
+
+  // Every move in pass 1 appears in pass 2 in identical order
+  for (let i = 0; i < count1; i++) {
+    assert.equal(progressList[0]!.moves[i]!.id, progressList[1]!.moves[i]!.id);
+  }
+  // Every move in pass 2 appears in pass 3 in identical order
+  for (let i = 0; i < count2; i++) {
+    assert.equal(progressList[1]!.moves[i]!.id, progressList[2]!.moves[i]!.id);
+  }
+
+  // Final result contains all moves
+  assert.equal(result.moves.length, count3);
+});
+
+void test("every move seen in any progress callback appears in the final result (retraction prevention on maxMoves)", () => {
+  // Construct a diff with moves across z.ts, b.ts, a.ts
+  // z.ts is evaluated first in discovery order; alphabetical sorting would place it last!
+  const diff = `diff --git a/z.ts b/z.ts
+--- a/z.ts
++++ b/z.ts
+@@ -1,5 +1,1 @@
+-function zFunction(n: number): number {
+-  const zVal = n * 26;
+-  return zVal;
+-}
+context
+diff --git a/b.ts b/b.ts
+--- a/b.ts
++++ b/b.ts
+@@ -1,5 +1,1 @@
+-function bFunction(n: number): number {
+-  const bVal = n * 2;
+-  return bVal;
+-}
+context
+diff --git a/a.ts b/a.ts
+--- a/a.ts
++++ b/a.ts
+@@ -1,5 +1,1 @@
+-function aFunction(n: number): number {
+-  const aVal = n * 1;
+-  return aVal;
+-}
+context
+diff --git a/out.ts b/out.ts
+--- /dev/null
++++ b/out.ts
+@@ -0,0 +1,15 @@
++function zFunction(n: number): number {
++  const zVal = n * 26;
++  return zVal;
++}
++function bFunction(n: number): number {
++  const bVal = n * 2;
++  return bVal;
++}
++function aFunction(n: number): number {
++  const aVal = n * 1;
++  return aVal;
++}
++`;
+  const files = parseDiff(diff);
+  const progressList: MoveDetectionProgress[] = [];
+
+  // Set maxMoves to 1. The first move discovered (z.ts) must be emitted and preserved.
+  // Truncation after sorting would drop z.ts and keep a.ts instead, retracting z.ts!
+  const result = detectMoves(files, { maxMoves: 1 }, (p) => {
+    progressList.push(p);
+  });
+
+  assert.equal(result.moves.length, 1);
+  assert.equal(result.curtailed, true);
+
+  const finalIds = new Set(result.moves.map((m) => m.id));
+  assert.ok(progressList.length > 0, "Expected at least one progress callback");
+
+  for (const progress of progressList) {
+    for (const move of progress.moves) {
+      assert.ok(
+        finalIds.has(move.id),
+        `Emitted move ${move.id} (${move.source.path}) was retracted from final result!`,
+      );
+    }
+  }
+});
+
+void test("detection with no callback behaves exactly as before", () => {
+  const diff = `diff --git a/src/old.ts b/src/old.ts
+--- a/src/old.ts
++++ b/src/old.ts
+@@ -1,5 +1,1 @@
+-function computeTotal(items: number[]): number {
+-  let sum = 0;
+-  for (const x of items) sum += x;
+-  return sum;
+-}
+context
+diff --git a/src/new.ts b/src/new.ts
+--- /dev/null
++++ b/src/new.ts
+@@ -0,0 +1,5 @@
++function computeTotal(items: number[]): number {
++  let sum = 0;
++  for (const x of items) sum += x;
++  return sum;
++}
++`;
+  const files = parseDiff(diff);
+
+  const resWithout = detectMoves(files);
+  const resWithNoop = detectMoves(files, undefined, () => {});
+
+  assert.deepEqual(resWithout, resWithNoop);
+});
+
+void test("a throwing callback does not abort detection", () => {
+  const diff = `diff --git a/src/old.ts b/src/old.ts
+--- a/src/old.ts
++++ b/src/old.ts
+@@ -1,5 +1,1 @@
+-function computeTotal(items: number[]): number {
+-  let sum = 0;
+-  for (const x of items) sum += x;
+-  return sum;
+-}
+context
+diff --git a/src/new.ts b/src/new.ts
+--- /dev/null
++++ b/src/new.ts
+@@ -0,0 +1,5 @@
++function computeTotal(items: number[]): number {
++  let sum = 0;
++  for (const x of items) sum += x;
++  return sum;
++}
++`;
+  const files = parseDiff(diff);
+
+  let thrownCount = 0;
+  const throwingCallback = () => {
+    thrownCount++;
+    throw new Error("Simulated consumer callback crash");
+  };
+
+  // Must complete normally and return results without propagating the throw
+  const result = detectMoves(files, undefined, throwingCallback);
+
+  assert.ok(thrownCount > 0, "Expected throwing callback to have been invoked");
+  assert.equal(result.moves.length, 1);
+  assert.equal(result.moves[0]!.kind, "exact");
+});
+
+void test("a run curtailed mid-way still emits the passes that completed", () => {
+  // Construct a diff with both exact and indentation moves
+  const diff = `diff --git a/src/old.ts b/src/old.ts
+--- a/src/old.ts
++++ b/src/old.ts
+@@ -1,10 +1,1 @@
+-function exactSnippet(x: number): number {
+-  const step = 100;
+-  return x + step;
+-}
+-function indentSnippet(y: number): number {
+-  const val = 200;
+-  return y + val;
+-}
+context
+diff --git a/src/new.ts b/src/new.ts
+--- /dev/null
++++ b/src/new.ts
+@@ -0,0 +1,10 @@
++function exactSnippet(x: number): number {
++  const step = 100;
++  return x + step;
++}
++class SubService {
++  function indentSnippet(y: number): number {
++    const val = 200;
++    return y + val;
++  }
++}
++`;
+  const files = parseDiff(diff);
+  const progressList: MoveDetectionProgress[] = [];
+
+  // Setting maxMoves = 1 means Pass 1 (exact) finds 1 move and hits maxMoves.
+  // Pass 2 and Pass 3 are skipped due to moves.length >= maxMoves.
+  const result = detectMoves(files, { maxMoves: 1 }, (p) => {
+    progressList.push(p);
+  });
+
+  assert.equal(result.curtailed, true);
+  // Pass 1 completed and emitted its result before the run stopped
+  assert.equal(progressList.length, 1);
+  assert.equal(progressList[0]!.pass, 1);
+  assert.equal(progressList[0]!.moves.length, 1);
+  assert.equal(progressList[0]!.moves[0]!.kind, "exact");
+});
+
+/* ------------------------------------------------------------- duplicated code (1 -> N copy groups) */
+
+void test("1 source -> 2 destinations emits two pairs sharing a groupId, each with groupSize: 2", () => {
+  const diff = `diff --git a/source.ts b/source.ts
+--- a/source.ts
++++ b/source.ts
+@@ -10,6 +10,1 @@
+-function calculateSubtotal(items: CartItem[]): number {
+-  const subtotal = items.reduce((acc, it) => acc + it.price, 0);
+-  logAnalyticsEvent("calc_subtotal", subtotal);
+-  return subtotal;
+-}
+context
+diff --git a/dest1.ts b/dest1.ts
+--- /dev/null
++++ b/dest1.ts
+@@ -0,0 +1,5 @@
++function calculateSubtotal(items: CartItem[]): number {
++  const subtotal = items.reduce((acc, it) => acc + it.price, 0);
++  logAnalyticsEvent("calc_subtotal", subtotal);
++  return subtotal;
++}
+diff --git a/dest2.ts b/dest2.ts
+--- /dev/null
++++ b/dest2.ts
+@@ -0,0 +1,5 @@
++function calculateSubtotal(items: CartItem[]): number {
++  const subtotal = items.reduce((acc, it) => acc + it.price, 0);
++  logAnalyticsEvent("calc_subtotal", subtotal);
++  return subtotal;
++}
++`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 2);
+  const [m1, m2] = result.moves;
+
+  // Both moves must share the same groupId
+  assert.ok(typeof m1!.groupId === "string" && m1!.groupId.length > 0);
+  assert.equal(m1!.groupId, m2!.groupId);
+
+  // Both moves must report groupSize: 2
+  assert.equal(m1!.groupSize, 2);
+  assert.equal(m2!.groupSize, 2);
+
+  // Shared source location
+  assert.deepEqual(m1!.source, {
+    path: "source.ts",
+    startLine: 10,
+    endLine: 14,
+  });
+  assert.deepEqual(m2!.source, m1!.source);
+
+  // Targets point to dest1.ts and dest2.ts
+  const targetPaths = [m1!.target.path, m2!.target.path].toSorted();
+  assert.deepEqual(targetPaths, ["dest1.ts", "dest2.ts"]);
+});
+
+void test("1 -> 1 emits neither field and is byte-identical to the previous output", () => {
+  const diff = `diff --git a/a.ts b/a.ts
+--- a/a.ts
++++ b/a.ts
+@@ -10,6 +10,1 @@
+-function calculateSubtotal(items: CartItem[]): number {
+-  const subtotal = items.reduce((acc, it) => acc + it.price, 0);
+-  logAnalyticsEvent("calc_subtotal", subtotal);
+-  return subtotal;
+-}
+context
+diff --git a/b.ts b/b.ts
+--- /dev/null
++++ b/b.ts
+@@ -0,0 +1,5 @@
++function calculateSubtotal(items: CartItem[]): number {
++  const subtotal = items.reduce((acc, it) => acc + it.price, 0);
++  logAnalyticsEvent("calc_subtotal", subtotal);
++  return subtotal;
++}
++`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  const move = result.moves[0]!;
+
+  assert.equal(move.groupId, undefined);
+  assert.equal(move.groupSize, undefined);
+  assert.equal("groupId" in move, false);
+  assert.equal("groupSize" in move, false);
+});
+
+void test("1 -> N above the cap emits nothing", () => {
+  // Cap is 3. Emit to 4 destinations: dest1, dest2, dest3, dest4.
+  const diff = `diff --git a/source.ts b/source.ts
+--- a/source.ts
++++ b/source.ts
+@@ -10,6 +10,1 @@
+-function calculateSubtotal(items: CartItem[]): number {
+-  const subtotal = items.reduce((acc, it) => acc + it.price, 0);
+-  logAnalyticsEvent("calc_subtotal", subtotal);
+-  return subtotal;
+-}
+context
+diff --git a/dest1.ts b/dest1.ts
+--- /dev/null
++++ b/dest1.ts
+@@ -0,0 +1,5 @@
++function calculateSubtotal(items: CartItem[]): number {
++  const subtotal = items.reduce((acc, it) => acc + it.price, 0);
++  logAnalyticsEvent("calc_subtotal", subtotal);
++  return subtotal;
++}
+diff --git a/dest2.ts b/dest2.ts
+--- /dev/null
++++ b/dest2.ts
+@@ -0,0 +1,5 @@
++function calculateSubtotal(items: CartItem[]): number {
++  const subtotal = items.reduce((acc, it) => acc + it.price, 0);
++  logAnalyticsEvent("calc_subtotal", subtotal);
++  return subtotal;
++}
+diff --git a/dest3.ts b/dest3.ts
+--- /dev/null
++++ b/dest3.ts
+@@ -0,0 +1,5 @@
++function calculateSubtotal(items: CartItem[]): number {
++  const subtotal = items.reduce((acc, it) => acc + it.price, 0);
++  logAnalyticsEvent("calc_subtotal", subtotal);
++  return subtotal;
++}
+diff --git a/dest4.ts b/dest4.ts
+--- /dev/null
++++ b/dest4.ts
+@@ -0,0 +1,5 @@
++function calculateSubtotal(items: CartItem[]): number {
++  const subtotal = items.reduce((acc, it) => acc + it.price, 0);
++  logAnalyticsEvent("calc_subtotal", subtotal);
++  return subtotal;
++}
++`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  // Suppressed entirely above cap (0 moves, not truncated to 3)
+  assert.equal(result.moves.length, 0);
+});
+
+void test("a repeated boilerplate block whose text also appears in unchanged context is rejected, while a substantive block with the same line count is accepted", () => {
+  // 1. Repeated boilerplate block (4 lines): high identifier diversity, but appears in unchanged context in source.ts
+  const boilerplateDiff = `diff --git a/source.ts b/source.ts
+--- a/source.ts
++++ b/source.ts
+@@ -1,15 +1,11 @@
+-function handleActionError(payload: ActionPayload, code: number) {
+-  logger.error("action_failure", payload, code);
+-  throw new ProcessingError(code);
+-}
+ contextLine1
+ contextLine2
+ contextLine3
++somethingElse
+@@ -30,6 +26,6 @@
+ contextAlpha
+ function handleActionError(payload: ActionPayload, code: number) {
+   logger.error("action_failure", payload, code);
+   throw new ProcessingError(code);
+ }
+ contextBeta
+diff --git a/b.ts b/b.ts
+--- /dev/null
++++ b/b.ts
+@@ -0,0 +1,4 @@
++function handleActionError(payload: ActionPayload, code: number) {
++  logger.error("action_failure", payload, code);
++  throw new ProcessingError(code);
++}
+diff --git a/c.ts b/c.ts
+--- /dev/null
++++ b/c.ts
+@@ -0,0 +1,4 @@
++function handleActionError(payload: ActionPayload, code: number) {
++  logger.error("action_failure", payload, code);
++  throw new ProcessingError(code);
++}
++`;
+  const filesBoilerplate = parseDiff(boilerplateDiff);
+  const resultBoilerplate = detectMoves(filesBoilerplate);
+  assert.equal(resultBoilerplate.moves.length, 0);
+
+  // 2. Substantive block with the exact same line count (4 lines): does NOT appear in context
+  const substantiveDiff = `diff --git a/source.ts b/source.ts
+--- a/source.ts
++++ b/source.ts
+@@ -1,15 +1,11 @@
+-function computeInvoiceTotal(price: number, tax: number): number {
+-  const adjusted = price * 1.05;
+-  return adjusted + tax;
+-}
+ contextLine1
+ contextLine2
+ contextLine3
++somethingElse
+diff --git a/b.ts b/b.ts
+--- /dev/null
++++ b/b.ts
+@@ -0,0 +1,4 @@
++function computeInvoiceTotal(price: number, tax: number): number {
++  const adjusted = price * 1.05;
++  return adjusted + tax;
++}
+diff --git a/c.ts b/c.ts
+--- /dev/null
++++ b/c.ts
+@@ -0,0 +1,4 @@
++function computeInvoiceTotal(price: number, tax: number): number {
++  const adjusted = price * 1.05;
++  return adjusted + tax;
++}
++`;
+  const filesSubstantive = parseDiff(substantiveDiff);
+  const resultSubstantive = detectMoves(filesSubstantive);
+  assert.equal(resultSubstantive.moves.length, 2);
+  assert.equal(resultSubstantive.moves[0]!.groupSize, 2);
+  assert.equal(resultSubstantive.moves[1]!.groupSize, 2);
+  assert.equal(resultSubstantive.moves[0]!.groupId, resultSubstantive.moves[1]!.groupId);
+});
+
+void test("fan-out in the edited pass is not emitted", () => {
+  // A source deleted from source.ts matches with light edits in both target1.ts and target2.ts.
+  // In Pass 3, fan-out must stay strictly 1 -> 1 and reject ambiguous multiplicity.
+  const diff = `diff --git a/source.ts b/source.ts
+--- a/source.ts
++++ b/source.ts
+@@ -10,6 +10,1 @@
+-function buildSqlQuery(table: string, id: number): string {
+-  const selectClause = "SELECT id, count FROM " + table;
+-  const whereClause = "WHERE id = " + id;
+-  const orderClause = "ORDER BY id ASC";
+-  return selectClause + " " + whereClause + " " + orderClause;
+-}
+context
+diff --git a/target1.ts b/target1.ts
+--- /dev/null
++++ b/target1.ts
+@@ -0,0 +1,6 @@
++function buildSqlQuery(table: string, id: string): string {
++  const selectClause = "SELECT id, title FROM " + table;
++  const whereClause = "WHERE id = " + id;
+  const orderClause = "ORDER BY id DESC";
+  return selectClause + " " + whereClause + " " + orderClause;
+}
+diff --git a/target2.ts b/target2.ts
+--- /dev/null
++++ b/target2.ts
+@@ -0,0 +1,6 @@
++function buildSqlQuery(table: string, id: boolean): string {
++  const selectClause = "SELECT id, active FROM " + table;
++  const whereClause = "WHERE id = " + id;
+  const orderClause = "ORDER BY id DESC";
+  return selectClause + " " + whereClause + " " + orderClause;
+}
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  // In the edited pass, multiple destinations are ambiguous and suppressed (0 moves)
+  assert.equal(result.moves.length, 0);
+});
+
+void test("the source lines of a copy group are claimed once, and no destination is silently dropped", () => {
+  const diff = `diff --git a/source.ts b/source.ts
+--- a/source.ts
++++ b/source.ts
+@@ -10,6 +10,1 @@
+-function calculateSubtotal(items: CartItem[]): number {
+-  const subtotal = items.reduce((acc, it) => acc + it.price, 0);
+-  logAnalyticsEvent("calc_subtotal", subtotal);
+-  return subtotal;
+-}
+context
+diff --git a/dest1.ts b/dest1.ts
+--- /dev/null
++++ b/dest1.ts
+@@ -0,0 +1,5 @@
++function calculateSubtotal(items: CartItem[]): number {
++  const subtotal = items.reduce((acc, it) => acc + it.price, 0);
++  logAnalyticsEvent("calc_subtotal", subtotal);
++  return subtotal;
++}
+diff --git a/dest2.ts b/dest2.ts
+--- /dev/null
++++ b/dest2.ts
+@@ -0,0 +1,5 @@
++function calculateSubtotal(items: CartItem[]): number {
++  const subtotal = items.reduce((acc, it) => acc + it.price, 0);
++  logAnalyticsEvent("calc_subtotal", subtotal);
++  return subtotal;
++}
++`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  // Both destinations must be present; destination 2 cannot be dropped because source lines were claimed
+  assert.equal(result.moves.length, 2);
+  const targetPaths = result.moves.map((m) => m.target.path).toSorted();
+  assert.deepEqual(targetPaths, ["dest1.ts", "dest2.ts"]);
+});
+
+/* ------------------------------------------------------------- atomic group emission & generalised model */
+
+void test("a group that would straddle maxMoves is emitted entirely or not at all (assert groupSize equals pairs actually emitted)", () => {
+  // Construct 1 single move plus 1 3-destination copy group
+  const diff = `diff --git a/single_source.ts b/single_source.ts
+--- a/single_source.ts
++++ b/single_source.ts
+@@ -10,6 +10,1 @@
+-function computeSingleRatio(x: number): number {
+-  const r = x * 100;
+-  trackSingle(r);
+-  return r;
+-}
+context
+diff --git a/single_target.ts b/single_target.ts
+--- /dev/null
++++ b/single_target.ts
+@@ -0,0 +1,5 @@
++function computeSingleRatio(x: number): number {
++  const r = x * 100;
++  trackSingle(r);
++  return r;
++}
+diff --git a/group_source.ts b/group_source.ts
+--- a/group_source.ts
++++ b/group_source.ts
+@@ -10,6 +10,1 @@
+-function computeGroupFactor(base: number, multiplier: number): number {
+-  const product = base * multiplier;
+-  recordFactorMetric("factor_calc", product);
+-  return product;
+-}
+context
+diff --git a/dest1.ts b/dest1.ts
+--- /dev/null
++++ b/dest1.ts
+@@ -0,0 +1,5 @@
++function computeGroupFactor(base: number, multiplier: number): number {
++  const product = base * multiplier;
++  recordFactorMetric("factor_calc", product);
++  return product;
++}
+diff --git a/dest2.ts b/dest2.ts
+--- /dev/null
++++ b/dest2.ts
+@@ -0,0 +1,5 @@
++function computeGroupFactor(base: number, multiplier: number): number {
++  const product = base * multiplier;
++  recordFactorMetric("factor_calc", product);
++  return product;
++}
+diff --git a/dest3.ts b/dest3.ts
+--- /dev/null
++++ b/dest3.ts
+@@ -0,0 +1,5 @@
++function computeGroupFactor(base: number, multiplier: number): number {
++  const product = base * multiplier;
++  recordFactorMetric("factor_calc", product);
++  return product;
++}
++`;
+  const files = parseDiff(diff);
+
+  // Test across several caps:
+  for (const cap of [1, 2, 3, 4, 5]) {
+    const result = detectMoves(files, { maxMoves: cap });
+
+    // Build actual pair counts per groupId
+    const pairsByGroup = new Map<string, number>();
+    for (const m of result.moves) {
+      if (m.groupId) {
+        pairsByGroup.set(m.groupId, (pairsByGroup.get(m.groupId) ?? 0) + 1);
+      }
+    }
+
+    // Invariant: groupSize MUST equal the number of pairs ACTUALLY emitted in that group
+    for (const m of result.moves) {
+      if (m.groupId) {
+        const actualCount = pairsByGroup.get(m.groupId)!;
+        assert.equal(
+          m.groupSize,
+          actualCount,
+          `At maxMoves=${cap}, move ${m.id} claims groupSize=${m.groupSize} but only ${actualCount} pairs were emitted!`,
+        );
+        assert.equal(
+          m.groupSize,
+          actualCount,
+          `At maxMoves=${cap}, move ${m.id} claims groupSize=${m.groupSize} but only ${actualCount} pairs were emitted!`,
+        );
+      }
+    }
+
+    if (cap >= 4) {
+      // Both the single move (1) and the copy group (3) fit (1 + 3 = 4 <= cap)
+      assert.equal(result.moves.length, 4);
+      assert.equal(pairsByGroup.size, 1);
+      const groupCount = Array.from(pairsByGroup.values())[0]!;
+      assert.equal(groupCount, 3);
+    } else {
+      // At cap <= 3: the copy group (3) would straddle maxMoves after the single move (1 + 3 > cap).
+      // It must be emitted entirely or not at all (0 pairs from the group emitted).
+      assert.equal(result.moves.length, 1);
+      assert.equal(pairsByGroup.size, 0);
+      assert.equal(result.moves[0]!.source.path, "single_source.ts");
+      assert.equal(result.curtailed, true);
+    }
+  }
+});
+
+void test("two sources at different scores matching one target emit nothing", () => {
+  // a.ts and b.ts both match shared.ts in the edited pass, but a.ts has fewer edits (higher score)
+  // while b.ts has more edits (lower score).
+  // In the edited pass, neither should be chosen — emit nothing!
+  const diff = `diff --git a/a.ts b/a.ts
+--- a/a.ts
++++ b/a.ts
+@@ -1,7 +1,1 @@
+-function processInvoiceRecord(recordId: string, totalAmount: number): number {
+-  validateInvoiceRecord(recordId);
+-  const tax = totalAmount * 0.15;
+-  auditInvoiceProcess(recordId);
+-  const fee = totalAmount * 0.02;
+-  return totalAmount + tax + fee;
+-}
+context
+diff --git a/b.ts b/b.ts
+--- a/b.ts
++++ b/b.ts
+@@ -1,7 +1,1 @@
+-function processInvoiceRecord(recordId: string, grossAmount: number): number {
+-  checkInvoiceRecord(recordId);
+-  const tax = grossAmount * 0.15;
+-  auditInvoiceProcess(recordId);
+-  const fee = grossAmount * 0.05;
+-  return grossAmount + tax + fee;
+-}
+context
+diff --git a/shared.ts b/shared.ts
+--- /dev/null
++++ b/shared.ts
+@@ -0,0 +1,7 @@
++function processInvoiceRecord(recordId: string, amount: number): number {
++  validateInvoiceRecord(recordId);
++  const tax = amount * 0.15;
++  auditInvoiceProcess(recordId);
++  const fee = amount * 0.02;
++  return amount + tax + fee;
++}
++`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  // Both sources match shared.ts at different scores in the edited pass. Must emit nothing!
+  assert.equal(result.moves.length, 0);
+});
+
+void test("sibling function deleted elsewhere does not suppress genuine move", () => {
+  // Scenario: computeShipping moves a.ts -> moved.ts
+  // computeHandling (sibling: same shape, different name and field) is deleted in legacy.ts and moved nowhere
+  // The genuine move of computeShipping must NOT be suppressed by the unrelated sibling deletion elsewhere.
+  const diff = `diff --git a/a.ts b/a.ts
+--- a.ts
++++ b.ts
+@@ -1,7 +1,1 @@
+-function computeShipping(items: CartItem[]): number {
+-  let total = 0;
+-  for (const item of items) {
+-    total += item.shippingCost;
+-  }
+-  return total;
+-}
+context
+diff --git a/legacy.ts b/legacy.ts
+--- a.ts
++++ b.ts
+@@ -1,7 +1,1 @@
+-function computeHandling(extras: CartExtra[]): number {
+-  let total = 0;
+-  for (const extra of extras) {
+-    total += extra.handlingFee;
+-  }
+-  return total;
+-}
+context
+diff --git a/moved.ts b/moved.ts
+--- /dev/null
++++ b/moved.ts
+@@ -0,0 +1,7 @@
++function computeShipping(items: CartItem[]): number {
++  let total = 0;
++  for (const item of items) {
++    total += item.shippingCost;
++  }
++  return total;
++}
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  assert.equal(result.moves[0]!.source.path, "a.ts");
+  assert.equal(result.moves[0]!.target.path, "moved.ts");
+  assert.equal(result.moves[0]!.kind, "exact");
+});
+
+void test("cross-pass consolidation: exact match claimed in Pass 1 stands until fan-in replaces it", () => {
+  // a.ts matches shared.ts exactly (Pass 1 candidate)
+  // b.ts matches shared.ts with 1 line edit (near-match)
+  // Cross-pass suppression was backed out because suppressing moves based on unclaimed deletions
+  // falsely suppressed genuine moves when sibling functions (like computeShipping vs computeHandling)
+  // were deleted elsewhere in scope.
+  // Until fan-in replaces this with a multi-origin consolidation record ("Consolidated from a.ts, b.ts"),
+  // Pass 1 claims the exact move (a.ts -> shared.ts) and b.ts is shown as a deletion.
+  const diff = `diff --git a/a.ts b/a.ts
+--- a.ts
++++ b.ts
+@@ -1,7 +1,1 @@
+-function calculateTotal(items: number[]): number {
+-  let sum = 0;
+-  for (const n of items) {
+-    sum += n;
+-  }
+-  return sum;
+-}
+context
+diff --git a/b.ts b/b.ts
+--- a.ts
++++ b.ts
+@@ -1,7 +1,1 @@
+-function calculateTotal(items: number[]): number {
+-  let sum = 0;
+-  for (const n of items) {
+-    sum += n * 1;
+-  }
+-  return sum;
+-}
+context
+diff --git a/shared.ts b/shared.ts
+--- /dev/null
++++ b/shared.ts
+@@ -0,0 +1,7 @@
++function calculateTotal(items: number[]): number {
++  let sum = 0;
++  for (const n of items) {
++    sum += n;
++  }
++  return sum;
++}
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  // Exactly 1 move is emitted (a.ts -> shared.ts) rather than falsely dropping it
+  assert.equal(result.moves.length, 1);
+  assert.equal(result.moves[0]!.source.path, "a.ts");
+  assert.equal(result.moves[0]!.target.path, "shared.ts");
+  assert.equal(result.moves[0]!.kind, "exact");
+});
+
+void test("one source only near-match must still emit as edited kind (no over-suppression)", () => {
+  // When only one source exists with near-match, it must NOT be suppressed
+  const diff = `diff --git a/src/builder.ts b/src/builder.ts
+--- a/src/builder.ts
++++ b/src/builder.ts
+@@ -10,6 +10,1 @@
+-function buildSqlQuery(table: string, id: number): string {
+-  const selectClause = "SELECT id, count FROM " + table;
+-  const whereClause = "WHERE id = " + id;
+-  const orderClause = "ORDER BY id ASC";
+-  return selectClause + " " + whereClause + " " + orderClause;
+-}
+context
+diff --git a/src/queries.ts b/src/queries.ts
+--- /dev/null
++++ b/src/queries.ts
+@@ -0,0 +1,6 @@
++function buildSqlQuery(table: string, id: string): string {
++  const selectClause = "SELECT id, title FROM " + table;
++  const whereClause = "WHERE id = " + id;
++  const orderClause = "ORDER BY id DESC";
++  return selectClause + " " + whereClause + " " + orderClause;
++}
++`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  assert.equal(result.moves[0]!.kind, "edited");
+  assert.equal(result.moves[0]!.source.path, "src/builder.ts");
+  assert.equal(result.moves[0]!.target.path, "src/queries.ts");
+});
+
+void test("2 sources -> 1 target emits two pairs sharing a groupId with groupRole target and groupSize 2", () => {
+  const diff = `diff --git a/priority-a.ts b/priority-a.ts
+--- a/priority-a.ts
++++ b/priority-a.ts
+@@ -1,8 +1,1 @@
+-function evaluatePriority(task: TaskItem): number {
+-  const score = task.urgency * 2;
+-  if (task.blocked) {
+-    return 0;
+-  }
+-  return score + task.importance;
+-}
+context
+diff --git a/priority-b.ts b/priority-b.ts
+--- a/priority-b.ts
++++ b/priority-b.ts
+@@ -1,8 +1,1 @@
+-function evaluatePriority(task: TaskItem): number {
+-  const score = task.urgency * 2;
+-  if (task.blocked) {
+-    return 0;
+-  }
+-  return score + task.importance;
+-}
+context
+diff --git a/priority-shared.ts b/priority-shared.ts
+--- /dev/null
++++ b/priority-shared.ts
+@@ -0,0 +1,7 @@
++function evaluatePriority(task: TaskItem): number {
++  const score = task.urgency * 2;
++  if (task.blocked) {
++    return 0;
++  }
++  return score + task.importance;
++}
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 2);
+  const [m1, m2] = result.moves;
+  assert.ok(m1 && m2);
+  assert.equal(m1.groupId, m2.groupId);
+  assert.equal(m1.groupRole, "target");
+  assert.equal(m2.groupRole, "target");
+  assert.equal(m1.groupSize, 2);
+  assert.equal(m2.groupSize, 2);
+  assert.equal(m1.target.path, "priority-shared.ts");
+  assert.equal(m2.target.path, "priority-shared.ts");
+  assert.ok(
+    (m1.source.path === "priority-a.ts" && m2.source.path === "priority-b.ts") ||
+      (m1.source.path === "priority-b.ts" && m2.source.path === "priority-a.ts"),
+  );
+  assert.ok(isGroupMove(m1));
+  assert.ok(isGroupMove(m2));
+  assert.deepEqual(getMoveGroup(m1), {
+    groupId: m1.groupId!,
+    groupRole: "target",
+    groupSize: 2,
+  });
+});
+
+void test("3 sources -> 1 target emits three pairs sharing a groupId, while above cap (4) emits nothing", () => {
+  const threeDiff = `diff --git a/s1.ts b/s1.ts
+--- a/s1.ts
++++ b/s1.ts
+@@ -1,8 +1,1 @@
+-function evaluatePriority(task: TaskItem): number {
+-  const score = task.urgency * 2;
+-  if (task.blocked) {
+-    return 0;
+-  }
+-  return score + task.importance;
+-}
+context
+diff --git a/s2.ts b/s2.ts
+--- a/s2.ts
++++ b/s2.ts
+@@ -1,8 +1,1 @@
+-function evaluatePriority(task: TaskItem): number {
+-  const score = task.urgency * 2;
+-  if (task.blocked) {
+-    return 0;
+-  }
+-  return score + task.importance;
+-}
+context
+diff --git a/s3.ts b/s3.ts
+--- a/s3.ts
++++ b/s3.ts
+@@ -1,8 +1,1 @@
+-function evaluatePriority(task: TaskItem): number {
+-  const score = task.urgency * 2;
+-  if (task.blocked) {
+-    return 0;
+-  }
+-  return score + task.importance;
+-}
+context
+diff --git a/shared.ts b/shared.ts
+--- /dev/null
++++ b/shared.ts
+@@ -0,0 +1,7 @@
++function evaluatePriority(task: TaskItem): number {
++  const score = task.urgency * 2;
++  if (task.blocked) {
++    return 0;
++  }
++  return score + task.importance;
++}
+`;
+  const res3 = detectMoves(parseDiff(threeDiff));
+  assert.equal(res3.moves.length, 3);
+  const gid = res3.moves[0]!.groupId;
+  for (const m of res3.moves) {
+    assert.equal(m.groupId, gid);
+    assert.equal(m.groupRole, "target");
+    assert.equal(m.groupSize, 3);
+    assert.equal(m.target.path, "shared.ts");
+  }
+
+  // 4 sources -> 1 target: above cap (3), emits nothing
+  const fourDiff =
+    threeDiff +
+    `diff --git a/s4.ts b/s4.ts
+--- a/s4.ts
++++ b/s4.ts
+@@ -1,8 +1,1 @@
+-function evaluatePriority(task: TaskItem): number {
+-  const score = task.urgency * 2;
+-  if (task.blocked) {
+-    return 0;
+-  }
+-  return score + task.importance;
+-}
+context
+`;
+  const res4 = detectMoves(parseDiff(fourDiff));
+  assert.equal(res4.moves.length, 0);
+});
+
+void test("a fan-in group that would straddle maxMoves is emitted entirely or not at all", () => {
+  const diff = `diff --git a/single-old.ts b/single-old.ts
+--- a/single-old.ts
++++ b/single-old.ts
+@@ -1,11 +1,1 @@
+-function standaloneTask(alpha: number, beta: number): number {
+-  const step1 = alpha * 2;
+-  const step2 = beta * 3;
+-  const step3 = step1 + step2;
+-  const step4 = step3 * 4;
+-  const step5 = step4 + 5;
+-  const step6 = step5 * 6;
+-  return step6;
+-}
+context
+diff --git a/single-new.ts b/single-new.ts
+--- /dev/null
++++ b/single-new.ts
+@@ -0,0 +1,10 @@
++function standaloneTask(alpha: number, beta: number): number {
++  const step1 = alpha * 2;
++  const step2 = beta * 3;
++  const step3 = step1 + step2;
++  const step4 = step3 * 4;
++  const step5 = step4 + 5;
++  const step6 = step5 * 6;
++  return step6;
++}
+diff --git a/s1.ts b/s1.ts
+--- a/s1.ts
++++ b/s1.ts
+@@ -1,8 +1,1 @@
+-function evaluatePriority(task: TaskItem): number {
+-  const score = task.urgency * 2;
+-  if (task.blocked) {
+-    return 0;
+-  }
+-  return score + task.importance;
+-}
+context
+diff --git a/s2.ts b/s2.ts
+--- a/s2.ts
++++ b/s2.ts
+@@ -1,8 +1,1 @@
+-function evaluatePriority(task: TaskItem): number {
+-  const score = task.urgency * 2;
+-  if (task.blocked) {
+-    return 0;
+-  }
+-  return score + task.importance;
+-}
+context
+diff --git a/s3.ts b/s3.ts
+--- a/s3.ts
++++ b/s3.ts
+@@ -1,8 +1,1 @@
+-function evaluatePriority(task: TaskItem): number {
+-  const score = task.urgency * 2;
+-  if (task.blocked) {
+-    return 0;
+-  }
+-  return score + task.importance;
+-}
+context
+diff --git a/shared.ts b/shared.ts
+--- /dev/null
++++ b/shared.ts
+@@ -0,0 +1,7 @@
++function evaluatePriority(task: TaskItem): number {
++  const score = task.urgency * 2;
++  if (task.blocked) {
++    return 0;
++  }
++  return score + task.importance;
++}
+`;
+  const files = parseDiff(diff);
+
+  // At cap = 1, 2, 3: single move fits, but 3-source fan-in group cannot fit.
+  // Exactly 1 move is emitted (the single move); no partial fan-in pairs.
+  for (const cap of [1, 2, 3]) {
+    const res = detectMoves(files, { maxMoves: cap });
+    assert.equal(res.moves.length, 1);
+    assert.equal(res.moves[0]!.source.path, "single-old.ts");
+    assert.equal(res.curtailed, true);
+  }
+
+  // At cap = 4: all 4 moves fit (1 single + 3 fan-in pairs)
+  const res4 = detectMoves(files, { maxMoves: 4 });
+  assert.equal(res4.moves.length, 4);
+  const fanInMoves = res4.moves.filter((m) => m.groupRole === "target");
+  assert.equal(fanInMoves.length, 3);
+  for (const m of fanInMoves) {
+    assert.equal(m.groupSize, 3);
+  }
+});
+
+void test("boilerplate consolidated into one place is rejected by discriminators", () => {
+  const boilerplateDiff = `diff --git a/a.ts b/a.ts
+--- a/a.ts
++++ b/a.ts
+@@ -1,6 +1,4 @@
+-    if (!options) {
+-      return;
+-    }
+     if (!options) {
+       return;
+     }
+diff --git a/b.ts b/b.ts
+--- a/b.ts
++++ b/b.ts
+@@ -1,6 +1,4 @@
+-    if (!options) {
+-      return;
+-    }
+     if (!options) {
+       return;
+     }
+diff --git a/shared.ts b/shared.ts
+--- /dev/null
++++ b/shared.ts
+@@ -0,0 +1,3 @@
++    if (!options) {
++      return;
++    }
+`;
+  const res = detectMoves(parseDiff(boilerplateDiff));
+  assert.equal(res.moves.length, 0);
+});
+
+void test("single-pair moves still emit no group fields", () => {
+  const diff = `diff --git a/src/old.ts b/src/old.ts
+--- a/src/old.ts
++++ b/src/old.ts
+@@ -1,5 +1,1 @@
+-function runWorkerTask(): number {
+-  const initial = 100;
+-  return initial * 2;
+-}
+context
+diff --git a/src/new.ts b/src/new.ts
+--- /dev/null
++++ b/src/new.ts
+@@ -0,0 +1,4 @@
++function runWorkerTask(): number {
++  const initial = 100;
++  return initial * 2;
++}
++`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  const m = result.moves[0]!;
+
+  assert.equal(m.groupId, undefined);
+  assert.equal(m.groupRole, undefined);
+  assert.equal(m.groupSize, undefined);
+  assert.equal(m.groupId, undefined);
+  assert.equal(m.groupSize, undefined);
+
+  assert.equal("groupId" in m, false);
+  assert.equal("groupRole" in m, false);
+  assert.equal("groupSize" in m, false);
+  assert.equal("groupId" in m, false);
+  assert.equal("groupSize" in m, false);
+
+  assert.equal(isGroupMove(m), false);
+  assert.equal(getMoveGroup(m), null);
+});
+
+void test("the group model round-trips through the worker message unchanged", () => {
+  const diff = `diff --git a/source.ts b/source.ts
+--- a/source.ts
++++ b/source.ts
+@@ -10,6 +10,1 @@
+-function calculateSubtotal(items: CartItem[]): number {
+-  const subtotal = items.reduce((acc, it) => acc + it.price, 0);
+-  logAnalyticsEvent("calc_subtotal", subtotal);
+-  return subtotal;
+-}
+context
+diff --git a/dest1.ts b/dest1.ts
+--- /dev/null
++++ b/dest1.ts
+@@ -0,0 +1,5 @@
++function calculateSubtotal(items: CartItem[]): number {
++  const subtotal = items.reduce((acc, it) => acc + it.price, 0);
++  logAnalyticsEvent("calc_subtotal", subtotal);
++  return subtotal;
++}
+diff --git a/dest2.ts b/dest2.ts
+--- /dev/null
++++ b/dest2.ts
+@@ -0,0 +1,5 @@
++function calculateSubtotal(items: CartItem[]): number {
++  const subtotal = items.reduce((acc, it) => acc + it.price, 0);
++  logAnalyticsEvent("calc_subtotal", subtotal);
++  return subtotal;
++}
++`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 2);
+
+  // Worker threads transfer objects via structuredClone
+  const clonedMoves: CodeMove[] = structuredClone(result.moves);
+
+  assert.deepEqual(clonedMoves, result.moves);
+
+  for (const m of clonedMoves) {
+    assert.equal(isGroupMove(m), true);
+    const group = getMoveGroup(m);
+    assert.ok(group !== null);
+    assert.equal(group.groupId, m.groupId);
+    assert.equal(group.groupRole, "source");
+    assert.equal(group.groupSize, 2);
+    assert.equal(m.groupId, m.groupId);
+    assert.equal(m.groupRole, "source");
+    assert.equal(m.groupSize, 2);
+    assert.equal(m.groupSize, 2);
+  }
+});

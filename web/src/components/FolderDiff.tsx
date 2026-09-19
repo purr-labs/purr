@@ -37,6 +37,7 @@ import { ChurnWidget } from "./ChurnWidget.tsx";
 import { FileDiffBody } from "./DiffPane.tsx";
 import { LoadingLine } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { MoveStatusBanner } from "./MoveMarkers.tsx";
 
 /** Whether `file`'s diff is gated behind "Load diff" (large/generated, not
  * yet loaded this session) — such a section is only its gate bar tall. */
@@ -455,6 +456,7 @@ export const FolderDiff = ({
 
   return (
     <div className="folder-diff" ref={wrap}>
+      <MoveStatusBanner />
       {files.map((file) => {
         const gated = gatedCollapsed(file, loadedLargeDiffs);
         // A real measurement for THESE display prefs first; failing that, the
@@ -554,6 +556,7 @@ const FileSection = memo(function FileSection({
         <FileDiffBody
           path={path}
           active={active}
+          suppressMoveStatusBanner={true}
           loading={<div className="file-section-loading" style={{ height: placeholderHeight }} />}
         />
       ) : (

@@ -37,6 +37,27 @@ describe("parseHash", () => {
     });
   });
 
+  it("URL round-trip through hash.ts is unchanged for every scope kind", () => {
+    // 1. Head scope: commit param omitted
+    const headHash = buildHash(PR, "src/a.ts", "head", "unified");
+    expect(parseHash(`#${headHash}`).commit).toBeNull();
+
+    // 2. Commit scope: commit param contains oid
+    const commitOid = "c".repeat(40);
+    const commitHash = buildHash(PR, "src/a.ts", commitOid, "unified");
+    expect(parseHash(`#${commitHash}`).commit).toBe(commitOid);
+
+    // 3. Range scope: commit param contains range string
+    const rangeScope = `${"a".repeat(40)}..${"b".repeat(40)}`;
+    const rangeHash = buildHash(PR, "src/a.ts", rangeScope, "unified");
+    expect(parseHash(`#${rangeHash}`).commit).toBe(rangeScope);
+
+    // 4. Since scope: commit param contains since string
+    const sinceScopeStr = `since:${"s".repeat(40)}`;
+    const sinceHash = buildHash(PR, "src/a.ts", sinceScopeStr, "unified");
+    expect(parseHash(`#${sinceHash}`).commit).toBe(sinceScopeStr);
+  });
+
   it("returns nulls for an empty hash", () => {
     expect(parseHash("")).toEqual({
       pr: null,

@@ -13,12 +13,14 @@ import { deriveMergeBox, headRefIdOf, pullRequestIdOf } from "./mergeBox.ts";
 import { classifyMergeError } from "./mergeErrors.ts";
 import { deriveLifecycle, deriveReviewState } from "./reviewState.ts";
 import {
-  parseRangeScope,
-  parseSinceScope,
-  resolveRange,
-  resolveSince,
-  type CommitRange,
-} from "./range.ts";
+  BadRequest,
+  parseCommitParam,
+  parseScopeCommitParam,
+  requireCommit,
+  requireRange,
+  requireSince,
+  resolveScopeOids,
+} from "./scope.ts";
 import * as github from "./github.ts";
 import * as connectivity from "./connectivity.ts";
 import * as attachments from "./attachments.ts";
@@ -58,6 +60,9 @@ import {
 import type { Deepener } from "./deepen.ts";
 import { LaneBusyError } from "./fetchQueue.ts";
 import * as sessionCache from "./sessionCache.ts";
+import { MoveService, StaleScopeError, MoveNotFoundError } from "./moveService.ts";
+import { EventBroker, publishMoveIndexUpdated } from "./events.ts";
+export { EventBroker, publishMoveIndexUpdated };
 import type {
   AttachmentPayload,
   AttachmentRequest,
@@ -89,6 +94,8 @@ import type {
   MergeErrorPayload,
   MergeRequestBody,
   MergeResultPayload,
+  MoveComparisonResponse,
+  MovesResponse,
   OpenPrResult,
   PrActivityPayload,
   PrIdentitiesPayload,
@@ -145,8 +152,7 @@ const sendJson = (res: ServerResponse, status: number, payload: unknown): void =
   res.end(body);
 };
 
-/** Thrown by the request validators below; mapped to an HTTP 400. */
-class BadRequest extends Error {}
+export { BadRequest };
 
 /** Thrown when a requested resource is not found; mapped to an HTTP 404. */
 class NotFound extends Error {}
@@ -435,89 +441,13 @@ const requireContext = (raw: string | null): number => {
 /** The `ws` query param on GET /api/diff: `ws=hide` requests the `-w` variant. */
 const isWhitespaceHidden = (raw: string | null): boolean => raw === "hide";
 
-/**
- * Validates a commit range against the PR's own commit list: both oids must
- * be PR commits (they always are when the client built the range from the
- * rail, but the params also arrive via hand-edited deep links), and a
- * reversed pair is normalized rather than rejected. Exported for direct
- * unit-testing of the range routes' validation.
- */
-export const requireRange = (
-  commits: readonly { oid: string }[],
-  from: unknown,
-  to: unknown,
-): CommitRange => {
-  const range = resolveRange(commits, requireString(from, "from"), requireString(to, "to"));
-  if (!range) throw new BadRequest("from and to must name commits of this pull request");
-  return range;
-};
-
-/**
- * Validates a since-scope anchor (`since:<oid>`) against the PR's commit list
- * and turns it into the exclusive range `<oid>..head`. Exported for direct
- * unit-testing of the routes' validation.
- */
-export const requireSince = (
-  commits: readonly { oid: string }[],
-  head: string,
-  oid: unknown,
-  base?: string,
-): CommitRange => {
-  const range = resolveSince(commits, head, requireString(oid, "since"), base);
-  if (!range) {
-    throw new BadRequest("since must name (or uniquely abbreviate) a commit of this pull request");
-  }
-  return range;
-};
-
-/**
- * Validates a single-commit scope against the PR's own commit list, exactly as
- * ranges and since-anchors are validated. Without this an unknown oid — the
- * timeline's rows include commits a later force-push removed from the PR —
- * reached `git diff <oid>^..<oid>`, which answers with an EMPTY file list for
- * an unknown rev rather than an error, so the UI silently showed a blank scope
- * with no explanation. Exported for direct unit-testing.
- */
-export const requireCommit = (commits: readonly { oid: string }[], oid: string): string => {
-  if (!commits.some((commit) => commit.oid === oid)) {
-    throw new BadRequest("commit must name a commit of this pull request");
-  }
-  return oid;
-};
-
-/**
- * The `commit` query param on GET /api/diff: absent (head scope), a single
- * commit oid (parent..commit — passed through as before), a range `from..to`
- * — which must name two commits of the PR, normalized to PR order — or
- * `since:<oid>`, the "changes since my last review" scope (`<oid>..head`,
- * exclusive of the already-reviewed anchor). Exported for direct unit-testing.
- */
-export const parseCommitParam = (
-  commits: readonly { oid: string }[],
-  head: string,
-  raw: string | null,
-  base?: string,
-): { commit?: string; range?: CommitRange } => {
-  if (!raw) return {};
-  if (raw.startsWith("since:")) {
-    const since = parseSinceScope(raw);
-    if (!since) throw new BadRequest("since scope must be since:<hex oid>");
-    return { range: requireSince(commits, head, since, base) };
-  }
-  if (!raw.includes("..")) return { commit: requireCommit(commits, raw) };
-  const parsed = parseRangeScope(raw);
-  if (!parsed) throw new BadRequest("commit range must be two full 40-hex oids as from..to");
-  return { range: requireRange(commits, parsed.from, parsed.to) };
-};
-
-export const parseScopeCommitParam = (
-  commits: readonly { oid: string }[],
-  head: string,
-  raw: string | null | undefined,
-  base?: string,
-): { commit?: string; range?: CommitRange } => {
-  if (!raw || raw === "head") return {};
-  return parseCommitParam(commits, head, raw, base);
+export {
+  requireRange,
+  requireSince,
+  requireCommit,
+  parseCommitParam,
+  parseScopeCommitParam,
+  resolveScopeOids,
 };
 
 /** The most lines GET .../blame will blame in one request — the gutter
@@ -1681,6 +1611,16 @@ export interface StartServerOptions {
    * network blocking. Defaults to true.
    */
   sessionCache?: boolean;
+  /**
+   * Move service managing background worker threads and move caching.
+   * Defaults to a fresh per-server MoveService instance, cleanly terminated on server close.
+   */
+  moveService?: MoveService;
+  /**
+   * Event broker managing Server-Sent Events (SSE) connections for GET /api/events.
+   * Cleanly closed on server close.
+   */
+  eventBroker?: EventBroker;
 }
 
 /**
@@ -1688,7 +1628,13 @@ export interface StartServerOptions {
  * a cancelled fetch, a closed tab, an unmounted component. Handlers that queue
  * work on the user's behalf use it to drop that work; the rest ignore it.
  */
-type RouteHandler = (url: URL, body: unknown, signal: AbortSignal) => unknown;
+type RouteHandler = (
+  url: URL,
+  body: unknown,
+  signal: AbortSignal,
+  req: IncomingMessage,
+  res: ServerResponse,
+) => unknown;
 type PrRouteHandler = (entry: SessionEntry, ref: PrRef, url: URL, body: unknown) => unknown;
 
 interface OpenBody {
@@ -1950,7 +1896,16 @@ export const startServer = async ({
   deepen,
   cloneRemoteUrl,
   sessionCache: sessionCacheOption,
+  moveService: explicitMoveService,
+  eventBroker: explicitEventBroker,
 }: StartServerOptions): Promise<Server> => {
+  const eventBroker = explicitEventBroker ?? new EventBroker();
+  // Publish through THIS server's broker rather than the module-level fan-out, so an
+  // event never reaches a different server's clients. Several servers share one process
+  // in the test suite, and cross-server bleed there is a debugging tax we have already paid.
+  const moveService =
+    explicitMoveService ??
+    new MoveService({ publish: (event) => eventBroker.publishMoveIndexUpdated(event) });
   const useSessionCache = sessionCacheOption ?? storage !== undefined;
   // The cap-only post-clone sweep (design §3) only exists to wire up when a
   // janitor was actually handed in — `createOpenFn()` with no argument (the
@@ -2332,12 +2287,14 @@ export const startServer = async ({
       batch.scope ?? null,
       session.base,
     );
-    const revs = marks.resolveScopeRevisions(session, parsedScope);
+    const revs = resolveScopeOids(session, parsedScope);
 
     const baseMatches =
       revs.base === batch.expectedBase ||
       (revs.base === git.EMPTY_TREE_SHA && batch.expectedBase === `${revs.head}^`);
-    if (!baseMatches || revs.head !== batch.expectedHead) {
+    const headMatches = revs.head === batch.expectedHead;
+
+    if (!baseMatches || !headMatches) {
       throw new BadRequest(
         `stale revisions: expected base ${batch.expectedBase}, head ${batch.expectedHead}, got base ${revs.base}, head ${revs.head}`,
       );
@@ -2426,7 +2383,10 @@ export const startServer = async ({
             : (headBlobs[afterFileRef] ?? store.ABSENT_BLOB);
 
         if (!wasHeadReviewedMap.has(filePath)) {
-          const fileHeadBlob = git.blobAt(session.head, filePath, session.dir);
+          const fileHeadBlob =
+            diffFile.status === "removed"
+              ? store.ABSENT_BLOB
+              : git.blobAt(session.head, filePath, session.dir);
           wasHeadReviewedMap.set(filePath, review.isHeadReviewed(session, filePath, fileHeadBlob));
         }
 
@@ -2502,14 +2462,17 @@ export const startServer = async ({
       });
 
       for (const [filePath, wasHeadReviewed] of wasHeadReviewedMap.entries()) {
-        const fileHeadBlob = git.blobAt(session.head, filePath, session.dir);
+        const targetFile = diffFiles.find((f) => (f.path ?? f.oldPath) === filePath);
+        const fileHeadBlob =
+          targetFile?.status === "removed"
+            ? store.ABSENT_BLOB
+            : git.blobAt(session.head, filePath, session.dir);
         const nowHeadReviewed = review.isHeadReviewed(session, filePath, fileHeadBlob);
         const headChanged = nowHeadReviewed !== wasHeadReviewed;
         if (headChanged) {
           headChanges.push({ path: filePath, reviewed: nowHeadReviewed });
         }
 
-        const targetFile = diffFiles.find((f) => (f.path ?? f.oldPath) === filePath);
         const churn = (targetFile?.additions ?? 0) + (targetFile?.deletions ?? 0);
         const targetBlob = headBlobs[filePath] ?? store.ABSENT_BLOB;
         const approved = store.isApproved(session.state, filePath, targetBlob);
@@ -2575,6 +2538,37 @@ export const startServer = async ({
         context: requireContext(url.searchParams.get("context")),
         ignoreWhitespace: isWhitespaceHidden(url.searchParams.get("ws")),
       }),
+
+    "GET moves": async ({ session }, ref, url): Promise<MovesResponse> => {
+      const { base, head } = resolveScopeOids(session, url.searchParams.get("commit"));
+      return await moveService.getMoves({
+        repoDir: session.dir,
+        baseRev: base,
+        headRev: head,
+        // The service cannot infer this: it sees a directory, not a pull request. Without
+        // it the published event carries number 0, which no client will ever match.
+        prRef: { owner: ref.owner, repo: ref.repo, number: ref.number },
+        scopeParam: url.searchParams.get("commit") ?? "head",
+      });
+    },
+
+    "GET moves/compare": async ({ session }, ref, url): Promise<MoveComparisonResponse> => {
+      const id = url.searchParams.get("id");
+      const base = url.searchParams.get("base");
+      const head = url.searchParams.get("head");
+      if (!id || !base || !head) {
+        throw new BadRequest("id, base, and head query parameters are required");
+      }
+      const resolved = resolveScopeOids(session, url.searchParams.get("commit"));
+      return await moveService.getMoveComparison({
+        repoDir: session.dir,
+        baseRev: resolved.base,
+        headRev: resolved.head,
+        id,
+        expectedBase: base,
+        expectedHead: head,
+      });
+    },
 
     // One route for both multi-commit scopes: `?from=&to=` is the rail's
     // commit span (`from^..to`), `?since=` the last-review anchor
@@ -3111,6 +3105,7 @@ export const startServer = async ({
       if (useSessionCache) {
         sessionCache.invalidateReviewPayload(ref);
       }
+      moveService.clearCache(refreshed.session.dir);
       // Rebuilding the session is the explicit "I've seen the changes" signal
       // — reset the poller's baseline to it so the badge clears immediately,
       // not on whatever the next 30s status poll happens to see.
@@ -3395,7 +3390,7 @@ export const startServer = async ({
         url.searchParams.get("scope"),
         session.base,
       );
-      const revs = marks.resolveScopeRevisions(session, parsedScope);
+      const revs = resolveScopeOids(session, parsedScope);
       const projected = marks.projectMarks(session, parsedScope);
       return {
         base: revs.base,
@@ -3467,6 +3462,14 @@ export const startServer = async ({
       outboxCount: outbox.outboxCount(),
       lastSync: outbox.lastSyncResult(),
     }),
+
+    /**
+     * Server-Sent Events stream for push notifications (e.g. progressive move detection).
+     * Spec: docs/superpowers/specs/2026-09-18-progressive-move-detection-design.md
+     */
+    "GET /api/events": (_url, _body, _signal, req, res): void => {
+      eventBroker.handleConnection(req, res);
+    },
 
     /**
      * Durable UI state, read ONCE at web-app boot (before the store
@@ -3676,7 +3679,9 @@ export const startServer = async ({
         req.on("close", () => {
           if (!res.writableEnded) abandoned.abort();
         });
-        return sendJson(res, 200, (await route(url, body, abandoned.signal)) ?? { ok: true });
+        const result = await route(url, body, abandoned.signal, req, res);
+        if (res.headersSent || res.writableEnded) return;
+        return sendJson(res, 200, result ?? { ok: true });
       }
       if (req.method === "GET" && url.pathname === "/api/asset-proxy") {
         const targetUrl = url.searchParams.get("url");
@@ -3972,6 +3977,7 @@ export const startServer = async ({
         if (useSessionCache) {
           sessionCache.deleteSession(ref);
         }
+        moveService.clearCache();
         sendJson(res, 503, {
           error:
             "This PR's local clone is gone — evicted from the cache, or removed by `purr gc` from elsewhere. Reopening it will re-clone automatically.",
@@ -4035,7 +4041,7 @@ export const startServer = async ({
             ? github.describeGhFailure(error)
             : stringifyStderr(error.stderr)
           : undefined;
-      if (error instanceof NotFound) {
+      if (error instanceof NotFound || error instanceof MoveNotFoundError) {
         return sendJson(res, 404, { error: message });
       }
       // Validation failures FIRST: a BadRequest whose message happens to echo
@@ -4043,6 +4049,7 @@ export const startServer = async ({
       // the client's 400, never an offline 503.
       if (
         error instanceof BadRequest ||
+        error instanceof StaleScopeError ||
         error instanceof diffSearch.SearchQueryError ||
         error instanceof attachments.AttachmentError
       ) {
@@ -4126,9 +4133,22 @@ export const startServer = async ({
   // first dispatch fails, flips the tracker offline, and aborts cleanly.
   if (outbox.outboxCount() > 0) void outbox.replayAllOutboxes(replayDeps);
 
-  // Never leak the poller's intervals past the server they were started for
-  // (tests close and discard many servers over a run).
-  server.on("close", poller.stop);
+  // Intercept server.close to terminate any open SSE streams and heartbeat timers immediately.
+  // In Node.js, server.close() will not fire its callback or "close" event while HTTP responses
+  // remain open, so closing active SSE streams allows server shutdown to proceed immediately.
+  const rawClose = server.close.bind(server);
+  server.close = (callback?: (err?: Error) => void): Server => {
+    eventBroker.close();
+    return rawClose(callback);
+  };
+
+  // Never leak the poller's intervals or debounced viewed-sync timers past the server
+  // they were started for (tests close and discard many servers over a run).
+  server.on("close", () => {
+    eventBroker.close();
+    poller.stop();
+    viewedSync.stop();
+  });
   // Never leave a git child writing into a cache dir the NEXT purr instance's
   // at-start sweep might rename out from under it (design §3.4.6). NOT the whole
   // story on its own: `close` does not fire while any request is still in
@@ -4137,6 +4157,7 @@ export const startServer = async ({
   // server is stopped (a test's own close, an embedder's).
   if (deepen) server.on("close", () => deepen.stopAll());
   server.on("close", unsubscribeReplay);
+  server.on("close", () => void moveService.terminate());
   await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", () => resolve()));
   const serverAddress = server.address();
   if (serverAddress === null || typeof serverAddress === "string") {

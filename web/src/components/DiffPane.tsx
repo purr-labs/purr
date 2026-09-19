@@ -27,7 +27,6 @@ import {
   useState,
   type ComponentPropsWithoutRef,
   type MouseEventHandler,
-  type PointerEventHandler,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
@@ -36,6 +35,7 @@ import { Popover } from "../ui/Popover/Popover.tsx";
 import { Check } from "lucide-react";
 import type {
   BlameLine,
+  CodeMove,
   CommentMode,
   DiffFile,
   DiffLine,
@@ -50,7 +50,6 @@ import type {
 import {
   addCommentAt,
   addFileComment,
-  batchSetMarks,
   closeBlame,
   createNote,
   deleteComment,
@@ -79,6 +78,8 @@ import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { ImageDiffView, isImageFilename } from "./ImageDiffView.tsx";
 import { originalExcerpt } from "../lib/inbox.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
+import { MoveComparison } from "./MoveComparison.tsx";
+import * as MoveUI from "./MoveMarkers.tsx";
 import { ButtonProgress, LoadingLine, Spinner } from "./Spinner.tsx";
 import {
   SuggestionAnchorProvider,
@@ -120,7 +121,7 @@ import {
   resolveKey,
   useInflight,
 } from "../lib/inflight.ts";
-import { inSelection, selectionAnchor, selectionBounds } from "../lib/lineSelection.ts";
+import { inSelection, selectionAnchor } from "../lib/lineSelection.ts";
 import { useSplitSelectionIsolation } from "../lib/useSplitSelectionIsolation.ts";
 import { REACTION_CONTENTS, REACTION_EMOJI } from "../lib/reactions.ts";
 import { hasSuggestion, rangeText } from "../lib/suggestions.ts";
@@ -141,9 +142,22 @@ import {
   type ThreadPlacements,
   type UnplacedReason,
 } from "../lib/threadPlacement.ts";
-import { parseSinceScope, scopeChipLabel, scopeRevs, sinceScope } from "../lib/scope.ts";
+import { getMovesForFile, getMoveGroup } from "../lib/movedCode.ts";
+import { useProgressiveMoves } from "../lib/moveContext.ts";
+import { deriveMoveCoverage, type MoveCoverageInfo } from "../lib/moveReview.ts";
+import { formatScope, parseScope, scopeChipLabel, scopeRevs } from "../lib/scope.ts";
 import { exactTime, relativeTime, relativeTimeLong } from "../lib/time.ts";
 import { activatePanel, setLocation, setActiveLocation } from "../lib/panels.ts";
+import {
+  asHtmlElement,
+  cleanupGutterDrag,
+  gutterGestureProps,
+  isGutterCaptureElement,
+  isGutterDragging,
+  markGutterDragMoved,
+  setGutterDragComposerOpener,
+  startGutterDrag,
+} from "../lib/gutterDrag.ts";
 import {
   useBlobLines,
   useDiff,
@@ -152,6 +166,7 @@ import {
   useImageUrlResolver,
   useMentionUrlResolver,
   useMarks,
+  useMoves,
   useNotes,
   useReview,
   useSession,
@@ -160,7 +175,6 @@ import {
 import {
   beginLineSelection,
   clearDraft,
-  clearLineSelection,
   closeFileComposer,
   closeNoteForm,
   dragLineSelection,
@@ -1825,6 +1839,7 @@ export const openComposer = (
     };
   });
 };
+setGutterDragComposerOpener(openComposer);
 
 const MarkButton = ({
   path,
@@ -2273,222 +2288,7 @@ const NoteFormRow = ({
  * and a press anywhere outside the range starts a fresh one as usual. The bare
  * line-number cell keeps the plain "press restarts" behavior.
  */
-let isGutterDragging = false;
-let gutterDragMoved = false;
-let gutterDragSource: "comment" | "mark" = "comment";
-let markDragIntent = true;
-let gutterPointerId: number | null = null;
-let gutterCaptureElement: HTMLElement | null = null;
-let gutterHasCaptured = false;
-let gutterDragHead: number | null = null;
-
-const asHtmlElement = (target: unknown): HTMLElement | null =>
-  target instanceof HTMLElement ? target : null;
-
-const endGutterDrag = (): boolean => {
-  if (!isGutterDragging) return false;
-  const hadMoved = gutterDragMoved;
-  if (gutterHasCaptured && gutterCaptureElement && gutterPointerId !== null) {
-    try {
-      gutterCaptureElement.releasePointerCapture(gutterPointerId);
-    } catch {
-      // Safe fallback in test or constrained environments
-    }
-  }
-  isGutterDragging = false;
-  gutterDragMoved = false;
-  gutterDragSource = "comment";
-  gutterPointerId = null;
-  gutterCaptureElement = null;
-  gutterHasCaptured = false;
-  gutterDragHead = null;
-  if (typeof window !== "undefined") {
-    window.removeEventListener("pointermove", onWindowPointerMove);
-    window.removeEventListener("pointerup", onWindowPointerUp);
-    window.removeEventListener("pointercancel", onWindowPointerCancel);
-    window.removeEventListener("mouseup", onWindowMouseUp);
-  }
-  if (typeof document !== "undefined") {
-    delete document.documentElement.dataset.gutterDragging;
-  }
-  return hadMoved;
-};
-
-const handleGutterDragEnd = (): void => {
-  if (!isGutterDragging) return;
-  const source = gutterDragSource;
-  const intent = markDragIntent;
-  const hadMoved = endGutterDrag();
-  if (hadMoved) {
-    const { lineSelection } = useUi.getState();
-    if (lineSelection) {
-      if (source === "mark") {
-        const bounds = selectionBounds(lineSelection);
-        void batchSetMarks([
-          {
-            path: lineSelection.path,
-            side: lineSelection.side,
-            start: bounds.start,
-            end: bounds.end,
-            on: intent,
-          },
-        ]);
-        clearLineSelection();
-      } else if (lineSelection.anchor !== lineSelection.head) {
-        openComposer(lineSelection.side, lineSelection.head, lineSelection.path);
-      }
-    }
-  }
-};
-
-const onWindowPointerUp = (event: PointerEvent): void => {
-  if (event.button !== 0) return;
-  if (gutterPointerId !== null && event.pointerId !== gutterPointerId) return;
-  handleGutterDragEnd();
-};
-
-const onWindowMouseUp = (event: MouseEvent): void => {
-  if (event.button !== 0) return;
-  handleGutterDragEnd();
-};
-
-const onWindowPointerCancel = (): void => {
-  endGutterDrag();
-};
-
-export const cleanupGutterDrag = (): void => {
-  endGutterDrag();
-};
-
-const startGutterDrag = (
-  source: "comment" | "mark" = "comment",
-  intent = true,
-  pointerId: number | null = null,
-  element: HTMLElement | null = null,
-): void => {
-  isGutterDragging = true;
-  gutterDragMoved = false;
-  gutterDragSource = source;
-  markDragIntent = intent;
-  gutterPointerId = pointerId;
-  // Always capture on the persistent td[data-line-key] host, never on .line-actions
-  // which becomes display: none and cancels pointer capture!
-  gutterCaptureElement = element?.closest<HTMLElement>("td[data-line-key]") ?? element;
-  gutterHasCaptured = false;
-  gutterDragHead = null;
-  if (typeof window !== "undefined") {
-    window.removeEventListener("pointermove", onWindowPointerMove);
-    window.removeEventListener("pointerup", onWindowPointerUp);
-    window.removeEventListener("pointercancel", onWindowPointerCancel);
-    window.removeEventListener("mouseup", onWindowMouseUp);
-    window.addEventListener("pointermove", onWindowPointerMove);
-    window.addEventListener("pointerup", onWindowPointerUp);
-    window.addEventListener("pointercancel", onWindowPointerCancel);
-    window.addEventListener("mouseup", onWindowMouseUp);
-  }
-};
-
-const markGutterDragMoved = (): void => {
-  if (isGutterDragging && !gutterDragMoved) {
-    gutterDragMoved = true;
-    if (typeof document !== "undefined") {
-      document.documentElement.dataset.gutterDragging = "true";
-    }
-  }
-};
-
-const onWindowPointerMove = (event: PointerEvent): void => {
-  if (!isGutterDragging) return;
-  if (gutterPointerId !== null && event.pointerId !== gutterPointerId) return;
-
-  if (!gutterHasCaptured && gutterCaptureElement && gutterPointerId !== null) {
-    try {
-      gutterCaptureElement.setPointerCapture(gutterPointerId);
-      gutterHasCaptured = true;
-    } catch {
-      // Safe fallback
-    }
-  }
-
-  markGutterDragMoved();
-
-  if (typeof document !== "undefined" && typeof document.elementFromPoint === "function") {
-    const target = document.elementFromPoint(event.clientX, event.clientY);
-    const cell = target?.closest<HTMLElement>("td[data-line-key]");
-    const lineKey =
-      cell?.dataset.lineKey ??
-      target?.closest<HTMLElement>("tr[data-right-key], tr[data-left-key]")?.dataset.rightKey ??
-      target?.closest<HTMLElement>("tr[data-right-key], tr[data-left-key]")?.dataset.leftKey;
-
-    if (lineKey) {
-      const colon = lineKey.indexOf(":");
-      if (colon !== -1) {
-        const side: Side = lineKey.startsWith("LEFT:") ? "LEFT" : "RIGHT";
-        const lineNum = parseInt(lineKey.slice(colon + 1), 10);
-        if (!Number.isNaN(lineNum) && lineNum !== gutterDragHead) {
-          gutterDragHead = lineNum;
-          const { path } = useUi.getState();
-          if (path) {
-            dragLineSelection(path, side, lineNum);
-          }
-        }
-      }
-    }
-  }
-};
-
-const gutterGestureProps = (
-  path: string,
-  side: Side,
-  line: number,
-  {
-    keepCoveringSelection = false,
-    panelId,
-  }: { keepCoveringSelection?: boolean; panelId?: string } = {},
-): {
-  onPointerDown: PointerEventHandler;
-  onMouseDown: MouseEventHandler;
-  onMouseEnter: MouseEventHandler;
-} => ({
-  onPointerDown: (event) => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    const isPanelSwitch = Boolean(panelId && useUi.getState().panels.active !== panelId);
-    if (
-      !isPanelSwitch &&
-      keepCoveringSelection &&
-      !event.shiftKey &&
-      inSelection(useUi.getState().lineSelection, path, side, line)
-    ) {
-      return;
-    }
-    startGutterDrag("comment", true, event.pointerId, asHtmlElement(event.currentTarget));
-    beginLineSelection(path, side, line, event.shiftKey, panelId);
-  },
-  onMouseDown: (event) => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    const isPanelSwitch = Boolean(panelId && useUi.getState().panels.active !== panelId);
-    if (
-      !isPanelSwitch &&
-      keepCoveringSelection &&
-      !event.shiftKey &&
-      inSelection(useUi.getState().lineSelection, path, side, line)
-    ) {
-      return;
-    }
-    startGutterDrag("comment", true, null, asHtmlElement(event.currentTarget));
-    beginLineSelection(path, side, line, event.shiftKey, panelId);
-  },
-  onMouseEnter: (event) => {
-    if (event.buttons === 1) {
-      if (!isGutterDragging)
-        startGutterDrag("comment", true, null, asHtmlElement(event.currentTarget));
-      markGutterDragMoved();
-      dragLineSelection(path, side, line);
-    }
-  },
-});
+export { cleanupGutterDrag };
 
 /**
  * A gutter line-number cell. Mousedown starts a range selection (shift
@@ -2621,6 +2421,7 @@ const GutterCell = ({
   line,
   display = line,
   tone = "",
+  className = "",
   actions,
 }: {
   path: string;
@@ -2631,6 +2432,8 @@ const GutterCell = ({
   display?: number | null;
   /** Diff coloring for this cell: "add", "del", or "" (split view colors per cell). */
   tone?: string;
+  /** Optional extra class names. */
+  className?: string;
   /** Optional action strip hosted by this cell (see LineActionsStrip). The
       actions keep their own target props — physical placement never redefines
       the target — and a blank-number host carries actions without gaining a
@@ -2663,14 +2466,14 @@ const GutterCell = ({
 
   if (line === null || display === null) {
     return (
-      <td className={`num ${tone}`} data-side={side}>
+      <td className={`num ${tone}${className}`} data-side={side}>
         {actions}
       </td>
     );
   }
   return (
     <td
-      className={`num ${tone} ${selected ? "range-selected" : ""} ${isHoveredCommit ? "blame-commit-match" : ""}`}
+      className={`num ${tone} ${selected ? "range-selected" : ""} ${isHoveredCommit ? "blame-commit-match" : ""}${className}`}
       data-side={side}
       // A Notes-panel jump scrolls to whichever gutter cell carries the
       // target's side+line — both unified's two per-row cells and split's
@@ -2877,10 +2680,14 @@ const UnifiedRow = memo(function UnifiedRow({
   });
 
   const tone = line.type === "del" ? "del" : line.type === "add" ? "add" : "";
+  const moveClass = MoveUI.useMoveRowClass(line);
 
   const onUnifiedGutterEnter = (event: React.MouseEvent): void => {
+    if (isGutterCaptureElement(event.currentTarget) || isGutterCaptureElement(event.target)) {
+      return;
+    }
     if (event.buttons === 1) {
-      if (!isGutterDragging)
+      if (!isGutterDragging())
         startGutterDrag("comment", true, null, asHtmlElement(event.currentTarget));
       markGutterDragMoved();
       const sel = useUi.getState().lineSelection;
@@ -2944,8 +2751,9 @@ const UnifiedRow = memo(function UnifiedRow({
 
   return (
     <>
+      <MoveUI.UnifiedMoveMarkers line={line} columns={totalCols} />
       <tr
-        className={`${line.type} ${rowSelected ? "range-selected" : ""} ${focused ? "focus" : ""} ${flashed ? "note-flash" : ""} ${inRange ? "thread-range" : ""}`}
+        className={`${line.type}${moveClass} ${rowSelected ? "range-selected" : ""} ${focused ? "focus" : ""} ${flashed ? "note-flash" : ""} ${inRange ? "thread-range" : ""}`}
         data-left-key={leftKey ?? undefined}
         data-right-key={rightKey ?? undefined}
         data-reviewed={isCovered ? "true" : undefined}
@@ -2953,6 +2761,9 @@ const UnifiedRow = memo(function UnifiedRow({
           if (number !== null) focusOn(side, number, path, panelId);
         }}
         onMouseEnter={(event) => {
+          if (isGutterCaptureElement(event.currentTarget) || isGutterCaptureElement(event.target)) {
+            return;
+          }
           if (event.buttons === 1) {
             onUnifiedGutterEnter(event);
           }
@@ -3264,6 +3075,7 @@ const SplitCell = ({
   const number = side === "LEFT" ? line.oldNumber : line.newNumber;
   const tone =
     side === "LEFT" ? (line.type === "del" ? "del" : "") : line.type === "add" ? "add" : "";
+  const moveClass = MoveUI.useMoveRowClass(line);
   const { coveredNew, coveredOld } = useContext(MarksCoverageContext);
   const isCovered =
     number !== null &&
@@ -3285,6 +3097,7 @@ const SplitCell = ({
         side={side}
         line={number}
         tone={tone}
+        className={moveClass}
         actions={
           number !== null ? (
             <LineActionsStrip
@@ -3298,7 +3111,7 @@ const SplitCell = ({
         }
       />
       <td
-        className={`code ${tone} ${side === "LEFT" ? "left" : "right"}`}
+        className={`code ${tone} ${side === "LEFT" ? "left" : "right"}${moveClass}`}
         data-side={side}
         data-reviewed={isCovered ? "true" : undefined}
         onClick={(e) => {
@@ -3428,6 +3241,7 @@ const SplitRow = memo(function SplitRow({
 
   return (
     <>
+      <MoveUI.SplitMoveMarkers left={left} right={right} columns={totalCols} />
       <tr
         className={`${focused ? "focus" : ""} ${flashed ? "note-flash" : ""} ${inRange ? "thread-range" : ""}`}
         data-left-key={leftAnchor === null ? undefined : `LEFT:${leftAnchor}`}
@@ -4022,12 +3836,14 @@ export const FileDiffBody = memo(function FileDiffBody({
   active,
   targetAnchor,
   loading = null,
+  suppressMoveStatusBanner = false,
 }: {
   path: string;
   active: boolean;
   targetAnchor?: string | null;
   /** Rendered while the diff is in flight (folder sections show a skeleton). */
   loading?: ReactNode;
+  suppressMoveStatusBanner?: boolean;
 }): ReactNode {
   const view = useUi((state) => state.view);
   const wrap = useUi((state) => state.wrap);
@@ -4189,6 +4005,7 @@ export const FileDiffBody = memo(function FileDiffBody({
   // and render all wait for an explicit "Load diff" (or a jump into the file).
   const gate = useLargeDiffGate(path);
   const diff = useDiff(gate.collapsed ? null : path);
+  const pr = useUi((state) => state.pr);
   const session = useSession().data;
   const scope = useUi((state) => state.scope);
   const revs = session ? scopeRevs(session, scope) : null;
@@ -4198,12 +4015,121 @@ export const FileDiffBody = memo(function FileDiffBody({
     if (!fileBlame.data?.lines) return null;
     return new Map(fileBlame.data.lines.map((l) => [l.line, l]));
   }, [fileBlame.data]);
+
+  const movesQuery = useMoves({ enabled: !gate.collapsed });
+  const [activeComparison, setActiveComparison] = useState<{
+    move: CodeMove;
+    opener: HTMLElement | null;
+    head?: string;
+    base?: string;
+  } | null>(null);
+
+  // Validate that the returned moves response actually matches current session scope revisions.
+  // Stale data from a race with PR refresh must never decorate current rows.
+  const isMovesDataCurrent = Boolean(movesQuery.data && revs && movesQuery.data.head === revs.head);
+  const currentMoves = isMovesDataCurrent ? movesQuery.data : undefined;
+  const appliedMoves = useProgressiveMoves({
+    currentMoves,
+    targetRef: wrapContainerRef,
+    path: path,
+  });
+
+  const isOpenStale = Boolean(
+    activeComparison &&
+    (activeComparison.head !== (appliedMoves?.head ?? movesQuery.data?.head) ||
+      activeComparison.base !== (appliedMoves?.base ?? movesQuery.data?.base)),
+  );
+
+  // Scope or PR refresh closes or invalidates old comparisons
+  useEffect(() => {
+    setActiveComparison(null);
+  }, [scope, pr, appliedMoves?.head, appliedMoves?.base]);
+
+  const handleCompare = useCallback(
+    (move: CodeMove, opener: HTMLElement | null) => {
+      setActiveComparison({
+        move,
+        opener,
+        head: appliedMoves?.head ?? movesQuery.data?.head,
+        base: appliedMoves?.base ?? movesQuery.data?.base,
+      });
+    },
+    [appliedMoves?.head, appliedMoves?.base, movesQuery.data?.head, movesQuery.data?.base],
+  );
+
   // While a new file's diff loads, `diff.data` is the previous file's
   // (keepPreviousData). Rendering that under the new file's header would show
   // the wrong hunks, so mismatched placeholder data never falls back to [0].
   const file =
     diff.data?.files.find((entry) => entry.displayPath === path) ??
     (diff.isPlaceholderData ? null : (diff.data?.files[0] ?? null));
+
+  const fileMoves = useMemo(
+    () =>
+      getMovesForFile(
+        appliedMoves?.moves,
+        file?.path ?? path,
+        file?.oldPath,
+        file?.displayPath,
+        file?.status,
+      ),
+    [appliedMoves?.moves, file?.path, file?.oldPath, file?.displayPath, file?.status, path],
+  );
+
+  const { data: marksPayload } = useMarks(scope ?? "head", { enabled: !gate.collapsed });
+  const coverageCache = useMemo(
+    () => new Map<string, MoveCoverageInfo>(),
+    [session, marksPayload, scope],
+  );
+
+  const coverageFor = useCallback(
+    (m: CodeMove): MoveCoverageInfo => {
+      const cacheKey = getMoveGroup(m)?.groupId ?? m.id;
+      let result = coverageCache.get(cacheKey);
+      if (!result) {
+        result = deriveMoveCoverage(m, session, marksPayload, scope ?? "head", appliedMoves?.moves);
+        coverageCache.set(cacheKey, result);
+      }
+      return result;
+    },
+    [coverageCache, session, marksPayload, scope, appliedMoves?.moves],
+  );
+
+  const moveContextValue: MoveUI.MoveContextValue = useMemo(
+    () => ({
+      fileMoves,
+      onCompare: handleCompare,
+      base: appliedMoves?.base ?? revs?.base ?? "",
+      head: appliedMoves?.head ?? revs?.head ?? "",
+      coverageFor,
+      allMoves: appliedMoves?.moves,
+    }),
+    [
+      fileMoves,
+      handleCompare,
+      appliedMoves?.base,
+      appliedMoves?.head,
+      appliedMoves?.moves,
+      revs?.base,
+      revs?.head,
+      coverageFor,
+    ],
+  );
+
+  const moveStatusBanner = suppressMoveStatusBanner ? null : (
+    <MoveUI.MoveIndexStatusBanner
+      isLoading={movesQuery.isPending || (movesQuery.data !== undefined && !isMovesDataCurrent)}
+      isError={movesQuery.isError}
+      complete={currentMoves?.complete}
+      limited={currentMoves?.limited}
+      skippedFiles={currentMoves?.skippedFiles}
+      skippedPaths={currentMoves?.skippedPaths}
+      errorMessage={movesQuery.error?.message}
+      onRetry={() => {
+        void movesQuery.refetch();
+      }}
+    />
+  );
   // Same guard as `file`: a stale placeholder's flag belongs to the previous
   // file, not this one.
   const whitespaceOnly = !diff.isPlaceholderData && (diff.data?.whitespaceOnly ?? false);
@@ -4277,6 +4203,7 @@ export const FileDiffBody = memo(function FileDiffBody({
     return (
       <PlacementsProvider file={bareFile}>
         {banner}
+        {moveStatusBanner}
         <FileThreadsBlock path={path} />
         <div className="empty">
           {whitespaceOnly ? "Only whitespace changes (hidden)" : "No textual diff for this file"}
@@ -4305,6 +4232,7 @@ export const FileDiffBody = memo(function FileDiffBody({
       return (
         <PlacementsProvider file={activeFile}>
           {banner}
+          {moveStatusBanner}
           <FileThreadsBlock path={path} />
           <ImageDiffView file={activeFile} scope={scope} session={session} />
         </PlacementsProvider>
@@ -4313,6 +4241,7 @@ export const FileDiffBody = memo(function FileDiffBody({
     return (
       <PlacementsProvider file={activeFile}>
         {banner}
+        {moveStatusBanner}
         <FileThreadsBlock path={path} />
         <div className="empty">Binary file</div>
       </PlacementsProvider>
@@ -4333,128 +4262,144 @@ export const FileDiffBody = memo(function FileDiffBody({
         <PlacementsProvider file={activeFile}>
           {(shown) => (
             <DiffFileContext.Provider value={shown}>
-              {banner}
-              <FileThreadsBlock path={path} />
-              <div
-                className="diff-table-wrap"
-                /* Marks a section body as a REAL rendered diff, so the folder
-                   view's height cache records only genuine heights — never a
-                   loading skeleton's, never a "Load diff" gate bar's. */
-                data-measurable-body=""
-                ref={setCombinedWrapRef}
-                onWheel={(event) => {
-                  if (view !== "split" || wrap) return;
-                  if (Math.abs(event.deltaX) === 0) return;
-                  const target = event.target instanceof HTMLElement ? event.target : null;
-                  const cell = target?.closest("td[data-side]");
-                  const side =
-                    cell?.getAttribute("data-side") ??
-                    (event.clientX <
-                    (wrapContainerRef.current?.getBoundingClientRect().left ?? 0) + leftColWidth
-                      ? "LEFT"
-                      : "RIGHT");
-                  // Set ONLY the scrollbar position here; its onScroll owns the
-                  // --split-scroll-* var. Writing the var here too invalidated
-                  // the whole table subtree twice per wheel event.
-                  if (side === "LEFT" && leftScrollbarRef.current) {
-                    leftScrollbarRef.current.scrollLeft += event.deltaX;
-                  } else if (side === "RIGHT" && rightScrollbarRef.current) {
-                    rightScrollbarRef.current.scrollLeft += event.deltaX;
-                  }
-                }}
-              >
-                {plain && (
-                  <div className="plain-render-note">
-                    Syntax highlighting disabled for this large diff
-                  </div>
-                )}
-                <DiffTableWithMarks shown={shown} scope={scope}>
-                  <table
-                    ref={splitTableRef}
-                    className={`diff-table${wrap ? "" : " nowrap"}${view === "split" ? " split" : ""}`}
-                  >
-                    {view === "split" ? (
-                      <SplitColgroup
-                        ratio={splitRatio}
-                        tableWidthPx={tableWidthPx}
-                        blameOpen={blameGutterOpen}
-                        colgroupRef={colgroupRef}
-                      />
-                    ) : (
-                      <UnifiedColgroup blameOpen={blameGutterOpen} />
-                    )}
-                    {view === "split" ? (
-                      <SplitRows
-                        file={shown}
-                        language={language}
-                        plain={plain}
-                        windowed={windowed}
-                        active={active}
-                        targetAnchor={targetAnchor}
-                      />
-                    ) : (
-                      <UnifiedRows
-                        file={shown}
-                        language={language}
-                        plain={plain}
-                        windowed={windowed}
-                        active={active}
-                        targetAnchor={targetAnchor}
-                      />
-                    )}
-                  </table>
-                </DiffTableWithMarks>
-                {view === "split" && (
-                  <SplitResizeHandle
-                    ratio={splitRatio}
-                    onLiveRatio={paintSplitRatio}
-                    onChange={commitSplitRatio}
-                    onReset={() => commitSplitRatio(50)}
+              <MoveUI.MoveContext.Provider value={moveContextValue}>
+                {banner}
+                {moveStatusBanner}
+                <FileThreadsBlock path={path} />
+                <div
+                  className="diff-table-wrap"
+                  /* Marks a section body as a REAL rendered diff, so the folder
+                     view's height cache records only genuine heights — never a
+                     loading skeleton's, never a "Load diff" gate bar's. */
+                  data-measurable-body=""
+                  ref={setCombinedWrapRef}
+                  onWheel={(event) => {
+                    if (view !== "split" || wrap) return;
+                    if (Math.abs(event.deltaX) === 0) return;
+                    const target = event.target instanceof HTMLElement ? event.target : null;
+                    const cell = target?.closest("td[data-side]");
+                    const side =
+                      cell?.getAttribute("data-side") ??
+                      (event.clientX <
+                      (wrapContainerRef.current?.getBoundingClientRect().left ?? 0) + leftColWidth
+                        ? "LEFT"
+                        : "RIGHT");
+                    // Set ONLY the scrollbar position here; its onScroll owns the
+                    // --split-scroll-* var. Writing the var here too invalidated
+                    // the whole table subtree twice per wheel event.
+                    if (side === "LEFT" && leftScrollbarRef.current) {
+                      leftScrollbarRef.current.scrollLeft += event.deltaX;
+                    } else if (side === "RIGHT" && rightScrollbarRef.current) {
+                      rightScrollbarRef.current.scrollLeft += event.deltaX;
+                    }
+                  }}
+                >
+                  {plain && (
+                    <div className="plain-render-note">
+                      Syntax highlighting disabled for this large diff
+                    </div>
+                  )}
+                  <DiffTableWithMarks shown={shown} scope={scope}>
+                    <table
+                      ref={splitTableRef}
+                      className={`diff-table${wrap ? "" : " nowrap"}${view === "split" ? " split" : ""}`}
+                    >
+                      {view === "split" ? (
+                        <SplitColgroup
+                          ratio={splitRatio}
+                          tableWidthPx={tableWidthPx}
+                          blameOpen={blameGutterOpen}
+                          colgroupRef={colgroupRef}
+                        />
+                      ) : (
+                        <UnifiedColgroup blameOpen={blameGutterOpen} />
+                      )}
+                      {view === "split" ? (
+                        <SplitRows
+                          file={shown}
+                          language={language}
+                          plain={plain}
+                          windowed={windowed}
+                          active={active}
+                          targetAnchor={targetAnchor}
+                        />
+                      ) : (
+                        <UnifiedRows
+                          file={shown}
+                          language={language}
+                          plain={plain}
+                          windowed={windowed}
+                          active={active}
+                          targetAnchor={targetAnchor}
+                        />
+                      )}
+                    </table>
+                  </DiffTableWithMarks>
+                  {view === "split" && (
+                    <SplitResizeHandle
+                      ratio={splitRatio}
+                      onLiveRatio={paintSplitRatio}
+                      onChange={commitSplitRatio}
+                      onReset={() => commitSplitRatio(50)}
+                    />
+                  )}
+                  {view === "split" && !wrap && (
+                    <div className="split-scrollbars" data-testid="split-scrollbars">
+                      <div
+                        className="split-scrollbar left"
+                        data-testid="split-scrollbar-left"
+                        ref={leftScrollbarRef}
+                        style={{ width: leftColWidth }}
+                        onScroll={(e) => {
+                          wrapContainerRef.current?.style.setProperty(
+                            "--split-scroll-left",
+                            `${e.currentTarget.scrollLeft}px`,
+                          );
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: Math.max(leftColWidth, GUTTER_WIDTH + splitContentWidths.left),
+                            height: 1,
+                          }}
+                        />
+                      </div>
+                      <div
+                        className="split-scrollbar right"
+                        data-testid="split-scrollbar-right"
+                        ref={rightScrollbarRef}
+                        style={{ width: rightColWidth }}
+                        onScroll={(e) => {
+                          wrapContainerRef.current?.style.setProperty(
+                            "--split-scroll-right",
+                            `${e.currentTarget.scrollLeft}px`,
+                          );
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: Math.max(rightColWidth, GUTTER_WIDTH + splitContentWidths.right),
+                            height: 1,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+                {activeComparison && !isOpenStale && (
+                  <MoveComparison
+                    move={activeComparison.move}
+                    expectedBase={
+                      activeComparison.base ?? appliedMoves?.base ?? movesQuery.data?.base ?? ""
+                    }
+                    expectedHead={
+                      activeComparison.head ?? appliedMoves?.head ?? movesQuery.data?.head ?? ""
+                    }
+                    onClose={() => setActiveComparison(null)}
+                    opener={activeComparison.opener}
                   />
                 )}
-                {view === "split" && !wrap && (
-                  <div className="split-scrollbars" data-testid="split-scrollbars">
-                    <div
-                      className="split-scrollbar left"
-                      data-testid="split-scrollbar-left"
-                      ref={leftScrollbarRef}
-                      style={{ width: leftColWidth }}
-                      onScroll={(e) => {
-                        wrapContainerRef.current?.style.setProperty(
-                          "--split-scroll-left",
-                          `${e.currentTarget.scrollLeft}px`,
-                        );
-                      }}
-                    >
-                      <div
-                        style={{
-                          width: Math.max(leftColWidth, GUTTER_WIDTH + splitContentWidths.left),
-                          height: 1,
-                        }}
-                      />
-                    </div>
-                    <div
-                      className="split-scrollbar right"
-                      data-testid="split-scrollbar-right"
-                      ref={rightScrollbarRef}
-                      style={{ width: rightColWidth }}
-                      onScroll={(e) => {
-                        wrapContainerRef.current?.style.setProperty(
-                          "--split-scroll-right",
-                          `${e.currentTarget.scrollLeft}px`,
-                        );
-                      }}
-                    >
-                      <div
-                        style={{
-                          width: Math.max(rightColWidth, GUTTER_WIDTH + splitContentWidths.right),
-                          height: 1,
-                        }}
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
+              </MoveUI.MoveContext.Provider>
             </DiffFileContext.Provider>
           )}
         </PlacementsProvider>
@@ -4499,7 +4444,8 @@ const cssEscape = (s: string): string =>
 
 const ScopeContextBanner = ({ scope }: { scope: string }): ReactNode => {
   const session = useSession().data;
-  const since = parseSinceScope(scope);
+  const parsed = parseScope(scope);
+  const since = parsed?.kind === "since" ? parsed.oid : null;
   if (since !== null) {
     const commit = session?.commits.find((c) => c.oid === since);
     const short = commit?.short ?? since.slice(0, 7);
@@ -4525,7 +4471,7 @@ const ScopeContextBanner = ({ scope }: { scope: string }): ReactNode => {
         <button
           type="button"
           className="btn btn-ghost btn-sm"
-          onClick={() => switchScope(sinceScope(commit.oid))}
+          onClick={() => switchScope(formatScope({ kind: "since", oid: commit.oid }))}
         >
           Compare with HEAD
         </button>

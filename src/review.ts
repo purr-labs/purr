@@ -380,7 +380,16 @@ export const commitShapes = (session: Session): CommitShape[] => {
       changed.map((file) => file.path),
       dir,
     );
-    const numstats = git.numstatInRange(`${commit.oid}^`, commit.oid, dir);
+    let numstats: git.FileNumstat[];
+    try {
+      numstats = git.numstatInRange(`${commit.oid}^`, commit.oid, dir);
+    } catch (err) {
+      if (git.hasCommit(commit.oid, dir) && git.commitParents(commit.oid, dir).length === 0) {
+        numstats = git.numstatInRange(git.EMPTY_TREE_SHA, commit.oid, dir);
+      } else {
+        throw err;
+      }
+    }
     const churnInfo = churnInfoByPath(numstats, commit.oid, dir);
     const files: FileShape[] = changed.map((file) => {
       const blob = blobs[file.path] ?? store.ABSENT_BLOB;
@@ -1257,6 +1266,10 @@ export const diffFor = (
   session: Session,
   { commit, range, path, context, ignoreWhitespace }: DiffForOptions,
 ): DiffResponse => {
+  // Symbolic `<oid>^` is deliberate here: this goes straight to git as an argument
+  // and never leaves the process, so resolving it first would only buy a spawn per
+  // diff request. See the exemption note in @purr/scope — the rule there is about
+  // revisions used as identity, which these are not.
   const span: [string, string] = range
     ? [range.exclusiveFrom ? range.from : `${range.from}^`, range.to]
     : commit
@@ -1290,6 +1303,7 @@ export const diffFor = (
         dir: session.dir,
       }),
     ).length > 0;
+
   return { files, whitespaceOnly };
 };
 

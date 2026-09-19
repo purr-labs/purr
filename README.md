@@ -3,6 +3,10 @@
 A code review UI for GitHub PRs that reviews **commit by commit**, with per-file
 reviewed state that survives later commits only when the file itself is untouched.
 
+[Compare moved code](docs/moved-code.md) within a file or across files in the
+selected review scope, with side-by-side inspection, intra-line diffing, and
+direct review marking via tri-state control or independent line/range marks.
+
 ```
 purr               # browser UI — no argument needed
 purr 1358          # browser UI, pre-opened on a PR
@@ -129,6 +133,14 @@ with the merge box at the foot of it (`m` goes straight there).
 - Per-file reviewed checkboxes, a progress bar, and "hide reviewed". In tree
   mode every directory has its own checkbox — checked, unchecked, or
   indeterminate — that marks or unmarks the whole visible subtree at once.
+- Sub-file review marks (#155): mark individual lines or hunks as reviewed with
+  gutter checkmark buttons, hunk header checkboxes, or gutter drag gestures.
+  Marks are durable, blob-keyed intervals that persist across rebases and
+  renames, rolling up into partial file progress and whole-file approvals.
+- Code move comparison: Compare markers open a focused side-by-side modal with
+  intra-line diffing, "Mark both sides reviewed" tri-state toggle, and
+  independent per-line or Shift-click range marks. Revisions are pinned to
+  prevent stale writes, while compared code remains read-only and non-editable.
 - The Review inbox (`i`, or the header's badge button) is the respond-to-
   feedback surface: every thread as a queue — filter by Unresolved (default) /
   All / Resolved / Pending / Outdated, "N of M resolved" progress, `n`/`p`

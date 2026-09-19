@@ -15,7 +15,7 @@ import type { ReviewPayload, SessionPayload } from "@purr/api-types";
 import type { NotesPayload } from "@purr/api-types";
 
 import { commentKey, fileCommentKey } from "../lib/inflight.ts";
-import { marksKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
+import { marksKey, movesKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import * as appActions from "../actions.ts";
 import { selectFile, switchScope } from "../actions.ts";
@@ -93,6 +93,14 @@ const renderDiffPane = (
   client.setQueryData(sessionKey(fixtureRef), session);
   client.setQueryData(reviewKey(fixtureRef), review);
   client.setQueryData(notesKey(fixtureRef), notes);
+  client.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), {
+    base: session.base,
+    head: session.head,
+    moves: [],
+    limited: false,
+    skippedFiles: 0,
+    skippedPaths: [],
+  });
   client.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
   client.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
   client.setQueryData(["diff", prKey, "head", path, 3, true], diffData);
@@ -2716,6 +2724,91 @@ describe.each(["unified", "split"] as const)(
       fireEvent.mouseDown(gutterCell(2), { button: 2, buttons: 2 });
       expect(selectedLines()).toEqual([]);
     });
+
+    it("single-jump pointermove directly to distant cell highlights the full range without collapsing to anchor", () => {
+      renderDiffPane(RANGE_DIFF);
+
+      const cell2 = gutterCell(2);
+      const cell4 = gutterCell(4);
+
+      const origEfp = document.elementFromPoint?.bind(document);
+      document.elementFromPoint = (x, y) => {
+        if (x === 10 && y === 100) return cell4;
+        return null;
+      };
+
+      try {
+        fireEvent.pointerDown(cell2, { button: 0, buttons: 1, pointerId: 1 });
+
+        // Fast flick: single pointermove directly to line 4
+        fireEvent.pointerMove(window, {
+          button: 0,
+          buttons: 1,
+          pointerId: 1,
+          clientX: 10,
+          clientY: 100,
+        });
+
+        // Browser synthesizes mouseEnter on anchor row and anchor cell due to setPointerCapture
+        const row2 = cell2.closest("tr");
+        if (row2) fireEvent.mouseEnter(row2, { button: 0, buttons: 1 });
+        fireEvent.mouseEnter(cell2, { button: 0, buttons: 1 });
+
+        expect(selectedLines()).toEqual(["RIGHT:2", "RIGHT:3", "RIGHT:4"]);
+
+        fireEvent.pointerUp(window, { button: 0, pointerId: 1 });
+      } finally {
+        if (origEfp) {
+          document.elementFromPoint = origEfp;
+        } else {
+          Reflect.deleteProperty(document, "elementFromPoint");
+        }
+      }
+    });
+
+    it("multi-move drag via intermediate cells extends correctly", () => {
+      renderDiffPane(RANGE_DIFF);
+
+      const cell2 = gutterCell(2);
+      const cell3 = gutterCell(3);
+      const cell4 = gutterCell(4);
+
+      const origEfp = document.elementFromPoint?.bind(document);
+      let hitEl: Element | null = null;
+      document.elementFromPoint = () => hitEl;
+
+      try {
+        fireEvent.pointerDown(cell2, { button: 0, buttons: 1, pointerId: 1 });
+
+        hitEl = cell3;
+        fireEvent.pointerMove(window, {
+          button: 0,
+          buttons: 1,
+          pointerId: 1,
+          clientX: 10,
+          clientY: 50,
+        });
+        expect(selectedLines()).toEqual(["RIGHT:2", "RIGHT:3"]);
+
+        hitEl = cell4;
+        fireEvent.pointerMove(window, {
+          button: 0,
+          buttons: 1,
+          pointerId: 1,
+          clientX: 10,
+          clientY: 100,
+        });
+        expect(selectedLines()).toEqual(["RIGHT:2", "RIGHT:3", "RIGHT:4"]);
+
+        fireEvent.pointerUp(window, { button: 0, pointerId: 1 });
+      } finally {
+        if (origEfp) {
+          document.elementFromPoint = origEfp;
+        } else {
+          Reflect.deleteProperty(document, "elementFromPoint");
+        }
+      }
+    });
   },
 );
 
@@ -3454,6 +3547,14 @@ describe("reverted file banner", () => {
     client.setQueryData(sessionKey(fixtureRef), session);
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
     client.setQueryData(notesKey(fixtureRef), emptyNotes);
+    client.setQueryData(movesKey(fixtureRef, "commit1", "commit1^", "commit1"), {
+      base: "commit1^",
+      head: "commit1",
+      moves: [],
+      limited: false,
+      skippedFiles: 0,
+      skippedPaths: [],
+    });
     client.setQueryData(["diff", prKey, "commit1", "temp.png", 3, true], {
       files: [
         {

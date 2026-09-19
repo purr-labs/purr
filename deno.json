@@ -4,14 +4,15 @@
   "exports": "./desktop/main.ts",
   "nodeModulesDir": "manual",
   "imports": {
-    "@purr/api-types": "./packages/api-types/src/index.ts"
+    "@purr/api-types": "./packages/api-types/src/index.ts",
+    "@purr/scope": "./packages/scope/src/index.ts"
   },
   "compilerOptions": {
     "strict": true,
     "noUncheckedIndexedAccess": true
   },
   "compile": {
-    "include": ["web/dist"]
+    "include": ["web/dist", "src/moveWorker.ts"]
   },
   "desktop": {
     "app": {

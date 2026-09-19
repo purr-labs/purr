@@ -17,6 +17,7 @@ import { installFakeGh } from "./helpers/fakeGh.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { startServer, type StartServerOptions } from "../src/server.ts";
 import { reportGhFailure, resetForTests as resetConnectivity } from "../src/connectivity.ts";
+import { resetForTests as resetViewedSync } from "../src/viewedSync.ts";
 import type { ReviewPayload, SessionPayload } from "@purr/api-types";
 
 const git = (dir: string, ...args: string[]): string =>
@@ -154,6 +155,7 @@ void test("disk session cache allows instant restore on server reopen without ca
     delete process.env.PURR_CACHE_DIR;
     delete process.env.PURR_STATE_DIR;
     resetConnectivity();
+    resetViewedSync();
   });
 
   const { cloneDir, headOid } = makeScratchRepos(root);
@@ -196,6 +198,7 @@ void test("disk session cache allows instant restore on server reopen without ca
 
   // Close server 1
   await new Promise<void>((resolve) => run1.server.close(() => resolve()));
+  resetViewedSync();
 
   // Reset fakeGh recorded calls and clear queued responses.
   // We do NOT queue any responses for "pr view" or "reviewThreads" — if the server
@@ -256,6 +259,7 @@ void test("disk session cache allows instant restore on server reopen without ca
   assert.ok(fakeGh.calls().length > callsAfterRun2, "POST refresh made real gh calls to rebuild");
 
   await new Promise<void>((resolve) => run2.server.close(() => resolve()));
+  resetViewedSync();
 
   // Run 3: test offline restore from disk cache
   reportGhFailure(new Error("check your internet connection"));
