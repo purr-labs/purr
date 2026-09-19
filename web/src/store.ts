@@ -224,7 +224,14 @@ export interface PrSnapshot {
    * a reopened tab starts collapsed again (see `lib/largeDiff.ts`).
    */
   loadedLargeDiffs: ReadonlySet<string>;
+  /**
+   * Diff view mode override per SVG path ("rendered" | "raw"). Session UI state per tab.
+   * Defaults to "rendered".
+   */
+  svgDiffMode: Readonly<Record<string, SvgDiffViewMode>>;
 }
+
+export type SvgDiffViewMode = "rendered" | "raw";
 
 /**
  * The Conversation pane's default open state for a PR seen for the first time:
@@ -273,6 +280,7 @@ export const freshSnapshot = (): PrSnapshot => {
     booted: false,
     collapsedDirs: new Set(),
     loadedLargeDiffs: new Set(),
+    svgDiffMode: {},
   };
 };
 
@@ -311,6 +319,7 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   booted: state.booted,
   collapsedDirs: state.collapsedDirs,
   loadedLargeDiffs: state.loadedLargeDiffs,
+  svgDiffMode: state.svgDiffMode,
 });
 
 /** The three modal overlays `UiState.activeModal` can name — see its own doc. */
@@ -1696,6 +1705,33 @@ export const toggleDir = (key: string): void => {
     if (next.has(key)) next.delete(key);
     else next.add(key);
     return { collapsedDirs: next };
+  });
+};
+
+/** Sets the diff view mode ("rendered" | "raw") for an SVG file. */
+export const setSvgMode = (path: string, mode: SvgDiffViewMode): void => {
+  useUi.setState((state) => {
+    if (state.svgDiffMode[path] === mode) return state;
+    return {
+      svgDiffMode: {
+        ...state.svgDiffMode,
+        [path]: mode,
+      },
+    };
+  });
+};
+
+/** Toggles the diff view mode between "rendered" and "raw" for an SVG file. */
+export const toggleSvgMode = (path: string): void => {
+  useUi.setState((state) => {
+    const current = state.svgDiffMode[path] ?? "rendered";
+    const next: SvgDiffViewMode = current === "rendered" ? "raw" : "rendered";
+    return {
+      svgDiffMode: {
+        ...state.svgDiffMode,
+        [path]: next,
+      },
+    };
   });
 };
 

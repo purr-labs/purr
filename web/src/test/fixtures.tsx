@@ -512,6 +512,7 @@ const initialUi = (): Partial<UiState> => ({
   // let one test's state leak into the next: a settings modal left open, or a
   // large diff another test had expanded still counting as loaded.
   loadedLargeDiffs: new Set(),
+  svgDiffMode: {},
   editingPaths: new Map(),
   lastSeen: {},
   // Tier 0 for every tab by default: a test that is about the strip's titles

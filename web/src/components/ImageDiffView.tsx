@@ -1,7 +1,8 @@
-import { useState, type ReactNode } from "react";
+import { useState, type CSSProperties, type ReactNode } from "react";
 import type { DiffFile, SessionPayload } from "@purr/api-types";
+import { cx } from "../lib/cx.ts";
 import { scopeRevs } from "../lib/scope.ts";
-import { openLightbox, useUi } from "../store.ts";
+import { openLightbox, useUi, type SvgDiffViewMode } from "../store.ts";
 import { Segmented, type SegmentedOption } from "../ui/Segmented/Segmented.tsx";
 import { Spinner } from "./Spinner.tsx";
 import styles from "./ImageDiffView.module.css";
@@ -25,10 +26,27 @@ const IMAGE_EXTENSIONS = new Set([
  */
 export const isImageFilename = (path: string | null | undefined): boolean => {
   if (!path) return false;
-  const dot = path.lastIndexOf(".");
+  const clean = path.split("?")[0]?.split("#")[0] ?? "";
+  const dot = clean.lastIndexOf(".");
   if (dot === -1) return false;
-  return IMAGE_EXTENSIONS.has(path.slice(dot).toLowerCase());
+  return IMAGE_EXTENSIONS.has(clean.slice(dot).toLowerCase());
 };
+
+/**
+ * Returns true if the file path has an SVG extension.
+ */
+export const isSvgFilename = (path: string | null | undefined): boolean => {
+  if (!path) return false;
+  const clean = path.split("?")[0]?.split("#")[0] ?? "";
+  const dot = clean.lastIndexOf(".");
+  if (dot === -1) return false;
+  return clean.slice(dot).toLowerCase() === ".svg";
+};
+
+export const SVG_VIEW_OPTIONS: ReadonlyArray<SegmentedOption<SvgDiffViewMode>> = [
+  { value: "rendered", label: "Rendered" },
+  { value: "raw", label: "Raw" },
+];
 
 export type ImageDiffMode = "2-up" | "swipe" | "onion-skin";
 
@@ -38,10 +56,22 @@ const MODE_OPTIONS: ReadonlyArray<SegmentedOption<ImageDiffMode>> = [
   { value: "onion-skin", label: "Onion Skin" },
 ];
 
+export type ImageZoomMode = "fit" | "1x" | "2x" | "4x" | "8x";
+
+export const ZOOM_OPTIONS: ReadonlyArray<SegmentedOption<ImageZoomMode>> = [
+  { value: "fit", label: "Fit" },
+  { value: "1x", label: "1x" },
+  { value: "2x", label: "2x" },
+  { value: "4x", label: "4x" },
+  { value: "8x", label: "8x" },
+];
+
 export interface ImageDiffViewProps {
   file: DiffFile;
   scope: string;
   session?: SessionPayload;
+  svgMode?: SvgDiffViewMode;
+  onSvgModeChange?: (mode: SvgDiffViewMode) => void;
 }
 
 interface ImageDims {
@@ -53,9 +83,31 @@ const handleImageClick = (url: string | null, alt?: string): void => {
   if (url) openLightbox({ url, alt });
 };
 
-export const ImageDiffView = ({ file, scope, session }: ImageDiffViewProps): ReactNode => {
+const getScale = (z: ImageZoomMode): number => {
+  switch (z) {
+    case "1x":
+      return 1;
+    case "2x":
+      return 2;
+    case "4x":
+      return 4;
+    case "8x":
+      return 8;
+    default:
+      return 1;
+  }
+};
+
+export const ImageDiffView = ({
+  file,
+  scope,
+  session,
+  svgMode,
+  onSvgModeChange,
+}: ImageDiffViewProps): ReactNode => {
   const pr = useUi((state) => state.pr);
   const [mode, setMode] = useState<ImageDiffMode>("2-up");
+  const [zoom, setZoom] = useState<ImageZoomMode>("fit");
   const [swipePos, setSwipePos] = useState(50);
   const [opacity, setOpacity] = useState(50);
   const [beforeDims, setBeforeDims] = useState<ImageDims | null>(null);
@@ -64,6 +116,25 @@ export const ImageDiffView = ({ file, scope, session }: ImageDiffViewProps): Rea
   const [afterLoaded, setAfterLoaded] = useState(false);
   const [beforeError, setBeforeError] = useState(false);
   const [afterError, setAfterError] = useState(false);
+
+  const scale = getScale(zoom);
+
+  const zoomStyle = (dims: ImageDims | null): CSSProperties => {
+    if (zoom === "fit") return {};
+    if (dims && dims.width > 0 && dims.height > 0) {
+      return {
+        width: `${dims.width * scale}px`,
+        height: `${dims.height * scale}px`,
+        maxWidth: "none",
+        maxHeight: "none",
+        objectFit: "contain",
+      };
+    }
+    return scale !== 1 ? { transform: `scale(${scale})`, transformOrigin: "center" } : {};
+  };
+
+  const isSvg = isSvgFilename(file.path ?? file.oldPath ?? file.displayPath);
+  const canToggleRaw = isSvg && (!file.binary || file.hunks.length > 0);
 
   const revs = session ? scopeRevs(session, scope) : null;
   const baseRev = revs?.base ?? "base";
@@ -87,23 +158,45 @@ export const ImageDiffView = ({ file, scope, session }: ImageDiffViewProps): Rea
       : null;
 
   return (
-    <div className={styles["image-diff"]} aria-label={`Image diff for ${file.displayPath ?? ""}`}>
+    <div
+      className={styles["image-diff"]}
+      aria-label={`Image diff for ${file.displayPath ?? ""}`}
+      data-measurable-body=""
+    >
       <div className={styles["toolbar"]}>
-        {canCompare ? (
-          <Segmented<ImageDiffMode>
-            value={mode}
-            onValueChange={setMode}
-            options={MODE_OPTIONS}
+        <div className={styles["toolbar-modes"]}>
+          {canToggleRaw && onSvgModeChange && (
+            <Segmented<SvgDiffViewMode>
+              value={svgMode ?? "rendered"}
+              onValueChange={onSvgModeChange}
+              options={SVG_VIEW_OPTIONS}
+              size="mini"
+              aria-label="SVG diff view"
+            />
+          )}
+          {canCompare ? (
+            <Segmented<ImageDiffMode>
+              value={mode}
+              onValueChange={setMode}
+              options={MODE_OPTIONS}
+              size="mini"
+              aria-label="Image comparison mode"
+            />
+          ) : (
+            <span
+              className={file.status === "added" ? styles["badge-added"] : styles["badge-removed"]}
+            >
+              {file.status === "added" ? "Added image" : "Deleted image"}
+            </span>
+          )}
+          <Segmented<ImageZoomMode>
+            value={zoom}
+            onValueChange={setZoom}
+            options={ZOOM_OPTIONS}
             size="mini"
-            aria-label="Image comparison mode"
+            aria-label="Image zoom"
           />
-        ) : (
-          <span
-            className={file.status === "added" ? styles["badge-added"] : styles["badge-removed"]}
-          >
-            {file.status === "added" ? "Added image" : "Deleted image"}
-          </span>
-        )}
+        </div>
 
         {canCompare && mode === "swipe" && (
           <div className={styles["slider-group"]}>
@@ -157,7 +250,9 @@ export const ImageDiffView = ({ file, scope, session }: ImageDiffViewProps): Rea
                   </span>
                 )}
               </div>
-              <div className={styles["checkerboard"]}>
+              <div
+                className={cx(styles["checkerboard"], zoom === "fit" && styles["checkerboard-fit"])}
+              >
                 {!beforeLoaded && !beforeError && (
                   <div className={styles["image-loading"]}>
                     <Spinner size="md" />
@@ -179,12 +274,13 @@ export const ImageDiffView = ({ file, scope, session }: ImageDiffViewProps): Rea
                 <img
                   src={beforeUrl!}
                   alt={`Before: ${file.oldPath ?? ""}`}
-                  className={styles["image"]}
+                  className={cx(styles["image"], zoom === "fit" && styles["image-fit"])}
                   style={{
                     display: beforeError ? "none" : "block",
                     opacity: beforeLoaded ? 1 : 0,
                     position: beforeLoaded ? "static" : "absolute",
                     pointerEvents: beforeLoaded ? "auto" : "none",
+                    ...zoomStyle(beforeDims),
                   }}
                   onClick={() => handleImageClick(beforeUrl, `Before: ${file.oldPath ?? ""}`)}
                   onLoad={(e) => {
@@ -201,7 +297,9 @@ export const ImageDiffView = ({ file, scope, session }: ImageDiffViewProps): Rea
           ) : (
             <div className={styles["pane"]}>
               <div className={styles["pane-header"]}>Before</div>
-              <div className={styles["checkerboard"]}>
+              <div
+                className={cx(styles["checkerboard"], zoom === "fit" && styles["checkerboard-fit"])}
+              >
                 <span className={styles["absent-message"]}>File was added</span>
               </div>
             </div>
@@ -222,7 +320,9 @@ export const ImageDiffView = ({ file, scope, session }: ImageDiffViewProps): Rea
                   </span>
                 )}
               </div>
-              <div className={styles["checkerboard"]}>
+              <div
+                className={cx(styles["checkerboard"], zoom === "fit" && styles["checkerboard-fit"])}
+              >
                 {!afterLoaded && !afterError && (
                   <div className={styles["image-loading"]}>
                     <Spinner size="md" />
@@ -244,12 +344,13 @@ export const ImageDiffView = ({ file, scope, session }: ImageDiffViewProps): Rea
                 <img
                   src={afterUrl!}
                   alt={`After: ${file.path ?? ""}`}
-                  className={styles["image"]}
+                  className={cx(styles["image"], zoom === "fit" && styles["image-fit"])}
                   style={{
                     display: afterError ? "none" : "block",
                     opacity: afterLoaded ? 1 : 0,
                     position: afterLoaded ? "static" : "absolute",
                     pointerEvents: afterLoaded ? "auto" : "none",
+                    ...zoomStyle(afterDims),
                   }}
                   onClick={() => handleImageClick(afterUrl, `After: ${file.path ?? ""}`)}
                   onLoad={(e) => {
@@ -266,7 +367,9 @@ export const ImageDiffView = ({ file, scope, session }: ImageDiffViewProps): Rea
           ) : (
             <div className={styles["pane"]}>
               <div className={styles["pane-header"]}>After</div>
-              <div className={styles["checkerboard"]}>
+              <div
+                className={cx(styles["checkerboard"], zoom === "fit" && styles["checkerboard-fit"])}
+              >
                 <span className={styles["absent-message"]}>File was deleted</span>
               </div>
             </div>
@@ -275,7 +378,7 @@ export const ImageDiffView = ({ file, scope, session }: ImageDiffViewProps): Rea
       )}
 
       {canCompare && mode === "swipe" && (
-        <div className={styles["checkerboard"]}>
+        <div className={cx(styles["checkerboard"], zoom === "fit" && styles["checkerboard-fit"])}>
           {(!beforeLoaded || !afterLoaded) && !beforeError && !afterError && (
             <div className={styles["image-loading"]}>
               <Spinner size="md" />
@@ -288,16 +391,23 @@ export const ImageDiffView = ({ file, scope, session }: ImageDiffViewProps): Rea
             </div>
           )}
           <div
-            className={styles["stack-canvas"]}
+            className={cx(styles["stack-canvas"], zoom === "fit" && styles["stack-canvas-fit"])}
             style={{
               display: beforeError || afterError ? "none" : "inline-flex",
               opacity: beforeLoaded && afterLoaded ? 1 : 0,
+              ...(zoom !== "fit" && (beforeDims ?? afterDims)
+                ? {
+                    width: `${(beforeDims ?? afterDims)!.width * scale}px`,
+                    height: `${(beforeDims ?? afterDims)!.height * scale}px`,
+                  }
+                : {}),
             }}
           >
             <img
               src={beforeUrl!}
               alt={`Before: ${file.oldPath ?? ""}`}
-              className={styles["image"]}
+              className={cx(styles["image"], zoom === "fit" && styles["image-fit"])}
+              style={zoom !== "fit" ? zoomStyle(beforeDims) : undefined}
               onClick={() => handleImageClick(beforeUrl, `Before: ${file.oldPath ?? ""}`)}
               onLoad={(e) => {
                 setBeforeLoaded(true);
@@ -312,7 +422,11 @@ export const ImageDiffView = ({ file, scope, session }: ImageDiffViewProps): Rea
               src={afterUrl!}
               alt={`After: ${file.path ?? ""}`}
               className={styles["overlay-image"]}
-              style={{ clipPath: `inset(0 calc(100% - ${swipePos}%) 0 0)` }}
+              style={{
+                clipPath: `inset(0 calc(100% - ${swipePos}%) 0 0)`,
+                width: "100%",
+                height: "100%",
+              }}
               onClick={() => handleImageClick(afterUrl, `After: ${file.path ?? ""}`)}
               onLoad={(e) => {
                 setAfterLoaded(true);
@@ -333,7 +447,7 @@ export const ImageDiffView = ({ file, scope, session }: ImageDiffViewProps): Rea
       )}
 
       {canCompare && mode === "onion-skin" && (
-        <div className={styles["checkerboard"]}>
+        <div className={cx(styles["checkerboard"], zoom === "fit" && styles["checkerboard-fit"])}>
           {(!beforeLoaded || !afterLoaded) && !beforeError && !afterError && (
             <div className={styles["image-loading"]}>
               <Spinner size="md" />
@@ -346,16 +460,23 @@ export const ImageDiffView = ({ file, scope, session }: ImageDiffViewProps): Rea
             </div>
           )}
           <div
-            className={styles["stack-canvas"]}
+            className={cx(styles["stack-canvas"], zoom === "fit" && styles["stack-canvas-fit"])}
             style={{
               display: beforeError || afterError ? "none" : "inline-flex",
               opacity: beforeLoaded && afterLoaded ? 1 : 0,
+              ...(zoom !== "fit" && (beforeDims ?? afterDims)
+                ? {
+                    width: `${(beforeDims ?? afterDims)!.width * scale}px`,
+                    height: `${(beforeDims ?? afterDims)!.height * scale}px`,
+                  }
+                : {}),
             }}
           >
             <img
               src={beforeUrl!}
               alt={`Before: ${file.oldPath ?? ""}`}
-              className={styles["image"]}
+              className={cx(styles["image"], zoom === "fit" && styles["image-fit"])}
+              style={zoom !== "fit" ? zoomStyle(beforeDims) : undefined}
               onClick={() => handleImageClick(beforeUrl, `Before: ${file.oldPath ?? ""}`)}
               onLoad={(e) => {
                 setBeforeLoaded(true);
@@ -370,7 +491,11 @@ export const ImageDiffView = ({ file, scope, session }: ImageDiffViewProps): Rea
               src={afterUrl!}
               alt={`After: ${file.path ?? ""}`}
               className={styles["overlay-image"]}
-              style={{ opacity: opacity / 100 }}
+              style={{
+                opacity: opacity / 100,
+                width: "100%",
+                height: "100%",
+              }}
               onClick={() => handleImageClick(afterUrl, `After: ${file.path ?? ""}`)}
               onLoad={(e) => {
                 setAfterLoaded(true);

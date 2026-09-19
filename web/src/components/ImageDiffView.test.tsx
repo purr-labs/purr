@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import type { DiffFile } from "@purr/api-types";
-import { ImageDiffView, isImageFilename } from "./ImageDiffView.tsx";
+import { ImageDiffView, isImageFilename, isSvgFilename } from "./ImageDiffView.tsx";
 import { fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
 
 const makeImageFile = (overrides?: Partial<DiffFile>): DiffFile => ({
@@ -38,6 +38,26 @@ describe("isImageFilename", () => {
     expect(isImageFilename("noext")).toBe(false);
     expect(isImageFilename(null)).toBe(false);
     expect(isImageFilename(undefined)).toBe(false);
+  });
+});
+
+describe("isSvgFilename", () => {
+  it("identifies SVG files regardless of case", () => {
+    expect(isSvgFilename("logo.svg")).toBe(true);
+    expect(isSvgFilename("assets/icon.SVG")).toBe(true);
+    expect(isSvgFilename("dir/sub/graphic.Svg")).toBe(true);
+    expect(isSvgFilename("image.svg?raw=true")).toBe(true);
+    expect(isSvgFilename("image.svg#frag")).toBe(true);
+  });
+
+  it("rejects non-SVG files and empty inputs", () => {
+    expect(isSvgFilename("logo.png")).toBe(false);
+    expect(isSvgFilename("logo.svg.png")).toBe(false);
+    expect(isSvgFilename("code.ts")).toBe(false);
+    expect(isSvgFilename("noext")).toBe(false);
+    expect(isSvgFilename("")).toBe(false);
+    expect(isSvgFilename(null)).toBe(false);
+    expect(isSvgFilename(undefined)).toBe(false);
   });
 });
 
@@ -131,5 +151,142 @@ describe("ImageDiffView", () => {
     fireEvent.change(slider, { target: { value: "80" } });
     expect(slider.value).toBe("80");
     expect(overlay.style.opacity).toBe("0.8");
+  });
+
+  it("renders SVG toggle between Rendered and Raw when file is an SVG with hunks", () => {
+    resetUi({ booted: true, pr: fixtureRef });
+    const onSvgModeChange = vi.fn();
+    const svgFile = makeImageFile({
+      oldPath: "assets/icon.svg",
+      path: "assets/icon.svg",
+      displayPath: "assets/icon.svg",
+      binary: false,
+      hunks: [
+        {
+          header: "@@ -1,1 +1,1 @@",
+          oldStart: 1,
+          newStart: 1,
+          lines: [
+            { type: "del", text: '<svg width="10" />', oldNumber: 1, newNumber: null },
+            { type: "add", text: '<svg width="20" />', oldNumber: null, newNumber: 1 },
+          ],
+        },
+      ],
+    });
+    render(
+      <ImageDiffView
+        file={svgFile}
+        scope="head"
+        session={session}
+        svgMode="rendered"
+        onSvgModeChange={onSvgModeChange}
+      />,
+    );
+
+    const toggle = screen.getByRole("group", { name: "SVG diff view" });
+    expect(toggle).toBeTruthy();
+    expect(screen.getByRole("radio", { name: "Rendered" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    expect(screen.getByRole("radio", { name: "Raw" }).getAttribute("aria-checked")).toBe("false");
+
+    fireEvent.click(screen.getByRole("radio", { name: "Raw" }));
+    expect(onSvgModeChange).toHaveBeenCalledWith("raw");
+  });
+
+  it("does not render SVG toggle for non-SVG image files", () => {
+    resetUi({ booted: true, pr: fixtureRef });
+    const onSvgModeChange = vi.fn();
+    const pngFile = makeImageFile({
+      oldPath: "assets/icon.png",
+      path: "assets/icon.png",
+      displayPath: "assets/icon.png",
+    });
+    render(
+      <ImageDiffView
+        file={pngFile}
+        scope="head"
+        session={session}
+        onSvgModeChange={onSvgModeChange}
+      />,
+    );
+
+    expect(screen.queryByRole("group", { name: "SVG diff view" })).toBeNull();
+  });
+
+  it("does not render SVG toggle for binary SVG without hunks", () => {
+    resetUi({ booted: true, pr: fixtureRef });
+    const onSvgModeChange = vi.fn();
+    const binarySvg = makeImageFile({
+      oldPath: "assets/icon.svg",
+      path: "assets/icon.svg",
+      displayPath: "assets/icon.svg",
+      binary: true,
+      hunks: [],
+    });
+    render(
+      <ImageDiffView
+        file={binarySvg}
+        scope="head"
+        session={session}
+        onSvgModeChange={onSvgModeChange}
+      />,
+    );
+
+    expect(screen.queryByRole("group", { name: "SVG diff view" })).toBeNull();
+  });
+
+  it("renders Zoom segmented control with Fit as default", () => {
+    resetUi({ booted: true, pr: fixtureRef });
+    const file = makeImageFile({ path: "assets/icon.svg", oldPath: "assets/icon.svg" });
+    render(<ImageDiffView file={file} scope="head" session={session} />);
+
+    const zoomGroup = screen.getByRole("group", { name: "Image zoom" });
+    expect(zoomGroup).toBeTruthy();
+    expect(screen.getByRole("radio", { name: "Fit" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("radio", { name: "1x" }).getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByRole("radio", { name: "2x" }).getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByRole("radio", { name: "4x" }).getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByRole("radio", { name: "8x" }).getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("switching zoom mode changes image scaling", () => {
+    resetUi({ booted: true, pr: fixtureRef });
+    const file = makeImageFile({ path: "assets/icon.svg", oldPath: "assets/icon.svg" });
+    render(<ImageDiffView file={file} scope="head" session={session} />);
+
+    const afterImg = screen.getByAltText("After: assets/icon.svg");
+    // Simulate image loaded with natural dimensions 24x24
+    Object.defineProperty(afterImg, "naturalWidth", { value: 24, configurable: true });
+    Object.defineProperty(afterImg, "naturalHeight", { value: 24, configurable: true });
+    fireEvent.load(afterImg);
+
+    // Default is Fit: image has image-fit class
+    expect(afterImg.className).toContain("image-fit");
+
+    // Click 1x
+    fireEvent.click(screen.getByRole("radio", { name: "1x" }));
+    expect(afterImg.className).not.toContain("image-fit");
+    expect(afterImg.style.width).toBe("24px");
+    expect(afterImg.style.height).toBe("24px");
+
+    // Click 2x
+    fireEvent.click(screen.getByRole("radio", { name: "2x" }));
+    expect(afterImg.style.width).toBe("48px");
+    expect(afterImg.style.height).toBe("48px");
+
+    // Click 4x
+    fireEvent.click(screen.getByRole("radio", { name: "4x" }));
+    expect(afterImg.style.width).toBe("96px");
+    expect(afterImg.style.height).toBe("96px");
+
+    // Click 8x
+    fireEvent.click(screen.getByRole("radio", { name: "8x" }));
+    expect(afterImg.style.width).toBe("192px");
+    expect(afterImg.style.height).toBe("192px");
+
+    // Click Fit again
+    fireEvent.click(screen.getByRole("radio", { name: "Fit" }));
+    expect(afterImg.className).toContain("image-fit");
   });
 });

@@ -1376,3 +1376,12 @@ td.num[data-reviewed="true"] {
   display: none !important;
   pointer-events: none !important;
 }
+
+.svg-raw-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-4);
+  background: var(--bg-raised);
+  border-bottom: 1px solid var(--border-muted);
+}

@@ -75,7 +75,13 @@ import { useMentionHovercards, UserHoverTrigger, type MentionHovercards } from "
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
-import { ImageDiffView, isImageFilename } from "./ImageDiffView.tsx";
+import {
+  ImageDiffView,
+  isImageFilename,
+  isSvgFilename,
+  SVG_VIEW_OPTIONS,
+} from "./ImageDiffView.tsx";
+import { Segmented } from "../ui/Segmented/Segmented.tsx";
 import { originalExcerpt } from "../lib/inbox.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
 import { MoveComparison } from "./MoveComparison.tsx";
@@ -190,11 +196,13 @@ import {
   saveDraft,
   setActivePanel,
   setHoveredBlameOid,
+  setSvgMode,
   toast,
   unregisterEditing,
   useUi,
   type ComposerTarget,
   type NoteFormTarget,
+  type SvgDiffViewMode,
 } from "../store.ts";
 
 const LONG_COMMENT = 600;
@@ -3847,6 +3855,7 @@ export const FileDiffBody = memo(function FileDiffBody({
 }): ReactNode {
   const view = useUi((state) => state.view);
   const wrap = useUi((state) => state.wrap);
+  const svgMode = useUi((state) => state.svgDiffMode[path] ?? "rendered");
   // Not persisted — a lightweight per-pane, per-file preference (see
   // `SplitResizeHandle`); resets to 50/50 whenever this body remounts.
   const [splitRatio, setSplitRatio] = useState(50);
@@ -4216,25 +4225,79 @@ export const FileDiffBody = memo(function FileDiffBody({
     sessionFile?.status === "renamed" && sessionFile.oldPath
       ? { ...file, status: "renamed" as const, oldPath: sessionFile.oldPath }
       : file;
+  const filePath = activeFile.path ?? activeFile.oldPath ?? activeFile.displayPath;
+  const isSvg = isSvgFilename(filePath);
+  const canToggleRaw = isSvg && (!activeFile.binary || activeFile.hunks.length > 0);
+
   if (activeFile.status === "renamed" && !activeFile.binary && activeFile.hunks.length === 0) {
+    if (isSvg && svgMode === "rendered") {
+      return (
+        <PlacementsProvider file={activeFile}>
+          {banner}
+          {moveStatusBanner}
+          <FileThreadsBlock path={path} />
+          <ImageDiffView
+            file={activeFile}
+            scope={scope}
+            session={session}
+            svgMode="rendered"
+            onSvgModeChange={canToggleRaw ? (mode) => setSvgMode(path, mode) : undefined}
+          />
+        </PlacementsProvider>
+      );
+    }
     return (
       <PlacementsProvider file={activeFile}>
         {banner}
+        {moveStatusBanner}
         <FileThreadsBlock path={path} />
+        {isSvg && canToggleRaw && (
+          <div className="svg-raw-toolbar" data-svg-raw-toolbar="">
+            <Segmented<SvgDiffViewMode>
+              value="raw"
+              onValueChange={(mode) => setSvgMode(path, mode)}
+              options={SVG_VIEW_OPTIONS}
+              size="mini"
+              aria-label="SVG diff view"
+            />
+          </div>
+        )}
         <div className="empty renamed-without-changes" data-measurable-body="">
           File renamed without changes
         </div>
       </PlacementsProvider>
     );
   }
+  if (isSvg && svgMode === "rendered") {
+    return (
+      <PlacementsProvider file={activeFile}>
+        {banner}
+        {moveStatusBanner}
+        <FileThreadsBlock path={path} />
+        <ImageDiffView
+          file={activeFile}
+          scope={scope}
+          session={session}
+          svgMode="rendered"
+          onSvgModeChange={canToggleRaw ? (mode) => setSvgMode(path, mode) : undefined}
+        />
+      </PlacementsProvider>
+    );
+  }
   if (activeFile.binary) {
-    if (isImageFilename(activeFile.path ?? activeFile.oldPath ?? activeFile.displayPath)) {
+    if (isImageFilename(filePath)) {
       return (
         <PlacementsProvider file={activeFile}>
           {banner}
           {moveStatusBanner}
           <FileThreadsBlock path={path} />
-          <ImageDiffView file={activeFile} scope={scope} session={session} />
+          <ImageDiffView
+            file={activeFile}
+            scope={scope}
+            session={session}
+            svgMode={isSvg ? svgMode : undefined}
+            onSvgModeChange={canToggleRaw ? (mode) => setSvgMode(path, mode) : undefined}
+          />
         </PlacementsProvider>
       );
     }
@@ -4266,6 +4329,17 @@ export const FileDiffBody = memo(function FileDiffBody({
                 {banner}
                 {moveStatusBanner}
                 <FileThreadsBlock path={path} />
+                {isSvg && canToggleRaw && (
+                  <div className="svg-raw-toolbar" data-svg-raw-toolbar="">
+                    <Segmented<SvgDiffViewMode>
+                      value="raw"
+                      onValueChange={(mode) => setSvgMode(path, mode)}
+                      options={SVG_VIEW_OPTIONS}
+                      size="mini"
+                      aria-label="SVG diff view"
+                    />
+                  </div>
+                )}
                 <div
                   className="diff-table-wrap"
                   /* Marks a section body as a REAL rendered diff, so the folder
