@@ -8,6 +8,7 @@ import type {
 } from "@purr/api-types";
 
 import type { LastSeenMark } from "../lib/activity.ts";
+import { stackChipLabel } from "../lib/stackLayers.ts";
 import { buildTabCard, truncateBranchHead } from "../lib/tabCard.ts";
 import { useCachedQuery } from "../lib/useCachedQuery.ts";
 import { checksKey, reviewKey, sessionKey } from "../queries.ts";
@@ -109,6 +110,9 @@ export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardPro
           >
             {model.identity.chip.label}
           </span>
+        )}
+        {model.stack && (
+          <span className="chip stack-chip pr-tab-card-chip">{stackChipLabel(model.stack)}</span>
         )}
         {model.identity.author && <span> {model.identity.author}</span>}
         {branches &&

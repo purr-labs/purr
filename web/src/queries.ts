@@ -4,6 +4,7 @@ import {
   useQueryClient,
   keepPreviousData,
   type Query,
+  type QueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type {
@@ -50,10 +51,11 @@ import { parsePrRefKey, prRefKey } from "./lib/prRef.ts";
 import { formatScope, parseScope, HEAD_SCOPE } from "./lib/scope.ts";
 import { nextMovesRequestSeq, tagMovesResponse } from "./lib/moveContext.ts";
 import { identityFromSession } from "./lib/tabIdentity.ts";
+import { stackGroupKey, stackMembers } from "./lib/tabGroups.ts";
 import { useCachedQueries, useCachedQuery } from "./lib/useCachedQuery.ts";
 import type { BlobRef, LineMapLookup } from "./lib/threadPlacement.ts";
 import { queryClient } from "./queryClient.ts";
-import { effectiveContext, upsertTabIdentity, useUi } from "./store.ts";
+import { effectiveContext, prTabKey, upsertTabIdentity, useUi } from "./store.ts";
 
 /** The path prefix every PR-scoped API route lives under. */
 export const prPath = ({ owner, repo, number }: PrRefPayload): string =>
@@ -483,6 +485,108 @@ export const useTabIdentities = (tabs: readonly PrRefPayload[]): void => {
     // what makes the newly-wanted set reach the query above.
     recompute((count) => count + 1);
   }, [online, tabs, client]);
+};
+
+/**
+ * Forgets `keys` in the identity page-session latches and evicts every
+ * `["pr-identity", …]` cache entry, so `useTabIdentities`'s NEXT render
+ * batches a fresh request that includes them (design §2.2's two stack
+ * triggers). The eviction is broad (every identity query, not just
+ * `keys`'s own) — same reasoning as the reconnect retry above: with
+ * `staleTime: Infinity`, a narrower removal would leave a stale cached
+ * answer served forever under some other key set that also names one of
+ * `keys`.
+ */
+export const refreshIdentities = (client: QueryClient, keys: readonly string[]): void => {
+  if (keys.length === 0) return;
+  for (const key of keys) {
+    attemptedIdentities.delete(key);
+    unresolvedIdentities.delete(key);
+  }
+  client.removeQueries({ queryKey: ["pr-identity"] });
+};
+
+/**
+ * §2.2's two stack refresh triggers, both funneled through `refreshIdentities`:
+ * (1) the active tab's session lands a fresh build — every OPEN sibling in
+ * ITS stack is re-asked; (2) any tracked tab's activity feed reports a
+ * `state` or `commits` event — the whole stack that tab belongs to is
+ * re-asked. Both read their source CACHE-ONLY (`useCachedQuery`, no
+ * observer of its own): the session is `useSession`'s to own and the
+ * activity feed is `useActivity`'s, both already running in
+ * `SessionTelemetry`. This hook only reacts to values already in the
+ * shared cache; it never fetches anything itself.
+ */
+export const useStackIdentityRefresh = (): void => {
+  const client = useQueryClient();
+  const tabs = useUi((state) => state.tabs);
+  const identities = useUi((state) => state.identities);
+  const pr = useUi((state) => state.pr);
+
+  const sessionUpdatedAt = useCachedQuery<SessionPayload>(
+    pr ? sessionKey(pr) : (["session", "none"] as const),
+  ).dataUpdatedAt;
+  // Keyed by the active PR's own key, NOT a single shared scalar: switching
+  // the active tab from stacked PR A to stacked PR B must compare B's
+  // `dataUpdatedAt` against B's OWN last-seen watermark (bootstrapping it on
+  // first sight), never against whatever A's session happened to leave
+  // behind — a bare `useRef(0)` either fires spuriously on a mere tab switch
+  // (B's first timestamp exceeds A's leftover one) or swallows a real
+  // rebuild of B (B's first timestamp is smaller than A's).
+  const lastSession = useRef(new Map<string, number>());
+  useEffect(() => {
+    if (!pr || sessionUpdatedAt <= 0) return;
+    const key = prTabKey(pr);
+    const previous = lastSession.current.get(key);
+    if (previous === undefined) {
+      lastSession.current.set(key, sessionUpdatedAt);
+      return;
+    }
+    if (sessionUpdatedAt <= previous) return;
+    lastSession.current.set(key, sessionUpdatedAt);
+    const stack = identities[key]?.stack;
+    if (!stack) return;
+    const groupKey = stackGroupKey(pr, stack.number);
+    refreshIdentities(client, stackMembers(tabs, identities, groupKey).map(prTabKey));
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- `tabs`/`identities` are read at trigger time, not tracked for re-firing; only `pr`/`sessionUpdatedAt` should re-run this effect
+  }, [pr, sessionUpdatedAt, client]);
+
+  const activity = useCachedQuery<Record<string, PrActivityPayload>>(activityKey(tabs)).data;
+  const cursor = useRef(new Map<string, string>());
+  useEffect(() => {
+    if (!activity) return;
+    const groupsToRefresh = new Set<string>();
+    for (const tab of tabs) {
+      const key = prTabKey(tab);
+      const payload = activity[key];
+      if (!payload) continue;
+      const seen = cursor.current.get(key);
+      // A cursor of "" (rather than leaving the key unset) is the bootstrap
+      // baseline for a tab that starts quiet (`events: []`): every real ISO
+      // timestamp sorts after "", so its first genuine event is still seen as
+      // new. Leaving `newest` (and so the cursor) unset for an empty event
+      // list would instead make that later first event look like the
+      // bootstrap sighting itself, and the trigger would never fire for a
+      // tab that had nothing queued when this hook first mounted.
+      const newest = payload.events[0]?.at ?? "";
+      if (seen !== undefined) {
+        const stack = identities[key]?.stack;
+        if (stack) {
+          const relevant = payload.events.some(
+            (event) => (event.type === "state" || event.type === "commits") && event.at > seen,
+          );
+          if (relevant) groupsToRefresh.add(stackGroupKey(tab, stack.number));
+        }
+      }
+      cursor.current.set(key, newest);
+    }
+    if (groupsToRefresh.size === 0) return;
+    const keys = new Set<string>();
+    for (const groupKey of groupsToRefresh) {
+      for (const member of stackMembers(tabs, identities, groupKey)) keys.add(prTabKey(member));
+    }
+    refreshIdentities(client, [...keys]);
+  }, [activity, tabs, identities, client]);
 };
 
 /** A stable-ARITY signature of a `useQueries` result array's `data`, safe to

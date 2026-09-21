@@ -1679,3 +1679,90 @@ body {
   color: var(--text);
   border-color: var(--text-muted);
 }
+
+/* The stack sub-header (task 5) — LIGHTER than `.pr-browser-group-header`
+   (no bold, smaller text, less top padding): it nests inside whatever repo
+   grouping is active, so it must read as a second-tier label, not repeat
+   the repo header's own weight. Appended here, at the file's end, rather
+   than beside `.pr-browser-group-header` above — inserting mid-file would
+   shift every LINE NUMBER below it, and `styleDiscipline.test.ts`'s legacy
+   allowlists are keyed by exact file:line.
+
+   Header and members now read as ONE contiguous block, with the members
+   VISIBLY INDENTED under the header — user feedback on the rail+tint-only
+   version (still below) was that neither was noticeable and there was no
+   indentation at all, unlike `SessionsMenu`'s `.stack-group-member`, where
+   the whole row shifts under its header. A fixed-layout table row can't be
+   indented as a unit without starving some column, and the Court column
+   (`.pr-browser-col-court`, 26px) is the one that would eat it — its
+   content box is already only 10px after `.pr-browser-table td`'s 8px
+   horizontal padding, so a `padding-left` there clips `CourtDot` against
+   the cell's `overflow: hidden`. So the indent lands on the two cells that
+   CAN afford it instead — Number and Title — via `--space-6` (16px,
+   the largest spacing token; `SessionsMenu`'s own indent is a bespoke
+   14px, not a token, so this is the closest token match and reads at a
+   glance next to a plain row). Number's column width (`.pr-browser-col-
+   number`, sized for "#123456" plus the cell's 8px×2 padding) is widened
+   by the same 16px so the indent can never push a six-digit member number
+   into an ellipsis — that column's width is shared by every row, which is
+   fine: it just leaves 16px of breathing room on non-member rows too.
+
+   The header's OWN text no longer sits in the Court cell's slot: it now
+   starts with an empty `<td>` for Court (see the `.tsx` render) and its
+   label spans the rest, landing flush with normal rows' `#` column — so
+   the indented members visibly sit to its right of where the header text
+   starts, instead of both starting under Court.
+
+   The rail lives on `td:first-child` (the Court cell, always first — see
+   `browseColumns.ts`) rather than the Title cell, so it runs down the row's
+   actual left edge instead of landing mid-row; it paints INSIDE the
+   existing 8px padding via `box-shadow: inset`, so it costs no layout
+   width. `--border` (tried first, same as the closing border below) read
+   as too faint to register as a rail at 3px; `--accent` is the one token
+   in both themes' palettes (tokens.css) that stays clearly visible against
+   both `--bg` and the tint below without being mistaken for the active-row
+   `outline` (that's 1px, this is 3px and inset rather than an outline).
+
+   `--control-hover` (10% text-mix) replaces the original `--control-bg`
+   (6%) for the same reason — `--control-bg` measured too close to the
+   plain row background to register as a tint in light mode. It is
+   deliberately NOT `--bg-sunken`: that's the hover/active color, on
+   `.pr-browser-row` below at 020 specificity (a pseudo-class plus a class)
+   — higher than this single-class 010 selector, so hover/active still win
+   without any extra specificity games. */
+.pr-browser-stack-header,
+.pr-browser-stack-member {
+  background: var(--control-hover);
+}
+.pr-browser-stack-header td:first-child,
+.pr-browser-stack-member td:first-child {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.pr-browser-stack-header td {
+  padding-top: var(--space-4);
+  font-size: var(--fs-small);
+  color: var(--text-muted);
+  border-bottom: none;
+}
+.pr-browser-stack-position {
+  color: var(--text-muted);
+}
+/* The visible indent (see the block comment above): only on MEMBER rows,
+   not the header — the header's own label is meant to start flush with
+   the `#` column, exactly where an un-indented row's Number cell would, so
+   the members read as sitting to its right rather than both starting from
+   the same left edge. */
+.pr-browser-stack-member .pr-browser-number,
+.pr-browser-stack-member .pr-browser-title {
+  padding-left: calc(var(--space-4) + var(--space-6));
+}
+.pr-browser-col-number {
+  width: calc(72px + var(--space-6));
+}
+/* The last member of a group closes the block: a full-strength `--border`
+   (louder than every other row's `--border-muted`) plus a little extra
+   bottom padding so the block visibly ends before the next row starts. */
+.pr-browser-stack-last td {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: var(--space-5);
+}

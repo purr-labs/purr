@@ -185,6 +185,12 @@ describe("dotKind priority", () => {
   it("returns null for no events", () => {
     expect(dotKind([])).toBeNull();
   });
+
+  it("a retarget event falls into the generic activity bucket", () => {
+    expect(
+      dotKind([{ type: "retarget", at: "2026-09-01T00:00:00Z", from: "layer-1", to: "main" }]),
+    ).toBe("activity");
+  });
 });
 
 describe("eventLine", () => {
@@ -233,6 +239,14 @@ describe("eventLine", () => {
   it("formats the generic activity event", () => {
     const line = eventLine({ type: "activity", at: "2026-09-01T00:00:00Z" }, now);
     expect(line).toContain("updated (comments or edits)");
+  });
+
+  it("formats a retarget event", () => {
+    const line = eventLine(
+      { type: "retarget", at: "2026-09-01T00:00:00Z", from: "layer-1", to: "main" },
+      now,
+    );
+    expect(line).toContain("retargeted layer-1 → main");
   });
 });
 

@@ -914,6 +914,26 @@ export const moveTab = (from: number, to: number): void => {
   });
 };
 
+/**
+ * The sibling `moveTab` needs for dragging a whole stack group (design
+ * §4.2): removes every tab whose `prTabKey` is in `keys`, PRESERVING THEIR
+ * RELATIVE ORDER (not the order `keys` lists them in), then splices that
+ * block back in at `to`, computed against the REMAINING array and clamped
+ * to its bounds. Same scoping rule as `moveTab`: only `tabs` changes, since
+ * `identities`/`stash`/`pr` are all keyed by ref, not position.
+ */
+export const moveTabs = (keys: readonly string[], to: number): void => {
+  useUi.setState((state) => {
+    const { tabs } = state;
+    const keySet = new Set(keys);
+    const moving = tabs.filter((tab) => keySet.has(prTabKey(tab)));
+    if (moving.length === 0) return state;
+    const remaining = tabs.filter((tab) => !keySet.has(prTabKey(tab)));
+    const clamped = Math.max(0, Math.min(to, remaining.length));
+    return { tabs: [...remaining.slice(0, clamped), ...moving, ...remaining.slice(clamped)] };
+  });
+};
+
 /** Navigates to the landing (browser back / hash cleared), keeping tabs open. */
 export const showLanding = (): void => {
   useUi.setState((state) =>

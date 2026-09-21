@@ -64,6 +64,17 @@ export interface PrStatus {
    */
   mergeStateStatus?: MergeStateStatus;
   mergeable?: MergeableState;
+  /**
+   * The PR's base branch name, riding the same `gh pr view` call — lets
+   * `diffStatus` notice GitHub's cascade retarget (a lower stack layer
+   * merging moves this PR's base to trunk) as its own `retarget` event,
+   * distinct from the generic `activity` fallback. Optional for the same
+   * reason every other piggybacked field is: a fixture or an old `gh`
+   * that never answers it must not manufacture a spurious "retargeted
+   * from undefined" event — `diffStatus` only compares this field when
+   * BOTH sides are defined.
+   */
+  baseRefName?: string;
 }
 
 const EMPTY_CHECKS: ChecksRollupPayload = { overall: "none", checks: [] };
@@ -108,6 +119,10 @@ const EMPTY_LIFECYCLE: PrLifecyclePayload = { merged: null, closedAt: null };
  * - `commits`: `headOid` moved (covers an ordinary push AND a force-push
  *   alike — the poller only ever sees the oid, never a commit count, so the
  *   two are indistinguishable from this data alone; both read as one event).
+ * - `retarget`: `baseRefName` moved — GitHub's cascade retarget when the
+ *   stack layer below merges, or a manual base change. Only ever fires when
+ *   BOTH sides carry the field, so a fixture or an old `gh` that never
+ *   answers it cannot manufacture a retarget out of nothing.
  * - `review`: a login's state moved TO one of `SUBMITTED_REVIEW_STATES` from
  *   something else (absent, `REQUESTED`, or a different submitted state —
  *   e.g. a re-review changing COMMENTED to APPROVED counts), OR the state
@@ -158,6 +173,14 @@ export const diffStatus = (prev: PrStatus, next: PrStatus, at: string): PrActivi
 
   if (next.headOid !== prev.headOid) {
     events.push({ type: "commits", at, from: prev.headOid, to: next.headOid });
+  }
+
+  if (
+    prev.baseRefName !== undefined &&
+    next.baseRefName !== undefined &&
+    next.baseRefName !== prev.baseRefName
+  ) {
+    events.push({ type: "retarget", at, from: prev.baseRefName, to: next.baseRefName });
   }
 
   const prevByLogin = new Map((prev.review?.reviewers ?? []).map((r) => [r.login, r] as const));
@@ -538,10 +561,14 @@ export const createPoller = (deps: PollerDeps): Poller => {
 
     status: (ref) => {
       const state = tracked.get(refKey(ref));
-      if (!state) return { changed: false, headMoved: false, updatedAt: "" };
+      if (!state) return { changed: false, headMoved: false, baseMoved: false, updatedAt: "" };
       const headMoved = state.latest.headOid !== state.baseline.headOid;
-      const changed = headMoved || state.latest.updatedAt !== state.baseline.updatedAt;
-      return { changed, headMoved, updatedAt: state.latest.updatedAt };
+      const baseMoved =
+        state.latest.baseRefName !== undefined &&
+        state.baseline.baseRefName !== undefined &&
+        state.latest.baseRefName !== state.baseline.baseRefName;
+      const changed = headMoved || baseMoved || state.latest.updatedAt !== state.baseline.updatedAt;
+      return { changed, headMoved, baseMoved, updatedAt: state.latest.updatedAt };
     },
 
     checks: (ref) => {

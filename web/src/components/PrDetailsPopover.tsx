@@ -2,13 +2,17 @@ import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import type {
   ChecksRollupPayload,
   PrChecksPayload,
+  PrIdentity,
   PrLifecyclePayload,
+  PrRefPayload,
+  PrStack,
   ReviewPayload,
   SessionPayload,
 } from "@purr/api-types";
 import { ChevronDown } from "lucide-react";
 
 import { deriveCourt } from "../lib/court.ts";
+import { mergedIntoLabel } from "../lib/tabIdentity.ts";
 import { exactTime, relativeTime } from "../lib/time.ts";
 import { cx } from "../lib/cx.ts";
 import { isInsideSurface } from "../ui/surface.ts";
@@ -19,6 +23,7 @@ import { ChurnIndicator } from "./ChurnIndicator.tsx";
 import { CourtIndicator } from "./CourtIndicator.tsx";
 import { UserHoverTrigger } from "./Hovercard.tsx";
 import { ReviewStatusPill } from "./ReviewStatusPill.tsx";
+import { StackMap } from "./StackMap.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import styles from "./PrDetailsPopover.module.css";
 
@@ -40,15 +45,25 @@ export interface PrDetailsPopoverProps {
   progressTooltip: string;
   progressPercent: number;
   cycleProgressMode: () => void;
+  /** The active tab's own ref/stack (design §3) — undefined/null both mean
+   * "render the plain branch chips", the same as no `stack`. */
+  activeRef?: PrRefPayload;
+  stack?: PrStack | null;
+  /** `asOf` of the identity `stack` came from — see `layerIdentity`. */
+  stackAsOf?: string;
+  openKeys?: ReadonlySet<string>;
+  onOpenLayer?: (ref: PrRefPayload, identity: PrIdentity, activate: boolean) => void;
 }
 
 export const renderLifecycleDetails = (
   lifecycle: PrLifecyclePayload,
   kind: string,
   repoUrl: string | null,
+  mergedInto: string | null,
 ): ReactNode => {
   if (kind === "merged" && lifecycle.merged) {
-    const { by, at, commitOid, into } = lifecycle.merged;
+    const { by, at, commitOid } = lifecycle.merged;
+    const into = mergedInto ?? lifecycle.merged.into;
     return (
       <span className={styles["pr-details-lifecycle-text"]}>
         Merged by {by ?? "someone"} into <code>{into}</code> · {relativeTime(at)} ({exactTime(at)})
@@ -99,10 +114,20 @@ export const PrDetailsPopover = ({
   progressTooltip,
   progressPercent,
   cycleProgressMode,
+  activeRef,
+  stack,
+  stackAsOf,
+  openKeys,
+  onOpenLayer,
 }: PrDetailsPopoverProps): ReactNode => {
   const lifecycle = checks?.lifecycle ?? pr.lifecycle;
   const effectiveKind = stateChip?.kind ?? pr.state.toLowerCase();
-  const lifecycleDetails = renderLifecycleDetails(lifecycle, effectiveKind, repoUrl);
+  const lifecycleDetails = renderLifecycleDetails(
+    lifecycle,
+    effectiveKind,
+    repoUrl,
+    mergedIntoLabel(lifecycle, stack),
+  );
 
   const checksRollup: ChecksRollupPayload = checks?.checks ?? pr.checks;
   const hasChecks = checksRollup.checks.length > 0;
@@ -208,14 +233,31 @@ export const PrDetailsPopover = ({
                   </dd>
                 </div>
                 <div className={styles["pr-details-row"]}>
-                  <dt className={styles["pr-details-label"]}>Branches</dt>
-                  <dd className={cx(styles["pr-details-value"], styles["pr-details-branches"])}>
-                    <span className="chip branch-chip">{pr.headRefName}</span>{" "}
-                    <span className={styles["pr-details-arrow"]} aria-hidden="true">
-                      →
-                    </span>{" "}
-                    <span className="chip branch-chip">{pr.baseRefName}</span>
-                  </dd>
+                  {activeRef && stack && stackAsOf !== undefined && openKeys && onOpenLayer ? (
+                    <dd
+                      className={cx(styles["pr-details-value"], styles["pr-details-branches"])}
+                      style={{ width: "100%" }}
+                    >
+                      <StackMap
+                        ref={activeRef}
+                        stack={stack}
+                        asOf={stackAsOf}
+                        openKeys={openKeys}
+                        onOpen={onOpenLayer}
+                      />
+                    </dd>
+                  ) : (
+                    <>
+                      <dt className={styles["pr-details-label"]}>Branches</dt>
+                      <dd className={cx(styles["pr-details-value"], styles["pr-details-branches"])}>
+                        <span className="chip branch-chip">{pr.headRefName}</span>{" "}
+                        <span className={styles["pr-details-arrow"]} aria-hidden="true">
+                          →
+                        </span>{" "}
+                        <span className="chip branch-chip">{pr.baseRefName}</span>
+                      </dd>
+                    </>
+                  )}
                 </div>
                 {session?.churn && (
                   <div className={styles["pr-details-row"]}>

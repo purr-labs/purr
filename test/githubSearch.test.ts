@@ -420,6 +420,52 @@ void test("searchPrs rejects an unknown enum value rather than widening the unio
   );
 });
 
+/* -------------------------------------------------------- stack membership */
+
+void test("searchPrs carries a stacked row's stack summary — no `entries`", async (t) => {
+  const gh = installFakeGh(t, { defaultDeny: true });
+  gh.respondWhen(
+    "search(query:$q",
+    searchResponse([
+      prNode({
+        stackEntry: { position: 2 },
+        stack: { number: 131, size: 5, baseRefName: "main" },
+      }),
+    ]),
+  );
+  const { rows } = await searchPrs({ scope: { kind: "global" } });
+  assert.deepEqual(rows[0]?.stack, { number: 131, size: 5, position: 2, baseRefName: "main" });
+});
+
+void test("searchPrs sends `stackEntry`/`stack` selection with no `entries`", async (t) => {
+  const gh = installFakeGh(t, { defaultDeny: true });
+  gh.respondWhen("search(query:$q", searchResponse([prNode()]));
+  await searchPrs({ scope: { kind: "global" } });
+  const call = gh.recorded().at(-1);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the fake recorded what searchPrs wrote
+  const body = JSON.parse(call?.stdin ?? "{}") as { query: string };
+  assert.ok(body.query.includes("stackEntry{position} stack{number size baseRefName}"));
+  assert.ok(!body.query.includes("entries"), "the search selection must never ask for layers");
+});
+
+void test("searchPrs reports a non-stacked row's stack as null, not undefined", async (t) => {
+  const gh = installFakeGh(t, { defaultDeny: true });
+  gh.respondWhen("search(query:$q", searchResponse([prNode({ stackEntry: null, stack: null })]));
+  const { rows } = await searchPrs({ scope: { kind: "global" } });
+  assert.equal(rows[0]?.stack, null);
+});
+
+void test("searchPrs omits `stack` entirely when the fragment never asked for it", async (t) => {
+  const gh = installFakeGh(t, { defaultDeny: true });
+  gh.respondWhen("search(query:$q", searchResponse([prNode()]));
+  const { rows } = await searchPrs({ scope: { kind: "global" } });
+  assert.equal(
+    "stack" in (rows[0] ?? {}),
+    false,
+    "keys absent from the node stay absent, not null",
+  );
+});
+
 /* ------------------------------------------------------------ failure shapes */
 
 const RESET_UNIX = 1_788_348_292;

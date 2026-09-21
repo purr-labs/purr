@@ -18,11 +18,12 @@ import {
   canMergeGate,
   defaultMethodFor,
   deriveMergeBox,
+  deriveMergeStack,
   headRefIdOf,
   mergeGateFor,
   pullRequestIdOf,
 } from "../src/mergeBox.ts";
-import type { MergeBoxWire } from "../src/github.ts";
+import type { MergeBoxStackLayerWire, MergeBoxWire } from "../src/github.ts";
 import type { CheckStatusPayload, MergeStateStatus, PrChecksPayload } from "@purr/api-types";
 
 const check = (over: Partial<CheckStatusPayload>): CheckStatusPayload => ({
@@ -94,6 +95,8 @@ const wireFor = (over: {
       mergeBody: "the PR body",
       squashHeadline: "Add the thing (#7)",
       squashBody: "Co-authored-by: someone <s@s>",
+      stackEntry: null,
+      stack: null,
       ...over.pr,
     },
   },
@@ -497,4 +500,220 @@ void test("a wire response with no pull request throws rather than deriving a ha
     () => deriveMergeBox({ repository: null }, checksPayload({}), { mergeDisabled: false }),
     /no pull request/,
   );
+});
+
+/* -------------------------------------------------------------- §5.4, the stack gate */
+
+type MergeBoxStackWire = NonNullable<
+  NonNullable<NonNullable<MergeBoxWire["repository"]>["pullRequest"]>["stack"]
+>;
+
+const layer = (
+  position: number,
+  pullRequest: MergeBoxStackLayerWire["pullRequest"],
+): MergeBoxStackLayerWire => ({ position, pullRequest });
+
+/** A three-layer stack (#101 → #102 → #103) at `position`, with `layer(2)` — the
+ * middle one — overridable per test. Layer 1 defaults MERGED (out of the way),
+ * layer 3 is always this PR (#103, position 3). */
+const stackWire = (
+  position: number,
+  layer2: MergeBoxStackLayerWire["pullRequest"] = {
+    number: 102,
+    state: "OPEN",
+    isDraft: false,
+    mergeStateStatus: "CLEAN",
+  },
+): { stackEntry: { position: number } | null; stack: MergeBoxStackWire } => ({
+  stackEntry: { position },
+  stack: {
+    number: 5,
+    size: 3,
+    baseRefName: "main",
+    entries: {
+      nodes: [
+        layer(1, { number: 101, state: "MERGED", isDraft: false, mergeStateStatus: null }),
+        layer(2, layer2),
+        layer(3, { number: 103, state: "OPEN", isDraft: false, mergeStateStatus: "CLEAN" }),
+      ],
+    },
+  },
+});
+
+void test("deriveMergeStack: a merged lower layer drops out of merging/blockedBy", () => {
+  const stack = deriveMergeStack({ number: 103 }, stackWire(3));
+  assert.deepEqual(stack, {
+    number: 5,
+    size: 3,
+    position: 3,
+    baseRefName: "main",
+    merging: [102, 103],
+    blockedBy: [],
+  });
+});
+
+void test("deriveMergeStack: a BLOCKED lower layer blocks with its own gate as the reason", () => {
+  const stack = deriveMergeStack(
+    { number: 103 },
+    stackWire(3, { number: 102, state: "OPEN", isDraft: false, mergeStateStatus: "BLOCKED" }),
+  );
+  assert.deepEqual(stack?.merging, [102, 103]);
+  assert.deepEqual(stack?.blockedBy, [{ number: 102, position: 2, reason: "blocked" }]);
+});
+
+void test("deriveMergeStack: a closed lower layer blocks with reason closed", () => {
+  const stack = deriveMergeStack(
+    { number: 103 },
+    stackWire(3, { number: 102, state: "CLOSED", isDraft: false, mergeStateStatus: "CLEAN" }),
+  );
+  assert.deepEqual(stack?.blockedBy, [{ number: 102, position: 2, reason: "closed" }]);
+});
+
+void test("deriveMergeStack: a draft lower layer blocks with reason draft", () => {
+  const stack = deriveMergeStack(
+    { number: 103 },
+    stackWire(3, { number: 102, state: "OPEN", isDraft: true, mergeStateStatus: "CLEAN" }),
+  );
+  assert.deepEqual(stack?.blockedBy, [{ number: 102, position: 2, reason: "draft" }]);
+});
+
+void test("deriveMergeStack: position 1 has nothing below it — merging is just this PR", () => {
+  const stack = deriveMergeStack(
+    { number: 101 },
+    {
+      stackEntry: { position: 1 },
+      stack: {
+        number: 5,
+        size: 3,
+        baseRefName: "main",
+        entries: {
+          nodes: [
+            layer(1, { number: 101, state: "OPEN", isDraft: false, mergeStateStatus: "CLEAN" }),
+            layer(2, { number: 102, state: "OPEN", isDraft: false, mergeStateStatus: "CLEAN" }),
+          ],
+        },
+      },
+    },
+  );
+  assert.deepEqual(stack, {
+    number: 5,
+    size: 3,
+    position: 1,
+    baseRefName: "main",
+    merging: [101],
+    blockedBy: [],
+  });
+});
+
+void test("deriveMergeStack: null/absent stack or stackEntry both mean not stacked", () => {
+  assert.equal(deriveMergeStack({ number: 1 }, { stackEntry: null, stack: null }), null);
+});
+
+void test("deriveMergeStack: a layer with pullRequest: null (invisible to viewer) is skipped, not fatal", () => {
+  const stack = deriveMergeStack(
+    { number: 103 },
+    {
+      stackEntry: { position: 3 },
+      stack: {
+        number: 5,
+        size: 3,
+        baseRefName: "main",
+        entries: {
+          nodes: [
+            layer(1, null),
+            layer(2, { number: 102, state: "OPEN", isDraft: false, mergeStateStatus: "CLEAN" }),
+            layer(3, { number: 103, state: "OPEN", isDraft: false, mergeStateStatus: "CLEAN" }),
+          ],
+        },
+      },
+    },
+  );
+  assert.deepEqual(stack?.merging, [102, 103]);
+});
+
+void test("deriveMergeBox: a blocked lower layer forces this PR's own gate to blocked/stack_layer_blocked", () => {
+  const box = derive({
+    pr: {
+      number: 103,
+      mergeStateStatus: "CLEAN",
+      ...stackWire(3, { number: 102, state: "OPEN", isDraft: false, mergeStateStatus: "BLOCKED" }),
+    },
+  });
+  assert.equal(box.gate, "blocked");
+  assert.deepEqual(box.blocked, { kind: "stack_layer_blocked" });
+  assert.equal(box.canMerge, false);
+  assert.deepEqual(box.stack?.blockedBy, [{ number: 102, position: 2, reason: "blocked" }]);
+});
+
+void test("deriveMergeBox: a clean stack (nothing blockedBy) leaves the gate exactly as today", () => {
+  const box = derive({ pr: { number: 103, mergeStateStatus: "CLEAN", ...stackWire(3) } });
+  assert.equal(box.gate, "clean");
+  assert.equal(box.canMerge, true);
+  assert.equal(box.blocked, null);
+  assert.deepEqual(box.stack?.merging, [102, 103]);
+});
+
+void test("deriveMergeBox: this PR's own lifecycle (merged/closed/draft) wins over a blocked stack layer", () => {
+  const merged = derive({
+    pr: {
+      number: 103,
+      state: "MERGED",
+      ...stackWire(3, { number: 102, state: "OPEN", isDraft: false, mergeStateStatus: "BLOCKED" }),
+    },
+  });
+  assert.equal(merged.gate, "merged");
+  assert.notDeepEqual(merged.blocked, { kind: "stack_layer_blocked" });
+
+  const draft = derive({
+    pr: {
+      number: 103,
+      isDraft: true,
+      ...stackWire(3, { number: 102, state: "OPEN", isDraft: false, mergeStateStatus: "BLOCKED" }),
+    },
+  });
+  assert.equal(draft.gate, "draft");
+  assert.notDeepEqual(draft.blocked, { kind: "stack_layer_blocked" });
+});
+
+void test("deriveMergeBox: a non-stacked PR gets stack: null and is otherwise identical to before", () => {
+  // A snapshot of `derive({})`'s payload as it was BEFORE this task (the
+  // `wireFor` baseline fixture at the top of this file): every field but the
+  // new `stack` key must still read exactly this, proving the stack work is
+  // additive, not a behaviour change for a non-stacked PR (§5.4's Global
+  // Constraint: "Non-stacked PRs: no behaviour change").
+  const box = derive({});
+  const { stack, ...rest } = box;
+  assert.equal(stack, null);
+  assert.deepEqual(rest, {
+    headRefOid: "a".repeat(40),
+    prState: "OPEN",
+    isDraft: false,
+    mergeStateStatus: "CLEAN",
+    mergeableState: "MERGEABLE",
+    gate: "clean",
+    canMerge: true,
+    blocked: null,
+    checkCounts: { success: 0, failure: 0, pending: 0 },
+    methods: ["MERGE", "SQUASH", "REBASE"],
+    defaultMethod: "SQUASH",
+    defaults: {
+      MERGE: { headline: "Merge pull request #7 from octo/feature", body: "the PR body" },
+      SQUASH: { headline: "Add the thing (#7)", body: "Co-authored-by: someone <s@s>" },
+    },
+    writeAccess: true,
+    viewerCanMergeAsAdmin: false,
+    viewerCanUpdateBranch: false,
+    baseRefName: "main",
+    headRefName: "feature",
+    branchDeletion: {
+      automatic: false,
+      offered: true,
+      headRefDeleted: false,
+      fork: false,
+      defaultBranch: false,
+    },
+    autoMerge: null,
+    queue: null,
+    mergeDisabled: false,
+  });
 });

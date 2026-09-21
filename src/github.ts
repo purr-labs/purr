@@ -21,6 +21,9 @@ import type {
   PrIdentity,
   PrInvolvement,
   PrRefPayload,
+  PrStack,
+  PrStackLayer,
+  PrStackSummary,
   ReactionContent,
   ReactionGroup,
   ReviewCommentPayload,
@@ -853,6 +856,7 @@ const prSearchQuery = (
         reviewRequests(first:10){nodes{asCodeOwner requestedReviewer{__typename ... on User{login} ... on Team{slug}}}}
         latestReviews(first:10){nodes{state submittedAt author{login}}}
         commits(last:1){nodes{commit{committedDate statusCheckRollup{state}}}}
+        stackEntry{position} stack{number size baseRefName}
         ${withThreads ? REVIEW_THREADS_SELECTION : ""}
       }
     }
@@ -904,6 +908,8 @@ interface WireSearchNode {
   };
   /** Present only when the query was built with `withUnresolvedThreads`. */
   reviewThreads?: { nodes?: ({ isResolved?: boolean } | null)[] };
+  stackEntry?: { position?: number } | null;
+  stack?: { number?: number; size?: number; baseRefName?: string } | null;
 }
 
 interface WireSearchResponse {
@@ -934,6 +940,52 @@ const oneOf = <T extends string>(
 ): T | null => allowed.find((option) => option === value) ?? null;
 
 /**
+ * The stack HEADER — `number`/`size`/`baseRefName`/`position` — parsed out of
+ * one node's `stack`/`stackEntry` pair, with the same three-state rule
+ * `PrIdentity.stack` needs: `undefined` when EITHER key is absent from the
+ * node (a fragment/selection that never asked for one of the two, or an
+ * older GHES without the preview), `null` when either key is present and
+ * null, the header fields otherwise. Shared by `stackFromAlias` (identity —
+ * adds `layers` off `stack.entries`) and `stackSummaryFromNode` (search — the
+ * header alone; a search page's selection never asks for `stack{entries}`),
+ * so the three-state parsing lives in exactly one place.
+ */
+const stackHeaderFromNode = (
+  node: unknown,
+): { number: number; size: number; baseRefName: string; position: number } | null | undefined => {
+  if (!isRecord(node) || !("stack" in node) || !("stackEntry" in node)) return undefined;
+  const { stack, stackEntry } = node;
+  if (stack === null || stackEntry === null) return null;
+  if (!isRecord(stack) || !isRecord(stackEntry)) return undefined;
+  const { number, size, baseRefName } = stack as {
+    number?: unknown;
+    size?: unknown;
+    baseRefName?: unknown;
+  };
+  const { position } = stackEntry as { position?: unknown };
+  if (
+    typeof number !== "number" ||
+    typeof size !== "number" ||
+    typeof baseRefName !== "string" ||
+    typeof position !== "number"
+  ) {
+    return undefined;
+  }
+  return { number, size, baseRefName, position };
+};
+
+/**
+ * A `PrStackSummary` off one SEARCH node's `stack`/`stackEntry` pair — no
+ * `layers`, because `prSearchQuery` deliberately selects only
+ * `stackEntry{position} stack{number size baseRefName}` (no `entries`): a
+ * search page can be dozens of rows, and the browse chip (Task 5) only ever
+ * needs the header. Same three-state rule as `PrIdentity.stack` — see
+ * `stackHeaderFromNode`.
+ */
+const stackSummaryFromNode = (node: unknown): PrStackSummary | null | undefined =>
+  stackHeaderFromNode(node);
+
+/**
  * Maps one search node to a row, or null when purr could never open it: a
  * non-PullRequest node (the ISSUE search type covers issues too), a missing
  * number, or a repo name that doesn't split into two safe segments — such a
@@ -946,6 +998,7 @@ const searchNodeToRow = (node: WireSearchNode | null): BrowsePrRow | null => {
   const name = splitRepoName(node.repository?.nameWithOwner ?? "");
   if (!name) return null;
   const headCommit = node.commits?.nodes?.[0]?.commit;
+  const stack = stackSummaryFromNode(node);
   return {
     owner: name.owner,
     repo: name.repo,
@@ -1008,6 +1061,7 @@ const searchNodeToRow = (node: WireSearchNode | null): BrowsePrRow | null => {
           ).length,
         }
       : {}),
+    ...(stack === undefined ? {} : { stack }),
   };
 };
 
@@ -1655,9 +1709,12 @@ const actorBotFields = (
  * contain that escapes a GraphQL string literal.
  */
 
-/** The one per-PR selection, shared by every alias. */
+/** The one per-PR selection, shared by every alias. `entries(first: 50)`
+ * matches `MAX_RESTORED_TABS` (design §2.1): a stack bigger than that keeps
+ * `size` truthful and the map (layer 3) shows the first 50 plus an
+ * "and N more" row. No pagination in this pass. */
 const PR_IDENTITY_FRAGMENT =
-  "fragment PrIdentityFields on PullRequest { title isDraft state updatedAt headRefName baseRefName author{login __typename} }";
+  "fragment PrIdentityFields on PullRequest { title isDraft state updatedAt headRefName baseRefName author{login __typename} stackEntry{position} stack{number size baseRefName entries(first:50){nodes{position pullRequest{number title state isDraft headRefName}}}} }";
 
 /**
  * The exact document one identity call sends. Exported so the route test can
@@ -1691,6 +1748,20 @@ export const prIdentitiesQuery = (refs: readonly PrRefPayload[]): string => {
  * is one point. No chunking is needed, and this constant is the guard that
  * makes raising the client's `MAX_RESTORED_TABS` past a MEASURED document
  * fail loudly instead of silently.
+ *
+ * Re-measured 2026-09-15 after the fragment grew `stackEntry`/`stack`
+ * (design `2026-09-15-stacked-prs-design.md` §2.1): a 25-alias document
+ * against `faux-org/demo`'s real Stack #131 (PRs #105-#120 and #122-#130 —
+ * #121 is a numbering gap; the probe's `state` field read back `MERGED` for
+ * all 25, 25 layers) reported `rateLimit.cost: 1`.
+ *
+ * The design's actual worst case is THIS constant's own cap: a 64-alias
+ * document where every alias is a 25-layer stack. Re-measured 2026-09-15
+ * against that shape — 64 aliases cycling through Stack #131's 25 real
+ * members (repeats allowed; each still resolves and reports the full
+ * `stack.entries`) — and it reported `rateLimit.cost: 1` too, still under
+ * the design's "drop to first:25 past cost 5" threshold, so
+ * `entries(first:50)` stays.
  */
 export const MAX_IDENTITY_ALIASES = 64;
 
@@ -1702,6 +1773,8 @@ interface WireIdentityNode {
   headRefName?: string;
   baseRefName?: string;
   author?: WireActor | null;
+  stackEntry?: { position?: number } | null;
+  stack?: WireStackNode | null;
 }
 
 interface WireIdentityAlias {
@@ -1712,6 +1785,74 @@ interface WireIdentityResponse {
   data?: Record<string, unknown>;
   errors?: { message?: string; type?: string; path?: (string | number)[] }[];
 }
+
+interface WireStackLayerNode {
+  position?: number;
+  pullRequest?: {
+    number?: number;
+    title?: string;
+    state?: string;
+    isDraft?: boolean;
+    headRefName?: string;
+  } | null;
+}
+
+interface WireStackNode {
+  number?: number;
+  size?: number;
+  baseRefName?: string;
+  entries?: { nodes?: (WireStackLayerNode | null)[] } | null;
+}
+
+/**
+ * A `PrStack` off one identity node's `stack`/`stackEntry` pair — `undefined`
+ * when EITHER key is absent (an older GHES, the preview withdrawn, or a node
+ * whose fragment simply didn't request one of the two: §9 needs this
+ * distinguishable from "not in a stack"), `null` when either key is present
+ * and null, an object otherwise. A layer with no `pullRequest` (the viewer
+ * can't see it) is skipped, not fatal; layers sort ascending by position,
+ * GitHub's own order untrusted.
+ */
+export const stackFromAlias = (node: unknown): PrStack | null | undefined => {
+  const header = stackHeaderFromNode(node);
+  if (header === null || header === undefined) return header;
+  const { number, size, baseRefName, position } = header;
+  // `stackHeaderFromNode` already proved `node.stack` is a record; re-read it
+  // here purely for `entries`, which the shared header helper doesn't carry
+  // (the search caller has no use for it — see `stackSummaryFromNode`).
+  const stackNode = isRecord(node) && isRecord(node.stack) ? (node.stack as WireStackNode) : {};
+  const nodes =
+    isRecord(stackNode.entries) && Array.isArray(stackNode.entries.nodes)
+      ? stackNode.entries.nodes
+      : [];
+  const layers: PrStackLayer[] = [];
+  for (const raw of nodes) {
+    if (!isRecord(raw)) continue;
+    const pr = raw.pullRequest;
+    if (!isRecord(pr)) continue;
+    const layerState = oneOf(PR_STATES, typeof pr.state === "string" ? pr.state : undefined);
+    if (
+      typeof raw.position !== "number" ||
+      typeof pr.number !== "number" ||
+      typeof pr.title !== "string" ||
+      layerState === null ||
+      typeof pr.isDraft !== "boolean" ||
+      typeof pr.headRefName !== "string"
+    ) {
+      continue;
+    }
+    layers.push({
+      number: pr.number,
+      position: raw.position,
+      title: pr.title,
+      state: layerState,
+      isDraft: pr.isDraft,
+      headRefName: pr.headRefName,
+    });
+  }
+  layers.sort((a, b) => a.position - b.position);
+  return { number, size, position, baseRefName, layers };
+};
 
 /** A `PrIdentity` off one alias's `{ pullRequest: { … } }`, or null when the
  * alias answered nothing usable — a null repository/pullRequest (a deleted PR,
@@ -1724,6 +1865,7 @@ const identityFromAlias = (value: unknown, asOf: string): PrIdentity | null => {
   if (!node || typeof node.title !== "string") return null;
   const authorIsBot = authorIsBotOf(node.author);
   const state = oneOf(PR_STATES, node.state);
+  const stack = stackFromAlias(node);
   return {
     title: node.title,
     // A present-but-null `author` is a ghost account — a CONFIRMED "nobody",
@@ -1735,6 +1877,7 @@ const identityFromAlias = (value: unknown, asOf: string): PrIdentity | null => {
     ...(typeof node.updatedAt === "string" ? { updatedAt: node.updatedAt } : {}),
     ...(typeof node.headRefName === "string" ? { headRefName: node.headRefName } : {}),
     ...(typeof node.baseRefName === "string" ? { baseRefName: node.baseRefName } : {}),
+    ...(stack === undefined ? {} : { stack }),
     asOf,
   };
 };
@@ -3459,7 +3602,35 @@ export interface MergeBoxWire {
       mergeBody: string | null;
       squashHeadline: string | null;
       squashBody: string | null;
+      /** This PR's position in its stack, or `null` when it is not in one —
+       * see `MergeStackInfo` (§5.4). */
+      stackEntry: { position: number } | null;
+      /** The stack header plus every layer's merge-relevant state, or `null`
+       * when this PR is not in a stack. Paired with `stackEntry` the same way
+       * the identity fragment's `stack`/`stackEntry` pair is (§2.1) — both
+       * null together for "not stacked". */
+      stack: {
+        number: number;
+        size: number;
+        baseRefName: string;
+        entries: {
+          nodes: (MergeBoxStackLayerWire | null)[] | null;
+        } | null;
+      } | null;
     } | null;
+  } | null;
+}
+
+/** One node of `MergeBoxWire`'s `stack.entries.nodes` — a layer's merge-relevant
+ * state, not its title/head ref (the merge box has no use for those). A layer
+ * with `pullRequest: null` is invisible to the viewer and skipped, not fatal. */
+export interface MergeBoxStackLayerWire {
+  position: number;
+  pullRequest: {
+    number: number;
+    state: string;
+    isDraft: boolean;
+    mergeStateStatus: MergeStateStatus | null;
   } | null;
 }
 
@@ -3509,6 +3680,8 @@ const MERGE_BOX_QUERY = `query($owner:String!,$name:String!,$number:Int!,$base:S
       mergeBody: viewerMergeBodyText(mergeType: MERGE)
       squashHeadline: viewerMergeHeadlineText(mergeType: SQUASH)
       squashBody: viewerMergeBodyText(mergeType: SQUASH)
+      stackEntry{ position }
+      stack{ number size baseRefName entries(first:50){ nodes{ position pullRequest{ number state isDraft mergeStateStatus } } } }
     }
   }
 }`;
@@ -3609,4 +3782,175 @@ export const deleteRef = async (refId: string): Promise<void> => {
     }`,
     { input: { refId } },
   );
+};
+
+/* --------------------------------------------------- stacked PR async merge
+ *
+ * GitHub rejects `mergePullRequest` for any PR that is part of a stack with
+ * "This pull request is part of a stack and must be merged using the
+ * asynchronous merge REST API." (verified 2026-09-21; see spec §5.4). The
+ * required path is `PUT /repos/{o}/{r}/pulls/{n}/merge-async`
+ * (`X-GitHub-Api-Version: 2026-03-10`), which merges the requested layer AND
+ * every unmerged layer below it as one all-or-nothing operation, then
+ * `GET .../merge-async/{uuid}` to poll it. Both answer the same envelope.
+ */
+
+const ASYNC_MERGE_API_VERSION = "2026-03-10";
+
+interface AsyncMergeWire {
+  status?: string;
+  details?: {
+    uuid?: string;
+    message?: string;
+    sha?: string;
+    merge_method?: string;
+    merge_action?: string;
+    expected_head_sha?: string;
+  };
+}
+
+/** purr's own shape for either endpoint's answer — the wire's `status` narrowed
+ * to the four values GitHub documents, an unrecognized one reading as `pending`
+ * (the safe direction: it keeps the poll loop going rather than reporting a
+ * false terminal state). */
+export interface AsyncMergeResult {
+  status: "pending" | "merged" | "enqueued" | "failed";
+  uuid?: string;
+  message?: string;
+  sha?: string;
+}
+
+const ASYNC_MERGE_STATUSES: ReadonlySet<string> = new Set([
+  "pending",
+  "merged",
+  "enqueued",
+  "failed",
+]);
+
+const ASYNC_MERGE_TERMINAL = new Set(["merged", "enqueued", "failed"]);
+
+const asyncMergeResultFrom = (wire: AsyncMergeWire): AsyncMergeResult => {
+  const status = ASYNC_MERGE_TERMINAL.has(wire.status ?? "") ? wire.status : "pending";
+  return {
+    // oxlint-disable-next-line no-unsafe-type-assertion -- narrowed by the Set membership check above
+    status: (status ?? "pending") as AsyncMergeResult["status"],
+    uuid: wire.details?.uuid,
+    message: wire.details?.message,
+    sha: wire.details?.sha,
+  };
+};
+
+/**
+ * Whether `value` looks like a genuine `merge-async` envelope — an object
+ * whose `status` is one of the four GitHub documents. This is the gate the
+ * non-zero-exit recovery below checks before trusting a body: `gh` exits
+ * non-zero for plenty of failures that have NOTHING to do with the async
+ * merge endpoint's own `{status, details}` shape — a withdrawn preview's
+ * 404, a read-only token's 403 — and those carry GitHub's generic
+ * `{message, documentation_url}` error envelope instead, which has no
+ * `status` field at all. Accepting it unchecked used to make
+ * `asyncMergeResultFrom` default the missing `status` to `"pending"` (its
+ * own safe-direction fallback, meant for an unrecognized status GitHub
+ * legitimately sent, not for an unrelated error body) — silently turning a
+ * 403/404/422 into a false "merging in the background" for the client.
+ */
+const looksLikeAsyncMergeWire = (value: unknown): value is AsyncMergeWire =>
+  typeof value === "object" &&
+  value !== null &&
+  "status" in value &&
+  typeof value.status === "string" &&
+  ASYNC_MERGE_STATUSES.has(value.status);
+
+/**
+ * `gh api` for the merge-async endpoints, recovering the response body even
+ * when `gh` exits non-zero (a 400 `failed`, sometimes a 409 "already
+ * pending") — the SAME recovery `runGhGraphql` above uses for a per-alias
+ * GraphQL failure (`stdoutOf`): GitHub answered with a meaningful JSON body,
+ * `gh`'s own non-zero exit for a non-2xx status just means the caller has to
+ * go looking for it on stdout instead of trusting the promise to resolve.
+ *
+ * The recovered body is trusted ONLY when it actually looks like the
+ * endpoint's own envelope (`looksLikeAsyncMergeWire`) — a genuine non-response
+ * (a network failure, an unrelated GitHub error body with no `status` field)
+ * rethrows the ORIGINAL error instead, so the caller's own
+ * `rethrowAsMergeRefusal`/`classifyMergeError` sees it and surfaces it as a
+ * refusal rather than a false "pending".
+ */
+const ghApiJsonRecovering = async (args: string[], stdin?: string): Promise<AsyncMergeWire> => {
+  const pending = execFileAsync("gh", args, { maxBuffer: MAX_BUFFER });
+  if (stdin !== undefined) pending.child.stdin?.end(stdin);
+  try {
+    const { stdout } = await tracked(pending);
+    // oxlint-disable-next-line no-unsafe-type-assertion -- same trust boundary as `ghJson`
+    return JSON.parse(stdout) as AsyncMergeWire;
+  } catch (error) {
+    const recovered = stdoutOf(error);
+    if (recovered !== null) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(recovered);
+      } catch {
+        parsed = undefined;
+      }
+      if (looksLikeAsyncMergeWire(parsed)) return parsed;
+    }
+    throw error;
+  }
+};
+
+/**
+ * Submits (or, on a 409, reuses) the async merge request for a stacked PR.
+ * `sha` is `expectedHeadOid` — purr's existing head-moved guard, which the
+ * async API accepts the same way the mutation's own `expectedHeadOid` did.
+ * No `commit_title`/`commit_message`: GitHub writes the messages itself, as
+ * `github/gh-stack` does (spec §5.4). `mergeAction` is the caller's own
+ * `merge_queue`-vs-`direct_merge` decision, from whether the fresh box
+ * detected a queue on the base — this function is not where that decision
+ * gets made, only sent.
+ */
+export const mergeStackAsync = async (
+  repo: string,
+  number: number,
+  input: {
+    method: MergeMethod;
+    expectedHeadOid: string;
+    mergeAction: "direct_merge" | "merge_queue";
+  },
+): Promise<AsyncMergeResult> => {
+  const { owner, name } = splitRepo(repo);
+  const body = JSON.stringify({
+    merge_method: input.method.toLowerCase(),
+    merge_action: input.mergeAction,
+    sha: input.expectedHeadOid,
+  });
+  const wire = await ghApiJsonRecovering(
+    [
+      "api",
+      "--method",
+      "PUT",
+      `repos/${owner}/${name}/pulls/${number}/merge-async`,
+      "-H",
+      `X-GitHub-Api-Version: ${ASYNC_MERGE_API_VERSION}`,
+      "--input",
+      "-",
+    ],
+    body,
+  );
+  return asyncMergeResultFrom(wire);
+};
+
+/** Polls one async merge request by its `uuid` — same envelope as the submit call. */
+export const asyncMergeResult = async (
+  repo: string,
+  number: number,
+  uuid: string,
+): Promise<AsyncMergeResult> => {
+  const { owner, name } = splitRepo(repo);
+  const wire = await ghApiJsonRecovering([
+    "api",
+    `repos/${owner}/${name}/pulls/${number}/merge-async/${uuid}`,
+    "-H",
+    `X-GitHub-Api-Version: ${ASYNC_MERGE_API_VERSION}`,
+  ]);
+  return asyncMergeResultFrom(wire);
 };

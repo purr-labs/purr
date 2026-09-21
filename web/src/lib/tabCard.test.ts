@@ -237,6 +237,40 @@ describe("buildTabCard — activity's prState overrides a stale cached session",
     expect(model.court).toBeUndefined();
     expect(model.activity).toBe("merged by bob into main · 4h ago");
   });
+
+  it("a stacked PR's merged-by line reports the stack's trunk, not the layer's own base", () => {
+    const session = makeSession({
+      pr: {
+        ...makeSession().pr,
+        state: "OPEN",
+        lifecycle: {
+          merged: { by: "bob", at: "2026-09-02T08:00:00Z", commitOid: "abc1234", into: "layer-1" },
+          closedAt: "2026-09-02T08:00:00Z",
+        },
+        review: makeReviewState({
+          decision: "approved",
+          approvedBy: ["bob"],
+          reviewers: [makeReviewer({ login: "bob", state: "APPROVED" })],
+        }),
+      },
+    });
+    const identity: PrIdentity = {
+      title: "Add widgets",
+      stack: { number: 9, size: 3, position: 2, baseRefName: "main", layers: [] },
+      asOf: new Date(NOW).toISOString(),
+    };
+    const model = buildTabCard(
+      baseInputs({
+        session,
+        sessionAt: NOW - 1000,
+        review: makeReview(),
+        reviewAt: NOW - 1000,
+        activity: activityPayload({ prState: "MERGED", isDraft: false }),
+        identity,
+      }),
+    );
+    expect(model.activity).toBe("merged by bob into main · 4h ago");
+  });
 });
 
 /** A session whose reviewer set is a single approval from `login` — shared
@@ -768,5 +802,27 @@ describe("buildTabCard — the footer dates the NEWEST source used, not the olde
       }),
     );
     expect(model.staleAs).toBe("1h ago");
+  });
+});
+
+describe("buildTabCard — stack chip", () => {
+  it("carries the stack summary from the identity snapshot", () => {
+    const model = buildTabCard(
+      baseInputs({
+        identity: {
+          title: "fix(web): open multiline comments",
+          asOf: "2026-09-02T10:00:00Z",
+          stack: { number: 131, size: 25, position: 23, baseRefName: "main", layers: [] },
+        },
+      }),
+    );
+    expect(model.stack).toEqual({ number: 131, position: 23, size: 25 });
+  });
+
+  it("omits stack when the identity has none", () => {
+    const model = buildTabCard(
+      baseInputs({ identity: { title: "x", asOf: "2026-09-02T10:00:00Z" } }),
+    );
+    expect(model.stack).toBeUndefined();
   });
 });

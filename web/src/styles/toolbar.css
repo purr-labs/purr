@@ -127,6 +127,11 @@ a.pr-title:focus-visible .pr-title-text {
   color: var(--text-muted);
 }
 
+.stack-chip {
+  font: inherit;
+  cursor: pointer;
+}
+
 .topbar-actions {
   display: flex;
   align-items: center;

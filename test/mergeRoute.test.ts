@@ -133,6 +133,8 @@ const boxJson = (
           mergeBody: "the body",
           squashHeadline: "pr change (#1)",
           squashBody: "",
+          stackEntry: null,
+          stack: null,
           ...over.pr,
         },
       },
@@ -153,8 +155,16 @@ interface Fixture {
  * Opens the scratch PR's session, then swaps in a DEFAULT-DENY fake `gh` for the
  * test itself: the session build needs three generic answers, but everything the
  * merge routes then do must be explicitly registered or fail loudly.
+ *
+ * `sleep`/`now`, when given, replace the stacked-PR async merge poll loop's
+ * real 1s-interval clock and wall-clock deadline (§5.4) with test stand-ins,
+ * so a test exercising several poll iterations — or exhausting the whole 90s
+ * budget — does not actually wait 90 real seconds.
  */
-const openFixture = async (t: import("node:test").TestContext): Promise<Fixture> => {
+const openFixture = async (
+  t: import("node:test").TestContext,
+  { sleep, now }: { sleep?: (ms: number) => Promise<void>; now?: () => number } = {},
+): Promise<Fixture> => {
   const root = tmpDir(t, "purr-merge-route-");
   const stateDir = join(root, "state");
   mkdirSync(stateDir);
@@ -177,7 +187,13 @@ const openFixture = async (t: import("node:test").TestContext): Promise<Fixture>
   );
 
   const boot = installFakeGh(t);
-  const server = await startServer({ initial: null, port: 0, open: false });
+  const server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    ...(sleep !== undefined && { sleep }),
+    ...(now !== undefined && { now }),
+  });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -275,6 +291,73 @@ void test("GET .../merge derives the box from one GraphQL read", async (t) => {
   assert.equal(box.mergeDisabled, false);
   // Exactly one gh call, and it was a read.
   assert.equal(gh.calls().length, 1);
+  noMergeMutation(gh);
+  assert.equal(box.stack, null, "a non-stacked PR carries no stack");
+});
+
+void test("GET .../merge round-trips a stacked PR's gate through the route", async (t) => {
+  // Position 3 of a 3-layer stack; layer 1 MERGED (out of the way), layer 2
+  // BLOCKED — this PR's own status is CLEAN, so without the stack gate it
+  // would read `clean`/`canMerge: true` (§5.4).
+  const { pr, headOid, gh } = await openFixture(t);
+  gh.respondWhen(
+    "viewerMergeHeadlineText",
+    boxJson(headOid, {
+      pr: {
+        stackEntry: { position: 3 },
+        stack: {
+          number: 9,
+          size: 3,
+          baseRefName: "main",
+          entries: {
+            nodes: [
+              {
+                position: 1,
+                pullRequest: {
+                  number: 101,
+                  state: "MERGED",
+                  isDraft: false,
+                  mergeStateStatus: null,
+                },
+              },
+              {
+                position: 2,
+                pullRequest: {
+                  number: 102,
+                  state: "OPEN",
+                  isDraft: false,
+                  mergeStateStatus: "BLOCKED",
+                },
+              },
+              {
+                position: 3,
+                pullRequest: {
+                  number: 1,
+                  state: "OPEN",
+                  isDraft: false,
+                  mergeStateStatus: "CLEAN",
+                },
+              },
+            ],
+          },
+        },
+      },
+    }),
+  );
+  const res = await fetch(`${pr}/merge`);
+  assert.equal(res.status, 200);
+  const box = await json<MergeBoxPayload>(res);
+  assert.equal(box.gate, "blocked");
+  assert.equal(box.canMerge, false);
+  assert.deepEqual(box.blocked, { kind: "stack_layer_blocked" });
+  assert.deepEqual(box.stack, {
+    number: 9,
+    size: 3,
+    position: 3,
+    baseRefName: "main",
+    merging: [102, 1],
+    blockedBy: [{ number: 102, position: 2, reason: "blocked" }],
+  });
   noMergeMutation(gh);
 });
 
@@ -666,6 +749,373 @@ for (const status of ["CLEAN", "UNSTABLE", "HAS_HOOKS"] as const) {
     });
   }
 }
+
+/* ------------------------------------------- step 6b: stacked PR async merge
+ *
+ * §5.4: a PR that is part of a stack never reaches `mergePullRequest` —
+ * GitHub refuses it there and requires the async `merge-async` REST endpoint
+ * instead. Every test below injects an immediately-resolving `sleep` so the
+ * poll loop's real 1s cadence never actually elapses.
+ */
+
+/** A minimal one-layer stack override for `boxJson`'s `pr` half — position 1,
+ * nothing below it, so `merging: [1]` and the async request covers just this PR. */
+const stackedPrOverride = {
+  stackEntry: { position: 1 },
+  stack: {
+    number: 9,
+    size: 1,
+    baseRefName: "main",
+    entries: {
+      nodes: [
+        {
+          position: 1,
+          pullRequest: { number: 1, state: "OPEN", isDraft: false, mergeStateStatus: "CLEAN" },
+        },
+      ],
+    },
+  },
+};
+
+const asyncMergeJson = (status: string, details: Record<string, unknown> = {}): string =>
+  JSON.stringify({ status, details });
+
+/** The submit call's JSON body — the one gh invocation whose argv carries both
+ * `PUT` and the bare `merge-async` path (no uuid tail, unlike a poll GET). */
+const asyncSubmitBody = (gh: FakeGh): Record<string, unknown> | null => {
+  const call = gh
+    .recorded()
+    .find((c) => c.args.includes("PUT") && c.args.some((a) => a.endsWith("/merge-async")));
+  if (!call?.stdin) return null;
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the fake recorded what purr itself sent
+  return JSON.parse(call.stdin) as Record<string, unknown>;
+};
+
+void test("POST .../merge merges a stacked PR through the async endpoint (pending → merged)", async (t) => {
+  const sleeps: number[] = [];
+  const { pr, headOid, gh } = await openFixture(t, {
+    sleep: async (ms) => {
+      sleeps.push(ms);
+    },
+  });
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid, { pr: stackedPrOverride }));
+  gh.respondWhen(
+    "--method PUT repos/octo/smoke/pulls/1/merge-async",
+    asyncMergeJson("pending", { uuid: "uuid-1" }),
+  );
+  gh.respondWhen("merge-async/uuid-1", asyncMergeJson("pending", { uuid: "uuid-1" }));
+  gh.respondWhen(
+    "merge-async/uuid-1",
+    asyncMergeJson("merged", { uuid: "uuid-1", sha: "f".repeat(40) }),
+  );
+  // acknowledgeOwnUpdate's own refetch is unmatched REST; four calls precede it
+  // (box read, PUT submit, two GET polls), so the real payload sits at index 4.
+  gh.respond("{}", "{}", "{}", "{}", mergedStatus(headOid));
+
+  const res = await postJson(`${pr}/merge`, mergeBody(headOid));
+  assert.equal(res.status, 200);
+  const body = await json<MergeResultPayload>(res);
+  assert.deepEqual(body.async, { status: "merged", uuid: "uuid-1" });
+  // Not offered for a stack — no deleteRef, no branch-deletion attempt at all.
+  assert.equal(body.branchDeleted, false);
+  assert.equal(mutationInput(gh, "deleteRef"), null);
+  assert.equal(body.checks.prState, "MERGED");
+  // Polled exactly twice, once per second, never blocking on a real clock.
+  assert.deepEqual(sleeps, [1000, 1000]);
+
+  const submitted = asyncSubmitBody(gh);
+  assert.ok(submitted, "the async submit call was never recorded");
+  assert.equal(submitted.merge_method, "squash");
+  assert.equal(submitted.merge_action, "direct_merge");
+  assert.equal(submitted.sha, headOid);
+  // GitHub writes the commit messages for a stack merge — purr sends neither.
+  assert.ok(!("commit_title" in submitted));
+  assert.ok(!("commit_message" in submitted));
+  // The legacy mutation must never have fired for a stacked PR.
+  for (const call of gh.recorded()) {
+    assert.ok(!(call.stdin ?? "").includes("mergePullRequest"));
+  }
+
+  // Both the submit and a poll call GitHub's documented preview version —
+  // `-H` and its value are two separate argv tokens, not one string.
+  const put = gh.recorded().find((c) => c.args.includes("PUT"));
+  const get = gh.recorded().find((c) => c.args.some((a) => a.includes("merge-async/uuid-1")));
+  for (const call of [put, get]) {
+    assert.ok(call, "expected call missing from the recording");
+    const headerAt = call.args.indexOf("-H");
+    assert.ok(headerAt >= 0, `no -H header on ${call.args.join(" ")}`);
+    assert.equal(call.args[headerAt + 1], "X-GitHub-Api-Version: 2026-03-10");
+  }
+});
+
+void test("POST .../merge reports the stack trunk, not the layer's own base, as merged-into", async (t) => {
+  // This layer's own base is `layer-1` (another layer of the stack, exactly
+  // like GitHub sets it for a mid-stack PR) while the stack's trunk is
+  // `main` — the discrepancy the bug fix (`withStackTrunkLifecycle` in
+  // src/server.ts) exists to correct. `mergedStatus`'s own `baseRefName`
+  // mirrors what a real `gh pr view` would answer post-merge: still the
+  // layer's own (current) base, never the trunk.
+  const { pr, headOid, gh } = await openFixture(t, { sleep: async () => {} });
+  gh.respondWhen(
+    "viewerMergeHeadlineText",
+    boxJson(headOid, { pr: { ...stackedPrOverride, baseRefName: "layer-1" } }),
+  );
+  gh.respondWhen(
+    "--method PUT repos/octo/smoke/pulls/1/merge-async",
+    asyncMergeJson("pending", { uuid: "uuid-trunk" }),
+  );
+  gh.respondWhen(
+    "merge-async/uuid-trunk",
+    asyncMergeJson("merged", { uuid: "uuid-trunk", sha: "f".repeat(40) }),
+  );
+  gh.respond(
+    "{}",
+    "{}",
+    "{}",
+    JSON.stringify({ ...JSON.parse(mergedStatus(headOid)), baseRefName: "layer-1" }),
+  );
+
+  const res = await postJson(`${pr}/merge`, mergeBody(headOid));
+  assert.equal(res.status, 200);
+  const body = await json<MergeResultPayload>(res);
+  assert.equal(body.checks.prState, "MERGED");
+  assert.equal(
+    body.checks.lifecycle.merged?.into,
+    "main",
+    "the merge result must report the stack's trunk, not the layer's own base",
+  );
+});
+
+void test("POST .../merge treats an enqueued async merge as terminal success", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t, { sleep: async () => {} });
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid, { pr: stackedPrOverride }));
+  gh.respondWhen(
+    "--method PUT repos/octo/smoke/pulls/1/merge-async",
+    asyncMergeJson("pending", { uuid: "uuid-2" }),
+  );
+  gh.respondWhen("merge-async/uuid-2", asyncMergeJson("enqueued", { uuid: "uuid-2" }));
+  gh.respond("{}", "{}", "{}", mergedStatus(headOid));
+
+  const res = await postJson(`${pr}/merge`, mergeBody(headOid));
+  assert.equal(res.status, 200);
+  const body = await json<MergeResultPayload>(res);
+  assert.deepEqual(body.async, { status: "enqueued", uuid: "uuid-2" });
+});
+
+void test("POST .../merge classifies a failed async merge as a merge refusal", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t, { sleep: async () => {} });
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid, { pr: stackedPrOverride }));
+  gh.respondWhen(
+    "--method PUT repos/octo/smoke/pulls/1/merge-async",
+    asyncMergeJson("pending", { uuid: "uuid-3" }),
+  );
+  gh.respondWhen(
+    "merge-async/uuid-3",
+    asyncMergeJson("failed", { uuid: "uuid-3", message: "Pull Request is not mergeable" }),
+  );
+
+  const res = await postJson(`${pr}/merge`, mergeBody(headOid));
+  assert.equal(res.status, 409);
+  const body = await json<{ code: string; error: string }>(res);
+  assert.equal(body.code, "not_mergeable");
+  assert.match(body.error, /Pull Request is not mergeable/);
+  // A failure never reaches acknowledgeOwnUpdate/deleteRef.
+  noMergeMutation(gh);
+});
+
+void test("POST .../merge 400 on the async submit is a merge refusal", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t, { sleep: async () => {} });
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid, { pr: stackedPrOverride }));
+  gh.respondWhen(
+    "--method PUT repos/octo/smoke/pulls/1/merge-async",
+    `!partial:${asyncMergeJson("failed", { message: "Base branch was modified. Review and try the merge again." })}`,
+  );
+
+  const res = await postJson(`${pr}/merge`, mergeBody(headOid));
+  assert.equal(res.status, 409);
+  const body = await json<{ code: string; error: string }>(res);
+  assert.equal(body.code, "base_moved");
+  assert.match(body.error, /Base branch was modified/);
+  noMergeMutation(gh);
+});
+
+/**
+ * A genuine GitHub REST error envelope — `{message, documentation_url,
+ * errors}` — for the endpoint's own `{status, details}` shape it is NOT: it
+ * carries no `status` at all. `gh` exits non-zero for plenty of failures
+ * that have nothing to do with `merge-async`'s own envelope (a withdrawn
+ * preview's 404, a read-only token's 403), and this is what that body looks
+ * like. `errors[0].message` is only here so the fake `gh`'s own `!partial:`
+ * stderr synthesis carries the same text a real `gh api` failure's stderr
+ * would — the fixture's concession, not part of GitHub's real shape.
+ */
+const unrelatedGitHubErrorBody = (message: string): string =>
+  JSON.stringify({
+    message,
+    documentation_url: "https://docs.github.com/rest",
+    errors: [{ message }],
+  });
+
+void test("POST .../merge submit failing with an unrelated GitHub error body is classified, never treated as pending", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t, { sleep: async () => {} });
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid, { pr: stackedPrOverride }));
+  gh.respondWhen(
+    "--method PUT repos/octo/smoke/pulls/1/merge-async",
+    `!partial:${unrelatedGitHubErrorBody("Resource not accessible by integration")}`,
+  );
+
+  const res = await postJson(`${pr}/merge`, mergeBody(headOid));
+  assert.equal(res.status, 409);
+  const body = await json<{ code: string; error: string }>(res);
+  assert.equal(body.code, "forbidden");
+  assert.match(body.error, /Resource not accessible by integration/);
+  // The body was never recognized as a genuine async-merge envelope (no
+  // `status`), so it was rethrown instead of read as `pending` — no poll,
+  // no acknowledgeOwnUpdate refetch: exactly the box read plus the one
+  // failing submit call, nothing more.
+  assert.equal(gh.recorded().length, 2);
+  noMergeMutation(gh);
+});
+
+void test("POST .../merge poll failing with an unrelated GitHub error body is classified, never treated as pending", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t, { sleep: async () => {} });
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid, { pr: stackedPrOverride }));
+  gh.respondWhen(
+    "--method PUT repos/octo/smoke/pulls/1/merge-async",
+    asyncMergeJson("pending", { uuid: "uuid-6" }),
+  );
+  gh.respondWhen(
+    "merge-async/uuid-6",
+    `!partial:${unrelatedGitHubErrorBody("Resource not accessible by integration")}`,
+  );
+
+  const res = await postJson(`${pr}/merge`, mergeBody(headOid));
+  assert.equal(res.status, 409);
+  const body = await json<{ code: string; error: string }>(res);
+  assert.equal(body.code, "forbidden");
+  assert.match(body.error, /Resource not accessible by integration/);
+  // Box read, PUT submit, one failing poll — never a second poll, never
+  // acknowledgeOwnUpdate.
+  assert.equal(gh.recorded().length, 3);
+  noMergeMutation(gh);
+});
+
+void test("POST .../merge answers async.status:pending with the uuid once the 90s WALL-CLOCK budget runs out", async (t) => {
+  // The budget is wall-clock time, not "number of sleeps": a pure counter
+  // (`budget -= 1000` per iteration) would always allow exactly 90
+  // iterations, no matter how long each poll's own `gh api` call took. This
+  // fake `sleep` adds 500ms of simulated poll latency on top of the 1000ms
+  // interval on every call, landing AFTER `sleep` returns and BEFORE the
+  // loop re-checks `now()` — so a deadline-based loop stops in 60
+  // iterations (1500ms each), not 90. A test asserting 90 here would pass
+  // against BOTH the old counter and the new deadline, proving nothing; 60
+  // only comes out of the deadline actually reading `now()`.
+  const sleeps: number[] = [];
+  let clock = 0;
+  const { pr, headOid, gh } = await openFixture(t, {
+    sleep: async (ms) => {
+      sleeps.push(ms);
+      clock += ms + 500;
+    },
+    now: () => clock,
+  });
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid, { pr: stackedPrOverride }));
+  gh.respondWhen(
+    "--method PUT repos/octo/smoke/pulls/1/merge-async",
+    asyncMergeJson("pending", { uuid: "uuid-4" }),
+  );
+  // Every poll answers `pending` — the loop must give up once the deadline
+  // passes rather than looping forever.
+  gh.respond(...Array(65).fill(asyncMergeJson("pending", { uuid: "uuid-4" })));
+
+  const res = await postJson(`${pr}/merge`, mergeBody(headOid));
+  assert.equal(res.status, 200);
+  const body = await json<MergeResultPayload>(res);
+  assert.deepEqual(body.async, { status: "pending", uuid: "uuid-4" });
+  assert.ok(sleeps.length >= 1, "at least one poll happened before the deadline");
+  assert.equal(
+    sleeps.length,
+    60,
+    "the loop stops once the wall-clock deadline passes, accounting for each poll's own latency",
+  );
+});
+
+void test("POST .../merge reuses the uuid from a 409 (an already-pending request)", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t, { sleep: async () => {} });
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid, { pr: stackedPrOverride }));
+  // gh exits non-zero for the 409 too, exactly like the 400 case — the body
+  // still carries the existing request's own uuid to reuse.
+  gh.respondWhen(
+    "--method PUT repos/octo/smoke/pulls/1/merge-async",
+    `!partial:${asyncMergeJson("pending", { uuid: "uuid-existing" })}`,
+  );
+  gh.respondWhen(
+    "merge-async/uuid-existing",
+    asyncMergeJson("merged", { uuid: "uuid-existing", sha: "f".repeat(40) }),
+  );
+  gh.respond("{}", "{}", "{}", mergedStatus(headOid));
+
+  const res = await postJson(`${pr}/merge`, mergeBody(headOid));
+  assert.equal(res.status, 200);
+  const body = await json<MergeResultPayload>(res);
+  assert.deepEqual(body.async, { status: "merged", uuid: "uuid-existing" });
+});
+
+void test("POST .../merge sends merge_action:merge_queue when the stack's base has a queue", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t, { sleep: async () => {} });
+  gh.respondWhen(
+    "viewerMergeHeadlineText",
+    boxJson(headOid, {
+      repository: { mergeQueue: { id: "MQ_1" } },
+      pr: stackedPrOverride,
+    }),
+  );
+  gh.respondWhen(
+    "--method PUT repos/octo/smoke/pulls/1/merge-async",
+    asyncMergeJson("pending", { uuid: "uuid-5" }),
+  );
+  gh.respondWhen(
+    "merge-async/uuid-5",
+    asyncMergeJson("merged", { uuid: "uuid-5", sha: "f".repeat(40) }),
+  );
+  gh.respond("{}", "{}", "{}", mergedStatus(headOid));
+
+  const res = await postJson(`${pr}/merge`, mergeBody(headOid));
+  assert.equal(res.status, 200);
+  assert.equal(asyncSubmitBody(gh)?.merge_action, "merge_queue");
+});
+
+void test("a non-stacked PR still merges through the mutation — merge-async never appears", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t);
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
+  gh.respondWhen(
+    "mergePullRequest",
+    JSON.stringify({
+      data: {
+        mergePullRequest: {
+          pullRequest: {
+            id: "PR_smoke1",
+            state: "MERGED",
+            mergedAt: "2026-09-01T00:10:00Z",
+            mergeCommit: { oid: "f".repeat(40) },
+          },
+        },
+      },
+    }),
+  );
+  gh.respond("{}", "{}", mergedStatus(headOid));
+
+  const res = await postJson(`${pr}/merge`, mergeBody(headOid));
+  assert.equal(res.status, 200);
+  const body = await json<MergeResultPayload>(res);
+  assert.equal(body.async, undefined);
+  for (const call of gh.recorded()) {
+    assert.ok(
+      !call.args.some((a) => a.includes("merge-async")),
+      `merge-async reached gh for a non-stacked PR: ${call.args.join(" ")}`,
+    );
+  }
+});
 
 void test("the merge's own OPEN→MERGED observation lands without logging a state event", async (t) => {
   // §3.8: `acknowledgeOwnUpdate` writes the OPEN→MERGED observation straight into

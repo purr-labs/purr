@@ -6,6 +6,7 @@ import { useFocusGrace } from "../lib/useFocusGrace.ts";
 import {
   useActivity,
   useSessionIdentities,
+  useStackIdentityRefresh,
   useStripViewerLogin,
   useTabIdentities,
 } from "../queries.ts";
@@ -21,6 +22,7 @@ export const SessionTelemetry = (): ReactNode => {
 
   useTabIdentities(tabs);
   useSessionIdentities(tabs);
+  useStackIdentityRefresh();
   const activityQuery = useActivity(tabs);
   const activity = activityQuery.data;
   const activityFetchedAt = activityQuery.dataUpdatedAt;

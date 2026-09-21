@@ -26,6 +26,7 @@ import {
   MERGE_METHOD_COPY,
   NO_WRITE_ACCESS,
   OFFLINE_MERGE_DISABLED,
+  STACK_EDITOR_NOTE,
   autoDeleteNotice,
   autoMergeNotice,
   deletedBranchNotice,
@@ -33,6 +34,8 @@ import {
   mergeStripCopy,
   mergeTargetLine,
   queuedPositionNotice,
+  stackMergeButtonLabel,
+  stackMergeList,
   type MergeStripCopy,
 } from "./mergeCopy.ts";
 
@@ -113,8 +116,17 @@ export interface MergeBoxView {
   confirmAccessibleName: string;
   /** `<head> → <base> in owner/repo`, under Confirm. */
   targetLine: string;
-  /** Absent for `REBASE` and while collapsed. */
+  /** Absent for `REBASE`, while collapsed, and for any stacked PR (`editorNote`
+   * takes its place — §5.4). */
   editor: MergeEditorView | null;
+  /** The line replacing the editor for a stacked PR, while expanded: GitHub
+   * writes the commit messages for a stack merge, so there is nothing to edit
+   * (§5.4). Null unless `payload.stack !== null` and the box is expanded. */
+  editorNote: string | null;
+  /** The confirm step's PR list, in stack order — present only when
+   * `stack.merging.length > 1` (§5.4's "Copy" bullet); the bottom layer alone
+   * (`length === 1`) confirms exactly like a non-stacked PR. */
+  stackMergeNumbers: string | null;
   /** Whether step 1's split button can be pressed at all. */
   canStart: boolean;
   /** Whether Confirm can send right now (expanded, armed, still mergeable, online, idle). */
@@ -220,6 +232,7 @@ const stripFor = (payload: MergeBoxPayload): MergeStripCopy =>
     headRefName: payload.headRefName,
     counts: payload.checkCounts,
     blocked: payload.blocked,
+    stack: payload.stack,
   });
 
 /**
@@ -279,6 +292,10 @@ export const mergeBoxView = (
   const selected = selectedMethod(payload, ui);
   const copy = MERGE_METHOD_COPY[selected];
   const disabledReason = startDisabledReason(payload, ui);
+  // GitHub's async merge endpoint (§5.4) merges this PR AND every unmerged layer
+  // below it together — `k === 1` (the bottom layer alone, or a non-stacked PR)
+  // confirms exactly like today; only `k > 1` gets the stack-flavoured copy.
+  const stack = payload.stack;
   const headUnderEditorMoved = headMovedUnderEditor(payload, ui);
   // Only meaningful once the editor is open — a collapsed box has no subject to be
   // empty, and reporting one would disable step 1 for no reason the user can see.
@@ -314,7 +331,10 @@ export const mergeBoxView = (
     })),
     selected,
     explainer: copy.explainer(pr.commitCount),
-    buttonLabel: copy.button,
+    buttonLabel:
+      stack !== null && stack.merging.length > 1
+        ? stackMergeButtonLabel(stack.merging.length, stack.baseRefName)
+        : copy.button,
     confirmLabel: copy.confirm,
     // The accessible name names the METHOD and the PR: a screen-reader user
     // confirming an irreversible action on one of several open tabs has to hear
@@ -326,7 +346,14 @@ export const mergeBoxView = (
       owner: pr.owner,
       repo: pr.repo,
     }),
-    editor: ui.expanded ? editorValues(payload, ui, selected) : null,
+    // A stacked PR never gets the editor — `editorNote` explains why instead
+    // (§5.4). Checked on `payload.stack`, not `stackedMerge`: the bottom layer of
+    // a stack (`merging.length === 1`) still merges through the async endpoint and
+    // still gets no editor, even though its button/confirm copy is unchanged.
+    editor: ui.expanded && payload.stack === null ? editorValues(payload, ui, selected) : null,
+    editorNote: ui.expanded && payload.stack !== null ? STACK_EDITOR_NOTE : null,
+    stackMergeNumbers:
+      stack !== null && stack.merging.length > 1 ? stackMergeList(stack.merging) : null,
     // Deliberately NOT gated on `headMovedUnderEditor`: pressing step 1 again is
     // precisely how the user accepts a new head, so blocking it would leave them
     // with a permanently dead box and no way out (§3.4 says "collapses to step 1",
@@ -394,6 +421,12 @@ const branchAffordance = (payload: MergeBoxPayload, ui: MergeBoxUi): MergeBoxVie
     return { kind: "button", label: "Delete branch" };
   }
   if (branchDeletion.automatic) return { kind: "note", text: autoDeleteNotice(headRefName) };
+  // §5.4: never offered for a stack merge — GitHub is rebasing the layer above
+  // onto trunk at that moment (`MergeBranchDeletion.reason: "stack"`). The server
+  // already sends `offered: false` for this case, so `!branchDeletion.offered`
+  // below would catch it too; checked explicitly so the view-model states the
+  // rule itself rather than leaning on an invariant it cannot see broken.
+  if (payload.stack !== null) return null;
   if (!branchDeletion.offered) return null;
   return { kind: "checkbox", label: DELETE_BRANCH_CHECKBOX, checked: ui.deleteBranch };
 };
@@ -422,11 +455,17 @@ export const mergeRequestFor = (
   deleteBranch: boolean;
 } => {
   const method = selectedMethod(payload, ui);
-  const editor = editorValues(payload, ui, method);
+  // §5.4: a stacked PR gets no editor at all — GitHub writes the commit messages
+  // for a stack merge, so there is nothing here for the user to have seen, and
+  // `commitHeadline`/`commitBody` must not ride along regardless of method.
+  const editor = payload.stack === null ? editorValues(payload, ui, method) : null;
   return {
     method,
     expectedHeadOid: payload.headRefOid,
-    deleteBranch: ui.deleteBranch && payload.branchDeletion.offered,
+    // §5.4: never offered for a stack merge (checked explicitly, same reasoning
+    // as `branchAffordance`'s own stack guard — the view-model states the rule
+    // rather than leaning on the server always sending `offered: false` here).
+    deleteBranch: payload.stack === null && ui.deleteBranch && payload.branchDeletion.offered,
     ...(editor !== null && { commitHeadline: editor.headline, commitBody: editor.body }),
   };
 };

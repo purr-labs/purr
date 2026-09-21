@@ -97,6 +97,37 @@ void test("GET /api/prs/browse returns rows, total, viewer and an ok remote stat
   assert.deepEqual(payload.remote, { status: "ok", remaining: 4900 });
 });
 
+void test("GET /api/prs/browse round-trips a row's stack membership over HTTP", async (t) => {
+  withHealthyBudget(t);
+  const gh = installFakeGh(t, { defaultDeny: true });
+  gh.respondWhen("viewer{login}", JSON.stringify({ data: { viewer: { login: "octocat" } } }));
+  gh.respondWhen(
+    "search(query:$q",
+    searchResponse(
+      [
+        {
+          ...prNode(7),
+          stackEntry: { position: 3 },
+          stack: { number: 131, size: 6, baseRefName: "main" },
+        },
+      ],
+      { issueCount: 1 },
+    ),
+  );
+
+  const { server, base } = await startTestServer();
+  t.after(() => server.close());
+
+  const response = await fetch(`${base}/api/prs/browse`);
+  const payload = await json<BrowsePayload>(response);
+  assert.deepEqual(payload.rows[0]?.stack, {
+    number: 131,
+    size: 6,
+    position: 3,
+    baseRefName: "main",
+  });
+});
+
 /* --------------------------------------------------- qualifier per filter */
 
 void test("each involvement filter reaches gh as its own qualifier", async (t) => {

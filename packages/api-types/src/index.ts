@@ -1101,6 +1101,50 @@ export interface SearchPrsPayload {
   remoteError?: string;
 }
 
+/** One layer of a GitHub stacked-PR stack, as GitHub itself orders it —
+ * position 1 is closest to trunk. See `PrStack`. */
+export interface PrStackLayer {
+  number: number;
+  position: number;
+  title: string;
+  state: PrGithubState;
+  isDraft: boolean;
+  headRefName: string;
+}
+
+/**
+ * A GitHub stacked-PR stack, as seen from ONE of its layers (`PrIdentity.stack`).
+ * `size` is GitHub's own count and may exceed `layers.length` — a layer the
+ * viewer cannot see is skipped when parsing, but the header still reports the
+ * true size (design §2.1, §3). `layers` is sorted ascending by `position`,
+ * never trusted from GitHub's own entry order.
+ */
+export interface PrStack {
+  number: number;
+  size: number;
+  position: number;
+  baseRefName: string;
+  layers: PrStackLayer[];
+}
+
+/**
+ * `PrStack` without `layers` — the header alone, for a surface that only
+ * ever shows a stack CHIP (a count and a position, e.g. "2/5") and has no use
+ * for the other layers' identities. The browse/dashboard search result is
+ * the one caller: unlike `PrIdentity.stack`, its GraphQL selection never asks
+ * for `stack{entries}` (a search page can be dozens of rows; fetching every
+ * row's full layer list would cost far more than the chip needs), so there is
+ * no `layers` array to carry. Same three-state rule as `PrIdentity.stack`:
+ * `undefined` when the source doesn't know, `null` when GitHub confirmed
+ * "not in a stack", an object otherwise.
+ */
+export interface PrStackSummary {
+  number: number;
+  size: number;
+  position: number;
+  baseRefName: string;
+}
+
 /**
  * The at-a-glance identity of one PR — what a tab needs to be worth looking
  * at before its session exists (`GET /api/prs/identity`, the persisted
@@ -1121,6 +1165,14 @@ export interface PrIdentity {
   isDraft?: boolean;
   headRefName?: string;
   baseRefName?: string;
+  /**
+   * `undefined`: the source does not know (a saved-title floor, an offline
+   * answer, a session-derived identity — sessions carry no stack data).
+   * `null`: GitHub answered and this PR is not in a stack. An object: it is.
+   * Never overwrite a known value with `undefined` — the field-wise
+   * newest-wins merge in `web/src/lib/tabIdentity.ts` already keeps this rule.
+   */
+  stack?: PrStack | null;
   /** GitHub's own `updatedAt` for the PR. */
   updatedAt?: string;
   /**
@@ -1199,6 +1251,14 @@ export interface BrowsePrRow extends SearchResultPr {
    * §3.5). Absent when not requested.
    */
   unresolvedThreads?: number;
+  /**
+   * This row's stack membership, from the SAME search node's `stack`/
+   * `stackEntry` pair `PrIdentity.stack` reads — same three-state rule:
+   * `undefined` when the source doesn't know, `null` when GitHub confirmed
+   * this PR is not in a stack, an object otherwise. No `layers` (see
+   * `PrStackSummary`) — a search page's rows never fetch `stack{entries}`.
+   */
+  stack?: PrStackSummary | null;
 }
 
 /**
@@ -1424,6 +1484,12 @@ export interface UserProfilePayload {
 export interface PrStatusPayload {
   changed: boolean;
   headMoved: boolean;
+  /**
+   * True when the PR's `baseRefName` differs from the baseline captured at
+   * session build — GitHub's cascade retarget after a lower stack layer
+   * merged. Implies `changed`, same as `headMoved`.
+   */
+  baseMoved: boolean;
   updatedAt: string;
 }
 
@@ -1483,6 +1549,7 @@ export type PrActivityEvent =
   | { type: "review_requested"; at: string; login: string }
   | { type: "checks"; at: string; from: ChecksOverallState; to: ChecksOverallState }
   | { type: "state"; at: string; from: string; to: string } // "OPEN"→"MERGED", "draft"→"ready"
+  | { type: "retarget"; at: string; from: string; to: string } // baseRefName changed — a cascade rebase after a lower stack layer merged
   | { type: "activity"; at: string };
 
 /**
@@ -1804,7 +1871,40 @@ export type MergeBlockedReason =
   | { kind: "changes_requested"; count: number }
   | { kind: "checks_failing"; count: number }
   | { kind: "checks_pending"; count: number }
-  | { kind: "other" };
+  | { kind: "other" }
+  /** A stack layer below this PR is closed, draft, or not mergeable —
+   * see `MergeStackInfo.blockedBy`. Takes priority over every other reason:
+   * GitHub's async merge would refuse the whole stack, not just this PR. */
+  | { kind: "stack_layer_blocked" };
+
+/**
+ * One stack layer, below the PR whose merge box this is, standing between it
+ * and a merge — GitHub's async merge endpoint (§5.4) merges a stack layer
+ * AND every unmerged layer below it as one all-or-nothing operation, so a
+ * blocked lower layer blocks this PR too.
+ */
+export interface MergeStackBlocker {
+  number: number;
+  position: number;
+  reason: "closed" | "draft" | MergeGate;
+}
+
+/**
+ * The stack this PR belongs to, as the merge box needs it (`MergeBoxPayload.stack`).
+ * `merging` is this PR plus every unmerged layer below it, ascending by
+ * position, ending with this PR — exactly what GitHub's async merge endpoint
+ * would merge together in one operation. `blockedBy` is the subset of those
+ * lower layers that are not currently mergeable (closed, draft, or gated);
+ * any entry there forces this PR's own gate to `blocked` (§5.4).
+ */
+export interface MergeStackInfo {
+  number: number;
+  size: number;
+  position: number;
+  baseRefName: string;
+  merging: number[];
+  blockedBy: MergeStackBlocker[];
+}
 
 /**
  * GitHub's server-computed default commit message for one merge method
@@ -1835,6 +1935,15 @@ export interface MergeBranchDeletion {
    * offered and is refused server-side as well.
    */
   defaultBranch: boolean;
+  /**
+   * Why `offered` is false, for the one cause the existing booleans above
+   * don't already explain: a stacked PR (§5.4). GitHub is rebasing the layer
+   * above onto trunk at merge time, so head deletion is never offered for a
+   * stack merge — matching `github/gh-stack`, which never deletes branches
+   * either. Absent when `offered` is true or one of the booleans above
+   * already accounts for it.
+   */
+  reason?: "stack";
 }
 
 /** A non-null `autoMergeRequest` — informational only (purr never enables or disables auto-merge). */
@@ -1899,6 +2008,9 @@ export interface MergeBoxPayload {
   queue: MergeQueueInfo | null;
   /** `PURR_NO_MERGE=1` — the box renders read-only and `POST .../merge` answers 403 (§3.9). */
   mergeDisabled: boolean;
+  /** This PR's stack membership, or `null` when it is not in a stack — see
+   * `MergeStackInfo` (§5.4). */
+  stack: MergeStackInfo | null;
 }
 
 /** The POST /api/pr/.../merge request body. */
@@ -1930,6 +2042,14 @@ export type MergeErrorCode =
   | "merge_disabled"
   /** Another merge of this PR is already running server-side (two windows, or a tab plus a script). */
   | "in_flight"
+  /**
+   * GitHub's legacy `mergePullRequest` mutation refused a stacked PR with
+   * "must be merged using the asynchronous merge REST API" — purr's own
+   * `box.stack` detection should have routed the request through
+   * `mergeStackAsync` before this could happen; kept as a defensive
+   * classification for whatever slips past it (§5.4).
+   */
+  | "stack_requires_async"
   | "unknown";
 
 /**
@@ -1956,6 +2076,22 @@ export interface MergeResultPayload {
   mergeCommitOid: string | null;
   branchDeleted: boolean;
   branchDeleteError?: string;
+  /**
+   * Present only for a stacked PR (§5.4), which merges through GitHub's
+   * asynchronous endpoint rather than the `mergePullRequest` mutation.
+   * `"pending"` here means the 90s poll budget ran out before a terminal
+   * status — NOT an error: the box's own polling and the lifecycle poller
+   * still observe the eventual outcome. `"enqueued"` is terminal success
+   * (the merge queue owns it now, matching `github/gh-stack`'s own
+   * treatment). `uuid` is the async request id, for a client that wants to
+   * poll it directly.
+   *
+   * `"failed"` is part of the union for symmetry with GitHub's own wire
+   * status, but the SERVER never emits it here: a `failed` outcome becomes a
+   * `MergeErrorPayload` (via `classifyMergeError`) instead of a 200 carrying
+   * this field.
+   */
+  async?: { status: "merged" | "enqueued" | "pending" | "failed"; uuid?: string };
 }
 
 /** The POST /api/pr/.../merge/delete-branch response — the post-merge retry button. */

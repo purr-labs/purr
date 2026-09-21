@@ -447,6 +447,9 @@ export const MergeBox = (): ReactNode => {
                   onReset={() => set({ edits: { ...ui.edits, [view.selected]: {} } })}
                 />
               )}
+              {view.editorNote !== null && (
+                <div className="merge-note merge-stack-note">{view.editorNote}</div>
+              )}
               {/* Step 2, LAST in the DOM and at the bottom of the expanded
                   editor — never where step 1 was. The second click of a
                   double-click lands in the title input above, not here. */}
@@ -480,6 +483,9 @@ export const MergeBox = (): ReactNode => {
                   {CANCEL}
                 </button>
                 <span className="merge-target">{view.targetLine}</span>
+                {view.stackMergeNumbers !== null && (
+                  <span className="merge-stack-numbers">{view.stackMergeNumbers}</span>
+                )}
               </div>
             </div>
           )}

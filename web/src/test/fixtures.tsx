@@ -383,6 +383,7 @@ export const makeSearchResponse = (
 export const unchangedStatus: PrStatusPayload = {
   changed: false,
   headMoved: false,
+  baseMoved: false,
   updatedAt: "2026-08-30T00:00:00Z",
 };
 
@@ -427,6 +428,7 @@ export const makeMergeBox = (overrides: Partial<MergeBoxPayload> = {}): MergeBox
   autoMerge: null,
   queue: null,
   mergeDisabled: false,
+  stack: null,
   ...overrides,
 });
 

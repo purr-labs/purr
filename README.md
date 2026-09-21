@@ -259,6 +259,18 @@ with the merge box at the foot of it (`m` goes straight there).
     repository deletes itself, or one that IS the repository's default branch.
     The retry button after a merge is held to the same rule as the checkbox
     before it.
+  - **A PR in a GitHub stack** merges through GitHub's asynchronous merge
+    endpoint, which merges it and every unmerged layer below it together: the
+    button reads "Merge 2 pull requests into master" and Confirm lists which
+    ones; a blocked lower layer blocks this PR too ("Blocked by #1005 ·
+    closed"); the commit-message editor and delete-branch checkbox are
+    replaced by one line ("GitHub writes the commit messages for a stack
+    merge") because GitHub, not purr, owns both for a stack merge. The request
+    can come back `pending` (purr's own box keeps polling and says
+    "Merging in the background…") or `enqueued` (the repository's merge queue
+    owns it from there). The bottom layer of a stack has nothing below it, so
+    merging it alone is an ordinary one-PR merge — through the very same
+    endpoint, since the legacy merge API refuses any PR in a stack outright.
 
   Not in scope: enabling auto-merge, merge queues, and "Update branch" — purr
   detects each, says so, and links to the PR on GitHub.
@@ -332,7 +344,16 @@ with the merge box at the foot of it (`m` goes straight there).
   two buttons at the end of a row are `y` (copy the PR's link) and `o` (open it
   on GitHub) — the same keys that do it from the keyboard, which is why they are
   drawn as key hints; hovering or focusing either one names the action and shows
-  the key.
+  the key. A row in a GitHub stack carries a `Stack #n · p/s` chip, and rows
+  from the same stack render adjacent — in bottom-first position order, under
+  a light `Stack #n · lands on <trunk>` header when more than one member is on
+  screen — inside whatever repo grouping is active; keyboard `j`/`k` walks this
+  same display order, not the fetch/sort order underneath it. Under that
+  header, members are indented (the Number and Title columns) under the
+  header, with a left rail and tint — the header itself aligns with the `#`
+  column, so the indented members visibly sit to its right — and each
+  member's title is prefixed with its own layer position (`23 · <title>`),
+  the same nesting the sessions menu uses for its own stack groups.
 
 - Deep links: the URL hash carries the PR, file, commit, and view, so a
   particular spot is bookmarkable. A folder view adds `dir=` (with `dir=/` for
@@ -354,6 +375,27 @@ with the merge box at the foot of it (`m` goes straight there).
   (drag to rearrange; layouts persist per PR). `⌘K`/`Ctrl+K` opens a fuzzy PR
   selector that searches every repo `gh` can see by number, title, branch, or
   repo.
+- **GitHub stacked PRs** (a GitHub public preview) are read and shown, and —
+  through the merge box — mergeable as a stack: merging any layer merges it
+  and every unmerged layer below it as one all-or-nothing operation, through
+  GitHub's own asynchronous merge endpoint (the legacy merge API refuses a
+  stacked PR outright). Beyond that, purr makes no stack mutations. A PR that
+  belongs to one says so in
+  the header as a `Stack #131 · 23/25` chip — same chip on the tab's hover
+  card — and its details popover replaces the usual branch chips with the stack
+  map: every layer GitHub returned, top of the stack first, each with its state
+  dot, position, title and branch, the layer you are on marked current, and the
+  ones already open marked `open`. Click any other layer to open it and jump to
+  it (⌘-click to open it in a background tab instead); a stack too long for
+  one answer ends with `… and N more`. The
+  sessions menu groups those tabs accordingly: one header per stack
+  (`Stack #131 · 2 of 5 open · lands on main`),
+  members listed in stack order and prefixed by position, and a drag of any
+  member — or `⌥⇧↑`/`⌥⇧↓` from one — moving the WHOLE stack as a block. When a
+  lower layer merges and GitHub retargets the PR under you, the refresh button
+  says so: `PR retargeted upstream — click to refresh`, told apart from new
+  commits, and the conversation's activity feed carries the base move as its
+  own event.
 - Tabs reorder. Drag one along the strip — a line shows where it will land, and
   a drag that reaches either edge of a strip too long to fit scrolls it — or
   move the focused tab with `⌥⇧←`/`⌥⇧→`. A short click still activates the tab
@@ -479,8 +521,9 @@ restart", which is exactly what review progress is — so `state`, not `data`.
 
 The browser UI's own view state lives in `ui/ui-state.json` under that same
 directory: the open PR tabs, which was active, and each one's identity snapshot
-(title, author, state, branches — what makes a restored tab readable before
-anything is fetched), and per PR the scope, the file,
+(title, author, state, branches, and the PR's `stack` when it is in one — what
+makes a restored tab readable, and correctly grouped, before anything is
+fetched), and per PR the scope, the file,
 the folder view, and the split layout — plus the app-wide display prefs (theme,
 colour-vision palette, unified/split, wrap, whitespace, tree/flat, file sort,
 sidebar and rail sizes, search mode and context). Close purr, reopen it, and you
@@ -761,11 +804,14 @@ unaffected.
 | `web/src/lib/tabCard.ts`                  | the tab-hover card's pure model, cache-only — no fetch on hover                                         |
 | `web/src/lib/tabIdentity.ts`              | a tab's identity snapshot: the adapters per source, and the newest-wins field merge                     |
 | `web/src/lib/tabReorder.ts`               | tab drag-to-reorder geometry: drop target, drag threshold, edge autoscroll, and the scrolled-rect shift |
+| `web/src/lib/tabGroups.ts`                | the tab strip's stack grouping — a pure VIEW over `tabs[]`, never a second copy of its order            |
+| `web/src/lib/stackLayers.ts`              | pure helpers over a `PrStack`: a layer's ref/seeded identity, which layers are worth opening, the chip  |
 | `web/src/lib/useCachedQuery.ts`           | reads react-query's cache WITHOUT observing it — the only safe cache-only read (see its header)         |
 | `web/src/lib/threadPlacement.ts`          | thread-to-row placement by content, and the context-expansion splice                                    |
 | `web/src/components/MergeBox.tsx`         | the Conversation pane's sticky merge-box footer                                                         |
 | `web/src/components/PrTabs.tsx`           | the repo-level tab strip: roving tablist, activity dots, hover cards, and drag/keyboard reordering      |
 | `web/src/components/TabCard.tsx`          | the PR tab's at-a-glance hover card                                                                     |
+| `web/src/components/StackMap.tsx`         | the PR details popover's stack map: every layer, click to open                                          |
 | `web/src/components/ScopeMenu.tsx`        | the shared repo/owner/global scope-chip menu (finder and dashboard)                                     |
 | `web/src/components/PersonPicker.tsx`     | the reviewer/assignee popover's add-candidate picker                                                    |
 | `web/src/components/SettingsStorage.tsx`  | Settings → Storage section                                                                              |

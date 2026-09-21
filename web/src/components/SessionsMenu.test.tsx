@@ -29,6 +29,32 @@ const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
 const prB: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
 const prC: PrRefPayload = { owner: "octo", repo: "gadgets", number: 9 };
 
+const stackSharedLayers = [
+  {
+    number: 7,
+    position: 2,
+    title: "current layer",
+    state: "OPEN" as const,
+    isDraft: false,
+    headRefName: "v2",
+  },
+  {
+    number: 129,
+    position: 3,
+    title: "top layer",
+    state: "OPEN" as const,
+    isDraft: false,
+    headRefName: "v3",
+  },
+];
+const stackFor = (position: number, layers = stackSharedLayers) => ({
+  number: 131,
+  size: 5,
+  position,
+  baseRefName: "main",
+  layers,
+});
+
 const emptyPayload = (overrides: Partial<PrActivityPayload> = {}): PrActivityPayload => ({
   updatedAt: "2026-09-01T00:00:00Z",
   headOid: "aaa",
@@ -901,6 +927,357 @@ describe("SessionsMenu", () => {
 
       const foot = sessionsRuleBody(".sessions-foot");
       expect(foot).toMatch(/flex:\s*none/);
+    });
+  });
+
+  describe("Stack groups", () => {
+    const prD: PrRefPayload = { owner: "octo", repo: "purr", number: 129 };
+
+    beforeEach(() => {
+      resetUi({
+        pr: prA,
+        tabs: [prA, prB, prD],
+        identities: {
+          "octo/purr#7": {
+            title: "current layer",
+            asOf: new Date().toISOString(),
+            stack: stackFor(2),
+          },
+          "octo/purr#129": {
+            title: "top layer",
+            asOf: new Date().toISOString(),
+            stack: stackFor(3),
+          },
+        },
+        sessionsMenuOpen: true,
+      });
+    });
+
+    it("renders a group header above stack members, indented and position-prefixed", async () => {
+      renderMenu("capsule", [prA, prB, prD]);
+      await screen.findByRole("dialog", { name: "Open pull requests" });
+      expect(screen.getByText("Stack #131 · 2 of 5 open · lands on main")).toBeTruthy();
+      // `getByText` only matches an element's own direct text — "2 · purr#7"
+      // is one flat label, so the row is located by its accessible name
+      // instead of a bare "purr#7" substring that no element actually owns.
+      const memberRow = screen
+        .getByRole("button", { name: "octo/purr#7 — current layer" })
+        .closest(".sessions-row")!;
+      expect(memberRow.classList.contains("stack-group-member")).toBe(true);
+      expect(screen.getByText("2 · purr#7")).toBeTruthy();
+      expect(screen.getByText("3 · purr#129")).toBeTruthy();
+      // prB is not in a stack — its label is unprefixed.
+      expect(screen.getByText("widgets#3")).toBeTruthy();
+    });
+
+    it("dragging one stack member moves the whole group as a contiguous block", async () => {
+      renderMenu("capsule", [prA, prB, prD]);
+      await screen.findByRole("dialog", { name: "Open pull requests" });
+      layOutRows();
+
+      // Rows render as [prA (group), prD (group), prB (singleton)] since
+      // groupTabs keeps the group contiguous at prA's anchor slot; drag prA
+      // (index 0 in the ROW list) past prB.
+      const rowA = asElement(screen.getByText("2 · purr#7").closest(".sessions-row"));
+      fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(0), button: 0 });
+      fireEvent(
+        window,
+        new PointerEvent("pointermove", { pointerId: 1, clientY: centerOfRow(2), bubbles: true }),
+      );
+      expect(rowA.classList.contains("dragging")).toBe(true);
+      // The other group member is dragged too.
+      const rowD = asElement(screen.getByText("3 · purr#129").closest(".sessions-row"));
+      expect(rowD.classList.contains("dragging")).toBe(true);
+
+      fireEvent(
+        window,
+        new PointerEvent("pointerup", { pointerId: 1, clientY: centerOfRow(2), bubbles: true }),
+      );
+      // Both group members end up after prB, still contiguous and in position order.
+      expect(useUi.getState().tabs).toEqual([prB, prA, prD]);
+    });
+
+    it("lands a dragged group directly after the row it passed, mid-list (downward drag)", async () => {
+      // dropIndexAt reports an index into the drop-time row snapshot, but
+      // moveTabs wants an index into the array with the whole group already
+      // removed — the two only coincide by luck when the group's own
+      // members happen to sit at the tail of the remaining array (as in the
+      // "moves as a contiguous block" test above). Pin a case where they
+      // don't: two singletons on EITHER side of the group.
+      const prExtra: PrRefPayload = { owner: "octo", repo: "extra", number: 55 };
+      resetUi({
+        pr: prA,
+        tabs: [prC, prA, prD, prB, prExtra],
+        identities: {
+          "octo/purr#7": {
+            title: "current layer",
+            asOf: new Date().toISOString(),
+            stack: stackFor(2),
+          },
+          "octo/purr#129": {
+            title: "top layer",
+            asOf: new Date().toISOString(),
+            stack: stackFor(3),
+          },
+        },
+        sessionsMenuOpen: true,
+      });
+      renderMenu("capsule", [prC, prA, prD, prB, prExtra]);
+      await screen.findByRole("dialog", { name: "Open pull requests" });
+      layOutRows();
+
+      // Rows render in tabs[] order here (the group is already contiguous at
+      // its anchor): [prC, prA (group), prD (group), prB, prExtra]. Drag
+      // prA (row 1) down onto prB's row (row 3, a downward drag) — the
+      // group should land directly after prB, before prExtra.
+      const rowA = asElement(screen.getByText("2 · purr#7").closest(".sessions-row"));
+      fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(1), button: 0 });
+      fireEvent(
+        window,
+        new PointerEvent("pointermove", { pointerId: 1, clientY: centerOfRow(3), bubbles: true }),
+      );
+      fireEvent(
+        window,
+        new PointerEvent("pointerup", { pointerId: 1, clientY: centerOfRow(3), bubbles: true }),
+      );
+
+      expect(useUi.getState().tabs).toEqual([prC, prB, prA, prD, prExtra]);
+    });
+
+    it("lands a dragged group directly before the row it passed, mid-list (upward drag)", async () => {
+      const prExtra2: PrRefPayload = { owner: "octo", repo: "extra2", number: 66 };
+      resetUi({
+        pr: prA,
+        tabs: [prB, prExtra2, prA, prD, prC],
+        identities: {
+          "octo/purr#7": {
+            title: "current layer",
+            asOf: new Date().toISOString(),
+            stack: stackFor(2),
+          },
+          "octo/purr#129": {
+            title: "top layer",
+            asOf: new Date().toISOString(),
+            stack: stackFor(3),
+          },
+        },
+        sessionsMenuOpen: true,
+      });
+      renderMenu("capsule", [prB, prExtra2, prA, prD, prC]);
+      await screen.findByRole("dialog", { name: "Open pull requests" });
+      layOutRows();
+
+      // Rows: [prB, prExtra2, prA (group), prD (group), prC]. Drag prA
+      // (row 2) up onto prExtra2's row (row 1, an upward drag) — the group
+      // should land directly before prExtra2, after prB.
+      const rowA = asElement(screen.getByText("2 · purr#7").closest(".sessions-row"));
+      fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(2), button: 0 });
+      fireEvent(
+        window,
+        new PointerEvent("pointermove", { pointerId: 1, clientY: centerOfRow(1), bubbles: true }),
+      );
+      fireEvent(
+        window,
+        new PointerEvent("pointerup", { pointerId: 1, clientY: centerOfRow(1), bubbles: true }),
+      );
+
+      expect(useUi.getState().tabs).toEqual([prB, prA, prD, prExtra2, prC]);
+    });
+
+    describe("when the group is NOT contiguous in tabs[]", () => {
+      // tabs[] = [prD (position 3), prB (singleton), prA (position 2)], so
+      // the rendered rows are [header, prA, prD, prB] — display index and
+      // tabs[] index disagree for every row. Everything the drag layer
+      // computes has to be display-space or the gesture lands on the wrong
+      // row (or, when the two indices collide, is swallowed entirely).
+      const nonContiguous = [prD, prB, prA];
+
+      beforeEach(() => {
+        resetUi({
+          pr: prA,
+          tabs: nonContiguous,
+          identities: {
+            "octo/purr#7": {
+              title: "current layer",
+              asOf: new Date().toISOString(),
+              stack: stackFor(2),
+            },
+            "octo/purr#129": {
+              title: "top layer",
+              asOf: new Date().toISOString(),
+              stack: stackFor(3),
+            },
+          },
+          sessionsMenuOpen: true,
+        });
+      });
+
+      const renderNonContiguous = async (): Promise<void> => {
+        renderMenu("capsule", nonContiguous);
+        await screen.findByRole("dialog", { name: "Open pull requests" });
+        layOutRows();
+        // Sanity: the rows really do render regrouped, not in tabs[] order.
+        const rows = [...document.querySelectorAll<HTMLElement>(".sessions-row")];
+        expect(rows.map((row) => row.dataset.sessionKey)).toEqual([
+          "octo/purr#7",
+          "octo/purr#129",
+          "octo/widgets#3",
+        ]);
+      };
+
+      it("drags a singleton onto a group row instead of swallowing the gesture", async () => {
+        await renderNonContiguous();
+
+        // prB is display row 2 but tabs[] index 1 — exactly the collision
+        // that used to make `to === from` and drop the move on the floor.
+        const rowB = asElement(screen.getByText("widgets#3").closest(".sessions-row"));
+        fireEvent.pointerDown(rowB, { pointerId: 1, clientY: centerOfRow(2), button: 0 });
+        fireEvent(
+          window,
+          new PointerEvent("pointermove", { pointerId: 1, clientY: centerOfRow(1), bubbles: true }),
+        );
+        fireEvent(
+          window,
+          new PointerEvent("pointerup", { pointerId: 1, clientY: centerOfRow(1), bubbles: true }),
+        );
+
+        // Dropped above the group's second row on an upward drag: prB lands
+        // before the whole group, both in tabs[] and on screen.
+        expect(useUi.getState().tabs).toEqual([prB, prD, prA]);
+        const rowsAfter = [...document.querySelectorAll<HTMLElement>(".sessions-row")];
+        expect(rowsAfter.map((row) => row.dataset.sessionKey)).toEqual([
+          "octo/widgets#3",
+          "octo/purr#7",
+          "octo/purr#129",
+        ]);
+      });
+
+      it("drags the whole group past the singleton below it", async () => {
+        await renderNonContiguous();
+
+        const rowA = asElement(screen.getByText("2 · purr#7").closest(".sessions-row"));
+        fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(0), button: 0 });
+        fireEvent(
+          window,
+          new PointerEvent("pointermove", { pointerId: 1, clientY: centerOfRow(2), bubbles: true }),
+        );
+        fireEvent(
+          window,
+          new PointerEvent("pointerup", { pointerId: 1, clientY: centerOfRow(2), bubbles: true }),
+        );
+
+        expect(useUi.getState().tabs).toEqual([prB, prD, prA]);
+        const rowsAfter = [...document.querySelectorAll<HTMLElement>(".sessions-row")];
+        expect(rowsAfter.map((row) => row.dataset.sessionKey)).toEqual([
+          "octo/widgets#3",
+          "octo/purr#7",
+          "octo/purr#129",
+        ]);
+      });
+
+      it("highlights the row the pointer is actually over", async () => {
+        await renderNonContiguous();
+
+        const rowB = asElement(screen.getByText("widgets#3").closest(".sessions-row"));
+        const rowD = asElement(screen.getByText("3 · purr#129").closest(".sessions-row"));
+        fireEvent.pointerDown(rowB, { pointerId: 1, clientY: centerOfRow(2), button: 0 });
+        fireEvent(
+          window,
+          new PointerEvent("pointermove", { pointerId: 1, clientY: centerOfRow(1), bubbles: true }),
+        );
+
+        expect(rowD.classList.contains("drop-before")).toBe(true);
+        const rowA = asElement(screen.getByText("2 · purr#7").closest(".sessions-row"));
+        expect(rowA.classList.contains("drop-before")).toBe(false);
+        expect(rowA.classList.contains("drop-after")).toBe(false);
+
+        fireEvent(
+          window,
+          new PointerEvent("pointerup", { pointerId: 1, clientY: centerOfRow(1), bubbles: true }),
+        );
+      });
+    });
+
+    it("⌥⇧↓ / ⌥⇧↑ steps the whole group past the neighbouring group", async () => {
+      resetUi({
+        pr: prA,
+        tabs: [prA, prD, prB],
+        identities: {
+          "octo/purr#7": {
+            title: "current layer",
+            asOf: new Date().toISOString(),
+            stack: stackFor(2),
+          },
+          "octo/purr#129": {
+            title: "top layer",
+            asOf: new Date().toISOString(),
+            stack: stackFor(3),
+          },
+        },
+        sessionsMenuOpen: true,
+      });
+      renderMenu("capsule", [prA, prD, prB]);
+      const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
+      const liveRegion = popup.querySelector('[role="status"]');
+
+      const mainA = asElement(screen.getByRole("button", { name: "octo/purr#7 — current layer" }));
+      mainA.focus();
+
+      // One member focused, but the whole stack steps past prB in one chord.
+      fireEvent.keyDown(popup, { key: "ArrowDown", altKey: true, shiftKey: true });
+      expect(useUi.getState().tabs).toEqual([prB, prA, prD]);
+      await waitFor(() => {
+        expect(liveRegion?.textContent).toBe("octo/purr#7 moved to position 2 of 3");
+      });
+
+      // Bottom edge: no group below, so nothing moves.
+      fireEvent.keyDown(popup, { key: "ArrowDown", altKey: true, shiftKey: true });
+      expect(useUi.getState().tabs).toEqual([prB, prA, prD]);
+
+      // And back up over prB again.
+      fireEvent.keyDown(popup, { key: "ArrowUp", altKey: true, shiftKey: true });
+      expect(useUi.getState().tabs).toEqual([prA, prD, prB]);
+      const rowsAfter = [...document.querySelectorAll<HTMLElement>(".sessions-row")];
+      expect(rowsAfter.map((row) => row.dataset.sessionKey)).toEqual([
+        "octo/purr#7",
+        "octo/purr#129",
+        "octo/widgets#3",
+      ]);
+    });
+
+    it("still uses the plain single-tab move when only one layer of a stack is open", async () => {
+      resetUi({
+        pr: prA,
+        tabs: [prA, prB],
+        identities: {
+          "octo/purr#7": {
+            title: "current layer",
+            asOf: new Date().toISOString(),
+            stack: stackFor(2),
+          },
+        },
+        sessionsMenuOpen: true,
+      });
+      renderMenu("capsule", [prA, prB]);
+      await screen.findByRole("dialog", { name: "Open pull requests" });
+      layOutRows();
+
+      // prA belongs to a "stack" TabGroup, but prD (its sibling layer) isn't
+      // open, so the group has exactly one member — groupKeys stays [prA's
+      // key], the same as Task 105's literal, and the drop still goes
+      // through commitMove/moveTab rather than moveTabs.
+      const rowA = asElement(screen.getByText("2 · purr#7").closest(".sessions-row"));
+      fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(0), button: 0 });
+      fireEvent(
+        window,
+        new PointerEvent("pointermove", { pointerId: 1, clientY: centerOfRow(1), bubbles: true }),
+      );
+      fireEvent(
+        window,
+        new PointerEvent("pointerup", { pointerId: 1, clientY: centerOfRow(1), bubbles: true }),
+      );
+
+      expect(useUi.getState().tabs).toEqual([prB, prA]);
     });
   });
 });

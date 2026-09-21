@@ -682,6 +682,67 @@ describe("the delete-branch checkbox (§1.7)", () => {
   });
 });
 
+describe("stacked PRs (§5.4)", () => {
+  const stack = {
+    number: 42,
+    size: 3,
+    position: 3,
+    baseRefName: "master",
+    merging: [1005, 1099, 7],
+    blockedBy: [],
+  };
+
+  it("labels the button with the stack's own base, and lists the PR numbers once expanded", async () => {
+    renderBox(makeMergeBox({ stack }));
+    const start = screen.getByRole("button", { name: "Merge 3 pull requests into master" });
+    fireEvent.click(start);
+    await armConfirm();
+    expect(screen.getByText("#1005, #1099, #7")).toBeTruthy();
+  });
+
+  it("hides the commit editor and shows GitHub's note in its place", () => {
+    renderBox(makeMergeBox({ stack }));
+    fireEvent.click(screen.getByRole("button", { name: "Merge 3 pull requests into master" }));
+    expect(document.querySelector(".merge-commit-title")).toBeNull();
+    expect(screen.getByText("GitHub writes the commit messages for a stack merge.")).toBeTruthy();
+  });
+
+  it("hides the delete-branch checkbox", () => {
+    renderBox(makeMergeBox({ stack }));
+    expect(screen.queryByLabelText("Delete branch after merging")).toBeNull();
+  });
+
+  it("sends no commit message and deleteBranch: false, even with the box expanded", async () => {
+    renderBox(makeMergeBox({ stack }));
+    fireEvent.click(screen.getByRole("button", { name: "Merge 3 pull requests into master" }));
+    await armConfirm();
+    fireEvent.click(confirmButton()!);
+    await waitFor(() => expect(mergeCalls()).toHaveLength(1));
+    const body = mergeRequestBody();
+    expect(body.deleteBranch).toBe(false);
+    expect(body.commitHeadline).toBeUndefined();
+    expect(body.commitBody).toBeUndefined();
+  });
+
+  it("keeps today's button copy and editor for the bottom layer alone (k === 1)", () => {
+    renderBox(makeMergeBox({ stack: { ...stack, merging: [7] } }));
+    expect(screen.getByRole("button", { name: /Squash and merge/ })).toBeTruthy();
+    // Still no editor — the bottom layer of a stack still merges through the
+    // async endpoint and still has no commit messages for purr to show (§5.4).
+    fireEvent.click(startButton());
+    expect(document.querySelector(".merge-commit-title")).toBeNull();
+    expect(screen.getByText("GitHub writes the commit messages for a stack merge.")).toBeTruthy();
+  });
+
+  it("renders byte-identical to today's box for a non-stacked payload", () => {
+    renderBox(makeMergeBox({ stack: null }));
+    fireEvent.click(startButton());
+    expect(document.querySelector(".merge-commit-title")).not.toBeNull();
+    expect(screen.queryByText("GitHub writes the commit messages for a stack merge.")).toBeNull();
+    expect(screen.getByLabelText("Delete branch after merging")).toBeTruthy();
+  });
+});
+
 describe("mutual exclusion with the review drawer (§2)", () => {
   it("keeps the user's text when the drawer collapses the box", () => {
     // Only one big-action surface is armed at a time, but the work already put

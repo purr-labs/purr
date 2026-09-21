@@ -9,7 +9,13 @@
 //
 // See §1.1/§1.3 of `docs/superpowers/specs/2026-09-02-merge-design.md`.
 
-import type { MergeBlockedReason, MergeGate, MergeMethod } from "@purr/api-types";
+import type {
+  MergeBlockedReason,
+  MergeGate,
+  MergeMethod,
+  MergeStackBlocker,
+  MergeStackInfo,
+} from "@purr/api-types";
 
 const plural = (count: number, word: string): string => `${count} ${word}${count === 1 ? "" : "s"}`;
 
@@ -77,6 +83,9 @@ export const mergeStripCopy = (
     headRefName: string | null;
     counts: { failure: number; pending: number };
     blocked: MergeBlockedReason | null;
+    /** The PR's stack membership, needed only to resolve `stack_layer_blocked`'s
+     * `Blocked by #<n> · <reason>` copy (§5.4) — absent/null for every other gate. */
+    stack?: MergeStackInfo | null;
   },
 ): MergeStripCopy => {
   switch (gate) {
@@ -96,7 +105,7 @@ export const mergeStripCopy = (
         tone: "warning",
       };
     case "blocked":
-      return { ...blockedCopy(input.blocked), tone: "blocked" };
+      return { ...blockedCopy(input.blocked, input.stack ?? null), tone: "blocked" };
     case "behind":
       return {
         headline: "This branch is out-of-date with the base branch",
@@ -164,9 +173,74 @@ export const checkCountsText = ({
   return parts.length > 0 ? `${parts.join(", ")} checks` : "Some checks were not successful";
 };
 
+/**
+ * A stack blocker's `reason` — `"closed"`/`"draft"` or the blocking layer's own
+ * `MergeGate` — in the same human words this file already uses for that gate
+ * (§5.4's "Copy" bullet). `clean`/`has_hooks`/`unstable`/`merged` cannot reach
+ * here (a mergeable or already-merged layer is never pushed onto `blockedBy`),
+ * but the switch stays exhaustive so a new `MergeGate` value fails to compile
+ * rather than falling through silently.
+ */
+const stackBlockerReasonWord = (reason: MergeStackBlocker["reason"]): string => {
+  switch (reason) {
+    case "closed":
+      return "closed";
+    case "draft":
+      return "draft";
+    // Matches the `dirty`/`behind` strip copy: both describe a branch that
+    // cannot be merged as-is because of what is IN it relative to the base.
+    case "dirty":
+    case "behind":
+      return "conflicts";
+    // The `blocked` gate covers review/approval/check requirements purr cannot
+    // always tell apart from here — same ambiguity `blockedCopy`'s own
+    // `"other"` fallback names below.
+    case "blocked":
+      return "changes requested or checks failing";
+    case "unstable":
+      return "checks failing";
+    case "unknown":
+      return "not mergeable";
+    case "clean":
+    case "has_hooks":
+      return "mergeable";
+    case "merged":
+      return "already merged";
+    default:
+      return unhandledGate(reason);
+  }
+};
+
+/** §5.4: the FIRST (lowest-position) blocker, GitHub-style — `Blocked by #1005 ·
+ * changes requested or checks failing`, with `(+N more)` appended when other
+ * layers are blocked too. */
+const stackBlockedCopy = (
+  stack: MergeStackInfo | null,
+): { headline: string; detail: string | null } => {
+  const [first, ...rest] = stack?.blockedBy ?? [];
+  if (first === undefined) {
+    // Defensive only: `gate: "blocked"` with `blocked.kind ===
+    // "stack_layer_blocked"` is never sent without at least one blocker
+    // (`src/mergeBox.ts`'s `stackBlocks` requires `blockedBy.length > 0`).
+    return { headline: "Merging is blocked", detail: null };
+  }
+  const more = rest.length;
+  return {
+    headline: `Blocked by #${first.number} · ${stackBlockerReasonWord(first.reason)}${
+      more > 0 ? ` (+${more} more)` : ""
+    }`,
+    detail: null,
+  };
+};
+
 /** §1.3's `BLOCKED` sub-lines, from the reason the server derived. */
-const blockedCopy = (blocked: MergeBlockedReason | null): { headline: string; detail: string } => {
+const blockedCopy = (
+  blocked: MergeBlockedReason | null,
+  stack: MergeStackInfo | null,
+): { headline: string; detail: string | null } => {
   switch (blocked?.kind) {
+    case "stack_layer_blocked":
+      return stackBlockedCopy(stack);
     case "review_required":
       return {
         headline: "Review required",
@@ -236,6 +310,30 @@ export const mergeQueueNotice = (baseRefName: string): string =>
   `This repository merges ${baseRefName} through a merge queue`;
 
 export const queuedPositionNotice = (position: number): string => `Queued — position ${position}`;
+
+/**
+ * §5.4's "Copy" bullet: the split button's label for a stack merge, when
+ * `merging.length > 1` — the bottom layer alone (`k === 1`) keeps today's
+ * per-method copy instead (`MERGE_METHOD_COPY`). `size` is `merging.length`;
+ * `baseRefName` is the STACK's own base (`MergeStackInfo.baseRefName`, the
+ * trunk the whole stack lands on), not this PR's own (possibly intermediate)
+ * base.
+ */
+export const stackMergeButtonLabel = (size: number, baseRefName: string): string =>
+  `Merge ${plural(size, "pull request")} into ${baseRefName}`;
+
+/** §5.4: the confirm step's list of PR numbers, in stack order (`merging` is
+ * already ascending, this PR last) — `#1005, #1099`. */
+export const stackMergeList = (numbers: number[]): string =>
+  numbers.map((number) => `#${number}`).join(", ");
+
+/** §5.4: replaces the commit-message editor for any stacked PR — GitHub, not
+ * purr, writes the commit messages for a stack merge. */
+export const STACK_EDITOR_NOTE = "GitHub writes the commit messages for a stack merge.";
+
+/** §5.4: the result strip/toast when the server's 90s poll budget ran out before
+ * a terminal status — not an error, the box's own polling picks up the outcome. */
+export const MERGING_IN_BACKGROUND = "Merging in the background…";
 
 /** §1.3: informational only — purr never enables or disables auto-merge. */
 export const autoMergeNotice = (login: string | null, method: MergeMethod | null): string =>

@@ -27,7 +27,20 @@ import {
   mergeStripCopy,
 } from "./mergeCopy.ts";
 import { makeMergeBox, mergePrContext, restingMergeUi } from "../test/fixtures.tsx";
-import type { MergeGate } from "@purr/api-types";
+import type { MergeGate, MergeStackInfo } from "@purr/api-types";
+
+/** A stack whose bottom layer (#1005) and #1099 are unmerged below this PR
+ * (#7, position 3) — the default `merging`/`blockedBy` here describe #7 as
+ * clear to merge; individual tests override `blockedBy`/`merging` as needed. */
+const makeStack = (overrides: Partial<MergeStackInfo> = {}): MergeStackInfo => ({
+  number: 42,
+  size: 3,
+  position: 3,
+  baseRefName: "master",
+  merging: [1005, 1099, 7],
+  blockedBy: [],
+  ...overrides,
+});
 
 const view = (
   payload = makeMergeBox(),
@@ -541,6 +554,151 @@ describe("the copy itself (§1.3)", () => {
     expect(checkCountsText({ failure: 2, pending: 0 })).toBe("2 failing checks");
     expect(checkCountsText({ failure: 0, pending: 1 })).toBe("1 pending checks");
     expect(checkCountsText({ failure: 1, pending: 2 })).toBe("1 failing, 2 pending checks");
+  });
+});
+
+describe("stacked PRs (§5.4)", () => {
+  it("labels the button with the pull-request count and the STACK's own base, when merging more than one", () => {
+    const box = view(makeMergeBox({ stack: makeStack() }));
+    expect(box.buttonLabel).toBe("Merge 3 pull requests into master");
+  });
+
+  it("keeps today's per-method button copy for the bottom layer alone (k === 1)", () => {
+    const box = view(makeMergeBox({ stack: makeStack({ merging: [7] }) }));
+    expect(box.buttonLabel).toBe("Squash and merge");
+  });
+
+  it("keeps today's button copy for a non-stacked PR", () => {
+    expect(view(makeMergeBox({ stack: null })).buttonLabel).toBe("Squash and merge");
+  });
+
+  it("lists the stack's PR numbers, in stack order, only when merging more than one", () => {
+    const stacked = view(makeMergeBox({ stack: makeStack() }));
+    expect(stacked.stackMergeNumbers).toBe("#1005, #1099, #7");
+
+    const bottomAlone = view(makeMergeBox({ stack: makeStack({ merging: [7] }) }));
+    expect(bottomAlone.stackMergeNumbers).toBeNull();
+
+    expect(view(makeMergeBox({ stack: null })).stackMergeNumbers).toBeNull();
+  });
+
+  it("hides the commit editor and shows GitHub's note instead, once expanded", () => {
+    const box = view(makeMergeBox({ stack: makeStack() }), { expanded: true, armed: true });
+    expect(box.editor).toBeNull();
+    expect(box.editorNote).toBe("GitHub writes the commit messages for a stack merge.");
+  });
+
+  it("shows neither the editor nor its note before step 1 is pressed", () => {
+    const box = view(makeMergeBox({ stack: makeStack() }));
+    expect(box.editor).toBeNull();
+    expect(box.editorNote).toBeNull();
+  });
+
+  it("hides the delete-branch checkbox for a stacked PR, even if the server ever sent one", () => {
+    // `branchDeletion.offered` is always false for a stack per the server contract
+    // (`MergeBranchDeletion.reason: "stack"`) — this pins the view-model's OWN
+    // guarantee, not just the server's, against a fixture that gets that wrong.
+    const box = view(
+      makeMergeBox({
+        stack: makeStack(),
+        branchDeletion: {
+          automatic: false,
+          offered: true,
+          headRefDeleted: false,
+          fork: false,
+          defaultBranch: false,
+        },
+      }),
+    );
+    expect(box.branch).toBeNull();
+  });
+
+  it("renders byte-identical to today's view for a non-stacked payload", () => {
+    // The one guard against this feature leaking into the ordinary box: every
+    // field mergeBoxView produces for `stack: null` must be exactly what it
+    // produced before this feature existed.
+    const box = view(makeMergeBox({ stack: null }), { expanded: true, armed: true });
+    expect(box.editor).not.toBeNull();
+    expect(box.editorNote).toBeNull();
+    expect(box.stackMergeNumbers).toBeNull();
+    expect(box.buttonLabel).toBe("Squash and merge");
+    expect(box.branch).toEqual({
+      kind: "checkbox",
+      label: "Delete branch after merging",
+      checked: false,
+    });
+  });
+
+  it("shows the FIRST (lowest-position) blocker's reason in the strip, GitHub-style", () => {
+    const box = view(
+      makeMergeBox({
+        gate: "blocked",
+        canMerge: false,
+        blocked: { kind: "stack_layer_blocked" },
+        stack: makeStack({
+          blockedBy: [
+            { number: 1005, position: 1, reason: "closed" },
+            { number: 1099, position: 2, reason: "draft" },
+          ],
+        }),
+      }),
+    );
+    expect(box.strip.headline).toBe("Blocked by #1005 · closed (+1 more)");
+    expect(box.strip.detail).toBeNull();
+  });
+
+  it("omits the '(+N more)' suffix for a single blocker", () => {
+    const box = view(
+      makeMergeBox({
+        gate: "blocked",
+        canMerge: false,
+        blocked: { kind: "stack_layer_blocked" },
+        stack: makeStack({
+          blockedBy: [{ number: 1099, position: 2, reason: "blocked" }],
+        }),
+      }),
+    );
+    expect(box.strip.headline).toBe("Blocked by #1099 · changes requested or checks failing");
+  });
+
+  it("maps behind/dirty to 'conflicts', matching the words the ordinary gate copy uses", () => {
+    for (const [reason, word] of [
+      ["behind", "conflicts"],
+      ["dirty", "conflicts"],
+      ["draft", "draft"],
+      ["closed", "closed"],
+    ] as const) {
+      const box = view(
+        makeMergeBox({
+          gate: "blocked",
+          canMerge: false,
+          blocked: { kind: "stack_layer_blocked" },
+          stack: makeStack({ blockedBy: [{ number: 1005, position: 1, reason }] }),
+        }),
+      );
+      expect(box.strip.headline, reason).toBe(`Blocked by #1005 · ${word}`);
+    }
+  });
+
+  it("states the blocked reason as the disabled reason on the split button", () => {
+    const box = view(
+      makeMergeBox({
+        gate: "blocked",
+        canMerge: false,
+        blocked: { kind: "stack_layer_blocked" },
+        stack: makeStack({ blockedBy: [{ number: 1005, position: 1, reason: "closed" }] }),
+      }),
+    );
+    expect(box.canStart).toBe(false);
+    expect(box.disabledReason).toBe("Blocked by #1005 · closed");
+  });
+
+  it("sends deleteBranch: false and no commit message fields, regardless of method", () => {
+    const payload = makeMergeBox({ stack: makeStack(), methods: ["MERGE", "SQUASH", "REBASE"] });
+    const request = mergeRequestFor(payload, restingMergeUi({ deleteBranch: true }));
+    expect(request.deleteBranch).toBe(false);
+    expect(request.commitHeadline).toBeUndefined();
+    expect(request.commitBody).toBeUndefined();
   });
 });
 

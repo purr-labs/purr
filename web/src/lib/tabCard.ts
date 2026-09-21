@@ -43,6 +43,7 @@ import { inboxProgress } from "./inbox.ts";
 import { prRefKey } from "./prRef.ts";
 import { prStatusChip, type PrStatusChip } from "./prState.ts";
 import { LATEST_VERB, reviewPillLabel, reviewPillStale } from "./reviewPill.ts";
+import { mergedIntoLabel } from "./tabIdentity.ts";
 import { relativeTime } from "./time.ts";
 
 /** How many unseen lines the card keeps before folding the rest into
@@ -113,6 +114,9 @@ export interface TabCardVerdict {
 export interface TabCardModel {
   title?: string;
   identity: TabCardIdentity;
+  /** The compact stack summary (design §3) — undefined off a non-stacked
+   * PR or a tab whose identity hasn't answered yet. */
+  stack?: { number: number; position: number; size: number };
   size?: TabCardSize;
   verdict?: TabCardVerdict;
   court?: string;
@@ -290,9 +294,11 @@ const activityLine = (
    * but a snapshot) an `updated 2h ago` line at all. */
   snapshotUpdatedAt: string | undefined,
   now: number,
+  stack: PrIdentity["stack"],
 ): string | undefined => {
   if (state === "MERGED" && source?.lifecycle.merged) {
-    const { by, at, into } = source.lifecycle.merged;
+    const { by, at } = source.lifecycle.merged;
+    const into = mergedIntoLabel(source.lifecycle, stack) ?? source.lifecycle.merged.into;
     return `merged by ${by ?? "someone"} into ${into} · ${relativeTime(at, now)}`;
   }
   if (state === "CLOSED" && source?.lifecycle.closedAt) {
@@ -461,12 +467,19 @@ export const buildTabCard = (inputs: TabCardInputs): TabCardModel => {
       // a saved-title fallback knows neither.
       branches: head !== undefined && base !== undefined ? { head, base } : undefined,
     },
+    stack: identity?.stack
+      ? {
+          number: identity.stack.number,
+          position: identity.stack.position,
+          size: identity.stack.size,
+        }
+      : undefined,
     size,
     verdict: verdictOf(reviewSource, viewerLogin),
     court: courtOf(reviewSource, review, state, isDraft, author ?? "", viewerLogin),
     checks: checksLine(rollup, activity),
     threads: threadsLine(review),
-    activity: activityLine(state, reviewSource, activity, pick("updatedAt"), now),
+    activity: activityLine(state, reviewSource, activity, pick("updatedAt"), now, identity?.stack),
     unseen: tooltipLines,
     more: tooltipMore,
     // The active tab's own load failure is already surfaced by `App.tsx` —

@@ -1,7 +1,9 @@
 import {
+  Fragment,
   memo,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
@@ -35,11 +37,12 @@ import {
   shiftExtents,
   type TabExtent,
 } from "../lib/tabReorder.ts";
+import { groupTabs } from "../lib/tabGroups.ts";
 import { useCachedQuery } from "../lib/useCachedQuery.ts";
 import { activityKey, useStripViewerLogin } from "../queries.ts";
 import {
   closeTab,
-  moveTab,
+  moveTabs,
   openExclusiveModal,
   prTabKey,
   setSessionsMenuOpen,
@@ -102,24 +105,37 @@ const useWarmHoverDelay = (): {
 };
 
 interface RowDrag {
+  /** DISPLAY index (into `displayTabs`), not a `tabs[]` index — see the
+   * `displayTabs` note below. */
   from: number;
   pointerId: number;
   startY: number;
   dy: number;
+  /** DISPLAY index of the row the pointer is currently over. */
   to: number;
   dragging: boolean;
   clientY: number;
   autoscroll: -1 | 0 | 1;
+  /** Every `prTabKey` being dragged as one block — always `[key]` until
+   * Task 106 makes a stack group populate every member's key. */
+  groupKeys: readonly string[];
 }
 
 interface SessionRowItemProps {
   tab: PrRefPayload;
+  /** The row's DISPLAY index — its offset in the flattened, grouped row
+   * list the menu renders, which is what every drag/keyboard/focus index in
+   * this component speaks. */
   index: number;
   active: boolean;
   payload: PrActivityPayload | undefined;
   mark: LastSeenMark | undefined;
   viewerLogin: string | null | undefined;
   identityTitle: string | undefined;
+  /** The stack position prefix ("23") when this row is a stack-group
+   * member, else undefined — plain singleton tabs render unprefixed. */
+  positionLabel?: string;
+  indented?: boolean;
   hoverDelayMs: number;
   suppressed: boolean;
   dragged: boolean;
@@ -141,6 +157,8 @@ const SessionRowItem = memo(
     mark,
     viewerLogin,
     identityTitle,
+    positionLabel,
+    indented,
     hoverDelayMs,
     suppressed,
     dragged,
@@ -157,6 +175,8 @@ const SessionRowItem = memo(
     const { kind, unseenCount } = act;
     const tabTitle = (isTrackedActivity(payload) ? payload?.title : undefined) ?? identityTitle;
     const ariaLabel = sessionAriaLabel(tab, tabTitle, act);
+    const refLabel =
+      positionLabel !== undefined ? `${positionLabel} · ${sessionLabel(tab)}` : sessionLabel(tab);
 
     return (
       <li
@@ -164,6 +184,7 @@ const SessionRowItem = memo(
           styles["sessions-row"],
           active && styles["active"],
           dragged && styles["dragging"],
+          indented && styles["stack-group-member"],
           dropSide === " drop-before" && styles["drop-before"],
           dropSide === " drop-after" && styles["drop-after"],
         )}
@@ -204,9 +225,7 @@ const SessionRowItem = memo(
             onClick={() => onActivate(tab)}
           >
             {kind && <span className={`pr-tab-dot pr-tab-dot-${kind}`} aria-hidden="true" />}
-            <span className={cx(styles["sessions-row-ref"], "pr-tab-ref")}>
-              {sessionLabel(tab)}
-            </span>
+            <span className={cx(styles["sessions-row-ref"], "pr-tab-ref")}>{refLabel}</span>
             {tabTitle && <span className={styles["sessions-row-title"]}>{tabTitle}</span>}
             {unseenCount > 0 && (
               <span className={styles["sessions-row-news"]}>{unseenCount} new</span>
@@ -261,6 +280,17 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
   const activityQuery = useCachedQuery<Record<string, PrActivityPayload>>(activityKey(tabs));
   const activity = activityQuery.data;
 
+  const groups = useMemo(() => groupTabs(tabs, identities), [tabs, identities]);
+
+  // The rows the menu actually renders, flattened out of `groups` — stack
+  // members sit next to each other here even when `tabs[]` interleaves them
+  // with other sessions. Reordering is a DISPLAY-space gesture (that is what
+  // the user sees and what `dropIndexAt` measures), so `from`/`to`/drop
+  // highlighting/focus-after-close are all indices into THIS array;
+  // `commitDisplayMove` is the single place that translates back into a
+  // `tabs[]` operation. `tabs[]` itself is never rewritten to display order.
+  const displayTabs = useMemo(() => groups.flatMap((group) => group.tabs), [groups]);
+
   const { hoverDelayMs, onCardOpenChange } = useWarmHoverDelay();
 
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -288,11 +318,13 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
   const [announceTick, setAnnounceTick] = useState(0);
   const pendingAnnouncementRef = useRef<string | null>(null);
 
-  const announceMove = (ref: PrRefPayload, to: number, total: number): void => {
+  /** `to` is a DISPLAY position — the row number the user can count on
+   * screen — not an index into `tabs[]`. */
+  const announceMove = useCallback((ref: PrRefPayload, to: number, total: number): void => {
     pendingAnnouncementRef.current = `${sessionTitle(ref)} moved to position ${to + 1} of ${total}`;
     setAnnouncement("");
     setAnnounceTick((tick) => tick + 1);
-  };
+  }, []);
 
   useEffect(() => {
     const text = pendingAnnouncementRef.current;
@@ -301,16 +333,64 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
     setAnnouncement(text);
   }, [announceTick]);
 
-  const commitMove = useCallback(
-    (from: number, to: number): void => {
-      if (from === to) return;
-      if (to < 0 || to >= tabs.length) return;
-      const moved = tabs[from];
-      if (!moved) return;
-      moveTab(from, to);
-      announceMove(moved, to, tabs.length);
+  /**
+   * The ONLY display-space → store-space translation in this component.
+   * `keys` is the block being moved (one tab, or every member of a stack
+   * group) and `at` is where its first row lands in the display list once
+   * the block itself is taken out of it.
+   *
+   * `moveTabs` wants a `tabs[]` index, and `tabs[]` need not agree with the
+   * display order at all (a stack group can be scattered across it). What
+   * decides display order is `groupTabs`' anchor rule — a group renders at
+   * the FIRST `tabs[]` index any of its members occupies. So the block is
+   * spliced in just before the first store slot held by any tab that must
+   * end up after it: that puts the block's anchor below every trailing
+   * group's anchor and above every leading one, which is exactly the
+   * display order we just computed.
+   */
+  const commitDisplayMove = useCallback(
+    (keys: readonly string[], at: number, moved: PrRefPayload | undefined): void => {
+      const keySet = new Set(keys);
+      const blockAt = displayTabs.findIndex((tab) => keySet.has(prTabKey(tab)));
+      if (blockAt === -1) return;
+      const remainingDisplay = displayTabs.filter((tab) => !keySet.has(prTabKey(tab)));
+      const clamped = Math.max(0, Math.min(at, remainingDisplay.length));
+      // The block already starts there — nothing to do, and nothing to say.
+      if (clamped === blockAt) return;
+      const trailing = new Set(remainingDisplay.slice(clamped).map(prTabKey));
+      const remainingStore = tabs.filter((tab) => !keySet.has(prTabKey(tab)));
+      const firstTrailing = remainingStore.findIndex((tab) => trailing.has(prTabKey(tab)));
+      moveTabs(keys, firstTrailing === -1 ? remainingStore.length : firstTrailing);
+      if (moved) {
+        const offset = Math.max(0, keys.indexOf(prTabKey(moved)));
+        announceMove(moved, clamped + offset, displayTabs.length);
+      }
     },
-    [tabs],
+    [announceMove, displayTabs, tabs],
+  );
+
+  /**
+   * A pointer drop: `from`/`to` are display indices of the grabbed row and
+   * the row under the pointer. `to` means "insert after this row" on a
+   * downward drag and "insert before it" on an upward one — the convention
+   * `dropIndexAt`'s bottom-edge test already implies.
+   */
+  const commitRowDrop = useCallback(
+    (keys: readonly string[], from: number, to: number): void => {
+      if (to === from) return;
+      const target = displayTabs[to];
+      if (!target) return;
+      const targetKey = prTabKey(target);
+      const keySet = new Set(keys);
+      // Dropped onto one of its own rows (only possible for a group block).
+      if (keySet.has(targetKey)) return;
+      const targetAt = displayTabs
+        .filter((tab) => !keySet.has(prTabKey(tab)))
+        .findIndex((tab) => prTabKey(tab) === targetKey);
+      if (targetAt === -1) return;
+      commitDisplayMove(keys, to > from ? targetAt + 1 : targetAt, displayTabs[from]);
+    },
+    [commitDisplayMove, displayTabs],
   );
 
   // Focus restore after move or close
@@ -354,11 +434,11 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
     const current = dragRef.current;
     if (!current) return;
     if (current.dragging) {
-      const dragged = tabs[current.from];
+      const dragged = displayTabs[current.from];
       if (dragged) suppressedClicksRef.current.add(prTabKey(dragged));
     }
     setGesture(null);
-  }, [setGesture, tabs]);
+  }, [setGesture, displayTabs]);
 
   const onRowPointerDown = useCallback(
     (event: ReactPointerEvent<HTMLElement>, from: number, rowKey: string): void => {
@@ -379,6 +459,10 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
         return { top: rect.top, bottom: rect.bottom };
       });
 
+      const owningGroup = groups.find((group) => group.tabs.some((t) => prTabKey(t) === rowKey));
+      const groupKeys =
+        owningGroup?.stack !== undefined ? owningGroup.tabs.map((t) => prTabKey(t)) : [rowKey];
+
       // NOTE: no setPointerCapture here. Capturing on pointerdown retargets
       // the subsequent click to the row, so the inner button's onClick would
       // never fire and row activation would break. Capture starts lazily in
@@ -392,9 +476,10 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
         dragging: false,
         clientY: event.clientY,
         autoscroll: 0,
+        groupKeys,
       });
     },
-    [setGesture],
+    [setGesture, groups],
   );
 
   const autoscrollFor = useCallback((clientY: number): -1 | 0 | 1 => {
@@ -472,13 +557,13 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
       const target = dropIndexAt(event.clientY, dragExtentsRef.current, "y");
       const to = target === -1 ? current.from : target;
       if (to !== current.from) {
-        const moved = tabs[current.from];
-        if (moved) suppressedClicksRef.current.add(prTabKey(moved));
-        if (moved && popupRef.current?.contains(document.activeElement)) {
-          refocusKeyRef.current = prTabKey(moved);
+        for (const draggedKey of current.groupKeys) suppressedClicksRef.current.add(draggedKey);
+        if (popupRef.current?.contains(document.activeElement)) {
+          const moved = displayTabs[current.from];
+          if (moved) refocusKeyRef.current = prTabKey(moved);
         }
       }
-      commitMove(current.from, to);
+      commitRowDrop(current.groupKeys, current.from, to);
     };
 
     const onCancelEvent = (event: PointerEvent): void => {
@@ -495,7 +580,7 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
       window.removeEventListener("pointercancel", onCancelEvent);
       cancelGesture();
     };
-  }, [dragActive, tabs, cancelGesture, commitMove, autoscrollFor, setGesture]);
+  }, [dragActive, displayTabs, cancelGesture, commitRowDrop, autoscrollFor, setGesture]);
 
   useEffect(() => {
     if (!dragging) return undefined;
@@ -558,14 +643,43 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
         const rowEl = focusedEl?.closest<HTMLElement>("[data-session-key]");
         if (!rowEl) return;
         const key = rowEl.dataset.sessionKey;
-        const index = tabs.findIndex((t) => prTabKey(t) === key);
+        if (key === undefined) return;
+        const index = displayTabs.findIndex((t) => prTabKey(t) === key);
         if (index === -1) return;
         const delta = event.key === "ArrowDown" ? 1 : -1;
-        const target = index + delta;
-        if (target >= 0 && target < tabs.length) {
-          refocusKeyRef.current = key ?? null;
-          commitMove(index, target);
+
+        // A row that belongs to a multi-member stack group never moves on
+        // its own — the whole group steps past the whole neighbouring group
+        // (design §4.2: a stack is one block in the strip), so the chord
+        // reorders GROUPS, not rows, whenever the focus sits inside one.
+        const group = groups.find((g) => g.tabs.some((t) => prTabKey(t) === key));
+        if (group?.stack !== undefined && group.tabs.length > 1) {
+          const neighbour = groups[groups.indexOf(group) + delta];
+          if (!neighbour) return;
+          const keys = group.tabs.map(prTabKey);
+          const keySet = new Set(keys);
+          const anchor =
+            delta === 1 ? neighbour.tabs[neighbour.tabs.length - 1] : neighbour.tabs[0];
+          if (!anchor) return;
+          const anchorKey = prTabKey(anchor);
+          const anchorAt = displayTabs
+            .filter((t) => !keySet.has(prTabKey(t)))
+            .findIndex((t) => prTabKey(t) === anchorKey);
+          if (anchorAt === -1) return;
+          refocusKeyRef.current = key;
+          commitDisplayMove(keys, delta === 1 ? anchorAt + 1 : anchorAt, displayTabs[index]);
+          return;
         }
+
+        const target = index + delta;
+        if (target < 0 || target >= displayTabs.length) return;
+        const targetKey = prTabKey(displayTabs[target]!);
+        const targetAt = displayTabs
+          .filter((t) => prTabKey(t) !== key)
+          .findIndex((t) => prTabKey(t) === targetKey);
+        if (targetAt === -1) return;
+        refocusKeyRef.current = key;
+        commitDisplayMove([key], delta === 1 ? targetAt + 1 : targetAt, displayTabs[index]);
         return;
       }
 
@@ -691,38 +805,55 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
                 {announcement}
               </div>
               <ul className={styles["sessions-list"]} ref={listRef} role="list">
-                {tabs.map((tab, index) => {
-                  const key = prTabKey(tab);
-                  const isDragged = dragging && drag.from === index;
-                  const dropSide =
-                    dragging && drag.to === index && drag.to !== drag.from
-                      ? drag.to > drag.from
-                        ? " drop-after"
-                        : " drop-before"
-                      : "";
-                  return (
-                    <SessionRowItem
-                      key={key}
-                      tab={tab}
-                      index={index}
-                      active={samePrRef(tab, pr)}
-                      payload={activity?.[key]}
-                      mark={lastSeen[key]}
-                      viewerLogin={viewerLogin}
-                      identityTitle={identities[key]?.title}
-                      hoverDelayMs={hoverDelayMs}
-                      suppressed={dragging}
-                      dragged={isDragged}
-                      dy={isDragged ? drag.dy : 0}
-                      dropSide={dropSide}
-                      onCardOpenChange={onCardOpenChange}
-                      onRowPointerDown={onRowPointerDown}
-                      onActivate={onActivate}
-                      onClose={onClose}
-                      popupRef={popupRef}
-                    />
-                  );
-                })}
+                {groups.map((group) => (
+                  <Fragment key={group.key}>
+                    {group.stack && (
+                      <li className={styles["stack-group-header"]}>
+                        <span className={styles["stack-group-title"]}>
+                          {`Stack #${group.stack.number} · ${group.tabs.length} of ${group.stack.size} open · lands on ${group.stack.baseRefName}`}
+                        </span>
+                      </li>
+                    )}
+                    {group.tabs.map((tab) => {
+                      const key = prTabKey(tab);
+                      const index = displayTabs.indexOf(tab);
+                      const isDragged = dragging && drag.groupKeys.includes(key);
+                      const dropSide =
+                        dragging && drag.to === index && drag.to !== drag.from
+                          ? drag.to > drag.from
+                            ? " drop-after"
+                            : " drop-before"
+                          : "";
+                      const position = identities[key]?.stack?.position;
+                      return (
+                        <SessionRowItem
+                          key={key}
+                          tab={tab}
+                          index={index}
+                          active={samePrRef(tab, pr)}
+                          payload={activity?.[key]}
+                          mark={lastSeen[key]}
+                          viewerLogin={viewerLogin}
+                          identityTitle={identities[key]?.title}
+                          positionLabel={
+                            group.stack && position !== undefined ? String(position) : undefined
+                          }
+                          indented={Boolean(group.stack)}
+                          hoverDelayMs={hoverDelayMs}
+                          suppressed={dragging}
+                          dragged={isDragged}
+                          dy={isDragged ? drag.dy : 0}
+                          dropSide={dropSide}
+                          onCardOpenChange={onCardOpenChange}
+                          onRowPointerDown={onRowPointerDown}
+                          onActivate={onActivate}
+                          onClose={onClose}
+                          popupRef={popupRef}
+                        />
+                      );
+                    })}
+                  </Fragment>
+                ))}
                 {commitTabs.map((c) => {
                   const isActive = activeCommit?.oid === c.oid;
                   return (

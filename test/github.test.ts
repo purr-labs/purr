@@ -17,7 +17,9 @@ import {
   isGhError,
   mergePullRequest,
   pullRequestFor,
+  pullRequestIdentities,
   pullRequestStatusFor,
+  stackFromAlias,
   viewedStates,
   viewedStatesAsync,
 } from "../src/github.ts";
@@ -45,6 +47,158 @@ const installFakeGh = (t: TestContext, script: string): void => {
   chmodSync(join(bin, "gh"), 0o755);
   withEnv(t, { PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` });
 };
+
+void test("stackFromAlias: undefined when stack/stackEntry keys are absent from the node", () => {
+  assert.equal(stackFromAlias({ title: "Add widgets" }), undefined);
+});
+
+void test("stackFromAlias: undefined when only one of stack/stackEntry is present", () => {
+  assert.equal(stackFromAlias({ stack: { number: 1 } }), undefined);
+  assert.equal(stackFromAlias({ stackEntry: { position: 3 } }), undefined);
+});
+
+void test("stackFromAlias: null when either stack or stackEntry is null", () => {
+  assert.equal(stackFromAlias({ stack: null, stackEntry: { position: 3 } }), null);
+  assert.equal(stackFromAlias({ stack: { number: 1 }, stackEntry: null }), null);
+});
+
+void test("stackFromAlias: parses a stacked node, skips a layer with no pullRequest, sorts ascending", () => {
+  const node = {
+    stackEntry: { position: 23 },
+    stack: {
+      number: 131,
+      size: 25,
+      baseRefName: "main",
+      entries: {
+        nodes: [
+          {
+            position: 24,
+            pullRequest: {
+              number: 129,
+              title: "feat(web): tab reorder",
+              state: "OPEN",
+              isDraft: false,
+              headRefName: "v211/tab-reorder",
+            },
+          },
+          {
+            position: 23,
+            pullRequest: {
+              number: 128,
+              title: "fix(web): open multiline comments",
+              state: "OPEN",
+              isDraft: true,
+              headRefName: "v211/multiline",
+            },
+          },
+          // A layer the viewer can't see: GitHub answers `pullRequest: null`.
+          { position: 22, pullRequest: null },
+        ],
+      },
+    },
+  };
+  assert.deepEqual(stackFromAlias(node), {
+    number: 131,
+    size: 25,
+    position: 23,
+    baseRefName: "main",
+    layers: [
+      {
+        number: 128,
+        position: 23,
+        title: "fix(web): open multiline comments",
+        state: "OPEN",
+        isDraft: true,
+        headRefName: "v211/multiline",
+      },
+      {
+        number: 129,
+        position: 24,
+        title: "feat(web): tab reorder",
+        state: "OPEN",
+        isDraft: false,
+        headRefName: "v211/tab-reorder",
+      },
+    ],
+  });
+});
+
+const baseNode = {
+  isDraft: false,
+  state: "OPEN",
+  updatedAt: "2026-09-15T00:00:00Z",
+  baseRefName: "main",
+  author: { login: "octocat", __typename: "User" },
+};
+
+void test("pullRequestIdentities carries a parsed stack for a stacked alias, null for a plain one", async (t) => {
+  installRecordingGh(t, { defaultDeny: true }).respondWhen(
+    "PrIdentityFields",
+    JSON.stringify({
+      data: {
+        p0: {
+          pullRequest: {
+            ...baseNode,
+            title: "fix(web): open multiline comments",
+            isDraft: true,
+            headRefName: "v211/multiline",
+            stackEntry: { position: 23 },
+            stack: {
+              number: 131,
+              size: 25,
+              baseRefName: "main",
+              entries: {
+                nodes: [
+                  {
+                    position: 23,
+                    pullRequest: {
+                      number: 128,
+                      title: "fix(web): open multiline comments",
+                      state: "OPEN",
+                      isDraft: true,
+                      headRefName: "v211/multiline",
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        },
+        p1: {
+          pullRequest: {
+            ...baseNode,
+            title: "Not in a stack",
+            headRefName: "feat/solo",
+            stackEntry: null,
+            stack: null,
+          },
+        },
+        rateLimit: { cost: 1, remaining: 4996, resetAt: "2026-09-15T01:00:00Z" },
+      },
+    }),
+  );
+  const identities = await pullRequestIdentities([
+    { owner: "octo", repo: "purr", number: 128 },
+    { owner: "octo", repo: "purr", number: 200 },
+  ]);
+  assert.deepEqual(identities["octo/purr#128"]?.stack, {
+    number: 131,
+    size: 25,
+    position: 23,
+    baseRefName: "main",
+    layers: [
+      {
+        number: 128,
+        position: 23,
+        title: "fix(web): open multiline comments",
+        state: "OPEN",
+        isDraft: true,
+        headRefName: "v211/multiline",
+      },
+    ],
+  });
+  assert.equal(identities["octo/purr#200"]?.stack, null);
+});
 
 void test("cwd repo resolution follows gh's base-repo pick, not the origin remote", (t) => {
   // A fork clone: origin points at the fork, but gh resolves the base repo

@@ -245,3 +245,24 @@
   font-weight: var(--w-medium);
   color: var(--text);
 }
+
+.stack-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 10px;
+  font-size: var(--fs-small);
+  color: var(--text-muted);
+  font-weight: var(--w-medium);
+}
+
+.stack-group-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stack-group-member {
+  padding-left: 14px;
+}

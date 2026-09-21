@@ -65,7 +65,7 @@ import {
   mergeKey,
   refreshKey,
 } from "./lib/inflight.ts";
-import { checksKey, excerptKey, marksKey, reviewKey, sessionKey } from "./queries.ts";
+import { checksKey, excerptKey, marksKey, mergeBoxKey, reviewKey, sessionKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import {
   emptyChurn,
@@ -75,6 +75,7 @@ import {
   makeComment,
   makeConversationComment,
   makeFile,
+  makeMergeBox,
   makeNote,
   makeLastReview,
   makeReview,
@@ -2814,6 +2815,90 @@ describe("mergePullRequest — the one irreversible action", () => {
     );
     await expect(mergePullRequest(mergeBody())).rejects.toThrow();
     expect(useUi.getState().toast).toBe(OFFLINE_TOAST);
+  });
+
+  describe("a stacked PR's async result (§5.4)", () => {
+    it("shows the background-merge copy for 'pending', without touching the timeline", async () => {
+      // `checks` still describes the pre-merge PR for `pending` — GitHub's own poll
+      // budget ran out before a terminal status, so there is no merged row to fetch
+      // and no reason to claim the PR is merged.
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<FakeFetch>((url) =>
+          url.endsWith("/review")
+            ? Promise.reject(new Error("must not fetch the timeline for a pending async merge"))
+            : Promise.resolve({
+                ok: true,
+                json: () =>
+                  Promise.resolve(
+                    mergedResult({
+                      checks: makeChecksPayload({ prState: "OPEN" }),
+                      async: { status: "pending", uuid: "u-1" },
+                    }),
+                  ),
+              }),
+        ),
+      );
+      await mergePullRequest(mergeBody());
+      expect(useUi.getState().toast).toBe("Merging in the background…");
+      expect(queryClient.getQueryData<PrChecksPayload>(checksKey(fixtureRef))?.prState).toBe(
+        "OPEN",
+      );
+    });
+
+    it("refetches the merge box on 'pending', so its own polling picks up the outcome", async () => {
+      const spy = vi.spyOn(queryClient, "invalidateQueries");
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(() =>
+          Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve(mergedResult({ async: { status: "pending" } })),
+          }),
+        ),
+      );
+      await mergePullRequest(mergeBody());
+      const keys = spy.mock.calls.map((call) => JSON.stringify(call[0]?.queryKey));
+      expect(keys).toContain(JSON.stringify(mergeBoxKey(fixtureRef)));
+      spy.mockRestore();
+    });
+
+    it("reuses the box's own merge-queue copy for 'enqueued'", async () => {
+      queryClient.setQueryData(mergeBoxKey(fixtureRef), makeMergeBox({ baseRefName: "master" }));
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(() =>
+          Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve(mergedResult({ async: { status: "enqueued" } })),
+          }),
+        ),
+      );
+      await mergePullRequest(mergeBody());
+      expect(useUi.getState().toast).toBe("This repository merges master through a merge queue");
+    });
+
+    it("shows today's merged flow for async.status: 'merged'", async () => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<FakeFetch>((url) =>
+          Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve(
+                url.endsWith("/review")
+                  ? emptyReview
+                  : mergedResult({ async: { status: "merged", uuid: "u-2" } }),
+              ),
+          }),
+        ),
+      );
+      await mergePullRequest(mergeBody());
+      expect(useUi.getState().toast).toBe("Merged #7 into main (fffffff)");
+      expect(queryClient.getQueryData<PrChecksPayload>(checksKey(fixtureRef))?.prState).toBe(
+        "MERGED",
+      );
+    });
   });
 });
 

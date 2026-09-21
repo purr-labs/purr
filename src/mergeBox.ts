@@ -19,6 +19,8 @@ import type {
   MergeBoxPayload,
   MergeGate,
   MergeMethod,
+  MergeStackBlocker,
+  MergeStackInfo,
   MergeStateStatus,
   MergeableState,
   PrChecksPayload,
@@ -26,7 +28,7 @@ import type {
 } from "@purr/api-types";
 
 import { isFailingCheck, isPendingCheck } from "./checks.ts";
-import type { MergeBoxWire } from "./github.ts";
+import type { MergeBoxStackLayerWire, MergeBoxWire } from "./github.ts";
 
 /**
  * The only gates the merge mutation is allowed through. `UNSTABLE` is in
@@ -197,6 +199,86 @@ export const defaultMethodFor = (
 };
 
 /**
+ * The stack a PR belongs to, from the merge box's own `stackEntry`/`stack`
+ * pair — `null` when either is absent or null (both mean "not stacked" here,
+ * unlike the identity fragment's three-state rule: the merge box's query
+ * always selects both fields, so there is no "the source didn't ask" case to
+ * distinguish). `merging` is this PR plus every layer below it (position <
+ * this PR's) whose state is not `MERGED`, ascending, this PR last —
+ * GitHub's async merge endpoint (§5.4) merges exactly that set as one
+ * operation. `blockedBy` is the subset of those lower layers that are not
+ * mergeable right now: closed, draft, or gated below `clean`/`unstable`/
+ * `has_hooks`. A layer with no `pullRequest` (invisible to the viewer) is
+ * skipped, not fatal.
+ */
+export const deriveMergeStack = (
+  pr: { number: number },
+  wire: {
+    stackEntry: { position: number } | null;
+    stack: {
+      number: number;
+      size: number;
+      baseRefName: string;
+      entries: { nodes: (MergeBoxStackLayerWire | null)[] | null } | null;
+    } | null;
+  },
+): MergeStackInfo | null => {
+  // `== null` deliberately: an older fixture/response that OMITS the field
+  // entirely (undefined) means the same "not stacked" as an explicit null —
+  // the merge box's query always selects both, so there is no third state to
+  // preserve here, unlike the identity fragment's `stackHeaderFromNode`.
+  if (wire.stack == null || wire.stackEntry == null) return null;
+  const { number, size, baseRefName } = wire.stack;
+  const position = wire.stackEntry.position;
+
+  const layers = (wire.stack.entries?.nodes ?? [])
+    .filter(
+      (
+        node,
+      ): node is MergeBoxStackLayerWire & {
+        pullRequest: NonNullable<MergeBoxStackLayerWire["pullRequest"]>;
+      } => node !== null && node.pullRequest !== null,
+    )
+    .toSorted((a, b) => a.position - b.position);
+
+  const merging: number[] = [];
+  const blockedBy: MergeStackBlocker[] = [];
+  for (const layer of layers) {
+    if (layer.position >= position) continue;
+    if (layer.pullRequest.state === "MERGED") continue;
+    merging.push(layer.pullRequest.number);
+    if (layer.pullRequest.state !== "OPEN") {
+      blockedBy.push({
+        number: layer.pullRequest.number,
+        position: layer.position,
+        reason: "closed",
+      });
+    } else if (layer.pullRequest.isDraft) {
+      blockedBy.push({
+        number: layer.pullRequest.number,
+        position: layer.position,
+        reason: "draft",
+      });
+    } else {
+      const layerGate =
+        layer.pullRequest.mergeStateStatus === null
+          ? "unknown"
+          : GATE_BY_STATUS[layer.pullRequest.mergeStateStatus];
+      if (!MERGEABLE_GATES.has(layerGate)) {
+        blockedBy.push({
+          number: layer.pullRequest.number,
+          position: layer.position,
+          reason: layerGate,
+        });
+      }
+    }
+  }
+  merging.push(pr.number);
+
+  return { number, size, position, baseRefName, merging, blockedBy };
+};
+
+/**
  * Everything the merge box renders, from one GraphQL read plus the poller's
  * last checks/review observation. Pure: no `gh`, no clock, no env read except
  * the caller-supplied `mergeDisabled` (the route passes `PURR_NO_MERGE`'s value
@@ -214,7 +296,17 @@ export const deriveMergeBox = (
 
   const state = asPrState(pr.state);
   const mergeStateStatus = asMergeStateStatus(pr.mergeStateStatus);
-  const gate = mergeGateFor({ state, isDraft: pr.isDraft, mergeStateStatus });
+  const baseGate = mergeGateFor({ state, isDraft: pr.isDraft, mergeStateStatus });
+  const stack = deriveMergeStack(
+    { number: pr.number },
+    { stackEntry: pr.stackEntry, stack: pr.stack },
+  );
+  // A blocked lower stack layer forces THIS PR's gate to `blocked` too — but
+  // never over its own lifecycle (§5.4): a merged/closed/draft PR's gate stays
+  // exactly what it was, same as `mergeGateFor` already decides.
+  const lifecycleGate = baseGate === "merged" || baseGate === "closed" || baseGate === "draft";
+  const stackBlocks = stack !== null && stack.blockedBy.length > 0 && !lifecycleGate;
+  const gate: MergeGate = stackBlocks ? "blocked" : baseGate;
   const methods = allowedMethodsFor(repository);
   // A fork head is one whose repository node id differs from the base's. Both
   // sides null (a fixture, or a deleted fork) is NOT a fork — the safe read,
@@ -244,8 +336,9 @@ export const deriveMergeBox = (
     mergeableState: asMergeableState(pr.mergeable),
     gate,
     canMerge: canMergeGate({ gate, state, isDraft: pr.isDraft }),
-    blocked:
-      gate === "blocked"
+    blocked: stackBlocks
+      ? { kind: "stack_layer_blocked" }
+      : gate === "blocked"
         ? blockedReasonFor({
             reviewDecision: pr.reviewDecision,
             checks,
@@ -277,10 +370,19 @@ export const deriveMergeBox = (
       // `main → upstream/main` sync, a release branch merged back), and deleting it
       // is destructive in a way no other head deletion is. GitHub refuses it too,
       // but this is not a refusal purr should need GitHub's help to make.
-      offered: !repository.deleteBranchOnMerge && !headRefDeleted && !fork && !defaultBranch,
+      // A stacked PR (§5.4) is the fifth exclusion: GitHub is rebasing the
+      // layer above onto trunk at merge time, and `github/gh-stack` never
+      // deletes branches either, so purr doesn't offer to.
+      offered:
+        !repository.deleteBranchOnMerge &&
+        !headRefDeleted &&
+        !fork &&
+        !defaultBranch &&
+        stack === null,
       headRefDeleted,
       fork,
       defaultBranch,
+      ...(stack !== null && { reason: "stack" as const }),
     },
     autoMerge:
       pr.autoMergeRequest === null
@@ -300,6 +402,7 @@ export const deriveMergeBox = (
             state: pr.mergeQueueEntry?.state ?? null,
           },
     mergeDisabled: options.mergeDisabled,
+    stack,
   };
 };
 

@@ -20,6 +20,9 @@ import type {
   PrActivityPayload,
   PrGithubState,
   PrIdentity,
+  PrLifecyclePayload,
+  PrStack,
+  PrStackLayer,
   SearchResultPr,
   SessionPayload,
 } from "@purr/api-types";
@@ -32,6 +35,36 @@ export const isPrGithubState = (value: string): value is PrGithubState =>
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+
+const isPrStackLayer = (value: unknown): value is PrStackLayer =>
+  isRecord(value) &&
+  typeof value.number === "number" &&
+  typeof value.position === "number" &&
+  typeof value.title === "string" &&
+  typeof value.state === "string" &&
+  isPrGithubState(value.state) &&
+  typeof value.isDraft === "boolean" &&
+  typeof value.headRefName === "string";
+
+/** A persisted `stack` field, "invalid = absent" like every other optional
+ * `PrIdentity` field: a malformed layer drops from `layers` rather than
+ * failing the whole stack, matching `stackFromAlias`'s server-side rule.
+ * `null` — "not in a stack" — is a real answer, returned as-is. */
+const asPrStack = (value: unknown): PrStack | null | undefined => {
+  if (value === null) return null;
+  if (!isRecord(value)) return undefined;
+  const { number, size, position, baseRefName, layers } = value;
+  if (
+    typeof number !== "number" ||
+    typeof size !== "number" ||
+    typeof position !== "number" ||
+    typeof baseRefName !== "string" ||
+    !Array.isArray(layers)
+  ) {
+    return undefined;
+  }
+  return { number, size, position, baseRefName, layers: layers.filter(isPrStackLayer) };
+};
 
 /**
  * One persisted identity entry, validated (`SessionUiState.tabIdentities` is a
@@ -49,6 +82,7 @@ export const asPrIdentity = (value: unknown): PrIdentity | undefined => {
   if (typeof asOf !== "string" || Number.isNaN(Date.parse(asOf))) return undefined;
   const state =
     typeof value.state === "string" && isPrGithubState(value.state) ? value.state : undefined;
+  const stack = "stack" in value ? asPrStack(value.stack) : undefined;
   return {
     title,
     asOf,
@@ -60,6 +94,7 @@ export const asPrIdentity = (value: unknown): PrIdentity | undefined => {
     ...(typeof value.headRefName === "string" ? { headRefName: value.headRefName } : {}),
     ...(typeof value.baseRefName === "string" ? { baseRefName: value.baseRefName } : {}),
     ...(typeof value.updatedAt === "string" ? { updatedAt: value.updatedAt } : {}),
+    ...(stack === undefined ? {} : { stack }),
   };
 };
 
@@ -74,6 +109,7 @@ const MERGED_FIELDS = [
   "headRefName",
   "baseRefName",
   "updatedAt",
+  "stack",
 ] as const satisfies readonly (keyof PrIdentity)[];
 
 /**
@@ -208,4 +244,24 @@ export const identityFromSearchHit = (hit: SearchResultPr, at: number): PrIdenti
     ...(hit.updatedAt ? { updatedAt: hit.updatedAt } : {}),
     asOf: new Date(at).toISOString(),
   };
+};
+
+/**
+ * Where a merged PR's commit actually landed, for every render site
+ * (`Toolbar`, `PrDetailsPopover`, `tabCard`) that shows `lifecycle.merged`.
+ *
+ * `lifecycle.merged.into` is `deriveLifecycle`'s own `baseRefName`
+ * (`src/reviewState.ts`) — the layer's OWN base (e.g. `layer-1`) for a
+ * stacked PR, never the trunk GitHub's async merge endpoint actually rebases
+ * and merges onto (`stack.baseRefName`, e.g. `main`). `stack` is the tab's
+ * own `PrIdentity.stack`/`PrStack` — `lifecycle` itself has no way to know it
+ * is part of a stack. Not stacked (`stack` is `null`/`undefined`) or no merge
+ * yet (`lifecycle` undefined or `lifecycle.merged` null): null.
+ */
+export const mergedIntoLabel = (
+  lifecycle: PrLifecyclePayload | undefined,
+  stack: PrStack | null | undefined,
+): string | null => {
+  if (!lifecycle?.merged) return null;
+  return stack ? stack.baseRefName : lifecycle.merged.into;
 };

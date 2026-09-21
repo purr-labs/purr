@@ -107,6 +107,8 @@ const kindOf = (event: PrActivityEvent, viewerLogin: string | null): DotKind => 
       return "activity"; // running/none
     case "commits":
       return "commits";
+    case "retarget":
+      return "activity"; // no dedicated dot color in the design — surfaced via the refresh tooltip/toast (Task 204) instead
     case "activity":
       return "activity";
     default:
@@ -169,6 +171,8 @@ export const eventLine = (event: PrActivityEvent, now: number = Date.now()): str
       return `● checks ${event.to} · ${time}`;
     case "state":
       return `${stateLine(event.from, event.to)} · ${time}`;
+    case "retarget":
+      return `retargeted ${event.from} → ${event.to} · ${time}`;
     case "activity":
       return `· updated (comments or edits) · ${time}`;
     default:

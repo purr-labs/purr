@@ -26,6 +26,7 @@ import { checksKey, connectivityKey, reviewKey, sessionKey, statusKey } from "..
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { queryClient as appQueryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
+import * as actions from "../actions.ts";
 import { Toolbar } from "./Toolbar.tsx";
 
 /** Focus opens the shared tooltip primitive instantly (no hover-intent
@@ -151,6 +152,23 @@ describe("Toolbar", () => {
     expect(tooltipTextOf(refreshButton)).toBe("PR updated upstream — click to refresh (R)");
   });
 
+  it("shows a retarget tooltip when only the base moved", () => {
+    renderWithData(<Toolbar />, {
+      status: makeStatus({ changed: true, headMoved: false, baseMoved: true }),
+    });
+    const refreshButton = screen.getByRole("button", { name: "Refresh" });
+    expect(refreshButton.querySelector(".refresh-dot")).toBeTruthy();
+    expect(tooltipTextOf(refreshButton)).toBe("PR retargeted upstream — click to refresh (R)");
+  });
+
+  it("prefers the head-moved tooltip when both head and base moved", () => {
+    renderWithData(<Toolbar />, {
+      status: makeStatus({ changed: true, headMoved: true, baseMoved: true }),
+    });
+    const refreshButton = screen.getByRole("button", { name: "Refresh" });
+    expect(tooltipTextOf(refreshButton)).toBe("New commits upstream — click to refresh (R)");
+  });
+
   it("shows Refresh as pending and disabled while the rebuild is in flight", async () => {
     const spy = vi.fn<(url: string) => Promise<never>>(() => new Promise(() => {}));
     vi.stubGlobal("fetch", spy);
@@ -162,6 +180,107 @@ describe("Toolbar", () => {
       expect(spy.mock.calls.filter(([url]) => url.includes("/refresh"))).toHaveLength(1);
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  it("shows the stack chip when the active tab's identity carries a stack, and opens details on click", () => {
+    resetUi({
+      identities: {
+        "octo/purr#7": {
+          title: "Add widgets",
+          stack: { number: 131, size: 25, position: 23, baseRefName: "main", layers: [] },
+          asOf: new Date().toISOString(),
+        },
+      },
+    });
+    renderWithData(<Toolbar />);
+    const chip = screen.getByText("Stack #131 · 23/25");
+    fireEvent.click(chip);
+    expect(screen.getByRole("dialog", { name: /PR details/ })).toBeTruthy();
+  });
+
+  it("hides the stack chip when the active tab is not in a stack", () => {
+    renderWithData(<Toolbar />);
+    expect(screen.queryByText(/^Stack #/)).toBeNull();
+  });
+
+  // Live-review bug: plain-clicking a stack layer that was already open as a
+  // background tab did nothing, because `openPrBackground` on an already-open
+  // tab is a no-op. A plain click has to open AND activate (§3), so it must
+  // land on `openPr` and actually flip the active tab, not just call a spy.
+  it("a plain click on an already-open stack layer switches the active tab to it", () => {
+    const spy = vi.spyOn(actions, "openPr");
+    try {
+      const otherRef: PrRefPayload = { owner: "octo", repo: "purr", number: 129 };
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+      });
+      client.setQueryData(connectivityKey, onlineConnectivity);
+      client.setQueryData(sessionKey(fixtureRef), makeSession());
+      client.setQueryData(reviewKey(fixtureRef), emptyReview);
+      client.setQueryData(statusKey(fixtureRef), unchangedStatus);
+      client.setQueryData(sessionKey(otherRef), makeSession());
+      client.setQueryData(reviewKey(otherRef), emptyReview);
+      client.setQueryData(statusKey(otherRef), unchangedStatus);
+
+      resetUi({
+        tabs: [fixtureRef, otherRef],
+        identities: {
+          "octo/purr#7": {
+            title: "Add widgets",
+            stack: {
+              number: 131,
+              size: 2,
+              position: 23,
+              baseRefName: "main",
+              layers: [
+                {
+                  number: 7,
+                  position: 23,
+                  title: "Add widgets",
+                  state: "OPEN",
+                  isDraft: false,
+                  headRefName: "widgets",
+                },
+                {
+                  number: 129,
+                  position: 24,
+                  title: "fix(web): browse polish",
+                  state: "OPEN",
+                  isDraft: false,
+                  headRefName: "v211/browse-polish",
+                },
+              ],
+            },
+            asOf: "2026-09-15T00:00:00Z",
+          },
+        },
+      });
+
+      render(
+        <QueryClientProvider client={client}>
+          <Toolbar />
+        </QueryClientProvider>,
+      );
+
+      openDetails();
+      const row = screen.getByRole("button", { name: /fix\(web\): browse polish/ });
+      // Sanity: this layer really is already an open tab, not a fresh one.
+      expect(
+        row
+          .closest("[data-testid=stack-map-row]")
+          ?.querySelector("[data-testid=stack-map-open-marker]"),
+      ).toBeTruthy();
+
+      fireEvent.click(row);
+
+      expect(spy).toHaveBeenCalledWith(
+        otherRef,
+        expect.objectContaining({ headRefName: "v211/browse-polish" }),
+      );
+      expect(useUi.getState().pr).toEqual(otherRef);
+    } finally {
+      spy.mockRestore();
     }
   });
 });
@@ -550,6 +669,38 @@ describe("Toolbar — status chip tooltip (#9)", () => {
     );
   });
 
+  it("shows the stack's trunk, not the layer's own base, for a merged stacked PR", () => {
+    resetUi({
+      identities: {
+        "octo/purr#7": {
+          title: "Add widgets",
+          stack: { number: 131, size: 25, position: 23, baseRefName: "main", layers: [] },
+          asOf: new Date().toISOString(),
+        },
+      },
+    });
+    const { container } = renderWithData(<Toolbar />, {
+      session: makeSession({
+        pr: {
+          ...makeSession().pr,
+          state: "MERGED",
+          lifecycle: makeLifecycle({
+            merged: {
+              by: "octocat",
+              at: "2026-08-31T17:46:38Z",
+              commitOid: "66fbcf378682285ca51c75a55563974792db53cf",
+              into: "layer-1",
+            },
+          }),
+        },
+      }),
+    });
+    const chip = container.querySelector<HTMLElement>(".pr-state-chip")!;
+    const text = hoverTooltipTextOf(chip);
+    expect(text).toContain("Merged by octocat into main");
+    expect(text).not.toContain("into layer-1");
+  });
+
   it("shows a bare 'Closed' tooltip for a PR closed without merging", () => {
     const { container } = renderWithData(<Toolbar />, {
       session: makeSession({
@@ -693,6 +844,26 @@ describe("headMoved toast", () => {
     await waitFor(() => {
       expect(useUi.getState().toast).toBe("New commits on this PR — refresh");
     });
+  });
+
+  it("toasts a retarget message when only the base moved", () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(sessionKey(fixtureRef), makeSession());
+    client.setQueryData(reviewKey(fixtureRef), emptyReview);
+    client.setQueryData(
+      statusKey(fixtureRef),
+      makeStatus({ changed: true, headMoved: false, baseMoved: true, updatedAt: "t1" }),
+    );
+
+    render(
+      <QueryClientProvider client={client}>
+        <Toolbar />
+      </QueryClientProvider>,
+    );
+
+    expect(useUi.getState().toast).toBe("PR retargeted — refresh");
   });
 });
 

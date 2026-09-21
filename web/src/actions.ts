@@ -12,6 +12,7 @@ import type {
   DeleteBranchResultPayload,
   NotePayload,
   NotesPayload,
+  MergeBoxPayload,
   MergeRequestBody,
   MergeResultPayload,
   MoveLocation,
@@ -76,7 +77,7 @@ import {
   submitKey,
 } from "./lib/inflight.ts";
 import { mapLine } from "./lib/lineMap.ts";
-import { mergedToast } from "./lib/mergeCopy.ts";
+import { MERGING_IN_BACKGROUND, mergeQueueNotice, mergedToast } from "./lib/mergeCopy.ts";
 import { threadAnchorLine } from "./lib/threads.ts";
 import { headPathOf, pathAtScope, type BlobRef } from "./lib/threadPlacement.ts";
 import { toggleReactionInPayload, viewerHasReaction } from "./lib/reactions.ts";
@@ -1839,6 +1840,31 @@ const mergePullRequestOn = async (
   try {
     const result = await post<MergeResultPayload>(prUrl(pr, "/merge"), input);
     await adoptChecks(pr, at, result.checks);
+
+    // §5.4: a stacked PR merges through GitHub's asynchronous endpoint, which can
+    // answer before there is a terminal outcome. Neither branch below is the
+    // ordinary merged flow — the PR is not merged yet, so there is no timeline
+    // row to fetch and no "Merged #n" toast to show; the box's own polling (and
+    // the lifecycle poller) observe the eventual outcome from here.
+    if (result.async?.status === "pending") {
+      // The server's 90s poll budget ran out before `merged`/`enqueued`/`failed` —
+      // not an error. Refetch the box so ITS OWN polling picks up from here.
+      void queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
+      toast(MERGING_IN_BACKGROUND);
+      return result;
+    }
+    if (result.async?.status === "enqueued") {
+      // Terminal success: the merge queue owns it now, matching
+      // `github/gh-stack`'s own treatment. Reuses the box's own queue-banner
+      // copy (§1.8) rather than inventing a second line for the same fact.
+      const baseRefName =
+        queryClient.getQueryData<MergeBoxPayload>(mergeBoxKey(pr))?.baseRefName ??
+        "the base branch";
+      void queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
+      toast(mergeQueueNotice(baseRefName));
+      return result;
+    }
+
     // The timeline's merged row. Keyed by the PINNED ref, so a tab switch during
     // the request cannot land this on the new tab's cache (§3.6).
     try {
@@ -2929,7 +2955,12 @@ const refreshPr = async (
   setSessionFor(pr, refreshed);
   // The server just reset this PR's poller baseline to the rebuilt session —
   // clear the badge now rather than waiting for the next 30s status poll.
-  queryClient.setQueryData(statusKey(pr), { changed: false, headMoved: false, updatedAt: "" });
+  queryClient.setQueryData(statusKey(pr), {
+    changed: false,
+    headMoved: false,
+    baseMoved: false,
+    updatedAt: "",
+  });
   void queryClient.invalidateQueries({ queryKey: statusKey(pr) });
   // The checks cache is the header's PREFERRED source (`checks?.… ?? pr.…`
   // in Header.tsx), so a payload the poller observed BEFORE this rebuild

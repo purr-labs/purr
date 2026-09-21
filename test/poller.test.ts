@@ -83,17 +83,63 @@ const enableTimers = (t: TestContext): void => {
   t.mock.timers.enable({ apis: ["setInterval", "Date"] });
 };
 
-void test("status() reports untracked as unchanged", () => {
+void test("status() reports untracked as unchanged", (t) => {
   const { fetchStatus } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
-  assert.deepEqual(poller.status(REF), { changed: false, headMoved: false, updatedAt: "" });
-  poller.stop();
+  t.after(() => poller.stop());
+  assert.deepEqual(poller.status(REF), {
+    changed: false,
+    headMoved: false,
+    baseMoved: false,
+    updatedAt: "",
+  });
+});
+
+void test("a poll that only retargets the base reports both changed and baseMoved, not headMoved", async (t) => {
+  enableTimers(t);
+  const { fetchStatus, push } = queuedFetch();
+  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  t.after(() => poller.stop());
+  poller.track(REF, { headOid: "aaa", updatedAt: "t0", baseRefName: "layer-1" });
+
+  push({ headOid: "aaa", updatedAt: "t0", baseRefName: "main" });
+  t.mock.timers.tick(1000);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  assert.deepEqual(poller.status(REF), {
+    changed: true,
+    headMoved: false,
+    baseMoved: true,
+    updatedAt: "t0",
+  });
+});
+
+void test("a head move AND a base retarget in the same poll both flip status()", async (t) => {
+  enableTimers(t);
+  const { fetchStatus, push } = queuedFetch();
+  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  t.after(() => poller.stop());
+  poller.track(REF, { headOid: "aaa", updatedAt: "t0", baseRefName: "layer-1" });
+
+  push({ headOid: "bbb", updatedAt: "t1", baseRefName: "main" });
+  t.mock.timers.tick(1000);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  assert.deepEqual(poller.status(REF), {
+    changed: true,
+    headMoved: true,
+    baseMoved: true,
+    updatedAt: "t1",
+  });
 });
 
 void test("a poll that finds new headRefOid reports both changed and headMoved", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "2026-01-01T00:00:00Z" });
 
   push({ headOid: "bbb", updatedAt: "2026-01-01T00:05:00Z" });
@@ -104,15 +150,16 @@ void test("a poll that finds new headRefOid reports both changed and headMoved",
   assert.deepEqual(poller.status(REF), {
     changed: true,
     headMoved: true,
+    baseMoved: false,
     updatedAt: "2026-01-01T00:05:00Z",
   });
-  poller.stop();
 });
 
 void test("a poll that only moves updatedAt reports changed but not headMoved", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "2026-01-01T00:00:00Z" });
 
   push({ headOid: "aaa", updatedAt: "2026-01-01T00:05:00Z" });
@@ -123,15 +170,16 @@ void test("a poll that only moves updatedAt reports changed but not headMoved", 
   assert.deepEqual(poller.status(REF), {
     changed: true,
     headMoved: false,
+    baseMoved: false,
     updatedAt: "2026-01-01T00:05:00Z",
   });
-  poller.stop();
 });
 
 void test("an idle PR (no track() within idleMs) skips the gh call entirely", async (t) => {
   enableTimers(t);
   const { fetchStatus, calls, push } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000, idleMs: 5000 });
+  t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
   // 6s pass with no further access — well past the 5s idle window.
@@ -141,14 +189,19 @@ void test("an idle PR (no track() within idleMs) skips the gh call entirely", as
   await Promise.resolve();
 
   assert.deepEqual(calls, [], "no gh call for an idle PR");
-  assert.deepEqual(poller.status(REF), { changed: false, headMoved: false, updatedAt: "t0" });
-  poller.stop();
+  assert.deepEqual(poller.status(REF), {
+    changed: false,
+    headMoved: false,
+    baseMoved: false,
+    updatedAt: "t0",
+  });
 });
 
 void test("touching (re-track with the same baseline) keeps a PR hot", async (t) => {
   enableTimers(t);
   const { fetchStatus, calls, push } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000, idleMs: 5000 });
+  t.after(() => poller.stop());
   const baseline = { headOid: "aaa", updatedAt: "t0" };
   poller.track(REF, baseline);
 
@@ -166,13 +219,13 @@ void test("touching (re-track with the same baseline) keeps a PR hot", async (t)
   await Promise.resolve();
 
   assert.ok(calls.length >= 3, `expected several polls while hot, got ${calls.length}`);
-  poller.stop();
 });
 
 void test("track() with a fresh baseline (refresh rebuild) resets any detected drift", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
   push({ headOid: "bbb", updatedAt: "t1" });
@@ -184,14 +237,19 @@ void test("track() with a fresh baseline (refresh rebuild) resets any detected d
   // The refresh rebuilds the session at the new head — the route re-tracks
   // with that as the fresh baseline, and the badge must clear.
   poller.track(REF, { headOid: "bbb", updatedAt: "t1" });
-  assert.deepEqual(poller.status(REF), { changed: false, headMoved: false, updatedAt: "t1" });
-  poller.stop();
+  assert.deepEqual(poller.status(REF), {
+    changed: false,
+    headMoved: false,
+    baseMoved: false,
+    updatedAt: "t1",
+  });
 });
 
 void test("re-tracking with the SAME baseline never clears drift already detected", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  t.after(() => poller.stop());
   const baseline = { headOid: "aaa", updatedAt: "t0" };
   poller.track(REF, baseline);
 
@@ -205,23 +263,28 @@ void test("re-tracking with the SAME baseline never clears drift already detecte
   // (still-stale) baseline — must only mark hot, not erase the badge.
   poller.track(REF, baseline);
   assert.equal(poller.status(REF).changed, true, "still changed after a same-baseline re-track");
-  poller.stop();
 });
 
 /* ------------------------------------------------------------------ touch */
 
-void test("touch() seeds an untracked ref exactly like track()", () => {
+void test("touch() seeds an untracked ref exactly like track()", (t) => {
   const { fetchStatus } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  t.after(() => poller.stop());
   poller.touch(REF, { headOid: "aaa", updatedAt: "t0" });
-  assert.deepEqual(poller.status(REF), { changed: false, headMoved: false, updatedAt: "t0" });
-  poller.stop();
+  assert.deepEqual(poller.status(REF), {
+    changed: false,
+    headMoved: false,
+    baseMoved: false,
+    updatedAt: "t0",
+  });
 });
 
 void test("touch() on an already-tracked ref NEVER resets, even when its baseline differs", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
   // Real upstream drift, observed by a genuine poll tick.
@@ -236,12 +299,12 @@ void test("touch() on an already-tracked ref NEVER resets, even when its baselin
   // the drift `track` itself would (wrongly) clear here.
   poller.touch(REF, { headOid: "aaa", updatedAt: "t0" });
   assert.equal(poller.status(REF).changed, true, "touch never resets an already-tracked ref");
-  poller.stop();
 });
 
-void test("touch() preserves checks/review acknowledgeOwnUpdate just advanced, unlike track()", () => {
+void test("touch() preserves checks/review acknowledgeOwnUpdate just advanced, unlike track()", (t) => {
   const { fetchStatus } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  t.after(() => poller.stop());
   poller.track(REF, {
     headOid: "aaa",
     updatedAt: "t0",
@@ -272,13 +335,13 @@ void test("touch() preserves checks/review acknowledgeOwnUpdate just advanced, u
     review: reviewWith([requested("alice")]),
     lifecycle: emptyLifecycle,
   });
-  poller.stop();
 });
 
 void test("touch() only bumps last-access — an idle-then-touched PR still isn't repolled early", async (t) => {
   enableTimers(t);
   const { fetchStatus, calls } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000, idleMs: 2000 });
+  t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
   t.mock.timers.tick(2500); // past idleMs since the last (track) access
@@ -288,14 +351,14 @@ void test("touch() only bumps last-access — an idle-then-touched PR still isn'
   await Promise.resolve();
   await Promise.resolve();
   assert.equal(calls.length, 1, "the tick right after touch() polls — it's no longer idle");
-  poller.stop();
 });
 
 /* ------------------------------------------------- acknowledgeOwnUpdate */
 
-void test("acknowledgeOwnUpdate on an unchanged PR keeps status changed:false", () => {
+void test("acknowledgeOwnUpdate on an unchanged PR keeps status changed:false", (t) => {
   const { fetchStatus } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
   // A published mutation (reply, resolve, conversation comment, submit)
@@ -305,23 +368,29 @@ void test("acknowledgeOwnUpdate on an unchanged PR keeps status changed:false", 
   assert.deepEqual(poller.status(REF), {
     changed: false,
     headMoved: false,
+    baseMoved: false,
     updatedAt: "t1-self",
   });
-  poller.stop();
 });
 
-void test("acknowledgeOwnUpdate is a no-op for an untracked ref", () => {
+void test("acknowledgeOwnUpdate is a no-op for an untracked ref", (t) => {
   const { fetchStatus } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  t.after(() => poller.stop());
   assert.doesNotThrow(() => poller.acknowledgeOwnUpdate(REF, "t1"));
-  assert.deepEqual(poller.status(REF), { changed: false, headMoved: false, updatedAt: "" });
-  poller.stop();
+  assert.deepEqual(poller.status(REF), {
+    changed: false,
+    headMoved: false,
+    baseMoved: false,
+    updatedAt: "",
+  });
 });
 
 void test("acknowledgeOwnUpdate advances updatedAt but leaves pre-existing headMoved drift intact", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
   // Real, unrelated upstream activity: new commits land before the user's
@@ -330,35 +399,40 @@ void test("acknowledgeOwnUpdate advances updatedAt but leaves pre-existing headM
   t.mock.timers.tick(1000);
   await Promise.resolve();
   await Promise.resolve();
-  assert.deepEqual(poller.status(REF), { changed: true, headMoved: true, updatedAt: "t1" });
+  assert.deepEqual(poller.status(REF), {
+    changed: true,
+    headMoved: true,
+    baseMoved: false,
+    updatedAt: "t1",
+  });
 
   // The user replies to a thread; the route refetches (now "t2-self", head
   // still "bbb" from the genuine push above) and acknowledges it.
   poller.acknowledgeOwnUpdate(REF, "t2-self");
   assert.deepEqual(
     poller.status(REF),
-    { changed: true, headMoved: true, updatedAt: "t2-self" },
+    { changed: true, headMoved: true, baseMoved: false, updatedAt: "t2-self" },
     "the pre-existing head-move drift must survive the self-caused updatedAt bump",
   );
-  poller.stop();
 });
 
 /* -------------------------------------------------------------- checks() */
 
-void test("checks() reports an empty rollup and no reviewers for an untracked ref", () => {
+void test("checks() reports an empty rollup and no reviewers for an untracked ref", (t) => {
   const { fetchStatus } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  t.after(() => poller.stop());
   assert.deepEqual(poller.checks(REF), {
     checks: { overall: "none", checks: [] },
     review: emptyReview,
     lifecycle: emptyLifecycle,
   });
-  poller.stop();
 });
 
-void test("checks() reflects the checks/review a fresh track() baseline seeds", () => {
+void test("checks() reflects the checks/review a fresh track() baseline seeds", (t) => {
   const { fetchStatus } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  t.after(() => poller.stop());
   const checks = { overall: "success" as const, checks: [] };
   const review = reviewWith([
     {
@@ -371,13 +445,13 @@ void test("checks() reflects the checks/review a fresh track() baseline seeds", 
   ]);
   poller.track(REF, { headOid: "aaa", updatedAt: "t0", checks, review, lifecycle: emptyLifecycle });
   assert.deepEqual(poller.checks(REF), { checks, review, lifecycle: emptyLifecycle });
-  poller.stop();
 });
 
 void test("checks() picks up a poll tick's fresher rollup — the SAME poll loop status() reads", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  t.after(() => poller.stop());
   poller.track(REF, {
     headOid: "aaa",
     updatedAt: "t0",
@@ -402,12 +476,12 @@ void test("checks() picks up a poll tick's fresher rollup — the SAME poll loop
     review: reviewWith([requested("bob")]),
     lifecycle: emptyLifecycle,
   });
-  poller.stop();
 });
 
-void test("acknowledgeOwnUpdate's extra checks/review overwrite the poller's own view immediately", () => {
+void test("acknowledgeOwnUpdate's extra checks/review overwrite the poller's own view immediately", (t) => {
   const { fetchStatus } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
   assert.deepEqual(poller.checks(REF), {
     checks: { overall: "none", checks: [] },
@@ -428,13 +502,13 @@ void test("acknowledgeOwnUpdate's extra checks/review overwrite the poller's own
     review: reviewWith([requested("alice")]),
     lifecycle: emptyLifecycle,
   });
-  poller.stop();
 });
 
 void test("acknowledgeOwnUpdate without extra leaves the poller's existing checks/review untouched", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
   push({
@@ -453,7 +527,6 @@ void test("acknowledgeOwnUpdate without extra leaves the poller's existing check
   // must not clobber what the poll loop already observed.
   poller.acknowledgeOwnUpdate(REF, "t1-self");
   assert.equal(poller.checks(REF).checks.overall, "failure");
-  poller.stop();
 });
 
 void test("a gh failure never throws and status keeps the last known-good value", async (t) => {
@@ -461,6 +534,7 @@ void test("a gh failure never throws and status keeps the last known-good value"
   const { fetchStatus, push } = queuedFetch();
   const logs: string[] = [];
   const poller = createPoller({ fetchStatus, intervalMs: 1000, log: (m) => logs.push(m) });
+  t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
   push(new Error("gh: rate limited"));
@@ -470,11 +544,10 @@ void test("a gh failure never throws and status keeps the last known-good value"
 
   assert.deepEqual(
     poller.status(REF),
-    { changed: false, headMoved: false, updatedAt: "t0" },
+    { changed: false, headMoved: false, baseMoved: false, updatedAt: "t0" },
     "a failed poll leaves the baseline as the last known-good status",
   );
   assert.equal(logs.length, 1, "the failure is logged once");
-  poller.stop();
 });
 
 void test("a failure streak logs only once, not on every retry", async (t) => {
@@ -482,6 +555,7 @@ void test("a failure streak logs only once, not on every retry", async (t) => {
   const { fetchStatus, push } = queuedFetch();
   const logs: string[] = [];
   const poller = createPoller({ fetchStatus, intervalMs: 1000, log: (m) => logs.push(m) });
+  t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
   push(new Error("boom"));
@@ -505,7 +579,6 @@ void test("a failure streak logs only once, not on every retry", async (t) => {
   await Promise.resolve();
   await Promise.resolve();
   assert.equal(logs.length, 2);
-  poller.stop();
 });
 
 /* --------------------------------------------------------- currentHeadOid */
@@ -514,12 +587,12 @@ void test("currentHeadOid answers from a fresh observation without a gh call", a
   enableTimers(t);
   const { fetchStatus, calls } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  t.after(() => poller.stop());
   // track() observes the just-built session's status — fresh right now.
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
   assert.equal(await poller.currentHeadOid(REF), "aaa");
   assert.deepEqual(calls, [], "the viewed-sync head check must ride the fresh observation");
-  poller.stop();
 });
 
 void test("currentHeadOid past the poll interval fetches directly and refreshes the observation", async (t) => {
@@ -528,6 +601,7 @@ void test("currentHeadOid past the poll interval fetches directly and refreshes 
   // idleMs below intervalMs: the interval tick at 1000 finds the PR idle and
   // skips its gh call, so the only fetch below is currentHeadOid's own.
   const poller = createPoller({ fetchStatus, intervalMs: 1000, idleMs: 500 });
+  t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
   t.mock.timers.tick(1500);
   await Promise.resolve();
@@ -541,13 +615,13 @@ void test("currentHeadOid past the poll interval fetches directly and refreshes 
   assert.equal(await poller.currentHeadOid(REF), "bbb");
   assert.equal(calls.length, 1, "the refreshed observation serves the follow-up check");
   assert.equal(poller.status(REF).headMoved, true);
-  poller.stop();
 });
 
 void test("concurrent currentHeadOid calls single-flight one direct fetch", async (t) => {
   enableTimers(t);
   const { fetchStatus, calls, push } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000, idleMs: 500 });
+  t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
   t.mock.timers.tick(1500); // observation now stale (and the tick's poll skipped as idle)
   await Promise.resolve();
@@ -562,22 +636,22 @@ void test("concurrent currentHeadOid calls single-flight one direct fetch", asyn
   assert.equal(first, "bbb");
   assert.equal(second, "bbb");
   assert.equal(calls.length, 1, "the concurrent checks shared a single fetch");
-  poller.stop();
 });
 
-void test("currentHeadOid for an untracked ref fetches directly", async () => {
+void test("currentHeadOid for an untracked ref fetches directly", async (t) => {
   const { fetchStatus, calls, push } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  t.after(() => poller.stop());
   push({ headOid: "ccc", updatedAt: "t0" });
   assert.equal(await poller.currentHeadOid(REF), "ccc");
   assert.equal(calls.length, 1);
-  poller.stop();
 });
 
 void test("stop() clears every interval — no further gh calls after it", async (t) => {
   enableTimers(t);
   const { fetchStatus, calls, push } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
   poller.stop();
 
@@ -768,6 +842,37 @@ void test("diffStatus: a no-op poll (same snapshot fetched twice) never fabricat
   assert.deepEqual(diffStatus(next, next, AT), []);
 });
 
+void test("diffStatus: a base retarget produces a retarget event", () => {
+  const prev: PrStatus = { ...BASE, baseRefName: "layer-1" };
+  const next: PrStatus = { ...BASE, baseRefName: "main" };
+  assert.deepEqual(diffStatus(prev, next, AT), [
+    { type: "retarget", at: AT, from: "layer-1", to: "main" },
+  ]);
+});
+
+void test("diffStatus: an unchanged baseRefName produces no retarget event", () => {
+  const prev: PrStatus = { ...BASE, baseRefName: "main" };
+  const next: PrStatus = { ...BASE, baseRefName: "main" };
+  assert.deepEqual(diffStatus(prev, next, AT), []);
+});
+
+void test("diffStatus: baseRefName absent on either side never fabricates a retarget", () => {
+  // A `gh`/fixture that never answers `baseRefName` (prev absent) and a
+  // first-ever poll seeding it (next present, prev absent) must both stay
+  // silent — there is no "from" to report.
+  assert.deepEqual(diffStatus(BASE, { ...BASE, baseRefName: "main" }, AT), []);
+  assert.deepEqual(diffStatus({ ...BASE, baseRefName: "main" }, BASE, AT), []);
+});
+
+void test("diffStatus: a retarget and a head move in the same poll both fire", () => {
+  const prev: PrStatus = { ...BASE, baseRefName: "layer-1" };
+  const next: PrStatus = { ...BASE, headOid: "bbb", baseRefName: "main" };
+  assert.deepEqual(diffStatus(prev, next, AT), [
+    { type: "commits", at: AT, from: "aaa", to: "bbb" },
+    { type: "retarget", at: AT, from: "layer-1", to: "main" },
+  ]);
+});
+
 /* ------------------------------------------------------------ pruneEvents */
 
 void test("pruneEvents drops events older than the 24h TTL", () => {
@@ -804,6 +909,7 @@ void test("activity() reports an empty snapshot for an untracked ref, and never 
   enableTimers(t);
   const { fetchStatus, calls } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  t.after(() => poller.stop());
   assert.deepEqual(poller.activity(REF), {
     updatedAt: "",
     headOid: "",
@@ -814,13 +920,13 @@ void test("activity() reports an empty snapshot for an untracked ref, and never 
   t.mock.timers.tick(5000);
   await Promise.resolve();
   assert.deepEqual(calls, []);
-  poller.stop();
 });
 
 void test("activity() reflects the poller's current snapshot and an accumulated event", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  t.after(() => poller.stop());
   poller.track(REF, {
     headOid: "aaa",
     updatedAt: "t0",
@@ -849,7 +955,6 @@ void test("activity() reflects the poller's current snapshot and an accumulated 
   assert.equal(payload.events.length, 2, "a commits event and a checks event");
   assert.ok(payload.events.some((e) => e.type === "commits"));
   assert.ok(payload.events.some((e) => e.type === "checks"));
-  poller.stop();
 });
 
 /* ------------------------------------------------- title (tab identity §3.5) */
@@ -865,6 +970,7 @@ void test("activity() carries the polled title, and omits it when the poller has
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0", title: "Add widgets" });
   assert.equal(poller.activity(REF).title, "Add widgets", "seeded from the session's own title");
 
@@ -880,7 +986,6 @@ void test("activity() carries the polled title, and omits it when the poller has
   const other: PrRef = { owner: "o", repo: "r", number: 2 };
   poller.track(other, { headOid: "ccc", updatedAt: "t0" });
   assert.equal("title" in poller.activity(other), false);
-  poller.stop();
 });
 
 void test("a rename alone yields exactly one generic activity event — no new event type", () => {
@@ -906,6 +1011,7 @@ void test("activity() for an already-tracked ref keeps it hot, exactly like touc
   enableTimers(t);
   const { fetchStatus, calls, push } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000, idleMs: 2000 });
+  t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
   t.mock.timers.tick(2500); // past idleMs since the last (track) access
@@ -916,13 +1022,13 @@ void test("activity() for an already-tracked ref keeps it hot, exactly like touc
   await Promise.resolve();
   await Promise.resolve();
   assert.equal(calls.length, 1, "the tick right after activity() polls — it's no longer idle");
-  poller.stop();
 });
 
 void test("track()'s fresh reseed clears the event log — a refresh is its own acknowledgment", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
   push({ headOid: "bbb", updatedAt: "t1" });
@@ -935,13 +1041,13 @@ void test("track()'s fresh reseed clears the event log — a refresh is its own 
   // same "genuinely fresh" moment `track`'s own doc calls out.
   poller.track(REF, { headOid: "bbb", updatedAt: "t1" });
   assert.deepEqual(poller.activity(REF).events, [], "the reseed cleared the log");
-  poller.stop();
 });
 
 void test("touch() and acknowledgeOwnUpdate never append to the event log", async (t) => {
   enableTimers(t);
   const { fetchStatus } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
   // touch() on an already-tracked ref only bumps lastAccess.
@@ -952,13 +1058,13 @@ void test("touch() and acknowledgeOwnUpdate never append to the event log", asyn
   // through diffStatus at all — it must never be read as upstream activity.
   poller.acknowledgeOwnUpdate(REF, "t1-self");
   assert.deepEqual(poller.activity(REF).events, []);
-  poller.stop();
 });
 
 void test("a failed poll never appends an event", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000, log: () => {} });
+  t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
   push(new Error("gh: rate limited"));
@@ -966,7 +1072,6 @@ void test("a failed poll never appends an event", async (t) => {
   await Promise.resolve();
   await Promise.resolve();
   assert.deepEqual(poller.activity(REF).events, []);
-  poller.stop();
 });
 
 /* ------------------------------------------------- re-approval at a new head */
@@ -1043,6 +1148,7 @@ void test("activity() prunes events past the 24h TTL on READ too, not just on ap
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000, idleMs: 2000, log: () => {} });
+  t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
   push({ headOid: "bbb", updatedAt: "t1" });
@@ -1063,7 +1169,6 @@ void test("activity() prunes events past the 24h TTL on READ too, not just on ap
     [],
     "activity() must prune the now-24h-old event on read, even with nothing new appended",
   );
-  poller.stop();
 });
 
 /* --------------------------------------- own-mutation vs. independent poll tick */
@@ -1072,6 +1177,7 @@ void test("a scheduled poll tick during an own-mutation window is folded into a 
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0", review: reviewWith([]) });
 
   // The user submits a review; server.ts's acknowledgeOwnUpdate wraps exactly
@@ -1129,13 +1235,13 @@ void test("a scheduled poll tick during an own-mutation window is folded into a 
     login: "bob",
     state: "CHANGES_REQUESTED",
   });
-  poller.stop();
 });
 
 void test("beginOwnMutation/endOwnMutation are counters: two overlapping mutations both must end before diffing resumes", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
   poller.beginOwnMutation(REF);
@@ -1159,15 +1265,14 @@ void test("beginOwnMutation/endOwnMutation are counters: two overlapping mutatio
   const events = poller.activity(REF).events;
   assert.equal(events.length, 1);
   assert.equal(events[0]!.type, "commits");
-  poller.stop();
 });
 
-void test("beginOwnMutation/endOwnMutation are no-ops for an untracked ref", () => {
+void test("beginOwnMutation/endOwnMutation are no-ops for an untracked ref", (t) => {
   const { fetchStatus } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  t.after(() => poller.stop());
   assert.doesNotThrow(() => poller.beginOwnMutation(REF));
   assert.doesNotThrow(() => poller.endOwnMutation(REF));
-  poller.stop();
 });
 
 /* -------------------------------------- acknowledgeOwnUpdate's ring purge */
@@ -1176,6 +1281,7 @@ void test("acknowledgeOwnUpdate leaves events from BEFORE the mutation window un
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
   // A genuine, unrelated upstream event lands well BEFORE any mutation starts.
@@ -1199,13 +1305,13 @@ void test("acknowledgeOwnUpdate leaves events from BEFORE the mutation window un
     1,
     "a pre-mutation event must not be swept up by the reconciliation's purge",
   );
-  poller.stop();
 });
 
 void test("mutationStartedAt resets to null after endOwnMutation, so a LATER unrelated acknowledgeOwnUpdate purges nothing", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
   // A first mutation, begun and ended cleanly.
@@ -1231,5 +1337,4 @@ void test("mutationStartedAt resets to null after endOwnMutation, so a LATER unr
     1,
     "acknowledgeOwnUpdate outside any mutation window purges nothing",
   );
-  poller.stop();
 });

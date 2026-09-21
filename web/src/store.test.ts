@@ -20,6 +20,7 @@ import {
   loadLargeDiff,
   markSeen,
   moveTab,
+  moveTabs,
   openExclusiveModal,
   openSplitPanel,
   openTab,
@@ -319,6 +320,54 @@ describe("moveTab — reordering the strip", () => {
     resetUi({ pr: null, tabs: [], stash: {} });
     useUi.setState({ tabs: restored ?? [] });
     expect(refs()).toEqual([prB, prC, prA]);
+  });
+});
+
+describe("moveTabs — dragging a contiguous block", () => {
+  beforeEach(() => resetUi({ pr: null, tabs: [], stash: {} }));
+
+  it("moves a contiguous block of keys to a new index, preserving their relative order", () => {
+    useUi.setState({ tabs: [prA, prB, prC] });
+    moveTabs([prTabKey(prC), prTabKey(prA)], 0);
+    // prA and prC move as a block, IN THE ORDER THEY APPEARED (prA before
+    // prC), not in the order their keys were listed.
+    expect(refs()).toEqual([prA, prC, prB]);
+  });
+
+  it("computes `to` against the REMAINING array, after the moved keys are pulled out", () => {
+    useUi.setState({ tabs: [prA, prB, prC] });
+    // Removing prA leaves [prB, prC]; inserting the one-tab block at index 1
+    // lands it between prB and prC.
+    moveTabs([prTabKey(prA)], 1);
+    expect(refs()).toEqual([prB, prA, prC]);
+  });
+
+  it("clamps an out-of-range `to` rather than throwing", () => {
+    useUi.setState({ tabs: [prA, prB, prC] });
+    moveTabs([prTabKey(prA)], 99);
+    expect(refs()).toEqual([prB, prC, prA]);
+    moveTabs([prTabKey(prA)], -5);
+    expect(refs()).toEqual([prA, prB, prC]);
+  });
+
+  it("an empty key set, or a key set matching nothing, is a reference-identical no-op", () => {
+    useUi.setState({ tabs: [prA, prB, prC] });
+    const before = useUi.getState().tabs;
+    moveTabs([], 1);
+    expect(useUi.getState().tabs).toBe(before);
+    moveTabs(["octo/nope#1"], 1);
+    expect(useUi.getState().tabs).toBe(before);
+  });
+
+  it("is otherwise a permutation only — identities, stash and the active tab are untouched", () => {
+    openTab(prA);
+    openTab(prB);
+    openTab(prC);
+    upsertTabIdentity(prC, { title: "C's title", asOf: "2026-09-03T00:00:00Z" });
+    moveTabs([prTabKey(prB), prTabKey(prC)], 0);
+    expect(refs()).toEqual([prB, prC, prA]);
+    expect(useUi.getState().pr).toEqual(prC);
+    expect(useUi.getState().identities[prTabKey(prC)]?.title).toBe("C's title");
   });
 });
 

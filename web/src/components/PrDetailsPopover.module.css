@@ -61,6 +61,11 @@
   color: var(--text);
   font-size: var(--fs-caption);
   flex: 1 1 auto;
+  /* Without this a flex child's default min-width: auto refuses to
+     shrink below its content's natural width — which, for the stack
+     map's <dd>, meant the row could stretch past the popover instead
+     of letting StackMap's own truncation kick in. */
+  min-width: 0;
   margin: 0;
   display: flex;
   align-items: center;
@@ -82,6 +87,9 @@
 }
 
 .pr-details-branches {
+  /* Depends on winning display: inline-flex over .pr-details-value's
+     display: flex purely by appearing later in this file — if the two
+     rules are ever reordered, this silently reverts to display: flex. */
   display: inline-flex;
   align-items: center;
   gap: 4px;

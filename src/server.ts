@@ -94,6 +94,7 @@ import type {
   MergeErrorPayload,
   MergeRequestBody,
   MergeResultPayload,
+  MergeStackInfo,
   MoveComparisonResponse,
   MovesResponse,
   OpenPrResult,
@@ -272,6 +273,11 @@ const rethrowAsMergeRefusal = (error: unknown): never => {
  * there is no legitimate reason for two merges of one PR to overlap at all.
  */
 const mergesInFlight = new Set<string>();
+
+/** Poll cadence and total budget for the stacked-PR async merge path (§5.4):
+ * every 1s for up to 90s, matching `github/gh-stack`'s own client. */
+const ASYNC_MERGE_POLL_INTERVAL_MS = 1000;
+const ASYNC_MERGE_POLL_BUDGET_MS = 90_000;
 
 /** What a head-branch deletion attempt reports back — never a thrown error. */
 interface BranchDeletion {
@@ -1621,6 +1627,24 @@ export interface StartServerOptions {
    * Cleanly closed on server close.
    */
   eventBroker?: EventBroker;
+  /**
+   * The clock the stacked-PR async merge poll loop (`POST .../merge`, §5.4)
+   * waits on between `asyncMergeResult` calls. Defaults to a real
+   * `setTimeout`-backed sleep; tests inject one that resolves immediately so
+   * the 1s-interval/90s-budget loop doesn't actually take 90 seconds.
+   */
+  sleep?: (ms: number) => Promise<void>;
+  /**
+   * The clock the SAME poll loop reads its deadline from. Defaults to
+   * `Date.now`. The budget is wall-clock time, not "number of sleeps": each
+   * poll also spawns a `gh api` child process, whose own latency (a slow
+   * network, a loaded machine) must count against the 90s too — otherwise a
+   * slow-but-real poll cycle could hold `mergesInFlight` for well over 90s
+   * while `sleep` alone stayed inside budget. Tests inject a fake `now`
+   * alongside `sleep` so the budget-exhaustion path is exercised without a
+   * real 90-second wait.
+   */
+  now?: () => number;
 }
 
 /**
@@ -1841,6 +1865,11 @@ export const statusBaseline = (session: Session): PrStatus => ({
   // — the same "no spurious own key" care every optional field here takes.
   ...(session.pr.title ? { title: session.pr.title } : {}),
   assignees: (session.pr.assignees ?? []).map((user) => ({ login: user.login })),
+  // Absent, never `""`: `diffStatus` only compares `baseRefName` when BOTH
+  // sides are defined, and an empty string is "defined" — a session or a
+  // `gh` that answered nothing here would otherwise fabricate a
+  // `retarget "" → main` on the very first poll tick.
+  ...(session.pr.baseRefName ? { baseRefName: session.pr.baseRefName } : {}),
 });
 
 /**
@@ -1885,7 +1914,35 @@ export const pollObservationFrom = (
   ...(status.title === undefined || status.title === "" ? {} : { title: status.title }),
   ...(status.mergeStateStatus !== null && { mergeStateStatus: status.mergeStateStatus }),
   ...(status.mergeable !== null && { mergeable: status.mergeable }),
+  // Absent, never `""` — same reason as `statusBaseline` above: an empty
+  // answer must read as "nothing to say", not as a base branch named "".
+  ...(status.baseRefName ? { baseRefName: status.baseRefName } : {}),
 });
+
+/**
+ * `poller.checks(ref)`'s `lifecycle.merged.into` is `gh pr view`'s
+ * `baseRefName` (`pollObservationFrom`/`statusBaseline` above, which cannot
+ * know the stack — they only read one PR's own fields, see their own docs).
+ * For a stacked PR that is the layer's own base (e.g. `layer-1`), not the
+ * trunk GitHub actually rebased and merged onto (`stack.baseRefName`, e.g.
+ * `main`). Only `mergeStackedAsync`'s own response is corrected with this:
+ * the poller's tracked state is left alone, so a later plain poll tick's
+ * `lifecycle` still carries whatever `gh` reports for the header tooltip
+ * (§5.4's known F16 gap already covers that "current baseRefName" caveat).
+ */
+const withStackTrunkLifecycle = (
+  checksPayload: PrChecksPayload,
+  stack: MergeStackInfo | null,
+): PrChecksPayload =>
+  stack === null || checksPayload.lifecycle.merged === null
+    ? checksPayload
+    : {
+        ...checksPayload,
+        lifecycle: {
+          ...checksPayload.lifecycle,
+          merged: { ...checksPayload.lifecycle.merged, into: stack.baseRefName },
+        },
+      };
 
 export const startServer = async ({
   initial = null,
@@ -1898,6 +1955,8 @@ export const startServer = async ({
   sessionCache: sessionCacheOption,
   moveService: explicitMoveService,
   eventBroker: explicitEventBroker,
+  sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+  now = () => Date.now(),
 }: StartServerOptions): Promise<Server> => {
   const eventBroker = explicitEventBroker ?? new EventBroker();
   // Publish through THIS server's broker rather than the module-level fan-out, so an
@@ -2028,7 +2087,11 @@ export const startServer = async ({
         gate,
       );
     }
-    if (box.queue !== null) {
+    // A stacked PR (§5.4) merges through the async endpoint, which ACCEPTS a
+    // queued base via `merge_action: "merge_queue"` rather than refusing —
+    // see the async path in `POST merge` below. Only a non-stacked PR's
+    // queue is refused here, matching the legacy mutation's own limit.
+    if (box.queue !== null && box.stack === null) {
       throw new MergeRefused(
         "merge_queue",
         `this branch must be merged via the merge queue on ${box.baseRefName}`,
@@ -2046,6 +2109,74 @@ export const startServer = async ({
       );
     }
     return { box, wire };
+  };
+
+  /**
+   * The async merge path for a stacked PR (§5.4). GitHub rejects the legacy
+   * `mergePullRequest` mutation for any PR that is part of a stack, so
+   * `POST merge` routes here instead whenever the fresh gate read's own
+   * `box.stack` is non-null. Submits via `github.mergeStackAsync` (which
+   * reuses a 409's existing uuid on purr's behalf — see its own doc), then
+   * polls `github.asyncMergeResult` every `ASYNC_MERGE_POLL_INTERVAL_MS` up
+   * to `ASYNC_MERGE_POLL_BUDGET_MS` total.
+   *
+   * `merged`, `enqueued`, and a `pending` the budget ran out on are ALL
+   * success responses: `pending` is explicitly not an error (the box's own
+   * polling and the lifecycle poller pick up the eventual outcome), and
+   * `enqueued` is terminal success — the merge queue owns it now, same as
+   * `github/gh-stack` treats it. Only `failed` (or a submit/poll call that
+   * never got a response at all) is a refusal, routed through
+   * `classifyMergeError` exactly like the legacy path's own failures.
+   *
+   * Never attempts branch deletion: `gate.box.branchDeletion.offered` is
+   * already `false` for a stack (`deriveMergeBox`, §5.4), so
+   * `deleteHeadRefAfterMerge`'s own check already skips it — nothing
+   * stack-specific needs to be threaded through that function.
+   */
+  const mergeStackedAsync = async (
+    session: Session,
+    ref: PrRef,
+    gate: { box: MergeBoxPayload; wire: github.MergeBoxWire },
+    input: MergeRequestBody,
+  ): Promise<MergeResultPayload> => {
+    const mergeAction = gate.box.queue !== null ? "merge_queue" : "direct_merge";
+    return withOwnMutation(ref, async () => {
+      let outcome = await github
+        .mergeStackAsync(session.repo, session.pr.number, {
+          method: input.method,
+          expectedHeadOid: input.expectedHeadOid,
+          mergeAction,
+        })
+        .catch(rethrowAsMergeRefusal);
+      // A DEADLINE, not a sleep counter: each poll also spawns a `gh api`
+      // child process, whose own latency counts against the budget too — see
+      // `StartServerOptions.now`'s doc.
+      const deadline = now() + ASYNC_MERGE_POLL_BUDGET_MS;
+      while (outcome.status === "pending" && outcome.uuid !== undefined && now() < deadline) {
+        await sleep(ASYNC_MERGE_POLL_INTERVAL_MS);
+        // oxlint-disable-next-line no-await-in-loop -- sequential polling of ONE async
+        // request is the point: each poll must observe the PREVIOUS one's answer.
+        outcome = await github
+          .asyncMergeResult(session.repo, session.pr.number, outcome.uuid)
+          .catch(rethrowAsMergeRefusal);
+      }
+      if (outcome.status === "failed") {
+        const classified = classifyMergeError(
+          new Error(outcome.message ?? "the stack merge failed"),
+        );
+        throw new MergeRefused(classified.code, classified.message);
+      }
+      await acknowledgeOwnUpdate(ref);
+      return {
+        checks: withStackTrunkLifecycle(poller.checks(ref), gate.box.stack),
+        mergeCommitOid: outcome.sha ?? null,
+        branchDeleted: false,
+        async: {
+          status: outcome.status,
+          ...(outcome.uuid !== undefined && { uuid: outcome.uuid }),
+        },
+      };
+    });
   };
 
   /**
@@ -3198,6 +3329,11 @@ export const startServer = async ({
       mergesInFlight.add(inFlightKey);
       try {
         const gate = await readMergeGate(session, ref, input);
+        // A stacked PR (§5.4) never goes through the legacy mutation below —
+        // GitHub refuses it there and requires the async endpoint instead.
+        if (gate.box.stack !== null) {
+          return await mergeStackedAsync(session, ref, gate, input);
+        }
         // `session.pr.id` and the box's own `headRef.id` — the client sends
         // neither, so a stale component cannot name a different PR or ref (§3.6).
         const pullRequestId = pullRequestIdOf(gate.wire) ?? session.pr.id;
@@ -3273,7 +3409,9 @@ export const startServer = async ({
             ? "the head branch lives in a fork — delete it from there"
             : box.branchDeletion.defaultBranch
               ? "the head branch is this repository's default branch"
-              : "this repository deletes the head branch itself",
+              : box.branchDeletion.reason === "stack"
+                ? "branch deletion is not offered for a stack merge; GitHub rebases the layer above onto trunk first"
+                : "this repository deletes the head branch itself",
           { status: box.mergeStateStatus, isDraft: box.isDraft, state: box.prState },
         );
       }

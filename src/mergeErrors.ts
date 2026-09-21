@@ -41,6 +41,10 @@ const MESSAGE_CODES: readonly [pattern: string, code: MergeErrorCode][] = [
   ["resource not accessible", "forbidden"],
   ["must have push access", "forbidden"],
   ["must have write access", "forbidden"],
+  // GitHub's refusal of the legacy mutation for a stacked PR (§5.4). purr's
+  // own `box.stack` detection should route these through the async endpoint
+  // before this is ever reached; kept as a defensive classification.
+  ["must be merged using the asynchronous merge rest api", "stack_requires_async"],
 ];
 
 /** The full text a gh failure carries: its message plus whatever it put on stderr. */

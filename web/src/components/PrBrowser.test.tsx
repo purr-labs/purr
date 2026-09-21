@@ -895,4 +895,201 @@ describe("PrBrowser toolbar refresh icon", () => {
     resolveSecond?.(new Response(JSON.stringify(okPayload([row()]))));
     await waitFor(() => expect(refreshButton().className).not.toContain("btn-icon-spinning"));
   });
+
+  describe("stack chip and grouping (task 5)", () => {
+    it("a stacked row shows the Stack #n · p/s chip", async () => {
+      stubBrowseFetch(() =>
+        okPayload([
+          row({
+            title: "Layer two",
+            stack: { number: 131, size: 2, position: 2, baseRefName: "main" },
+          }),
+        ]),
+      );
+      renderBrowser();
+      await waitFor(() => expect(screen.getByText("Layer two")).toBeDefined());
+      expect(screen.getByText("Stack #131 · 2/2")).toBeDefined();
+    });
+
+    it("a row with no stack shows no stack chip", async () => {
+      stubBrowseFetch(() => okPayload([row({ title: "Not stacked" })]));
+      renderBrowser();
+      await waitFor(() => expect(screen.getByText("Not stacked")).toBeDefined());
+      expect(screen.queryByText(/^Stack #/)).toBeNull();
+    });
+
+    it("rows sharing (owner, repo, stack.number) render adjacent, in position order, under a header, anchored at the first member's index", async () => {
+      // Fetch/sort order (updated desc): B (newest), X (no stack), A
+      // (oldest) — the group must still land ADJACENT, in POSITION order,
+      // anchored where B (the first member encountered) sits.
+      const rowB = row({
+        number: 2,
+        title: "Row B",
+        updatedAt: "2026-08-30T00:00:00Z",
+        stack: { number: 131, size: 2, position: 2, baseRefName: "main" },
+      });
+      const rowX = row({
+        number: 3,
+        title: "Row X",
+        updatedAt: "2026-08-20T00:00:00Z",
+      });
+      const rowA = row({
+        number: 1,
+        title: "Row A",
+        updatedAt: "2026-08-10T00:00:00Z",
+        stack: { number: 131, size: 2, position: 1, baseRefName: "main" },
+      });
+      stubBrowseFetch(() => okPayload([rowB, rowX, rowA]));
+      const { container } = renderBrowser();
+      await waitFor(() => expect(screen.getByText("Row A")).toBeDefined());
+
+      const titles = [...container.querySelectorAll(".pr-browser-title-text")].map(
+        (el) => el.textContent,
+      );
+      expect(titles).toEqual(["Row A", "Row B", "Row X"]);
+
+      const header = container.querySelector(".pr-browser-stack-header");
+      expect(header).not.toBeNull();
+      expect(header?.textContent).toBe("Stack #131 · lands on main");
+      // The header's first cell (Court's slot) is empty and its label lives
+      // in the SECOND cell, spanning the rest — so the label text starts
+      // flush with normal rows' `#` column, the same place an indented
+      // member's Number cell starts FROM (before its own indent), rather
+      // than under Court like a plain row's own content would.
+      const headerCells = header ? [...header.querySelectorAll("td")] : [];
+      expect(headerCells).toHaveLength(2);
+      expect(headerCells[0]?.textContent).toBe("");
+      expect(headerCells[1]?.textContent).toBe("Stack #131 · lands on main");
+      expect(headerCells[1]).toHaveProperty("colSpan", 11);
+      // The header sits right before its group's first row (Row A).
+      expect(header?.nextElementSibling?.textContent).toContain("Row A");
+
+      // Both members nest under the header like SessionsMenu's
+      // `.stack-group-member` rows: the `<tr>` carries the member class and
+      // the title cell is prefixed with the row's own layer position.
+      const memberRows = [...container.querySelectorAll(".pr-browser-stack-member")];
+      expect(memberRows).toHaveLength(2);
+      const rowATitleInner = screen.getByText("Row A").closest(".pr-browser-title-inner");
+      const rowBTitleInner = screen.getByText("Row B").closest(".pr-browser-title-inner");
+      expect(rowATitleInner?.closest("tr")?.className).toContain("pr-browser-stack-member");
+      expect(rowATitleInner?.textContent?.startsWith("1 · ")).toBe(true);
+      expect(rowBTitleInner?.closest("tr")?.className).toContain("pr-browser-stack-member");
+      expect(rowBTitleInner?.textContent?.startsWith("2 · ")).toBe(true);
+
+      // Row X isn't stacked at all, so it gets neither treatment.
+      const rowXTitleInner = screen.getByText("Row X").closest(".pr-browser-title-inner");
+      expect(rowXTitleInner?.closest("tr")?.className).not.toContain("pr-browser-stack-member");
+      expect(rowXTitleInner?.textContent?.startsWith("Row X")).toBe(true);
+    });
+
+    it("header and members form one contiguous block: header and every member carry the block class, and only the last member closes it", async () => {
+      const rowB = row({
+        number: 2,
+        title: "Row B",
+        updatedAt: "2026-08-30T00:00:00Z",
+        stack: { number: 131, size: 2, position: 2, baseRefName: "main" },
+      });
+      const rowA = row({
+        number: 1,
+        title: "Row A",
+        updatedAt: "2026-08-10T00:00:00Z",
+        stack: { number: 131, size: 2, position: 1, baseRefName: "main" },
+      });
+      stubBrowseFetch(() => okPayload([rowB, rowA]));
+      const { container } = renderBrowser();
+      await waitFor(() => expect(screen.getByText("Row A")).toBeDefined());
+
+      const header = container.querySelector(".pr-browser-stack-header");
+      expect(header).not.toBeNull();
+
+      const rowATr = screen.getByText("Row A").closest("tr");
+      const rowBTr = screen.getByText("Row B").closest("tr");
+      // Row A (position 1) is the first member, Row B (position 2) is the
+      // last — only the last one closes the block.
+      expect(rowATr?.className).toContain("pr-browser-stack-member");
+      expect(rowATr?.className).not.toContain("pr-browser-stack-last");
+      expect(rowBTr?.className).toContain("pr-browser-stack-member");
+      expect(rowBTr?.className).toContain("pr-browser-stack-last");
+    });
+
+    it("a lone visible stack row (no header) carries none of the block classes", async () => {
+      stubBrowseFetch(() =>
+        okPayload([
+          row({
+            title: "Lone layer",
+            stack: { number: 131, size: 3, position: 2, baseRefName: "main" },
+          }),
+        ]),
+      );
+      const { container } = renderBrowser();
+      await waitFor(() => expect(screen.getByText("Lone layer")).toBeDefined());
+      const tr = screen.getByText("Lone layer").closest("tr");
+      expect(tr?.className).not.toContain("pr-browser-stack-member");
+      expect(tr?.className).not.toContain("pr-browser-stack-last");
+      expect(container.querySelector(".pr-browser-stack-header")).toBeNull();
+    });
+
+    it("a stack with only one VISIBLE row shows the chip but no header", async () => {
+      stubBrowseFetch(() =>
+        okPayload([
+          row({
+            title: "Lone layer",
+            stack: { number: 131, size: 3, position: 2, baseRefName: "main" },
+          }),
+        ]),
+      );
+      const { container } = renderBrowser();
+      await waitFor(() => expect(screen.getByText("Lone layer")).toBeDefined());
+      expect(screen.getByText("Stack #131 · 2/3")).toBeDefined();
+      expect(container.querySelector(".pr-browser-stack-header")).toBeNull();
+      // No header to nest under, so no member indentation/prefix either —
+      // only a >1-visible-member group gets the SessionsMenu-style nesting.
+      expect(container.querySelector(".pr-browser-stack-member")).toBeNull();
+      const titleInner = screen.getByText("Lone layer").closest(".pr-browser-title-inner");
+      expect(titleInner?.textContent?.startsWith("Lone layer")).toBe(true);
+    });
+
+    it("keyboard nav (j) walks rows in DISPLAY order, not fetch/sort order", async () => {
+      const rowB = row({
+        number: 2,
+        title: "Row B",
+        updatedAt: "2026-08-30T00:00:00Z",
+        stack: { number: 131, size: 2, position: 2, baseRefName: "main" },
+      });
+      const rowX = row({
+        number: 3,
+        title: "Row X",
+        updatedAt: "2026-08-20T00:00:00Z",
+      });
+      const rowA = row({
+        number: 1,
+        title: "Row A",
+        updatedAt: "2026-08-10T00:00:00Z",
+        stack: { number: 131, size: 2, position: 1, baseRefName: "main" },
+      });
+      stubBrowseFetch(() => okPayload([rowB, rowX, rowA]));
+      const { container } = renderBrowser();
+      await waitFor(() => expect(screen.getByText("Row A")).toBeDefined());
+
+      const activeTitle = (): string | null | undefined =>
+        container.querySelector("tr.pr-browser-row.active .pr-browser-title-text")?.textContent;
+      // Display order is A, B, X (see the grouping test above) — the
+      // keyboard cursor defaults to row 0 (A), then walks B, then X.
+      expect(activeTitle()).toBe("Row A");
+      fireEvent.keyDown(document.activeElement!, { key: "j" });
+      expect(activeTitle()).toBe("Row B");
+      fireEvent.keyDown(document.activeElement!, { key: "j" });
+      expect(activeTitle()).toBe("Row X");
+
+      // A CLICK sets `activeKey` directly (bypassing the j/k step counter),
+      // so this specifically pins that `rowKeys` (what a later render looks
+      // that key back up in) is built from `displayRows`, not `sorted`: Row
+      // X sits at sort-order index 1 but display-order index 2 — clicking
+      // it must highlight Row X itself, not whatever else sits at
+      // sort-order index 1 (Row B).
+      const rowXTr = screen.getByText("Row X").closest("tr");
+      fireEvent.click(rowXTr!, { metaKey: true }); // metaKey: background-open, stays on the dashboard
+      expect(activeTitle()).toBe("Row X");
+    });
+  });
 });

@@ -3,7 +3,7 @@
 // is the whole correctness question of the tab-identity layer.
 
 import { describe, expect, it } from "vitest";
-import type { BrowsePrRow, PrActivityPayload, SearchResultPr } from "@purr/api-types";
+import type { BrowsePrRow, PrActivityPayload, PrStack, SearchResultPr } from "@purr/api-types";
 
 import { makeSession } from "../test/fixtures.tsx";
 import {
@@ -12,6 +12,7 @@ import {
   identityFromBrowseRow,
   identityFromSearchHit,
   identityFromSession,
+  mergedIntoLabel,
   mergeIdentity,
 } from "./tabIdentity.ts";
 
@@ -277,5 +278,103 @@ describe("asPrIdentity", () => {
     expect(
       asPrIdentity({ title: "A", asOf: "2026-09-02T11:00:00Z", author: null })?.author,
     ).toBeNull();
+  });
+});
+
+const stack: PrStack = {
+  number: 131,
+  size: 25,
+  position: 23,
+  baseRefName: "main",
+  layers: [
+    {
+      number: 128,
+      position: 23,
+      title: "fix(web): open multiline comments",
+      state: "OPEN",
+      isDraft: true,
+      headRefName: "v211/multiline",
+    },
+  ],
+};
+
+describe("identityFromSession", () => {
+  it("carries no stack key at all — a session payload does not know", () => {
+    expect("stack" in identityFromSession(makeSession(), NOW)).toBe(false);
+  });
+});
+
+describe("asPrIdentity — stack", () => {
+  it("round-trips a full stack object", () => {
+    const identity = asPrIdentity({
+      title: "fix(web): open multiline comments",
+      asOf: "2026-09-15T00:00:00Z",
+      stack,
+    });
+    expect(identity?.stack).toEqual(stack);
+  });
+
+  it("keeps an explicit null (not in a stack)", () => {
+    const identity = asPrIdentity({
+      title: "Solo PR",
+      asOf: "2026-09-15T00:00:00Z",
+      stack: null,
+    });
+    expect(identity && "stack" in identity).toBe(true);
+    expect(identity?.stack).toBeNull();
+  });
+
+  it("drops a malformed stack rather than failing the whole record", () => {
+    const identity = asPrIdentity({
+      title: "Solo PR",
+      asOf: "2026-09-15T00:00:00Z",
+      stack: { number: "not-a-number" },
+    });
+    expect(identity && "stack" in identity).toBe(false);
+    expect(identity?.title).toBe("Solo PR");
+  });
+
+  it("is absent when the source record has no stack key at all", () => {
+    const identity = asPrIdentity({ title: "Solo PR", asOf: "2026-09-15T00:00:00Z" });
+    expect(identity && "stack" in identity).toBe(false);
+  });
+});
+
+describe("mergeIdentity — stack", () => {
+  it("a newer answer's stack overwrites an older one, including clearing to null", () => {
+    const older = { title: "A", asOf: "2026-09-15T00:00:00Z", stack };
+    const merged = mergeIdentity(older, {
+      title: "A",
+      asOf: "2026-09-15T00:01:00Z",
+      stack: null,
+    });
+    expect(merged.stack).toBeNull();
+  });
+
+  it("a next with no stack key leaves the existing stack untouched", () => {
+    const older = { title: "A", asOf: "2026-09-15T00:00:00Z", stack };
+    const merged = mergeIdentity(older, { title: "A (renamed)", asOf: "2026-09-15T00:01:00Z" });
+    expect(merged.stack).toEqual(stack);
+  });
+});
+
+describe("mergedIntoLabel", () => {
+  const merged = {
+    merged: { by: "smoke", at: "2026-09-15T00:00:00Z", commitOid: "f".repeat(40), into: "layer-1" },
+    closedAt: null,
+  };
+
+  it("a stacked PR reports the stack's trunk, not its own base", () => {
+    expect(mergedIntoLabel(merged, stack)).toBe(stack.baseRefName);
+  });
+
+  it("a non-stacked PR reports lifecycle.merged.into as-is", () => {
+    expect(mergedIntoLabel(merged, null)).toBe("layer-1");
+    expect(mergedIntoLabel(merged, undefined)).toBe("layer-1");
+  });
+
+  it("an unmerged/undefined lifecycle reports null regardless of stack", () => {
+    expect(mergedIntoLabel(undefined, stack)).toBeNull();
+    expect(mergedIntoLabel({ merged: null, closedAt: null }, stack)).toBeNull();
   });
 });

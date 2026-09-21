@@ -106,6 +106,9 @@ import {
 import { DEFAULT_INVOLVEMENT, INVOLVEMENT_BUTTONS } from "../lib/prInvolvement.ts";
 import { prRefKey } from "../lib/prRef.ts";
 import { isSortField, sortRows, type SortField } from "../lib/prSort.ts";
+import { groupByStack, type StackGroupKey } from "../lib/stackGrouping.ts";
+import { stackChipLabel } from "../lib/stackLayers.ts";
+import { stackGroupKey } from "../lib/tabGroups.ts";
 import { identityFromBrowseRow } from "../lib/tabIdentity.ts";
 import { relativeTime, secondsUntil } from "../lib/time.ts";
 import { persistGlobal, readGlobal } from "../lib/uiState.ts";
@@ -651,6 +654,7 @@ const Row = ({
   layoutWidth,
   isOpenTab,
   fullFidelityVerdict,
+  member,
   rowsAt,
   onSelect,
 }: {
@@ -682,6 +686,13 @@ const Row = ({
    * thread-blind adapter is the best this row can do, and `CourtDot` says
    * so in its tooltip rather than presenting it as equally authoritative. */
   fullFidelityVerdict: CourtVerdict | undefined;
+  /** Set only when this row sits under a rendered stack header (a group
+   * with >1 visible member) — carries the row's own layer position, mirroring
+   * `SessionsMenu`'s `positionLabel`/`indented` pair so a stack's members
+   * nest under their header the same way there. `isLast` marks the group's
+   * final visible row, which gets the `pr-browser-stack-last` closing
+   * border so the block visibly ends before the next row. */
+  member?: { position: number; isLast?: boolean };
   onSelect: (key: string) => void;
 }): ReactNode => {
   const verdict = fullFidelityVerdict ?? deriveCourtForRow(pr, viewer);
@@ -700,6 +711,11 @@ const Row = ({
     isOpenTab,
     pr.state,
     pr.isDraft,
+    // The stack chip is another sibling on the same line — a row that
+    // gains/loses one (a stack membership answer landing after the row's
+    // first paint) moves the space left for label chips exactly like the
+    // state badge/draft chip already do above.
+    Boolean(pr.stack),
     // The TITLE, because the line's spare width is measured after the title
     // has taken (or been squeezed out of) its own room: a refetch that changes
     // only the title changes how much is left for chips, in both directions. A
@@ -740,6 +756,11 @@ const Row = ({
          * for what `display: flex` on a table cell costs. */}
         <span className="pr-browser-title-inner">
           {isOpenTab && <span className="pr-browser-open-tab-glyph">●</span>}
+          {/* Mirrors `SessionsMenu`'s `positionLabel` prefix ("23 · ") — a
+           * sibling of the truncating title span, not folded into it, so a
+           * long title still ellipsizes on its own and the position stays
+           * fully visible regardless. */}
+          {member && <span className="pr-browser-stack-position">{`${member.position} · `}</span>}
           {/* F15: the title text alone gets the ellipsis treatment — the
            * glyph/chips beside it stay full-size regardless of how long the
            * title is, rather than the whole cell (and everything in it)
@@ -758,6 +779,7 @@ const Row = ({
               {pr.state === "MERGED" ? "merged" : "closed"}
             </span>
           )}
+          {pr.stack && <span className="chip stack-chip">{stackChipLabel(pr.stack)}</span>}
           {pr.isDraft && <span className="chip">draft</span>}
           <LabelChips labels={pr.labels} chipLimit={chipLimit} lineKey={lineKey} />
         </span>
@@ -842,7 +864,14 @@ const Row = ({
   };
   return (
     <tr
-      className={index === activeIndex ? "pr-browser-row active" : "pr-browser-row"}
+      className={[
+        "pr-browser-row",
+        index === activeIndex && "active",
+        member && "pr-browser-stack-member",
+        member?.isLast && "pr-browser-stack-last",
+      ]
+        .filter(Boolean)
+        .join(" ")}
       aria-selected={index === activeIndex}
       // F17: `onMouseEnter` used to move the KEYBOARD cursor to whatever row
       // the mouse happened to pass over — casually moving the mouse (no
@@ -882,6 +911,21 @@ const initialPrefs = () => {
 };
 
 const keyOf = (pr: BrowsePrRow): string => prRefKey(pr);
+
+/** A row's `groupByStack` key (task 5): a row joins a group only when its
+ * OWN `stack` is a real object — `null`/`undefined` both fall through to
+ * `groupByStack`'s own singleton handling, same rule `groupTabs` uses for
+ * tabs. `stackGroupKey` is `tabGroups.ts`'s — the group key two rows share
+ * exactly when they're the same (owner, repo, stack.number) must be
+ * spelled once, not re-derived here. */
+const rowStackKeyOf = (pr: BrowsePrRow): StackGroupKey | null =>
+  pr.stack
+    ? {
+        groupKey: stackGroupKey(pr, pr.stack.number),
+        position: pr.stack.position,
+        stack: { number: pr.stack.number, size: pr.stack.size, baseRefName: pr.stack.baseRefName },
+      }
+    : null;
 
 /** Rows by `keyOf`, first occurrence wins — see the call site for why two
  * pages of the same table can name the same PR twice. */
@@ -1140,9 +1184,37 @@ export const PrBrowser = (): ReactNode => {
     () => sortRows(refined, prefs.sortField, prefs.sortDirection, viewer),
     [refined, prefs.sortField, prefs.sortDirection, viewer],
   );
-  const groups = prefs.groupByRepoOn && scope.kind !== "repo" ? groupByRepo(sorted) : null;
+  // Two levels of grouping, nested: the existing repo grouping (a "bucket"
+  // per repo, or one implicit bucket covering `sorted` when it's off) and,
+  // WITHIN each bucket, the stack grouping this task adds — rows sharing
+  // (owner, repo, stack.number) render adjacent, in position order,
+  // anchored at the first member's own index in that bucket (task 5's
+  // brief; `groupByStack`'s own rule, shared with `tabGroups.ts`'s tab
+  // strip). One `useMemo`, one O(rows) pass total (`groupByRepo` partitions
+  // once, `groupByStack` partitions each bucket once) — never a
+  // per-row/per-stack scan.
+  const displayGroups = useMemo(() => {
+    const buckets: { repoKey: string | null; rows: BrowsePrRow[] }[] =
+      prefs.groupByRepoOn && scope.kind !== "repo"
+        ? groupByRepo(sorted).map(([repoKey, groupRows]) => ({ repoKey, rows: groupRows }))
+        : [{ repoKey: null, rows: sorted }];
+    return buckets.map((bucket) => ({
+      repoKey: bucket.repoKey,
+      stackGroups: groupByStack(bucket.rows, rowStackKeyOf),
+    }));
+  }, [sorted, prefs.groupByRepoOn, scope.kind]);
 
-  const rowKeys = useMemo(() => sorted.map(keyOf), [sorted]);
+  // The flat DISPLAY order — what keyboard nav walks and what `activeIndex`
+  // indexes into. This can differ from `sorted`'s own order the moment a
+  // stack group's anchor member isn't already adjacent to its other
+  // members (see the brief); rendering must never derive its row list from
+  // `sorted` directly once grouping is in play.
+  const displayRows = useMemo(
+    () => displayGroups.flatMap((bucket) => bucket.stackGroups.flatMap((group) => group.items)),
+    [displayGroups],
+  );
+
+  const rowKeys = useMemo(() => displayRows.map(keyOf), [displayRows]);
   // F17: a refetch that drops the previously active row (merged out of an
   // "open" filter, say) used to clamp the missing index to 0 — snapping
   // the keyboard cursor to the TOP row as if the user had pressed Home, not
@@ -1151,7 +1223,7 @@ export const PrBrowser = (): ReactNode => {
   // `activeKey === null` (never selected yet) is the one case that still
   // defaults to row 0, so Enter works immediately on a fresh table.
   const activeIndex = activeKey === null ? 0 : rowKeys.indexOf(activeKey);
-  const activeRow = activeIndex >= 0 ? (sorted[activeIndex] ?? null) : null;
+  const activeRow = activeIndex >= 0 ? (displayRows[activeIndex] ?? null) : null;
 
   const openTabKeys = useMemo(() => new Set(tabs.map(prRefKey)), [tabs]);
   // Free consistency (tab-identity design §5's "dashboard rows render" row):
@@ -1283,7 +1355,11 @@ export const PrBrowser = (): ReactNode => {
     narrow: narrowLabels,
   });
 
-  const renderRow = (pr: BrowsePrRow, index: number): ReactNode => (
+  const renderRow = (
+    pr: BrowsePrRow,
+    index: number,
+    member?: { position: number; isLast?: boolean },
+  ): ReactNode => (
     <Row
       key={keyOf(pr)}
       pr={pr}
@@ -1291,6 +1367,7 @@ export const PrBrowser = (): ReactNode => {
       activeIndex={activeIndex}
       viewer={viewer}
       filter={prefs.filter}
+      member={member}
       columns={columns}
       chipLimit={chipLimit}
       layoutWidth={layoutWidth}
@@ -1302,25 +1379,52 @@ export const PrBrowser = (): ReactNode => {
   );
 
   const tableBody = ((): ReactNode => {
-    if (groups) {
-      let index = 0;
-      return groups.map(([repoKey, groupRows]) => (
-        // F16: was a bare `<>` — unkeyed, so React had no stable identity
-        // for a whole group across a re-order (a sort-field flip moving a
-        // repo's position in `groups`), only for the `tr`s inside it.
-        <Fragment key={repoKey}>
-          <tr key={`${repoKey}-header`} className="pr-browser-group-header">
-            <td colSpan={columns.length}>{repoKey}</td>
+    // Runs across every bucket/group below, so a row's `index` prop (what
+    // `Row` compares against `activeIndex`) lands on its DISPLAY position —
+    // the same order `displayRows`/`rowKeys` above were built from.
+    let index = 0;
+    return displayGroups.map((bucket, bucketIndex) => (
+      // F16: was a bare `<>` — unkeyed, so React had no stable identity
+      // for a whole group across a re-order (a sort-field flip moving a
+      // repo's position), only for the `tr`s inside it.
+      <Fragment key={bucket.repoKey ?? `__all-${bucketIndex}`}>
+        {bucket.repoKey !== null && (
+          <tr key={`${bucket.repoKey}-header`} className="pr-browser-group-header">
+            <td colSpan={columns.length}>{bucket.repoKey}</td>
           </tr>
-          {groupRows.map((pr) => {
-            const rowIndex = index;
-            index += 1;
-            return renderRow(pr, rowIndex);
-          })}
-        </Fragment>
-      ));
-    }
-    return sorted.map((pr, index) => renderRow(pr, index));
+        )}
+        {bucket.stackGroups.map((group) => (
+          <Fragment key={group.key}>
+            {/* A stack group with only ONE visible member shows the row's
+             * own chip (see `Row`) but no header — the header exists to say
+             * "these rows are one stack", which a single row doesn't need
+             * saying about itself. */}
+            {group.stack && group.items.length > 1 && (
+              <tr key={`${group.key}-header`} className="pr-browser-stack-header">
+                {/* An empty first cell for the Court column, then the label
+                 * in a `colSpan` over everything else — so the label text
+                 * lands flush with normal rows' `#` column (where the
+                 * indented members visibly sit to its right) instead of
+                 * starting under Court like it used to. */}
+                <td></td>
+                <td colSpan={columns.length - 1}>
+                  {`Stack #${group.stack.number} · lands on ${group.stack.baseRefName}`}
+                </td>
+              </tr>
+            )}
+            {group.items.map((pr, itemIndex) => {
+              const rowIndex = index;
+              index += 1;
+              const member =
+                group.stack && group.items.length > 1 && pr.stack
+                  ? { position: pr.stack.position, isLast: itemIndex === group.items.length - 1 }
+                  : undefined;
+              return renderRow(pr, rowIndex, member);
+            })}
+          </Fragment>
+        ))}
+      </Fragment>
+    ));
   })();
 
   const emptyMessage = (): string => {

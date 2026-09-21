@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { PrLifecyclePayload } from "@purr/api-types";
+import type { PrIdentity, PrLifecyclePayload, PrRefPayload } from "@purr/api-types";
 
-import { refresh, openPr, returnToPrReview } from "../actions.ts";
+import { refresh, openPr, openPrBackground, returnToPrReview } from "../actions.ts";
 import { deriveCourt } from "../lib/court.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { samePrRef } from "../lib/hash.ts";
 import { refreshKey, useInflight } from "../lib/inflight.ts";
 import { prStatusChip } from "../lib/prState.ts";
+import { stackChipLabel } from "../lib/stackLayers.ts";
+import { mergedIntoLabel } from "../lib/tabIdentity.ts";
 import { pendingCommentCount } from "../lib/threads.ts";
 import { exactTime, relativeTime } from "../lib/time.ts";
 import { useIsTruncated } from "../lib/useIsTruncated.ts";
@@ -58,8 +60,11 @@ import styles from "./Toolbar.module.css";
  * activity. The button's accessible name stays the short "Refresh" /
  * "Refreshing…" — this longer, situational message lives in the tooltip only.
  */
-const refreshTitle = (status: { changed: boolean; headMoved: boolean } | undefined): string => {
+const refreshTitle = (
+  status: { changed: boolean; headMoved: boolean; baseMoved: boolean } | undefined,
+): string => {
   if (status?.headMoved) return "New commits upstream — click to refresh (R)";
+  if (status?.baseMoved) return "PR retargeted upstream — click to refresh (R)";
   if (status?.changed) return "PR updated upstream — click to refresh (R)";
   return "Re-fetch the PR (R)";
 };
@@ -73,9 +78,11 @@ export const lifecycleTooltip = (
   lifecycle: PrLifecyclePayload,
   kind: string,
   repoUrl: string | null,
+  mergedInto: string | null,
 ): ReactNode | null => {
   if (kind === "merged" && lifecycle.merged) {
-    const { by, at, commitOid, into } = lifecycle.merged;
+    const { by, at, commitOid } = lifecycle.merged;
+    const into = mergedInto ?? lifecycle.merged.into;
     return (
       <>
         Merged by {by ?? "someone"} into <code>{into}</code> · {relativeTime(at)} ({exactTime(at)})
@@ -100,6 +107,15 @@ export const lifecycleTooltip = (
     return <>Closed · {relativeTime(lifecycle.closedAt)}</>;
   }
   return null;
+};
+
+const handleOpenLayer = (
+  layerTargetRef: PrRefPayload,
+  identity: PrIdentity,
+  activate: boolean,
+): void => {
+  if (activate) openPr(layerTargetRef, identity);
+  else openPrBackground(layerTargetRef, identity);
 };
 
 export interface ToolbarProps {}
@@ -155,12 +171,12 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
   // Toasts once per (PR, drift) pair
   const notifiedDrift = useRef<Set<string>>(new Set());
   useEffect(() => {
-    if (!activeRef || !status?.headMoved) return;
+    if (!activeRef || (!status?.headMoved && !status?.baseMoved)) return;
     const key = `${prTabKey(activeRef)}:${status.updatedAt}`;
     if (notifiedDrift.current.has(key)) return;
     notifiedDrift.current.add(key);
-    toast("New commits on this PR — refresh");
-  }, [activeRef, status?.headMoved, status?.updatedAt]);
+    toast(status.headMoved ? "New commits on this PR — refresh" : "PR retargeted — refresh");
+  }, [activeRef, status?.headMoved, status?.baseMoved, status?.updatedAt]);
 
   const stateChip = pr
     ? prStatusChip(checks?.prState ?? pr.state, checks?.isDraft ?? pr.isDraft)
@@ -178,10 +194,19 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
   const [titleRef, titleTruncated] = useIsTruncated();
   const repoLabel = session?.repo ?? (activeRef ? `${activeRef.owner}/${activeRef.repo}` : "");
   const repoUrl = pr?.url.replace(/\/pull\/\d+.*$/, "") ?? null;
+  const activeIdentity = activeRef ? identities[prTabKey(activeRef)] : undefined;
   const stateChipTooltip =
     pr && stateChip
-      ? lifecycleTooltip(checks?.lifecycle ?? pr.lifecycle, stateChip.kind, repoUrl)
+      ? lifecycleTooltip(
+          checks?.lifecycle ?? pr.lifecycle,
+          stateChip.kind,
+          repoUrl,
+          mergedIntoLabel(checks?.lifecycle ?? pr.lifecycle, activeIdentity?.stack),
+        )
       : null;
+
+  const stack = activeIdentity?.stack;
+  const openKeys = useMemo(() => new Set(tabs.map(prTabKey)), [tabs]);
 
   const courtVerdict = useMemo(() => {
     if (!pr || !review) return null;
@@ -496,6 +521,11 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
               progressTooltip={progressTooltip}
               progressPercent={progressPercent}
               cycleProgressMode={cycleProgressMode}
+              activeRef={activeRef ?? undefined}
+              stack={stack}
+              stackAsOf={activeIdentity?.asOf}
+              openKeys={openKeys}
+              onOpenLayer={handleOpenLayer}
             />
           )}
 
@@ -511,6 +541,12 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
                 {stateChip.label}
               </span>
             ))}
+
+          {stack && (
+            <button type="button" className="chip stack-chip" onClick={() => setDetailsOpen(true)}>
+              {stackChipLabel(stack)}
+            </button>
+          )}
 
           {pr ? (
             titleTruncated ? (

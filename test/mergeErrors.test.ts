@@ -33,6 +33,10 @@ const TABLE: [message: string, code: MergeErrorCode][] = [
   ["The branch must not contain merge commits", "rebase_conflict"],
   ["Resource not accessible by integration", "forbidden"],
   ["Must have push access to repository", "forbidden"],
+  [
+    "This pull request is part of a stack and must be merged using the asynchronous merge REST API.",
+    "stack_requires_async",
+  ],
 ];
 
 for (const [message, code] of TABLE) {

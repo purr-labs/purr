@@ -495,3 +495,55 @@ void test("no prs param answers an empty payload without spawning anything", asy
   assert.equal(payload.remote.status, "ok");
   assert.equal(gh.recorded().length, 0);
 });
+
+/* ------------------------------------------------------------- 28: stack */
+
+void test("stack round-trips through the identity route; the offline floor never invents one", async (t) => {
+  const stateDir = useTempStateDir(t);
+  writeSavedState(stateDir, "octo/purr", 7, "Add widgets to the settings modal");
+  withHealthyBudget(t);
+  const gh = installFakeGh(t, { defaultDeny: true });
+  gh.respondWhen(
+    "PrIdentityFields",
+    identityResponse({
+      p0: identityNode("Add widgets to the settings modal", {
+        stackEntry: { position: 23 },
+        stack: {
+          number: 131,
+          size: 25,
+          baseRefName: "main",
+          entries: {
+            nodes: [
+              {
+                position: 23,
+                pullRequest: {
+                  number: 7,
+                  title: "Add widgets to the settings modal",
+                  state: "OPEN",
+                  isDraft: false,
+                  headRefName: "feat/widgets",
+                },
+              },
+            ],
+          },
+        },
+      }),
+    }),
+  );
+
+  const onlineBase = await startTestServer(t);
+  const online = await json<PrIdentitiesPayload>(await fetch(url(onlineBase, ["octo/purr#7"])));
+  assert.equal(online.identities["octo/purr#7"]?.stack?.number, 131);
+  assert.equal(online.identities["octo/purr#7"]?.stack?.layers[0]?.number, 7);
+
+  // The offline floor (a saved review-state file) knows only title/asOf —
+  // §9's rule that a source that doesn't know reports absent, not null. A
+  // FRESH server (its own 30s identity cache, `src/prIdentity.ts`) so this
+  // second call actually reaches `gh` instead of replaying the cached "ok"
+  // above for the same key.
+  gh.respondWhen("PrIdentityFields", "!error:dial tcp: lookup api.github.com: no such host");
+  const offlineBase = await startTestServer(t);
+  const offline = await json<PrIdentitiesPayload>(await fetch(url(offlineBase, ["octo/purr#7"])));
+  assert.equal(offline.remote.status, "offline");
+  assert.equal("stack" in (offline.identities["octo/purr#7"] ?? {}), false);
+});

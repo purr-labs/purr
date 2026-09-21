@@ -130,6 +130,56 @@ describe("PrDetailsPopover", () => {
     expect(dialog.textContent).not.toContain("Online");
   });
 
+  it("renders the stack map instead of branch chips when a stack is present", () => {
+    const stack = {
+      number: 131,
+      size: 3,
+      position: 2,
+      baseRefName: "main",
+      layers: [
+        {
+          number: 100,
+          position: 1,
+          title: "layer one",
+          state: "MERGED" as const,
+          isDraft: false,
+          headRefName: "v1",
+        },
+        {
+          number: 128,
+          position: 2,
+          title: "layer two",
+          state: "OPEN" as const,
+          isDraft: false,
+          headRefName: "v2",
+        },
+        {
+          number: 129,
+          position: 3,
+          title: "layer three",
+          state: "OPEN" as const,
+          isDraft: false,
+          headRefName: "v3",
+        },
+      ],
+    };
+    renderDetails({
+      activeRef: { owner: "octo", repo: "purr", number: 128 },
+      stack,
+      stackAsOf: "2026-09-15T00:00:00Z",
+      openKeys: new Set(["octo/purr#128"]),
+      onOpenLayer: vi.fn(),
+    });
+    expect(screen.queryByText(/→/)).toBeNull();
+    expect(screen.getByText("Stack #131 · 3 layers · lands on main")).toBeTruthy();
+  });
+
+  it("keeps the branch chips when stack is absent", () => {
+    renderDetails();
+    expect(screen.queryByText("Stack #")).toBeNull();
+    expect(screen.getByText("widgets")).toBeTruthy();
+  });
+
   it("handles absent checks honestly with 'No checks'", () => {
     const checks = makeChecksPayload({ checks: makeChecksRollup({ checks: [] }) });
     renderDetails({
@@ -206,6 +256,38 @@ describe("PrDetailsPopover", () => {
     expect(commitLink.getAttribute("href")).toBe(
       "https://github.com/octo/purr/commit/1234567890abcdef",
     );
+  });
+
+  it("shows the stack's trunk, not the layer's own base, for a merged stacked PR", () => {
+    const lifecycle: PrLifecyclePayload = {
+      merged: {
+        by: "alice",
+        at: "2026-09-01T12:00:00Z",
+        into: "layer-1",
+        commitOid: "1234567890abcdef",
+      },
+      closedAt: null,
+    };
+    const session = makeSession({
+      viewerLogin: "octouser",
+      pr: {
+        ...makeSession().pr,
+        state: "MERGED" as PrGithubState,
+        lifecycle,
+      },
+    });
+    renderDetails({
+      session,
+      pr: session.pr,
+      stateChip: { kind: "merged", label: "Merged" },
+      reviewManagementLocked: true,
+      checks: makeChecksPayload({ lifecycle, prState: "MERGED" }),
+      stack: { number: 9, size: 3, position: 2, baseRefName: "main", layers: [] },
+    });
+
+    const dialog = screen.getByRole("dialog", { name: "PR details" });
+    expect(dialog.textContent).toContain("Merged by alice into main");
+    expect(dialog.textContent).not.toContain("into layer-1");
   });
 
   it("shows closed lifecycle when closed without merging", () => {
