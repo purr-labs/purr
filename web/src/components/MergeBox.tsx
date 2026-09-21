@@ -21,10 +21,16 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Menu } from "@base-ui/react";
 
-import { deleteHeadBranch, mergePullRequest } from "../actions.ts";
-import { pushDismissible } from "../lib/dismissStack.ts";
-import { deleteBranchKey, mergeKey, useInflight } from "../lib/inflight.ts";
 import {
+  deleteHeadBranch,
+  disableAutoMerge,
+  enableAutoMerge,
+  mergePullRequest,
+} from "../actions.ts";
+import { pushDismissible } from "../lib/dismissStack.ts";
+import { autoMergeKey, deleteBranchKey, mergeKey, useInflight } from "../lib/inflight.ts";
+import {
+  autoMergeRequestFor,
   headMovedUnderEditor,
   initialMergeBoxUi,
   mergeBoxView,
@@ -33,10 +39,12 @@ import {
   type MergeBoxView,
 } from "../lib/mergeBox.ts";
 import {
+  AUTO_MERGE_REQUIREMENTS_NOTE,
   CANCEL,
   COMMIT_MESSAGE_LABEL,
   COMMIT_TITLE_LABEL,
   DELETE_BRANCH_BUTTON,
+  DISABLE_AUTO_MERGE_BUTTON,
   RESET_TO_DEFAULT,
 } from "../lib/mergeCopy.ts";
 import { mergeBoxKey, useChecks, useMergeBox, useSession, useStatus } from "../queries.ts";
@@ -185,7 +193,9 @@ const useMergeBoxUi = (
 } => {
   const [own, setOwn] = useState(initialMergeBoxUi);
   const pr = useUi((state) => state.pr);
-  const busy = useInflight(pr ? mergeKey(pr) : null);
+  const mergeBusy = useInflight(pr ? mergeKey(pr) : null);
+  const autoMergeBusy = useInflight(pr ? autoMergeKey(pr) : null);
+  const busy = mergeBusy || autoMergeBusy;
   const online = useGithubReachable();
   const headMoved = useStatus().data?.headMoved ?? false;
 
@@ -247,6 +257,7 @@ export const MergeBox = (): ReactNode => {
   const checks = useChecks().data;
   const status = useStatus().data;
   const deleting = useInflight(pr ? deleteBranchKey(pr) : null);
+  const autoMergeBusy = useInflight(pr ? autoMergeKey(pr) : null);
 
   // `m`'s destination. A nonce, not a boolean: switching to a tab whose pane is
   // already open must not steal the keyboard (see `mergeFocusNonce` in store.ts).
@@ -351,12 +362,16 @@ export const MergeBox = (): ReactNode => {
 
   const confirm = async (): Promise<void> => {
     try {
-      await mergePullRequest(mergeRequestFor(payload, ui));
+      if (view.isAutoMerge) {
+        await enableAutoMerge(autoMergeRequestFor(payload, ui));
+      } else {
+        await mergePullRequest(mergeRequestFor(payload, ui));
+      }
       collapse();
     } catch {
-      // `mergePullRequest` already toasted and invalidated the box. The editor
-      // deliberately stays expanded with the user's text: a refusal is a state
-      // they may want to act on, not a reason to lose what they wrote (§4.3).
+      // `mergePullRequest`/`enableAutoMerge` already toasted and invalidated the box.
+      // The editor deliberately stays expanded with the user's text: a refusal is a
+      // state they may want to act on, not a reason to lose what they wrote (§4.3).
     }
   };
 
@@ -370,7 +385,10 @@ export const MergeBox = (): ReactNode => {
       </div>
 
       {view.autoMergeNotice !== null && (
-        <div className="merge-note merge-auto-merge">{view.autoMergeNotice}</div>
+        <div className="merge-note merge-auto-merge">
+          <span>{view.autoMergeNotice}</span>
+          <span className="merge-auto-merge-sub">{AUTO_MERGE_REQUIREMENTS_NOTE}</span>
+        </div>
       )}
       {view.staleNotice !== null && (
         <div className="merge-note merge-stale">{view.staleNotice}</div>
@@ -400,7 +418,24 @@ export const MergeBox = (): ReactNode => {
         <div className="merge-note">{view.branch.text}</div>
       )}
 
-      {view.kind === "merge" && (
+      {view.kind === "merge" && view.canDisableAutoMerge && (
+        <div className="merge-actions">
+          <button
+            type="button"
+            className="btn merge-disable-auto"
+            disabled={autoMergeBusy}
+            onClick={() => void disableAutoMerge()}
+          >
+            <ButtonProgress
+              busy={autoMergeBusy}
+              idleLabel={DISABLE_AUTO_MERGE_BUTTON}
+              busyLabel="Disabling…"
+            />
+          </button>
+        </div>
+      )}
+
+      {view.kind === "merge" && (payload.autoMerge === null || payload.canMerge) && (
         <>
           {/* Step 1. Expands only — nothing here sends a request. */}
           <div className="merge-actions">
@@ -476,7 +511,7 @@ export const MergeBox = (): ReactNode => {
                   <ButtonProgress
                     busy={ui.busy}
                     idleLabel={view.confirmLabel}
-                    busyLabel="Merging…"
+                    busyLabel={view.isAutoMerge ? "Enabling…" : "Merging…"}
                   />
                 </button>
                 <button type="button" className="btn btn-ghost" onClick={collapse}>

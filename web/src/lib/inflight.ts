@@ -296,6 +296,11 @@ export const assigneeKey = (ref: PrRefPayload, login: string): string =>
 export const mergeKey = (ref: PrRefPayload): string => `merge:${prTabKey(ref)}`;
 
 /**
+ * Enabling or disabling auto-merge on one PR.
+ */
+export const autoMergeKey = (ref: PrRefPayload): string => `autoMerge:${prTabKey(ref)}`;
+
+/**
  * Deleting the head branch after a merge — its own key, not `mergeKey`'s. The
  * post-merge **Delete branch** button can be clicked while nothing else is in
  * flight, and a merge that requested deletion inline performs it inside the

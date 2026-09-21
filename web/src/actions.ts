@@ -10,6 +10,9 @@ import type {
   DiffFile,
   FileView,
   DeleteBranchResultPayload,
+  DisableAutoMergeResultPayload,
+  EnableAutoMergeRequestBody,
+  EnableAutoMergeResultPayload,
   NotePayload,
   NotesPayload,
   MergeBoxPayload,
@@ -49,6 +52,7 @@ import { filesUnderDir, underDir } from "./lib/folderView.ts";
 import { inboxItems, nextUnresolvedAfter } from "./lib/inbox.ts";
 import {
   assigneeKey,
+  autoMergeKey,
   deleteBranchKey,
   bulkReviewedKey,
   commentKey,
@@ -77,7 +81,13 @@ import {
   submitKey,
 } from "./lib/inflight.ts";
 import { mapLine } from "./lib/lineMap.ts";
-import { MERGING_IN_BACKGROUND, mergeQueueNotice, mergedToast } from "./lib/mergeCopy.ts";
+import {
+  MERGING_IN_BACKGROUND,
+  autoMergeDisabledToast,
+  autoMergeEnabledToast,
+  mergeQueueNotice,
+  mergedToast,
+} from "./lib/mergeCopy.ts";
 import { threadAnchorLine } from "./lib/threads.ts";
 import { headPathOf, pathAtScope, type BlobRef } from "./lib/threadPlacement.ts";
 import { toggleReactionInPayload, viewerHasReaction } from "./lib/reactions.ts";
@@ -1936,6 +1946,53 @@ const deleteHeadBranchOn = async (pr: PrRefPayload): Promise<void> => {
 export const deleteHeadBranch = (): Promise<void> => {
   const pr = activePr();
   return runExclusive(deleteBranchKey(pr), () => deleteHeadBranchOn(pr));
+};
+
+/**
+ * Enables auto-merge on the active PR.
+ */
+const enableAutoMergeOn = async (
+  pr: PrRefPayload,
+  input: EnableAutoMergeRequestBody,
+): Promise<EnableAutoMergeResultPayload> => {
+  try {
+    const result = await post<EnableAutoMergeResultPayload>(prUrl(pr, "/merge/enable-auto"), input);
+    void queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
+    toast(autoMergeEnabledToast({ number: pr.number, method: input.method }));
+    return result;
+  } catch (error) {
+    void queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
+    failureToast("Failed to enable auto-merge", error);
+    throw error;
+  }
+};
+
+export const enableAutoMerge = (
+  input: EnableAutoMergeRequestBody,
+): Promise<EnableAutoMergeResultPayload> => {
+  const pr = activePr();
+  return runExclusive(autoMergeKey(pr), () => enableAutoMergeOn(pr, input));
+};
+
+/**
+ * Disables auto-merge on the active PR.
+ */
+const disableAutoMergeOn = async (pr: PrRefPayload): Promise<DisableAutoMergeResultPayload> => {
+  try {
+    const result = await post<DisableAutoMergeResultPayload>(prUrl(pr, "/merge/disable-auto"), {});
+    void queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
+    toast(autoMergeDisabledToast({ number: pr.number }));
+    return result;
+  } catch (error) {
+    void queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
+    failureToast("Failed to disable auto-merge", error);
+    throw error;
+  }
+};
+
+export const disableAutoMerge = (): Promise<DisableAutoMergeResultPayload> => {
+  const pr = activePr();
+  return runExclusive(autoMergeKey(pr), () => disableAutoMergeOn(pr));
 };
 
 /**

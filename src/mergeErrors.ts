@@ -45,6 +45,7 @@ const MESSAGE_CODES: readonly [pattern: string, code: MergeErrorCode][] = [
   // own `box.stack` detection should route these through the async endpoint
   // before this is ever reached; kept as a defensive classification.
   ["must be merged using the asynchronous merge rest api", "stack_requires_async"],
+  ["auto-merge is not supported for stacked pull requests", "not_mergeable"],
 ];
 
 /** The full text a gh failure carries: its message plus whatever it put on stderr. */

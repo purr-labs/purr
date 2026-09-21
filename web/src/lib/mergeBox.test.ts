@@ -11,6 +11,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  autoMergeRequestFor,
   editorValues,
   initialMergeBoxUi,
   mergeBoxView,
@@ -483,6 +484,49 @@ describe("queue and auto-merge", () => {
     );
     expect(box.autoMergeNotice).toBe("Auto-merge enabled by alice (squash)");
     expect(box.canConfirm).toBe(true);
+  });
+
+  it("offers Enable auto-merge when blocked and viewer can enable auto-merge", () => {
+    const box = view(
+      makeMergeBox({
+        canMerge: false,
+        gate: "blocked",
+        viewerCanEnableAutoMerge: true,
+      }),
+    );
+    expect(box.isAutoMerge).toBe(true);
+    expect(box.buttonLabel).toBe("Enable auto-merge");
+    expect(box.confirmLabel).toBe("Confirm auto-merge");
+    expect(box.canStart).toBe(true);
+    expect(box.disabledReason).toBe(null);
+  });
+
+  it("enables confirm and generates auto-merge request body when expanded", () => {
+    const payload = makeMergeBox({
+      canMerge: false,
+      gate: "blocked",
+      viewerCanEnableAutoMerge: true,
+    });
+    const ui = restingMergeUi({ expanded: true, armed: true });
+    const box = mergeBoxView(payload, ui, mergePrContext);
+    expect(box.canConfirm).toBe(true);
+    const req = autoMergeRequestFor(payload, ui);
+    expect(req).toEqual({
+      method: "SQUASH",
+      expectedHeadOid: payload.headRefOid,
+      commitHeadline: "Add widgets (#7)",
+      commitBody: "Co-authored-by: someone <s@s>",
+    });
+  });
+
+  it("reports canDisableAutoMerge when auto-merge is active", () => {
+    const box = view(
+      makeMergeBox({
+        autoMerge: { enabledAt: "2026-09-01T00:00:00Z", mergeMethod: "SQUASH", login: "alice" },
+        viewerCanDisableAutoMerge: true,
+      }),
+    );
+    expect(box.canDisableAutoMerge).toBe(true);
   });
 });
 

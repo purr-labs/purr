@@ -24,6 +24,8 @@ import {
   toggleHunkMark,
   toggleLineMark,
   deleteHeadBranch,
+  disableAutoMerge,
+  enableAutoMerge,
   mergePullRequest,
   ensureRangeView,
   retryScopeView,
@@ -58,6 +60,7 @@ import {
 } from "./actions.ts";
 import { CONTEXT_STEPS } from "./lib/diff.ts";
 import {
+  autoMergeKey,
   commentKey,
   deleteBranchKey,
   isInflight,
@@ -2955,6 +2958,57 @@ describe("deleteHeadBranch", () => {
     );
     await deleteHeadBranch();
     expect(useUi.getState().toast).toMatch(/Couldn't delete the branch: Branch is protected/);
+  });
+});
+
+describe("enableAutoMerge and disableAutoMerge", () => {
+  it("enableAutoMerge single-flights under autoMergeKey, posts to /merge/enable-auto, and toasts", async () => {
+    let release!: () => void;
+    const spy = vi.fn<FakeFetch>(
+      () =>
+        new Promise((resolve) => {
+          release = () =>
+            resolve({
+              ok: true,
+              json: () =>
+                Promise.resolve({
+                  autoMerge: {
+                    enabledAt: "2026-09-01T00:00:00Z",
+                    mergeMethod: "SQUASH",
+                    login: "octocat",
+                  },
+                }),
+            });
+        }),
+    );
+    vi.stubGlobal("fetch", spy);
+    const body = {
+      method: "SQUASH" as const,
+      expectedHeadOid: "a".repeat(40),
+      commitHeadline: "feat: add widgets",
+      commitBody: "",
+    };
+    const first = enableAutoMerge(body);
+    const second = enableAutoMerge(body);
+    expect(isInflight(autoMergeKey(fixtureRef))).toBe(true);
+    release();
+    await Promise.all([first, second]);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0]![0]).toBe("/api/pr/octo/purr/7/merge/enable-auto");
+    expect(useUi.getState().toast).toContain("Auto-merge enabled for #7 (squash)");
+  });
+
+  it("disableAutoMerge posts to /merge/disable-auto and toasts", async () => {
+    const spy = vi.fn<FakeFetch>(() =>
+      Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({ disabled: true }),
+      }),
+    );
+    vi.stubGlobal("fetch", spy);
+    await disableAutoMerge();
+    expect(spy.mock.calls[0]![0]).toBe("/api/pr/octo/purr/7/merge/disable-auto");
+    expect(useUi.getState().toast).toContain("Auto-merge disabled for #7");
   });
 });
 

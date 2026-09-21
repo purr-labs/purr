@@ -12,6 +12,7 @@
 // See §1/§3 of `docs/superpowers/specs/2026-09-02-merge-design.md`.
 
 import type {
+  EnableAutoMergeRequestBody,
   MergeBoxPayload,
   MergeCommitDefaults,
   MergeMethod,
@@ -19,8 +20,10 @@ import type {
 } from "@purr/api-types";
 
 import {
+  CONFIRM_AUTO_MERGE_BUTTON,
   DELETE_BRANCH_CHECKBOX,
   EMPTY_HEADLINE,
+  ENABLE_AUTO_MERGE_BUTTON,
   HEAD_MOVED_NOTICE,
   MERGE_DISABLED_HERE,
   MERGE_METHOD_COPY,
@@ -119,6 +122,10 @@ export interface MergeBoxView {
   /** Absent for `REBASE`, while collapsed, and for any stacked PR (`editorNote`
    * takes its place — §5.4). */
   editor: MergeEditorView | null;
+  /** Whether the primary action is enabling auto-merge. */
+  isAutoMerge: boolean;
+  /** Whether auto-merge can be disabled right now. */
+  canDisableAutoMerge: boolean;
   /** The line replacing the editor for a stacked PR, while expanded: GitHub
    * writes the commit messages for a stack merge, so there is nothing to edit
    * (§5.4). Null unless `payload.stack !== null` and the box is expanded. */
@@ -188,12 +195,16 @@ export const selectedMethod = (payload: MergeBoxPayload, ui: MergeBoxUi): MergeM
  *
  * Returning null means the button is live.
  */
-const startDisabledReason = (payload: MergeBoxPayload, ui: MergeBoxUi): string | null => {
+const startDisabledReason = (
+  payload: MergeBoxPayload,
+  ui: MergeBoxUi,
+  isAutoMerge = false,
+): string | null => {
   if (payload.mergeDisabled) return MERGE_DISABLED_HERE;
   if (!payload.writeAccess) return NO_WRITE_ACCESS;
   if (!ui.online) return OFFLINE_MERGE_DISABLED;
   if (ui.headMoved) return HEAD_MOVED_NOTICE;
-  if (!payload.canMerge) {
+  if (!payload.canMerge && !isAutoMerge) {
     const strip = stripFor(payload);
     return strip.detail ?? strip.headline;
   }
@@ -291,7 +302,11 @@ export const mergeBoxView = (
   const strip = stripFor(payload);
   const selected = selectedMethod(payload, ui);
   const copy = MERGE_METHOD_COPY[selected];
-  const disabledReason = startDisabledReason(payload, ui);
+  const isAutoMerge =
+    !payload.canMerge && payload.viewerCanEnableAutoMerge && payload.autoMerge === null;
+  const canDisableAutoMerge =
+    payload.viewerCanDisableAutoMerge && !payload.mergeDisabled && ui.online && !ui.busy;
+  const disabledReason = startDisabledReason(payload, ui, isAutoMerge);
   // GitHub's async merge endpoint (§5.4) merges this PR AND every unmerged layer
   // below it together — `k === 1` (the bottom layer alone, or a non-stacked PR)
   // confirms exactly like today; only `k > 1` gets the stack-flavoured copy.
@@ -331,15 +346,20 @@ export const mergeBoxView = (
     })),
     selected,
     explainer: copy.explainer(pr.commitCount),
-    buttonLabel:
-      stack !== null && stack.merging.length > 1
+    isAutoMerge,
+    canDisableAutoMerge,
+    buttonLabel: isAutoMerge
+      ? ENABLE_AUTO_MERGE_BUTTON
+      : stack !== null && stack.merging.length > 1
         ? stackMergeButtonLabel(stack.merging.length, stack.baseRefName)
         : copy.button,
-    confirmLabel: copy.confirm,
+    confirmLabel: isAutoMerge ? CONFIRM_AUTO_MERGE_BUTTON : copy.confirm,
     // The accessible name names the METHOD and the PR: a screen-reader user
     // confirming an irreversible action on one of several open tabs has to hear
     // which one, and the visible label alone does not say (§3.6, a11y).
-    confirmAccessibleName: `${copy.confirm} — #${pr.number} into ${payload.baseRefName}`,
+    confirmAccessibleName: isAutoMerge
+      ? `${CONFIRM_AUTO_MERGE_BUTTON} (${copy.title.toLowerCase()}) — #${pr.number} into ${payload.baseRefName}`
+      : `${copy.confirm} — #${pr.number} into ${payload.baseRefName}`,
     targetLine: mergeTargetLine({
       headRefName: payload.headRefName,
       baseRefName: payload.baseRefName,
@@ -358,7 +378,8 @@ export const mergeBoxView = (
     // precisely how the user accepts a new head, so blocking it would leave them
     // with a permanently dead box and no way out (§3.4 says "collapses to step 1",
     // which only means anything if step 1 still works).
-    canStart: kind === "merge" && disabledReason === null && !ui.busy,
+    canStart:
+      kind === "merge" && disabledReason === null && !ui.busy && (payload.canMerge || isAutoMerge),
     // Every condition for step 1, PLUS the four that only apply to step 2: the
     // editor must be open, the 300ms arming window must have passed (§3.1), the box
     // must not be mid-refetch (§4.3 — re-arm on SETTLE, not on the invalidate), and
@@ -373,13 +394,18 @@ export const mergeBoxView = (
       ui.armed &&
       !ui.refetching &&
       !headUnderEditorMoved &&
-      !headlineEmpty,
+      !headlineEmpty &&
+      (payload.canMerge || isAutoMerge),
     disabledReason: headUnderEditorMoved
       ? HEAD_MOVED_NOTICE
       : headlineEmpty
         ? EMPTY_HEADLINE
         : disabledReason,
-    branch: branchAffordance(payload, ui),
+    branch: isAutoMerge
+      ? payload.branchDeletion.automatic
+        ? { kind: "note", text: autoDeleteNotice(payload.headRefName) }
+        : null
+      : branchAffordance(payload, ui),
     queueNotice: queued
       ? [
           mergeQueueNotice(payload.baseRefName),
@@ -466,6 +492,22 @@ export const mergeRequestFor = (
     // as `branchAffordance`'s own stack guard — the view-model states the rule
     // rather than leaning on the server always sending `offered: false` here).
     deleteBranch: payload.stack === null && ui.deleteBranch && payload.branchDeletion.offered,
+    ...(editor !== null && { commitHeadline: editor.headline, commitBody: editor.body }),
+  };
+};
+
+/**
+ * The request body for enabling auto-merge.
+ */
+export const autoMergeRequestFor = (
+  payload: MergeBoxPayload,
+  ui: MergeBoxUi,
+): EnableAutoMergeRequestBody => {
+  const method = selectedMethod(payload, ui);
+  const editor = editorValues(payload, ui, method);
+  return {
+    method,
+    expectedHeadOid: payload.headRefOid,
     ...(editor !== null && { commitHeadline: editor.headline, commitBody: editor.body }),
   };
 };

@@ -462,7 +462,7 @@ void test("no queue on the base means no banner, even with a stale entry", () =>
   assert.equal(box.queue, null);
 });
 
-void test("auto-merge is reported for display only", () => {
+void test("auto-merge is reported when enabled", () => {
   const box = derive({
     pr: {
       autoMergeRequest: {
@@ -479,7 +479,56 @@ void test("auto-merge is reported for display only", () => {
   });
   // A manual merge is still allowed alongside it (§1.3).
   assert.equal(box.canMerge, true);
+  assert.equal(box.viewerCanDisableAutoMerge, true);
   assert.equal(derive({}).autoMerge, null);
+});
+
+void test("viewerCanEnableAutoMerge is true when PR is blocked and auto-merge is allowed", () => {
+  const box = derive({
+    pr: {
+      mergeStateStatus: "BLOCKED",
+    },
+  });
+  assert.equal(box.canMerge, false);
+  assert.equal(box.autoMergeAllowed, true);
+  assert.equal(box.viewerCanEnableAutoMerge, true);
+  assert.equal(box.viewerCanDisableAutoMerge, false);
+});
+
+void test("viewerCanEnableAutoMerge is false when repo disallows auto-merge", () => {
+  const box = derive({
+    repository: { autoMergeAllowed: false },
+    pr: { mergeStateStatus: "BLOCKED" },
+  });
+  assert.equal(box.autoMergeAllowed, false);
+  assert.equal(box.viewerCanEnableAutoMerge, false);
+});
+
+void test("viewerCanEnableAutoMerge is false when PR is in conflict", () => {
+  const box = derive({
+    pr: { mergeStateStatus: "DIRTY" },
+  });
+  assert.equal(box.viewerCanEnableAutoMerge, false);
+});
+
+void test("viewerCanEnableAutoMerge is false when kill switch is active", () => {
+  const box = deriveMergeBox(wireFor({ pr: { mergeStateStatus: "BLOCKED" } }), checksPayload({}), {
+    mergeDisabled: true,
+  });
+  assert.equal(box.viewerCanEnableAutoMerge, false);
+  assert.equal(box.viewerCanDisableAutoMerge, false);
+});
+
+void test("viewerCanEnableAutoMerge is false for stacked PRs even if wire reported true", () => {
+  const box = derive({
+    pr: {
+      mergeStateStatus: "BLOCKED",
+      viewerCanEnableAutoMerge: true,
+      stack: { number: 1, size: 2, baseRefName: "main", entries: { nodes: [] } },
+      stackEntry: { position: 1 },
+    },
+  });
+  assert.equal(box.viewerCanEnableAutoMerge, false);
 });
 
 /* ---------------------------------------------- misc contract */
@@ -713,6 +762,9 @@ void test("deriveMergeBox: a non-stacked PR gets stack: null and is otherwise id
       defaultBranch: false,
     },
     autoMerge: null,
+    autoMergeAllowed: true,
+    viewerCanEnableAutoMerge: false,
+    viewerCanDisableAutoMerge: false,
     queue: null,
     mergeDisabled: false,
   });

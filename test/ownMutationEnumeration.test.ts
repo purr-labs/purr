@@ -29,6 +29,8 @@ const SERVER = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "serve
 const MUST_WRAP: readonly string[] = [
   "POST merge",
   "POST merge/delete-branch",
+  "POST merge/enable-auto",
+  "POST merge/disable-auto",
   "POST review/comments",
   "PATCH review/comments",
   "DELETE review/comments",

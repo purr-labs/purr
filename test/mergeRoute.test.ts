@@ -1537,3 +1537,138 @@ void test("a second concurrent merge of one PR is refused with in_flight", async
   const merges = gh.recorded().filter((call) => (call.stdin ?? "").includes("mergePullRequest"));
   assert.equal(merges.length, 1);
 });
+
+/* ---------------------------------------------- auto-merge routes */
+
+const autoMergeBody = (headOid: string, over: Record<string, unknown> = {}): unknown => ({
+  method: "SQUASH",
+  expectedHeadOid: headOid,
+  commitHeadline: "pr change (#1)",
+  commitBody: "",
+  ...over,
+});
+
+void test("POST merge/enable-auto succeeds and sends expectedHeadOid", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t);
+  gh.respondWhen(
+    "viewerMergeHeadlineText",
+    boxJson(headOid, { pr: { mergeStateStatus: "BLOCKED" } }),
+  );
+  gh.respondWhen(
+    "enablePullRequestAutoMerge",
+    JSON.stringify({
+      data: {
+        enablePullRequestAutoMerge: {
+          pullRequest: {
+            autoMergeRequest: {
+              enabledAt: "2026-09-01T00:00:00Z",
+              mergeMethod: "SQUASH",
+              enabledBy: { login: "smoke" },
+            },
+          },
+        },
+      },
+    }),
+  );
+  gh.respond("{}", "{}", prJson(headOid));
+  const res = await postJson(`${pr}/merge/enable-auto`, autoMergeBody(headOid));
+  assert.equal(res.status, 200);
+  const body = await json<{ autoMerge: { enabledAt: string; mergeMethod: string; login: string } }>(
+    res,
+  );
+  assert.equal(body.autoMerge.login, "smoke");
+  assert.equal(body.autoMerge.mergeMethod, "SQUASH");
+  const input = mutationInput(gh, "enablePullRequestAutoMerge");
+  assert.equal(input?.expectedHeadOid, headOid);
+  assert.equal(input?.mergeMethod, "SQUASH");
+});
+
+void test("POST merge/enable-auto rejects if expectedHeadOid differs (head_moved)", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t);
+  gh.respondWhen(
+    "viewerMergeHeadlineText",
+    boxJson(headOid, { pr: { mergeStateStatus: "BLOCKED" } }),
+  );
+  const staleOid = "b".repeat(40);
+  const res = await postJson(`${pr}/merge/enable-auto`, autoMergeBody(staleOid));
+  assert.equal(res.status, 409);
+  assert.equal((await json<{ code: string }>(res)).code, "head_moved");
+});
+
+void test("POST merge/enable-auto rejects if repository disallows auto-merge", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t);
+  gh.respondWhen(
+    "viewerMergeHeadlineText",
+    boxJson(headOid, {
+      repository: { autoMergeAllowed: false },
+      pr: { mergeStateStatus: "BLOCKED" },
+    }),
+  );
+  const res = await postJson(`${pr}/merge/enable-auto`, autoMergeBody(headOid));
+  assert.equal(res.status, 409);
+  assert.equal((await json<{ code: string }>(res)).code, "not_mergeable");
+});
+
+void test("POST merge/enable-auto rejects if PR is part of a stack", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t);
+  gh.respondWhen(
+    "viewerMergeHeadlineText",
+    boxJson(headOid, {
+      pr: {
+        mergeStateStatus: "BLOCKED",
+        stack: { number: 1, size: 2, baseRefName: "main", entries: { nodes: [] } },
+        stackEntry: { position: 1 },
+      },
+    }),
+  );
+  const res = await postJson(`${pr}/merge/enable-auto`, autoMergeBody(headOid));
+  assert.equal(res.status, 409);
+  const body = await json<{ code: string; error: string }>(res);
+  assert.equal(body.code, "not_mergeable");
+  assert.match(body.error, /stacked/i);
+});
+
+void test("POST merge/enable-auto rejects under PURR_NO_MERGE kill switch", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t);
+  process.env.PURR_NO_MERGE = "1";
+  const res = await postJson(`${pr}/merge/enable-auto`, autoMergeBody(headOid));
+  assert.equal(res.status, 403);
+  assert.equal((await json<{ code: string }>(res)).code, "merge_disabled");
+  noMergeMutation(gh);
+});
+
+void test("POST merge/disable-auto disables active auto-merge", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t);
+  gh.respondWhen(
+    "viewerMergeHeadlineText",
+    boxJson(headOid, {
+      pr: {
+        autoMergeRequest: {
+          enabledAt: "2026-09-01T00:00:00Z",
+          mergeMethod: "SQUASH",
+          enabledBy: { login: "smoke" },
+        },
+      },
+    }),
+  );
+  gh.respondWhen(
+    "disablePullRequestAutoMerge",
+    JSON.stringify({
+      data: {
+        disablePullRequestAutoMerge: { clientMutationId: "1" },
+      },
+    }),
+  );
+  gh.respond("{}", "{}", prJson(headOid));
+  const res = await postJson(`${pr}/merge/disable-auto`, {});
+  assert.equal(res.status, 200);
+  assert.deepEqual(await json<{ disabled: boolean }>(res), { disabled: true });
+});
+
+void test("POST merge/disable-auto is satisfied (200) when autoMerge is already null", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t);
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
+  const res = await postJson(`${pr}/merge/disable-auto`, {});
+  assert.equal(res.status, 200);
+  assert.deepEqual(await json<{ disabled: boolean }>(res), { disabled: true });
+});

@@ -13,6 +13,7 @@ import type {
   ConversationCommentPayload,
   FinderScope,
   MentionableUser,
+  MergeAutoMergeInfo,
   MergeableState,
   MergeMethod,
   MergeStateStatus,
@@ -3591,6 +3592,8 @@ export interface MergeBoxWire {
       mergeQueueEntry: { id: string; position: number | null; state: string | null } | null;
       viewerCanUpdateBranch: boolean;
       viewerCanMergeAsAdmin: boolean;
+      viewerCanEnableAutoMerge?: boolean;
+      viewerCanDisableAutoMerge?: boolean;
       reviewDecision: string | null;
       baseRef: {
         branchProtectionRule: {
@@ -3674,6 +3677,8 @@ const MERGE_BOX_QUERY = `query($owner:String!,$name:String!,$number:Int!,$base:S
       mergeQueueEntry{ id position state }
       viewerCanUpdateBranch
       viewerCanMergeAsAdmin
+      viewerCanEnableAutoMerge
+      viewerCanDisableAutoMerge
       reviewDecision
       baseRef{ branchProtectionRule{ requiredApprovingReviewCount requiresStatusChecks } }
       mergeHeadline: viewerMergeHeadlineText(mergeType: MERGE)
@@ -3781,6 +3786,60 @@ export const deleteRef = async (refId: string): Promise<void> => {
       deleteRef(input:$input){ clientMutationId }
     }`,
     { input: { refId } },
+  );
+};
+
+/**
+ * Enables auto-merge for the PR.
+ * `expectedHeadOid` is passed so GitHub atomically verifies that the PR's head
+ * commit has not changed.
+ */
+export const enablePullRequestAutoMerge = async (input: {
+  pullRequestId: string;
+  mergeMethod: MergeMethod;
+  expectedHeadOid?: string;
+  commitHeadline?: string;
+  commitBody?: string;
+}): Promise<MergeAutoMergeInfo> => {
+  const response = await ghGraphqlStdinAsync<{
+    data?: {
+      enablePullRequestAutoMerge?: {
+        pullRequest?: {
+          autoMergeRequest?: {
+            enabledAt: string | null;
+            mergeMethod: MergeMethod | null;
+            enabledBy: { login: string } | null;
+          } | null;
+        };
+      };
+    };
+  }>(
+    `mutation($input: EnablePullRequestAutoMergeInput!){
+      enablePullRequestAutoMerge(input:$input){
+        pullRequest{ autoMergeRequest{ enabledAt mergeMethod enabledBy{ login } } }
+      }
+    }`,
+    { input },
+  );
+  const autoMerge = response.data?.enablePullRequestAutoMerge?.pullRequest?.autoMergeRequest;
+  return {
+    enabledAt: autoMerge?.enabledAt ?? null,
+    mergeMethod: autoMerge?.mergeMethod ?? input.mergeMethod,
+    login: autoMerge?.enabledBy?.login ?? null,
+  };
+};
+
+/**
+ * Disables auto-merge for the PR.
+ */
+export const disablePullRequestAutoMerge = async (input: {
+  pullRequestId: string;
+}): Promise<void> => {
+  await ghGraphqlStdinAsync(
+    `mutation($input: DisablePullRequestAutoMergeInput!){
+      disablePullRequestAutoMerge(input:$input){ clientMutationId }
+    }`,
+    { input },
   );
 };
 

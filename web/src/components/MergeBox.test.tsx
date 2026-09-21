@@ -761,3 +761,87 @@ describe("mutual exclusion with the review drawer (§2)", () => {
     );
   });
 });
+
+describe("auto-merge in the DOM", () => {
+  it("renders Enable auto-merge and sends /merge/enable-auto on confirm", async () => {
+    fetchSpy = vi.fn<StubbedFetch>((url) => {
+      if (url.endsWith("/merge/enable-auto")) {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              autoMerge: {
+                enabledAt: "2026-09-02T00:00:00Z",
+                mergeMethod: "SQUASH",
+                login: "smoke",
+              },
+            }),
+        });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    renderBox(
+      makeMergeBox({
+        canMerge: false,
+        gate: "blocked",
+        viewerCanEnableAutoMerge: true,
+      }),
+    );
+
+    const btn = screen.getByRole("button", { name: "Enable auto-merge" });
+    expect(btn).toBeTruthy();
+    fireEvent.click(btn);
+
+    await armConfirm();
+    const confirm = confirmButton()!;
+    expect(confirm.textContent).toContain("Confirm auto-merge");
+    fireEvent.click(confirm);
+
+    await waitFor(() => {
+      const calls = fetchSpy.mock.calls.filter(([url]) => url.endsWith("/merge/enable-auto"));
+      expect(calls).toHaveLength(1);
+    });
+  });
+
+  it("renders Disable auto-merge when auto-merge is active and sends /merge/disable-auto", async () => {
+    fetchSpy = vi.fn<StubbedFetch>((url) => {
+      if (url.endsWith("/merge/disable-auto")) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ disabled: true }),
+        });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    renderBox(
+      makeMergeBox({
+        canMerge: false,
+        gate: "blocked",
+        autoMerge: {
+          enabledAt: "2026-09-02T00:00:00Z",
+          mergeMethod: "SQUASH",
+          login: "smoke",
+        },
+        viewerCanDisableAutoMerge: true,
+      }),
+    );
+
+    expect(screen.getByText("Auto-merge enabled by smoke (squash)")).toBeTruthy();
+    expect(
+      screen.getByText("This pull request will automatically merge once all requirements are met."),
+    ).toBeTruthy();
+
+    const disableBtn = screen.getByRole("button", { name: "Disable auto-merge" });
+    expect(disableBtn).toBeTruthy();
+    fireEvent.click(disableBtn);
+
+    await waitFor(() => {
+      const calls = fetchSpy.mock.calls.filter(([url]) => url.endsWith("/merge/disable-auto"));
+      expect(calls).toHaveLength(1);
+    });
+  });
+});

@@ -76,6 +76,9 @@ import type {
   DeleteBranchResultPayload,
   DiffFile,
   DiffResponse,
+  DisableAutoMergeResultPayload,
+  EnableAutoMergeRequestBody,
+  EnableAutoMergeResultPayload,
   FileRollupResult,
   GcResult,
   HistoryPayload,
@@ -805,6 +808,44 @@ export const asMergeBody = (body: unknown): MergeRequestBody => {
     method,
     expectedHeadOid,
     deleteBranch,
+    ...(method !== "REBASE" && commitHeadline !== undefined && { commitHeadline }),
+    ...(method !== "REBASE" && commitBody !== undefined && { commitBody }),
+  };
+};
+
+/**
+ * `POST .../merge/enable-auto`'s body, validated in full before any connectivity or
+ * gate check.
+ */
+export const asEnableAutoMergeBody = (body: unknown): EnableAutoMergeRequestBody => {
+  if (!isRecord(body)) throw new BadRequest("expected an object body");
+  const method = body.method;
+  if (method !== "MERGE" && method !== "SQUASH" && method !== "REBASE") {
+    throw new BadRequest("method must be MERGE, SQUASH or REBASE");
+  }
+  const expectedHeadOid = requireString(body.expectedHeadOid, "expectedHeadOid");
+  if (!GIT_COMMIT_OID.test(expectedHeadOid)) {
+    throw new BadRequest("expectedHeadOid must be a 40-character hex sha");
+  }
+  const commitHeadline = optionalString(body.commitHeadline, "commitHeadline");
+  if (commitHeadline !== undefined) {
+    if (/[\n\r\u2028\u2029]/.test(commitHeadline)) {
+      throw new BadRequest("commitHeadline must be a single line");
+    }
+    if (method !== "REBASE" && commitHeadline.trim() === "") {
+      throw new BadRequest("commitHeadline must not be empty");
+    }
+    if (commitHeadline.length > MAX_COMMIT_HEADLINE) {
+      throw new BadRequest(`commitHeadline must be ${MAX_COMMIT_HEADLINE} characters or fewer`);
+    }
+  }
+  const commitBody = optionalString(body.commitBody, "commitBody");
+  if (commitBody !== undefined && commitBody.length > MAX_COMMIT_BODY) {
+    throw new BadRequest(`commitBody must be ${MAX_COMMIT_BODY} characters or fewer`);
+  }
+  return {
+    method,
+    expectedHeadOid,
     ...(method !== "REBASE" && commitHeadline !== undefined && { commitHeadline }),
     ...(method !== "REBASE" && commitBody !== undefined && { commitBody }),
   };
@@ -2105,6 +2146,78 @@ export const startServer = async ({
       throw new MergeRefused(
         "head_moved",
         "new commits landed on this pull request — review them, then merge",
+        gate,
+      );
+    }
+    return { box, wire };
+  };
+
+  /**
+   * Fresh read and gate check for enabling auto-merge.
+   */
+  const readAutoMergeGate = async (
+    session: Session,
+    ref: PrRef,
+    input: EnableAutoMergeRequestBody,
+  ): Promise<{ box: MergeBoxPayload; wire: github.MergeBoxWire }> => {
+    const wire = await github.mergeBoxFor(session.repo, session.pr.number, session.pr.baseRefName);
+    const box = deriveMergeBox(wire, poller.checks(ref), { mergeDisabled: false });
+    const gate = { status: box.mergeStateStatus, isDraft: box.isDraft, state: box.prState };
+    if (box.prState !== "OPEN") {
+      throw new MergeRefused(
+        "not_mergeable",
+        `this pull request is not open (${box.prState.toLowerCase()})`,
+        gate,
+      );
+    }
+    if (box.isDraft) {
+      throw new MergeRefused("not_mergeable", "draft pull requests cannot be auto-merged", gate);
+    }
+    if (box.gate === "dirty") {
+      throw new MergeRefused(
+        "not_mergeable",
+        "this branch has conflicts that must be resolved",
+        gate,
+      );
+    }
+    if (!box.autoMergeAllowed) {
+      throw new MergeRefused("not_mergeable", "auto-merge is not allowed on this repository", gate);
+    }
+    if (box.stack !== null) {
+      throw new MergeRefused(
+        "not_mergeable",
+        "auto-merge is not supported for stacked pull requests",
+        gate,
+      );
+    }
+    if (!box.viewerCanEnableAutoMerge) {
+      throw new MergeRefused("forbidden", "you do not have permission to enable auto-merge", gate);
+    }
+    if (box.autoMerge !== null) {
+      throw new MergeRefused(
+        "not_mergeable",
+        "auto-merge is already enabled on this pull request",
+        gate,
+      );
+    }
+    if (!box.methods.includes(input.method)) {
+      throw new MergeRefused(
+        "method_not_allowed",
+        `${input.method.toLowerCase()} merges are not allowed on this repository`,
+        gate,
+      );
+    }
+    if (box.queue !== null) {
+      throw new MergeRefused(
+        "merge_queue",
+        `this branch must be merged via the merge queue on ${box.baseRefName}`,
+        gate,
+      );
+    }
+    if (box.headRefOid !== input.expectedHeadOid) {
+      throw new MergeRefused(
+        "head_moved",
+        "new commits landed on this pull request — review them, then enable auto-merge",
         gate,
       );
     }
@@ -3425,6 +3538,93 @@ export const startServer = async ({
         branchDeleted: deletion.deleted,
         ...(deletion.error !== undefined && { branchDeleteError: deletion.error }),
       };
+    },
+
+    /**
+     * Enables auto-merge for the PR — merges automatically once all requirements
+     * (status checks, reviews) pass.
+     */
+    "POST merge/enable-auto": async (
+      { session },
+      ref,
+      _url,
+      body,
+    ): Promise<EnableAutoMergeResultPayload> => {
+      const input = asEnableAutoMergeBody(body);
+      if (mergeDisabled()) throw new MergeDisabledError();
+      requireOnline();
+      const inFlightKey = refKey(ref);
+      if (mergesInFlight.has(inFlightKey)) {
+        throw new MergeRefused("in_flight", "a merge of this pull request is already running");
+      }
+      mergesInFlight.add(inFlightKey);
+      try {
+        const gate = await readAutoMergeGate(session, ref, input);
+        const pullRequestId = pullRequestIdOf(gate.wire) ?? session.pr.id;
+        const autoMerge = await withOwnMutation(ref, async () => {
+          const result = await github
+            .enablePullRequestAutoMerge({
+              pullRequestId,
+              mergeMethod: input.method,
+              expectedHeadOid: input.expectedHeadOid,
+              ...(input.commitHeadline !== undefined && { commitHeadline: input.commitHeadline }),
+              ...(input.commitBody !== undefined && { commitBody: input.commitBody }),
+            })
+            .catch(rethrowAsMergeRefusal);
+          await acknowledgeOwnUpdate(ref);
+          return result;
+        });
+        return { autoMerge };
+      } finally {
+        mergesInFlight.delete(inFlightKey);
+      }
+    },
+
+    /**
+     * Disables auto-merge for the PR.
+     */
+    "POST merge/disable-auto": async ({ session }, ref): Promise<DisableAutoMergeResultPayload> => {
+      if (mergeDisabled()) throw new MergeDisabledError();
+      requireOnline();
+      const inFlightKey = refKey(ref);
+      if (mergesInFlight.has(inFlightKey)) {
+        throw new MergeRefused("in_flight", "a merge of this pull request is already running");
+      }
+      mergesInFlight.add(inFlightKey);
+      try {
+        const wire = await github.mergeBoxFor(
+          session.repo,
+          session.pr.number,
+          session.pr.baseRefName,
+        );
+        const box = deriveMergeBox(wire, poller.checks(ref), { mergeDisabled: false });
+        const gate = { status: box.mergeStateStatus, isDraft: box.isDraft, state: box.prState };
+        if (box.prState !== "OPEN") {
+          throw new MergeRefused(
+            "not_mergeable",
+            `this pull request is not open (${box.prState.toLowerCase()})`,
+            gate,
+          );
+        }
+        if (box.autoMerge === null) {
+          return { disabled: true };
+        }
+        if (!box.viewerCanDisableAutoMerge) {
+          throw new MergeRefused(
+            "forbidden",
+            "you do not have permission to disable auto-merge",
+            gate,
+          );
+        }
+        const pullRequestId = pullRequestIdOf(wire) ?? session.pr.id;
+        await withOwnMutation(ref, async () => {
+          await github.disablePullRequestAutoMerge({ pullRequestId }).catch(rethrowAsMergeRefusal);
+          await acknowledgeOwnUpdate(ref);
+        });
+        return { disabled: true };
+      } finally {
+        mergesInFlight.delete(inFlightKey);
+      }
     },
 
     /**

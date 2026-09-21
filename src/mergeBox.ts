@@ -328,6 +328,31 @@ export const deriveMergeBox = (
     repository.defaultBranchRef != null &&
     pr.headRef.name === repository.defaultBranchRef.name;
 
+  const autoMergeAllowed = repository.autoMergeAllowed ?? false;
+  const writeAccess =
+    repository.viewerPermission !== null && WRITE_PERMISSIONS.has(repository.viewerPermission);
+  const canMerge = canMergeGate({ gate, state, isDraft: pr.isDraft });
+  const hasAutoMerge = pr.autoMergeRequest !== null;
+  const hasQueue = repository.mergeQueue !== null;
+  // GitHub's GraphQL schema exposes `viewerCanEnableAutoMerge: true` on stacked
+  // PRs, but GitHub's mutation backend explicitly refuses: "Auto-merge is not
+  // supported for stacked pull requests." Stacked PRs must be merged through
+  // GitHub's asynchronous merge API (`merge-async`).
+  const viewerCanEnableAutoMerge =
+    !options.mergeDisabled &&
+    state === "OPEN" &&
+    !pr.isDraft &&
+    gate !== "dirty" &&
+    !hasQueue &&
+    !hasAutoMerge &&
+    stack === null &&
+    (pr.viewerCanEnableAutoMerge ?? (autoMergeAllowed && writeAccess && !canMerge));
+  const viewerCanDisableAutoMerge =
+    !options.mergeDisabled &&
+    state === "OPEN" &&
+    hasAutoMerge &&
+    (pr.viewerCanDisableAutoMerge ?? writeAccess);
+
   return {
     headRefOid: pr.headRefOid,
     prState: state,
@@ -335,7 +360,7 @@ export const deriveMergeBox = (
     mergeStateStatus,
     mergeableState: asMergeableState(pr.mergeable),
     gate,
-    canMerge: canMergeGate({ gate, state, isDraft: pr.isDraft }),
+    canMerge,
     blocked: stackBlocks
       ? { kind: "stack_layer_blocked" }
       : gate === "blocked"
@@ -353,8 +378,7 @@ export const deriveMergeBox = (
       MERGE: { headline: pr.mergeHeadline ?? "", body: pr.mergeBody ?? "" },
       SQUASH: { headline: pr.squashHeadline ?? "", body: pr.squashBody ?? "" },
     },
-    writeAccess:
-      repository.viewerPermission !== null && WRITE_PERMISSIONS.has(repository.viewerPermission),
+    writeAccess,
     viewerCanMergeAsAdmin: pr.viewerCanMergeAsAdmin,
     viewerCanUpdateBranch: pr.viewerCanUpdateBranch,
     baseRefName: pr.baseRefName,
@@ -392,6 +416,9 @@ export const deriveMergeBox = (
             mergeMethod: asMergeMethod(pr.autoMergeRequest.mergeMethod),
             login: pr.autoMergeRequest.enabledBy?.login ?? null,
           },
+    autoMergeAllowed,
+    viewerCanEnableAutoMerge,
+    viewerCanDisableAutoMerge,
     // A queue on the BASE branch is what refuses the direct merge API, whether
     // or not this PR is already queued; `mergeQueueEntry` only adds position.
     queue:

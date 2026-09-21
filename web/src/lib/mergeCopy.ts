@@ -311,6 +311,12 @@ export const mergeQueueNotice = (baseRefName: string): string =>
 
 export const queuedPositionNotice = (position: number): string => `Queued — position ${position}`;
 
+export const ENABLE_AUTO_MERGE_BUTTON = "Enable auto-merge";
+export const CONFIRM_AUTO_MERGE_BUTTON = "Confirm auto-merge";
+export const DISABLE_AUTO_MERGE_BUTTON = "Disable auto-merge";
+export const AUTO_MERGE_REQUIREMENTS_NOTE =
+  "This pull request will automatically merge once all requirements are met.";
+
 /**
  * §5.4's "Copy" bullet: the split button's label for a stack merge, when
  * `merging.length > 1` — the bottom layer alone (`k === 1`) keeps today's
@@ -335,11 +341,17 @@ export const STACK_EDITOR_NOTE = "GitHub writes the commit messages for a stack 
  * a terminal status — not an error, the box's own polling picks up the outcome. */
 export const MERGING_IN_BACKGROUND = "Merging in the background…";
 
-/** §1.3: informational only — purr never enables or disables auto-merge. */
+/** §1.3: auto-merge notice line. */
 export const autoMergeNotice = (login: string | null, method: MergeMethod | null): string =>
   `Auto-merge enabled${login === null ? "" : ` by ${login}`}${
     method === null ? "" : ` (${method.toLowerCase()})`
   }`;
+
+export const autoMergeEnabledToast = (input: { number: number; method: MergeMethod }): string =>
+  `Auto-merge enabled for #${input.number} (${input.method.toLowerCase()})`;
+
+export const autoMergeDisabledToast = (input: { number: number }): string =>
+  `Auto-merge disabled for #${input.number}`;
 
 /** §3.6: the confirm step names its target, because purr's tab strip shows many PRs. */
 export const mergeTargetLine = (input: {

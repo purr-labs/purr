@@ -259,6 +259,10 @@ with the merge box at the foot of it (`m` goes straight there).
     repository deletes itself, or one that IS the repository's default branch.
     The retry button after a merge is held to the same rule as the checkbox
     before it.
+  - **Auto-merge ("merge when checks pass")** is supported: when a PR cannot be
+    merged immediately due to pending checks or reviews, purr lets you enable
+    auto-merge (with the same two-step confirm, editor and atomic head pin as a direct
+    merge), and disable it at any time.
   - **A PR in a GitHub stack** merges through GitHub's asynchronous merge
     endpoint, which merges it and every unmerged layer below it together: the
     button reads "Merge 2 pull requests into master" and Confirm lists which
@@ -272,8 +276,8 @@ with the merge box at the foot of it (`m` goes straight there).
     merging it alone is an ordinary one-PR merge — through the very same
     endpoint, since the legacy merge API refuses any PR in a stack outright.
 
-  Not in scope: enabling auto-merge, merge queues, and "Update branch" — purr
-  detects each, says so, and links to the PR on GitHub.
+  Not in scope: merge queues and "Update branch" — purr detects each, says so,
+  and links to the PR on GitHub.
 
 - Each commit in the rail carries its own CI glyph, so you can see which
   commit broke which check without leaving purr.
@@ -837,17 +841,15 @@ rule against a throwaway git repo.
 - The checks chip summarizes the rollup and its hover lists each check with a
   link out, but logs and annotations stay on GitHub.
 - purr is review-only by design apart from a short list of sanctioned
-  mutations: merging, reviewer and assignee changes, and re-requesting a
-  review. It will not relabel, toggle draft, mark a draft ready, edit the PR
-  title or description, hide comments, push to the head branch ("Update
-  branch"), or enable auto-merge.
+  mutations: merging (including auto-merge when checks pass), reviewer and assignee
+  changes, and re-requesting a review. It will not relabel, toggle draft, mark a draft
+  ready, edit the PR title or description, hide comments, or push to the head branch
+  ("Update branch").
 - Merge-adjacent gaps, all detected and linked out rather than guessed: a base
   branch with a **merge queue** replaces the merge button with a banner (the
-  direct merge API refuses there); **auto-merge** is displayed when someone
-  enabled it but cannot be turned on or off from purr, because every safeguard
-  purr applies is about the head you were shown and auto-merge merges a future
-  one; **"Update branch"** on an out-of-date branch is designed but not built,
-  since it pushes to the author's branch rather than changing PR state.
+  direct merge API refuses there); **"Update branch"** on an out-of-date branch
+  is designed but not built, since it pushes to the author's branch rather than
+  changing PR state.
 - purr shows how many checks are failing or pending but not WHICH of them are
   required — that needs a per-check API call GitHub only exposes one context at
   a time — so a blocked PR gets GitHub's generic wording plus the counts. An

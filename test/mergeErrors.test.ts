@@ -37,6 +37,7 @@ const TABLE: [message: string, code: MergeErrorCode][] = [
     "This pull request is part of a stack and must be merged using the asynchronous merge REST API.",
     "stack_requires_async",
   ],
+  ["Auto-merge is not supported for stacked pull requests.", "not_mergeable"],
 ];
 
 for (const [message, code] of TABLE) {

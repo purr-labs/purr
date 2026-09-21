@@ -1946,7 +1946,7 @@ export interface MergeBranchDeletion {
   reason?: "stack";
 }
 
-/** A non-null `autoMergeRequest` — informational only (purr never enables or disables auto-merge). */
+/** A non-null `autoMergeRequest`. */
 export interface MergeAutoMergeInfo {
   enabledAt: string | null;
   mergeMethod: MergeMethod | null;
@@ -2005,6 +2005,9 @@ export interface MergeBoxPayload {
   headRefName: string | null;
   branchDeletion: MergeBranchDeletion;
   autoMerge: MergeAutoMergeInfo | null;
+  autoMergeAllowed: boolean;
+  viewerCanEnableAutoMerge: boolean;
+  viewerCanDisableAutoMerge: boolean;
   queue: MergeQueueInfo | null;
   /** `PURR_NO_MERGE=1` — the box renders read-only and `POST .../merge` answers 403 (§3.9). */
   mergeDisabled: boolean;
@@ -2026,6 +2029,24 @@ export interface MergeRequestBody {
   commitHeadline?: string;
   commitBody?: string;
   deleteBranch: boolean;
+}
+
+/** The POST /api/pr/.../merge/enable-auto request body. */
+export interface EnableAutoMergeRequestBody {
+  method: MergeMethod;
+  expectedHeadOid: string;
+  commitHeadline?: string;
+  commitBody?: string;
+}
+
+/** The POST /api/pr/.../merge/enable-auto response. */
+export interface EnableAutoMergeResultPayload {
+  autoMerge: MergeAutoMergeInfo;
+}
+
+/** The POST /api/pr/.../merge/disable-auto response. */
+export interface DisableAutoMergeResultPayload {
+  disabled: boolean;
 }
 
 /** purr's own codes for a refused or failed merge — see `src/mergeErrors.ts`. */

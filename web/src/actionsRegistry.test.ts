@@ -81,6 +81,17 @@ const MUTATIONS: Array<{ name: string; call: () => unknown }> = [
         deleteBranch: false,
       }),
   },
+  {
+    name: "enableAutoMerge",
+    call: () =>
+      actions.enableAutoMerge({
+        method: "SQUASH",
+        expectedHeadOid: "a".repeat(40),
+        commitHeadline: "x",
+        commitBody: "",
+      }),
+  },
+  { name: "disableAutoMerge", call: () => actions.disableAutoMerge() },
   { name: "deleteHeadBranch", call: () => actions.deleteHeadBranch() },
   { name: "retryThreadPlacement", call: () => actions.retryThreadPlacement() },
   {
@@ -135,6 +146,7 @@ describe("every exported server write registers an in-flight key", () => {
     expect(guarded.toSorted()).toEqual(
       [
         "assigneeKey",
+        "autoMergeKey",
         "bulkReviewedKey",
         "commentKey",
         "conversationCommentKey",
