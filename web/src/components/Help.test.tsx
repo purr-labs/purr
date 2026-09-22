@@ -40,7 +40,7 @@ import {
 } from "../test/fixtures.tsx";
 import { notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
-import { useUi } from "../store.ts";
+import { prTabKey, useUi } from "../store.ts";
 import { App } from "../App.tsx";
 import { CommitRail } from "./CommitRail.tsx";
 import { DiffPane } from "./DiffPane.tsx";
@@ -373,6 +373,45 @@ describe("Navigation bindings", () => {
 
     fireEvent.keyDown(popup, { key: "ArrowUp", altKey: true, shiftKey: true });
     expect(useUi.getState().tabs).toEqual([fixtureRef, other]);
+  });
+
+  it("⌥⇧← removes the focused session from its group in the sessions menu", async () => {
+    covers("⌥⇧←");
+    const other = { owner: "octo", repo: "widgets", number: 3 };
+    resetUi({
+      pr: fixtureRef,
+      tabs: [fixtureRef, other],
+      tabGroups: [{ id: "g1", name: "G1", keys: [prTabKey(fixtureRef), prTabKey(other)] }],
+      sessionsMenuOpen: true,
+    });
+    renderWithData(<App />);
+    const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
+    const first = popup.querySelector<HTMLElement>(".sessions-row-main");
+    if (!first) throw new Error("Expected session row");
+    first.focus();
+
+    fireEvent.keyDown(popup, { key: "ArrowLeft", altKey: true, shiftKey: true });
+    expect(useUi.getState().tabGroups[0]?.keys).toEqual([prTabKey(other)]);
+  });
+
+  it("⌥⇧→ joins the focused session to the group above in the sessions menu", async () => {
+    covers("⌥⇧→");
+    const other = { owner: "octo", repo: "widgets", number: 3 };
+    resetUi({
+      pr: fixtureRef,
+      tabs: [other, fixtureRef],
+      tabGroups: [{ id: "g1", name: "G1", keys: [prTabKey(other)] }],
+      sessionsMenuOpen: true,
+    });
+    renderWithData(<App />);
+    const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
+    const rows = popup.querySelectorAll<HTMLElement>(".sessions-row-main");
+    const second = rows[1];
+    if (!second) throw new Error("Expected second session row");
+    second.focus();
+
+    fireEvent.keyDown(popup, { key: "ArrowRight", altKey: true, shiftKey: true });
+    expect(useUi.getState().tabGroups[0]?.keys).toContain(prTabKey(fixtureRef));
   });
 });
 

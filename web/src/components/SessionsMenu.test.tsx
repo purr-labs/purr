@@ -1280,4 +1280,379 @@ describe("SessionsMenu", () => {
       expect(useUi.getState().tabs).toEqual([prB, prA]);
     });
   });
+
+  describe("Custom tab groups in SessionsMenu", () => {
+    it("renders custom group header with title, color, branch pill, and collapse toggle", async () => {
+      resetUi({
+        pr: prA,
+        tabs: [prA, prB],
+        tabGroups: [
+          {
+            id: "group-1",
+            name: "Backend Auth",
+            color: "teal",
+            branch: "feat/auth",
+            keys: ["octo/purr#7", "octo/widgets#3"],
+          },
+        ],
+        identities: {
+          "octo/purr#7": { title: "Auth PR", asOf: new Date().toISOString(), state: "MERGED" },
+          "octo/widgets#3": { title: "Widgets PR", asOf: new Date().toISOString() },
+        },
+        sessionsMenuOpen: true,
+      });
+
+      renderMenu("capsule", [prA, prB]);
+      await screen.findByRole("dialog", { name: "Open pull requests" });
+
+      // Group header is rendered
+      expect(screen.getByText("Backend Auth")).toBeTruthy();
+      expect(screen.getByText("(2)")).toBeTruthy();
+      expect(screen.getByText("feat/auth")).toBeTruthy();
+      expect(screen.getByText("⚑ 1")).toBeTruthy(); // 1 merged
+
+      // Both rows are rendered as indented group members
+      const rowA = screen.getByText("purr#7").closest(".sessions-row");
+      const rowB = screen.getByText("widgets#3").closest(".sessions-row");
+      expect(rowA?.classList.contains("stack-group-member")).toBe(true);
+      expect(rowB?.classList.contains("stack-group-member")).toBe(true);
+
+      // Collapse group: clicking collapse button
+      const collapseBtn = screen.getByRole("button", { name: /Collapse Backend Auth/ });
+      fireEvent.click(collapseBtn);
+      expect(useUi.getState().tabGroups[0]?.collapsed).toBe(true);
+
+      // Re-render menu with collapsed group
+      // Rows should be hidden when collapsed
+      expect(screen.queryByText("purr#7")).toBeNull();
+    });
+
+    it("keyboard shortcuts ⌥⇧← removes from group and ⌥⇧→ joins group above", async () => {
+      resetUi({
+        pr: prA,
+        tabs: [prA, prB],
+        tabGroups: [
+          {
+            id: "group-1",
+            name: "Core",
+            keys: ["octo/purr#7"],
+          },
+        ],
+        identities: {
+          "octo/purr#7": { title: "Auth PR", asOf: new Date().toISOString() },
+          "octo/widgets#3": { title: "Widgets PR", asOf: new Date().toISOString() },
+        },
+        sessionsMenuOpen: true,
+      });
+
+      renderMenu("capsule", [prA, prB]);
+      const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
+
+      // ⌥⇧← on prA removes it from group-1
+      const mainA = asElement(screen.getByText("purr#7").closest(".sessions-row-main"));
+      mainA.focus();
+      fireEvent.keyDown(popup, { key: "ArrowLeft", altKey: true, shiftKey: true });
+
+      expect(useUi.getState().tabGroups).toHaveLength(0);
+
+      // Now re-create group with prA
+      useUi.setState({
+        tabGroups: [{ id: "group-1", name: "Core", keys: ["octo/purr#7"] }],
+      });
+
+      // ⌥⇧→ on prB joins group-1 (the group above it)
+      const mainB = asElement(screen.getByText("widgets#3").closest(".sessions-row-main"));
+      mainB.focus();
+      fireEvent.keyDown(popup, { key: "ArrowRight", altKey: true, shiftKey: true });
+
+      expect(useUi.getState().tabGroups[0]?.keys).toContain("octo/widgets#3");
+    });
+
+    it("custom group menu has Move group up and Move group down actions", async () => {
+      resetUi({
+        pr: prA,
+        tabs: [prA, prB],
+        tabGroups: [
+          {
+            id: "group-1",
+            name: "Core",
+            keys: ["octo/purr#7"],
+          },
+        ],
+        identities: {
+          "octo/purr#7": { title: "Auth PR", asOf: new Date().toISOString() },
+          "octo/widgets#3": { title: "Widgets PR", asOf: new Date().toISOString() },
+        },
+        sessionsMenuOpen: true,
+      });
+
+      renderMenu("capsule", [prA, prB]);
+      await screen.findByRole("dialog", { name: "Open pull requests" });
+
+      const menuTrigger = screen.getByRole("button", { name: "Actions for group Core" });
+      fireEvent.click(menuTrigger);
+
+      const moveDownItem = screen.getByText("Move group down");
+      expect(moveDownItem).toBeDefined();
+      const moveUpItem = screen.getByText("Move group up");
+      expect(moveUpItem).toBeDefined();
+
+      fireEvent.click(moveDownItem);
+      expect(useUi.getState().tabs).toEqual([prB, prA]);
+
+      // Open menu again and move up
+      fireEvent.click(screen.getByRole("button", { name: "Actions for group Core" }));
+      fireEvent.click(screen.getByText("Move group up"));
+      expect(useUi.getState().tabs).toEqual([prA, prB]);
+    });
+
+    it("keyboard ⌥⇧↑ / ⌥⇧↓ on custom group header moves group", async () => {
+      resetUi({
+        pr: prA,
+        tabs: [prA, prB],
+        tabGroups: [
+          {
+            id: "group-1",
+            name: "Core",
+            keys: ["octo/purr#7"],
+          },
+        ],
+        identities: {
+          "octo/purr#7": { title: "Auth PR", asOf: new Date().toISOString() },
+          "octo/widgets#3": { title: "Widgets PR", asOf: new Date().toISOString() },
+        },
+        sessionsMenuOpen: true,
+      });
+
+      renderMenu("capsule", [prA, prB]);
+      const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
+
+      const header = screen.getByTestId("group-header-group-1");
+      header.focus();
+      fireEvent.keyDown(popup, { key: "ArrowDown", altKey: true, shiftKey: true });
+      expect(useUi.getState().tabs).toEqual([prB, prA]);
+
+      fireEvent.keyDown(popup, { key: "ArrowUp", altKey: true, shiftKey: true });
+      expect(useUi.getState().tabs).toEqual([prA, prB]);
+    });
+
+    it("dragging custom group header reorders the whole group", async () => {
+      resetUi({
+        pr: prA,
+        tabs: [prA, prB],
+        tabGroups: [
+          {
+            id: "group-1",
+            name: "Core",
+            keys: ["octo/purr#7"],
+          },
+        ],
+        identities: {
+          "octo/purr#7": { title: "Auth PR", asOf: new Date().toISOString() },
+          "octo/widgets#3": { title: "Widgets PR", asOf: new Date().toISOString() },
+        },
+        sessionsMenuOpen: true,
+      });
+
+      renderMenu("capsule", [prA, prB]);
+      await screen.findByRole("dialog", { name: "Open pull requests" });
+      layOutRows();
+
+      const header = screen.getByTestId("group-header-group-1");
+      header.getBoundingClientRect = () => new DOMRect(0, 0, 360, 24);
+
+      fireEvent.pointerDown(header, { pointerId: 1, clientY: 10, button: 0 });
+      fireEvent(
+        window,
+        new PointerEvent("pointermove", { pointerId: 1, clientY: centerOfRow(1), bubbles: true }),
+      );
+      expect(header.classList.contains("dragging")).toBe(true);
+
+      fireEvent(
+        window,
+        new PointerEvent("pointerup", { pointerId: 1, clientY: centerOfRow(1), bubbles: true }),
+      );
+      expect(useUi.getState().tabs).toEqual([prB, prA]);
+    });
+
+    it("stack group header has actions menu with move, close, and sweep", async () => {
+      const prD: PrRefPayload = { owner: "octo", repo: "purr", number: 129 };
+      resetUi({
+        pr: prA,
+        tabs: [prA, prD, prB],
+        tabGroups: [],
+        identities: {
+          "octo/purr#7": {
+            title: "current layer",
+            asOf: new Date().toISOString(),
+            state: "MERGED",
+            stack: stackFor(2),
+          },
+          "octo/purr#129": {
+            title: "top layer",
+            asOf: new Date().toISOString(),
+            state: "OPEN",
+            stack: stackFor(3),
+          },
+          "octo/widgets#3": { title: "other", asOf: new Date().toISOString() },
+        },
+        sessionsMenuOpen: true,
+      });
+
+      renderMenu("capsule", [prA, prD, prB]);
+      await screen.findByRole("dialog", { name: "Open pull requests" });
+
+      const menuTrigger = screen.getByRole("button", { name: "Actions for Stack #131" });
+      expect(menuTrigger).toBeDefined();
+      fireEvent.click(menuTrigger);
+
+      expect(screen.getByText("Move stack up")).toBeDefined();
+      expect(screen.getByText("Move stack down")).toBeDefined();
+      expect(screen.getByText("Close all in stack")).toBeDefined();
+      expect(screen.getByText("Sweep merged & closed")).toBeDefined();
+
+      // Test Move stack down
+      fireEvent.click(screen.getByText("Move stack down"));
+      expect(useUi.getState().tabs).toEqual([prB, prA, prD]);
+
+      // Move stack up
+      fireEvent.click(screen.getByRole("button", { name: "Actions for Stack #131" }));
+      fireEvent.click(screen.getByText("Move stack up"));
+      expect(useUi.getState().tabs).toEqual([prA, prD, prB]);
+
+      // Test Sweep merged & closed: prA was MERGED, so it is closed; prD is OPEN, so it stays
+      fireEvent.click(screen.getByRole("button", { name: "Actions for Stack #131" }));
+      fireEvent.click(screen.getByText("Sweep merged & closed"));
+      expect(useUi.getState().tabs).toEqual([prD, prB]);
+
+      // Test Close all in stack: closes prD
+      fireEvent.click(screen.getByRole("button", { name: "Actions for Stack #131" }));
+      fireEvent.click(screen.getByText("Close all in stack"));
+      expect(useUi.getState().tabs).toEqual([prB]);
+    });
+
+    it("keyboard ⌥⇧↑ / ⌥⇧↓ on stack header moves the stack", async () => {
+      const prD: PrRefPayload = { owner: "octo", repo: "purr", number: 129 };
+      resetUi({
+        pr: prA,
+        tabs: [prA, prD, prB],
+        tabGroups: [],
+        identities: {
+          "octo/purr#7": {
+            title: "current layer",
+            asOf: new Date().toISOString(),
+            stack: stackFor(2),
+          },
+          "octo/purr#129": {
+            title: "top layer",
+            asOf: new Date().toISOString(),
+            stack: stackFor(3),
+          },
+          "octo/widgets#3": { title: "other", asOf: new Date().toISOString() },
+        },
+        sessionsMenuOpen: true,
+      });
+
+      renderMenu("capsule", [prA, prD, prB]);
+      const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
+
+      const stackHeader = screen.getByTestId("stack-group-header-octo/purr/stack:131");
+      stackHeader.focus();
+      fireEvent.keyDown(popup, { key: "ArrowDown", altKey: true, shiftKey: true });
+      expect(useUi.getState().tabs).toEqual([prB, prA, prD]);
+
+      fireEvent.keyDown(popup, { key: "ArrowUp", altKey: true, shiftKey: true });
+      expect(useUi.getState().tabs).toEqual([prA, prD, prB]);
+    });
+
+    it("dragging stack header reorders the entire stack", async () => {
+      const prD: PrRefPayload = { owner: "octo", repo: "purr", number: 129 };
+      resetUi({
+        pr: prA,
+        tabs: [prA, prD, prB],
+        tabGroups: [],
+        identities: {
+          "octo/purr#7": {
+            title: "current layer",
+            asOf: new Date().toISOString(),
+            stack: stackFor(2),
+          },
+          "octo/purr#129": {
+            title: "top layer",
+            asOf: new Date().toISOString(),
+            stack: stackFor(3),
+          },
+          "octo/widgets#3": { title: "other", asOf: new Date().toISOString() },
+        },
+        sessionsMenuOpen: true,
+      });
+
+      renderMenu("capsule", [prA, prD, prB]);
+      await screen.findByRole("dialog", { name: "Open pull requests" });
+      layOutRows();
+
+      const stackHeader = screen.getByTestId("stack-group-header-octo/purr/stack:131");
+      stackHeader.getBoundingClientRect = () => new DOMRect(0, 0, 360, 24);
+
+      fireEvent.pointerDown(stackHeader, { pointerId: 1, clientY: 10, button: 0 });
+      fireEvent(
+        window,
+        new PointerEvent("pointermove", { pointerId: 1, clientY: centerOfRow(2), bubbles: true }),
+      );
+      expect(stackHeader.classList.contains("dragging")).toBe(true);
+
+      fireEvent(
+        window,
+        new PointerEvent("pointerup", { pointerId: 1, clientY: centerOfRow(2), bubbles: true }),
+      );
+      expect(useUi.getState().tabs).toEqual([prB, prA, prD]);
+    });
+
+    it("stack header allows collapsing the stack, displaying the repo name in collapsed view and hiding members", async () => {
+      const prD: PrRefPayload = { owner: "octo", repo: "purr", number: 129 };
+      resetUi({
+        pr: prA,
+        tabs: [prA, prD, prB],
+        tabGroups: [],
+        identities: {
+          "octo/purr#7": {
+            title: "current layer",
+            asOf: new Date().toISOString(),
+            stack: stackFor(2),
+          },
+          "octo/purr#129": {
+            title: "top layer",
+            asOf: new Date().toISOString(),
+            stack: stackFor(3),
+          },
+          "octo/widgets#3": { title: "other", asOf: new Date().toISOString() },
+        },
+        sessionsMenuOpen: true,
+      });
+
+      renderMenu("capsule", [prA, prD, prB]);
+      await screen.findByRole("dialog", { name: "Open pull requests" });
+
+      // Before collapse: members are visible
+      expect(screen.getByText("2 · purr#7")).toBeTruthy();
+
+      // Collapse stack
+      const collapseBtn = screen.getByRole("button", { name: "Collapse Stack #131" });
+      fireEvent.click(collapseBtn);
+
+      expect(useUi.getState().collapsedStackKeys).toContain("octo/purr/stack:131");
+
+      // Collapsed view shows repo name prefix in title!
+      expect(screen.getByText("octo/purr · Stack #131 · 2 of 5 open · lands on main")).toBeTruthy();
+
+      // Member rows are hidden
+      expect(screen.queryByText("2 · purr#7")).toBeNull();
+
+      // Expand again
+      const expandBtn = screen.getByRole("button", { name: "Expand Stack #131" });
+      fireEvent.click(expandBtn);
+      expect(useUi.getState().collapsedStackKeys).not.toContain("octo/purr/stack:131");
+      expect(screen.getByText("2 · purr#7")).toBeTruthy();
+    });
+  });
 });

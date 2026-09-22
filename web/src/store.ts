@@ -52,6 +52,8 @@ import {
   type ProgressMode,
 } from "./lib/uiState.ts";
 import { extendSelection, startSelection, type LineSelection } from "./lib/lineSelection.ts";
+import { groupTabs, type TabGroupColor, type TabGroupRecord } from "./lib/tabGroups.ts";
+import { applyBranchRules, makeContiguous } from "./lib/branchGroups.ts";
 import {
   activatePanel,
   activePanelDir,
@@ -114,7 +116,7 @@ export interface BlameTarget {
  */
 export const prTabKey = prRefKey;
 
-export type { InspectorState, InspectorTab };
+export type { InspectorState, InspectorTab, TabGroupColor, TabGroupRecord };
 
 /**
  * The per-PR slice of UI state. The active tab's snapshot lives flattened on
@@ -338,6 +340,14 @@ export interface UiState extends PrSnapshot {
   lightboxImage: LightboxImage | null;
   /** Every open PR tab, in strip order. `pr` is always one of these (or null). */
   tabs: readonly PrRefPayload[];
+  /** Custom PR tab groups. */
+  tabGroups: readonly TabGroupRecord[];
+  /** Branch names dismissed from auto-grouping by headRefName. */
+  dismissedBranches: readonly string[];
+  /** Stack group keys that are collapsed in the session strip. */
+  collapsedStackKeys: readonly string[];
+  /** Global preference: whether to auto-group PRs sharing a branch. */
+  autoGroupByBranch: boolean;
   /** The commit currently being inspected in Commit mode, or null when viewing a PR. */
   activeCommit: CommitRefPayload | null;
   /** Open commit inspection tabs. */
@@ -732,6 +742,10 @@ export const useUi = create<UiState>(() => ({
   editingPaths: new Map(),
   lastSeen: initialLastSeen(),
   identities: initialIdentities(),
+  tabGroups: readSession().tabGroups ?? [],
+  dismissedBranches: readSession().dismissedBranches ?? [],
+  collapsedStackKeys: readSession().collapsedStackKeys ?? [],
+  autoGroupByBranch: readGlobal().autoGroupByBranch ?? true,
 }));
 
 /* ------------------------------------------------------------ PR tabs */
@@ -782,7 +796,22 @@ export const upsertTabIdentity = (ref: PrRefPayload, next: PrIdentity): void => 
     if (!state.tabs.some((tab) => prTabKey(tab) === key)) return state;
     const merged = mergeIdentity(state.identities[key], next);
     if (merged === state.identities[key]) return state;
-    return { identities: { ...state.identities, [key]: merged } };
+    const nextIdentities = { ...state.identities, [key]: merged };
+    if (state.autoGroupByBranch) {
+      const applied = applyBranchRules({
+        tabs: state.tabs,
+        identities: nextIdentities,
+        tabGroups: state.tabGroups,
+        dismissedBranches: state.dismissedBranches,
+        autoGroupByBranch: true,
+      });
+      return {
+        identities: nextIdentities,
+        tabGroups: applied.tabGroups,
+        tabs: applied.tabs,
+      };
+    }
+    return { identities: nextIdentities };
   });
 };
 
@@ -801,13 +830,28 @@ export const openTab = (ref: PrRefPayload, identity?: PrIdentity): void => {
     const key = prTabKey(ref);
     const restored = stash[key];
     delete stash[key];
-    const tabs = state.tabs.some((tab) => sameKey(tab, ref)) ? state.tabs : [...state.tabs, ref];
+    const idPatch = identityPatch(state, ref, identity);
+    const identities = { ...state.identities, ...idPatch.identities };
+    let tabs = state.tabs.some((tab) => sameKey(tab, ref)) ? state.tabs : [...state.tabs, ref];
+    let tabGroups = state.tabGroups;
+    if (state.autoGroupByBranch) {
+      const applied = applyBranchRules({
+        tabs,
+        identities,
+        tabGroups,
+        dismissedBranches: state.dismissedBranches,
+        autoGroupByBranch: true,
+      });
+      tabs = [...applied.tabs];
+      tabGroups = [...applied.tabGroups];
+    }
     return {
       pr: ref,
       tabs,
+      tabGroups,
       stash,
       lastReviewRef: ref,
-      ...identityPatch(state, ref, identity),
+      identities,
       // Opening a PR always closes whatever modal was open — the finder,
       // typically — WITHOUT trying to restore focus to its opener: the
       // whole surface is about to be replaced by the PR view, so there is
@@ -831,13 +875,96 @@ export const openTab = (ref: PrRefPayload, identity?: PrIdentity): void => {
 export const openTabBackground = (ref: PrRefPayload, identity?: PrIdentity): void => {
   useUi.setState((state) => {
     const patch = identityPatch(state, ref, identity);
-    if (state.tabs.some((tab) => sameKey(tab, ref))) {
+    const identities = { ...state.identities, ...patch.identities };
+    let tabs = state.tabs.some((tab) => sameKey(tab, ref)) ? state.tabs : [...state.tabs, ref];
+    let tabGroups = state.tabGroups;
+    if (state.autoGroupByBranch) {
+      const applied = applyBranchRules({
+        tabs,
+        identities,
+        tabGroups,
+        dismissedBranches: state.dismissedBranches,
+        autoGroupByBranch: true,
+      });
+      tabs = [...applied.tabs];
+      tabGroups = [...applied.tabGroups];
+    }
+    if (state.tabs.some((tab) => sameKey(tab, ref)) && tabGroups === state.tabGroups) {
       return Object.keys(patch).length > 0 ? patch : state;
     }
-    // The tab has to exist for `identityPatch`'s own key to mean anything, and
-    // it does: the patch is keyed off `ref`, not off the current `tabs`.
-    return { tabs: [...state.tabs, ref], ...patch };
+    return { tabs, tabGroups, identities };
   });
+};
+
+/** Helper for closing multiple tabs and pruning tabGroups cleanly */
+const closeTabsInternal = (
+  state: UiState,
+  predicate: (tab: PrRefPayload) => boolean,
+): Partial<UiState> => {
+  const tabsToClose = state.tabs.filter(predicate);
+  if (tabsToClose.length === 0) return state;
+
+  const closeKeys = new Set(tabsToClose.map(prTabKey));
+  const remainingTabs = state.tabs.filter((t) => !closeKeys.has(prTabKey(t)));
+
+  const stash = { ...state.stash };
+  const identities = { ...state.identities };
+  for (const key of closeKeys) {
+    delete stash[key];
+    delete identities[key];
+  }
+
+  const nextTabGroups: TabGroupRecord[] = [];
+  for (const g of state.tabGroups) {
+    const remainingKeys = g.keys.filter((k) => !closeKeys.has(k));
+    if (remainingKeys.length > 0) {
+      nextTabGroups.push({ ...g, keys: remainingKeys });
+    }
+  }
+
+  const isActiveClosed = state.pr !== null && closeKeys.has(prTabKey(state.pr));
+  const lastReviewRef =
+    state.lastReviewRef && closeKeys.has(prTabKey(state.lastReviewRef))
+      ? null
+      : state.lastReviewRef;
+
+  if (!isActiveClosed) {
+    return {
+      tabs: remainingTabs,
+      stash,
+      identities,
+      tabGroups: nextTabGroups,
+      lastReviewRef,
+    };
+  }
+
+  const oldIndex = state.tabs.findIndex((t) => sameKey(t, state.pr!));
+  const next = remainingTabs[Math.min(Math.max(oldIndex, 0), remainingTabs.length - 1)] ?? null;
+  if (!next) {
+    return {
+      tabs: remainingTabs,
+      stash,
+      identities,
+      tabGroups: nextTabGroups,
+      pr: null,
+      lastReviewRef: null,
+      ...freshSnapshot(),
+    };
+  }
+
+  const nextKey = prTabKey(next);
+  const restored = stash[nextKey];
+  delete stash[nextKey];
+
+  return {
+    tabs: remainingTabs,
+    stash,
+    identities,
+    tabGroups: nextTabGroups,
+    pr: next,
+    lastReviewRef: next,
+    ...(restored ?? snapshotForNewTab(nextKey)),
+  };
 };
 
 /**
@@ -846,39 +973,7 @@ export const openTabBackground = (ref: PrRefPayload, identity?: PrIdentity): voi
  * landing.
  */
 export const closeTab = (ref: PrRefPayload): void => {
-  useUi.setState((state) => {
-    const index = state.tabs.findIndex((tab) => sameKey(tab, ref));
-    const isActive = state.pr !== null && sameKey(state.pr, ref);
-    if (index === -1 && !isActive) return state;
-    const tabs = state.tabs.filter((tab) => !sameKey(tab, ref));
-    const stash = { ...state.stash };
-    delete stash[prTabKey(ref)];
-    // The snapshot goes with the tab: `tabIdentities` is pruned to `tabs` on
-    // every write, so leaving it here would only mean persisting an entry the
-    // next read would drop anyway.
-    const identities = { ...state.identities };
-    delete identities[prTabKey(ref)];
-    const lastReviewRef =
-      state.lastReviewRef && sameKey(state.lastReviewRef, ref) ? null : state.lastReviewRef;
-    if (!isActive) return { tabs, stash, identities, lastReviewRef };
-    const next = tabs[Math.min(Math.max(index, 0), tabs.length - 1)] ?? null;
-    if (!next)
-      return { tabs, stash, identities, pr: null, lastReviewRef: null, ...freshSnapshot() };
-    const key = prTabKey(next);
-    const restored = stash[key];
-    delete stash[key];
-    // `snapshotForNewTab`, not `freshSnapshot`: the neighbour being activated
-    // may never have been open in THIS session (it was restored into the strip
-    // at boot), in which case its saved place is all there is to go on.
-    return {
-      tabs,
-      stash,
-      identities,
-      pr: next,
-      lastReviewRef: next,
-      ...(restored ?? snapshotForNewTab(key)),
-    };
-  });
+  useUi.setState((state) => closeTabsInternal(state, (tab) => sameKey(tab, ref)));
 };
 
 /**
@@ -932,6 +1027,393 @@ export const moveTabs = (keys: readonly string[], to: number): void => {
     const clamped = Math.max(0, Math.min(to, remaining.length));
     return { tabs: [...remaining.slice(0, clamped), ...moving, ...remaining.slice(clamped)] };
   });
+};
+
+export const setAutoGroupByBranch = (enabled: boolean): void => {
+  persistGlobal({ autoGroupByBranch: enabled });
+  useUi.setState((state) => {
+    if (!enabled) {
+      return { autoGroupByBranch: false };
+    }
+    const applied = applyBranchRules({
+      ...state,
+      autoGroupByBranch: true,
+    });
+    return {
+      autoGroupByBranch: true,
+      tabGroups: applied.tabGroups,
+      tabs: applied.tabs,
+    };
+  });
+};
+
+export const createTabGroup = (
+  keys: readonly string[],
+  name: string,
+  color?: TabGroupColor,
+  branch?: string,
+): string => {
+  let createdId = "";
+  useUi.setState((state) => {
+    const validKeySet = new Set(state.tabs.map(prTabKey));
+    const filteredKeys = Array.from(new Set(keys.filter((k) => validKeySet.has(k))));
+    if (filteredKeys.length === 0) return state;
+
+    createdId =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `group-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+    const nextTabGroups: TabGroupRecord[] = [];
+    for (const g of state.tabGroups) {
+      const remaining = g.keys.filter((k) => !filteredKeys.includes(k));
+      if (remaining.length > 0) {
+        nextTabGroups.push({ ...g, keys: remaining });
+      }
+    }
+
+    const newGroup: TabGroupRecord = {
+      id: createdId,
+      name: name.trim() || branch || "New group",
+      ...(color ? { color } : {}),
+      keys: filteredKeys,
+      ...(branch ? { branch } : {}),
+    };
+    nextTabGroups.push(newGroup);
+
+    const anchor = Math.min(
+      ...filteredKeys
+        .map((k) => state.tabs.findIndex((t) => prTabKey(t) === k))
+        .filter((idx) => idx !== -1),
+    );
+    const nextTabs = anchor !== -1 ? makeContiguous(state.tabs, filteredKeys, anchor) : state.tabs;
+
+    return {
+      tabGroups: nextTabGroups,
+      tabs: nextTabs,
+    };
+  });
+  return createdId;
+};
+
+export const renameTabGroup = (id: string, name: string, color?: TabGroupColor): void => {
+  useUi.setState((state) => {
+    const group = state.tabGroups.find((g) => g.id === id);
+    if (!group) return state;
+    return {
+      tabGroups: state.tabGroups.map((g) =>
+        g.id === id
+          ? {
+              ...g,
+              name: name.trim() || g.name,
+              ...(color !== undefined ? { color } : {}),
+            }
+          : g,
+      ),
+    };
+  });
+};
+
+export const addTabsToGroup = (id: string, keys: readonly string[]): void => {
+  useUi.setState((state) => {
+    const group = state.tabGroups.find((g) => g.id === id);
+    if (!group) return state;
+
+    const validKeySet = new Set(state.tabs.map(prTabKey));
+    const toAdd = Array.from(new Set(keys.filter((k) => validKeySet.has(k))));
+    if (toAdd.length === 0) return state;
+
+    const nextTabGroups: TabGroupRecord[] = [];
+    for (const g of state.tabGroups) {
+      if (g.id === id) continue;
+      const remaining = g.keys.filter((k) => !toAdd.includes(k));
+      if (remaining.length > 0) {
+        nextTabGroups.push({ ...g, keys: remaining });
+      }
+    }
+
+    const combinedKeys = Array.from(new Set([...group.keys, ...toAdd]));
+    const excluded = group.excluded?.filter((k) => !toAdd.includes(k));
+
+    const updatedGroup: TabGroupRecord = {
+      ...group,
+      keys: combinedKeys,
+      ...(excluded && excluded.length > 0 ? { excluded } : { excluded: undefined }),
+    };
+    nextTabGroups.push(updatedGroup);
+
+    const anchor = Math.min(
+      ...combinedKeys
+        .map((k) => state.tabs.findIndex((t) => prTabKey(t) === k))
+        .filter((idx) => idx !== -1),
+    );
+    const nextTabs = anchor !== -1 ? makeContiguous(state.tabs, combinedKeys, anchor) : state.tabs;
+
+    return {
+      tabGroups: nextTabGroups,
+      tabs: nextTabs,
+    };
+  });
+};
+
+export const removeTabFromGroup = (key: string): void => {
+  useUi.setState((state) => {
+    const group = state.tabGroups.find((g) => g.keys.includes(key));
+    if (!group) return state;
+
+    const remainingKeys = group.keys.filter((k) => k !== key);
+    const nextTabGroups: TabGroupRecord[] = [];
+
+    for (const g of state.tabGroups) {
+      if (g.id !== group.id) {
+        nextTabGroups.push(g);
+      } else if (remainingKeys.length > 0) {
+        const excluded = group.branch
+          ? Array.from(new Set([...(group.excluded ?? []), key]))
+          : group.excluded;
+        nextTabGroups.push({
+          ...group,
+          keys: remainingKeys,
+          ...(excluded && excluded.length > 0 ? { excluded } : {}),
+        });
+      }
+    }
+
+    let nextTabs = state.tabs;
+    if (remainingKeys.length > 0) {
+      const currentTabIndex = state.tabs.findIndex((t) => prTabKey(t) === key);
+      if (currentTabIndex !== -1) {
+        const withoutTab = state.tabs.filter((t) => prTabKey(t) !== key);
+        const lastIndexInRemaining = Math.max(
+          ...remainingKeys.map((k) => withoutTab.findIndex((t) => prTabKey(t) === k)),
+        );
+        const insertAt = lastIndexInRemaining + 1;
+        const tab = state.tabs[currentTabIndex]!;
+        nextTabs = [...withoutTab.slice(0, insertAt), tab, ...withoutTab.slice(insertAt)];
+      }
+    }
+
+    return {
+      tabGroups: nextTabGroups,
+      tabs: nextTabs,
+    };
+  });
+};
+
+export const deleteTabGroup = (id: string): void => {
+  useUi.setState((state) => {
+    const group = state.tabGroups.find((g) => g.id === id);
+    if (!group) return state;
+
+    const nextTabGroups = state.tabGroups.filter((g) => g.id !== id);
+    let nextDismissed = state.dismissedBranches;
+    if (group.branch && !state.dismissedBranches.includes(group.branch)) {
+      nextDismissed = [...state.dismissedBranches, group.branch];
+    }
+
+    return {
+      tabGroups: nextTabGroups,
+      dismissedBranches: nextDismissed,
+    };
+  });
+};
+
+export const setTabGroupCollapsed = (id: string, collapsed: boolean): void => {
+  useUi.setState((state) => ({
+    tabGroups: state.tabGroups.map((g) => (g.id === id ? { ...g, collapsed } : g)),
+  }));
+};
+
+export const setStackGroupCollapsed = (stackKey: string, collapsed: boolean): void => {
+  useUi.setState((state) => {
+    const isCollapsed = state.collapsedStackKeys.includes(stackKey);
+    if (collapsed === isCollapsed) return state;
+    const next = collapsed
+      ? [...state.collapsedStackKeys, stackKey]
+      : state.collapsedStackKeys.filter((k) => k !== stackKey);
+    return { collapsedStackKeys: next };
+  });
+};
+
+export const stopFollowingBranch = (id: string): void => {
+  useUi.setState((state) => ({
+    tabGroups: state.tabGroups.map((g) => {
+      if (g.id !== id) return g;
+      const { branch: _b, excluded: _e, ...rest } = g;
+      return rest;
+    }),
+  }));
+};
+
+export const closeTabsInGroup = (id: string): void => {
+  useUi.setState((state) => {
+    let keySet: Set<string> | null = null;
+    const customGroup = state.tabGroups.find((g) => g.id === id || g.keys.includes(id));
+    if (customGroup) {
+      keySet = new Set(customGroup.keys);
+    } else {
+      const groups = groupTabs(state.tabs, state.identities, state.tabGroups);
+      const matched = groups.find((g) => g.key === id || g.id === id);
+      if (matched) {
+        keySet = new Set(matched.tabs.map(prTabKey));
+      }
+    }
+    if (!keySet) return state;
+    return closeTabsInternal(state, (tab) => keySet.has(prTabKey(tab)));
+  });
+};
+
+export const closeTabsInStack = (groupKey: string): void => {
+  closeTabsInGroup(groupKey);
+};
+
+export const closeMergedAndClosed = (groupId?: string): void => {
+  useUi.setState((state) => {
+    let candidateKeySet: Set<string> | null = null;
+    if (groupId) {
+      const group = state.tabGroups.find((g) => g.id === groupId);
+      if (group) {
+        candidateKeySet = new Set(group.keys);
+      } else {
+        const groups = groupTabs(state.tabs, state.identities, state.tabGroups);
+        const matched = groups.find((g) => g.key === groupId || g.id === groupId);
+        if (!matched) return state;
+        candidateKeySet = new Set(matched.tabs.map(prTabKey));
+      }
+    }
+    return closeTabsInternal(state, (tab) => {
+      const key = prTabKey(tab);
+      if (candidateKeySet && !candidateKeySet.has(key)) return false;
+      const identState = state.identities[key]?.state;
+      return identState === "MERGED" || identState === "CLOSED";
+    });
+  });
+};
+
+export const moveGroup = (groupKey: string, direction: "up" | "down"): void => {
+  useUi.setState((state) => {
+    const groups = groupTabs(state.tabs, state.identities, state.tabGroups);
+    const index = groups.findIndex(
+      (g) => g.key === groupKey || (g.id !== undefined && g.id === groupKey),
+    );
+    if (index === -1) return state;
+    if (direction === "up" && index === 0) return state;
+    if (direction === "down" && index === groups.length - 1) return state;
+
+    const targetGroup = groups[index]!;
+    if (targetGroup.tabs.length === 0) return state;
+
+    const neighbour = direction === "up" ? groups[index - 1]! : groups[index + 1]!;
+    if (neighbour.tabs.length === 0) return state;
+
+    const groupKeys = new Set(targetGroup.tabs.map(prTabKey));
+    const remaining = state.tabs.filter((t) => !groupKeys.has(prTabKey(t)));
+
+    let insertIdx: number;
+    if (direction === "up") {
+      const firstTab = neighbour.tabs[0];
+      const foundIdx = firstTab
+        ? remaining.findIndex((t) => prTabKey(t) === prTabKey(firstTab))
+        : -1;
+      insertIdx = foundIdx === -1 ? 0 : foundIdx;
+    } else {
+      const lastTab = neighbour.tabs[neighbour.tabs.length - 1];
+      const foundIdx = lastTab ? remaining.findIndex((t) => prTabKey(t) === prTabKey(lastTab)) : -1;
+      insertIdx = foundIdx === -1 ? remaining.length : foundIdx + 1;
+    }
+
+    const nextTabs = [
+      ...remaining.slice(0, insertIdx),
+      ...targetGroup.tabs,
+      ...remaining.slice(insertIdx),
+    ];
+
+    return { tabs: nextTabs };
+  });
+};
+
+export const sortTabs = (criterion: "unread" | "repo" | "updated"): void => {
+  useUi.setState((state) => {
+    const groups = groupTabs(state.tabs, state.identities, state.tabGroups);
+
+    const sortedGroups = groups.toSorted((a, b) => {
+      if (criterion === "unread") {
+        const unseenA = a.tabs.reduce((acc, t) => acc + (state.lastSeen[prTabKey(t)] ? 0 : 1), 0);
+        const unseenB = b.tabs.reduce((acc, t) => acc + (state.lastSeen[prTabKey(t)] ? 0 : 1), 0);
+        if (unseenA !== unseenB) return unseenB - unseenA;
+        const timeA = Math.max(
+          ...a.tabs.map(
+            (t) =>
+              Date.parse(
+                state.identities[prTabKey(t)]?.updatedAt ??
+                  state.identities[prTabKey(t)]?.asOf ??
+                  "0",
+              ) || 0,
+          ),
+        );
+        const timeB = Math.max(
+          ...b.tabs.map(
+            (t) =>
+              Date.parse(
+                state.identities[prTabKey(t)]?.updatedAt ??
+                  state.identities[prTabKey(t)]?.asOf ??
+                  "0",
+              ) || 0,
+          ),
+        );
+        return timeB - timeA;
+      }
+      if (criterion === "repo") {
+        const repoA = a.tabs[0] ? `${a.tabs[0].owner}/${a.tabs[0].repo}`.toLowerCase() : "";
+        const repoB = b.tabs[0] ? `${b.tabs[0].owner}/${b.tabs[0].repo}`.toLowerCase() : "";
+        const cmp = repoA.localeCompare(repoB);
+        if (cmp !== 0) return cmp;
+        const numA = a.tabs[0]?.number ?? 0;
+        const numB = b.tabs[0]?.number ?? 0;
+        return numA - numB;
+      }
+      if (criterion === "updated") {
+        const timeA = Math.max(
+          ...a.tabs.map(
+            (t) =>
+              Date.parse(
+                state.identities[prTabKey(t)]?.updatedAt ??
+                  state.identities[prTabKey(t)]?.asOf ??
+                  "0",
+              ) || 0,
+          ),
+        );
+        const timeB = Math.max(
+          ...b.tabs.map(
+            (t) =>
+              Date.parse(
+                state.identities[prTabKey(t)]?.updatedAt ??
+                  state.identities[prTabKey(t)]?.asOf ??
+                  "0",
+              ) || 0,
+          ),
+        );
+        return timeB - timeA;
+      }
+      return 0;
+    });
+
+    const nextTabs = sortedGroups.flatMap((g) => g.tabs);
+    return { tabs: nextTabs };
+  });
+};
+
+export const nextInGroup = (): void => {
+  const state = useUi.getState();
+  if (!state.pr) return;
+  const groups = groupTabs(state.tabs, state.identities, state.tabGroups);
+  const activeKey = prTabKey(state.pr);
+  const group = groups.find((g) => g.tabs.some((t) => prTabKey(t) === activeKey));
+  if (!group || group.tabs.length <= 1) return;
+  const currentIdx = group.tabs.findIndex((t) => prTabKey(t) === activeKey);
+  const nextIdx = (currentIdx + 1) % group.tabs.length;
+  const nextTab = group.tabs[nextIdx]!;
+  openTab(nextTab, state.identities[prTabKey(nextTab)]);
 };
 
 /** Navigates to the landing (browser back / hash cleared), keeping tabs open. */
@@ -1526,7 +2008,7 @@ const focusSurvivingOpener = (opener: Element | null, fallback: Element | null):
     }
   }
   // The sessions dropdown trigger: survives anything a modal or popover could do.
-  const trigger = document.querySelector<HTMLElement>(".tb-sessions-trigger");
+  const trigger = document.querySelector<HTMLElement>('[data-focus-fallback="sessions-trigger"]');
   if (trigger) {
     trigger.focus();
     return;
@@ -1792,7 +2274,10 @@ useUi.subscribe((state, previous) => {
   if (
     state.tabs !== previous.tabs ||
     state.pr !== previous.pr ||
-    state.identities !== previous.identities
+    state.identities !== previous.identities ||
+    state.tabGroups !== previous.tabGroups ||
+    state.dismissedBranches !== previous.dismissedBranches ||
+    state.collapsedStackKeys !== previous.collapsedStackKeys
   ) {
     persistSession({
       tabs: state.tabs,
@@ -1802,6 +2287,9 @@ useUi.subscribe((state, previous) => {
       // the session bucket). `persistSession`'s `changedOnly` then drops the
       // key entirely when the map is byte-identical to what is stored.
       tabIdentities: identitiesForTabs(state),
+      tabGroups: state.tabGroups,
+      dismissedBranches: state.dismissedBranches,
+      collapsedStackKeys: state.collapsedStackKeys,
     });
   }
   const { pr } = state;

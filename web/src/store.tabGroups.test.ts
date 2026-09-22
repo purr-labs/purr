@@ -1,0 +1,420 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import type { PrIdentity, PrRefPayload } from "@purr/api-types";
+
+import { resetUi } from "./test/fixtures.tsx";
+import { stackGroupKey } from "./lib/tabGroups.ts";
+import {
+  addTabsToGroup,
+  closeMergedAndClosed,
+  closeTabsInGroup,
+  createTabGroup,
+  deleteTabGroup,
+  moveGroup,
+  nextInGroup,
+  openTab,
+  prTabKey,
+  removeTabFromGroup,
+  renameTabGroup,
+  setAutoGroupByBranch,
+  setStackGroupCollapsed,
+  setTabGroupCollapsed,
+  sortTabs,
+  stopFollowingBranch,
+  upsertTabIdentity,
+  useUi,
+} from "./store.ts";
+
+const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 1 };
+const prA2: PrRefPayload = { owner: "octo", repo: "purr", number: 2 };
+const prB: PrRefPayload = { owner: "octo", repo: "widgets", number: 2 };
+const prB2: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
+const prC: PrRefPayload = { owner: "octo", repo: "gadgets", number: 3 };
+const prD: PrRefPayload = { owner: "octo", repo: "purr-docs", number: 4 };
+
+const identity = (headRefName?: string, overrides: Partial<PrIdentity> = {}): PrIdentity => ({
+  title: "Test PR",
+  asOf: "2026-09-20T00:00:00Z",
+  ...(headRefName ? { headRefName } : {}),
+  ...overrides,
+});
+
+describe("store.ts - tabGroups and branch auto-grouping", () => {
+  beforeEach(() => {
+    resetUi({
+      pr: prA,
+      tabs: [prA, prB, prC, prD],
+      tabGroups: [],
+      dismissedBranches: [],
+      autoGroupByBranch: true,
+      identities: {
+        [prTabKey(prA)]: identity(),
+        [prTabKey(prB)]: identity(),
+        [prTabKey(prC)]: identity(),
+        [prTabKey(prD)]: identity(),
+      },
+    });
+  });
+
+  it("createTabGroup creates a group, deduplicates, and makes member tabs contiguous in tabs[]", () => {
+    // Current tabs order: [prA, prB, prC, prD]
+    // Group prA and prC: anchor is index 0. They should become contiguous at 0, 1
+    const id = createTabGroup([prTabKey(prA), prTabKey(prC)], "Core PRs", "blue");
+    expect(id).toBeTruthy();
+
+    const state = useUi.getState();
+    expect(state.tabGroups).toHaveLength(1);
+    expect(state.tabGroups[0]).toMatchObject({
+      id,
+      name: "Core PRs",
+      color: "blue",
+      keys: [prTabKey(prA), prTabKey(prC)],
+    });
+    // Contiguity invariant: prA and prC are moved contiguous at anchor (0)
+    expect(state.tabs).toEqual([prA, prC, prB, prD]);
+  });
+
+  it("renameTabGroup updates name and color", () => {
+    const id = createTabGroup([prTabKey(prA)], "Initial Name", "blue");
+    renameTabGroup(id, "Updated Name", "purple");
+
+    const group = useUi.getState().tabGroups.find((g) => g.id === id);
+    expect(group?.name).toBe("Updated Name");
+    expect(group?.color).toBe("purple");
+  });
+
+  it("addTabsToGroup adds tabs, removes from previous group, and keeps group contiguous", () => {
+    const id1 = createTabGroup([prTabKey(prA)], "Group 1", "blue");
+    const id2 = createTabGroup([prTabKey(prB)], "Group 2", "green");
+
+    // Move prB from Group 2 to Group 1
+    addTabsToGroup(id1, [prTabKey(prB)]);
+
+    const state = useUi.getState();
+    // Group 2 had only prB, so it should be pruned when emptied!
+    expect(state.tabGroups.find((g) => g.id === id2)).toBeUndefined();
+
+    const group1 = state.tabGroups.find((g) => g.id === id1);
+    expect(group1?.keys).toEqual([prTabKey(prA), prTabKey(prB)]);
+    // prA and prB are contiguous in tabs
+    expect(state.tabs.slice(0, 2)).toEqual([prA, prB]);
+  });
+
+  it("removeTabFromGroup removes tab, moves it just below the group, and prunes empty groups", () => {
+    const id = createTabGroup([prTabKey(prA), prTabKey(prB)], "Group", "blue");
+    // tabs: [prA, prB, prC, prD]
+    removeTabFromGroup(prTabKey(prA));
+
+    const state = useUi.getState();
+    const group = state.tabGroups.find((g) => g.id === id);
+    expect(group?.keys).toEqual([prTabKey(prB)]);
+    // prA moved just below the group (group now has prB at index 0, prA is at index 1)
+    expect(state.tabs).toEqual([prB, prA, prC, prD]);
+
+    // Removing the last tab prB should prune the group
+    removeTabFromGroup(prTabKey(prB));
+    expect(useUi.getState().tabGroups).toHaveLength(0);
+  });
+
+  it("removeTabFromGroup on a branch group adds key to excluded", () => {
+    const id = createTabGroup([prTabKey(prA), prTabKey(prB)], "feat/login", "teal", "feat/login");
+    removeTabFromGroup(prTabKey(prA));
+
+    const group = useUi.getState().tabGroups.find((g) => g.id === id);
+    expect(group?.keys).toEqual([prTabKey(prB)]);
+    expect(group?.excluded).toContain(prTabKey(prA));
+  });
+
+  it("deleteTabGroup ungroups tabs in place, and adds branch to dismissedBranches if set", () => {
+    const id = createTabGroup([prTabKey(prA), prTabKey(prB)], "feat/login", "teal", "feat/login");
+    deleteTabGroup(id);
+
+    const state = useUi.getState();
+    expect(state.tabGroups).toHaveLength(0);
+    expect(state.tabs).toEqual([prA, prB, prC, prD]);
+    expect(state.dismissedBranches).toContain("feat/login");
+  });
+
+  it("stopFollowingBranch clears branch and excluded", () => {
+    const id = createTabGroup([prTabKey(prA)], "feat/login", "teal", "feat/login");
+    useUi.setState((s) => ({
+      tabGroups: s.tabGroups.map((g) => (g.id === id ? { ...g, excluded: [prTabKey(prB)] } : g)),
+    }));
+
+    stopFollowingBranch(id);
+    const group = useUi.getState().tabGroups.find((g) => g.id === id);
+    expect(group?.branch).toBeUndefined();
+    expect(group?.excluded).toBeUndefined();
+  });
+
+  it("setTabGroupCollapsed toggles collapsed", () => {
+    const id = createTabGroup([prTabKey(prA)], "Group");
+    expect(useUi.getState().tabGroups[0]?.collapsed).toBeUndefined();
+
+    setTabGroupCollapsed(id, true);
+    expect(useUi.getState().tabGroups[0]?.collapsed).toBe(true);
+
+    setTabGroupCollapsed(id, false);
+    expect(useUi.getState().tabGroups[0]?.collapsed).toBe(false);
+  });
+
+  it("setStackGroupCollapsed toggles stack collapsed state in collapsedStackKeys", () => {
+    const sKey = stackGroupKey(prA, 10);
+    expect(useUi.getState().collapsedStackKeys).toEqual([]);
+
+    setStackGroupCollapsed(sKey, true);
+    expect(useUi.getState().collapsedStackKeys).toEqual([sKey]);
+
+    setStackGroupCollapsed(sKey, false);
+    expect(useUi.getState().collapsedStackKeys).toEqual([]);
+  });
+
+  it("closeTabsInGroup closes all group tabs and prunes the group", () => {
+    const id = createTabGroup([prTabKey(prA), prTabKey(prB)], "Group");
+    closeTabsInGroup(id);
+
+    const state = useUi.getState();
+    expect(state.tabGroups).toHaveLength(0);
+    expect(state.tabs).toEqual([prC, prD]);
+    // prA was active, so active switched to prC
+    expect(state.pr).toEqual(prC);
+  });
+
+  it("closeMergedAndClosed sweeps merged and closed tabs", () => {
+    const id = createTabGroup([prTabKey(prA), prTabKey(prB)], "Group");
+    useUi.setState((s) => ({
+      identities: {
+        ...s.identities,
+        [prTabKey(prA)]: identity(undefined, { state: "MERGED" }),
+        [prTabKey(prC)]: identity(undefined, { state: "CLOSED" }),
+      },
+    }));
+
+    // Sweeping group 'id' only touches prA (prC is outside the group)
+    closeMergedAndClosed(id);
+    let state = useUi.getState();
+    expect(state.tabs.map(prTabKey)).toEqual([prTabKey(prB), prTabKey(prC), prTabKey(prD)]);
+
+    // Global sweep closes prC too
+    closeMergedAndClosed();
+    state = useUi.getState();
+    expect(state.tabs.map(prTabKey)).toEqual([prTabKey(prB), prTabKey(prD)]);
+  });
+
+  it("sortTabs permutes tabs keeping group blocks contiguous", () => {
+    createTabGroup([prTabKey(prB), prTabKey(prD)], "Group BD");
+    // Sort by repo
+    sortTabs("repo");
+
+    const state = useUi.getState();
+    // octo/gadgets, octo/purr, octo/widgets
+    // Group BD has prB (widgets) and prD (purr-docs)
+    // Group BD must remain contiguous in tabs!
+    const idxB = state.tabs.findIndex((t) => prTabKey(t) === prTabKey(prB));
+    const idxD = state.tabs.findIndex((t) => prTabKey(t) === prTabKey(prD));
+    expect(Math.abs(idxB - idxD)).toBe(1);
+  });
+
+  it("nextInGroup cycles through active PR's group tabs", () => {
+    createTabGroup([prTabKey(prA), prTabKey(prB)], "Pair");
+    expect(useUi.getState().pr).toEqual(prA);
+
+    nextInGroup();
+    expect(useUi.getState().pr).toEqual(prB);
+
+    nextInGroup();
+    expect(useUi.getState().pr).toEqual(prA);
+  });
+
+  it("auto-groups by branch when autoGroupByBranch is enabled and identities have matching headRefName", () => {
+    resetUi({
+      pr: prA,
+      tabs: [prA],
+      tabGroups: [],
+      dismissedBranches: [],
+      autoGroupByBranch: true,
+      identities: {
+        [prTabKey(prA)]: identity("feat/auto-group"),
+      },
+    });
+
+    // Opening prB with the same headRefName triggers branch auto-grouping
+    openTab(prB, identity("feat/auto-group"));
+
+    const state = useUi.getState();
+    expect(state.tabGroups).toHaveLength(1);
+    expect(state.tabGroups[0]?.branch).toBe("feat/auto-group");
+    expect(state.tabGroups[0]?.keys).toEqual([prTabKey(prA), prTabKey(prB)]);
+  });
+
+  it("upsertTabIdentity triggers autoGroupByBranch when branch metadata arrives asynchronously", () => {
+    resetUi({
+      pr: prA,
+      tabs: [prA, prB],
+      tabGroups: [],
+      dismissedBranches: [],
+      autoGroupByBranch: true,
+      identities: {
+        [prTabKey(prA)]: identity("feat/async-branch"),
+        [prTabKey(prB)]: identity(), // no branch yet
+      },
+    });
+
+    // prB's branch arrives via upsertTabIdentity
+    upsertTabIdentity(prB, identity("feat/async-branch"));
+
+    const state = useUi.getState();
+    expect(state.tabGroups).toHaveLength(1);
+    expect(state.tabGroups[0]?.branch).toBe("feat/async-branch");
+    expect(state.tabGroups[0]?.keys).toEqual([prTabKey(prA), prTabKey(prB)]);
+  });
+
+  it("setAutoGroupByBranch(true) runs branch grouping immediately", () => {
+    resetUi({
+      pr: prA,
+      tabs: [prA, prB],
+      tabGroups: [],
+      dismissedBranches: [],
+      autoGroupByBranch: false,
+      identities: {
+        [prTabKey(prA)]: identity("feat/delayed"),
+        [prTabKey(prB)]: identity("feat/delayed"),
+      },
+    });
+    expect(useUi.getState().tabGroups).toHaveLength(0);
+
+    setAutoGroupByBranch(true);
+    expect(useUi.getState().tabGroups).toHaveLength(1);
+    expect(useUi.getState().tabGroups[0]?.branch).toBe("feat/delayed");
+  });
+
+  describe("moveGroup", () => {
+    it("moves a custom group down and up past singletons", () => {
+      // tabs: [prA, prB, prC, prD]
+      const id = createTabGroup([prTabKey(prA), prTabKey(prB)], "Group 1", "blue");
+      expect(useUi.getState().tabs).toEqual([prA, prB, prC, prD]);
+
+      // Move group down past singleton prC
+      moveGroup(id, "down");
+      expect(useUi.getState().tabs).toEqual([prC, prA, prB, prD]);
+
+      // Move group down past singleton prD
+      moveGroup(id, "down");
+      expect(useUi.getState().tabs).toEqual([prC, prD, prA, prB]);
+
+      // At bottom: no-op
+      moveGroup(id, "down");
+      expect(useUi.getState().tabs).toEqual([prC, prD, prA, prB]);
+
+      // Move group up past singleton prD
+      moveGroup(id, "up");
+      expect(useUi.getState().tabs).toEqual([prC, prA, prB, prD]);
+
+      // Move group up past singleton prC
+      moveGroup(id, "up");
+      expect(useUi.getState().tabs).toEqual([prA, prB, prC, prD]);
+
+      // At top: no-op
+      moveGroup(id, "up");
+      expect(useUi.getState().tabs).toEqual([prA, prB, prC, prD]);
+    });
+
+    it("moves a stack group down and up past singletons and other groups", () => {
+      const sKey = stackGroupKey(prA, 10);
+      resetUi({
+        pr: prA,
+        tabs: [prA, prA2, prC, prD],
+        tabGroups: [],
+        dismissedBranches: [],
+        autoGroupByBranch: false,
+        identities: {
+          [prTabKey(prA)]: identity(undefined, {
+            stack: { number: 10, size: 2, position: 1, baseRefName: "main", layers: [] },
+          }),
+          [prTabKey(prA2)]: identity(undefined, {
+            stack: { number: 10, size: 2, position: 2, baseRefName: "main", layers: [] },
+          }),
+          [prTabKey(prC)]: identity(),
+          [prTabKey(prD)]: identity(undefined, {
+            stack: { number: 20, size: 1, position: 1, baseRefName: "main", layers: [] },
+          }),
+        },
+      });
+
+      // Move Stack 10 down past singleton prC
+      moveGroup(sKey, "down");
+      expect(useUi.getState().tabs).toEqual([prC, prA, prA2, prD]);
+
+      // Move Stack 10 down past Stack 20 (prD)
+      moveGroup(sKey, "down");
+      expect(useUi.getState().tabs).toEqual([prC, prD, prA, prA2]);
+
+      // At bottom: no-op
+      moveGroup(sKey, "down");
+      expect(useUi.getState().tabs).toEqual([prC, prD, prA, prA2]);
+
+      // Move Stack 20 up past singleton prC
+      const s20Key = stackGroupKey(prD, 20);
+      moveGroup(s20Key, "up");
+      expect(useUi.getState().tabs).toEqual([prD, prC, prA, prA2]);
+    });
+
+    it("moves a custom group past a stack group", () => {
+      const sKey = stackGroupKey(prB, 15);
+      resetUi({
+        pr: prA,
+        tabs: [prA, prB, prB2, prD],
+        tabGroups: [{ id: "custom-1", name: "Custom", keys: [prTabKey(prA)] }],
+        dismissedBranches: [],
+        autoGroupByBranch: false,
+        identities: {
+          [prTabKey(prA)]: identity(),
+          [prTabKey(prB)]: identity(undefined, {
+            stack: { number: 15, size: 2, position: 1, baseRefName: "main", layers: [] },
+          }),
+          [prTabKey(prB2)]: identity(undefined, {
+            stack: { number: 15, size: 2, position: 2, baseRefName: "main", layers: [] },
+          }),
+          [prTabKey(prD)]: identity(),
+        },
+      });
+
+      // Move custom group down past stack 15 (prB, prB2)
+      moveGroup("custom-1", "down");
+      expect(useUi.getState().tabs).toEqual([prB, prB2, prA, prD]);
+
+      // Move stack 15 down past custom-1
+      moveGroup(sKey, "down");
+      expect(useUi.getState().tabs).toEqual([prA, prB, prB2, prD]);
+    });
+
+    it("closeTabsInGroup and closeMergedAndClosed work with stack keys", () => {
+      const sKey = stackGroupKey(prA, 10);
+      resetUi({
+        pr: prA,
+        tabs: [prA, prA2, prC],
+        tabGroups: [],
+        dismissedBranches: [],
+        autoGroupByBranch: false,
+        identities: {
+          [prTabKey(prA)]: identity(undefined, {
+            state: "MERGED",
+            stack: { number: 10, size: 2, position: 1, baseRefName: "main", layers: [] },
+          }),
+          [prTabKey(prA2)]: identity(undefined, {
+            state: "OPEN",
+            stack: { number: 10, size: 2, position: 2, baseRefName: "main", layers: [] },
+          }),
+          [prTabKey(prC)]: identity(undefined, { state: "MERGED" }),
+        },
+      });
+
+      // Sweep merged & closed only in stack 10: prA is swept, prC remains even though it is merged
+      closeMergedAndClosed(sKey);
+      expect(useUi.getState().tabs).toEqual([prA2, prC]);
+
+      // Close all remaining in stack: prA2 is closed
+      closeTabsInGroup(sKey);
+      expect(useUi.getState().tabs).toEqual([prC]);
+    });
+  });
+});

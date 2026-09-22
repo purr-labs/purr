@@ -1,0 +1,130 @@
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.action-btn {
+  background: var(--control-bg);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-sm);
+  color: var(--text-muted);
+  font-size: var(--fs-small);
+  font-weight: var(--w-medium);
+  padding: 3px 8px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: inherit;
+}
+
+.action-btn:hover {
+  background: var(--control-hover);
+  color: var(--text);
+}
+
+.selection-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-raised));
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  border-radius: var(--r-md);
+  font-size: var(--fs-caption);
+  color: var(--text);
+  gap: 8px;
+}
+
+.selection-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  background: var(--control-bg);
+  border-radius: var(--r-sm);
+  font-size: var(--fs-caption);
+  color: var(--text);
+  margin-top: 6px;
+  border: 1px solid var(--hairline);
+  cursor: grab;
+  user-select: none;
+}
+
+.group-header.dragging {
+  opacity: 0.7;
+  cursor: grabbing;
+}
+
+.group-header-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.group-collapse-btn {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 0;
+  display: flex;
+  align-items: center;
+}
+
+.group-title {
+  font-weight: var(--w-semibold);
+  color: var(--text);
+}
+
+.group-color-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.group-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 9999px;
+  font-size: var(--fs-small);
+  font-weight: var(--w-medium);
+}
+
+.group-pill-approved {
+  background: color-mix(in srgb, var(--green) 15%, transparent);
+  color: var(--green);
+}
+
+.group-pill-changes {
+  background: color-mix(in srgb, var(--red) 15%, transparent);
+  color: var(--red);
+}
+
+.group-pill-merged {
+  background: color-mix(in srgb, var(--purple) 15%, transparent);
+  color: var(--purple);
+}
+
+.row-wrapper {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.row-checkbox {
+  cursor: pointer;
+  margin: 0;
+  accent-color: var(--accent);
+}

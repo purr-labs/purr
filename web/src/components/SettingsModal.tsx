@@ -2,7 +2,7 @@ import { useId, type ReactNode } from "react";
 
 import type { ColorVisionPref } from "../lib/colorVision.ts";
 import { setColorVisionPref, useColorVision } from "../colorVision.ts";
-import { closeActiveModal, useUi } from "../store.ts";
+import { closeActiveModal, setAutoGroupByBranch, useUi } from "../store.ts";
 import { Button } from "../ui/Button/Button.tsx";
 import { Sheet, SheetHead } from "../ui/Sheet/Sheet.tsx";
 import { SettingsStorage } from "./SettingsStorage.tsx";
@@ -31,6 +31,7 @@ const COLOR_VISION_OPTIONS: Array<{ pref: ColorVisionPref; label: string; title:
 export const SettingsModal = (): ReactNode => {
   const open = useUi((state) => state.activeModal === "settings");
   const colorVisionPref = useColorVision((state) => state.pref);
+  const autoGroupByBranch = useUi((state) => state.autoGroupByBranch);
   const titleId = useId();
 
   return (
@@ -82,6 +83,25 @@ export const SettingsModal = (): ReactNode => {
           Recolors diff additions/deletions (and the status, checks, and review chips that reuse the
           same hues) from red/green to blue/orange — easier to tell apart with the common forms of
           red-green color blindness.
+        </p>
+      </section>
+      <section className={styles["settings-section"]}>
+        <h3>Tab grouping</h3>
+        <div className={styles["settings-branch-toggle-row"]}>
+          <div className="tree-toggle" role="group" aria-label="Auto-group by branch">
+            <button
+              type="button"
+              className="tree-toggle-btn btn-toggle"
+              aria-pressed={autoGroupByBranch}
+              onClick={() => setAutoGroupByBranch(!autoGroupByBranch)}
+            >
+              Auto-group open PRs that share a branch
+            </button>
+          </div>
+        </div>
+        <p className={styles["settings-hint"]}>
+          Automatically groups open pull requests across repositories that share the same branch
+          name.
         </p>
       </section>
       <SettingsStorage />

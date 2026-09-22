@@ -65,6 +65,7 @@ describe("groupTabs", () => {
     expect(groups).toEqual([
       {
         key: "octo/purr/stack:131",
+        kind: "stack",
         stack: { number: 131, size: 25, baseRefName: "main" },
         tabs: [prA],
       },
@@ -72,10 +73,73 @@ describe("groupTabs", () => {
   });
 
   it("no identity and stack: null both fall through to a singleton", () => {
-    expect(groupTabs([prA], {})).toEqual([{ key: "octo/purr#105", tabs: [prA] }]);
-    expect(groupTabs([prA], { "octo/purr#105": soloIdentity })).toEqual([
-      { key: "octo/purr#105", tabs: [prA] },
+    expect(groupTabs([prA], {})).toEqual([
+      { key: "octo/purr#105", kind: "singleton", tabs: [prA] },
     ]);
+    expect(groupTabs([prA], { "octo/purr#105": soloIdentity })).toEqual([
+      { key: "octo/purr#105", kind: "singleton", tabs: [prA] },
+    ]);
+  });
+
+  it("custom groups take precedence over stack groups and singletons", () => {
+    const identities: Record<string, PrIdentity> = {
+      "octo/purr#105": stackIdentity(1),
+      "octo/purr#128": stackIdentity(23),
+      "octo/purr#129": stackIdentity(24),
+    };
+    // Put prB in custom group G1
+    const tabGroups = [
+      {
+        id: "custom-g1",
+        name: "My Custom Group",
+        color: "teal" as const,
+        keys: ["octo/purr#128"],
+      },
+    ];
+    const groups = groupTabs([prA, prB, prC, prD], identities, tabGroups);
+    expect(groups).toHaveLength(3);
+
+    // Group 0: Stack group with prA and prC (prB was claimed by custom group)
+    expect(groups[0]).toMatchObject({
+      key: "octo/purr/stack:131",
+      kind: "stack",
+      tabs: [prA, prC],
+    });
+
+    // Group 1: Custom group G1 with prB
+    expect(groups[1]).toMatchObject({
+      key: "custom-g1",
+      kind: "custom",
+      id: "custom-g1",
+      name: "My Custom Group",
+      color: "teal",
+      tabs: [prB],
+    });
+
+    // Group 2: Singleton prD
+    expect(groups[2]).toMatchObject({
+      key: "octo/widgets#3",
+      kind: "singleton",
+      tabs: [prD],
+    });
+  });
+
+  it("custom groups preserve tabs[] order within the group and anchor by earliest member", () => {
+    const identities: Record<string, PrIdentity> = {};
+    const tabGroups = [
+      {
+        id: "custom-1",
+        name: "Group 1",
+        keys: ["octo/widgets#3", "octo/purr#105"], // listed in arbitrary order
+      },
+    ];
+    // In tabs[], prA (purr#105) comes before prD (widgets#3)
+    const groups = groupTabs([prB, prA, prC, prD], identities, tabGroups);
+    expect(groups[1]).toMatchObject({
+      key: "custom-1",
+      kind: "custom",
+      tabs: [prA, prD], // matches tabs[] order!
+    });
   });
 });
 

@@ -982,6 +982,31 @@ describe("PrBrowser toolbar refresh icon", () => {
       expect(rowXTitleInner?.textContent?.startsWith("Row X")).toBe(true);
     });
 
+    it("Open all as group opens all stack group rows and creates a tab group", async () => {
+      const rowA = row({
+        title: "Row A",
+        number: 101,
+        stack: { number: 131, size: 2, position: 1, baseRefName: "main" },
+      });
+      const rowB = row({
+        title: "Row B",
+        number: 102,
+        stack: { number: 131, size: 2, position: 2, baseRefName: "main" },
+      });
+      stubBrowseFetch(() => okPayload([rowA, rowB]));
+      const { container } = renderBrowser();
+      await waitFor(() => expect(screen.getByText("Row A")).toBeDefined());
+
+      const header = container.querySelector(".pr-browser-stack-header");
+      const openAllBtn = header?.querySelector<HTMLButtonElement>(".pr-browser-open-all-group-btn");
+      expect(openAllBtn).not.toBeNull();
+      fireEvent.click(openAllBtn!);
+
+      expect(useUi.getState().tabGroups).toHaveLength(1);
+      expect(useUi.getState().tabGroups[0]?.name).toBe("Stack #131");
+      expect(useUi.getState().tabs).toHaveLength(2);
+    });
+
     it("header and members form one contiguous block: header and every member carry the block class, and only the last member closes it", async () => {
       const rowB = row({
         number: 2,

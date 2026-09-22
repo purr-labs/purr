@@ -56,6 +56,8 @@ export const SECTIONS: KeySection[] = [
         "⌥⇧↑ / ⌥⇧↓",
         "move the focused session up / down in the sessions menu — the order is remembered",
       ],
+      ["⌥⇧←", "remove focused session from group"],
+      ["⌥⇧→", "join focused session to group above"],
       ["↑ / ↓ in the sessions menu", "next / previous session (↵ opens it)"],
     ],
   },

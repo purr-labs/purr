@@ -122,7 +122,7 @@ import {
   useRecentPrs,
   type BrowseParams,
 } from "../queries.ts";
-import { toast, upsertTabIdentity, useUi } from "../store.ts";
+import { createTabGroup, toast, upsertTabIdentity, useUi } from "../store.ts";
 
 /** Statuses the design's degraded-mode banner covers (§3.7 / §2.7's vocabulary). */
 const DEGRADED: ReadonlySet<string> = new Set(["rate-limited", "budget", "offline", "error"]);
@@ -1390,7 +1390,39 @@ export const PrBrowser = (): ReactNode => {
       <Fragment key={bucket.repoKey ?? `__all-${bucketIndex}`}>
         {bucket.repoKey !== null && (
           <tr key={`${bucket.repoKey}-header`} className="pr-browser-group-header">
-            <td colSpan={columns.length}>{bucket.repoKey}</td>
+            <td colSpan={columns.length}>
+              <div
+                style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}
+              >
+                <span>{bucket.repoKey}</span>
+                <button
+                  type="button"
+                  className="pr-browser-open-all-group-btn"
+                  aria-label="Open all as group"
+                  onClick={() => {
+                    const keys: string[] = [];
+                    const allRows = bucket.stackGroups.flatMap((sg) => sg.items);
+                    for (const pr of allRows) {
+                      const ref = refOf(pr);
+                      keys.push(prRefKey(ref));
+                      const identity = identityFromBrowseRow(pr, rowsAt);
+                      openPrBackground(ref, identity);
+                    }
+                    createTabGroup(keys, bucket.repoKey ?? "Repo PRs", "blue");
+                  }}
+                  style={{
+                    fontSize: "11px",
+                    fontWeight: "var(--w-medium)",
+                    padding: "2px 8px",
+                    borderRadius: "var(--r-sm)",
+                    background: "var(--control-bg)",
+                    border: "1px solid var(--hairline)",
+                    color: "var(--text-muted)",
+                    cursor: "pointer",
+                  }}
+                />
+              </div>
+            </td>
           </tr>
         )}
         {bucket.stackGroups.map((group) => (
@@ -1408,7 +1440,40 @@ export const PrBrowser = (): ReactNode => {
                  * starting under Court like it used to. */}
                 <td></td>
                 <td colSpan={columns.length - 1}>
-                  {`Stack #${group.stack.number} · lands on ${group.stack.baseRefName}`}
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                    }}
+                  >
+                    <span>{`Stack #${group.stack.number} · lands on ${group.stack.baseRefName}`}</span>
+                    <button
+                      type="button"
+                      className="pr-browser-open-all-group-btn"
+                      aria-label="Open all as group"
+                      onClick={() => {
+                        const keys: string[] = [];
+                        for (const pr of group.items) {
+                          const ref = refOf(pr);
+                          keys.push(prRefKey(ref));
+                          const identity = identityFromBrowseRow(pr, rowsAt);
+                          openPrBackground(ref, identity);
+                        }
+                        createTabGroup(keys, `Stack #${group.stack?.number}`, "purple");
+                      }}
+                      style={{
+                        fontSize: "11px",
+                        fontWeight: "var(--w-medium)",
+                        padding: "2px 8px",
+                        borderRadius: "var(--r-sm)",
+                        background: "var(--control-bg)",
+                        border: "1px solid var(--hairline)",
+                        color: "var(--text-muted)",
+                        cursor: "pointer",
+                      }}
+                    />
+                  </div>
                 </td>
               </tr>
             )}

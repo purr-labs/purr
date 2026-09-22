@@ -45,3 +45,19 @@
   color: var(--text-muted);
   font-size: var(--fs-small);
 }
+
+.menu-group-label {
+  padding: 6px 8px 4px 8px;
+  font-size: var(--fs-small);
+  font-weight: var(--w-semibold);
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  user-select: none;
+}
+
+.menu-separator {
+  height: 1px;
+  background: var(--hairline);
+  margin: 4px 0;
+}

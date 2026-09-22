@@ -3,10 +3,12 @@ import { render, screen, fireEvent } from "@testing-library/react";
 import type { PrRefPayload } from "@purr/api-types";
 
 import { resetUi } from "../test/fixtures.tsx";
+import { stackGroupKey } from "../lib/tabGroups.ts";
 import { useUi } from "../store.ts";
 import { SessionList } from "./SessionList.tsx";
 
 const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
+const prA2: PrRefPayload = { owner: "octo", repo: "purr", number: 8 };
 const prB: PrRefPayload = { owner: "octo", repo: "widgets", number: 42 };
 
 describe("SessionList", () => {
@@ -54,5 +56,369 @@ describe("SessionList", () => {
 
     expect(useUi.getState().pr).toEqual(prA);
     expect(useUi.getState().lastReviewRef).toEqual(prA);
+  });
+
+  it("renders grouped sessions with custom headers and collapse toggle", () => {
+    resetUi({
+      pr: null,
+      tabs: [prA, prB],
+      tabGroups: [
+        {
+          id: "g1",
+          name: "Feature Team",
+          color: "teal",
+          branch: "feat/widgets",
+          keys: ["octo/purr#7", "octo/widgets#42"],
+        },
+      ],
+      identities: {
+        "octo/purr#7": { title: "Add widgets", asOf: "2026-09-01T00:00:00Z" },
+        "octo/widgets#42": { title: "Teach widget to purr", asOf: "2026-09-01T00:00:00Z" },
+      },
+    });
+
+    render(<SessionList />);
+    expect(screen.getByText("Feature Team")).toBeDefined();
+    expect(screen.getByText("feat/widgets")).toBeDefined();
+
+    // Toggle collapse
+    const collapseBtn = screen.getByRole("button", { name: /Collapse Feature Team/ });
+    fireEvent.click(collapseBtn);
+    expect(useUi.getState().tabGroups[0]?.collapsed).toBe(true);
+  });
+
+  it("multi-select allows selecting rows and grouping them", () => {
+    resetUi({
+      pr: null,
+      tabs: [prA, prB],
+      tabGroups: [],
+      identities: {
+        "octo/purr#7": { title: "Add widgets", asOf: "2026-09-01T00:00:00Z" },
+        "octo/widgets#42": { title: "Teach widget to purr", asOf: "2026-09-01T00:00:00Z" },
+      },
+    });
+
+    render(<SessionList />);
+
+    // Select both rows via checkboxes
+    const checkboxes = screen.getAllByRole("checkbox");
+    expect(checkboxes).toHaveLength(2);
+    fireEvent.click(checkboxes[0]!);
+    fireEvent.click(checkboxes[1]!);
+
+    // Selection bar appears
+    expect(screen.getByText("2 selected")).toBeDefined();
+
+    // Click "Group selected"
+    fireEvent.click(screen.getByRole("button", { name: "Group selected" }));
+
+    // Dialog appears with input
+    const input = screen.getByPlaceholderText("Group name");
+    fireEvent.change(input, { target: { value: "Selected Group" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save group" }));
+
+    const state = useUi.getState();
+    expect(state.tabGroups).toHaveLength(1);
+    expect(state.tabGroups[0]?.name).toBe("Selected Group");
+    expect(state.tabGroups[0]?.keys).toEqual(["octo/purr#7", "octo/widgets#42"]);
+  });
+
+  it("header action buttons trigger auto-group, sort, and sweep closed", () => {
+    resetUi({
+      pr: null,
+      tabs: [prA, prB],
+      identities: {
+        "octo/purr#7": { title: "Add widgets", asOf: "2026-09-01T00:00:00Z", state: "MERGED" },
+        "octo/widgets#42": {
+          title: "Teach widget to purr",
+          asOf: "2026-09-01T00:00:00Z",
+          state: "OPEN",
+        },
+      },
+    });
+
+    render(<SessionList />);
+
+    // Click "Sweep closed" button
+    const sweepBtn = screen.getByRole("button", { name: "Sweep closed" });
+    fireEvent.click(sweepBtn);
+
+    // prA was merged so it was swept!
+    expect(useUi.getState().tabs).toEqual([prB]);
+  });
+
+  it("custom group menu allows moving group up and down", () => {
+    resetUi({
+      pr: null,
+      tabs: [prA, prB],
+      tabGroups: [
+        {
+          id: "g1",
+          name: "Feature Team",
+          color: "teal",
+          keys: ["octo/purr#7"],
+        },
+      ],
+      identities: {
+        "octo/purr#7": { title: "Add widgets", asOf: "2026-09-01T00:00:00Z" },
+        "octo/widgets#42": { title: "Teach widget to purr", asOf: "2026-09-01T00:00:00Z" },
+      },
+    });
+
+    render(<SessionList />);
+
+    const menuBtn = screen.getByRole("button", { name: "Actions for Feature Team" });
+    fireEvent.click(menuBtn);
+
+    const moveDownItem = screen.getByText("Move group down");
+    expect(moveDownItem).toBeDefined();
+    const moveUpItem = screen.getByText("Move group up");
+    expect(moveUpItem).toBeDefined();
+
+    // Move group down past prB
+    fireEvent.click(moveDownItem);
+    expect(useUi.getState().tabs).toEqual([prB, prA]);
+
+    // Move group back up
+    fireEvent.click(screen.getByRole("button", { name: "Actions for Feature Team" }));
+    fireEvent.click(screen.getByText("Move group up"));
+    expect(useUi.getState().tabs).toEqual([prA, prB]);
+  });
+
+  it("custom group keyboard ⌥⇧↑ / ⌥⇧↓ moves group", () => {
+    resetUi({
+      pr: null,
+      tabs: [prA, prB],
+      tabGroups: [
+        {
+          id: "g1",
+          name: "Feature Team",
+          color: "teal",
+          keys: ["octo/purr#7"],
+        },
+      ],
+      identities: {
+        "octo/purr#7": { title: "Add widgets", asOf: "2026-09-01T00:00:00Z" },
+        "octo/widgets#42": { title: "Teach widget to purr", asOf: "2026-09-01T00:00:00Z" },
+      },
+    });
+
+    render(<SessionList />);
+
+    const groupHeader = screen.getByTestId("sessionlist-group-g1");
+    fireEvent.keyDown(groupHeader, { key: "ArrowDown", altKey: true, shiftKey: true });
+    expect(useUi.getState().tabs).toEqual([prB, prA]);
+
+    fireEvent.keyDown(groupHeader, { key: "ArrowUp", altKey: true, shiftKey: true });
+    expect(useUi.getState().tabs).toEqual([prA, prB]);
+  });
+
+  it("dragging custom group header reorders the entire group", () => {
+    resetUi({
+      pr: null,
+      tabs: [prA, prB],
+      tabGroups: [
+        {
+          id: "g1",
+          name: "Feature Team",
+          color: "teal",
+          keys: ["octo/purr#7"],
+        },
+      ],
+      identities: {
+        "octo/purr#7": { title: "Add widgets", asOf: "2026-09-01T00:00:00Z" },
+        "octo/widgets#42": { title: "Teach widget to purr", asOf: "2026-09-01T00:00:00Z" },
+      },
+    });
+
+    render(<SessionList />);
+
+    const groupHeader = screen.getByTestId("sessionlist-group-g1");
+    groupHeader.getBoundingClientRect = () => new DOMRect(0, 0, 360, 40);
+
+    const rowB = screen.getByRole("button", { name: /octo\/widgets#42/i });
+    rowB.getBoundingClientRect = () => new DOMRect(0, 50, 360, 40);
+
+    fireEvent.pointerDown(groupHeader, { pointerId: 1, clientY: 10, button: 0 });
+    fireEvent(
+      window,
+      new PointerEvent("pointermove", { pointerId: 1, clientY: 60, bubbles: true }),
+    );
+    expect(groupHeader.classList.contains("dragging")).toBe(true);
+
+    fireEvent(window, new PointerEvent("pointerup", { pointerId: 1, clientY: 60, bubbles: true }));
+    expect(useUi.getState().tabs).toEqual([prB, prA]);
+  });
+
+  it("stack header includes ⋯ menu with move, close all, and sweep closed", () => {
+    const sKey = stackGroupKey(prA, 100);
+    resetUi({
+      pr: null,
+      tabs: [prA, prA2, prB],
+      tabGroups: [],
+      identities: {
+        "octo/purr#7": {
+          title: "PR 7",
+          asOf: "2026-09-01T00:00:00Z",
+          state: "MERGED",
+          stack: { number: 100, size: 2, position: 1, baseRefName: "main", layers: [] },
+        },
+        "octo/purr#8": {
+          title: "PR 8",
+          asOf: "2026-09-01T00:00:00Z",
+          state: "OPEN",
+          stack: { number: 100, size: 2, position: 2, baseRefName: "main", layers: [] },
+        },
+        "octo/widgets#42": {
+          title: "Widgets PR",
+          asOf: "2026-09-01T00:00:00Z",
+          state: "OPEN",
+        },
+      },
+    });
+
+    render(<SessionList />);
+
+    expect(screen.getByTestId(`sessionlist-stack-${sKey}`)).toBeDefined();
+    const menuBtn = screen.getByRole("button", { name: "Actions for Stack #100" });
+    expect(menuBtn).toBeDefined();
+    fireEvent.click(menuBtn);
+
+    expect(screen.getByText("Move stack up")).toBeDefined();
+    expect(screen.getByText("Move stack down")).toBeDefined();
+    expect(screen.getByText("Close all in stack")).toBeDefined();
+    expect(screen.getByText("Sweep merged & closed")).toBeDefined();
+
+    // Move stack down past prB
+    fireEvent.click(screen.getByText("Move stack down"));
+    expect(useUi.getState().tabs).toEqual([prB, prA, prA2]);
+
+    // Move stack back up
+    fireEvent.click(screen.getByRole("button", { name: "Actions for Stack #100" }));
+    fireEvent.click(screen.getByText("Move stack up"));
+    expect(useUi.getState().tabs).toEqual([prA, prA2, prB]);
+
+    // Sweep merged & closed: prA was MERGED so it is closed, prA2 stays
+    fireEvent.click(screen.getByRole("button", { name: "Actions for Stack #100" }));
+    fireEvent.click(screen.getByText("Sweep merged & closed"));
+    expect(useUi.getState().tabs).toEqual([prA2, prB]);
+
+    // Close all in stack: closes prA2
+    fireEvent.click(screen.getByRole("button", { name: "Actions for Stack #100" }));
+    fireEvent.click(screen.getByText("Close all in stack"));
+    expect(useUi.getState().tabs).toEqual([prB]);
+  });
+
+  it("stack header keyboard ⌥⇧↑ / ⌥⇧↓ moves stack", () => {
+    resetUi({
+      pr: null,
+      tabs: [prA, prA2, prB],
+      tabGroups: [],
+      identities: {
+        "octo/purr#7": {
+          title: "PR 7",
+          asOf: "2026-09-01T00:00:00Z",
+          stack: { number: 100, size: 2, position: 1, baseRefName: "main", layers: [] },
+        },
+        "octo/purr#8": {
+          title: "PR 8",
+          asOf: "2026-09-01T00:00:00Z",
+          stack: { number: 100, size: 2, position: 2, baseRefName: "main", layers: [] },
+        },
+        "octo/widgets#42": { title: "Widgets PR", asOf: "2026-09-01T00:00:00Z" },
+      },
+    });
+
+    render(<SessionList />);
+
+    const stackHeader = screen.getByTestId("sessionlist-stack-octo/purr/stack:100");
+    fireEvent.keyDown(stackHeader, { key: "ArrowDown", altKey: true, shiftKey: true });
+    expect(useUi.getState().tabs).toEqual([prB, prA, prA2]);
+
+    fireEvent.keyDown(stackHeader, { key: "ArrowUp", altKey: true, shiftKey: true });
+    expect(useUi.getState().tabs).toEqual([prA, prA2, prB]);
+  });
+
+  it("dragging stack header reorders the entire stack", () => {
+    resetUi({
+      pr: null,
+      tabs: [prA, prA2, prB],
+      tabGroups: [],
+      identities: {
+        "octo/purr#7": {
+          title: "PR 7",
+          asOf: "2026-09-01T00:00:00Z",
+          stack: { number: 100, size: 2, position: 1, baseRefName: "main", layers: [] },
+        },
+        "octo/purr#8": {
+          title: "PR 8",
+          asOf: "2026-09-01T00:00:00Z",
+          stack: { number: 100, size: 2, position: 2, baseRefName: "main", layers: [] },
+        },
+        "octo/widgets#42": { title: "Widgets PR", asOf: "2026-09-01T00:00:00Z" },
+      },
+    });
+
+    render(<SessionList />);
+
+    const stackHeader = screen.getByTestId("sessionlist-stack-octo/purr/stack:100");
+    stackHeader.getBoundingClientRect = () => new DOMRect(0, 0, 360, 40);
+
+    const rowB = screen.getByRole("button", { name: /octo\/widgets#42/i });
+    rowB.getBoundingClientRect = () => new DOMRect(0, 100, 360, 40);
+
+    fireEvent.pointerDown(stackHeader, { pointerId: 1, clientY: 10, button: 0 });
+    fireEvent(
+      window,
+      new PointerEvent("pointermove", { pointerId: 1, clientY: 110, bubbles: true }),
+    );
+    expect(stackHeader.classList.contains("dragging")).toBe(true);
+
+    fireEvent(window, new PointerEvent("pointerup", { pointerId: 1, clientY: 110, bubbles: true }));
+    expect(useUi.getState().tabs).toEqual([prB, prA, prA2]);
+  });
+
+  it("stack header allows collapsing the stack in SessionList, displaying repo name in collapsed view", () => {
+    resetUi({
+      pr: null,
+      tabs: [prA, prA2, prB],
+      tabGroups: [],
+      identities: {
+        "octo/purr#7": {
+          title: "PR 7",
+          asOf: "2026-09-01T00:00:00Z",
+          stack: { number: 100, size: 2, position: 1, baseRefName: "main", layers: [] },
+        },
+        "octo/purr#8": {
+          title: "PR 8",
+          asOf: "2026-09-01T00:00:00Z",
+          stack: { number: 100, size: 2, position: 2, baseRefName: "main", layers: [] },
+        },
+        "octo/widgets#42": { title: "Widgets PR", asOf: "2026-09-01T00:00:00Z" },
+      },
+    });
+
+    render(<SessionList />);
+
+    // Initially expanded
+    expect(screen.getByText("PR 7")).toBeDefined();
+
+    // Click collapse button
+    const collapseBtn = screen.getByRole("button", { name: "Collapse Stack #100" });
+    fireEvent.click(collapseBtn);
+
+    expect(useUi.getState().collapsedStackKeys).toContain("octo/purr/stack:100");
+
+    // Shows repo name in collapsed view!
+    expect(screen.getByText("octo/purr · Stack #100 · 2 of 2 open · lands on main")).toBeDefined();
+
+    // Member rows hidden
+    expect(screen.queryByText("PR 7")).toBeNull();
+
+    // Click expand
+    const expandBtn = screen.getByRole("button", { name: "Expand Stack #100" });
+    fireEvent.click(expandBtn);
+    expect(useUi.getState().collapsedStackKeys).not.toContain("octo/purr/stack:100");
+    expect(screen.getByText("PR 7")).toBeDefined();
   });
 });

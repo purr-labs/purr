@@ -807,4 +807,56 @@ describe("the one-time localStorage import", () => {
     await vi.advanceTimersByTimeAsync(300);
     expect(puts().map((call) => call.path)).toEqual(["/api/ui-state/global"]);
   });
+
+  describe("tabGroups, dismissedBranches, and autoGroupByBranch persistence", () => {
+    it("validates and prunes tabGroups: prunes unknown keys, deduplicates, prunes empty groups", async () => {
+      const tabs = [
+        { owner: "octo", repo: "purr", number: 7 },
+        { owner: "octo", repo: "widgets", number: 3 },
+      ];
+      served = {
+        global: { autoGroupByBranch: true },
+        prs: {},
+        session: {
+          tabs,
+          tabGroups: [
+            {
+              id: "group-1",
+              name: "Backend",
+              color: "blue",
+              keys: ["octo/purr#7", "octo/widgets#3", "octo/unknown#99"],
+            },
+            {
+              id: "group-2",
+              name: "Duplicate tab",
+              color: "green",
+              // octo/purr#7 is already in group-1, octo/unknown#100 is not in tabs -> empty -> pruned!
+              keys: ["octo/purr#7", "octo/unknown#100"],
+            },
+            {
+              id: "group-3",
+              name: "Empty group",
+              keys: [],
+            },
+          ],
+          dismissedBranches: ["feat/dismissed", "feat/dismissed", "  "],
+          collapsedStackKeys: ["octo/purr/stack:10", "octo/widgets/stack:20", ""],
+        },
+      };
+      await loadUiState();
+      expect(readGlobal().autoGroupByBranch).toBe(true);
+
+      const session = readSession();
+      expect(session.tabGroups).toEqual([
+        {
+          id: "group-1",
+          name: "Backend",
+          color: "blue",
+          keys: ["octo/purr#7", "octo/widgets#3"],
+        },
+      ]);
+      expect(session.dismissedBranches).toEqual(["feat/dismissed"]);
+      expect(session.collapsedStackKeys).toEqual(["octo/purr/stack:10", "octo/widgets/stack:20"]);
+    });
+  });
 });

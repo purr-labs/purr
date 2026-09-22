@@ -229,6 +229,21 @@ describe("SettingsModal", () => {
     expect(dialog.querySelector(".settings-toggle-row .theme-picker")).toBeNull();
   });
 
+  describe("Tab grouping section", () => {
+    it("renders the auto-group by branch toggle and toggles state when clicked", () => {
+      useUi.setState({ activeModal: "settings", autoGroupByBranch: true });
+      render(<SettingsModal />);
+      const toggle = screen.getByRole("button", {
+        name: "Auto-group open PRs that share a branch",
+      });
+      expect(toggle.getAttribute("aria-pressed")).toBe("true");
+
+      fireEvent.click(toggle);
+      expect(useUi.getState().autoGroupByBranch).toBe(false);
+      expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    });
+  });
+
   describe("Storage section", () => {
     it("renders the inventory line and the review-state line from the fetched payload", async () => {
       useUi.setState({ activeModal: "settings" });

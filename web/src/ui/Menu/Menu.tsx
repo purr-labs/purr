@@ -8,9 +8,33 @@ export const MenuRoot = BaseMenu.Root;
 export const MenuTrigger = BaseMenu.Trigger;
 export const MenuPortal = BaseMenu.Portal;
 export const MenuPositioner = BaseMenu.Positioner;
-export const MenuSeparator = BaseMenu.Separator;
 export const MenuGroup = BaseMenu.Group;
-export const MenuGroupLabel = BaseMenu.GroupLabel;
+
+export const MenuSeparator = forwardRef<HTMLDivElement, BaseMenu.Separator.Props>(
+  function MenuSeparator({ className, ...props }, ref) {
+    const sepClassName = typeof className === "string" ? className : undefined;
+    return (
+      <BaseMenu.Separator
+        ref={ref}
+        className={cx(styles["menu-separator"], sepClassName)}
+        {...props}
+      />
+    );
+  },
+);
+
+export const MenuGroupLabel = forwardRef<HTMLDivElement, BaseMenu.GroupLabel.Props>(
+  function MenuGroupLabel({ className, ...props }, ref) {
+    const labelClassName = typeof className === "string" ? className : undefined;
+    return (
+      <BaseMenu.GroupLabel
+        ref={ref}
+        className={cx(styles["menu-group-label"], labelClassName)}
+        {...props}
+      />
+    );
+  },
+);
 
 export interface MenuPopupProps extends BaseMenu.Popup.Props {
   tone?: SurfaceTone;

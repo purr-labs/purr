@@ -33,6 +33,10 @@
   display: flex;
 }
 
+.settings-branch-toggle-row {
+  display: flex;
+}
+
 .settings-hint {
   margin: 0;
   font-size: var(--fs-caption);

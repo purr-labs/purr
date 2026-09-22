@@ -1766,3 +1766,7 @@ body {
   border-bottom: 1px solid var(--border);
   padding-bottom: var(--space-5);
 }
+
+.pr-browser-open-all-group-btn::after {
+  content: "Open all as group";
+}

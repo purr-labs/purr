@@ -524,6 +524,10 @@ const initialUi = (): Partial<UiState> => ({
   // (or the card's T1/T2/T3 tiers) seeds `identities` explicitly, exactly like
   // it seeds a session.
   identities: {},
+  tabGroups: [],
+  dismissedBranches: [],
+  collapsedStackKeys: [],
+  autoGroupByBranch: true,
 });
 
 export const resetUi = (overrides: Partial<UiState> = {}): void => {

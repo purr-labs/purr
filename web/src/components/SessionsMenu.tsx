@@ -11,8 +11,16 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { ChevronsUpDown, GitCommit } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronRight,
+  ChevronsUpDown,
+  GitBranch,
+  GitCommit,
+  MoreHorizontal,
+} from "lucide-react";
 import type { PrActivityPayload, PrRefPayload } from "@purr/api-types";
+import { useQueryClient } from "@tanstack/react-query";
 
 import { closeCommitSession, openCommitSession, openPr } from "../actions.ts";
 import { tabActivity, type LastSeenMark } from "../lib/activity.ts";
@@ -20,6 +28,7 @@ import { pushDismissible } from "../lib/dismissStack.ts";
 import { cx } from "../lib/cx.ts";
 import { hasOtherOpenSurface } from "../ui/surface.ts";
 import { Popover } from "../ui/Popover/Popover.tsx";
+import { Menu } from "../ui/Menu/Menu.tsx";
 import { samePrRef } from "../lib/hash.ts";
 import {
   sessionAriaLabel,
@@ -37,16 +46,37 @@ import {
   shiftExtents,
   type TabExtent,
 } from "../lib/tabReorder.ts";
-import { groupTabs } from "../lib/tabGroups.ts";
+import {
+  groupTabs,
+  TAB_GROUP_COLORS,
+  type TabGroup,
+  type TabGroupColor,
+  type TabGroupRecord,
+} from "../lib/tabGroups.ts";
+import { TAB_GROUP_COLOR_CONFIG } from "../lib/tabGroupColors.ts";
+import { computeGroupStatusCounts } from "../lib/groupStatus.ts";
 import { useCachedQuery } from "../lib/useCachedQuery.ts";
 import { activityKey, useStripViewerLogin } from "../queries.ts";
 import {
+  addTabsToGroup,
+  closeMergedAndClosed,
+  closeTabsInGroup,
   closeTab,
+  createTabGroup,
+  deleteTabGroup,
+  moveGroup,
   moveTabs,
   openExclusiveModal,
   prTabKey,
+  removeTabFromGroup,
+  renameTabGroup,
+  setAutoGroupByBranch,
   setSessionsMenuOpen,
+  setStackGroupCollapsed,
+  setTabGroupCollapsed,
   showLanding,
+  sortTabs,
+  stopFollowingBranch,
   useUi,
 } from "../store.ts";
 import { TabCard } from "./TabCard.tsx";
@@ -119,6 +149,8 @@ interface RowDrag {
   /** Every `prTabKey` being dragged as one block — always `[key]` until
    * Task 106 makes a stack group populate every member's key. */
   groupKeys: readonly string[];
+  targetGroupId?: string | null;
+  draggedGroupKey?: string | null;
 }
 
 interface SessionRowItemProps {
@@ -136,6 +168,8 @@ interface SessionRowItemProps {
    * member, else undefined — plain singleton tabs render unprefixed. */
   positionLabel?: string;
   indented?: boolean;
+  tabGroups?: readonly TabGroupRecord[];
+  isInCustomGroup?: boolean;
   hoverDelayMs: number;
   suppressed: boolean;
   dragged: boolean;
@@ -159,6 +193,8 @@ const SessionRowItem = memo(
     identityTitle,
     positionLabel,
     indented,
+    tabGroups,
+    isInCustomGroup,
     hoverDelayMs,
     suppressed,
     dragged,
@@ -177,6 +213,8 @@ const SessionRowItem = memo(
     const ariaLabel = sessionAriaLabel(tab, tabTitle, act);
     const refLabel =
       positionLabel !== undefined ? `${positionLabel} · ${sessionLabel(tab)}` : sessionLabel(tab);
+
+    const availableGroups = tabGroups ? tabGroups.filter((g) => !g.keys.includes(key)) : [];
 
     return (
       <li
@@ -232,6 +270,45 @@ const SessionRowItem = memo(
             )}
           </button>
         </Tooltip>
+        {tabGroups !== undefined && (
+          <Menu.Root>
+            <Menu.Trigger
+              type="button"
+              className={styles["sessions-row-menu-btn"]}
+              aria-label={`Actions for ${sessionTitle(tab)}`}
+              onClick={(event) => event.stopPropagation()}
+            >
+              ⋯
+            </Menu.Trigger>
+            <Menu.Portal>
+              <Menu.Positioner align="end" side="bottom" sideOffset={4}>
+                <Menu.Popup tone="pop">
+                  {availableGroups.length > 0 && (
+                    <>
+                      <Menu.Group>
+                        <Menu.GroupLabel>Add to group</Menu.GroupLabel>
+                        {availableGroups.map((g) => (
+                          <Menu.Item key={g.id} onClick={() => addTabsToGroup(g.id, [key])}>
+                            {g.name}
+                          </Menu.Item>
+                        ))}
+                      </Menu.Group>
+                      <Menu.Separator />
+                    </>
+                  )}
+                  {isInCustomGroup && (
+                    <Menu.Item onClick={() => removeTabFromGroup(key)}>Remove from group</Menu.Item>
+                  )}
+                  <Menu.Item onClick={() => createTabGroup([key], tabTitle ?? sessionTitle(tab))}>
+                    New group with this tab
+                  </Menu.Item>
+                  <Menu.Separator />
+                  <Menu.Item onClick={() => onClose(tab, false, index)}>Close</Menu.Item>
+                </Menu.Popup>
+              </Menu.Positioner>
+            </Menu.Portal>
+          </Menu.Root>
+        )}
         <Tooltip
           content={`Close ${sessionTitle(tab)}`}
           layer="popover"
@@ -258,6 +335,120 @@ const SessionRowItem = memo(
 );
 SessionRowItem.displayName = "SessionRowItem";
 
+interface EditGroupDialogProps {
+  group: TabGroup;
+  open: boolean;
+  onClose: () => void;
+}
+
+const EditGroupDialog = ({ group, open, onClose }: EditGroupDialogProps): ReactNode => {
+  const [name, setName] = useState(group.name ?? "");
+  const [color, setColor] = useState<TabGroupColor | undefined>(group.color);
+
+  useEffect(() => {
+    setName(group.name ?? "");
+    setColor(group.color);
+  }, [group, open]);
+
+  if (!open) return null;
+
+  return (
+    <div
+      role="dialog"
+      aria-label="Edit group"
+      style={{
+        padding: "8px 10px",
+        margin: "4px 8px",
+        background: "var(--bg-raised)",
+        border: "1px solid var(--border)",
+        borderRadius: "var(--r-md)",
+        display: "flex",
+        flexDirection: "column",
+        gap: "8px",
+      }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <input
+        type="text"
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+        placeholder="Group name"
+        autoFocus
+        style={{
+          padding: "4px 8px",
+          fontSize: "12px",
+          borderRadius: "var(--r-sm)",
+          border: "1px solid var(--border)",
+          background: "var(--bg)",
+          color: "var(--text)",
+          width: "100%",
+          boxSizing: "border-box",
+        }}
+      />
+      <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+        {TAB_GROUP_COLORS.map((c) => {
+          const isSelected = color === c;
+          return (
+            <button
+              key={c}
+              type="button"
+              aria-label={TAB_GROUP_COLOR_CONFIG[c].label}
+              aria-pressed={isSelected}
+              onClick={() => setColor(c)}
+              style={{
+                width: "18px",
+                height: "18px",
+                borderRadius: "50%",
+                backgroundColor: TAB_GROUP_COLOR_CONFIG[c].dot,
+                border: isSelected ? "2px solid var(--text)" : "1px solid transparent",
+                cursor: "pointer",
+                padding: 0,
+              }}
+            />
+          );
+        })}
+      </div>
+      <div style={{ display: "flex", justifyContent: "flex-end", gap: "6px" }}>
+        <button
+          type="button"
+          onClick={onClose}
+          style={{
+            padding: "2px 8px",
+            fontSize: "11px",
+            borderRadius: "var(--r-sm)",
+            border: "1px solid var(--border)",
+            background: "transparent",
+            color: "var(--text-muted)",
+            cursor: "pointer",
+          }}
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            if (group.id) {
+              renameTabGroup(group.id, name, color);
+            }
+            onClose();
+          }}
+          style={{
+            padding: "2px 8px",
+            fontSize: "11px",
+            borderRadius: "var(--r-sm)",
+            border: "none",
+            background: "var(--accent)",
+            color: "var(--accent-fg)",
+            cursor: "pointer",
+          }}
+        >
+          Save
+        </button>
+      </div>
+    </div>
+  );
+};
+
 const handleBrowseAll = (): void => {
   setSessionsMenuOpen(false);
   showLanding();
@@ -275,21 +466,32 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
   const lastSeen = useUi((state) => state.lastSeen);
   const identities = useUi((state) => state.identities);
 
+  const tabGroups = useUi((state) => state.tabGroups);
+  const collapsedStackKeys = useUi((state) => state.collapsedStackKeys);
   const activeKey = pr ? prTabKey(pr) : null;
   const viewerLogin = useStripViewerLogin(tabs, activeKey);
   const activityQuery = useCachedQuery<Record<string, PrActivityPayload>>(activityKey(tabs));
   const activity = activityQuery.data;
+  const queryClient = useQueryClient();
 
-  const groups = useMemo(() => groupTabs(tabs, identities), [tabs, identities]);
+  const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
 
-  // The rows the menu actually renders, flattened out of `groups` — stack
+  const groups = useMemo(
+    () => groupTabs(tabs, identities, tabGroups, collapsedStackKeys),
+    [tabs, identities, tabGroups, collapsedStackKeys],
+  );
+
+  // The rows the menu actually renders, flattened out of uncollapsed `groups` — stack
   // members sit next to each other here even when `tabs[]` interleaves them
   // with other sessions. Reordering is a DISPLAY-space gesture (that is what
   // the user sees and what `dropIndexAt` measures), so `from`/`to`/drop
   // highlighting/focus-after-close are all indices into THIS array;
   // `commitDisplayMove` is the single place that translates back into a
   // `tabs[]` operation. `tabs[]` itself is never rewritten to display order.
-  const displayTabs = useMemo(() => groups.flatMap((group) => group.tabs), [groups]);
+  const displayTabs = useMemo(
+    () => groups.flatMap((group) => (group.collapsed ? [] : group.tabs)),
+    [groups],
+  );
 
   const { hoverDelayMs, onCardOpenChange } = useWarmHoverDelay();
 
@@ -378,24 +580,43 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
   const commitRowDrop = useCallback(
     (keys: readonly string[], from: number, to: number): void => {
       if (to === from) return;
-      const target = displayTabs[to];
+      let target = displayTabs[to];
       if (!target) return;
       const targetKey = prTabKey(target);
       const keySet = new Set(keys);
       // Dropped onto one of its own rows (only possible for a group block).
       if (keySet.has(targetKey)) return;
+
+      // When dragging past a multi-member group (custom or stack), step past the whole group
+      const targetGroup = groups.find((g) => g.tabs.some((t) => prTabKey(t) === targetKey));
+      if (targetGroup && targetGroup.tabs.length > 1) {
+        target = to > from ? targetGroup.tabs[targetGroup.tabs.length - 1]! : targetGroup.tabs[0]!;
+      }
+
+      const effectiveTargetKey = prTabKey(target);
       const targetAt = displayTabs
         .filter((tab) => !keySet.has(prTabKey(tab)))
-        .findIndex((tab) => prTabKey(tab) === targetKey);
+        .findIndex((tab) => prTabKey(tab) === effectiveTargetKey);
       if (targetAt === -1) return;
       commitDisplayMove(keys, to > from ? targetAt + 1 : targetAt, displayTabs[from]);
     },
-    [commitDisplayMove, displayTabs],
+    [commitDisplayMove, displayTabs, groups],
   );
+
+  const refocusHeaderKeyRef = useRef<string | null>(null);
 
   // Focus restore after move or close
   useEffect(() => {
     if (!open || !popupRef.current) return;
+    if (refocusHeaderKeyRef.current) {
+      const headerKey = refocusHeaderKeyRef.current;
+      refocusHeaderKeyRef.current = null;
+      const headerEl = popupRef.current.querySelector<HTMLElement>(
+        `[data-group-header-key="${headerKey}"], [data-group-header-id="${headerKey}"], [data-stack-group-key="${headerKey}"]`,
+      );
+      headerEl?.focus();
+      return;
+    }
     if (refocusKeyRef.current) {
       const key = refocusKeyRef.current;
       refocusKeyRef.current = null;
@@ -423,6 +644,7 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
   const dragRef = useRef<RowDrag | null>(null);
   const [drag, setDrag] = useState<RowDrag | null>(null);
   const dragExtentsRef = useRef<readonly TabExtent[]>([]);
+  const groupHeaderExtentsRef = useRef<Array<{ id: string; top: number; bottom: number }>>([]);
   const suppressedClicksRef = useRef<Set<string>>(new Set());
 
   const setGesture = useCallback((next: RowDrag | null): void => {
@@ -459,9 +681,18 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
         return { top: rect.top, bottom: rect.bottom };
       });
 
+      const headerEls = Array.from(list.querySelectorAll<HTMLElement>("[data-group-header-id]"));
+      groupHeaderExtentsRef.current = headerEls.map((el) => {
+        const rect = el.getBoundingClientRect();
+        return { id: el.dataset.groupHeaderId!, top: rect.top, bottom: rect.bottom };
+      });
+
       const owningGroup = groups.find((group) => group.tabs.some((t) => prTabKey(t) === rowKey));
       const groupKeys =
-        owningGroup?.stack !== undefined ? owningGroup.tabs.map((t) => prTabKey(t)) : [rowKey];
+        (owningGroup?.kind === "custom" || owningGroup?.stack !== undefined) &&
+        owningGroup.tabs.length > 1
+          ? owningGroup.tabs.map((t) => prTabKey(t))
+          : [rowKey];
 
       // NOTE: no setPointerCapture here. Capturing on pointerdown retargets
       // the subsequent click to the row, so the inner button's onClick would
@@ -480,6 +711,72 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
       });
     },
     [setGesture, groups],
+  );
+
+  const onGroupHeaderPointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLElement>, group: TabGroup): void => {
+      if (dragRef.current) return;
+      suppressedClicksRef.current.clear();
+      if (event.button !== 0) return;
+      if (event.target instanceof Element && event.target.closest("button, a, input")) return;
+
+      const list = listRef.current;
+      if (!list) return;
+      const rowEls = Array.from(list.querySelectorAll<HTMLElement>("[data-session-key]"));
+      dragExtentsRef.current = rowEls.map((el) => {
+        const rect = el.getBoundingClientRect();
+        return { top: rect.top, bottom: rect.bottom };
+      });
+
+      const headerEls = Array.from(
+        list.querySelectorAll<HTMLElement>(
+          "[data-group-header-id], [data-group-header-key], [data-stack-group-key]",
+        ),
+      );
+      groupHeaderExtentsRef.current = headerEls.map((el) => {
+        const rect = el.getBoundingClientRect();
+        return {
+          id: el.dataset.groupHeaderKey ?? el.dataset.groupHeaderId ?? el.dataset.stackGroupKey!,
+          top: rect.top,
+          bottom: rect.bottom,
+        };
+      });
+
+      const groupKeys = group.tabs.map((t) => prTabKey(t));
+      if (groupKeys.length === 0) return;
+
+      const from = displayTabs.findIndex((t) => groupKeys.includes(prTabKey(t)));
+
+      setGesture({
+        from: from === -1 ? 0 : from,
+        pointerId: event.pointerId,
+        startY: event.clientY,
+        dy: 0,
+        to: from === -1 ? 0 : from,
+        dragging: false,
+        clientY: event.clientY,
+        autoscroll: 0,
+        groupKeys,
+        draggedGroupKey: group.key,
+      });
+    },
+    [displayTabs, setGesture],
+  );
+
+  const handleGroupHeaderKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLElement>, groupKey: string): void => {
+      if (
+        event.altKey &&
+        event.shiftKey &&
+        (event.key === "ArrowUp" || event.key === "ArrowDown")
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        refocusHeaderKeyRef.current = groupKey;
+        moveGroup(groupKey, event.key === "ArrowDown" ? "down" : "up");
+      }
+    },
+    [],
   );
 
   const autoscrollFor = useCallback((clientY: number): -1 | 0 | 1 => {
@@ -536,6 +833,15 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
           // Safe fallback in test or constrained environments
         }
       }
+      let targetGroupId: string | null = null;
+      if (isDrag && !current.draggedGroupKey) {
+        const matched = groupHeaderExtentsRef.current.find(
+          (ext) => event.clientY >= ext.top && event.clientY <= ext.bottom,
+        );
+        if (matched) {
+          targetGroupId = matched.id;
+        }
+      }
       const target = isDrag
         ? dropIndexAt(event.clientY, dragExtentsRef.current, "y")
         : current.from;
@@ -546,6 +852,7 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
         to: target === -1 ? current.from : target,
         clientY: event.clientY,
         autoscroll: isDrag ? autoscrollFor(event.clientY) : 0,
+        targetGroupId,
       });
     };
 
@@ -554,13 +861,35 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
       if (!current || event.pointerId !== current.pointerId) return;
       setGesture(null);
       if (!current.dragging) return;
+
+      if (current.targetGroupId) {
+        addTabsToGroup(current.targetGroupId, current.groupKeys);
+        for (const draggedKey of current.groupKeys) suppressedClicksRef.current.add(draggedKey);
+        return;
+      }
+
       const target = dropIndexAt(event.clientY, dragExtentsRef.current, "y");
-      const to = target === -1 ? current.from : target;
+      let to = target === -1 ? current.from : target;
+      if (current.draggedGroupKey && dragExtentsRef.current.length === 0) {
+        const headerTarget = dropIndexAt(event.clientY, groupHeaderExtentsRef.current, "y");
+        if (headerTarget !== -1) {
+          const targetExt = groupHeaderExtentsRef.current[headerTarget];
+          if (targetExt && targetExt.id !== current.draggedGroupKey) {
+            moveGroup(current.draggedGroupKey, event.clientY > current.startY ? "down" : "up");
+            return;
+          }
+        }
+      }
+
       if (to !== current.from) {
         for (const draggedKey of current.groupKeys) suppressedClicksRef.current.add(draggedKey);
         if (popupRef.current?.contains(document.activeElement)) {
-          const moved = displayTabs[current.from];
-          if (moved) refocusKeyRef.current = prTabKey(moved);
+          if (current.draggedGroupKey) {
+            refocusHeaderKeyRef.current = current.draggedGroupKey;
+          } else {
+            const moved = displayTabs[current.from];
+            if (moved) refocusKeyRef.current = prTabKey(moved);
+          }
         }
       }
       commitRowDrop(current.groupKeys, current.from, to);
@@ -633,6 +962,43 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
       return;
     }
 
+    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      const isAltShift = event.altKey && event.shiftKey;
+      if (isAltShift) {
+        event.preventDefault();
+        event.stopPropagation();
+        const focusedEl = document.activeElement;
+        const rowEl = focusedEl?.closest<HTMLElement>("[data-session-key]");
+        if (!rowEl) return;
+        const key = rowEl.dataset.sessionKey;
+        if (key === undefined) return;
+
+        if (event.key === "ArrowLeft") {
+          // ⌥⇧←: Remove from group
+          removeTabFromGroup(key);
+          refocusKeyRef.current = key;
+          return;
+        }
+
+        if (event.key === "ArrowRight") {
+          // ⌥⇧→: Join group above
+          const groupIdx = groups.findIndex((g) => g.tabs.some((t) => prTabKey(t) === key));
+          if (groupIdx > 0) {
+            const aboveGroup = groups[groupIdx - 1];
+            if (aboveGroup && aboveGroup.kind === "custom" && aboveGroup.id) {
+              addTabsToGroup(aboveGroup.id, [key]);
+              refocusKeyRef.current = key;
+            } else if (aboveGroup) {
+              const newKeys = [...aboveGroup.tabs.map(prTabKey), key];
+              createTabGroup(newKeys, "New group");
+              refocusKeyRef.current = key;
+            }
+          }
+          return;
+        }
+      }
+    }
+
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       const isAltShift = event.altKey && event.shiftKey;
       if (isAltShift) {
@@ -640,6 +1006,20 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
         event.preventDefault();
         event.stopPropagation();
         const focusedEl = document.activeElement;
+        const groupHeaderEl = focusedEl?.closest<HTMLElement>(
+          "[data-group-header-id], [data-group-header-key], [data-stack-group-key]",
+        );
+        if (groupHeaderEl) {
+          const targetKey =
+            groupHeaderEl.dataset.groupHeaderKey ??
+            groupHeaderEl.dataset.groupHeaderId ??
+            groupHeaderEl.dataset.stackGroupKey;
+          if (targetKey) {
+            refocusHeaderKeyRef.current = targetKey;
+            moveGroup(targetKey, event.key === "ArrowDown" ? "down" : "up");
+            return;
+          }
+        }
         const rowEl = focusedEl?.closest<HTMLElement>("[data-session-key]");
         if (!rowEl) return;
         const key = rowEl.dataset.sessionKey;
@@ -648,12 +1028,12 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
         if (index === -1) return;
         const delta = event.key === "ArrowDown" ? 1 : -1;
 
-        // A row that belongs to a multi-member stack group never moves on
+        // A row that belongs to a multi-member group (custom or stack) never moves on
         // its own — the whole group steps past the whole neighbouring group
-        // (design §4.2: a stack is one block in the strip), so the chord
+        // (design §4.2: a stack/group is one block in the strip), so the chord
         // reorders GROUPS, not rows, whenever the focus sits inside one.
         const group = groups.find((g) => g.tabs.some((t) => prTabKey(t) === key));
-        if (group?.stack !== undefined && group.tabs.length > 1) {
+        if ((group?.kind === "custom" || group?.stack !== undefined) && group.tabs.length > 1) {
           const neighbour = groups[groups.indexOf(group) + delta];
           if (!neighbour) return;
           const keys = group.tabs.map(prTabKey);
@@ -807,51 +1187,359 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
               <ul className={styles["sessions-list"]} ref={listRef} role="list">
                 {groups.map((group) => (
                   <Fragment key={group.key}>
-                    {group.stack && (
-                      <li className={styles["stack-group-header"]}>
-                        <span className={styles["stack-group-title"]}>
-                          {`Stack #${group.stack.number} · ${group.tabs.length} of ${group.stack.size} open · lands on ${group.stack.baseRefName}`}
-                        </span>
+                    {group.kind === "custom" && (
+                      <li
+                        className={cx(
+                          styles["tab-group-header"],
+                          dragging && drag.draggedGroupKey === group.key && styles["dragging"],
+                          dragging && drag.targetGroupId === group.id && styles["drop-target"],
+                        )}
+                        style={
+                          dragging && drag.draggedGroupKey === group.key
+                            ? { transform: `translateY(${drag.dy}px)` }
+                            : undefined
+                        }
+                        tabIndex={0}
+                        data-group-header-id={group.id}
+                        data-group-header-key={group.key}
+                        data-testid={`group-header-${group.id}`}
+                        onPointerDown={(e) => onGroupHeaderPointerDown(e, group)}
+                        onKeyDown={(e) => handleGroupHeaderKeyDown(e, group.id ?? group.key)}
+                      >
+                        <div className={styles["tab-group-header-left"]}>
+                          <button
+                            type="button"
+                            className={styles["group-collapse-btn"]}
+                            aria-label={
+                              group.collapsed ? `Expand ${group.name}` : `Collapse ${group.name}`
+                            }
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (group.id) setTabGroupCollapsed(group.id, !group.collapsed);
+                            }}
+                          >
+                            {group.collapsed ? (
+                              <ChevronRight size={14} />
+                            ) : (
+                              <ChevronDown size={14} />
+                            )}
+                          </button>
+                          {group.color && (
+                            <span
+                              className={styles["group-color-dot"]}
+                              style={{ backgroundColor: TAB_GROUP_COLOR_CONFIG[group.color].dot }}
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span className={styles["group-title"]}>{group.name}</span>
+                          <span className={styles["group-count"]}>({group.tabs.length})</span>
+                          {(() => {
+                            const unseenTotal = group.tabs.reduce((acc, tab) => {
+                              const act = tabActivity(
+                                activity?.[prTabKey(tab)],
+                                lastSeen[prTabKey(tab)],
+                                viewerLogin,
+                              );
+                              return acc + act.unseenCount;
+                            }, 0);
+                            return unseenTotal > 0 ? (
+                              <span className={styles["group-news"]}>{unseenTotal} new</span>
+                            ) : null;
+                          })()}
+                          {(() => {
+                            const counts = computeGroupStatusCounts(
+                              group.tabs,
+                              identities,
+                              queryClient,
+                              activity,
+                            );
+                            return (
+                              <>
+                                {counts.approved > 0 && (
+                                  <span
+                                    className={cx(
+                                      styles["group-pill"],
+                                      styles["group-pill-approved"],
+                                    )}
+                                  >
+                                    ✓ {counts.approved}
+                                  </span>
+                                )}
+                                {counts.changesRequested > 0 && (
+                                  <span
+                                    className={cx(
+                                      styles["group-pill"],
+                                      styles["group-pill-changes"],
+                                    )}
+                                  >
+                                    ✗ {counts.changesRequested}
+                                  </span>
+                                )}
+                                {counts.merged > 0 && (
+                                  <span
+                                    className={cx(
+                                      styles["group-pill"],
+                                      styles["group-pill-merged"],
+                                    )}
+                                  >
+                                    ⚑ {counts.merged}
+                                  </span>
+                                )}
+                              </>
+                            );
+                          })()}
+                          {group.branch && (
+                            <span className={cx(styles["group-pill"], styles["group-pill-branch"])}>
+                              <GitBranch size={11} style={{ flexShrink: 0 }} />
+                              <span>{group.branch}</span>
+                            </span>
+                          )}
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                          <Menu.Root>
+                            <Menu.Trigger
+                              type="button"
+                              className={styles["group-actions-btn"]}
+                              aria-label={`Actions for group ${group.name}`}
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <MoreHorizontal size={14} />
+                            </Menu.Trigger>
+                            <Menu.Portal>
+                              <Menu.Positioner align="end" side="bottom" sideOffset={4}>
+                                <Menu.Popup tone="pop">
+                                  <Menu.Item onClick={() => setEditingGroupId(group.id ?? null)}>
+                                    Rename & Color…
+                                  </Menu.Item>
+                                  <Menu.Item
+                                    onClick={() => {
+                                      const currentActiveInGroup = group.tabs.findIndex((t) =>
+                                        samePrRef(t, pr),
+                                      );
+                                      const nextTab =
+                                        group.tabs[(currentActiveInGroup + 1) % group.tabs.length]!;
+                                      onActivate(nextTab);
+                                    }}
+                                  >
+                                    Next in group
+                                  </Menu.Item>
+                                  <Menu.Item onClick={() => group.id && moveGroup(group.id, "up")}>
+                                    Move group up
+                                  </Menu.Item>
+                                  <Menu.Item
+                                    onClick={() => group.id && moveGroup(group.id, "down")}
+                                  >
+                                    Move group down
+                                  </Menu.Item>
+                                  <Menu.Item
+                                    onClick={() => group.id && closeMergedAndClosed(group.id)}
+                                  >
+                                    Sweep merged & closed
+                                  </Menu.Item>
+                                  <Menu.Item onClick={() => group.id && closeTabsInGroup(group.id)}>
+                                    Close all in group
+                                  </Menu.Item>
+                                  {group.branch && (
+                                    <Menu.Item
+                                      onClick={() => group.id && stopFollowingBranch(group.id)}
+                                    >
+                                      Stop following branch
+                                    </Menu.Item>
+                                  )}
+                                  <Menu.Separator />
+                                  <Menu.Item onClick={() => group.id && deleteTabGroup(group.id)}>
+                                    Ungroup (keep tabs)
+                                  </Menu.Item>
+                                </Menu.Popup>
+                              </Menu.Positioner>
+                            </Menu.Portal>
+                          </Menu.Root>
+                        </div>
                       </li>
                     )}
-                    {group.tabs.map((tab) => {
-                      const key = prTabKey(tab);
-                      const index = displayTabs.indexOf(tab);
-                      const isDragged = dragging && drag.groupKeys.includes(key);
-                      const dropSide =
-                        dragging && drag.to === index && drag.to !== drag.from
-                          ? drag.to > drag.from
-                            ? " drop-after"
-                            : " drop-before"
-                          : "";
-                      const position = identities[key]?.stack?.position;
-                      return (
-                        <SessionRowItem
-                          key={key}
-                          tab={tab}
-                          index={index}
-                          active={samePrRef(tab, pr)}
-                          payload={activity?.[key]}
-                          mark={lastSeen[key]}
-                          viewerLogin={viewerLogin}
-                          identityTitle={identities[key]?.title}
-                          positionLabel={
-                            group.stack && position !== undefined ? String(position) : undefined
-                          }
-                          indented={Boolean(group.stack)}
-                          hoverDelayMs={hoverDelayMs}
-                          suppressed={dragging}
-                          dragged={isDragged}
-                          dy={isDragged ? drag.dy : 0}
-                          dropSide={dropSide}
-                          onCardOpenChange={onCardOpenChange}
-                          onRowPointerDown={onRowPointerDown}
-                          onActivate={onActivate}
-                          onClose={onClose}
-                          popupRef={popupRef}
-                        />
-                      );
-                    })}
+                    {editingGroupId === group.id && (
+                      <EditGroupDialog
+                        group={group}
+                        open={true}
+                        onClose={() => setEditingGroupId(null)}
+                      />
+                    )}
+                    {group.stack && (
+                      <li
+                        className={cx(
+                          styles["stack-group-header"],
+                          dragging && drag.draggedGroupKey === group.key && styles["dragging"],
+                        )}
+                        style={
+                          dragging && drag.draggedGroupKey === group.key
+                            ? { transform: `translateY(${drag.dy}px)` }
+                            : undefined
+                        }
+                        tabIndex={0}
+                        data-stack-group-key={group.key}
+                        data-testid={`stack-group-header-${group.key}`}
+                        onPointerDown={(e) => onGroupHeaderPointerDown(e, group)}
+                        onKeyDown={(e) => handleGroupHeaderKeyDown(e, group.key)}
+                      >
+                        <div className={styles["stack-group-header-left"]}>
+                          <button
+                            type="button"
+                            className={styles["group-collapse-btn"]}
+                            aria-label={
+                              group.collapsed
+                                ? `Expand Stack #${group.stack.number}`
+                                : `Collapse Stack #${group.stack.number}`
+                            }
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setStackGroupCollapsed(group.key, !group.collapsed);
+                            }}
+                          >
+                            {group.collapsed ? (
+                              <ChevronRight size={14} />
+                            ) : (
+                              <ChevronDown size={14} />
+                            )}
+                          </button>
+                          <span className={styles["stack-group-title"]}>
+                            {group.collapsed && group.tabs[0]
+                              ? `${group.tabs[0].owner}/${group.tabs[0].repo} · `
+                              : ""}
+                            {`Stack #${group.stack.number} · ${group.tabs.length} of ${group.stack.size} open · lands on ${group.stack.baseRefName}`}
+                          </span>
+                          {(() => {
+                            const unseenTotal = group.tabs.reduce((acc, tab) => {
+                              const act = tabActivity(
+                                activity?.[prTabKey(tab)],
+                                lastSeen[prTabKey(tab)],
+                                viewerLogin,
+                              );
+                              return acc + act.unseenCount;
+                            }, 0);
+                            return unseenTotal > 0 ? (
+                              <span className={styles["group-news"]}>{unseenTotal} new</span>
+                            ) : null;
+                          })()}
+                          {(() => {
+                            const counts = computeGroupStatusCounts(
+                              group.tabs,
+                              identities,
+                              queryClient,
+                              activity,
+                            );
+                            return (
+                              <>
+                                {counts.approved > 0 && (
+                                  <span
+                                    className={cx(
+                                      styles["group-pill"],
+                                      styles["group-pill-approved"],
+                                    )}
+                                  >
+                                    ✓ {counts.approved}
+                                  </span>
+                                )}
+                                {counts.changesRequested > 0 && (
+                                  <span
+                                    className={cx(
+                                      styles["group-pill"],
+                                      styles["group-pill-changes"],
+                                    )}
+                                  >
+                                    ✗ {counts.changesRequested}
+                                  </span>
+                                )}
+                                {counts.merged > 0 && (
+                                  <span
+                                    className={cx(
+                                      styles["group-pill"],
+                                      styles["group-pill-merged"],
+                                    )}
+                                  >
+                                    ⚑ {counts.merged}
+                                  </span>
+                                )}
+                              </>
+                            );
+                          })()}
+                        </div>
+                        <Menu.Root>
+                          <Menu.Trigger
+                            type="button"
+                            className={styles["group-actions-btn"]}
+                            aria-label={`Actions for Stack #${group.stack.number}`}
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <MoreHorizontal size={14} />
+                          </Menu.Trigger>
+                          <Menu.Portal>
+                            <Menu.Positioner align="end" side="bottom" sideOffset={4}>
+                              <Menu.Popup tone="pop">
+                                <Menu.Item onClick={() => moveGroup(group.key, "up")}>
+                                  Move stack up
+                                </Menu.Item>
+                                <Menu.Item onClick={() => moveGroup(group.key, "down")}>
+                                  Move stack down
+                                </Menu.Item>
+                                <Menu.Item onClick={() => closeTabsInGroup(group.key)}>
+                                  Close all in stack
+                                </Menu.Item>
+                                <Menu.Item onClick={() => closeMergedAndClosed(group.key)}>
+                                  Sweep merged & closed
+                                </Menu.Item>
+                              </Menu.Popup>
+                            </Menu.Positioner>
+                          </Menu.Portal>
+                        </Menu.Root>
+                      </li>
+                    )}
+                    {!group.collapsed &&
+                      group.tabs.map((tab) => {
+                        const key = prTabKey(tab);
+                        const index = displayTabs.indexOf(tab);
+                        const isDragged =
+                          dragging &&
+                          (drag.groupKeys.includes(key) ||
+                            (drag.draggedGroupKey !== undefined &&
+                              drag.draggedGroupKey === group.key));
+                        const dropSide =
+                          dragging && drag.to === index && drag.to !== drag.from
+                            ? drag.to > drag.from
+                              ? " drop-after"
+                              : " drop-before"
+                            : "";
+                        const position = identities[key]?.stack?.position;
+                        return (
+                          <SessionRowItem
+                            key={key}
+                            tab={tab}
+                            index={index}
+                            active={samePrRef(tab, pr)}
+                            payload={activity?.[key]}
+                            mark={lastSeen[key]}
+                            viewerLogin={viewerLogin}
+                            identityTitle={identities[key]?.title}
+                            positionLabel={
+                              (group.kind === "custom" || group.stack) && position !== undefined
+                                ? String(position)
+                                : undefined
+                            }
+                            indented={group.kind === "custom" || Boolean(group.stack)}
+                            tabGroups={tabGroups}
+                            isInCustomGroup={group.kind === "custom"}
+                            hoverDelayMs={hoverDelayMs}
+                            suppressed={dragging}
+                            dragged={isDragged}
+                            dy={isDragged ? drag.dy : 0}
+                            dropSide={dropSide}
+                            onCardOpenChange={onCardOpenChange}
+                            onRowPointerDown={onRowPointerDown}
+                            onActivate={onActivate}
+                            onClose={onClose}
+                            popupRef={popupRef}
+                          />
+                        );
+                      })}
                   </Fragment>
                 ))}
                 {commitTabs.map((c) => {
@@ -922,6 +1610,36 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
                   <span>Find a pull request…</span>
                   <kbd>⌘K</kbd>
                 </button>
+                <Menu.Root>
+                  <Menu.Trigger
+                    type="button"
+                    className={styles["sessions-foot-actions-btn"]}
+                    data-sessions-part="foot-menu"
+                    aria-label="More session actions"
+                  >
+                    <span>Actions ▾</span>
+                  </Menu.Trigger>
+                  <Menu.Portal>
+                    <Menu.Positioner align="end" side="top" sideOffset={6}>
+                      <Menu.Popup tone="pop">
+                        <Menu.Item onClick={() => setAutoGroupByBranch(true)}>
+                          Group by branch now
+                        </Menu.Item>
+                        <Menu.Separator />
+                        <Menu.Group>
+                          <Menu.GroupLabel>Sort by</Menu.GroupLabel>
+                          <Menu.Item onClick={() => sortTabs("unread")}>Unread</Menu.Item>
+                          <Menu.Item onClick={() => sortTabs("repo")}>Repo</Menu.Item>
+                          <Menu.Item onClick={() => sortTabs("updated")}>Updated</Menu.Item>
+                        </Menu.Group>
+                        <Menu.Separator />
+                        <Menu.Item onClick={() => closeMergedAndClosed()}>
+                          Close merged & closed
+                        </Menu.Item>
+                      </Menu.Popup>
+                    </Menu.Positioner>
+                  </Menu.Portal>
+                </Menu.Root>
               </div>
             </Popover.Popup>
           </Popover.Positioner>

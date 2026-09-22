@@ -60,6 +60,7 @@ import { parsePrRefKey, prRefKey } from "./prRef.ts";
 import { asPrIdentity } from "./tabIdentity.ts";
 import { isSortField, type SortField } from "./prSort.ts";
 import { parseLocations, type ScopeLocation } from "./scopeMemory.ts";
+import { isTabGroupColor, type TabGroupRecord } from "./tabGroups.ts";
 import { isThemePref, type ThemePref } from "./theme.ts";
 import {
   isDarkFamilyId,
@@ -138,6 +139,7 @@ export interface GlobalUiState {
   browseGroupByRepo: boolean;
   browseRefinements: readonly RefinementId[];
   browseStaleDays: StaleDays;
+  autoGroupByBranch?: boolean;
 }
 
 /**
@@ -199,6 +201,12 @@ export interface SessionUiState {
    * reopening a PR builds its session, which is a better source anyway.
    */
   tabIdentities: Readonly<Record<string, PrIdentity>>;
+  /** Persisted custom PR tab groups. */
+  tabGroups?: readonly TabGroupRecord[];
+  /** Branch names dismissed from auto-grouping by headRefName. */
+  dismissedBranches?: readonly string[];
+  /** Stack group keys that are collapsed in the session strip. */
+  collapsedStackKeys?: readonly string[];
 }
 
 /**
@@ -352,6 +360,78 @@ const asTabIdentities = (
   return out;
 };
 
+export const asTabGroups = (
+  value: unknown,
+  tabs: readonly PrRefPayload[] | undefined,
+): readonly TabGroupRecord[] | undefined => {
+  if (!Array.isArray(value)) return undefined;
+  const validKeys = new Set((tabs ?? []).map(prRefKey));
+  const seenKeys = new Set<string>();
+  const out: TabGroupRecord[] = [];
+
+  for (const item of value) {
+    if (!isRecord(item)) continue;
+    const { id, name } = item;
+    if (typeof id !== "string" || !id.trim()) continue;
+    if (typeof name !== "string" || !name.trim()) continue;
+
+    const color = isTabGroupColor(item.color) ? item.color : undefined;
+    const branch = typeof item.branch === "string" && item.branch.trim() ? item.branch : undefined;
+    const collapsed = typeof item.collapsed === "boolean" ? item.collapsed : undefined;
+
+    let excluded: string[] | undefined;
+    if (Array.isArray(item.excluded)) {
+      excluded = item.excluded.filter((k): k is string => typeof k === "string");
+    }
+
+    if (!Array.isArray(item.keys)) continue;
+    const groupKeys: string[] = [];
+    for (const k of item.keys) {
+      if (typeof k !== "string") continue;
+      if (!validKeys.has(k)) continue;
+      if (seenKeys.has(k)) continue;
+      seenKeys.add(k);
+      groupKeys.push(k);
+    }
+
+    if (groupKeys.length === 0) continue;
+
+    out.push({
+      id,
+      name,
+      ...(color ? { color } : {}),
+      keys: groupKeys,
+      ...(branch ? { branch } : {}),
+      ...(excluded && excluded.length > 0 ? { excluded } : {}),
+      ...(collapsed !== undefined ? { collapsed } : {}),
+    });
+  }
+
+  return out;
+};
+
+export const asDismissedBranches = (value: unknown): readonly string[] | undefined => {
+  if (!Array.isArray(value)) return undefined;
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (typeof item === "string" && item.trim()) {
+      seen.add(item.trim());
+    }
+  }
+  return Array.from(seen);
+};
+
+export const asCollapsedStackKeys = (value: unknown): readonly string[] | undefined => {
+  if (!Array.isArray(value)) return undefined;
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (typeof item === "string" && item.trim()) {
+      seen.add(item.trim());
+    }
+  }
+  return Array.from(seen);
+};
+
 /**
  * A per-variant map of scope strings. Only the SHAPE is checked here; each
  * value's meaning is re-validated by `parseScopeParam` at the point of use.
@@ -431,6 +511,7 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   set(out, "browseGroupByRepo", asBoolean(raw.browseGroupByRepo));
   set(out, "browseRefinements", asRefinements(raw.browseRefinements));
   set(out, "browseStaleDays", asStaleDays(raw.browseStaleDays));
+  set(out, "autoGroupByBranch", asBoolean(raw.autoGroupByBranch));
   return out;
 };
 
@@ -445,6 +526,9 @@ export const readSession = (): Partial<SessionUiState> => {
   // Scoped to the validated `tabs`, so a snapshot can only ever exist for a tab
   // that actually restored — see `asTabIdentities`.
   set(out, "tabIdentities", asTabIdentities(raw.tabIdentities, tabs));
+  set(out, "tabGroups", asTabGroups(raw.tabGroups, tabs));
+  set(out, "dismissedBranches", asDismissedBranches(raw.dismissedBranches));
+  set(out, "collapsedStackKeys", asCollapsedStackKeys(raw.collapsedStackKeys));
   return out;
 };
 
