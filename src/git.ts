@@ -719,7 +719,9 @@ const parseNameStatus = (raw: string): FileChange[] => {
 
 /** Files touched by a single commit, with rename tracking. */
 export const filesInCommit = (sha: string, dir?: string): FileChange[] =>
-  parseNameStatus(git(...inDir(dir, ["show", "--format=", "--name-status", "-z", "-M", sha])));
+  parseNameStatus(
+    git(...inDir(dir, ["show", "--first-parent", "--format=", "--name-status", "-z", "-M", sha])),
+  );
 
 /** Files in the cumulative base..head range. */
 export const filesInRange = (base: string, head: string, dir?: string): FileChange[] =>

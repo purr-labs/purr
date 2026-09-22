@@ -451,6 +451,48 @@ describe("the unplaced block's sentences", () => {
     expect(say("left-no-line")).toMatch(/without a line number/);
   });
 
+  it("outdated-elsewhere names the last touching commit when originalCommit did not modify the file", () => {
+    const customSession = makeSession({
+      commits: [
+        {
+          oid: "c111",
+          short: "c111000",
+          author: "octocat",
+          date: "2026-08-30",
+          subject: "first",
+          body: "",
+          files: [makeFile("src/widget.ts")],
+          reviewedCount: 0,
+          checks: null,
+          churn: {
+            handwritten: { additions: 0, deletions: 0 },
+            generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
+            suffixes: [],
+          },
+        },
+        {
+          oid: "c222",
+          short: "c222000",
+          author: "octocat",
+          date: "2026-08-31",
+          subject: "merge",
+          body: "",
+          files: [makeFile("other.ts")],
+          reviewedCount: 0,
+          checks: null,
+          churn: {
+            handwritten: { additions: 0, deletions: 0 },
+            generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
+            suffixes: [],
+          },
+        },
+      ],
+    });
+    const mergeThread = makeThread({ originalCommit: "c222", path: "src/widget.ts" });
+    const text = unplacedReasonText("outdated-elsewhere", mergeThread, "head", customSession);
+    expect(text).toMatch(/it renders in commit c111000/);
+  });
+
   it("every reason has its own sentence — no two share one", () => {
     const reasons = [
       "not-in-blob",

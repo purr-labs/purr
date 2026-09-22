@@ -93,6 +93,7 @@ export const SECTIONS: KeySection[] = [
       ["n / p", "next / previous thread"],
       ["o / ↵", "open the thread's line in the diff (⌘ splits)"],
       ["e", "resolve / unresolve (resolving advances to the next)"],
+      ["y in the inbox", "copy a link to the active thread"],
     ],
   },
   {

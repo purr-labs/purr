@@ -1636,14 +1636,67 @@ describe("review inbox actions", () => {
     jumpToThread(thread);
     expect(useUi.getState().scope).toBe("since:c1oid");
     expect(useUi.getState().path).toBe("src/widget.ts");
+    expect(useUi.getState().focusLine).toBe("LEFT:8");
 
     jumpToChangesSince(thread);
     expect(useUi.getState().scope).toBe("since:c1oid");
+    expect(useUi.getState().focusLine).toBe("LEFT:8");
 
     jumpToOriginalCommit(thread);
     expect(useUi.getState().scope).toBe("c1oid");
     expect(useUi.getState().path).toBe("src/widget.ts");
     expect(useUi.getState().focusLine).toBe("RIGHT:8");
+  });
+
+  it("jumpToOriginalCommit falls back to the last commit touching the file if originalCommit did not touch it", () => {
+    queryClient.setQueryData(
+      sessionKey(fixtureRef),
+      makeSession({
+        commits: [
+          {
+            oid: "c1oid",
+            short: "c1oid00",
+            author: "octocat",
+            date: "2026-08-30",
+            subject: "first commit",
+            body: "",
+            files: [makeFile("src/widget.ts")],
+            reviewedCount: 0,
+            checks: null,
+            churn: emptyChurn,
+          },
+          {
+            oid: "c2merge",
+            short: "c2merge0",
+            author: "octocat",
+            date: "2026-08-31",
+            subject: "merge commit",
+            body: "",
+            files: [makeFile("other.ts")],
+            reviewedCount: 0,
+            checks: null,
+            churn: emptyChurn,
+          },
+        ],
+      }),
+    );
+    const thread = makeThread({
+      id: "T_merge",
+      path: "src/widget.ts",
+      originalCommit: "c2merge",
+      originalLine: 12,
+      line: null,
+      isOutdated: true,
+    });
+    jumpToOriginalCommit(thread);
+    expect(useUi.getState().scope).toBe("c1oid");
+    expect(useUi.getState().path).toBe("src/widget.ts");
+    expect(useUi.getState().focusLine).toBe("RIGHT:12");
+
+    jumpToChangesSince(thread);
+    expect(useUi.getState().scope).toBe("since:c2merge");
+    expect(useUi.getState().path).toBe("src/widget.ts");
+    expect(useUi.getState().focusLine).toBe("LEFT:12");
   });
 
   it("jumpToThread on an anchor-less thread toasts and touches nothing", () => {

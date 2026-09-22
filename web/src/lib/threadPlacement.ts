@@ -146,6 +146,33 @@ export const pathAtScope = (session: AnchorSession, scope: string, headPath: str
   return path;
 };
 
+/**
+ * Returns the last commit in the PR up to `headCommitOid` that modified `headPath`.
+ * For a review comment written while a merge commit (or unrelated commit) was PR HEAD,
+ * this finds the historical commit that actually modified the file, so "View commit"
+ * can open a diff that actually contains the file instead of "No textual diff".
+ */
+export const lastTouchingCommit = <
+  C extends { oid: string; files?: readonly { path: string; oldPath?: string }[] },
+>(
+  session: (AnchorSession & { commits: readonly C[] }) | undefined,
+  headCommitOid: string | null,
+  headPath: string,
+): C | undefined => {
+  if (!session || !headCommitOid) return undefined;
+  const index = commitIndex(session, headCommitOid);
+  if (index === -1) return undefined;
+  for (let i = index; i >= 0; i--) {
+    const commit = session.commits[i]!;
+    if (!commit.files) return undefined;
+    const path = pathAtScope(session, commit.oid, headPath);
+    if (commit.files.some((f) => f.path === path || f.oldPath === path)) {
+      return commit;
+    }
+  }
+  return undefined;
+};
+
 /** The inverse of `pathAtScope`: a scope-local path's name at HEAD, through the renames after the scope. */
 export const headPathOf = (session: AnchorSession, scope: string, scopePath: string): string => {
   const { head } = scopeRevs(session, scope);
@@ -303,6 +330,7 @@ export const unplaceableReason = (
 export interface DiffSides {
   left: BlobRef | null;
   right: BlobRef | null;
+  isSince?: boolean;
 }
 
 /** The blobs a scope's diff of `file` has on each side (see `scopeRevs`). */
@@ -315,6 +343,7 @@ export const diffSides = (
   return {
     left: file.oldPath === null ? null : { rev: revs.base, path: file.oldPath },
     right: file.path === null ? null : { rev: revs.head, path: file.path },
+    ...(scope.startsWith("since:") ? { isSince: true } : {}),
   };
 };
 
@@ -394,6 +423,23 @@ export const placeAnchor = (
   if (sameBlob(source, target)) return identity();
   const known = knownRelation(session, source, target);
   if (known === "same") return identity();
+  // In a `since:<originalCommit>` diff, an outdated RIGHT thread from `originalCommit`
+  // has its exact blob on `sides.left`. Place it on the LEFT side if that blob matches.
+  if (
+    source.exactOnly &&
+    sides.isSince &&
+    source.side === "RIGHT" &&
+    sides.left &&
+    (sameBlob(source, sides.left) || knownRelation(session, source, sides.left) === "same")
+  ) {
+    return {
+      thread,
+      side: "LEFT",
+      line: source.line,
+      startLine: source.startLine,
+      rangeLines: consecutive(source.startLine ?? source.line, source.line),
+    };
+  }
   // Exact-only (outdated) threads need nothing but blob equality: a known
   // difference settles it without a request, and a map that isn't `same`
   // is a no regardless of its hunks.

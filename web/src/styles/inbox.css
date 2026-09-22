@@ -214,3 +214,14 @@
   border-radius: 6px;
   padding: 6px 8px;
 }
+
+.inbox-detail .comment-card header {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+}
+
+.inbox-detail .comment-card header .row {
+  margin-top: 0;
+  flex-wrap: wrap;
+}

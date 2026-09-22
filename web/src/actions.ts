@@ -89,7 +89,12 @@ import {
   mergedToast,
 } from "./lib/mergeCopy.ts";
 import { threadAnchorLine } from "./lib/threads.ts";
-import { headPathOf, pathAtScope, type BlobRef } from "./lib/threadPlacement.ts";
+import {
+  headPathOf,
+  lastTouchingCommit,
+  pathAtScope,
+  type BlobRef,
+} from "./lib/threadPlacement.ts";
 import { toggleReactionInPayload, viewerHasReaction } from "./lib/reactions.ts";
 import { withPatchedReviewers } from "./lib/reviewBuckets.ts";
 import { isSearchResultOpenable } from "./lib/search.ts";
@@ -2842,7 +2847,13 @@ export const jumpToThread = (
   expandAncestors(targetPath);
   // Same as every jump: a collapsed large/generated diff must load to flash.
   loadLargeDiff(targetPath);
-  if (targetLine !== null) focusAndFlash(thread.side, targetLine);
+  const parsedScope = parseScope(targetScope);
+  const isSince =
+    thread.originalCommit !== null &&
+    (targetScope === `since:${thread.originalCommit}` ||
+      (parsedScope?.kind === "since" && parsedScope.oid === thread.originalCommit));
+  const targetSide = isSince ? "LEFT" : thread.side;
+  if (targetLine !== null) focusAndFlash(targetSide, targetLine);
 };
 
 /** Jumps to the exclusive `since:<originalCommit>` scope comparing the commented revision to HEAD. */
@@ -2863,7 +2874,10 @@ export const jumpToOriginalCommit = (
   options: { split?: boolean } = {},
 ): void => {
   if (!thread.originalCommit) return jumpToThread(thread, options);
-  jumpToThread(thread, { ...options, scope: thread.originalCommit });
+  const session = getSession();
+  const commit = lastTouchingCommit(session, thread.originalCommit, thread.path);
+  const targetScope = commit ? commit.oid : thread.originalCommit;
+  jumpToThread(thread, { ...options, scope: targetScope });
 };
 
 /**

@@ -649,6 +649,19 @@ describe("Inbox bindings", () => {
     });
     vi.unstubAllGlobals();
   });
+
+  it("y in the inbox copies a link to the active thread", () => {
+    covers("y in the inbox");
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    try {
+      const result = openInboxPanel("T_a");
+      fireEvent.keyDown(panelOf(result), { key: "y" });
+      expect(writeText).toHaveBeenCalledWith("https://github.com/octo/purr/pull/7#discussion_r1");
+    } finally {
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
 });
 
 /**

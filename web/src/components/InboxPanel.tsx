@@ -40,10 +40,10 @@ import {
   threadLocationLine,
   threadLocationStart,
 } from "../lib/threads.ts";
-import type { Placement } from "../lib/threadPlacement.ts";
+import { lastTouchingCommit, type Placement } from "../lib/threadPlacement.ts";
 import { useExcerptDiff, useReview, useSession } from "../queries.ts";
 import { setInboxCursor, setInboxFilter, useUi } from "../store.ts";
-import { ThreadComment, threadAnchor, useThreadPlacements } from "./DiffPane.tsx";
+import { ThreadComment, copyCommentLink, threadAnchor, useThreadPlacements } from "./DiffPane.tsx";
 import { ExcerptTable } from "./ExcerptTable.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
@@ -256,6 +256,8 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
   const commitShort =
     session?.commits.find((c) => c.oid === thread.originalCommit)?.short ??
     thread.originalCommit?.slice(0, 7);
+  const touchingCommit = lastTouchingCommit(session, thread.originalCommit, thread.path);
+  const viewCommitShort = touchingCommit?.short ?? commitShort;
   // The head-scope placement — the SAME rule the diff panes apply (see
   // `useThreadPlacements`), so the excerpt's row is the row the head diff
   // shows the thread under. A file with no head diff still needs a file
@@ -346,6 +348,17 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
                 <ButtonProgress busy={resolving} idleLabel="Unresolve" busyLabel={resolvingLabel} />
               </button>
             )}
+            {!local && root?.url && !root.pending && (
+              <Tooltip content="Copy link to comment on GitHub (y)">
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={() => copyCommentLink(root.url!)}
+                >
+                  Copy link
+                </button>
+              </Tooltip>
+            )}
             {/* A FILE-level thread has no line to anchor to, but its file
               still opens — so it gets the jump action too, worded for a file.
               Same for an OUTDATED thread: no head line to flash (see
@@ -364,14 +377,20 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
                     Changes since {commitShort}
                   </button>
                 </Tooltip>
-                <Tooltip content={`View the file as of commit ${commitShort} — ⌘-click splits`}>
+                <Tooltip
+                  content={
+                    touchingCommit && touchingCommit.oid !== thread.originalCommit
+                      ? `View the file as of commit ${touchingCommit.short} (last modified before ${commitShort}) — ⌘-click splits`
+                      : `View the file as of commit ${commitShort} — ⌘-click splits`
+                  }
+                >
                   <button
                     className="btn btn-ghost"
                     onClick={(event) =>
                       jumpToOriginalCommit(thread, { split: event.metaKey || event.ctrlKey })
                     }
                   >
-                    View commit {commitShort}
+                    View commit {viewCommitShort}
                   </button>
                 </Tooltip>
               </>
@@ -542,6 +561,13 @@ export const InboxPanel = ({
             void setThreadResolved(cursorThread.id, false);
           }
           return true;
+        case "y": {
+          if (!cursorThread || isLocalThread(cursorThread)) return false;
+          const root = cursorThread.comments[0];
+          if (!root?.url || root.pending) return false;
+          copyCommentLink(root.url);
+          return true;
+        }
         default:
           return false;
       }
@@ -610,7 +636,7 @@ export const InboxPanel = ({
           </Fragment>
         ))}
       </div>
-      <div className="inbox-keys">n / p next · o open in diff · e resolve</div>
+      <div className="inbox-keys">n / p next · o open in diff · e resolve · y copy link</div>
     </div>
   );
 };

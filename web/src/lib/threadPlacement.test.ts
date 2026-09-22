@@ -6,11 +6,12 @@ import { describe, expect, it } from "vitest";
 
 import type { DiffFile, DiffLine, LineMapPayload, ReviewThreadPayload } from "@purr/api-types";
 
-import { makeFileThread, makeSession, makeThread } from "../test/fixtures.tsx";
+import { makeFile, makeFileThread, makeSession, makeThread } from "../test/fixtures.tsx";
 import { excerptAround } from "./inbox.ts";
 import {
   anchorSource,
   diffSides,
+  lastTouchingCommit,
   lineMapRequests,
   placeThreads,
   presentRows,
@@ -141,7 +142,7 @@ const HEAD_TO_C1: LineMapPayload = {
 };
 
 const lookupWith =
-  (table: Record<string, LineMapPayload>): LineMapLookup =>
+  (table: Record<string, LineMapPayload | "failed">): LineMapLookup =>
   (from: BlobRef, to: BlobRef) =>
     table[`${from.rev}:${from.path}->${to.rev}:${to.path}`];
 
@@ -313,6 +314,35 @@ describe("H3 — outdated threads: originalCommit:originalLine, exact-only; `lin
       lookupWith({ [`${C1}:src/widget.ts->${C2}:src/widget.ts`]: { status: "same", hunks: [] } }),
     );
     expect(threadsAt(result.groups, "RIGHT", 8).map((t) => t.id)).toEqual(["O"]);
+  });
+
+  it("since:<originalCommit> scope: placed on the LEFT side at originalLine", () => {
+    const sinceFile = file([
+      ctx(5, 7, "seven"),
+      ctx(6, 8, "eight"),
+      ctx(7, 9, "nine"),
+      ctx(8, 10, "ten — the commented line"),
+      ctx(9, 11, "eleven"),
+    ]);
+    const result = place([outdated], `since:${C1}`, sinceFile, NONE);
+    expect(threadsAt(result.groups, "LEFT", 8).map((t) => t.id)).toEqual(["O"]);
+    expect(result.byId.get("O")?.side).toBe("LEFT");
+    expect(result.byId.get("O")?.line).toBe(8);
+    expect(rowText(sinceFile, "LEFT", 8)).toBe("ten — the commented line");
+  });
+
+  it("an outdated thread whose line map fails is recorded in failed and reasons as map-failed", () => {
+    const result = place(
+      [outdated],
+      "head",
+      headFile,
+      lookupWith({
+        [`${C1}:src/widget.ts->${HEAD}:src/widget.ts`]: "failed",
+      }),
+    );
+    expect(result.failed).toEqual(["O"]);
+    expect(result.unplaced.map((t) => t.id)).toEqual(["O"]);
+    expect(result.reasons.get("O")).toBe("map-failed");
   });
 
   it("an outdated thread with no original commit (synthetic) or on the LEFT has no anchor", () => {
@@ -547,5 +577,76 @@ describe("H9 — files and blobs the scope does not contain", () => {
     const a = makeThread({ id: "A", line: 10 });
     const b = makeThread({ id: "B", line: 11 });
     expect(lineMapRequests([a, b], session, diffSides(session, C1, c1File))).toHaveLength(1);
+  });
+});
+
+describe("lastTouchingCommit", () => {
+  const testSession = makeSession({
+    commits: [
+      {
+        oid: "c1",
+        short: "c1short",
+        files: [makeFile("src/widget.ts")],
+        author: "",
+        date: "",
+        subject: "",
+        body: "",
+        reviewedCount: 0,
+        checks: null,
+        churn: {
+          handwritten: { additions: 0, deletions: 0 },
+          generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
+          suffixes: [],
+        },
+      },
+      {
+        oid: "c2merge",
+        short: "c2short",
+        files: [makeFile("other.ts")],
+        author: "",
+        date: "",
+        subject: "",
+        body: "",
+        reviewedCount: 0,
+        checks: null,
+        churn: {
+          handwritten: { additions: 0, deletions: 0 },
+          generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
+          suffixes: [],
+        },
+      },
+      {
+        oid: "c3",
+        short: "c3short",
+        files: [makeFile("unrelated.ts")],
+        author: "",
+        date: "",
+        subject: "",
+        body: "",
+        reviewedCount: 0,
+        checks: null,
+        churn: {
+          handwritten: { additions: 0, deletions: 0 },
+          generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
+          suffixes: [],
+        },
+      },
+    ],
+  });
+
+  it("returns the commit itself if it touched the file", () => {
+    const found = lastTouchingCommit(testSession, "c1", "src/widget.ts");
+    expect(found?.oid).toBe("c1");
+  });
+
+  it("walks backward to find the last commit touching the file when the head commit did not touch it", () => {
+    const found = lastTouchingCommit(testSession, "c2merge", "src/widget.ts");
+    expect(found?.oid).toBe("c1");
+    expect(found?.short).toBe("c1short");
+  });
+
+  it("returns undefined when no commit up to headCommit touched the file", () => {
+    const found = lastTouchingCommit(testSession, "c1", "other.ts");
+    expect(found).toBeUndefined();
   });
 });

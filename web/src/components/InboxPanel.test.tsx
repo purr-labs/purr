@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { DiffFile, DiffLine, DiffResponse } from "@purr/api-types";
 
 import {
@@ -48,13 +48,19 @@ const threads = () => [
 const openInbox = (
   overrides: Parameters<typeof resetUi>[0] = {},
   reviewThreads = threads(),
+  sessionOverride?: ReturnType<typeof makeSession>,
 ): ReturnType<typeof renderWithData> => {
   resetUi({ inboxOpen: true, ...overrides });
   const review = makeReview({ threads: reviewThreads });
+  const session =
+    sessionOverride ??
+    queryClient.getQueryData<ReturnType<typeof makeSession>>(sessionKey(fixtureRef)) ??
+    makeSession();
   // The actions read/write the app-wide client; the components render from
   // the test provider's — seed both so wiring tests see one truth.
   queryClient.setQueryData(reviewKey(fixtureRef), review);
-  return renderWithData(<InboxPanel />, { review });
+  queryClient.setQueryData(sessionKey(fixtureRef), session);
+  return renderWithData(<InboxPanel />, { review, session });
 };
 
 const panelOf = (result: ReturnType<typeof renderWithData>): HTMLElement => {
@@ -317,6 +323,85 @@ describe("InboxPanel file-level threads", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Changes since c1oid00" }));
     expect(useUi.getState().scope).toBe("since:c1oid");
+  });
+
+  it("an outdated thread whose originalCommit did not touch the file offers 'View commit' for the last touching commit", () => {
+    const session = makeSession({
+      commits: [
+        {
+          oid: "c1oid",
+          short: "c1oid00",
+          author: "octocat",
+          date: "2026-08-30",
+          subject: "first commit",
+          body: "",
+          files: [makeFile("src/widget.ts")],
+          reviewedCount: 0,
+          checks: null,
+          churn: emptyChurn,
+        },
+        {
+          oid: "c2merge",
+          short: "c2merge0",
+          author: "octocat",
+          date: "2026-08-31",
+          subject: "merge commit",
+          body: "",
+          files: [makeFile("other.ts")],
+          reviewedCount: 0,
+          checks: null,
+          churn: emptyChurn,
+        },
+      ],
+    });
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    const outdated = makeThread({
+      id: "T_merge",
+      path: "src/widget.ts",
+      originalCommit: "c2merge",
+      isOutdated: true,
+      line: null,
+      originalLine: 5,
+    });
+    openInbox({ inboxCursor: "T_merge" }, [outdated]);
+    expect(screen.getByRole("button", { name: "Changes since c2merge0" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "View commit c1oid00" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "View commit c1oid00" }));
+    expect(useUi.getState().scope).toBe("c1oid");
+  });
+
+  it("offers 'Copy link' action which copies the comment URL, and 'y' keyboard shortcut", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    try {
+      const thread = makeThread({
+        id: "T_link",
+        path: "a.ts",
+        line: 1,
+        comments: [
+          makeComment({
+            id: "C_link",
+            url: "https://github.com/octo/purr/pull/7#discussion_r999",
+          }),
+        ],
+      });
+      const result = openInbox({ inboxCursor: "T_link" }, [thread]);
+      const actions = result.container.querySelector<HTMLElement>(".thread-actions");
+      expect(actions).toBeTruthy();
+      const actionCopy = within(actions!).getByRole("button", { name: "Copy link" });
+
+      fireEvent.click(actionCopy);
+      expect(writeText).toHaveBeenCalledWith("https://github.com/octo/purr/pull/7#discussion_r999");
+      await waitFor(() => expect(useUi.getState().toast).toBe("Link copied"));
+
+      // 'y' shortcut in panel
+      writeText.mockClear();
+      fireEvent.keyDown(panelOf(result), { key: "y" });
+      expect(writeText).toHaveBeenCalledWith("https://github.com/octo/purr/pull/7#discussion_r999");
+    } finally {
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
   });
 });
 

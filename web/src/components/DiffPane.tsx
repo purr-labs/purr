@@ -136,6 +136,7 @@ import {
   diffSides,
   lineMapRequests,
   contextRegions,
+  lastTouchingCommit,
   MAX_CONTEXT_LINES,
   NO_PLACEMENTS,
   pathAtScope,
@@ -376,7 +377,7 @@ const closeComposer = (): void => useUi.setState({ composer: null, lineSelection
  * (http on anything but localhost), so both the lookup and the write are
  * guarded rather than assumed.
  */
-const copyCommentLink = (url: string): void => {
+export const copyCommentLink = (url: string): void => {
   let clipboard: Clipboard | undefined;
   try {
     clipboard = navigator.clipboard;
@@ -1641,7 +1642,14 @@ export const unplacedReasonText = (
   const original = thread.originalCommit?.slice(0, 7) ?? "an earlier head";
   const texts: Record<UnplacedReason, string> = {
     "not-in-blob": `This line isn't in ${where} — the commented code was added or changed by a later commit.`,
-    "outdated-elsewhere": `Outdated — written against ${original}, whose version of this file isn't the one shown here; it renders in that commit's own scope.`,
+    "outdated-elsewhere": (() => {
+      const touching = lastTouchingCommit(session, thread.originalCommit, thread.path);
+      const commitNote =
+        touching && touching.oid !== thread.originalCommit
+          ? `it renders in commit ${touching.short}.`
+          : "it renders in that commit's own scope.";
+      return `Outdated — written against ${original}, whose version of this file isn't the one shown here; ${commitNote}`;
+    })(),
     "original-gone": `Outdated — the commit this was written against (${original}) was force-pushed away; only GitHub's snippet remains (see the inbox).`,
     "left-outdated":
       "Outdated — a comment on the old side of a diff whose base has since changed; its pre-image isn't part of this PR.",
@@ -1746,6 +1754,8 @@ const UnplacedThreadsBlock = ({
             ? session?.commits.find((c) => c.oid === thread.originalCommit)
             : undefined;
           const short = commit?.short ?? thread.originalCommit?.slice(0, 7);
+          const touchingCommit = lastTouchingCommit(session, thread.originalCommit, thread.path);
+          const viewCommitShort = touchingCommit?.short ?? short;
           return (
             <div key={thread.id} className="unplaced-thread">
               <div className="unplaced-reason">
@@ -1775,7 +1785,7 @@ const UnplacedThreadsBlock = ({
                     className="btn btn-ghost btn-sm"
                     onClick={() => jumpToOriginalCommit(thread)}
                   >
-                    View commit {short}
+                    View commit {viewCommitShort}
                   </button>
                 </div>
               )}

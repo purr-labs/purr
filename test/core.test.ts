@@ -421,6 +421,34 @@ void test("a file reviewed at an earlier commit stays reviewed only if untouched
   );
 });
 
+void test("filesInCommit on a merge commit lists files modified relative to the first parent", (t) => {
+  const root = tmpDir(t, "purr-merge-");
+  const commit = (message: string) =>
+    shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
+
+  shell(root, "git init -q -b main");
+  writeFileSync(join(root, "file.txt"), "base\n");
+  commit("base");
+
+  shell(root, "git checkout -q -b branch");
+  writeFileSync(join(root, "file.txt"), "branch change\n");
+  commit("branch change");
+
+  shell(root, "git checkout -q main");
+  writeFileSync(join(root, "other.txt"), "main other\n");
+  commit("main other");
+
+  shell(root, "git checkout -q branch");
+  shell(root, "git -c user.email=t@t -c user.name=t merge -q --no-ff main -m 'merge main'");
+  const mergeSha = shell(root, "git rev-parse HEAD").trim();
+
+  const changed = filesInCommit(mergeSha, root);
+  assert.deepEqual(
+    changed.map((f) => f.path),
+    ["other.txt"],
+  );
+});
+
 void test("blobsAt reports missing paths rather than throwing", (t) => {
   const { root, head } = buildFixture(t);
   const cwd = process.cwd();
