@@ -170,6 +170,7 @@ import {
   useDiff,
   useFileBlame,
   useLineMaps,
+  useCommentRepo,
   useImageUrlResolver,
   useMentionUrlResolver,
   useMarks,
@@ -266,9 +267,10 @@ const RenderedMarkdown = ({
 } & Omit<ComponentPropsWithoutRef<"div">, "ref" | "dangerouslySetInnerHTML">): ReactNode => {
   const resolveMentionUrl = useMentionUrlResolver();
   const resolveImageUrl = useImageUrlResolver();
+  const repo = useCommentRepo();
   const html = useMemo(
-    () => ({ __html: markdown(text, resolveMentionUrl, resolveImageUrl) }),
-    [text, resolveMentionUrl, resolveImageUrl],
+    () => ({ __html: markdown(text, resolveMentionUrl, resolveImageUrl, repo) }),
+    [text, resolveMentionUrl, resolveImageUrl, repo],
   );
 
   const localRef = useRef<HTMLDivElement | null>(null);

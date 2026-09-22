@@ -38,12 +38,26 @@
 //
 // ── What is deliberately NOT here: applying one ────────────────────────────
 // GitHub renders a "Commit suggestion" button next to each block. purr has no
-// equivalent, on purpose: there is no public GitHub API for applying a
-// suggestion (it is a web-UI-only mutation), so purr would have to `git apply`
-// the change locally and PUSH to the PR's head branch — writing to a remote
-// branch on the user's behalf, which is a product decision the user
-// explicitly deferred for this layer. The renderer instead links the comment
-// on github.com, where the button lives. See `SuggestionDiff.tsx`.
+// equivalent, on purpose — but the reason is narrower than it first appears,
+// and it is worth stating precisely so the next reader does not re-derive a
+// dead end.
+//
+// There is indeed no API that *applies a suggestion*: committing one is a
+// web-UI-only mutation, confirmed by introspecting the full GraphQL mutation
+// list (nothing matches; `applyPendingIssueSuggestions` is about issue labels
+// and assignees) and by the REST pulls/comments surface, which has no such
+// endpoint.
+//
+// What is NOT true is that purr would therefore have to shell out to
+// `git apply` and push. The `createCommitOnBranch` mutation takes a branch,
+// `fileChanges`, a message, and an `expectedHeadOid` — a server-side commit
+// with optimistic-concurrency protection against a racing push, and no local
+// git operations at all. The mechanical objection is gone.
+//
+// What remains is purely a product decision: applying a suggestion means purr
+// writes a commit to someone's PR branch on their behalf. That is deferred,
+// not blocked. The renderer instead links the comment on github.com, where the
+// button lives. See `SuggestionDiff.tsx`.
 
 import type { DiffFile, DiffLine, Side } from "@purr/api-types";
 

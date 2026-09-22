@@ -1,0 +1,295 @@
+// Unit 3 of the rendering pipeline (see
+// `docs/superpowers/specs/2026-09-22-github-flavored-markdown-rendering-design.md`).
+//
+// This module replaces the retired escape-everything approach in `markdown.ts`.
+// Because it sits LAST in the rendering sequence (markdown source -> parser ->
+// githubPipeline -> sanitizeHtml), it is purr's definitive security boundary:
+// everything emitted by earlier stages, including raw user HTML, markdown-it
+// output, and purr's own decoration tags/links, must pass through here.
+//
+// The policy is strictly deny-by-default:
+//   - A fixed, conservative allowlist of elements and attributes.
+//   - URL schemes restricted to http, https, mailto, plus purr-internal relative
+//     paths starting with `/` (preserving `/api/asset-proxy` attachment routing).
+//   - data: URIs are explicitly refused even on <img>, overriding DOMPurify's
+//     permissive default for images to avoid script smuggling or payload injection.
+//   - Class names are filtered by value: only classes emitted by purr or highlight.js
+//     are kept. An attacker cannot borrow purr interface classes (e.g. `toolbar-btn`
+//     or `danger-zone`) to spoof host UI chrome in rendered comment bodies.
+//   - Inputs are restricted to task-list checkboxes: any non-checkbox input is dropped.
+
+import DOMPurify from "dompurify";
+import type {
+  Config,
+  UponSanitizeAttributeHookEvent,
+  UponSanitizeElementHookEvent,
+} from "dompurify";
+
+/**
+ * Fixed allowlist of HTML elements permitted in rendered markdown bodies.
+ *
+ * Covers standard GFM output constructs (headings, paragraphs, blockquotes, lists,
+ * code blocks, inline formatting, links, images, line breaks, thematic breaks),
+ * collapsible blocks (<details>/<summary>), strikethrough (<del>), task-list
+ * checkboxes (<input>), and table structures.
+ *
+ * Elements outside this set (such as `<script>`, `<iframe>`, or unknown custom tags)
+ * are stripped. Unknown elements have their tag wrappers dropped while retaining
+ * their text content per DOMPurify's default `KEEP_CONTENT` semantics.
+ */
+const ALLOWED_TAGS: string[] = [
+  "a",
+  "b",
+  "blockquote",
+  "br",
+  "code",
+  "del",
+  "details",
+  "div",
+  "em",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "hr",
+  "i",
+  "img",
+  "input",
+  "kbd",
+  "li",
+  "mark",
+  "ol",
+  "p",
+  "pre",
+  "s",
+  "span",
+  "strike",
+  "strong",
+  "sub",
+  "summary",
+  "sup",
+  "table",
+  "tbody",
+  "td",
+  "th",
+  "thead",
+  "tr",
+  "ul",
+];
+
+/**
+ * Permitted attributes across all elements.
+ *
+ * Event handlers (onerror, onload, onclick, etc.) and the `style` attribute
+ * (which can exfiltrate data or trigger styling attacks via url()) are strictly
+ * excluded.
+ */
+const ALLOWED_ATTR: string[] = [
+  "align",
+  "alt",
+  "checked",
+  "class",
+  "colspan",
+  "disabled",
+  "height",
+  "href",
+  "loading",
+  "open",
+  "referrerpolicy",
+  "rel",
+  "rowspan",
+  "src",
+  "target",
+  "title",
+  "type",
+  "width",
+];
+
+/**
+ * Attributes from `ALLOWED_ATTR` that represent non-URI values.
+ *
+ * By default, DOMPurify subjects any attribute not in its internal
+ * `URI_SAFE_ATTRIBUTES` allowlist to URI validation via `ALLOWED_URI_REGEXP`.
+ * Registering our non-URI allowed attributes here prevents DOMPurify from
+ * erroneously evaluating non-URI tokens (e.g. `align="right"` or
+ * `type="checkbox"`) as URL targets and dropping them.
+ */
+const ADD_URI_SAFE_ATTR: string[] = [
+  "align",
+  "checked",
+  "colspan",
+  "disabled",
+  "height",
+  "loading",
+  "open",
+  "referrerpolicy",
+  "rel",
+  "rowspan",
+  "target",
+  "type",
+  "width",
+];
+
+/**
+ * Exact class names purr and its pipeline emit into rendered comment bodies.
+ *
+ * Accepting classes freely would allow hostile comments to mimic purr's own UI
+ * affordances (like destructive buttons or toolbar chrome). Only these exact
+ * tokens and highlight.js syntax classes (`hljs`, `hljs-*`) are permitted.
+ */
+const ALLOWED_EXACT_CLASSES = new Set([
+  "comment-image",
+  "mention-link",
+  "task-list-item",
+  "task-list-item-checkbox",
+  "contains-task-list",
+  "hljs",
+]);
+
+/**
+ * Checks whether an individual class token is permitted.
+ *
+ * Allows purr's known semantic classes and any highlight.js syntax token class
+ * (e.g. `hljs-keyword`, `hljs-string`, `hljs-title`).
+ */
+const isAllowedClass = (className: string): boolean =>
+  ALLOWED_EXACT_CLASSES.has(className) || /^hljs-[a-zA-Z0-9_-]+$/.test(className);
+
+/**
+ * Validates URLs for `href` and `src` attributes.
+ *
+ * Denies by SCHEME, never by path shape. A URL carrying a scheme may use only
+ * `http`, `https` or `mailto`; a URL with no scheme is relative and is allowed.
+ *
+ * The distinction matters. An allowlist of path shapes (`/…` and `#…` only)
+ * silently strips ordinary relative paths like `docs/a.png` and `./rel.png`,
+ * and those genuinely reach this module: `SuggestionDiff.tsx` calls `markdown()`
+ * with no image resolver at all, and `useImageUrlResolver` returns a relative
+ * path untouched when no PR is routed. The strict form dropped images the
+ * retired renderer rendered.
+ *
+ * Strips ASCII and Unicode whitespace/control characters before testing because
+ * browsers tolerate internal control characters (e.g. `java\tscript:`) when
+ * resolving schemes.
+ */
+const isAllowedUrl = (url: string): boolean => {
+  // oxlint-disable-next-line no-control-regex -- strips ASCII and Unicode control characters that could bypass scheme validation
+  const clean = url.replace(/[\u0000-\u0020\u00A0\u1680\u180E\u2000-\u2029\u205F\u3000]/g, "");
+  // A scheme is a leading `name:` appearing BEFORE any `/`, `?` or `#`. A colon
+  // later in the string (`a/b:c.png`) is an ordinary path character.
+  // A protocol-relative URL ("//host/x") has no scheme but is NOT a relative
+  // path: the browser resolves it against the page scheme and fetches from an
+  // arbitrary third-party host. Backslashes are normalized first because
+  // browsers treat "\\\\host" the same way.
+  if (/^[/\\]{2}/.test(clean)) return false;
+  const scheme = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(clean.split(/[/?#]/, 1)[0] ?? "");
+  if (!scheme) return true;
+  return /^(?:https?|mailto)$/i.test(scheme[1] ?? "");
+};
+
+// DOMPurify in DOM/jsdom environments exposes .sanitize directly, while in bare
+// Node environments without global window it acts as a factory function.
+const purify =
+  typeof DOMPurify.sanitize === "function"
+    ? DOMPurify
+    : typeof window !== "undefined"
+      ? DOMPurify(window)
+      : DOMPurify;
+
+// Attribute hook: enforces URL scheme restrictions and class token allowlists.
+purify.addHook(
+  "uponSanitizeAttribute",
+  (_currentNode: Element, hookEvent: UponSanitizeAttributeHookEvent) => {
+    // Enforce URL restrictions on link destinations and media sources.
+    // DOMPurify allows data: URLs on <img> by default; rejecting here closes that bypass.
+    if (hookEvent.attrName === "src" || hookEvent.attrName === "href") {
+      if (!isAllowedUrl(hookEvent.attrValue)) {
+        hookEvent.keepAttr = false;
+      }
+    }
+
+    // Filter class tokens individually. Discard unauthorized classes; if no allowed
+    // class remains on the element, drop the class attribute completely.
+    if (hookEvent.attrName === "class") {
+      const classes = hookEvent.attrValue.trim().split(/\s+/).filter(Boolean);
+      const kept = classes.filter(isAllowedClass);
+      if (kept.length === 0) {
+        hookEvent.keepAttr = false;
+      } else {
+        hookEvent.attrValue = kept.join(" ");
+      }
+    }
+  },
+);
+
+// Element hook: restricts <input> elements strictly to task-list checkboxes.
+purify.addHook(
+  "uponSanitizeElement",
+  (currentNode: Node, hookEvent: UponSanitizeElementHookEvent) => {
+    if (hookEvent.tagName === "input" && currentNode instanceof Element) {
+      if (currentNode.getAttribute("type")?.toLowerCase() !== "checkbox") {
+        currentNode.parentNode?.removeChild(currentNode);
+      }
+    }
+  },
+);
+
+const SANITIZE_CONFIG: Config = {
+  ALLOWED_TAGS,
+  ALLOWED_ATTR,
+  ADD_URI_SAFE_ATTR,
+  ALLOW_DATA_ATTR: false,
+  ALLOW_ARIA_ATTR: false,
+  // Same deny-by-scheme policy as `isAllowedUrl`, expressed for DOMPurify's own
+  // pass: an http/https/mailto scheme, OR anything that does not open with a
+  // scheme at all (a leading non-letter, or a letter-run not followed by `:`),
+  // which is what keeps relative paths like `docs/a.png` intact.
+  ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):|[^a-z]|[a-z+.-]+(?:[^a-z+.:-]|$))/i,
+};
+
+/**
+ * Sanitizes untrusted HTML into safe HTML for comment bodies and previews.
+ *
+ * Idempotent: running already-sanitized output through a second time yields
+ * identical markup. Empty inputs return empty strings without throwing.
+ */
+/**
+ * A per-element callback invoked during sanitization, after that element's
+ * attributes have been cleaned.
+ *
+ * This exists so a caller can decorate elements WITHOUT parsing the document a
+ * second time. `markdown()` needs to resolve image URLs and set `target`/`rel`
+ * on tags a comment body wrote as raw HTML; doing that in its own pass meant
+ * parsing and re-serializing the whole document on top of the parse DOMPurify
+ * already performs — roughly doubling render cost, and ~2s on a pathological
+ * 10k-tag body.
+ *
+ * The callback may only set attributes to values the CALLER controls. Anything
+ * it writes is not re-validated by the sanitizer, so it must never be used to
+ * copy attacker-supplied text into an attribute.
+ */
+export type ElementDecorator = (element: Element) => void;
+
+/**
+ * Set for the duration of one synchronous `sanitizeHtml` call. DOMPurify hooks
+ * are registered once, globally, so the active decorator has to be reachable
+ * from module scope rather than passed through. Safe because `purify.sanitize`
+ * is synchronous and the value is always cleared in `finally`.
+ */
+let activeDecorator: ElementDecorator | null = null;
+
+purify.addHook("afterSanitizeAttributes", (node: Node) => {
+  if (activeDecorator && node instanceof Element) activeDecorator(node);
+});
+
+export const sanitizeHtml = (html: string, decorate?: ElementDecorator): string => {
+  if (!html) return "";
+  activeDecorator = decorate ?? null;
+  try {
+    return purify.sanitize(html, SANITIZE_CONFIG);
+  } finally {
+    activeDecorator = null;
+  }
+};

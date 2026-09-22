@@ -1687,12 +1687,19 @@ describe("Phase 7 — typography polish (spec §3.5)", () => {
     expect(sheetHead).toMatch(/font-weight:\s*var\(--w-semibold\)/);
   });
 
-  it("uses 13px --w-semibold for markdown headings in conversation", () => {
-    const convoHeadings = ruleBody(
-      ".comment-body h1,\n.comment-body h2,\n.comment-body h3,\n.overview .comment-body h1,\n.overview .comment-body h2",
-    );
-    expect(convoHeadings).toMatch(/font-size:\s*13px/);
-    expect(convoHeadings).toMatch(/font-weight:\s*var\(--w-semibold\)/);
+  it("keeps --w-semibold on markdown headings in conversation, now sized above body text", () => {
+    // Superseded, deliberately. This test used to assert ONE shared rule sizing
+    // h1/h2/h3 at 13px — identical to `.comment-body` itself, which is why a
+    // heading was indistinguishable from body text. See
+    // `docs/superpowers/specs/2026-09-22-github-flavored-markdown-rendering-design.md`
+    // §3.4. The weight half of the original intent still holds and is kept here;
+    // the size scale is asserted in `styles/commentBody.test.ts`.
+    for (const level of [1, 2, 3]) {
+      const heading = ruleBody(`.comment-body h${String(level)}`);
+      expect(heading).toMatch(/font-weight:\s*var\(--w-semibold\)/);
+      expect(heading).toMatch(/font-size:\s*[\d.]+em/);
+      expect(heading).not.toMatch(/font-size:\s*13px/);
+    }
   });
 
   it("keeps markdown body in conversation at 13px/1.5", () => {

@@ -86,6 +86,23 @@ export const fetchReview = (ref: PrRefPayload): Promise<ReviewPayload> =>
 const useRoutedPr = (): PrRefPayload | null =>
   useUi((state) => (state.routeSettled ? state.pr : null));
 
+/**
+ * The repository a comment body's `#123` references resolve against, or
+ * `undefined` before the route settles.
+ *
+ * `markdown()` takes this as an OPTIONAL argument on purpose: with no
+ * repository in hand a bare `#123` stays plain text rather than being linked to
+ * a guessed repository. Returning `undefined` (not a placeholder) is what makes
+ * that fallback reachable — see `lib/githubPipeline.ts`.
+ */
+export const useCommentRepo = (): { owner: string; repo: string } | undefined => {
+  const pr = useRoutedPr();
+  return useMemo(
+    () => (pr ? { owner: pr.owner, repo: pr.repo } : undefined),
+    [pr?.owner, pr?.repo],
+  );
+};
+
 export const useSession = (): UseQueryResult<SessionPayload> => {
   const pr = useRoutedPr();
   return useQuery({

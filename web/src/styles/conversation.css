@@ -326,14 +326,45 @@ td.num {
   color: var(--accent);
 }
 
-.comment-body h1,
-.comment-body h2,
-.comment-body h3,
-.overview .comment-body h1,
-.overview .comment-body h2 {
-  font-size: 13px;
+.comment-body h1 {
+  font-size: 1.5em;
+  font-weight: var(--w-semibold);
+  margin: 16px 0 8px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border-muted);
+}
+
+.comment-body h2 {
+  font-size: 1.3em;
   font-weight: var(--w-semibold);
   margin: 14px 0 6px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border-muted);
+}
+
+.comment-body h3 {
+  font-size: 1.15em;
+  font-weight: var(--w-semibold);
+  margin: 12px 0 6px;
+}
+
+.comment-body h4 {
+  font-size: 1em;
+  font-weight: var(--w-semibold);
+  margin: 10px 0 4px;
+}
+
+.comment-body h5 {
+  font-size: 0.875em;
+  font-weight: var(--w-semibold);
+  margin: 8px 0 4px;
+}
+
+.comment-body h6 {
+  font-size: 0.85em;
+  font-weight: var(--w-semibold);
+  margin: 8px 0 4px;
+  color: var(--text-muted);
 }
 
 /* Attachment images: never let a full-resolution screenshot blow out the
@@ -352,8 +383,51 @@ td.num {
   margin: 6px 0;
   padding-left: 22px;
 }
+.comment-body ol {
+  margin: 6px 0;
+  padding-left: 22px;
+}
 .comment-body li {
   margin: 2px 0;
+}
+.comment-body .task-list-item {
+  list-style: none;
+}
+
+.comment-body blockquote {
+  margin: 8px 0;
+  padding: 0 12px;
+  color: var(--text-muted);
+  border-left: 3px solid var(--border-muted);
+}
+
+/* `display: block` + `overflow-x` for the same reason `.comment-image` caps its
+   width: an inline review comment renders in a pane only a few hundred pixels
+   wide, and a multi-column file-summary table would otherwise force the whole
+   column to scroll. */
+.comment-body table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  margin: 8px 0;
+}
+.comment-body th {
+  font-weight: var(--w-semibold);
+  padding: 6px 12px;
+  border: 1px solid var(--border-muted);
+  background: var(--bg-sunken);
+}
+/* Scoped to cells with NO align attribute, deliberately. GFM carries column
+   alignment as `align="center"`/`align="right"`, which is a presentational hint
+   at specificity 0 — an unscoped `.comment-body th { text-align: … }` outranks
+   it and silently flattens every aligned column to the left. */
+.comment-body th:not([align]) {
+  text-align: left;
+}
+.comment-body td {
+  padding: 6px 12px;
+  border: 1px solid var(--border-muted);
 }
 
 .comment-body pre {
@@ -368,16 +442,35 @@ td.num {
   font-family: var(--mono);
   font-size: 12px;
 }
+.comment-body hr {
+  border: none;
+  border-top: 1px solid var(--border-muted);
+  margin: 16px 0;
+}
 .overview hr {
   border: none;
   border-top: 1px solid var(--border-muted);
   margin: 18px 0;
 }
 
+/* No `white-space: pre-wrap` here, deliberately. It was a crutch for the retired
+   regex renderer, which emitted no block elements — the markdown parser now
+   emits real <p> and <br>, so preserving source newlines on top of them
+   double-spaced every soft line break and added phantom gaps around every
+   block construct. */
 .comment-body {
-  white-space: pre-wrap;
   font-size: 13px;
   line-height: 1.5;
+}
+
+/* Paragraphs are real elements now (see `markdown.ts`), so they carry the
+   spacing that the old `<br><br>` convention used to fake. First and last are
+   flush so a comment card does not gain leading or trailing dead space. */
+.comment-body p {
+  margin: 0 0 8px;
+}
+.comment-body p:last-child {
+  margin-bottom: 0;
 }
 
 .overview-description-edit {

@@ -1,0 +1,187 @@
+// Unit 3 of the rendering pipeline (see
+// `docs/superpowers/specs/2026-09-22-github-flavored-markdown-rendering-design.md`).
+//
+// This is the module that replaces the retired escape-everything approach in
+// `markdown.ts`. Because it now runs LAST and governs everything the parser and
+// the GitHub pipeline emitted, every XSS guarantee the old renderer documented
+// has to be re-proven here. The attack shapes below are lifted from the cases
+// `markdown.ts` was written to defend against — none of these assertions may be
+// weakened, and a failure here is a live vulnerability, not a cosmetic diff.
+
+import { describe, expect, it } from "vitest";
+
+import { sanitizeHtml } from "./sanitizeHtml.ts";
+
+/** Sanitizes and hands back parsed DOM, so assertions read structurally. */
+const parse = (html: string): HTMLElement => {
+  const host = document.createElement("div");
+  host.innerHTML = sanitizeHtml(html);
+  return host;
+};
+
+describe("sanitizeHtml", () => {
+  describe("constructs GitHub renders that purr previously escaped", () => {
+    it("keeps <details>/<summary>, the construct automated review bodies lead with", () => {
+      const host = parse("<details><summary>File summaries</summary><p>body</p></details>");
+      expect(host.querySelector("details > summary")?.textContent).toBe("File summaries");
+      expect(host.querySelector("details > p")?.textContent).toBe("body");
+    });
+
+    it("keeps <details open>, so a section published expanded stays expanded", () => {
+      // Verified against GitHub's live renderer, which returns `<details open="">`.
+      // Dropping the attribute silently collapses a section the author chose to
+      // open — common in automated review summaries.
+      const host = parse("<details open><summary>S</summary><p>body</p></details>");
+      expect(host.querySelector("details")?.hasAttribute("open")).toBe(true);
+    });
+
+    it("keeps tables with their alignment attribute", () => {
+      const host = parse('<table><thead><tr><th align="right">File</th></tr></thead></table>');
+      expect(host.querySelector("th")?.getAttribute("align")).toBe("right");
+    });
+
+    it("keeps a disabled task-list checkbox", () => {
+      const host = parse('<ul><li><input type="checkbox" disabled checked> done</li></ul>');
+      const input = host.querySelector("input");
+      expect(input?.getAttribute("type")).toBe("checkbox");
+      expect(input?.hasAttribute("disabled")).toBe(true);
+    });
+
+    it("keeps <del> for strikethrough", () => {
+      expect(parse("<del>gone</del>").querySelector("del")?.textContent).toBe("gone");
+    });
+  });
+
+  describe("script execution", () => {
+    it("drops a <script> element entirely", () => {
+      const host = parse("<p>hi</p><script>alert(1)</script>");
+      expect(host.querySelector("script")).toBeNull();
+      expect(host.textContent).not.toContain("alert(1)");
+    });
+
+    it("drops an <iframe>", () => {
+      expect(parse('<iframe src="https://evil.test"></iframe>').querySelector("iframe")).toBeNull();
+    });
+
+    it("strips every event-handler attribute", () => {
+      const host = parse('<img src="https://x.test/a.png" onerror="alert(1)" onload="alert(2)">');
+      const img = host.querySelector("img");
+      expect(img?.hasAttribute("onerror")).toBe(false);
+      expect(img?.hasAttribute("onload")).toBe(false);
+      // The image itself is legitimate and must survive.
+      expect(img?.getAttribute("src")).toBe("https://x.test/a.png");
+    });
+
+    it("strips a style attribute, which can exfiltrate via url()", () => {
+      const host = parse('<p style="background:url(https://evil.test/x)">t</p>');
+      expect(host.querySelector("p")?.hasAttribute("style")).toBe(false);
+    });
+  });
+
+  describe("URL schemes", () => {
+    // `validateLink` already rejects these at parse time. This is the second
+    // layer: it catches anything that reached the HTML by another route.
+    it.each([
+      ["javascript:alert(1)", "javascript"],
+      ["data:text/html;base64,PHNjcmlwdD4=", "data"],
+      ["vbscript:msgbox(1)", "vbscript"],
+    ])("refuses %s in an href", (url) => {
+      const host = parse(`<a href="${url}">click</a>`);
+      const href = host.querySelector("a")?.getAttribute("href") ?? "";
+      expect(href).not.toMatch(/^(javascript|data|vbscript):/i);
+    });
+
+    it("refuses a data: URL in an img src", () => {
+      const host = parse('<img src="data:text/html,<script>alert(1)</script>">');
+      expect(host.querySelector("img")?.getAttribute("src") ?? "").not.toMatch(/^data:/i);
+    });
+
+    it("keeps http, https and mailto", () => {
+      for (const url of ["https://x.test/a", "http://x.test/a", "mailto:a@x.test"]) {
+        expect(parse(`<a href="${url}">l</a>`).querySelector("a")?.getAttribute("href")).toBe(url);
+      }
+    });
+
+    it("refuses a protocol-relative URL, which is not a relative path", () => {
+      // `//host/x.png` carries no scheme, so a naive deny-by-scheme check reads
+      // it as relative and lets it through — but the browser resolves it against
+      // the page scheme and fetches from an arbitrary third-party host. The
+      // retired renderer refused these explicitly; GitHub blanks them.
+      // Only the scheme-less `//host` form is refused. A plain `https://host`
+      // is an ordinary external image and stays allowed.
+      const img = parse('<img src="//evil.test/x.png" alt="a">').querySelector("img");
+      expect(img?.getAttribute("src") ?? "").not.toContain("evil.test");
+      const anchor = parse('<a href="//evil.test">l</a>').querySelector("a");
+      expect(anchor?.getAttribute("href") ?? "").not.toContain("evil.test");
+      const ok = parse('<img src="https://ok.test/x.png" alt="a">').querySelector("img");
+      expect(ok?.getAttribute("src")).toBe("https://ok.test/x.png");
+    });
+
+    it("keeps a scheme-less relative URL", () => {
+      // Deny by SCHEME, never by path shape. `markdown()` is called without a
+      // resolver from `SuggestionDiff.tsx`, and `useImageUrlResolver` passes a
+      // relative path through untouched when no PR is routed — so a bare
+      // `docs/a.png` does reach this module, and stripping it silently drops
+      // the image. The retired renderer supported these paths.
+      for (const src of ["docs/a.png", "./rel.png", "../up.png"]) {
+        const host = parse(`<img src="${src}" alt="a">`);
+        expect(host.querySelector("img")?.getAttribute("src")).toBe(src);
+      }
+    });
+
+    it("keeps purr's own proxied relative URLs", () => {
+      // `useImageUrlResolver` rewrites attachments to these; dropping them would
+      // silently break every pasted screenshot.
+      const src = "/api/asset-proxy?url=https%3A%2F%2Fgithub.com%2Fuser-attachments%2Fassets%2F1";
+      expect(parse(`<img src="${src}">`).querySelector("img")?.getAttribute("src")).toBe(src);
+    });
+  });
+
+  describe("class allowlisting", () => {
+    // Accepting `class` freely would let a comment borrow purr's own styling to
+    // spoof interface chrome. Only classes purr itself emits are permitted.
+    it("keeps the classes purr emits", () => {
+      for (const cls of ["comment-image", "mention-link", "task-list-item"]) {
+        const host = parse(`<span class="${cls}">x</span>`);
+        expect(host.querySelector("span")?.getAttribute("class")).toBe(cls);
+      }
+    });
+
+    it("drops an attacker-chosen class that is not purr's", () => {
+      const host = parse('<span class="toolbar-btn danger-zone">Delete branch</span>');
+      expect(host.querySelector("span")?.getAttribute("class") ?? "").toBe("");
+    });
+
+    it("keeps only the allowlisted classes when mixed with foreign ones", () => {
+      const host = parse('<img class="comment-image toolbar-btn" src="https://x.test/a.png">');
+      const cls = host.querySelector("img")?.getAttribute("class") ?? "";
+      expect(cls).toContain("comment-image");
+      expect(cls).not.toContain("toolbar-btn");
+    });
+  });
+
+  describe("structural integrity", () => {
+    it("balances an unclosed tag rather than letting it swallow later content", () => {
+      // GitHub's own sanitizer closes these; an unbalanced <b> left open would
+      // otherwise bold the rest of the conversation pane.
+      const host = parse("<p>before</p><b>dangling");
+      expect(host.textContent).toContain("before");
+      expect(host.textContent).toContain("dangling");
+    });
+
+    it("drops an unknown element but keeps its text", () => {
+      const host = parse("<foo>kept</foo>");
+      expect(host.querySelector("foo")).toBeNull();
+      expect(host.textContent).toContain("kept");
+    });
+
+    it("is idempotent — sanitizing twice changes nothing", () => {
+      const once = sanitizeHtml('<p>hi <a href="https://x.test">l</a></p>');
+      expect(sanitizeHtml(once)).toBe(once);
+    });
+
+    it("returns an empty string for empty input rather than throwing", () => {
+      expect(sanitizeHtml("")).toBe("");
+    });
+  });
+});

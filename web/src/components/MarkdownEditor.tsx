@@ -38,7 +38,7 @@ import {
 import { markdown } from "../markdown.ts";
 import { applyLink, prefixLines, wrapCode, wrapSelection } from "../lib/markdownEditing.ts";
 import { hasSuggestion, insertSuggestion } from "../lib/suggestions.ts";
-import { useImageUrlResolver, useMentionUrlResolver } from "../queries.ts";
+import { useCommentRepo, useImageUrlResolver, useMentionUrlResolver } from "../queries.ts";
 import { openLightbox } from "../store.ts";
 import { SuggestionBody } from "./SuggestionDiff.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -204,6 +204,7 @@ export const MarkdownEditor = ({
 }: MarkdownEditorProps): ReactNode => {
   const resolveMentionUrl = useMentionUrlResolver();
   const resolveImageUrl = useImageUrlResolver();
+  const repo = useCommentRepo();
   const [tab, setTab] = useState<Tab>("write");
   // A plain counter, not a value mirror: bumping it just forces a re-render,
   // so Preview always reads `nodeRef.current.value` FRESH at render time
@@ -366,7 +367,7 @@ export const MarkdownEditor = ({
                 // See the module doc above: `markdown()` is the same pipeline
                 // every posted comment renders through — no new sink.
                 dangerouslySetInnerHTML={{
-                  __html: markdown(liveText, resolveMentionUrl, resolveImageUrl),
+                  __html: markdown(liveText, resolveMentionUrl, resolveImageUrl, repo),
                 }}
                 onClick={handlePreviewClick}
               />

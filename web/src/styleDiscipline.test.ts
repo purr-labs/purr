@@ -140,11 +140,10 @@ const LEGACY_PX_ALLOWLIST = new Set([
   "web/src/styles/conversation.css:277",
   "web/src/styles/conversation.css:288",
   "web/src/styles/conversation.css:320",
-  "web/src/styles/conversation.css:334",
-  "web/src/styles/conversation.css:348",
-  "web/src/styles/conversation.css:362",
-  "web/src/styles/conversation.css:369",
   "web/src/styles/conversation.css:379",
+  "web/src/styles/conversation.css:436",
+  "web/src/styles/conversation.css:443",
+  "web/src/styles/conversation.css:462",
   "web/src/styles/diff.css:13",
   "web/src/styles/diff.css:26",
   "web/src/styles/diff.css:49",
@@ -256,7 +255,7 @@ const LEGACY_PX_ALLOWLIST = new Set([
 const CLASS_QUERY_ALLOWLIST = new Set([
   "web/src/App.tsx:1028",
   "web/src/App.tsx:1030",
-  "web/src/components/DiffPane.tsx:2937",
+  "web/src/components/DiffPane.tsx:2939",
   "web/src/components/FolderDiff.tsx:369",
   "web/src/components/FolderDiff.tsx:543",
 ]);
