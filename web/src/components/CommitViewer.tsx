@@ -8,7 +8,7 @@ import { relativeTimeLong } from "../lib/time.ts";
 import { useSplitSelectionIsolation } from "../lib/useSplitSelectionIsolation.ts";
 import { useCommitDetail, useCommitDiff } from "../queries.ts";
 import { useUi } from "../store.ts";
-import { LoadingLine } from "./Spinner.tsx";
+import { KrakenLoadingLine } from "./KrakenLoader.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import styles from "./CommitViewer.module.css";
 
@@ -115,7 +115,7 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
   if (detailQuery.isPending) {
     return (
       <div className={styles.emptyState}>
-        <LoadingLine text={`Loading commit ${commit.oid.slice(0, 7)}…`} />
+        <KrakenLoadingLine text={`Loading commit ${commit.oid.slice(0, 7)}…`} />
       </div>
     );
   }
@@ -223,7 +223,7 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
         <div className={styles.diffScroll}>
           {diffQuery.isPending && (
             <div className={styles.emptyState}>
-              <LoadingLine text="Loading file diff…" />
+              <KrakenLoadingLine text="Loading file diff…" />
             </div>
           )}
           {diffQuery.isError && (

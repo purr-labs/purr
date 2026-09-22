@@ -253,9 +253,9 @@ const LEGACY_PX_ALLOWLIST = new Set([
 
 // Current allowlisted runtime class queries in non-test TS/TSX
 const CLASS_QUERY_ALLOWLIST = new Set([
-  "web/src/App.tsx:1028",
-  "web/src/App.tsx:1030",
-  "web/src/components/DiffPane.tsx:3004",
+  "web/src/App.tsx:1029",
+  "web/src/App.tsx:1031",
+  "web/src/components/DiffPane.tsx:3005",
   "web/src/components/FolderDiff.tsx:369",
   "web/src/components/FolderDiff.tsx:543",
 ]);
@@ -346,7 +346,16 @@ describe("style discipline and token enforcement (RFC §7)", () => {
       const content = readFileSync(file, "utf-8");
       const strippedLines = stripComments(content);
 
+      // Brace depth inside an `@keyframes` block (0 = outside one): its
+      // `from`/`to`/`50%` step selectors are not element selectors.
+      let keyframesDepth = 0;
       for (const { lineNum, text } of strippedLines) {
+        const opens = text.split("{").length - 1;
+        const closes = text.split("}").length - 1;
+        if (keyframesDepth > 0) keyframesDepth += opens - closes;
+        else if (text.startsWith("@keyframes")) keyframesDepth = opens - closes;
+        const inKeyframes = keyframesDepth > 0 && !text.startsWith("@keyframes");
+
         // No raw hex, rgb, hsl
         const colorMatch = text.match(COLOR_LITERAL_REGEX);
         expect(colorMatch, `Raw color in ${relative(".", file)}:${lineNum}: ${text}`).toBeNull();
@@ -358,7 +367,7 @@ describe("style discipline and token enforcement (RFC §7)", () => {
         ).toBe(false);
 
         // No bare element selector before {
-        if (text.endsWith("{") && !text.startsWith("@")) {
+        if (text.endsWith("{") && !text.startsWith("@") && !inKeyframes) {
           expect(
             text.includes("."),
             `Bare element selector without local class in ${relative(".", file)}:${lineNum}: ${text}`,

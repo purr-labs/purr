@@ -28,6 +28,7 @@ import {
 } from "./actions.ts";
 import { isCloneBusyError, isTransientError } from "./api.ts";
 import { JumpBar } from "./components/JumpBar.tsx";
+import { KrakenLoadingLine, KrakenSplash } from "./components/KrakenLoader.tsx";
 import { Inspector } from "./components/Inspector.tsx";
 import { openComposer } from "./components/DiffPane.tsx";
 import { ReviewBar } from "./components/ReviewBar.tsx";
@@ -41,7 +42,7 @@ import { PrSelector } from "./components/PrSelector.tsx";
 import { SessionTelemetry } from "./components/SessionTelemetry.tsx";
 import { SearchPanel } from "./components/SearchPanel.tsx";
 import { SettingsModal } from "./components/SettingsModal.tsx";
-import { BusyAnnouncer, LoadingLine } from "./components/Spinner.tsx";
+import { BusyAnnouncer } from "./components/Spinner.tsx";
 import { CommitViewer } from "./components/CommitViewer.tsx";
 import { Toast } from "./components/Toast.tsx";
 import { buildHash, parseHash, samePrRef } from "./lib/hash.ts";
@@ -940,7 +941,7 @@ export const SessionLoadingView = ({
   const shallowFirst = policy !== undefined && policy !== "eager";
   return (
     <main className="pr-loading" aria-busy="true">
-      <LoadingLine text={`Opening ${pr.owner}/${pr.repo}#${pr.number}…`} size="md" />
+      <KrakenLoadingLine text={`Opening ${pr.owner}/${pr.repo}#${pr.number}…`} startAt="bubbles" />
       <p className="pr-loading-hint">
         {shallowFirst
           ? "Fetching this PR's commits — the repo's full history downloads afterwards."
@@ -1039,7 +1040,7 @@ export const App = (): ReactNode => {
   // wrapped in the SAME shared chrome (`Toolbar`, `SessionTelemetry`, `Toast`, `BusyAnnouncer`,
   // `Help`, `SettingsModal`, the finder dialog) so none of the four can
   // forget one.
-  if (pr === null && !settled) return null;
+  if (pr === null && !settled) return <KrakenSplash />;
 
   const panelId = "active-pr-panel";
 

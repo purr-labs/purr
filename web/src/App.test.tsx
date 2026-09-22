@@ -245,6 +245,27 @@ const renderLoading = (
   );
 };
 
+describe("App before its route settles", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("shows the kraken splash while /api/boot is still deciding, not a blank screen", () => {
+    resetUi({ pr: null, tabs: [] });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>(() => {})),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <App />
+      </QueryClientProvider>,
+    );
+    const status = screen.getByRole("status");
+    expect(status.textContent).toBe("Starting purr…");
+    expect(status.querySelector('[style*="--kraken-sprite"]')).toBeTruthy();
+  });
+});
+
 describe("SessionLoadingView (the cold-clone hint)", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
@@ -262,6 +283,22 @@ describe("SessionLoadingView (the cold-clone hint)", () => {
       vi.advanceTimersByTime(10_000);
     });
     expect(screen.queryByText(/Cloning the repo/)).toBeNull();
+  });
+
+  it("shows the kraken loader inside its status line instead of the small spinner", () => {
+    // A cold open can take a minute: the one wait long enough for the full
+    // rise / breathe / sink loop to play out, so it gets the icon loader.
+    renderLoading("after-open");
+    const status = screen.getByRole("status");
+    expect(status.textContent).toBe("Opening slow/repo#1…");
+    expect(status.querySelector(".spinner")).toBeNull();
+    expect(status.querySelector('[style*="--kraken-sprite"]')).toBeTruthy();
+    // The full loop, bubbles first: this wait is long enough to see all of it.
+    expect(
+      status
+        .querySelector<HTMLElement>('[style*="--kraken-sprite"]')
+        ?.style.getPropertyValue("--kraken-delay"),
+    ).toBe("0ms");
   });
 
   it("starts with the generic hint and swaps to naming the clone after 5s", () => {

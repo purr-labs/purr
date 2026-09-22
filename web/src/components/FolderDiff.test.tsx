@@ -879,6 +879,8 @@ describe("FolderDiff range-scope loading", () => {
     renderFolderAt(makeSession());
     expect(screen.getByRole("status").textContent).toBe("Loading…");
     expect(screen.queryByText(/No files under/)).toBeNull();
+    // A whole pane waiting: the kraken, not the small spinner.
+    expect(screen.getByRole("status").querySelector('[style*="--kraken-sprite"]')).toBeTruthy();
   });
 
   it('shows "No files under", not the spinner, once a fetched range RESOLVES to zero files', () => {

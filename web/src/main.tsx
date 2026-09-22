@@ -24,6 +24,7 @@ import "./styles/editor.css";
 import "./styles/search.css";
 import "./styles/shell.css";
 
+import { KrakenSplash } from "./components/KrakenLoader.tsx";
 import { installUiStateFlush, loadUiState, setUiStateErrorReporter } from "./lib/uiState.ts";
 import { queryClient } from "./queryClient.ts";
 
@@ -42,9 +43,14 @@ if (!container) throw new Error("missing element #root");
  *     a frame later — the exact flicker this ordering exists to prevent.
  *
  * `index.html`'s inline snippet has already painted the right `data-theme` from
- * the localStorage mirror, so nothing flashes while step 1 is in flight.
+ * the localStorage mirror, so nothing flashes while step 1 is in flight — and
+ * the kraken splash fills the window meanwhile instead of a blank page. It
+ * touches no store, so it is safe to import statically; App shows the same
+ * splash until its route settles, picking up the loop where this one is.
  */
 const start = async (): Promise<void> => {
+  const root = createRoot(container);
+  root.render(<KrakenSplash />);
   await loadUiState();
   installUiStateFlush();
   const [{ App }, { initTheme }, { initColorVision }, { toast }] = await Promise.all([
@@ -66,7 +72,7 @@ const start = async (): Promise<void> => {
   // Same no-flash treatment for the color-vision pref — see colorVision.ts
   // and the same inline snippet, which sets `data-color-vision` even earlier.
   initColorVision();
-  createRoot(container).render(
+  root.render(
     <StrictMode>
       <QueryClientProvider client={queryClient}>
         <LucideProvider strokeWidth={1.5} absoluteStrokeWidth>

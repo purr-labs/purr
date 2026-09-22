@@ -35,7 +35,7 @@ import { cachedDiffRowCount, useReview, useSession } from "../queries.ts";
 import { effectiveContext, openFileComposer, useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 import { FileDiffBody } from "./DiffPane.tsx";
-import { LoadingLine } from "./Spinner.tsx";
+import { KrakenLoadingLine } from "./KrakenLoader.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { MoveStatusBanner } from "./MoveMarkers.tsx";
 
@@ -449,7 +449,7 @@ export const FolderDiff = ({
     // its `/range` view lands — this told a user mid-fetch that a folder had
     // nothing in it, when the scope simply hadn't loaded yet.
     if (session && isFetchedScope(scope) && rangeViewOf(session, scope) === undefined) {
-      return <LoadingLine text="Loading…" className="empty" />;
+      return <KrakenLoadingLine text="Loading…" className="empty" />;
     }
     return <div className="empty">No files under {folderViewLabel(dir)}</div>;
   }

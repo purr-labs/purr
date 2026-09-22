@@ -90,6 +90,37 @@ const commitDiff: DiffResponse = {
 };
 
 describe("CommitViewer", () => {
+  // Both waits fill the commit view (or its diff area): the kraken, not the
+  // small spinner.
+  it("shows the kraken while the commit itself is loading", () => {
+    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>(() => {})),
+    );
+    renderWithData(<CommitViewer commit={commitRef} />, { session });
+    const status = screen.getByRole("status");
+    expect(status.textContent).toBe("Loading commit abcdef1…");
+    expect(status.querySelector('[style*="--kraken-sprite"]')).toBeTruthy();
+  });
+
+  it("shows the kraken while a file's diff is loading", async () => {
+    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockImplementation(async (url: string) =>
+          url.includes("/diff")
+            ? new Promise(() => {})
+            : { status: 200, ok: true, json: async () => commitDetail },
+        ),
+    );
+    renderWithData(<CommitViewer commit={commitRef} />, { session });
+    const status = await screen.findByText("Loading file diff…");
+    expect(status.parentElement?.querySelector('[style*="--kraken-sprite"]')).toBeTruthy();
+  });
+
   it("renders commit metadata, changed files, and diff", async () => {
     resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
 

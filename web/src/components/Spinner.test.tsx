@@ -68,6 +68,16 @@ describe("LoadingLine", () => {
     const status = container.querySelector(".loading-line");
     expect(status?.classList.contains("empty")).toBe(true);
   });
+
+  it("takes a replacement indicator: the glyph changes, the live region does not", () => {
+    render(
+      <LoadingLine text="Opening…" indicator={<span data-probe="glyph" aria-hidden="true" />} />,
+    );
+    const status = screen.getByRole("status");
+    expect(status.textContent).toBe("Opening…");
+    expect(status.querySelector("[data-probe=glyph]")).toBeTruthy();
+    expect(status.querySelector(".spinner")).toBeNull();
+  });
 });
 
 describe("ButtonProgress", () => {

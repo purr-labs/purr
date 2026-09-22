@@ -149,6 +149,8 @@ describe("DiffPane single-file loading", () => {
     );
     render(<DiffPane />, { wrapper });
     expect(screen.getByRole("status").textContent).toBe("Loading diff…");
+    // A whole pane waiting: the kraken, not the small spinner.
+    expect(screen.getByRole("status").querySelector('[style*="--kraken-sprite"]')).toBeTruthy();
   });
 });
 

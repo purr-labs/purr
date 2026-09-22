@@ -89,7 +89,8 @@ import { originalExcerpt } from "../lib/inbox.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
 import { MoveComparison } from "./MoveComparison.tsx";
 import * as MoveUI from "./MoveMarkers.tsx";
-import { ButtonProgress, LoadingLine, Spinner } from "./Spinner.tsx";
+import { KrakenLoadingLine } from "./KrakenLoader.tsx";
+import { ButtonProgress, Spinner } from "./Spinner.tsx";
 import {
   SuggestionAnchorProvider,
   SuggestionBody,
@@ -5505,7 +5506,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
           path={path}
           active={active}
           targetAnchor={targetAnchor}
-          loading={<LoadingLine text="Loading diff…" className="empty" />}
+          loading={<KrakenLoadingLine text="Loading diff…" className="empty" />}
         />
       </>
     );

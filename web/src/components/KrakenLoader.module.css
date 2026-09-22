@@ -1,0 +1,78 @@
+/* A window one cell wide onto the sprite strip (KrakenLoader.tsx). */
+.loader {
+  display: inline-block;
+  flex: none;
+  width: var(--kraken-size);
+  height: var(--kraken-size);
+  overflow: hidden;
+  color: var(--text-muted);
+  /* Held invisible for --kraken-appear (negative once a wait is already that
+     old), so a quick load never flashes it. */
+  animation: kraken-appear 160ms ease-out var(--kraken-appear) both;
+}
+
+@keyframes kraken-appear {
+  from {
+    opacity: 0;
+  }
+}
+
+/* KrakenLoadingLine: the loader above its text rather than beside it — at
+   64px next to one line of text, a row reads as two unrelated things. */
+.line {
+  flex-direction: column;
+  /* Under `.empty` (a full-height grid) too: keep loader and text together
+     in the middle rather than spread across two halves of the pane. */
+  align-content: center;
+}
+
+/* KrakenSplash: the whole window, before the app has anything to show. */
+.splash {
+  display: grid;
+  flex: 1;
+  place-items: center;
+  min-height: 0;
+}
+
+/* The strip: every frame side by side, painted in `currentColor` through the
+   sprite as a mask. Stepping its transform one cell per frame is the whole
+   animation — no repaint, so it runs on the compositor. */
+.strip {
+  display: block;
+  width: calc(var(--kraken-size) * var(--kraken-frames));
+  height: 100%;
+  background-color: currentColor;
+  -webkit-mask: var(--kraken-sprite) 0 0 / 100% 100% no-repeat;
+  mask: var(--kraken-sprite) 0 0 / 100% 100% no-repeat;
+  animation: kraken-strip var(--kraken-loop) steps(var(--kraken-frames)) var(--kraken-delay)
+    infinite;
+  will-change: transform;
+}
+
+@keyframes kraken-strip {
+  to {
+    transform: translateX(-100%);
+  }
+}
+
+/* No slithering: hold the icon pose and pulse, like `.spinner-arc` does. */
+@media (prefers-reduced-motion: reduce) {
+  .strip {
+    animation: none;
+    transform: translateX(calc(-100% * var(--kraken-rest) / var(--kraken-frames)));
+  }
+
+  .loader {
+    animation: kraken-pulse 1.4s ease-in-out infinite;
+  }
+}
+
+@keyframes kraken-pulse {
+  0%,
+  100% {
+    opacity: 0.3;
+  }
+  50% {
+    opacity: 1;
+  }
+}

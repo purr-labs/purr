@@ -130,23 +130,27 @@ export const Spinner = ({ size = "md" }: { size?: SpinnerSize }): ReactNode => (
  * text, same as the bare string this replaces. `className` merges onto the
  * existing container class (e.g. `"empty"`) so callers keep their layout;
  * `size` matches the spinner to how prominent the line is (a full-pane
- * "Loading…" vs. an inline "Loading excerpt…").
+ * "Loading…" vs. an inline "Loading excerpt…"). `indicator` swaps the glyph
+ * for another aria-hidden one (`KrakenLoader`) without touching the live
+ * region around it.
  */
 export const LoadingLine = ({
   text,
   size = "md",
   className,
+  indicator,
 }: {
   text: string;
   size?: SpinnerSize;
   className?: string;
+  indicator?: ReactNode;
 }): ReactNode => (
   <div
     className={["loading-line", className].filter(Boolean).join(" ")}
     role="status"
     aria-live="polite"
   >
-    <Spinner size={size} />
+    {indicator ?? <Spinner size={size} />}
     <span>{text}</span>
   </div>
 );
