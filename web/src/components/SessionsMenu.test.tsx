@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
-import type { PrActivityPayload, PrRefPayload } from "@purr/api-types";
+import type { PrActivityPayload, PrChecksPayload, PrRefPayload } from "@purr/api-types";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,8 +10,8 @@ import { fileURLToPath } from "node:url";
 import * as actions from "../actions.ts";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { AUTOSCROLL_INTERVAL_MS } from "../lib/tabReorder.ts";
-import { makeSession, resetUi } from "../test/fixtures.tsx";
-import { activityKey, sessionKey } from "../queries.ts";
+import { makeChecksPayload, makeChecksRollup, makeSession, resetUi } from "../test/fixtures.tsx";
+import { activityKey, checksKey, sessionKey } from "../queries.ts";
 import { markSeen, useUi } from "../store.ts";
 import { SessionsMenu } from "./SessionsMenu.tsx";
 
@@ -74,10 +74,10 @@ const renderMenu = (
   activity: Record<string, PrActivityPayload> = {},
   viewerLogin: string | null = null,
   onOpen?: () => void,
-) => {
-  const client = new QueryClient({
+  client: QueryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
-  });
+  }),
+) => {
   client.setQueryData(activityKey(tabs), activity);
   const active = useUi.getState().pr;
   if (active) client.setQueryData(sessionKey(active), makeSession({ viewerLogin }));
@@ -910,6 +910,16 @@ describe("SessionsMenu", () => {
           ".sessions-row-main:hover,\n.sessions-row-main:focus-visible,\n.sessions-row-main:focus",
         ),
       ).toMatch(/background:\s*var\(--control-hover\)/);
+      expect(
+        sessionsRuleBody(
+          ".tab-group-header:hover,\n.tab-group-header:focus,\n.tab-group-header:focus-visible,\n.tab-group-header:focus-within",
+        ),
+      ).toMatch(/background:\s*var\(--control-hover\)/);
+      expect(
+        sessionsRuleBody(
+          ".stack-group-header:hover,\n.stack-group-header:focus,\n.stack-group-header:focus-visible,\n.stack-group-header:focus-within",
+        ),
+      ).toMatch(/background:\s*var\(--control-hover\)/);
     });
 
     it("sizes sessions popover with responsive clamp and hidden overflow", () => {
@@ -1473,6 +1483,315 @@ describe("SessionsMenu", () => {
         new PointerEvent("pointerup", { pointerId: 1, clientY: centerOfRow(1), bubbles: true }),
       );
       expect(useUi.getState().tabs).toEqual([prB, prA]);
+    });
+
+    it("dragging group header over another group header shows drop line and reorders groups", async () => {
+      resetUi({
+        pr: prA,
+        tabs: [prA, prB],
+        tabGroups: [
+          { id: "g1", name: "Group 1", keys: ["octo/purr#7"] },
+          { id: "g2", name: "Group 2", keys: ["octo/widgets#3"] },
+        ],
+        identities: {
+          "octo/purr#7": { title: "Auth PR", asOf: new Date().toISOString() },
+          "octo/widgets#3": { title: "Widgets PR", asOf: new Date().toISOString() },
+        },
+        sessionsMenuOpen: true,
+      });
+
+      renderMenu("capsule", [prA, prB]);
+      await screen.findByRole("dialog", { name: "Open pull requests" });
+
+      const header1 = screen.getByTestId("group-header-g1");
+      const header2 = screen.getByTestId("group-header-g2");
+      header1.getBoundingClientRect = () => new DOMRect(0, 0, 360, 30);
+      header2.getBoundingClientRect = () => new DOMRect(0, 40, 360, 30);
+
+      fireEvent.pointerDown(header1, { pointerId: 1, clientY: 10, button: 0 });
+      fireEvent(
+        window,
+        new PointerEvent("pointermove", { pointerId: 1, clientY: 55, bubbles: true }),
+      );
+
+      // Drop line appears on target group header
+      expect(header2.className).toContain("drop-after");
+
+      fireEvent(
+        window,
+        new PointerEvent("pointerup", { pointerId: 1, clientY: 55, bubbles: true }),
+      );
+      expect(useUi.getState().tabs).toEqual([prB, prA]);
+    });
+
+    it("dragging a group header between singleton rows shows drop line on the singleton row and places group between them", async () => {
+      resetUi({
+        pr: prA,
+        tabs: [prC, prA, prB],
+        tabGroups: [{ id: "g1", name: "Group 1", keys: ["octo/purr#7"] }],
+        identities: {
+          "octo/gadgets#9": { title: "Gadgets", asOf: new Date().toISOString() },
+          "octo/purr#7": { title: "Auth PR", asOf: new Date().toISOString() },
+          "octo/widgets#3": { title: "Widgets PR", asOf: new Date().toISOString() },
+        },
+        sessionsMenuOpen: true,
+      });
+
+      renderMenu("capsule", [prC, prA, prB]);
+      await screen.findByRole("dialog", { name: "Open pull requests" });
+
+      const rowC = asElement(screen.getByText("gadgets#9").closest(".sessions-row"));
+      const header1 = screen.getByTestId("group-header-g1");
+      const rowA = asElement(screen.getByText("purr#7").closest(".sessions-row"));
+      const rowB = asElement(screen.getByText("widgets#3").closest(".sessions-row"));
+
+      rowC.getBoundingClientRect = () => new DOMRect(0, 0, 360, 30);
+      header1.getBoundingClientRect = () => new DOMRect(0, 30, 360, 30);
+      rowA.getBoundingClientRect = () => new DOMRect(0, 60, 360, 30);
+      rowB.getBoundingClientRect = () => new DOMRect(0, 90, 360, 30);
+
+      // Drag group header up onto rowC
+      fireEvent.pointerDown(header1, { pointerId: 1, clientY: 45, button: 0 });
+      fireEvent(
+        window,
+        new PointerEvent("pointermove", { pointerId: 1, clientY: 15, bubbles: true }),
+      );
+
+      // Drop line appears before rowC
+      expect(rowC.className).toContain("drop-before");
+
+      fireEvent(
+        window,
+        new PointerEvent("pointerup", { pointerId: 1, clientY: 15, bubbles: true }),
+      );
+      expect(useUi.getState().tabs).toEqual([prA, prC, prB]);
+    });
+
+    it("reorders tabs within a custom group by dragging a member row", async () => {
+      resetUi({
+        pr: prA,
+        tabs: [prA, prB],
+        tabGroups: [
+          {
+            id: "group-1",
+            name: "Core",
+            keys: ["octo/purr#7", "octo/widgets#3"],
+          },
+        ],
+        identities: {
+          "octo/purr#7": { title: "Auth PR", asOf: new Date().toISOString() },
+          "octo/widgets#3": { title: "Widgets PR", asOf: new Date().toISOString() },
+        },
+        sessionsMenuOpen: true,
+      });
+
+      renderMenu("capsule", [prA, prB]);
+      await screen.findByRole("dialog", { name: "Open pull requests" });
+      layOutRows();
+
+      const rowA = asElement(screen.getByText("purr#7").closest(".sessions-row"));
+      fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(0), button: 0 });
+      fireEvent(
+        window,
+        new PointerEvent("pointermove", { pointerId: 1, clientY: centerOfRow(1), bubbles: true }),
+      );
+      expect(rowA.classList.contains("dragging")).toBe(true);
+
+      fireEvent(
+        window,
+        new PointerEvent("pointerup", { pointerId: 1, clientY: centerOfRow(1), bubbles: true }),
+      );
+      expect(useUi.getState().tabs).toEqual([prB, prA]);
+    });
+
+    it("keyboard navigation: ArrowDown and ArrowUp traverse group headers and member rows in DOM order", async () => {
+      resetUi({
+        pr: prA,
+        tabs: [prA, prB],
+        tabGroups: [
+          {
+            id: "group-1",
+            name: "Core",
+            keys: ["octo/purr#7", "octo/widgets#3"],
+          },
+        ],
+        identities: {
+          "octo/purr#7": { title: "Auth PR", asOf: new Date().toISOString() },
+          "octo/widgets#3": { title: "Widgets PR", asOf: new Date().toISOString() },
+        },
+        sessionsMenuOpen: true,
+      });
+
+      renderMenu("capsule", [prA, prB]);
+      await screen.findByRole("dialog", { name: "Open pull requests" });
+
+      const header = screen.getByTestId("group-header-group-1");
+      const mainA = asElement(screen.getByText("purr#7").closest(".sessions-row-main"));
+      const mainB = asElement(screen.getByText("widgets#3").closest(".sessions-row-main"));
+
+      header.focus();
+      expect(document.activeElement).toBe(header);
+
+      // ArrowDown from group header focuses the first member row
+      fireEvent.keyDown(header, { key: "ArrowDown" });
+      expect(document.activeElement).toBe(mainA);
+
+      // ArrowDown from first row focuses second row
+      fireEvent.keyDown(mainA, { key: "ArrowDown" });
+      expect(document.activeElement).toBe(mainB);
+
+      // ArrowUp from second row focuses first row
+      fireEvent.keyDown(mainB, { key: "ArrowUp" });
+      expect(document.activeElement).toBe(mainA);
+
+      // ArrowUp from first row focuses group header
+      fireEvent.keyDown(mainA, { key: "ArrowUp" });
+      expect(document.activeElement).toBe(header);
+    });
+
+    it("keyboard navigation: Enter and Space on group header toggle collapsed state", async () => {
+      resetUi({
+        pr: prA,
+        tabs: [prA, prB],
+        tabGroups: [
+          {
+            id: "group-1",
+            name: "Core",
+            keys: ["octo/purr#7", "octo/widgets#3"],
+          },
+        ],
+        identities: {
+          "octo/purr#7": { title: "Auth PR", asOf: new Date().toISOString() },
+          "octo/widgets#3": { title: "Widgets PR", asOf: new Date().toISOString() },
+        },
+        sessionsMenuOpen: true,
+      });
+
+      renderMenu("capsule", [prA, prB]);
+      await screen.findByRole("dialog", { name: "Open pull requests" });
+
+      const header = screen.getByTestId("group-header-group-1");
+      header.focus();
+
+      // Enter collapses group
+      fireEvent.keyDown(header, { key: "Enter" });
+      expect(useUi.getState().tabGroups[0]?.collapsed).toBe(true);
+
+      // Space expands group
+      fireEvent.keyDown(header, { key: " " });
+      expect(useUi.getState().tabGroups[0]?.collapsed).toBe(false);
+
+      // ArrowLeft collapses
+      fireEvent.keyDown(header, { key: "ArrowLeft" });
+      expect(useUi.getState().tabGroups[0]?.collapsed).toBe(true);
+
+      // ArrowRight expands
+      fireEvent.keyDown(header, { key: "ArrowRight" });
+      expect(useUi.getState().tabGroups[0]?.collapsed).toBe(false);
+
+      // ArrowRight on expanded header enters group (focuses first member row)
+      const mainA = asElement(screen.getByText("purr#7").closest(".sessions-row-main"));
+      fireEvent.keyDown(header, { key: "ArrowRight" });
+      expect(document.activeElement).toBe(mainA);
+    });
+
+    it("keyboard navigation: ArrowLeft on member row focuses parent group header", async () => {
+      resetUi({
+        pr: prA,
+        tabs: [prA, prB],
+        tabGroups: [
+          {
+            id: "group-1",
+            name: "Core",
+            keys: ["octo/purr#7", "octo/widgets#3"],
+          },
+        ],
+        identities: {
+          "octo/purr#7": { title: "Auth PR", asOf: new Date().toISOString() },
+          "octo/widgets#3": { title: "Widgets PR", asOf: new Date().toISOString() },
+        },
+        sessionsMenuOpen: true,
+      });
+
+      renderMenu("capsule", [prA, prB]);
+      await screen.findByRole("dialog", { name: "Open pull requests" });
+
+      const header = screen.getByTestId("group-header-group-1");
+      const mainB = asElement(screen.getByText("widgets#3").closest(".sessions-row-main"));
+
+      mainB.focus();
+      expect(document.activeElement).toBe(mainB);
+
+      // Plain ArrowLeft focuses group header
+      fireEvent.keyDown(mainB, { key: "ArrowLeft" });
+      expect(document.activeElement).toBe(header);
+    });
+
+    it("checks failure pill on group line displays hover tooltip with repo, branch, and failing checks", async () => {
+      resetUi({
+        pr: prA,
+        tabs: [prA, prB],
+        tabGroups: [
+          {
+            id: "group-1",
+            name: "Core",
+            keys: ["octo/purr#7", "octo/widgets#3"],
+          },
+        ],
+        identities: {
+          "octo/purr#7": {
+            title: "Auth PR",
+            headRefName: "feat/auth",
+            asOf: new Date().toISOString(),
+          },
+          "octo/widgets#3": {
+            title: "Widgets PR",
+            headRefName: "fix/widgets",
+            asOf: new Date().toISOString(),
+          },
+        },
+        sessionsMenuOpen: true,
+      });
+
+      const checksPayload: PrChecksPayload = makeChecksPayload({
+        checks: makeChecksRollup({
+          overall: "failure",
+          checks: [
+            {
+              name: "ci/unit-tests",
+              status: "COMPLETED",
+              conclusion: "FAILURE",
+              startedAt: "2026-09-22T00:00:00Z",
+              completedAt: "2026-09-22T00:05:00Z",
+              url: null,
+            },
+          ],
+        }),
+      });
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+      });
+      client.setQueryData(checksKey(prA), checksPayload);
+      renderMenu("capsule", [prA, prB], {}, null, undefined, client);
+      await screen.findByRole("dialog", { name: "Open pull requests" });
+
+      const failurePill = screen.getByText("✗ 1");
+      expect(failurePill).toBeTruthy();
+
+      vi.useFakeTimers();
+      try {
+        fireEvent.mouseEnter(failurePill);
+        act(() => {
+          vi.advanceTimersByTime(400);
+        });
+
+        expect(screen.getByText("Failing Checks & Reviews")).toBeTruthy();
+        expect(screen.getAllByText(/octo\/purr#7/).length).toBeGreaterThan(0);
+        expect(screen.getAllByText(/feat\/auth/).length).toBeGreaterThan(0);
+        expect(screen.getByText(/ci\/unit-tests/)).toBeTruthy();
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("stack group header has actions menu with move, close, and sweep", async () => {

@@ -1,7 +1,8 @@
 import { useEffect, type RefObject } from "react";
 
 /** Every element a dialog or sheet focus trap cares about. */
-export const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
+export const FOCUSABLE =
+  'button:not([tabindex="-1"]), [href]:not([tabindex="-1"]), input:not([tabindex="-1"]), select:not([tabindex="-1"]), textarea:not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])';
 
 /** Returns all enabled focusable elements within a root container in DOM order. */
 export const focusableIn = (root: HTMLElement): HTMLElement[] =>

@@ -5,21 +5,26 @@ import { resetUi } from "./test/fixtures.tsx";
 import { stackGroupKey } from "./lib/tabGroups.ts";
 import {
   addTabsToGroup,
+  autoGroupNow,
   closeMergedAndClosed,
   closeTabsInGroup,
   createTabGroup,
   deleteTabGroup,
+  dropTabsAt,
   moveGroup,
+  moveGroupTo,
   nextInGroup,
   openTab,
   prTabKey,
   removeTabFromGroup,
   renameTabGroup,
   setAutoGroupByBranch,
+  setAutoGroupByTitle,
   setStackGroupCollapsed,
   setTabGroupCollapsed,
   sortTabs,
   stopFollowingBranch,
+  stopFollowingTitle,
   upsertTabIdentity,
   useUi,
 } from "./store.ts";
@@ -287,6 +292,75 @@ describe("store.ts - tabGroups and branch auto-grouping", () => {
     expect(useUi.getState().tabGroups[0]?.branch).toBe("feat/delayed");
   });
 
+  it("auto-groups by title when autoGroupByTitle is enabled and identities have matching title", () => {
+    resetUi({
+      pr: prA,
+      tabs: [prA],
+      tabGroups: [],
+      dismissedBranches: [],
+      dismissedTitles: [],
+      autoGroupByBranch: false,
+      autoGroupByTitle: true,
+      identities: {
+        [prTabKey(prA)]: { title: "Refactor login screen", asOf: new Date().toISOString() },
+      },
+    });
+
+    openTab(prB, { title: "Refactor login screen", asOf: new Date().toISOString() });
+
+    const state = useUi.getState();
+    expect(state.tabGroups).toHaveLength(1);
+    expect(state.tabGroups[0]?.title).toBe("Refactor login screen");
+    expect(state.tabGroups[0]?.keys).toEqual([prTabKey(prA), prTabKey(prB)]);
+  });
+
+  it("upsertTabIdentity triggers autoGroupByTitle when title arrives asynchronously", () => {
+    resetUi({
+      pr: prA,
+      tabs: [prA, prB],
+      tabGroups: [],
+      dismissedBranches: [],
+      dismissedTitles: [],
+      autoGroupByBranch: false,
+      autoGroupByTitle: true,
+      identities: {
+        [prTabKey(prA)]: { title: "Async Title Grouping", asOf: new Date().toISOString() },
+        [prTabKey(prB)]: identity(),
+      },
+    });
+
+    upsertTabIdentity(prB, { title: "Async Title Grouping", asOf: new Date().toISOString() });
+
+    const state = useUi.getState();
+    expect(state.tabGroups).toHaveLength(1);
+    expect(state.tabGroups[0]?.title).toBe("Async Title Grouping");
+    expect(state.tabGroups[0]?.keys).toEqual([prTabKey(prA), prTabKey(prB)]);
+  });
+
+  it("stopFollowingTitle clears title from group", () => {
+    resetUi({
+      pr: prA,
+      tabs: [prA, prB],
+      tabGroups: [],
+      dismissedBranches: [],
+      dismissedTitles: [],
+      autoGroupByBranch: false,
+      autoGroupByTitle: false,
+      identities: {
+        [prTabKey(prA)]: { title: "Shared Title", asOf: new Date().toISOString() },
+        [prTabKey(prB)]: { title: "Shared Title", asOf: new Date().toISOString() },
+      },
+    });
+
+    setAutoGroupByTitle(true);
+    const state = useUi.getState();
+    const id = state.tabGroups[0]!.id;
+    expect(state.tabGroups[0]?.title).toBe("Shared Title");
+
+    stopFollowingTitle(id);
+    expect(useUi.getState().tabGroups[0]?.title).toBeUndefined();
+  });
+
   describe("moveGroup", () => {
     it("moves a custom group down and up past singletons", () => {
       // tabs: [prA, prB, prC, prD]
@@ -415,6 +489,84 @@ describe("store.ts - tabGroups and branch auto-grouping", () => {
       // Close all remaining in stack: prA2 is closed
       closeTabsInGroup(sKey);
       expect(useUi.getState().tabs).toEqual([prC]);
+    });
+
+    it("moveGroupTo moves a group directly before or after target group across multiple groups", () => {
+      resetUi({
+        pr: prA,
+        tabs: [prA, prB, prC, prD],
+        tabGroups: [
+          { id: "g1", name: "G1", keys: [prTabKey(prA)] },
+          { id: "g2", name: "G2", keys: [prTabKey(prB)] },
+          { id: "g3", name: "G3", keys: [prTabKey(prC)] },
+        ],
+        dismissedBranches: [],
+        autoGroupByBranch: false,
+        identities: {},
+      });
+
+      // Move g1 after g3
+      moveGroupTo("g1", "g3", "after");
+      expect(useUi.getState().tabs).toEqual([prB, prC, prA, prD]);
+
+      // Move g1 before g2
+      moveGroupTo("g1", "g2", "before");
+      expect(useUi.getState().tabs).toEqual([prA, prB, prC, prD]);
+    });
+
+    it("autoGroupNow triggers both branch and title auto-grouping immediately", () => {
+      resetUi({
+        pr: prA,
+        tabs: [prA, prB, prC, prD],
+        tabGroups: [],
+        dismissedBranches: [],
+        dismissedTitles: [],
+        autoGroupByBranch: false,
+        autoGroupByTitle: false,
+        identities: {
+          [prTabKey(prA)]: identity("feat/shared-branch"),
+          [prTabKey(prB)]: identity("feat/shared-branch"),
+          [prTabKey(prC)]: { title: "Refactor core engine", asOf: new Date().toISOString() },
+          [prTabKey(prD)]: { title: "Refactor core engine", asOf: new Date().toISOString() },
+        },
+      });
+
+      autoGroupNow();
+      const state = useUi.getState();
+      expect(state.tabGroups).toHaveLength(2);
+      expect(state.tabGroups.some((g) => g.branch === "feat/shared-branch")).toBe(true);
+      expect(state.tabGroups.some((g) => g.title === "Refactor core engine")).toBe(true);
+    });
+
+    it("dropTabsAt moves tabs, handles joinGroupId and leaveGroup atomically", () => {
+      const id1 = createTabGroup([prTabKey(prA)], "Group 1", "blue");
+      createTabGroup([prTabKey(prB)], "Group 2", "green");
+      // tabs: [prA, prB, prC, prD]
+
+      // Move prC into Group 1 at index 1
+      dropTabsAt({
+        keys: [prTabKey(prC)],
+        toIndex: 1,
+        joinGroupId: id1,
+      });
+
+      const state1 = useUi.getState();
+      expect(state1.tabGroups.find((g) => g.id === id1)?.keys).toEqual([
+        prTabKey(prA),
+        prTabKey(prC),
+      ]);
+      expect(state1.tabs).toEqual([prA, prC, prB, prD]);
+
+      // Move prC out of Group 1 to boundary at index 3
+      dropTabsAt({
+        keys: [prTabKey(prC)],
+        toIndex: 3,
+        leaveGroup: true,
+      });
+
+      const state2 = useUi.getState();
+      expect(state2.tabGroups.find((g) => g.id === id1)?.keys).toEqual([prTabKey(prA)]);
+      expect(state2.tabs).toEqual([prA, prB, prD, prC]);
     });
   });
 });

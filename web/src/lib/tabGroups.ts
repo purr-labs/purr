@@ -46,7 +46,8 @@ export interface TabGroupRecord {
   color?: TabGroupColor;
   keys: readonly string[]; // prTabKey members (membership only, display order adheres to tabs[])
   branch?: string; // present if auto-grouped by headRefName
-  excluded?: readonly string[]; // keys removed from branch-following group so they do not rejoin
+  title?: string; // present if auto-grouped by PR title
+  excluded?: readonly string[]; // keys removed from branch/title-following group so they do not rejoin
   collapsed?: boolean;
 }
 
@@ -59,6 +60,7 @@ export interface TabGroup {
   name?: string;
   color?: TabGroupColor;
   branch?: string;
+  title?: string;
   collapsed?: boolean;
   stack?: { number: number; size: number; baseRefName: string };
   /** In display order: members in tabs[] order for custom, by position for stack, or a singleton's own tab. */
@@ -132,6 +134,7 @@ export const groupTabs = (
         name: record.name,
         ...(record.color ? { color: record.color } : {}),
         ...(record.branch ? { branch: record.branch } : {}),
+        ...(record.title ? { title: record.title } : {}),
         ...(record.collapsed !== undefined ? { collapsed: record.collapsed } : {}),
         tabs: memberTabs,
       },

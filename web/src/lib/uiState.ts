@@ -140,6 +140,7 @@ export interface GlobalUiState {
   browseRefinements: readonly RefinementId[];
   browseStaleDays: StaleDays;
   autoGroupByBranch?: boolean;
+  autoGroupByTitle?: boolean;
 }
 
 /**
@@ -205,6 +206,8 @@ export interface SessionUiState {
   tabGroups?: readonly TabGroupRecord[];
   /** Branch names dismissed from auto-grouping by headRefName. */
   dismissedBranches?: readonly string[];
+  /** PR titles dismissed from auto-grouping by PR title. */
+  dismissedTitles?: readonly string[];
   /** Stack group keys that are collapsed in the session strip. */
   collapsedStackKeys?: readonly string[];
 }
@@ -377,6 +380,7 @@ export const asTabGroups = (
 
     const color = isTabGroupColor(item.color) ? item.color : undefined;
     const branch = typeof item.branch === "string" && item.branch.trim() ? item.branch : undefined;
+    const title = typeof item.title === "string" && item.title.trim() ? item.title : undefined;
     const collapsed = typeof item.collapsed === "boolean" ? item.collapsed : undefined;
 
     let excluded: string[] | undefined;
@@ -402,6 +406,7 @@ export const asTabGroups = (
       ...(color ? { color } : {}),
       keys: groupKeys,
       ...(branch ? { branch } : {}),
+      ...(title ? { title } : {}),
       ...(excluded && excluded.length > 0 ? { excluded } : {}),
       ...(collapsed !== undefined ? { collapsed } : {}),
     });
@@ -512,6 +517,7 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   set(out, "browseRefinements", asRefinements(raw.browseRefinements));
   set(out, "browseStaleDays", asStaleDays(raw.browseStaleDays));
   set(out, "autoGroupByBranch", asBoolean(raw.autoGroupByBranch));
+  set(out, "autoGroupByTitle", asBoolean(raw.autoGroupByTitle));
   return out;
 };
 
@@ -528,6 +534,7 @@ export const readSession = (): Partial<SessionUiState> => {
   set(out, "tabIdentities", asTabIdentities(raw.tabIdentities, tabs));
   set(out, "tabGroups", asTabGroups(raw.tabGroups, tabs));
   set(out, "dismissedBranches", asDismissedBranches(raw.dismissedBranches));
+  set(out, "dismissedTitles", asDismissedBranches(raw.dismissedTitles));
   set(out, "collapsedStackKeys", asCollapsedStackKeys(raw.collapsedStackKeys));
   return out;
 };

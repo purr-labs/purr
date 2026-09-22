@@ -5,7 +5,6 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
-  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import { ChevronDown, ChevronRight, GitBranch, MoreHorizontal } from "lucide-react";
@@ -13,17 +12,15 @@ import type { PrRefPayload } from "@purr/api-types";
 
 import { openPr } from "../actions.ts";
 import { cx } from "../lib/cx.ts";
-import {
-  groupTabs,
-  TAB_GROUP_COLORS,
-  type TabGroup,
-  type TabGroupColor,
-} from "../lib/tabGroups.ts";
+import { groupTabs, TAB_GROUP_COLORS, type TabGroupColor } from "../lib/tabGroups.ts";
 import { TAB_GROUP_COLOR_CONFIG } from "../lib/tabGroupColors.ts";
 import { computeGroupStatusCounts } from "../lib/groupStatus.ts";
+import { useListDrag } from "../lib/useListDrag.ts";
 import { Menu } from "../ui/Menu/Menu.tsx";
+import { Tooltip } from "./Tooltip.tsx";
 import {
   addTabsToGroup,
+  autoGroupNow,
   closeMergedAndClosed,
   closeTabsInGroup,
   closeTab,
@@ -34,22 +31,49 @@ import {
   prTabKey,
   removeTabFromGroup,
   renameTabGroup,
-  setAutoGroupByBranch,
   setStackGroupCollapsed,
   setTabGroupCollapsed,
   sortTabs,
   stopFollowingBranch,
+  stopFollowingTitle,
   useUi,
 } from "../store.ts";
 import styles from "./SessionList.module.css";
 
 const formatRef = (tab: PrRefPayload): string => `${tab.owner}/${tab.repo}#${tab.number}`;
 
-const handleGroupHeaderKeyDown = (event: KeyboardEvent<HTMLElement>, groupKey: string): void => {
+const handleGroupHeaderKeyDown = (
+  event: KeyboardEvent<HTMLElement>,
+  groupKey: string,
+  isCollapsed?: boolean,
+  isCustom?: boolean,
+): void => {
   if (event.altKey && event.shiftKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
     event.preventDefault();
     event.stopPropagation();
     moveGroup(groupKey, event.key === "ArrowDown" ? "down" : "up");
+    return;
+  }
+  if (event.key === "Enter" || event.key === " ") {
+    event.preventDefault();
+    event.stopPropagation();
+    if (isCustom) setTabGroupCollapsed(groupKey, !isCollapsed);
+    else setStackGroupCollapsed(groupKey, !isCollapsed);
+    return;
+  }
+  if (event.key === "ArrowRight" && isCollapsed) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (isCustom) setTabGroupCollapsed(groupKey, false);
+    else setStackGroupCollapsed(groupKey, false);
+    return;
+  }
+  if (event.key === "ArrowLeft" && !isCollapsed) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (isCustom) setTabGroupCollapsed(groupKey, true);
+    else setStackGroupCollapsed(groupKey, true);
+    return;
   }
 };
 
@@ -186,223 +210,15 @@ export const SessionList = (): ReactNode => {
     }
   };
 
-  // Pointer drag reorder with ZERO setState in pointermove
-  const dragRef = useRef<{
-    pointerId: number;
-    startY: number;
-    fromIndex: number;
-    rowEls: HTMLElement[];
-    draggedEl: HTMLElement | null;
-    keys: string[];
-    extents: Array<{ top: number; bottom: number }>;
-  } | null>(null);
-
-  const onPointerDownRow = (event: ReactPointerEvent<HTMLElement>, tab: PrRefPayload): void => {
-    if (event.button !== 0) return;
-    if (event.target instanceof Element && event.target.closest("input, button, a")) return;
-
-    const rowEl = event.currentTarget;
-    const parent = rowEl.parentElement?.parentElement;
-    if (!parent) return;
-
-    const rowEls = Array.from(parent.querySelectorAll<HTMLElement>("[data-session-list-row]"));
-    const fromIndex = rowEls.indexOf(rowEl);
-    if (fromIndex === -1) return;
-
-    const extents = rowEls.map((el) => {
-      const rect = el.getBoundingClientRect();
-      return { top: rect.top, bottom: rect.bottom };
-    });
-
-    const key = prTabKey(tab);
-    const owningGroup = groups.find((g) => g.tabs.some((t) => prTabKey(t) === key));
-    const keys =
-      (owningGroup?.kind === "custom" || owningGroup?.stack !== undefined) &&
-      owningGroup.tabs.length > 1
-        ? owningGroup.tabs.map(prTabKey)
-        : [key];
-
-    dragRef.current = {
-      pointerId: event.pointerId,
-      startY: event.clientY,
-      fromIndex,
-      rowEls,
-      draggedEl: rowEl,
-      keys,
-      extents,
-    };
-
-    let rafId: number | null = null;
-    let targetIndex = fromIndex;
-
-    const onPointerMove = (moveEv: PointerEvent): void => {
-      const drag = dragRef.current;
-      if (!drag || moveEv.pointerId !== drag.pointerId) return;
-
-      const dy = moveEv.clientY - drag.startY;
-      if (Math.abs(dy) > 4 && drag.draggedEl) {
-        drag.draggedEl.style.opacity = "0.7";
-        if (rafId) cancelAnimationFrame(rafId);
-        rafId = requestAnimationFrame(() => {
-          if (drag.draggedEl) {
-            drag.draggedEl.style.transform = `translateY(${dy}px)`;
-          }
-        });
-
-        // Binary/scan over measured extents (no DOM layout reads!)
-        for (let i = 0; i < drag.extents.length; i++) {
-          const ext = drag.extents[i]!;
-          if (moveEv.clientY >= ext.top && moveEv.clientY <= ext.bottom) {
-            targetIndex = i;
-            break;
-          }
-        }
-      }
-    };
-
-    const onPointerUp = (upEv: PointerEvent): void => {
-      const drag = dragRef.current;
-      if (!drag || upEv.pointerId !== drag.pointerId) return;
-
-      window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerup", onPointerUp);
-
-      if (rafId) cancelAnimationFrame(rafId);
-      if (drag.draggedEl) {
-        drag.draggedEl.style.transform = "";
-        drag.draggedEl.style.opacity = "";
-      }
-
-      if (targetIndex !== drag.fromIndex) {
-        const remaining = tabs.filter((t) => !drag.keys.includes(prTabKey(t)));
-        const clamped = Math.max(0, Math.min(targetIndex, remaining.length));
-        moveTabs(drag.keys, clamped);
-      }
-      dragRef.current = null;
-    };
-
-    window.addEventListener("pointermove", onPointerMove);
-    window.addEventListener("pointerup", onPointerUp);
-  };
-
-  const onPointerDownGroupHeader = (
-    event: ReactPointerEvent<HTMLElement>,
-    group: TabGroup,
-  ): void => {
-    if (event.button !== 0) return;
-    if (event.target instanceof Element && event.target.closest("input, button, a")) return;
-
-    const headerEl = event.currentTarget;
-    const parent = headerEl.parentElement?.parentElement ?? headerEl.parentElement;
-    if (!parent) return;
-
-    const groupKeys = group.tabs.map(prTabKey);
-    if (groupKeys.length === 0) return;
-
-    const fromGroupIndex = groups.indexOf(group);
-    if (fromGroupIndex === -1) return;
-
-    const container = headerEl.closest('[role="list"]') ?? parent;
-    const groupExtents = groups.map((g) => {
-      let top = Infinity;
-      let bottom = -Infinity;
-      if (g.id) {
-        const h = container.querySelector<HTMLElement>(`[data-testid="sessionlist-group-${g.id}"]`);
-        if (h) {
-          const r = h.getBoundingClientRect();
-          top = Math.min(top, r.top);
-          bottom = Math.max(bottom, r.bottom);
-        }
-      } else if (g.kind === "stack") {
-        const h = container.querySelector<HTMLElement>(`[data-stack-group-key="${g.key}"]`);
-        if (h) {
-          const r = h.getBoundingClientRect();
-          top = Math.min(top, r.top);
-          bottom = Math.max(bottom, r.bottom);
-        }
-      }
-      if (!g.collapsed) {
-        for (const tab of g.tabs) {
-          const rowBtn = container.querySelector<HTMLElement>(`[aria-label*="${formatRef(tab)}"]`);
-          if (rowBtn) {
-            const r = rowBtn.getBoundingClientRect();
-            top = Math.min(top, r.top);
-            bottom = Math.max(bottom, r.bottom);
-          }
-        }
-      }
-      if (top === Infinity) {
-        const r = headerEl.getBoundingClientRect();
-        top = r.top;
-        bottom = r.bottom;
-      }
-      return { group: g, top, bottom };
-    });
-
-    let rafId: number | null = null;
-    const startY = event.clientY;
-    let targetGroupIndex = fromGroupIndex;
-
-    const onPointerMove = (moveEv: PointerEvent): void => {
-      const dy = moveEv.clientY - startY;
-      if (Math.abs(dy) > 4) {
-        const draggingClass = styles["dragging"];
-        if (draggingClass) headerEl.classList.add(draggingClass);
-        if (rafId) cancelAnimationFrame(rafId);
-        rafId = requestAnimationFrame(() => {
-          headerEl.style.transform = `translateY(${dy}px)`;
-        });
-
-        if (moveEv.clientY < groupExtents[0]!.top) {
-          targetGroupIndex = 0;
-        } else if (moveEv.clientY > groupExtents[groupExtents.length - 1]!.bottom) {
-          targetGroupIndex = groups.length - 1;
-        } else {
-          for (let i = 0; i < groupExtents.length; i++) {
-            const ext = groupExtents[i]!;
-            if (moveEv.clientY >= ext.top && moveEv.clientY <= ext.bottom) {
-              targetGroupIndex = i;
-              break;
-            }
-          }
-        }
-      }
-    };
-
-    const onPointerUp = (): void => {
-      window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerup", onPointerUp);
-
-      if (rafId) cancelAnimationFrame(rafId);
-      headerEl.style.transform = "";
-      const draggingClass = styles["dragging"];
-      if (draggingClass) headerEl.classList.remove(draggingClass);
-
-      if (targetGroupIndex !== fromGroupIndex) {
-        const targetGroup = groups[targetGroupIndex];
-        if (!targetGroup) return;
-        const remaining = tabs.filter((t) => !groupKeys.includes(prTabKey(t)));
-        if (targetGroupIndex < fromGroupIndex) {
-          const firstTab = targetGroup.tabs[0];
-          const foundIdx = firstTab
-            ? remaining.findIndex((t) => prTabKey(t) === prTabKey(firstTab))
-            : -1;
-          const insertIdx = foundIdx === -1 ? 0 : foundIdx;
-          moveTabs(groupKeys, insertIdx);
-        } else {
-          const lastTab = targetGroup.tabs[targetGroup.tabs.length - 1];
-          const foundIdx = lastTab
-            ? remaining.findIndex((t) => prTabKey(t) === prTabKey(lastTab))
-            : -1;
-          const insertIdx = foundIdx === -1 ? remaining.length : foundIdx + 1;
-          moveTabs(groupKeys, insertIdx);
-        }
-      }
-    };
-
-    window.addEventListener("pointermove", onPointerMove);
-    window.addEventListener("pointerup", onPointerUp);
-  };
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const { startDrag, isClickSuppressed } = useListDrag({
+    containerRef,
+    groups,
+    tabs,
+    dropBeforeClass: styles["drop-before"] ?? "drop-before",
+    dropAfterClass: styles["drop-after"] ?? "drop-after",
+    draggingClass: styles["dragging"] ?? "dragging",
+  });
 
   if (tabs.length === 0) {
     return null;
@@ -413,12 +229,8 @@ export const SessionList = (): ReactNode => {
       <div className="session-list-header">
         <h2 className="session-list-heading">Open sessions ({tabs.length})</h2>
         <div className={styles["toolbar"]}>
-          <button
-            type="button"
-            className={styles["action-btn"]}
-            onClick={() => setAutoGroupByBranch(true)}
-          >
-            Group by branch now
+          <button type="button" className={styles["action-btn"]} onClick={() => autoGroupNow()}>
+            Auto-group now
           </button>
           <Menu.Root>
             <Menu.Trigger type="button" className={styles["action-btn"]}>
@@ -559,7 +371,7 @@ export const SessionList = (): ReactNode => {
         </div>
       )}
 
-      <div className="session-list-items" role="list">
+      <div className="session-list-items" role="list" ref={containerRef}>
         {groups.map((group) => {
           const counts = computeGroupStatusCounts(group.tabs, identities);
 
@@ -571,9 +383,20 @@ export const SessionList = (): ReactNode => {
                   data-testid={`sessionlist-group-${group.id}`}
                   data-group-header-id={group.id}
                   data-group-header-key={group.key}
+                  data-drag-item={group.id ?? group.key}
+                  data-drag-kind="header"
+                  data-drag-group={group.key}
+                  data-drag-group-kind="custom"
+                  data-drag-group-id={group.id}
+                  {...(group.collapsed ? { "data-drag-collapsed": "" } : {})}
                   tabIndex={0}
-                  onPointerDown={(e) => onPointerDownGroupHeader(e, group)}
-                  onKeyDown={(e) => handleGroupHeaderKeyDown(e, group.id ?? group.key)}
+                  onPointerDown={(e) => {
+                    if (e.target instanceof Element && e.target.closest("button, a, input")) return;
+                    startDrag(e, { draggedKey: group.id ?? group.key, isGroup: true, group });
+                  }}
+                  onKeyDown={(e) =>
+                    handleGroupHeaderKeyDown(e, group.id ?? group.key, group.collapsed, true)
+                  }
                 >
                   <div className={styles["group-header-left"]}>
                     <button
@@ -598,19 +421,94 @@ export const SessionList = (): ReactNode => {
                       ({group.tabs.length})
                     </span>
                     {counts.approved > 0 && (
-                      <span className={cx(styles["group-pill"], styles["group-pill-approved"])}>
-                        ✓ {counts.approved}
-                      </span>
+                      <Tooltip
+                        content={
+                          <div
+                            style={{
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: 4,
+                              fontSize: 11,
+                            }}
+                          >
+                            <strong>Approved PRs</strong>
+                            {counts.approvedItems.map((item) => (
+                              <div key={prTabKey(item.tab)}>
+                                {item.repo}
+                                {item.branch ? ` (${item.branch})` : ""}
+                              </div>
+                            ))}
+                          </div>
+                        }
+                      >
+                        <span className={cx(styles["group-pill"], styles["group-pill-approved"])}>
+                          ✓ {counts.approved}
+                        </span>
+                      </Tooltip>
                     )}
-                    {counts.changesRequested > 0 && (
-                      <span className={cx(styles["group-pill"], styles["group-pill-changes"])}>
-                        ✗ {counts.changesRequested}
-                      </span>
+                    {counts.failingItems.length > 0 && (
+                      <Tooltip
+                        content={
+                          <div
+                            style={{
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: 4,
+                              fontSize: 11,
+                            }}
+                          >
+                            <strong>Failing Checks & Reviews</strong>
+                            {counts.failingItems.map((item) => (
+                              <div key={prTabKey(item.tab)}>
+                                <div>
+                                  <strong>{item.repo}</strong>
+                                  {item.branch ? ` (${item.branch})` : ""}
+                                </div>
+                                {item.failingChecks.length > 0 && (
+                                  <div style={{ color: "var(--danger)", paddingLeft: 6 }}>
+                                    Checks: {item.failingChecks.join(", ")}
+                                  </div>
+                                )}
+                                {item.reviewDecision === "changes_requested" && (
+                                  <div style={{ color: "var(--danger)", paddingLeft: 6 }}>
+                                    Changes requested
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        }
+                      >
+                        <span className={cx(styles["group-pill"], styles["group-pill-changes"])}>
+                          ✗ {counts.failingItems.length}
+                        </span>
+                      </Tooltip>
                     )}
                     {counts.merged > 0 && (
-                      <span className={cx(styles["group-pill"], styles["group-pill-merged"])}>
-                        ⚑ {counts.merged}
-                      </span>
+                      <Tooltip
+                        content={
+                          <div
+                            style={{
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: 4,
+                              fontSize: 11,
+                            }}
+                          >
+                            <strong>Merged PRs</strong>
+                            {counts.mergedItems.map((item) => (
+                              <div key={prTabKey(item.tab)}>
+                                {item.repo}
+                                {item.branch ? ` (${item.branch})` : ""}
+                              </div>
+                            ))}
+                          </div>
+                        }
+                      >
+                        <span className={cx(styles["group-pill"], styles["group-pill-merged"])}>
+                          ⚑ {counts.merged}
+                        </span>
+                      </Tooltip>
                     )}
                     {group.branch && (
                       <span
@@ -618,6 +516,14 @@ export const SessionList = (): ReactNode => {
                         style={{ background: "var(--control-bg)", color: "var(--text-muted)" }}
                       >
                         <GitBranch size={10} /> {group.branch}
+                      </span>
+                    )}
+                    {group.title && !group.branch && (
+                      <span
+                        className={styles["group-pill"]}
+                        style={{ background: "var(--control-bg)", color: "var(--text-muted)" }}
+                      >
+                        {group.title}
                       </span>
                     )}
                   </div>
@@ -656,6 +562,11 @@ export const SessionList = (): ReactNode => {
                           {group.branch && (
                             <Menu.Item onClick={() => group.id && stopFollowingBranch(group.id)}>
                               Stop following branch
+                            </Menu.Item>
+                          )}
+                          {group.title && (
+                            <Menu.Item onClick={() => group.id && stopFollowingTitle(group.id)}>
+                              Stop following title
                             </Menu.Item>
                           )}
                           <Menu.Separator />
@@ -753,9 +664,17 @@ export const SessionList = (): ReactNode => {
                   style={{ color: "var(--text-muted)", fontSize: "var(--fs-small)" }}
                   data-testid={`sessionlist-stack-${group.key}`}
                   data-stack-group-key={group.key}
+                  data-drag-item={group.key}
+                  data-drag-kind="header"
+                  data-drag-group={group.key}
+                  data-drag-group-kind="stack"
+                  {...(group.collapsed ? { "data-drag-collapsed": "" } : {})}
                   tabIndex={0}
-                  onPointerDown={(e) => onPointerDownGroupHeader(e, group)}
-                  onKeyDown={(e) => handleGroupHeaderKeyDown(e, group.key)}
+                  onPointerDown={(e) => {
+                    if (e.target instanceof Element && e.target.closest("button, a, input")) return;
+                    startDrag(e, { draggedKey: group.key, isGroup: true, group });
+                  }}
+                  onKeyDown={(e) => handleGroupHeaderKeyDown(e, group.key, group.collapsed, false)}
                 >
                   <div className={styles["group-header-left"]}>
                     <button
@@ -778,19 +697,94 @@ export const SessionList = (): ReactNode => {
                       lands on {group.stack.baseRefName}
                     </span>
                     {counts.approved > 0 && (
-                      <span className={cx(styles["group-pill"], styles["group-pill-approved"])}>
-                        ✓ {counts.approved}
-                      </span>
+                      <Tooltip
+                        content={
+                          <div
+                            style={{
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: 4,
+                              fontSize: 11,
+                            }}
+                          >
+                            <strong>Approved PRs</strong>
+                            {counts.approvedItems.map((item) => (
+                              <div key={prTabKey(item.tab)}>
+                                {item.repo}
+                                {item.branch ? ` (${item.branch})` : ""}
+                              </div>
+                            ))}
+                          </div>
+                        }
+                      >
+                        <span className={cx(styles["group-pill"], styles["group-pill-approved"])}>
+                          ✓ {counts.approved}
+                        </span>
+                      </Tooltip>
                     )}
-                    {counts.changesRequested > 0 && (
-                      <span className={cx(styles["group-pill"], styles["group-pill-changes"])}>
-                        ✗ {counts.changesRequested}
-                      </span>
+                    {counts.failingItems.length > 0 && (
+                      <Tooltip
+                        content={
+                          <div
+                            style={{
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: 4,
+                              fontSize: 11,
+                            }}
+                          >
+                            <strong>Failing Checks & Reviews</strong>
+                            {counts.failingItems.map((item) => (
+                              <div key={prTabKey(item.tab)}>
+                                <div>
+                                  <strong>{item.repo}</strong>
+                                  {item.branch ? ` (${item.branch})` : ""}
+                                </div>
+                                {item.failingChecks.length > 0 && (
+                                  <div style={{ color: "var(--danger)", paddingLeft: 6 }}>
+                                    Checks: {item.failingChecks.join(", ")}
+                                  </div>
+                                )}
+                                {item.reviewDecision === "changes_requested" && (
+                                  <div style={{ color: "var(--danger)", paddingLeft: 6 }}>
+                                    Changes requested
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        }
+                      >
+                        <span className={cx(styles["group-pill"], styles["group-pill-changes"])}>
+                          ✗ {counts.failingItems.length}
+                        </span>
+                      </Tooltip>
                     )}
                     {counts.merged > 0 && (
-                      <span className={cx(styles["group-pill"], styles["group-pill-merged"])}>
-                        ⚑ {counts.merged}
-                      </span>
+                      <Tooltip
+                        content={
+                          <div
+                            style={{
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: 4,
+                              fontSize: 11,
+                            }}
+                          >
+                            <strong>Merged PRs</strong>
+                            {counts.mergedItems.map((item) => (
+                              <div key={prTabKey(item.tab)}>
+                                {item.repo}
+                                {item.branch ? ` (${item.branch})` : ""}
+                              </div>
+                            ))}
+                          </div>
+                        }
+                      >
+                        <span className={cx(styles["group-pill"], styles["group-pill-merged"])}>
+                          ⚑ {counts.merged}
+                        </span>
+                      </Tooltip>
                     )}
                   </div>
                   <Menu.Root>
@@ -836,12 +830,20 @@ export const SessionList = (): ReactNode => {
                   const refText = `${refPrefix}${formatRef(tab)}`;
                   const ariaLabel = title ? `${refText} — ${title}` : refText;
                   const isSelected = selectedKeys.has(key);
+                  const availableGroups = tabGroups
+                    ? tabGroups.filter((g) => !g.keys.includes(key))
+                    : [];
 
                   return (
                     <div
                       key={key}
                       role="listitem"
                       className={styles["row-wrapper"]}
+                      data-drag-item={key}
+                      data-drag-kind="row"
+                      data-drag-group={group.key}
+                      data-drag-group-kind={group.kind}
+                      {...(group.id ? { "data-drag-group-id": group.id } : {})}
                       style={group.kind === "custom" ? { paddingLeft: 12 } : undefined}
                       onKeyDown={(e) => handleRowKeyDown(e, tab)}
                     >
@@ -858,17 +860,62 @@ export const SessionList = (): ReactNode => {
                       />
                       <button
                         type="button"
-                        className="session-list-row"
+                        className={cx("session-list-row", styles["row-btn"])}
                         data-session-list-row="true"
                         aria-label={ariaLabel}
-                        onClick={() => openPr(tab, identity)}
-                        onPointerDown={(e) => onPointerDownRow(e, tab)}
+                        onClick={() => {
+                          if (isClickSuppressed(key)) return;
+                          openPr(tab, identity);
+                        }}
+                        onPointerDown={(e) => {
+                          startDrag(e, { draggedKey: key, isGroup: false, group });
+                        }}
                       >
                         <span className="session-list-row-info">
                           <span className="session-list-row-ref">{refText}</span>
                           {title && <span className="session-list-row-title">{title}</span>}
                         </span>
                       </button>
+                      {tabGroups !== undefined && (
+                        <Menu.Root>
+                          <Menu.Trigger
+                            type="button"
+                            className={styles["row-menu-btn"]}
+                            aria-label={`Actions for #${tab.number}`}
+                            onClick={(event) => event.stopPropagation()}
+                          >
+                            <MoreHorizontal size={14} />
+                          </Menu.Trigger>
+                          <Menu.Portal>
+                            <Menu.Positioner align="end" side="bottom" sideOffset={4}>
+                              <Menu.Popup tone="pop">
+                                {availableGroups.length > 0 && (
+                                  <>
+                                    <Menu.Group>
+                                      <Menu.GroupLabel>Add to group</Menu.GroupLabel>
+                                      {availableGroups.map((g) => (
+                                        <Menu.Item
+                                          key={g.id}
+                                          onClick={() => addTabsToGroup(g.id, [key])}
+                                        >
+                                          {g.name}
+                                        </Menu.Item>
+                                      ))}
+                                    </Menu.Group>
+                                    <Menu.Separator />
+                                  </>
+                                )}
+                                {group.kind === "custom" && (
+                                  <Menu.Item onClick={() => removeTabFromGroup(key)}>
+                                    Remove from group
+                                  </Menu.Item>
+                                )}
+                                <Menu.Item onClick={() => closeTab(tab)}>Close session</Menu.Item>
+                              </Menu.Popup>
+                            </Menu.Positioner>
+                          </Menu.Portal>
+                        </Menu.Root>
+                      )}
                     </div>
                   );
                 })}

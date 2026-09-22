@@ -815,7 +815,7 @@ describe("the one-time localStorage import", () => {
         { owner: "octo", repo: "widgets", number: 3 },
       ];
       served = {
-        global: { autoGroupByBranch: true },
+        global: { autoGroupByBranch: true, autoGroupByTitle: true },
         prs: {},
         session: {
           tabs,
@@ -824,6 +824,7 @@ describe("the one-time localStorage import", () => {
               id: "group-1",
               name: "Backend",
               color: "blue",
+              title: "Backend Title",
               keys: ["octo/purr#7", "octo/widgets#3", "octo/unknown#99"],
             },
             {
@@ -840,11 +841,13 @@ describe("the one-time localStorage import", () => {
             },
           ],
           dismissedBranches: ["feat/dismissed", "feat/dismissed", "  "],
+          dismissedTitles: ["Dismissed Title", "Dismissed Title"],
           collapsedStackKeys: ["octo/purr/stack:10", "octo/widgets/stack:20", ""],
         },
       };
       await loadUiState();
       expect(readGlobal().autoGroupByBranch).toBe(true);
+      expect(readGlobal().autoGroupByTitle).toBe(true);
 
       const session = readSession();
       expect(session.tabGroups).toEqual([
@@ -852,10 +855,12 @@ describe("the one-time localStorage import", () => {
           id: "group-1",
           name: "Backend",
           color: "blue",
+          title: "Backend Title",
           keys: ["octo/purr#7", "octo/widgets#3"],
         },
       ]);
       expect(session.dismissedBranches).toEqual(["feat/dismissed"]);
+      expect(session.dismissedTitles).toEqual(["Dismissed Title"]);
       expect(session.collapsedStackKeys).toEqual(["octo/purr/stack:10", "octo/widgets/stack:20"]);
     });
   });

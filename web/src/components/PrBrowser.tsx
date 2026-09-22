@@ -67,6 +67,7 @@ import { OfflineIndicator } from "./OfflineIndicator.tsx";
 import { ScopeMenu } from "./ScopeMenu.tsx";
 import { ButtonProgress, LoadingLine, SkeletonRows } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { Menu } from "../ui/Menu/Menu.tsx";
 import {
   BROWSE_COMPACT_QUERY,
   BROWSE_LABEL_QUERY_MEDIUM,
@@ -122,7 +123,7 @@ import {
   useRecentPrs,
   type BrowseParams,
 } from "../queries.ts";
-import { createTabGroup, toast, upsertTabIdentity, useUi } from "../store.ts";
+import { addTabsToGroup, createTabGroup, toast, upsertTabIdentity, useUi } from "../store.ts";
 
 /** Statuses the design's degraded-mode banner covers (§3.7 / §2.7's vocabulary). */
 const DEGRADED: ReadonlySet<string> = new Set(["rate-limited", "budget", "offline", "error"]);
@@ -697,6 +698,7 @@ const Row = ({
 }): ReactNode => {
   const verdict = fullFidelityVerdict ?? deriveCourtForRow(pr, viewer);
   const role = yourRole(pr, viewer, filter);
+  const tabGroups = useUi((state) => state.tabGroups);
   const ref = `${pr.owner}/${pr.repo}#${pr.number}`;
   // Everything OUTSIDE the label cluster that changes the width available to
   // it, so `LabelChips` re-measures when any of it moves. Two entries are easy
@@ -755,7 +757,16 @@ const Row = ({
          * `.pr-browser-title-inner`/`.pr-browser-row-actions` in styles.css
          * for what `display: flex` on a table cell costs. */}
         <span className="pr-browser-title-inner">
-          {isOpenTab && <span className="pr-browser-open-tab-glyph">●</span>}
+          {isOpenTab && (
+            <Tooltip content="Open in a review session">
+              <span className="chip pr-browser-open-session-chip">
+                <span className="pr-browser-open-tab-glyph" aria-hidden="true">
+                  ●
+                </span>
+                <span>Open</span>
+              </span>
+            </Tooltip>
+          )}
           {/* Mirrors `SessionsMenu`'s `positionLabel` prefix ("23 · ") — a
            * sibling of the truncating title span, not folded into it, so a
            * long title still ellipsizes on its own and the position stays
@@ -858,6 +869,57 @@ const Row = ({
               <kbd>o</kbd>
             </button>
           </Tooltip>
+          <Menu.Root>
+            <Menu.Trigger
+              type="button"
+              className="pr-browser-row-menu-btn"
+              aria-label={`Actions for ${ref}`}
+              onClick={(event) => event.stopPropagation()}
+            >
+              ⋯
+            </Menu.Trigger>
+            <Menu.Portal>
+              <Menu.Positioner align="end" side="bottom" sideOffset={4}>
+                <Menu.Popup tone="pop">
+                  {tabGroups && tabGroups.length > 0 && (
+                    <>
+                      <Menu.Group>
+                        <Menu.GroupLabel>Add to group</Menu.GroupLabel>
+                        {tabGroups.map((g) => (
+                          <Menu.Item
+                            key={g.id}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              const r = refOf(pr);
+                              const id = identityFromBrowseRow(pr, rowsAt);
+                              openPrBackground(r, id);
+                              addTabsToGroup(g.id, [prRefKey(r)]);
+                              toast(`Added to ${g.name}`);
+                            }}
+                          >
+                            {g.name}
+                          </Menu.Item>
+                        ))}
+                      </Menu.Group>
+                      <Menu.Separator />
+                    </>
+                  )}
+                  <Menu.Item
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      const r = refOf(pr);
+                      const id = identityFromBrowseRow(pr, rowsAt);
+                      openPrBackground(r, id);
+                      createTabGroup([prRefKey(r)], pr.title ?? ref);
+                      toast("Created group");
+                    }}
+                  >
+                    New group with this PR
+                  </Menu.Item>
+                </Menu.Popup>
+              </Menu.Positioner>
+            </Menu.Portal>
+          </Menu.Root>
         </span>
       </td>
     ),
@@ -867,6 +929,7 @@ const Row = ({
       className={[
         "pr-browser-row",
         index === activeIndex && "active",
+        isOpenTab && "pr-browser-row-open",
         member && "pr-browser-stack-member",
         member?.isLast && "pr-browser-stack-last",
       ]

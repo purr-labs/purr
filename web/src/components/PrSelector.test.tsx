@@ -1077,4 +1077,37 @@ describe("PrSelector remote-tier status slot (reserved height)", () => {
     // removed, only attributes on the ALREADY-mounted slot changed.
     expect(listboxIndexOf()).toBe(before);
   });
+
+  it("allows adding a PR to a group from the ⋯ menu without closing the selector", () => {
+    resetUi({
+      activeModal: "selector",
+      tabs: [],
+      tabGroups: [
+        {
+          id: "group-1",
+          name: "My Team Group",
+          keys: [],
+        },
+      ],
+    });
+    renderSelector({
+      variant: "dialog",
+      recentPrs: [{ owner: "octo", repo: "purr", number: 42, title: "Palette PR", source: "open" }],
+    });
+
+    const menuBtn = screen.getByRole("button", { name: "Actions for #42" });
+    fireEvent.click(menuBtn);
+
+    const groupItem = screen.getByText("My Team Group");
+    expect(groupItem).toBeDefined();
+
+    fireEvent.click(groupItem);
+
+    const state = useUi.getState();
+    // Selector remains open!
+    expect(state.activeModal).toBe("selector");
+    expect(state.tabs).toHaveLength(1);
+    expect(state.tabs[0]?.number).toBe(42);
+    expect(state.tabGroups[0]?.keys).toContain("octo/purr#42");
+  });
 });

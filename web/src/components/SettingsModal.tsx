@@ -2,7 +2,7 @@ import { useId, type ReactNode } from "react";
 
 import type { ColorVisionPref } from "../lib/colorVision.ts";
 import { setColorVisionPref, useColorVision } from "../colorVision.ts";
-import { closeActiveModal, setAutoGroupByBranch, useUi } from "../store.ts";
+import { closeActiveModal, setAutoGroupByBranch, setAutoGroupByTitle, useUi } from "../store.ts";
 import { Button } from "../ui/Button/Button.tsx";
 import { Sheet, SheetHead } from "../ui/Sheet/Sheet.tsx";
 import { SettingsStorage } from "./SettingsStorage.tsx";
@@ -32,6 +32,7 @@ export const SettingsModal = (): ReactNode => {
   const open = useUi((state) => state.activeModal === "settings");
   const colorVisionPref = useColorVision((state) => state.pref);
   const autoGroupByBranch = useUi((state) => state.autoGroupByBranch);
+  const autoGroupByTitle = useUi((state) => state.autoGroupByTitle);
   const titleId = useId();
 
   return (
@@ -102,6 +103,21 @@ export const SettingsModal = (): ReactNode => {
         <p className={styles["settings-hint"]}>
           Automatically groups open pull requests across repositories that share the same branch
           name.
+        </p>
+        <div className={styles["settings-branch-toggle-row"]} style={{ marginTop: 8 }}>
+          <div className="tree-toggle" role="group" aria-label="Auto-group by PR title">
+            <button
+              type="button"
+              className="tree-toggle-btn btn-toggle"
+              aria-pressed={autoGroupByTitle}
+              onClick={() => setAutoGroupByTitle(!autoGroupByTitle)}
+            >
+              Auto-group open PRs that share a title
+            </button>
+          </div>
+        </div>
+        <p className={styles["settings-hint"]}>
+          Automatically groups open pull requests across repositories that share the same PR title.
         </p>
       </section>
       <SettingsStorage />

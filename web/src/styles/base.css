@@ -1381,7 +1381,7 @@ body {
   width: 76px;
 }
 .pr-browser-col-actions {
-  width: 68px;
+  width: 92px;
 }
 .pr-browser-table th {
   text-align: left;
@@ -1769,4 +1769,20 @@ body {
 
 .pr-browser-open-all-group-btn::after {
   content: "Open all as group";
+}
+
+.pr-browser-open-session-chip {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  font-weight: var(--w-medium);
+  font-size: var(--fs-small);
+}
+
+.pr-browser-row.pr-browser-row-open {
+  background: color-mix(in srgb, var(--accent) 4%, transparent);
+}
+
+.pr-browser-row.pr-browser-row-open:hover {
+  background: color-mix(in srgb, var(--accent) 8%, var(--control-hover));
 }

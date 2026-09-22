@@ -54,6 +54,7 @@ import {
 import { extendSelection, startSelection, type LineSelection } from "./lib/lineSelection.ts";
 import { groupTabs, type TabGroupColor, type TabGroupRecord } from "./lib/tabGroups.ts";
 import { applyBranchRules, makeContiguous } from "./lib/branchGroups.ts";
+import { applyTitleRules } from "./lib/titleGroups.ts";
 import {
   activatePanel,
   activePanelDir,
@@ -344,10 +345,14 @@ export interface UiState extends PrSnapshot {
   tabGroups: readonly TabGroupRecord[];
   /** Branch names dismissed from auto-grouping by headRefName. */
   dismissedBranches: readonly string[];
+  /** PR titles dismissed from auto-grouping by PR title. */
+  dismissedTitles: readonly string[];
   /** Stack group keys that are collapsed in the session strip. */
   collapsedStackKeys: readonly string[];
   /** Global preference: whether to auto-group PRs sharing a branch. */
   autoGroupByBranch: boolean;
+  /** Global preference: whether to auto-group PRs sharing a PR title. */
+  autoGroupByTitle: boolean;
   /** The commit currently being inspected in Commit mode, or null when viewing a PR. */
   activeCommit: CommitRefPayload | null;
   /** Open commit inspection tabs. */
@@ -744,8 +749,10 @@ export const useUi = create<UiState>(() => ({
   identities: initialIdentities(),
   tabGroups: readSession().tabGroups ?? [],
   dismissedBranches: readSession().dismissedBranches ?? [],
+  dismissedTitles: readSession().dismissedTitles ?? [],
   collapsedStackKeys: readSession().collapsedStackKeys ?? [],
   autoGroupByBranch: readGlobal().autoGroupByBranch ?? true,
+  autoGroupByTitle: readGlobal().autoGroupByTitle ?? true,
 }));
 
 /* ------------------------------------------------------------ PR tabs */
@@ -790,6 +797,41 @@ const stashActive = (state: UiState): Record<string, PrSnapshot> =>
  * late-landing response for a tab the user has since closed must not resurrect
  * an entry the next persist would then have to prune again.
  */
+const runAutoGroupRules = (state: {
+  tabs: readonly PrRefPayload[];
+  identities: Readonly<Record<string, PrIdentity>>;
+  tabGroups: readonly TabGroupRecord[];
+  dismissedBranches: readonly string[];
+  dismissedTitles: readonly string[];
+  autoGroupByBranch: boolean;
+  autoGroupByTitle: boolean;
+}): { tabs: readonly PrRefPayload[]; tabGroups: readonly TabGroupRecord[] } => {
+  let { tabs, tabGroups } = state;
+  if (state.autoGroupByBranch) {
+    const branchRes = applyBranchRules({
+      tabs,
+      identities: state.identities,
+      tabGroups,
+      dismissedBranches: state.dismissedBranches,
+      autoGroupByBranch: true,
+    });
+    tabs = [...branchRes.tabs];
+    tabGroups = [...branchRes.tabGroups];
+  }
+  if (state.autoGroupByTitle) {
+    const titleRes = applyTitleRules({
+      tabs,
+      identities: state.identities,
+      tabGroups,
+      dismissedTitles: state.dismissedTitles,
+      autoGroupByTitle: true,
+    });
+    tabs = [...titleRes.tabs];
+    tabGroups = [...titleRes.tabGroups];
+  }
+  return { tabs, tabGroups };
+};
+
 export const upsertTabIdentity = (ref: PrRefPayload, next: PrIdentity): void => {
   useUi.setState((state) => {
     const key = prTabKey(ref);
@@ -797,13 +839,15 @@ export const upsertTabIdentity = (ref: PrRefPayload, next: PrIdentity): void => 
     const merged = mergeIdentity(state.identities[key], next);
     if (merged === state.identities[key]) return state;
     const nextIdentities = { ...state.identities, [key]: merged };
-    if (state.autoGroupByBranch) {
-      const applied = applyBranchRules({
+    if (state.autoGroupByBranch || state.autoGroupByTitle) {
+      const applied = runAutoGroupRules({
         tabs: state.tabs,
         identities: nextIdentities,
         tabGroups: state.tabGroups,
         dismissedBranches: state.dismissedBranches,
-        autoGroupByBranch: true,
+        dismissedTitles: state.dismissedTitles,
+        autoGroupByBranch: state.autoGroupByBranch,
+        autoGroupByTitle: state.autoGroupByTitle,
       });
       return {
         identities: nextIdentities,
@@ -834,13 +878,15 @@ export const openTab = (ref: PrRefPayload, identity?: PrIdentity): void => {
     const identities = { ...state.identities, ...idPatch.identities };
     let tabs = state.tabs.some((tab) => sameKey(tab, ref)) ? state.tabs : [...state.tabs, ref];
     let tabGroups = state.tabGroups;
-    if (state.autoGroupByBranch) {
-      const applied = applyBranchRules({
+    if (state.autoGroupByBranch || state.autoGroupByTitle) {
+      const applied = runAutoGroupRules({
         tabs,
         identities,
         tabGroups,
         dismissedBranches: state.dismissedBranches,
-        autoGroupByBranch: true,
+        dismissedTitles: state.dismissedTitles,
+        autoGroupByBranch: state.autoGroupByBranch,
+        autoGroupByTitle: state.autoGroupByTitle,
       });
       tabs = [...applied.tabs];
       tabGroups = [...applied.tabGroups];
@@ -878,13 +924,15 @@ export const openTabBackground = (ref: PrRefPayload, identity?: PrIdentity): voi
     const identities = { ...state.identities, ...patch.identities };
     let tabs = state.tabs.some((tab) => sameKey(tab, ref)) ? state.tabs : [...state.tabs, ref];
     let tabGroups = state.tabGroups;
-    if (state.autoGroupByBranch) {
-      const applied = applyBranchRules({
+    if (state.autoGroupByBranch || state.autoGroupByTitle) {
+      const applied = runAutoGroupRules({
         tabs,
         identities,
         tabGroups,
         dismissedBranches: state.dismissedBranches,
-        autoGroupByBranch: true,
+        dismissedTitles: state.dismissedTitles,
+        autoGroupByBranch: state.autoGroupByBranch,
+        autoGroupByTitle: state.autoGroupByTitle,
       });
       tabs = [...applied.tabs];
       tabGroups = [...applied.tabGroups];
@@ -1029,18 +1077,127 @@ export const moveTabs = (keys: readonly string[], to: number): void => {
   });
 };
 
+export interface DropTabsParams {
+  keys: readonly string[];
+  toIndex: number;
+  joinGroupId?: string | null;
+  leaveGroup?: boolean;
+}
+
+export const dropTabsAt = ({ keys, toIndex, joinGroupId, leaveGroup }: DropTabsParams): void => {
+  useUi.setState((state) => {
+    const keySet = new Set(keys);
+    const moving = state.tabs.filter((t) => keySet.has(prTabKey(t)));
+    if (moving.length === 0) return state;
+
+    let nextTabGroups = state.tabGroups;
+
+    if (leaveGroup) {
+      const updated: TabGroupRecord[] = [];
+      for (const g of nextTabGroups) {
+        const remainingKeys = g.keys.filter((k) => !keySet.has(k));
+        if (remainingKeys.length > 0) {
+          const removed = g.keys.filter((k) => keySet.has(k));
+          const excluded =
+            g.branch || g.title
+              ? Array.from(new Set([...(g.excluded ?? []), ...removed]))
+              : g.excluded;
+          updated.push({
+            ...g,
+            keys: remainingKeys,
+            ...(excluded && excluded.length > 0 ? { excluded } : {}),
+          });
+        }
+      }
+      nextTabGroups = updated;
+    }
+
+    if (joinGroupId) {
+      const updated: TabGroupRecord[] = [];
+      for (const g of nextTabGroups) {
+        if (g.id === joinGroupId) {
+          const combinedKeys = Array.from(new Set([...g.keys, ...keys]));
+          const excluded = g.excluded?.filter((k) => !keySet.has(k));
+          updated.push({
+            ...g,
+            keys: combinedKeys,
+            ...(excluded && excluded.length > 0 ? { excluded } : { excluded: undefined }),
+          });
+        } else {
+          const remainingKeys = g.keys.filter((k) => !keySet.has(k));
+          if (remainingKeys.length > 0) {
+            updated.push({ ...g, keys: remainingKeys });
+          }
+        }
+      }
+      nextTabGroups = updated;
+    }
+
+    const remainingTabs = state.tabs.filter((t) => !keySet.has(prTabKey(t)));
+    const clamped = Math.max(0, Math.min(toIndex, remainingTabs.length));
+    let nextTabs = [...remainingTabs.slice(0, clamped), ...moving, ...remainingTabs.slice(clamped)];
+
+    if (joinGroupId) {
+      const targetGroup = nextTabGroups.find((g) => g.id === joinGroupId);
+      if (targetGroup) {
+        const anchor = Math.min(
+          ...targetGroup.keys
+            .map((k) => nextTabs.findIndex((t) => prTabKey(t) === k))
+            .filter((idx) => idx !== -1),
+        );
+        if (anchor !== -1) {
+          nextTabs = [...makeContiguous(nextTabs, targetGroup.keys, anchor)];
+        }
+      }
+    }
+
+    return {
+      tabs: nextTabs,
+      tabGroups: nextTabGroups,
+    };
+  });
+};
+
 export const setAutoGroupByBranch = (enabled: boolean): void => {
   persistGlobal({ autoGroupByBranch: enabled });
   useUi.setState((state) => {
-    if (!enabled) {
+    const nextState = { ...state, autoGroupByBranch: enabled };
+    if (!enabled && !state.autoGroupByTitle) {
       return { autoGroupByBranch: false };
     }
-    const applied = applyBranchRules({
+    const applied = runAutoGroupRules(nextState);
+    return {
+      autoGroupByBranch: enabled,
+      tabGroups: applied.tabGroups,
+      tabs: applied.tabs,
+    };
+  });
+};
+
+export const setAutoGroupByTitle = (enabled: boolean): void => {
+  persistGlobal({ autoGroupByTitle: enabled });
+  useUi.setState((state) => {
+    const nextState = { ...state, autoGroupByTitle: enabled };
+    if (!enabled && !state.autoGroupByBranch) {
+      return { autoGroupByTitle: false };
+    }
+    const applied = runAutoGroupRules(nextState);
+    return {
+      autoGroupByTitle: enabled,
+      tabGroups: applied.tabGroups,
+      tabs: applied.tabs,
+    };
+  });
+};
+
+export const autoGroupNow = (): void => {
+  useUi.setState((state) => {
+    const applied = runAutoGroupRules({
       ...state,
       autoGroupByBranch: true,
+      autoGroupByTitle: true,
     });
     return {
-      autoGroupByBranch: true,
       tabGroups: applied.tabGroups,
       tabs: applied.tabs,
     };
@@ -1168,9 +1325,10 @@ export const removeTabFromGroup = (key: string): void => {
       if (g.id !== group.id) {
         nextTabGroups.push(g);
       } else if (remainingKeys.length > 0) {
-        const excluded = group.branch
-          ? Array.from(new Set([...(group.excluded ?? []), key]))
-          : group.excluded;
+        const excluded =
+          group.branch || group.title
+            ? Array.from(new Set([...(group.excluded ?? []), key]))
+            : group.excluded;
         nextTabGroups.push({
           ...group,
           keys: remainingKeys,
@@ -1206,14 +1364,19 @@ export const deleteTabGroup = (id: string): void => {
     if (!group) return state;
 
     const nextTabGroups = state.tabGroups.filter((g) => g.id !== id);
-    let nextDismissed = state.dismissedBranches;
+    let nextDismissedBranches = state.dismissedBranches;
+    let nextDismissedTitles = state.dismissedTitles;
     if (group.branch && !state.dismissedBranches.includes(group.branch)) {
-      nextDismissed = [...state.dismissedBranches, group.branch];
+      nextDismissedBranches = [...state.dismissedBranches, group.branch];
+    }
+    if (group.title && !state.dismissedTitles.includes(group.title)) {
+      nextDismissedTitles = [...state.dismissedTitles, group.title];
     }
 
     return {
       tabGroups: nextTabGroups,
-      dismissedBranches: nextDismissed,
+      dismissedBranches: nextDismissedBranches,
+      dismissedTitles: nextDismissedTitles,
     };
   });
 };
@@ -1240,6 +1403,16 @@ export const stopFollowingBranch = (id: string): void => {
     tabGroups: state.tabGroups.map((g) => {
       if (g.id !== id) return g;
       const { branch: _b, excluded: _e, ...rest } = g;
+      return rest;
+    }),
+  }));
+};
+
+export const stopFollowingTitle = (id: string): void => {
+  useUi.setState((state) => ({
+    tabGroups: state.tabGroups.map((g) => {
+      if (g.id !== id) return g;
+      const { title: _t, excluded: _e, ...rest } = g;
       return rest;
     }),
   }));
@@ -1328,6 +1501,45 @@ export const moveGroup = (groupKey: string, direction: "up" | "down"): void => {
       ...remaining.slice(insertIdx),
     ];
 
+    return { tabs: nextTabs };
+  });
+};
+
+export const moveGroupTo = (
+  sourceGroupKey: string,
+  targetGroupKey: string,
+  placement: "before" | "after",
+): void => {
+  useUi.setState((state) => {
+    const groups = groupTabs(state.tabs, state.identities, state.tabGroups);
+    const sourceGroup = groups.find(
+      (g) => g.key === sourceGroupKey || (g.id !== undefined && g.id === sourceGroupKey),
+    );
+    const targetGroup = groups.find(
+      (g) => g.key === targetGroupKey || (g.id !== undefined && g.id === targetGroupKey),
+    );
+    if (!sourceGroup || !targetGroup || sourceGroup === targetGroup) return state;
+    if (sourceGroup.tabs.length === 0 || targetGroup.tabs.length === 0) return state;
+
+    const sourceKeys = new Set(sourceGroup.tabs.map(prTabKey));
+    const remaining = state.tabs.filter((t) => !sourceKeys.has(prTabKey(t)));
+
+    let insertIdx: number;
+    if (placement === "before") {
+      const firstTab = targetGroup.tabs[0]!;
+      const foundIdx = remaining.findIndex((t) => prTabKey(t) === prTabKey(firstTab));
+      insertIdx = foundIdx === -1 ? 0 : foundIdx;
+    } else {
+      const lastTab = targetGroup.tabs[targetGroup.tabs.length - 1]!;
+      const foundIdx = remaining.findIndex((t) => prTabKey(t) === prTabKey(lastTab));
+      insertIdx = foundIdx === -1 ? remaining.length : foundIdx + 1;
+    }
+
+    const nextTabs = [
+      ...remaining.slice(0, insertIdx),
+      ...sourceGroup.tabs,
+      ...remaining.slice(insertIdx),
+    ];
     return { tabs: nextTabs };
   });
 };
@@ -2277,6 +2489,7 @@ useUi.subscribe((state, previous) => {
     state.identities !== previous.identities ||
     state.tabGroups !== previous.tabGroups ||
     state.dismissedBranches !== previous.dismissedBranches ||
+    state.dismissedTitles !== previous.dismissedTitles ||
     state.collapsedStackKeys !== previous.collapsedStackKeys
   ) {
     persistSession({
@@ -2289,6 +2502,7 @@ useUi.subscribe((state, previous) => {
       tabIdentities: identitiesForTabs(state),
       tabGroups: state.tabGroups,
       dismissedBranches: state.dismissedBranches,
+      dismissedTitles: state.dismissedTitles,
       collapsedStackKeys: state.collapsedStackKeys,
     });
   }

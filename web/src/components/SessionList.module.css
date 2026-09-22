@@ -56,11 +56,51 @@
   border: 1px solid var(--hairline);
   cursor: grab;
   user-select: none;
+  position: relative;
+}
+
+.group-header:focus,
+.group-header:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.group-header:hover,
+.group-header:focus,
+.group-header:focus-visible,
+.group-header:focus-within {
+  background: var(--control-hover);
 }
 
 .group-header.dragging {
   opacity: 0.7;
   cursor: grabbing;
+}
+
+.group-header.drop-before::before,
+.row-wrapper.drop-before::before {
+  content: "";
+  position: absolute;
+  top: -2px;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--accent);
+  pointer-events: none;
+  z-index: var(--z-sticky);
+}
+
+.group-header.drop-after::after,
+.row-wrapper.drop-after::after {
+  content: "";
+  position: absolute;
+  bottom: -2px;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--accent);
+  pointer-events: none;
+  z-index: var(--z-sticky);
 }
 
 .group-header-left {
@@ -121,10 +161,43 @@
   align-items: center;
   gap: 8px;
   width: 100%;
+  position: relative;
+}
+
+.row-btn {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .row-checkbox {
   cursor: pointer;
   margin: 0;
   accent-color: var(--accent);
+}
+
+.row-menu-btn {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: var(--r-sm);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.6;
+  flex-shrink: 0;
+  transition:
+    opacity var(--dur-quick) ease,
+    background var(--dur-quick) ease;
+}
+
+.row-wrapper:hover .row-menu-btn,
+.row-wrapper:focus-within .row-menu-btn {
+  opacity: 1;
+}
+
+.row-menu-btn:hover {
+  background: var(--control-hover);
+  color: var(--text);
 }

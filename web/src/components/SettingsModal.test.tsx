@@ -242,6 +242,19 @@ describe("SettingsModal", () => {
       expect(useUi.getState().autoGroupByBranch).toBe(false);
       expect(toggle.getAttribute("aria-pressed")).toBe("false");
     });
+
+    it("renders the auto-group by PR title toggle and toggles state when clicked", () => {
+      useUi.setState({ activeModal: "settings", autoGroupByTitle: true });
+      render(<SettingsModal />);
+      const toggle = screen.getByRole("button", {
+        name: "Auto-group open PRs that share a title",
+      });
+      expect(toggle.getAttribute("aria-pressed")).toBe("true");
+
+      fireEvent.click(toggle);
+      expect(useUi.getState().autoGroupByTitle).toBe(false);
+      expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    });
   });
 
   describe("Storage section", () => {

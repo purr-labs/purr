@@ -1,0 +1,118 @@
+import { describe, expect, it } from "vitest";
+import { QueryClient } from "@tanstack/react-query";
+import type { PrChecksPayload, PrIdentity, PrRefPayload } from "@purr/api-types";
+import { computeGroupStatusCounts } from "./groupStatus.ts";
+import { checksKey } from "../queries.ts";
+import { prRefKey } from "./prRef.ts";
+import { makeChecksPayload, makeChecksRollup, makeReviewState } from "../test/fixtures.tsx";
+
+const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 1 };
+const prB: PrRefPayload = { owner: "octo", repo: "widgets", number: 2 };
+
+describe("computeGroupStatusCounts", () => {
+  it("detects CI check failures and review changes requested with repo, branch, and check names", () => {
+    const queryClient = new QueryClient();
+    const identities: Record<string, PrIdentity> = {
+      [prRefKey(prA)]: {
+        title: "PR A",
+        headRefName: "feat/purr-feature",
+        asOf: new Date().toISOString(),
+      },
+      [prRefKey(prB)]: {
+        title: "PR B",
+        headRefName: "fix/widget-bug",
+        asOf: new Date().toISOString(),
+      },
+    };
+
+    const checksA: PrChecksPayload = makeChecksPayload({
+      checks: makeChecksRollup({
+        overall: "failure",
+        checks: [
+          {
+            name: "test-node-22",
+            status: "COMPLETED",
+            conclusion: "FAILURE",
+            startedAt: "2026-09-22T00:00:00Z",
+            completedAt: "2026-09-22T00:05:00Z",
+            url: "https://ci/test",
+          },
+          {
+            name: "lint",
+            status: "COMPLETED",
+            conclusion: "SUCCESS",
+            startedAt: "2026-09-22T00:00:00Z",
+            completedAt: "2026-09-22T00:01:00Z",
+            url: null,
+          },
+        ],
+      }),
+    });
+
+    const checksB: PrChecksPayload = makeChecksPayload({
+      review: makeReviewState({
+        decision: "changes_requested",
+      }),
+    });
+
+    queryClient.setQueryData(checksKey(prA), checksA);
+    queryClient.setQueryData(checksKey(prB), checksB);
+
+    const counts = computeGroupStatusCounts([prA, prB], identities, queryClient);
+
+    expect(counts.checksFailed).toBe(1);
+    expect(counts.changesRequested).toBe(1);
+    expect(counts.failingItems).toHaveLength(2);
+
+    expect(counts.failingItems[0]).toEqual({
+      tab: prA,
+      repo: "octo/purr#1",
+      branch: "feat/purr-feature",
+      title: "PR A",
+      failingChecks: ["test-node-22"],
+      reviewDecision: undefined,
+    });
+
+    expect(counts.failingItems[1]).toEqual({
+      tab: prB,
+      repo: "octo/widgets#2",
+      branch: "fix/widget-bug",
+      title: "PR B",
+      failingChecks: [],
+      reviewDecision: "changes_requested",
+    });
+  });
+
+  it("detects approved and merged statuses", () => {
+    const queryClient = new QueryClient();
+    const identities: Record<string, PrIdentity> = {
+      [prRefKey(prA)]: {
+        title: "PR A",
+        headRefName: "feat/approved-branch",
+        asOf: new Date().toISOString(),
+      },
+      [prRefKey(prB)]: {
+        title: "PR B",
+        headRefName: "main",
+        state: "MERGED",
+        asOf: new Date().toISOString(),
+      },
+    };
+
+    const checksA: PrChecksPayload = makeChecksPayload({
+      review: makeReviewState({
+        decision: "approved",
+      }),
+    });
+
+    queryClient.setQueryData(checksKey(prA), checksA);
+
+    const counts = computeGroupStatusCounts([prA, prB], identities, queryClient);
+
+    expect(counts.approved).toBe(1);
+    expect(counts.merged).toBe(1);
+    expect(counts.approvedItems[0]?.repo).toBe("octo/purr#1");
+    expect(counts.approvedItems[0]?.branch).toBe("feat/approved-branch");
+    expect(counts.mergedItems[0]?.repo).toBe("octo/widgets#2");
+  });
+});

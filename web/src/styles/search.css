@@ -370,3 +370,31 @@
   box-shadow: 0 16px 48px rgba(0, 0, 0, 0.35);
   padding: 12px;
 }
+
+.pr-selector-row-actions {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  margin-left: auto;
+}
+
+.pr-selector-row-menu-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 0 4px;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.pr-selector-row-menu-btn:hover,
+.pr-selector-row-menu-btn:focus-visible {
+  background: var(--control-hover);
+  color: var(--text);
+  border-color: var(--hairline);
+}

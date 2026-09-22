@@ -31,9 +31,9 @@ import {
   type ReactNode,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { FinderScope, RemoteSearchState, SearchResultPr } from "@purr/api-types";
+import type { FinderScope, PrIdentity, RemoteSearchState, SearchResultPr } from "@purr/api-types";
 
-import { openPr, openPrFromText } from "../actions.ts";
+import { openPr, openPrBackground, openPrFromText } from "../actions.ts";
 import {
   initialScope,
   inScope,
@@ -56,9 +56,11 @@ import { useDebouncedValue } from "../lib/useDebounced.ts";
 import { focusableIn } from "../lib/focusTrap.ts";
 import { useModalDismiss } from "../lib/useModalDismiss.ts";
 import { useBoot, usePrSearch, useRecentPrs } from "../queries.ts";
-import { closeActiveModal, useUi } from "../store.ts";
+import { addTabsToGroup, closeActiveModal, createTabGroup, toast, useUi } from "../store.ts";
 import { ScopeMenu } from "./ScopeMenu.tsx";
 import { LoadingLine, Spinner } from "./Spinner.tsx";
+import { Menu } from "../ui/Menu/Menu.tsx";
+import { prRefKey } from "../lib/prRef.ts";
 
 const MAX_RESULTS = 20;
 
@@ -219,6 +221,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const tabGroups = useUi((state) => state.tabGroups);
   // null means "not chosen yet" — the scope stays DERIVED from boot/recents
   // until the user says otherwise, so late-arriving data still lands.
   //
@@ -746,6 +749,73 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
             }}
           >
             <Row pr={pr} scope={scope} />
+            <span
+              className="pr-selector-row-actions"
+              onMouseDown={(event) => event.stopPropagation()}
+              onClick={(event) => event.stopPropagation()}
+            >
+              <Menu.Root>
+                <Menu.Trigger
+                  type="button"
+                  tabIndex={-1}
+                  className="pr-selector-row-menu-btn"
+                  aria-label={`Actions for #${pr.number}`}
+                  onMouseDown={(event) => event.stopPropagation()}
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  ⋯
+                </Menu.Trigger>
+                <Menu.Portal>
+                  <Menu.Positioner align="end" side="bottom" sideOffset={4}>
+                    <Menu.Popup tone="pop">
+                      {tabGroups && tabGroups.length > 0 && (
+                        <>
+                          <Menu.Group>
+                            <Menu.GroupLabel>Add to group</Menu.GroupLabel>
+                            {tabGroups.map((g) => (
+                              <Menu.Item
+                                key={g.id}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  const ref = { owner: pr.owner, repo: pr.repo, number: pr.number };
+                                  const identity: PrIdentity = {
+                                    title: pr.title ?? "",
+                                    headRefName: pr.branch,
+                                    asOf: new Date().toISOString(),
+                                  };
+                                  openPrBackground(ref, identity);
+                                  addTabsToGroup(g.id, [prRefKey(ref)]);
+                                  toast(`Added to ${g.name}`);
+                                }}
+                              >
+                                {g.name}
+                              </Menu.Item>
+                            ))}
+                          </Menu.Group>
+                          <Menu.Separator />
+                        </>
+                      )}
+                      <Menu.Item
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          const ref = { owner: pr.owner, repo: pr.repo, number: pr.number };
+                          const identity: PrIdentity = {
+                            title: pr.title ?? "",
+                            headRefName: pr.branch,
+                            asOf: new Date().toISOString(),
+                          };
+                          openPrBackground(ref, identity);
+                          createTabGroup([prRefKey(ref)], pr.title ?? `#${pr.number}`);
+                          toast("Created group");
+                        }}
+                      >
+                        New group with this PR
+                      </Menu.Item>
+                    </Menu.Popup>
+                  </Menu.Positioner>
+                </Menu.Portal>
+              </Menu.Root>
+            </span>
           </li>
         ))}
       </ul>

@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactElement } from "react";
-import type { BrowsePayload, BrowsePrRow } from "@purr/api-types";
+import type { BrowsePayload, BrowsePrRow, PrRefPayload } from "@purr/api-types";
 
 import {
   makeComment,
@@ -1115,6 +1115,60 @@ describe("PrBrowser toolbar refresh icon", () => {
       const rowXTr = screen.getByText("Row X").closest("tr");
       fireEvent.click(rowXTr!, { metaKey: true }); // metaKey: background-open, stays on the dashboard
       expect(activeTitle()).toBe("Row X");
+    });
+
+    it("renders a clear Open session badge and pr-browser-row-open on rows that are already open in a session", async () => {
+      const openRef: PrRefPayload = { owner: "octo", repo: "purr", number: 1 };
+      resetUi({
+        pr: null,
+        tabs: [openRef],
+      });
+      stubBrowseFetch(() =>
+        okPayload([row({ number: 1, title: "Open PR" }), row({ number: 2, title: "Other PR" })]),
+      );
+      renderBrowser();
+      await waitFor(() => expect(screen.getByText("Open PR")).toBeDefined());
+
+      const openTr = screen.getByText("Open PR").closest("tr");
+      expect(openTr?.classList.contains("pr-browser-row-open")).toBe(true);
+      expect(openTr?.querySelector(".pr-browser-open-session-chip")?.textContent).toContain("Open");
+
+      const otherTr = screen.getByText("Other PR").closest("tr");
+      expect(otherTr?.classList.contains("pr-browser-row-open")).toBe(false);
+      expect(otherTr?.querySelector(".pr-browser-open-session-chip")).toBeNull();
+    });
+
+    it("allows adding a PR to a group or creating a new group from the row actions menu without navigating away", async () => {
+      resetUi({
+        pr: null,
+        tabs: [],
+        tabGroups: [
+          {
+            id: "group-1",
+            name: "Core Features",
+            keys: [],
+          },
+        ],
+      });
+      stubBrowseFetch(() => okPayload([row({ number: 1, title: "Feature PR" })]));
+      renderBrowser();
+      await waitFor(() => expect(screen.getByText("Feature PR")).toBeDefined());
+
+      // Open ⋯ menu on row
+      const actionsMenuBtn = screen.getByRole("button", { name: "Actions for octo/purr#1" });
+      fireEvent.click(actionsMenuBtn);
+
+      const addToGroupItem = await screen.findByText("Core Features");
+      expect(addToGroupItem).toBeDefined();
+
+      fireEvent.click(addToGroupItem);
+
+      // Verify PR was added to tabs in background and added to group
+      const state = useUi.getState();
+      expect(state.pr).toBeNull(); // Still on browse view, not navigated away!
+      expect(state.tabs).toHaveLength(1);
+      expect(state.tabs[0]?.number).toBe(1);
+      expect(state.tabGroups[0]?.keys).toContain("octo/purr#1");
     });
   });
 });

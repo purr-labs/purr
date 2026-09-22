@@ -250,6 +250,61 @@ describe("SessionList", () => {
     expect(useUi.getState().tabs).toEqual([prB, prA]);
   });
 
+  it("Auto-group now button triggers autoGroupNow in Open sessions toolbar", () => {
+    resetUi({
+      pr: null,
+      tabs: [prA, prB],
+      tabGroups: [],
+      identities: {
+        "octo/purr#7": { title: "Shared Feature Title", asOf: "2026-09-01T00:00:00Z" },
+        "octo/widgets#42": { title: "Shared Feature Title", asOf: "2026-09-01T00:00:00Z" },
+      },
+    });
+
+    render(<SessionList />);
+    const btn = screen.getByRole("button", { name: "Auto-group now" });
+    expect(btn).toBeDefined();
+
+    fireEvent.click(btn);
+    expect(useUi.getState().tabGroups).toHaveLength(1);
+    expect(useUi.getState().tabGroups[0]?.title).toBe("Shared Feature Title");
+  });
+
+  it("dragging row in Open sessions view shows drop indicator line on target row", () => {
+    resetUi({
+      pr: null,
+      tabs: [prA, prB],
+      tabGroups: [],
+      identities: {
+        "octo/purr#7": { title: "PR A", asOf: "2026-09-01T00:00:00Z" },
+        "octo/widgets#42": { title: "PR B", asOf: "2026-09-01T00:00:00Z" },
+      },
+    });
+
+    const { container } = render(<SessionList />);
+
+    const rowA = screen.getByRole("button", { name: /octo\/purr#7/i });
+    const rowB = screen.getByRole("button", { name: /octo\/widgets#42/i });
+    rowA.getBoundingClientRect = () => new DOMRect(0, 0, 360, 40);
+    rowB.getBoundingClientRect = () => new DOMRect(0, 50, 360, 40);
+
+    const wrappers = container.querySelectorAll('[class*="row-wrapper"]');
+    expect(wrappers).toHaveLength(2);
+
+    fireEvent.pointerDown(rowA, { pointerId: 1, clientY: 10, button: 0 });
+    fireEvent(
+      window,
+      new PointerEvent("pointermove", { pointerId: 1, clientY: 70, bubbles: true }),
+    );
+
+    // Drop indicator appears on row B
+    expect(wrappers[1]?.className).toContain("drop-after");
+
+    fireEvent(window, new PointerEvent("pointerup", { pointerId: 1, clientY: 70, bubbles: true }));
+    expect(wrappers[1]?.className).not.toContain("drop-after");
+    expect(useUi.getState().tabs).toEqual([prB, prA]);
+  });
+
   it("stack header includes ⋯ menu with move, close all, and sweep closed", () => {
     const sKey = stackGroupKey(prA, 100);
     resetUi({
@@ -420,5 +475,56 @@ describe("SessionList", () => {
     fireEvent.click(expandBtn);
     expect(useUi.getState().collapsedStackKeys).not.toContain("octo/purr/stack:100");
     expect(screen.getByText("PR 7")).toBeDefined();
+  });
+
+  it("row options menu allows adding to group, removing from group, and closing session", () => {
+    resetUi({
+      pr: null,
+      tabs: [prA, prB],
+      tabGroups: [
+        {
+          id: "g1",
+          name: "Group 1",
+          keys: ["octo/purr#7"],
+        },
+        {
+          id: "g2",
+          name: "Group 2",
+          keys: ["octo/widgets#42"],
+        },
+      ],
+      identities: {
+        "octo/purr#7": { title: "PR 7", asOf: "2026-09-01T00:00:00Z" },
+        "octo/widgets#42": { title: "Widgets PR", asOf: "2026-09-01T00:00:00Z" },
+      },
+    });
+
+    render(<SessionList />);
+
+    // Options menu button for prA
+    const menuBtnA = screen.getByRole("button", { name: "Actions for #7" });
+    fireEvent.click(menuBtnA);
+
+    // Shows "Add to group" with Group 2
+    expect(screen.getByText("Add to group")).toBeDefined();
+    expect(screen.getByRole("menuitem", { name: "Group 2" })).toBeDefined();
+    // Shows "Remove from group"
+    expect(screen.getByText("Remove from group")).toBeDefined();
+    // Shows "Close session"
+    expect(screen.getByText("Close session")).toBeDefined();
+
+    // Click "Remove from group"
+    fireEvent.click(screen.getByText("Remove from group"));
+    expect(useUi.getState().tabGroups.find((g) => g.id === "g1")).toBeUndefined();
+
+    // Open options menu again on prA
+    const freshMenuBtnA = screen.getByRole("button", { name: "Actions for #7" });
+    fireEvent.click(freshMenuBtnA);
+    // Now "Remove from group" should not be shown since it's no longer in a custom group
+    expect(screen.queryByText("Remove from group")).toBeNull();
+
+    // Click "Close session"
+    fireEvent.click(screen.getByText("Close session"));
+    expect(useUi.getState().tabs).toEqual([prB]);
   });
 });
