@@ -45,6 +45,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { notifyManager } from "@tanstack/react-query";
 
 import { api, post } from "./api.ts";
+import type { CommentLinkContext } from "./lib/commentLinkTarget.ts";
 import { deriveCourt, type CourtVerdict } from "./lib/court.ts";
 import { buildParticipantKinds, resolveMentionUrl } from "./lib/mentionLinks.ts";
 import { parsePrRefKey, prRefKey } from "./lib/prRef.ts";
@@ -100,6 +101,131 @@ export const useCommentRepo = (): { owner: string; repo: string } | undefined =>
   return useMemo(
     () => (pr ? { owner: pr.owner, repo: pr.repo } : undefined),
     [pr?.owner, pr?.repo],
+  );
+};
+
+/**
+ * Everything `resolveCommentLink` needs to decide whether a GitHub link in a
+ * comment body can be serviced in-app: which repository and PR are routed, and
+ * which commits and files this review actually covers.
+ *
+ * Assembled here rather than in the component so the gates read from ONE place.
+ * Every field comes from data already fetched — `useSession`'s `commits[].oid`
+ * and `headFiles[].path` — so this adds no request of its own.
+ *
+ * Before the route settles, or while the session is still loading, the context
+ * is deliberately empty and `resolveCommentLink` then refuses everything, so
+ * links behave exactly as they do today. That is the correct degradation rather
+ * than a gap: intercepting against a half-known review would send the reader
+ * somewhere the permalink did not point.
+ */
+/**
+ * Every issue-or-PR reference written in a body, as `owner/repo#number` keys.
+ *
+ * Mirrors what `githubPipeline` actually linkifies: a bare `#N` and `GH-N`
+ * against the current repository, and an explicit `owner/repo#N` against
+ * whichever repository it names — cross-repository references are linkified
+ * too, and a PR in another repository is openable (`commentLinkTarget.ts`), so
+ * they must be confirmable as well.
+ *
+ * Over-collecting is harmless: an extra number simply comes back unresolved.
+ * This therefore does not try to reproduce the renderer's code-span rules.
+ */
+const CROSS_REPO_REFERENCE = /(?:^|[^\w/])([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)#(\d+)(?!\w)/g;
+const OWN_REPO_REFERENCE = /(?:^|[^\w/])(?:#|GH-|gh-)(\d+)(?!\w)/g;
+
+const collectReferenceKeys = (
+  bodies: readonly (string | null | undefined)[],
+  repo: { owner: string; repo: string } | undefined,
+): string[] => {
+  const keys = new Set<string>();
+  const add = (owner: string, name: string, raw: string): void => {
+    const value = Number(raw);
+    if (Number.isSafeInteger(value) && value > 0) {
+      keys.add(`${owner.toLowerCase()}/${name.toLowerCase()}#${String(value)}`);
+    }
+  };
+  for (const body of bodies) {
+    if (!body) continue;
+    for (const match of body.matchAll(CROSS_REPO_REFERENCE)) {
+      add(match[1]!, match[2]!, match[3]!);
+    }
+    if (repo) {
+      for (const match of body.matchAll(OWN_REPO_REFERENCE)) {
+        add(repo.owner, repo.repo, match[1]!);
+      }
+    }
+  }
+  return [...keys].toSorted();
+};
+
+/**
+ * The `owner/repo#N` keys GitHub confirms are PULL REQUESTS, for every `#N`
+ * written anywhere in this review.
+ *
+ * purr's own `#N` linkification emits an `/issues/N` URL, because GitHub shares
+ * one numbering space between issues and pull requests. The URL cannot say
+ * which it is, so it has to be asked — and until it answers, such links behave
+ * exactly as they do today and go to GitHub.
+ *
+ * ONE request for the whole view, not one per reference or per comment. Every
+ * caller derives the same query key from the same cached bodies, so React Query
+ * collapses them into a single fetch. The route is already batched and capped
+ * server-side, is not PR-scoped (so it can never start a clone), and its answers
+ * never go stale — a number does not stop being a pull request.
+ */
+const useConfirmedPulls = (
+  repo: { owner: string; repo: string } | undefined,
+): ReadonlySet<string> => {
+  const { data: sessionData } = useSession();
+  const { data: reviewData } = useReview();
+  const keys = useMemo(
+    () =>
+      collectReferenceKeys(
+        [
+          sessionData?.pr.body,
+          ...(reviewData?.threads.flatMap((thread) => thread.comments.map((c) => c.body)) ?? []),
+          ...(reviewData?.conversation.map((comment) => comment.body) ?? []),
+        ],
+        repo,
+      ).slice(0, MAX_IDENTITY_KEYS_PER_REQUEST),
+    [sessionData?.pr.body, reviewData?.threads, reviewData?.conversation, repo?.owner, repo?.repo],
+  );
+  const requested = identityRequestParam(keys);
+  const query = useQuery({
+    queryKey: identityQueryKey(requested),
+    enabled: keys.length > 0,
+    staleTime: Infinity,
+    retry: false,
+    queryFn: () =>
+      api<PrIdentitiesPayload>(`/api/prs/identity?prs=${encodeURIComponent(requested)}`),
+  });
+  const { data } = query;
+  return useMemo(() => {
+    // A key is only confirmed when GitHub actually answered. A `remote.status`
+    // other than `ok` means no remote answer at all, and an ABSENT key means
+    // the number is not a pull request the viewer can see — an issue, usually.
+    if (data?.remote.status !== "ok") return new Set<string>();
+    return new Set(Object.keys(data.identities));
+  }, [data]);
+};
+
+export const useCommentLinkContext = (): CommentLinkContext => {
+  const repo = useCommentRepo();
+  const pr = useRoutedPr();
+  const session = useSession();
+  const commits = session.data?.commits;
+  const headFiles = session.data?.headFiles;
+  const confirmedPulls = useConfirmedPulls(repo);
+  return useMemo(
+    () => ({
+      repo,
+      number: pr?.number,
+      revs: commits?.map((commit) => commit.oid) ?? [],
+      paths: headFiles?.map((file) => file.path) ?? [],
+      confirmedPulls,
+    }),
+    [repo, pr?.number, commits, headFiles, confirmedPulls],
   );
 };
 

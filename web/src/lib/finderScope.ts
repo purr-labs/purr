@@ -15,12 +15,9 @@
 // sense" (feedback #19) asks for.
 
 import type { FinderScope, PrRefPayload } from "@purr/api-types";
+import { isValidRepoSegment } from "@purr/github-refs";
 
 import { persistSession, readSession } from "./uiState.ts";
-
-/** Mirrors `isValidRepoSegment` in src/repoName.ts — the server's own rule. */
-const isValidRepoSegment = (segment: string): boolean =>
-  /^[\w.-]+$/.test(segment) && segment !== "." && segment !== ".." && !segment.startsWith("-");
 
 /**
  * The `scope=` query parameter, spelled exactly as the server parses it (the

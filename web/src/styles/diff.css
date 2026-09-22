@@ -581,16 +581,14 @@ tr.thread-range td.code {
   margin-top: 6px;
 }
 
+/* `<details>` in a comment body is now always the AUTHOR's own — an automated
+   review summary, typically. The two rules that used to sit here styled purr's
+   retired "show all" collapse: one recoloured the `<em>` in its summary, which
+   would now silently restyle an author's emphasis, and one spaced a wrapper
+   `<div>` the markdown renderer never emits. */
 .comment-body summary {
   cursor: pointer;
   color: var(--text-muted);
-}
-.comment-body summary em {
-  color: var(--accent);
-  font-style: normal;
-}
-.comment-body details > div {
-  margin-top: 6px;
 }
 
 .blame-panel {

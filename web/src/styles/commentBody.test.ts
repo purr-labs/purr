@@ -127,6 +127,34 @@ describe("comment body constructs that could not previously render", () => {
     expect(decl(ruleBody(".comment-body p"), "margin")).not.toBe("");
   });
 
+  it("distinguishes a link purr will open in-app", () => {
+    // Whether a GitHub link navigates inside purr or leaves for the browser is
+    // otherwise invisible until clicked. See `lib/commentLinkTarget.ts`.
+    expect(decl(ruleBody(".comment-body a.in-purr-link"), "text-decoration")).toContain("dotted");
+  });
+
+  it("gives the in-app marker a glyph, not only an underline", () => {
+    // Checked in a browser: a dotted underline alone is indistinguishable from
+    // a solid one at 13px, so the underline cannot be the whole cue.
+    expect(decl(ruleBody(".comment-body a.in-purr-link::after"), "content")).not.toBe("");
+  });
+
+  it("gives inline code its own surface, not just a different font", () => {
+    // A font change alone does not separate `code` from prose — GitHub fills
+    // the background. Scoped away from `pre`, which already carries a surface
+    // of its own; stacking a second one inside it reads as a double box.
+    const body = ruleBody(".comment-body :not(pre) > code");
+    expect(decl(body, "background")).not.toBe("");
+  });
+
+  it("fills inline code translucently, so it reads on every surface", () => {
+    // Comment bodies render on more than one background — the conversation pane
+    // is itself `--bg-sunken` — so a fixed `--bg-sunken` fill would be
+    // invisible in exactly the place comments are read most.
+    const background = decl(ruleBody(".comment-body :not(pre) > code"), "background");
+    expect(background).toContain("color-mix");
+  });
+
   it("styles block quotes with a leading rule and muted text", () => {
     const body = ruleBody(".comment-body blockquote");
     expect(decl(body, "border-left")).not.toBe("");

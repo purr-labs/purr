@@ -3965,3 +3965,86 @@ describe("adding comments on inactive left split panes in multiple split panes",
     fireEvent.pointerUp(window, { button: 0, buttons: 0, pointerId: 1 });
   });
 });
+
+/** Clicks the single anchor inside a rendered comment body. Returns false when
+ * the handler called `preventDefault` — i.e. when purr claimed the link. */
+const clickCommentLink = (): boolean => {
+  const link = document.querySelector("a");
+  if (!link) throw new Error("no link rendered");
+  return fireEvent.click(link, { bubbles: true, button: 0 });
+};
+
+// `makeSession()` already carries commit `c1oid` and the file `src/widget.ts`,
+// which is exactly the shape a permalink into this PR would cite. An EXACT rev
+// match resolves whatever its length; the seven-character minimum in
+// `resolveCommentLink` governs abbreviated PREFIX matches only.
+const blobPermalink = (path: string, repo = "octo/purr"): string =>
+  `see https://github.com/${repo}/blob/c1oid/${path}#L42`;
+
+describe("CommentBody in-purr link navigation", () => {
+  it("sends a blob permalink in this PR to the file and line, in-app", () => {
+    resetUi();
+    renderWithData(<CommentBody text={blobPermalink("src/widget.ts")} />);
+    expect(clickCommentLink()).toBe(false);
+    // `focusLine` is a line KEY on the RIGHT (new) side — a permalink cites the
+    // file's contents at a revision, not the pre-change text.
+    expect(useUi.getState().focusLine).toBe("RIGHT:42");
+  });
+
+  it("leaves a link purr cannot service alone, so the browser follows it", () => {
+    resetUi();
+    // Same shape, but a file absent from this PR's diff: there is no section to
+    // land on, so nothing may be intercepted.
+    renderWithData(<CommentBody text={blobPermalink("src/absent.ts")} />);
+    expect(clickCommentLink()).toBe(true);
+    expect(useUi.getState().focusLine).toBeNull();
+  });
+
+  it("marks a link purr will handle, so the behaviour is visible before the click", () => {
+    // Without a marker, whether a link navigates in-app or leaves for GitHub is
+    // invisible until it is clicked. The class is applied AFTER render rather
+    // than baked into the markup: the decision depends on session data, and
+    // making `markdown()` depend on that would re-render every comment body
+    // whenever commits or files refetch.
+    resetUi();
+    renderWithData(<CommentBody text={blobPermalink("src/widget.ts")} />);
+    expect(document.querySelector("a")?.classList.contains("in-purr-link")).toBe(true);
+  });
+
+  it("does not mark a link it will not handle", () => {
+    resetUi();
+    renderWithData(<CommentBody text={blobPermalink("src/absent.ts")} />);
+    expect(document.querySelector("a")?.classList.contains("in-purr-link")).toBe(false);
+  });
+
+  it("leaves a link to another repository alone", () => {
+    resetUi();
+    renderWithData(<CommentBody text={blobPermalink("src/widget.ts", "other/repo")} />);
+    expect(clickCommentLink()).toBe(true);
+    expect(useUi.getState().focusLine).toBeNull();
+  });
+});
+
+describe("CommentBody renders long bodies in full", () => {
+  // A long body used to be hidden behind a `<details>` whose `<summary>` was the
+  // first 180 characters of RAW markdown. That had three problems at once: the
+  // preview was unrendered source, `<summary>` stays visible when a `<details>`
+  // is open so the raw preview and the rendered body showed together, and a PR
+  // description — which GitHub always renders in full — was collapsed by it.
+  const longBody = `${"#".repeat(1)} Heading\n\n${"Some prose about the change. ".repeat(40)}\n\n\`inline\``;
+
+  it("renders markdown immediately, with no collapse to click through", () => {
+    resetUi();
+    renderWithData(<CommentBody text={longBody} />);
+    expect(document.querySelector("details")).toBeNull();
+    expect(document.querySelector(".comment-body h1")?.textContent).toBe("Heading");
+    expect(document.querySelector(".comment-body code")?.textContent).toBe("inline");
+  });
+
+  it("does not show raw markdown source alongside the rendered body", () => {
+    resetUi();
+    renderWithData(<CommentBody text={longBody} />);
+    expect(document.body.textContent).not.toContain("# Heading");
+    expect(document.body.textContent).not.toContain("show all");
+  });
+});

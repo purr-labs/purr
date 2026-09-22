@@ -42,7 +42,7 @@ import type {
 import { isNetworkError, isOnline } from "./connectivity.ts";
 import { ghBudget, type GhBudget } from "./ghBudget.ts";
 import { RateLimitedError } from "./github.ts";
-import { isValidRepoSegment } from "./repoName.ts";
+import { isValidRepoSegment } from "@purr/github-refs";
 import { refKey } from "./sessions.ts";
 
 /**

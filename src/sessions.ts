@@ -8,7 +8,6 @@ import { isAbsolute, join, relative } from "node:path";
 
 import * as git from "./git.ts";
 import * as github from "./github.ts";
-import { isValidRepoSegment } from "./repoName.ts";
 import * as review from "./review.ts";
 import type { Session } from "./review.ts";
 import * as store from "./state.ts";
@@ -20,6 +19,7 @@ import type {
   RecentPr,
   ReviewPayload,
 } from "@purr/api-types";
+import { isValidRepoSegment, parsePrRef } from "@purr/github-refs";
 
 /** A fully-qualified PR reference — the key everything here is scoped by. */
 export type PrRef = PrRefPayload;
@@ -33,42 +33,14 @@ export const refKey = ({ owner, repo, number }: PrRef): string =>
   `${owner}/${repo}#${number}`.toLowerCase();
 
 /**
- * Re-exported from the leaf `src/repoName.ts`, where it moved so `src/github.ts`
- * can apply the same rule to gh's own search results (sessions imports github,
- * so the rule cannot live here). Callers keep importing it from sessions.
+ * Re-exported from `@purr/github-refs`. Callers keep importing them from sessions.
  */
-export { isValidRepoSegment };
+export { isValidRepoSegment, parsePrRef };
 
 const makePrRef = (owner: string, repo: string, number: number): PrRef | null =>
   isValidRepoSegment(owner) && isValidRepoSegment(repo)
     ? { owner: owner.toLowerCase(), repo: repo.toLowerCase(), number }
     : null;
-
-const REF_PATTERNS: RegExp[] = [
-  /^([\w.-]+)\/([\w.-]+)#(\d+)$/, // owner/repo#N
-  /^https?:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[/?#].*)?$/, // PR URL
-];
-
-/**
- * Parses a PR reference: a bare number (resolved against `currentRepo`, when
- * known), a GitHub PR URL, or `owner/repo#N`. Returns null when unparseable.
- */
-export const parsePrRef = (input: string, currentRepo?: string | null): PrRef | null => {
-  const text = input.trim();
-  if (/^#?\d+$/.test(text)) {
-    if (!currentRepo) return null;
-    const [owner, repo] = currentRepo.split("/");
-    if (!owner || !repo) return null;
-    return makePrRef(owner, repo, Number(text.replace("#", "")));
-  }
-  for (const pattern of REF_PATTERNS) {
-    const match = pattern.exec(text);
-    if (match?.[1] && match[2] && match[3]) {
-      return makePrRef(match[1], match[2], Number(match[3]));
-    }
-  }
-  return null;
-};
 
 /**
  * The clone cache follows XDG cache semantics: throwaway, rebuildable data.

@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 
 import { reportGhFailure, reportGhSuccess } from "./connectivity.ts";
 import { ghBudget, type RateLimitReport } from "./ghBudget.ts";
-import { splitRepoName } from "./repoName.ts";
+import { splitRepoName } from "@purr/github-refs";
 
 import type {
   BrowsePrRow,

@@ -14,6 +14,9 @@ importers:
       '@purr/api-types':
         specifier: workspace:*
         version: link:packages/api-types
+      '@purr/github-refs':
+        specifier: workspace:*
+        version: link:packages/github-refs
       '@purr/scope':
         specifier: workspace:*
         version: link:packages/scope
@@ -102,6 +105,8 @@ importers:
       zod:
         specifier: ^4.6.5
         version: 4.6.5
+
+  packages/github-refs: {}
 
   packages/scope:
     dependencies:

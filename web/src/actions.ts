@@ -887,6 +887,20 @@ export const moveCommit = (delta: number): void => {
 /* ------------------------------------------------------------ folder view */
 
 /**
+ * Sends the reader to a file, and optionally a line within it — the
+ * destination of a GitHub blob permalink written in a comment body (see
+ * `lib/commentLinkTarget.ts`).
+ *
+ * `focusLine` is a line KEY, not a number. A blob permalink addresses the
+ * file's contents at a revision, which is the RIGHT (new) side of the diff;
+ * pointing it at LEFT would land on the pre-change text the link never cited.
+ */
+export const goToFileLine = (path: string, line: number | null): void => {
+  selectFile(path);
+  useUi.setState({ focusLine: line === null ? null : `RIGHT:${String(line)}` });
+};
+
+/**
  * Opens the folder ("document") view rooted at `dir` ("" = the whole scope)
  * in the active panel. The active file stays the active section when it lives
  * under the folder; otherwise the first unreviewed file under it is picked.

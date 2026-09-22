@@ -57,6 +57,9 @@ import {
   jumpToChangesSince,
   jumpToOriginalCommit,
   openBlame,
+  goToFileLine,
+  openPr,
+  openPrBackground,
   renameNote,
   replyToThread,
   retryThreadPlacement,
@@ -130,6 +133,7 @@ import {
 import { inSelection, selectionAnchor } from "../lib/lineSelection.ts";
 import { useSplitSelectionIsolation } from "../lib/useSplitSelectionIsolation.ts";
 import { REACTION_CONTENTS, REACTION_EMOJI } from "../lib/reactions.ts";
+import { resolveCommentLink, type CommentLinkContext } from "../lib/commentLinkTarget.ts";
 import { hasSuggestion, rangeText } from "../lib/suggestions.ts";
 import { isLocalThread, threadLocationLine, threadLocationStart } from "../lib/threads.ts";
 import {
@@ -170,6 +174,7 @@ import {
   useDiff,
   useFileBlame,
   useLineMaps,
+  useCommentLinkContext,
   useCommentRepo,
   useImageUrlResolver,
   useMentionUrlResolver,
@@ -207,8 +212,6 @@ import {
   type SvgDiffViewMode,
 } from "../store.ts";
 
-const LONG_COMMENT = 600;
-
 /* ------------------------------------------------- comment primitives
  *
  * `CommentBody`, `CommentTime`, `Reactions`, `EditControls`, `CommentEditor`
@@ -218,6 +221,56 @@ const LONG_COMMENT = 600;
  * `ConversationPane.tsx` (issue comments and timeline rows) and the review
  * inbox / review bar (pending-comment rows).
  */
+
+/**
+ * Sends a click on a GitHub link inside a comment body to the place purr can
+ * show it, when there is one.
+ *
+ * The anchor keeps its real github.com href throughout — this only ever calls
+ * `preventDefault` when `resolveCommentLink` returns a target it can honour.
+ * Every other case (an unparseable URL, another repository, a revision outside
+ * this PR, a file not in the diff, no routed PR at all) simply falls through
+ * and the browser follows the link, which is why there is no failure path to
+ * design for here.
+ *
+ * A modifier click is left alone entirely: ⌘/Ctrl/shift/middle-click mean
+ * "open this elsewhere", and a reader who asks for a new browser tab should get
+ * github.com — except for another PR, where purr has a real background-tab
+ * equivalent and uses it.
+ */
+const handleCommentLinkClick = (
+  event: React.MouseEvent<HTMLDivElement>,
+  context: CommentLinkContext,
+): void => {
+  if (event.defaultPrevented || event.button !== 0) return;
+  const anchor = event.target instanceof HTMLElement ? event.target.closest("a") : null;
+  if (!anchor) return;
+
+  const target = resolveCommentLink(anchor.getAttribute("href") ?? "", context);
+  if (!target) return;
+
+  const wantsNewTab = event.metaKey || event.ctrlKey || event.shiftKey;
+
+  if (target.kind === "pr") {
+    event.preventDefault();
+    if (wantsNewTab) openPrBackground(target.ref);
+    else openPr(target.ref);
+    return;
+  }
+
+  if (target.kind === "file") {
+    // A modifier click has no in-app "new tab for a file", so let the browser
+    // honour what the reader actually asked for.
+    if (wantsNewTab) return;
+    event.preventDefault();
+    goToFileLine(target.path, target.line);
+    return;
+  }
+
+  // `conversation` — a link to the PR being read. purr has no action that
+  // focuses the conversation, so rather than invent navigation this falls
+  // through to github.com like any other link.
+};
 
 const handleMarkdownImageClick = (e: React.MouseEvent<HTMLDivElement>): void => {
   const target = e.target instanceof HTMLElement ? e.target : null;
@@ -304,14 +357,38 @@ const RenderedMarkdown = ({
     [containerRef],
   );
 
-  return (
-    <div
-      ref={setRefs}
-      dangerouslySetInnerHTML={html}
-      onClick={handleMarkdownImageClick}
-      {...rest}
-    />
+  const linkContext = useCommentLinkContext();
+
+  // Marks the anchors purr will actually claim, so a reader can tell before
+  // clicking. Done here rather than inside `markdown()` deliberately: whether a
+  // link resolves depends on which commits and files this review covers, and
+  // threading that into the renderer would make every comment body re-render
+  // whenever the session refetches — and would mean widening the sanitizer's
+  // class allowlist for a class the sanitizer never needs to see.
+  //
+  // Re-runs when the rendered HTML changes (React has replaced the nodes) or
+  // when the context does (a link that could not resolve during loading may
+  // resolve once the session arrives).
+  useEffect(() => {
+    const el = localRef.current;
+    if (!el) return;
+    for (const anchor of el.querySelectorAll("a[href]")) {
+      const target = resolveCommentLink(anchor.getAttribute("href") ?? "", linkContext);
+      // `conversation` is resolvable but deliberately not acted on, so it must
+      // not be advertised as in-app either.
+      anchor.classList.toggle("in-purr-link", target !== null && target.kind !== "conversation");
+    }
+  }, [html, linkContext]);
+
+  const onClick = useCallback(
+    (event: React.MouseEvent<HTMLDivElement>) => {
+      handleCommentLinkClick(event, linkContext);
+      handleMarkdownImageClick(event);
+    },
+    [linkContext],
   );
+
+  return <div ref={setRefs} dangerouslySetInnerHTML={html} onClick={onClick} {...rest} />;
 };
 
 /**
@@ -336,10 +413,6 @@ export const CommentBody = ({
   // too, via the normal markdown path below, instead of drawing a "Suggested
   // change" diff with an apply link pointing at a button that isn't there.
   if (suggested && anchor !== null) {
-    // Suggestion-bearing bodies skip the LONG_COMMENT `<details>` collapse on
-    // purpose: its summary is the first 180 raw characters, which for these
-    // comments is the fence itself — collapsing the one thing the reader needs
-    // to SEE (the proposed diff) behind unrendered backticks.
     return (
       <>
         <SuggestionBody
@@ -353,19 +426,11 @@ export const CommentBody = ({
       </>
     );
   }
-  return text.length <= LONG_COMMENT ? (
+  return (
     <>
       <RenderedMarkdown text={text} containerRef={containerRef} className="comment-body" />
       {hovercard}
     </>
-  ) : (
-    <details className="comment-body">
-      <summary>
-        {text.slice(0, 180)}… <em>show all</em>
-      </summary>
-      <RenderedMarkdown text={text} containerRef={containerRef} />
-      {hovercard}
-    </details>
   );
 };
 

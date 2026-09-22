@@ -326,6 +326,29 @@ td.num {
   color: var(--accent);
 }
 
+/* A link purr will open in-app rather than handing to the browser — applied by
+   `DiffPane.tsx`'s marker effect, which asks `resolveCommentLink` whether this
+   review can actually service it. The cue has to exist BEFORE the click,
+   because otherwise the two behaviours are indistinguishable until the reader
+   has already committed to one. Deliberately quiet: a dotted underline reads
+   as "this one is different" without turning every permalink in a review into
+   a decorated button. */
+.comment-body a.in-purr-link {
+  text-decoration: underline dotted;
+  text-underline-offset: var(--space-1);
+}
+
+/* A dotted underline alone proved invisible at body size when checked in a
+   browser, which defeats the point of having a cue at all. The glyph is what
+   actually reads; the underline is a secondary signal for anyone who does not
+   parse the arrow. */
+.comment-body a.in-purr-link::after {
+  content: "\21B3";
+  margin-left: var(--space-1);
+  font-size: 0.85em;
+  color: var(--text-muted);
+}
+
 .comment-body h1 {
   font-size: 1.5em;
   font-weight: var(--w-semibold);
@@ -441,6 +464,23 @@ td.num {
 .comment-body code {
   font-family: var(--mono);
   font-size: 12px;
+}
+
+/* Inline code needs a surface of its own: a font change alone does not separate
+   it from the prose around it, which is how it read before.
+
+   Scoped away from `pre`, which already carries a background and border from the
+   rule above — filling the `code` inside it as well reads as a box within a box.
+
+   The fill is TRANSLUCENT rather than a token because comment bodies render on
+   more than one surface: the conversation pane is `--bg-sunken` itself, so a
+   fixed `--bg-sunken` fill would be invisible in exactly the place comments are
+   read most. Mixing from `--border` keeps it theme-aware without needing a new
+   token. */
+.comment-body :not(pre) > code {
+  padding: 1px var(--space-2);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--border) 28%, transparent);
 }
 .comment-body hr {
   border: none;
