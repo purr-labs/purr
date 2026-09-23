@@ -9,60 +9,86 @@
 // by reading the variable itself (spike: finding 1).
 
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { userInfo } from "node:os";
+import { delimiter } from "node:path";
 
-import { mergePath, parseServeAddress, pathFromShellOutput } from "../src/desktopEnv.ts";
+import { ghMissingMessage, knownBinDirs, parseServeAddress } from "../src/desktopEnv.ts";
 import { type LaunchedWeb, launchWeb } from "../src/launch.ts";
+import { probeShell, resolveGhPath, shellCandidates } from "../src/shellPath.ts";
 
 /** Same value as `bin/purr.ts`: a keep-alive socket must not hold the process open. */
 const SHUTDOWN_GRACE_MS = 2_000;
 
-/** Same shape as `src/viewers.ts#has`; runs only at startup. */
-const onPath = (name: string): boolean => {
+/** Per shell. VS Code allows the same for its shell-environment resolution. */
+const SHELL_PROBE_TIMEOUT_MS = 10_000;
+
+/**
+ * Whether `gh --version` runs with `path` as PATH. Actually running it, not
+ * `command -v`: that needs a POSIX shell (none on Windows) and says nothing
+ * about a broken shim. The inherited PATH runs with the inherited env
+ * untouched — on Windows the variable is `Path`, and spreading `process.env`
+ * then adding `PATH` would hand the child both.
+ */
+const ghRuns = (path: string): boolean => {
   try {
-    execFileSync("command", ["-v", name], { shell: "/bin/sh", stdio: "ignore" });
+    execFileSync("gh", ["--version"], {
+      stdio: "ignore",
+      timeout: 5_000,
+      ...(path === process.env.PATH ? {} : { env: { ...process.env, PATH: path } }),
+    });
     return true;
   } catch {
     return false;
   }
 };
 
-/**
- * The PATH a login shell sees — where Homebrew, nix, asdf and friends put
- * themselves. Finder launches apps with `/usr/bin:/bin:/usr/sbin:/sbin`, which
- * has no `gh`. Login (`-l`), NOT interactive (`-i`): `.zshrc` may print, prompt,
- * or start tmux. Empty on failure or timeout.
- *
- * `exec /usr/bin/printenv PATH`, not `printf %s "$PATH"`, because `$SHELL` is
- * whatever the user chose: fish expands `"$PATH"` as a SPACE-joined list, so the
- * shell-interpolated form hands `mergePath` one bogus entry and a fish user
- * silently gets no `gh`. `printenv` is an external binary, and every shell
- * exports PATH to its children colon-joined. `pathFromShellOutput` then makes it
- * banner-proof: a `.zprofile` that prints keeps its output on earlier lines.
- */
-const loginShellPath = (): string => {
+/** Windows only: whether gh exists inside the default WSL distro. Only shapes the error text. */
+const wslHasGh = (): boolean => {
   try {
-    return pathFromShellOutput(
-      execFileSync(process.env.SHELL ?? "/bin/zsh", ["-lc", "exec /usr/bin/printenv PATH"], {
-        encoding: "utf8",
-        timeout: 3_000,
-        stdio: ["ignore", "pipe", "ignore"],
-      }),
-    );
+    execFileSync("wsl.exe", ["-e", "bash", "-ilc", "command -v gh"], {
+      stdio: "ignore",
+      timeout: 10_000,
+    });
+    return true;
   } catch {
-    return "";
+    return false;
   }
 };
 
-if (!onPath("gh")) {
-  process.env.PATH = mergePath(loginShellPath(), process.env.PATH ?? "");
-}
-if (!onPath("gh")) {
+const home = process.env.HOME ?? "";
+const resolution = await resolveGhPath({
+  currentPath: process.env.PATH ?? "",
+  ghRuns,
+  shells: shellCandidates({
+    platform: process.platform,
+    // `userInfo()` throws for a uid with no user-database entry.
+    userShell: (() => {
+      try {
+        return userInfo().shell;
+      } catch {
+        return undefined;
+      }
+    })(),
+    envShell: process.env.SHELL,
+    exists: existsSync,
+  }),
+  probe: (shell) => probeShell(shell, { timeoutMs: SHELL_PROBE_TIMEOUT_MS }),
+  fallbackDirs: knownBinDirs(process.platform, home),
+  delimiter,
+});
+if (!resolution.found) {
   alert(
-    "purr needs the GitHub CLI (gh) on your PATH.\n\n" +
-      "Install it with `brew install gh`, run `gh auth login`, then open purr again.",
+    ghMissingMessage({
+      platform: process.platform,
+      searched: resolution.path,
+      wslHasGh: process.platform === "win32" && wslHasGh(),
+    }),
   );
   Deno.exit(1);
 }
+// Everything the server spawns (gh, git) inherits this.
+if (resolution.path !== process.env.PATH) process.env.PATH = resolution.path;
 
 /**
  * Nothing catches a throw here otherwise: a Finder launch has no stderr, so a

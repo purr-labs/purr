@@ -2,6 +2,8 @@
 // not in `desktop/`, so `node --test` covers them: `desktop/` is Deno-only glue
 // that the Node toolchain never type-checks or runs.
 
+import { delimiter as pathDelimiter } from "node:path";
+
 /**
  * The port `deno desktop` chose, from `DENO_SERVE_ADDRESS` (`tcp:127.0.0.1:<port>`).
  *
@@ -24,27 +26,75 @@ export const parseServeAddress = (raw: string | undefined): number => {
  * segments dropped; order otherwise preserved. Used to put the user's
  * login-shell PATH ahead of the bare PATH Finder launches apps with.
  */
-export const mergePath = (front: string, back: string): string => {
+export const mergePath = (
+  front: string,
+  back: string,
+  delimiter: string = pathDelimiter,
+): string => {
   const seen = new Set<string>();
   const merged: string[] = [];
-  for (const entry of [...front.split(":"), ...back.split(":")]) {
+  for (const entry of [...front.split(delimiter), ...back.split(delimiter)]) {
     if (entry === "" || seen.has(entry)) continue;
     seen.add(entry);
     merged.push(entry);
   }
-  return merged.join(":");
+  return merged.join(delimiter);
 };
 
 /**
- * The PATH a login shell printed, out of whatever else it printed. A profile
- * that echoes a banner puts it BEFORE the value; a shell that prints on exit
- * puts noise after nothing (the value is the last thing `exec printenv`
- * writes). So: the last non-empty line, trimmed. Empty in, empty out.
+ * Where package managers install `gh`: the last resort when no shell's
+ * startup files lead to it (broken, or slower than the probe timeout).
+ * Home-relative entries are dropped when `home` is empty. None on Windows:
+ * GUI apps there already get the full PATH from the registry.
  */
-export const pathFromShellOutput = (stdout: string): string => {
-  const lines = stdout
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line !== "");
-  return lines.at(-1) ?? "";
+export const knownBinDirs = (platform: NodeJS.Platform, home: string): string[] => {
+  const system =
+    platform === "darwin"
+      ? [
+          "/opt/homebrew/bin", // Homebrew, Apple Silicon
+          "/usr/local/bin", // Homebrew on Intel; gh's own .pkg installer
+          "/opt/local/bin", // MacPorts
+          "/nix/var/nix/profiles/default/bin",
+          "/run/current-system/sw/bin", // nix-darwin
+        ]
+      : platform === "win32"
+        ? null
+        : [
+            "/home/linuxbrew/.linuxbrew/bin",
+            "/usr/local/bin",
+            "/nix/var/nix/profiles/default/bin",
+            "/run/current-system/sw/bin", // NixOS
+          ];
+  if (system === null) return [];
+  const user = home === "" ? [] : [`${home}/.nix-profile/bin`, `${home}/.local/bin`];
+  return [...system, ...user];
+};
+
+const INSTALL_HINTS: Partial<Record<NodeJS.Platform, string>> = {
+  darwin: "Install it with `brew install gh`",
+  win32: "Install it with `winget install --id GitHub.cli`",
+};
+
+/**
+ * The dialog text when no PATH has a working `gh`. Names the searched PATH so
+ * a report of this dialog says where purr looked. `wslHasGh`: Windows only —
+ * gh exists inside WSL, which purr (a Windows process) cannot run.
+ */
+export const ghMissingMessage = ({
+  platform,
+  searched,
+  wslHasGh,
+}: {
+  platform: NodeJS.Platform;
+  searched: string;
+  wslHasGh: boolean;
+}): string => {
+  const install =
+    INSTALL_HINTS[platform] ?? "Install it (see https://github.com/cli/cli#installation)";
+  const lead = wslHasGh
+    ? "purr found the GitHub CLI (gh) inside WSL, but the purr app runs on Windows and needs gh there too.\n\n" +
+      `${install}, run \`gh auth login\`, then open purr again — or run purr from inside WSL instead.`
+    : "purr needs the GitHub CLI (gh) on your PATH.\n\n" +
+      `${install}, run \`gh auth login\`, then open purr again.`;
+  return `${lead}\n\nSearched: ${searched}`;
 };
