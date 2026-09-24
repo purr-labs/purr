@@ -224,6 +224,115 @@ void test("addReviewThread posts a FILE-level thread with no line/side variables
   ]);
 });
 
+/** GitHub's three shapes for "that line is outside my diff" (all verified live
+ * 2026-09-24), each of which must surface as the same named refusal. */
+const assertLineOutsideDiff = (label: RegExp) => (error: unknown) => {
+  assert.ok(error instanceof github.LineOutsideDiffError, String(error));
+  assert.match(error.message, label);
+  return true;
+};
+
+void test("addReviewThread: GitHub's null thread (HTTP 200, no errors) is a LineOutsideDiffError", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(JSON.stringify({ data: { addPullRequestReviewThread: { thread: null } } }));
+  await assert.rejects(
+    github.addReviewThread("PRR_1", {
+      path: "src/a.ts",
+      subjectType: "LINE",
+      line: 305,
+      side: "RIGHT",
+      body: "hmm",
+    }),
+    assertLineOutsideDiff(/R305: it only/),
+  );
+});
+
+void test("addReviewThread: a null FILE thread names the file", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(JSON.stringify({ data: { addPullRequestReviewThread: { thread: null } } }));
+  await assert.rejects(
+    github.addReviewThread("PRR_1", { path: "gone.ts", subjectType: "FILE", body: "hmm" }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error && !(error instanceof github.LineOutsideDiffError));
+      assert.match(error.message, /gone\.ts/);
+      return true;
+    },
+  );
+});
+
+void test("createPendingReviewWithThread creates the review AND its one thread atomically", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(
+    JSON.stringify({
+      data: { addPullRequestReview: { pullRequestReview: { id: "PRR_new", body: "" } } },
+    }),
+  );
+  const id = await github.createPendingReviewWithThread("PR_node", {
+    path: "a.ts",
+    subjectType: "LINE",
+    line: 9,
+    side: "RIGHT",
+    startLine: 4,
+    startSide: "RIGHT",
+    body: "range",
+  });
+  assert.equal(id, "PRR_new");
+  const request = JSON.parse(gh.recorded()[0]!.stdin!);
+  assert.deepEqual(request.variables.input, {
+    pullRequestId: "PR_node",
+    threads: [
+      { path: "a.ts", line: 9, side: "RIGHT", startLine: 4, startSide: "RIGHT", body: "range" },
+    ],
+  });
+});
+
+void test("createPendingReviewWithThread: GitHub's 'Line could not be resolved' is a LineOutsideDiffError", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond("!error:gh: Line could not be resolved");
+  await assert.rejects(
+    github.createPendingReviewWithThread("PR_node", {
+      path: "src/models/spaceBase.ts",
+      subjectType: "LINE",
+      line: 305,
+      side: "RIGHT",
+      body: "x",
+    }),
+    assertLineOutsideDiff(/R305: it only/),
+  );
+});
+
+void test("createSingleComment: REST's 422 'line … could not be resolved' is a LineOutsideDiffError", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(
+    '!error:gh: Validation Failed (HTTP 422)\n{"message":"Validation Failed","errors":[{"resource":"PullRequestReviewComment","code":"custom","field":"pull_request_review_thread.line","message":"could not be resolved"}]}',
+  );
+  await assert.rejects(
+    github.createSingleComment("octo/widgets", 42, "headsha1", {
+      path: "src/a.ts",
+      subjectType: "LINE",
+      line: 7,
+      side: "LEFT",
+      body: "x",
+    }),
+    assertLineOutsideDiff(/L7: it only/),
+  );
+});
+
+void test("a failure that merely QUOTES the refusal in the comment body is not misread as one", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond("!error:gh: Something else broke (HTTP 500)");
+  await assert.rejects(
+    github.createSingleComment("octo/widgets", 42, "headsha1", {
+      path: "src/a.ts",
+      subjectType: "LINE",
+      line: 7,
+      side: "RIGHT",
+      body: "the path could not be resolved",
+    }),
+    (error: unknown) => !(error instanceof github.LineOutsideDiffError),
+  );
+});
+
 void test("createSingleComment posts a single-line comment via REST, no reviewId involved", async (t) => {
   const gh = installFakeGh(t);
   gh.respond(JSON.stringify({ node_id: "PRRC_single1" }));

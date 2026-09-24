@@ -364,9 +364,13 @@ export const mergeOutbox = (payload: ReviewPayload, outbox: Outbox | null): Revi
  * comment is indistinguishable from one posted online.
  */
 export interface ReplayDeps {
-  /** Get-or-create the viewer's pending review; returns its node id. */
-  ensurePendingReview: (repo: string, number: number, pullRequestId: string) => Promise<string>;
-  addReviewThread: (reviewId: string, input: OutboxCommentInput) => Promise<unknown>;
+  /** Adds one comment to the viewer's pending review, starting it if there is none. */
+  addReviewComment: (
+    repo: string,
+    number: number,
+    pullRequestId: string,
+    input: ReturnType<typeof threadInputOf>,
+  ) => Promise<unknown>;
   /** REST create-review-comment: posts one comment immediately, no pending review involved. */
   addSingleComment: (
     repo: string,
@@ -427,12 +431,12 @@ const dispatchEntry = async (
         threadInputOf(comment),
       );
     } else {
-      const reviewId = await deps.ensurePendingReview(
+      await deps.addReviewComment(
         outbox.repo,
         outbox.number,
         outbox.pullRequestId,
+        threadInputOf(comment),
       );
-      await deps.addReviewThread(reviewId, threadInputOf(comment));
     }
   } else if (entry.kind === "reply") {
     await deps.replyToThread(entry.threadId, entry.body);

@@ -2665,6 +2665,36 @@ export const startServer = async ({
     ensurePendingReviewFor(session.repo, session.pr.number, session.pr.id);
 
   /**
+   * Adds one comment to the viewer's pending review — the one path both the
+   * online route and the outbox replay take. With no pending review yet, a
+   * LINE comment starts the review AND its thread in one mutation, so a line
+   * GitHub refuses (`github.LineOutsideDiffError`) leaves no empty pending
+   * review behind. A FILE comment can't ride that mutation
+   * (`DraftPullRequestReviewThread` has no `subjectType`), so it
+   * gets-or-creates the review first.
+   */
+  const addPendingReviewComment = async (
+    repo: string,
+    number: number,
+    pullRequestId: string,
+    input: github.AddReviewThreadInput,
+  ): Promise<void> => {
+    if (input.subjectType === "FILE") {
+      await github.addReviewThread(
+        await ensurePendingReviewFor(repo, number, pullRequestId),
+        input,
+      );
+      return;
+    }
+    const pending = await getOrCreatePendingReview(repo, number, () =>
+      github.createPendingReviewWithThread(pullRequestId, input),
+    );
+    if (pending.created) return;
+    if (pending.id === null) throw new Error("no pending review was created");
+    await github.addReviewThread(pending.id, input);
+  };
+
+  /**
    * A review (not single) comment at an earlier PR commit — see
    * src/commitAnchor.ts. With no pending review yet, REST create-review
    * starts one AT the commit, ranges included. Joining an existing one has
@@ -2725,12 +2755,11 @@ export const startServer = async ({
 
   /**
    * The outbox replay dispatches through the SAME gh mutations the online
-   * routes use — `ensurePendingReviewFor` included, so a replayed comment
-   * shares the get-or-create single-flight with any concurrent online post.
+   * routes use — `addPendingReviewComment` included, so a replayed comment
+   * shares the per-PR pending-review lock with any concurrent online post.
    */
   const replayDeps: outbox.ReplayDeps = {
-    ensurePendingReview: ensurePendingReviewFor,
-    addReviewThread: github.addReviewThread,
+    addReviewComment: addPendingReviewComment,
     addSingleComment: github.createSingleComment,
     replyToThread: github.replyToThread,
     addConversationComment: github.addConversationComment,
@@ -3315,8 +3344,7 @@ export const startServer = async ({
             await acknowledgeOwnUpdate(ref);
           });
         } else {
-          const reviewId = await ensurePendingReview(session);
-          await github.addReviewThread(reviewId, input);
+          await addPendingReviewComment(session.repo, session.pr.number, session.pr.id, input);
         }
       } catch (error) {
         // We only just found out we're offline: keep the comment anyway.
@@ -4718,6 +4746,7 @@ export const startServer = async ({
       // the client's 400, never an offline 503.
       if (
         error instanceof BadRequest ||
+        error instanceof github.LineOutsideDiffError ||
         error instanceof StaleScopeError ||
         error instanceof diffSearch.SearchQueryError ||
         error instanceof attachments.AttachmentError

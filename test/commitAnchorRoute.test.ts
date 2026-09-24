@@ -451,3 +451,70 @@ void test("a single comment GitHub refuses because a review is pending says so i
   assert.equal(response.status, 400);
   assert.match(await response.text(), new RegExp(SINGLE_WHILE_PENDING_REFUSAL.slice(0, 30)));
 });
+
+/* ------------------------------------------- head lines GitHub won't take */
+// GitHub's API only takes review comments inside its diff hunks (see
+// `github.LineOutsideDiffError`). purr asks anyway and reports GitHub's answer.
+
+void test("a head comment with no pending review creates the review AND its thread in one mutation", async (t) => {
+  const { gh, post } = await setup(t);
+  gh.respondWhen("reviews(states:[PENDING]", pendingAnswer(null));
+  gh.respondWhen(
+    "addPullRequestReview(input",
+    JSON.stringify({
+      data: { addPullRequestReview: { pullRequestReview: { id: "PRR_new", body: "" } } },
+    }),
+  );
+  answerReviewRead(gh, "PRR_new");
+  const response = await post({ path: "f.txt", line: 11, side: "RIGHT", body: "at head" });
+  assert.equal(response.status, 200, await response.clone().text());
+  const create = callMatching(gh, "addPullRequestReview(input");
+  assert.ok(create?.stdin);
+  assert.deepEqual(JSON.parse(create.stdin).variables.input.threads, [
+    { path: "f.txt", line: 11, side: "RIGHT", body: "at head" },
+  ]);
+  assert.equal(callMatching(gh, "addPullRequestReviewThread"), undefined);
+});
+
+void test("the first comment of a review on a line outside GitHub's diff: 400 naming it, no review left behind", async (t) => {
+  const { gh, post } = await setup(t);
+  gh.respondWhen("reviews(states:[PENDING]", pendingAnswer(null));
+  gh.respondWhen("addPullRequestReview(input", "!error:gh: Line could not be resolved");
+  const response = await post({ path: "f.txt", line: 2, side: "RIGHT", body: "unchanged line" });
+  assert.equal(response.status, 400);
+  assert.match(await response.text(), /R2: it only/);
+  // The failed atomic create is the only write: no bare review was opened.
+  const writes = gh
+    .recorded()
+    .filter((call) => [...call.args, call.stdin ?? ""].join(" ").includes("mutation"));
+  assert.equal(writes.length, 1);
+});
+
+void test("joining a pending review on a line outside GitHub's diff (null thread): 400 naming it", async (t) => {
+  const { gh, post } = await setup(t);
+  gh.respondWhen("reviews(states:[PENDING]", pendingAnswer("PRR_1"));
+  gh.respondWhen(
+    "addPullRequestReviewThread",
+    JSON.stringify({ data: { addPullRequestReviewThread: { thread: null } } }),
+  );
+  const response = await post({ path: "f.txt", line: 2, side: "RIGHT", body: "unchanged line" });
+  assert.equal(response.status, 400);
+  assert.match(await response.text(), /R2: it only/);
+});
+
+void test("a single comment on a line outside GitHub's diff: 400 naming it", async (t) => {
+  const { gh, post } = await setup(t);
+  gh.respondWhen(
+    "pulls/1/comments",
+    '!error:gh: Validation Failed (HTTP 422)\n{"errors":[{"field":"pull_request_review_thread.line","message":"could not be resolved"}]}',
+  );
+  const response = await post({
+    path: "f.txt",
+    line: 2,
+    side: "RIGHT",
+    body: "x",
+    mode: "single",
+  });
+  assert.equal(response.status, 400);
+  assert.match(await response.text(), /R2: it only/);
+});

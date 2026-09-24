@@ -2911,6 +2911,58 @@ export const createPendingReviewWithThreads = async (
 };
 
 /**
+ * GitHub's refusal of a line comment on a line outside its diff hunks (a
+ * changed line or the 3 lines around one). github.com and GitHub Mobile can
+ * comment on any line of a changed file, but no public API can (verified live
+ * 2026-09-24 against every create path; GitHub's changelog: "API support is
+ * currently limited"). purr asks anyway and names the refusal from GitHub's
+ * answer rather than predicting it, so the day GitHub's API takes these lines
+ * purr does too. The three shapes: GraphQL `addPullRequestReviewThread` →
+ * `thread: null`; `addPullRequestReview` threads → "Line could not be
+ * resolved"; REST create-comment → 422 `pull_request_review_thread.line`
+ * "could not be resolved".
+ */
+export class LineOutsideDiffError extends Error {
+  constructor(input: { side: Side; line: number }) {
+    const line = `${input.side === "LEFT" ? "L" : "R"}${input.line}`;
+    super(
+      `GitHub's public API doesn't support comments on ${line}: it only allows them on changed lines and up to 3 lines above or below a change. To comment on it, use github.com — or pick another line here.`,
+    );
+    this.name = "LineOutsideDiffError";
+  }
+}
+
+/** Whether a failed gh call is GitHub's "could not be resolved" for a line.
+ * Read from gh's stderr and stdout only — the error message echoes the argv,
+ * comment body included, which may quote anything. */
+const isLineUnresolvedError = (error: unknown): boolean =>
+  /could not be resolved/i.test([stderrOf(error), stdoutOf(error) ?? ""].join("\n"));
+
+/** Rethrows GitHub's "could not be resolved" as a `LineOutsideDiffError`. */
+const refusingOutsideDiff =
+  (input: { side: Side; line: number }) =>
+  (error: unknown): never => {
+    throw isLineUnresolvedError(error) ? new LineOutsideDiffError(input) : error;
+  };
+
+/**
+ * Starts the viewer's pending review WITH its first LINE thread, in one
+ * mutation: a line GitHub refuses then leaves no empty pending review behind
+ * (which would also withhold "Add single comment" until discarded). Returns
+ * the review's id.
+ */
+export const createPendingReviewWithThread = async (
+  pullRequestId: string,
+  input: AddReviewThreadInput & { subjectType: "LINE" },
+): Promise<string> => {
+  const { path, line, side, startLine, startSide, body } = input;
+  const review = await createPendingReviewWithThreads(pullRequestId, "", [
+    { path, line, side, startLine, startSide, body },
+  ]).catch(refusingOutsideDiff(input));
+  return review.id;
+};
+
+/**
  * A new thread joining the given pending review: either a (possibly
  * multi-line) LINE thread, or a whole-file FILE thread (no line/side at
  * all — GitHub's `subjectType: FILE`, verified live via introspection of
@@ -2933,6 +2985,10 @@ export type AddReviewThreadInput =
  * thread, `startLine`/`startSide`, when given, make it a multi-line thread
  * ending at `line`. For a FILE thread, `line`/`side`/`startLine`/`startSide`
  * are omitted — GitHub anchors the thread to the whole file.
+ *
+ * A line GitHub can't place, or a path outside the PR, is NOT an
+ * `errors[]` entry: GitHub answers HTTP 200 with `thread: null` (verified
+ * live 2026-09-24), so the refusal is raised here.
  */
 export const addReviewThread = async (
   reviewId: string,
@@ -2940,7 +2996,7 @@ export const addReviewThread = async (
 ): Promise<string> => {
   const { path, body } = input;
   const result = await ghGraphqlAsync<{
-    data: { addPullRequestReviewThread: { thread: { id: string } } };
+    data: { addPullRequestReviewThread: { thread: { id: string } | null } };
   }>(
     `mutation($reviewId:ID!,$path:String!,$line:Int,$side:DiffSide,$startLine:Int,$startSide:DiffSide,$body:String!,$subjectType:PullRequestReviewThreadSubjectType){
       addPullRequestReviewThread(input:{pullRequestReviewId:$reviewId,path:$path,line:$line,side:$side,startLine:$startLine,startSide:$startSide,body:$body,subjectType:$subjectType}){
@@ -2959,7 +3015,14 @@ export const addReviewThread = async (
           body,
         },
   );
-  return result.data.addPullRequestReviewThread.thread.id;
+  const { thread } = result.data.addPullRequestReviewThread;
+  if (thread === null) {
+    if (input.subjectType === "LINE") throw new LineOutsideDiffError(input);
+    throw new Error(
+      `GitHub didn't accept a comment on ${path}: it isn't one of this pull request's files.`,
+    );
+  }
+  return thread.id;
 };
 
 /**
@@ -3028,7 +3091,10 @@ export const createSingleComment = async (
       args.push("-F", `start_line=${startLine}`, "-f", `start_side=${startSide ?? side}`);
     }
   }
-  const result = await ghJsonAsync<RestReviewComment>(...args);
+  const result = await ghJsonAsync<RestReviewComment>(...args).catch((error: unknown) => {
+    if (input.subjectType === "LINE") refusingOutsideDiff(input)(error);
+    throw error;
+  });
   return result.node_id;
 };
 

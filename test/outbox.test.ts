@@ -304,14 +304,10 @@ const recordingDeps = (
   const log: string[] = [];
   return {
     log,
-    ensurePendingReview: async (repo, number) => {
-      log.push(`ensure ${repo}#${number}`);
-      return "REV_1";
-    },
-    addReviewThread: async (reviewId, input) => {
+    addReviewComment: async (repo, number, pullRequestId, input) => {
       await overrides.comment?.(input.body);
       const anchor = input.subjectType === "FILE" ? "file" : `${input.line}`;
-      log.push(`comment ${reviewId} ${input.path}:${anchor} ${input.body}`);
+      log.push(`comment ${repo}#${number} ${pullRequestId} ${input.path}:${anchor} ${input.body}`);
     },
     addSingleComment: async (repo, number, commitId, input) => {
       await overrides.single?.(input.body);
@@ -347,15 +343,14 @@ void test("replayOutbox dispatches in order through the normal mutations and dro
   const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps);
   assert.deepEqual(outcome, { synced: 3, failed: 0, aborted: false });
   assert.deepEqual(deps.log, [
-    `ensure ${REPO}#${PR}`,
-    "comment REV_1 src/a.ts:5 one",
+    `comment ${REPO}#${PR} ${PR_ID} src/a.ts:5 one`,
     "reply T1 two",
     `conv ${PR_ID} three`,
   ]);
   assert.equal(loadOutbox(REPO, PR), null);
 });
 
-void test("replayOutbox dispatches a single-comment entry through addSingleComment, never touching ensurePendingReview", async (t) => {
+void test("replayOutbox dispatches a single-comment entry through addSingleComment, never touching the pending review", async (t) => {
   useTempStateDir(t);
   addEntry(REPO, PR, PR_ID, {
     kind: "comment",
@@ -384,10 +379,7 @@ void test("replayOutbox dispatches a queued FILE comment with no line/side", asy
   const deps = recordingDeps();
   const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps);
   assert.deepEqual(outcome, { synced: 1, failed: 0, aborted: false });
-  assert.deepEqual(deps.log, [
-    `ensure ${REPO}#${PR}`,
-    "comment REV_1 src/a.ts:file needs a rewrite",
-  ]);
+  assert.deepEqual(deps.log, [`comment ${REPO}#${PR} ${PR_ID} src/a.ts:file needs a rewrite`]);
   assert.equal(loadOutbox(REPO, PR), null);
 });
 
@@ -479,7 +471,7 @@ void test("replayAllOutboxes is single-flight and records the last sync result",
   // Exactly one dispatch happened.
   assert.deepEqual(
     deps.log.filter((line) => line.startsWith("comment")),
-    ["comment REV_1 src/a.ts:5 only"],
+    [`comment ${REPO}#${PR} ${PR_ID} src/a.ts:5 only`],
   );
   const result = lastSyncResult();
   assert.ok(result);
