@@ -6,6 +6,7 @@ import type { PrGithubState, PrRefPayload } from "@purr/api-types";
 import {
   emptyReview,
   fixtureRef,
+  makeCheckStatus,
   makeChecksPayload,
   makeChecksRollup,
   makeComment,
@@ -324,14 +325,12 @@ describe("Toolbar — checks chip and review pill", () => {
           checks: makeChecksRollup({
             overall: "failure",
             checks: [
-              {
+              makeCheckStatus({
                 name: "build",
                 status: "COMPLETED",
                 conclusion: "FAILURE",
                 url: "https://x/runs/1",
-                startedAt: null,
-                completedAt: null,
-              },
+              }),
             ],
           }),
           review: makeReviewState({
@@ -370,14 +369,12 @@ describe("Toolbar — checks chip and review pill", () => {
         checks: makeChecksRollup({
           overall: "success",
           checks: [
-            {
+            makeCheckStatus({
               name: "build",
               status: "COMPLETED",
               conclusion: "SUCCESS",
               url: "https://x/runs/1",
-              startedAt: null,
-              completedAt: null,
-            },
+            }),
           ],
         }),
         review: makeReviewState({
@@ -407,14 +404,12 @@ describe("Toolbar — checks chip and review pill", () => {
           checks: makeChecksRollup({
             overall: "running",
             checks: [
-              {
+              makeCheckStatus({
                 name: "test",
                 status: "IN_PROGRESS",
                 conclusion: null,
                 url: "https://x/runs/2",
-                startedAt: null,
-                completedAt: null,
-              },
+              }),
             ],
           }),
         },
@@ -1259,14 +1254,12 @@ describe("always-visible files-reviewed progress", () => {
           checks: makeChecksRollup({
             overall: "success",
             checks: [
-              {
+              makeCheckStatus({
                 name: "build",
                 status: "COMPLETED",
                 conclusion: "SUCCESS",
                 url: "https://x/runs/1",
-                startedAt: null,
-                completedAt: null,
-              },
+              }),
             ],
           }),
         },

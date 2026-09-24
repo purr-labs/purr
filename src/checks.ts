@@ -28,6 +28,22 @@ const asString = (value: unknown): string | undefined =>
   typeof value === "string" ? value : undefined;
 
 /**
+ * The ONLY function that builds a check key: an opaque identity string.
+ * For a legacy StatusContext (isStatusContext = true), uses a distinct prefix
+ * so it can never collide with or equal a CheckRun key.
+ */
+export const checkKeyOf = (
+  workflowName: string | null | undefined,
+  name: string,
+  isStatusContext = false,
+): string => {
+  if (isStatusContext) {
+    return `status:\u0000${name}`;
+  }
+  return `check:${workflowName ?? ""}\u0000${name}`;
+};
+
+/**
  * One `statusCheckRollup` entry, normalized: a Checks-API `CheckRun` already
  * matches the target shape almost exactly (just uppercasing for safety); a
  * legacy `StatusContext` (pre-Checks-API commit status) maps `context`/
@@ -39,8 +55,11 @@ export const normalizeCheck = (item: StatusCheckRollupItem): CheckStatusPayload 
   if (item.__typename === "StatusContext") {
     const state = (asString(item.state) ?? "").toUpperCase();
     const completed = !PENDING_STATUS_STATES.has(state);
+    const name = item.context ?? "status";
     return {
-      name: item.context ?? "status",
+      name,
+      checkKey: checkKeyOf(null, name, true),
+      workflowName: null,
       status: completed ? "COMPLETED" : "IN_PROGRESS",
       conclusion: completed ? (state === "SUCCESS" ? "SUCCESS" : "FAILURE") : null,
       url: asString(item.targetUrl) ?? null,
@@ -49,8 +68,12 @@ export const normalizeCheck = (item: StatusCheckRollupItem): CheckStatusPayload 
     };
   }
   const status = (asString(item.status) ?? "").toUpperCase();
+  const name = item.name ?? "check";
+  const workflowName = asString(item.workflowName) ?? null;
   return {
-    name: item.name ?? "check",
+    name,
+    checkKey: checkKeyOf(workflowName, name),
+    workflowName,
     status: status === "COMPLETED" || status === "IN_PROGRESS" ? status : "QUEUED",
     conclusion: item.conclusion ? asString(item.conclusion)!.toUpperCase() : null,
     url: asString(item.detailsUrl) ?? null,

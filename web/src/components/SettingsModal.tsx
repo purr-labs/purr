@@ -2,7 +2,13 @@ import { useId, type ReactNode } from "react";
 
 import type { ColorVisionPref } from "../lib/colorVision.ts";
 import { setColorVisionPref, useColorVision } from "../colorVision.ts";
-import { closeActiveModal, setAutoGroupByBranch, setAutoGroupByTitle, useUi } from "../store.ts";
+import {
+  closeActiveModal,
+  setAutoGroupByBranch,
+  setAutoGroupByTitle,
+  setShowCiAnnotations,
+  useUi,
+} from "../store.ts";
 import { Button } from "../ui/Button/Button.tsx";
 import { Sheet, SheetHead } from "../ui/Sheet/Sheet.tsx";
 import { SettingsStorage } from "./SettingsStorage.tsx";
@@ -33,6 +39,7 @@ export const SettingsModal = (): ReactNode => {
   const colorVisionPref = useColorVision((state) => state.pref);
   const autoGroupByBranch = useUi((state) => state.autoGroupByBranch);
   const autoGroupByTitle = useUi((state) => state.autoGroupByTitle);
+  const showCiAnnotations = useUi((state) => state.showCiAnnotations);
   const titleId = useId();
 
   return (
@@ -118,6 +125,24 @@ export const SettingsModal = (): ReactNode => {
         </div>
         <p className={styles["settings-hint"]}>
           Automatically groups open pull requests across repositories that share the same PR title.
+        </p>
+      </section>
+      <section className={styles["settings-section"]}>
+        <h3>Diff display</h3>
+        <div className={styles["settings-branch-toggle-row"]}>
+          <div className="tree-toggle" role="group" aria-label="CI check annotations">
+            <button
+              type="button"
+              className="tree-toggle-btn btn-toggle"
+              aria-pressed={showCiAnnotations}
+              onClick={() => setShowCiAnnotations(!showCiAnnotations)}
+            >
+              Show CI annotations in the diff
+            </button>
+          </div>
+        </div>
+        <p className={styles["settings-hint"]}>
+          Show line annotations from completed CI check runs directly in the diff.
         </p>
       </section>
       <SettingsStorage />

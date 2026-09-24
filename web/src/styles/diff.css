@@ -1407,6 +1407,28 @@ td.num[data-reviewed="true"] {
   border-bottom: 1px solid var(--border-muted);
 }
 
+/* Level-colored bands on annotated diff rows (RIGHT side) */
+tr.annotation-range-failure td.code,
+td.code.annotation-range-failure {
+  box-shadow: inset 3px 0 0 var(--red);
+}
+
+tr.annotation-range-warning td.code,
+td.code.annotation-range-warning {
+  box-shadow: inset 3px 0 0 var(--yellow);
+}
+
+tr.annotation-range-notice td.code,
+td.code.annotation-range-notice {
+  box-shadow: inset 3px 0 0 var(--blue);
+}
+
+.annotation-row td > .annotation-card,
+.annotation-row td > div {
+  position: relative;
+  z-index: 3;
+}
+
 /* Why a composer's last submit didn't post (refused, or GitHub said no) —
    persistent, unlike the toast, and next to the text that is still a draft. */
 .composer-error {

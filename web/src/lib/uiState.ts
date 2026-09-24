@@ -141,6 +141,7 @@ export interface GlobalUiState {
   browseStaleDays: StaleDays;
   autoGroupByBranch?: boolean;
   autoGroupByTitle?: boolean;
+  showCiAnnotations?: boolean;
 }
 
 /**
@@ -518,6 +519,7 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   set(out, "browseStaleDays", asStaleDays(raw.browseStaleDays));
   set(out, "autoGroupByBranch", asBoolean(raw.autoGroupByBranch));
   set(out, "autoGroupByTitle", asBoolean(raw.autoGroupByTitle));
+  set(out, "showCiAnnotations", asBoolean(raw.showCiAnnotations));
   return out;
 };
 

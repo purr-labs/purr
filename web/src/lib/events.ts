@@ -1,12 +1,14 @@
 import { useEffect } from "react";
 import {
+  checkAnnotationsUpdatedEventSchema,
   moveIndexUpdatedEventSchema,
   type MoveIndexUpdatedEvent,
+  type PrRefPayload,
   type SessionPayload,
 } from "@purr/api-types";
 import { sameScope } from "@purr/scope";
 import { queryClient } from "../queryClient.ts";
-import { movesKey, sessionKey } from "../queries.ts";
+import { checkAnnotationsPrefix, movesKey, sessionKey } from "../queries.ts";
 import { useUi } from "../store.ts";
 
 /**
@@ -38,6 +40,9 @@ export const COALESCE_WINDOW_MS = 50;
 
 let coalesceTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingInvalidation: (() => void) | null = null;
+let annotationsCoalesceTimer: ReturnType<typeof setTimeout> | null = null;
+/** Every PR an annotations event arrived for within the window — one burst can span tabs. */
+const pendingAnnotationPrs = new Map<string, PrRefPayload>();
 
 export const resetEventsCoalescingForTests = (): void => {
   if (coalesceTimer !== null) {
@@ -45,6 +50,11 @@ export const resetEventsCoalescingForTests = (): void => {
     coalesceTimer = null;
   }
   pendingInvalidation = null;
+  if (annotationsCoalesceTimer !== null) {
+    clearTimeout(annotationsCoalesceTimer);
+    annotationsCoalesceTimer = null;
+  }
+  pendingAnnotationPrs.clear();
 };
 
 /**
@@ -97,10 +107,50 @@ export const handleMoveIndexUpdated = (data: string, currentQueryClient = queryC
 };
 
 /**
+ * Handles a `check-annotations-updated` event: validates it, then invalidates
+ * that PR's annotations — whichever PR it is, not just the one on screen. The
+ * queries never go stale on their own (the server owns freshness), so a tab in
+ * the background would otherwise come back showing annotations from before its
+ * checks finished. Bursts coalesce per PR within the window.
+ */
+export const handleCheckAnnotationsUpdated = (
+  data: string,
+  currentQueryClient = queryClient,
+): boolean => {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(data);
+  } catch {
+    return false;
+  }
+  const parsed = checkAnnotationsUpdatedEventSchema.safeParse(raw);
+  if (!parsed.success) return false;
+  const { owner, repo, number } = parsed.data;
+  const ref: PrRefPayload = { owner, repo, number };
+  pendingAnnotationPrs.set(`${owner}/${repo}#${String(number)}`, ref);
+
+  if (annotationsCoalesceTimer !== null) clearTimeout(annotationsCoalesceTimer);
+  annotationsCoalesceTimer = setTimeout(() => {
+    annotationsCoalesceTimer = null;
+    const refs = [...pendingAnnotationPrs.values()];
+    pendingAnnotationPrs.clear();
+    for (const pending of refs) {
+      void currentQueryClient.invalidateQueries({ queryKey: checkAnnotationsPrefix(pending) });
+    }
+  }, COALESCE_WINDOW_MS);
+  return true;
+};
+
+/**
  * Refetches moves for the currently viewed scope when the stream opens or reconnects.
  */
-export const handleEventsOpen = (currentQueryClient = queryClient): void => {
+export const handleEventsOpen = (currentQueryClient = queryClient, reconnect = true): void => {
   resetEventsCoalescingForTests();
+  // Events sent while the stream was down are gone; annotations are
+  // event-driven, so re-ask all of them rather than keep what may be stale.
+  // Not on the stream's FIRST open: nothing was missed, and the queries are
+  // loading anyway — re-asking would fetch every one of them twice.
+  if (reconnect) void currentQueryClient.invalidateQueries({ queryKey: ["check-annotations"] });
   const { pr, scope } = useUi.getState();
   if (!pr) return;
   const session = currentQueryClient.getQueryData<SessionPayload>(sessionKey(pr));
@@ -127,16 +177,26 @@ export const usePurrEvents = (url = "/api/events"): void => {
       }
     };
 
+    const onAnnotationsMessage = (e: Event): void => {
+      if ("data" in e && typeof e.data === "string") {
+        handleCheckAnnotationsUpdated(e.data);
+      }
+    };
+
+    let opened = false;
     const onOpen = (): void => {
-      handleEventsOpen();
+      handleEventsOpen(queryClient, opened);
+      opened = true;
     };
 
     es.addEventListener("move-index-updated", onMessage);
+    es.addEventListener("check-annotations-updated", onAnnotationsMessage);
     es.addEventListener("open", onOpen);
 
     return () => {
       resetEventsCoalescingForTests();
       es.removeEventListener("move-index-updated", onMessage);
+      es.removeEventListener("check-annotations-updated", onAnnotationsMessage);
       es.removeEventListener("open", onOpen);
       es.close();
     };

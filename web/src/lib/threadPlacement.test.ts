@@ -392,7 +392,7 @@ describe("H4 — multi-line ranges", () => {
     expect(threadsAt(result.groups, "RIGHT", 7)).toEqual([]);
     expect([...result.ranges].toSorted()).toEqual(["RIGHT:10", "RIGHT:7", "RIGHT:8", "RIGHT:9"]);
     expect(result.byId.get("R")).toEqual({
-      thread: range,
+      item: range,
       side: "RIGHT",
       line: 10,
       startLine: 7,
@@ -451,7 +451,7 @@ describe("H6 — rows hidden by context or whitespace: HIDDEN (to be expanded ar
     const result = place([thread], "head", narrow, NONE);
     expect(result.groups.size).toBe(0);
     expect(result.unplaced).toEqual([]);
-    expect(result.hidden.map((p) => [p.thread.id, p.side, p.line])).toEqual([["T", "RIGHT", 10]]);
+    expect(result.hidden.map((p) => [p.item.id, p.side, p.line])).toEqual([["T", "RIGHT", 10]]);
     // Once the pane has expanded and the line STILL has no row, it is
     // unplaced with the `no-row` reason — never silently gone.
     const settled = settleHidden(result);
@@ -500,9 +500,9 @@ describe("H6 — rows hidden by context or whitespace: HIDDEN (to be expanded ar
     const failed = makeThread({ id: "F", line: 10, side: "RIGHT" });
     const waiting = makeThread({ id: "W", line: 30, side: "RIGHT" });
     const result = place([failed, waiting], "head", narrow, NONE);
-    expect(result.hidden.map((p) => p.thread.id)).toEqual(["F", "W"]);
+    expect(result.hidden.map((p) => p.item.id)).toEqual(["F", "W"]);
     const settled = settleHidden(result, (placement) =>
-      placement.thread.id === "F" ? "lines-failed" : "pending",
+      placement.item.id === "F" ? "lines-failed" : "pending",
     );
     // A failed fetch is unplaced WITH its reason; one still in flight stays
     // "still locating" instead of being called unplaceable.

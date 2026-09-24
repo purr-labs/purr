@@ -263,6 +263,17 @@ export interface BlobLinesPayload {
  */
 export interface CheckStatusPayload {
   name: string;
+  /**
+   * The check's identity, built by the SERVER only (`checkKeyOf` in
+   * `src/checks.ts`) and opaque to the client, which compares keys with `===`
+   * and never reconstructs one. Two workflows can each have a job named
+   * `test`: the name alone is not an identity. The same key appears on the
+   * check's runs, annotations and truncation notes, so they can be matched to
+   * this row. See AGENTS.md §5.
+   */
+  checkKey: string;
+  /** The GitHub Actions workflow the check ran in, for display only; null outside Actions. */
+  workflowName: string | null;
   status: "QUEUED" | "IN_PROGRESS" | "COMPLETED";
   conclusion: string | null;
   url: string | null;
@@ -277,6 +288,123 @@ export type ChecksOverallState = "success" | "failure" | "running" | "none";
 export interface ChecksRollupPayload {
   overall: ChecksOverallState;
   checks: CheckStatusPayload[];
+}
+
+/** GitHub's Checks-API annotation levels, as its GraphQL `CheckAnnotationLevel` names them. */
+export type CheckAnnotationLevel = "NOTICE" | "WARNING" | "FAILURE";
+
+/**
+ * One line annotation a CI check run published (Checks API `annotations[]`,
+ * or a GitHub Actions `::error file=…,line=…::` workflow command). Lines are
+ * 1-based and numbered in the file `path` AT `CheckAnnotationsPayload.commit` —
+ * the same coordinate space as a non-outdated RIGHT-side review thread, so
+ * the client places annotations with the thread placement rule
+ * (`web/src/lib/threadPlacement.ts`) and never by row number alone.
+ */
+export interface CheckAnnotationPayload {
+  /** Stable for a given head: the check run's database id plus the annotation's index in that run. */
+  id: string;
+  /** The run's check identity — the same opaque key as its `CheckStatusPayload.checkKey`. */
+  checkKey: string;
+  /** The check run's name, as the checks chip shows it. */
+  checkName: string;
+  /** The Actions workflow it ran in, for display only; null outside Actions. */
+  workflowName: string | null;
+  /** The check run's details page, when GitHub reports one. */
+  checkUrl: string | null;
+  /**
+   * Repo-relative path exactly as GitHub reports it. Not necessarily a file
+   * in the PR, or a file at all — a failed Actions job reports its exit
+   * status under `.github` — so the client must treat a path it cannot match
+   * as a check-level annotation, never force it onto a diff.
+   */
+  path: string;
+  startLine: number;
+  endLine: number;
+  /** 1-based, on `startLine`; null when the annotation spans whole lines. */
+  startColumn: number | null;
+  /** 1-based, on `endLine`; null when the annotation spans whole lines. */
+  endColumn: number | null;
+  level: CheckAnnotationLevel;
+  title: string | null;
+  message: string;
+  rawDetails: string | null;
+}
+
+/**
+ * One completed check run on `CheckAnnotationsPayload.commit` — every run,
+ * INCLUDING ones with no annotations: a run that passed cleanly is evidence
+ * too. For a view whose right side is not the PR head, the client prefers a
+ * commit's OWN run of a check over the head's run of the same check (it ran on
+ * the code on screen), so it needs to know which checks the commit ran at all.
+ */
+export interface CheckRunOutputPayload {
+  /** The run's check identity — the same opaque key as its `CheckStatusPayload.checkKey`. */
+  checkKey: string;
+  checkName: string;
+  /** The Actions workflow it ran in, for display only; null outside Actions. */
+  workflowName: string | null;
+  checkUrl: string | null;
+  /** GitHub's conclusion, uppercased (`SUCCESS`, `FAILURE`, …). */
+  conclusion: string | null;
+  /** The run's `output.title` (e.g. "3 errors"); null when unset or empty. */
+  title: string | null;
+  /** The run's `output.summary`, GitHub-flavoured markdown; null when unset or empty. */
+  summary: string | null;
+  /** The run's `output.text`, GitHub-flavoured markdown; null when unset or empty. */
+  text: string | null;
+  /** How many annotations GitHub holds for the run (may exceed those returned — see `truncated`). */
+  annotationCount: number;
+}
+
+/**
+ * One annotation as EVIDENCE for a view: which commit's check run produced it
+ * and how the card should label it. Selected by the server
+ * (`selectAnnotationEvidence` in `src/annotations.ts`); the client only places it.
+ */
+export interface AnnotationEvidencePayload {
+  annotation: CheckAnnotationPayload;
+  /** The commit whose check run published it; its lines are numbered in this commit's files. */
+  sourceRev: string;
+  /**
+   * `null` in a view whose right side is the PR head; otherwise `"commit"` for
+   * the view commit's own run, or `"head"` for the head's run standing in for a
+   * check the view commit never ran.
+   */
+  provenance: "head" | "commit" | null;
+}
+
+/**
+ * The GET /api/pr/:owner/:repo/:number/annotations?scope=<scope> response: the
+ * CI annotations that are evidence for one view, already selected by the
+ * server's rule ("Which run is the evidence" in
+ * docs/superpowers/specs/2026-09-23-check-annotations-design.md). The client
+ * sends the scope string it is showing; the server resolves it, picks the
+ * evidence, and owns every freshness decision (it publishes
+ * `check-annotations-updated` when any of it may have changed).
+ */
+export interface CheckAnnotationsPayload {
+  /** The scope string requested, echoed. */
+  scope: string;
+  /** The view's right-side commit, as the server resolved `scope`. */
+  view: string;
+  /** The session head the selection was made against. */
+  head: string;
+  /** The annotations to place in this view, each with its source commit and label. */
+  items: AnnotationEvidencePayload[];
+  /** Every completed (latest-attempt) check run on `view`, annotated or not, with its output. */
+  runs: CheckRunOutputPayload[];
+  /**
+   * `view`'s check runs whose annotations were cut off at the per-run cap, so
+   * the client can say "showing 50 of 312" instead of implying it has them all.
+   */
+  truncated: {
+    checkKey: string;
+    checkName: string;
+    workflowName: string | null;
+    shown: number;
+    total: number;
+  }[];
 }
 
 /**
@@ -1556,6 +1684,12 @@ export interface PrStatusPayload {
  */
 export interface PrChecksPayload {
   checks: ChecksRollupPayload;
+  /**
+   * The head `checks` was observed on. After a push it is the NEW head while
+   * the open session still shows the old one, so a consumer that pairs this
+   * rollup with a specific commit must compare first. Absent for an untracked PR.
+   */
+  headOid?: string;
   review: ReviewStatePayload;
   lifecycle: PrLifecyclePayload;
   /**
@@ -2222,7 +2356,7 @@ export interface CodeMove {
  * endpoint, which keeps one read path and makes events idempotent.
  * See docs/superpowers/specs/2026-09-18-progressive-move-detection-design.md.
  */
-export type PurrEventName = "move-index-updated";
+export type PurrEventName = "move-index-updated" | "check-annotations-updated";
 
 /** Payload of `move-index-updated`: which scope's move index changed. */
 export interface MoveIndexUpdatedEvent {
@@ -2246,6 +2380,30 @@ export interface MoveIndexUpdatedEvent {
   head: string;
 }
 
+/**
+ * Payload of `check-annotations-updated`: a commit's completed check runs
+ * changed (a run finished, a re-run landed), so any view whose evidence may
+ * include that commit's runs is stale. The server decides this — the client
+ * holds no fingerprint of its own and simply refetches the PR's annotations.
+ */
+export interface CheckAnnotationsUpdatedEvent {
+  owner: string;
+  repo: string;
+  number: number;
+  /** The commit whose check runs changed. */
+  commit: string;
+}
+
+/** Runtime zod schema validating untrusted `check-annotations-updated` event payloads. */
+export const checkAnnotationsUpdatedEventSchema: z.ZodType<CheckAnnotationsUpdatedEvent> = z.object(
+  {
+    owner: z.string(),
+    repo: z.string(),
+    number: z.number(),
+    commit: z.string(),
+  },
+);
+
 /** Runtime zod schema validating untrusted `move-index-updated` event payloads. */
 export const moveIndexUpdatedEventSchema: z.ZodType<MoveIndexUpdatedEvent> = z.object({
   owner: z.string(),
@@ -2264,6 +2422,11 @@ type _AssertEqual<T, U> = [T] extends [U] ? ([U] extends [T] ? true : never) : n
 type _CheckMoveIndexUpdatedEvent = _AssertEqual<
   MoveIndexUpdatedEvent,
   z.infer<typeof moveIndexUpdatedEventSchema>
+>;
+// oxlint-disable-next-line @typescript-eslint/no-unused-vars
+type _CheckCheckAnnotationsUpdatedEvent = _AssertEqual<
+  CheckAnnotationsUpdatedEvent,
+  z.infer<typeof checkAnnotationsUpdatedEventSchema>
 >;
 
 /** The GET /api/pr/:owner/:repo/:number/moves response. */

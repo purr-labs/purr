@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import * as github from "../src/github.ts";
-import { computeChecksRollup } from "../src/checks.ts";
+import { computeChecksRollup, normalizeCheck } from "../src/checks.ts";
 import { installFakeGh, type FakeGh } from "./helpers/fakeGh.ts";
 
 const onlyCall = (gh: FakeGh): string[] => {
@@ -461,6 +461,60 @@ void test("removeAssignee resolves the login to a user id, then removes via Grap
 });
 
 /* --------------------------------------------------------- commitChecksRollups */
+
+void test("commitChecksRollups gives a check run the same identity as the head's rollup does", async (t) => {
+  // The head's rollup (gh pr view) reports a run's workflow flat; this GraphQL
+  // query nests it under the suite. If the two shapes reached normalizeCheck
+  // differently, one run would get two check keys, and the head's fingerprint
+  // would flap between them — publishing an update event every poll.
+  const gh = installFakeGh(t);
+  gh.respond(
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    oid: "h1",
+                    statusCheckRollup: {
+                      contexts: {
+                        nodes: [
+                          {
+                            __typename: "CheckRun",
+                            name: "lint",
+                            status: "COMPLETED",
+                            conclusion: "SUCCESS",
+                            completedAt: "2026-09-24T00:00:00Z",
+                            checkSuite: { workflowRun: { workflow: { name: "CI" } } },
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    }),
+  );
+  const map = await github.commitChecksRollups("octo/widgets", 7);
+  const fromCommitQuery = normalizeCheck(map.get("h1")![0]!);
+  const fromHeadRollup = normalizeCheck({
+    __typename: "CheckRun",
+    name: "lint",
+    workflowName: "CI",
+    status: "COMPLETED",
+    conclusion: "SUCCESS",
+    completedAt: "2026-09-24T00:00:00Z",
+  });
+  assert.equal(fromCommitQuery.checkKey, fromHeadRollup.checkKey);
+  assert.equal(fromCommitQuery.workflowName, "CI");
+  assert.match(onlyCall(gh).join(" "), /checkSuite\{ ?workflowRun\{ ?workflow\{ ?name/);
+});
 
 void test("commitChecksRollups keys each commit's raw contexts by oid", async (t) => {
   const gh = installFakeGh(t);

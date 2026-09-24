@@ -15,11 +15,19 @@ import type { ReviewPayload, SessionPayload } from "@purr/api-types";
 import type { NotesPayload } from "@purr/api-types";
 
 import { commentKey, fileCommentKey } from "../lib/inflight.ts";
-import { marksKey, movesKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
+import {
+  marksKey,
+  movesKey,
+  notesKey,
+  reviewKey,
+  sessionKey,
+  checkAnnotationsKey,
+} from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import * as appActions from "../actions.ts";
 import { selectFile, switchScope } from "../actions.ts";
 import {
+  emptyAnnotations,
   emptyMarks,
   emptyNotes,
   emptyReview,
@@ -103,6 +111,7 @@ const renderDiffPane = (
   });
   client.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
   client.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
+  client.setQueryData(checkAnnotationsKey(fixtureRef, "head"), emptyAnnotations);
   client.setQueryData(["diff", prKey, "head", path, 3, true], diffData);
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>

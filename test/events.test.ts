@@ -4,8 +4,13 @@ import assert from "node:assert/strict";
 import http from "node:http";
 
 import { startServer } from "../src/server.ts";
-import { EventBroker, publishMoveIndexUpdated, resetForTests } from "../src/events.ts";
-import type { MoveIndexUpdatedEvent } from "@purr/api-types";
+import {
+  EventBroker,
+  publishCheckAnnotationsUpdated,
+  publishMoveIndexUpdated,
+  resetForTests,
+} from "../src/events.ts";
+import type { CheckAnnotationsUpdatedEvent, MoveIndexUpdatedEvent } from "@purr/api-types";
 
 interface TestSseClient {
   chunks: string[];
@@ -293,4 +298,33 @@ void test("heartbeat comment line is emitted on an interval without keeping even
   );
 
   assert.ok(raw.includes(": heartbeat\n\n"), `expected heartbeat line, got ${raw}`);
+});
+
+void test("a client connects and receives a check-annotations-updated broadcast event with correct SSE framing", async (t) => {
+  const { url, broker } = await startTestServer(t);
+
+  const client = await connectSse(url);
+  t.after(() => client.close());
+
+  await client.waitFor((chunks) => chunks.some((c) => c.includes(": connected\n\n")));
+  assert.equal(broker.connectionCount, 1);
+
+  const payload: CheckAnnotationsUpdatedEvent = {
+    owner: "octo",
+    repo: "purr",
+    number: 173,
+    commit: "fedcba9876543210fedcba9876543210fedcba98",
+  };
+
+  publishCheckAnnotationsUpdated(payload);
+
+  const raw = await client.waitFor((chunks) =>
+    chunks.some((c) => c.includes("event: check-annotations-updated\n")),
+  );
+
+  const expectedFraming = `event: check-annotations-updated\ndata: ${JSON.stringify(payload)}\n\n`;
+  assert.ok(
+    raw.includes(expectedFraming),
+    `expected SSE framing ${JSON.stringify(expectedFraming)}, got ${JSON.stringify(raw)}`,
+  );
 });

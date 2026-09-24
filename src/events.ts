@@ -10,10 +10,15 @@
 // filter by the PR reference they currently have open.
 
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { MoveIndexUpdatedEvent, PurrEventName } from "@purr/api-types";
+import type {
+  CheckAnnotationsUpdatedEvent,
+  MoveIndexUpdatedEvent,
+  PurrEventName,
+} from "@purr/api-types";
 
 export type PurrEventPayloadMap = {
   "move-index-updated": MoveIndexUpdatedEvent;
+  "check-annotations-updated": CheckAnnotationsUpdatedEvent;
 };
 
 export interface EventConnection {
@@ -151,6 +156,10 @@ export class EventBroker {
     this.broadcast("move-index-updated", event);
   }
 
+  publishCheckAnnotationsUpdated(event: CheckAnnotationsUpdatedEvent): void {
+    this.broadcast("check-annotations-updated", event);
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;
@@ -181,6 +190,13 @@ export function broadcastEvent<K extends PurrEventName>(
  */
 export function publishMoveIndexUpdated(event: MoveIndexUpdatedEvent): void {
   broadcastEvent("move-index-updated", event);
+}
+
+/**
+ * Publish a `check-annotations-updated` event to all active SSE streams across all running brokers.
+ */
+export function publishCheckAnnotationsUpdated(event: CheckAnnotationsUpdatedEvent): void {
+  broadcastEvent("check-annotations-updated", event);
 }
 
 export const resetForTests = (): void => {

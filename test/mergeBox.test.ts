@@ -23,18 +23,25 @@ import {
   mergeGateFor,
   pullRequestIdOf,
 } from "../src/mergeBox.ts";
+import { checkKeyOf } from "../src/checks.ts";
 import type { MergeBoxStackLayerWire, MergeBoxWire } from "../src/github.ts";
 import type { CheckStatusPayload, MergeStateStatus, PrChecksPayload } from "@purr/api-types";
 
-const check = (over: Partial<CheckStatusPayload>): CheckStatusPayload => ({
-  name: "build",
-  status: "COMPLETED",
-  conclusion: "SUCCESS",
-  url: null,
-  startedAt: null,
-  completedAt: null,
-  ...over,
-});
+const check = (over: Partial<CheckStatusPayload>): CheckStatusPayload => {
+  const name = over.name ?? "build";
+  const workflowName = over.workflowName ?? null;
+  return {
+    name,
+    checkKey: over.checkKey ?? checkKeyOf(workflowName, name),
+    workflowName,
+    status: "COMPLETED",
+    conclusion: "SUCCESS",
+    url: null,
+    startedAt: null,
+    completedAt: null,
+    ...over,
+  };
+};
 
 const checksPayload = (over: {
   overall?: PrChecksPayload["checks"]["overall"];

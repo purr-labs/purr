@@ -7,6 +7,7 @@ import * as actions from "../actions.ts";
 import {
   emptyReview,
   fixtureRef,
+  makeCheckStatus,
   makeChecksPayload,
   makeChecksRollup,
   makeReviewer,
@@ -394,14 +395,14 @@ describe("PrDetailsPopover", () => {
           checks: makeChecksRollup({
             overall: "success",
             checks: [
-              {
+              makeCheckStatus({
                 name: "build",
                 status: "COMPLETED",
                 conclusion: "SUCCESS",
                 startedAt: "2026-09-01T00:00:00Z",
                 completedAt: "2026-09-01T00:00:00Z",
                 url: "https://x/1",
-              },
+              }),
             ],
           }),
         }),

@@ -35,6 +35,8 @@ import { Popover } from "../ui/Popover/Popover.tsx";
 import { Check } from "lucide-react";
 import type {
   BlameLine,
+  AnnotationEvidencePayload,
+  CheckAnnotationLevel,
   CodeMove,
   CommentMode,
   DiffFile,
@@ -77,6 +79,7 @@ import {
   updateComment,
 } from "../actions.ts";
 import { highlight, languageFor } from "../highlight.ts";
+import { AnnotationCard } from "./AnnotationCard.tsx";
 import { BlamePanelContent } from "./BlamePanel.tsx";
 import { ExcerptTable } from "./ExcerptTable.tsx";
 import { FolderDiff } from "./FolderDiff.tsx";
@@ -146,16 +149,24 @@ import { isLocalThread, threadLocationLine, threadLocationStart } from "../lib/t
 import {
   diffSides,
   lineMapRequests,
+  annotationLineMapRequests,
   contextRegions,
   lastTouchingCommit,
   MAX_CONTEXT_LINES,
+  NO_ANNOTATION_PLACEMENTS,
   NO_PLACEMENTS,
   pathAtScope,
+  pathAtScopeCached,
+  placeAnnotations,
   placeThreads,
   presentRows,
   settleHidden,
   spliceContext,
   threadsAt,
+  annotationsAt,
+  type AnnotationPlacements,
+  type PlacedAnnotationItem,
+  type UnplacedAnnotation,
   type Placement,
   type ThreadPlacements,
   type UnplacedReason,
@@ -178,6 +189,7 @@ import {
 } from "../lib/gutterDrag.ts";
 import {
   useBlobLines,
+  useCheckAnnotations,
   useDiff,
   useFileBlame,
   useLineMaps,
@@ -1180,6 +1192,28 @@ const ThreadsRow = ({
     </tr>
   );
 
+const AnnotationRows = ({
+  annotations,
+  columns,
+}: {
+  annotations: readonly PlacedAnnotationItem[];
+  columns: number;
+}): ReactNode =>
+  annotations.length === 0 ? null : (
+    <tr className="comment-row annotation-row">
+      <td colSpan={columns}>
+        {annotations.map(({ annotation, provenance, sourceRev }) => (
+          <AnnotationCard
+            key={annotation.id}
+            annotation={annotation}
+            provenance={provenance}
+            sourceRev={sourceRev}
+          />
+        ))}
+      </td>
+    </tr>
+  );
+
 /* -------------------------------------------------------------- composer */
 
 /**
@@ -1752,6 +1786,59 @@ export const useThreadPlacements = <F extends PlacementFile>(
   return { placements, file: shown };
 };
 
+/** Stable while the payload loads, so the memos below don't recompute every render. */
+const NO_EVIDENCE: readonly AnnotationEvidencePayload[] = [];
+
+export const useAnnotationPlacements = (
+  file: PlacementFile,
+  scope: string,
+): AnnotationPlacements => {
+  const session = useSession().data;
+  const payload = useCheckAnnotations(scope).data;
+  const showCiAnnotations = useUi((state) => state.showCiAnnotations);
+  const path = file.displayPath ?? "";
+  const hunks = file.hunks;
+  const present = useMemo(() => presentRows(hunks ?? []), [hunks]);
+
+  const items = payload?.items ?? NO_EVIDENCE;
+
+  const fileItems = useMemo(() => {
+    if (!showCiAnnotations || items.length === 0 || !session) return [];
+    return items.filter((item) => {
+      const filePath =
+        item.sourceRev === session.head
+          ? pathAtScopeCached(session, scope, item.annotation.path)
+          : item.annotation.path;
+      return filePath === path;
+    });
+  }, [showCiAnnotations, items, session, scope, path]);
+
+  const sides = useMemo(
+    () => (session ? diffSides(session, scope, file) : null),
+    [session, scope, file],
+  );
+
+  const requests = useMemo(
+    () =>
+      session && sides && fileItems.length > 0 && showCiAnnotations
+        ? annotationLineMapRequests(fileItems, session, sides)
+        : [],
+    [fileItems, session, sides, showCiAnnotations],
+  );
+
+  const lookup = useLineMaps(requests);
+
+  return useMemo(() => {
+    if (!showCiAnnotations || !session || !sides || fileItems.length === 0) {
+      return NO_ANNOTATION_PLACEMENTS;
+    }
+    return placeAnnotations(fileItems, session, sides, lookup, present);
+  }, [showCiAnnotations, session, sides, fileItems, lookup, present]);
+};
+
+/** Placements for CI check annotations on the active file. */
+const AnnotationsContext = createContext<AnnotationPlacements>(NO_ANNOTATION_PLACEMENTS);
+
 /** The active file's placements, for the thread cards' suggestion anchors (see `useThreadAnchor`). */
 const PlacementsContext = createContext<ThreadPlacements>(NO_PLACEMENTS);
 
@@ -1771,10 +1858,14 @@ const PlacementsProvider = <F extends PlacementFile>({
 }): ReactNode => {
   const scope = useUi((state) => state.scope);
   const { placements, file: shown } = useThreadPlacements(file, scope);
+  const annotationPlacements = useAnnotationPlacements(shown, scope);
   return (
     <PlacementsContext.Provider value={placements}>
-      <UnplacedThreadsBlock placements={placements} scope={scope} />
-      {typeof children === "function" ? children(shown) : children}
+      <AnnotationsContext.Provider value={annotationPlacements}>
+        <UnplacedThreadsBlock placements={placements} scope={scope} />
+        <UnplacedAnnotationsBlock placements={annotationPlacements} scope={scope} />
+        {typeof children === "function" ? children(shown) : children}
+      </AnnotationsContext.Provider>
     </PlacementsContext.Provider>
   );
 };
@@ -1959,6 +2050,96 @@ const UnplacedThreadsBlock = ({
         })}
       </details>
     </>
+  );
+};
+
+const unplacedAnnotationReasonText = (
+  reason: UnplacedReason,
+  scope: string,
+  session: SessionPayload | undefined,
+): string => {
+  const where = scopeNoun(scope, session);
+  switch (reason) {
+    case "not-in-blob":
+      return `This line isn't in ${where} — the annotated code was added or changed by a later commit.`;
+    case "no-row":
+      return `Its line is in ${where}, but outside the rendered hunks in this view.`;
+    case "map-failed":
+      return "Couldn't be located — the line-map request failed.";
+    case "binary-file":
+      return `This file is binary in ${where}, so its diff has no lines to hang an annotation on.`;
+    case "deleted-file":
+      return `${where[0]!.toUpperCase()}${where.slice(1)} deletes this file, so the rendered diff has no row for its line.`;
+    default:
+      return `This line is not shown in ${where}.`;
+  }
+};
+
+/**
+ * Where an unplaced annotation sits, in words that name the coordinate space:
+ * this view's line when the rule placed it here (the diff just has no row), or
+ * the PR head's lines when it has no line in this view at all.
+ */
+const annotationLineLabel = ({ annotation, line, startLine }: UnplacedAnnotation): string => {
+  if (line !== null) return startLine === null ? `Line ${line}` : `Lines ${startLine}–${line}`;
+  return annotation.startLine === annotation.endLine
+    ? `Line ${annotation.endLine} at the PR head`
+    : `Lines ${annotation.startLine}–${annotation.endLine} at the PR head`;
+};
+
+/** Where an unplaced entry's range starts: this view's line, else the head's. */
+const firstLine = (entry: UnplacedAnnotation): number =>
+  entry.line === null ? entry.annotation.startLine : (entry.startLine ?? entry.line);
+
+const UnplacedAnnotationsBlock = ({
+  placements,
+  scope,
+}: {
+  placements: AnnotationPlacements;
+  scope: string;
+}): ReactNode => {
+  const session = useSession().data;
+  const showCiAnnotations = useUi((state) => state.showCiAnnotations);
+  if (!showCiAnnotations) return null;
+  const count = placements.unplaced.length;
+  const pending = placements.pending.length;
+  if (count === 0 && pending === 0) return null;
+  // Lines in this view first, in file order (by where each range starts); then
+  // the ones with no line here, numbered at the head, in head order.
+  const sortedUnplaced = placements.unplaced.toSorted(
+    (a, b) => Number(a.line === null) - Number(b.line === null) || firstLine(a) - firstLine(b),
+  );
+
+  return (
+    <details className="unplaced-threads unplaced-annotations">
+      <summary>
+        {count > 0 && `${count} CI check annotation${plural(count)} on lines not in this view`}
+        {count > 0 && pending > 0 && " · "}
+        {pending > 0 && (
+          <span className="unplaced-threads-pending" role="status" aria-live="polite">
+            <Spinner size="sm" />
+            {pending} annotation{plural(pending)} still locating…
+          </span>
+        )}
+      </summary>
+      <p className="unplaced-threads-note">
+        These annotations are on lines not shown in {scopeNoun(scope, session)} (outside rendered
+        hunks or added in other commits).
+      </p>
+      {sortedUnplaced.map((entry) => (
+        <div key={entry.annotation.id} className="unplaced-thread unplaced-annotation">
+          <div className="unplaced-reason">
+            {annotationLineLabel(entry)}:{" "}
+            {unplacedAnnotationReasonText(entry.reason, scope, session)}
+          </div>
+          <AnnotationCard
+            annotation={entry.annotation}
+            provenance={entry.provenance}
+            sourceRev={entry.sourceRev}
+          />
+        </div>
+      ))}
+    </details>
   );
 };
 
@@ -2755,6 +2936,7 @@ const UnifiedRow = memo(function UnifiedRow({
   language,
   active,
   placements,
+  annotationPlacements,
   noteGroups,
 }: {
   path: string;
@@ -2767,6 +2949,7 @@ const UnifiedRow = memo(function UnifiedRow({
   language: string | null;
   active: boolean;
   placements: ThreadPlacements;
+  annotationPlacements: AnnotationPlacements;
   noteGroups: Map<string, NotePayload[]>;
 }): ReactNode {
   const panelId = useContext(PanelIdContext);
@@ -2820,6 +3003,7 @@ const UnifiedRow = memo(function UnifiedRow({
     ...(leftAnchor === null ? [] : threadsAt(placements.groups, "LEFT", leftAnchor)),
     ...(rightAnchor === null ? [] : threadsAt(placements.groups, "RIGHT", rightAnchor)),
   ];
+  const rowAnnotations = annotationsAt(annotationPlacements, leftAnchor, rightAnchor);
   // Inside a placed multi-line thread's range (GitHub shades every line of it).
   const inRange =
     (leftKey !== null && placements.ranges.has(leftKey)) ||
@@ -2989,7 +3173,13 @@ const UnifiedRow = memo(function UnifiedRow({
           ) : undefined}
           {line.newNumber}
         </td>
-        <td className="code">
+        <td
+          className={`code${
+            rowAnnotations.strongest
+              ? ` annotation-range-${rowAnnotations.strongest.toLowerCase()}`
+              : ""
+          }`}
+        >
           {/* Nowrap's horizontal scrollbox lives on THIS inner wrapper, not
               the cell — the gutter-hosted `.line-actions` sits outside it, so
               it's never clipped by the scrollport. */}
@@ -3005,6 +3195,7 @@ const UnifiedRow = memo(function UnifiedRow({
         <NoteFormRow target={{ side, line: number }} columns={totalCols} />
       )}
       <ThreadsRow threads={threads} columns={totalCols} />
+      <AnnotationRows annotations={rowAnnotations.items} columns={totalCols} />
     </>
   );
 });
@@ -3136,6 +3327,7 @@ const UnifiedRows = memo(function UnifiedRows({
   const path = file.displayPath ?? "";
   const oldPath = file.oldPath ?? path;
   const placements = useContext(PlacementsContext);
+  const annotationPlacements = useContext(AnnotationsContext);
   const noteGroups = useNoteGroups(path);
   // Intraline marks apply only to a del/add line that has exactly one
   // paired partner on the other side — same pairing `splitPairs` (and thus
@@ -3175,6 +3367,7 @@ const UnifiedRows = memo(function UnifiedRows({
       language={language}
       active={active}
       placements={placements}
+      annotationPlacements={annotationPlacements}
       noteGroups={noteGroups}
     />
   );
@@ -3228,6 +3421,7 @@ const SplitCell = ({
   side,
   notes,
   html,
+  annotationLevel,
 }: {
   path: string;
   /** The file's pre-image path (see `BlameButton`'s doc) — same as `path` unless renamed. */
@@ -3239,6 +3433,7 @@ const SplitCell = ({
   notes: NotePayload[];
   /** Precomputed highlighted (+ intraline-marked, if paired) HTML for `line`. */
   html: string | null;
+  annotationLevel?: CheckAnnotationLevel;
 }): ReactNode => {
   const panelId = useContext(PanelIdContext);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
@@ -3293,7 +3488,9 @@ const SplitCell = ({
         }
       />
       <td
-        className={`code ${tone} ${side === "LEFT" ? "left" : "right"}${moveClass}`}
+        className={`code ${tone} ${side === "LEFT" ? "left" : "right"}${moveClass}${
+          annotationLevel ? ` annotation-range-${annotationLevel.toLowerCase()}` : ""
+        }`}
         data-side={side}
         data-reviewed={isCovered ? "true" : undefined}
         onClick={(e) => {
@@ -3356,6 +3553,7 @@ const SplitRow = memo(function SplitRow({
   language,
   active,
   placements,
+  annotationPlacements,
   noteGroups,
 }: {
   path: string;
@@ -3369,6 +3567,7 @@ const SplitRow = memo(function SplitRow({
   language: string | null;
   active: boolean;
   placements: ThreadPlacements;
+  annotationPlacements: AnnotationPlacements;
   noteGroups: Map<string, NotePayload[]>;
 }): ReactNode {
   const panelId = useContext(PanelIdContext);
@@ -3401,6 +3600,7 @@ const SplitRow = memo(function SplitRow({
     ...(leftAnchor === null ? [] : threadsAt(placements.groups, "LEFT", leftAnchor)),
     ...(anchor === null ? [] : threadsAt(placements.groups, "RIGHT", anchor)),
   ];
+  const rowAnnotations = annotationsAt(annotationPlacements, leftAnchor, anchor);
   // Inside a placed multi-line thread's range (GitHub shades every line of it).
   const inRange =
     (leftAnchor !== null && placements.ranges.has(`LEFT:${leftAnchor}`)) ||
@@ -3447,6 +3647,7 @@ const SplitRow = memo(function SplitRow({
           side="LEFT"
           notes={leftAnchor === null ? [] : notesAt(noteGroups, "LEFT", leftAnchor)}
           html={leftHtml}
+          annotationLevel={rowAnnotations.left}
         />
         <SplitCell
           path={path}
@@ -3457,11 +3658,13 @@ const SplitRow = memo(function SplitRow({
           side="RIGHT"
           notes={anchor === null ? [] : notesAt(noteGroups, "RIGHT", anchor)}
           html={rightHtml}
+          annotationLevel={rowAnnotations.right}
         />
       </tr>
       {open && <ComposerRow target={open} columns={totalCols} />}
       {noteFormTarget && <NoteFormRow target={noteFormTarget} columns={totalCols} />}
       <ThreadsRow threads={threads} columns={totalCols} />
+      <AnnotationRows annotations={rowAnnotations.items} columns={totalCols} />
     </>
   );
 });
@@ -3486,6 +3689,7 @@ const SplitRows = memo(function SplitRows({
   const path = file.displayPath ?? "";
   const oldPath = file.oldPath ?? path;
   const placements = useContext(PlacementsContext);
+  const annotationPlacements = useContext(AnnotationsContext);
   const noteGroups = useNoteGroups(path);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
   const layout = splitColumnLayout(blameGutterOpen);
@@ -3522,6 +3726,7 @@ const SplitRows = memo(function SplitRows({
       language={language}
       active={active}
       placements={placements}
+      annotationPlacements={annotationPlacements}
       noteGroups={noteGroups}
     />
   );

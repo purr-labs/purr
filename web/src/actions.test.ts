@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
+  CheckAnnotationPayload,
+  CheckAnnotationsPayload,
   MergeRequestBody,
   MergeResultPayload,
   PrChecksPayload,
@@ -35,6 +37,7 @@ import {
   jumpToNote,
   jumpToPendingComment,
   jumpToSearchResult,
+  jumpToAnnotation,
   jumpToThread,
   jumpToChangesSince,
   jumpToOriginalCommit,
@@ -68,7 +71,15 @@ import {
   mergeKey,
   refreshKey,
 } from "./lib/inflight.ts";
-import { checksKey, excerptKey, marksKey, mergeBoxKey, reviewKey, sessionKey } from "./queries.ts";
+import {
+  checkAnnotationsKey,
+  checksKey,
+  excerptKey,
+  marksKey,
+  mergeBoxKey,
+  reviewKey,
+  sessionKey,
+} from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import {
   emptyChurn,
@@ -1480,6 +1491,21 @@ describe("review inbox actions", () => {
     expect(useUi.getState().inboxCursor).toBeNull();
   });
 
+  it("refresh re-asks every annotations read for the PR, the only way to retry one that failed", async () => {
+    const key = checkAnnotationsKey(fixtureRef, "head");
+    queryClient.setQueryData(key, {
+      scope: "head",
+      view: "head000",
+      head: "head000",
+      items: [],
+      runs: [],
+      truncated: [],
+    });
+    stubFetch({ "/refresh": makeSession(), "/review": emptyReview });
+    await refresh();
+    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+  });
+
   it("refresh replaces a stale checks payload with the rebuilt session's own, so the status chip flips immediately", async () => {
     // A PR merged externally: the checks cache (the header's PREFERRED
     // source over the session) still holds the poller's pre-merge OPEN
@@ -1539,6 +1565,51 @@ describe("review inbox actions", () => {
     expect(state.flashLine).toBe("RIGHT:5");
     // The inbox stays open — stepping through the queue is the point.
     expect(state.inboxOpen).toBe(true);
+  });
+
+  it("jumpToAnnotation flashes the head line only in a view whose right side is the head", () => {
+    const annotation: CheckAnnotationPayload = {
+      id: "1:0",
+      checkKey: "lint",
+      checkName: "lint",
+      workflowName: null,
+      checkUrl: null,
+      path: "src/widget.ts",
+      startLine: 33,
+      endLine: 33,
+      startColumn: null,
+      endColumn: null,
+      level: "FAILURE",
+      title: null,
+      message: "Unexpected any.",
+      rawDetails: null,
+    };
+    // The server's payload for each scope says whether its right side is the head.
+    const head = makeSession().head;
+    const seed = (scope: string, view: string): void => {
+      queryClient.setQueryData(checkAnnotationsKey(fixtureRef, scope), {
+        scope,
+        view,
+        head,
+        items: [],
+        runs: [],
+        truncated: [],
+      } satisfies CheckAnnotationsPayload);
+    };
+    seed("head", head);
+    seed("c1oid", "c1oid");
+    useUi.setState({ scope: "head", flashLine: null });
+    jumpToAnnotation(annotation);
+    expect(useUi.getState().flashLine).toBe("RIGHT:33");
+
+    // A commit numbers the file differently: head line 33 is not this view's
+    // line 33, so the file opens without flashing an unrelated row.
+    useUi.setState({ scope: "c1oid", path: null, flashLine: null, focusLine: null });
+    jumpToAnnotation(annotation);
+    const state = useUi.getState();
+    expect(state.path).toBe("src/widget.ts");
+    expect(state.flashLine).toBeNull();
+    expect(state.focusLine).toBeNull();
   });
 
   it("jumpToThread opens the specific version the comment was made on when on an earlier commit", () => {

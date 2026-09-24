@@ -501,7 +501,7 @@ describe("the numbering helpers each hidden line goes through", () => {
   it("contextRegions: nothing wider than the route serves — a huge range is dropped, merging stops at the cap", () => {
     const thread = makeThread({ id: "R", line: 2500, startLine: 1, startSide: "RIGHT" });
     const huge: Placement = {
-      thread,
+      item: thread,
       side: "RIGHT",
       line: 2500,
       startLine: 1,

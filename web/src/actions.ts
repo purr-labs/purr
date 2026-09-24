@@ -5,6 +5,8 @@
 
 import type {
   AttachmentPayload,
+  CheckAnnotationPayload,
+  CheckAnnotationsPayload,
   CommentMode,
   CommitRefPayload,
   DiffFile,
@@ -121,6 +123,8 @@ import {
 } from "./lib/scopeMemory.ts";
 import { ancestorDirKeys, buildTree, visibleFilesInTree } from "./lib/tree.ts";
 import {
+  checkAnnotationsKey,
+  checkAnnotationsPrefix,
   checksKey,
   fetchBulkDiff,
   fetchCloneState,
@@ -2781,6 +2785,38 @@ export const jumpToMoveLocation = (
   focusAndFlash(side, location.startLine);
 };
 
+/**
+ * Jumps to a CI check annotation: selects the file, expands ancestors,
+ * loads large diff if gated, and focuses+flashes the line (on the RIGHT side).
+ */
+export const jumpToAnnotation = (
+  annotation: CheckAnnotationPayload,
+  options: { split?: boolean } = {},
+): void => {
+  const session = getSession();
+  const currentScope = useUi.getState().scope;
+  const targetPath = session
+    ? pathAtScope(session, currentScope, annotation.path)
+    : annotation.path;
+  if (options.split) openSplitPanel(targetPath);
+  else selectFile(targetPath);
+  expandAncestors(targetPath);
+  loadLargeDiff(targetPath);
+  // The annotation's lines are the PR head's. Only a view whose right side IS
+  // the head can flash that row directly; any other scope numbers the file
+  // differently (the line map decides where, if anywhere, it lands), so there
+  // the file opens and its band/card — or its not-in-view entry — says where.
+  // Whether this view's right side is the head is the server's answer (the
+  // scope's payload names both), not something to re-resolve here.
+  const { pr } = useUi.getState();
+  const view = pr
+    ? queryClient.getQueryData<CheckAnnotationsPayload>(checkAnnotationsKey(pr, currentScope))
+    : undefined;
+  if (view && view.view === view.head) {
+    focusAndFlash("RIGHT", annotation.endLine);
+  }
+};
+
 /* ---------------------------------------------------------------- blame */
 
 /**
@@ -3191,6 +3227,9 @@ const refreshPr = async (
   // correctly detects this newer snapshot and re-reads instead of clobbering it.
   setChecksFor(pr, refreshedChecks);
   void queryClient.invalidateQueries({ queryKey: checksKey(pr) });
+  // Annotations are keyed by head + completed checks, so an explicit refresh is
+  // the only way to retry one whose read failed.
+  void queryClient.invalidateQueries({ queryKey: checkAnnotationsPrefix(pr) });
   // A review-data failure keeps the previously loaded threads and is
   // reported, never silently swapped for an empty payload.
   let commentsError: Error | null = null;

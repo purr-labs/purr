@@ -4,6 +4,8 @@ import { render, type RenderResult } from "@testing-library/react";
 import { LucideProvider } from "lucide-react";
 import { vi } from "vitest";
 import type {
+  CheckAnnotationsPayload,
+  CheckStatusPayload,
   ChecksRollupPayload,
   ChurnPayload,
   ConnectivityPayload,
@@ -37,6 +39,7 @@ import { initialMergeBoxUi, type MergeBoxUi } from "../lib/mergeBox.ts";
 import { clearPendingUiWrites } from "../lib/uiState.ts";
 import { initialLayout, setActiveLocation } from "../lib/panels.ts";
 import {
+  checkAnnotationsKey,
   checksKey,
   connectivityKey,
   marksKey,
@@ -69,8 +72,36 @@ export const emptyChurn: ChurnPayload = {
   suffixes: [],
 };
 
+/** An empty CI check annotations payload. */
+export const emptyAnnotations: CheckAnnotationsPayload = {
+  scope: "head",
+  view: "head-sha",
+  head: "head-sha",
+  items: [],
+  runs: [],
+  truncated: [],
+};
+
 /** An empty CI-checks rollup — the PR has no checks at all. */
 export const emptyChecksRollup: ChecksRollupPayload = { overall: "none", checks: [] };
+
+export const makeCheckStatus = (
+  overrides: Partial<CheckStatusPayload> = {},
+): CheckStatusPayload => {
+  const name = overrides.name ?? "test";
+  const workflowName = overrides.workflowName ?? null;
+  return {
+    name,
+    checkKey: overrides.checkKey ?? `${workflowName ?? ""}\u0000${name}`,
+    workflowName,
+    status: "COMPLETED",
+    conclusion: "SUCCESS",
+    url: null,
+    startedAt: null,
+    completedAt: null,
+    ...overrides,
+  };
+};
 
 export const makeChecksRollup = (
   overrides: Partial<ChecksRollupPayload> = {},
@@ -517,6 +548,7 @@ const initialUi = (): Partial<UiState> => ({
   toast: null,
   lightboxImage: null,
   booted: true,
+  showCiAnnotations: true,
   hideWhitespace: false,
   wrap: true,
   sidebarOpen: true,
@@ -629,6 +661,7 @@ export const renderWithData = (
     mentionable,
     mergeBox,
     connectivity = onlineConnectivity,
+    annotations = emptyAnnotations,
     client: suppliedClient,
   }: {
     session?: SessionPayload;
@@ -651,6 +684,8 @@ export const renderWithData = (
     mergeBox?: MergeBoxPayload;
     /** Overrides the online-by-default connectivity — for offline-state tests. */
     connectivity?: ConnectivityPayload;
+    /** Seeds CI check annotations for the head. */
+    annotations?: CheckAnnotationsPayload;
     /**
      * The client to seed and render against. Supply one when the test needs to
      * change cached data AFTER the first render — the merge box's §3.4 case, where
@@ -676,6 +711,13 @@ export const renderWithData = (
   client.setQueriesData({ queryKey: ["marks"] }, marks);
   if (mentionable) client.setQueryData(mentionableKey(fixtureRef, ""), mentionable);
   if (mergeBox) client.setQueryData(mergeBoxKey(fixtureRef), mergeBox);
+  if (annotations) {
+    client.setQueryData(checkAnnotationsKey(fixtureRef, "head"), {
+      ...annotations,
+      view: annotations.view === "head-sha" && session ? session.head : annotations.view,
+      head: annotations.head === "head-sha" && session ? session.head : annotations.head,
+    });
+  }
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>
       <LucideProvider strokeWidth={1.5} absoluteStrokeWidth>

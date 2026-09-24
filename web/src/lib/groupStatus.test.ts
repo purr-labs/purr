@@ -4,7 +4,12 @@ import type { PrChecksPayload, PrIdentity, PrRefPayload } from "@purr/api-types"
 import { computeGroupStatusCounts } from "./groupStatus.ts";
 import { checksKey } from "../queries.ts";
 import { prRefKey } from "./prRef.ts";
-import { makeChecksPayload, makeChecksRollup, makeReviewState } from "../test/fixtures.tsx";
+import {
+  makeCheckStatus,
+  makeChecksPayload,
+  makeChecksRollup,
+  makeReviewState,
+} from "../test/fixtures.tsx";
 
 const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 1 };
 const prB: PrRefPayload = { owner: "octo", repo: "widgets", number: 2 };
@@ -29,22 +34,22 @@ describe("computeGroupStatusCounts", () => {
       checks: makeChecksRollup({
         overall: "failure",
         checks: [
-          {
+          makeCheckStatus({
             name: "test-node-22",
             status: "COMPLETED",
             conclusion: "FAILURE",
             startedAt: "2026-09-22T00:00:00Z",
             completedAt: "2026-09-22T00:05:00Z",
             url: "https://ci/test",
-          },
-          {
+          }),
+          makeCheckStatus({
             name: "lint",
             status: "COMPLETED",
             conclusion: "SUCCESS",
             startedAt: "2026-09-22T00:00:00Z",
             completedAt: "2026-09-22T00:01:00Z",
             url: null,
-          },
+          }),
         ],
       }),
     });

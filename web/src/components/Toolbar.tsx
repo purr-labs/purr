@@ -13,6 +13,7 @@ import { pendingCommentCount } from "../lib/threads.ts";
 import { exactTime, relativeTime } from "../lib/time.ts";
 import { useIsTruncated } from "../lib/useIsTruncated.ts";
 import {
+  useCheckAnnotations,
   useChecks,
   useCommitDetail,
   useMarks,
@@ -122,6 +123,7 @@ export interface ToolbarProps {}
 
 export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
   const session = useSession().data;
+  const checkAnnotations = useCheckAnnotations("head").data;
   const review = useReview().data;
   const status = useStatus().data;
   const checks = useChecks().data;
@@ -611,7 +613,12 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
             <div className={cx("tb-capsule-meta", styles["tb-capsule-meta"])}>
               <OfflineIndicator />
               {session?.churn && <ChurnIndicator churn={session.churn} />}
-              <ChecksIndicator rollup={checks?.checks ?? pr.checks} />
+              <ChecksIndicator
+                rollup={checks?.checks ?? pr.checks}
+                session={session}
+                annotationsData={checkAnnotations}
+                rollupCommit={checks?.headOid}
+              />
               {courtVerdict && <CourtIndicator verdict={courtVerdict} />}
               {progressElement}
             </div>

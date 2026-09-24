@@ -3,6 +3,7 @@ import type { PrActivityPayload, PrIdentity } from "@purr/api-types";
 
 import {
   fixtureRef,
+  makeCheckStatus,
   makeChecksPayload,
   makeChecksRollup,
   makeLifecycle,
@@ -70,14 +71,12 @@ describe("buildTabCard — full inputs (§1.2's line order)", () => {
         checks: makeChecksRollup({
           overall: "success",
           checks: [
-            {
+            makeCheckStatus({
               name: "build",
               status: "COMPLETED",
               conclusion: "SUCCESS",
               url: "",
-              startedAt: null,
-              completedAt: null,
-            },
+            }),
           ],
         }),
         lifecycle: makeLifecycle(),

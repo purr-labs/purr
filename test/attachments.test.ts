@@ -21,6 +21,8 @@ import {
 } from "../src/attachments.ts";
 import {
   asAttachmentBody,
+  isAllowedAssetHost,
+  isGithubHost,
   isKnownAttachmentRepo,
   OFFLINE_MESSAGE,
   startServer,
@@ -405,4 +407,26 @@ void test("the asset-proxy route validates URL parameters and hosts", async (t) 
     `${base}/api/asset-proxy?url=https%3A%2F%2Fevil.example%2Fmalware.png`,
   );
   assert.equal(disallowed.status, 400);
+
+  // A lookalike that merely ENDS in an allowed domain: it passed a suffix
+  // test, and the GitHub token went with the request. Rejected before any fetch.
+  for (const lookalike of ["attacker-github.com", "evilgithubusercontent.com"]) {
+    const response = await fetch(
+      `${base}/api/asset-proxy?url=${encodeURIComponent(`https://${lookalike}/collect`)}`,
+    );
+    assert.equal(response.status, 400, lookalike);
+  }
+});
+
+void test("asset hosts match by domain, never by suffix; only GitHub's own hosts get the token", () => {
+  for (const host of ["github.com", "uploads.github.com", "avatars.githubusercontent.com"]) {
+    assert.equal(isAllowedAssetHost(host), true, host);
+  }
+  for (const host of ["attacker-github.com", "github.com.evil.example", "xgithubusercontent.com"]) {
+    assert.equal(isAllowedAssetHost(host), false, host);
+  }
+  assert.equal(isGithubHost("github.com"), true);
+  assert.equal(isGithubHost("api.github.com"), true);
+  assert.equal(isGithubHost("attacker-github.com"), false);
+  assert.equal(isGithubHost("avatars.githubusercontent.com"), false);
 });

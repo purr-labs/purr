@@ -39,6 +39,8 @@
 // renames of the commits after the scope), never by the display path alone.
 
 import type {
+  CheckAnnotationLevel,
+  CheckAnnotationPayload,
   DiffFile,
   DiffHunk,
   DiffLine,
@@ -159,6 +161,30 @@ export const pathAtScope = (session: AnchorSession, scope: string, headPath: str
     if (renamed) path = renamed.oldPath;
   }
   return path;
+};
+
+const scopePathMemo = new WeakMap<AnchorSession, Map<string, Map<string, string>>>();
+
+/**
+ * `pathAtScope`, remembered per session object and scope. Matching annotations
+ * to a file asks it for every annotation, in every mounted file body: with
+ * hundreds of annotations and a long PR the rename walk dominated folder view.
+ * Keyed on the session object's identity, so a refreshed session (a new object)
+ * never reads a stale answer, and a dropped one takes its entries with it.
+ */
+export const pathAtScopeCached = (
+  session: AnchorSession,
+  scope: string,
+  headPath: string,
+): string => {
+  let byScope = scopePathMemo.get(session);
+  if (!byScope) scopePathMemo.set(session, (byScope = new Map()));
+  let byPath = byScope.get(scope);
+  if (!byPath) byScope.set(scope, (byPath = new Map()));
+  let scopePath = byPath.get(headPath);
+  if (scopePath === undefined)
+    byPath.set(headPath, (scopePath = pathAtScope(session, scope, headPath)));
+  return scopePath;
 };
 
 /**
@@ -391,11 +417,12 @@ const knownRelation = (
   return blobA === blobB ? "same" : "differ";
 };
 
-/** A thread's resolved position in the rendered diff's own coordinates. */
-export interface Placement {
-  thread: ReviewThreadPayload;
+/** A thread's (or anchored item's) resolved position in the rendered diff's own coordinates. */
+export interface Placement<T = ReviewThreadPayload> {
+  /** What was placed: a review thread, or any other anchored item (a CI annotation). */
+  item: T;
   side: Side;
-  /** The row the thread card hangs under (the range END). */
+  /** The row the card hangs under (the range END). */
   line: number;
   /**
    * The range start, ONLY when the whole `startLine..line` range survived
@@ -423,22 +450,22 @@ const consecutive = (from: number, to: number): number[] =>
   Array.from({ length: to - from + 1 }, (_, i) => from + i);
 
 /**
- * Places one anchored thread on the diff: a `Placement`; an `UnplacedReason`
+ * Places one anchored item on the diff: a `Placement`; an `UnplacedReason`
  * when its line is not in this diff's blobs; `"pending"` while the needed
  * line map is still loading; `"failed"` when that map's request errored. The
  * caller renders nothing on a row for the last two — never a guess.
  */
-export const placeAnchor = (
-  thread: ReviewThreadPayload,
+export const placeAnchor = <T = ReviewThreadPayload>(
+  item: T,
   source: AnchorSource,
   sides: DiffSides,
   session: AnchorSession,
   lookup: LineMapLookup,
-): Placement | UnplacedReason | "pending" | "failed" => {
+): Placement<T> | UnplacedReason | "pending" | "failed" => {
   const target = source.side === "RIGHT" ? sides.right : sides.left;
   const deleted = deletedSide(source, sides, session);
-  const exactOn = (side: Side): Placement => ({
-    thread,
+  const exactOn = (side: Side): Placement<T> => ({
+    item,
     side,
     line: source.line,
     startLine: source.startLine,
@@ -461,7 +488,7 @@ export const placeAnchor = (
   // A live anchor maps across unchanged lines; failing that, it may still be
   // exactly this diff's deleted side — asked of the session only, never a
   // request (see `lineMapRequests`).
-  const orDeleted = (reason: UnplacedReason): Placement | UnplacedReason =>
+  const orDeleted = (reason: UnplacedReason): Placement<T> | UnplacedReason =>
     blobExactness(source, deleted, session, lookup, false) === "same" ? exactOn("LEFT") : reason;
   if (!target) return orDeleted("not-in-blob");
   if (sameBlob(source, target)) return exactOn(source.side);
@@ -486,7 +513,7 @@ export const placeAnchor = (
     rangeLines.length === sourceRows &&
     rangeLines.every((row, i) => row === rangeLines[0]! + i);
   return {
-    thread,
+    item,
     side: source.side,
     line,
     startLine: complete ? rangeLines[0]! : null,
@@ -534,13 +561,13 @@ const blobExactness = (
 };
 
 /**
- * The distinct (from, to) blob pairs placing `threads` on `sides` will ask
+ * The distinct (from, to) blob pairs placing `anchors` on `sides` will ask
  * the server for — none for a pair the session can already relate (see
  * `knownRelation`), and none for an outdated thread whose original blob is
  * known to differ from the one on screen.
  */
-export const lineMapRequests = (
-  threads: readonly ReviewThreadPayload[],
+export const lineMapRequestsForAnchors = (
+  anchors: readonly AnchorSource[],
   session: AnchorSession,
   sides: DiffSides,
 ): { from: BlobRef; to: BlobRef }[] => {
@@ -552,9 +579,7 @@ export const lineMapRequests = (
     seen.add(key);
     requests.push({ from: { rev: source.rev, path: source.path }, to: target });
   };
-  for (const thread of threads) {
-    const source = anchorSource(thread, session);
-    if (!source) continue;
+  for (const source of anchors) {
     const target = source.side === "RIGHT" ? sides.right : sides.left;
     if (target && sameBlob(source, target)) continue;
     if (target) {
@@ -570,6 +595,175 @@ export const lineMapRequests = (
     }
   }
   return requests;
+};
+
+/** The same for review threads: each thread's anchor, where it has one. */
+export const lineMapRequests = (
+  threads: readonly ReviewThreadPayload[],
+  session: AnchorSession,
+  sides: DiffSides,
+): { from: BlobRef; to: BlobRef }[] =>
+  lineMapRequestsForAnchors(
+    threads.flatMap((thread) => anchorSource(thread, session) ?? []),
+    session,
+    sides,
+  );
+
+/** Builds an AnchorSource for a CI check annotation anchored to sourceRev. */
+export const annotationAnchor = (
+  annotation: Pick<CheckAnnotationPayload, "path" | "startLine" | "endLine">,
+  sourceRev: string,
+): AnchorSource => ({
+  rev: sourceRev,
+  path: annotation.path,
+  side: "RIGHT",
+  line: annotation.endLine,
+  startLine: annotation.startLine === annotation.endLine ? null : annotation.startLine,
+  exactOnly: false,
+});
+
+/** Line map requests for a list of annotations, each anchored to its own sourceRev. */
+export const annotationLineMapRequests = (
+  items: readonly { annotation: CheckAnnotationPayload; sourceRev: string }[],
+  session: AnchorSession,
+  sides: DiffSides,
+): { from: BlobRef; to: BlobRef }[] => {
+  const anchors = items.map((item) => annotationAnchor(item.annotation, item.sourceRev));
+  return lineMapRequestsForAnchors(anchors, session, sides);
+};
+
+export interface PlacedAnnotationItem {
+  annotation: CheckAnnotationPayload;
+  sourceRev: string;
+  provenance: "head" | "commit" | null;
+}
+
+export interface UnplacedAnnotation {
+  annotation: CheckAnnotationPayload;
+  reason: UnplacedReason;
+  /**
+   * The annotated range's end line in THIS view's blob, when the rule placed it
+   * (`no-row`: the line exists here, the diff just has no row for it). Null when
+   * it has no line here at all — the annotation's own lines are then the PR
+   * head's, and must be labelled as such.
+   */
+  line: number | null;
+  /** The first row of the placed range in this view's blob, alongside `line`; null for a single line. */
+  startLine: number | null;
+  sourceRev: string;
+  provenance: "head" | "commit" | null;
+}
+
+export interface AnnotationPlacements {
+  /** Annotations hosted by each `side:line` row, in payload order (RIGHT side only). */
+  groups: Map<string, PlacedAnnotationItem[]>;
+  /** Level-colored band for each `side:line` row (RIGHT side only). Highest level if multiple. */
+  ranges: Map<string, CheckAnnotationLevel>;
+  /** Each placed annotation's position, by annotation id. */
+  byId: Map<string, Placement<CheckAnnotationPayload>>;
+  /** Annotations not in this view (not in blob, map failed, or line not rendered in this diff). */
+  unplaced: UnplacedAnnotation[];
+  /** Ids still awaiting line map */
+  pending: string[];
+  /** Ids whose line map failed */
+  failed: string[];
+}
+
+export const NO_ANNOTATION_PLACEMENTS: AnnotationPlacements = {
+  groups: new Map(),
+  ranges: new Map(),
+  byId: new Map(),
+  unplaced: [],
+  pending: [],
+  failed: [],
+};
+
+const LEVEL_SEVERITY: Record<CheckAnnotationLevel, number> = {
+  FAILURE: 3,
+  WARNING: 2,
+  NOTICE: 1,
+};
+
+/**
+ * Places CI check annotations on the diff described by `sides` and `present`.
+ * Each annotation is placed against its own `sourceRev`.
+ * Unlike threads, does not trigger context expansion: annotations on lines outside
+ * the rendered hunks go straight to `unplaced` with `reason: "no-row"`.
+ */
+export const placeAnnotations = (
+  items: readonly PlacedAnnotationItem[],
+  session: AnchorSession,
+  sides: DiffSides,
+  lookup: LineMapLookup,
+  present: ReadonlySet<string>,
+): AnnotationPlacements => {
+  const groups = new Map<string, PlacedAnnotationItem[]>();
+  const ranges = new Map<string, CheckAnnotationLevel>();
+  const byId = new Map<string, Placement<CheckAnnotationPayload>>();
+  const unplaced: UnplacedAnnotation[] = [];
+  const pending: string[] = [];
+  const failed: string[] = [];
+
+  for (const item of items) {
+    const source = annotationAnchor(item.annotation, item.sourceRev);
+    const placed = placeAnchor(item.annotation, source, sides, session, lookup);
+    if (placed === "pending") {
+      pending.push(item.annotation.id);
+      continue;
+    }
+    if (placed === "failed") {
+      failed.push(item.annotation.id);
+      unplaced.push({
+        annotation: item.annotation,
+        reason: "map-failed",
+        line: null,
+        startLine: null,
+        sourceRev: item.sourceRev,
+        provenance: item.provenance,
+      });
+      continue;
+    }
+    if (typeof placed === "string") {
+      unplaced.push({
+        annotation: item.annotation,
+        reason: placed,
+        line: null,
+        startLine: null,
+        sourceRev: item.sourceRev,
+        provenance: item.provenance,
+      });
+      continue;
+    }
+    const key = anchorKey(placed.side, placed.line);
+    if (!present.has(key)) {
+      // Placed, but row is not rendered: goes to unplaced with reason "no-row"
+      // and placed.line without expanding context.
+      unplaced.push({
+        annotation: item.annotation,
+        reason: "no-row",
+        line: placed.line,
+        startLine: placed.rangeLines.length > 1 ? placed.rangeLines[0]! : null,
+        sourceRev: item.sourceRev,
+        provenance: item.provenance,
+      });
+      continue;
+    }
+    byId.set(item.annotation.id, placed);
+    const bucket = groups.get(key);
+    if (bucket) bucket.push(item);
+    else groups.set(key, [item]);
+
+    // Apply level-colored band for each line in rangeLines
+    for (const line of placed.rangeLines) {
+      const rowKey = anchorKey(placed.side, line);
+      const existing = ranges.get(rowKey);
+      if (!existing || LEVEL_SEVERITY[item.annotation.level] > LEVEL_SEVERITY[existing]) {
+        ranges.set(rowKey, item.annotation.level);
+      }
+    }
+  }
+
+  return { groups, ranges, byId, unplaced, pending, failed };
 };
 
 /** The `side:line` key the diff rows look threads up by. */
@@ -700,11 +894,11 @@ export const settleHidden = (
   for (const placement of placements.hidden) {
     const reason = reasonFor(placement);
     if (reason === "pending") {
-      pending.push(placement.thread.id);
+      pending.push(placement.item.id);
       continue;
     }
-    unplaced.push(placement.thread);
-    reasons.set(placement.thread.id, reason);
+    unplaced.push(placement.item);
+    reasons.set(placement.item.id, reason);
   }
   return { ...placements, unplaced, reasons, pending, hidden: [] };
 };
@@ -956,6 +1150,51 @@ export const threadsAt = (
   side: Side,
   line: number,
 ): ReviewThreadPayload[] => groups.get(anchorKey(side, line)) ?? [];
+
+const NO_ROW_ANNOTATIONS: readonly PlacedAnnotationItem[] = [];
+
+/**
+ * One row's annotations, read from both of its sides: the placement rule can
+ * land an annotation on a deleted (LEFT) row when its blob is exactly what the
+ * diff deletes, as it does threads. A row that looked only at RIGHT would drop
+ * those silently — neither drawn nor listed as not in this view.
+ */
+export const annotationsAt = (
+  placements: AnnotationPlacements,
+  leftLine: number | null,
+  rightLine: number | null,
+): {
+  items: readonly PlacedAnnotationItem[];
+  left: CheckAnnotationLevel | undefined;
+  right: CheckAnnotationLevel | undefined;
+  /** The stronger of the two, for a unified row's single code cell. */
+  strongest: CheckAnnotationLevel | undefined;
+} => {
+  const left = leftLine === null ? undefined : placements.ranges.get(anchorKey("LEFT", leftLine));
+  const right =
+    rightLine === null ? undefined : placements.ranges.get(anchorKey("RIGHT", rightLine));
+  const leftItems =
+    leftLine === null
+      ? NO_ROW_ANNOTATIONS
+      : (placements.groups.get(anchorKey("LEFT", leftLine)) ?? NO_ROW_ANNOTATIONS);
+  const rightItems =
+    rightLine === null
+      ? NO_ROW_ANNOTATIONS
+      : (placements.groups.get(anchorKey("RIGHT", rightLine)) ?? NO_ROW_ANNOTATIONS);
+  const items =
+    leftItems.length === 0
+      ? rightItems
+      : rightItems.length === 0
+        ? leftItems
+        : [...leftItems, ...rightItems];
+  const strongest =
+    left === undefined
+      ? right
+      : right === undefined || LEVEL_SEVERITY[left] >= LEVEL_SEVERITY[right]
+        ? left
+        : right;
+  return { items, left, right, strongest };
+};
 
 /** An empty placement result — what a pane holds before threads load. */
 export const NO_PLACEMENTS: ThreadPlacements = {

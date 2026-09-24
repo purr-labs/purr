@@ -119,3 +119,36 @@ When touching diff layout or scroll reconciliation, verify in a real browser (or
 - Fast scroll up and down $\rightarrow$ verify zero reversals, jitter, or pull-backs.
 - Drag Split View divider $\rightarrow$ verify 60fps movement and double-click 50/50 reset.
 - Press `w` (hide whitespace) and toggle wrap $\rightarrow$ verify 0px drift on visible lines.
+
+---
+
+## 5. One Source of Truth: No Duplicated Logic
+
+Logic that decides something exists in **exactly one place**. Duplicated logic is not a style problem: two copies of a decision drift apart, and the drift is a correctness bug that neither copy's tests can see, because each side is tested against its own understanding. This is the most common source of cross-cutting defects in Purr.
+
+### 5.1 Where Logic Lives
+
+- **Server only:** anything that needs GitHub, git, session or poller state, or that decides _which data is correct_ — selection rules, freshness and cache fingerprints, identity, validation of what GitHub returned. The server sends the client **answers**, not raw material from which to re-derive them.
+- **Client only:** presentation — layout, placement against rendered rows, labels, interaction state.
+- **Shared package (`packages/*`):** only logic both sides genuinely need at runtime — the wire contract and its schemas (`@purr/api-types`), a parser the client needs to avoid a round trip made purely for CPU (`@purr/scope`). Import it from both sides; **never** copy it into `src/` and `web/src/`.
+
+When the client only needs to **compare** things the server identifies, the server emits an **opaque key** and the client compares with `===`. It never reconstructs the key from parts.
+
+### 5.2 Red Flags
+
+Any of these means a decision has two homes. Move it to one before continuing:
+
+- The same helper, constant, or algorithm defined in both `src/` and `web/src/`.
+- The client recomputing a fingerprint, key, rollup choice, or selection that the server also computes.
+- A comment such as "must match the server", "keep in sync with", or "same rule as …".
+- Fixing the same bug in two places. A bug fixed twice is a design defect, not two bugs.
+
+### 5.3 Why This Is a Hard Rule
+
+Each of these shipped because two sides computed the same thing separately:
+
+- Scope revisions resolved independently on server and client (`<oid>^` vs a resolved oid), which rejected marks and dropped live move updates for commit scopes. Fixed by one resolver on the server and one parser in `@purr/scope`.
+- CI annotations fingerprinted separately on server and client against a rollup that, after a push, belonged to a different head. The same bug had to be fixed on both sides.
+- Checks matched by bare name on the client while the server kept suites apart, so one workflow's pass hid another workflow's failure.
+
+The exception is **syntax, not identity**: a symbolic revision such as `<oid>^` passed straight to local git as an argument is fine; the same string compared or transmitted as an identity is not (see `@purr/scope`).

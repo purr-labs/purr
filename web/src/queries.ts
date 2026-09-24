@@ -14,6 +14,7 @@ import type {
   BootPayload,
   ClonePayload,
   BrowsePayload,
+  CheckAnnotationsPayload,
   CommitDetailPayload,
   ConnectivityPayload,
   DiffResponse,
@@ -72,6 +73,19 @@ export const marksKey = (ref: PrRefPayload, scope: string) =>
 export const statusKey = (ref: PrRefPayload) => ["pr-status", prKey(ref)] as const;
 export const checksKey = (ref: PrRefPayload) => ["pr-checks", prKey(ref)] as const;
 export const mergeBoxKey = (ref: PrRefPayload) => ["pr-merge", prKey(ref)] as const;
+export const checkAnnotationsKey = (ref: PrRefPayload, scope: string = "head") =>
+  ["check-annotations", prKey(ref), scope || "head"] as const;
+/** Every commit's annotations for one PR — the prefix an explicit refresh invalidates. */
+export const checkAnnotationsPrefix = (ref: PrRefPayload) =>
+  ["check-annotations", prKey(ref)] as const;
+
+export const fetchCheckAnnotations = (
+  ref: PrRefPayload,
+  scope: string = "head",
+): Promise<CheckAnnotationsPayload> =>
+  api<CheckAnnotationsPayload>(
+    `${prPath(ref)}/annotations?scope=${encodeURIComponent(scope || "head")}`,
+  );
 
 export const fetchReview = (ref: PrRefPayload): Promise<ReviewPayload> =>
   api<ReviewPayload>(`${prPath(ref)}/review`);
@@ -360,6 +374,29 @@ export const useChecks = (): UseQueryResult<PrChecksPayload> => {
     enabled: pr !== null,
     refetchInterval: STATUS_POLL_INTERVAL_MS,
     queryFn: () => api<PrChecksPayload>(`${prPath(pr!)}/checks`),
+  });
+};
+
+/**
+ * Line annotations published by completed CI check runs as evidence for a view
+ * (design: docs/superpowers/specs/2026-09-23-check-annotations-design.md).
+ * Keyed by PR and scope string. Enabled when the PR and session are loaded.
+ * Data stays until invalidated.
+ */
+export const useCheckAnnotations = (
+  scope: string = "head",
+): UseQueryResult<CheckAnnotationsPayload> => {
+  const pr = useRoutedPr();
+  const session = useSession().data;
+  const targetScope = scope || "head";
+  const enabled = pr !== null && session !== undefined;
+
+  return useQuery({
+    queryKey: pr
+      ? checkAnnotationsKey(pr, targetScope)
+      : ["check-annotations", "none", targetScope],
+    enabled,
+    queryFn: () => fetchCheckAnnotations(pr!, targetScope),
   });
 };
 
@@ -835,6 +872,9 @@ export const CONNECTIVITY_DEPENDENT_KEYS = [
   ["notes"],
   ["pr-status"],
   ["pr-checks"],
+  // A failed annotations read has no other way back: its key only moves when a
+  // check completes, so without this a transient error sticks.
+  ["check-annotations"],
   ["activity"],
   ["pr-search"],
   ["pr-browse"],

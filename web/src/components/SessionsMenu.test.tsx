@@ -10,7 +10,13 @@ import { fileURLToPath } from "node:url";
 import * as actions from "../actions.ts";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { AUTOSCROLL_INTERVAL_MS } from "../lib/tabReorder.ts";
-import { makeChecksPayload, makeChecksRollup, makeSession, resetUi } from "../test/fixtures.tsx";
+import {
+  makeCheckStatus,
+  makeChecksPayload,
+  makeChecksRollup,
+  makeSession,
+  resetUi,
+} from "../test/fixtures.tsx";
 import { activityKey, checksKey, sessionKey } from "../queries.ts";
 import { markSeen, useUi } from "../store.ts";
 import { SessionsMenu } from "./SessionsMenu.tsx";
@@ -1757,14 +1763,14 @@ describe("SessionsMenu", () => {
         checks: makeChecksRollup({
           overall: "failure",
           checks: [
-            {
+            makeCheckStatus({
               name: "ci/unit-tests",
               status: "COMPLETED",
               conclusion: "FAILURE",
               startedAt: "2026-09-22T00:00:00Z",
               completedAt: "2026-09-22T00:05:00Z",
               url: null,
-            },
+            }),
           ],
         }),
       });

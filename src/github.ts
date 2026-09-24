@@ -74,6 +74,10 @@ export interface PullRequestFile {
 export interface StatusCheckRollupItem {
   __typename?: string;
   name?: string;
+  /** A check run's Actions workflow, flat — as `gh pr view` reports it (see `flattenRollupItem`). */
+  workflowName?: string | null;
+  /** The same, nested, as a raw GraphQL rollup context reports it before `flattenRollupItem`. */
+  checkSuite?: { workflowRun?: { workflow?: { name?: string | null } | null } | null } | null;
   context?: string;
   state?: string;
   conclusion?: string;
@@ -3351,7 +3355,7 @@ const COMMIT_CHECKS_QUERY = `query($owner:String!,$name:String!,$number:Int!){
               contexts(first:100){
                 nodes{
                   __typename
-                  ... on CheckRun{ name conclusion status detailsUrl startedAt completedAt }
+                  ... on CheckRun{ name conclusion status detailsUrl startedAt completedAt checkSuite{ workflowRun{ workflow{ name } } } }
                   ... on StatusContext{ context state targetUrl createdAt }
                 }
               }
@@ -3390,9 +3394,148 @@ export const commitChecksRollups = async (
   const map = new Map<string, StatusCheckRollupItem[] | null>();
   for (const node of nodes) {
     const rollup = node.commit.statusCheckRollup;
-    map.set(node.commit.oid, rollup ? rollup.contexts.nodes : null);
+    map.set(node.commit.oid, rollup ? rollup.contexts.nodes.map(flattenRollupItem) : null);
   }
   return map;
+};
+
+/**
+ * One GraphQL rollup context in the shape `gh pr view --json statusCheckRollup`
+ * gives the head's: a check run's workflow as a flat `workflowName`, not nested
+ * under its suite. Every rollup item reaches `normalizeCheck` — the only place
+ * a check key is built from — in ONE shape, so the same run can never get two
+ * identities depending on which query fetched it (the per-commit one used to
+ * carry no workflow at all, and each tick the head's fingerprint flapped
+ * between the two keys).
+ */
+export const flattenRollupItem = (item: StatusCheckRollupItem): StatusCheckRollupItem => {
+  if (item.checkSuite === undefined) return item;
+  const { checkSuite, ...rest } = item;
+  return { ...rest, workflowName: checkSuite?.workflowRun?.workflow?.name ?? null };
+};
+
+export const CHECK_ANNOTATIONS_SUITES_CAP = 20;
+export const CHECK_ANNOTATIONS_RUNS_CAP = 50;
+export const CHECK_ANNOTATIONS_PER_RUN_CAP = 100;
+
+export interface CheckAnnotationPositionWire {
+  line: number;
+  column: number | null;
+}
+
+export interface CheckAnnotationLocationWire {
+  start: CheckAnnotationPositionWire;
+  end: CheckAnnotationPositionWire;
+}
+
+export interface CheckAnnotationWire {
+  path: string;
+  annotationLevel: string | null;
+  title: string | null;
+  message: string;
+  rawDetails: string | null;
+  location: CheckAnnotationLocationWire;
+}
+
+export interface CheckRunAnnotationsWire {
+  databaseId: number | null;
+  name: string;
+  detailsUrl: string | null;
+  conclusion?: string | null;
+  completedAt?: string | null;
+  title?: string | null;
+  summary?: string | null;
+  text?: string | null;
+  annotations?: {
+    totalCount: number;
+    nodes: CheckAnnotationWire[];
+  };
+}
+
+export interface CheckSuiteWire {
+  /** Null for a suite no Actions workflow produced (another GitHub App's). */
+  workflowRun?: { workflow?: { name?: string | null } | null } | null;
+  checkRuns?: {
+    nodes: CheckRunAnnotationsWire[];
+  };
+}
+
+export interface CommitAnnotationsPage {
+  data?: {
+    repository?: {
+      object?: {
+        checkSuites?: {
+          nodes: CheckSuiteWire[];
+        };
+      } | null;
+    } | null;
+  };
+}
+
+/**
+ * Caps: 20 suites, 50 runs per suite, 100 annotations per run — honest caps,
+ * not pagination, matching the pattern in `commitChecksRollups`. GitHub
+ * checks on a single commit virtually never exceed 20 suites or 50 runs,
+ * and 100 annotations per run captures essential diagnostics while bounding
+ * the GraphQL payload size. Runs exceeding the annotation cap report `totalCount`
+ * so the client can honestly display partial counts.
+ */
+export const CHECK_ANNOTATIONS_QUERY = `query($owner:String!,$name:String!,$commit:GitObjectID!){
+  repository(owner:$owner,name:$name){
+    object(oid:$commit){
+      ... on Commit{
+        checkSuites(first:20){
+          nodes{
+            workflowRun{ workflow{ name } }
+            checkRuns(first:50,filterBy:{status:COMPLETED,checkType:ALL}){
+              nodes{
+                databaseId
+                name
+                detailsUrl
+                conclusion
+                completedAt
+                title
+                summary
+                text
+                annotations(first:100){
+                  totalCount
+                  nodes{
+                    path
+                    annotationLevel
+                    title
+                    message
+                    rawDetails
+                    location{
+                      start{line column}
+                      end{line column}
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}`;
+
+/**
+ * Completed check runs and their annotations on a specific commit (the PR head or any PR commit).
+ * One GraphQL call with honest caps (20 suites, 50 runs, 100 annotations per run),
+ * going through `ghBudget` via `ghGraphqlAsync`.
+ */
+export const checkAnnotationsFor = async (
+  repo: string,
+  commit: string,
+): Promise<CheckSuiteWire[]> => {
+  const { owner, name } = splitRepo(repo);
+  const page = await ghGraphqlAsync<CommitAnnotationsPage>(CHECK_ANNOTATIONS_QUERY, {
+    owner,
+    name,
+    commit,
+  });
+  return page.data?.repository?.object?.checkSuites?.nodes ?? [];
 };
 
 /** Adds one of the eight reactions to any reactable (review or issue comment). */

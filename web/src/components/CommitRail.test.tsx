@@ -6,6 +6,7 @@ import type { ChecksRollupPayload, RangeViewPayload } from "@purr/api-types";
 import {
   emptyChurn,
   fixtureRef,
+  makeCheckStatus,
   makeFile,
   makeLastReview,
   makeSession,
@@ -494,14 +495,11 @@ describe("CommitRail per-commit checks glyph", () => {
         commitWith({
           overall: "success",
           checks: [
-            {
+            makeCheckStatus({
               name: "lint",
               status: "COMPLETED",
               conclusion: "SUCCESS",
-              url: null,
-              startedAt: null,
-              completedAt: null,
-            },
+            }),
           ],
         }),
       ],
@@ -518,22 +516,17 @@ describe("CommitRail per-commit checks glyph", () => {
         commitWith({
           overall: "failure",
           checks: [
-            {
+            makeCheckStatus({
               name: "lint",
               status: "COMPLETED",
               conclusion: "FAILURE",
               url: "https://github.com/o/r/actions/runs/1",
-              startedAt: null,
-              completedAt: null,
-            },
-            {
+            }),
+            makeCheckStatus({
               name: "build",
               status: "COMPLETED",
               conclusion: "SUCCESS",
-              url: null,
-              startedAt: null,
-              completedAt: null,
-            },
+            }),
           ],
         }),
       ],
@@ -550,14 +543,11 @@ describe("CommitRail per-commit checks glyph", () => {
         commitWith({
           overall: "running",
           checks: [
-            {
+            makeCheckStatus({
               name: "build",
               status: "IN_PROGRESS",
               conclusion: null,
-              url: null,
-              startedAt: null,
-              completedAt: null,
-            },
+            }),
           ],
         }),
       ],
@@ -572,14 +562,14 @@ describe("CommitRail per-commit checks glyph", () => {
         commitWith({
           overall: "failure",
           checks: [
-            {
+            makeCheckStatus({
               name: "lint",
               status: "COMPLETED",
               conclusion: "FAILURE",
               url: "https://github.com/o/r/actions/runs/1",
               startedAt: "2026-09-01T00:00:00Z",
               completedAt: "2026-09-01T00:00:10Z",
-            },
+            }),
           ],
         }),
       ],
@@ -601,14 +591,11 @@ describe("CommitRail per-commit checks glyph", () => {
           ...commitWith({
             overall: "failure",
             checks: [
-              {
+              makeCheckStatus({
                 name: "lint",
                 status: "COMPLETED",
                 conclusion: "FAILURE",
-                url: null,
-                startedAt: null,
-                completedAt: null,
-              },
+              }),
             ],
           }),
           oid: "c1",
@@ -618,14 +605,11 @@ describe("CommitRail per-commit checks glyph", () => {
           ...commitWith({
             overall: "success",
             checks: [
-              {
+              makeCheckStatus({
                 name: "lint",
                 status: "COMPLETED",
                 conclusion: "SUCCESS",
-                url: null,
-                startedAt: null,
-                completedAt: null,
-              },
+              }),
             ],
           }),
           oid: "c2",

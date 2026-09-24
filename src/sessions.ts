@@ -194,6 +194,8 @@ export interface SessionManager {
   invalidateViews: (ref: PrRef) => void;
   /** Refs with a live or opening session, in insertion order. */
   openRefs: () => PrRef[];
+  /** Peek the currently open session for `ref`, if already loaded. */
+  peek?: (ref: PrRef) => Session | undefined;
 }
 
 /**
@@ -444,6 +446,7 @@ export const createSessionManager = (
     invalidateViews: (ref) => {
       entries.get(refKey(ref))?.managed?.resetViews();
     },
+    peek: (ref) => entries.get(refKey(ref))?.managed?.entry.session,
     openRefs: () => [...entries.values()].map(({ ref }) => ref),
   };
 };

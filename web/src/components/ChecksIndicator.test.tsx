@@ -4,15 +4,21 @@ import type { CheckStatusPayload, ChecksRollupPayload } from "@purr/api-types";
 
 import { ChecksIndicator } from "./ChecksIndicator.tsx";
 
-const check = (overrides: Partial<CheckStatusPayload> = {}): CheckStatusPayload => ({
-  name: "build",
-  status: "COMPLETED",
-  conclusion: "SUCCESS",
-  url: "https://github.com/octo/widgets/actions/runs/1",
-  startedAt: "2026-08-31T00:00:00Z",
-  completedAt: "2026-08-31T00:01:00Z",
-  ...overrides,
-});
+const check = (overrides: Partial<CheckStatusPayload> = {}): CheckStatusPayload => {
+  const name = overrides.name ?? "build";
+  const workflowName = overrides.workflowName ?? null;
+  return {
+    name,
+    checkKey: overrides.checkKey ?? `${workflowName ?? ""}\u0000${name}`,
+    workflowName,
+    status: "COMPLETED",
+    conclusion: "SUCCESS",
+    url: "https://github.com/octo/widgets/actions/runs/1",
+    startedAt: "2026-08-31T00:00:00Z",
+    completedAt: "2026-08-31T00:01:00Z",
+    ...overrides,
+  };
+};
 
 /** The chip itself (not its text), for hover/focus events. */
 const findChip = (container: HTMLElement): HTMLElement => {

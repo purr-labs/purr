@@ -17,6 +17,7 @@ import { installFakeGh } from "./helpers/fakeGh.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
+import { checkKeyOf } from "../src/checks.ts";
 import type { PrChecksPayload, SessionPayload } from "@purr/api-types";
 
 const git = (dir: string, ...args: string[]): string =>
@@ -157,6 +158,8 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
     checks: [
       {
         name: "lint",
+        checkKey: checkKeyOf(null, "lint"),
+        workflowName: null,
         status: "COMPLETED",
         conclusion: "FAILURE",
         url: "https://github.com/octo/smoke/actions/runs/1",
@@ -184,6 +187,8 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
   assert.equal(checks.status, 200);
   const checksBody = await json<PrChecksPayload>(checks);
   assert.deepEqual(checksBody, {
+    // Which head that rollup was observed on (the session's, before any push).
+    headOid,
     checks: sessionBody.pr.checks,
     review: sessionBody.pr.review,
     lifecycle: sessionBody.pr.lifecycle,
@@ -225,6 +230,7 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
   assert.equal(requested.status, 200);
   const requestedBody = await json<PrChecksPayload>(requested);
   assert.deepEqual(requestedBody, {
+    headOid,
     checks: { overall: "none", checks: [] },
     review: {
       decision: "requested",

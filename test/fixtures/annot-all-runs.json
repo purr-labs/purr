@@ -1,0 +1,434 @@
+{
+  "data": {
+    "repository": {
+      "object": {
+        "checkSuites": {
+          "nodes": [
+            {
+              "checkRuns": {
+                "nodes": [
+                  {
+                    "databaseId": 107155751601,
+                    "name": "demo-lint",
+                    "detailsUrl": "https://github.com/faux-org/demo/actions/runs/35840008418/job/107155751601",
+                    "conclusion": "FAILURE",
+                    "completedAt": "2026-09-23T11:13:36Z",
+                    "title": null,
+                    "summary": null,
+                    "text": null,
+                    "annotations": {
+                      "totalCount": 6,
+                      "nodes": [
+                        {
+                          "path": ".github",
+                          "annotationLevel": "WARNING",
+                          "title": "",
+                          "message": "Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/",
+                          "rawDetails": "",
+                          "location": {
+                            "start": { "line": 2, "column": null },
+                            "end": { "line": 2, "column": null }
+                          }
+                        },
+                        {
+                          "path": ".github",
+                          "annotationLevel": "FAILURE",
+                          "title": "",
+                          "message": "Process completed with exit code 1.",
+                          "rawDetails": "",
+                          "location": {
+                            "start": { "line": 8, "column": null },
+                            "end": { "line": 8, "column": null }
+                          }
+                        },
+                        {
+                          "path": "examples/annotations/untouched-config.ts",
+                          "annotationLevel": "FAILURE",
+                          "title": "no-explicit-any",
+                          "message": "Unexpected any. Specify a concrete type.",
+                          "rawDetails": "",
+                          "location": {
+                            "start": { "line": 3, "column": 22 },
+                            "end": { "line": 3, "column": 26 }
+                          }
+                        },
+                        {
+                          "path": "examples/annotations/inventory.ts",
+                          "annotationLevel": "FAILURE",
+                          "title": "no-explicit-any",
+                          "message": "Unexpected any. Specify a concrete type.",
+                          "rawDetails": "",
+                          "location": {
+                            "start": { "line": 33, "column": 50 },
+                            "end": { "line": 33, "column": 54 }
+                          }
+                        },
+                        {
+                          "path": "examples/annotations/inventory.ts",
+                          "annotationLevel": "FAILURE",
+                          "title": "no-explicit-any",
+                          "message": "Unexpected any. Specify a concrete type.",
+                          "rawDetails": "",
+                          "location": {
+                            "start": { "line": 12, "column": 30 },
+                            "end": { "line": 12, "column": 34 }
+                          }
+                        },
+                        {
+                          "path": ".github",
+                          "annotationLevel": "NOTICE",
+                          "title": "",
+                          "message": "\"The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748\"",
+                          "rawDetails": "",
+                          "location": {
+                            "start": { "line": 1, "column": null },
+                            "end": { "line": 1, "column": null }
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "databaseId": 107155751272,
+                    "name": "demo-style",
+                    "detailsUrl": "https://github.com/faux-org/demo/actions/runs/35840008418/job/107155751272",
+                    "conclusion": "SUCCESS",
+                    "completedAt": "2026-09-23T11:13:34Z",
+                    "title": null,
+                    "summary": null,
+                    "text": null,
+                    "annotations": {
+                      "totalCount": 6,
+                      "nodes": [
+                        {
+                          "path": ".github",
+                          "annotationLevel": "WARNING",
+                          "title": "",
+                          "message": "Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/",
+                          "rawDetails": "",
+                          "location": {
+                            "start": { "line": 2, "column": null },
+                            "end": { "line": 2, "column": null }
+                          }
+                        },
+                        {
+                          "path": "examples/annotations/legacy-report.ts",
+                          "annotationLevel": "WARNING",
+                          "title": "no-console",
+                          "message": "Unexpected console.log; use the report logger.",
+                          "rawDetails": "",
+                          "location": {
+                            "start": { "line": 9, "column": 3 },
+                            "end": { "line": 9, "column": 14 }
+                          }
+                        },
+                        {
+                          "path": "examples/annotations/inventory.ts",
+                          "annotationLevel": "WARNING",
+                          "title": "max-function-lines",
+                          "message": "orderTotal is 11 lines long (limit 10).\nSplit the pricing steps into helpers.",
+                          "rawDetails": "",
+                          "location": {
+                            "start": { "line": 21, "column": null },
+                            "end": { "line": 31, "column": null }
+                          }
+                        },
+                        {
+                          "path": "examples/annotations/inventory.ts",
+                          "annotationLevel": "NOTICE",
+                          "title": "todo",
+                          "message": "Outstanding TODO.",
+                          "rawDetails": "",
+                          "location": {
+                            "start": { "line": 27, "column": 6 },
+                            "end": { "line": 27, "column": 9 }
+                          }
+                        },
+                        {
+                          "path": "examples/annotations/inventory.ts",
+                          "annotationLevel": "WARNING",
+                          "title": "no-console",
+                          "message": "Unexpected console.log; use the report logger.",
+                          "rawDetails": "",
+                          "location": {
+                            "start": { "line": 17, "column": 3 },
+                            "end": { "line": 17, "column": 14 }
+                          }
+                        },
+                        {
+                          "path": ".github",
+                          "annotationLevel": "NOTICE",
+                          "title": "",
+                          "message": "\"The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748\"",
+                          "rawDetails": "",
+                          "location": {
+                            "start": { "line": 1, "column": null },
+                            "end": { "line": 1, "column": null }
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "databaseId": 107155526999,
+                    "name": "demo-style",
+                    "detailsUrl": "https://github.com/faux-org/demo/actions/runs/35840008418/job/107155526999",
+                    "conclusion": "SUCCESS",
+                    "completedAt": "2026-09-23T08:56:55Z",
+                    "title": null,
+                    "summary": null,
+                    "text": null,
+                    "annotations": { "totalCount": 0, "nodes": [] }
+                  },
+                  {
+                    "databaseId": 107155524607,
+                    "name": "demo-lint",
+                    "detailsUrl": "https://github.com/faux-org/demo/actions/runs/35840008418/job/107155524607",
+                    "conclusion": "FAILURE",
+                    "completedAt": "2026-09-23T11:12:50Z",
+                    "title": null,
+                    "summary": null,
+                    "text": null,
+                    "annotations": {
+                      "totalCount": 6,
+                      "nodes": [
+                        {
+                          "path": ".github",
+                          "annotationLevel": "WARNING",
+                          "title": "",
+                          "message": "Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/",
+                          "rawDetails": "",
+                          "location": {
+                            "start": { "line": 2, "column": null },
+                            "end": { "line": 2, "column": null }
+                          }
+                        },
+                        {
+                          "path": ".github",
+                          "annotationLevel": "FAILURE",
+                          "title": "",
+                          "message": "Process completed with exit code 1.",
+                          "rawDetails": "",
+                          "location": {
+                            "start": { "line": 8, "column": null },
+                            "end": { "line": 8, "column": null }
+                          }
+                        },
+                        {
+                          "path": "examples/annotations/untouched-config.ts",
+                          "annotationLevel": "FAILURE",
+                          "title": "no-explicit-any",
+                          "message": "Unexpected any. Specify a concrete type.",
+                          "rawDetails": "",
+                          "location": {
+                            "start": { "line": 3, "column": 22 },
+                            "end": { "line": 3, "column": 26 }
+                          }
+                        },
+                        {
+                          "path": "examples/annotations/inventory.ts",
+                          "annotationLevel": "FAILURE",
+                          "title": "no-explicit-any",
+                          "message": "Unexpected any. Specify a concrete type.",
+                          "rawDetails": "",
+                          "location": {
+                            "start": { "line": 33, "column": 50 },
+                            "end": { "line": 33, "column": 54 }
+                          }
+                        },
+                        {
+                          "path": "examples/annotations/inventory.ts",
+                          "annotationLevel": "FAILURE",
+                          "title": "no-explicit-any",
+                          "message": "Unexpected any. Specify a concrete type.",
+                          "rawDetails": "",
+                          "location": {
+                            "start": { "line": 12, "column": 30 },
+                            "end": { "line": 12, "column": 34 }
+                          }
+                        },
+                        {
+                          "path": ".github",
+                          "annotationLevel": "NOTICE",
+                          "title": "",
+                          "message": "\"The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748\"",
+                          "rawDetails": "",
+                          "location": {
+                            "start": { "line": 1, "column": null },
+                            "end": { "line": 1, "column": null }
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "databaseId": 107112559947,
+                    "name": "demo-lint",
+                    "detailsUrl": "https://github.com/faux-org/demo/actions/runs/35840008418/job/107112559947",
+                    "conclusion": "FAILURE",
+                    "completedAt": "2026-09-23T08:56:46Z",
+                    "title": null,
+                    "summary": null,
+                    "text": null,
+                    "annotations": {
+                      "totalCount": 6,
+                      "nodes": [
+                        {
+                          "path": ".github",
+                          "annotationLevel": "WARNING",
+                          "title": "",
+                          "message": "Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/",
+                          "rawDetails": "",
+                          "location": {
+                            "start": { "line": 2, "column": null },
+                            "end": { "line": 2, "column": null }
+                          }
+                        },
+                        {
+                          "path": ".github",
+                          "annotationLevel": "FAILURE",
+                          "title": "",
+                          "message": "Process completed with exit code 1.",
+                          "rawDetails": "",
+                          "location": {
+                            "start": { "line": 8, "column": null },
+                            "end": { "line": 8, "column": null }
+                          }
+                        },
+                        {
+                          "path": "examples/annotations/untouched-config.ts",
+                          "annotationLevel": "FAILURE",
+                          "title": "no-explicit-any",
+                          "message": "Unexpected any. Specify a concrete type.",
+                          "rawDetails": "",
+                          "location": {
+                            "start": { "line": 3, "column": 22 },
+                            "end": { "line": 3, "column": 26 }
+                          }
+                        },
+                        {
+                          "path": "examples/annotations/inventory.ts",
+                          "annotationLevel": "FAILURE",
+                          "title": "no-explicit-any",
+                          "message": "Unexpected any. Specify a concrete type.",
+                          "rawDetails": "",
+                          "location": {
+                            "start": { "line": 33, "column": 50 },
+                            "end": { "line": 33, "column": 54 }
+                          }
+                        },
+                        {
+                          "path": "examples/annotations/inventory.ts",
+                          "annotationLevel": "FAILURE",
+                          "title": "no-explicit-any",
+                          "message": "Unexpected any. Specify a concrete type.",
+                          "rawDetails": "",
+                          "location": {
+                            "start": { "line": 12, "column": 30 },
+                            "end": { "line": 12, "column": 34 }
+                          }
+                        },
+                        {
+                          "path": ".github",
+                          "annotationLevel": "NOTICE",
+                          "title": "",
+                          "message": "\"The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748\"",
+                          "rawDetails": "",
+                          "location": {
+                            "start": { "line": 1, "column": null },
+                            "end": { "line": 1, "column": null }
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "databaseId": 107112559676,
+                    "name": "demo-style",
+                    "detailsUrl": "https://github.com/faux-org/demo/actions/runs/35840008418/job/107112559676",
+                    "conclusion": "SUCCESS",
+                    "completedAt": "2026-09-23T08:56:55Z",
+                    "title": null,
+                    "summary": null,
+                    "text": null,
+                    "annotations": {
+                      "totalCount": 6,
+                      "nodes": [
+                        {
+                          "path": ".github",
+                          "annotationLevel": "WARNING",
+                          "title": "",
+                          "message": "Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/",
+                          "rawDetails": "",
+                          "location": {
+                            "start": { "line": 2, "column": null },
+                            "end": { "line": 2, "column": null }
+                          }
+                        },
+                        {
+                          "path": "examples/annotations/legacy-report.ts",
+                          "annotationLevel": "WARNING",
+                          "title": "no-console",
+                          "message": "Unexpected console.log; use the report logger.",
+                          "rawDetails": "",
+                          "location": {
+                            "start": { "line": 9, "column": 3 },
+                            "end": { "line": 9, "column": 14 }
+                          }
+                        },
+                        {
+                          "path": "examples/annotations/inventory.ts",
+                          "annotationLevel": "WARNING",
+                          "title": "max-function-lines",
+                          "message": "orderTotal is 11 lines long (limit 10).\nSplit the pricing steps into helpers.",
+                          "rawDetails": "",
+                          "location": {
+                            "start": { "line": 21, "column": null },
+                            "end": { "line": 31, "column": null }
+                          }
+                        },
+                        {
+                          "path": "examples/annotations/inventory.ts",
+                          "annotationLevel": "NOTICE",
+                          "title": "todo",
+                          "message": "Outstanding TODO.",
+                          "rawDetails": "",
+                          "location": {
+                            "start": { "line": 27, "column": 6 },
+                            "end": { "line": 27, "column": 9 }
+                          }
+                        },
+                        {
+                          "path": "examples/annotations/inventory.ts",
+                          "annotationLevel": "WARNING",
+                          "title": "no-console",
+                          "message": "Unexpected console.log; use the report logger.",
+                          "rawDetails": "",
+                          "location": {
+                            "start": { "line": 17, "column": 3 },
+                            "end": { "line": 17, "column": 14 }
+                          }
+                        },
+                        {
+                          "path": ".github",
+                          "annotationLevel": "NOTICE",
+                          "title": "",
+                          "message": "\"The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748\"",
+                          "rawDetails": "",
+                          "location": {
+                            "start": { "line": 1, "column": null },
+                            "end": { "line": 1, "column": null }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

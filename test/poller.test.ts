@@ -331,6 +331,7 @@ void test("touch() preserves checks/review acknowledgeOwnUpdate just advanced, u
     lifecycle: emptyLifecycle,
   });
   assert.deepEqual(poller.checks(REF), {
+    headOid: "aaa",
     checks: { overall: "none", checks: [] },
     review: reviewWith([requested("alice")]),
     lifecycle: emptyLifecycle,
@@ -444,7 +445,12 @@ void test("checks() reflects the checks/review a fresh track() baseline seeds", 
     },
   ]);
   poller.track(REF, { headOid: "aaa", updatedAt: "t0", checks, review, lifecycle: emptyLifecycle });
-  assert.deepEqual(poller.checks(REF), { checks, review, lifecycle: emptyLifecycle });
+  assert.deepEqual(poller.checks(REF), {
+    checks,
+    review,
+    lifecycle: emptyLifecycle,
+    headOid: "aaa",
+  });
 });
 
 void test("checks() picks up a poll tick's fresher rollup — the SAME poll loop status() reads", async (t) => {
@@ -472,6 +478,7 @@ void test("checks() picks up a poll tick's fresher rollup — the SAME poll loop
   await Promise.resolve();
 
   assert.deepEqual(poller.checks(REF), {
+    headOid: "aaa",
     checks: { overall: "success", checks: [] },
     review: reviewWith([requested("bob")]),
     lifecycle: emptyLifecycle,
@@ -484,6 +491,7 @@ void test("acknowledgeOwnUpdate's extra checks/review overwrite the poller's own
   t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
   assert.deepEqual(poller.checks(REF), {
+    headOid: "aaa",
     checks: { overall: "none", checks: [] },
     review: emptyReview,
     lifecycle: emptyLifecycle,
@@ -498,6 +506,7 @@ void test("acknowledgeOwnUpdate's extra checks/review overwrite the poller's own
     lifecycle: emptyLifecycle,
   });
   assert.deepEqual(poller.checks(REF), {
+    headOid: "aaa",
     checks: { overall: "none", checks: [] },
     review: reviewWith([requested("alice")]),
     lifecycle: emptyLifecycle,

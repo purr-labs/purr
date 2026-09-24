@@ -7,7 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { computeChecksRollup, normalizeCheck } from "../src/checks.ts";
+import { checkKeyOf, computeChecksRollup, normalizeCheck } from "../src/checks.ts";
 import type { StatusCheckRollupItem } from "../src/github.ts";
 
 const checkRun = (overrides: Partial<StatusCheckRollupItem> = {}): StatusCheckRollupItem => ({
@@ -24,6 +24,8 @@ const checkRun = (overrides: Partial<StatusCheckRollupItem> = {}): StatusCheckRo
 void test("normalizeCheck maps a completed, successful CheckRun as-is", () => {
   assert.deepEqual(normalizeCheck(checkRun()), {
     name: "build",
+    checkKey: checkKeyOf(null, "build"),
+    workflowName: null,
     status: "COMPLETED",
     conclusion: "SUCCESS",
     url: "https://github.com/octo/widgets/actions/runs/1",
@@ -62,6 +64,8 @@ const statusContext = (overrides: Partial<StatusCheckRollupItem> = {}): StatusCh
 void test("normalizeCheck maps a settled legacy StatusContext to COMPLETED", () => {
   assert.deepEqual(normalizeCheck(statusContext()), {
     name: "ci/legacy",
+    checkKey: checkKeyOf(null, "ci/legacy", true),
+    workflowName: null,
     status: "COMPLETED",
     conclusion: "SUCCESS",
     url: "https://ci.example/build/1",
@@ -136,4 +140,19 @@ void test("computeChecksRollup prefers 'failure' over 'running' when both apply"
     ]).overall,
     "failure",
   );
+});
+
+void test("checkKeyOf generates distinct keys for same-name jobs in different workflows", () => {
+  const ciTest = checkKeyOf("ci", "test");
+  const nightlyTest = checkKeyOf("nightly", "test");
+  assert.notEqual(ciTest, nightlyTest);
+  assert.equal(ciTest, checkKeyOf("ci", "test"));
+});
+
+void test("checkKeyOf distinguishes CheckRun from legacy StatusContext with same name", () => {
+  const runKey = checkKeyOf(null, "build");
+  const statusKey = checkKeyOf(null, "build", true);
+  assert.notEqual(runKey, statusKey);
+  assert.ok(statusKey.startsWith("status:"));
+  assert.ok(runKey.startsWith("check:"));
 });

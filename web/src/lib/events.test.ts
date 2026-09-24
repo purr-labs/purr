@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderHook, waitFor } from "@testing-library/react";
 import { queryClient } from "../queryClient.ts";
-import { movesKey, sessionKey } from "../queries.ts";
+import { checkAnnotationsPrefix, movesKey, sessionKey } from "../queries.ts";
 import { resetUi, fixtureRef, makeSession } from "../test/fixtures.tsx";
 import {
   usePurrEvents,
   COALESCE_WINDOW_MS,
   isCurrentScopeMatch,
   handleMoveIndexUpdated,
+  handleCheckAnnotationsUpdated,
 } from "./events.ts";
 
 class MockEventSource {
@@ -244,6 +245,81 @@ describe("usePurrEvents EventSource client", () => {
 
     expect(invalidateSpy).toHaveBeenCalledWith({
       queryKey: movesKey(fixtureRef, "head"),
+    });
+  });
+
+  describe("check-annotations-updated handling", () => {
+    it("invalidates each event's own PR — a background tab's too — even within one window", async () => {
+      // Annotations never go stale on their own: a background tab ignored here
+      // would come back showing results from before its checks finished.
+      const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+      renderHook(() => usePurrEvents());
+      const instance = MockEventSource.instances[0]!;
+      const background = { owner: "other-owner", repo: "other", number: 3 };
+
+      instance.emit("check-annotations-updated", { ...background, commit: "b1" });
+      instance.emit("check-annotations-updated", {
+        owner: fixtureRef.owner,
+        repo: fixtureRef.repo,
+        number: fixtureRef.number,
+        commit: "head123",
+      });
+
+      await waitFor(() => {
+        expect(invalidateSpy).toHaveBeenCalledWith({
+          queryKey: checkAnnotationsPrefix(background),
+        });
+        expect(invalidateSpy).toHaveBeenCalledWith({
+          queryKey: checkAnnotationsPrefix(fixtureRef),
+        });
+      });
+    });
+
+    it("re-asks every annotations read when the stream REopens, not on its first open", () => {
+      const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+      renderHook(() => usePurrEvents());
+      const instance = MockEventSource.instances[0]!;
+      // First open: nothing was missed, and a re-ask would double every fetch.
+      instance.emit("open");
+      expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ["check-annotations"] });
+      // A reconnect: events sent while the stream was down are gone.
+      instance.emit("open");
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["check-annotations"] });
+    });
+
+    it("coalesces multiple rapid check-annotations-updated events into one invalidation", async () => {
+      const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+      renderHook(() => usePurrEvents());
+      const instance = MockEventSource.instances[0]!;
+
+      instance.emit("check-annotations-updated", {
+        owner: fixtureRef.owner,
+        repo: fixtureRef.repo,
+        number: fixtureRef.number,
+        commit: "head123",
+      });
+      instance.emit("check-annotations-updated", {
+        owner: fixtureRef.owner,
+        repo: fixtureRef.repo,
+        number: fixtureRef.number,
+        commit: "head123",
+      });
+
+      await waitFor(() => {
+        expect(invalidateSpy).toHaveBeenCalledTimes(1);
+      });
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: checkAnnotationsPrefix(fixtureRef),
+      });
+    });
+
+    it("rejects malformed payloads", () => {
+      expect(handleCheckAnnotationsUpdated("invalid json")).toBe(false);
+      expect(
+        handleCheckAnnotationsUpdated(
+          JSON.stringify({ owner: fixtureRef.owner, repo: fixtureRef.repo }),
+        ),
+      ).toBe(false);
     });
   });
 });

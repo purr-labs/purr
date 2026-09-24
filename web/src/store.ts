@@ -457,6 +457,8 @@ export interface UiState extends PrSnapshot {
    * looking at a different scope entirely (no toast is appropriate there).
    */
   scopeErrors: ReadonlySet<string>;
+  /** Whether to show CI annotations directly in the diff; persisted, default true. */
+  showCiAnnotations: boolean;
   /** Hides whitespace-only diff changes (server-side `git diff -w`); persisted, applies globally. */
   hideWhitespace: boolean;
   /**
@@ -735,6 +737,7 @@ export const useUi = create<UiState>(() => ({
   searchCtx: initialSearchCtx(),
   toast: null,
   scopeErrors: new Set<string>(),
+  showCiAnnotations: readGlobal().showCiAnnotations ?? true,
   hideWhitespace: saved.hideWhitespace ?? false,
   wrap: initialWrap(),
   sidebarOpen: initialSidebarOpen(),
@@ -2358,6 +2361,11 @@ export const setView = (view: ViewMode): void => {
 export const setHideWhitespace = (hideWhitespace: boolean): void => {
   useUi.setState({ hideWhitespace });
   persistGlobal({ hideWhitespace });
+};
+
+export const setShowCiAnnotations = (showCiAnnotations: boolean): void => {
+  useUi.setState({ showCiAnnotations });
+  persistGlobal({ showCiAnnotations });
 };
 
 export const setWrap = (wrap: boolean): void => {

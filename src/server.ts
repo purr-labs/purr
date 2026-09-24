@@ -63,8 +63,17 @@ import type { Deepener } from "./deepen.ts";
 import { LaneBusyError } from "./fetchQueue.ts";
 import * as sessionCache from "./sessionCache.ts";
 import { MoveService, StaleScopeError, MoveNotFoundError } from "./moveService.ts";
-import { EventBroker, publishMoveIndexUpdated } from "./events.ts";
-export { EventBroker, publishMoveIndexUpdated };
+import { EventBroker, publishCheckAnnotationsUpdated, publishMoveIndexUpdated } from "./events.ts";
+export { EventBroker, publishCheckAnnotationsUpdated, publishMoveIndexUpdated };
+import {
+  annotationRollupFor,
+  computeCompletedRunsFingerprint,
+  createAnnotationsCache,
+  hasPendingCheckRun,
+  mapCheckSuites,
+  selectAnnotationEvidence,
+  type AnnotationsCache,
+} from "./annotations.ts";
 import type {
   AttachmentPayload,
   AttachmentRequest,
@@ -72,6 +81,8 @@ import type {
   BlobPayload,
   BootPayload,
   BrowsePayload,
+  CheckAnnotationsPayload,
+  CheckStatusPayload,
   CommentMode,
   CommitDetailPayload,
   ConnectivityPayload,
@@ -178,6 +189,24 @@ class OfflineError extends Error {
 }
 
 /** Guards mutations that have no offline story (submit, resolve, reactions…). */
+/**
+ * `host` is `domain` itself or a subdomain of it. A suffix test alone
+ * (`endsWith("github.com")`) also admits `attacker-github.com`, which is how a
+ * rendered image could once walk the user's GitHub token out through
+ * `/api/asset-proxy`.
+ */
+const isDomainOrSubdomain = (host: string, domain: string): boolean =>
+  host === domain || host.endsWith(`.${domain}`);
+
+/** The hosts `/api/asset-proxy` fetches from: GitHub's attachment and avatar hosts, and the S3 they redirect to. */
+export const isAllowedAssetHost = (host: string): boolean =>
+  isDomainOrSubdomain(host, "github.com") ||
+  isDomainOrSubdomain(host, "githubusercontent.com") ||
+  host.endsWith(".amazonaws.com");
+
+/** The only hosts `/api/asset-proxy` may send the user's GitHub token to. */
+export const isGithubHost = (host: string): boolean => isDomainOrSubdomain(host, "github.com");
+
 const requireOnline = (): void => {
   if (!connectivity.isOnline()) throw new OfflineError();
 };
@@ -1693,6 +1722,11 @@ export interface StartServerOptions {
    */
   eventBroker?: EventBroker;
   /**
+   * Cache for CI check run annotations, valid per head while completed checks are unchanged.
+   * Defaults to a fresh per-server AnnotationsCache instance, cleanly cleared on server close.
+   */
+  annotationsCache?: AnnotationsCache;
+  /**
    * The clock the stacked-PR async merge poll loop (`POST .../merge`, §5.4)
    * waits on between `asyncMergeResult` calls. Defaults to a real
    * `setTimeout`-backed sleep; tests inject one that resolves immediately so
@@ -2009,6 +2043,9 @@ const withStackTrunkLifecycle = (
         },
       };
 
+/** The key a server's last-announced completed-run fingerprint is stored under, per PR and commit. */
+const fingerprintKey = (ref: PrRef, commit: string): string => `${refKey(ref)}@${commit}`;
+
 export const startServer = async ({
   initial = null,
   port = 0,
@@ -2020,9 +2057,11 @@ export const startServer = async ({
   sessionCache: sessionCacheOption,
   moveService: explicitMoveService,
   eventBroker: explicitEventBroker,
+  annotationsCache: explicitAnnotationsCache,
   sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
   now = () => Date.now(),
 }: StartServerOptions): Promise<Server> => {
+  const annotationsCache = explicitAnnotationsCache ?? createAnnotationsCache();
   const eventBroker = explicitEventBroker ?? new EventBroker();
   // Publish through THIS server's broker rather than the module-level fan-out, so an
   // event never reaches a different server's clients. Several servers share one process
@@ -2057,6 +2096,33 @@ export const startServer = async ({
   // real protected set (storage.ts's own `createStorageJanitor` doc
   // explains why attachment can't happen any earlier than this).
   storage?.attachSessions(sessions);
+
+  /** Per (PR, commit): the completed-run fingerprint last announced. Owned by this server; cleared on close. */
+  const lastCompletedFingerprints = new Map<string, string>();
+  /** PRs whose per-commit rollup re-read is failing — the log fires once per streak, like the poller's. */
+  const rollupRefreshFailing = new Set<string>();
+
+  const seedFingerprints = (ref: PrRef, session: Session): void => {
+    const headKey = fingerprintKey(ref, session.head);
+    if (!lastCompletedFingerprints.has(headKey)) {
+      lastCompletedFingerprints.set(
+        headKey,
+        computeCompletedRunsFingerprint(computeChecksRollup(session.pr.statusCheckRollup).checks),
+      );
+    }
+    if (session.commitChecks) {
+      for (const [commitOid, items] of session.commitChecks.entries()) {
+        const commitKey = fingerprintKey(ref, commitOid);
+        if (!lastCompletedFingerprints.has(commitKey)) {
+          lastCompletedFingerprints.set(
+            commitKey,
+            computeCompletedRunsFingerprint(computeChecksRollup(items ?? []).checks),
+          );
+        }
+      }
+    }
+  };
+
   const poller = createPoller({
     fetchStatus: async (ref) => {
       const status = await github.pullRequestStatusFor(`${ref.owner}/${ref.repo}`, ref.number);
@@ -2065,6 +2131,63 @@ export const startServer = async ({
         updatedAt: status.updatedAt,
         ...pollObservationFrom(status),
       };
+    },
+    onPoll: async (ref, prev, next) => {
+      // Publishes when a commit's completed-run set moved since last seen (or,
+      // unseen, since `previous`) — the one place a freshness event is decided.
+      const publishIfChanged = (commit: string, checks: CheckStatusPayload[], previous: string) => {
+        const key = fingerprintKey(ref, commit);
+        const fingerprint = computeCompletedRunsFingerprint(checks);
+        if (fingerprint === (lastCompletedFingerprints.get(key) ?? previous)) {
+          lastCompletedFingerprints.set(key, fingerprint);
+          return;
+        }
+        lastCompletedFingerprints.set(key, fingerprint);
+        eventBroker.publishCheckAnnotationsUpdated({
+          owner: ref.owner,
+          repo: ref.repo,
+          number: ref.number,
+          commit,
+        });
+      };
+
+      // The head, from the poller's own rollup.
+      publishIfChanged(
+        next.headOid,
+        next.checks?.checks ?? [],
+        prev.headOid === next.headOid
+          ? computeCompletedRunsFingerprint(prev.checks?.checks ?? [])
+          : "",
+      );
+
+      // Every other commit: its rollup was read when the session was built, so a
+      // run still going then (a previous head's CI, right after a push) would
+      // never be seen. Re-read — one call — only while such a run exists.
+      const session = sessions.peek?.(ref);
+      if (!session?.commitChecks || !hasPendingCheckRun(session.commitChecks)) return;
+      try {
+        const oldMap = session.commitChecks;
+        const freshMap = await github.commitChecksRollups(session.repo, session.pr.number);
+        session.commitChecks = freshMap;
+        sessions.invalidateViews(ref);
+        for (const [commit, items] of freshMap) {
+          publishIfChanged(
+            commit,
+            computeChecksRollup(items ?? []).checks,
+            computeCompletedRunsFingerprint(computeChecksRollup(oldMap.get(commit) ?? []).checks),
+          );
+        }
+        rollupRefreshFailing.delete(refKey(ref));
+      } catch (error) {
+        // Retried on the next tick. Logged once per failure streak: a
+        // persistent error must not silently freeze per-commit annotations.
+        if (!rollupRefreshFailing.has(refKey(ref))) {
+          rollupRefreshFailing.add(refKey(ref));
+          console.error(
+            `purr: refreshing per-commit checks failed for ${refKey(ref)}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      }
     },
   });
 
@@ -2460,6 +2583,9 @@ export const startServer = async ({
   // Pre-opening before listen keeps today's behavior: a broken PR ref fails
   // the launch rather than a later request.
   const initialEntry = initial ? await sessions.open(initial) : null;
+  if (initial && initialEntry) {
+    seedFingerprints(initial, initialEntry.session);
+  }
 
   /**
    * Serializes, per PR, everything that looks up and may CREATE the viewer's
@@ -3496,6 +3622,7 @@ export const startServer = async ({
       let refreshed: SessionEntry;
       try {
         refreshed = await sessions.rebuild(ref);
+        seedFingerprints(ref, refreshed.session);
       } catch (error) {
         // A rebuild can also fail on the GIT half (fetch of the PR head),
         // which doesn't ride gh's connectivity-reporting seam — classify and
@@ -3536,6 +3663,53 @@ export const startServer = async ({
      * untracked ref), so this never itself makes a `gh` call.
      */
     "GET checks": (entry, ref): PrChecksPayload => poller.checks(ref),
+
+    /**
+     * CI check annotations as evidence for a view (scope).
+     * Served from memory while the completed-checks fingerprint is unchanged;
+     * fetches from GitHub via GraphQL when completed runs change.
+     */
+    "GET annotations": async ({ session }, ref, url): Promise<CheckAnnotationsPayload> => {
+      const scopeParam = url.searchParams.get("scope");
+      const scope = scopeParam && scopeParam.length > 0 ? scopeParam : "head";
+      const resolved = resolveScopeOids(session, scopeParam ?? undefined);
+      const R = resolved.head;
+
+      // One commit's own check runs and annotations, cached against the rollup
+      // that describes that very commit (see `annotationRollupFor`).
+      const commitAnnotations = (commit: string) =>
+        annotationsCache.getAnnotations({
+          sessionKey: refKey(ref),
+          commit,
+          checks: annotationRollupFor(commit, {
+            polled: poller.checks(ref),
+            isHead: commit === session.head,
+            ownRollup: session.commitChecks?.get(commit),
+            sessionHeadRollup: session.pr.statusCheckRollup,
+          }),
+          fetcher: async () => {
+            requireOnline();
+            return mapCheckSuites(commit, await github.checkAnnotationsFor(session.repo, commit));
+          },
+        });
+
+      // Independent cache entries: a cold commit view fetches both at once.
+      const [headPayload, rPayload] =
+        R === session.head
+          ? await commitAnnotations(session.head).then((payload) => [payload, payload] as const)
+          : await Promise.all([commitAnnotations(session.head), commitAnnotations(R)]);
+
+      const items = selectAnnotationEvidence(headPayload, rPayload, R, session.head);
+
+      return {
+        scope,
+        view: R,
+        head: session.head,
+        items,
+        runs: rPayload.runs,
+        truncated: rPayload.truncated,
+      };
+    },
 
     /**
      * The merge box (§4.1): ONE GraphQL read, mapped by the pure
@@ -4191,17 +4365,12 @@ export const startServer = async ({
         } catch {
           throw new BadRequest("invalid url");
         }
-        if (
-          parsed.protocol !== "https:" ||
-          (!parsed.hostname.endsWith("github.com") &&
-            !parsed.hostname.endsWith("githubusercontent.com") &&
-            !parsed.hostname.endsWith(".amazonaws.com"))
-        ) {
+        if (parsed.protocol !== "https:" || !isAllowedAssetHost(parsed.hostname)) {
           throw new BadRequest("disallowed asset host");
         }
         const token = await github.ghTokenAsync();
         const headers: Record<string, string> = { "User-Agent": "purr" };
-        if (token && parsed.hostname.endsWith("github.com")) {
+        if (token && isGithubHost(parsed.hostname)) {
           headers["Authorization"] = `Bearer ${token}`;
         }
         const upstream = await fetch(parsed.toString(), {
@@ -4451,6 +4620,7 @@ export const startServer = async ({
       // inside the route.
       const openTracked = async (ref: PrRef): Promise<SessionEntry> => {
         const entry = await sessions.open(ref);
+        seedFingerprints(ref, entry.session);
         poller.touch(ref, statusBaseline(entry.session));
         return entry;
       };
@@ -4644,9 +4814,12 @@ export const startServer = async ({
   // Never leak the poller's intervals or debounced viewed-sync timers past the server
   // they were started for (tests close and discard many servers over a run).
   server.on("close", () => {
+    lastCompletedFingerprints.clear();
+    rollupRefreshFailing.clear();
     eventBroker.close();
     poller.stop();
     viewedSync.stop();
+    annotationsCache.clear();
   });
   // Never leave a git child writing into a cache dir the NEXT purr instance's
   // at-start sweep might rename out from under it (design §3.4.6). NOT the whole

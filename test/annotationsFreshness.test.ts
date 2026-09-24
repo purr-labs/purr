@@ -1,0 +1,654 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import http from "node:http";
+import type { Server } from "node:http";
+
+import { startServer } from "../src/server.ts";
+import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
+import { resetForTests as resetEvents } from "../src/events.ts";
+import { installFakeGh } from "./helpers/fakeGh.ts";
+import { tmpDir } from "./helpers/tmp.ts";
+
+const git = (cwd: string, ...args: string[]): string =>
+  execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+
+const makeScratchRepos = (
+  root: string,
+): { cloneDir: string; baseOid: string; commit1Oid: string; headOid: string } => {
+  const originDir = join(root, "github.com", "octo", "smoke.git");
+  mkdirSync(originDir, { recursive: true });
+  execFileSync("git", ["init", "-q", "--bare", originDir]);
+  const cloneDir = join(root, "clone");
+  execFileSync("git", ["clone", "-q", originDir, cloneDir], {
+    stdio: ["ignore", "ignore", "ignore"],
+  });
+  git(cloneDir, "config", "user.email", "s@s");
+  git(cloneDir, "config", "user.name", "smoke");
+  writeFileSync(join(cloneDir, "file.txt"), "base\n");
+  git(cloneDir, "add", ".");
+  git(cloneDir, "commit", "-qm", "base");
+  const baseOid = git(cloneDir, "rev-parse", "HEAD");
+  writeFileSync(join(cloneDir, "file.txt"), "commit 1 change\n");
+  git(cloneDir, "commit", "-aqm", "commit 1");
+  const commit1Oid = git(cloneDir, "rev-parse", "HEAD");
+  writeFileSync(join(cloneDir, "file.txt"), "commit 2 (head) change\n");
+  git(cloneDir, "commit", "-aqm", "commit 2 (head)");
+  const headOid = git(cloneDir, "rev-parse", "HEAD");
+  git(cloneDir, "push", "-q", "origin", `${baseOid}:refs/heads/main`);
+  git(cloneDir, "push", "-q", "origin", `${headOid}:refs/pull/1/head`);
+  git(cloneDir, "checkout", "-qB", "main", baseOid);
+  return { cloneDir, baseOid, commit1Oid, headOid };
+};
+
+const prJson = (
+  headOid: string,
+  commit1Oid: string,
+  headCheckRuns: { name: string; status: string; completedAt: string | null }[],
+): string =>
+  JSON.stringify({
+    id: "PR_smoke1",
+    number: 1,
+    title: "Smoke PR",
+    body: "",
+    url: "https://github.com/octo/smoke/pull/1",
+    author: { login: "smoke" },
+    baseRefName: "main",
+    headRefName: "feature",
+    headRefOid: headOid,
+    isDraft: false,
+    state: "OPEN",
+    additions: 2,
+    deletions: 1,
+    changedFiles: 1,
+    commits: [
+      {
+        oid: commit1Oid,
+        messageHeadline: "commit 1",
+        messageBody: "",
+        authoredDate: "2026-09-01T00:00:00Z",
+        committedDate: "2026-09-01T00:00:00Z",
+        authors: [{ login: "smoke" }],
+      },
+      {
+        oid: headOid,
+        messageHeadline: "commit 2 (head)",
+        messageBody: "",
+        authoredDate: "2026-09-01T00:01:00Z",
+        committedDate: "2026-09-01T00:01:00Z",
+        authors: [{ login: "smoke" }],
+      },
+    ],
+    files: [{ path: "file.txt", additions: 2, deletions: 1 }],
+    reviewDecision: null,
+    statusCheckRollup: headCheckRuns.map((c) => ({
+      __typename: "CheckRun",
+      name: c.name,
+      status: c.status,
+      conclusion: c.status === "COMPLETED" ? "SUCCESS" : null,
+      detailsUrl: null,
+      startedAt: "2026-09-01T00:00:00Z",
+      completedAt: c.completedAt,
+    })),
+    reviewRequests: [],
+    latestReviews: [],
+    assignees: [],
+    updatedAt: "2026-09-01T00:00:00Z",
+    mergedAt: null,
+    mergedBy: null,
+    mergeCommit: null,
+    closedAt: null,
+  });
+
+interface SseClient {
+  events: { name: string; data: any }[];
+  rawChunks: string[];
+  ended: boolean;
+  close: () => void;
+  waitForEvent: (
+    eventName: string,
+    filter?: (data: any) => boolean,
+    timeoutMs?: number,
+  ) => Promise<any>;
+}
+
+const connectSse = async (baseUrl: string): Promise<SseClient> => {
+  return new Promise((resolve) => {
+    const events: { name: string; data: any }[] = [];
+    const rawChunks: string[] = [];
+    let buffer = "";
+    let ended = false;
+
+    const req = http.get(`${baseUrl}/api/events`, (res) => {
+      res.setEncoding("utf8");
+      res.on("data", (chunk: string) => {
+        rawChunks.push(chunk);
+        buffer += chunk;
+        const blocks = buffer.split("\n\n");
+        buffer = blocks.pop() ?? "";
+        for (const block of blocks) {
+          const lines = block.split("\n");
+          let eventName = "message";
+          let dataStr = "";
+          for (const line of lines) {
+            if (line.startsWith("event: ")) {
+              eventName = line.slice(7).trim();
+            } else if (line.startsWith("data: ")) {
+              dataStr = line.slice(6).trim();
+            }
+          }
+          if (dataStr) {
+            try {
+              events.push({ name: eventName, data: JSON.parse(dataStr) });
+            } catch {
+              events.push({ name: eventName, data: dataStr });
+            }
+          }
+        }
+      });
+      res.on("end", () => {
+        ended = true;
+      });
+
+      const client: SseClient = {
+        events,
+        rawChunks,
+        get ended() {
+          return ended;
+        },
+        close: () => {
+          req.destroy();
+        },
+        waitForEvent: async (eventName, filter, timeoutMs = 2_000) => {
+          const deadline = Date.now() + timeoutMs;
+          while (Date.now() < deadline) {
+            const found = events.find((e) => e.name === eventName && (!filter || filter(e.data)));
+            if (found) return found.data;
+            await new Promise((r) => setTimeout(r, 20));
+          }
+          throw new Error(
+            `Timeout waiting for event ${eventName}. Received events: ${JSON.stringify(events)}`,
+          );
+        },
+      };
+      resolve(client);
+    });
+  });
+};
+
+void test("Freshness: event published when head completed-run fingerprint changes and NOT when unchanged", async (t) => {
+  const root = tmpDir(t, "purr-annot-freshness-head-");
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  const previousInterval = process.env.PURR_POLL_INTERVAL_MS;
+  process.env.PURR_STATE_DIR = stateDir;
+  process.env.PURR_POLL_INTERVAL_MS = "40";
+  resetConnectivity();
+  resetEvents();
+
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previousStateDir;
+    process.env.PURR_POLL_INTERVAL_MS = previousInterval;
+    resetConnectivity();
+    resetEvents();
+  });
+
+  const { cloneDir, commit1Oid, headOid } = makeScratchRepos(root);
+  writeFileSync(
+    join(stateDir, "octo__smoke__1.json"),
+    JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: cloneDir }),
+  );
+
+  const gh = installFakeGh(t);
+  let queued = 0;
+  const queueNext = (payload: string): void => {
+    const padding = Array.from({ length: Math.max(0, gh.calls().length - queued) }, () => "{}");
+    gh.respond(...padding, payload);
+    queued += padding.length + 1;
+  };
+
+  const commitChecksPayload = JSON.stringify({
+    data: {
+      repository: {
+        pullRequest: {
+          commits: {
+            nodes: [
+              {
+                commit: {
+                  oid: commit1Oid,
+                  statusCheckRollup: { contexts: { nodes: [] } },
+                },
+              },
+              {
+                commit: {
+                  oid: headOid,
+                  statusCheckRollup: { contexts: { nodes: [] } },
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+
+  gh.respondWhen("commits(first:100)", commitChecksPayload);
+
+  // PR open with lint IN_PROGRESS (no completed runs)
+  queueNext(
+    prJson(headOid, commit1Oid, [{ name: "lint", status: "IN_PROGRESS", completedAt: null }]),
+  );
+
+  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`;
+  const pr = `${base}/api/pr/octo/smoke/1`;
+
+  const sseClient = await connectSse(base);
+  t.after(() => sseClient.close());
+
+  // Open session
+  const sessionRes = await fetch(`${pr}/session`);
+  assert.equal(sessionRes.status, 200);
+
+  // Provide running polls where nothing has completed yet
+  gh.respond(
+    ...Array.from({ length: 5 }, () =>
+      prJson(headOid, commit1Oid, [{ name: "lint", status: "IN_PROGRESS", completedAt: null }]),
+    ),
+  );
+
+  // Wait 100ms for several ticks to occur with IN_PROGRESS check
+  await new Promise((r) => setTimeout(r, 100));
+
+  // No check-annotations-updated events should have fired yet
+  const annotationsEventsBefore = sseClient.events.filter(
+    (e) => e.name === "check-annotations-updated",
+  );
+  assert.equal(annotationsEventsBefore.length, 0);
+
+  // Now respond with lint COMPLETED
+  gh.respond(
+    ...Array.from({ length: 10 }, () =>
+      prJson(headOid, commit1Oid, [
+        { name: "lint", status: "COMPLETED", completedAt: "2026-09-01T00:02:00Z" },
+      ]),
+    ),
+  );
+
+  // Wait for the check-annotations-updated event for head
+  const event = await sseClient.waitForEvent(
+    "check-annotations-updated",
+    (data) => data.commit === headOid,
+  );
+  assert.deepEqual(event, {
+    owner: "octo",
+    repo: "smoke",
+    number: 1,
+    commit: headOid,
+  });
+
+  const eventCountAfter = sseClient.events.filter(
+    (e) => e.name === "check-annotations-updated" && e.data.commit === headOid,
+  ).length;
+  assert.equal(eventCountAfter, 1);
+
+  // Wait another 120ms with unchanged COMPLETED status
+  await new Promise((r) => setTimeout(r, 120));
+
+  // Assert NO duplicate event was published when fingerprint is unchanged
+  const eventCountFinal = sseClient.events.filter(
+    (e) => e.name === "check-annotations-updated" && e.data.commit === headOid,
+  ).length;
+  assert.equal(eventCountFinal, 1);
+
+  sseClient.close();
+  await new Promise<void>((resolve, reject) => {
+    server.close((err) => (err ? reject(err) : resolve()));
+  });
+});
+
+void test("Freshness: per-commit rollups refresh re-reads when check is pending, and makes NO call when settled", async (t) => {
+  const root = tmpDir(t, "purr-annot-freshness-commit-");
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  const previousInterval = process.env.PURR_POLL_INTERVAL_MS;
+  process.env.PURR_STATE_DIR = stateDir;
+  process.env.PURR_POLL_INTERVAL_MS = "40";
+  resetConnectivity();
+  resetEvents();
+
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previousStateDir;
+    process.env.PURR_POLL_INTERVAL_MS = previousInterval;
+    resetConnectivity();
+    resetEvents();
+  });
+
+  const { cloneDir, commit1Oid, headOid } = makeScratchRepos(root);
+  writeFileSync(
+    join(stateDir, "octo__smoke__1.json"),
+    JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: cloneDir }),
+  );
+
+  const gh = installFakeGh(t);
+  let queued = 0;
+  const queueNext = (payload: string): void => {
+    const padding = Array.from({ length: Math.max(0, gh.calls().length - queued) }, () => "{}");
+    gh.respond(...padding, payload);
+    queued += padding.length + 1;
+  };
+
+  // Initial session build: commit 1 has "build" IN_PROGRESS
+  const initialCommitChecks = JSON.stringify({
+    data: {
+      repository: {
+        pullRequest: {
+          commits: {
+            nodes: [
+              {
+                commit: {
+                  oid: commit1Oid,
+                  statusCheckRollup: {
+                    contexts: {
+                      nodes: [
+                        {
+                          __typename: "CheckRun",
+                          name: "build",
+                          status: "IN_PROGRESS",
+                          conclusion: null,
+                          detailsUrl: null,
+                          startedAt: "2026-09-01T00:00:00Z",
+                          completedAt: null,
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+              {
+                commit: {
+                  oid: headOid,
+                  statusCheckRollup: { contexts: { nodes: [] } },
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+
+  gh.respondWhen("commits(first:100)", initialCommitChecks);
+  queueNext(prJson(headOid, commit1Oid, []));
+
+  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`;
+  const pr = `${base}/api/pr/octo/smoke/1`;
+
+  const sseClient = await connectSse(base);
+  t.after(() => sseClient.close());
+
+  // Open session
+  const sessionRes = await fetch(`${pr}/session`);
+  assert.equal(sessionRes.status, 200);
+
+  // Set up response for the re-read of commitChecksRollups: commit 1 now COMPLETED
+  const updatedCommitChecks = JSON.stringify({
+    data: {
+      repository: {
+        pullRequest: {
+          commits: {
+            nodes: [
+              {
+                commit: {
+                  oid: commit1Oid,
+                  statusCheckRollup: {
+                    contexts: {
+                      nodes: [
+                        {
+                          __typename: "CheckRun",
+                          name: "build",
+                          status: "COMPLETED",
+                          conclusion: "SUCCESS",
+                          detailsUrl: null,
+                          startedAt: "2026-09-01T00:00:00Z",
+                          completedAt: "2026-09-01T00:03:00Z",
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+              {
+                commit: {
+                  oid: headOid,
+                  statusCheckRollup: { contexts: { nodes: [] } },
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+
+  gh.respondWhen("commits(first:100)", updatedCommitChecks);
+  gh.respond(...Array.from({ length: 15 }, () => prJson(headOid, commit1Oid, [])));
+
+  // Wait for the check-annotations-updated event for commit 1
+  const event = await sseClient.waitForEvent(
+    "check-annotations-updated",
+    (data) => data.commit === commit1Oid,
+  );
+  assert.deepEqual(event, {
+    owner: "octo",
+    repo: "smoke",
+    number: 1,
+    commit: commit1Oid,
+  });
+
+  // Now all checks on commit1 are COMPLETED.
+  // Count how many times commitChecksRollups was called
+  const commitCheckCallsBefore = gh.calls().filter((c) => c.includes("commits(first:100)")).length;
+
+  // Let 120ms pass (multiple poller ticks)
+  await new Promise((r) => setTimeout(r, 120));
+
+  // "With nothing pending, make NO call" — commitChecksRollups must not be called again!
+  const commitCheckCallsAfter = gh.calls().filter((c) => c.includes("commits(first:100)")).length;
+  assert.equal(commitCheckCallsAfter, commitCheckCallsBefore);
+
+  sseClient.close();
+  await new Promise<void>((resolve, reject) => {
+    server.close((err) => (err ? reject(err) : resolve()));
+  });
+});
+
+void test("Freshness: a failing per-commit re-read is logged once per streak, not silently or every tick", async (t) => {
+  const root = tmpDir(t, "purr-annot-freshness-fail-");
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  const previousInterval = process.env.PURR_POLL_INTERVAL_MS;
+  process.env.PURR_STATE_DIR = stateDir;
+  process.env.PURR_POLL_INTERVAL_MS = "40";
+  resetConnectivity();
+  resetEvents();
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previousStateDir;
+    process.env.PURR_POLL_INTERVAL_MS = previousInterval;
+    resetConnectivity();
+    resetEvents();
+  });
+
+  const { cloneDir, commit1Oid, headOid } = makeScratchRepos(root);
+  writeFileSync(
+    join(stateDir, "octo__smoke__1.json"),
+    JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: cloneDir }),
+  );
+  const gh = installFakeGh(t);
+  // Commit 1's run is still going, so every tick re-reads the per-commit rollups.
+  gh.respondWhen(
+    "commits(first:100)",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    oid: commit1Oid,
+                    statusCheckRollup: {
+                      contexts: {
+                        nodes: [
+                          {
+                            __typename: "CheckRun",
+                            name: "build",
+                            status: "IN_PROGRESS",
+                            conclusion: null,
+                            detailsUrl: null,
+                            startedAt: "2026-09-01T00:00:00Z",
+                            completedAt: null,
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+                { commit: { oid: headOid, statusCheckRollup: { contexts: { nodes: [] } } } },
+              ],
+            },
+          },
+        },
+      },
+    }),
+  );
+  gh.respond(prJson(headOid, commit1Oid, []));
+
+  const errors: string[] = [];
+  t.mock.method(console, "error", (message: unknown) => {
+    errors.push(String(message));
+  });
+
+  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  // Closed even when an assertion below fails — a server left open hangs the run.
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const sessionRes = await fetch(`http://127.0.0.1:${address.port}/api/pr/octo/smoke/1/session`);
+  assert.equal(sessionRes.status, 200);
+
+  // Every re-read now fails (the rules are one-shot, so arm several ticks' worth).
+  for (let i = 0; i < 10; i++) gh.respondWhen("commits(first:100)", "!error:boom");
+  gh.respond(...Array.from({ length: 15 }, () => prJson(headOid, commit1Oid, [])));
+  await new Promise((r) => setTimeout(r, 300));
+
+  const reReads = errors.filter((message) =>
+    message.includes("refreshing per-commit checks failed"),
+  );
+  assert.equal(reReads.length, 1, errors.join("\n"));
+});
+
+void test("Freshness: nothing survives server.close()", async (t) => {
+  const root = tmpDir(t, "purr-annot-freshness-close-");
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  const previousInterval = process.env.PURR_POLL_INTERVAL_MS;
+  process.env.PURR_STATE_DIR = stateDir;
+  process.env.PURR_POLL_INTERVAL_MS = "40";
+  resetConnectivity();
+  resetEvents();
+
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previousStateDir;
+    process.env.PURR_POLL_INTERVAL_MS = previousInterval;
+    resetConnectivity();
+    resetEvents();
+  });
+
+  const { cloneDir, commit1Oid, headOid } = makeScratchRepos(root);
+  writeFileSync(
+    join(stateDir, "octo__smoke__1.json"),
+    JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: cloneDir }),
+  );
+
+  const gh = installFakeGh(t);
+
+  const commitChecksPayload = JSON.stringify({
+    data: {
+      repository: {
+        pullRequest: {
+          commits: {
+            nodes: [
+              {
+                commit: {
+                  oid: commit1Oid,
+                  statusCheckRollup: { contexts: { nodes: [] } },
+                },
+              },
+              {
+                commit: {
+                  oid: headOid,
+                  statusCheckRollup: { contexts: { nodes: [] } },
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+
+  gh.respondWhen("commits(first:100)", commitChecksPayload);
+  // By content, not call order: the session build is the only `gh pr view`
+  // asking for `title,body`. Queued by order, a background gh call that ran
+  // first could take this answer and the session build would get `{}` (404).
+  gh.respondWhen("title,body", prJson(headOid, commit1Oid, []));
+
+  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  // A failed assertion before the explicit close below must not leave the
+  // server (and its SSE stream) open: that hangs the whole file.
+  t.after(() => {
+    if (server.listening) server.close();
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`;
+  const pr = `${base}/api/pr/octo/smoke/1`;
+
+  const sseClient = await connectSse(base);
+
+  const sessionRes = await fetch(`${pr}/session`);
+  assert.equal(sessionRes.status, 200);
+
+  // Close the server
+  await new Promise<void>((resolve, reject) => {
+    server.close((err) => {
+      if (err) reject(err);
+      else resolve();
+    });
+  });
+
+  // Give a moment for SSE disconnect to settle
+  await new Promise((r) => setTimeout(r, 50));
+
+  // The client's SSE connection must be ended
+  assert.equal(sseClient.ended, true);
+
+  // Further requests to server must fail
+  await assert.rejects(async () => {
+    await fetch(`${pr}/session`, { signal: AbortSignal.timeout(500) });
+  });
+});

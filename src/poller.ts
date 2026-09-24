@@ -251,6 +251,11 @@ export interface PollerDeps {
   idleMs?: number;
   /** Called at most once per PR per failure streak — never crashes the poller. */
   log?: (message: string) => void;
+  /**
+   * Called on every scheduled poll tick that successfully fetches status.
+   * Runs before diffStatus. Errors are caught and do not crash the poller.
+   */
+  onPoll?: (ref: PrRef, prev: PrStatus, next: PrStatus) => void | Promise<void>;
 }
 
 export interface Poller {
@@ -431,6 +436,14 @@ export const createPoller = (deps: PollerDeps): Poller => {
       const fetched = await deps.fetchStatus(ref);
       state.latestAt = Date.now();
       state.errored = false;
+      state.latest = fetched;
+      if (deps.onPoll) {
+        try {
+          await deps.onPoll(ref, previous, fetched);
+        } catch {
+          // Poller hook errors must never crash the poller
+        }
+      }
       if (state.mutating > 0) {
         // One of purr's OWN mutations is in flight for this PR (see
         // `beginOwnMutation`'s doc) — this tick's observation folds straight
@@ -439,10 +452,8 @@ export const createPoller = (deps: PollerDeps): Poller => {
         // own `updatedAt`/reviewer-state change FIRST (a race against
         // `acknowledgeOwnUpdate`'s own fetch) and log it as upstream drift —
         // toasting the user for their own action.
-        state.latest = fetched;
         return;
       }
-      state.latest = fetched;
       const at = new Date(state.latestAt).toISOString();
       const events = diffStatus(previous, state.latest, at);
       if (events.length > 0) {
@@ -575,6 +586,8 @@ export const createPoller = (deps: PollerDeps): Poller => {
       const state = tracked.get(refKey(ref));
       return {
         checks: state?.latest.checks ?? EMPTY_CHECKS,
+        // Which head that rollup is for — after a push, not the session's.
+        ...(state && { headOid: state.latest.headOid }),
         review: state?.latest.review ?? EMPTY_REVIEW,
         lifecycle: state?.latest.lifecycle ?? EMPTY_LIFECYCLE,
         // Absent (not defaulted) for an untracked ref — the client falls

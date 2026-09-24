@@ -149,6 +149,7 @@ describe("OfflineIndicator reconnect refresh", () => {
         "notes",
         "pr-status",
         "pr-checks",
+        "check-annotations",
         "activity",
         "pr-search",
         "pr-browse",
