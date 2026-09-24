@@ -3,6 +3,7 @@
   "version": "0.2.0",
   "exports": "./desktop/main.ts",
   "nodeModulesDir": "manual",
+  "lock": false,
   "imports": {
     "@purr/api-types": "./packages/api-types/src/index.ts",
     "@purr/diff": "./packages/diff/src/index.ts",

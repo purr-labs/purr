@@ -15,8 +15,8 @@
     "fmt": "oxfmt",
     "fmt:check": "oxfmt --check",
     "build:web": "tsc -p web --noEmit && vite build --config web/vite.config.ts",
-    "build:desktop": "pnpm run build:web && deno desktop -A --node-modules-dir=none desktop/main.ts",
-    "build:desktop:dmg": "pnpm run build:web && deno desktop -A --node-modules-dir=none -o dist/desktop/purr.dmg desktop/main.ts",
+    "build:desktop": "pnpm run build:web && deno desktop -A --node-modules-dir=none --exclude-unused-npm desktop/main.ts",
+    "build:desktop:dmg": "pnpm run build:web && deno desktop -A --node-modules-dir=none --exclude-unused-npm -o dist/desktop/purr.dmg desktop/main.ts",
     "dev": "vite --config web/vite.config.ts",
     "prepare": "git config core.hooksPath .githooks && pnpm run build:web"
   },
