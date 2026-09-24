@@ -3260,6 +3260,31 @@ describe("submitReview", () => {
   });
 });
 
+/** A `/marks/batch` fetch response whose scope coverage is `newLines` of src/widget.ts. */
+const markBatchResponse = (newLines: number[]) => ({
+  ok: true,
+  json: () =>
+    Promise.resolve({
+      base: "base-sha",
+      head: "head-sha",
+      coverage: { "src/widget.ts": { newLines, oldLines: [] } },
+      files: [],
+      summary: {
+        total: 1,
+        reviewed: 0,
+        remaining: 1,
+        size: { total: 5, reviewed: newLines.length },
+        sizeExcludingGenerated: { total: 5, reviewed: newLines.length },
+      },
+      staleCount: 0,
+    }),
+});
+
+/** src/widget.ts's covered new-side lines in the head-scope marks cache. */
+const widgetNewLines = (): number[] | undefined =>
+  queryClient.getQueryData<MarksPayload>(marksKey(fixtureRef, "head"))?.coverage["src/widget.ts"]
+    ?.newLines;
+
 describe("marks actions", () => {
   beforeEach(() => {
     resetUi({ path: "src/widget.ts", scope: "head" });
@@ -3338,6 +3363,41 @@ describe("marks actions", () => {
     const updatedSession = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef));
     const file = updatedSession?.headFiles.find((f) => f.path === "src/widget.ts");
     expect(file?.coverage?.covered).toBe(3);
+  });
+
+  it("batchSetMarks keeps a queued unmark when the earlier write's response lands", async () => {
+    let releaseFirst!: () => void;
+    let calls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => {
+        calls++;
+        if (calls === 1) {
+          return new Promise((resolve) => {
+            releaseFirst = () => resolve(markBatchResponse([1, 2, 3]));
+          });
+        }
+        return Promise.resolve(markBatchResponse([1, 2]));
+      }),
+    );
+
+    const mark = batchSetMarks([
+      { path: "src/widget.ts", side: "RIGHT", start: 3, end: 3, on: true },
+    ]);
+    await vi.waitFor(() => expect(calls).toBe(1));
+    // Queued behind the in-flight mark: undo it before the server has answered.
+    const unmark = batchSetMarks([
+      { path: "src/widget.ts", side: "RIGHT", start: 3, end: 3, on: false },
+    ]);
+    expect(widgetNewLines()).toEqual([1, 2]);
+
+    releaseFirst();
+    await mark;
+    // The first answer predates the queued unmark, so it must not bring line 3 back.
+    expect(widgetNewLines()).toEqual([1, 2]);
+
+    await unmark;
+    expect(widgetNewLines()).toEqual([1, 2]);
   });
 
   it("batchSetMarks rolls back optimistic updates on failure", async () => {

@@ -88,6 +88,9 @@ export const runExclusive = <T>(key: string, fn: () => Promise<T>): Promise<T> =
 const queues = new Map<string, Promise<unknown>>();
 const queueCounts = new Map<string, number>();
 
+/** How many `runQueued` calls under `key` are running or waiting their turn — 0 when idle. */
+export const queuedCount = (key: string): number => queueCounts.get(key) ?? 0;
+
 /**
  * Runs `fn` in a sequential FIFO queue per `key`. Unlike `runExclusive`,
  * subsequent calls are not dropped; they wait in line and execute in order.

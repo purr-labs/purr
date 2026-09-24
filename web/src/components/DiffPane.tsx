@@ -132,7 +132,6 @@ import {
   editCommentKey,
   fileCommentKey,
   isInflight,
-  marksWriteKey,
   noteKey,
   placementRetryKey,
   reactionKey,
@@ -2862,8 +2861,6 @@ const HunkHead = ({
 }): ReactNode => {
   const panelId = useContext(PanelIdContext);
   const { coveredNew, coveredOld } = useContext(MarksCoverageContext);
-  const pr = useUi((state) => state.pr);
-  const busy = useInflight(pr ? marksWriteKey(pr) : null);
 
   let totalChanged = 0;
   let totalCovered = 0;
@@ -2886,7 +2883,6 @@ const HunkHead = ({
         {totalChanged > 0 && (
           <input
             type="checkbox"
-            disabled={busy}
             className="hunk-check"
             aria-label={isAllCovered ? "Unmark hunk reviewed" : "Mark hunk reviewed"}
             title={isAllCovered ? "Unmark hunk reviewed" : "Mark hunk reviewed"}

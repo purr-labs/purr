@@ -61,6 +61,26 @@ const SAMPLE_DIFF: DiffResponse = {
   whitespaceOnly: false,
 };
 
+/** A `/marks/batch` fetch response whose scope coverage is `newLines` of src/widget.ts. */
+const markBatchResponse = (newLines: number[]) => ({
+  ok: true,
+  json: () =>
+    Promise.resolve({
+      base: "base-sha",
+      head: "head-sha",
+      coverage: { "src/widget.ts": { newLines, oldLines: [] } },
+      files: [],
+      summary: {
+        total: 1,
+        reviewed: 0,
+        remaining: 1,
+        size: { total: 2, reviewed: newLines.length },
+        sizeExcludingGenerated: { total: 2, reviewed: newLines.length },
+      },
+      staleCount: 0,
+    }),
+});
+
 const renderWithMarks = (
   diffData: DiffResponse,
   marks: MarksPayload,
@@ -269,6 +289,73 @@ describe("DiffPane marks shading & interactions", () => {
       end: 2,
       on: true,
     });
+  });
+
+  it("a second hunk can be marked while the first hunk's write is still in flight", async () => {
+    const twoHunks: DiffResponse = {
+      ...SAMPLE_DIFF,
+      files: [
+        {
+          ...SAMPLE_DIFF.files[0]!,
+          hunks: [
+            {
+              header: "@@ -1,2 +1,2 @@",
+              oldStart: 1,
+              newStart: 1,
+              lines: [
+                { type: "context", oldNumber: 1, newNumber: 1, text: "context line" },
+                { type: "add", oldNumber: null, newNumber: 2, text: "+first" },
+              ],
+            },
+            {
+              header: "@@ -9,2 +10,2 @@",
+              oldStart: 9,
+              newStart: 10,
+              lines: [
+                { type: "context", oldNumber: 9, newNumber: 10, text: "context line" },
+                { type: "add", oldNumber: null, newNumber: 11, text: "+second" },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const requests: any[] = [];
+    let releaseFirst!: () => void;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.includes("/marks/batch")) {
+          requests.push(typeof init?.body === "string" ? JSON.parse(init.body) : null);
+          if (requests.length === 1) {
+            return new Promise((resolve) => {
+              releaseFirst = () => resolve(markBatchResponse([2]));
+            });
+          }
+          return Promise.resolve(markBatchResponse([2, 11]));
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      }),
+    );
+
+    renderWithMarks(twoHunks, emptyMarks, "unified");
+
+    const [first, second] = document.querySelectorAll<HTMLInputElement>("input.hunk-check");
+    fireEvent.click(first!);
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    expect(isInflight(marksWriteKey(fixtureRef))).toBe(true);
+
+    // The first write is still in flight: the other hunk must still take the click.
+    expect(second!.disabled).toBe(false);
+    fireEvent.click(second!);
+
+    releaseFirst();
+    await vi.waitFor(() => expect(isInflight(marksWriteKey(fixtureRef))).toBe(false));
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.changes).toEqual([
+      { path: "src/widget.ts", side: "RIGHT", start: 11, end: 11, on: true },
+    ]);
   });
 
   it("an approved file renders all lines covered, hunk checked, and mark button sends on: false", async () => {

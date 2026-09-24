@@ -66,10 +66,10 @@ import {
   discardKey,
   editCommentKey,
   fileCommentKey,
-  isInflight,
   noteKey,
   openPrKey,
   marksWriteKey,
+  queuedCount,
   placementRetryKey,
   reactionKey,
   refreshKey,
@@ -2429,33 +2429,19 @@ export const batchSetMarks = async (
       });
 
       if (marksWriteSeq(pr) === since) {
-        const currentData = queryClient.getQueryData<MarksPayload>(currentMarksKey);
-        const merged: Record<string, { newLines: number[]; oldLines: number[] }> = {};
-        for (const [p, cov] of Object.entries(res.coverage)) {
-          merged[p] = { newLines: [...cov.newLines], oldLines: [...cov.oldLines] };
+        // The response is the scope's whole coverage as of THIS write, so it
+        // predates any write still queued behind it — adopting it would drop
+        // those writes' optimistic marks (or bring back lines they unmarked).
+        // The cache already holds every queued change optimistically; the
+        // queue's last response is the one that settles it.
+        if (queuedCount(marksWriteKey(pr)) === 1) {
+          setMarksFor(pr, scope, {
+            base: res.base,
+            head: res.head,
+            coverage: res.coverage,
+            staleCount: res.staleCount,
+          });
         }
-        if (currentData?.coverage) {
-          for (const [p, cov] of Object.entries(currentData.coverage)) {
-            const existing = merged[p];
-            if (!existing) {
-              merged[p] = cov;
-            } else {
-              const newSet = new Set([...existing.newLines, ...cov.newLines]);
-              const oldSet = new Set([...existing.oldLines, ...cov.oldLines]);
-              merged[p] = {
-                newLines: Array.from(newSet).toSorted((a, b) => a - b),
-                oldLines: Array.from(oldSet).toSorted((a, b) => a - b),
-              };
-            }
-          }
-        }
-
-        setMarksFor(pr, scope, {
-          base: res.base,
-          head: res.head,
-          coverage: merged,
-          staleCount: res.staleCount,
-        });
 
         queryClient.setQueryData(sessionKey(pr), (old: SessionWithRanges | undefined) => {
           if (!old) return old;
@@ -2649,7 +2635,7 @@ export const toggleHunkMark = async (path: string, hunk: DiffHunk): Promise<void
 
 export const toggleCurrentHunkReviewed = async (): Promise<void> => {
   const { pr, path, scope, focusLine, lineSelection, hideWhitespace } = useUi.getState();
-  if (!pr || !path || isInflight(marksWriteKey(pr))) return;
+  if (!pr || !path) return;
 
   if (lineSelection && lineSelection.path === path && lineSelection.anchor !== lineSelection.head) {
     await toggleLineMark(path, lineSelection.side, lineSelection.head);
