@@ -43,7 +43,7 @@ const NETWORK_ERROR_PATTERNS = [
 ];
 
 /** `execFile` failures carry `stderr` as a string or Buffer; other shapes aren't stringified. */
-const stderrOf = (error: unknown): string => {
+export const stderrOf = (error: unknown): string => {
   if (typeof error !== "object" || error === null || !("stderr" in error)) return "";
   const { stderr } = error;
   if (typeof stderr === "string") return stderr;

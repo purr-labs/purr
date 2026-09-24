@@ -1869,6 +1869,30 @@ export const saveDraft = (key: string, text: string): void => {
   });
 };
 
+/**
+ * `saveDraft`, but into `pr`'s own tab: the active one, or its stashed
+ * snapshot when another tab is active now — what a post that fails after the
+ * user switched PRs restores into. A PR with no tab any more has nowhere to
+ * keep it.
+ */
+export const saveDraftFor = (pr: PrRefPayload, key: string, text: string): void => {
+  const state = useUi.getState();
+  if (state.pr && sameKey(state.pr, pr)) {
+    saveDraft(key, text);
+    return;
+  }
+  useUi.setState((current) => {
+    const tab = prTabKey(pr);
+    const snapshot = current.stash[tab];
+    if (!snapshot) return current;
+    const trimmed = text.trim();
+    const drafts = { ...snapshot.drafts };
+    if (trimmed === "") delete drafts[key];
+    else drafts[key] = trimmed;
+    return { stash: { ...current.stash, [tab]: { ...snapshot, drafts } } };
+  });
+};
+
 /** Drops a draft — an explicit dismissal, or a body that has been posted. */
 export const clearDraft = (key: string): void => {
   useUi.setState((state) => {

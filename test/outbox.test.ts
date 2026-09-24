@@ -69,6 +69,7 @@ const realThread = (id: string): ReviewThreadPayload => ({
   originalLine: 3,
   originalStartLine: null,
   originalCommit: null,
+  commit: null,
   diffHunk: "",
   side: "RIGHT",
   startSide: null,

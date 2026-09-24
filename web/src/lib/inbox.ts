@@ -5,7 +5,7 @@
 
 import type { DiffFile, DiffLine, ReviewThreadPayload, Side } from "@purr/api-types";
 
-import { parseDiffHunk } from "./lineMap.ts";
+import { parseDiffHunk } from "@purr/diff";
 import { threadLocationLine, threadLocationStart } from "./threads.ts";
 
 /**

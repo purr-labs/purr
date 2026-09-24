@@ -7,12 +7,50 @@ export type Side = "LEFT" | "RIGHT";
 
 /**
  * How a new review comment posts, mirroring GitHub's own composer choice:
- * "single" posts immediately as its own one-comment review, independent of
- * any pending review; "review" joins (creating if needed) the viewer's
- * pending review, same as before this mode existed. Only meaningful on the
+ * "single" posts immediately as its own one-comment review (only while the
+ * viewer has no pending review — see `commentModes`); "review" joins
+ * (creating if needed) the viewer's pending review. Only meaningful on the
  * request; POST review/comments' response shape is unchanged.
  */
 export type CommentMode = "single" | "review";
+
+/**
+ * Why "Add single comment" is refused while the viewer has a pending review:
+ * GitHub answers 422 "can only have one pending review per pull request"
+ * (verified live, at head too) — which is why github.com hides the button then.
+ */
+export const SINGLE_WHILE_PENDING_REFUSAL =
+  "GitHub doesn't allow a single comment while your review is in progress — add it to the review instead.";
+
+/**
+ * Why a range anchored at an earlier commit is refused while a review is
+ * pending: the only API that joins a pending review at an earlier commit
+ * takes a single line (see src/commitAnchor.ts), and a single comment is no
+ * way out (`SINGLE_WHILE_PENDING_REFUSAL`).
+ */
+export const MULTI_LINE_AT_COMMIT_REFUSAL =
+  "GitHub can't add lines from an earlier commit to a review that's already started as a range. Comment on a single line, or submit or discard your review first.";
+
+/**
+ * Which ways a LINE comment can post, given where it is anchored — `atCommit`:
+ * at an earlier PR commit rather than head (content head no longer has);
+ * `range`: multi-line — and whether the viewer has a pending review. Each
+ * mode is null when it can post, or the reason it can't. The ONE rule set:
+ * the composer's buttons, the client's post, and the server's validation all
+ * ask this, so they can never disagree.
+ */
+export const commentModes = ({
+  atCommit,
+  range,
+  pendingReview,
+}: {
+  atCommit: boolean;
+  range: boolean;
+  pendingReview: boolean;
+}): Record<CommentMode, string | null> => ({
+  review: atCommit && range && pendingReview ? MULTI_LINE_AT_COMMIT_REFUSAL : null,
+  single: pendingReview ? SINGLE_WHILE_PENDING_REFUSAL : null,
+});
 
 /** How a file changed relative to its previous revision. */
 export type FileStatus = "added" | "modified" | "removed" | "renamed" | "copied";
@@ -69,6 +107,13 @@ export interface FileView {
  */
 export interface CommitView {
   oid: string;
+  /**
+   * The commit's parent oids, first parent first — what makes `<oid>^` a
+   * known commit: the list's previous commit only when a linear history
+   * says so (a merge's first parent may be any earlier commit). Absent in
+   * payloads that predate it, which placement then treats as unknown.
+   */
+  parents?: string[];
   short: string;
   author: string;
   date: string;
@@ -696,6 +741,15 @@ export interface ReviewThreadPayload {
    * `originalLine` is exact. Null only for a synthetic (outbox) thread.
    */
   originalCommit: string | null;
+  /**
+   * The commit GitHub currently numbers `line` in — the root comment's
+   * `commit`. GitHub moves it to each new head while the thread stays live,
+   * so it is normally the PR head; a comment posted at an earlier commit
+   * (purr's commit-anchored comments, or github.com's single-commit view)
+   * keeps that commit until the next push. Null when unknown (a synthetic
+   * outbox thread written at head).
+   */
+  commit: string | null;
   /**
    * GitHub's own unified-diff snippet for the root comment: the hunk at
    * `originalCommit`, cut off at the commented line — exactly what github.com

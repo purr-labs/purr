@@ -102,3 +102,39 @@ export const formatScope = (scope: Scope): string => {
  */
 export const sameScope = (a: string | null | undefined, b: string | null | undefined): boolean =>
   (a || HEAD_SCOPE) === (b || HEAD_SCOPE);
+
+/** A PR commit as the revision rules see it: its oid and, when known, its parents (first parent first). */
+export interface PrCommitRef {
+  oid: string;
+  parents?: readonly string[];
+}
+
+/**
+ * Whether `rev` is one of the PR's own revisions — its base, its head, one of
+ * its commits, or a commit's parent (`<oid>^`): the revisions purr serves
+ * line maps and blame for, and so the ones a thread's anchor may name. The
+ * client asks it of the session payload; the server validates requests with it.
+ */
+export const isPrRev = (
+  pr: { base: string; head: string; commits: readonly PrCommitRef[] },
+  rev: string,
+): boolean => {
+  if (rev === pr.base || rev === pr.head) return true;
+  const oid = rev.endsWith("^") ? rev.slice(0, -1) : rev;
+  return pr.commits.some((commit) => commit.oid === oid);
+};
+
+/**
+ * The PR commit `rev` names: the commit itself for a PR commit's oid, or —
+ * for `<oid>^` — that commit's FIRST parent when it is a PR commit too (a
+ * merge's first parent may be any earlier commit, and the first commit's is
+ * the base). Null otherwise, including a `^` whose parents are not known.
+ * The server resolves an anchor with it (from git's own parents); the client
+ * only asks whether it is null — the symbolic string is what crosses the
+ * wire, per this module's rule.
+ */
+export const prCommitOf = (commits: readonly PrCommitRef[], rev: string): string | null => {
+  if (!rev.endsWith("^")) return commits.some((commit) => commit.oid === rev) ? rev : null;
+  const parent = commits.find((commit) => commit.oid === rev.slice(0, -1))?.parents?.[0];
+  return parent !== undefined && commits.some((commit) => commit.oid === parent) ? parent : null;
+};

@@ -40,15 +40,21 @@ import type {
   DiffFile,
   DiffLine,
   NotePayload,
+  PrRefPayload,
   ReactionGroup,
   ReviewCommentPayload,
   ReviewThreadPayload,
   SessionPayload,
   Side,
 } from "@purr/api-types";
+import { commentModes } from "@purr/api-types";
+import { useQuery } from "@tanstack/react-query";
 
 import {
   addCommentAt,
+  commentAnchorQuery,
+  commentRefusal,
+  type CommentAnchor,
   addFileComment,
   closeBlame,
   createNote,
@@ -188,7 +194,6 @@ import {
 } from "../queries.ts";
 import {
   beginLineSelection,
-  clearDraft,
   closeFileComposer,
   closeNoteForm,
   dragLineSelection,
@@ -202,6 +207,7 @@ import {
   prTabKey,
   registerEditing,
   saveDraft,
+  saveDraftFor,
   setActivePanel,
   setHoveredBlameOid,
   setSvgMode,
@@ -1185,38 +1191,83 @@ const ThreadsRow = ({
  * is written to the store on BLUR (so an action that follows a click already has
  * it) and again on unmount, and handed back as `defaultValue`.
  *
- * `posted()` marks the body as sent, so a successful submit does not leave the
- * text behind to reappear the next time that anchor is opened; an explicit
- * dismissal calls `discard()` for the same reason.
+ * The draft outlives a submit until GitHub CONFIRMS it: `submitting(body)`
+ * saves the text being sent (so closing the composer, switching files or
+ * even PRs mid-post loses nothing), and only `sent()` — the post went up —
+ * drops it, so it does not reappear the next time that anchor is opened. A
+ * refused or failed post needs no restoring; it simply never called `sent()`.
+ * An explicit dismissal calls `discard()`. Every write goes to the composer's
+ * OWN PR's tab (`saveDraftFor`), which may no longer be the active one.
  */
 const useComposerDraft = (
   key: string,
   textareaRef: { current: HTMLTextAreaElement | null },
-): { initial: string; onBlur: () => void; posted: () => void; discard: () => void } => {
+): {
+  initial: string;
+  onBlur: () => void;
+  submitting: (body: string) => void;
+  sent: () => void;
+  discard: () => void;
+} => {
   // Read once: this is the textarea's `defaultValue`, and re-reading it while
   // the user types would fight the uncontrolled input.
   const initialRef = useRef(useUi.getState().drafts[key] ?? "");
-  const sent = useRef(false);
+  const prRef = useRef(useUi.getState().pr);
+  const done = useRef(false);
+  const saveText = (text: string): void => {
+    if (prRef.current) saveDraftFor(prRef.current, key, text);
+    else saveDraft(key, text);
+  };
   const save = (): void => {
-    if (sent.current) return;
-    saveDraft(key, textareaRef.current?.value ?? "");
+    // No textarea to read (already detached) says nothing about the text:
+    // leave the saved draft as it is rather than overwrite it with "".
+    const textarea = textareaRef.current;
+    if (done.current || !textarea) return;
+    saveText(textarea.value);
   };
   const saveRef = useRef(save);
   saveRef.current = save;
   useEffect(() => () => saveRef.current(), []);
+  const finish = (): void => {
+    done.current = true;
+    saveText("");
+  };
   return {
     initial: initialRef.current,
     onBlur: save,
-    posted: () => {
-      sent.current = true;
-      clearDraft(key);
-    },
-    discard: () => {
-      sent.current = true;
-      clearDraft(key);
-    },
+    submitting: saveText,
+    sent: finish,
+    discard: finish,
   };
 };
+
+/**
+ * Where a composer target will be posted: synchronous in the head scope,
+ * otherwise the shared `commentAnchorQuery` — resolved once, and read again
+ * by the submit. Undefined while resolving (or after a failed line map).
+ */
+const useCommentAnchor = (
+  pr: PrRefPayload | null,
+  scope: string,
+  file: Pick<DiffFile, "path" | "oldPath" | "displayPath">,
+  target: ComposerTarget,
+): CommentAnchor | null | undefined => {
+  const isHead = scope === "head";
+  const query = useQuery({
+    ...commentAnchorQuery(pr ?? NO_PR, scope, file, target),
+    enabled: pr !== null && !isHead,
+  });
+  if (!isHead) return query.data;
+  return {
+    path: file.displayPath ?? "",
+    side: target.side,
+    line: target.line,
+    ...(target.startLine === undefined ? {} : { startLine: target.startLine }),
+  };
+};
+
+/** `useCommentAnchor`'s stand-in ref while no PR is routed (its query is disabled then). */
+const NO_PR: PrRefPayload = { owner: "", repo: "", number: 0 };
 
 const ComposerRow = ({
   target,
@@ -1244,10 +1295,23 @@ const ComposerRow = ({
   // upload's `![Uploading …]()` placeholder until it settles.
   const busy = posting || attach.uploading;
   // The diff this composer sits in: its rows are numbered in the SCOPE's
-  // blobs, and `addCommentAt` translates the target to the PR head's before
-  // posting (GitHub anchors every comment at head) — or refuses when the
-  // clicked line is not part of the PR's current diff.
+  // blobs, and the comment posts at the PR head's line — or, for content head
+  // no longer has, at an earlier PR commit that has it (`resolveCommentAnchor`).
+  // Resolved once, up front, so the buttons show what will actually happen:
+  // `commentRefusal` (the shared `commentModes` rules) withholds a button with
+  // its reason instead of letting it fail on click.
   const diffFile = useContext(DiffFileContext);
+  const scope = useUi((state) => state.scope);
+  const commentAnchor = useCommentAnchor(
+    pr,
+    scope,
+    diffFile ?? { path, oldPath: path, displayPath: path },
+    target,
+  );
+  const reviewRefusal = commentRefusal(commentAnchor, "review", hasPendingReview);
+  const singleRefusal = commentRefusal(commentAnchor, "single", hasPendingReview);
+  /** Why the last submit didn't post — shown where the text is, until the next try. */
+  const [failure, setFailure] = useState<string | null>(null);
   const draft = useComposerDraft(
     lineDraftKey(target.path, target.side, target.line, target.startLine),
     mention.textareaRef,
@@ -1264,11 +1328,12 @@ const ComposerRow = ({
     // label onto the OTHER mode's button on its way out.
     if (anchorKey !== null && isInflight(anchorKey)) return;
     setMode(chosen);
+    setFailure(null);
     try {
-      // The body is on its way to GitHub, so the draft must not survive to
-      // reappear the next time this anchor is opened.
-      draft.posted();
-      await addCommentAt(diffFile, target, body, chosen);
+      draft.submitting(body);
+      const outcome = await addCommentAt(diffFile, target, body, chosen);
+      if (outcome.posted) draft.sent();
+      else setFailure(outcome.reason);
     } finally {
       setMode(null);
     }
@@ -1319,7 +1384,7 @@ const ComposerRow = ({
               if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
                 event.preventDefault();
                 event.stopPropagation();
-                if (!busy) void save("review");
+                if (!busy && reviewRefusal === null) void save("review");
               } else if (event.key === "Escape") {
                 event.preventDefault();
                 event.stopPropagation();
@@ -1336,27 +1401,35 @@ const ComposerRow = ({
               for it — a suggestion replaces every line of the range, including the ones off screen.
             </div>
           )}
+          {reviewRefusal !== null && <div className="composer-note">{reviewRefusal}</div>}
+          {failure !== null && (
+            <div className="composer-error" role="alert">
+              {failure} Your comment is still here as a draft.
+            </div>
+          )}
           <div className="row">
             <button className="btn" onClick={closeComposer} disabled={busy}>
               Cancel
             </button>
-            <button
-              className="btn"
-              onClick={() => void save("single")}
-              disabled={busy}
-              aria-busy={busy || undefined}
-            >
-              <ButtonProgress
-                busy={mode === "single"}
-                idleLabel="Add single comment"
-                busyLabel="Posting…"
-              />
-            </button>
+            <Tooltip content={singleRefusal} suppressed={singleRefusal === null}>
+              <button
+                className="btn"
+                onClick={() => void save("single")}
+                disabled={busy || singleRefusal !== null}
+                aria-busy={busy || undefined}
+              >
+                <ButtonProgress
+                  busy={mode === "single"}
+                  idleLabel="Add single comment"
+                  busyLabel="Posting…"
+                />
+              </button>
+            </Tooltip>
             <Tooltip content="⌘↵">
               <button
                 className="btn btn-primary"
                 onClick={() => void save("review")}
-                disabled={busy}
+                disabled={busy || reviewRefusal !== null}
                 aria-busy={busy || undefined}
               >
                 <ButtonProgress
@@ -1399,6 +1472,15 @@ const FileComposer = ({ path }: { path: string }): ReactNode => {
   // An in-flight upload blocks submission: the body still holds its placeholder.
   const busy = posting || attach.uploading;
   const draft = useComposerDraft(fileDraftKey(path), mention.textareaRef);
+  // A whole-file comment is always at head, on no range: only the
+  // pending-review rule can refuse it.
+  const singleRefusal = commentModes({
+    atCommit: false,
+    range: false,
+    pendingReview: hasPendingReview,
+  }).single;
+  /** Why the last submit didn't post — see `ComposerRow`. */
+  const [failure, setFailure] = useState<string | null>(null);
   const save = async (chosen: CommentMode): Promise<void> => {
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) {
@@ -1410,9 +1492,16 @@ const FileComposer = ({ path }: { path: string }): ReactNode => {
     // the disabled buttons; it must not repaint the label onto the other mode.
     if (composerKey !== null && isInflight(composerKey)) return;
     setMode(chosen);
+    setFailure(null);
     try {
-      draft.posted();
-      if (await addFileComment(path, body, chosen)) closeFileComposer();
+      draft.submitting(body);
+      const outcome = await addFileComment(path, body, chosen);
+      if (outcome.posted) {
+        draft.sent();
+        closeFileComposer();
+      } else {
+        setFailure(outcome.reason);
+      }
     } finally {
       setMode(null);
     }
@@ -1446,6 +1535,11 @@ const FileComposer = ({ path }: { path: string }): ReactNode => {
           }
         }}
       />
+      {failure !== null && (
+        <div className="composer-error" role="alert">
+          {failure} Your comment is still here as a draft.
+        </div>
+      )}
       <div className="row">
         <button
           className="btn"
@@ -1457,18 +1551,20 @@ const FileComposer = ({ path }: { path: string }): ReactNode => {
         >
           Cancel
         </button>
-        <button
-          className="btn"
-          onClick={() => void save("single")}
-          disabled={busy}
-          aria-busy={busy || undefined}
-        >
-          <ButtonProgress
-            busy={mode === "single"}
-            idleLabel="Add single comment"
-            busyLabel="Posting…"
-          />
-        </button>
+        <Tooltip content={singleRefusal} suppressed={singleRefusal === null}>
+          <button
+            className="btn"
+            onClick={() => void save("single")}
+            disabled={busy || singleRefusal !== null}
+            aria-busy={busy || undefined}
+          >
+            <ButtonProgress
+              busy={mode === "single"}
+              idleLabel="Add single comment"
+              busyLabel="Posting…"
+            />
+          </button>
+        </Tooltip>
         <Tooltip content="⌘↵">
           <button
             className="btn btn-primary"

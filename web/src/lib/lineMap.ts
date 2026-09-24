@@ -1,9 +1,9 @@
 // Line-number mapping between two blobs, from the server's `-U0` hunk list
-// (GET .../linemap — see `LineMapPayload`), plus a parser for GitHub's own
-// `diffHunk` snippets. Both pure; both exist so a review thread is only ever
-// drawn on a line whose content is the commented one.
+// (GET .../linemap — see `LineMapPayload`). Pure; exists so a review thread is
+// only ever drawn on a line whose content is the commented one. (GitHub's own
+// `diffHunk` snippets are parsed by @purr/diff's `parseDiffHunk`.)
 
-import type { DiffLine, LineMapHunk } from "@purr/api-types";
+import type { LineMapHunk } from "@purr/api-types";
 
 /**
  * Where line `line` of the `from` blob sits in the `to` blob, or null when
@@ -27,41 +27,4 @@ export const mapLine = (hunks: readonly LineMapHunk[], line: number): number | n
     delta += hunk.toCount - hunk.fromCount;
   }
   return line + delta;
-};
-
-const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
-
-/**
- * Parses one unified-diff hunk as GitHub's `diffHunk` field carries it (a
- * `@@` header followed by ` `/`+`/`-` prefixed lines, cut off at the
- * commented line) into numbered `DiffLine`s — the same shape the server's
- * `parseDiff` produces, so the inbox can render it with its excerpt table.
- * Empty for text with no hunk header.
- */
-export const parseDiffHunk = (text: string): DiffLine[] => {
-  const [header, ...rest] = text.split("\n");
-  const match = header === undefined ? null : HUNK_HEADER.exec(header);
-  if (!match?.[1] || !match[3]) return [];
-  let oldLine = Number(match[1]);
-  let newLine = Number(match[3]);
-  const lines: DiffLine[] = [];
-  for (const line of rest) {
-    if (line.startsWith("+")) {
-      lines.push({ type: "add", oldNumber: null, newNumber: newLine++, text: line.slice(1) });
-    } else if (line.startsWith("-")) {
-      lines.push({ type: "del", oldNumber: oldLine++, newNumber: null, text: line.slice(1) });
-    } else if (line.startsWith("\\")) {
-      lines.push({ type: "meta", oldNumber: null, newNumber: null, text: line.slice(2) });
-    } else {
-      // Context. GitHub's snippets sometimes carry a context line with its
-      // leading space trimmed away (an empty line), so anything else is one.
-      lines.push({
-        type: "context",
-        oldNumber: oldLine++,
-        newNumber: newLine++,
-        text: line.startsWith(" ") ? line.slice(1) : line,
-      });
-    }
-  }
-  return lines;
 };

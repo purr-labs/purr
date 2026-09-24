@@ -53,6 +53,13 @@ export type OutboxCommentInput = (
    * that GraphQL's line-anchored `addReviewThread` never needed.
    */
   commitId?: string;
+  /**
+   * The earlier PR commit the comment is anchored at, when its content does
+   * not survive to head (src/commitAnchor.ts) — `line` is numbered there.
+   * Only a single comment is ever queued with one (it replays via
+   * `commitId`); the synthetic thread carries it as its `commit`.
+   */
+  anchorCommit?: string;
 };
 
 interface OutboxEntryBase {
@@ -244,6 +251,7 @@ const syntheticThread = (entry: OutboxEntry & { kind: "comment" }): ReviewThread
       originalLine: null,
       originalStartLine: null,
       originalCommit: null,
+      commit: null,
       diffHunk: "",
       side: "RIGHT",
       startSide: null,
@@ -264,9 +272,11 @@ const syntheticThread = (entry: OutboxEntry & { kind: "comment" }): ReviewThread
     startLine: comment.startLine ?? null,
     originalLine: comment.line,
     originalStartLine: comment.startLine ?? null,
-    // A local comment is written against the CURRENT head by definition; the
-    // client places it by `line`/`side` at head (it is never outdated).
+    // A local comment is written against the CURRENT head — or its anchor
+    // commit — and the client places it by `line`/`side` there (it is never
+    // outdated).
     originalCommit: null,
+    commit: comment.anchorCommit ?? null,
     diffHunk: "",
     side: comment.side,
     startSide: comment.startSide ?? null,
@@ -329,6 +339,7 @@ export const mergeOutbox = (payload: ReviewPayload, outbox: Outbox | null): Revi
           originalLine: null,
           originalStartLine: null,
           originalCommit: null,
+          commit: null,
           diffHunk: "",
           side: "RIGHT",
           startSide: null,

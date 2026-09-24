@@ -686,6 +686,7 @@ const THREAD_NODE = {
         viewerCanDelete: true,
         author: { login: "octocat", __typename: "User", url: "https://github.com/octocat" },
         originalCommit: { oid: "9869df6000000000000000000000000000000000" },
+        commit: { oid: "a1b2c3d000000000000000000000000000000000" },
         diffHunk: "@@ -10,3 +10,5 @@ ctx\n one\n+two\n+three",
         reactionGroups: [
           { content: "ROCKET", viewerHasReacted: true, reactors: { totalCount: 2 } },
@@ -747,6 +748,8 @@ void test("listReviewThreads paginates and maps GitHub's wire shape to the paylo
       originalStartLine: 10,
       // The thread's anchor provenance comes from its ROOT comment.
       originalCommit: "9869df6000000000000000000000000000000000",
+      // …and the commit GitHub numbers its live `line` in, from the root too.
+      commit: "a1b2c3d000000000000000000000000000000000",
       diffHunk: "@@ -10,3 +10,5 @@ ctx\n one\n+two\n+three",
       side: "RIGHT",
       startSide: "RIGHT",
@@ -780,7 +783,7 @@ void test("listReviewThreads paginates and maps GitHub's wire shape to the paylo
   // range and, per comment, the commit it was written against plus GitHub's
   // own snippet of that diff.
   assert.match(call[5]!, /originalLine originalStartLine/);
-  assert.match(call[5]!, /originalCommit\{oid\} diffHunk/);
+  assert.match(call[5]!, /originalCommit\{oid\} commit\{oid\} diffHunk/);
   // The nested comments connection carries its own pageInfo (the overflow
   // signal for the per-thread drain) — AFTER the outer connection's, which
   // gh's --paginate must keep finding first.
@@ -1114,4 +1117,69 @@ void test("listMentionableUsers tolerates a repository-less response", async (t)
   const gh = installFakeGh(t);
   gh.respond(JSON.stringify({ data: { repository: null } }));
   assert.deepEqual(await github.listMentionableUsers("octo/widgets", ""), []);
+});
+
+void test("createPendingReviewAtCommit starts a pending review at the commit with one (range) comment, as a JSON body", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(JSON.stringify({ id: 5, node_id: "PRR_c1", state: "PENDING" }));
+  await github.createPendingReviewAtCommit("octo/widgets", 42, "c1sha", {
+    path: "f.txt",
+    subjectType: "LINE",
+    line: 6,
+    side: "RIGHT",
+    startLine: 5,
+    startSide: "RIGHT",
+    body: "range at c1",
+  });
+  const [call] = gh.recorded();
+  assert.deepEqual(call!.args, ["api", "repos/octo/widgets/pulls/42/reviews", "--input", "-"]);
+  // No `event`: GitHub leaves the review PENDING.
+  assert.deepEqual(JSON.parse(call!.stdin!), {
+    commit_id: "c1sha",
+    comments: [
+      {
+        path: "f.txt",
+        body: "range at c1",
+        line: 6,
+        side: "RIGHT",
+        start_line: 5,
+        start_side: "RIGHT",
+      },
+    ],
+  });
+});
+
+void test("addReviewCommentAtCommit joins the pending review via the commit-aware (deprecated) mutation", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respond(
+    JSON.stringify({
+      data: {
+        addPullRequestReviewComment: { comment: { id: "PRRC_1", diffHunk: "@@ -1 +1 @@\n+x" } },
+      },
+    }),
+  );
+  const result = await github.addReviewCommentAtCommit("PRR_1", {
+    commitId: "c1sha",
+    path: "f.txt",
+    position: 4,
+    body: "at c1",
+  });
+  assert.deepEqual(result, { id: "PRRC_1", diffHunk: "@@ -1 +1 @@\n+x" });
+  const call = onlyCall(gh);
+  assert.match(
+    call[3]!,
+    /addPullRequestReviewComment\(input:\{pullRequestReviewId:\$reviewId,commitOID:\$commitId,path:\$path,position:\$position,body:\$body\}\)/,
+  );
+  assert.deepEqual(call.slice(4), [
+    "-f",
+    "reviewId=PRR_1",
+    "-f",
+    "commitId=c1sha",
+    "-f",
+    "path=f.txt",
+    "-F",
+    "position=4",
+    "-f",
+    "body=at c1",
+  ]);
 });

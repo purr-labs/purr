@@ -43,6 +43,8 @@ import type {
   MarkChange,
   MarksPayload,
 } from "@purr/api-types";
+import { commentModes } from "@purr/api-types";
+import { prCommitOf } from "@purr/scope";
 
 import { api, isCloneBusyError, isOfflineError, post, send } from "./api.ts";
 import { encodeBase64 } from "./lib/attachments.ts";
@@ -229,8 +231,12 @@ export const SAVED_OFFLINE_TOAST = "Saved locally — will sync when back online
  * consistent "you're offline" line (comment-ish mutations never hit this —
  * they're outboxed server-side); anything else keeps the labelled error.
  */
+/** What `failureToast` says for `error` — also shown inline by a composer that keeps its draft. */
+export const failureText = (prefix: string, error: unknown): string =>
+  isOfflineError(error) ? OFFLINE_TOAST : `${prefix}: ${message(error)}`;
+
 export const failureToast = (prefix: string, error: unknown): void => {
-  toast(isOfflineError(error) ? OFFLINE_TOAST : `${prefix}: ${message(error)}`);
+  toast(failureText(prefix, error));
 };
 
 /**
@@ -1165,8 +1171,9 @@ export const markAllInScope = async (): Promise<void> => {
 /**
  * Posts a new (possibly multi-line) comment. `mode` mirrors GitHub's own
  * composer choice — "review" (the default) joins the pending review, created
- * on first use; "single" posts immediately as its own one-comment review,
- * independent of any pending review (GitHub's "Add single comment"). Every
+ * on first use; "single" posts immediately as its own one-comment review
+ * (GitHub's "Add single comment" — only while no review is pending, see
+ * `commentModes`). Every
  * mutation here gets the whole refetched review payload back, so the cache
  * stays GitHub-true.
  */
@@ -1179,14 +1186,17 @@ const addCommentTo = async (
     startLine,
     body,
     mode = "review",
+    commit,
   }: {
     side: Side;
     line: number;
     startLine?: number;
     body: string;
     mode?: CommentMode;
+    /** An earlier PR commit to anchor at — see `CommentAnchor.commit`. */
+    commit?: string;
   },
-): Promise<void> => {
+): Promise<CommentOutcome> => {
   const at = reviewWriteSeq(pr);
   try {
     const review = await post<ReviewPayload>(prUrl(pr, "/review/comments"), {
@@ -1196,6 +1206,7 @@ const addCommentTo = async (
       ...(startLine === undefined ? {} : { startLine, startSide: side }),
       body,
       mode,
+      ...(commit === undefined ? {} : { commit }),
     });
     await adoptReview(pr, at, review);
     // Only success closes the composer — a failure keeps the text in place.
@@ -1204,9 +1215,26 @@ const addCommentTo = async (
     // renders with the pending-sync chip and syncs on reconnect — say so.
     if (review.offline) toast(SAVED_OFFLINE_TOAST);
     else if (mode === "single") toast("Comment posted");
+    return POSTED;
   } catch (error) {
     failureToast("Comment failed", error);
+    return { posted: false, reason: failureText("Comment failed", error) };
   }
+};
+
+/**
+ * Whether a composer's comment went up — and, when it didn't (a refusal, or
+ * a failed post), why, so the composer can keep the draft and say so where
+ * the text is rather than only in a passing toast.
+ */
+export type CommentOutcome = { posted: true } | { posted: false; reason: string };
+
+const POSTED: CommentOutcome = { posted: true };
+
+/** Refuses a post before it is sent: the toast, and the outcome the composer keeps the draft on. */
+const refuse = (reason: string): Promise<CommentOutcome> => {
+  toast(reason);
+  return Promise.resolve({ posted: false, reason });
 };
 
 /**
@@ -1230,7 +1258,7 @@ export const addComment = (args: {
   startLine?: number;
   body: string;
   mode?: CommentMode;
-}): Promise<void> => {
+}): Promise<CommentOutcome> => {
   const pr = activePr();
   // The anchor's file is the ACTIVE panel's — the same value the request posts.
   const path = useUi.getState().path;
@@ -1239,12 +1267,25 @@ export const addComment = (args: {
   );
 };
 
-/** A composer target translated to the PR head's coordinates — what GitHub anchors a comment at. */
-export interface HeadAnchor {
-  /** The file's HEAD path (a scope before a later rename shows it under its old name). */
+/**
+ * Where GitHub is told a composer target is: normally the PR head's
+ * coordinates; for content that does not survive to head, an earlier PR
+ * commit that has it (`commit`).
+ */
+export interface CommentAnchor {
+  /** The file's path where the anchor is numbered: its HEAD path, or its path at `commit`. */
   path: string;
+  side: Side;
   line: number;
   startLine?: number;
+  /**
+   * Set when the target's content is not in the PR's current diff: the
+   * earlier PR commit to anchor at instead, as an oid or `<oid>^` (the
+   * server resolves it). GitHub numbers such a comment in base...commit,
+   * where content a PR commit added is a RIGHT line — so `side` is RIGHT and
+   * `line` is numbered in that commit's blob (see src/commitAnchor.ts).
+   */
+  commit?: string;
 }
 
 /** The blob a composer row's line is numbered in, on the scope's diff. */
@@ -1260,36 +1301,45 @@ const composerBlob = (
 };
 
 /**
- * Where a row clicked in the ACTIVE scope's diff sits in the PR HEAD's diff
- * — GitHub records every review comment against head (`commit_id` is the
- * head oid; RIGHT lines are head-file lines, LEFT lines base-file lines), so
- * a comment drafted on a commit scope's row must be posted at the row's HEAD
- * number, not its scope-local one, or GitHub (and purr's own placement) will
- * show it on a different line than the one clicked. Same blob-to-blob line
- * map the placement rule reads (lib/threadPlacement.ts), in the other
- * direction: scope blob → head blob for RIGHT, scope pre-image → base blob
- * for LEFT. Null when the line (or any row of a range, or an insertion
- * splitting the range) does not survive to head: the honest answer is "this
- * line is not part of the PR's current diff", not a wrong anchor.
+ * The rev a commit-anchored comment is posted at, for a scope row's blob:
+ * `rev` itself (symbolic — `<oid>^` stays as written; the server resolves
+ * it, per @purr/scope's rule) when it names a PR commit, else null. Whether
+ * it does is the shared `prCommitOf` rule, the one the server validates with.
  */
-export const resolveHeadAnchor = (
+const anchorRevOf = (session: SessionPayload, rev: string): string | null =>
+  rev === session.head || prCommitOf(session.commits, rev) === null ? null : rev;
+
+/**
+ * Where a row clicked in the ACTIVE scope's diff is anchored on GitHub.
+ * GitHub records a review comment against a PR commit's base...commit diff
+ * — normally head's (`commit_id` is the head oid; RIGHT lines are head-file
+ * lines, LEFT lines base-file lines) — so a comment drafted on a commit
+ * scope's row is posted at the row's HEAD number, not its scope-local one,
+ * or GitHub (and purr's own placement) will show it on a different line than
+ * the one clicked. Same blob-to-blob line map the placement rule reads
+ * (lib/threadPlacement.ts), in the other direction: scope blob → head blob
+ * for RIGHT, scope pre-image → base blob for LEFT.
+ *
+ * When the line (or any row of a range, or an insertion splitting the range)
+ * does not survive to head, the comment is anchored at the PR commit whose
+ * blob the row IS (`commit`): the content is there, as a line that commit's
+ * base...commit diff added. Null only when neither exists — the row's blob
+ * is not a PR commit's (the first commit's parent), or no session is in hand.
+ */
+export const resolveCommentAnchor = (
   pr: PrRefPayload,
   session: SessionPayload | undefined,
   scope: string,
   file: Pick<DiffFile, "path" | "oldPath" | "displayPath">,
   target: { side: Side; line: number; startLine?: number },
-): HeadAnchor | null | Promise<HeadAnchor | null> => {
+): CommentAnchor | null | Promise<CommentAnchor | null> => {
   const scopePath = file.displayPath ?? "";
-  const asIs: HeadAnchor = {
-    path: scopePath,
-    line: target.line,
-    ...(target.startLine === undefined ? {} : { startLine: target.startLine }),
-  };
+  const range = target.startLine === undefined ? {} : { startLine: target.startLine };
   // Synchronous whenever no map is needed: the head scope's rows ARE head
   // lines, so the POST can fire within the click's own tick (the composer's
   // in-flight guard is keyed on the click, and the request must be observable
   // right after it). Only a real translation returns a promise.
-  if (scope === "head") return asIs;
+  if (scope === "head") return { path: scopePath, side: target.side, line: target.line, ...range };
   // A non-head scope with no session in hand cannot be translated — refusing
   // is the honest answer; posting the untranslated number would be exactly
   // the wrong-line anchor this exists to prevent.
@@ -1297,6 +1347,12 @@ export const resolveHeadAnchor = (
   const headPath = headPathOf(session, scope, scopePath);
   const from = composerBlob(session, scope, file, target.side);
   if (!from) return null;
+  const atCommit = (): CommentAnchor | null => {
+    const commit = anchorRevOf(session, from.rev);
+    return commit === null
+      ? null
+      : { path: from.path, side: "RIGHT", line: target.line, ...range, commit };
+  };
   const to: BlobRef =
     target.side === "RIGHT"
       ? { rev: session.head, path: headPath }
@@ -1304,17 +1360,18 @@ export const resolveHeadAnchor = (
           rev: session.base,
           path: session.headFiles.find((entry) => entry.path === headPath)?.oldPath ?? headPath,
         };
-  const finish = (map: (n: number) => number | null): HeadAnchor | null => {
+  const finish = (map: (n: number) => number | null): CommentAnchor | null => {
     const line = map(target.line);
-    if (line === null) return null;
-    if (target.startLine === undefined) return { path: headPath, line };
+    if (line === null) return atCommit();
+    const side = target.side;
+    if (target.startLine === undefined) return { path: headPath, side, line };
     const start = map(target.startLine);
     // Every row of the range must survive, with nothing inserted between
     // them at head: mapped rows are monotonic, so a preserved span is
     // exactly as long as the source one.
-    if (start === null || line - start !== target.line - target.startLine) return null;
-    for (let n = target.startLine + 1; n < target.line; n++) if (map(n) === null) return null;
-    return { path: headPath, line, startLine: start };
+    if (start === null || line - start !== target.line - target.startLine) return atCommit();
+    for (let n = target.startLine + 1; n < target.line; n++) if (map(n) === null) return atCommit();
+    return { path: headPath, side, line, startLine: start };
   };
   if (from.rev === to.rev && from.path === to.path) return finish((n) => n);
   return queryClient
@@ -1334,51 +1391,115 @@ export const resolveHeadAnchor = (
     );
 };
 
-/** The refusal shown when a scope-local row has no line in the PR's current diff. */
+/** The refusal shown when a scope-local row has no line GitHub can anchor a comment at. */
 export const NOT_AT_HEAD_TOAST =
   "This line isn't in the PR's current diff — comment on it from All changes";
 
+/** Whether the viewer has a pending review open on `pr` (what "Add review comment" joins). */
+const hasPendingReview = (pr: PrRefPayload): boolean =>
+  queryClient.getQueryData<ReviewPayload>(reviewKey(pr))?.pending != null;
+
 /**
- * The diff composer's post: translates `target` (a row of `file` in the
- * ACTIVE scope) to its head anchor (see `resolveHeadAnchor`) and posts there
- * under the file's HEAD path — or refuses with `NOT_AT_HEAD_TOAST` when the
- * line is not part of the PR's current diff, leaving the draft in place.
- * Single-flight on the same key `ComposerRow` reads (the active panel's path
- * and the scope-local anchor), so the translation's await is covered too.
+ * Why posting at `anchor` in `mode` is refused, or null when it can post:
+ * `NOT_AT_HEAD_TOAST` when GitHub has nowhere to anchor it, otherwise the
+ * shared rules (`commentModes`) — the same ones the composer's buttons and
+ * the server apply. `undefined` (not yet resolved) is judged like a head
+ * anchor on one line: only the pending-review rule can refuse it yet.
+ */
+export const commentRefusal = (
+  anchor: CommentAnchor | null | undefined,
+  mode: CommentMode,
+  pendingReview: boolean,
+): string | null =>
+  anchor === null
+    ? NOT_AT_HEAD_TOAST
+    : commentModes({
+        atCommit: anchor?.commit !== undefined,
+        range: anchor?.startLine !== undefined,
+        pendingReview,
+      })[mode];
+
+/**
+ * A composer target's anchor as a query — resolved ONCE per target (and
+ * session head), then read by both the composer's buttons and its submit,
+ * so what the buttons promise is what gets posted. A failed line map is the
+ * query's error; the submit's `fetchQuery` asks again.
+ */
+export const commentAnchorQuery = (
+  pr: PrRefPayload,
+  scope: string,
+  file: Pick<DiffFile, "path" | "oldPath" | "displayPath">,
+  target: { side: Side; line: number; startLine?: number },
+) => {
+  // Normalized copies, so the key holds exactly what the resolution reads.
+  const anchorFile = { path: file.path, oldPath: file.oldPath, displayPath: file.displayPath };
+  const anchorTarget = {
+    side: target.side,
+    line: target.line,
+    ...(target.startLine === undefined ? {} : { startLine: target.startLine }),
+  };
+  const head = queryClient.getQueryData<SessionPayload>(sessionKey(pr))?.head ?? null;
+  return {
+    queryKey: ["comment-anchor", pr, head, scope, anchorFile, anchorTarget] as const,
+    queryFn: async (): Promise<CommentAnchor | null> =>
+      resolveCommentAnchor(
+        pr,
+        queryClient.getQueryData<SessionPayload>(sessionKey(pr)),
+        scope,
+        anchorFile,
+        anchorTarget,
+      ),
+    staleTime: Infinity,
+    retry: false,
+  };
+};
+
+/**
+ * The diff composer's post: resolves `target` (a row of `file` in the ACTIVE
+ * scope) to its anchor (`commentAnchorQuery` — the composer has usually
+ * resolved it already) and posts there, unless `commentRefusal` says no. The
+ * outcome says whether it went up and, if not, why — the composer keeps its
+ * draft until it did. Single-flight on the same key `ComposerRow` reads (the
+ * active panel's path and the scope-local anchor), so the resolution's await
+ * is covered too.
  */
 export const addCommentAt = (
   file: Pick<DiffFile, "path" | "oldPath" | "displayPath"> | null,
   target: { side: Side; line: number; startLine?: number; path?: string | null },
   body: string,
   mode: CommentMode = "review",
-): Promise<void> => {
+): Promise<CommentOutcome> => {
   const pr = activePr();
   const { path, scope } = useUi.getState();
   const targetPath = target.path ?? file?.displayPath ?? file?.path ?? path ?? "";
+  const anchorFile = file ?? { path: targetPath, oldPath: targetPath, displayPath: targetPath };
   return runExclusive(commentKey(pr, targetPath, target.side, target.line), () => {
-    const session = queryClient.getQueryData<SessionPayload>(sessionKey(pr));
-    const resolved = resolveHeadAnchor(
-      pr,
-      session,
-      scope,
-      file ?? { path: targetPath, oldPath: targetPath, displayPath: targetPath },
-      target,
-    );
-    const postAt = (anchor: HeadAnchor | null): Promise<void> => {
-      if (!anchor) {
-        toast(NOT_AT_HEAD_TOAST);
-        return Promise.resolve();
-      }
+    const postAt = (anchor: CommentAnchor | null): Promise<CommentOutcome> => {
+      const refusal = commentRefusal(anchor, mode, hasPendingReview(pr));
+      if (refusal !== null || anchor === null) return refuse(refusal ?? NOT_AT_HEAD_TOAST);
       return addCommentTo(pr, anchor.path, {
-        side: target.side,
+        side: anchor.side,
         line: anchor.line,
         ...(anchor.startLine === undefined ? {} : { startLine: anchor.startLine }),
         body,
         mode,
+        ...(anchor.commit === undefined ? {} : { commit: anchor.commit }),
       });
     };
-    // No translation (the head scope) posts synchronously — see `resolveHeadAnchor`.
-    return resolved instanceof Promise ? resolved.then(postAt) : postAt(resolved);
+    // The head scope needs no translation and posts synchronously, within the
+    // click's own tick — see `resolveCommentAnchor`.
+    if (scope === "head") {
+      const session = queryClient.getQueryData<SessionPayload>(sessionKey(pr));
+      const anchor = resolveCommentAnchor(pr, session, scope, anchorFile, target);
+      if (!(anchor instanceof Promise)) return postAt(anchor);
+    }
+    // A line map that fails to load is a failed post like any other.
+    return queryClient
+      .fetchQuery(commentAnchorQuery(pr, scope, anchorFile, target))
+      .then(postAt, (error: unknown) => {
+        failureToast("Comment failed", error);
+        return { posted: false, reason: failureText("Comment failed", error) };
+      });
   });
 };
 
@@ -1387,7 +1508,7 @@ const addFileCommentTo = async (
   path: string,
   body: string,
   mode: CommentMode,
-): Promise<boolean> => {
+): Promise<CommentOutcome> => {
   const at = reviewWriteSeq(pr);
   try {
     const review = await post<ReviewPayload>(prUrl(pr, "/review/comments"), {
@@ -1399,10 +1520,10 @@ const addFileCommentTo = async (
     await adoptReview(pr, at, review);
     if (review.offline) toast(SAVED_OFFLINE_TOAST);
     else if (mode === "single") toast("Comment posted");
-    return true;
+    return POSTED;
   } catch (error) {
     failureToast("Comment failed", error);
-    return false;
+    return { posted: false, reason: failureText("Comment failed", error) };
   }
 };
 
@@ -1425,14 +1546,17 @@ export const addFileComment = (
   path: string,
   body: string,
   mode: CommentMode = "review",
-): Promise<boolean> => {
+): Promise<CommentOutcome> => {
   const pr = activePr();
   return runExclusive(fileCommentKey(pr, path), () => {
     const headPath = fileHeadPath(pr, path);
-    if (headPath === null) {
-      toast(NOT_AT_HEAD_FILE_TOAST);
-      return Promise.resolve(false);
-    }
+    if (headPath === null) return refuse(NOT_AT_HEAD_FILE_TOAST);
+    const refusal = commentModes({
+      atCommit: false,
+      range: false,
+      pendingReview: hasPendingReview(pr),
+    })[mode];
+    if (refusal !== null) return refuse(refusal);
     return addFileCommentTo(pr, headPath, body, mode);
   });
 };
@@ -1448,7 +1572,7 @@ export const NOT_AT_HEAD_FILE_TOAST =
  * file is not in the PR's base..head diff at all (touched by an earlier commit
  * and gone or reverted by head): GitHub's `subject_type: file` lookup at head
  * would fail, so the composer refuses instead of posting into "Comment
- * failed". Same session-missing rule as `resolveHeadAnchor`.
+ * failed". Same session-missing rule as `resolveCommentAnchor`.
  */
 const fileHeadPath = (pr: PrRefPayload, scopePath: string): string | null => {
   const { scope } = useUi.getState();

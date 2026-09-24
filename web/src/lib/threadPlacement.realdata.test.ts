@@ -12,7 +12,7 @@ import type { DiffFile, LineMapPayload, ReviewThreadPayload, Side } from "@purr/
 
 import fixture from "../test/fixtures/cli-cli-14104.json";
 import { excerptAround } from "./inbox.ts";
-import { parseDiffHunk } from "./lineMap.ts";
+import { parseDiffHunk } from "@purr/diff";
 import {
   anchorSource,
   diffSides,

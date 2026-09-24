@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
-import { reportGhFailure, reportGhSuccess } from "./connectivity.ts";
+import { reportGhFailure, reportGhSuccess, stderrOf } from "./connectivity.ts";
 import { ghBudget, type RateLimitReport } from "./ghBudget.ts";
 import { splitRepoName } from "@purr/github-refs";
 
@@ -255,6 +255,19 @@ const ghJson = <T>(...args: string[]): T => JSON.parse(gh(...args)) as T;
 /** `ghJson`, but async — for request paths that must not block the event loop. */
 const ghJsonAsync = async <T>(...args: string[]): Promise<T> => {
   const { stdout } = await tracked(execFileAsync("gh", args, { maxBuffer: MAX_BUFFER }));
+  // oxlint-disable-next-line no-unsafe-type-assertion -- same trust boundary as `ghJson`
+  return JSON.parse(stdout) as T;
+};
+
+/**
+ * `ghJsonAsync` with a JSON request body on stdin (`--input -`) — for REST
+ * bodies gh's flat `-f`/`-F` flags cannot spell, like an array of objects.
+ */
+// oxlint-disable-next-line no-unnecessary-type-parameters -- same trust boundary as `ghJson`
+const ghJsonInputAsync = async <T>(args: string[], body: unknown): Promise<T> => {
+  const pending = execFileAsync("gh", [...args, "--input", "-"], { maxBuffer: MAX_BUFFER });
+  pending.child.stdin?.end(JSON.stringify(body));
+  const { stdout } = await tracked(pending);
   // oxlint-disable-next-line no-unsafe-type-assertion -- same trust boundary as `ghJson`
   return JSON.parse(stdout) as T;
 };
@@ -1099,6 +1112,21 @@ const stdoutOf = (reason: unknown): string | null => {
   if (typeof reason !== "object" || reason === null || !("stdout" in reason)) return null;
   return typeof reason.stdout === "string" && reason.stdout.trim() ? reason.stdout : null;
 };
+
+/**
+ * Whether a failed gh call is GitHub's 422 for creating a pending review (or
+ * a single comment, which is one) while the viewer already has one pending.
+ * The cause is named in GitHub's JSON error body, which gh prints on stdout;
+ * stderr carries only a summary — so all three places it can surface are read.
+ */
+export const isOnePendingReviewError = (error: unknown): boolean =>
+  /one pending review/i.test(
+    [
+      error instanceof Error ? error.message : String(error),
+      stderrOf(error),
+      stdoutOf(error) ?? "",
+    ].join("\n"),
+  );
 
 /** gh's own output, parsed, or null when it is not JSON at all (a crash, a
  * proxy's HTML error page). The `unknown` return is narrowed by the caller's
@@ -1965,6 +1993,8 @@ interface WireReviewComment {
   reactionGroups: WireReactionGroup[];
   /** The head commit the comment was written against; null for a pending comment on some API paths. */
   originalCommit: { oid: string } | null;
+  /** The commit `line` is currently numbered in — see `ReviewThreadPayload.commit`. */
+  commit: { oid: string } | null;
   diffHunk: string;
 }
 
@@ -2052,7 +2082,7 @@ const REACTION_FIELDS = "reactionGroups{content viewerHasReacted reactors{totalC
  * per-thread drain queries below — a single spelling so the two can't drift.
  */
 const REVIEW_COMMENT_FIELDS = `id databaseId body createdAt url state viewerCanUpdate viewerCanDelete
-            author{login __typename url} originalCommit{oid} diffHunk ${REACTION_FIELDS}`;
+            author{login __typename url} originalCommit{oid} commit{oid} diffHunk ${REACTION_FIELDS}`;
 
 // The `reviewThreads` pageInfo MUST stay selected before `nodes`: gh's
 // --paginate takes the first complete pageInfo in the response document
@@ -2195,6 +2225,7 @@ export const listReviewThreads = async (
       originalLine: thread.originalLine,
       originalStartLine: thread.originalStartLine ?? null,
       originalCommit: root?.originalCommit?.oid ?? null,
+      commit: root?.commit?.oid ?? null,
       diffHunk: root?.diffHunk ?? "",
       side: thread.diffSide,
       startSide: thread.startDiffSide,
@@ -2928,7 +2959,7 @@ export const addReviewThread = async (
 };
 
 /**
- * A new single comment, independent of any pending review: either a
+ * A new single comment, never part of a pending review: either a
  * (possibly multi-line) LINE comment, or a whole-file FILE one. REST's
  * create-review-comment takes `subject_type: "line" | "file"` (lowercase,
  * verified via GitHub's REST API docs) with `line` "required unless using
@@ -2958,11 +2989,13 @@ interface RestReviewComment {
  * comment" button: GraphQL's `addPullRequestReviewThread` only ever joins a
  * pending review, so there is no GraphQL equivalent — REST's `POST
  * .../pulls/{number}/comments` is the one API that creates and submits a
- * one-comment review in a single call, whether or not the viewer already has
- * a pending review open (verified live: GitHub keeps the two independent,
- * same as this call does — it never touches `reviewId`). `commitId` anchors
- * the comment the same way `line`/`side` do in the GraphQL path: the head oid
- * the diff was shown against when the comment was drafted.
+ * one-comment review in a single call. Only while the viewer has NO pending
+ * review: with one open, GitHub answers 422 "user_id can only have one
+ * pending review per pull request" (verified live 2026-09-23, at head too) —
+ * which is why github.com hides the button then, and purr's composers
+ * withhold it. `commitId` anchors the comment the same way `line`/`side` do
+ * in the GraphQL path: the head oid the diff was shown against when the
+ * comment was drafted, or an earlier PR commit (src/commitAnchor.ts).
  */
 export const createSingleComment = async (
   repo: string,
@@ -2993,6 +3026,65 @@ export const createSingleComment = async (
   }
   const result = await ghJsonAsync<RestReviewComment>(...args);
   return result.node_id;
+};
+
+/** A LINE comment's anchor, as REST's review endpoints spell it. */
+const restLineComment = (input: CreateSingleCommentInput & { subjectType: "LINE" }) => ({
+  path: input.path,
+  body: input.body,
+  line: input.line,
+  side: input.side,
+  ...(input.startLine === undefined
+    ? {}
+    : { start_line: input.startLine, start_side: input.startSide ?? input.side }),
+});
+
+/**
+ * Starts the viewer's pending review AT `commitId` (an earlier PR commit)
+ * holding one LINE comment — REST create-review with no `event`. The one
+ * way to put a multi-line comment at an earlier commit into a review
+ * (verified live), but only while the viewer has NO pending review: GitHub
+ * answers 422 "User can only have one pending review per pull request"
+ * otherwise. `line`/`side` are numbered in the base...commit diff.
+ */
+export const createPendingReviewAtCommit = async (
+  repo: string,
+  number: number,
+  commitId: string,
+  input: CreateSingleCommentInput & { subjectType: "LINE" },
+): Promise<string> => {
+  const { owner, name } = splitRepo(repo);
+  const review = await ghJsonInputAsync<{ node_id: string }>(
+    ["api", `repos/${owner}/${name}/pulls/${number}/reviews`],
+    { commit_id: commitId, comments: [restLineComment(input)] },
+  );
+  return review.node_id;
+};
+
+/**
+ * Adds one single-line comment at an earlier PR commit to an EXISTING
+ * pending review. `addPullRequestReviewThread` has no commit (it always
+ * anchors at head, even inside a review started at an older commit — verified
+ * live), so this is the deprecated `addPullRequestReviewComment`, which takes
+ * `commitOID` plus a diff `position` in base...commit (see
+ * `commitAnchor.diffPosition`). Returns the comment's id and GitHub's
+ * `diffHunk`, which the caller checks really ends on the intended line.
+ */
+export const addReviewCommentAtCommit = async (
+  reviewId: string,
+  input: { commitId: string; path: string; position: number; body: string },
+): Promise<{ id: string; diffHunk: string }> => {
+  const result = await ghGraphqlAsync<{
+    data: { addPullRequestReviewComment: { comment: { id: string; diffHunk: string } } };
+  }>(
+    `mutation($reviewId:ID!,$commitId:GitObjectID!,$path:String!,$position:Int!,$body:String!){
+      addPullRequestReviewComment(input:{pullRequestReviewId:$reviewId,commitOID:$commitId,path:$path,position:$position,body:$body}){
+        comment{id diffHunk}
+      }
+    }`,
+    { reviewId, ...input },
+  );
+  return result.data.addPullRequestReviewComment.comment;
 };
 
 /** Edits one review comment (pending or published, where permitted). */

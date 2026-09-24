@@ -23,6 +23,7 @@
   "dependencies": {
     "@base-ui/react": "1.7.0",
     "@purr/api-types": "workspace:*",
+    "@purr/diff": "workspace:*",
     "@purr/github-refs": "workspace:*",
     "@purr/scope": "workspace:*",
     "@tanstack/react-query": "^5.102.8",

@@ -25,6 +25,7 @@ import * as github from "./github.ts";
 import * as connectivity from "./connectivity.ts";
 import * as attachments from "./attachments.ts";
 import * as outbox from "./outbox.ts";
+import { hunkEndsAt } from "./commitAnchor.ts";
 import { createMentionableProvider } from "./mentions.ts";
 import { loadWellKnownBots } from "./wellKnownBots.ts";
 import { createUserProfileProvider, isValidLogin } from "./userProfile.ts";
@@ -46,6 +47,7 @@ import {
 } from "./sessions.ts";
 import { ghBudget } from "./ghBudget.ts";
 import { createPrSearcher, createRecentsProvider, parseScopeParam } from "./search.ts";
+import { isPrRev, prCommitOf } from "@purr/scope";
 import { createPrBrowser, parseFilterParam, parseSortParam, parseStateParam } from "./browse.ts";
 import { createPrIdentityProvider } from "./prIdentity.ts";
 import * as diffSearch from "./diffSearch.ts";
@@ -126,6 +128,7 @@ import type {
   UiStateSessionResult,
   UserProfilePayload,
 } from "@purr/api-types";
+import { SINGLE_WHILE_PENDING_REFUSAL, commentModes } from "@purr/api-types";
 
 const WEB_ROOT = fileURLToPath(new URL("../web/dist/", import.meta.url));
 
@@ -514,13 +517,24 @@ export const requireLineRange = (
 export const requireKnownRev = (session: Session, raw: string | null): string => {
   if (raw === null || raw === "head") return session.head;
   if (raw === "base") return session.base;
-  if (raw === session.base || raw === session.head) return raw;
-  if (session.pr.commits.some((commit) => commit.oid === raw)) return raw;
-  if (raw !== null && raw.endsWith("^")) {
-    const parentOf = raw.slice(0, -1);
-    if (session.pr.commits.some((commit) => commit.oid === parentOf)) return raw;
+  // The same rule the client's placement asks of the session (@purr/scope).
+  if (isPrRev({ base: session.base, head: session.head, commits: session.pr.commits }, raw)) {
+    return raw;
   }
   throw new BadRequest("rev must be a commit of this pull request");
+};
+
+/**
+ * The PR commit a commit-anchored comment is posted at: `raw` (an oid or
+ * `<oid>^`) resolved to an oid by `prCommitOf` — the same rule the client's
+ * composer asks before offering it — against the PR's commits with git's own
+ * parents; null when that is the head itself (an ordinary comment). The PR's
+ * base is not a PR commit: GitHub anchors comments at the PR's own commits.
+ */
+export const resolveAnchorCommit = (session: Session, raw: string): string | null => {
+  const oid = prCommitOf(review.commitShapes(session), raw);
+  if (oid === null) throw new BadRequest("commit must be one of this pull request's own commits");
+  return oid === session.head ? null : oid;
 };
 
 /** The `path` query param on GET .../blame and GET .../history: must name a
@@ -572,8 +586,8 @@ const asReviewedBulkBody = (body: unknown): ReviewedBulkBody => {
  * thread, or a whole-file FILE thread (`subjectType: "FILE"`, path only —
  * no line/side/startLine/startSide at all). `mode` mirrors GitHub's own
  * composer choice ("review", the default, joins the viewer's pending
- * review; "single" posts immediately, independent of any pending review —
- * see `CommentMode`) and crosses freely with `subjectType`: a file-level
+ * review; "single" posts immediately as its own review, which GitHub only
+ * allows while the viewer has no pending review — see `CommentMode`) and crosses freely with `subjectType`: a file-level
  * single comment is expressible too — REST's create-review-comment takes
  * `subject_type: file` with `line` omitted (verified via GitHub's REST API
  * docs), same shape `github.createSingleComment` now sends.
@@ -589,6 +603,12 @@ export type ReviewCommentBody =
       startSide?: Side;
       body: string;
       mode?: CommentMode;
+      /**
+       * An earlier PR commit to anchor at, for content that does not survive
+       * to head (see src/commitAnchor.ts): `line`/`side` are then numbered in
+       * that commit's base...commit diff. A commit oid or `<oid>^`.
+       */
+      commit?: string;
     };
 
 const optionalFileSubjectType = (value: unknown): "FILE" | undefined => {
@@ -612,10 +632,11 @@ export const asReviewCommentBody = (body: unknown): ReviewCommentBody => {
       body.line !== undefined ||
       body.side !== undefined ||
       body.startLine !== undefined ||
-      body.startSide !== undefined
+      body.startSide !== undefined ||
+      body.commit !== undefined
     ) {
       throw new BadRequest(
-        "a file-level comment may not include line, side, startLine, or startSide",
+        "a file-level comment may not include line, side, startLine, startSide, or commit",
       );
     }
     return { path, subjectType: "FILE", body: text, mode };
@@ -629,6 +650,7 @@ export const asReviewCommentBody = (body: unknown): ReviewCommentBody => {
     startSide?: Side;
     body: string;
     mode?: CommentMode;
+    commit?: string;
   } = {
     path,
     subjectType: "LINE",
@@ -638,6 +660,8 @@ export const asReviewCommentBody = (body: unknown): ReviewCommentBody => {
     body: text,
     mode,
   };
+  const commit = optionalString(body.commit, "commit");
+  if (commit !== undefined) parsed.commit = commit;
   if (body.startLine !== undefined) {
     parsed.startLine = requirePositiveInteger(body.startLine, "startLine");
     // GitHub requires a strictly increasing range; equal start/end is a
@@ -2438,10 +2462,56 @@ export const startServer = async ({
   const initialEntry = initial ? await sessions.open(initial) : null;
 
   /**
-   * Single-flight per PR for get-or-create of the pending review: two
-   * concurrent comment posts must share one creation, not race get-then-
-   * create into a GitHub 'one pending review per user' failure. Entries
-   * clear on settle so later calls re-check freshly (e.g. after a discard).
+   * Serializes, per PR, everything that looks up and may CREATE the viewer's
+   * pending review, so two concurrent writers never both see "none" and race
+   * to create one (GitHub 422s the loser). Only `getOrCreatePendingReview`
+   * takes it.
+   */
+  const pendingReviewLocks = new Map<string, Promise<unknown>>();
+  const withPendingReviewLock = <T>(key: string, run: () => Promise<T>): Promise<T> => {
+    const previous = pendingReviewLocks.get(key) ?? Promise.resolve();
+    const next = previous.catch(() => undefined).then(run);
+    const settled = next.catch(() => undefined);
+    pendingReviewLocks.set(key, settled);
+    void settled.then(() => {
+      if (pendingReviewLocks.get(key) === settled) pendingReviewLocks.delete(key);
+    });
+    return next;
+  };
+
+  /**
+   * The viewer's pending review on a PR: the existing one, or the one
+   * `create` makes (returning its id) — `create` null means "don't create"
+   * (`id` null then). THE one place purr creates a pending review: under the
+   * per-PR lock, and a create that still loses to a review another client
+   * started since the lookup (422 "one pending review") returns that review
+   * instead of failing. `created` says which happened: a create may carry
+   * content (a comment at an earlier commit, a body) that an existing review
+   * still needs added.
+   */
+  const getOrCreatePendingReview = (
+    repo: string,
+    number: number,
+    create: (() => Promise<string>) | null,
+  ): Promise<{ id: string | null; body: string; created: boolean }> =>
+    withPendingReviewLock(`${repo}#${number}`, async () => {
+      const pending = await github.getPendingReview(repo, number);
+      if (pending) return { ...pending, created: false };
+      if (!create) return { id: null, body: "", created: false };
+      try {
+        return { id: await create(), body: "", created: true };
+      } catch (error) {
+        if (!github.isOnePendingReviewError(error)) throw error;
+        const raced = await github.getPendingReview(repo, number);
+        if (!raced) throw error;
+        return { ...raced, created: false };
+      }
+    });
+
+  /**
+   * Single-flight per PR for the plain get-or-create: concurrent posts share
+   * one lookup instead of queueing one each behind the lock. Entries clear
+   * on settle so later calls re-check freshly (e.g. after a discard).
    */
   const pendingEnsures = new Map<string, Promise<string>>();
   const ensurePendingReviewFor = (
@@ -2452,16 +2522,80 @@ export const startServer = async ({
     const key = `${repo}#${number}`;
     const inFlight = pendingEnsures.get(key);
     if (inFlight) return inFlight;
-    const promise = (async () => {
-      const pending = await github.getPendingReview(repo, number);
-      if (pending) return pending.id;
-      return (await github.createPendingReview(pullRequestId)).id;
-    })().finally(() => pendingEnsures.delete(key));
+    const promise = getOrCreatePendingReview(
+      repo,
+      number,
+      async () => (await github.createPendingReview(pullRequestId)).id,
+    )
+      .then(({ id }) => {
+        if (id === null) throw new Error("no pending review was created");
+        return id;
+      })
+      .finally(() => pendingEnsures.delete(key));
     pendingEnsures.set(key, promise);
     return promise;
   };
   const ensurePendingReview = (session: Session): Promise<string> =>
     ensurePendingReviewFor(session.repo, session.pr.number, session.pr.id);
+
+  /**
+   * A review (not single) comment at an earlier PR commit — see
+   * src/commitAnchor.ts. With no pending review yet, REST create-review
+   * starts one AT the commit, ranges included. Joining an existing one has
+   * only the deprecated position-based mutation: single lines only (the
+   * shared `commentModes` rule), and the position is checked against
+   * GitHub's returned `diffHunk` — a mismatch would be a comment on the wrong
+   * line, so it is withdrawn and reported.
+   */
+  const addReviewCommentAtCommit = async (
+    session: Session,
+    commit: string,
+    input: outbox.OutboxCommentInput & { subjectType: "LINE" },
+  ): Promise<void> => {
+    const { path, line, side, startLine, startSide, body } = input;
+    const lineInput = {
+      path,
+      subjectType: "LINE" as const,
+      line,
+      side,
+      ...(startLine === undefined ? {} : { startLine, startSide: startSide ?? side }),
+      body,
+    };
+    const pending = await getOrCreatePendingReview(session.repo, session.pr.number, () =>
+      github.createPendingReviewAtCommit(session.repo, session.pr.number, commit, lineInput),
+    );
+    if (pending.created || pending.id === null) return;
+    const pendingId = pending.id;
+    const refusal = commentModes({
+      atCommit: true,
+      range: startLine !== undefined,
+      pendingReview: true,
+    }).review;
+    if (refusal !== null) throw new BadRequest(refusal);
+    const at = review.commitDiffPosition(session, commit, path, side, line);
+    if (!at) {
+      throw new BadRequest(
+        `line ${line} is not part of this pull request's diff at ${commit.slice(0, 7)}`,
+      );
+    }
+    const posted = await github.addReviewCommentAtCommit(pendingId, {
+      commitId: commit,
+      path,
+      position: at.position,
+      body,
+    });
+    if (hunkEndsAt(posted.diffHunk, side, line, at.row)) return;
+    try {
+      await github.deleteReviewComment(posted.id);
+    } catch {
+      throw new Error(
+        "GitHub put this comment on a different line than the one you chose, and purr couldn't take it back — delete it from your pending review before submitting.",
+      );
+    }
+    throw new Error(
+      "GitHub put this comment on a different line than the one you chose, so purr took it back.",
+    );
+  };
 
   /**
    * The outbox replay dispatches through the SAME gh mutations the online
@@ -2995,10 +3129,17 @@ export const startServer = async ({
       // Normalized once, shared verbatim by the online mutation and the
       // outbox entry — a replayed comment must be the same thread the online
       // path would have opened.
+      // Content that no longer exists at head is anchored at the earlier
+      // PR commit that has it (src/commitAnchor.ts); null means head.
+      const anchorCommit =
+        comment.subjectType === "LINE" && comment.commit !== undefined
+          ? resolveAnchorCommit(session, comment.commit)
+          : null;
       // A single comment's REST replay needs a commit sha GraphQL's
       // line-anchored addReviewThread never did — captured now, at the
-      // same head the diff was shown against when the comment was drafted.
-      const commitId = mode === "single" ? { commitId: session.pr.headRefOid } : {};
+      // same head the diff was shown against when the comment was drafted
+      // (or at the anchor commit).
+      const commitId = mode === "single" ? { commitId: anchorCommit ?? session.pr.headRefOid } : {};
       const input: outbox.OutboxCommentInput =
         comment.subjectType === "FILE"
           ? { path: comment.path, subjectType: "FILE", body: comment.body, mode, ...commitId }
@@ -3017,7 +3158,15 @@ export const startServer = async ({
               body: comment.body,
               mode,
               ...commitId,
+              ...(anchorCommit === null ? {} : { anchorCommit }),
             };
+      if (anchorCommit !== null && mode === "review" && input.subjectType === "LINE") {
+        // No outbox for this one: joining a pending review at an earlier
+        // commit depends on the viewer's pending review at post time.
+        requireOnline();
+        await addReviewCommentAtCommit(session, anchorCommit, input);
+        return updateReviewPayload(entry, ref);
+      }
       if (!connectivity.isOnline()) {
         return acceptIntoOutbox(session, { kind: "comment", comment: input });
       }
@@ -3034,7 +3183,7 @@ export const startServer = async ({
             await github.createSingleComment(
               session.repo,
               session.pr.number,
-              session.pr.headRefOid,
+              anchorCommit ?? session.pr.headRefOid,
               input,
             );
             await acknowledgeOwnUpdate(ref);
@@ -3047,6 +3196,11 @@ export const startServer = async ({
         // We only just found out we're offline: keep the comment anyway.
         if (connectivity.isNetworkError(error)) {
           return acceptIntoOutbox(session, { kind: "comment", comment: input });
+        }
+        // The shared rule, in GitHub's words: no single comment while the
+        // viewer has a pending review (the client withholds the button first).
+        if (mode === "single" && github.isOnePendingReviewError(error)) {
+          throw new BadRequest(SINGLE_WHILE_PENDING_REFUSAL);
         }
         throw error;
       }
@@ -3168,12 +3322,8 @@ export const startServer = async ({
       const session = entry.session;
       requireOnline();
       const text = asReviewBodyBody(body).body ?? "";
-      const pending = await github.getPendingReview(session.repo, session.pr.number);
-      if (!pending) {
-        // Creating WITH the body is the only way it stays editable (GitHub
-        // refuses body edits on reviews created without one).
-        if (text) await github.createPendingReview(session.pr.id, text);
-      } else if (pending.body !== text) {
+      const setBody = async (pending: { id: string; body: string }): Promise<void> => {
+        if (pending.body === text) return;
         try {
           await github.updatePendingReviewBody(pending.id, text);
         } catch (error) {
@@ -3183,6 +3333,17 @@ export const startServer = async ({
           // which GitHub accepts even on bodyless pending reviews.
           if (!isMissingBodyQuirk(error)) throw error;
         }
+      };
+      // Creating WITH the body is the only way it stays editable (GitHub
+      // refuses body edits on reviews created without one); an empty body
+      // creates nothing.
+      const pending = await getOrCreatePendingReview(
+        session.repo,
+        session.pr.number,
+        text ? async () => (await github.createPendingReview(session.pr.id, text)).id : null,
+      );
+      if (!pending.created && pending.id !== null) {
+        await setBody({ id: pending.id, body: pending.body });
       }
       return updateReviewPayload(entry, ref);
     },

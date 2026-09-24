@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 
 import type { DiffFile, DiffLine, LineMapPayload, ReviewThreadPayload } from "@purr/api-types";
 
-import { makeFile, makeSession, makeThread } from "../test/fixtures.tsx";
+import { linearCommits, makeFile, makeSession, makeThread } from "../test/fixtures.tsx";
 import {
   anchorSource,
   diffSides,
@@ -50,11 +50,11 @@ const commit = (oid: string, files: ReturnType<typeof makeFile>[]) => ({
 const session = makeSession({
   base: BASE,
   head: HEAD,
-  commits: [
+  commits: linearCommits(BASE, [
     commit(C1, [makeFile("src/old.ts", { status: "added", blob: "b1" })]),
     commit(C2, [makeFile("src/old.ts", { blob: "b2" })]),
     commit(C3, [makeFile("src/new.ts", { status: "renamed", oldPath: "src/old.ts", blob: "b2" })]),
-  ],
+  ]),
   headFiles: [makeFile("src/new.ts", { status: "added", oldPath: "src/new.ts", blob: "b2" })],
 });
 
@@ -122,7 +122,7 @@ describe("F1 — a mapped range shades only rows that ARE commented lines", () =
   const plain = makeSession({
     base: BASE,
     head: HEAD,
-    commits: [commit(C2, [])],
+    commits: linearCommits(BASE, [commit(C2, [])]),
     headFiles: [makeFile("src/new.ts", { blob: "bh" })],
   });
 
@@ -222,16 +222,16 @@ describe("F5 — blobs the session already knows spare the server a request", ()
       originalLine: 2,
       originalCommit: C1, // blob b1
     });
-    // Scope C2's blob is b2 ≠ b1.
-    const c2File = file("src/old.ts", [ctx(1, 1, "a"), add(2, "b")]);
+    // Scope C3's blobs are b2 on both sides (C2's edit, then C3's rename) ≠ b1.
+    const c3File = file("src/new.ts", [ctx(1, 1, "a"), add(2, "b")], "src/old.ts");
     expect(anchorSource(outdated, session)?.exactOnly).toBe(true);
-    expect(lineMapRequests([outdated], session, diffSides(session, C2, c2File))).toEqual([]);
+    expect(lineMapRequests([outdated], session, diffSides(session, C3, c3File))).toEqual([]);
     let looked = 0;
     const counting: LineMapLookup = () => {
       looked++;
       return undefined;
     };
-    const result = place([outdated], C2, c2File, counting);
+    const result = place([outdated], C3, c3File, counting);
     expect(looked).toBe(0);
     expect(result.pending).toEqual([]);
     expect(result.unplaced.map((t) => t.id)).toEqual(["O"]);

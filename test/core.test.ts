@@ -7,6 +7,7 @@ import { tmpDir } from "./helpers/tmp.ts";
 import { execFileSync } from "node:child_process";
 
 import {
+  decodeDiffPath,
   parseDiff,
   filesInCommit,
   filesInRange,
@@ -724,4 +725,49 @@ void test("diffFor detects renames without changes and with changes when queried
   assert.equal(modDiff.files[0]!.hunks.length, 1, "only the modified line is in the hunk");
   assert.equal(modDiff.files[0]!.additions, 1);
   assert.equal(modDiff.files[0]!.deletions, 1);
+});
+
+void test("commitMeta lists the commit's parents, first parent first", (t) => {
+  const { root, head } = buildFixture(t);
+  const cwd = process.cwd();
+  process.chdir(root);
+  t.after(() => process.chdir(cwd));
+  const parent = shell(root, `git rev-parse ${head}^`).trim();
+  assert.deepEqual(commitMeta(head).parents, [parent]);
+});
+
+void test("parseDiff decodes git-quoted paths (non-ASCII, spaces, renames) instead of keeping the quoting", () => {
+  const text = [
+    'diff --git "a/caf\\303\\251 notes.txt" "b/caf\\303\\251 notes.txt"',
+    "index 1..2 100644",
+    '--- "a/caf\\303\\251 notes.txt"\t',
+    '+++ "b/caf\\303\\251 notes.txt"\t',
+    "@@ -1 +1 @@",
+    "-a",
+    "+b",
+    "diff --git a/my file.ts b/my file.ts",
+    "--- a/my file.ts\t",
+    "+++ b/my file.ts\t",
+    "@@ -1 +1 @@",
+    "-a",
+    "+b",
+    'diff --git "a/old\\tname" "b/n\\303\\251w"',
+    "similarity index 90%",
+    'rename from "old\\tname"',
+    'rename to "n\\303\\251w"',
+  ].join("\n");
+  assert.deepEqual(
+    parseDiff(text).map((file) => [file.oldPath, file.path]),
+    [
+      ["café notes.txt", "café notes.txt"],
+      ["my file.ts", "my file.ts"],
+      ["old\tname", "néw"],
+    ],
+  );
+});
+
+void test("decodeDiffPath keeps literal non-BMP characters (emoji) next to escapes intact", () => {
+  // `core.quotePath=false` leaves UTF-8 literal but still quotes a tab.
+  assert.equal(decodeDiffPath('"b/😀\\tx.txt"'), "b/😀\tx.txt");
+  assert.equal(decodeDiffPath('"b/caf\\303\\251 😀"'), "b/café 😀");
 });

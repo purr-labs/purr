@@ -12,6 +12,7 @@ import * as store from "./state.ts";
 import type { ReviewState } from "./state.ts";
 import type { CommitRange } from "./range.ts";
 import * as marks from "./marks.ts";
+import { diffPosition } from "./commitAnchor.ts";
 import * as viewedSync from "./viewedSync.ts";
 import type {
   ChecksRollupPayload,
@@ -19,6 +20,7 @@ import type {
   ChurnPayload,
   CommitDetailPayload,
   CommitView,
+  DiffLine,
   DiffResponse,
   FileReviewResult,
   FileView,
@@ -30,6 +32,7 @@ import type {
   RangeViewPayload,
   ReviewSummary,
   SessionClonePayload,
+  Side,
   SyncViewedResult,
 } from "@purr/api-types";
 
@@ -1358,6 +1361,31 @@ export const commitDetailFor = (
     churn: buildChurnPayload(numstats, churnInfo),
   };
 };
+
+/**
+ * Where `line` of `side` sits in the PR's diff AS OF `commit` (base...commit,
+ * the numbering GitHub gives a comment posted there) — see
+ * src/commitAnchor.ts. Null when the file or line is in none of its hunks.
+ *
+ * "base" is the PR's CURRENT merge base (`session.base`), even for a commit
+ * that predates a merge of an updated base branch — not that commit's own
+ * merge base (verified live: after such a merge, GitHub numbered position 8
+ * of `session.base`...commit, and the own-merge-base position landed on a
+ * different line).
+ */
+export const commitDiffPosition = (
+  session: Session,
+  commit: string,
+  path: string,
+  side: Side,
+  line: number,
+): { position: number; row: DiffLine } | null =>
+  diffPosition(
+    git.parseDiff(git.rawDiff({ base: session.base, head: commit, dir: session.dir })),
+    path,
+    side,
+    line,
+  );
 
 export const commitDiffFor = (
   dir: string,

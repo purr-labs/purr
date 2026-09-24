@@ -3,14 +3,15 @@
 // scope's diff is numbered in THAT commit's blob, so posting its number as-is
 // recorded the wrong line — and, under content placement, the new thread then
 // appeared on a different row than the one clicked. The composer now
-// translates through the same blob line map (`resolveHeadAnchor`), and
-// refuses when the line is not part of the PR's current diff.
+// translates through the same blob line map (`resolveCommentAnchor`), and
+// anchors content head no longer has at the earlier commit that has it.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 import type { LineMapPayload, ReviewPayload } from "@purr/api-types";
+import { MULTI_LINE_AT_COMMIT_REFUSAL, SINGLE_WHILE_PENDING_REFUSAL } from "@purr/api-types";
 
 import { NOT_AT_HEAD_FILE_TOAST, NOT_AT_HEAD_TOAST } from "../actions.ts";
 import { notesKey, reviewKey, sessionKey } from "../queries.ts";
@@ -19,13 +20,14 @@ import {
   emptyNotes,
   emptyReview,
   fixtureRef,
+  linearCommits,
   makeFile,
   makeReview,
   makeSession,
   makeThread,
   resetUi,
 } from "../test/fixtures.tsx";
-import { openFileComposer, useUi } from "../store.ts";
+import { lineDraftKey, openFileComposer, openTab, prTabKey, useUi } from "../store.ts";
 import { DiffPane } from "./DiffPane.tsx";
 
 const prKey = "octo/purr#7";
@@ -204,24 +206,247 @@ describe("composer posts head line numbers from a commit scope", () => {
     expect(useUi.getState().toast).toBeNull();
   });
 
-  it("refuses a row whose line is not in the PR's current diff — no POST, an honest toast, draft kept", async () => {
+  it("anchors a row head no longer has at the commit that has it — the scope's own commit, as a RIGHT line", async () => {
     const posted: Posted[] = [];
     stubFetch(posted);
     renderInCommitScope();
     await screen.findByText("doomed");
     fireEvent.click(commentButtonOnRow("RIGHT:6"));
-    const textarea = screen.getByPlaceholderText("Leave a comment…");
-    fireEvent.change(textarea, { target: { value: "on a line head no longer has" } });
+    fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), {
+      target: { value: "on a line head no longer has" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
+    await waitFor(() => expect(posted).toHaveLength(1));
+    // Numbered in C1's own blob, where the content is — not refused, not moved.
+    expect(posted[0]!.body).toMatchObject({ path: PATH, side: "RIGHT", line: 6, commit: C1 });
+    expect(useUi.getState().toast).toBeNull();
+  });
+});
+
+/* ------------------------------------- deleted rows of a later commit */
+
+const C0 = "c0oid";
+const C2_LATER = "c2later";
+
+/** C0 adds "only-at-c0" (line 6); C2 deletes it again. It exists at neither base nor head. */
+const deleteSession = makeSession({
+  base: "base-sha",
+  head: "head-sha",
+  commits: linearCommits(
+    "base-sha",
+    [C0, C2_LATER].map((oid) => ({
+      oid,
+      short: oid,
+      author: "octocat",
+      date: "2026-08-30",
+      subject: oid,
+      body: "",
+      files: [makeFile(PATH, { blob: `blob-at-${oid}` })],
+      reviewedCount: 0,
+      checks: null,
+      churn: {
+        handwritten: { additions: 0, deletions: 0 },
+        generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
+        suffixes: [],
+      },
+    })),
+  ),
+  headFiles: [makeFile(PATH, { blob: "blob-at-head" })],
+});
+
+const diffOf = (
+  lines: { type: string; oldNumber: number | null; newNumber: number | null; text: string }[],
+) => ({
+  whitespaceOnly: false,
+  files: [
+    {
+      oldPath: PATH,
+      path: PATH,
+      displayPath: PATH,
+      status: "modified",
+      binary: false,
+      additions: 0,
+      deletions: 1,
+      hunks: [{ header: "", oldStart: 5, newStart: 5, lines }],
+    },
+  ],
+});
+
+/** C2's diff (C0..C2): C0's lines 5-7, the middle one deleted. */
+const C2_DIFF = diffOf([
+  { type: "del", oldNumber: 5, newNumber: null, text: "also-only-at-c0" },
+  { type: "del", oldNumber: 6, newNumber: null, text: "only-at-c0" },
+  { type: "context", oldNumber: 7, newNumber: 5, text: "kept" },
+]);
+
+/** C0's diff (base..C0): the lines added. Its LEFT side is the base. */
+const C0_DIFF = diffOf([
+  { type: "del", oldNumber: 5, newNumber: null, text: "base-only" },
+  { type: "add", oldNumber: null, newNumber: 5, text: "also-only-at-c0" },
+]);
+
+/** Base lacks C0's lines 5-6, and C0's parent IS the base: C0^ lines 5.. are base lines. */
+const NOTHING_SURVIVES: LineMapPayload = {
+  status: "mapped",
+  hunks: [{ fromStart: 5, fromCount: 2, toStart: 4, toCount: 0 }],
+};
+
+const stubDeleteFetch = (posted: Posted[], pending: ReviewPayload["pending"]): void => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((url: string, init?: RequestInit) => {
+      if (url.includes("/linemap?")) {
+        const from = new URL(url, "http://x").searchParams.get("from");
+        // C0^ IS the base: identity for C0's left side, gone for C2's.
+        const payload = from === `${C0}^` ? { status: "same", hunks: [] } : NOTHING_SURVIVES;
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(payload) });
+      }
+      if (url.endsWith("/review/comments") && init?.method === "POST") {
+        posted.push({ url, body: parseBody(init) });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve(makeReview({ pending })),
+      });
+    }),
+  );
+};
+
+const renderDeleteScope = (
+  scope: string,
+  diff: unknown,
+  pending: ReviewPayload["pending"],
+): void => {
+  queryClient.setQueryData(sessionKey(fixtureRef), deleteSession);
+  queryClient.setQueryData(reviewKey(fixtureRef), makeReview({ pending }));
+  queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+  queryClient.setQueryData(["diff", prKey, scope, PATH, 3, true], diff);
+  render(<DiffPane />, { wrapper });
+};
+
+const commentButtonOnLeftRow = (leftKey: string): HTMLElement => {
+  const row = document.querySelector(`tr[data-left-key="${leftKey}"]`);
+  const button = row?.querySelector<HTMLElement>("button.comment-button");
+  if (!button) throw new Error(`no comment button on ${leftKey}`);
+  return button;
+};
+
+const PENDING = { id: "PRR_1", body: "" };
+
+describe("composer on content a later commit deletes, head never has", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  it("a deleted row posts at the commit's PARENT, where it is a RIGHT line of that commit", async () => {
+    resetUi({ scope: C2_LATER, path: PATH, hideWhitespace: true, booted: true, view: "unified" });
+    const posted: Posted[] = [];
+    stubDeleteFetch(posted, null);
+    renderDeleteScope(C2_LATER, C2_DIFF, null);
+    await screen.findByText("only-at-c0");
+    fireEvent.click(commentButtonOnLeftRow("LEFT:6"));
+    fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), {
+      target: { value: "why was this dropped?" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
+    await waitFor(() => expect(posted).toHaveLength(1));
+    expect(posted[0]!.body).toMatchObject({
+      path: PATH,
+      side: "RIGHT",
+      line: 6,
+      commit: `${C2_LATER}^`,
+    });
+    expect(useUi.getState().toast).toBeNull();
+  });
+
+  it("a range there can't JOIN a started review: both buttons are withheld, with what does work", async () => {
+    resetUi({
+      scope: C2_LATER,
+      path: PATH,
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+      composer: { path: PATH, side: "LEFT", line: 6, startLine: 5 },
+    });
+    const posted: Posted[] = [];
+    stubDeleteFetch(posted, PENDING);
+    renderDeleteScope(C2_LATER, C2_DIFF, PENDING);
+    await screen.findByText("only-at-c0");
+    // Re-queried each time: a disabled button is re-wrapped (Tooltip's disabled-trigger wrap).
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Add review comment" })).toHaveProperty(
+        "disabled",
+        true,
+      ),
+    );
+    // A single comment is no way out: GitHub refuses those while a review is pending.
+    expect(screen.getByRole("button", { name: "Add single comment" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(screen.getByText(MULTI_LINE_AT_COMMIT_REFUSAL)).toBeTruthy();
+    fireEvent.keyDown(screen.getByPlaceholderText("Leave a comment…"), {
+      key: "Enter",
+      metaKey: true,
+    });
+    await act(async () => {});
+    expect(posted).toEqual([]);
+  });
+
+  it("the same range with no review started yet may start one (GitHub accepts it there)", async () => {
+    resetUi({
+      scope: C2_LATER,
+      path: PATH,
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+      composer: { path: PATH, side: "LEFT", line: 6, startLine: 5 },
+    });
+    const posted: Posted[] = [];
+    stubDeleteFetch(posted, null);
+    renderDeleteScope(C2_LATER, C2_DIFF, null);
+    await screen.findByText("only-at-c0");
+    fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), {
+      target: { value: "this whole block" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
+    await waitFor(() => expect(posted).toHaveLength(1));
+    expect(posted[0]!.body).toMatchObject({ startLine: 5, line: 6, commit: `${C2_LATER}^` });
+    expect(posted[0]!.body.mode).toBe("review");
+  });
+
+  it("the first commit's deleted row is a base line — posted at head's LEFT side as before", async () => {
+    resetUi({ scope: C0, path: PATH, hideWhitespace: true, booted: true, view: "unified" });
+    const posted: Posted[] = [];
+    stubDeleteFetch(posted, null);
+    renderDeleteScope(C0, C0_DIFF, null);
+    await screen.findByText("base-only");
+    fireEvent.click(commentButtonOnLeftRow("LEFT:5"));
+    fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), {
+      target: { value: "a base line" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
+    await waitFor(() => expect(posted).toHaveLength(1));
+    expect(posted[0]!.body).toMatchObject({ side: "LEFT", line: 5 });
+    expect(posted[0]!.body.commit).toBeUndefined();
+  });
+
+  it("an anchor that changes underneath the click (session gone) is refused at submit — no POST, an honest toast", async () => {
+    resetUi({ scope: C2_LATER, path: PATH, hideWhitespace: true, booted: true, view: "unified" });
+    const posted: Posted[] = [];
+    stubDeleteFetch(posted, null);
+    renderDeleteScope(C2_LATER, C2_DIFF, null);
+    await screen.findByText("only-at-c0");
+    fireEvent.click(commentButtonOnLeftRow("LEFT:6"));
+    fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), {
+      target: { value: "x" },
+    });
+    act(() => queryClient.removeQueries({ queryKey: sessionKey(fixtureRef) }));
     fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
     await waitFor(() => expect(useUi.getState().toast).toBe(NOT_AT_HEAD_TOAST));
     expect(posted).toEqual([]);
-    // The composer stays open with the draft, so nothing typed is lost.
-    expect(screen.getByPlaceholderText("Leave a comment…")).toBe(textarea);
-    expect(useUi.getState().composer).toEqual({
-      path: "src/widget.ts",
-      side: "RIGHT",
-      line: 6,
-    });
   });
 });
 
@@ -357,5 +582,257 @@ describe("file-level composer posts the HEAD path from a commit scope", () => {
     await waitFor(() => expect(useUi.getState().toast).toBe(NOT_AT_HEAD_FILE_TOAST));
     expect(posted).toEqual([]);
     expect(useUi.getState().fileComposerPath).toBe("src/gone.ts");
+  });
+});
+
+/* ------------------------------------------ a post that doesn't go up */
+
+describe("a comment that doesn't post stays a draft, and says why where the text is", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  const WITHDRAWN =
+    "GitHub put this comment on a different line than the one you chose, so purr took it back.";
+
+  it("a failed post keeps the text as a draft — closing and reopening the composer brings it back", async () => {
+    resetUi({ scope: C2_LATER, path: PATH, hideWhitespace: true, booted: true, view: "unified" });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.includes("/linemap?")) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(NOTHING_SURVIVES) });
+        }
+        if (url.endsWith("/review/comments") && init?.method === "POST") {
+          return Promise.resolve({
+            ok: false,
+            status: 500,
+            json: () => Promise.resolve({ error: WITHDRAWN }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) });
+      }),
+    );
+    renderDeleteScope(C2_LATER, C2_DIFF, null);
+    await screen.findByText("only-at-c0");
+    fireEvent.click(commentButtonOnLeftRow("LEFT:6"));
+    fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), {
+      target: { value: "keep me" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain(WITHDRAWN);
+    expect(alert.textContent).toContain("still here as a draft");
+    // Closed and reopened: the text is back.
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByPlaceholderText("Leave a comment…")).toBeNull());
+    fireEvent.click(commentButtonOnLeftRow("LEFT:6"));
+    expect(screen.getByPlaceholderText<HTMLTextAreaElement>("Leave a comment…").value).toBe(
+      "keep me",
+    );
+  });
+
+  it("a post refused at submit (the anchor changed underneath) is kept as a draft, with the reason inline", async () => {
+    resetUi({ scope: C2_LATER, path: PATH, hideWhitespace: true, booted: true, view: "unified" });
+    const posted: Posted[] = [];
+    stubDeleteFetch(posted, null);
+    renderDeleteScope(C2_LATER, C2_DIFF, null);
+    await screen.findByText("only-at-c0");
+    fireEvent.click(commentButtonOnLeftRow("LEFT:6"));
+    fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), {
+      target: { value: "refused but kept" },
+    });
+    act(() => queryClient.removeQueries({ queryKey: sessionKey(fixtureRef) }));
+    fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
+    expect((await screen.findByRole("alert")).textContent).toContain(NOT_AT_HEAD_TOAST);
+    expect(useUi.getState().drafts[lineDraftKey(PATH, "LEFT", 6, undefined)]).toBe(
+      "refused but kept",
+    );
+    expect(posted).toEqual([]);
+  });
+
+  it("while a review is pending, Add single comment is withheld (GitHub refuses it) — at head too", async () => {
+    resetUi({ scope: "head", path: PATH, hideWhitespace: true, booted: true, view: "unified" });
+    const posted: Posted[] = [];
+    stubDeleteFetch(posted, PENDING);
+    renderDeleteScope("head", C2_DIFF, PENDING);
+    await screen.findByText("only-at-c0");
+    fireEvent.click(commentButtonOnLeftRow("LEFT:6"));
+    expect(screen.getByRole("button", { name: "Add single comment" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(screen.getByRole("button", { name: "Add review comment" })).toHaveProperty(
+      "disabled",
+      false,
+    );
+    expect(SINGLE_WHILE_PENDING_REFUSAL).toMatch(/review is in progress/);
+  });
+
+  it("a composer closed WHILE its post is in flight still gets its draft back when the post fails", async () => {
+    resetUi({ scope: C2_LATER, path: PATH, hideWhitespace: true, booted: true, view: "unified" });
+    let failPost: (() => void) | null = null;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.includes("/linemap?")) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(NOTHING_SURVIVES) });
+        }
+        if (url.endsWith("/review/comments") && init?.method === "POST") {
+          return new Promise((resolve) => {
+            failPost = () =>
+              resolve({
+                ok: false,
+                status: 500,
+                json: () => Promise.resolve({ error: "boom" }),
+              });
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) });
+      }),
+    );
+    renderDeleteScope(C2_LATER, C2_DIFF, null);
+    await screen.findByText("only-at-c0");
+    fireEvent.click(commentButtonOnLeftRow("LEFT:6"));
+    fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), {
+      target: { value: "survive the unmount" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
+    await waitFor(() => expect(failPost).not.toBeNull());
+    // The composer goes away mid-post (a scope switch, `j`, …).
+    act(() => useUi.setState({ composer: null }));
+    await waitFor(() => expect(screen.queryByPlaceholderText("Leave a comment…")).toBeNull());
+    await act(async () => failPost!());
+    await waitFor(() =>
+      expect(useUi.getState().drafts[lineDraftKey(PATH, "LEFT", 6, undefined)]).toBe(
+        "survive the unmount",
+      ),
+    );
+  });
+
+  it("a line map that fails to load is a failed post like any other: reason inline, draft kept", async () => {
+    resetUi({ scope: C2_LATER, path: PATH, hideWhitespace: true, booted: true, view: "unified" });
+    const posted: Posted[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.includes("/linemap?")) {
+          return Promise.resolve({
+            ok: false,
+            status: 500,
+            json: () => Promise.resolve({ error: "linemap exploded" }),
+          });
+        }
+        if (url.endsWith("/review/comments") && init?.method === "POST") {
+          posted.push({ url, body: parseBody(init) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) });
+      }),
+    );
+    renderDeleteScope(C2_LATER, C2_DIFF, null);
+    await screen.findByText("only-at-c0");
+    fireEvent.click(commentButtonOnLeftRow("LEFT:6"));
+    fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), {
+      target: { value: "map failed" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("linemap exploded");
+    expect(useUi.getState().drafts[lineDraftKey(PATH, "LEFT", 6, undefined)]).toBe("map failed");
+    expect(posted).toEqual([]);
+  });
+
+  it("a post that fails after switching to ANOTHER PR restores the draft into its own PR, not the active one", async () => {
+    resetUi({ scope: C2_LATER, path: PATH, hideWhitespace: true, booted: true, view: "unified" });
+    let failPost: (() => void) | null = null;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.includes("/linemap?")) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(NOTHING_SURVIVES) });
+        }
+        if (url.endsWith("/review/comments") && init?.method === "POST") {
+          return new Promise((resolve) => {
+            failPost = () =>
+              resolve({ ok: false, status: 500, json: () => Promise.resolve({ error: "boom" }) });
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) });
+      }),
+    );
+    renderDeleteScope(C2_LATER, C2_DIFF, null);
+    await screen.findByText("only-at-c0");
+    fireEvent.click(commentButtonOnLeftRow("LEFT:6"));
+    fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), {
+      target: { value: "belongs to PR 7" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
+    await waitFor(() => expect(failPost).not.toBeNull());
+    const key = lineDraftKey(PATH, "LEFT", 6, undefined);
+    const other = { owner: "octo", repo: "purr", number: 8 };
+    act(() => openTab(other));
+    act(() => useUi.setState({ drafts: { [key]: "PR 8's own draft" } }));
+    await act(async () => failPost!());
+    // PR 8's draft on the same anchor is untouched…
+    await waitFor(() => expect(useUi.getState().stash[prTabKey(fixtureRef)]).toBeDefined());
+    expect(useUi.getState().drafts[key]).toBe("PR 8's own draft");
+    // …and PR 7's comes back in PR 7's stashed tab.
+    await waitFor(() =>
+      expect(useUi.getState().stash[prTabKey(fixtureRef)]?.drafts[key]).toBe("belongs to PR 7"),
+    );
+  });
+
+  it("nowhere to anchor is said UP FRONT: the reason shows and both buttons are withheld before any click", async () => {
+    resetUi({ scope: C2_LATER, path: PATH, hideWhitespace: true, booted: true, view: "unified" });
+    stubDeleteFetch([], null);
+    renderDeleteScope(C2_LATER, C2_DIFF, null);
+    await screen.findByText("only-at-c0");
+    fireEvent.click(commentButtonOnLeftRow("LEFT:6"));
+    // No session: nothing can translate the row, so it has no anchor.
+    act(() => queryClient.removeQueries({ queryKey: sessionKey(fixtureRef) }));
+    await waitFor(() => expect(screen.getByText(NOT_AT_HEAD_TOAST)).toBeTruthy());
+    for (const name of ["Start a review", "Add single comment"]) {
+      expect(screen.getByRole("button", { name })).toHaveProperty("disabled", true);
+    }
+  });
+
+  it("a successful post drops the draft — in ITS OWN PR, even after switching PRs mid-post", async () => {
+    resetUi({ scope: C2_LATER, path: PATH, hideWhitespace: true, booted: true, view: "unified" });
+    let succeed: (() => void) | null = null;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.includes("/linemap?")) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(NOTHING_SURVIVES) });
+        }
+        if (url.endsWith("/review/comments") && init?.method === "POST") {
+          return new Promise((resolve) => {
+            succeed = () =>
+              resolve({ ok: true, json: () => Promise.resolve(makeReview({ pending: PENDING })) });
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) });
+      }),
+    );
+    renderDeleteScope(C2_LATER, C2_DIFF, null);
+    await screen.findByText("only-at-c0");
+    fireEvent.click(commentButtonOnLeftRow("LEFT:6"));
+    fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), {
+      target: { value: "going up" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
+    await waitFor(() => expect(succeed).not.toBeNull());
+    const key = lineDraftKey(PATH, "LEFT", 6, undefined);
+    // Mid-post, the text is still a draft (nothing is confirmed yet)…
+    expect(useUi.getState().drafts[key]).toBe("going up");
+    act(() => openTab({ owner: "octo", repo: "purr", number: 8 }));
+    act(() => useUi.setState({ drafts: { [key]: "PR 8's own draft" } }));
+    await act(async () => succeed!());
+    // …and once GitHub has it, PR 7's copy is dropped, PR 8's left alone.
+    await waitFor(() =>
+      expect(useUi.getState().stash[prTabKey(fixtureRef)]?.drafts[key]).toBeUndefined(),
+    );
+    expect(useUi.getState().drafts[key]).toBe("PR 8's own draft");
   });
 });

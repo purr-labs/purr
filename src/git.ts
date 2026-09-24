@@ -6,6 +6,7 @@ import { fetchQueue } from "./fetchQueue.ts";
 import type { FetchQueue } from "./fetchQueue.ts";
 import { ABSENT_BLOB } from "./state.ts";
 import type { DiffFile, DiffHunk, FileStatus, LineMapHunk, LineMapPayload } from "@purr/api-types";
+import { hunkCursor, hunkLine, parseHunkHeader, type HunkCursor } from "@purr/diff";
 
 const MAX_BUFFER = 64 * 1024 * 1024;
 
@@ -33,6 +34,8 @@ export interface CommitMeta {
   short: string;
   author: string;
   date: string;
+  /** Parent oids, first parent first (none for a root commit). */
+  parents: string[];
   subject: string;
   /** Everything past the subject line (GitHub's "commit body") — empty when there is none. */
   body: string;
@@ -666,16 +669,24 @@ export const blobsAt = (rev: string, paths: string[], dir?: string): BlobMap => 
 // Fields are joined with \x1f (a byte that never appears in commit metadata)
 // rather than newlines, since the body (%b) can itself span multiple lines —
 // a newline-joined format would make the body unrecoverable by splitting.
-const COMMIT_META_FORMAT = "%H%x1f%h%x1f%an%x1f%aI%x1f%s%x1f%b";
+const COMMIT_META_FORMAT = "%H%x1f%h%x1f%an%x1f%aI%x1f%P%x1f%s%x1f%b";
 
 export const commitMeta = (sha: string, dir?: string): CommitMeta => {
-  const [oid, short, author, date, subject, body] = git(
+  const [oid, short, author, date, parents, subject, body] = git(
     ...inDir(dir, ["show", "--no-patch", `--format=${COMMIT_META_FORMAT}`, sha]),
   ).split("\x1f");
   if (oid === undefined || short === undefined || author === undefined || date === undefined) {
     throw new Error(`malformed git show output for ${sha}`);
   }
-  return { oid, short, author, date, subject: subject ?? "", body: (body ?? "").trim() };
+  return {
+    oid,
+    short,
+    author,
+    date,
+    parents: (parents ?? "").split(/\s+/).filter(Boolean),
+    subject: subject ?? "",
+    body: (body ?? "").trim(),
+  };
 };
 
 export const commitParents = (sha: string, dir?: string): string[] => {
@@ -860,9 +871,6 @@ export const rawDiff = ({
   return "";
 };
 
-/** `@@ -a[,b] +c[,d] @@` — a unified-diff hunk header; counts default to 1. */
-const HUNK_RANGE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
-
 /**
  * The changed regions of a unified diff, from its hunk headers alone. With
  * `-U0` every hunk is exactly one changed region and everything between
@@ -872,13 +880,13 @@ const HUNK_RANGE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 export const parseHunkRanges = (text: string): LineMapHunk[] => {
   const hunks: LineMapHunk[] = [];
   for (const line of text.split("\n")) {
-    const match = HUNK_RANGE.exec(line);
-    if (!match?.[1] || !match[3]) continue;
+    const header = parseHunkHeader(line);
+    if (!header) continue;
     hunks.push({
-      fromStart: Number(match[1]),
-      fromCount: match[2] === undefined ? 1 : Number(match[2]),
-      toStart: Number(match[3]),
-      toCount: match[4] === undefined ? 1 : Number(match[4]),
+      fromStart: header.oldStart,
+      fromCount: header.oldCount,
+      toStart: header.newStart,
+      toCount: header.newCount,
     });
   }
   return hunks;
@@ -1449,8 +1457,6 @@ export const fileHistory = (rev: string, path: string, dir?: string): HistoryRes
   };
 };
 
-const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
-
 /**
  * Parses unified diff text into files and hunks with both line numbers resolved,
  * which is what the split view and the comment anchors need.
@@ -1474,19 +1480,67 @@ export const rawBlob = (rev: string, path: string, dir?: string): Buffer | null 
   }
 };
 
+/** Git's C-style escapes for a quoted path, besides octal byte escapes. */
+const ESCAPES: Record<string, number> = {
+  a: 7,
+  b: 8,
+  t: 9,
+  n: 10,
+  v: 11,
+  f: 12,
+  r: 13,
+  '"': 34,
+  "\\": 92,
+};
+
+/**
+ * A diff header's path as git wrote it, decoded: git C-quotes a path with
+ * special or non-ASCII bytes (`"b/caf\303\251.ts"`, octal UTF-8 bytes) and
+ * ends a `---`/`+++` path containing a space with a tab. Any `a/`/`b/`
+ * prefix is kept; an unquoted path comes back as-is.
+ */
+export const decodeDiffPath = (raw: string): string => {
+  const text = raw.endsWith("\t") ? raw.slice(0, -1) : raw;
+  if (!text.startsWith('"') || !text.endsWith('"') || text.length < 2) return text;
+  const bytes: number[] = [];
+  const body = text.slice(1, -1);
+  for (let i = 0; i < body.length; i++) {
+    if (body[i] !== "\\") {
+      // A whole code point: a non-BMP character (emoji) is two UTF-16 units,
+      // and encoding either half alone would corrupt it.
+      const char = String.fromCodePoint(body.codePointAt(i)!);
+      bytes.push(...Buffer.from(char, "utf8"));
+      i += char.length - 1;
+      continue;
+    }
+    const octal = /^[0-7]{3}/.exec(body.slice(i + 1));
+    if (octal) {
+      bytes.push(Number.parseInt(octal[0], 8));
+      i += 3;
+      continue;
+    }
+    const next = body[i + 1];
+    const escaped = next === undefined ? undefined : ESCAPES[next];
+    bytes.push(escaped ?? 92);
+    if (escaped !== undefined) i++;
+  }
+  return Buffer.from(bytes).toString("utf8");
+};
+
 const parseDiffGitHeader = (line: string): { oldPath: string | null; path: string | null } => {
   const rest = line.slice("diff --git ".length);
   const m = rest.match(/^(?:"a\/(.+?)"|a\/(.+?))\s+(?:"b\/(.+?)"|b\/(.+?))$/);
   if (!m) return { oldPath: null, path: null };
-  return { oldPath: m[1] ?? m[2] ?? null, path: m[3] ?? m[4] ?? null };
+  const quoted = (inner: string | undefined): string | null =>
+    inner === undefined ? null : decodeDiffPath(`"${inner}"`);
+  return { oldPath: quoted(m[1]) ?? m[2] ?? null, path: quoted(m[3]) ?? m[4] ?? null };
 };
 
 export const parseDiff = (text: string): DiffFile[] => {
   const files: DiffFileDraft[] = [];
   let file: DiffFileDraft | null = null;
   let hunk: DiffHunk | null = null;
-  let oldLine = 0;
-  let newLine = 0;
+  let cursor: HunkCursor = { oldLine: 0, newLine: 0 };
 
   for (const line of text.split("\n")) {
     if (line.startsWith("diff --git ")) {
@@ -1505,12 +1559,12 @@ export const parseDiff = (text: string): DiffFile[] => {
     if (!file) continue;
 
     if (line.startsWith("--- ")) {
-      const target = line.slice(4);
+      const target = decodeDiffPath(line.slice(4));
       file.oldPath = target === "/dev/null" ? null : target.replace(/^a\//, "");
       continue;
     }
     if (line.startsWith("+++ ")) {
-      const target = line.slice(4);
+      const target = decodeDiffPath(line.slice(4));
       file.path = target === "/dev/null" ? null : target.replace(/^b\//, "");
       continue;
     }
@@ -1526,12 +1580,12 @@ export const parseDiff = (text: string): DiffFile[] => {
     }
     if (line.startsWith("rename from ")) {
       file.status = "renamed";
-      file.oldPath = line.slice("rename from ".length);
+      file.oldPath = decodeDiffPath(line.slice("rename from ".length));
       continue;
     }
     if (line.startsWith("rename to ")) {
       file.status = "renamed";
-      file.path = line.slice("rename to ".length);
+      file.path = decodeDiffPath(line.slice("rename to ".length));
       continue;
     }
     if (line.startsWith("Binary files")) {
@@ -1550,30 +1604,21 @@ export const parseDiff = (text: string): DiffFile[] => {
       continue;
     }
 
-    const header = HUNK_HEADER.exec(line);
+    const header = parseHunkHeader(line);
     if (header) {
-      oldLine = Number(header[1]);
-      newLine = Number(header[3]);
-      hunk = { header: (header[5] ?? "").trim(), oldStart: oldLine, newStart: newLine, lines: [] };
+      cursor = hunkCursor(header);
+      hunk = {
+        header: header.section,
+        oldStart: header.oldStart,
+        newStart: header.newStart,
+        lines: [],
+      };
       file.hunks.push(hunk);
       continue;
     }
     if (!hunk) continue;
-
-    if (line.startsWith("+")) {
-      hunk.lines.push({ type: "add", oldNumber: null, newNumber: newLine++, text: line.slice(1) });
-    } else if (line.startsWith("-")) {
-      hunk.lines.push({ type: "del", oldNumber: oldLine++, newNumber: null, text: line.slice(1) });
-    } else if (line.startsWith(" ")) {
-      hunk.lines.push({
-        type: "context",
-        oldNumber: oldLine++,
-        newNumber: newLine++,
-        text: line.slice(1),
-      });
-    } else if (line.startsWith("\\")) {
-      hunk.lines.push({ type: "meta", oldNumber: null, newNumber: null, text: line.slice(2) });
-    }
+    const row = hunkLine(line, cursor);
+    if (row) hunk.lines.push(row);
   }
 
   return files.map((entry) => ({

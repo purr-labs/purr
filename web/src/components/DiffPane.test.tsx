@@ -1176,13 +1176,16 @@ describe("DiffPane single-comment composer", () => {
     act(() => openComposer("RIGHT", 7));
     expect(screen.getByRole("button", { name: "Add review comment" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Start a review" })).toBeNull();
-    // Single comment stays offered — GitHub keeps the two independent even
-    // with a pending review open.
-    expect(screen.getByRole("button", { name: "Add single comment" })).toBeTruthy();
+    // Single comment is withheld — GitHub refuses one (422 "can only have
+    // one pending review") while a review is pending, as github.com hides it.
+    expect(screen.getByRole("button", { name: "Add single comment" })).toHaveProperty(
+      "disabled",
+      true,
+    );
   });
 
-  it("clicking 'Add single comment' posts mode: single, regardless of any pending review", async () => {
-    renderDiffPane(DIFF_WITH_CONTEXT, makeReview({ pending: { id: "PRR_1", body: "" } }));
+  it("clicking 'Add single comment' posts mode: single when no review is pending", async () => {
+    renderDiffPane(DIFF_WITH_CONTEXT, makeReview({ pending: null }));
     act(() => openComposer("RIGHT", 7));
     const fetchSpy = vi
       .fn()

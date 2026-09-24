@@ -215,6 +215,17 @@ export const makeComment = (
   ...overrides,
 });
 
+/**
+ * Gives `commits` a linear history — each commit's first parent is the one
+ * before it (the first's is `base`) — which placement needs spelled out to
+ * trust the list order (`knownBlob`).
+ */
+export const linearCommits = <C extends { oid: string }>(
+  base: string,
+  commits: readonly C[],
+): (C & { parents: string[] })[] =>
+  commits.map((commit, i) => ({ ...commit, parents: [commits[i - 1]?.oid ?? base] }));
+
 export const makeThread = (overrides: Partial<ReviewThreadPayload> = {}): ReviewThreadPayload => ({
   id: "PRRT_1",
   path: "src/widget.ts",
@@ -224,6 +235,7 @@ export const makeThread = (overrides: Partial<ReviewThreadPayload> = {}): Review
   originalLine: 3,
   originalStartLine: null,
   originalCommit: "c0ffee0000000000000000000000000000000000",
+  commit: null,
   diffHunk: "",
   side: "RIGHT",
   startSide: null,

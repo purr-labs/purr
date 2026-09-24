@@ -11,6 +11,8 @@ import {
   sameScope,
   HEAD_SCOPE,
   isOid,
+  isPrRev,
+  prCommitOf,
   type HeadScope,
   type CommitScope,
   type RangeScope,
@@ -446,4 +448,27 @@ void test("the event payload zod schema accepts a valid payload and rejects each
     false,
     "Expected string head",
   );
+});
+
+void test("isPrRev: the PR's base, head, own commits, and a PR commit's parent — nothing else", () => {
+  const pr = { base: "base", head: "c2", commits: [{ oid: "c1" }, { oid: "c2" }] };
+  for (const rev of ["base", "c2", "c1", "c1^", "c2^"]) assert.equal(isPrRev(pr, rev), true, rev);
+  for (const rev of ["other", "other^", "base^", "c1^^"])
+    assert.equal(isPrRev(pr, rev), false, rev);
+});
+
+void test("prCommitOf: a PR commit itself, or `<oid>^` resolved by its FIRST parent when that is a PR commit", () => {
+  const commits = [
+    { oid: "a", parents: ["base"] },
+    { oid: "b", parents: ["base"] },
+    { oid: "m", parents: ["a", "b"] },
+  ];
+  assert.equal(prCommitOf(commits, "b"), "b");
+  // m's first parent is a — not b, the commit listed before it.
+  assert.equal(prCommitOf(commits, "m^"), "a");
+  // The first commit's parent is the base: not a PR commit.
+  assert.equal(prCommitOf(commits, "a^"), null);
+  assert.equal(prCommitOf(commits, "unknown"), null);
+  // Without parents, `^` cannot be resolved.
+  assert.equal(prCommitOf([{ oid: "a" }, { oid: "b" }], "b^"), null);
 });

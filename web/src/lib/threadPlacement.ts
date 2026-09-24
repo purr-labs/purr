@@ -6,7 +6,8 @@
 // specific blob:
 //   - RIGHT: `path` as of `originalCommit`, at `originalLine` — and, while
 //     the thread is not outdated, GitHub's `line` is that same content's
-//     position in the PR HEAD (the base..head diff's right side).
+//     position in the thread's `commit` (normally the PR HEAD: the
+//     base..head diff's right side).
 //   - LEFT: `path`'s pre-image at the PR BASE, at `line` (base..head's left
 //     side).
 // A rendered diff has its own two blobs: RIGHT is the file at the scope's
@@ -24,6 +25,14 @@
 // one on screen (their original commit's own scope, typically), and the
 // inbox shows GitHub's own `diffHunk` for them otherwise.
 //
+// A RIGHT anchor whose blob is a diff's LEFT side — the scope DELETES the
+// commented content (a later commit, a range starting after it, `since:`) —
+// sits on that deleted row. Exact blob only, for live threads too: a live
+// thread's content maps onto the RIGHT side, never across.
+//
+// A live RIGHT thread's `line` is numbered in its root comment's `commit`:
+// head, except for a comment posted at an earlier commit, until the next push.
+//
 // Paths: GitHub names a thread by the file's HEAD path. In a scope before a
 // later rename the same file is on screen under its OLD name, so threads are
 // matched to a diff by `pathAtScope` (the head path walked back through the
@@ -38,6 +47,8 @@ import type {
   SessionPayload,
   Side,
 } from "@purr/api-types";
+
+import { isPrRev } from "@purr/scope";
 
 import { mapLine } from "./lineMap.ts";
 import { scopeRevs } from "./scope.ts";
@@ -69,6 +80,8 @@ export interface AnchorSource extends BlobRef {
 export interface AnchorCommit {
   oid: string;
   files?: readonly { path: string; oldPath: string; blob: string }[];
+  /** First parent first; absent (an older payload) means the history is not known. */
+  parents?: readonly string[];
 }
 
 /** The session facts the anchor rule needs. */
@@ -78,16 +91,6 @@ export type AnchorSession = Pick<SessionPayload, "base" | "head" | "headFiles"> 
 
 const commitIndex = (session: AnchorSession, oid: string): number =>
   session.commits.findIndex((commit) => commit.oid === oid);
-
-/**
- * Whether `rev` is one the server will map lines for (`requireKnownRev`): the
- * PR's base, head, or one of its commits. An outdated thread's
- * `originalCommit` fails this after a force-push rewrote the branch — the
- * blob is gone from the PR, so the thread is unplaceable outright rather
- * than a request that 400s.
- */
-const isKnownRev = (session: AnchorSession, rev: string): boolean =>
-  rev === session.head || rev === session.base || commitIndex(session, rev) !== -1;
 
 /**
  * The blob of `path` at `rev`, when the session already knows it: head's
@@ -106,7 +109,19 @@ export const knownBlob = (
   const parent = rev.endsWith("^");
   const index = commitIndex(session, parent ? rev.slice(0, -1) : rev);
   if (index === -1) return undefined;
+  // Exact, not a guess, by two invariants: a commit's `files` are its changes
+  // against its FIRST parent (the server's `git show --first-parent`, merges
+  // included — src/git.ts filesInCommit), and the walk only steps from a
+  // commit to the list's previous one when that IS its first parent. Past a
+  // merge whose first parent is some other commit — or a commit whose parents
+  // the payload doesn't carry — the blob is not in hand; the server is asked.
+  const firstParentIsPrevious = (i: number): boolean => {
+    const parents = session.commits[i]!.parents;
+    return parents !== undefined && parents[0] === session.commits[i - 1]?.oid;
+  };
+  if (parent && !firstParentIsPrevious(index)) return undefined;
   for (let i = parent ? index - 1 : index; i >= 0; i--) {
+    if (i < (parent ? index - 1 : index) && !firstParentIsPrevious(i + 1)) return undefined;
     const files = session.commits[i]!.files;
     if (!files) return undefined;
     const touched = files.find((file) => file.path === path);
@@ -219,9 +234,17 @@ export const anchorSource = (
   if (!thread.isOutdated && thread.line !== null) {
     const startLine = sameSideStart(thread.startLine, thread.line, thread.startSide, thread.side);
     if (thread.side === "RIGHT") {
+      // GitHub numbers a live thread's `line` in its root comment's `commit`
+      // — head, except for a comment posted at an earlier commit, until the
+      // next push moves it. A commit the PR no longer has means head.
+      const rev =
+        // `typeof`: a review payload cached before `commit` existed has none.
+        typeof thread.commit === "string" && isPrRev(session, thread.commit)
+          ? thread.commit
+          : session.head;
       return {
-        rev: session.head,
-        path: thread.path,
+        rev,
+        path: rev === session.head ? thread.path : pathAtScope(session, rev, thread.path),
         side: "RIGHT",
         line: thread.line,
         startLine,
@@ -240,11 +263,14 @@ export const anchorSource = (
       exactOnly: false,
     };
   }
+  // `isPrRev` — a revision the server maps lines for — fails for an
+  // `originalCommit` a force-push removed from the PR: its blob is gone, so
+  // the thread is unplaceable outright rather than a request that 400s.
   if (
     thread.side === "RIGHT" &&
     thread.originalCommit !== null &&
     thread.originalLine !== null &&
-    isKnownRev(session, thread.originalCommit)
+    isPrRev(session, thread.originalCommit)
   ) {
     return {
       rev: thread.originalCommit,
@@ -320,7 +346,7 @@ export const unplaceableReason = (
   // blob is unknowable, while a thread GitHub reports as current (`isOutdated`
   // false) with `line: null` simply has no old-side line to place.
   if (thread.side === "LEFT") return thread.isOutdated ? "left-outdated" : "left-no-line";
-  if (thread.originalCommit !== null && !isKnownRev(session, thread.originalCommit)) {
+  if (thread.originalCommit !== null && !isPrRev(session, thread.originalCommit)) {
     return "original-gone";
   }
   return "not-in-blob";
@@ -330,7 +356,6 @@ export const unplaceableReason = (
 export interface DiffSides {
   left: BlobRef | null;
   right: BlobRef | null;
-  isSince?: boolean;
 }
 
 /** The blobs a scope's diff of `file` has on each side (see `scopeRevs`). */
@@ -343,7 +368,6 @@ export const diffSides = (
   return {
     left: file.oldPath === null ? null : { rev: revs.base, path: file.oldPath },
     right: file.path === null ? null : { rev: revs.head, path: file.path },
-    ...(scope.startsWith("since:") ? { isSince: true } : {}),
   };
 };
 
@@ -412,46 +436,43 @@ export const placeAnchor = (
   lookup: LineMapLookup,
 ): Placement | UnplacedReason | "pending" | "failed" => {
   const target = source.side === "RIGHT" ? sides.right : sides.left;
-  if (!target) return "not-in-blob";
-  const identity = (): Placement => ({
+  const deleted = deletedSide(source, sides, session);
+  const exactOn = (side: Side): Placement => ({
     thread,
-    side: source.side,
+    side,
     line: source.line,
     startLine: source.startLine,
     rangeLines: consecutive(source.startLine ?? source.line, source.line),
   });
-  if (sameBlob(source, target)) return identity();
-  const known = knownRelation(session, source, target);
-  if (known === "same") return identity();
-  // In a `since:<originalCommit>` diff, an outdated RIGHT thread from `originalCommit`
-  // has its exact blob on `sides.left`. Place it on the LEFT side if that blob matches.
-  if (
-    source.exactOnly &&
-    sides.isSince &&
-    source.side === "RIGHT" &&
-    sides.left &&
-    (sameBlob(source, sides.left) || knownRelation(session, source, sides.left) === "same")
-  ) {
-    return {
-      thread,
-      side: "LEFT",
-      line: source.line,
-      startLine: source.startLine,
-      rangeLines: consecutive(source.startLine ?? source.line, source.line),
-    };
+  const exactness = (blob: BlobRef | null): BlobExactness =>
+    blobExactness(source, blob, session, lookup, true);
+  if (source.exactOnly) {
+    // Exact-only (outdated) threads need nothing but blob equality: a known
+    // difference settles it without a request, and a map that isn't `same`
+    // is a no regardless of its hunks.
+    const own = exactness(target);
+    if (own === "same") return exactOn(source.side);
+    const onDeleted = exactness(deleted);
+    if (onDeleted === "same") return exactOn("LEFT");
+    if (own === "pending" || onDeleted === "pending") return "pending";
+    if (own === "failed" || onDeleted === "failed") return "failed";
+    return own === "none" || own === "absent" ? "not-in-blob" : "outdated-elsewhere";
   }
-  // Exact-only (outdated) threads need nothing but blob equality: a known
-  // difference settles it without a request, and a map that isn't `same`
-  // is a no regardless of its hunks.
-  if (known === "differ" && source.exactOnly) return "outdated-elsewhere";
+  // A live anchor maps across unchanged lines; failing that, it may still be
+  // exactly this diff's deleted side — asked of the session only, never a
+  // request (see `lineMapRequests`).
+  const orDeleted = (reason: UnplacedReason): Placement | UnplacedReason =>
+    blobExactness(source, deleted, session, lookup, false) === "same" ? exactOn("LEFT") : reason;
+  if (!target) return orDeleted("not-in-blob");
+  if (sameBlob(source, target)) return exactOn(source.side);
+  if (knownRelation(session, source, target) === "same") return exactOn(source.side);
   const map = lookup(source, target);
   if (map === undefined) return "pending";
   if (map === "failed") return "failed";
-  if (map.status === "same") return identity();
-  if (map.status === "absent") return "not-in-blob";
-  if (source.exactOnly) return "outdated-elsewhere";
+  if (map.status === "same") return exactOn(source.side);
+  if (map.status === "absent") return orDeleted("not-in-blob");
   const line = mapLine(map.hunks, source.line);
-  if (line === null) return "not-in-blob";
+  if (line === null) return orDeleted("not-in-blob");
   const rangeLines: number[] = [];
   for (let n = source.startLine ?? source.line; n <= source.line; n++) {
     const mapped = mapLine(map.hunks, n);
@@ -474,6 +495,45 @@ export const placeAnchor = (
 };
 
 /**
+ * The diff side a RIGHT anchor's content sits on when this diff DELETES it:
+ * the LEFT blob. Never the PR base itself — GitHub only anchors a RIGHT line
+ * inside a base...commit hunk, so no RIGHT anchor's blob is ever base's, and
+ * the head scope's base side needs no question asked.
+ */
+const deletedSide = (
+  source: AnchorSource,
+  sides: DiffSides,
+  session: AnchorSession,
+): BlobRef | null =>
+  source.side === "RIGHT" && sides.left && sides.left.rev !== session.base ? sides.left : null;
+
+/** Whether a blob IS the anchor's: `none` when the side has no file, `absent` for a binary/missing pair. */
+type BlobExactness = "same" | "differ" | "absent" | "none" | "pending" | "failed";
+
+/**
+ * Exact blob equality between an anchor and one side of a diff — by rev and
+ * path, then what the session knows, then (only when `ask`) the line map's
+ * `same`. Without `ask`, an unknown relation is `differ`.
+ */
+const blobExactness = (
+  source: BlobRef,
+  blob: BlobRef | null,
+  session: AnchorSession,
+  lookup: LineMapLookup,
+  ask: boolean,
+): BlobExactness => {
+  if (!blob) return "none";
+  if (sameBlob(source, blob)) return "same";
+  const known = knownRelation(session, source, blob);
+  if (known !== undefined) return known;
+  if (!ask) return "differ";
+  const map = lookup(source, blob);
+  if (map === undefined) return "pending";
+  if (map === "failed") return "failed";
+  return map.status === "same" ? "same" : map.status === "absent" ? "absent" : "differ";
+};
+
+/**
  * The distinct (from, to) blob pairs placing `threads` on `sides` will ask
  * the server for — none for a pair the session can already relate (see
  * `knownRelation`), and none for an outdated thread whose original blob is
@@ -486,17 +546,28 @@ export const lineMapRequests = (
 ): { from: BlobRef; to: BlobRef }[] => {
   const seen = new Set<string>();
   const requests: { from: BlobRef; to: BlobRef }[] = [];
+  const request = (source: BlobRef, target: BlobRef): void => {
+    const key = `${source.rev}\0${source.path}\0${target.rev}\0${target.path}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    requests.push({ from: { rev: source.rev, path: source.path }, to: target });
+  };
   for (const thread of threads) {
     const source = anchorSource(thread, session);
     if (!source) continue;
     const target = source.side === "RIGHT" ? sides.right : sides.left;
-    if (!target || sameBlob(source, target)) continue;
-    const known = knownRelation(session, source, target);
-    if (known === "same" || (known === "differ" && source.exactOnly)) continue;
-    const key = `${source.rev}\0${source.path}\0${target.rev}\0${target.path}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    requests.push({ from: { rev: source.rev, path: source.path }, to: target });
+    if (target && sameBlob(source, target)) continue;
+    if (target) {
+      const known = knownRelation(session, source, target);
+      if (known === "same") continue;
+      if (!(known === "differ" && source.exactOnly)) request(source, target);
+    }
+    // An exact-only anchor may instead be this diff's deleted side (see
+    // `placeAnchor`); a live one only ever checks that side against the session.
+    const deleted = deletedSide(source, sides, session);
+    if (source.exactOnly && deleted && !sameBlob(source, deleted)) {
+      if (knownRelation(session, source, deleted) === undefined) request(source, deleted);
+    }
   }
   return requests;
 };

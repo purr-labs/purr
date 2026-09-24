@@ -1406,3 +1406,11 @@ td.num[data-reviewed="true"] {
   background: var(--bg-raised);
   border-bottom: 1px solid var(--border-muted);
 }
+
+/* Why a composer's last submit didn't post (refused, or GitHub said no) —
+   persistent, unlike the toast, and next to the text that is still a draft. */
+.composer-error {
+  font-size: var(--fs-small);
+  color: var(--red);
+  padding: var(--space-2) var(--space-1) 0;
+}
