@@ -154,6 +154,35 @@ describe("DiffPane moved code markers & comparison integration", () => {
     expect(screen.getByText(/Moved with changes/)).toBeTruthy();
   });
 
+  it("in split view, places each marker on its own side and shares one row when both start on the same split row", () => {
+    // The fixture pairs del old:2 with add new:5 on one split row — exactMove
+    // leaves from the former, editedMove lands on the latter.
+    renderDiffPaneWithMoves([exactMove, editedMove], "split");
+
+    const rows = document.querySelectorAll("tr.move-marker-row");
+    expect(rows.length).toBe(1);
+    const cells = Array.from(rows[0]!.querySelectorAll<HTMLTableCellElement>(":scope > td"));
+    expect(cells.map((c) => [c.dataset.moveId, c.dataset.moveRole, c.colSpan])).toEqual([
+      ["m-exact", "source", 2],
+      ["m-edited", "target", 2],
+    ]);
+  });
+
+  it("in split view with the blame gutter open, the target half spans it and the halves add up to a line row", () => {
+    renderDiffPaneWithMoves([exactMove, editedMove], "split");
+    act(() => {
+      useUi.setState({ blameGutterOpen: true });
+    });
+
+    const markerRow = document.querySelector("tr.move-marker-row")!;
+    const spans = Array.from(markerRow.querySelectorAll<HTMLTableCellElement>(":scope > td")).map(
+      (c) => c.colSpan,
+    );
+    expect(spans).toEqual([2, 3]);
+    const lineRow = document.querySelector("tr[data-left-key][data-right-key]")!;
+    expect(spans[0]! + spans[1]!).toBe(lineRow.querySelectorAll(":scope > td").length);
+  });
+
   it("navigates to destination without changing scope when Go to destination is clicked", () => {
     const jumpSpy = vi.spyOn(actions, "jumpToMoveLocation").mockImplementation(() => {});
     renderDiffPaneWithMoves();

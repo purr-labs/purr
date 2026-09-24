@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import type { CodeMove } from "@purr/api-types";
+import type { CodeMove, DiffLine } from "@purr/api-types";
 import {
   MoveIndexStatusBanner,
   MoveMarkerRow,
   MoveContext,
+  SplitMoveMarkers,
   UnifiedMoveMarkers,
   groupSourceMoves,
   groupTargetMoves,
@@ -280,7 +281,7 @@ describe("MoveMarkerRow", () => {
         allMoves: [copyMoveA, copyMoveB],
       };
 
-      const line: import("@purr/api-types").DiffLine = {
+      const line: DiffLine = {
         type: "del",
         oldNumber: 10,
         newNumber: null,
@@ -732,7 +733,7 @@ describe("MoveMarkerRow", () => {
           allMoves: [fanIn2A, fanIn2B],
         };
 
-        const line: import("@purr/api-types").DiffLine = {
+        const line: DiffLine = {
           type: "add",
           oldNumber: null,
           newNumber: 4,
@@ -961,6 +962,136 @@ describe("MoveMarkerRow", () => {
       fireEvent.mouseDown(chip);
       expect(rowMouseDown).not.toHaveBeenCalled();
     });
+  });
+});
+
+// Every move in these fixtures starts at line 4 on its side.
+const renderSplit = (
+  sources: CodeMove[],
+  targets: CodeMove[],
+  left: DiffLine | null,
+  right: DiffLine | null,
+  rightColumns = 2,
+) => {
+  const moveContext: MoveContextValue = {
+    fileMoves: {
+      sources: new Map(sources.length > 0 ? [[4, sources]] : []),
+      targets: new Map(targets.length > 0 ? [[4, targets]] : []),
+      sourceRangeLines: new Set(),
+      targetRangeLines: new Set(),
+      all: [...sources, ...targets],
+    },
+    onCompare: vi.fn(),
+    base: "b1",
+    head: "h1",
+  };
+  return render(
+    <MoveContext.Provider value={moveContext}>
+      <table>
+        <tbody>
+          <SplitMoveMarkers left={left} right={right} leftColumns={2} rightColumns={rightColumns} />
+        </tbody>
+      </table>
+    </MoveContext.Provider>,
+  );
+};
+
+const cellsOf = (row: Element): HTMLTableCellElement[] =>
+  Array.from(row.querySelectorAll<HTMLTableCellElement>(":scope > td"));
+
+describe("SplitMoveMarkers", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  // Unrelated moves: one leaves old line 4, another lands on new line 4.
+  const leaving: CodeMove = {
+    id: "m-leaving",
+    kind: "exact",
+    source: { path: "src/file.ts", startLine: 4, endLine: 6 },
+    target: { path: "src/elsewhere.ts", startLine: 1, endLine: 3 },
+  };
+  const leavingToo: CodeMove = {
+    id: "m-leaving-too",
+    kind: "edited",
+    source: { path: "src/file.ts", startLine: 4, endLine: 5 },
+    target: { path: "src/third.ts", startLine: 8, endLine: 9 },
+  };
+  const arriving: CodeMove = {
+    id: "m-arriving",
+    kind: "edited",
+    source: { path: "src/origin.ts", startLine: 20, endLine: 22 },
+    target: { path: "src/file.ts", startLine: 4, endLine: 6 },
+  };
+
+  const delLine: DiffLine = {
+    type: "del",
+    oldNumber: 4,
+    newNumber: null,
+    text: "removed",
+  };
+  const addLine: DiffLine = {
+    type: "add",
+    oldNumber: null,
+    newNumber: 4,
+    text: "added",
+  };
+
+  it("puts a source marker in the left half only", () => {
+    renderSplit([leaving], [], delLine, null);
+    const rows = document.querySelectorAll("tr.move-marker-row");
+    expect(rows.length).toBe(1);
+    const [leftCell, rightCell] = cellsOf(rows[0]!);
+    expect(leftCell!.colSpan).toBe(2);
+    expect(leftCell!.dataset.moveId).toBe("m-leaving");
+    expect(leftCell!.dataset.moveRole).toBe("source");
+    expect(leftCell!.textContent).toContain("Moved to src/elsewhere.ts:1–3");
+    expect(rightCell!.colSpan).toBe(2);
+    expect(rightCell!.dataset.moveId).toBeUndefined();
+    expect(rightCell!.textContent).toBe("");
+    // No right-side line on this row: the empty half matches the placeholder below.
+    expect(rightCell!.classList.contains("move-marker-empty-bare")).toBe(true);
+  });
+
+  it("puts a target marker in the right half only, spanning the blame column when open", () => {
+    renderSplit([], [arriving], null, addLine, 3);
+    const rows = document.querySelectorAll("tr.move-marker-row");
+    expect(rows.length).toBe(1);
+    const [leftCell, rightCell] = cellsOf(rows[0]!);
+    expect(leftCell!.colSpan).toBe(2);
+    expect(leftCell!.textContent).toBe("");
+    expect(leftCell!.classList.contains("move-marker-empty-bare")).toBe(true);
+    expect(rightCell!.colSpan).toBe(3);
+    expect(rightCell!.dataset.moveId).toBe("m-arriving");
+    expect(rightCell!.dataset.moveRole).toBe("target");
+    expect(rightCell!.textContent).toContain("Moved from src/origin.ts:20–22");
+  });
+
+  it("shares one row between an unrelated source and target starting on the same split row", () => {
+    renderSplit([leaving], [arriving], delLine, addLine);
+    const rows = document.querySelectorAll("tr.move-marker-row");
+    expect(rows.length).toBe(1);
+    const [leftCell, rightCell] = cellsOf(rows[0]!);
+    expect(leftCell!.dataset.moveId).toBe("m-leaving");
+    expect(rightCell!.dataset.moveId).toBe("m-arriving");
+  });
+
+  it("falls back to stacking if one side ever has two markers on a line, rather than dropping one", () => {
+    // The detector doesn't emit two ungrouped moves sharing a start line; this
+    // guards the fallback, not a real-world layout.
+    renderSplit([leaving, leavingToo], [arriving], delLine, addLine);
+    const rows = document.querySelectorAll("tr.move-marker-row");
+    expect(rows.length).toBe(2);
+    const [firstLeft, firstRight] = cellsOf(rows[0]!);
+    expect(firstLeft!.dataset.moveId).toBe("m-leaving");
+    expect(firstRight!.dataset.moveId).toBe("m-arriving");
+    const [secondLeft, secondRight] = cellsOf(rows[1]!);
+    expect(secondLeft!.dataset.moveId).toBe("m-leaving-too");
+    expect(secondRight!.dataset.moveId).toBeUndefined();
+    expect(secondRight!.colSpan).toBe(2);
+    // The right side does have a line here, so its empty half stays plain.
+    expect(secondRight!.classList.contains("move-marker-empty-bare")).toBe(false);
   });
 });
 

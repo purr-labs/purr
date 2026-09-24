@@ -1,5 +1,5 @@
 import { createContext, useContext, type MouseEventHandler, type ReactNode } from "react";
-import type { CodeMove } from "@purr/api-types";
+import type { CodeMove, DiffLine } from "@purr/api-types";
 import { ArrowRightLeft, Check } from "lucide-react";
 import { jumpToMoveLocation } from "../actions.ts";
 import { getMoveGroup, type FileMoves } from "../lib/movedCode.ts";
@@ -145,8 +145,8 @@ const stopGesture: MouseEventHandler = (e) => {
 };
 
 /**
- * A block marker row rendered above the first line of a moved or copied code block
- * in unified or split diff tables. Includes compare and navigation actions.
+ * A full-width block marker row rendered above the first line of a moved or copied
+ * code block in the unified diff table. Includes compare and navigation actions.
  * Stops propagation on all mouse events to keep from interfering with
  * gutter drag selection.
  */
@@ -156,7 +156,40 @@ export const MoveMarkerRow = ({
   columns,
   onCompare,
   groupMoves,
-}: MoveMarkerRowProps): ReactNode => {
+}: MoveMarkerRowProps): ReactNode => (
+  <tr
+    className={`move-marker-row move-${role}`}
+    data-move-id={move.id}
+    data-move-role={role}
+    onClick={stopGesture}
+    onMouseDown={stopGesture}
+    onMouseEnter={stopGesture}
+  >
+    <MoveMarkerCell
+      move={move}
+      role={role}
+      colSpan={columns}
+      onCompare={onCompare}
+      groupMoves={groupMoves}
+    />
+  </tr>
+);
+
+interface MoveMarkerCellProps {
+  move: CodeMove;
+  role: "source" | "target";
+  colSpan: number;
+  onCompare: (move: CodeMove, opener: HTMLElement | null) => void;
+  groupMoves?: CodeMove[];
+}
+
+const MoveMarkerCell = ({
+  move,
+  role,
+  colSpan,
+  onCompare,
+  groupMoves,
+}: MoveMarkerCellProps): ReactNode => {
   const isSource = role === "source";
   const group = getMoveGroup(move);
   const isCopyGroup = group !== null;
@@ -531,26 +564,17 @@ export const MoveMarkerRow = ({
   }
 
   return (
-    <tr
-      className={`move-marker-row move-${role}`}
-      data-move-id={move.id}
-      data-move-role={role}
-      onClick={stopGesture}
-      onMouseDown={stopGesture}
-      onMouseEnter={stopGesture}
-    >
-      <td colSpan={columns} className="move-marker-cell">
-        <div className="move-marker-content">
-          <span className="move-marker-icon" aria-hidden="true">
-            ↷
-          </span>
-          <span className="move-marker-text">{infoText}</span>
-          <span className={`move-badge move-badge-${badgeKind}`}>{badgeText}</span>
-          {chip}
-          {actionsNode}
-        </div>
-      </td>
-    </tr>
+    <td colSpan={colSpan} className="move-marker-cell" data-move-id={move.id} data-move-role={role}>
+      <div className="move-marker-content">
+        <span className="move-marker-icon" aria-hidden="true">
+          ↷
+        </span>
+        <span className="move-marker-text">{infoText}</span>
+        <span className={`move-badge move-badge-${badgeKind}`}>{badgeText}</span>
+        {chip}
+        {actionsNode}
+      </div>
+    </td>
   );
 };
 
@@ -569,7 +593,7 @@ export const UnifiedMoveMarkers = ({
   line,
   columns,
 }: {
-  line: import("@purr/api-types").DiffLine;
+  line: DiffLine;
   columns: number;
 }): ReactNode => {
   const moveContext = useMoveContext();
@@ -612,14 +636,28 @@ export const UnifiedMoveMarkers = ({
   );
 };
 
+/**
+ * Split view: a source marker belongs to the left half and a target marker to the
+ * right, so each sits in its own half of the row. A source and a target starting
+ * on the same split row share one row.
+ *
+ * The detector claims each changed line for at most one move, and multi-endpoint
+ * groups collapse to one marker, so each side has at most one marker per line.
+ * Should that ever break, extra markers pair up (the i-th source beside the i-th
+ * target) and stack, with the shorter side's half left empty — shown, not dropped.
+ * An empty half over a side with no line takes the same sunken fill as the
+ * placeholder cells beneath it.
+ */
 export const SplitMoveMarkers = ({
   left,
   right,
-  columns,
+  leftColumns,
+  rightColumns,
 }: {
-  left: import("@purr/api-types").DiffLine | null;
-  right: import("@purr/api-types").DiffLine | null;
-  columns: number;
+  left: DiffLine | null;
+  right: DiffLine | null;
+  leftColumns: number;
+  rightColumns: number;
 }): ReactNode => {
   const moveContext = useMoveContext();
   if (!moveContext) return null;
@@ -634,36 +672,55 @@ export const SplitMoveMarkers = ({
   if (leftSourceMoves.length === 0 && rightTargetMoves.length === 0) return null;
   const groupedSources = groupSourceMoves(leftSourceMoves);
   const groupedTargets = groupTargetMoves(rightTargetMoves);
+  const rowCount = Math.max(groupedSources.length, groupedTargets.length);
 
-  return (
-    <>
-      {groupedSources.map(({ primary, groupMoves }) => (
-        <MoveMarkerRow
-          key={`src-${getMoveGroup(primary)?.groupId ?? primary.id}`}
-          move={primary}
-          groupMoves={groupMoves}
-          role="source"
-          columns={columns}
-          onCompare={moveContext.onCompare}
-        />
-      ))}
-      {groupedTargets.map(({ primary, groupMoves }) => (
-        <MoveMarkerRow
-          key={`tgt-${getMoveGroup(primary)?.groupId ?? primary.id}`}
-          move={primary}
-          groupMoves={groupMoves}
-          role="target"
-          columns={columns}
-          onCompare={moveContext.onCompare}
-        />
-      ))}
-    </>
-  );
+  return Array.from({ length: rowCount }, (_, i) => {
+    const source = groupedSources[i];
+    const target = groupedTargets[i];
+    const sourceKey = source ? (getMoveGroup(source.primary)?.groupId ?? source.primary.id) : "";
+    const targetKey = target ? (getMoveGroup(target.primary)?.groupId ?? target.primary.id) : "";
+    return (
+      <tr
+        key={`src-${sourceKey}|tgt-${targetKey}`}
+        className="move-marker-row move-marker-row-split"
+        onClick={stopGesture}
+        onMouseDown={stopGesture}
+        onMouseEnter={stopGesture}
+      >
+        {source ? (
+          <MoveMarkerCell
+            move={source.primary}
+            groupMoves={source.groupMoves}
+            role="source"
+            colSpan={leftColumns}
+            onCompare={moveContext.onCompare}
+          />
+        ) : (
+          <td
+            colSpan={leftColumns}
+            className={left ? "move-marker-empty" : "move-marker-empty move-marker-empty-bare"}
+          />
+        )}
+        {target ? (
+          <MoveMarkerCell
+            move={target.primary}
+            groupMoves={target.groupMoves}
+            role="target"
+            colSpan={rightColumns}
+            onCompare={moveContext.onCompare}
+          />
+        ) : (
+          <td
+            colSpan={rightColumns}
+            className={right ? "move-marker-empty" : "move-marker-empty move-marker-empty-bare"}
+          />
+        )}
+      </tr>
+    );
+  });
 };
 
-export const useMoveRowClass = (
-  line: import("@purr/api-types").DiffLine | null | undefined,
-): string => {
+export const useMoveRowClass = (line: DiffLine | null | undefined): string => {
   const moveContext = useMoveContext();
   if (!moveContext || !line) return "";
   if (

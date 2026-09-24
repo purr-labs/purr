@@ -3277,7 +3277,8 @@ const SplitRow = memo(function SplitRow({
 }): ReactNode {
   const panelId = useContext(PanelIdContext);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
-  const totalCols = 4 + (blameGutterOpen ? 1 : 0);
+  const layout = splitColumnLayout(blameGutterOpen);
+  const totalCols = layout.left.length + layout.right.length;
   // No add/del class on the ROW: `tr.add td.code` (unified's coloring)
   // would paint BOTH columns, empty placeholder included. SplitCell
   // tones each cell instead.
@@ -3327,7 +3328,12 @@ const SplitRow = memo(function SplitRow({
 
   return (
     <>
-      <MoveUI.SplitMoveMarkers left={left} right={right} columns={totalCols} />
+      <MoveUI.SplitMoveMarkers
+        left={left}
+        right={right}
+        leftColumns={layout.left.length}
+        rightColumns={layout.right.length}
+      />
       <tr
         className={`${focused ? "focus" : ""} ${flashed ? "note-flash" : ""} ${inRange ? "thread-range" : ""}`}
         data-left-key={leftAnchor === null ? undefined : `LEFT:${leftAnchor}`}
@@ -3386,7 +3392,8 @@ const SplitRows = memo(function SplitRows({
   const placements = useContext(PlacementsContext);
   const noteGroups = useNoteGroups(path);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
-  const totalCols = 4 + (blameGutterOpen ? 1 : 0);
+  const layout = splitColumnLayout(blameGutterOpen);
+  const totalCols = layout.left.length + layout.right.length;
   // Memoized per file so re-renders hand every row its previous left/right
   // references (the rows' memo props must stay stable).
   const pairsByHunk = useMemo(() => file.hunks.map((hunk) => splitPairs(hunk.lines)), [file]);
@@ -3627,6 +3634,21 @@ const useSplitTableWidth = (
   return { wrapRef, tableWidthPx };
 };
 
+type SplitColumn = "gutter" | "code" | "blame";
+
+/**
+ * Split view's columns on each side of the divider, in table order — the single
+ * definition of the split layout. `SplitColgroup` renders it; rows that span a
+ * side (move markers) or the whole table count from it. `SplitCell` emits its
+ * cells in the same order.
+ */
+const splitColumnLayout = (
+  blameOpen: boolean,
+): { left: readonly SplitColumn[]; right: readonly SplitColumn[] } => ({
+  left: ["gutter", "code"],
+  right: blameOpen ? ["blame", "gutter", "code"] : ["gutter", "code"],
+});
+
 /**
  * Split view's four columns — two fixed-width gutters and two code columns
  * sized by `ratio` (left's share, 0–100; right gets the remainder) — so the
@@ -3640,6 +3662,9 @@ const useSplitTableWidth = (
  * it instead of a `calc()` string — see that hook's comment for why a later
  * `calc()` reassignment alone doesn't reliably resize a fixed-layout table's
  * columns in real browsers.
+ *
+ * Renders `splitColumnLayout`, so the columns and the counts rows span by
+ * come from one definition.
  */
 const SplitColgroup = ({
   ratio,
@@ -3655,26 +3680,27 @@ const SplitColgroup = ({
   colgroupRef?: RefObject<HTMLTableColElement | null>;
 }): ReactNode => {
   const blameExtra = blameOpen ? BLAME_GUTTER_WIDTH : 0;
+  let leftCode: number | string;
+  let rightCode: number | string;
   if (tableWidthPx !== null) {
     const codeTotal = Math.max(0, tableWidthPx - 2 * GUTTER_WIDTH - blameExtra);
-    const leftPx = codeTotal * (ratio / 100);
-    return (
-      <colgroup ref={colgroupRef}>
-        <col style={{ width: GUTTER_WIDTH }} />
-        <col style={{ width: leftPx }} />
-        {blameOpen && <col style={{ width: BLAME_GUTTER_WIDTH }} />}
-        <col style={{ width: GUTTER_WIDTH }} />
-        <col style={{ width: codeTotal - leftPx }} />
-      </colgroup>
-    );
+    leftCode = codeTotal * (ratio / 100);
+    rightCode = codeTotal - leftCode;
+  } else {
+    leftCode = splitCodeWidth(ratio);
+    rightCode = splitCodeWidth(100 - ratio);
   }
+  const layout = splitColumnLayout(Boolean(blameOpen));
+  const width = (column: SplitColumn, code: number | string): number | string =>
+    column === "gutter" ? GUTTER_WIDTH : column === "blame" ? BLAME_GUTTER_WIDTH : code;
   return (
     <colgroup ref={colgroupRef}>
-      <col style={{ width: GUTTER_WIDTH }} />
-      <col style={{ width: splitCodeWidth(ratio) }} />
-      {blameOpen && <col style={{ width: BLAME_GUTTER_WIDTH }} />}
-      <col style={{ width: GUTTER_WIDTH }} />
-      <col style={{ width: splitCodeWidth(100 - ratio) }} />
+      {layout.left.map((column) => (
+        <col key={`left-${column}`} style={{ width: width(column, leftCode) }} />
+      ))}
+      {layout.right.map((column) => (
+        <col key={`right-${column}`} style={{ width: width(column, rightCode) }} />
+      ))}
     </colgroup>
   );
 };

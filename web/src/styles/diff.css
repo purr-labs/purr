@@ -281,7 +281,10 @@ td.code.del {
 td.num.del {
   background: var(--del-gutter);
 }
-.diff-table td.empty {
+/* Also a move marker's empty half over a side with no line, so it matches the
+   placeholder cells beneath it. */
+.diff-table td.empty,
+.diff-table td.move-marker-empty-bare {
   background: var(--bg-sunken);
   /* The generic `.empty` pane rule sets `display: grid`, which would pull
      these placeholder cells out of table-cell layout — under the fixed
@@ -1018,6 +1021,26 @@ table.diff-table.nowrap:not(.split) td.num.range-selected {
   background: var(--bg-sunken);
   border-top: 1px solid var(--border-muted);
   border-bottom: 1px solid var(--border-muted);
+}
+
+/* Split view: each marker fills only its own side's half; the other half
+   stays plain so the banner reads as belonging to the code beneath it. */
+.move-marker-row.move-marker-row-split {
+  background: none;
+}
+
+.move-marker-row-split .move-marker-cell + .move-marker-cell {
+  border-left: 1px solid var(--border-muted);
+}
+
+.move-marker-row-split .move-marker-content {
+  flex-wrap: wrap;
+  row-gap: var(--space-2);
+}
+
+.move-marker-row-split .move-marker-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .move-marker-content {
