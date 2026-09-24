@@ -5,6 +5,7 @@
   "nodeModulesDir": "manual",
   "imports": {
     "@purr/api-types": "./packages/api-types/src/index.ts",
+    "@purr/diff": "./packages/diff/src/index.ts",
     "@purr/github-refs": "./packages/github-refs/src/index.ts",
     "@purr/scope": "./packages/scope/src/index.ts"
   },

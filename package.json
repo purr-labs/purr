@@ -10,7 +10,7 @@
   "scripts": {
     "test": "node --test test/*.test.ts && pnpm run test:web",
     "test:web": "vitest run --config web/vite.config.ts",
-    "typecheck": "tsc --noEmit && tsc -p web --noEmit && deno check desktop/main.ts",
+    "typecheck": "tsc --noEmit && tsc -p web --noEmit && deno check --node-modules-dir=none desktop/main.ts",
     "lint": "oxlint --type-aware",
     "fmt": "oxfmt",
     "fmt:check": "oxfmt --check",
