@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObje
 import type { CodeMove, MovesResponse, Side } from "@purr/api-types";
 import type { BlobLinesRequest, BlobLinesState } from "../queries.ts";
 import { isGestureActive, onGestureIdle, setProgrammaticScroll } from "./gesture.ts";
+import { cssEscape } from "./cssEscape.ts";
 import { COALESCE_WINDOW_MS } from "./events.ts";
 
 export interface ContextLineEntry {
@@ -134,9 +135,6 @@ export interface VisibleRowAnchor {
   offsetTop: number;
   sectionPath?: string | null;
 }
-
-const cssEscape = (s: string): string =>
-  typeof CSS !== "undefined" && CSS?.escape ? CSS.escape(s) : s.replace(/["\\]/g, "\\$&");
 
 /**
  * Identifies the first visible row in the scroll container using binary search (O(log N))

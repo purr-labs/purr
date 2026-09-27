@@ -244,6 +244,8 @@ describe("JumpBar folder-view toggle", () => {
     expect(screen.getAllByText("src").length).toBeGreaterThan(0);
     const button = screen.getByText("Folder view");
     expect(button.getAttribute("aria-pressed")).toBe("true");
+    // The pressed toggle is the only folder-view marker; no separate chip.
+    expect(screen.queryByText("folder view")).toBeNull();
     fireEvent.click(button);
     expect(useUi.getState().dir).toBeNull();
     expect(useUi.getState().path).toBe("src/widget.ts");

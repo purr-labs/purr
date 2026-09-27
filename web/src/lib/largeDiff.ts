@@ -159,6 +159,13 @@ export interface HunkChunk<Row> {
    * which chunks start out mounted. */
   startRow: number;
   ranges: ChunkRanges;
+  /**
+   * The chunk's React key: the lines it covers. A chunk's mounted state is
+   * permanent, so a key by position would hand it to whichever chunk takes
+   * that slot when the chunking changes (a context switch turns one chunk per
+   * small hunk into 200-row slices), mounting rows nowhere near the viewport.
+   */
+  key: string;
 }
 
 /**
@@ -176,12 +183,14 @@ export const buildChunks = <Row>(
   let startRow = 0;
   rowsByHunk.forEach((hunkRows, hunkIndex) => {
     chunkList(hunkRows, CHUNK_ROWS).forEach((rows, chunkIndex) => {
+      const ranges = chunkRanges(rows.map(anchorsOf));
       chunks.push({
         hunkIndex,
         head: null,
         rows,
         startRow,
-        ranges: chunkRanges(rows.map(anchorsOf)),
+        ranges,
+        key: `${ranges.leftMin}-${ranges.leftMax}:${ranges.rightMin}-${ranges.rightMax}`,
       });
       startRow += rows.length + (chunkIndex === 0 ? 1 : 0);
     });

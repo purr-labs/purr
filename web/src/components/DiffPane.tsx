@@ -144,7 +144,9 @@ import { inSelection, selectionAnchor } from "../lib/lineSelection.ts";
 import { useSplitSelectionIsolation } from "../lib/useSplitSelectionIsolation.ts";
 import { REACTION_CONTENTS, REACTION_EMOJI } from "../lib/reactions.ts";
 import { resolveCommentLink, type CommentLinkContext } from "../lib/commentLinkTarget.ts";
+import { displayPrefsChange, displayPrefsKey, useDisplayPrefs } from "../lib/displayPrefs.ts";
 import { hasSuggestion, rangeText } from "../lib/suggestions.ts";
+import { LAYOUT_CORRECTION_MS, useReaderPlace, type ReaderPlace } from "../lib/useReaderPlace.ts";
 import { isThreadCollapsed } from "../lib/threadCollapse.ts";
 import {
   commentSnippet,
@@ -217,7 +219,6 @@ import {
   closeNoteForm,
   dragLineSelection,
   editDraftKey,
-  effectiveContext,
   fileDraftKey,
   focusOn,
   lineDraftKey,
@@ -2017,6 +2018,9 @@ const AnnotationsContext = createContext<AnnotationPlacements>(NO_ANNOTATION_PLA
 /** The active file's placements, for the thread cards' suggestion anchors (see `useThreadAnchor`). */
 const PlacementsContext = createContext<ThreadPlacements>(NO_PLACEMENTS);
 
+/** The pane's reader-place hook, for the split divider's drag intent (see `SplitResizeHandle`). */
+export const ReaderPlaceContext = createContext<Pick<ReaderPlace, "hold" | "extend"> | null>(null);
+
 /** The pane's scroll container, for the few writes a thread card makes to keep its place. */
 const DiffScrollerContext = createContext<RefObject<HTMLDivElement | null> | null>(null);
 
@@ -3380,30 +3384,6 @@ const UnifiedRow = memo(function UnifiedRow({
   );
 });
 
-/** Consecutive frames needing no meaningful scroll correction before the
- * anchor reconciler considers the geometry settled and stands down. Two rather
- * than one so a single quiet frame in the middle of an avalanche of mounting
- * sections does not end the loop early. */
-const RECONCILE_QUIET_FRAMES = 2;
-
-/** `performance.now()` where available (monotonic), else the wall clock. */
-const now = (): number =>
-  typeof performance !== "undefined" && typeof performance.now === "function"
-    ? performance.now()
-    : Date.now();
-
-/**
- * How long a context/view cycle keeps correcting for late geometry. Folder
- * sections fetch and mount over seconds, and each arrival moves content above
- * the anchor, so the window has to outlast them. A user scroll gesture closes
- * the session well before this.
- */
-const CONTEXT_CORRECTION_MS = 4000;
-
-/** A pane toggle or resize relays out within a frame or two; it needs only
- * enough window to cover the re-wrap that follows. */
-const LAYOUT_CORRECTION_MS = 600;
-
 /** How far down (px) chunks start out mounted before any IntersectionObserver
  * has fired: the estimated first viewport plus the shared section overscan. */
 const chunkSeedPx = (): number =>
@@ -3553,9 +3533,9 @@ const UnifiedRows = memo(function UnifiedRows({
   );
   if (chunks) {
     const seedPx = chunkSeedPx();
-    return chunks.map((chunk, chunkIndex) => (
+    return chunks.map((chunk) => (
       <RowChunk
-        key={chunkIndex}
+        key={chunk.key}
         columns={totalCols}
         rowCount={chunk.rows.length + (chunk.head ? 1 : 0)}
         ranges={chunk.ranges}
@@ -3920,9 +3900,9 @@ const SplitRows = memo(function SplitRows({
   );
   if (chunks) {
     const seedPx = chunkSeedPx();
-    return chunks.map((chunk, chunkIndex) => (
+    return chunks.map((chunk) => (
       <RowChunk
-        key={chunkIndex}
+        key={chunk.key}
         columns={totalCols}
         rowCount={chunk.rows.length + (chunk.head ? 1 : 0)}
         ranges={chunk.ranges}
@@ -4238,6 +4218,13 @@ const SplitResizeHandle = ({
   onChange: (ratio: number) => void;
   onReset: () => void;
 }): ReactNode => {
+  // The drag re-wraps every line on both sides: a layout intent. The press
+  // opens it; every painted frame and the release extend it without aligning
+  // there, because the frame's column widths have not been laid out yet (a
+  // read now would force a synchronous layout every frame). The re-wrap is
+  // aligned when the pane's resize observer sees it, after layout. Only
+  // `scrollTop` is written; no React state changes mid-drag.
+  const reader = useContext(ReaderPlaceContext);
   // The current drag's document-level listener teardown, if a drag is live —
   // also called on unmount, so switching files (e.g. `j`/`k`) mid-drag can't
   // leak listeners that would otherwise sit until a pointerup that may never
@@ -4268,6 +4255,7 @@ const SplitResizeHandle = ({
     const usable = rect.width - 2 * GUTTER_WIDTH;
     if (usable <= 0) return;
     const dragPointer = event.pointerId;
+    reader?.hold(LAYOUT_CORRECTION_MS);
     let latest = ratio;
     let frame: number | null = null;
     /**
@@ -4289,6 +4277,7 @@ const SplitResizeHandle = ({
       // A plain px offset while the pointer is down, so the handle tracks it
       // without a React render.
       self.style.left = `${GUTTER_WIDTH + usable * (latest / 100)}px`;
+      reader?.extend(LAYOUT_CORRECTION_MS);
     };
     const move = (moveEvent: PointerEvent): void => {
       if (moveEvent.pointerId !== dragPointer) return;
@@ -4335,6 +4324,7 @@ const SplitResizeHandle = ({
        */
       self.style.left = splitHandleLeft(latest);
       onChange(latest);
+      reader?.extend(LAYOUT_CORRECTION_MS);
     };
     document.addEventListener("pointermove", move);
     document.addEventListener("pointerup", end);
@@ -4352,7 +4342,11 @@ const SplitResizeHandle = ({
         style={{ left: splitHandleLeft(ratio) }}
         aria-label="Drag to resize the split"
         onPointerDown={onPointerDown}
-        onDoubleClick={onReset}
+        onDoubleClick={() => {
+          onReset();
+          // Resetting to 50/50 re-wraps both sides just as a drag does.
+          reader?.extend(LAYOUT_CORRECTION_MS);
+        }}
       />
     </Tooltip>
   );
@@ -5095,19 +5089,8 @@ export const FileDiffBody = memo(function FileDiffBody({
  * position on every refresh, which is the worse trade for the common case (a
  * refresh that changes nothing about the file being read).
  */
-import {
-  captureContextAnchors,
-  copyPanelScrollMemory,
-  panelAnchors,
-  scrollMemory,
-  type CapturedContext,
-} from "../lib/panels.ts";
+import { copyPanelScrollMemory, scrollMemory } from "../lib/panels.ts";
 export { copyPanelScrollMemory };
-
-const cssEscape = (s: string): string =>
-  typeof CSS !== "undefined" && typeof CSS.escape === "function"
-    ? CSS.escape(s)
-    : s.replace(/"/g, '\\"');
 
 const ScopeContextBanner = ({ scope }: { scope: string }): ReactNode => {
   const session = useSession().data;
@@ -5240,16 +5223,9 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   useEffect(() => {
     if (reviewThreads) pruneThreadCollapse(reviewThreads.map((thread) => thread.id));
   }, [reviewThreads]);
-  const view = useUi((state) => state.view);
-  const context = useUi(effectiveContext);
-  // Subscribed here, not just inside `FileDiffBody`, because both are display
-  // preferences that move the reader's content and so must open a scroll
-  // correction — see `displayPrefsChanged`.
-  const wrapEnabled = useUi((state) => state.wrap);
-  const hideWhitespace = useUi((state) => state.hideWhitespace);
-  // Collapse-all / expand-all changes every thread's height: a display
-  // preference like `wrap`, with the same scroll handling.
-  const commentsMode = useUi((state) => state.commentsMode);
+  // Every preference that moves rows within the document (see
+  // lib/displayPrefs.ts): each one holds the reader's place when it changes.
+  const prefs = useDisplayPrefs();
   const booted = useUi((state) => state.booted);
   // In folder view the sections fetch their own diffs; this query only feeds
   // the single-file scroll gating below. A gated (collapsed) large diff is
@@ -5274,62 +5250,20 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   // land once the rows exist, and the "n" → "y" flip when the diff arrives is
   // what re-runs it at that moment.
   const navKey = `${scope} ${viewedKey}`;
-  const contentKey = `${scope} ${viewedKey} ${context} ${view} ${wrapEnabled ? "w" : "-"} ${
-    hideWhitespace ? "s" : "-"
-  } ${commentsMode} ${hasContent ? "y" : "n"}`;
+  const contentKey = `${scope} ${viewedKey} ${displayPrefsKey(prefs)} ${hasContent ? "y" : "n"}`;
   const scrollSlot = `${memoryKey}|${contentKey}`;
 
   const prevNavKeyRef = useRef(navKey);
-  const prevContextRef = useRef(context);
-  const prevViewRef = useRef(view);
-  const prevWrapRef = useRef(wrapEnabled);
-  const prevHideWhitespaceRef = useRef(hideWhitespace);
-  const prevCommentsModeRef = useRef(commentsMode);
+  const prevPrefsRef = useRef(prefs);
 
   /**
-   * Whether a DISPLAY PREFERENCE changed — as opposed to the reader navigating
-   * somewhere new. Every one of these keeps the same document on screen while
-   * moving its content, so each has to hold the reader's place:
-   *
-   *  - `context`  — reveals or hides context lines (refetches).
-   *  - `view`     — rebuilds the table as split or unified.
-   *  - `wrap`     — re-wraps every line, so every row changes height.
-   *  - `hideWhitespace` — whitespace-only hunks appear or vanish (refetches).
-   *  - `commentsMode` — collapse-all / expand-all resizes every thread card.
-   *
-   * `wrap` and `hideWhitespace` were missing from all of this, and the effect
-   * was exactly what you would predict: no anchor was captured before the
-   * commit, no correction session opened, and the height observer had no
-   * session to extend, so toggling either one simply dropped the reader
-   * wherever the new layout happened to put them. Measured on a 900-row split
-   * diff: -3,099px for wrap and -3,086px for whitespace.
+   * A display preference changed on the same document, as opposed to the
+   * reader navigating somewhere new: what it asks of the reader's place, or
+   * null. Every such change keeps the document on screen while moving its
+   * rows, so each one holds the place (lib/displayPrefs.ts lists them).
    */
-  const displayPrefsChanged =
-    prevContextRef.current !== context ||
-    prevViewRef.current !== view ||
-    prevWrapRef.current !== wrapEnabled ||
-    prevHideWhitespaceRef.current !== hideWhitespace ||
-    prevCommentsModeRef.current !== commentsMode;
+  const prefsChange = displayPrefsChange(prevPrefsRef.current, prefs);
 
-  /**
-   * How long the correction session for the CURRENT cycle should stay open,
-   * decided while the `prev*` refs still describe the old state.
-   *
-   * `context` and `hideWhitespace` both re-key the diff query, so their new
-   * rows arrive over the network and in folder view keep arriving section by
-   * section — that needs the long window. `view` rebuilds the whole table and
-   * is given the same. A `wrap` toggle is a synchronous re-wrap: it is done by
-   * the next frame, and a long window would only leave a correction armed
-   * across a gesture the reader might start.
-   */
-  const correctionWindowForCycle = (): number =>
-    prevContextRef.current !== context ||
-    prevHideWhitespaceRef.current !== hideWhitespace ||
-    prevViewRef.current !== view
-      ? CONTEXT_CORRECTION_MS
-      : LAYOUT_CORRECTION_MS;
-  const pendingWindowRef = useRef(CONTEXT_CORRECTION_MS);
-  const latestAnchorsRef = useRef<CapturedContext | null>(null);
   /**
    * The file a focused line belongs to, for scoping anchor lookups.
    *
@@ -5337,81 +5271,52 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
    * writes it), which is exactly the file whose gutter the user clicked — and
    * `"SIDE:line"` keys repeat across a folder document, so without this the
    * focus line resolves to whichever mounted section happens to come first.
+   * The single-file pane renders no sections at all, so there the key is
+   * unique and the lookup is not scoped (a scope would match nothing, and the
+   * clicked line would silently lose to the first visible row).
    */
-  const focusSectionPath = path;
+  const focusSectionPath = dir === null ? null : path;
 
-  const pendingDisplayPrefCycleRef = useRef<CapturedContext | null>(null);
-  /**
-   * The anchor the last display change aligned to, and the scroll position that
-   * alignment left. A browser scrolls in whole pixels, so a correction that
-   * needs a fractional scroll lands up to half a pixel off; capturing afresh
-   * from there made every further toggle start from the rounded position, and
-   * the error only ever grew (measured: 3px after six collapse-all toggles).
-   * While the reader has neither scrolled nor moved the focus since, the next
-   * change aims at this same anchor instead, so the error never compounds.
-   */
-  const carriedCycleRef = useRef<{ saved: CapturedContext; scrollTop: number } | null>(null);
-  const lastCapturedScrollTopRef = useRef<number | null>(null);
-  /** The scroll delta the last `alignTargetInView` pass had to apply. */
-  const lastAlignDeltaRef = useRef(0);
+  const focusedLine = useUi((state) => (active ? state.focusLine : null));
+  const reader = useReaderPlace({
+    container,
+    active,
+    focusLine: focusedLine,
+    focusSectionPath,
+    memoryKey,
+    scrollSlot,
+    hasContent,
+    documentKey: navKey,
+  });
 
-  // Capture the lines in view BEFORE layout commits, whenever a display
-  // preference changed on the same document (see `displayPrefsChanged`).
-  if (displayPrefsChanged && prevNavKeyRef.current === navKey) {
-    const carried = carriedCycleRef.current;
-    if (
-      !pendingDisplayPrefCycleRef.current &&
-      carried !== null &&
-      container.current !== null &&
-      carried.scrollTop === container.current.scrollTop &&
-      carried.saved.focusLine === (active ? useUi.getState().focusLine : null)
-    ) {
-      pendingWindowRef.current = correctionWindowForCycle();
-      pendingDisplayPrefCycleRef.current = carried.saved;
-    }
-    if (!pendingDisplayPrefCycleRef.current) {
-      pendingWindowRef.current = correctionWindowForCycle();
-      // The remembered capture is PREFERRED, because the offset has to predate
-      // whatever is about to change the geometry — that is the whole point of
-      // an anchor, and by the time this render runs the DOM may already have
-      // moved.
-      //
-      // But only if it actually names a row to aim at. Sections mount their
-      // rows asynchronously, after the scroll that captured them, and mounting
-      // fires no scroll event — so the remembered capture can describe a moment
-      // when nothing on screen had rows yet. Reusing one of those left the
-      // reconciler with no anchors, or with only a section box that cannot
-      // move (an image diff, say); it measured no drift and concluded it was
-      // finished, which is how a 192-file folder document ended up ~1000px out
-      // on every context change. A bare `visibleSectionPath` is deliberately
-      // NOT enough to count as usable, for exactly that reason.
-      const remembered = latestAnchorsRef.current;
-      const currentFocus = active ? useUi.getState().focusLine : null;
-      const usable =
-        remembered !== null &&
-        // A remembered capture is only usable if it knows about the CURRENT
-        // focus. Clicking a line sets `focusLine` and fires no scroll event, so
-        // the last capture predates the click and carries `focusLine: null` —
-        // reusing it skipped the "keep the focused line put" rule entirely and
-        // fell back to preserving the topmost visible row instead. At a wider
-        // context the rows between the two expand, so the line the user had
-        // just clicked was thrown thousands of pixels down the document. This
-        // is the case the user hit.
-        remembered.focusLine === currentFocus &&
-        (remembered.anchors.length > 0 ||
-          (remembered.focusLine !== null &&
-            remembered.focusedInView &&
-            remembered.focusedOffsetTop !== null));
-      pendingDisplayPrefCycleRef.current =
-        usable || !container.current
-          ? remembered
-          : captureContextAnchors(
-              container.current,
-              active ? useUi.getState().focusLine : null,
-              focusSectionPath,
-            );
-    }
-  }
+  // The divider only needs `hold`, whose identity never changes: a stable
+  // context value, so no section re-renders when this pane does.
+  const readerHold = useMemo(
+    () => ({ hold: reader.hold, extend: reader.extend }),
+    [reader.hold, reader.extend],
+  );
+
+  // A display preference changed on the same document: hold the place, for
+  // the window its change asks for. A layout effect, so the first alignment
+  // lands after the new layout commits and before it paints.
+  useLayoutEffect(() => {
+    if (!prefsChange || prevNavKeyRef.current !== navKey) return;
+    prevPrefsRef.current = prefs;
+    reader.hold(prefsChange.windowMs);
+    // A single file's new rows can arrive after the window (a large file, a
+    // slow server); the place is still held when they do. Folder sections
+    // arrive section by section inside the session instead.
+    if (prefsChange.refetches && dir === null) reader.awaitData();
+  }, [prefs, navKey]);
+
+  // The single-file diff's placeholder (the previous context's rows) has been
+  // replaced by the data a display change asked for.
+  const wasPlaceholderRef = useRef(diff.isPlaceholderData);
+  useLayoutEffect(() => {
+    const was = wasPlaceholderRef.current;
+    wasPlaceholderRef.current = diff.isPlaceholderData;
+    if (was && !diff.isPlaceholderData) reader.dataArrived();
+  }, [diff.isPlaceholderData]);
 
   // Content the reader has been at before comes back where they left it;
   // anything new starts at the top.
@@ -5419,7 +5324,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   useEffect(() => {
     if (scrollKey === contentKey) return;
     const prevNav = prevNavKeyRef.current;
-    const prefsChanged = displayPrefsChanged;
+    const prefsChanged = prefsChange !== null;
     prevNavKeyRef.current = navKey;
     setScrollKey(contentKey);
 
@@ -5432,13 +5337,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     if (prevNav === navKey && prefsChanged) {
       return;
     }
-    // Somewhere new: the last change's anchor describes another document.
-    carriedCycleRef.current = null;
-    prevContextRef.current = context;
-    prevViewRef.current = view;
-    prevWrapRef.current = wrapEnabled;
-    prevHideWhitespaceRef.current = hideWhitespace;
-    prevCommentsModeRef.current = commentsMode;
+    prevPrefsRef.current = prefs;
 
     if (container.current) {
       container.current.scrollTop = scrollMemory.get(scrollSlot) ?? 0;
@@ -5451,8 +5350,12 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
           target.scrollIntoView({ block: "center" });
         }
       }
+      // Where the reader now is on this document: its place. Reported here
+      // rather than left to the scroll event, which arrives a frame later, or
+      // not at all when the position did not change.
+      reader.onScroll(container.current.scrollTop);
     }
-  }, [scrollKey, contentKey, scrollSlot, navKey, context, view]);
+  }, [scrollKey, contentKey, scrollSlot, navKey, prefs]);
 
   // On (re)mount the state above starts equal to `contentKey`, so the effect
   // never fires — restore this slot once the content is up.
@@ -5473,409 +5376,8 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
         target.scrollIntoView({ block: "center" });
       }
     }
+    reader.onScroll(container.current.scrollTop);
   }, [hasContent, scrollSlot, active]);
-
-  const alignTargetInView = useCallback(
-    (saved: CapturedContext): boolean => {
-      if (!container.current) return false;
-      let targetEl: HTMLElement | null = null;
-      let targetOffsetTop: number | null = null;
-      let preserveExactOffset = false;
-
-      // 1. Priority: line in focus ONLY IF IT WAS IN VIEW
-      const focusTarget = (active ? useUi.getState().focusLine : null) ?? saved.focusLine;
-      if (focusTarget && saved.focusedInView && saved.focusedOffsetTop !== null) {
-        const selector = saved.focusedSectionPath
-          ? `[data-section-path="${cssEscape(saved.focusedSectionPath)}"] [data-line-key="${focusTarget}"], [data-section-path="${cssEscape(saved.focusedSectionPath)}"] [data-left-key="${focusTarget}"], [data-section-path="${cssEscape(saved.focusedSectionPath)}"] [data-right-key="${focusTarget}"]`
-          : `[data-line-key="${focusTarget}"], [data-left-key="${focusTarget}"], [data-right-key="${focusTarget}"]`;
-        // No unscoped fallback. A `"SIDE:line"` key repeats across a folder
-        // document, so widening the search to the whole container would find
-        // the same line number in a different FILE and scroll there — the very
-        // failure this anchor exists to prevent. If the row is not in its own
-        // section yet (its chunk has not mounted), the reconciler simply tries
-        // again on the next frame.
-        targetEl = container.current.querySelector<HTMLElement>(selector);
-        if (targetEl) {
-          targetOffsetTop = saved.focusedOffsetTop;
-          preserveExactOffset = true;
-        }
-      }
-
-      // 2. Priority: the thread card the reader was in (see `ThreadAnchor`).
-      // Held at its exact offset, unless the card has shrunk so far (a
-      // collapse) that it would sit wholly above the viewport there: then its
-      // top goes to the viewport top, so the summary is what the reader sees.
-      if (!targetEl && saved.thread) {
-        const inSection = saved.thread.sectionPath
-          ? `[data-section-path="${cssEscape(saved.thread.sectionPath)}"] `
-          : "";
-        const card = container.current.querySelector<HTMLElement>(
-          `${inSection}[data-thread-id="${cssEscape(saved.thread.id)}"]`,
-        );
-        if (card) {
-          targetEl = card;
-          const height = card.getBoundingClientRect().height;
-          targetOffsetTop = saved.thread.offsetTop + height > 0 ? saved.thread.offsetTop : 0;
-          preserveExactOffset = true;
-        }
-      }
-
-      // 3. Priority: lines that were previously visible in view
-      if (!targetEl && saved.anchors.length > 0) {
-        for (const anchor of saved.anchors) {
-          const selector = anchor.sectionPath
-            ? `[data-section-path="${cssEscape(anchor.sectionPath)}"] [data-line-key="${anchor.key}"], [data-section-path="${cssEscape(anchor.sectionPath)}"] [data-left-key="${anchor.key}"], [data-section-path="${cssEscape(anchor.sectionPath)}"] [data-right-key="${anchor.key}"]`
-            : `[data-line-key="${anchor.key}"], [data-left-key="${anchor.key}"], [data-right-key="${anchor.key}"]`;
-          const candidate = container.current.querySelector<HTMLElement>(selector);
-          if (candidate) {
-            targetEl = candidate;
-            targetOffsetTop = anchor.offsetTop;
-            preserveExactOffset = true;
-            break;
-          }
-        }
-      }
-
-      // 4. Priority: visible section in Folder View if no code row matched (e.g. section header/placeholder in view)
-      if (!targetEl && saved.visibleSectionPath) {
-        const sectionEl = container.current.querySelector<HTMLElement>(
-          `[data-section-path="${cssEscape(saved.visibleSectionPath)}"]`,
-        );
-        if (sectionEl) {
-          targetEl = sectionEl;
-          if (saved.sectionOffsetTop !== null && saved.sectionOffsetTop !== undefined) {
-            targetOffsetTop = saved.sectionOffsetTop;
-            preserveExactOffset = true;
-          }
-        }
-      }
-
-      // 5. Fallback: line in focus even if previously out of view. Scoped to
-      // its own file for the same reason as priority 1 — an unscoped match
-      // here scrolled to a same-numbered line in a different file, which in a
-      // folder document is a jump of thousands of pixels.
-      if (!targetEl && focusTarget) {
-        const selector = saved.focusedSectionPath
-          ? `[data-section-path="${cssEscape(saved.focusedSectionPath)}"] [data-line-key="${focusTarget}"], [data-section-path="${cssEscape(saved.focusedSectionPath)}"] [data-left-key="${focusTarget}"], [data-section-path="${cssEscape(saved.focusedSectionPath)}"] [data-right-key="${focusTarget}"]`
-          : `[data-line-key="${focusTarget}"], [data-left-key="${focusTarget}"], [data-right-key="${focusTarget}"]`;
-        targetEl = container.current.querySelector<HTMLElement>(selector);
-      }
-
-      if (targetEl) {
-        const containerRect = container.current.getBoundingClientRect();
-        if (preserveExactOffset && targetOffsetTop !== null && containerRect.height > 0) {
-          const newOffset = targetEl.getBoundingClientRect().top - containerRect.top;
-          const delta = newOffset - targetOffsetTop;
-          container.current.scrollTop += delta;
-          // How far this pass had to move things. The reconciler reads it to
-          // decide whether the geometry has settled; a residual near zero means
-          // the anchor is where it was asked to be and the loop can stop.
-          lastAlignDeltaRef.current = delta;
-          const afterRect = targetEl.getBoundingClientRect();
-          const cRect = container.current.getBoundingClientRect();
-          if (afterRect.bottom <= cRect.top || afterRect.top >= cRect.bottom) {
-            targetEl.scrollIntoView({ block: "center" });
-            lastAlignDeltaRef.current = Infinity;
-          }
-        } else {
-          // No usable geometry (jsdom, a zero-height pane) or no remembered
-          // offset: centring is the only meaningful answer, and it is not a
-          // measurable correction, so the reconciler must not treat it as
-          // convergence evidence either way.
-          targetEl.scrollIntoView({ block: "center" });
-          lastAlignDeltaRef.current = 0;
-        }
-        scrollMemory.set(scrollSlot, container.current.scrollTop);
-        // Our own write must not read back as a user scroll on the next scroll
-        // event. Without this the handler re-captured the anchor from the
-        // POST-correction position, so each pass re-based the target it was
-        // converging on and repeated corrections drifted.
-        lastCapturedScrollTopRef.current = container.current.scrollTop;
-        return true;
-      }
-      lastAlignDeltaRef.current = 0;
-      return false;
-    },
-    [active, scrollSlot],
-  );
-
-  // Keep current lines in view when cycling diff context or toggling view mode (split/unified)
-  useLayoutEffect(() => {
-    if (!container.current || !hasContent) return;
-
-    const isDisplayPrefCycle =
-      pendingDisplayPrefCycleRef.current !== null ||
-      (displayPrefsChanged && prevNavKeyRef.current === navKey);
-
-    if (isDisplayPrefCycle) {
-      const saved = pendingDisplayPrefCycleRef.current ?? latestAnchorsRef.current;
-      prevContextRef.current = context;
-      prevViewRef.current = view;
-      prevWrapRef.current = wrapEnabled;
-      prevHideWhitespaceRef.current = hideWhitespace;
-      prevCommentsModeRef.current = commentsMode;
-
-      if (saved) {
-        const aligned = alignTargetInView(saved);
-        carriedCycleRef.current = { saved, scrollTop: container.current.scrollTop };
-        if (aligned && dir === null && !diff.isPlaceholderData) {
-          pendingDisplayPrefCycleRef.current = null;
-        }
-      }
-    }
-
-    const captured = captureContextAnchors(
-      container.current,
-      active ? useUi.getState().focusLine : null,
-      focusSectionPath,
-    );
-    latestAnchorsRef.current = captured;
-    panelAnchors.set(memoryKey, captured);
-    lastCapturedScrollTopRef.current = container.current.scrollTop;
-  }, [
-    hasContent,
-    diff.isPlaceholderData,
-    context,
-    view,
-    active,
-    navKey,
-    dir,
-    alignTargetInView,
-    memoryKey,
-  ]);
-
-  /**
-   * The pane's one scroll-anchor reconciler.
-   *
-   * Replaces a `MutationObserver` on the whole `.diff` subtree that re-ran
-   * `alignTargetInView` on every mutation batch and switched itself off after
-   * 400ms of quiet, capped at 2500ms. Two things were wrong with that shape:
-   *
-   *  - It stopped on a CLOCK, not on being finished. In a folder document at
-   *    full context, sections and row chunks keep mounting well past 2.5s, so
-   *    the observer disconnected while content above the anchor was still
-   *    growing and left the final resting position simply wrong.
-   *  - While it ran it was a non-contractive loop: align writes `scrollTop`,
-   *    that moves the near set, the observer mounts sections, those are
-   *    mutations, which align again — each pass re-deriving its target from a
-   *    seconds-old captured offset.
-   *
-   * This version converges instead. Each pass applies the residual between
-   * where the anchor is and where it was, and stops once two consecutive
-   * frames need no meaningful correction. Geometry that keeps changing keeps it
-   * armed for as long as that takes — which is the point.
-   */
-  const reconcileFrameRef = useRef<number | null>(null);
-  /**
-   * Whether a correction pass is already scheduled.
-   *
-   * Tracked separately from the frame handle because the handle is assigned
-   * AFTER `requestAnimationFrame` returns — which, with a synchronous
-   * scheduler, is after the callback has already run and cleared it. Keying
-   * the "already scheduled" test off the handle therefore left it looking
-   * permanently pending and silently dropped every later pass.
-   */
-  const scheduledRef = useRef(false);
-  const quietFramesRef = useRef(0);
-  /**
-   * True while a correction loop is in flight.
-   *
-   * Anchor re-capture must be frozen for the duration. A correction writes
-   * `scrollTop`, and content mounting under it fires more scroll events, so the
-   * scroll handler would re-capture the anchor from the half-corrected position
-   * and the loop would then faithfully converge on that — measurably: the
-   * focused line was restored correctly, then drifted ~300px and settled there.
-   * `alignTargetInView` suppressing its own single write was not enough,
-   * because the events that matter arrive on later frames.
-   */
-  const reconcilingRef = useRef(false);
-
-  /**
-   * The open correction SESSION, if any: `until` is when it lapses.
-   *
-   * Corrections are only ever allowed inside one of these, and only an explicit
-   * intent opens one — a context/view cycle, a sidebar/inspector toggle, a pane
-   * resize. This gate is the whole reason the session exists.
-   *
-   * Without it, the content-height observer opened a correction on ANY height
-   * change. In folder view, scrolling is itself a height change: the near-set
-   * observer mounts and unmounts sections as they pass the viewport. So a fast
-   * scroll fed itself — height changes, a correction runs, it writes
-   * `scrollTop` back toward an anchor the reader has already left, that moves
-   * the near set, more sections mount, the height changes again. The view
-   * shook and dragged itself backwards against the scroll; measured, 48 of 50
-   * scroll steps were pulled back, by up to 600px.
-   *
-   * Free scrolling now performs no corrections at all. The observer may only
-   * EXTEND a session that an intent already opened, which is what keeps late
-   * content (sections still arriving seconds after a context switch) correct.
-   */
-  const correctionRef = useRef<{ until: number } | null>(null);
-
-  /** Abandon any correction in flight and re-arm normal anchor tracking. */
-  const endCorrection = useCallback(() => {
-    correctionRef.current = null;
-    reconcilingRef.current = false;
-    scheduledRef.current = false;
-    quietFramesRef.current = 0;
-    pendingDisplayPrefCycleRef.current = null;
-    if (reconcileFrameRef.current !== null && typeof cancelAnimationFrame !== "undefined") {
-      cancelAnimationFrame(reconcileFrameRef.current);
-    }
-    reconcileFrameRef.current = null;
-  }, []);
-
-  const reconcile = useCallback(() => {
-    scheduledRef.current = false;
-    reconcileFrameRef.current = null;
-    const correction = correctionRef.current;
-    // The session may have been closed under us by a user scroll, or lapsed.
-    if (!correction || now() > correction.until) {
-      endCorrection();
-      return;
-    }
-    const saved = pendingDisplayPrefCycleRef.current ?? latestAnchorsRef.current;
-    if (!saved || !container.current) {
-      endCorrection();
-      return;
-    }
-    const before = container.current.scrollTop;
-    alignTargetInView(saved);
-    carriedCycleRef.current = { saved, scrollTop: container.current.scrollTop };
-    const moved = Math.abs(container.current.scrollTop - before);
-    // `Infinity` means the pass gave up on offset preservation and centred the
-    // target instead; that is a deliberate jump, not a residual to chase.
-    const settled = moved < 1 || lastAlignDeltaRef.current === Infinity;
-    quietFramesRef.current = settled ? quietFramesRef.current + 1 : 0;
-    if (quietFramesRef.current >= RECONCILE_QUIET_FRAMES) {
-      // The loop stops, but the session stays open until it lapses, so a later
-      // burst of content — a folder section whose fetch lands seconds after the
-      // context switch — can still be corrected for. Re-capture stays frozen
-      // meanwhile, so the anchor cannot be re-based onto corrected geometry.
-      reconcilingRef.current = false;
-      if (reconcileFrameRef.current !== null && typeof cancelAnimationFrame !== "undefined") {
-        cancelAnimationFrame(reconcileFrameRef.current);
-      }
-      reconcileFrameRef.current = null;
-      scheduledRef.current = false;
-      return;
-    }
-    if (typeof requestAnimationFrame !== "undefined") {
-      scheduledRef.current = true;
-      reconcileFrameRef.current = requestAnimationFrame(reconcile);
-    }
-  }, [alignTargetInView, endCorrection]);
-
-  /** Schedule a correction pass inside the OPEN session. Coalesced per frame. */
-  const runCorrection = useCallback(() => {
-    if (!hasContent || !correctionRef.current) return;
-    quietFramesRef.current = 0;
-    reconcilingRef.current = true;
-    if (scheduledRef.current) return;
-    if (typeof requestAnimationFrame === "undefined") {
-      reconcile();
-      return;
-    }
-    scheduledRef.current = true;
-    reconcileFrameRef.current = requestAnimationFrame(reconcile);
-  }, [hasContent, reconcile]);
-
-  /**
-   * Open a correction session and start correcting.
-   *
-   * `windowMs` is how long late geometry changes may still be corrected for.
-   * A context cycle needs seconds, because folder sections fetch and mount
-   * over that long; a pane toggle or resize settles within a frame or two, so
-   * its window is short. A user scroll gesture closes the session early
-   * regardless — see the cancel handlers on the scroll container.
-   */
-  const beginCorrection = useCallback(
-    (windowMs: number) => {
-      if (!hasContent) return;
-      correctionRef.current = { until: now() + windowMs };
-      runCorrection();
-    },
-    [hasContent, runCorrection],
-  );
-
-  useEffect(
-    () => () => {
-      if (reconcileFrameRef.current !== null && typeof cancelAnimationFrame !== "undefined") {
-        cancelAnimationFrame(reconcileFrameRef.current);
-      }
-    },
-    [],
-  );
-
-  /**
-   * `armReconcile` behind a ref, so the observers that drive it install ONCE.
-   *
-   * `alignTargetInView` depends on `scrollSlot`, which contains `context` — so
-   * `armReconcile`'s identity changes on exactly the events the reconciler
-   * exists to handle. With the callback in a dependency list, each of those
-   * events tore its observers down and rebuilt them, and a rebuilt observer
-   * takes the CURRENT size as its baseline. When that re-subscribe landed after
-   * the new content had already grown, the growth was folded into the baseline
-   * and never reported: the anchor sat ~1000px out with no further correction
-   * pass. Caught by driving a 192-file PR in a real browser — whether the
-   * correction happened at all came down to the timing of that re-subscribe.
-   */
-  const armRef = useRef(runCorrection);
-  armRef.current = runCorrection;
-  const beginRef = useRef(beginCorrection);
-  beginRef.current = beginCorrection;
-  const endRef = useRef(endCorrection);
-  endRef.current = endCorrection;
-
-  // A display-pref cycle (context / view) changes every row in the document,
-  // and in folder view the replacement arrives section by section over as long
-  // as the fetches take. Arm the reconciler and let it converge.
-  useEffect(() => {
-    if (!pendingDisplayPrefCycleRef.current) return;
-    // The window was chosen when the cycle was captured, while the `prev*`
-    // refs still described the old state — a `wrap` toggle settles in a frame,
-    // a context or whitespace change keeps arriving over the network.
-    beginCorrection(pendingWindowRef.current);
-  }, [context, view, wrapEnabled, hideWhitespace, commentsMode, beginCorrection]);
-
-  /**
-   * Content-height changes: sections mounting, row chunks mounting, threads
-   * expanding, placeholders swapping for real bodies. Any of those can change
-   * the height ABOVE the anchor and slide it.
-   *
-   * A `ResizeObserver` on the document wrapper answers this for a fraction of
-   * the cost of the `MutationObserver` it replaces — no `childList`/`subtree`
-   * traversal, one coalesced callback per frame — and it catches height changes
-   * that are not DOM mutations at all (a re-wrap, an image loading).
-   */
-  const contentHeightRef = useRef<number | null>(null);
-  useEffect(() => {
-    const node = container.current;
-    if (!node || typeof ResizeObserver === "undefined") return undefined;
-    const observer = new ResizeObserver(() => {
-      // The container's own `scrollHeight` IS the content height, so read that
-      // rather than trusting any one child's box. Observing only
-      // `firstElementChild` was wrong: that child is the scope banner whenever
-      // one renders (a commit or range scope), in which case the document's
-      // growth was never observed at all and late-arriving content could
-      // strand the anchor with no correction.
-      const next = node.scrollHeight;
-      if (contentHeightRef.current === next) return;
-      // Baseline in a ref, not a closure variable, so it survives the
-      // re-subscribes this effect does — see `armRef`.
-      contentHeightRef.current = next;
-      // Extend an open session only. A height change on its own is NOT a
-      // reason to move the reader: in folder view, scrolling changes the
-      // height continuously as sections mount and unmount, and correcting
-      // for that fought the scroll (see `correctionRef`).
-      if (!correctionRef.current) return;
-      armRef.current();
-    });
-    // Every element child, so the content is covered whatever the pane is
-    // rendering — folder document, single-file body, banner above either.
-    for (const child of node.children) observer.observe(child);
-    return () => observer.disconnect();
-  }, [hasContent, dir, path]);
 
   const panelCount = useUi((state) => state.panels.panels.length);
   const sidebarOpen = useUi((state) => state.sidebarOpen);
@@ -5899,38 +5401,10 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
    * opening/closing panes".
    */
   useLayoutEffect(() => {
-    if (!container.current || !hasContent) return;
     if (prevLayoutSigRef.current === layoutSig) return;
     prevLayoutSigRef.current = layoutSig;
-    const saved = latestAnchorsRef.current;
-    if (saved) {
-      alignTargetInView(saved);
-      beginCorrection(LAYOUT_CORRECTION_MS);
-    } else {
-      const currentFocus = active ? useUi.getState().focusLine : null;
-      if (currentFocus) {
-        const target = container.current.querySelector<HTMLElement>(
-          `[data-line-key="${currentFocus}"], [data-left-key="${currentFocus}"], [data-right-key="${currentFocus}"]`,
-        );
-        if (target) {
-          target.scrollIntoView({ block: "center" });
-        }
-      }
-    }
-  }, [layoutSig, hasContent, active, alignTargetInView, beginCorrection]);
-
-  // When active single-file diff content renders, if a focusLine is set, keep it centered in view
-  useEffect(() => {
-    if (!active || !file || !container.current || dir !== null) return;
-    const currentFocus = useUi.getState().focusLine;
-    if (!currentFocus) return;
-    const target = container.current.querySelector<HTMLElement>(
-      `[data-line-key="${currentFocus}"], [data-left-key="${currentFocus}"], [data-right-key="${currentFocus}"]`,
-    );
-    if (target) {
-      target.scrollIntoView({ block: "center" });
-    }
-  }, [active, file, dir]);
+    reader.hold(LAYOUT_CORRECTION_MS);
+  }, [layoutSig]);
 
   // Any "jump to a line" action (`jumpToNote`, `jumpToPendingComment`,
   // `jumpToSearchResult`) sets `flashLine` after switching to this line's
@@ -5939,27 +5413,6 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   // file must not steal the scroll. A search jump to a `context`/`repo`
   // result also widens the diff context first (see `jumpToSearchResult`) so
   // the row exists at all — an add/del row always does, regardless of context.
-  /**
-   * Re-capture the scroll anchor whenever the focused line changes.
-   *
-   * Clicking a gutter number sets `focusLine` (`beginLineSelection`) and fires
-   * no scroll event, so the last capture — taken on the previous scroll — knows
-   * nothing about it. Everything that later tries to hold the reader's place
-   * reads that capture: the context-cycle path and the sidebar/inspector
-   * `layoutSig` path both did, so both fell back to preserving the topmost
-   * visible ROW instead of the clicked line. At a wider context the rows
-   * between the two expand, and the line the user had just clicked ended up
-   * ~1000-3500px away. Refreshing here means the anchor always knows the
-   * current focus, and it is captured while the geometry is still the
-   * pre-change one, which is what an anchor has to be.
-   */
-  const focusedLine = useUi((state) => (active ? state.focusLine : null));
-  useEffect(() => {
-    if (!container.current || !hasContent) return;
-    const captured = captureContextAnchors(container.current, focusedLine, focusSectionPath);
-    latestAnchorsRef.current = captured;
-    panelAnchors.set(memoryKey, captured);
-  }, [focusedLine, focusSectionPath, hasContent, memoryKey]);
 
   const flashLine = useUi((state) => (active ? state.flashLine : null));
   useEffect(() => {
@@ -5984,74 +5437,9 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
 
   const targetAnchor =
     (active ? useUi.getState().focusLine : null) ??
-    pendingDisplayPrefCycleRef.current?.focusLine ??
-    pendingDisplayPrefCycleRef.current?.anchors[0]?.key ??
-    latestAnchorsRef.current?.focusLine ??
-    latestAnchorsRef.current?.anchors[0]?.key ??
+    reader.placeRef.current?.focusLine ??
+    reader.placeRef.current?.anchors[0]?.key ??
     null;
-
-  const onAlign = useCallback(() => {
-    const saved = latestAnchorsRef.current;
-    if (saved) {
-      alignTargetInView(saved);
-    } else {
-      const currentFocus = active ? useUi.getState().focusLine : null;
-      if (currentFocus && container.current) {
-        const target = container.current.querySelector<HTMLElement>(
-          `[data-line-key="${currentFocus}"], [data-left-key="${currentFocus}"], [data-right-key="${currentFocus}"]`,
-        );
-        if (target) {
-          target.scrollIntoView({ block: "center" });
-        }
-      }
-    }
-  }, [active, alignTargetInView]);
-
-  /**
-   * Width-driven realignment, for the whole pane, once per resize.
-   *
-   * This replaces a per-section effect that fired `onAlign` from inside every
-   * mounted `FileDiffBody` whenever its own measured table width changed. In a
-   * folder document that meant N `alignTargetInView` passes per resize frame —
-   * N whole-document `querySelector` sweeps and N `scrollTop` writes competing
-   * inside a single frame, each one invalidating the layout the next was about
-   * to read. One observer on the scroll container answers the same question
-   * once, and it also covers the cases the per-section version missed: unified
-   * view (which has no measured width at all) and a pane that resizes without
-   * any section remeasuring.
-   *
-   * Width matters here even in unified view because `wrap` defaults to on
-   * (`store.ts`), so a narrower pane genuinely re-wraps — and re-heights — every
-   * line above the viewport. That is why this cannot be dropped once section
-   * heights are honest: the correction is permanent infrastructure, not a
-   * transitional patch.
-   */
-  const paneWidthRef = useRef<number | null>(null);
-  const onAlignRef = useRef(onAlign);
-  onAlignRef.current = onAlign;
-  useEffect(() => {
-    const node = container.current;
-    if (!node || typeof ResizeObserver === "undefined") return undefined;
-    const observer = new ResizeObserver((entries) => {
-      const next = entries[0]?.contentRect.width;
-      // Height-only changes are the document growing under us as sections and
-      // chunks mount; those are the scroll-anchor reconciler's business, not a
-      // relayout of the lines themselves.
-      if (next === undefined || paneWidthRef.current === next) return;
-      const first = paneWidthRef.current === null;
-      paneWidthRef.current = next;
-      // The first measurement is just this pane learning its own size; there
-      // is nothing to hold in place yet, and opening a session for it would
-      // correct against an anchor captured before anything rendered.
-      if (first) return;
-      onAlignRef.current();
-      // A width change is a real intent (a drag, a dock split, a window
-      // resize): it re-wraps every line, so the reader's place must be held.
-      beginRef.current(LAYOUT_CORRECTION_MS);
-    });
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
 
   const body = (): ReactNode => {
     if (session.isError) {
@@ -6100,10 +5488,10 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
          * one of these — a correction writes `scrollTop` and so fires it too,
          * which would cancel the very session doing the work.
          */
-        onWheelCapture={() => endRef.current()}
-        onTouchStartCapture={() => endRef.current()}
+        onWheelCapture={reader.gesture}
+        onTouchStartCapture={reader.gesture}
         onPointerDownCapture={() => {
-          endRef.current();
+          reader.gesture();
           if (panelId && useUi.getState().panels.active !== panelId && dir === null) {
             setActivePanel(panelId);
           }
@@ -6113,40 +5501,14 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
             setActivePanel(panelId);
           }
         }}
-        onScroll={(event) => {
-          const scrollTop = event.currentTarget.scrollTop;
-          scrollMemory.set(scrollSlot, scrollTop);
-          // A scroll once the correction session has lapsed is the reader's
-          // own, even without a wheel/touch/pointer gesture (the keyboard, a
-          // find-in-page jump). A folder document keeps the last cycle's
-          // capture until a later pass notices the lapse, and a capture left
-          // behind here would pin the NEXT display change to where the reader
-          // used to be: measured, a wrap toggle after a keyboard scroll threw
-          // the reader 3,254px back. End the session so this scroll re-captures.
-          const correction = correctionRef.current;
-          if (pendingDisplayPrefCycleRef.current && (!correction || now() > correction.until)) {
-            endRef.current();
-          }
-          if (
-            container.current &&
-            !pendingDisplayPrefCycleRef.current &&
-            // Never re-baseline the anchor from a position the reconciler is
-            // still in the middle of correcting — see `reconcilingRef`.
-            !reconcilingRef.current &&
-            lastCapturedScrollTopRef.current !== scrollTop
-          ) {
-            lastCapturedScrollTopRef.current = scrollTop;
-            const captured = captureContextAnchors(
-              container.current,
-              active ? useUi.getState().focusLine : null,
-              focusSectionPath,
-            );
-            latestAnchorsRef.current = captured;
-            panelAnchors.set(memoryKey, captured);
-          }
-        }}
+        // The hook records the scroll position and decides whether this was
+        // the reader, the browser's own scroll anchoring, or the pane's own
+        // correction (see lib/readerPlace.ts).
+        onScroll={(event) => reader.onScroll(event.currentTarget.scrollTop)}
       >
-        <DiffScrollerContext.Provider value={container}>{body()}</DiffScrollerContext.Provider>
+        <DiffScrollerContext.Provider value={container}>
+          <ReaderPlaceContext.Provider value={readerHold}>{body()}</ReaderPlaceContext.Provider>
+        </DiffScrollerContext.Provider>
       </div>
     </PanelIdContext.Provider>
   );

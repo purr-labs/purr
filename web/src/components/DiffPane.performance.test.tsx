@@ -1,3 +1,7 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render } from "@testing-library/react";
@@ -52,6 +56,45 @@ const tallDiff = (path: string) => ({
   ],
 });
 
+/** An observer that reports every target intersecting, as if all were near the viewport. */
+class EverythingVisibleObserver {
+  constructor(private readonly callback: (entries: { isIntersecting: boolean }[]) => void) {}
+  observe(): void {
+    queueMicrotask(() => this.callback([{ isIntersecting: true }]));
+  }
+  unobserve(): void {}
+  disconnect(): void {}
+}
+
+/** Additions on new lines `from..from+count-1`, as one hunk. */
+const addedHunk = (from: number, count: number) => ({
+  header: "",
+  oldStart: 0,
+  newStart: from,
+  lines: Array.from({ length: count }, (_, i) => ({
+    type: "add" as const,
+    oldNumber: null,
+    newNumber: from + i,
+    text: `line ${from + i}`,
+  })),
+});
+
+const diffWithHunks = (path: string, hunks: ReturnType<typeof addedHunk>[]) => ({
+  whitespaceOnly: false,
+  files: [
+    {
+      oldPath: path,
+      path,
+      displayPath: path,
+      status: "modified" as const,
+      binary: false,
+      additions: hunks.reduce((total, hunk) => total + hunk.lines.length, 0),
+      deletions: 0,
+      hunks,
+    },
+  ],
+});
+
 describe("Diff performance invariants", () => {
   let client: QueryClient;
 
@@ -89,6 +132,20 @@ describe("Diff performance invariants", () => {
     // Syntax highlighting remains enabled up to PLAIN_RENDER_LINES (5000)
     expect(renderPlain(3000)).toBe(false);
     expect(PLAIN_RENDER_LINES).toBe(5000);
+  });
+
+  it("the diff scroll pane is size-contained, so a mounting chunk lays out only its own rows", () => {
+    // Without size containment, a chunk mounting inside the pane re-lays out
+    // every row already mounted (measured in Chrome: 32ms at 2 chunks, 112ms at
+    // 10); with it, ~11-18ms regardless. The dock sizes the pane, never its
+    // content, which is what makes the containment safe.
+    const css = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), "../styles/dock.css"),
+      "utf-8",
+    );
+    const rule = /\.pr-dock \.diff\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(rule).toMatch(/height:\s*100%/);
+    expect(rule).toMatch(/contain:\s*size\b/);
   });
 
   it("captureContextAnchors uses binary search with bounded DOM measurements on 3k-row tables", () => {
@@ -210,6 +267,45 @@ describe("Diff performance invariants", () => {
 
     vi.unstubAllGlobals();
   });
+
+  it.each(["unified", "split"] as const)(
+    "a context change does not carry mounted chunks into the new chunking (%s)",
+    async (view) => {
+      // Context 3: ten small hunks (850 lines, so windowed), one chunk each, all
+      // near the viewport and mounted.
+      vi.stubGlobal("IntersectionObserver", EverythingVisibleObserver);
+      client.setQueryData(
+        ["diff", prKey, "head", "src/widget.ts", 3, true],
+        diffWithHunks(
+          "src/widget.ts",
+          Array.from({ length: 10 }, (_, i) => addedHunk(i * 200 + 1, 85)),
+        ),
+      );
+      // Full context: one 2000-line hunk, ten chunks of 200 rows.
+      client.setQueryData(
+        ["diff", prKey, "head", "src/widget.ts", 100_000, true],
+        diffWithHunks("src/widget.ts", [addedHunk(1, 2000)]),
+      );
+      act(() => useUi.setState({ view }));
+      render(<DiffPane />, { wrapper });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(document.querySelectorAll(".row-chunk-placeholder")).toHaveLength(0);
+
+      // Nothing is near the viewport from here on.
+      vi.stubGlobal("IntersectionObserver", InertObserver);
+      act(() => useUi.setState({ context: 100_000 }));
+
+      // Only the seeded first chunk renders real rows: every chunk past it is a
+      // placeholder until it nears the viewport.
+      expect(document.querySelector('[data-right-key="RIGHT:1"]')).toBeTruthy();
+      expect(document.querySelector('[data-right-key="RIGHT:1500"]')).toBeNull();
+      expect(document.querySelectorAll(".row-chunk-placeholder")).toHaveLength(9);
+      vi.unstubAllGlobals();
+    },
+    20_000,
+  );
 
   it("preserves exact visible line offset in split view when toggling sidebar without double-jumping", () => {
     client.setQueryData(

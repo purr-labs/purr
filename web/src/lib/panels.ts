@@ -4,6 +4,7 @@
 // transitions here keeps them testable without Dockview's DOM machinery.
 
 import type { PrRefPayload } from "@purr/api-types";
+import { cssEscape } from "./cssEscape.ts";
 import { prRefKey } from "./prRef.ts";
 
 export type PanelKind = "diff" | "blob";
@@ -172,8 +173,7 @@ export interface CapturedContext {
 }
 
 /** A `[data-section-path="…"]` prefix, CSS-escaped. */
-const sectionScope = (path: string): string =>
-  `[data-section-path="${typeof CSS !== "undefined" && CSS.escape ? CSS.escape(path) : path.replace(/["\\]/g, "\\$&")}"]`;
+const sectionScope = (path: string): string => `[data-section-path="${cssEscape(path)}"]`;
 
 /** Every attribute a `"SIDE:line"` key can live on, scoped to one section. A
  * unified context row has no gutter cell of its own, so the row-level

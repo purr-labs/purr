@@ -7,6 +7,14 @@
 
 .pr-dock .diff {
   height: 100%;
+  /* The dock sizes the pane; its content never does. Saying so lets the
+     browser lay out a change inside the pane without re-measuring the pane
+     for the dock's layout, which relaid out every mounted row: a 200-row
+     chunk mounting while scrolling a large diff cost 32ms of layout at 2
+     mounted chunks and 112ms at 10, and ~11-18ms with this. Scrolling,
+     sticky headers and scrollHeight are unchanged; unlike `.file-section`
+     below, nothing here takes its height from content. */
+  contain: size;
 }
 
 /*

@@ -1,0 +1,148 @@
+// The reader's place: which anchor the diff pane holds across a layout change,
+// and when it may be re-captured. Pure rules over events; `useReaderPlace`
+// feeds it DOM events and carries out its commands.
+// See docs/superpowers/specs/2026-09-24-reader-place-design.md.
+
+/** What the hook must do after an event. */
+export type PlaceCommand = "capture" | "align" | "centre-focus" | "none";
+
+export interface PlaceState {
+  /** The open correction session, until when layout changes are aligned to the place. */
+  readonly session: { readonly until: number } | null;
+  /** The scroll position the pane's own last alignment left: its scroll event is not the reader's. */
+  readonly ownScrollTop: number | null;
+  /** Whether a place has been captured on this document yet. */
+  readonly hasPlace: boolean;
+  /**
+   * An intent is waiting for data it asked for (a context or whitespace change
+   * re-fetches the diff) and the reader has not moved since. When the data
+   * lands after the session has lapsed, the place is still the reader's, so it
+   * is aligned then.
+   */
+  readonly awaitingData: boolean;
+}
+
+export const INITIAL_PLACE: PlaceState = {
+  session: null,
+  ownScrollTop: null,
+  hasPlace: false,
+  awaitingData: false,
+};
+
+export type PlaceEvent =
+  /** A scroll event on the pane: the reader, the browser, or the pane's own write. */
+  | { kind: "scroll"; scrollTop: number }
+  /** The focused line changed (a gutter click). */
+  | { kind: "focus" }
+  /** The content's height changed (sections, chunks, threads, re-wraps). */
+  | { kind: "content-resized" }
+  /** A layout change the reader did not scroll through. */
+  | { kind: "intent"; windowMs: number }
+  /**
+   * Keep (or open) the session for a layout change that has not reached
+   * layout yet, such as a drag frame: its re-wrap is aligned when the resize
+   * observer sees it, after layout, so no read is forced now.
+   */
+  | { kind: "extend"; windowMs: number }
+  /** Wheel, touch, pointer or a scroll key: the reader is driving. */
+  | { kind: "gesture" }
+  /**
+   * The frame after an idle content resize: the geometry has settled, so the
+   * place may be re-captured, unless a session opened in the meantime.
+   */
+  | { kind: "settled" }
+  /** The last intent re-fetches data (see `PlaceState.awaitingData`). */
+  | { kind: "awaiting-data" }
+  /** That data has arrived and rendered; `windowMs` is the window it opens if still awaited. */
+  | { kind: "data-arrived"; windowMs: number }
+  /** The pane wrote `scrollTop` to align; `scrollTop` is the value it reads back. */
+  | { kind: "aligned"; scrollTop: number }
+  /** The hook captured the place. */
+  | { kind: "captured" }
+  /** A reconcile frame. */
+  | { kind: "tick" }
+  /** A different document (file, scope, PR). */
+  | { kind: "navigate" };
+
+type Result = { state: PlaceState; command: PlaceCommand };
+
+const none = (state: PlaceState): Result => ({ state, command: "none" });
+
+/** Closes a session whose window has passed: no session outlives it just because no frame ran. */
+const expire = (state: PlaceState, now: number): PlaceState =>
+  state.session !== null && now > state.session.until ? { ...state, session: null } : state;
+
+export const step = (current: PlaceState, event: PlaceEvent, now: number): Result => {
+  const state = expire(current, now);
+  switch (event.kind) {
+    case "scroll":
+      // During a session a scroll event is the browser's scroll anchoring or
+      // the pane's own correction; only a gesture ends a session.
+      if (state.session !== null) return none(state);
+      if (state.ownScrollTop === event.scrollTop) return none(state);
+      return { state: { ...state, ownScrollTop: null, awaitingData: false }, command: "capture" };
+    case "focus":
+      return { state: { ...state, awaitingData: false }, command: "capture" };
+    case "settled":
+      return state.session !== null ? none(state) : { state, command: "capture" };
+    case "awaiting-data":
+      return none({ ...state, awaitingData: true });
+    case "data-arrived":
+      if (!state.awaitingData) return none(state);
+      if (state.session !== null) return none({ ...state, awaitingData: false });
+      return {
+        state: { ...state, awaitingData: false, session: { until: now + event.windowMs } },
+        command: state.hasPlace ? "align" : "none",
+      };
+    case "content-resized":
+      return { state, command: state.session !== null ? "align" : "capture" };
+    case "intent": {
+      const until = Math.max(state.session?.until ?? 0, now + event.windowMs);
+      return {
+        state: { ...state, session: { until } },
+        command: state.hasPlace ? "align" : "centre-focus",
+      };
+    }
+    case "extend":
+      return none({
+        ...state,
+        session: { until: Math.max(state.session?.until ?? 0, now + event.windowMs) },
+      });
+    case "gesture":
+      return none({ ...state, session: null, awaitingData: false });
+    case "aligned":
+      return none({ ...state, ownScrollTop: event.scrollTop });
+    case "captured":
+      return none({ ...state, hasPlace: true });
+    case "tick":
+      return state.session !== null ? { state, command: "align" } : none(state);
+    case "navigate":
+      return none(INITIAL_PLACE);
+    default: {
+      // Exhaustive: a new event kind fails typecheck here until it has a rule.
+      const unhandled: never = event;
+      return unhandled;
+    }
+  }
+};
+
+const SCROLL_KEYS: ReadonlySet<string> = new Set([
+  "PageUp",
+  "PageDown",
+  "Home",
+  "End",
+  " ",
+  "ArrowUp",
+  "ArrowDown",
+]);
+
+/** Whether a key press scrolls the pane: a scroll key not typed into an editor (which scrolls itself). */
+export const isPaneScrollKey = (
+  key: string,
+  target: { tagName?: string; isContentEditable?: boolean } | null,
+): boolean => {
+  if (!SCROLL_KEYS.has(key)) return false;
+  if (!target) return true;
+  if (target.isContentEditable) return false;
+  return !["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName ?? "");
+};

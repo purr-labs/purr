@@ -114,6 +114,9 @@ describe("chunk ranges and anchor matching", () => {
   });
 });
 
+/** A row anchored on its new line only. */
+const rightAnchor = (row: number) => ({ left: null, right: row });
+
 describe("buildChunks", () => {
   it("slices per hunk (never spanning), with cumulative start rows and ranges", () => {
     const hunkA = Array.from({ length: CHUNK_ROWS + 2 }, (_, i) => i + 1); // rows anchored RIGHT:1..
@@ -133,5 +136,21 @@ describe("buildChunks", () => {
     });
     // `head` is the caller's to patch; buildChunks leaves it null.
     expect(chunks.every((chunk) => chunk.head === null)).toBe(true);
+  });
+
+  it("keys each chunk by the lines it covers, so a new chunking never reuses an old chunk's key", () => {
+    const hunks = Array.from({ length: 4 }, (_, i) => [i * 100 + 1, i * 100 + 2]);
+    const small = buildChunks(hunks, rightAnchor);
+    const whole = buildChunks(
+      [Array.from({ length: CHUNK_ROWS * 4 }, (_, i) => i + 1)],
+      rightAnchor,
+    );
+    expect(new Set(small.map((chunk) => chunk.key)).size).toBe(small.length);
+    // The same slots, different lines: none of the keys carry over.
+    for (const [index, chunk] of whole.entries()) expect(chunk.key).not.toBe(small[index]?.key);
+    // The same lines chunked again keep their keys.
+    expect(buildChunks(hunks, rightAnchor).map((chunk) => chunk.key)).toEqual(
+      small.map((chunk) => chunk.key),
+    );
   });
 });

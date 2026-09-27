@@ -373,7 +373,6 @@ export const JumpBar = (): ReactNode => {
           </Menu.Portal>
         </Menu.Root>
 
-        {dir !== null && <span className="chip">folder view</span>}
         <span className="chip">{scopeLabel}</span>
         {rangeChurn !== null && (
           <ChurnWidget

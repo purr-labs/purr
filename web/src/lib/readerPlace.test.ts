@@ -1,0 +1,250 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  INITIAL_PLACE,
+  isPaneScrollKey,
+  step,
+  type PlaceEvent,
+  type PlaceState,
+} from "./readerPlace.ts";
+
+/** Runs events in order from `from`, returning the final state and every command. */
+const run = (
+  events: [PlaceEvent, number][],
+  from: PlaceState = INITIAL_PLACE,
+): { state: PlaceState; commands: string[] } => {
+  let state = from;
+  const commands: string[] = [];
+  for (const [event, now] of events) {
+    const next = step(state, event, now);
+    state = next.state;
+    commands.push(next.command);
+  }
+  return { state, commands };
+};
+
+const placed: PlaceState = { ...INITIAL_PLACE, hasPlace: true };
+
+describe("readerPlace", () => {
+  it("captures on a reader scroll and on focus while no session is open", () => {
+    expect(run([[{ kind: "scroll", scrollTop: 100 }, 0]]).commands).toEqual(["capture"]);
+    expect(run([[{ kind: "focus" }, 0]]).commands).toEqual(["capture"]);
+  });
+
+  it("records a capture as having a place", () => {
+    expect(run([[{ kind: "captured" }, 0]]).state.hasPlace).toBe(true);
+  });
+
+  it("an intent opens a session and aligns; one with no place centres the focused line", () => {
+    const opened = run([[{ kind: "intent", windowMs: 600 }, 1000]], placed);
+    expect(opened.commands).toEqual(["align"]);
+    expect(opened.state.session).toEqual({ until: 1600 });
+    expect(run([[{ kind: "intent", windowMs: 600 }, 0]]).commands).toEqual(["centre-focus"]);
+  });
+
+  it("a second intent extends the session, never shortens it", () => {
+    const { state } = run(
+      [
+        [{ kind: "intent", windowMs: 4000 }, 0],
+        [{ kind: "intent", windowMs: 600 }, 100],
+      ],
+      placed,
+    );
+    expect(state.session).toEqual({ until: 4000 });
+  });
+
+  it("content changes align during a session and capture outside one", () => {
+    expect(
+      run(
+        [
+          [{ kind: "intent", windowMs: 600 }, 0],
+          [{ kind: "content-resized" }, 100],
+        ],
+        placed,
+      ).commands,
+    ).toEqual(["align", "align"]);
+    expect(run([[{ kind: "content-resized" }, 0]], placed).commands).toEqual(["capture"]);
+  });
+
+  it("a scroll during a session is ignored: the browser's own scroll anchoring must not end it", () => {
+    const { state, commands } = run(
+      [
+        [{ kind: "intent", windowMs: 4000 }, 0],
+        [{ kind: "scroll", scrollTop: 123 }, 100],
+      ],
+      placed,
+    );
+    expect(commands).toEqual(["align", "none"]);
+    expect(state.session).not.toBeNull();
+  });
+
+  it("a gesture ends the session; the scroll that follows re-captures", () => {
+    expect(
+      run(
+        [
+          [{ kind: "intent", windowMs: 4000 }, 0],
+          [{ kind: "gesture" }, 100],
+          [{ kind: "scroll", scrollTop: 900 }, 110],
+        ],
+        placed,
+      ).commands,
+    ).toEqual(["align", "none", "capture"]);
+  });
+
+  it("every event closes a lapsed session first: a later keyboard scroll re-captures (the stale-capture bug)", () => {
+    const { commands, state } = run(
+      [
+        [{ kind: "intent", windowMs: 600 }, 0],
+        [{ kind: "aligned", scrollTop: 500 }, 16],
+        // No frame ran after convergence; the reader scrolls by keyboard later.
+        [{ kind: "scroll", scrollTop: 3500 }, 5000],
+      ],
+      placed,
+    );
+    expect(commands.at(-1)).toBe("capture");
+    expect(state.session).toBeNull();
+  });
+
+  it("the pane's own write is not a reader scroll, so the place keeps its intended offsets (the rounding bug)", () => {
+    const events: [PlaceEvent, number][] = [];
+    let t = 0;
+    for (let i = 0; i < 6; i++) {
+      events.push([{ kind: "intent", windowMs: 600 }, t]);
+      events.push([{ kind: "aligned", scrollTop: 1000 + (i % 2) }, t + 16]);
+      events.push([{ kind: "tick" }, t + 700]);
+      // The scroll event the write causes, after the session lapsed.
+      events.push([{ kind: "scroll", scrollTop: 1000 + (i % 2) }, t + 710]);
+      t += 1000;
+    }
+    const { commands } = run(events, placed);
+    expect(commands.filter((c) => c === "capture")).toEqual([]);
+  });
+
+  it("ticks align while the session is open and close it once the window passes", () => {
+    const { commands, state } = run(
+      [
+        [{ kind: "intent", windowMs: 600 }, 0],
+        [{ kind: "tick" }, 300],
+        [{ kind: "tick" }, 700],
+      ],
+      placed,
+    );
+    expect(commands).toEqual(["align", "align", "none"]);
+    expect(state.session).toBeNull();
+  });
+
+  it("a focus click during a session re-captures: the reader chose a new place", () => {
+    expect(
+      run(
+        [
+          [{ kind: "intent", windowMs: 4000 }, 0],
+          [{ kind: "focus" }, 100],
+        ],
+        placed,
+      ).commands,
+    ).toEqual(["align", "capture"]);
+  });
+
+  it("extend opens or renews a session without aligning (a drag frame: its re-wrap is aligned when the observer sees it)", () => {
+    const opened = run([[{ kind: "extend", windowMs: 600 }, 1000]], placed);
+    expect(opened.commands).toEqual(["none"]);
+    expect(opened.state.session).toEqual({ until: 1600 });
+    const renewed = run(
+      [
+        [{ kind: "intent", windowMs: 600 }, 0],
+        [{ kind: "extend", windowMs: 600 }, 500],
+        [{ kind: "content-resized" }, 900],
+      ],
+      placed,
+    );
+    expect(renewed.commands).toEqual(["align", "none", "align"]);
+    expect(renewed.state.session).toEqual({ until: 1100 });
+  });
+
+  it("a settled idle resize captures only while no session is open (I3)", () => {
+    expect(run([[{ kind: "settled" }, 0]], placed).commands).toEqual(["capture"]);
+    expect(
+      run(
+        [
+          [{ kind: "intent", windowMs: 4000 }, 0],
+          [{ kind: "settled" }, 16],
+        ],
+        placed,
+      ).commands,
+    ).toEqual(["align", "none"]);
+  });
+
+  it("data that arrives after its session lapsed is aligned, if the reader has not moved since (I2)", () => {
+    const late = run(
+      [
+        [{ kind: "intent", windowMs: 4000 }, 0],
+        [{ kind: "awaiting-data" }, 0],
+        [{ kind: "data-arrived", windowMs: 600 }, 5000],
+      ],
+      placed,
+    );
+    expect(late.commands.at(-1)).toBe("align");
+    // It opens a short window, so the rows that land with it are aligned too.
+    expect(late.state.session).not.toBeNull();
+    expect(late.state.awaitingData).toBe(false);
+  });
+
+  it("data that arrives inside its session is left to the session", () => {
+    const { commands, state } = run(
+      [
+        [{ kind: "intent", windowMs: 4000 }, 0],
+        [{ kind: "awaiting-data" }, 0],
+        [{ kind: "data-arrived", windowMs: 600 }, 1000],
+      ],
+      placed,
+    );
+    expect(commands.at(-1)).toBe("none");
+    expect(state.awaitingData).toBe(false);
+  });
+
+  it("the reader moving on (a gesture, a scroll, a focus) cancels the wait for data", () => {
+    for (const moved of [
+      { kind: "gesture" },
+      { kind: "focus" },
+      { kind: "scroll", scrollTop: 900 },
+    ] as const) {
+      const { commands } = run(
+        [
+          [{ kind: "intent", windowMs: 4000 }, 0],
+          [{ kind: "awaiting-data" }, 0],
+          [moved, 4500],
+          [{ kind: "data-arrived", windowMs: 600 }, 5000],
+        ],
+        placed,
+      );
+      expect(commands.at(-1), moved.kind).toBe("none");
+    }
+  });
+
+  it("navigation clears the place and the session", () => {
+    const { state } = run(
+      [
+        [{ kind: "intent", windowMs: 4000 }, 0],
+        [{ kind: "navigate" }, 100],
+      ],
+      placed,
+    );
+    expect(state).toEqual(INITIAL_PLACE);
+  });
+});
+
+describe("isPaneScrollKey", () => {
+  it("is true for the keys that scroll the pane", () => {
+    for (const key of ["PageUp", "PageDown", "Home", "End", " ", "ArrowUp", "ArrowDown"]) {
+      expect(isPaneScrollKey(key, { tagName: "DIV" }), key).toBe(true);
+    }
+    expect(isPaneScrollKey("a", { tagName: "DIV" })).toBe(false);
+  });
+
+  it("is false when the key goes to an editor, which scrolls itself", () => {
+    for (const tagName of ["INPUT", "TEXTAREA", "SELECT"]) {
+      expect(isPaneScrollKey("PageDown", { tagName }), tagName).toBe(false);
+    }
+    expect(isPaneScrollKey("PageDown", { tagName: "DIV", isContentEditable: true })).toBe(false);
+  });
+});
