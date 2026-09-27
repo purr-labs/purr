@@ -60,6 +60,7 @@ import { parsePrRefKey, prRefKey } from "./prRef.ts";
 import { asPrIdentity } from "./tabIdentity.ts";
 import { isSortField, type SortField } from "./prSort.ts";
 import { parseLocations, type ScopeLocation } from "./scopeMemory.ts";
+import { isCommentsMode, type CollapseOverrides, type CommentsMode } from "./threadCollapse.ts";
 import { isTabGroupColor, type TabGroupRecord } from "./tabGroups.ts";
 import { isThemePref, type ThemePref } from "./theme.ts";
 import {
@@ -249,6 +250,10 @@ export interface PrUiState {
    * every OPEN tab's mark simultaneously (an inactive tab's dot depends on
    * it), not just the active one. */
   lastSeen?: LastSeenMark;
+  /** Collapse-all state of this PR's review threads (`lib/threadCollapse.ts`). */
+  commentsMode: CommentsMode;
+  /** Per-thread collapse choices by thread id, pruned to the review's threads. */
+  collapsedThreads: CollapseOverrides;
 }
 
 /** Sanity bound on the restored tab strip — a relaunch shouldn't open 500 PRs. */
@@ -554,6 +559,16 @@ const asLastSeenMark = (value: unknown): LastSeenMark | undefined => {
   return { seenAt, updatedAt, headOid };
 };
 
+/** Only boolean entries survive; anything that is not a map reads as absent. */
+const asCollapseOverrides = (value: unknown): CollapseOverrides | undefined => {
+  if (!isRecord(value)) return undefined;
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      (entry): entry is [string, boolean] => typeof entry[1] === "boolean",
+    ),
+  );
+};
+
 export const readPr = (key: string): Partial<PrUiState> => {
   const raw = cache.prs[key] ?? {};
   const out: Partial<PrUiState> = {};
@@ -575,6 +590,8 @@ export const readPr = (key: string): Partial<PrUiState> => {
   }
   set(out, "locations", parseLocations(raw.locations));
   set(out, "lastSeen", asLastSeenMark(raw.lastSeen));
+  set(out, "commentsMode", isCommentsMode(raw.commentsMode) ? raw.commentsMode : undefined);
+  set(out, "collapsedThreads", asCollapseOverrides(raw.collapsedThreads));
   return out;
 };
 

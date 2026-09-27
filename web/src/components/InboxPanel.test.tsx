@@ -17,7 +17,7 @@ import {
 import { renderWithData } from "../test/fixtures.tsx";
 import { reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
-import { useUi } from "../store.ts";
+import { replyDraftKey, useUi } from "../store.ts";
 import { InboxPanel } from "./InboxPanel.tsx";
 
 const threads = () => [
@@ -172,6 +172,16 @@ describe("InboxPanel cursor and keyboard", () => {
     const textarea = screen.getByPlaceholderText("Reply…");
     fireEvent.keyDown(textarea, { key: "n" });
     expect(useUi.getState().inboxCursor).toBe("T_a");
+  });
+
+  it("a reply started elsewhere (the diff) opens here with its text: one draft per thread", () => {
+    openInbox({ inboxCursor: "T_a", drafts: { [replyDraftKey("T_a")]: "started in the diff" } });
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    expect(screen.getByPlaceholderText<HTMLTextAreaElement>("Reply…").value).toBe(
+      "started in the diff",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(useUi.getState().drafts[replyDraftKey("T_a")]).toBeUndefined();
   });
 
   it("Enter on a focused button activates the button, never jump-to-diff", () => {

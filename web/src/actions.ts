@@ -151,6 +151,7 @@ import {
   clearLineSelection,
   closeNoteForm,
   effectiveContext,
+  expandThread,
   fileDraftKey,
   focusOn,
   lineDraftKey,
@@ -342,15 +343,35 @@ const adoptReview = async (
   since: number,
   review: ReviewPayload,
 ): Promise<void> => {
+  const before = queryClient.getQueryData<ReviewPayload>(reviewKey(ref));
   if (reviewWriteSeq(ref) === since) {
     setReviewFor(ref, review);
+    expandCreatedThreads(ref, before, review);
     return;
   }
   try {
-    setReviewFor(ref, await fetchReview(ref));
+    const fresh = await fetchReview(ref);
+    setReviewFor(ref, fresh);
+    expandCreatedThreads(ref, before, fresh);
   } catch {
     // Keep whatever the newer write left; the next read reconciles.
   }
+};
+
+/**
+ * Expands the threads a mutation's response has and the cache did not: the
+ * ones the viewer just created, which must never be born collapsed under
+ * "Collapse comments". Other people's new threads arrive by refetch, not here.
+ * Collapse state is the ACTIVE tab's, so only its own posts count.
+ */
+const expandCreatedThreads = (
+  ref: PrRefPayload,
+  before: ReviewPayload | undefined,
+  after: ReviewPayload,
+): void => {
+  if (!before || !isActive(ref)) return;
+  const known = new Set(before.threads.map((thread) => thread.id));
+  for (const thread of after.threads) if (!known.has(thread.id)) expandThread(thread.id);
 };
 
 /**
@@ -2978,6 +2999,8 @@ export const jumpToThread = (
       : "head";
 
   const targetScope = options.scope ?? defaultScope;
+  // The jump is to read this thread: it must not land on a collapsed summary.
+  expandThread(thread.id);
 
   const targetPath =
     session && targetScope !== "head"

@@ -41,8 +41,14 @@ import {
 } from "../lib/threads.ts";
 import { lastTouchingCommit, type Placement } from "../lib/threadPlacement.ts";
 import { useExcerptDiff, useReview, useSession } from "../queries.ts";
-import { setInboxCursor, setInboxFilter, useUi } from "../store.ts";
-import { ThreadComment, copyCommentLink, threadAnchor, useThreadPlacements } from "./DiffPane.tsx";
+import { replyDraftKey, setInboxCursor, setInboxFilter, useUi } from "../store.ts";
+import {
+  ThreadComment,
+  copyCommentLink,
+  threadAnchor,
+  useComposerDraft,
+  useThreadPlacements,
+} from "./DiffPane.tsx";
 import { ExcerptTable } from "./ExcerptTable.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
@@ -159,21 +165,34 @@ const InboxReplyBox = ({
   // with two replies. An in-progress image upload blocks them too: sending now
   // would post a body still holding the upload's placeholder text.
   const busy = useInflight(replyKey(thread.id)) || attach.uploading;
+  // The same draft as the diff view's reply box for this thread: one reply
+  // being written, whichever surface it is typed in.
+  const draft = useComposerDraft(replyDraftKey(thread.id), mention.textareaRef);
+  const cancel = (): void => {
+    draft.discard();
+    onClose();
+  };
   const send = async (resolve: boolean): Promise<void> => {
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) {
-      onClose();
+      cancel();
       return;
     }
+    draft.submitting(body);
     // Only success closes the box — a failure keeps the text in place (the
     // same convention as the diff view's composer and reply box).
-    if (await replyToThreadFromInbox(thread, body, { resolve })) onClose();
+    if (await replyToThreadFromInbox(thread, body, { resolve })) {
+      draft.sent();
+      onClose();
+    }
   };
   return (
     <div className="reply-box">
       <MarkdownEditor
         placeholder="Reply…"
         autoFocus
+        defaultValue={draft.initial}
+        onBlur={draft.onBlur}
         mentionRef={mention.ref}
         after={mention.popup}
         {...attach.handlers}
@@ -185,12 +204,12 @@ const InboxReplyBox = ({
           if (event.key === "Escape") {
             event.preventDefault();
             event.stopPropagation();
-            onClose();
+            cancel();
           }
         }}
       />
       <div className="row">
-        <button className="btn" onClick={onClose}>
+        <button className="btn" onClick={cancel}>
           Cancel
         </button>
         <button

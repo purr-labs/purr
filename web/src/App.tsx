@@ -66,6 +66,7 @@ import {
   showLanding,
   toast,
   toggleBlameGutter,
+  toggleCommentsCollapsed,
   toggleConversation,
   toggleExclusiveModal,
   toggleInbox,
@@ -539,6 +540,8 @@ const useKeyboard = (ready: boolean): void => {
         "/": () => document.getElementById("file-filter")?.focus(),
         s: () => useUi.setState((state) => ({ searchPanelOpen: !state.searchPanelOpen })),
         b: toggleBlameGutter,
+        // "h" for hide/show comment bodies ("c" is the composer).
+        h: toggleCommentsCollapsed,
         i: toggleInbox,
         // "d" for discussion: every letter with a better mnemonic is taken
         // ("c" comments, "o" is the inbox's own open-in-diff key).

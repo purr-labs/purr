@@ -70,6 +70,7 @@ export const SECTIONS: KeySection[] = [
       ["v", "unified / split"],
       ["f", "single file / folder document view"],
       ["w", "hide / show whitespace-only changes"],
+      ["h", "collapse every comment thread / expand the unresolved ones"],
       ["x", "cycle diff context (3 / 12 / all lines)"],
       ["/", "filter files"],
       ["drag / ⇧click line numbers", "select a range of lines for a comment or review mark"],

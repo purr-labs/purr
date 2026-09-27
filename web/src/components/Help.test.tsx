@@ -490,6 +490,16 @@ describe("Files & diff bindings", () => {
     expect(useUi.getState().hideWhitespace).toBe(true);
   });
 
+  it("h collapses and expands every comment thread", async () => {
+    covers("h");
+    await bootApp();
+    expect(useUi.getState().commentsMode).toBe("open");
+    fireEvent.keyDown(document.body, { key: "h" });
+    expect(useUi.getState().commentsMode).toBe("collapsed");
+    fireEvent.keyDown(document.body, { key: "h" });
+    expect(useUi.getState().commentsMode).toBe("open");
+  });
+
   it("x cycles the diff context", async () => {
     covers("x");
     await bootApp();

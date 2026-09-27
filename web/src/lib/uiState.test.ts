@@ -316,6 +316,25 @@ describe("validated reads", () => {
     });
   });
 
+  it("reads a PR's comment collapse state, dropping a bad mode and non-boolean overrides", async () => {
+    served = {
+      global: {},
+      prs: {
+        "octo/purr#7": { commentsMode: "collapsed", collapsedThreads: { A: true, B: false } },
+        "octo/purr#8": { commentsMode: "hidden", collapsedThreads: { A: "yes", B: true } },
+        "octo/purr#9": { collapsedThreads: ["A"] },
+      },
+    };
+    await loadUiState();
+    expect(readPr("octo/purr#7")).toMatchObject({
+      commentsMode: "collapsed",
+      collapsedThreads: { A: true, B: false },
+    });
+    expect(readPr("octo/purr#8").commentsMode).toBeUndefined();
+    expect(readPr("octo/purr#8").collapsedThreads).toEqual({ B: true });
+    expect(readPr("octo/purr#9").collapsedThreads).toBeUndefined();
+  });
+
   it("an unknown PR key reads as empty, not as an error", () => {
     expect(readPr("nobody/nothing#1")).toEqual({});
   });

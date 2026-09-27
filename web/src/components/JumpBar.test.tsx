@@ -185,6 +185,22 @@ describe("JumpBar whitespace toggle", () => {
   });
 });
 
+describe("JumpBar comments toggle", () => {
+  beforeEach(() => {
+    resetUi({ scope: "head", path: "src/widget.ts" });
+  });
+
+  it("collapses every thread, then offers to expand the unresolved ones", () => {
+    renderWithData(<JumpBar />);
+    fireEvent.click(screen.getByRole("button", { name: "Collapse comments" }));
+    expect(useUi.getState().commentsMode).toBe("collapsed");
+    // Expanding returns to where the tab started: resolved threads stay folded.
+    fireEvent.click(screen.getByRole("button", { name: "Expand unresolved" }));
+    expect(useUi.getState().commentsMode).toBe("open");
+    expect(screen.getByRole("button", { name: "Collapse comments" })).toBeTruthy();
+  });
+});
+
 describe("JumpBar wrap toggle", () => {
   beforeEach(() => {
     localStorage.clear();

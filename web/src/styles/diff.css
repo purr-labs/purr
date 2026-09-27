@@ -1467,3 +1467,63 @@ td.code.annotation-range-notice {
   flex-wrap: wrap;
   row-gap: var(--space-2);
 }
+
+/* Collapsible thread cards (see `ThreadCard`). A collapsed card is one
+   summary line; an expanded one leads its header with the collapse control.
+   Both put the disclosure at the card's top edge, which is what a toggle holds
+   still on screen. */
+.thread-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.thread-disclosure {
+  flex: none;
+  border: none;
+  background: none;
+  padding: 0 var(--space-1);
+  color: var(--text-muted);
+  font-size: var(--fs-small);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.thread-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-width: 0;
+  border: none;
+  background: none;
+  padding: var(--space-3) var(--space-4);
+  color: var(--text-muted);
+  /* The UI font, not the diff table's monospace the button would inherit. */
+  font-family: var(--font);
+  font-size: var(--fs-caption);
+  text-align: left;
+  cursor: pointer;
+}
+
+.thread-summary:hover {
+  background: var(--control-bg);
+}
+
+.thread-summary-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.thread-summary-replies {
+  flex: none;
+}
+
+.thread-summary .chip {
+  flex: none;
+}

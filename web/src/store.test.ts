@@ -26,8 +26,12 @@ import {
   openTab,
   openTabBackground,
   prTabKey,
+  expandThread,
   setActivePanel,
   setActivePanelPath,
+  setCommentsMode,
+  setThreadCollapsed,
+  toggleCommentsCollapsed,
   setFileSort,
   setGroupByDirectory,
   setSessionsMenuOpen,
@@ -918,5 +922,70 @@ describe("sessionsMenuOpen — transient menu open state", () => {
 
     setSessionsMenuOpen(false);
     expect(useUi.getState().sessionsMenuOpen).toBe(false);
+  });
+});
+
+// Thread collapse state rides the durable per-PR store, like the pane above:
+// each PR tab keeps its own, across tab switches and relaunches.
+describe("durable comment collapse", () => {
+  beforeEach(() => {
+    resetUi({ pr: null, tabs: [], stash: {} });
+    resetUiState();
+  });
+
+  it("a tab opens with its PR's saved mode and overrides", () => {
+    persistPr(prA, { commentsMode: "collapsed", collapsedThreads: { T1: false } });
+    openTab(prA);
+    expect(useUi.getState().commentsMode).toBe("collapsed");
+    expect(useUi.getState().collapsedThreads).toEqual({ T1: false });
+  });
+
+  it("a PR with nothing saved starts open with no overrides", () => {
+    openTab(prA);
+    expect(useUi.getState().commentsMode).toBe("open");
+    expect(useUi.getState().collapsedThreads).toEqual({});
+  });
+
+  it("collapsing one thread persists its override", () => {
+    openTab(prA);
+    setThreadCollapsed("T1", true);
+    expect(useUi.getState().collapsedThreads).toEqual({ T1: true });
+    expect(readPr(prTabKey(prA)).collapsedThreads).toEqual({ T1: true });
+  });
+
+  it("a bulk mode change clears every override, and persists both", () => {
+    openTab(prA);
+    setThreadCollapsed("T1", false);
+    setCommentsMode("collapsed");
+    expect(useUi.getState().collapsedThreads).toEqual({});
+    expect(readPr(prTabKey(prA))).toMatchObject({
+      commentsMode: "collapsed",
+      collapsedThreads: {},
+    });
+  });
+
+  it("the toggle flips between open and collapsed, so expanding returns to where a tab starts", () => {
+    openTab(prA);
+    toggleCommentsCollapsed();
+    expect(useUi.getState().commentsMode).toBe("collapsed");
+    toggleCommentsCollapsed();
+    expect(useUi.getState().commentsMode).toBe("open");
+  });
+
+  it("expandThread overrides the mode for that thread only", () => {
+    openTab(prA);
+    setCommentsMode("collapsed");
+    expandThread("T1");
+    expect(useUi.getState().collapsedThreads).toEqual({ T1: false });
+    expect(useUi.getState().commentsMode).toBe("collapsed");
+  });
+
+  it("each tab keeps its own state across a tab switch", () => {
+    openTab(prA);
+    setCommentsMode("collapsed");
+    openTab(prB);
+    expect(useUi.getState().commentsMode).toBe("open");
+    openTab(prA);
+    expect(useUi.getState().commentsMode).toBe("collapsed");
   });
 });

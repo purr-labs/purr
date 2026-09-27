@@ -29,7 +29,7 @@ import { toast, useUi } from "../store.ts";
 import { Button } from "../ui/Button/Button.tsx";
 import { Chip, Pill } from "../ui/Chip/Chip.tsx";
 import { Sheet } from "../ui/Sheet/Sheet.tsx";
-import { CommentEditor, DeleteButton } from "./DiffPane.tsx";
+import { CommentEditor, DeleteButton, useEditing } from "./DiffPane.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
@@ -76,16 +76,16 @@ const LocalChip = (): ReactNode => (
  * now driven by the registry's own pending state.
  */
 const PendingCommentRow = ({ comment }: { comment: PendingComment }): ReactNode => {
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useEditing(comment.id);
   const saving = useInflight(editCommentKey(comment.id));
   const { line } = comment;
   const jump = (): void => {
     if (line !== null) jumpToPendingComment(comment.path, comment.side, line);
   };
-  const save = async (body: string): Promise<void> => {
+  const save = async (body: string): Promise<boolean> => {
     if (!body || body === comment.body) {
       setEditing(false);
-      return;
+      return true;
     }
     // The editor stays open (showing "Saving…") until the PATCH settles; a
     // duplicate click rides the same promise. Only success closes it — a
@@ -93,7 +93,9 @@ const PendingCommentRow = ({ comment }: { comment: PendingComment }): ReactNode 
     // own editor for this exact comment (they share `editCommentKey`):
     // `updateComment` used to be void and this closed unconditionally,
     // discarding the user's edit the moment the request failed.
-    if (await updateComment(comment.id, body)) setEditing(false);
+    const saved = await updateComment(comment.id, body);
+    if (saved) setEditing(false);
+    return saved;
   };
   const hasActions = comment.viewerCanUpdate || comment.viewerCanDelete;
   return (
@@ -125,6 +127,7 @@ const PendingCommentRow = ({ comment }: { comment: PendingComment }): ReactNode 
         </span>
         {editing ? (
           <CommentEditor
+            commentId={comment.id}
             initial={comment.body}
             busy={saving}
             onCancel={() => setEditing(false)}

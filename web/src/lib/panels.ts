@@ -148,7 +148,20 @@ export interface VisibleAnchor {
   offsetTop: number;
 }
 
+/**
+ * A review thread card holding the reader's place: the viewport top is inside
+ * it, or it is the first thing fully in view. Thread ids are unique across the
+ * whole PR; `sectionPath` still scopes the lookup to the card's own file.
+ */
+export interface ThreadAnchor {
+  id: string;
+  sectionPath: string | null;
+  offsetTop: number;
+}
+
 export interface CapturedContext {
+  /** Set when a thread card, not a code row, is what the reader is looking at. */
+  thread?: ThreadAnchor;
   focusLine: string | null;
   focusedOffsetTop: number | null;
   focusedInView: boolean;
@@ -393,6 +406,11 @@ export const captureContextAnchors = (
    * row is still kept as a fallback, for when nothing is fully visible.
    */
   const partial: VisibleAnchor[] = [];
+  // The first thing the reader sees decides whether a thread card holds their
+  // place: a comment row reaching into the viewport top, or one that is the
+  // first thing fully in view. A fully visible code row above it decides "no".
+  let thread: ThreadAnchor | undefined;
+  let threadDecided = false;
   for (let i = firstVisible; i < rowCount; i++) {
     const row = allRows[i]!;
     const rect = row.getBoundingClientRect();
@@ -401,6 +419,24 @@ export const captureContextAnchors = (
     }
     if (rect.bottom > containerRect.top) {
       const key = row.getAttribute("data-right-key") ?? row.getAttribute("data-left-key");
+      if (!threadDecided) {
+        if (row.classList.contains("comment-row")) {
+          const card = firstCardInView(row, containerRect);
+          if (card) {
+            thread = {
+              id: card.getAttribute("data-thread-id") ?? "",
+              sectionPath:
+                row.closest("[data-section-path]")?.getAttribute("data-section-path") ?? null,
+              offsetTop: card.getBoundingClientRect().top - containerRect.top,
+            };
+            threadDecided = true;
+          } else if (rect.top >= containerRect.top) {
+            threadDecided = true;
+          }
+        } else if (key && rect.top >= containerRect.top) {
+          threadDecided = true;
+        }
+      }
       if (!key) continue;
       const sectionPath =
         row.closest("[data-section-path]")?.getAttribute("data-section-path") ?? null;
@@ -412,6 +448,7 @@ export const captureContextAnchors = (
   anchors.push(...partial);
 
   return {
+    ...(thread ? { thread } : {}),
     focusLine: currentFocusLine,
     focusedOffsetTop,
     focusedInView,
@@ -420,6 +457,15 @@ export const captureContextAnchors = (
     sectionOffsetTop,
     anchors,
   };
+};
+
+/** The first thread card in a comment row that still reaches into the viewport. */
+const firstCardInView = (row: Element, containerRect: DOMRect): Element | null => {
+  for (const card of row.querySelectorAll("[data-thread-id]")) {
+    const rect = card.getBoundingClientRect();
+    if (rect.bottom > containerRect.top && rect.top < containerRect.bottom) return card;
+  }
+  return null;
 };
 
 export const copyPanelScrollMemory = (

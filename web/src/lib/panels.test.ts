@@ -271,3 +271,94 @@ describe("captureContextAnchors", () => {
     expect(captured.focusedInView).toBe(false);
   });
 });
+
+/**
+ * A table of rows at the given tops (all 20px tall unless a height is given).
+ * `comment` rows carry thread cards (id → [top, height]) and no line key.
+ */
+type RowSpec =
+  | { key: string; top: number; height?: number }
+  | { comment: Record<string, [number, number]>; top: number; height: number };
+
+const rowsDoc = (rows: RowSpec[]): HTMLElement => {
+  const container = document.createElement("div");
+  vi.spyOn(container, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 500));
+  const table = document.createElement("table");
+  const tbody = document.createElement("tbody");
+  table.appendChild(tbody);
+  container.appendChild(table);
+  for (const spec of rows) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    tr.appendChild(td);
+    vi.spyOn(tr, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(
+        0,
+        spec.top,
+        800,
+        "height" in spec && spec.height !== undefined ? spec.height : 20,
+      ),
+    );
+    if ("key" in spec) {
+      tr.setAttribute("data-right-key", spec.key);
+    } else {
+      tr.className = "comment-row";
+      for (const [id, [top, height]] of Object.entries(spec.comment)) {
+        const card = document.createElement("div");
+        card.setAttribute("data-thread-id", id);
+        vi.spyOn(card, "getBoundingClientRect").mockReturnValue(new DOMRect(0, top, 400, height));
+        td.appendChild(card);
+      }
+    }
+    tbody.appendChild(tr);
+  }
+  return container;
+};
+
+describe("captureContextAnchors: the thread the reader is in", () => {
+  it("records a card straddling the viewport top, at its own offset", () => {
+    const container = rowsDoc([
+      { key: "RIGHT:1", top: -120 },
+      { comment: { T1: [-90, 380] }, top: -100, height: 400 },
+      { key: "RIGHT:2", top: 300 },
+    ]);
+    expect(captureContextAnchors(container, null).thread).toEqual({
+      id: "T1",
+      sectionPath: null,
+      offsetTop: -90,
+    });
+  });
+
+  it("records a card that is the first thing fully in view, past a straddling code row", () => {
+    const container = rowsDoc([
+      { key: "RIGHT:1", top: -10 },
+      { comment: { T1: [20, 200] }, top: 10, height: 220 },
+      { key: "RIGHT:2", top: 230 },
+    ]);
+    expect(captureContextAnchors(container, null).thread?.id).toBe("T1");
+  });
+
+  it("records nothing when a code row is fully in view above the first card", () => {
+    const container = rowsDoc([
+      { key: "RIGHT:1", top: 0 },
+      { comment: { T1: [30, 200] }, top: 20, height: 220 },
+    ]);
+    expect(captureContextAnchors(container, null).thread).toBeUndefined();
+  });
+
+  it("picks the first card still reaching into the viewport (split halves stack apart)", () => {
+    const container = rowsDoc([
+      { comment: { LEFT_T: [-100, 60], RIGHT_T: [-100, 300] }, top: -110, height: 320 },
+      { key: "RIGHT:2", top: 210 },
+    ]);
+    expect(captureContextAnchors(container, null).thread?.id).toBe("RIGHT_T");
+  });
+
+  it("records nothing for a comment row with no thread cards (a composer)", () => {
+    const container = rowsDoc([
+      { comment: {}, top: -50, height: 200 },
+      { key: "RIGHT:2", top: 150 },
+    ]);
+    expect(captureContextAnchors(container, null).thread).toBeUndefined();
+  });
+});

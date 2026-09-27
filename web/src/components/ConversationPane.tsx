@@ -34,6 +34,7 @@ import {
   EditControls,
   LocalCommentChip,
   Reactions,
+  useEditing,
 } from "./DiffPane.tsx";
 import { UserHoverTrigger } from "./Hovercard.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
@@ -48,18 +49,20 @@ import { useReview, useSession } from "../queries.ts";
 import { prTabKey, toggleConversation, useUi } from "../store.ts";
 
 const ConversationComment = ({ comment }: { comment: ConversationCommentPayload }): ReactNode => {
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useEditing(comment.id);
   const saving = useInflight(editCommentKey(comment.id));
   const prAuthor = useSession().data?.pr.author;
-  const save = async (body: string): Promise<void> => {
+  const save = async (body: string): Promise<boolean> => {
     if (!body || body === comment.body) {
       setEditing(false);
-      return;
+      return true;
     }
     // Only success closes the editor — see `ThreadComment.save`'s comment:
     // `updateConversationComment` used to be void and this closed
     // unconditionally, discarding the revised body on a failed PATCH.
-    if (await updateConversationComment(comment.id, body)) setEditing(false);
+    const saved = await updateConversationComment(comment.id, body);
+    if (saved) setEditing(false);
+    return saved;
   };
   return (
     <div className="comment-card">
@@ -91,6 +94,7 @@ const ConversationComment = ({ comment }: { comment: ConversationCommentPayload 
       </header>
       {editing ? (
         <CommentEditor
+          commentId={comment.id}
           initial={comment.body}
           busy={saving}
           onCancel={() => setEditing(false)}

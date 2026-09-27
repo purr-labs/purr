@@ -31,6 +31,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { flushSync } from "react-dom";
 import { Popover } from "../ui/Popover/Popover.tsx";
 import { Check } from "lucide-react";
 import type {
@@ -144,7 +145,13 @@ import { useSplitSelectionIsolation } from "../lib/useSplitSelectionIsolation.ts
 import { REACTION_CONTENTS, REACTION_EMOJI } from "../lib/reactions.ts";
 import { resolveCommentLink, type CommentLinkContext } from "../lib/commentLinkTarget.ts";
 import { hasSuggestion, rangeText } from "../lib/suggestions.ts";
-import { isLocalThread, sideLineLabel, threadLocationLabel } from "../lib/threads.ts";
+import { isThreadCollapsed } from "../lib/threadCollapse.ts";
+import {
+  commentSnippet,
+  isLocalThread,
+  sideLineLabel,
+  threadLocationLabel,
+} from "../lib/threads.ts";
 import {
   diffSides,
   lineMapRequests,
@@ -209,6 +216,7 @@ import {
   closeFileComposer,
   closeNoteForm,
   dragLineSelection,
+  editDraftKey,
   effectiveContext,
   fileDraftKey,
   focusOn,
@@ -217,12 +225,15 @@ import {
   openNoteForm,
   openLightbox,
   prTabKey,
+  pruneThreadCollapse,
   registerEditing,
+  replyDraftKey,
   saveDraft,
   saveDraftFor,
   setActivePanel,
   setHoveredBlameOid,
   setSvgMode,
+  setThreadCollapsed,
   toast,
   unregisterEditing,
   useUi,
@@ -795,14 +806,18 @@ export const threadAnchor = (
  * Exported for the review inbox drawer, which expands pending-comment rows
  * into the same editor rather than reimplementing it. */
 export const CommentEditor = ({
+  commentId,
   initial,
   onCancel,
   onSave,
   busy = false,
 }: {
+  /** The comment being edited: its unsent text is kept across an unmount (`editDraftKey`). */
+  commentId: string;
   initial: string;
   onCancel: () => void;
-  onSave: (body: string) => void;
+  /** Resolves true once the edit is saved (or there was nothing to save): the draft is done. */
+  onSave: (body: string) => Promise<boolean>;
   /**
    * Set by a caller that awaits `onSave`'s effect (e.g. the review bar drawer,
    * whose Save issues a real PATCH) to disable both buttons and relabel Save
@@ -817,6 +832,18 @@ export const CommentEditor = ({
   const mention = useMentionAutocomplete();
   const attach = useAttachmentPaste(mention.textareaRef);
   const anchor = useSuggestionAnchor();
+  const draft = useComposerDraft(editDraftKey(commentId), mention.textareaRef);
+  const save = (): void => {
+    const body = mention.textareaRef.current?.value.trim() ?? "";
+    draft.submitting(body);
+    void onSave(body).then((saved) => {
+      if (saved) draft.sent();
+    });
+  };
+  const cancel = (): void => {
+    draft.discard();
+    onCancel();
+  };
   // The draft lives in this uncontrolled textarea; while the editor is open,
   // its file is registered so the folder view never unmounts (and so never
   // discards) it — the same protection the composer gets via the active pin.
@@ -829,7 +856,8 @@ export const CommentEditor = ({
   return (
     <>
       <MarkdownEditor
-        defaultValue={initial}
+        defaultValue={draft.initial || initial}
+        onBlur={draft.onBlur}
         autoFocus
         mentionRef={mention.ref}
         after={mention.popup}
@@ -850,18 +878,16 @@ export const CommentEditor = ({
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
             event.stopPropagation();
-            if (!busy && !attach.uploading) {
-              onSave(mention.textareaRef.current?.value.trim() ?? "");
-            }
+            if (!busy && !attach.uploading) save();
           } else if (event.key === "Escape") {
             event.preventDefault();
             event.stopPropagation();
-            if (!busy) onCancel();
+            if (!busy) cancel();
           }
         }}
       />
       <div className="row">
-        <button className="btn" onClick={onCancel} disabled={busy}>
+        <button className="btn" onClick={cancel} disabled={busy}>
           Cancel
         </button>
         {/* Saving mid-upload would post the literal `![Uploading …]()`
@@ -874,7 +900,7 @@ export const CommentEditor = ({
           className="btn btn-primary"
           disabled={busy || attach.uploading}
           aria-busy={busy || attach.uploading || undefined}
-          onClick={() => onSave(mention.textareaRef.current?.value.trim() ?? "")}
+          onClick={save}
         >
           <ButtonProgress
             busy={busy || attach.uploading}
@@ -926,7 +952,7 @@ export const ThreadComment = ({
   comment: ReviewCommentPayload;
   isReply: boolean;
 }): ReactNode => {
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useEditing(comment.id);
   // The SAME pending comment can be mid-edit from this row's own editor AND
   // from the review bar drawer's `PendingCommentRow` at once (they share
   // `editCommentKey`) — reading the registry rather than a local ref/state is
@@ -934,16 +960,18 @@ export const ThreadComment = ({
   // surface is the one with an in-flight PATCH.
   const saving = useInflight(editCommentKey(comment.id));
   const prAuthor = useSession().data?.pr.author;
-  const save = async (body: string): Promise<void> => {
+  const save = async (body: string): Promise<boolean> => {
     if (!body || body === comment.body) {
       setEditing(false);
-      return;
+      return true;
     }
     // Only success closes the editor — a failed PATCH keeps the revised body
     // in place (same convention as every reply/composer box): `updateComment`
     // used to be void and this closed unconditionally, discarding the user's
     // edit the moment the request failed.
-    if (await updateComment(comment.id, body)) setEditing(false);
+    const saved = await updateComment(comment.id, body);
+    if (saved) setEditing(false);
+    return saved;
   };
   return (
     <div className={`comment-card ${comment.pending ? "draft" : ""} ${isReply ? "reply" : ""}`}>
@@ -978,6 +1006,7 @@ export const ThreadComment = ({
       </header>
       {editing ? (
         <CommentEditor
+          commentId={comment.id}
           initial={comment.body}
           busy={saving}
           onCancel={() => setEditing(false)}
@@ -1010,19 +1039,27 @@ const ReplyBox = ({ threadId }: { threadId: string }): ReactNode => {
   // state. An in-flight image upload blocks it too: the body still holds the
   // `![Uploading …]()` placeholder until the upload settles.
   const busy = useInflight(replyKey(threadId)) || attach.uploading;
-  const send = (): void => {
+  const draft = useComposerDraft(replyDraftKey(threadId), mention.textareaRef);
+  const cancel = (): void => {
+    draft.discard();
+    closeReply();
+  };
+  const send = async (): Promise<void> => {
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) {
-      closeReply();
+      cancel();
       return;
     }
-    void replyToThread(threadId, body);
+    draft.submitting(body);
+    if (await replyToThread(threadId, body)) draft.sent();
   };
   return (
     <div className="reply-box">
       <MarkdownEditor
         placeholder="Reply…"
         autoFocus
+        defaultValue={draft.initial}
+        onBlur={draft.onBlur}
         mentionRef={mention.ref}
         after={mention.popup}
         {...attach.handlers}
@@ -1036,24 +1073,24 @@ const ReplyBox = ({ threadId }: { threadId: string }): ReactNode => {
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
             event.stopPropagation();
-            if (!busy) send();
+            if (!busy) void send();
           } else if (event.key === "Escape") {
             event.preventDefault();
             event.stopPropagation();
             // Cancel has no `disabled` state (unlike Reply) — Escape matches it.
-            closeReply();
+            cancel();
           }
         }}
       />
       <div className="row">
-        <button className="btn" onClick={closeReply}>
+        <button className="btn" onClick={cancel}>
           Cancel
         </button>
         <button
           className="btn btn-primary"
           disabled={busy}
           aria-busy={busy || undefined}
-          onClick={send}
+          onClick={() => void send()}
         >
           <ButtonProgress busy={busy} idleLabel="Reply" busyLabel="Replying…" />
         </button>
@@ -1082,6 +1119,11 @@ const cardLocationLabel = (
  */
 const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
   const panelId = useContext(PanelIdContext);
+  const scroller = useContext(DiffScrollerContext);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const collapsed = useUi((state) =>
+    isThreadCollapsed(thread, state.commentsMode, state.collapsedThreads),
+  );
   const replyTo = useUi((state) => state.replyTo);
   // Resolve and unresolve share one key (two directions of one toggle), so both
   // buttons — only one is ever rendered — read the same pending state.
@@ -1158,24 +1200,75 @@ const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
       {location !== null && <span className="chip thread-location">{location}</span>}
     </>
   );
-  if (thread.isResolved) {
+  const toggle = (): void =>
+    holdInView(cardRef.current, scroller?.current ?? null, () =>
+      setThreadCollapsed(thread.id, !collapsed),
+    );
+  const resolvedChip = thread.isResolved && <span className="chip resolved-chip">Resolved</span>;
+  if (collapsed) {
+    const replyCount = replies.length;
+    // Same element type and key as the expanded card, so the toggle keeps the
+    // node `holdInView` measures.
     return (
-      <details className="thread resolved">
-        <summary>
-          Resolved — {root?.author ?? ""}: {(root?.body ?? "").slice(0, 80)}{" "}
-          {root && <CommentTime createdAt={root.createdAt} url={root.url} pending={root.pending} />}{" "}
-          {badges}
-        </summary>
-        {body}
-      </details>
+      <div className="thread collapsed" data-thread-id={thread.id} ref={cardRef}>
+        <button type="button" className="thread-summary" aria-expanded={false} onClick={toggle}>
+          <span className="thread-disclosure" aria-hidden="true">
+            ▸
+          </span>
+          <span className="thread-summary-text">
+            <strong>{root?.author ?? ""}</strong>: {commentSnippet(root?.body ?? "")}
+          </span>
+          {replyCount > 0 && (
+            <span className="thread-summary-replies">
+              · {replyCount} {replyCount === 1 ? "reply" : "replies"}
+            </span>
+          )}
+          {thread.isOutdated && <span className="chip outdated-chip">Outdated</span>}
+          {location !== null && <span className="chip thread-location">{location}</span>}
+          {resolvedChip}
+        </button>
+      </div>
     );
   }
   return (
-    <div className="thread">
-      {(thread.isOutdated || location !== null) && <div className="thread-head">{badges}</div>}
+    <div className="thread" data-thread-id={thread.id} ref={cardRef}>
+      <div className="thread-head">
+        <button
+          type="button"
+          className="thread-disclosure"
+          aria-label="Collapse thread"
+          aria-expanded={true}
+          onClick={toggle}
+        >
+          ▾
+        </button>
+        {badges}
+        {resolvedChip}
+      </div>
       {body}
     </div>
   );
+};
+
+/**
+ * Commits `change` synchronously and keeps `element`'s top edge where it was
+ * on screen, so a collapse or expand leaves the clicked card under the pointer.
+ * One read before, one after, one write: an explicit intent of its own, not a
+ * correction session (see the collapsible-threads spec's scroll section).
+ */
+const holdInView = (
+  element: HTMLElement | null,
+  scroller: HTMLElement | null,
+  change: () => void,
+): void => {
+  if (!element || !scroller) {
+    change();
+    return;
+  }
+  const before = element.getBoundingClientRect().top;
+  flushSync(change);
+  const moved = element.getBoundingClientRect().top - before;
+  if (moved !== 0) scroller.scrollTop += moved;
 };
 
 const ThreadsRow = ({
@@ -1303,7 +1396,7 @@ const AnnotationRows = ({
  * An explicit dismissal calls `discard()`. Every write goes to the composer's
  * OWN PR's tab (`saveDraftFor`), which may no longer be the active one.
  */
-const useComposerDraft = (
+export const useComposerDraft = (
   key: string,
   textareaRef: { current: HTMLTextAreaElement | null },
 ): {
@@ -1369,6 +1462,15 @@ const useCommentAnchor = (
     ...(target.startLine === undefined ? {} : { startLine: target.startLine }),
   };
 };
+
+/**
+ * Whether a comment's editor is open, starting open when an edit draft exists:
+ * an editor that unmounted mid-edit (its thread collapsed, its row scrolled out
+ * of a virtualized diff) comes back as it was left. `CommentEditor` keeps the
+ * draft itself.
+ */
+export const useEditing = (commentId: string): [boolean, (editing: boolean) => void] =>
+  useState(() => Boolean(useUi.getState().drafts[editDraftKey(commentId)]));
 
 /** `useCommentAnchor`'s stand-in ref while no PR is routed (its query is disabled then). */
 const NO_PR: PrRefPayload = { owner: "", repo: "", number: 0 };
@@ -1914,6 +2016,9 @@ const AnnotationsContext = createContext<AnnotationPlacements>(NO_ANNOTATION_PLA
 
 /** The active file's placements, for the thread cards' suggestion anchors (see `useThreadAnchor`). */
 const PlacementsContext = createContext<ThreadPlacements>(NO_PLACEMENTS);
+
+/** The pane's scroll container, for the few writes a thread card makes to keep its place. */
+const DiffScrollerContext = createContext<RefObject<HTMLDivElement | null> | null>(null);
 
 /**
  * Computes `file`'s thread placements for the tab's scope, provides them to
@@ -5130,6 +5235,11 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     panelId ? (state.panels.panels.find((panel) => panel.id === panelId)?.dir ?? null) : state.dir,
   );
   const active = useUi((state) => (panelId ? state.panels.active === panelId : true));
+  // The tab's collapse overrides stay bounded by the threads its review has.
+  const reviewThreads = useReview().data?.threads;
+  useEffect(() => {
+    if (reviewThreads) pruneThreadCollapse(reviewThreads.map((thread) => thread.id));
+  }, [reviewThreads]);
   const view = useUi((state) => state.view);
   const context = useUi(effectiveContext);
   // Subscribed here, not just inside `FileDiffBody`, because both are display
@@ -5137,6 +5247,9 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   // correction — see `displayPrefsChanged`.
   const wrapEnabled = useUi((state) => state.wrap);
   const hideWhitespace = useUi((state) => state.hideWhitespace);
+  // Collapse-all / expand-all changes every thread's height: a display
+  // preference like `wrap`, with the same scroll handling.
+  const commentsMode = useUi((state) => state.commentsMode);
   const booted = useUi((state) => state.booted);
   // In folder view the sections fetch their own diffs; this query only feeds
   // the single-file scroll gating below. A gated (collapsed) large diff is
@@ -5163,7 +5276,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   const navKey = `${scope} ${viewedKey}`;
   const contentKey = `${scope} ${viewedKey} ${context} ${view} ${wrapEnabled ? "w" : "-"} ${
     hideWhitespace ? "s" : "-"
-  } ${hasContent ? "y" : "n"}`;
+  } ${commentsMode} ${hasContent ? "y" : "n"}`;
   const scrollSlot = `${memoryKey}|${contentKey}`;
 
   const prevNavKeyRef = useRef(navKey);
@@ -5171,6 +5284,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   const prevViewRef = useRef(view);
   const prevWrapRef = useRef(wrapEnabled);
   const prevHideWhitespaceRef = useRef(hideWhitespace);
+  const prevCommentsModeRef = useRef(commentsMode);
 
   /**
    * Whether a DISPLAY PREFERENCE changed — as opposed to the reader navigating
@@ -5181,6 +5295,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
    *  - `view`     — rebuilds the table as split or unified.
    *  - `wrap`     — re-wraps every line, so every row changes height.
    *  - `hideWhitespace` — whitespace-only hunks appear or vanish (refetches).
+   *  - `commentsMode` — collapse-all / expand-all resizes every thread card.
    *
    * `wrap` and `hideWhitespace` were missing from all of this, and the effect
    * was exactly what you would predict: no anchor was captured before the
@@ -5193,7 +5308,8 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     prevContextRef.current !== context ||
     prevViewRef.current !== view ||
     prevWrapRef.current !== wrapEnabled ||
-    prevHideWhitespaceRef.current !== hideWhitespace;
+    prevHideWhitespaceRef.current !== hideWhitespace ||
+    prevCommentsModeRef.current !== commentsMode;
 
   /**
    * How long the correction session for the CURRENT cycle should stay open,
@@ -5225,6 +5341,16 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   const focusSectionPath = path;
 
   const pendingDisplayPrefCycleRef = useRef<CapturedContext | null>(null);
+  /**
+   * The anchor the last display change aligned to, and the scroll position that
+   * alignment left. A browser scrolls in whole pixels, so a correction that
+   * needs a fractional scroll lands up to half a pixel off; capturing afresh
+   * from there made every further toggle start from the rounded position, and
+   * the error only ever grew (measured: 3px after six collapse-all toggles).
+   * While the reader has neither scrolled nor moved the focus since, the next
+   * change aims at this same anchor instead, so the error never compounds.
+   */
+  const carriedCycleRef = useRef<{ saved: CapturedContext; scrollTop: number } | null>(null);
   const lastCapturedScrollTopRef = useRef<number | null>(null);
   /** The scroll delta the last `alignTargetInView` pass had to apply. */
   const lastAlignDeltaRef = useRef(0);
@@ -5232,6 +5358,17 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   // Capture the lines in view BEFORE layout commits, whenever a display
   // preference changed on the same document (see `displayPrefsChanged`).
   if (displayPrefsChanged && prevNavKeyRef.current === navKey) {
+    const carried = carriedCycleRef.current;
+    if (
+      !pendingDisplayPrefCycleRef.current &&
+      carried !== null &&
+      container.current !== null &&
+      carried.scrollTop === container.current.scrollTop &&
+      carried.saved.focusLine === (active ? useUi.getState().focusLine : null)
+    ) {
+      pendingWindowRef.current = correctionWindowForCycle();
+      pendingDisplayPrefCycleRef.current = carried.saved;
+    }
     if (!pendingDisplayPrefCycleRef.current) {
       pendingWindowRef.current = correctionWindowForCycle();
       // The remembered capture is PREFERRED, because the offset has to predate
@@ -5295,10 +5432,13 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     if (prevNav === navKey && prefsChanged) {
       return;
     }
+    // Somewhere new: the last change's anchor describes another document.
+    carriedCycleRef.current = null;
     prevContextRef.current = context;
     prevViewRef.current = view;
     prevWrapRef.current = wrapEnabled;
     prevHideWhitespaceRef.current = hideWhitespace;
+    prevCommentsModeRef.current = commentsMode;
 
     if (container.current) {
       container.current.scrollTop = scrollMemory.get(scrollSlot) ?? 0;
@@ -5361,7 +5501,26 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
         }
       }
 
-      // 2. Priority: lines that were previously visible in view
+      // 2. Priority: the thread card the reader was in (see `ThreadAnchor`).
+      // Held at its exact offset, unless the card has shrunk so far (a
+      // collapse) that it would sit wholly above the viewport there: then its
+      // top goes to the viewport top, so the summary is what the reader sees.
+      if (!targetEl && saved.thread) {
+        const inSection = saved.thread.sectionPath
+          ? `[data-section-path="${cssEscape(saved.thread.sectionPath)}"] `
+          : "";
+        const card = container.current.querySelector<HTMLElement>(
+          `${inSection}[data-thread-id="${cssEscape(saved.thread.id)}"]`,
+        );
+        if (card) {
+          targetEl = card;
+          const height = card.getBoundingClientRect().height;
+          targetOffsetTop = saved.thread.offsetTop + height > 0 ? saved.thread.offsetTop : 0;
+          preserveExactOffset = true;
+        }
+      }
+
+      // 3. Priority: lines that were previously visible in view
       if (!targetEl && saved.anchors.length > 0) {
         for (const anchor of saved.anchors) {
           const selector = anchor.sectionPath
@@ -5377,7 +5536,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
         }
       }
 
-      // 3. Priority: visible section in Folder View if no code row matched (e.g. section header/placeholder in view)
+      // 4. Priority: visible section in Folder View if no code row matched (e.g. section header/placeholder in view)
       if (!targetEl && saved.visibleSectionPath) {
         const sectionEl = container.current.querySelector<HTMLElement>(
           `[data-section-path="${cssEscape(saved.visibleSectionPath)}"]`,
@@ -5391,7 +5550,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
         }
       }
 
-      // 4. Fallback: line in focus even if previously out of view. Scoped to
+      // 5. Fallback: line in focus even if previously out of view. Scoped to
       // its own file for the same reason as priority 1 — an unscoped match
       // here scrolled to a same-numbered line in a different file, which in a
       // folder document is a jump of thousands of pixels.
@@ -5454,9 +5613,11 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       prevViewRef.current = view;
       prevWrapRef.current = wrapEnabled;
       prevHideWhitespaceRef.current = hideWhitespace;
+      prevCommentsModeRef.current = commentsMode;
 
       if (saved) {
         const aligned = alignTargetInView(saved);
+        carriedCycleRef.current = { saved, scrollTop: container.current.scrollTop };
         if (aligned && dir === null && !diff.isPlaceholderData) {
           pendingDisplayPrefCycleRef.current = null;
         }
@@ -5580,6 +5741,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     }
     const before = container.current.scrollTop;
     alignTargetInView(saved);
+    carriedCycleRef.current = { saved, scrollTop: container.current.scrollTop };
     const moved = Math.abs(container.current.scrollTop - before);
     // `Infinity` means the pass gave up on offset preservation and centred the
     // target instead; that is a deliberate jump, not a residual to chase.
@@ -5674,7 +5836,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     // refs still described the old state — a `wrap` toggle settles in a frame,
     // a context or whitespace change keeps arriving over the network.
     beginCorrection(pendingWindowRef.current);
-  }, [context, view, wrapEnabled, hideWhitespace, beginCorrection]);
+  }, [context, view, wrapEnabled, hideWhitespace, commentsMode, beginCorrection]);
 
   /**
    * Content-height changes: sections mounting, row chunks mounting, threads
@@ -5954,6 +6116,17 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
         onScroll={(event) => {
           const scrollTop = event.currentTarget.scrollTop;
           scrollMemory.set(scrollSlot, scrollTop);
+          // A scroll once the correction session has lapsed is the reader's
+          // own, even without a wheel/touch/pointer gesture (the keyboard, a
+          // find-in-page jump). A folder document keeps the last cycle's
+          // capture until a later pass notices the lapse, and a capture left
+          // behind here would pin the NEXT display change to where the reader
+          // used to be: measured, a wrap toggle after a keyboard scroll threw
+          // the reader 3,254px back. End the session so this scroll re-captures.
+          const correction = correctionRef.current;
+          if (pendingDisplayPrefCycleRef.current && (!correction || now() > correction.until)) {
+            endRef.current();
+          }
           if (
             container.current &&
             !pendingDisplayPrefCycleRef.current &&
@@ -5973,7 +6146,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
           }
         }}
       >
-        {body()}
+        <DiffScrollerContext.Provider value={container}>{body()}</DiffScrollerContext.Provider>
       </div>
     </PanelIdContext.Provider>
   );

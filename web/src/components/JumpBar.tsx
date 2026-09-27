@@ -24,6 +24,7 @@ import {
   openFileComposer,
   setActivePanelPath,
   toggleBlameGutter,
+  toggleCommentsCollapsed,
   useUi,
 } from "../store.ts";
 import { HistoryPopoverContent } from "./BlamePanel.tsx";
@@ -53,6 +54,7 @@ export const JumpBar = (): ReactNode => {
   const context = useUi(effectiveContext);
   const hideWhitespace = useUi((state) => state.hideWhitespace);
   const wrap = useUi((state) => state.wrap);
+  const commentsCollapsed = useUi((state) => state.commentsMode === "collapsed");
   const blamePanelOpen = useUi((state) => state.blamePanelOpen);
   const blameTarget = useUi((state) => state.blameTarget);
   const blameGutterOpen = useUi((state) => state.blameGutterOpen);
@@ -504,6 +506,17 @@ export const JumpBar = (): ReactNode => {
             onClick={toggleWhitespace}
           >
             Whitespace
+          </button>
+        </Tooltip>
+        <Tooltip
+          content={
+            commentsCollapsed
+              ? "Expand the unresolved comment threads; resolved ones stay folded (h)"
+              : "Collapse every comment thread to one line (h)"
+          }
+        >
+          <button type="button" className="btn" onClick={toggleCommentsCollapsed}>
+            {commentsCollapsed ? "Expand unresolved" : "Collapse comments"}
           </button>
         </Tooltip>
         <Tooltip content="Cycle diff context (x)">

@@ -71,6 +71,11 @@ import {
   type PanelLayout,
 } from "./lib/panels.ts";
 import { prune, type ScopeLocation } from "./lib/scopeMemory.ts";
+import {
+  pruneCollapseOverrides,
+  type CollapseOverrides,
+  type CommentsMode,
+} from "./lib/threadCollapse.ts";
 import { TOOLTIP_TRIGGER_ATTR } from "./lib/tooltipNesting.ts";
 
 export const isSide = (value: string): value is Side => value === "LEFT" || value === "RIGHT";
@@ -214,6 +219,10 @@ export interface PrSnapshot {
   hoveredBlameOid: string | null;
   /** The inbox's single-select filter chip; survives tab switches like `hideReviewed`. */
   inboxFilter: InboxFilter;
+  /** Collapse-all state of this PR's threads; persisted per PR (`lib/threadCollapse.ts`). */
+  commentsMode: CommentsMode;
+  /** Per-thread collapse choices by thread id; persisted per PR. */
+  collapsedThreads: CollapseOverrides;
   /** True once the initial session load has picked a file. */
   booted: boolean;
   /**
@@ -276,6 +285,8 @@ export const freshSnapshot = (): PrSnapshot => {
     inboxOpen: inspector.open && inspector.tab === "inbox",
     inboxCursor: null,
     inboxFilter: "unresolved",
+    commentsMode: "open",
+    collapsedThreads: {},
     blamePanelOpen: false,
     blameTarget: null,
     blameGutterOpen: false,
@@ -315,6 +326,8 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   inboxOpen: state.inboxOpen,
   inboxCursor: state.inboxCursor,
   inboxFilter: state.inboxFilter,
+  commentsMode: state.commentsMode,
+  collapsedThreads: state.collapsedThreads,
   blamePanelOpen: state.blamePanelOpen,
   blameTarget: state.blameTarget,
   blameGutterOpen: state.blameGutterOpen,
@@ -599,6 +612,8 @@ const snapshotForNewTab = (key: string): PrSnapshot => {
     locations: prune(state.locations ?? {}, null, new Set(panels.panels.map((panel) => panel.id))),
     ...(state.hideReviewed !== undefined ? { hideReviewed: state.hideReviewed } : {}),
     ...(state.inboxFilter !== undefined ? { inboxFilter: state.inboxFilter } : {}),
+    ...(state.commentsMode !== undefined ? { commentsMode: state.commentsMode } : {}),
+    ...(state.collapsedThreads !== undefined ? { collapsedThreads: state.collapsedThreads } : {}),
     ...(state.context !== undefined ? { context: state.context } : {}),
     ...(state.inspector !== undefined
       ? {
@@ -1860,6 +1875,12 @@ export const lineDraftKey = (
 /** The draft key for a whole-file comment composer. */
 export const fileDraftKey = (path: string): string => `file|${path}`;
 
+/** The draft key of a reply being written to one thread, from any surface. */
+export const replyDraftKey = (threadId: string): string => `reply|${threadId}`;
+
+/** The draft key of an edit to one comment (review or conversation), from any surface. */
+export const editDraftKey = (commentId: string): string => `edit|${commentId}`;
+
 /** Records unsent composer text (blur, unmount); empty text clears the entry. */
 export const saveDraft = (key: string, text: string): void => {
   useUi.setState((state) => {
@@ -2302,6 +2323,36 @@ export const setInboxCursor = (id: string | null): void => useUi.setState({ inbo
 
 export const setInboxFilter = (inboxFilter: InboxFilter): void => useUi.setState({ inboxFilter });
 
+/** Collapses or expands one thread, overriding the tab's `commentsMode` for it. */
+export const setThreadCollapsed = (id: string, collapsed: boolean): void =>
+  useUi.setState((state) =>
+    state.collapsedThreads[id] === collapsed
+      ? state
+      : { collapsedThreads: { ...state.collapsedThreads, [id]: collapsed } },
+  );
+
+/** Expands one thread whatever the mode: what a jump, a reply or a new post needs. */
+export const expandThread = (id: string): void => setThreadCollapsed(id, false);
+
+/**
+ * Collapses or expands every thread. Clears the per-thread choices, so what
+ * the reader sees afterwards is exactly the mode. Text being typed in a thread
+ * is a draft (`replyDraftKey`, `editDraftKey`), so hiding it loses nothing.
+ */
+export const setCommentsMode = (commentsMode: CommentsMode): void =>
+  useUi.setState({ commentsMode, collapsedThreads: {} });
+
+/** "Collapse comments" / "Expand unresolved" (the toolbar toggle and `h`). */
+export const toggleCommentsCollapsed = (): void =>
+  setCommentsMode(useUi.getState().commentsMode === "collapsed" ? "open" : "collapsed");
+
+/** Drops overrides for threads the review no longer has (see `pruneCollapseOverrides`). */
+export const pruneThreadCollapse = (threadIds: Iterable<string>): void =>
+  useUi.setState((state) => {
+    const collapsedThreads = pruneCollapseOverrides(state.collapsedThreads, threadIds);
+    return collapsedThreads === state.collapsedThreads ? state : { collapsedThreads };
+  });
+
 /** Opens the inline "new note" form on one line, closing any other open form. */
 export const openNoteForm = (
   side: Side,
@@ -2546,6 +2597,10 @@ useUi.subscribe((state, previous) => {
   if (state.dir !== previous.dir) patch.dir = state.dir;
   if (state.hideReviewed !== previous.hideReviewed) patch.hideReviewed = state.hideReviewed;
   if (state.inboxFilter !== previous.inboxFilter) patch.inboxFilter = state.inboxFilter;
+  if (state.commentsMode !== previous.commentsMode) patch.commentsMode = state.commentsMode;
+  if (state.collapsedThreads !== previous.collapsedThreads) {
+    patch.collapsedThreads = state.collapsedThreads;
+  }
   if (state.context !== previous.context) patch.context = state.context;
   if (
     state.inspector.open !== previous.inspector?.open ||
