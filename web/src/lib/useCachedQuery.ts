@@ -96,12 +96,24 @@ const signatureOf = (client: QueryClient, keys: readonly (readonly unknown[])[])
  * does not exist yet (the common case for a tab whose session has never been
  * fetched).
  */
+/** The cache events that can change a signature: a query's own state
+ * (`updated`) or its existence. Observers joining and leaving (every useQuery
+ * mount and unmount, dozens per folder section mid-scroll) cannot, and
+ * re-deriving every reader's signature for each of them was pure churn. */
+const STATE_EVENTS: ReadonlySet<string> = new Set(["added", "removed", "updated"]);
+
 /** The cache subscription, memoized on the client alone: `useSyncExternalStore`
  * unsubscribes and resubscribes whenever this function's identity changes, and a
  * fresh closure per render meant three subscribe/unsubscribe pairs per commit of
  * `PrTabs` — for a subscription whose behaviour never varies. */
 const useCacheSubscribe = (client: QueryClient): ((onChange: () => void) => () => void) =>
-  useCallback((onChange: () => void) => client.getQueryCache().subscribe(onChange), [client]);
+  useCallback(
+    (onChange: () => void) =>
+      client.getQueryCache().subscribe((event) => {
+        if (STATE_EVENTS.has(event.type)) onChange();
+      }),
+    [client],
+  );
 
 export const useCachedQueries = <T>(keys: readonly (readonly unknown[])[]): CachedQuery<T>[] => {
   const client = useQueryClient();

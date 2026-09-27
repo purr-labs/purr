@@ -87,6 +87,8 @@ const hunk = (lines: DiffLine[], header = ""): DiffFile["hunks"][number] => {
 };
 const file = (hunks: DiffFile["hunks"]): DiffFile => ({
   oldPath: "src/widget.ts",
+  oldBlob: null,
+  newBlob: null,
   path: "src/widget.ts",
   status: "modified",
   binary: false,

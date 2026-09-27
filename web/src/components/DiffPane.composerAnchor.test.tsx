@@ -164,9 +164,18 @@ const renderInCommitScope = (): void => {
   render(<DiffPane />, { wrapper });
 };
 
-const commentButtonOnRow = (rightKey: string): HTMLElement => {
+const frame = (): Promise<void> =>
+  act(async () => {
+    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+  });
+
+const commentButtonOnRow = async (rightKey: string): Promise<HTMLElement> => {
   const row = document.querySelector(`tr[data-right-key="${rightKey}"]`);
-  const button = row?.querySelector<HTMLElement>("button.comment-button");
+  const host = row?.querySelector<HTMLElement>("[data-action-host]");
+  if (!host) throw new Error(`no action host on ${rightKey}`);
+  fireEvent.pointerOver(host);
+  await frame();
+  const button = host.querySelector<HTMLElement>("button.comment-button");
   if (!button) throw new Error(`no comment button on ${rightKey}`);
   return button;
 };
@@ -186,7 +195,7 @@ describe("composer posts head line numbers from a commit scope", () => {
     stubFetch(posted);
     renderInCommitScope();
     await screen.findByText("clicked");
-    fireEvent.click(commentButtonOnRow("RIGHT:5"));
+    fireEvent.click(await commentButtonOnRow("RIGHT:5"));
     fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), {
       target: { value: "from a commit scope" },
     });
@@ -211,7 +220,7 @@ describe("composer posts head line numbers from a commit scope", () => {
     stubFetch(posted);
     renderInCommitScope();
     await screen.findByText("doomed");
-    fireEvent.click(commentButtonOnRow("RIGHT:6"));
+    fireEvent.click(await commentButtonOnRow("RIGHT:6"));
     fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), {
       target: { value: "on a line head no longer has" },
     });
@@ -324,9 +333,13 @@ const renderDeleteScope = (
   render(<DiffPane />, { wrapper });
 };
 
-const commentButtonOnLeftRow = (leftKey: string): HTMLElement => {
+const commentButtonOnLeftRow = async (leftKey: string): Promise<HTMLElement> => {
   const row = document.querySelector(`tr[data-left-key="${leftKey}"]`);
-  const button = row?.querySelector<HTMLElement>("button.comment-button");
+  const host = row?.querySelector<HTMLElement>("[data-action-host]");
+  if (!host) throw new Error(`no action host on ${leftKey}`);
+  fireEvent.pointerOver(host);
+  await frame();
+  const button = host.querySelector<HTMLElement>("button.comment-button");
   if (!button) throw new Error(`no comment button on ${leftKey}`);
   return button;
 };
@@ -346,7 +359,7 @@ describe("composer on content a later commit deletes, head never has", () => {
     stubDeleteFetch(posted, null);
     renderDeleteScope(C2_LATER, C2_DIFF, null);
     await screen.findByText("only-at-c0");
-    fireEvent.click(commentButtonOnLeftRow("LEFT:6"));
+    fireEvent.click(await commentButtonOnLeftRow("LEFT:6"));
     fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), {
       target: { value: "why was this dropped?" },
     });
@@ -423,7 +436,7 @@ describe("composer on content a later commit deletes, head never has", () => {
     stubDeleteFetch(posted, null);
     renderDeleteScope(C0, C0_DIFF, null);
     await screen.findByText("base-only");
-    fireEvent.click(commentButtonOnLeftRow("LEFT:5"));
+    fireEvent.click(await commentButtonOnLeftRow("LEFT:5"));
     fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), {
       target: { value: "a base line" },
     });
@@ -439,7 +452,7 @@ describe("composer on content a later commit deletes, head never has", () => {
     stubDeleteFetch(posted, null);
     renderDeleteScope(C2_LATER, C2_DIFF, null);
     await screen.findByText("only-at-c0");
-    fireEvent.click(commentButtonOnLeftRow("LEFT:6"));
+    fireEvent.click(await commentButtonOnLeftRow("LEFT:6"));
     fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), {
       target: { value: "x" },
     });
@@ -617,7 +630,7 @@ describe("a comment that doesn't post stays a draft, and says why where the text
     );
     renderDeleteScope(C2_LATER, C2_DIFF, null);
     await screen.findByText("only-at-c0");
-    fireEvent.click(commentButtonOnLeftRow("LEFT:6"));
+    fireEvent.click(await commentButtonOnLeftRow("LEFT:6"));
     fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), {
       target: { value: "keep me" },
     });
@@ -628,7 +641,7 @@ describe("a comment that doesn't post stays a draft, and says why where the text
     // Closed and reopened: the text is back.
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByPlaceholderText("Leave a comment…")).toBeNull());
-    fireEvent.click(commentButtonOnLeftRow("LEFT:6"));
+    fireEvent.click(await commentButtonOnLeftRow("LEFT:6"));
     expect(screen.getByPlaceholderText<HTMLTextAreaElement>("Leave a comment…").value).toBe(
       "keep me",
     );
@@ -640,7 +653,7 @@ describe("a comment that doesn't post stays a draft, and says why where the text
     stubDeleteFetch(posted, null);
     renderDeleteScope(C2_LATER, C2_DIFF, null);
     await screen.findByText("only-at-c0");
-    fireEvent.click(commentButtonOnLeftRow("LEFT:6"));
+    fireEvent.click(await commentButtonOnLeftRow("LEFT:6"));
     fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), {
       target: { value: "refused but kept" },
     });
@@ -659,7 +672,7 @@ describe("a comment that doesn't post stays a draft, and says why where the text
     stubDeleteFetch(posted, PENDING);
     renderDeleteScope("head", C2_DIFF, PENDING);
     await screen.findByText("only-at-c0");
-    fireEvent.click(commentButtonOnLeftRow("LEFT:6"));
+    fireEvent.click(await commentButtonOnLeftRow("LEFT:6"));
     expect(screen.getByRole("button", { name: "Add single comment" })).toHaveProperty(
       "disabled",
       true,
@@ -695,7 +708,7 @@ describe("a comment that doesn't post stays a draft, and says why where the text
     );
     renderDeleteScope(C2_LATER, C2_DIFF, null);
     await screen.findByText("only-at-c0");
-    fireEvent.click(commentButtonOnLeftRow("LEFT:6"));
+    fireEvent.click(await commentButtonOnLeftRow("LEFT:6"));
     fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), {
       target: { value: "survive the unmount" },
     });
@@ -733,7 +746,7 @@ describe("a comment that doesn't post stays a draft, and says why where the text
     );
     renderDeleteScope(C2_LATER, C2_DIFF, null);
     await screen.findByText("only-at-c0");
-    fireEvent.click(commentButtonOnLeftRow("LEFT:6"));
+    fireEvent.click(await commentButtonOnLeftRow("LEFT:6"));
     fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), {
       target: { value: "map failed" },
     });
@@ -763,7 +776,7 @@ describe("a comment that doesn't post stays a draft, and says why where the text
     );
     renderDeleteScope(C2_LATER, C2_DIFF, null);
     await screen.findByText("only-at-c0");
-    fireEvent.click(commentButtonOnLeftRow("LEFT:6"));
+    fireEvent.click(await commentButtonOnLeftRow("LEFT:6"));
     fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), {
       target: { value: "belongs to PR 7" },
     });
@@ -788,7 +801,7 @@ describe("a comment that doesn't post stays a draft, and says why where the text
     stubDeleteFetch([], null);
     renderDeleteScope(C2_LATER, C2_DIFF, null);
     await screen.findByText("only-at-c0");
-    fireEvent.click(commentButtonOnLeftRow("LEFT:6"));
+    fireEvent.click(await commentButtonOnLeftRow("LEFT:6"));
     // No session: nothing can translate the row, so it has no anchor.
     act(() => queryClient.removeQueries({ queryKey: sessionKey(fixtureRef) }));
     await waitFor(() => expect(screen.getByText(NOT_AT_HEAD_TOAST)).toBeTruthy());
@@ -817,7 +830,7 @@ describe("a comment that doesn't post stays a draft, and says why where the text
     );
     renderDeleteScope(C2_LATER, C2_DIFF, null);
     await screen.findByText("only-at-c0");
-    fireEvent.click(commentButtonOnLeftRow("LEFT:6"));
+    fireEvent.click(await commentButtonOnLeftRow("LEFT:6"));
     fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), {
       target: { value: "going up" },
     });

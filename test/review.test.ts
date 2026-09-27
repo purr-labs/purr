@@ -692,7 +692,7 @@ void test("size modes share reviewed-set semantics; generated-only reviews move 
   assert.equal(s2.sizeExcludingGenerated.total, s2.size.total - genChurn);
 });
 
-void test("diffFor with path filter: renamed+extracted file preserves rename status and source deleted lines", (t) => {
+void test("diffFor with path filter: renamed+extracted file preserves rename status and source deleted lines", async (t) => {
   isolateState(t);
   const root = tmpDir(t, "purr-rename-diff-");
   const commit = (message: string) =>
@@ -748,7 +748,7 @@ void test("diffFor with path filter: renamed+extracted file preserves rename sta
   };
 
   // 1. Requesting the renamed file by its new path in commit scope
-  const commitDiff = diffFor(session, {
+  const commitDiff = await diffFor(session, {
     commit: head,
     path: "fulfillment/orders.ts",
   });
@@ -764,7 +764,7 @@ void test("diffFor with path filter: renamed+extracted file preserves rename sta
   assert.ok(delLines.some((l) => l.text.includes("export function createOrderSlug")));
 
   // 2. Requesting a rename-only file by its new path
-  const renameOnlyDiff = diffFor(session, {
+  const renameOnlyDiff = await diffFor(session, {
     commit: head,
     path: "fulfillment/renameOnly.ts",
   });
@@ -776,7 +776,7 @@ void test("diffFor with path filter: renamed+extracted file preserves rename sta
   assert.equal(file2.hunks.length, 0, "Rename-only file should have no diff hunks");
 
   // 3. Requesting the renamed file in head scope (without commit param)
-  const headDiff = diffFor(session, {
+  const headDiff = await diffFor(session, {
     path: "fulfillment/orders.ts",
   });
   assert.equal(headDiff.files.length, 1);
@@ -786,6 +786,59 @@ void test("diffFor with path filter: renamed+extracted file preserves rename sta
   assert.equal(file3.path, "fulfillment/orders.ts");
   const headDelLines = file3.hunks.flatMap((h) => h.lines).filter((l) => l.type === "del");
   assert.ok(headDelLines.some((l) => l.text.includes("export function createOrderSlug")));
+});
+
+void test("diffFor names each side's blob oid, null for a side that is absent", async (t) => {
+  isolateState(t);
+  const root = tmpDir(t, "purr-diff-blobs-");
+  const commit = (message: string) =>
+    shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
+  shell(root, "git init -q -b main");
+  writeFileSync(join(root, "kept.ts"), "export const a = 1;\n");
+  writeFileSync(join(root, "gone.ts"), "export const g = 1;\n");
+  writeFileSync(join(root, "moved.ts"), "export const m = 1;\n");
+  commit("base");
+  const base = shell(root, "git rev-parse HEAD").trim();
+  writeFileSync(join(root, "kept.ts"), "export const a = 2;\n");
+  writeFileSync(join(root, "new.ts"), "export const n = 1;\n");
+  rmSync(join(root, "gone.ts"));
+  shell(root, "git mv moved.ts renamed.ts");
+  commit("head");
+  const head = shell(root, "git rev-parse HEAD").trim();
+  const session: Session = {
+    repo: "o/r",
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    pr: { id: "PR_1", number: 1, commits: [{ oid: head }] } as Session["pr"],
+    head,
+    base,
+    state: { approved: {}, collapsed: [], notes: [], marks: [] },
+    dir: root,
+  };
+  const blob = (rev: string, path: string): string =>
+    shell(root, `git rev-parse ${rev}:${path}`).trim();
+  for (const diff of await Promise.all([
+    diffFor(session, {}),
+    diffFor(session, { commit: head }),
+  ])) {
+    const byPath = new Map(diff.files.map((file) => [file.displayPath, file]));
+    assert.deepEqual(
+      [byPath.get("kept.ts")?.oldBlob, byPath.get("kept.ts")?.newBlob],
+      [blob(base, "kept.ts"), blob(head, "kept.ts")],
+    );
+    assert.deepEqual(
+      [byPath.get("new.ts")?.oldBlob, byPath.get("new.ts")?.newBlob],
+      [null, blob(head, "new.ts")],
+    );
+    assert.deepEqual(
+      [byPath.get("gone.ts")?.oldBlob, byPath.get("gone.ts")?.newBlob],
+      [blob(base, "gone.ts"), null],
+    );
+    // A rename without changes prints no index line: both sides still name their blob.
+    assert.deepEqual(
+      [byPath.get("renamed.ts")?.oldBlob, byPath.get("renamed.ts")?.newBlob],
+      [blob(base, "moved.ts"), blob(head, "renamed.ts")],
+    );
+  }
 });
 
 /* ----------------------------------------------------------- marks & rollup */
@@ -961,6 +1014,8 @@ void test("push projection: destination edit invalidates only modified lines, un
     {
       path: "src/dest.ts",
       oldPath: null,
+      oldBlob: null,
+      newBlob: null,
       status: "added",
       binary: false,
       additions: 11,

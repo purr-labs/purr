@@ -655,22 +655,127 @@ void test("diffFor flags whitespaceOnly only when hiding whitespace emptied an o
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   } as import("../src/review.ts").Session;
 
-  const hidden = diffFor(fakeSession, { path: "a.ts", ignoreWhitespace: true });
+  const hidden = await diffFor(fakeSession, { path: "a.ts", ignoreWhitespace: true });
   assert.deepEqual(hidden.files, []);
   assert.equal(hidden.whitespaceOnly, true, "the reindent is real, but entirely whitespace");
 
-  const shown = diffFor(fakeSession, { path: "a.ts", ignoreWhitespace: false });
+  const shown = await diffFor(fakeSession, { path: "a.ts", ignoreWhitespace: false });
   assert.equal(shown.files.length, 1);
   assert.equal(shown.whitespaceOnly, false);
 
-  const untouched = diffFor(fakeSession, { path: "b.ts", ignoreWhitespace: true });
+  const untouched = await diffFor(fakeSession, { path: "b.ts", ignoreWhitespace: true });
   assert.deepEqual(untouched.files, []);
   assert.equal(untouched.whitespaceOnly, false, "no changes at all, not whitespace hidden");
 
   // Toggling back and forth on the same session never leaks state between
   // the two variants — each call recomputes from its own git invocation.
-  assert.deepEqual(diffFor(fakeSession, { path: "a.ts", ignoreWhitespace: true }).files, []);
-  assert.equal(diffFor(fakeSession, { path: "a.ts", ignoreWhitespace: false }).files.length, 1);
+  assert.deepEqual(
+    (await diffFor(fakeSession, { path: "a.ts", ignoreWhitespace: true })).files,
+    [],
+  );
+  assert.equal(
+    (await diffFor(fakeSession, { path: "a.ts", ignoreWhitespace: false })).files.length,
+    1,
+  );
+});
+
+// The idle prefetch asks for many files at once; each answer must be exactly
+// what the file's own diff request answers, whitespace-only flag included.
+// The folder view estimates never-rendered sections from this: each region is
+// exactly one of the file's -U0 hunks, and the lengths count every changed line.
+void test("shapeFor names each file's change regions and counts its changed lines by length", async (t) => {
+  const { root, base, head } = buildWhitespaceFixture(t);
+  const { diffFor, shapeFor } = await import("../src/review.ts");
+  const fakeSession = {
+    repo: "o/r",
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    pr: {} as import("../src/review.ts").Session["pr"],
+    head,
+    base,
+    state: { approved: {}, collapsed: [], notes: [], marks: [] },
+    dir: root,
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+  } as import("../src/review.ts").Session;
+  const shape = await shapeFor(fakeSession, { ignoreWhitespace: false });
+  const file = shape.files.find((entry) => entry.path === "a.ts");
+  assert.ok(file, "a.ts has a shape");
+  const exact = (await diffFor(fakeSession, { path: "a.ts", context: 0 })).files[0]!;
+  const regions = exact.hunks.flatMap((hunk) => [
+    hunk.oldStart,
+    hunk.lines.filter((line) => line.type === "del").length,
+    hunk.newStart,
+    hunk.lines.filter((line) => line.type === "add").length,
+  ]);
+  assert.deepEqual(file.regions, regions);
+  const changed = exact.hunks
+    .flatMap((hunk) => hunk.lines)
+    .filter((line) => line.type !== "context");
+  assert.equal(
+    file.lengths.reduce((sum, count) => sum + count, 0),
+    changed.length,
+  );
+  // The whitespace-only reindent has no shape at all with whitespace hidden.
+  const hidden = await shapeFor(fakeSession, { ignoreWhitespace: true });
+  assert.equal(
+    hidden.files.find((entry) => entry.path === "a.ts"),
+    undefined,
+  );
+});
+
+// The diff routes serve every open pane (and the prefetch's batches); a
+// synchronous git diff held every other request of the server until it ended.
+void test("diffFor and diffsFor leave the event loop free while git runs", async (t) => {
+  const { root, base, head } = buildWhitespaceFixture(t);
+  const { diffFor, diffsFor } = await import("../src/review.ts");
+  const fakeSession = {
+    repo: "o/r",
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    pr: {} as import("../src/review.ts").Session["pr"],
+    head,
+    base,
+    state: { approved: {}, collapsed: [], notes: [], marks: [] },
+    dir: root,
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+  } as import("../src/review.ts").Session;
+  for (const run of [
+    () => diffFor(fakeSession, { path: "a.ts" }),
+    () => diffsFor(fakeSession, { paths: ["a.ts", "b.ts"] }),
+  ]) {
+    let ranMeanwhile = false;
+    setImmediate(() => {
+      ranMeanwhile = true;
+    });
+    await run();
+    assert.equal(ranMeanwhile, true, "another task ran while the diff was computed");
+  }
+});
+
+void test("diffsFor answers each path exactly as diffFor does for that path alone", async (t) => {
+  const { root, base, head } = buildWhitespaceFixture(t);
+  const { diffFor, diffsFor } = await import("../src/review.ts");
+  const fakeSession = {
+    repo: "o/r",
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    pr: {} as import("../src/review.ts").Session["pr"],
+    head,
+    base,
+    state: { approved: {}, collapsed: [], notes: [], marks: [] },
+    dir: root,
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+  } as import("../src/review.ts").Session;
+  for (const ignoreWhitespace of [true, false]) {
+    for (const context of [3, 100000]) {
+      const paths = ["a.ts", "b.ts"];
+      assert.deepEqual(
+        await diffsFor(fakeSession, { paths, context, ignoreWhitespace }),
+        await Promise.all(
+          paths.map((path) => diffFor(fakeSession, { path, context, ignoreWhitespace })),
+        ),
+        `ws ${ignoreWhitespace ? "hidden" : "shown"}, context ${context}`,
+      );
+    }
+  }
+  assert.deepEqual(await diffsFor(fakeSession, { paths: [] }), []);
 });
 
 void test("diffFor detects renames without changes and with changes when queried by new path", async (t) => {
@@ -708,7 +813,7 @@ void test("diffFor detects renames without changes and with changes when queried
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   } as import("../src/review.ts").Session;
 
-  const pureDiff = diffFor(fakeSession, { path: "pure-renamed.ts" });
+  const pureDiff = await diffFor(fakeSession, { path: "pure-renamed.ts" });
   assert.equal(pureDiff.files.length, 1);
   assert.equal(pureDiff.files[0]!.status, "renamed");
   assert.equal(pureDiff.files[0]!.oldPath, "pure.ts");
@@ -717,7 +822,7 @@ void test("diffFor detects renames without changes and with changes when queried
   assert.equal(pureDiff.files[0]!.additions, 0);
   assert.equal(pureDiff.files[0]!.deletions, 0);
 
-  const modDiff = diffFor(fakeSession, { path: "modified-renamed.ts" });
+  const modDiff = await diffFor(fakeSession, { path: "modified-renamed.ts" });
   assert.equal(modDiff.files.length, 1);
   assert.equal(modDiff.files[0]!.status, "renamed");
   assert.equal(modDiff.files[0]!.oldPath, "modified.ts");

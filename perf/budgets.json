@@ -1,0 +1,40 @@
+{
+  "single-full-scroll": {
+    "maxFrameMs": 50,
+    "p95FrameMs": 33,
+    "longFrames": 0,
+    "maxMountedRows": 250,
+    "allocMBPer1000px": 1
+  },
+  "folder-full-scroll": {
+    "maxFrameMs": 50,
+    "p95FrameMs": 33,
+    "longFrames": 0,
+    "maxMountedRows": 334,
+    "allocMBPer1000px": 1.5
+  },
+  "context-switch": {
+    "maxSwitchMs": 150,
+    "maxDriftPx": 0.5
+  },
+  "hover-scroll": {
+    "maxFrameMs": 50,
+    "p95FrameMs": 33
+  },
+  "prefetch-full": {
+    "switchMs": 150,
+    "inViewFetches": 0
+  },
+  "folder-unmeasured-scroll": {
+    "maxScrollJumpPx": 0.5
+  },
+  "single-unmeasured-scroll": {
+    "maxScrollJumpPx": 0.5
+  },
+  "folder-estimate": {
+    "estimateErrorPct": 8
+  },
+  "single-estimate": {
+    "estimateErrorPct": 2
+  }
+}

@@ -103,9 +103,13 @@ pnpm run lint
 
 # 4. Formatter check
 pnpm run fmt:check
+
+# 5. Performance gate (headless Chrome; also runs on pre-push)
+pnpm run perf:check
 ```
 
 - To automatically format: `pnpm run fmt`
+- The performance budgets live in perf/budgets.json. A change that exceeds one fails the gate; fix the regression, never raise the budget to pass. `node perf/perf.mjs check --base main` also compares against main.
 - If line numbers in `web/src/styleDiscipline.test.ts` shift due to legitimate DOM query changes, resync the allowlist using:
   ```bash
   python3 /tmp/resync_queries.py

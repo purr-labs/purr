@@ -808,7 +808,12 @@ export const MoveComparison = ({
                       movedRightHtml = movedTgt !== null ? highlight(movedTgt, language) : null;
                     } else if (pair.status === "edited") {
                       if (movedSrc !== null && movedTgt !== null) {
-                        const rendered = renderPairHtml(movedSrc, movedTgt, language);
+                        const rendered = renderPairHtml(
+                          movedSrc,
+                          movedTgt,
+                          highlight(movedSrc, language),
+                          highlight(movedTgt, language),
+                        );
                         movedLeftHtml = rendered.oldHtml;
                         movedRightHtml = rendered.newHtml;
                       } else {

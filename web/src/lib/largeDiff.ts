@@ -1,40 +1,21 @@
-// Large-diff policy (feature: large-file perf): the thresholds and
-// classification behind GitHub-style progressive disclosure of big diffs.
+// Large-diff policy: which files render collapsed behind "Load diff", and how
+// every diff is sliced into row chunks.
 //
-// Measured on PR #1's pnpm-lock.yaml inflated to 20k lines (4x CPU throttle,
-// production build): rendering every row eagerly froze the main thread for
-// ~16s on open (hljs ≈ 0.09ms/line unthrottled — ~7s of that — the rest React
-// element creation + 20k <tr> DOM build), and every focus click re-rendered
-// all rows for ~9.6s. Hence three tiers:
-//
-//  1. Files whose diff churn exceeds `COLLAPSE_LINES` — or that are
-//     `generated` (lockfiles, bundles; `FileView.generated`) — render
-//     COLLAPSED: a summary bar with a "Load diff" button, like GitHub's
-//     "Large diffs are not rendered by default". Loading is per-file,
-//     per-PR-tab session state (`loadedLargeDiffs` in the store).
-//  2. Loaded diffs above `PLAIN_RENDER_LINES` rendered lines skip syntax
-//     highlighting and intraline marks (plain escaped text) — hljs is pure
-//     per-line overhead at that size and the highlight is unreadable noise in
-//     a 5k-line lockfile anyway.
-//  3. The same huge-diff class renders its rows in windowed chunks (see
-//     `DiffPane`'s row chunking) so the initial DOM stays small.
+// Rows render in chunks that mount near the viewport and recycle when they
+// leave it (see `RowChunk` in DiffPane and lib/chunkRecycler.ts), so a file's
+// size no longer changes what a frame costs. What is left to protect is the
+// payload: a huge hand-written diff still has to be produced, sent and
+// parsed, so past `COLLAPSE_LINES` changed lines it waits for "Load diff", and
+// generated files (lockfiles, bundles) always do. Generated files are never
+// syntax-highlighted.
 
 import type { DiffFile, DiffHunk } from "@purr/api-types";
 
 /**
- * A file whose diff churn (additions + deletions) exceeds this renders
- * collapsed by default. Mirrors GitHub's ~400-line "Large diffs are not
- * rendered by default" cutoff. Churn comes from `FileView`, so the decision
- * needs no diff fetch.
+ * A hand-written file whose churn (additions + deletions) exceeds this renders
+ * collapsed by default: past it, the diff payload itself is the cost.
  */
-export const COLLAPSE_LINES = 400;
-
-/**
- * Above this many RENDERED diff lines (changed + context, from the fetched
- * hunks), highlighting is disabled: hljs costs ~0.09ms/line, so this cap
- * keeps the highlight pass under ~0.5s on an unthrottled machine.
- */
-export const PLAIN_RENDER_LINES = 5000;
+export const COLLAPSE_LINES = 5000;
 
 /** Why a file renders collapsed, if it does. */
 export type CollapseReason = "generated" | "large" | null;
@@ -55,37 +36,12 @@ export const collapseReason = (file: {
 export const diffLineCount = (file: Pick<DiffFile, "hunks">): number =>
   file.hunks.reduce((total, hunk) => total + hunk.lines.length, 0);
 
-/** Whether a loaded diff of `renderedLines` lines renders without highlighting. */
-export const renderPlain = (renderedLines: number): boolean => renderedLines > PLAIN_RENDER_LINES;
-
-/**
- * Above this many RENDERED diff lines (changed + context), rows are rendered
- * in windowed (CHUNK_ROWS) chunks so the initial DOM stays small and scrolling stays snappy.
- */
-export const WINDOWED_RENDER_LINES = 800;
-
-/** Whether a loaded diff of `renderedLines` lines renders in windowed chunks. */
-export const renderWindowed = (renderedLines: number): boolean =>
-  renderedLines > WINDOWED_RENDER_LINES;
-
 /* --------------------------------------------------------- row windowing */
 
-// The same huge-diff class that renders plain also renders WINDOWED: rows are
-// grouped into fixed-size <tbody> chunks, and only chunks near the viewport
-// (or force-mounted by a focus/flash/composer/note-form target inside them)
-// render real rows — the rest are single fixed-height placeholder rows, the
-// FolderDiff section-virtualizer pattern applied within one file. Measured
-// with collapse + plain rendering alone, a loaded 20k-line diff still blocked
-// the main thread ~10.6s on load and ~0.6s per focus click (4x CPU throttle)
-// purely on React element creation, 20k-<tr> DOM build, and layout over a
-// ~400k-px table; windowing bounds all of those by the mounted chunk count.
-// Chunks mount permanently (never back to placeholder): composer/editor
-// drafts live in uncontrolled textareas inside them, and unmounting would
-// discard those (same reason FolderDiff pins its editing sections).
+// Every diff renders WINDOWED: rows are grouped into fixed-size <tbody> chunks, and only chunks near the viewport (or pinned by a focus/flash/composer/note-form/editor target inside them) render real rows — the rest are placeholder rows sized by their measured height, or an estimate before they first render.
 
-/** Rows per windowed chunk: one chunk mounting must stay well under a frame
- * budget-ish block (~200 plain rows ≈ 100ms at 4x throttle). */
-export const CHUNK_ROWS = 200;
+/** Rows per chunk. Small enough that one chunk mounting stays within a frame's budget; tuned by the benchmark (perf/; the table is in docs/superpowers/perf/2026-09-25-diff-row-recycling.md). */
+export const CHUNK_ROWS = 50;
 
 /** One row's comment anchors: its LEFT (old) and/or RIGHT (new) line number. */
 export interface RowAnchors {
@@ -158,12 +114,16 @@ export interface HunkChunk<Row> {
   /** Rows (incl. any head rows) laid out before this chunk, for seeding
    * which chunks start out mounted. */
   startRow: number;
+  /** Index of the chunk's first row within its hunk (the row before it is the hunk's row `hunkOffset - 1`). */
+  hunkOffset: number;
   ranges: ChunkRanges;
   /**
-   * The chunk's React key: the lines it covers. A chunk's mounted state is
-   * permanent, so a key by position would hand it to whichever chunk takes
-   * that slot when the chunking changes (a context switch turns one chunk per
-   * small hunk into 200-row slices), mounting rows nowhere near the viewport.
+   * The chunk's React key: the lines it covers. A chunk carries state across
+   * renders (whether it is mounted, and its measured height is keyed on this),
+   * so a key by position would hand that state to whichever chunk takes the
+   * slot when the chunking changes (a context switch turns one chunk per small
+   * hunk into `CHUNK_ROWS`-row slices of one long hunk), mounting rows nowhere
+   * near the viewport.
    */
   key: string;
 }
@@ -189,6 +149,7 @@ export const buildChunks = <Row>(
         head: null,
         rows,
         startRow,
+        hunkOffset: chunkIndex * CHUNK_ROWS,
         ranges,
         key: `${ranges.leftMin}-${ranges.leftMax}:${ranges.rightMin}-${ranges.rightMax}`,
       });

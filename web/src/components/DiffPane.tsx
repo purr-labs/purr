@@ -16,22 +16,25 @@
 
 import {
   createContext,
-  Fragment,
   memo,
+  startTransition,
   useCallback,
   useContext,
+  useDeferredValue,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
+  useSyncExternalStore,
   type ComponentPropsWithoutRef,
-  type MouseEventHandler,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
 } from "react";
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { Popover } from "../ui/Popover/Popover.tsx";
 import { Check } from "lucide-react";
 import type {
@@ -42,6 +45,7 @@ import type {
   CommentMode,
   DiffFile,
   DiffLine,
+  FileView,
   NotePayload,
   PrRefPayload,
   ReactionGroup,
@@ -79,7 +83,9 @@ import {
   switchScope,
   updateComment,
 } from "../actions.ts";
-import { highlight, languageFor } from "../highlight.ts";
+import { escapeHtml } from "@purr/highlight";
+import { useFileHighlight } from "../lib/useBlobHighlight.ts";
+import { fullPrefetchItem, fullPrefetchQueueFor } from "../lib/fullPrefetch.ts";
 import { AnnotationCard } from "./AnnotationCard.tsx";
 import { BlamePanelContent } from "./BlamePanel.tsx";
 import { ExcerptTable } from "./ExcerptTable.tsx";
@@ -114,17 +120,28 @@ import { pairedLines, splitPairs } from "../lib/diff.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { fileInScope } from "../lib/files.ts";
 import {
+  createChunkRecycler,
+  NO_RECYCLING,
+  type ChunkRecycler,
+  type PinState,
+} from "../lib/chunkRecycler.ts";
+import {
   anchorInRanges,
   buildChunks,
   collapseReason,
-  diffLineCount,
   keyInRanges,
-  renderPlain,
-  renderWindowed,
   type ChunkRanges,
   type CollapseReason,
 } from "../lib/largeDiff.ts";
 import { OVERSCAN_PX, ROW_HEIGHT } from "../lib/sectionVirtualizer.ts";
+import {
+  cachedMonoCharPx,
+  charsPerLine,
+  monoCharPx,
+  splitRowLines,
+  unifiedRowLines,
+  type WrapChars,
+} from "../lib/wrapEstimate.ts";
 import { renderPairHtml } from "../lib/pairHighlight.ts";
 import {
   commentKey,
@@ -197,6 +214,8 @@ import {
   startGutterDrag,
 } from "../lib/gutterDrag.ts";
 import {
+  prefetchDiff,
+  sessionKey,
   useBlobLines,
   useCheckAnnotations,
   useDiff,
@@ -213,12 +232,18 @@ import {
   useSession,
   type BlobLinesRequest,
 } from "../queries.ts";
+import { queryClient } from "../queryClient.ts";
+import { prefetchable } from "../lib/prefetch.ts";
+import { PrefetchContext } from "../lib/prefetchContext.ts";
+import { PaneErrorBoundary } from "./PaneErrorBoundary.tsx";
+export { PrefetchContext } from "../lib/prefetchContext.ts";
 import {
   beginLineSelection,
   closeFileComposer,
   closeNoteForm,
   dragLineSelection,
   editDraftKey,
+  effectiveContext,
   fileDraftKey,
   focusOn,
   lineDraftKey,
@@ -324,11 +349,46 @@ export interface MarksCoverageState {
   path: string;
 }
 
-export const MarksCoverageContext = createContext<MarksCoverageState>({
-  coveredNew: new Set(),
-  coveredOld: new Set(),
-  path: "",
-});
+const NO_COVERAGE: MarksCoverageState = { coveredNew: new Set(), coveredOld: new Set(), path: "" };
+
+export const MarksCoverageContext = createContext<MarksCoverageState>(NO_COVERAGE);
+
+/**
+ * Each diff table's marks coverage, keyed by the table's path, as its
+ * `DiffTableWithMarks` computed it. The pane's one hover strip renders
+ * outside every table (it portals in), so it reads its file's coverage here
+ * instead of from the table's context. Published, not recomputed: the table
+ * stays the only owner of what counts as covered.
+ */
+interface CoverageRegistry {
+  get: (path: string) => MarksCoverageState | undefined;
+  publish: (path: string, coverage: MarksCoverageState) => () => void;
+  subscribe: (listener: () => void) => () => void;
+}
+
+const createCoverageRegistry = (): CoverageRegistry => {
+  const byPath = new Map<string, MarksCoverageState>();
+  const listeners = new Set<() => void>();
+  const notify = (): void => listeners.forEach((listener) => listener());
+  return {
+    get: (path) => byPath.get(path),
+    publish: (path, coverage) => {
+      byPath.set(path, coverage);
+      notify();
+      return () => {
+        if (byPath.get(path) !== coverage) return;
+        byPath.delete(path);
+        notify();
+      };
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+};
+
+const CoverageRegistryContext = createContext<CoverageRegistry | null>(null);
 
 /**
  * The rendered-markdown element itself, split out so its
@@ -2021,6 +2081,61 @@ const PlacementsContext = createContext<ThreadPlacements>(NO_PLACEMENTS);
 /** The pane's reader-place hook, for the split divider's drag intent (see `SplitResizeHandle`). */
 export const ReaderPlaceContext = createContext<Pick<ReaderPlace, "hold" | "extend"> | null>(null);
 
+/** The pane's chunk recycler (lib/chunkRecycler.ts); outside a pane, nothing recycles. */
+const ChunkRecyclerContext = createContext<ChunkRecycler>(NO_RECYCLING);
+
+/**
+ * The pane's width in px (from `useReaderPlace`'s one ResizeObserver), for
+ * seeding a section's split columns before its own observer reports. A ref,
+ * not state: it changes every frame of a sidebar drag, and nothing may
+ * re-render for that.
+ */
+/** The pane's clientWidth, from the reader place's ResizeObserver; null before it reports. */
+export const PaneWidthContext = createContext<{ readonly current: number | null }>({
+  current: null,
+});
+
+/**
+ * How many characters a wrapped line of each code column holds (see
+ * lib/wrapEstimate.ts), for estimating never-rendered chunks' heights; null
+ * when rows do not wrap, or before the table's width and font are known.
+ */
+const WrapCharsContext = createContext<WrapChars | null>(null);
+
+/** Each code column's characters a line, for a table `tableWidthPx` wide (see `WrapCharsContext`). */
+export const wrapCharsFor = ({
+  tableWidthPx,
+  blameOpen,
+  splitRatio,
+  charPx,
+}: {
+  tableWidthPx: number;
+  blameOpen: boolean;
+  splitRatio: number;
+  charPx: number;
+}): WrapChars => {
+  const codeTotal = Math.max(
+    0,
+    tableWidthPx - 2 * GUTTER_WIDTH - (blameOpen ? BLAME_GUTTER_WIDTH : 0),
+  );
+  return {
+    unified: charsPerLine(codeTotal, charPx),
+    left: charsPerLine(codeTotal * (splitRatio / 100), charPx),
+    right: charsPerLine(codeTotal * (1 - splitRatio / 100), charPx),
+  };
+};
+
+/** A chunk's estimated height: its rows' wrapped lines (one each without wrapping), plus its hunk header. */
+const chunkEstimate = <Row,>(
+  rows: readonly Row[],
+  hasHead: boolean,
+  linesOf: (row: Row) => number,
+): number => {
+  let lines = hasHead ? 1 : 0;
+  for (const row of rows) lines += linesOf(row);
+  return lines * ROW_HEIGHT;
+};
+
 /** The pane's scroll container, for the few writes a thread card makes to keep its place. */
 const DiffScrollerContext = createContext<RefObject<HTMLDivElement | null> | null>(null);
 
@@ -2551,7 +2666,9 @@ const BlameButton = ({
   const targetPath = side === "LEFT" ? oldPath : path;
   const blamePanelOpen = useUi((state) => state.blamePanelOpen);
   const blameTarget = useUi((state) => state.blameTarget);
+  const inActivePane = useContext(StripInActivePaneContext);
   const isOpen =
+    inActivePane &&
     blamePanelOpen &&
     blameTarget?.path === targetPath &&
     blameTarget?.side === side &&
@@ -2859,16 +2976,21 @@ const LineActionsStrip = ({
   side,
   line,
   isChanged = true,
-  onMouseEnter: customOnMouseEnter,
 }: {
   path: string;
   oldPath: string;
   side: Side;
   line: number;
   isChanged?: boolean;
-  onMouseEnter?: MouseEventHandler;
 }): ReactNode => {
   const panelId = useContext(PanelIdContext);
+  const blameOpen = useUi(
+    (state) =>
+      state.blamePanelOpen &&
+      state.blameTarget?.path === (side === "LEFT" ? oldPath : path) &&
+      state.blameTarget?.side === side &&
+      state.blameTarget?.line === line,
+  );
   const { onPointerDown, onMouseDown, onMouseEnter } = gutterGestureProps(path, side, line, {
     keepCoveringSelection: true,
     panelId,
@@ -2876,6 +2998,7 @@ const LineActionsStrip = ({
   return (
     <span
       className="line-actions"
+      data-blame-open={blameOpen || undefined}
       onPointerDown={(event) => {
         event.stopPropagation();
         onPointerDown(event);
@@ -2884,13 +3007,184 @@ const LineActionsStrip = ({
         event.stopPropagation();
         onMouseDown(event);
       }}
-      onMouseEnter={customOnMouseEnter ?? onMouseEnter}
+      onMouseEnter={onMouseEnter}
     >
       <CommentButton path={path} side={side} line={line} />
       {isChanged && <MarkButton path={path} side={side} line={line} />}
       <NoteAddButton path={path} side={side} line={line} />
       <BlameButton path={path} oldPath={oldPath} side={side} line={line} />
     </span>
+  );
+};
+
+const noSubscription = (): (() => void) => () => {};
+
+/** The action host of the line an open line blame targets, if it is mounted in `pane`. */
+const openBlameHost = (pane: HTMLElement): HTMLElement | null => {
+  const { blamePanelOpen, blameTarget } = useUi.getState();
+  if (!blamePanelOpen || !blameTarget || blameTarget.side === null || blameTarget.line === null) {
+    return null;
+  }
+  return actionHostFor(pane, blameTarget.path, blameTarget.side, blameTarget.line);
+};
+
+/** The action host of `side:line` in the table showing `path` (as its current or pre-image path). */
+const actionHostFor = (
+  pane: HTMLElement,
+  path: string,
+  side: Side,
+  line: number,
+): HTMLElement | null => {
+  for (const table of pane.querySelectorAll<HTMLElement>("table[data-path]")) {
+    if (table.dataset.path !== path && table.dataset.oldPath !== path) continue;
+    const host = table.querySelector<HTMLElement>(
+      `[data-action-host][data-action-side="${side}"][data-action-line="${line}"]`,
+    );
+    if (host) return host;
+  }
+  return null;
+};
+
+/** How long after a scroll event hover updates stay suppressed (ms). */
+const HOVER_SCROLL_QUIET_MS = 100;
+
+/**
+ * The pane's one hover strip. Rows render no line actions; this component
+ * portals a single `LineActionsStrip` into whichever host cell the pointer is
+ * over. The host is found by ONE delegated `pointerover` on the pane, applied
+ * at most once per frame, and ignored while the pane is scrolling (rows
+ * sliding under a still pointer are not a hover), during a gutter drag, and
+ * while the strip's blame popover is open (moving it would pull the popover's
+ * anchor). The strip's geometry is absolute inside its host (diff.css), so
+ * mounting it never changes a row's height.
+ */
+/**
+ * The action host for whatever the pointer is over: a gutter host itself, or
+ * anywhere on a line (its code too), that row's host on the hovered side,
+ * else the row's only host (a split row with one side empty).
+ */
+const actionHostUnder = (element: Element): HTMLElement | null => {
+  const own = element.closest<HTMLElement>("[data-action-host]");
+  if (own) return own;
+  const row = element.closest("tr");
+  if (!row) return null;
+  const side = element.closest<HTMLElement>("td[data-side]")?.dataset.side;
+  return (
+    (side
+      ? row.querySelector<HTMLElement>(`[data-action-host][data-action-side="${side}"]`)
+      : null) ?? row.querySelector<HTMLElement>("[data-action-host]")
+  );
+};
+
+/**
+ * Whether a line-actions strip is in the active pane. A line blame is opened
+ * from one pane, and only that pane's strip opens its popover: another pane
+ * showing the same file would otherwise open a second one on the same line.
+ */
+const StripInActivePaneContext = createContext(true);
+
+const PaneLineActions = ({
+  pane,
+  active,
+}: {
+  pane: RefObject<HTMLDivElement | null>;
+  active: boolean;
+}): ReactNode => {
+  const [host, setHost] = useState<HTMLElement | null>(null);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  useEffect(() => {
+    const node = pane.current;
+    if (!node) return undefined;
+    let frame = 0;
+    let next: HTMLElement | null = null;
+    let quietUntil = 0;
+    const onScroll = (): void => {
+      quietUntil = performance.now() + HOVER_SCROLL_QUIET_MS;
+    };
+    const onOver = (event: PointerEvent): void => {
+      if (performance.now() < quietUntil) return;
+      if (document.documentElement.dataset.gutterDragging === "true") return;
+      const { blamePanelOpen, blameTarget } = useUi.getState();
+      const blameOpen =
+        blamePanelOpen && blameTarget?.line !== null && blameTarget?.line !== undefined;
+      // The active pane's strip stays on the blamed line; other panes hover as usual.
+      if (blameOpen && activeRef.current) return;
+      const target = event.target instanceof Element ? actionHostUnder(event.target) : null;
+      if (!target) return;
+      next = target;
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        setHost((current) => (current === next ? current : next));
+      });
+    };
+    node.addEventListener("scroll", onScroll, { passive: true });
+    node.addEventListener("pointerover", onOver);
+    return () => {
+      node.removeEventListener("scroll", onScroll);
+      node.removeEventListener("pointerover", onOver);
+      if (frame) cancelAnimationFrame(frame);
+    };
+  }, [pane]);
+  // A line blame opened anywhere (a blame-column cell, the Blame panel) opens
+  // its popover from the strip, so the strip moves to that line's host.
+  const blameLine = useUi((state) =>
+    state.blamePanelOpen &&
+    state.blameTarget !== null &&
+    state.blameTarget.side !== null &&
+    state.blameTarget.line !== null
+      ? `${state.blameTarget.side}:${state.blameTarget.line}:${state.blameTarget.path}`
+      : null,
+  );
+  useEffect(() => {
+    const node = pane.current;
+    const found = node && blameLine && active ? openBlameHost(node) : null;
+    if (found) setHost(found);
+  }, [pane, blameLine, active]);
+  // A host that leaves the document (its chunk recycled, its file closed, its
+  // row re-keyed) takes the strip with it: drop it, so nothing stays mounted
+  // in a detached row. Observed only while there is a host.
+  // The same row re-rendered with another line re-targets the strip.
+  const [, retarget] = useReducer((count: number) => count + 1, 0);
+  useEffect(() => {
+    const node = pane.current;
+    if (!node || !host) return undefined;
+    const observer = new MutationObserver((records) => {
+      if (!host.isConnected) setHost(openBlameHost(node));
+      else if (records.some((record) => record.type === "attributes")) retarget();
+    });
+    observer.observe(node, { childList: true, subtree: true });
+    observer.observe(host, {
+      attributes: true,
+      attributeFilter: ["data-action-side", "data-action-line", "data-action-changed"],
+    });
+    return () => observer.disconnect();
+  }, [pane, host]);
+  const slot = host?.isConnected ? host.querySelector<HTMLElement>("[data-action-slot]") : null;
+  const table = slot ? host?.closest<HTMLElement>("table[data-path]") : null;
+  const path = table?.dataset.path;
+  const registry = useContext(CoverageRegistryContext);
+  const coverage = useSyncExternalStore(registry?.subscribe ?? noSubscription, () =>
+    path && registry ? registry.get(path) : undefined,
+  );
+  if (!host || !slot) return null;
+  const side = host.dataset.actionSide;
+  const line = Number(host.dataset.actionLine);
+  if (!path || (side !== "LEFT" && side !== "RIGHT") || !Number.isFinite(line)) return null;
+  return createPortal(
+    <StripInActivePaneContext.Provider value={active}>
+      <MarksCoverageContext.Provider value={coverage ?? NO_COVERAGE}>
+        <LineActionsStrip
+          path={path}
+          oldPath={table?.dataset.oldPath ?? path}
+          side={side}
+          line={line}
+          isChanged={host.dataset.actionChanged === "true"}
+        />
+      </MarksCoverageContext.Provider>
+    </StripInActivePaneContext.Provider>,
+    slot,
   );
 };
 
@@ -2965,6 +3259,26 @@ export const BlameGutterCell = ({
   );
 };
 
+const actionHostProps = (action: { side: Side; line: number; changed: boolean } | undefined) =>
+  action
+    ? {
+        "data-action-host": "",
+        "data-action-side": action.side,
+        "data-action-line": action.line,
+        "data-action-changed": action.changed ? "true" : "false",
+      }
+    : {};
+
+/**
+ * The hover strip's mount point inside an action host (see `PaneLineActions`).
+ * The strip portals into this empty element, never into the host cell: React
+ * owns the cell's own children, and a cell whose only child is its number
+ * writes it through `textContent`, which wipes anything else inside it. It
+ * generates no box (`display: contents`), so it changes nothing about the
+ * cell's layout.
+ */
+const ActionSlot = (): ReactNode => <span className="line-actions-slot" data-action-slot="" />;
+
 const GutterCell = ({
   path,
   side,
@@ -2972,7 +3286,7 @@ const GutterCell = ({
   display = line,
   tone = "",
   className = "",
-  actions,
+  action,
 }: {
   path: string;
   side: Side;
@@ -2984,11 +3298,10 @@ const GutterCell = ({
   tone?: string;
   /** Optional extra class names. */
   className?: string;
-  /** Optional action strip hosted by this cell (see LineActionsStrip). The
-      actions keep their own target props — physical placement never redefines
-      the target — and a blank-number host carries actions without gaining a
-      bogus selection target. */
-  actions?: ReactNode;
+  /** The hover strip's target when this cell hosts it (see `PaneLineActions`).
+      The target is the strip's own — physical placement never redefines it — and
+      a blank-number host carries one without gaining a bogus selection target. */
+  action?: { side: Side; line: number; changed: boolean };
 }): ReactNode => {
   const panelId = useContext(PanelIdContext);
   const selected = useUi(
@@ -3016,8 +3329,8 @@ const GutterCell = ({
 
   if (line === null || display === null) {
     return (
-      <td className={`num ${tone}${className}`} data-side={side}>
-        {actions}
+      <td className={`num ${tone}${className}`} data-side={side} {...actionHostProps(action)}>
+        {action && <ActionSlot />}
       </td>
     );
   }
@@ -3029,11 +3342,12 @@ const GutterCell = ({
       // target's side+line — both unified's two per-row cells and split's
       // one-per-side cell expose the same key, so one selector covers both.
       data-line-key={`${side}:${line}`}
+      {...actionHostProps(action)}
       {...gutterGestureProps(path, side, line, { panelId })}
     >
       {stripe}
-      {actions}
       {display}
+      {action && <ActionSlot />}
     </td>
   );
 };
@@ -3100,6 +3414,26 @@ const HunkHead = ({
   );
 };
 
+const BlobHighlightContext = createContext<{
+  left: readonly string[] | null;
+  right: readonly string[] | null;
+}>({ left: null, right: null });
+
+/**
+ * A code cell's line markup. Memoized on the string, which is the point:
+ * React compares `dangerouslySetInnerHTML` by object identity and re-sets
+ * `innerHTML` whenever the object changes, so an inline `{ __html }` literal
+ * tore down and re-parsed every token span of a cell on every render of its
+ * row, even when the markup was identical (see `RenderedMarkdown`).
+ */
+const CodeHtml = memo(function CodeHtml({ html }: { html: string }): ReactNode {
+  return <span dangerouslySetInnerHTML={{ __html: html }} />;
+});
+
+/** A line's HTML on one side: the server's highlighting when loaded, else escaped text. */
+const lineHtml = (lines: readonly string[] | null, number: number | null, text: string): string =>
+  (number !== null ? lines?.[number - 1] : undefined) ?? escapeHtml(text);
+
 /**
  * One unified-view diff row (plus its adjacent composer/note-form/threads
  * rows). Memoized, with the focus/flash/composer/note-form store lookups
@@ -3113,24 +3447,19 @@ const HunkHead = ({
  */
 const UnifiedRow = memo(function UnifiedRow({
   path,
-  oldPath,
   line,
   prevLine,
   partner,
-  language,
   active,
   placements,
   annotationPlacements,
   noteGroups,
 }: {
   path: string;
-  /** The file's pre-image path (see `BlameButton`'s doc) — same as `path` unless renamed. */
-  oldPath: string;
   line: DiffLine;
   prevLine?: DiffLine;
   /** The line's intraline pair on the other side, when it has exactly one. */
   partner: DiffLine | undefined;
-  language: string | null;
   active: boolean;
   placements: ThreadPlacements;
   annotationPlacements: AnnotationPlacements;
@@ -3196,12 +3525,21 @@ const UnifiedRow = memo(function UnifiedRow({
     ...(leftAnchor === null ? [] : notesAt(noteGroups, "LEFT", leftAnchor)),
     ...(rightAnchor === null ? [] : notesAt(noteGroups, "RIGHT", rightAnchor)),
   ];
-  const html =
-    partner && line.type === "del"
-      ? renderPairHtml(line.text, partner.text, language).oldHtml
-      : partner && line.type === "add"
-        ? renderPairHtml(partner.text, line.text, language).newHtml
-        : highlight(line.text, language);
+  const highlighted = useContext(BlobHighlightContext);
+  let html: string;
+  if (partner && line.type === "del") {
+    const delBase = lineHtml(highlighted.left, line.oldNumber, line.text);
+    const addBase = lineHtml(highlighted.right, partner.newNumber, partner.text);
+    html = renderPairHtml(line.text, partner.text, delBase, addBase).oldHtml;
+  } else if (partner && line.type === "add") {
+    const delBase = lineHtml(highlighted.left, partner.oldNumber, partner.text);
+    const addBase = lineHtml(highlighted.right, line.newNumber, line.text);
+    html = renderPairHtml(partner.text, line.text, delBase, addBase).newHtml;
+  } else if (line.type === "del") {
+    html = lineHtml(highlighted.left, line.oldNumber, line.text);
+  } else {
+    html = lineHtml(highlighted.right, line.newNumber, line.text);
+  }
   const rowSelected = useUi((state) => {
     const sel = state.lineSelection;
     if (!sel || sel.path !== path) return false;
@@ -3341,21 +3679,17 @@ const UnifiedRow = memo(function UnifiedRow({
           className={`num ${tone} ${rowSelected ? "range-selected" : ""}`}
           data-side="RIGHT"
           data-line-key={gutterLineKey ?? undefined}
+          {...actionHostProps(
+            number !== null
+              ? { side, line: number, changed: line.type === "add" || line.type === "del" }
+              : undefined,
+          )}
           onPointerDown={(e) => onUnifiedGutterPointerDown(e, "RIGHT")}
           onMouseDown={(e) => onUnifiedGutterMouseDown(e, "RIGHT")}
           onMouseEnter={onUnifiedGutterEnter}
         >
-          {number !== null ? (
-            <LineActionsStrip
-              path={path}
-              oldPath={oldPath}
-              side={side}
-              line={number}
-              isChanged={line.type === "add" || line.type === "del"}
-              onMouseEnter={onUnifiedGutterEnter}
-            />
-          ) : undefined}
           {line.newNumber}
+          {number !== null && <ActionSlot />}
         </td>
         <td
           className={`code${
@@ -3369,7 +3703,7 @@ const UnifiedRow = memo(function UnifiedRow({
               it's never clipped by the scrollport. */}
           <div className="code-body">
             <span className="marker">{marker}</span>
-            <span dangerouslySetInnerHTML={{ __html: html }} />
+            <CodeHtml html={html} />
             <NoteChips notes={lineNotes} />
           </div>
         </td>
@@ -3390,43 +3724,50 @@ const chunkSeedPx = (): number =>
   (typeof window === "undefined" ? 800 : window.innerHeight) + OVERSCAN_PX;
 
 /**
- * One windowed chunk of diff rows, as its own `<tbody>` — huge diffs (see
- * `lib/largeDiff.ts`'s windowing note) render rows in these instead of one
- * flat run, so only chunks near the viewport hold real DOM. Until mounted, a
- * chunk is a single placeholder row sized by its row count; an
- * IntersectionObserver (rooted at the `.diff` scroll pane, same overscan as
- * FolderDiff's section virtualizer) mounts it as it approaches. A chunk also
- * force-mounts when a focus/flash/composer/note-form target lands inside its
- * line ranges — that keeps jump-to-line (notes panel, search, pending
- * comments) and the keyboard composer working inside windowed diffs. Once
- * mounted, a chunk stays mounted: composer/editor drafts are uncontrolled
- * textareas inside it, and unmounting would silently discard them.
+ * One chunk of diff rows, as its own `<tbody>`. Until it nears the viewport
+ * it is one placeholder row: its measured height if it has rendered before
+ * (at this pane width), else an estimate from its row count. An
+ * IntersectionObserver (rooted at the `.diff` pane, `OVERSCAN_PX` margin)
+ * mounts it as it approaches — in a transition, so React renders it in
+ * interruptible slices — and hands it to the pane's recycler as it leaves,
+ * which unmounts it on the next frame unless it is pinned (see
+ * lib/chunkRecycler.ts). A focus/flash/composer/note-form target inside its
+ * ranges force-mounts it synchronously, in the same render as the jump.
  */
 const RowChunk = ({
+  path,
   columns,
-  rowCount,
+  estimate,
   ranges,
+  heightKey,
   active,
   initiallyMounted,
   targetAnchor,
   render,
 }: {
+  path: string;
   columns: number;
-  /** Rows (incl. any hunk-head row) the placeholder stands in for. */
-  rowCount: number;
+  /** The placeholder's height before the chunk has ever rendered (see `chunkEstimate`). */
+  estimate: number;
   ranges: ChunkRanges;
+  /** Identifies this chunk's measured height (file, line span, layout). */
+  heightKey: string;
   active: boolean;
   initiallyMounted: boolean;
   targetAnchor?: string | null;
   /** The chunk's real rows — a callback so unmounted chunks never even build elements. */
   render: () => ReactNode;
 }): ReactNode => {
+  const recycler = useContext(ChunkRecyclerContext);
   const isTarget = targetAnchor ? keyInRanges(targetAnchor, ranges) : false;
   // jsdom has no IntersectionObserver; everything mounts (tests see all rows).
   const [mounted, setMounted] = useState(
     initiallyMounted || isTarget || typeof IntersectionObserver === "undefined",
   );
+  const mountedRef = useRef(mounted);
+  mountedRef.current = mounted;
   const ref = useRef<HTMLTableSectionElement>(null);
+  const observerRef = useRef<IntersectionObserver | null>(null);
   const mustMount = useUi((state) => {
     if (!active || mounted) return false;
     if (isTarget) return true;
@@ -3442,24 +3783,55 @@ const RowChunk = ({
   // render pass its scroll-into-view effect runs after.
   if ((mustMount || isTarget) && !mounted) setMounted(true);
   useEffect(() => {
-    if (mounted) return undefined;
     const element = ref.current;
     if (!element || typeof IntersectionObserver === "undefined") return undefined;
     const io = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) setMounted(true);
+        const entry = entries.at(-1);
+        if (!entry) return;
+        if (entry.isIntersecting) {
+          recycler.cancel(element);
+          if (!mountedRef.current) startTransition(() => setMounted(true));
+        } else if (mountedRef.current) {
+          recycler.requestUnmount(element, {
+            path,
+            ranges,
+            heightKey,
+            height: entry.boundingClientRect.height,
+            unmount: () => setMounted(false),
+          });
+        }
       },
       { root: element.closest(".diff"), rootMargin: `${OVERSCAN_PX}px 0px` },
     );
     io.observe(element);
-    return () => io.disconnect();
+    observerRef.current = io;
+    recycler.track(element, heightKey);
+    return () => {
+      io.disconnect();
+      observerRef.current = null;
+      recycler.cancel(element);
+      recycler.untrack(element);
+    };
+  }, [recycler, path, ranges, heightKey]);
+  // A mount that commits after the chunk already left the band (a transition
+  // outlived the scroll) missed its leave: the observer ignored it while the
+  // chunk was unmounted and will not fire again by itself. Re-observing makes
+  // it report the chunk's current intersection afresh.
+  useEffect(() => {
+    const element = ref.current;
+    const io = observerRef.current;
+    if (!mounted || !element || !io) return;
+    io.unobserve(element);
+    io.observe(element);
   }, [mounted]);
+  const measured = recycler.heightOf(heightKey);
   return (
     <tbody ref={ref} className={mounted || mustMount ? undefined : "row-chunk-placeholder"}>
       {mounted || mustMount ? (
         render()
       ) : (
-        <tr aria-hidden="true" style={{ height: rowCount * ROW_HEIGHT }}>
+        <tr aria-hidden="true" style={{ height: measured ?? estimate }}>
           <td colSpan={columns} />
         </tr>
       )}
@@ -3469,23 +3841,18 @@ const RowChunk = ({
 
 const UnifiedRows = memo(function UnifiedRows({
   file,
-  language,
-  plain,
-  windowed,
   active,
   targetAnchor,
+  placeholder,
 }: {
   file: DiffFile;
-  language: string | null;
-  /** Skip intraline pairing entirely (huge diffs render plain — see lib/largeDiff). */
-  plain: boolean;
-  /** Render rows in IntersectionObserver-mounted chunks (huge diffs). */
-  windowed: boolean;
   active: boolean;
   targetAnchor?: string | null;
+  /** The diff is keepPreviousData's placeholder: rows show it unhighlighted (see `useFileHighlight`). */
+  placeholder: boolean;
 }): ReactNode {
   const path = file.displayPath ?? "";
-  const oldPath = file.oldPath ?? path;
+  const highlighted = useFileHighlight(file, placeholder);
   const placements = useContext(PlacementsContext);
   const annotationPlacements = useContext(AnnotationsContext);
   const noteGroups = useNoteGroups(path);
@@ -3494,12 +3861,8 @@ const UnifiedRows = memo(function UnifiedRows({
   // split view) uses, so both views agree on which lines get marks. Memoized
   // per file so re-renders hand every row its previous `partner` reference
   // (the rows' memo props must stay stable).
-  const partnersByHunk = useMemo(
-    () => (plain ? null : file.hunks.map((hunk) => pairedLines(hunk.lines))),
-    [file, plain],
-  );
+  const partnersByHunk = useMemo(() => file.hunks.map((hunk) => pairedLines(hunk.lines)), [file]);
   const chunks = useMemo(() => {
-    if (!windowed) return null;
     const built = buildChunks(
       file.hunks.map((hunk) => hunk.lines),
       (line) => ({
@@ -3513,82 +3876,71 @@ const UnifiedRows = memo(function UnifiedRows({
       }
     }
     return built;
-  }, [file, windowed]);
+  }, [file]);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
   const totalCols = 3 + (blameGutterOpen ? 1 : 0);
   const row = (line: DiffLine, hunkIndex: number, key: number, prevLine?: DiffLine): ReactNode => (
     <UnifiedRow
       key={key}
       path={path}
-      oldPath={oldPath}
       line={line}
       prevLine={prevLine}
       partner={partnersByHunk?.[hunkIndex]?.get(line)}
-      language={language}
       active={active}
       placements={placements}
       annotationPlacements={annotationPlacements}
       noteGroups={noteGroups}
     />
   );
-  if (chunks) {
-    const seedPx = chunkSeedPx();
-    return chunks.map((chunk) => (
-      <RowChunk
-        key={chunk.key}
-        columns={totalCols}
-        rowCount={chunk.rows.length + (chunk.head ? 1 : 0)}
-        ranges={chunk.ranges}
-        active={active}
-        initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
-        targetAnchor={targetAnchor}
-        render={() => (
-          <>
-            {chunk.head && <HunkHead hunk={chunk.head} columns={totalCols} path={path} />}
-            {chunk.rows.map((line, lineIndex) =>
-              row(
-                line,
-                chunk.hunkIndex,
-                lineIndex,
-                lineIndex > 0 ? chunk.rows[lineIndex - 1] : undefined,
-              ),
-            )}
-          </>
-        )}
-      />
-    ));
-  }
+  const wrap = useUi((state) => state.wrap);
+  const wrapChars = useContext(WrapCharsContext);
+  const seedPx = chunkSeedPx();
   return (
-    <tbody>
-      {file.hunks.map((hunk, hunkIndex) => (
-        <Fragment key={hunkIndex}>
-          <HunkHead hunk={hunk} columns={totalCols} path={path} />
-          {hunk.lines.map((line, lineIndex) =>
-            row(line, hunkIndex, lineIndex, lineIndex > 0 ? hunk.lines[lineIndex - 1] : undefined),
+    <BlobHighlightContext.Provider value={highlighted}>
+      {chunks.map((chunk) => (
+        <RowChunk
+          key={chunk.key}
+          path={path}
+          columns={totalCols}
+          estimate={chunkEstimate(chunk.rows, chunk.head !== null, (line) =>
+            unifiedRowLines(line, wrapChars),
           )}
-        </Fragment>
+          ranges={chunk.ranges}
+          heightKey={`${path}|${chunk.key}|unified|${wrap ? "w" : "-"}`}
+          active={active}
+          initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
+          targetAnchor={targetAnchor}
+          render={() => (
+            <>
+              {chunk.head && <HunkHead hunk={chunk.head} columns={totalCols} path={path} />}
+              {chunk.rows.map((line, lineIndex) =>
+                row(
+                  line,
+                  chunk.hunkIndex,
+                  lineIndex,
+                  file.hunks[chunk.hunkIndex]?.lines[chunk.hunkOffset + lineIndex - 1],
+                ),
+              )}
+            </>
+          )}
+        />
       ))}
-    </tbody>
+    </BlobHighlightContext.Provider>
   );
 });
 
 const SplitCell = ({
   path,
-  oldPath,
   line,
   prevLine,
-  language,
   side,
   notes,
   html,
   annotationLevel,
 }: {
   path: string;
-  /** The file's pre-image path (see `BlameButton`'s doc) — same as `path` unless renamed. */
-  oldPath: string;
   line: DiffLine | null;
   prevLine?: DiffLine | null;
-  language: string | null;
   side: Side;
   notes: NotePayload[];
   /** Precomputed highlighted (+ intraline-marked, if paired) HTML for `line`. */
@@ -3635,16 +3987,10 @@ const SplitCell = ({
         line={number}
         tone={tone}
         className={moveClass}
-        actions={
-          number !== null ? (
-            <LineActionsStrip
-              path={path}
-              oldPath={oldPath}
-              side={side}
-              line={number}
-              isChanged={line.type === "add" || line.type === "del"}
-            />
-          ) : undefined
+        action={
+          number !== null
+            ? { side, line: number, changed: line.type === "add" || line.type === "del" }
+            : undefined
         }
       />
       <td
@@ -3662,7 +4008,7 @@ const SplitCell = ({
       >
         {/* See UnifiedRows' comment: nowrap scrolls this wrapper, not the cell. */}
         <div className="code-body">
-          <span dangerouslySetInnerHTML={{ __html: html ?? highlight(line.text, language) }} />
+          <CodeHtml html={html ?? escapeHtml(line.text)} />
           <NoteChips notes={notes} />
         </div>
       </td>
@@ -3705,26 +4051,18 @@ const noteFormInPair = (
  */
 const SplitRow = memo(function SplitRow({
   path,
-  oldPath,
   left,
   right,
   prevRight,
-  plain,
-  language,
   active,
   placements,
   annotationPlacements,
   noteGroups,
 }: {
   path: string;
-  /** The file's pre-image path (see `BlameButton`'s doc) — same as `path` unless renamed. */
-  oldPath: string;
   left: DiffLine | null;
   right: DiffLine | null;
   prevRight?: DiffLine | null;
-  /** Skip intraline pairing entirely (huge diffs render plain — see lib/largeDiff). */
-  plain: boolean;
-  language: string | null;
   active: boolean;
   placements: ThreadPlacements;
   annotationPlacements: AnnotationPlacements;
@@ -3767,18 +4105,16 @@ const SplitRow = memo(function SplitRow({
   // (unified view's `pairedLines` map exists because it renders each
   // side on its own row and has to find the partner itself). Calling
   // `renderPairHtml` twice below (once per side) is a cache hit on
-  // the second call, not a recompute. Plain mode (huge diffs) skips the
-  // pairing — and so the intraline LCS — outright.
-  const leftHtml = left
-    ? right && !plain
-      ? renderPairHtml(left.text, right.text, language).oldHtml
-      : highlight(left.text, language)
-    : null;
-  const rightHtml = right
-    ? left && !plain
-      ? renderPairHtml(left.text, right.text, language).newHtml
-      : highlight(right.text, language)
-    : null;
+  // the second call, not a recompute.
+  const highlighted = useContext(BlobHighlightContext);
+  const leftBase = left ? lineHtml(highlighted.left, left.oldNumber, left.text) : null;
+  const rightBase = right ? lineHtml(highlighted.right, right.newNumber, right.text) : null;
+  const paired =
+    left && right && leftBase !== null && rightBase !== null
+      ? renderPairHtml(left.text, right.text, leftBase, rightBase)
+      : null;
+  const leftHtml = paired ? paired.oldHtml : leftBase;
+  const rightHtml = paired ? paired.newHtml : rightBase;
 
   return (
     <>
@@ -3799,9 +4135,7 @@ const SplitRow = memo(function SplitRow({
       >
         <SplitCell
           path={path}
-          oldPath={oldPath}
           line={left}
-          language={language}
           side="LEFT"
           notes={leftAnchor === null ? [] : notesAt(noteGroups, "LEFT", leftAnchor)}
           html={leftHtml}
@@ -3809,10 +4143,8 @@ const SplitRow = memo(function SplitRow({
         />
         <SplitCell
           path={path}
-          oldPath={oldPath}
           line={right}
           prevLine={prevRight}
-          language={language}
           side="RIGHT"
           notes={anchor === null ? [] : notesAt(noteGroups, "RIGHT", anchor)}
           html={rightHtml}
@@ -3839,23 +4171,18 @@ const SplitRow = memo(function SplitRow({
 
 const SplitRows = memo(function SplitRows({
   file,
-  language,
-  plain,
-  windowed,
   active,
   targetAnchor,
+  placeholder,
 }: {
   file: DiffFile;
-  language: string | null;
-  /** See `UnifiedRows`. */
-  plain: boolean;
-  /** See `UnifiedRows`. */
-  windowed: boolean;
   active: boolean;
   targetAnchor?: string | null;
+  /** The diff is keepPreviousData's placeholder: rows show it unhighlighted (see `useFileHighlight`). */
+  placeholder: boolean;
 }): ReactNode {
   const path = file.displayPath ?? "";
-  const oldPath = file.oldPath ?? path;
+  const highlighted = useFileHighlight(file, placeholder);
   const placements = useContext(PlacementsContext);
   const annotationPlacements = useContext(AnnotationsContext);
   const noteGroups = useNoteGroups(path);
@@ -3866,7 +4193,6 @@ const SplitRows = memo(function SplitRows({
   // references (the rows' memo props must stay stable).
   const pairsByHunk = useMemo(() => file.hunks.map((hunk) => splitPairs(hunk.lines)), [file]);
   const chunks = useMemo(() => {
-    if (!windowed) return null;
     const built = buildChunks(pairsByHunk, (pair) => ({
       left: pair.left?.oldNumber ?? null,
       right: pair.right?.newNumber ?? null,
@@ -3877,63 +4203,57 @@ const SplitRows = memo(function SplitRows({
       }
     }
     return built;
-  }, [file, pairsByHunk, windowed]);
+  }, [file, pairsByHunk]);
   const row = (
-    { left, right }: { left: DiffLine | null; right: DiffLine | null },
+    pair: { left: DiffLine | null; right: DiffLine | null },
     key: number,
     prevRight?: DiffLine | null,
   ): ReactNode => (
     <SplitRow
       key={key}
       path={path}
-      oldPath={oldPath}
-      left={left}
-      right={right}
+      left={pair.left}
+      right={pair.right}
       prevRight={prevRight}
-      plain={plain}
-      language={language}
       active={active}
       placements={placements}
       annotationPlacements={annotationPlacements}
       noteGroups={noteGroups}
     />
   );
-  if (chunks) {
-    const seedPx = chunkSeedPx();
-    return chunks.map((chunk) => (
-      <RowChunk
-        key={chunk.key}
-        columns={totalCols}
-        rowCount={chunk.rows.length + (chunk.head ? 1 : 0)}
-        ranges={chunk.ranges}
-        active={active}
-        initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
-        targetAnchor={targetAnchor}
-        render={() => (
-          <>
-            {chunk.head && <HunkHead hunk={chunk.head} columns={totalCols} path={path} />}
-            {chunk.rows.map((pair, pairIndex) =>
-              row(pair, pairIndex, pairIndex > 0 ? chunk.rows[pairIndex - 1]?.right : undefined),
-            )}
-          </>
-        )}
-      />
-    ));
-  }
+  const wrap = useUi((state) => state.wrap);
+  const wrapChars = useContext(WrapCharsContext);
+  const seedPx = chunkSeedPx();
   return (
-    <tbody>
-      {pairsByHunk.map((pairs, hunkIndex) => {
-        const hunk = file.hunks[hunkIndex];
-        return (
-          <Fragment key={hunkIndex}>
-            {hunk && <HunkHead hunk={hunk} columns={totalCols} path={path} />}
-            {pairs.map((pair, pairIndex) =>
-              row(pair, pairIndex, pairIndex > 0 ? pairs[pairIndex - 1]?.right : undefined),
-            )}
-          </Fragment>
-        );
-      })}
-    </tbody>
+    <BlobHighlightContext.Provider value={highlighted}>
+      {chunks.map((chunk) => (
+        <RowChunk
+          key={chunk.key}
+          path={path}
+          columns={totalCols}
+          estimate={chunkEstimate(chunk.rows, chunk.head !== null, (pair) =>
+            splitRowLines(pair, wrapChars),
+          )}
+          ranges={chunk.ranges}
+          heightKey={`${path}|${chunk.key}|split|${wrap ? "w" : "-"}`}
+          active={active}
+          initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
+          targetAnchor={targetAnchor}
+          render={() => (
+            <>
+              {chunk.head && <HunkHead hunk={chunk.head} columns={totalCols} path={path} />}
+              {chunk.rows.map((pair, pairIndex) =>
+                row(
+                  pair,
+                  pairIndex,
+                  pairsByHunk[chunk.hunkIndex]?.[chunk.hunkOffset + pairIndex - 1]?.right,
+                ),
+              )}
+            </>
+          )}
+        />
+      ))}
+    </BlobHighlightContext.Provider>
   );
 });
 
@@ -4030,7 +4350,8 @@ const useSplitTableWidth = (
   wrapRef: (node: HTMLDivElement | null) => void;
   tableWidthPx: number | null;
 } => {
-  const [tableWidthPx, setTableWidthPx] = useState<number | null>(null);
+  const paneWidth = useContext(PaneWidthContext);
+  const [tableWidthPx, setTableWidthPx] = useState<number | null>(() => paneWidth.current);
   const wrapNodeRef = useRef<HTMLDivElement | null>(null);
   const stopObserving = useRef<(() => void) | null>(null);
   const applyRef = useRef(apply);
@@ -4064,18 +4385,10 @@ const useSplitTableWidth = (
     }, WIDTH_SETTLE_MS);
   }, []);
 
-  // First measurement only. This used to run on EVERY render with no dependency
-  // array — a forced layout read per render, per mounted section, and in
-  // unified view too, where the result is never read. Its actual job (from
-  // `57505e6`) is to get a synchronous, pre-paint first width so the initial
-  // frame is not laid out with the `calc()` fallback and then corrected; once a
-  // width exists, the ResizeObserver owns every later change.
-  useLayoutEffect(() => {
-    if (tableWidthPx !== null) return;
-    const node = wrapNodeRef.current;
-    if (!node) return;
-    measure(node.getBoundingClientRect().width);
-  }, [tableWidthPx, measure]);
+  // No synchronous first read: a layout read here ran mid-commit, once per
+  // mounting section, forcing a layout the frame would then redo. The first
+  // width is the pane's (seeded above); the ResizeObserver's first callback
+  // (after layout, before paint) paints the section's exact width.
 
   const wrapRef = useMemo(
     () => (node: HTMLDivElement | null) => {
@@ -4083,7 +4396,6 @@ const useSplitTableWidth = (
       stopObserving.current?.();
       stopObserving.current = null;
       if (!node) return;
-      measure(node.getBoundingClientRect().width);
       const observer = new ResizeObserver((entries) => {
         const width = entries[0]?.contentRect.width;
         if (width !== undefined) measure(width);
@@ -4390,7 +4702,16 @@ const LargeDiffGate = ({
         ? "Generated file — not rendered by default."
         : "Large diffs are not rendered by default."}
     </span>
-    <button type="button" className="btn" onClick={() => loadLargeDiff(path)}>
+    <button
+      type="button"
+      className="btn"
+      onClick={() => loadLargeDiff(path)}
+      onMouseEnter={() => {
+        const { pr, scope, hideWhitespace } = useUi.getState();
+        if (pr)
+          void prefetchDiff(pr, scope, path, effectiveContext(useUi.getState()), hideWhitespace);
+      }}
+    >
       Load diff
     </button>
   </div>
@@ -4432,6 +4753,7 @@ export const FileDiffBody = memo(function FileDiffBody({
   targetAnchor,
   loading = null,
   suppressMoveStatusBanner = false,
+  deferRows = false,
 }: {
   path: string;
   active: boolean;
@@ -4439,6 +4761,15 @@ export const FileDiffBody = memo(function FileDiffBody({
   /** Rendered while the diff is in flight (folder sections show a skeleton). */
   loading?: ReactNode;
   suppressMoveStatusBanner?: boolean;
+  /**
+   * Render the first rows in a deferred render, after the one that mounts
+   * this body or receives its diff, showing `loading` until then. For folder
+   * sections, which mount as they near the viewport mid-scroll: their rows
+   * then render in interruptible slices instead of in the query store's (or
+   * the near set's) blocking render. Later diffs (a context change) render at
+   * once, as everywhere.
+   */
+  deferRows?: boolean;
 }): ReactNode {
   const view = useUi((state) => state.view);
   const wrap = useUi((state) => state.wrap);
@@ -4535,6 +4866,24 @@ export const FileDiffBody = memo(function FileDiffBody({
   }, []);
 
   const { wrapRef, tableWidthPx } = useSplitTableWidth(paintSplitWidth);
+  // The diff font's character width, measured once per app (lib/wrapEstimate.ts):
+  // the first body to know its table's width reads the table's font after
+  // paint; every later one starts with the cached value.
+  const [charPx, setCharPx] = useState<number | null>(cachedMonoCharPx);
+  // After every render until measured: the table only exists once the diff
+  // has loaded, which no dependency of this body's would tell the effect.
+  useEffect(() => {
+    if (charPx !== null || tableWidthPx === null || !splitTableRef.current) return;
+    const measured = monoCharPx(getComputedStyle(splitTableRef.current).font);
+    if (measured !== null) setCharPx(measured);
+  });
+  const wrapChars = useMemo(
+    () =>
+      wrap && charPx !== null && tableWidthPx !== null
+        ? wrapCharsFor({ tableWidthPx, blameOpen: blameGutterOpen, splitRatio, charPx })
+        : null,
+    [wrap, charPx, tableWidthPx, blameGutterOpen, splitRatio],
+  );
 
   /**
    * Paints a mid-drag split ratio straight to the DOM — the two code `<col>`
@@ -4601,6 +4950,19 @@ export const FileDiffBody = memo(function FileDiffBody({
   // and render all wait for an explicit "Load diff" (or a jump into the file).
   const gate = useLargeDiffGate(path);
   const diff = useDiff(gate.collapsed ? null : path);
+  // Null until a deferred render has seen this body's diff (see `deferRows`).
+  // Only a deferring body feeds its diff through: a body that does not defer
+  // (single-file view, the active section) would otherwise pay a second,
+  // deferred render of everything for each diff change.
+  const seenDiff = useDeferredValue(deferRows ? (diff.data ?? null) : null, null);
+  // A body that has shown rows is never held again: deferRows turning on (the
+  // section stopped being active) before the deferred render caught up would
+  // swap those rows back for the loading placeholder, of another height.
+  const shownRows = useRef(false);
+  const holdRows = deferRows && !shownRows.current && diff.data !== undefined && seenDiff === null;
+  useLayoutEffect(() => {
+    if (diff.data !== undefined && !holdRows) shownRows.current = true;
+  });
   const pr = useUi((state) => state.pr);
   const session = useSession().data;
   const scope = useUi((state) => state.scope);
@@ -4611,6 +4973,13 @@ export const FileDiffBody = memo(function FileDiffBody({
     if (!fileBlame.data?.lines) return null;
     return new Map(fileBlame.data.lines.map((l) => [l.line, l]));
   }, [fileBlame.data]);
+  // Every mounted row and cell reads this context: a fresh object per render
+  // re-rendered all of them whenever this body rendered for any reason (a
+  // focus click, a folder section's placeholder estimate changing).
+  const blameGutter = useMemo(
+    () => ({ blameMap, active: blameGutterOpen }),
+    [blameMap, blameGutterOpen],
+  );
 
   const movesQuery = useMoves({ enabled: !gate.collapsed });
   const [activeComparison, setActiveComparison] = useState<{
@@ -4794,7 +5163,7 @@ export const FileDiffBody = memo(function FileDiffBody({
         <LargeDiffGate path={path} reason={gate.reason} />
       </>
     );
-  if (diff.isPending || (diff.isPlaceholderData && !file)) return loading;
+  if (diff.isPending || holdRows || (diff.isPlaceholderData && !file)) return loading;
   if (!file) {
     return (
       <PlacementsProvider file={bareFile}>
@@ -4897,17 +5266,8 @@ export const FileDiffBody = memo(function FileDiffBody({
       </PlacementsProvider>
     );
   }
-  // Past the plain-render threshold, hljs and intraline marks are pure
-  // per-line overhead (see lib/largeDiff.ts): render escaped text instead —
-  // and the same huge-diff class renders its rows WINDOWED (RowChunk), so
-  // the DOM holds only the chunks near the viewport. The rows components own
-  // their <tbody> elements (one flat tbody, or one per chunk).
-  const lineCount = diffLineCount(activeFile);
-  const plain = renderPlain(lineCount);
-  const windowed = renderWindowed(lineCount);
-  const language = plain ? null : languageFor(path);
   return (
-    <BlameGutterContext.Provider value={{ blameMap, active: blameGutterOpen }}>
+    <BlameGutterContext.Provider value={blameGutter}>
       <FilePathContext.Provider value={path}>
         <PlacementsProvider file={activeFile}>
           {(shown) => (
@@ -4955,15 +5315,12 @@ export const FileDiffBody = memo(function FileDiffBody({
                     }
                   }}
                 >
-                  {plain && (
-                    <div className="plain-render-note">
-                      Syntax highlighting disabled for this large diff
-                    </div>
-                  )}
-                  <DiffTableWithMarks shown={shown} scope={scope}>
+                  <DiffTableWithMarks shown={shown} scope={scope} tablePath={path}>
                     <table
                       ref={splitTableRef}
                       className={`diff-table${wrap ? "" : " nowrap"}${view === "split" ? " split" : ""}`}
+                      data-path={path}
+                      data-old-path={activeFile.oldPath ?? path}
                     >
                       {view === "split" ? (
                         <SplitColgroup
@@ -4975,25 +5332,23 @@ export const FileDiffBody = memo(function FileDiffBody({
                       ) : (
                         <UnifiedColgroup blameOpen={blameGutterOpen} />
                       )}
-                      {view === "split" ? (
-                        <SplitRows
-                          file={shown}
-                          language={language}
-                          plain={plain}
-                          windowed={windowed}
-                          active={active}
-                          targetAnchor={targetAnchor}
-                        />
-                      ) : (
-                        <UnifiedRows
-                          file={shown}
-                          language={language}
-                          plain={plain}
-                          windowed={windowed}
-                          active={active}
-                          targetAnchor={targetAnchor}
-                        />
-                      )}
+                      <WrapCharsContext.Provider value={wrapChars}>
+                        {view === "split" ? (
+                          <SplitRows
+                            file={shown}
+                            active={active}
+                            targetAnchor={targetAnchor}
+                            placeholder={diff.isPlaceholderData}
+                          />
+                        ) : (
+                          <UnifiedRows
+                            file={shown}
+                            active={active}
+                            targetAnchor={targetAnchor}
+                            placeholder={diff.isPlaceholderData}
+                          />
+                        )}
+                      </WrapCharsContext.Provider>
                     </table>
                   </DiffTableWithMarks>
                   {view === "split" && (
@@ -5143,10 +5498,13 @@ const ScopeContextBanner = ({ scope }: { scope: string }): ReactNode => {
 const DiffTableWithMarks = ({
   shown,
   scope,
+  tablePath,
   children,
 }: {
   shown: DiffFile;
   scope: string;
+  /** The wrapped table's `data-path`, under which its coverage is published. */
+  tablePath: string;
   children: ReactNode;
 }): ReactNode => {
   const { data: marksPayload } = useMarks(scope);
@@ -5199,6 +5557,11 @@ const DiffTableWithMarks = ({
     () => ({ coveredNew, coveredOld, path: targetPath }),
     [coveredNew, coveredOld, targetPath],
   );
+  const registry = useContext(CoverageRegistryContext);
+  useEffect(
+    () => (registry ? registry.publish(tablePath, marksCoverage) : undefined),
+    [registry, tablePath, marksCoverage],
+  );
 
   return (
     <MarksCoverageContext.Provider value={marksCoverage}>{children}</MarksCoverageContext.Provider>
@@ -5232,6 +5595,46 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   // not fetched here either — FileDiffBody shows its "Load diff" bar instead.
   const gate = useLargeDiffGate(dir === null ? path : null);
   const diff = useDiff(dir === null && !gate.collapsed ? path : null);
+  // One queue for every pane of this PR tab (lib/fullPrefetch.ts); this pane
+  // contributes its in-view files as one owner, and takes them back on unmount.
+  const prefetchOwner = useId();
+  const prefetchQueue = useMemo(() => (pr ? fullPrefetchQueueFor(prTabKey(pr)) : null), [pr]);
+  useEffect(() => () => prefetchQueue?.release(prefetchOwner), [prefetchQueue, prefetchOwner]);
+  const prefetchFiles = useCallback(
+    (files: readonly FileView[]): void => {
+      const uiState = useUi.getState();
+      const sessionData = uiState.pr
+        ? queryClient.getQueryData<SessionPayload>(sessionKey(uiState.pr))
+        : null;
+      if (!prefetchQueue || !uiState.pr || !sessionData) return;
+      prefetchQueue.want(
+        prefetchOwner,
+        files
+          .filter((file) => prefetchable(file, uiState.loadedLargeDiffs))
+          .map((file) =>
+            fullPrefetchItem(
+              uiState.pr!,
+              sessionData,
+              uiState.scope,
+              file.path,
+              uiState.hideWhitespace,
+            ),
+          ),
+      );
+    },
+    [prefetchQueue, prefetchOwner],
+  );
+
+  const hideWhitespace = useUi((state) => state.hideWhitespace);
+  useEffect(() => {
+    if (dir !== null) return;
+    if (!path || !session.data) {
+      prefetchFiles([]);
+      return;
+    }
+    const file = fileInScope(session.data, scope, path);
+    prefetchFiles(file ? [file] : []);
+  }, [path, scope, hideWhitespace, dir, prefetchFiles, session.data]);
   const container = useRef<HTMLDivElement>(null);
   const memoryKey = `${pr ? prTabKey(pr) : "none"}|${panelId ?? "main"}`;
   // Same mismatched-placeholder guard as FileDiffBody: keepPreviousData holds
@@ -5294,6 +5697,19 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   const readerHold = useMemo(
     () => ({ hold: reader.hold, extend: reader.extend }),
     [reader.hold, reader.extend],
+  );
+
+  const coverageRegistry = useMemo(createCoverageRegistry, []);
+  const recycler = useMemo(
+    () =>
+      createChunkRecycler({
+        inSession: reader.inSession,
+        place: reader.placeRef,
+        paneWidth: reader.paneWidthRef,
+        getState: (): PinState => useUi.getState(),
+        scroller: () => container.current,
+      }),
+    [reader.inSession, reader.placeRef, reader.paneWidthRef, container],
   );
 
   // A display preference changed on the same document: hold the place, for
@@ -5501,14 +5917,28 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
             setActivePanel(panelId);
           }
         }}
-        // The hook records the scroll position and decides whether this was
-        // the reader, the browser's own scroll anchoring, or the pane's own
-        // correction (see lib/readerPlace.ts).
-        onScroll={(event) => reader.onScroll(event.currentTarget.scrollTop)}
+        onScroll={(event) => {
+          reader.onScroll(event.currentTarget.scrollTop);
+          prefetchQueue?.noteScroll();
+        }}
       >
-        <DiffScrollerContext.Provider value={container}>
-          <ReaderPlaceContext.Provider value={readerHold}>{body()}</ReaderPlaceContext.Provider>
-        </DiffScrollerContext.Provider>
+        {/* One failing pane shows its error; the app (and every other pane) stays up. */}
+        <PaneErrorBoundary resetKey={navKey}>
+          <CoverageRegistryContext.Provider value={coverageRegistry}>
+            <PaneLineActions pane={container} active={active} />
+            <DiffScrollerContext.Provider value={container}>
+              <ReaderPlaceContext.Provider value={readerHold}>
+                <PaneWidthContext.Provider value={reader.paneWidthRef}>
+                  <ChunkRecyclerContext.Provider value={recycler}>
+                    <PrefetchContext.Provider value={prefetchFiles}>
+                      {body()}
+                    </PrefetchContext.Provider>
+                  </ChunkRecyclerContext.Provider>
+                </PaneWidthContext.Provider>
+              </ReaderPlaceContext.Provider>
+            </DiffScrollerContext.Provider>
+          </CoverageRegistryContext.Provider>
+        </PaneErrorBoundary>
       </div>
     </PanelIdContext.Provider>
   );

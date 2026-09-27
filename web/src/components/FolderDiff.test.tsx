@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { ReactElement, ReactNode } from "react";
+import { Profiler, type ReactElement, type ReactNode } from "react";
 import type { ReviewPayload, SessionPayload } from "@purr/api-types";
 
 import { moveFile, toggleFolderView } from "../actions.ts";
@@ -87,7 +87,7 @@ const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
   <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
 );
 
-const renderFolder = (review: ReviewPayload = emptyReview): void => {
+const renderFolder = (review: ReviewPayload = emptyReview, onCommit?: () => void): void => {
   const session = folderSession();
   queryClient.setQueryData(sessionKey(fixtureRef), session);
   queryClient.setQueryData(reviewKey(fixtureRef), review);
@@ -108,7 +108,24 @@ const renderFolder = (review: ReviewPayload = emptyReview): void => {
   seedDiff("src/widget.ts");
   seedDiff("src/other.ts");
   seedDiff("src/huge.ts");
-  render(<DiffPane />, { wrapper });
+  render(
+    onCommit ? (
+      <Profiler id="folder" onRender={onCommit}>
+        <DiffPane />
+      </Profiler>
+    ) : (
+      <DiffPane />
+    ),
+    { wrapper },
+  );
+};
+
+/** A section's body at this moment: its real rows, its loading placeholder, or not mounted. */
+const bodyOf = (path: string): "rows" | "loading" | "none" => {
+  const section = document.querySelector(`[data-section-path="${path}"]`);
+  if (section?.querySelector("td.code")) return "rows";
+  if (section?.querySelector(".file-section-loading")) return "loading";
+  return "none";
 };
 
 /** A split-view table's own resizable left code column. */
@@ -170,6 +187,23 @@ describe("FolderDiff", () => {
    * context/view cycle, a pane toggle, a resize — and a height change may only
    * EXTEND a session one of those opened.
    */
+  it("mounts a section other than the active one with its rows in a deferred render", () => {
+    // Sections mount as they near the viewport, mid-scroll: their rows (DOM
+    // for a whole chunk or two) must not land in the blocking render that
+    // mounts the section or receives its diff.
+    const other: string[] = [];
+    const widget: string[] = [];
+    renderFolder(emptyReview, () => {
+      other.push(bodyOf("src/other.ts"));
+      widget.push(bodyOf("src/widget.ts"));
+    });
+    expect(other.filter((body) => body !== "none")[0]).toBe("loading");
+    expect(other.at(-1)).toBe("rows");
+    // The active section (a jump's target) still renders its rows at once, so
+    // the jump finds its line in the same commit.
+    expect(widget.filter((body) => body !== "none")[0]).toBe("rows");
+  });
+
   it("does not scroll when content height changes during ordinary scrolling", () => {
     const fires: (() => void)[] = [];
     class CapturingResizeObserver implements ResizeObserver {
@@ -285,8 +319,47 @@ describe("FolderDiff", () => {
     // Near sections did mount for real.
     expect(sectionFor("src/widget.ts").querySelector(".diff-table")).toBeTruthy();
     // No diff request went out for the far section (its cache is unseeded, so
-    // any mount would have fetched).
-    expect(fetchSpy).not.toHaveBeenCalled();
+    // any mount would have fetched). The folder's shape is its own request.
+    expect(
+      fetchSpy.mock.calls.filter(([url]) => typeof url === "string" && url.includes("/diff")),
+    ).toEqual([]);
+  });
+
+  // The section's bottom border is not part of the body the placeholder stands
+  // in for: counting it made every remounting section above the reader move
+  // them by 1px.
+  it("sizes a measured section's placeholder to its body alone, without the section's border", async () => {
+    const observers: Array<(entries: IntersectionObserverEntry[]) => void> = [];
+    class LeavingObserver {
+      constructor(callback: (entries: IntersectionObserverEntry[]) => void) {
+        observers.push(callback);
+      }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal("IntersectionObserver", LeavingObserver);
+    renderFolder();
+    const other = sectionFor("src/other.ts");
+    await waitFor(() => expect(other.querySelector("[data-measurable-body]")).toBeTruthy());
+    // Header 37px, body 162px, 1px bottom border: a 200px section.
+    Object.defineProperty(other.firstElementChild, "offsetHeight", { value: 37 });
+    Object.defineProperty(other, "offsetHeight", { value: 200 });
+    Object.defineProperty(other, "clientHeight", { value: 199 });
+    const rect = { height: 200, top: 0, bottom: 200, left: 0, right: 0, width: 0, x: 0, y: 0 };
+    const entry = {
+      boundingClientRect: { ...rect, toJSON: () => rect },
+      intersectionRatio: 0,
+      intersectionRect: { ...rect, height: 0, toJSON: () => rect },
+      isIntersecting: false,
+      rootBounds: null,
+      target: other,
+      time: 0,
+    } as IntersectionObserverEntry;
+    act(() => observers.forEach((callback) => callback([entry])));
+    const placeholder = other.querySelector<HTMLElement>(".file-section-placeholder");
+    expect(placeholder).toBeTruthy();
+    expect(placeholder!.style.height).toBe("162px");
   });
 
   it("renders a section's review threads exactly like the single-file view", () => {

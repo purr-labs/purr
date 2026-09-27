@@ -3391,9 +3391,8 @@ export const cycleContext = (): void => {
   });
   if (state.pr) {
     if (state.dir !== null) {
-      void fetchBulkDiff(state.pr, state.scope, next, state.hideWhitespace);
       if (next < 100000) {
-        void fetchBulkDiff(state.pr, state.scope, 100000, state.hideWhitespace);
+        void fetchBulkDiff(state.pr, state.scope, next, state.hideWhitespace);
       }
     } else if (state.path && next < 100000) {
       prefetchFullDiff(state.pr, state.scope, state.path, state.hideWhitespace);

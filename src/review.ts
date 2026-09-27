@@ -14,12 +14,16 @@ import type { CommitRange } from "./range.ts";
 import * as marks from "./marks.ts";
 import { diffPosition } from "./commitAnchor.ts";
 import * as viewedSync from "./viewedSync.ts";
+import { SHAPE_LENGTH_BUCKET, SHAPE_LENGTH_BUCKETS } from "@purr/api-types";
 import type {
   ChecksRollupPayload,
+  DiffShapeFile,
+  DiffShapePayload,
   ChurnFileEntry,
   ChurnPayload,
   CommitDetailPayload,
   CommitView,
+  DiffFile,
   DiffLine,
   DiffResponse,
   FileReviewResult,
@@ -1265,49 +1269,209 @@ export const resolveDiffPaths = (
  * distinct from a file with genuinely no textual diff (e.g. binary).
  * Detecting that only costs a second `git diff` in that one rare case.
  */
-export const diffFor = (
+export const diffFor = async (
   session: Session,
   { commit, range, path, context, ignoreWhitespace }: DiffForOptions,
-): DiffResponse => {
-  // Symbolic `<oid>^` is deliberate here: this goes straight to git as an argument
-  // and never leaves the process, so resolving it first would only buy a spawn per
-  // diff request. See the exemption note in @purr/scope — the rule there is about
-  // revisions used as identity, which these are not.
-  const span: [string, string] = range
-    ? [range.exclusiveFrom ? range.from : `${range.from}^`, range.to]
-    : commit
-      ? [`${commit}^`, commit]
-      : [session.base, session.head];
-  const paths = resolveDiffPaths(session, span, commit, path);
-  const files = git.parseDiff(
-    git.rawDiff({
-      base: session.base,
-      head: session.head,
+): Promise<DiffResponse> => {
+  // One file's diff is the one-path case of `diffsFor`; only the whole PR's
+  // (no path) is its own: nothing to tell whitespace-only apart for.
+  if (path !== undefined) {
+    const [own] = await diffsFor(session, {
+      paths: [path],
       commit,
       range,
-      paths,
       context,
-      dir: session.dir,
       ignoreWhitespace,
-    }),
-  );
-  const whitespaceOnly =
-    ignoreWhitespace === true &&
-    files.length === 0 &&
-    path !== undefined &&
+    });
+    return own ?? { files: [], whitespaceOnly: false };
+  }
+  const span = diffSpan(session, commit, range);
+  const files = await withSideBlobs(
     git.parseDiff(
-      git.rawDiff({
+      await git.rawDiffAsync({
         base: session.base,
         head: session.head,
         commit,
         range,
-        paths,
         context,
         dir: session.dir,
+        ignoreWhitespace,
       }),
-    ).length > 0;
+    ),
+    span,
+    session.dir,
+  );
+  return { files, whitespaceOnly: false };
+};
 
-  return { files, whitespaceOnly };
+// Symbolic `<oid>^` is deliberate here: this goes straight to git as an argument
+// and never leaves the process, so resolving it first would only buy a spawn per
+// diff request. See the exemption note in @purr/scope — the rule there is about
+// revisions used as identity, which these are not.
+const diffSpan = (
+  session: Session,
+  commit: string | undefined,
+  range: CommitRange | undefined,
+): [string, string] =>
+  range
+    ? [range.exclusiveFrom ? range.from : `${range.from}^`, range.to]
+    : commit
+      ? [`${commit}^`, commit]
+      : [session.base, session.head];
+
+const shapeCache = new WeakMap<Session, Map<string, Promise<DiffShapePayload>>>();
+
+/**
+ * Every file's change regions and changed-line lengths across a scope, from
+ * one `git diff -U0` (see `DiffShapeFile`). Kept per session and span: the
+ * span's revs are commits, so the answer never changes.
+ */
+export const shapeFor = (
+  session: Session,
+  { commit, range, ignoreWhitespace }: Omit<DiffForOptions, "path" | "context">,
+): Promise<DiffShapePayload> => {
+  const span = diffSpan(session, commit, range);
+  const key = `${span[0]}..${span[1]}|${ignoreWhitespace ? "w" : "-"}`;
+  let perSession = shapeCache.get(session);
+  if (!perSession) {
+    perSession = new Map();
+    shapeCache.set(session, perSession);
+  }
+  const cached = perSession.get(key);
+  if (cached) return cached;
+  const shape = git
+    .rawDiffAsync({
+      base: session.base,
+      head: session.head,
+      commit,
+      range,
+      context: 0,
+      dir: session.dir,
+      ignoreWhitespace,
+    })
+    .then((raw) => ({ files: git.parseDiff(raw).map(shapeOf) }));
+  perSession.set(key, shape);
+  // A failure is not the answer: the next request tries again.
+  shape.catch(() => perSession.delete(key));
+  return shape;
+};
+
+const shapeOf = (file: DiffFile): DiffShapeFile => {
+  const regions: number[] = [];
+  const lengths = Array.from({ length: SHAPE_LENGTH_BUCKETS }, () => 0);
+  for (const hunk of file.hunks) {
+    let removed = 0;
+    let added = 0;
+    for (const line of hunk.lines) {
+      if (line.type === "del") removed++;
+      else if (line.type === "add") added++;
+      else continue;
+      const bucket = Math.min(
+        SHAPE_LENGTH_BUCKETS - 1,
+        Math.floor(line.text.length / SHAPE_LENGTH_BUCKET),
+      );
+      lengths[bucket] = (lengths[bucket] ?? 0) + 1;
+    }
+    regions.push(hunk.oldStart, removed, hunk.newStart, added);
+  }
+  return { path: file.displayPath ?? file.path ?? file.oldPath ?? "", regions, lengths };
+};
+
+/** The files of `files` on either side of which one of `names` is. */
+const touching = (files: DiffFile[], names: string[]): DiffFile[] =>
+  files.filter(
+    (file) =>
+      (file.path !== null && names.includes(file.path)) ||
+      (file.oldPath !== null && names.includes(file.oldPath)),
+  );
+
+/**
+ * `diffFor` for many paths at once (the idle prefetch's batch): each entry is
+ * exactly what `diffFor` answers for that path alone, from one `git diff` over
+ * all of them — and, when hiding whitespace, one more over only the paths it
+ * emptied, which tells a whitespace-only change from none.
+ */
+export const diffsFor = async (
+  session: Session,
+  {
+    paths,
+    commit,
+    range,
+    context,
+    ignoreWhitespace,
+  }: Omit<DiffForOptions, "path"> & {
+    paths: string[];
+  },
+): Promise<DiffResponse[]> => {
+  if (paths.length === 0) return [];
+  const span = diffSpan(session, commit, range);
+  const spans = paths.map((path) => resolveDiffPaths(session, span, commit, path) ?? [path]);
+  const parse = async (only: string[], hide: boolean | undefined): Promise<DiffFile[]> =>
+    git.parseDiff(
+      await git.rawDiffAsync({
+        base: session.base,
+        head: session.head,
+        commit,
+        range,
+        paths: only,
+        context,
+        dir: session.dir,
+        ignoreWhitespace: hide,
+      }),
+    );
+  const files = await withSideBlobs(
+    await parse([...new Set(spans.flat())], ignoreWhitespace),
+    span,
+    session.dir,
+  );
+  const perPath = spans.map((names) => touching(files, names));
+  const emptied = spans.filter(
+    (names, index) => ignoreWhitespace === true && perPath[index]?.length === 0,
+  );
+  const shown = emptied.length > 0 ? await parse([...new Set(emptied.flat())], false) : [];
+  return spans.map((names, index) => {
+    const own = perPath[index] ?? [];
+    return {
+      files: own,
+      whitespaceOnly:
+        ignoreWhitespace === true && own.length === 0 && touching(shown, names).length > 0,
+    };
+  });
+};
+
+const knownBlob = (oid: string | undefined): string | null =>
+  oid === undefined || oid === store.ABSENT_BLOB ? null : oid;
+
+/**
+ * Fills the blob oids a diff's text did not name. Git prints no `index` line
+ * for a file whose content did not change (a rename without changes, a mode
+ * change), so `parseDiff` leaves both sides null there; one
+ * `cat-file --batch-check` per side looks them up, and only when some file
+ * needs it. A side the diff has no file on stays null.
+ */
+const withSideBlobs = async (
+  files: DiffFile[],
+  [from, to]: [string, string],
+  dir: string,
+): Promise<DiffFile[]> => {
+  const needOld = files.filter((file) => file.oldBlob === null && file.oldPath !== null);
+  const needNew = files.filter((file) => file.newBlob === null && file.path !== null);
+  if (needOld.length === 0 && needNew.length === 0) return files;
+  const oldBlobs = await git.blobsAtAsync(
+    from,
+    needOld.map((file) => file.oldPath ?? ""),
+    dir,
+  );
+  const newBlobs = await git.blobsAtAsync(
+    to,
+    needNew.map((file) => file.path ?? ""),
+    dir,
+  );
+  return files.map((file) => ({
+    ...file,
+    oldBlob: file.oldBlob ?? (file.oldPath === null ? null : knownBlob(oldBlobs[file.oldPath])),
+    newBlob: file.newBlob ?? (file.path === null ? null : knownBlob(newBlobs[file.path])),
+  }));
 };
 
 export const commitDetailFor = (
@@ -1387,7 +1551,7 @@ export const commitDiffPosition = (
     line,
   );
 
-export const commitDiffFor = (
+export const commitDiffFor = async (
   dir: string,
   oid: string,
   {
@@ -1395,7 +1559,7 @@ export const commitDiffFor = (
     context = 3,
     ignoreWhitespace,
   }: { path?: string; context?: number; ignoreWhitespace?: boolean } = {},
-): DiffResponse => {
+): Promise<DiffResponse> => {
   const parents = git.commitParents(oid, dir);
   const base = parents[0] ? `${oid}^` : git.EMPTY_TREE_SHA;
   let paths: string[] | undefined = path ? [path] : undefined;
@@ -1410,22 +1574,26 @@ export const commitDiffFor = (
       // test doubles or bare shas may fail git show
     }
   }
-  const files = git.parseDiff(
-    git.rawDiff({
-      base,
-      head: oid,
-      paths,
-      context,
-      dir,
-      ignoreWhitespace,
-    }),
+  const files = await withSideBlobs(
+    git.parseDiff(
+      await git.rawDiffAsync({
+        base,
+        head: oid,
+        paths,
+        context,
+        dir,
+        ignoreWhitespace,
+      }),
+    ),
+    [base, oid],
+    dir,
   );
   const whitespaceOnly =
     ignoreWhitespace === true &&
     files.length === 0 &&
     path !== undefined &&
     git.parseDiff(
-      git.rawDiff({
+      await git.rawDiffAsync({
         base,
         head: oid,
         paths,

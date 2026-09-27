@@ -10,6 +10,8 @@
   "scripts": {
     "test": "node --test test/*.test.ts && pnpm run test:web",
     "test:web": "vitest run --config web/vite.config.ts",
+    "perf": "pnpm run build:web && node perf/perf.mjs run",
+    "perf:check": "pnpm run build:web && node perf/perf.mjs check",
     "typecheck": "tsc --noEmit && tsc -p web --noEmit && deno check --node-modules-dir=none desktop/main.ts",
     "lint": "oxlint --type-aware",
     "fmt": "oxfmt",
@@ -25,6 +27,7 @@
     "@purr/api-types": "workspace:*",
     "@purr/diff": "workspace:*",
     "@purr/github-refs": "workspace:*",
+    "@purr/highlight": "workspace:*",
     "@purr/scope": "workspace:*",
     "@tanstack/react-query": "^5.102.8",
     "dockview": "^8.2.0",

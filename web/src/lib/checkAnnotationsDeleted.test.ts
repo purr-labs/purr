@@ -65,6 +65,8 @@ const row = (
 /** C2's diff (C1..C2): line 8 of C1's blob is deleted. */
 const c2File: DiffFile = {
   oldPath: PATH,
+  oldBlob: null,
+  newBlob: null,
   path: PATH,
   status: "modified",
   binary: false,

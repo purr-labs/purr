@@ -173,17 +173,17 @@ void test("range churn is the span's combined diff, collapsing intermediate rewr
   assert.deepEqual(view.churn.suffixes, [{ ext: ".ts", files: 2, additions: 2, deletions: 1 }]);
 });
 
-void test("diffFor with a range produces the combined from^..to diff", (t) => {
+void test("diffFor with a range produces the combined from^..to diff", async (t) => {
   isolateState(t);
   const { root, base, c1, c2, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
-  const combined = diffFor(session, { range: { from: c1, to: c2 } });
+  const combined = await diffFor(session, { range: { from: c1, to: c2 } });
   assert.deepEqual(
     combined.files.map((file) => file.displayPath),
     ["a.ts", "b.ts", "c.ts"],
   );
   // Path-scoped, the range diff shows b.ts going 1 → 2 in one hunk.
-  const one = diffFor(session, { range: { from: c1, to: c2 }, path: "b.ts" });
+  const one = await diffFor(session, { range: { from: c1, to: c2 }, path: "b.ts" });
   const lines = one.files[0]?.hunks[0]?.lines.map((line) => `${line.type}:${line.text}`);
   assert.deepEqual(lines, ["del:export const b = 1;", "add:export const b = 2;"]);
 });

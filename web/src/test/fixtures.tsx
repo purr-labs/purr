@@ -780,7 +780,7 @@ export const stubMatchMedia = (prefersDark: boolean): FakeMediaQueryList => {
  */
 /** The observed subset of a `ResizeObserverEntry`, built rather than asserted:
  * `PrBrowser` reads `entries[0].contentRect.width` and nothing else. */
-const resizeEntryFor = (target: Element, width: number): ResizeObserverEntry => {
+export const resizeEntryFor = (target: Element, width: number): ResizeObserverEntry => {
   const box = { inlineSize: width, blockSize: 0 };
   return {
     target,

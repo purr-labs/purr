@@ -112,9 +112,9 @@ if (args[0] === "pr" && args[1] === "view") {
     headRefOid: HEAD,
     isDraft: st.isDraft,
     state: lifecycle.state,
-    additions: 12,
-    deletions: 2,
-    changedFiles: 1,
+    additions: st.additions ?? 12,
+    deletions: st.deletions ?? 2,
+    changedFiles: st.changedFiles ?? 1,
     commits: [
       {
         oid: HEAD,
@@ -125,7 +125,7 @@ if (args[0] === "pr" && args[1] === "view") {
         authors: [{ login: "octocat" }],
       },
     ],
-    files: [{ path: "widget.txt", additions: 12, deletions: 2 }],
+    files: st.files ?? [{ path: "widget.txt", additions: 12, deletions: 2 }],
     reviewDecision: st.reviewDecision,
     statusCheckRollup: st.rollup,
     reviewRequests,

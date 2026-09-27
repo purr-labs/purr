@@ -1010,10 +1010,10 @@ describe("help modal sizing", () => {
     // mounted with identical geometry, so the anchor never moves
     // mid-interaction.
     expect(css).toMatch(
-      /tr:hover \.line-actions,\s*\n\.line-actions:has\(\[data-blame-open\]\)\s*\{[^}]*display:\s*flex/,
+      /tr:hover \.line-actions,\s*\n\.line-actions\[data-blame-open\]\s*\{[^}]*display:\s*flex/,
     );
     // Host gutters expose the strip; frozen nowrap gutters keep sticky.
-    expect(ruleBody("td.num:has(> .line-actions)")).toMatch(/overflow:\s*visible/);
+    expect(ruleBody("td.num[data-action-host]")).toMatch(/overflow:\s*visible/);
   });
 
   it("freezes nowrap gutter numbers so actions stay over the gutter", () => {
@@ -1044,7 +1044,7 @@ describe("help modal sizing", () => {
   });
 
   it("keeps the gutter strip mounted while its blame popover is open", () => {
-    expect(ruleBody(".line-actions:has([data-blame-open])")).toMatch(/display:\s*flex/);
+    expect(ruleBody(".line-actions[data-blame-open]")).toMatch(/display:\s*flex/);
   });
 
   it("spans the help header across both grid columns", () => {
@@ -1787,6 +1787,14 @@ describe("Phase 7 — typography polish (spec §3.5)", () => {
       const scrollbars = ruleBody(".split-scrollbars");
       expect(scrollbars).toMatch(/position:\s*sticky/);
       expect(scrollbars).toMatch(/bottom:\s*0/);
+    });
+
+    it("keeps the hunk head's @@ text selectable, and only purr's note out of the copy", () => {
+      const unselectable = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)]
+        .filter((rule) => /user-select:\s*none/.test(rule[2] ?? ""))
+        .flatMap((rule) => (rule[1] ?? "").split(",").map((sel) => sel.trim()))
+        .filter((sel) => sel.includes("hunk-head"));
+      expect(unselectable).toEqual([".hunk-head-note"]);
     });
 
     it("isolates split view column selection via data-selecting-side", () => {

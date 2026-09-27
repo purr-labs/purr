@@ -19,14 +19,6 @@
   background: var(--bg-sunken);
 }
 
-.plain-render-note {
-  padding: 4px 12px;
-  background: var(--bg-sunken);
-  color: var(--text-muted);
-  font-size: 11px;
-  border-bottom: 1px solid var(--border-muted);
-}
-
 /* The wrap must NOT be a scroll container (no overflow-x here): hunk header
    cells use position:sticky and only stick relative to the nearest
    scrollport, which must be `.diff`. Horizontal scrolling is owned by
@@ -112,7 +104,6 @@ table.diff-table td {
   padding: 3px 10px;
   border-top: 1px solid var(--border-muted);
   border-bottom: 1px solid var(--border-muted);
-  user-select: none;
 }
 
 .hunk-head th {
@@ -121,7 +112,6 @@ table.diff-table td {
   padding: 3px 10px;
   border-top: 1px solid var(--border-muted);
   border-bottom: 1px solid var(--border-muted);
-  user-select: none;
 }
 
 .hunk-head td.num {
@@ -354,25 +344,21 @@ td.code .marker {
   z-index: 4;
 }
 
-/* Visibility only — geometry above applies identically whether hover or a
-   blame popover keeps the strip mounted, so the anchor never moves
-   mid-interaction. */
 tr:hover .line-actions,
-.line-actions:has([data-blame-open]) {
+.line-actions[data-blame-open] {
   display: flex;
   opacity: 1;
 }
 
-/* Action-host gutters are the strip's positioned containing block with
-   visible overflow, in every view/mode. Frozen nowrap gutters already carry
-   their sticky positioning; stationary wrap/split hosts get relative
-   positioning here without touching those sticky rules. */
-td.num:has(> .line-actions) {
+/* Action hosts are the strip's positioned containing block with visible
+   overflow, in every view/mode — unconditionally, so the one strip mounting
+   into a host changes nothing about the host itself. */
+td.num[data-action-host] {
   overflow: visible;
 }
 
-table.diff-table:not(.nowrap) td.num:has(> .line-actions),
-table.diff-table.split td.num:has(> .line-actions) {
+table.diff-table:not(.nowrap) td.num[data-action-host],
+table.diff-table.split td.num[data-action-host] {
   position: relative;
   z-index: 4;
 }
@@ -464,6 +450,9 @@ tr.hunk-head.synthetic td {
 .hunk-head-note {
   margin-left: 8px;
   color: var(--text-muted);
+  /* purr's own annotation, not part of git's `@@` line: a copied head is
+     exactly what git printed. */
+  user-select: none;
 }
 
 .unplaced-threads-note {
@@ -1391,6 +1380,13 @@ td.num[data-reviewed="true"] {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 18%, var(--bg-raised));
   color: var(--accent);
+}
+
+/* The strip's mount point inside an action host (DiffPane `ActionSlot`): no
+   box of its own, so the absolutely positioned strip still takes the host
+   cell as its containing block and the cell's layout never changes. */
+.line-actions-slot {
+  display: contents;
 }
 
 [data-gutter-dragging="true"] .line-actions {

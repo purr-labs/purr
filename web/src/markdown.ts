@@ -31,18 +31,8 @@ import { githubPipeline } from "./lib/githubPipeline.ts";
 import { NO_PARTICIPANT_KINDS, resolveMentionUrl } from "./lib/mentionLinks.ts";
 import { sanitizeHtml } from "./lib/sanitizeHtml.ts";
 
-/**
- * Escapes markup-significant characters.
- *
- * Kept and exported for external consumers (e.g. highlight.ts when no language
- * is detected).
- */
-export const escapeHtml = (text: string): string =>
-  text.replace(
-    /[&<>"']/g,
-    (char) =>
-      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char] ?? char,
-  );
+export { escapeHtml } from "@purr/highlight";
+import { escapeHtml } from "@purr/highlight";
 
 /**
  * Validates URLs for links and images using a SCHEME DENYLIST.

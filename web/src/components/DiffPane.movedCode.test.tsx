@@ -59,6 +59,8 @@ describe("DiffPane moved code markers & comparison integration", () => {
 
   const diffFile: DiffFile = {
     oldPath: "src/widget.ts",
+    oldBlob: null,
+    newBlob: null,
     path: "src/widget.ts",
     displayPath: "src/widget.ts",
     status: "modified",

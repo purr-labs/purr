@@ -20,6 +20,9 @@ importers:
       '@purr/github-refs':
         specifier: workspace:*
         version: link:packages/github-refs
+      '@purr/highlight':
+        specifier: workspace:*
+        version: link:packages/highlight
       '@purr/scope':
         specifier: workspace:*
         version: link:packages/scope
@@ -116,6 +119,12 @@ importers:
         version: link:../api-types
 
   packages/github-refs: {}
+
+  packages/highlight:
+    dependencies:
+      highlight.js:
+        specifier: 11.12.0
+        version: 11.12.0
 
   packages/scope:
     dependencies:

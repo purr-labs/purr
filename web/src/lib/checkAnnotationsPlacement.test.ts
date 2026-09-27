@@ -60,6 +60,8 @@ const ctx = (oldNumber: number, newNumber: number, text = "x"): DiffLine => ({
 
 const file = (lines: DiffLine[]): DiffFile => ({
   oldPath: "src/widget.ts",
+  oldBlob: null,
+  newBlob: null,
   path: "src/widget.ts",
   status: "modified",
   binary: false,

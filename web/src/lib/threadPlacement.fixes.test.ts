@@ -73,6 +73,8 @@ const add = (n: number, text: string): DiffLine => ({
 const file = (path: string, lines: DiffLine[], oldPath = path): DiffFile => ({
   oldPath,
   path,
+  oldBlob: null,
+  newBlob: null,
   status: "modified",
   binary: false,
   hunks: [{ header: "", oldStart: 1, newStart: 1, lines }],

@@ -1,0 +1,342 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, render } from "@testing-library/react";
+import hljs from "highlight.js/lib/core";
+import { Profiler, type ReactElement, type ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { highlightKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
+import { emptyNotes, emptyReview, fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
+import { useUi } from "../store.ts";
+import { DiffPane } from "./DiffPane.tsx";
+
+const prKey = "octo/purr#7";
+
+const diff = {
+  whitespaceOnly: false,
+  files: [
+    {
+      oldPath: "src/widget.ts",
+      path: "src/widget.ts",
+      oldBlob: "b",
+      newBlob: "h",
+      displayPath: "src/widget.ts",
+      status: "modified",
+      binary: false,
+      additions: 1,
+      deletions: 1,
+      hunks: [
+        {
+          header: "",
+          oldStart: 1,
+          newStart: 1,
+          lines: [
+            {
+              type: "context",
+              oldNumber: 1,
+              newNumber: 1,
+              text: "// one",
+            },
+            {
+              type: "del",
+              oldNumber: 2,
+              newNumber: null,
+              text: "const value = 1;",
+            },
+            {
+              type: "add",
+              oldNumber: null,
+              newNumber: 2,
+              text: "const value = 2;",
+            },
+          ],
+        },
+      ],
+    },
+  ],
+};
+
+let client: QueryClient;
+const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
+  <QueryClientProvider client={client}>{children}</QueryClientProvider>
+);
+
+const cell = (): HTMLElement =>
+  document.querySelector<HTMLElement>('tr[data-right-key="RIGHT:2"] td.code')!;
+
+describe("server-side diff row highlighting", () => {
+  beforeEach(() => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/highlight?")) {
+        return new Promise(() => {});
+      }
+      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+    });
+    client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+    client.setQueryData(sessionKey(fixtureRef), makeSession());
+    client.setQueryData(reviewKey(fixtureRef), emptyReview);
+    client.setQueryData(notesKey(fixtureRef), emptyNotes);
+    client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diff);
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it("renders plain text until the server's highlighting arrives, then its HTML, at the same height", async () => {
+    const session = makeSession();
+    const { base, head } = { base: session.base, head: session.head };
+    render(<DiffPane />, { wrapper });
+    expect(cell().querySelector('[class*="hljs-"]')).toBeNull();
+    expect(cell().textContent).toContain("const value = 2;");
+    act(() => {
+      client.setQueryData(highlightKey(fixtureRef, "h", head, "src/widget.ts"), {
+        blob: "h",
+        language: "typescript",
+        lines: [
+          '<span class="hljs-comment">// one</span>',
+          '<span class="hljs-keyword">const</span> value = 2;',
+        ],
+      });
+      client.setQueryData(highlightKey(fixtureRef, "b", base, "src/widget.ts"), {
+        blob: "b",
+        language: "typescript",
+        lines: [
+          '<span class="hljs-comment">// one</span>',
+          '<span class="hljs-keyword">const</span> value = 1;',
+        ],
+      });
+    });
+    await vi.waitFor(() => expect(cell().querySelector(".hljs-keyword")).toBeTruthy());
+    // Intraline marks still merge in.
+    expect(cell().querySelector("mark")).toBeTruthy();
+  });
+
+  it("swaps the highlighting in after the render that received it, in a deferred one", async () => {
+    const session = makeSession();
+    // Whether the row showed highlighting at each commit, from the arrival on.
+    const commits: boolean[] = [];
+    let recording = false;
+    render(
+      <Profiler
+        id="pane"
+        onRender={() => {
+          if (recording) commits.push(cell().querySelector(".hljs-keyword") !== null);
+        }}
+      >
+        <DiffPane />
+      </Profiler>,
+      { wrapper },
+    );
+    recording = true;
+    await act(async () => {
+      client.setQueryData(highlightKey(fixtureRef, "h", session.head, "src/widget.ts"), {
+        blob: "h",
+        language: "typescript",
+        lines: [
+          '<span class="hljs-comment">// one</span>',
+          '<span class="hljs-keyword">const</span> value = 2;',
+        ],
+      });
+      // The query cache notifies its observers on a timer.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    // The arrival's own (blocking) render commits the rows untouched; the swap,
+    // which re-renders every mounted row, lands in a later, deferred render.
+    expect(commits[0]).toBe(false);
+    expect(commits.at(-1)).toBe(true);
+  });
+
+  it("never shows the previous file's highlighting on the next file's rows", async () => {
+    const session = makeSession();
+    const readme = {
+      whitespaceOnly: false,
+      files: [
+        {
+          ...diff.files[0]!,
+          oldPath: "README.md",
+          path: "README.md",
+          oldBlob: "readme-b",
+          newBlob: "readme-h",
+          displayPath: "README.md",
+          hunks: [
+            {
+              header: "",
+              oldStart: 1,
+              newStart: 1,
+              lines: [
+                { type: "context", oldNumber: 1, newNumber: 1, text: "# title" },
+                { type: "del", oldNumber: 2, newNumber: null, text: "old readme" },
+                { type: "add", oldNumber: null, newNumber: 2, text: "new readme" },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    client.setQueryData(["diff", prKey, "head", "README.md", 3, true], readme);
+    const highlight = (path: string, blob: string, rev: string, lines: string[]): void => {
+      client.setQueryData(highlightKey(fixtureRef, blob, rev, path), {
+        blob,
+        language: "x",
+        lines,
+      });
+    };
+    highlight("src/widget.ts", "b", session.base, ["// one", "const value = 1;"]);
+    highlight("src/widget.ts", "h", session.head, ["// one", "const value = 2;"]);
+    highlight("README.md", "readme-b", session.base, ["# title", "old readme"]);
+    highlight("README.md", "readme-h", session.head, ["# title", "new readme"]);
+    // Every commit's text of README's added line, once README's table is up.
+    const seen: string[] = [];
+    render(
+      <Profiler
+        id="pane"
+        onRender={() => {
+          const added = document.querySelector(
+            'table[data-path="README.md"] tr[data-right-key="RIGHT:2"] td.code',
+          );
+          if (added) seen.push(added.textContent ?? "");
+        }}
+      >
+        <DiffPane />
+      </Profiler>,
+      { wrapper },
+    );
+    expect(cell().textContent).toContain("const value = 2;");
+    await act(async () => {
+      useUi.setState({ path: "README.md" });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.filter((text) => !text.includes("new readme"))).toEqual([]);
+  });
+
+  it("never runs highlight.js for a diff row", () => {
+    const spy = vi.spyOn(hljs, "highlight");
+    render(<DiffPane />, { wrapper });
+    expect(spy).not.toHaveBeenCalled();
+  });
+});
+
+const keyword = (text: string): string => `<span class="hljs-keyword">${text}</span>`;
+const codeOf = (key: string): HTMLElement =>
+  document.querySelector<HTMLElement>(
+    `tr[data-${key.startsWith("LEFT") ? "left" : "right"}-key="${key}"] td.code`,
+  )!;
+
+describe("server highlighting is used only for the blob the diff shows", () => {
+  /** The diff with each side's blob oid, as the server names them. */
+  const withBlobs = {
+    ...diff,
+    files: [{ ...diff.files[0]!, oldBlob: "base-blob", newBlob: "head-blob" }],
+  };
+  /** Answers /highlight by rev with the given payload blob; everything else pends or is empty. */
+  const serve = (blobByRev: Record<string, string>): void => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/diff?")) return new Promise(() => {});
+      if (url.includes("/highlight?")) {
+        const rev = new URL(url, "http://localhost").searchParams.get("rev") ?? "";
+        const blob = blobByRev[rev];
+        if (blob === undefined) return new Promise(() => {});
+        const payload = { blob, language: "typescript", lines: [keyword("//"), keyword(rev)] };
+        return Promise.resolve(new Response(JSON.stringify(payload), { status: 200 }));
+      }
+      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+    });
+  };
+
+  beforeEach(() => {
+    client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+    client.setQueryData(sessionKey(fixtureRef), makeSession());
+    client.setQueryData(reviewKey(fixtureRef), emptyReview);
+    client.setQueryData(notesKey(fixtureRef), emptyNotes);
+    client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], withBlobs);
+  });
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it("ignores a payload whose blob is not the file's side blob", async () => {
+    const session = makeSession();
+    serve({ [session.base]: "base-blob", [session.head]: "some-other-blob" });
+    render(<DiffPane />, { wrapper });
+    // The base side's payload names the diff's own old blob: its row takes it.
+    await vi.waitFor(() => expect(codeOf("LEFT:2").querySelector(".hljs-keyword")).toBeTruthy());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(codeOf("RIGHT:2").querySelector(".hljs-keyword")).toBeNull();
+    expect(codeOf("RIGHT:2").textContent).toContain("const value = 2;");
+  });
+
+  it("a placeholder diff never shows another blob's highlighting", async () => {
+    const session = makeSession();
+    // The commit scope's head side is another blob; its diff never arrives, so
+    // the pane keeps showing the head scope's diff as placeholder data.
+    serve({ [session.base]: "base-blob", [session.head]: "head-blob", c1oid: "c1-blob" });
+    const seen: string[] = [];
+    render(
+      <Profiler
+        id="pane"
+        onRender={() => {
+          const added = codeOf("RIGHT:2");
+          if (added) seen.push(added.innerHTML);
+        }}
+      >
+        <DiffPane />
+      </Profiler>,
+      { wrapper },
+    );
+    await vi.waitFor(() => expect(codeOf("RIGHT:2").querySelector(".hljs-keyword")).toBeTruthy());
+    seen.length = 0;
+    await act(async () => {
+      useUi.setState({ scope: "c1oid" });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(codeOf("RIGHT:2").textContent).toContain("const value = 2;");
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.filter((html) => html.includes("c1oid"))).toEqual([]);
+  });
+
+  // The blob check alone would also keep another blob's lines off the rows;
+  // this is the rule that placeholder data asks for no highlighting at all
+  // (its blobs need not be what the new scope's revs name).
+  it("a placeholder diff asks for no highlighting", async () => {
+    const session = makeSession();
+    serve({ [session.base]: "base-blob", [session.head]: "head-blob", c1oid: "c1-blob" });
+    render(<DiffPane />, { wrapper });
+    await vi.waitFor(() => expect(codeOf("RIGHT:2").querySelector(".hljs-keyword")).toBeTruthy());
+    await act(async () => {
+      useUi.setState({ scope: "c1oid" });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    const asked = vi
+      .mocked(globalThis.fetch)
+      .mock.calls.map(([input]) =>
+        typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+      )
+      .filter((url) => url.includes("/highlight?") && url.includes("rev=c1oid"));
+    expect(asked).toEqual([]);
+  });
+});

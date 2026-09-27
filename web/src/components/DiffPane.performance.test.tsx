@@ -8,17 +8,13 @@ import { act, render } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 
 import { cycleContext } from "../actions.ts";
-import {
-  PLAIN_RENDER_LINES,
-  WINDOWED_RENDER_LINES,
-  renderPlain,
-  renderWindowed,
-} from "../lib/largeDiff.ts";
+import { CHUNK_ROWS, COLLAPSE_LINES } from "../lib/largeDiff.ts";
 import { captureContextAnchors } from "../lib/panels.ts";
 import * as queries from "../queries.ts";
 import { emptyNotes, emptyReview, fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
 import { useUi } from "../store.ts";
 import { DiffPane } from "./DiffPane.tsx";
+import * as MoveUI from "./MoveMarkers.tsx";
 
 const prKey = "octo/purr#7";
 
@@ -95,6 +91,13 @@ const diffWithHunks = (path: string, hunks: ReturnType<typeof addedHunk>[]) => (
   ],
 });
 
+/** The first DOM node of a split row's right-hand code markup. */
+const rightCodeNode = (key: string): ChildNode | null =>
+  document.querySelector(`tr[data-right-key="${key}"] td.code.right .code-body > span`)
+    ?.firstChild ?? null;
+
+const isRectFn = (val: unknown): val is (this: Element) => DOMRect => typeof val === "function";
+
 describe("Diff performance invariants", () => {
   let client: QueryClient;
 
@@ -123,15 +126,95 @@ describe("Diff performance invariants", () => {
     vi.restoreAllMocks();
   });
 
-  it("enforces windowing threshold is <= 800 lines so large diffs are virtualized", () => {
-    expect(WINDOWED_RENDER_LINES).toBeLessThanOrEqual(800);
-    expect(renderWindowed(3000)).toBe(true);
-    expect(renderWindowed(WINDOWED_RENDER_LINES)).toBe(false);
-    expect(renderWindowed(WINDOWED_RENDER_LINES + 1)).toBe(true);
+  it("mounting a diff reads no layout outside the reader place", () => {
+    const reads: string[] = [];
+    const record = (): void => {
+      const stack = new Error().stack ?? "";
+      const isRenderOrLayout =
+        /renderWithHooks|commitHookLayoutEffects|commitLayoutEffectOnFiber|commitAttachRef|safelyAttachRef/.test(
+          stack,
+        ) &&
+        // Belt-and-braces exclusion for passive effects in case React's frame names shift.
+        !/commitPassiveMountOnFiber/.test(stack);
+      if (isRenderOrLayout && !/useReaderPlace\.ts|panels\.ts/.test(stack))
+        reads.push(stack.split("\n").slice(2, 6).join(" | "));
+    };
+    const rectDesc = Object.getOwnPropertyDescriptor(Element.prototype, "getBoundingClientRect");
+    const rawRect: unknown = rectDesc?.value;
+    if (!isRectFn(rawRect)) throw new Error("missing getBoundingClientRect");
+    const originalRect = rawRect;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: Element) {
+        record();
+        return Reflect.apply(originalRect, this, []);
+      },
+    );
+    const offsetProps = ["offsetHeight", "offsetWidth"] as const;
+    for (const prop of offsetProps) {
+      const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, prop);
+      if (!descriptor?.get) continue;
+      vi.spyOn(HTMLElement.prototype, prop, "get").mockImplementation(function (this: HTMLElement) {
+        record();
+        const value: unknown = descriptor.get!.bind(this)();
+        return typeof value === "number" ? value : 0;
+      });
+    }
+    const elementProps = ["clientHeight", "clientWidth", "scrollHeight"] as const;
+    for (const prop of elementProps) {
+      const descriptor =
+        Object.getOwnPropertyDescriptor(Element.prototype, prop) ??
+        Object.getOwnPropertyDescriptor(HTMLElement.prototype, prop);
+      if (!descriptor?.get) continue;
+      vi.spyOn(Element.prototype, prop, "get").mockImplementation(function (this: Element) {
+        record();
+        const value: unknown = descriptor.get!.bind(this)();
+        return typeof value === "number" ? value : 0;
+      });
+    }
+    client.setQueryData(
+      ["diff", prKey, "head", "src/widget.ts", 3, true],
+      tallDiff("src/widget.ts"),
+    );
+    act(() => useUi.setState({ view: "split" }));
+    render(<DiffPane />, { wrapper });
+    expect(reads).toEqual([]);
+  });
 
-    // Syntax highlighting remains enabled up to PLAIN_RENDER_LINES (5000)
-    expect(renderPlain(3000)).toBe(false);
-    expect(PLAIN_RENDER_LINES).toBe(5000);
+  it("re-rendering a row keeps its code cells' DOM instead of re-parsing their HTML", () => {
+    // React compares `dangerouslySetInnerHTML` by object identity: an inline
+    // `{ __html }` literal re-sets innerHTML (tearing down and re-parsing every
+    // token span) on every render of the cell, even for identical markup.
+    client.setQueryData(
+      ["diff", prKey, "head", "src/widget.ts", 3, true],
+      tallDiff("src/widget.ts"),
+    );
+    act(() => useUi.setState({ view: "split" }));
+    render(<DiffPane />, { wrapper });
+    const before = rightCodeNode("RIGHT:2");
+    expect(before).toBeTruthy();
+    act(() => useUi.setState({ focusLine: "RIGHT:2" }));
+    expect(document.querySelector('tr[data-right-key="RIGHT:2"]')?.className).toContain("focus");
+    expect(rightCodeNode("RIGHT:2")).toBe(before);
+  });
+
+  it("a focus change re-renders only the row it focuses, not every mounted row", () => {
+    client.setQueryData(
+      ["diff", prKey, "head", "src/widget.ts", 3, true],
+      tallDiff("src/widget.ts"),
+    );
+    act(() => useUi.setState({ view: "split" }));
+    render(<DiffPane />, { wrapper });
+    // One call per rendered split cell (see SplitCell).
+    const cellRenders = vi.spyOn(MoveUI, "useMoveRowClass");
+    act(() => useUi.setState({ focusLine: "RIGHT:2" }));
+    expect(document.querySelector('tr[data-right-key="RIGHT:2"]')?.className).toContain("focus");
+    // The focused row's own cell (its empty left side renders no hook).
+    expect(cellRenders.mock.calls.length).toBeLessThanOrEqual(2);
+  });
+
+  it("chunks every file at 50 rows and collapses hand-written files only past 5,000 changed lines", () => {
+    expect(CHUNK_ROWS).toBe(50);
+    expect(COLLAPSE_LINES).toBe(5000);
   });
 
   it("the diff scroll pane is size-contained, so a mounting chunk lays out only its own rows", () => {
@@ -247,9 +330,10 @@ describe("Diff performance invariants", () => {
   it("force-mounts the off-screen chunk holding targetAnchor immediately on render", () => {
     vi.stubGlobal("IntersectionObserver", InertObserver);
 
-    // 850 lines > WINDOWED_RENDER_LINES (800) => 5 chunks.
-    // Chunk 0 (1-200) is seeded. Chunks 1-3 (201-800) stay placeholders.
-    // With focusLine="RIGHT:820", Chunk 4 (801-850) is force-mounted immediately.
+    // 850 lines => 17 chunks of CHUNK_ROWS (50). The seeded first viewport
+    // plus overscan mounts the first two (lines 1-100); the rest start as
+    // placeholders. With focusLine="RIGHT:820", the last chunk (801-850) is
+    // force-mounted immediately.
     client.setQueryData(
       ["diff", prKey, "head", "src/widget.ts", 3, true],
       tallDiff("src/widget.ts"),
@@ -271,17 +355,19 @@ describe("Diff performance invariants", () => {
   it.each(["unified", "split"] as const)(
     "a context change does not carry mounted chunks into the new chunking (%s)",
     async (view) => {
-      // Context 3: ten small hunks (850 lines, so windowed), one chunk each, all
-      // near the viewport and mounted.
+      // Context 3: ten small hunks (850 lines), two chunks each, all near the
+      // viewport and mounted. They start at line 8 of each 200: a chunk that
+      // covers exactly the lines of one in the new chunking is the same chunk
+      // and rightly keeps its state, so no span here matches a Full-context one.
       vi.stubGlobal("IntersectionObserver", EverythingVisibleObserver);
       client.setQueryData(
         ["diff", prKey, "head", "src/widget.ts", 3, true],
         diffWithHunks(
           "src/widget.ts",
-          Array.from({ length: 10 }, (_, i) => addedHunk(i * 200 + 1, 85)),
+          Array.from({ length: 10 }, (_, i) => addedHunk(i * 200 + 8, 85)),
         ),
       );
-      // Full context: one 2000-line hunk, ten chunks of 200 rows.
+      // Full context: one 2000-line hunk, 40 chunks of 50 rows.
       client.setQueryData(
         ["diff", prKey, "head", "src/widget.ts", 100_000, true],
         diffWithHunks("src/widget.ts", [addedHunk(1, 2000)]),
@@ -297,11 +383,12 @@ describe("Diff performance invariants", () => {
       vi.stubGlobal("IntersectionObserver", InertObserver);
       act(() => useUi.setState({ context: 100_000 }));
 
-      // Only the seeded first chunk renders real rows: every chunk past it is a
-      // placeholder until it nears the viewport.
+      // Only the two seeded chunks (the first viewport plus overscan) render
+      // real rows: every chunk past them is a placeholder until it nears the
+      // viewport.
       expect(document.querySelector('[data-right-key="RIGHT:1"]')).toBeTruthy();
       expect(document.querySelector('[data-right-key="RIGHT:1500"]')).toBeNull();
-      expect(document.querySelectorAll(".row-chunk-placeholder")).toHaveLength(9);
+      expect(document.querySelectorAll(".row-chunk-placeholder")).toHaveLength(38);
       vi.unstubAllGlobals();
     },
     20_000,
@@ -352,8 +439,15 @@ describe("Diff performance invariants", () => {
     act(() => cycleContext());
     expect(useUi.getState().context).toBe(12);
 
-    // Should fetch bulk diff for the whole folder, not individual file diffs
+    // Should fetch bulk diff for the narrow context, not Full
     expect(bulkSpy).toHaveBeenCalledWith(fixtureRef, "head", 12, true);
+    expect(bulkSpy).not.toHaveBeenCalledWith(fixtureRef, "head", 100000, expect.anything());
+
+    bulkSpy.mockClear();
+    act(() => cycleContext());
+    expect(useUi.getState().context).toBe(100000);
+    expect(bulkSpy).not.toHaveBeenCalled();
+
     bulkSpy.mockRestore();
   });
 

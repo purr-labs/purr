@@ -10,12 +10,18 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
-import type { ReviewPayload, SessionPayload } from "@purr/api-types";
-
-import type { NotesPayload } from "@purr/api-types";
+import type {
+  HighlightPayload,
+  NotesPayload,
+  ReviewPayload,
+  SessionPayload,
+} from "@purr/api-types";
 
 import { commentKey, fileCommentKey } from "../lib/inflight.ts";
+import { COLLAPSE_LINES } from "../lib/largeDiff.ts";
+import { highlight } from "../highlight.ts";
 import {
+  highlightKey,
   marksKey,
   movesKey,
   notesKey,
@@ -81,6 +87,11 @@ function noopResolve(): void {
   // replaced synchronously by the Promise executor above
 }
 
+const frame = (): Promise<void> =>
+  act(async () => {
+    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+  });
+
 type FakeFetch = (
   url: string,
   init?: RequestInit,
@@ -94,6 +105,8 @@ const renderDiffPane = (
   /** The ACTIVE panel's path (must match `resetUi({ path })`) — defaults to
    * every existing caller's fixture path. */
   path = "src/widget.ts",
+  /** Each side's highlighting, for the blobs `diffData`'s file names. */
+  highlightData?: { base?: HighlightPayload; head?: HighlightPayload },
 ): RenderResult => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
@@ -112,6 +125,19 @@ const renderDiffPane = (
   client.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
   client.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
   client.setQueryData(checkAnnotationsKey(fixtureRef, "head"), emptyAnnotations);
+  // Each payload names the blob it answers for, which the fixture's diff names too.
+  if (highlightData?.base) {
+    client.setQueryData(
+      highlightKey(fixtureRef, highlightData.base.blob, session.base, path),
+      highlightData.base,
+    );
+  }
+  if (highlightData?.head) {
+    client.setQueryData(
+      highlightKey(fixtureRef, highlightData.head.blob, session.head, path),
+      highlightData.head,
+    );
+  }
   client.setQueryData(["diff", prKey, "head", path, 3, true], diffData);
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -454,18 +480,23 @@ describe("DiffPane blame gutter affordance", () => {
     }),
   );
 
-  it("renders the note gutter button with an N glyph and the note-this-line name", () => {
+  it("renders the note gutter button with an N glyph and the note-this-line name", async () => {
     renderDiffPane(DIFF_WITH_CONTEXT);
-    const buttons = screen.getAllByRole("button", { name: "Note this line" });
-    expect(buttons.length).toBeGreaterThan(0);
-    expect(buttons[0]!.textContent).toBe("N");
+    const host = document.querySelector<HTMLElement>("[data-action-host]")!;
+    fireEvent.pointerOver(host);
+    await frame();
+    const button = screen.getByRole("button", { name: "Note this line" });
+    expect(button.textContent).toBe("N");
   });
 
-  it("clicking a RIGHT-side line's Blame button opens the panel with that line's target", () => {
+  it("clicking a RIGHT-side line's Blame button opens the panel with that line's target", async () => {
     renderDiffPane(DIFF_WITH_CONTEXT);
-    const buttons = screen.getAllByRole("button", { name: "Blame this line" });
-    // The add row (RIGHT:8) is the last rendered line-actions group.
-    fireEvent.click(buttons[buttons.length - 1]!);
+    const row = document.querySelector('tr[data-right-key="RIGHT:8"]')!;
+    const host = row.querySelector<HTMLElement>("[data-action-host]")!;
+    fireEvent.pointerOver(host);
+    await frame();
+    const button = screen.getByRole("button", { name: "Blame this line" });
+    fireEvent.click(button);
     expect(useUi.getState().blamePanelOpen).toBe(true);
     expect(useUi.getState().blameTarget).toEqual({
       path: "src/widget.ts",
@@ -474,11 +505,14 @@ describe("DiffPane blame gutter affordance", () => {
     });
   });
 
-  it("clicking a LEFT-side (del) line's Blame button targets that side/line", () => {
+  it("clicking a LEFT-side (del) line's Blame button targets that side/line", async () => {
     renderDiffPane(DIFF_WITH_CONTEXT);
-    const buttons = screen.getAllByRole("button", { name: "Blame this line" });
-    // The del row (LEFT:4) is the first rendered line-actions group.
-    fireEvent.click(buttons[0]!);
+    const row = document.querySelector('tr[data-left-key="LEFT:4"]')!;
+    const host = row.querySelector<HTMLElement>("[data-action-host]")!;
+    fireEvent.pointerOver(host);
+    await frame();
+    const button = screen.getByRole("button", { name: "Blame this line" });
+    fireEvent.click(button);
     expect(useUi.getState().blameTarget).toEqual({
       path: "src/widget.ts",
       side: "LEFT",
@@ -493,14 +527,24 @@ describe("DiffPane blame gutter affordance", () => {
   // which `requireKnownPath` admits (it matches on path OR oldPath without
   // knowing which applies at which rev) but always 400s once it reaches
   // `git blame <base-rev> -- <new-path>`.
-  it("on a renamed file, a LEFT blame targets the OLD path and a RIGHT blame targets the NEW path", () => {
+  it("on a renamed file, a LEFT blame targets the OLD path and a RIGHT blame targets the NEW path", async () => {
     resetUi({ scope: "head", path: "new.ts", hideWhitespace: true, booted: true, view: "unified" });
     renderDiffPane(DIFF_RENAMED, emptyReview, emptyNotes, makeSession(), "new.ts");
-    const buttons = screen.getAllByRole("button", { name: "Blame this line" });
-    // del (LEFT:1) renders before add (RIGHT:1) in this unified fixture.
-    fireEvent.click(buttons[0]!);
+    const delRow = document.querySelector('tr[data-left-key="LEFT:1"]')!;
+    const delHost = delRow.querySelector<HTMLElement>("[data-action-host]")!;
+    fireEvent.pointerOver(delHost);
+    await frame();
+    const delButton = screen.getByRole("button", { name: "Blame this line" });
+    fireEvent.click(delButton);
     expect(useUi.getState().blameTarget).toEqual({ path: "old.ts", side: "LEFT", line: 1 });
-    fireEvent.click(buttons[1]!);
+
+    appActions.closeBlame();
+    const addRow = document.querySelector('tr[data-right-key="RIGHT:1"]')!;
+    const addHost = addRow.querySelector<HTMLElement>("[data-action-host]")!;
+    fireEvent.pointerOver(addHost);
+    await frame();
+    const addButton = screen.getByRole("button", { name: "Blame this line" });
+    fireEvent.click(addButton);
     expect(useUi.getState().blameTarget).toEqual({ path: "new.ts", side: "RIGHT", line: 1 });
   });
 
@@ -511,10 +555,14 @@ describe("DiffPane blame gutter affordance", () => {
     expect(document.querySelector(".diff-table")).toBeNull();
   });
 
-  it("renders Blame popover anchored to the gutter button when clicked", () => {
+  it("renders Blame popover anchored to the gutter button when clicked", async () => {
     renderDiffPane(DIFF_WITH_CONTEXT);
-    const buttons = screen.getAllByRole("button", { name: "Blame this line" });
-    fireEvent.click(buttons[buttons.length - 1]!);
+    const row = document.querySelector('tr[data-right-key="RIGHT:8"]')!;
+    const host = row.querySelector<HTMLElement>("[data-action-host]")!;
+    fireEvent.pointerOver(host);
+    await frame();
+    const button = screen.getByRole("button", { name: "Blame this line" });
+    fireEvent.click(button);
 
     expect(useUi.getState().blamePanelOpen).toBe(true);
     const popover = screen.getByRole("dialog", { name: "Blame" });
@@ -523,7 +571,7 @@ describe("DiffPane blame gutter affordance", () => {
 
     // The open trigger stays mounted as the popover's anchor (the strip
     // would otherwise unmount on mouse-leave and take the anchor with it).
-    expect(buttons[buttons.length - 1]!.getAttribute("data-blame-open")).toBe("true");
+    expect(button.getAttribute("data-blame-open")).toBe("true");
 
     // Close button dismisses popover
     const closeBtn = popover.querySelector("header button")!;
@@ -1422,12 +1470,20 @@ const HIGHLIGHT_LINES = [
   { type: "context", oldNumber: 5, newNumber: 5, text: "type Props = { kind?: string };" },
 ];
 
+/** HIGHLIGHT_DIFF's blobs, highlighted as plain text: nothing is fetched for them. */
+const PLAIN_HIGHLIGHT = {
+  base: { blob: "b", language: null, lines: null },
+  head: { blob: "h", language: null, lines: null },
+};
+
 const HIGHLIGHT_DIFF = {
   whitespaceOnly: false,
   files: [
     {
       oldPath: "src/widget.ts",
       path: "src/widget.ts",
+      oldBlob: "b",
+      newBlob: "h",
       displayPath: "src/widget.ts",
       status: "modified",
       binary: false,
@@ -1515,9 +1571,27 @@ describe("DiffPane intraline marks", () => {
 });
 
 describe("DiffPane split view highlighting parity", () => {
+  const baseLines = [
+    highlight('import SampleText from "../SampleText";', "typescript"),
+    highlight("return <SampleText kind={kind} />;", "typescript"),
+    highlight("const label = `count: ${total + 1}`;", "typescript"),
+    highlight("// trailing comment /* nested */", "typescript"),
+    highlight("type Props = { kind?: string };", "typescript"),
+  ];
+  const headLines = [
+    highlight('import { SampleText } from "../SampleText";', "typescript"),
+    highlight('return <SampleText kind="plain" />;', "typescript"),
+    highlight("const label = `count: ${total + 1}`;", "typescript"),
+    highlight("// trailing comment /* nested */", "typescript"),
+    highlight("type Props = { kind?: string };", "typescript"),
+  ];
+
   const renderInView = (view: "unified" | "split"): void => {
     resetUi({ scope: "head", path: "src/widget.ts", hideWhitespace: true, booted: true, view });
-    renderDiffPane(HIGHLIGHT_DIFF);
+    renderDiffPane(HIGHLIGHT_DIFF, emptyReview, emptyNotes, makeSession(), "src/widget.ts", {
+      base: { blob: "b", language: "typescript", lines: baseLines },
+      head: { blob: "h", language: "typescript", lines: headLines },
+    });
   };
 
   it("emits token-identical highlight HTML in split and unified views for the same line", () => {
@@ -1558,7 +1632,14 @@ describe("DiffPane split view diff coloring", () => {
   it("colors a del/add pair per cell — red left, green right — instead of an unstyled row", () => {
     // The reported bug: paired changes got a rowClass ("mixed") no CSS knows,
     // so a changed import line rendered with NO diff coloring in split view.
-    renderDiffPane(HIGHLIGHT_DIFF);
+    renderDiffPane(
+      HIGHLIGHT_DIFF,
+      emptyReview,
+      emptyNotes,
+      makeSession(),
+      "src/widget.ts",
+      PLAIN_HIGHLIGHT,
+    );
     const row = rowContaining("import SampleText from");
     expect(row.className).not.toMatch(/\b(add|del|mixed)\b/);
     const [leftNum, leftCode, rightNum, rightCode] = cellsOf(row);
@@ -1588,7 +1669,14 @@ describe("DiffPane split view diff coloring", () => {
         },
       ],
     };
-    renderDiffPane(oneSided);
+    renderDiffPane(
+      oneSided,
+      emptyReview,
+      emptyNotes,
+      makeSession(),
+      "src/widget.ts",
+      PLAIN_HIGHLIGHT,
+    );
     const row = rowContaining("const added = 2;");
     const [leftNum, leftCode, rightNum, rightCode] = cellsOf(row);
     for (const cell of [leftNum, leftCode]) {
@@ -1600,7 +1688,14 @@ describe("DiffPane split view diff coloring", () => {
   });
 
   it("leaves context cells untoned on both sides", () => {
-    renderDiffPane(HIGHLIGHT_DIFF);
+    renderDiffPane(
+      HIGHLIGHT_DIFF,
+      emptyReview,
+      emptyNotes,
+      makeSession(),
+      "src/widget.ts",
+      PLAIN_HIGHLIGHT,
+    );
     const row = rowContaining("const label =");
     for (const cell of cellsOf(row)) {
       expect(cell.classList.contains("add")).toBe(false);
@@ -2114,14 +2209,13 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
   });
 
   // The 20s ceiling this case already carried was not enough. It renders 6000 lines
-  // in jsdom, which it has to — `PLAIN_RENDER_LINES` is 5000 and the windowed path
-  // only engages above it, so the work cannot be trimmed — and under a loaded
-  // machine it passed 20s and failed as a TIMEOUT, never on an assertion. Raised
-  // rather than trimmed, because the render size IS the thing under test.
+  // in jsdom (every file renders in chunks, and jsdom has no IntersectionObserver,
+  // so every chunk mounts), and under a loaded machine it passed 20s and failed as
+  // a TIMEOUT, never on an assertion. Raised rather than trimmed, because the
+  // render size IS the thing under test.
   it("stays on the plain-px path across windowed (chunked) large-diff rendering", () => {
-    // Diff churn is well under COLLAPSE_LINES so this file isn't gated —
-    // only the rendered-line count (well over PLAIN_RENDER_LINES) triggers
-    // plain/windowed rendering (see lib/largeDiff.ts).
+    // Diff churn is well under COLLAPSE_LINES so this file isn't gated; its
+    // 6000 rows render as many chunks (see lib/largeDiff.ts).
     const lines = [];
     for (let index = 0; index < 3000; index++) {
       lines.push({ type: "del", oldNumber: index + 1, newNumber: null, text: `old ${index}` });
@@ -2177,7 +2271,7 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
           displayPath: "src/widget.ts",
           status: "modified",
           binary: false,
-          additions: 500,
+          additions: COLLAPSE_LINES + 1,
           deletions: 0,
           hunks: [
             {
@@ -2191,7 +2285,7 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
       ],
     };
     const gatedSession = makeSession({
-      headFiles: [makeFile("src/widget.ts", { additions: 500, deletions: 0 })],
+      headFiles: [makeFile("src/widget.ts", { additions: COLLAPSE_LINES + 1, deletions: 0 })],
     });
     renderDiffPane(gatedDiff, emptyReview, emptyNotes, gatedSession);
     expect(document.querySelector("table.diff-table")).toBeNull();
@@ -2230,18 +2324,19 @@ describe("DiffPane nowrap line-actions hit-testing", () => {
     }),
   );
 
-  it("hosts .line-actions in the gutter cell, outside the scrolling .code-body wrapper", () => {
+  it("hosts .line-actions in the gutter cell, outside the scrolling .code-body wrapper", async () => {
     // The strip lives in a gutter number cell (positioned overlay), never
     // inside `.code-body` (the thing that actually scrolls) — so no scroll
     // container can clip it, in any view or wrap mode.
     renderDiffPane(LOPSIDED_DIFF);
     const cell = document.querySelector("td.code")!;
     expect(cell.querySelector(".line-actions")).toBeNull();
-    const strips = document.querySelectorAll("td.num > .line-actions");
-    expect(strips.length).toBeGreaterThan(0);
-    for (const strip of strips) {
-      expect(strip.closest(".code-body")).toBeNull();
-    }
+    const host = document.querySelector<HTMLElement>("[data-action-host]")!;
+    fireEvent.pointerOver(host);
+    await frame();
+    const strip = document.querySelector("td.num > [data-action-slot] > .line-actions");
+    expect(strip).toBeTruthy();
+    expect(strip!.closest(".code-body")).toBeNull();
     // The highlighted text IS inside `.code-body` — that's the part meant to
     // scroll.
     const body = cell.querySelector(".code-body");
@@ -2249,22 +2344,27 @@ describe("DiffPane nowrap line-actions hit-testing", () => {
     expect(body!.querySelector("span")).toBeTruthy();
   });
 
-  it("keeps the action target when the strip lives in the gutter, both sides", () => {
+  it("keeps the action target when the strip lives in the gutter, both sides", async () => {
     renderDiffPane(LOPSIDED_DIFF);
     // Every strip's buttons target the row's own side/line, not the physical
     // gutter they sit in.
-    for (const strip of document.querySelectorAll<HTMLElement>(".line-actions")) {
-      const host = strip.closest("td.num")!;
-      expect(host).toBeTruthy();
-      expect(strip.querySelector("button")).toBeTruthy();
-    }
+    const host = document.querySelector<HTMLElement>("[data-action-host]")!;
+    fireEvent.pointerOver(host);
+    await frame();
+    const strip = document.querySelector<HTMLElement>(".line-actions")!;
+    expect(strip.closest("td.num")).toBeTruthy();
+    expect(strip.querySelector("button")).toBeTruthy();
   });
 
-  it("does not double-handle a strip press as a bare-number press", () => {
+  it("does not double-handle a strip press as a bare-number press", async () => {
     // The strip sits inside its host gutter cell now: its mousedown must not
     // bubble into the cell's own range handler (which would collapse a
     // covering selection the strip deliberately preserved).
     renderDiffPane(DIFF_WITH_CONTEXT);
+    const delRow = document.querySelector('tr[data-left-key="LEFT:4"]')!;
+    const host = delRow.querySelector<HTMLElement>("[data-action-host]")!;
+    fireEvent.pointerOver(host);
+    await frame();
     const strip = document.querySelector(".line-actions")!;
     // Seed a selection covering the FIRST strip's own line (the del row,
     // LEFT:4 in the fixture).
@@ -2276,7 +2376,7 @@ describe("DiffPane nowrap line-actions hit-testing", () => {
     expect(useUi.getState().lineSelection).toEqual(before);
   });
 
-  it("hosts strips in each side's own gutter cell in split view", () => {
+  it("hosts strips in each side's own gutter cell in split view", async () => {
     resetUi({
       scope: "head",
       path: "src/widget.ts",
@@ -2290,15 +2390,32 @@ describe("DiffPane nowrap line-actions hit-testing", () => {
     expect(table).toBeTruthy();
     // del line 1 (LEFT) and add line 1 (RIGHT) each host their strip in
     // their own side's number cell — never in a code cell.
-    const leftHost = table.querySelector('td.num[data-side="LEFT"] > .line-actions');
-    const rightHost = table.querySelector('td.num[data-side="RIGHT"] > .line-actions');
+    const leftCell = table.querySelector<HTMLElement>(
+      'td.num[data-side="LEFT"][data-action-host]',
+    )!;
+    const rightCell = table.querySelector<HTMLElement>(
+      'td.num[data-side="RIGHT"][data-action-host]',
+    )!;
+    expect(leftCell).toBeTruthy();
+    expect(rightCell).toBeTruthy();
+
+    fireEvent.pointerOver(leftCell);
+    await frame();
+    const leftHost = table.querySelector(
+      'td.num[data-side="LEFT"] > [data-action-slot] > .line-actions',
+    );
     expect(leftHost).toBeTruthy();
-    expect(rightHost).toBeTruthy();
     expect(leftHost!.closest(".code-body")).toBeNull();
-    expect(rightHost!.closest(".code-body")).toBeNull();
-    // Targets follow the row's side, not the physical cell.
     fireEvent.mouseDown(leftHost!);
     expect(useUi.getState().lineSelection).toMatchObject({ side: "LEFT", anchor: 1 });
+
+    fireEvent.pointerOver(rightCell);
+    await frame();
+    const rightHost = table.querySelector(
+      'td.num[data-side="RIGHT"] > [data-action-slot] > .line-actions',
+    );
+    expect(rightHost).toBeTruthy();
+    expect(rightHost!.closest(".code-body")).toBeNull();
     fireEvent.mouseDown(rightHost!);
     expect(useUi.getState().lineSelection).toMatchObject({ side: "RIGHT", anchor: 1 });
   });
@@ -2587,12 +2704,15 @@ const gutterCell = (line: number): HTMLElement =>
  * unified context row has TWO cells keyed RIGHT:newNumber — pick the one
  * that actually hosts the strip.
  */
-const actionStrip = (line: number): HTMLElement => {
-  const cells = document.querySelectorAll<HTMLElement>(`td.num[data-line-key="RIGHT:${line}"]`);
-  for (const cell of cells) {
-    const strip = cell.querySelector<HTMLElement>(":scope > .line-actions");
-    if (strip) return strip;
-  }
+const actionStrip = async (line: number): Promise<HTMLElement> => {
+  const host = document.querySelector<HTMLElement>(
+    `td.num[data-action-host][data-action-line="${line}"]`,
+  );
+  if (!host) throw new Error(`no action strip hosted in gutter for line ${line}`);
+  fireEvent.pointerOver(host);
+  await frame();
+  const strip = host.querySelector<HTMLElement>(":scope > [data-action-slot] > .line-actions");
+  if (strip) return strip;
   throw new Error(`no action strip hosted in gutter for line ${line}`);
 };
 
@@ -2607,8 +2727,10 @@ const actionStrip = (line: number): HTMLElement => {
  * `beginLineSelection`/`dragLineSelection` directly (or dispatch on `td.num`),
  * so they stayed green while every real mouse gesture did nothing.
  */
-const overlappingAction = (line: number): HTMLElement =>
-  actionStrip(line).querySelector<HTMLElement>('button[aria-label="Comment on this line"]')!;
+const overlappingAction = async (line: number): Promise<HTMLElement> =>
+  (await actionStrip(line)).querySelector<HTMLElement>(
+    'button[aria-label="Comment on this line"]',
+  )!;
 
 /**
  * The highlighted gutter keys, deduplicated: a unified CONTEXT row has two
@@ -2640,31 +2762,30 @@ describe.each(["unified", "split"] as const)(
       }),
     );
 
-    it("drags a range when the press lands on the action strip covering the numbers", () => {
+    it("drags a range when the press lands on the action strip covering the numbers", async () => {
       renderDiffPane(RANGE_DIFF);
-      fireEvent.mouseDown(overlappingAction(2), { button: 0, buttons: 1 });
+      fireEvent.mouseDown(await overlappingAction(2), { button: 0, buttons: 1 });
       expect(selectedLines()).toEqual(["RIGHT:2"]);
-      fireEvent.mouseEnter(actionStrip(3), { buttons: 1 });
-      fireEvent.mouseEnter(actionStrip(4), { buttons: 1 });
+      fireEvent.mouseEnter(gutterCell(3), { buttons: 1 });
+      fireEvent.mouseEnter(gutterCell(4), { buttons: 1 });
       expect(selectedLines()).toEqual(["RIGHT:2", "RIGHT:3", "RIGHT:4"]);
-      fireEvent.mouseUp(overlappingAction(4), { button: 0, buttons: 0 });
+      fireEvent.mouseUp(gutterCell(4), { button: 0, buttons: 0 });
       // …and the composer opened over that range is a MULTI-line comment.
-      fireEvent.click(overlappingAction(4));
       expect(composerHeading()).toBe("New comment on lines R2–R4");
     });
 
-    it("shift-clicking the action strip extends the range from the first click", () => {
+    it("shift-clicking the action strip extends the range from the first click", async () => {
       renderDiffPane(RANGE_DIFF);
-      fireEvent.mouseDown(overlappingAction(2), { button: 0, buttons: 1 });
-      fireEvent.mouseUp(overlappingAction(2), { button: 0, buttons: 0 });
+      fireEvent.mouseDown(await overlappingAction(2), { button: 0, buttons: 1 });
+      fireEvent.mouseUp(gutterCell(2), { button: 0, buttons: 0 });
       expect(selectedLines()).toEqual(["RIGHT:2"]);
-      fireEvent.mouseDown(overlappingAction(4), { button: 0, buttons: 1, shiftKey: true });
+      fireEvent.mouseDown(await overlappingAction(4), { button: 0, buttons: 1, shiftKey: true });
       expect(selectedLines()).toEqual(["RIGHT:2", "RIGHT:3", "RIGHT:4"]);
-      fireEvent.click(overlappingAction(4), { shiftKey: true });
+      fireEvent.click(await overlappingAction(4), { shiftKey: true });
       expect(composerHeading()).toBe("New comment on lines R2–R4");
     });
 
-    it("pressing '+' inside a dragged range keeps the range instead of collapsing it", () => {
+    it("pressing '+' inside a dragged range keeps the range instead of collapsing it", async () => {
       // The whole point of the gesture: drag 2–4, then press the "+" that sits
       // on line 4's number to turn it into a comment. Because that press now
       // also starts gutter gestures, it must NOT restart the selection at 4 —
@@ -2673,28 +2794,31 @@ describe.each(["unified", "split"] as const)(
       fireEvent.mouseDown(gutterCell(2), { button: 0, buttons: 1 });
       fireEvent.mouseEnter(gutterCell(3), { buttons: 1 });
       fireEvent.mouseEnter(gutterCell(4), { buttons: 1 });
-      fireEvent.mouseDown(overlappingAction(4), { button: 0, buttons: 1 });
+      fireEvent.mouseUp(gutterCell(4), { button: 0, buttons: 0 });
+      const plus4 = await overlappingAction(4);
+      fireEvent.mouseDown(plus4, { button: 0, buttons: 1 });
       expect(selectedLines()).toEqual(["RIGHT:2", "RIGHT:3", "RIGHT:4"]);
-      fireEvent.mouseUp(overlappingAction(4), { button: 0, buttons: 0 });
-      fireEvent.click(overlappingAction(4));
+      fireEvent.mouseUp(plus4, { button: 0, buttons: 0 });
+      fireEvent.click(plus4);
       expect(composerHeading()).toBe("New comment on lines R2–R4");
     });
 
-    it("pressing '+' outside the current range starts a fresh single-line selection", () => {
+    it("pressing '+' outside the current range starts a fresh single-line selection", async () => {
       renderDiffPane(RANGE_DIFF);
       fireEvent.mouseDown(gutterCell(2), { button: 0, buttons: 1 });
       fireEvent.mouseEnter(gutterCell(3), { buttons: 1 });
-      fireEvent.mouseDown(overlappingAction(5), { button: 0, buttons: 1 });
+      fireEvent.mouseUp(gutterCell(3), { button: 0, buttons: 0 });
+      fireEvent.mouseDown(await overlappingAction(5), { button: 0, buttons: 1 });
       expect(selectedLines()).toEqual(["RIGHT:5"]);
-      fireEvent.click(overlappingAction(5));
+      fireEvent.click(await overlappingAction(5));
       expect(composerHeading()).toBe("New comment on line R5");
     });
 
-    it("a plain click on the action strip still opens a single-line composer", () => {
+    it("a plain click on the action strip still opens a single-line composer", async () => {
       renderDiffPane(RANGE_DIFF);
-      fireEvent.mouseDown(overlappingAction(3), { button: 0, buttons: 1 });
-      fireEvent.mouseUp(overlappingAction(3), { button: 0, buttons: 0 });
-      fireEvent.click(overlappingAction(3));
+      fireEvent.mouseDown(await overlappingAction(3), { button: 0, buttons: 1 });
+      fireEvent.mouseUp(await overlappingAction(3), { button: 0, buttons: 0 });
+      fireEvent.click(await overlappingAction(3));
       expect(composerHeading()).toBe("New comment on line R3");
     });
 
@@ -2704,16 +2828,16 @@ describe.each(["unified", "split"] as const)(
       fireEvent.mouseEnter(gutterCell(3), { buttons: 1 });
       fireEvent.mouseEnter(gutterCell(4), { buttons: 1 });
       expect(selectedLines()).toEqual(["RIGHT:2", "RIGHT:3", "RIGHT:4"]);
-      fireEvent.click(overlappingAction(4));
+      fireEvent.mouseUp(gutterCell(4), { button: 0, buttons: 0 });
       expect(composerHeading()).toBe("New comment on lines R2–R4");
     });
 
-    it("shift-clicking the bare line-number cell extends the range", () => {
+    it("shift-clicking the bare line-number cell extends the range", async () => {
       renderDiffPane(RANGE_DIFF);
       fireEvent.mouseDown(gutterCell(4), { button: 0, buttons: 1 });
       fireEvent.mouseDown(gutterCell(2), { button: 0, buttons: 1, shiftKey: true });
       expect(selectedLines()).toEqual(["RIGHT:2", "RIGHT:3", "RIGHT:4"]);
-      fireEvent.click(overlappingAction(2));
+      fireEvent.click(await overlappingAction(2));
       expect(composerHeading()).toBe("New comment on lines R2–R4");
     });
 
@@ -2852,17 +2976,23 @@ const UNIFIED_DELETIONS_DIFF = {
   ],
 };
 
-const actionStripFor = (lineKey: string): HTMLElement => {
-  const cells = document.querySelectorAll<HTMLElement>(`td.num[data-line-key="${lineKey}"]`);
-  for (const cell of cells) {
-    const strip = cell.querySelector<HTMLElement>(":scope > .line-actions");
-    if (strip) return strip;
-  }
+const actionStripFor = async (lineKey: string): Promise<HTMLElement> => {
+  const [side, line] = lineKey.split(":");
+  const host = document.querySelector<HTMLElement>(
+    `td.num[data-action-host][data-action-side="${side}"][data-action-line="${line}"]`,
+  );
+  if (!host) throw new Error(`no action host found for ${lineKey}`);
+  fireEvent.pointerOver(host);
+  await frame();
+  const strip = host.querySelector<HTMLElement>(":scope > [data-action-slot] > .line-actions");
+  if (strip) return strip;
   throw new Error(`no action strip found for ${lineKey}`);
 };
 
-const overlappingActionFor = (lineKey: string): HTMLElement =>
-  actionStripFor(lineKey).querySelector<HTMLElement>('button[aria-label="Comment on this line"]')!;
+const overlappingActionFor = async (lineKey: string): Promise<HTMLElement> =>
+  (await actionStripFor(lineKey)).querySelector<HTMLElement>(
+    'button[aria-label="Comment on this line"]',
+  )!;
 
 const gutterCellFor = (lineKey: string, side: "LEFT" | "RIGHT" = "LEFT"): HTMLElement => {
   const cell = document.querySelector<HTMLElement>(
@@ -2885,9 +3015,9 @@ describe("multi-line gutter range gesture in unified view with deletions", () =>
     });
   });
 
-  it("drags across deleted lines starting on the action strip and opens composer on mouseup", () => {
+  it("drags across deleted lines starting on the action strip and opens composer on mouseup", async () => {
     renderDiffPane(UNIFIED_DELETIONS_DIFF);
-    fireEvent.mouseDown(overlappingActionFor("LEFT:11"), { button: 0, buttons: 1 });
+    fireEvent.mouseDown(await overlappingActionFor("LEFT:11"), { button: 0, buttons: 1 });
     expect(selectedLines()).toEqual(["LEFT:11"]);
     fireEvent.mouseEnter(gutterCellFor("LEFT:12", "RIGHT"), { buttons: 1 });
     fireEvent.mouseEnter(gutterCellFor("LEFT:13", "RIGHT"), { buttons: 1 });
@@ -2931,9 +3061,9 @@ describe("multi-line gutter range gesture in unified view with deletions", () =>
     expect(composerHeading()).toBe("New comment on lines R21–R22");
   });
 
-  it("highlights both gutter columns with range-selected on selected deleted lines", () => {
+  it("highlights both gutter columns with range-selected on selected deleted lines", async () => {
     renderDiffPane(UNIFIED_DELETIONS_DIFF);
-    fireEvent.mouseDown(overlappingActionFor("LEFT:11"), { button: 0, buttons: 1 });
+    fireEvent.mouseDown(await overlappingActionFor("LEFT:11"), { button: 0, buttons: 1 });
     fireEvent.mouseEnter(gutterCellFor("LEFT:12", "RIGHT"), { buttons: 1 });
     const delRows = document.querySelectorAll("tr.del");
     const row1Cells = delRows[0]!.querySelectorAll("td.num");
@@ -3636,12 +3766,12 @@ describe("adding comments on inactive left split panes in multiple split panes",
     return render(<DiffPane panelId="p1" />, { wrapper });
   };
 
-  it("clicking the comment button (+) on the inactive left pane activates it and opens composer", () => {
+  it("clicking the comment button (+) on the inactive left pane activates it and opens composer", async () => {
     renderMultiSplit();
     expect(useUi.getState().panels.active).toBe("p2");
     expect(useUi.getState().path).toBe("src/other.ts");
 
-    const commentBtn = actionStrip(7).querySelector<HTMLElement>(
+    const commentBtn = (await actionStrip(7)).querySelector<HTMLElement>(
       'button[aria-label="Comment on this line"]',
     )!;
     fireEvent.click(commentBtn);
@@ -3659,7 +3789,7 @@ describe("adding comments on inactive left split panes in multiple split panes",
       .mockResolvedValue({ ok: true, json: () => Promise.resolve(emptyReview) });
     vi.stubGlobal("fetch", fetchSpy);
 
-    const commentBtn = actionStrip(7).querySelector<HTMLElement>(
+    const commentBtn = (await actionStrip(7)).querySelector<HTMLElement>(
       'button[aria-label="Comment on this line"]',
     )!;
     fireEvent.click(commentBtn);
@@ -3674,11 +3804,11 @@ describe("adding comments on inactive left split panes in multiple split panes",
     expect(fetchSpy.mock.calls[0]?.[0]).toContain("/review/comments");
   });
 
-  it("clicking comment button (+) on the LEFT (deletion) side in split view on the inactive left pane opens composer", () => {
+  it("clicking comment button (+) on the LEFT (deletion) side in split view on the inactive left pane opens composer", async () => {
     renderMultiSplit("split");
     expect(useUi.getState().panels.active).toBe("p2");
 
-    const leftDelAction = actionStripFor("LEFT:4").querySelector<HTMLElement>(
+    const leftDelAction = (await actionStripFor("LEFT:4")).querySelector<HTMLElement>(
       'button[aria-label="Comment on this line"]',
     )!;
     fireEvent.click(leftDelAction);
@@ -3729,11 +3859,11 @@ describe("adding comments on inactive left split panes in multiple split panes",
     expect(screen.getByPlaceholderText("Leave a comment…")).toBeTruthy();
   });
 
-  it("clicking the note button (N) on the inactive left pane activates it and opens note form", () => {
+  it("clicking the note button (N) on the inactive left pane activates it and opens note form", async () => {
     renderMultiSplit();
     expect(useUi.getState().panels.active).toBe("p2");
 
-    const noteBtn = actionStrip(7).querySelector<HTMLElement>(
+    const noteBtn = (await actionStrip(7)).querySelector<HTMLElement>(
       'button[aria-label="Note this line"]',
     )!;
     fireEvent.click(noteBtn);
@@ -3744,7 +3874,7 @@ describe("adding comments on inactive left split panes in multiple split panes",
     expect(document.querySelector(".note-form")).toBeTruthy();
   });
 
-  it("when focus is on the right pane, clicking add comment on the left pane opens for the left pane line, not the focused right line", () => {
+  it("when focus is on the right pane, clicking add comment on the left pane opens for the left pane line, not the focused right line", async () => {
     renderMultiSplit();
     // Simulate right pane having focus and selection on line 8 of its file
     useUi.setState({
@@ -3764,7 +3894,7 @@ describe("adding comments on inactive left split panes in multiple split panes",
     expect(useUi.getState().focusLine).toBe("RIGHT:8");
 
     // Click comment button on line 7 of the left pane
-    const commentBtn = actionStrip(7).querySelector<HTMLElement>(
+    const commentBtn = (await actionStrip(7)).querySelector<HTMLElement>(
       'button[aria-label="Comment on this line"]',
     )!;
     fireEvent.click(commentBtn);
@@ -3781,7 +3911,7 @@ describe("adding comments on inactive left split panes in multiple split panes",
     });
   });
 
-  it("when both split panes show the same file, clicking add comment on left pane opens for clicked line, ignoring right pane focus", () => {
+  it("when both split panes show the same file, clicking add comment on left pane opens for clicked line, ignoring right pane focus", async () => {
     resetUi({
       scope: "head",
       path: "src/widget.ts",
@@ -3818,7 +3948,7 @@ describe("adding comments on inactive left split panes in multiple split panes",
     expect(useUi.getState().focusLine).toBe("RIGHT:8");
 
     // Click comment button on line 7 of left pane
-    const commentBtn = actionStrip(7).querySelector<HTMLElement>(
+    const commentBtn = (await actionStrip(7)).querySelector<HTMLElement>(
       'button[aria-label="Comment on this line"]',
     )!;
     fireEvent.click(commentBtn);
@@ -3871,7 +4001,11 @@ describe("adding comments on inactive left split panes in multiple split panes",
     expect(useUi.getState().path).toBe("src/other.ts");
 
     // Line 8 is an 'add' line in DIFF_WITH_CONTEXT, so it has a mark button
-    const markBtn = document.querySelector('tr[data-right-key="RIGHT:8"] button.mark-button')!;
+    const row = document.querySelector('tr[data-right-key="RIGHT:8"]')!;
+    const host = row.querySelector<HTMLElement>("[data-action-host]")!;
+    fireEvent.pointerOver(host);
+    await frame();
+    const markBtn = host.querySelector<HTMLButtonElement>("button.mark-button")!;
     expect(markBtn).toBeTruthy();
     fireEvent.click(markBtn);
 
@@ -3939,7 +4073,7 @@ describe("adding comments on inactive left split panes in multiple split panes",
     });
   });
 
-  it("dragging the mark button on an inactive left pane activates it and marks range reviewed", () => {
+  it("dragging the mark button on an inactive left pane activates it and marks range reviewed", async () => {
     renderMultiSplit();
     const fetchSpy = vi.fn().mockImplementation(() => {
       return Promise.resolve({
@@ -3965,7 +4099,11 @@ describe("adding comments on inactive left split panes in multiple split panes",
 
     expect(useUi.getState().panels.active).toBe("p2");
 
-    const markBtn = document.querySelector('tr[data-right-key="RIGHT:8"] button.mark-button')!;
+    const row = document.querySelector('tr[data-right-key="RIGHT:8"]')!;
+    const host = row.querySelector<HTMLElement>("[data-action-host]")!;
+    fireEvent.pointerOver(host);
+    await frame();
+    const markBtn = host.querySelector<HTMLButtonElement>("button.mark-button")!;
     fireEvent.pointerDown(markBtn, { button: 0, buttons: 1, pointerId: 1 });
 
     expect(useUi.getState().panels.active).toBe("p1");

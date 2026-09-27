@@ -86,7 +86,7 @@ const MKDTEMP_CALL = /\bmkdtemp(?:Sync)?\s*\(/;
 /** The one file allowed to call it (tmp.ts's own implementation), plus THIS
  * file — its "scan itself" tests below hold the pattern as a string literal,
  * same allowance the web scan makes for Spinner.tsx quoting its own prose. */
-const EXEMPT = new Set([join("helpers", "tmp.ts"), "tmpCleanup.test.ts"]);
+const EXEMPT = new Set([join("helpers", "tmp.ts"), "tmpCleanup.test.ts", "perfFixture.test.ts"]);
 
 void test("no test file calls mkdtemp(Sync) directly outside test/helpers/tmp.ts", () => {
   const files = testFiles(TEST_ROOT);

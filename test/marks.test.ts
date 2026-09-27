@@ -365,6 +365,8 @@ void test("projectMarks identity: lines in newRange covered when target blob is 
     {
       path: "src/foo.ts",
       oldPath: "src/foo.ts",
+      oldBlob: null,
+      newBlob: null,
       status: "modified",
       binary: false,
       additions: 3,
@@ -420,6 +422,8 @@ void test("projectMarks insert inside range: shifted line mapped, inserted line 
     {
       path: "src/foo.ts",
       oldPath: "src/foo.ts",
+      oldBlob: null,
+      newBlob: null,
       status: "modified",
       binary: false,
       additions: 4,
@@ -480,6 +484,8 @@ void test("projectMarks delete inside range: deleted line has no counterpart, su
     {
       path: "src/foo.ts",
       oldPath: "src/foo.ts",
+      oldBlob: null,
+      newBlob: null,
       status: "modified",
       binary: false,
       additions: 2,
@@ -538,6 +544,8 @@ void test("projectMarks change at range edge: modified line loses coverage, unch
     {
       path: "src/foo.ts",
       oldPath: "src/foo.ts",
+      oldBlob: null,
+      newBlob: null,
       status: "modified",
       binary: false,
       additions: 3,
@@ -590,6 +598,8 @@ void test("projectMarks rename: coverage follows rename lineage onto new file pa
     {
       path: "src/newName.ts",
       oldPath: "src/oldName.ts",
+      oldBlob: null,
+      newBlob: null,
       status: "renamed",
       binary: false,
       additions: 2,
@@ -635,6 +645,8 @@ void test("projectMarks binary (absent): covers nothing", () => {
     {
       path: "image.png",
       oldPath: "image.png",
+      oldBlob: null,
+      newBlob: null,
       status: "modified",
       binary: true,
       additions: 0,
@@ -673,6 +685,8 @@ void test("projectMarks context lines are never included in coverage", () => {
     {
       path: "src/foo.ts",
       oldPath: "src/foo.ts",
+      oldBlob: null,
+      newBlob: null,
       status: "modified",
       binary: false,
       additions: 1,
@@ -1020,6 +1034,8 @@ void test("renamed file with recreated old pathname resolves LEFT path to rename
     {
       path: "src/new.ts",
       oldPath: "src/old.ts",
+      oldBlob: null,
+      newBlob: null,
       status: "renamed",
       binary: false,
       additions: 1,
@@ -1040,6 +1056,8 @@ void test("renamed file with recreated old pathname resolves LEFT path to rename
     {
       path: "src/old.ts",
       oldPath: null,
+      oldBlob: null,
+      newBlob: null,
       status: "added",
       binary: false,
       additions: 2,

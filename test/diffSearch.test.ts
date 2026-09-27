@@ -102,6 +102,8 @@ void test("toEreCompatible mixes translated and untranslated escapes in one patt
 const buildHunkFile = (): DiffFile[] => [
   {
     oldPath: "a.ts",
+    oldBlob: null,
+    newBlob: null,
     path: "a.ts",
     displayPath: "a.ts",
     status: "modified",

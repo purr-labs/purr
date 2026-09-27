@@ -39,7 +39,9 @@ const setDiffContext = (lines: number): void => {
   const state = useUi.getState();
   if (state.pr) {
     if (state.dir !== null) {
-      void fetchBulkDiff(state.pr, state.scope, lines, state.hideWhitespace);
+      if (lines < 100000) {
+        void fetchBulkDiff(state.pr, state.scope, lines, state.hideWhitespace);
+      }
     } else if (state.path && lines < 100000) {
       prefetchFullDiff(state.pr, state.scope, state.path, state.hideWhitespace);
     }
@@ -542,9 +544,7 @@ export const JumpBar = (): ReactNode => {
               aria-pressed={context >= 100000}
               onClick={() => setDiffContext(100000)}
               onMouseEnter={() => {
-                if (dir !== null && activeRef) {
-                  void fetchBulkDiff(activeRef, scope, 100000, hideWhitespace);
-                } else {
+                if (dir === null) {
                   prefetchFullDiff(activeRef, scope, path, hideWhitespace);
                 }
               }}

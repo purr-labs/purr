@@ -1551,6 +1551,8 @@ function makeDiffFile(
   return {
     path,
     oldPath: path,
+    oldBlob: null,
+    newBlob: null,
     status: "modified",
     binary: false,
     displayPath: path,

@@ -78,6 +78,8 @@ const add = (n: number, text: string): DiffLine => ({
 });
 const file = (lines: DiffLine[]): DiffFile => ({
   oldPath: PATH,
+  oldBlob: null,
+  newBlob: null,
   path: PATH,
   status: "modified",
   binary: false,

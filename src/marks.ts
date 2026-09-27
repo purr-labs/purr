@@ -658,9 +658,9 @@ export const materializeApprovalForFile = (
 
 /* ----------------------------------------------------------------- projection */
 
+/** A diff file, optionally carrying its head-side blob under `blob` (tests pass it directly). */
 export interface DiffFileInput extends DiffFile {
   blob?: string;
-  oldBlob?: string;
 }
 
 export interface ProjectMarksOptions {

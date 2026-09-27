@@ -1,19 +1,14 @@
-import { randomUUID } from "node:crypto";
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  rmdirSync,
-  statSync,
-  unlinkSync,
-  utimesSync,
-  writeFileSync,
-} from "node:fs";
-import type { Dirent } from "node:fs";
-import { dirname, join } from "node:path";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { MovesResponse } from "@purr/api-types";
+import {
+  defaultDiskCacheDeps,
+  sweepCacheDir,
+  touchEntry,
+  writeFileAtomic,
+  type CacheSweepResult,
+  type DiskCacheDeps,
+} from "./diskCache.ts";
 import * as movedCode from "./movedCode.ts";
 import { cacheDir as defaultCacheDir } from "./sessions.ts";
 
@@ -24,30 +19,15 @@ export const DETECTOR_VERSION =
 
 export const DEFAULT_MAX_CACHE_BYTES = 50 * 1024 * 1024; // 50 MB
 
-export interface MoveCacheDeps {
+export interface MoveCacheDeps extends DiskCacheDeps {
   cacheDir: () => string;
-  existsSync: (path: string) => boolean;
   readFileSync: (path: string, encoding: "utf8") => string;
-  writeFileSync: (path: string, content: string) => void;
-  renameSync: (oldPath: string, newPath: string) => void;
-  unlinkSync: (path: string) => void;
-  mkdirSync: (path: string, options: { recursive: boolean }) => void;
-  readdirSync: (path: string, options: { withFileTypes: true }) => Dirent[];
-  statSync: (path: string) => { size: number; mtimeMs: number; isDirectory: () => boolean };
-  utimesSync?: (path: string, atime: Date | number, mtime: Date | number) => void;
 }
 
 export const defaultMoveCacheDeps: MoveCacheDeps = {
+  ...defaultDiskCacheDeps,
   cacheDir: defaultCacheDir,
-  existsSync,
   readFileSync: (p) => readFileSync(p, "utf8"),
-  writeFileSync,
-  renameSync,
-  unlinkSync,
-  mkdirSync,
-  readdirSync: (p, opts) => readdirSync(p, opts),
-  statSync: (p) => statSync(p),
-  utimesSync,
 };
 
 export const normalizeRepoKey = (repo: string): string => {
@@ -91,11 +71,7 @@ export const isMovesResponse = (value: unknown): value is MovesResponse => {
   );
 };
 
-export interface MoveCacheSweepResult {
-  totalBytes: number;
-  freedBytes: number;
-  evictedFiles: string[];
-}
+export type MoveCacheSweepResult = CacheSweepResult;
 
 export class MoveCache {
   private deps: MoveCacheDeps;
@@ -137,14 +113,7 @@ export class MoveCache {
       }
 
       // Update mtime for LRU tracking on read if supported
-      try {
-        if (this.deps.utimesSync) {
-          const now = new Date();
-          this.deps.utimesSync(filePath, now, now);
-        }
-      } catch {
-        // Best-effort atime/mtime touch
-      }
+      touchEntry(filePath, this.deps);
 
       return parsed;
     } catch {
@@ -197,12 +166,7 @@ export class MoveCache {
         }
       }
 
-      const dir = dirname(filePath);
-      this.deps.mkdirSync(dir, { recursive: true });
-
-      const tempFile = `${filePath}.${randomUUID()}.tmp`;
-      this.deps.writeFileSync(tempFile, JSON.stringify(entry));
-      this.deps.renameSync(tempFile, filePath);
+      writeFileAtomic(filePath, JSON.stringify(entry), this.deps);
       return true;
     } catch {
       // Best-effort disk write
@@ -215,102 +179,6 @@ export class MoveCache {
    * Evicts oldest entries by mtime until total size is within maxBytes.
    */
   sweep(maxBytes: number = this.maxBytes): MoveCacheSweepResult {
-    const root = join(this.deps.cacheDir(), "moves");
-    const result: MoveCacheSweepResult = {
-      totalBytes: 0,
-      freedBytes: 0,
-      evictedFiles: [],
-    };
-
-    if (!this.deps.existsSync(root)) {
-      return result;
-    }
-
-    interface CacheFileItem {
-      path: string;
-      bytes: number;
-      mtimeMs: number;
-    }
-
-    const files: CacheFileItem[] = [];
-
-    const walk = (currentDir: string): void => {
-      let entries: Dirent[] = [];
-      try {
-        entries = this.deps.readdirSync(currentDir, { withFileTypes: true });
-      } catch {
-        return;
-      }
-
-      for (const entry of entries) {
-        const fullPath = join(currentDir, entry.name);
-
-        let isDir = false;
-        try {
-          isDir = entry.isDirectory();
-        } catch {
-          continue;
-        }
-
-        if (isDir) {
-          walk(fullPath);
-          // Try to clean up empty directory if applicable
-          try {
-            rmdirSync(fullPath);
-          } catch {
-            // Not empty or cannot remove
-          }
-        } else {
-          // Check if it is a tmp file leftover from crashed write
-          if (entry.name.endsWith(".tmp")) {
-            try {
-              const stat = this.deps.statSync(fullPath);
-              if (Date.now() - stat.mtimeMs > 60_000) {
-                this.deps.unlinkSync(fullPath);
-              }
-            } catch {
-              // Ignore
-            }
-            continue;
-          }
-
-          if (entry.name.endsWith(".json")) {
-            try {
-              const stat = this.deps.statSync(fullPath);
-              files.push({
-                path: fullPath,
-                bytes: stat.size,
-                mtimeMs: stat.mtimeMs,
-              });
-              result.totalBytes += stat.size;
-            } catch {
-              // Stat failed; skip
-            }
-          }
-        }
-      }
-    };
-
-    walk(root);
-
-    if (result.totalBytes > maxBytes) {
-      files.sort((a, b) => a.mtimeMs - b.mtimeMs);
-
-      for (const file of files) {
-        if (result.totalBytes <= maxBytes) {
-          break;
-        }
-        try {
-          this.deps.unlinkSync(file.path);
-          result.totalBytes -= file.bytes;
-          result.freedBytes += file.bytes;
-          result.evictedFiles.push(file.path);
-        } catch {
-          // Best-effort unlink
-        }
-      }
-    }
-
-    return result;
+    return sweepCacheDir(join(this.deps.cacheDir(), "moves"), maxBytes, this.deps);
   }
 }

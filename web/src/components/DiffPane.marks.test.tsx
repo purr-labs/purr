@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -25,6 +25,11 @@ import type { SessionWithRanges } from "../lib/scope.ts";
 
 const prKey = "octo/purr#7";
 
+const frame = (): Promise<void> =>
+  act(async () => {
+    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+  });
+
 const emptyMarks: MarksPayload = {
   base: "base-sha",
   head: "head-sha",
@@ -37,6 +42,8 @@ const SAMPLE_DIFF: DiffResponse = {
     {
       path: "src/widget.ts",
       oldPath: "src/widget.ts",
+      oldBlob: null,
+      newBlob: null,
       status: "modified",
       binary: false,
       additions: 3,
@@ -415,7 +422,10 @@ describe("DiffPane marks shading & interactions", () => {
 
     // 2. Click mark button on line 2 -> sends on: false (an unmark)
     const addRow = document.querySelector('tr[data-right-key="RIGHT:2"]')!;
-    const markBtn = addRow.querySelector<HTMLButtonElement>("button.mark-button")!;
+    const host = addRow.querySelector<HTMLElement>("[data-action-host]")!;
+    fireEvent.pointerOver(host);
+    await frame();
+    const markBtn = host.querySelector<HTMLButtonElement>("button.mark-button")!;
     fireEvent.click(markBtn);
 
     expect(postedBody?.changes).toContainEqual({
@@ -472,8 +482,11 @@ describe("DiffPane marks shading & interactions", () => {
     renderWithMarks(SAMPLE_DIFF, marks, "unified");
 
     // Click mark button on line 2
-    const row2 = document.querySelector('tr[data-right-key="RIGHT:2"]');
-    const markBtn2 = row2?.querySelector<HTMLButtonElement>("button.mark-button");
+    const row2 = document.querySelector('tr[data-right-key="RIGHT:2"]')!;
+    const host2 = row2.querySelector<HTMLElement>("[data-action-host]")!;
+    fireEvent.pointerOver(host2);
+    await frame();
+    const markBtn2 = host2.querySelector<HTMLButtonElement>("button.mark-button");
     expect(markBtn2).toBeTruthy();
     fireEvent.click(markBtn2!);
 
@@ -483,8 +496,11 @@ describe("DiffPane marks shading & interactions", () => {
     ]);
 
     // Shift-click mark button on line 4
-    const row4 = document.querySelector('tr[data-right-key="RIGHT:4"]');
-    const markBtn4 = row4?.querySelector<HTMLButtonElement>("button.mark-button");
+    const row4 = document.querySelector('tr[data-right-key="RIGHT:4"]')!;
+    const host4 = row4.querySelector<HTMLElement>("[data-action-host]")!;
+    fireEvent.pointerOver(host4);
+    await frame();
+    const markBtn4 = host4.querySelector<HTMLButtonElement>("button.mark-button");
     expect(markBtn4).toBeTruthy();
     fireEvent.click(markBtn4!, { shiftKey: true });
 
@@ -534,14 +550,20 @@ describe("DiffPane marks shading & interactions", () => {
     renderWithMarks(SAMPLE_DIFF, marks, "unified");
 
     // 1. Mark button on added line has comment-button class
-    const addRow = document.querySelector('tr[data-right-key="RIGHT:2"]');
-    const markBtn = addRow?.querySelector<HTMLButtonElement>("button.mark-button");
+    const addRow = document.querySelector('tr[data-right-key="RIGHT:2"]')!;
+    const host = addRow.querySelector<HTMLElement>("[data-action-host]")!;
+    fireEvent.pointerOver(host);
+    await frame();
+    const markBtn = host.querySelector<HTMLButtonElement>("button.mark-button");
     expect(markBtn).toBeTruthy();
     expect(markBtn?.classList.contains("comment-button")).toBe(true);
 
     // 2. Context line does not render mark button
-    const ctxRow = document.querySelector('tr[data-right-key="RIGHT:1"]');
-    expect(ctxRow?.querySelector("button.mark-button")).toBeNull();
+    const ctxRow = document.querySelector('tr[data-right-key="RIGHT:1"]')!;
+    const ctxHost = ctxRow.querySelector<HTMLElement>("[data-action-host]")!;
+    fireEvent.pointerOver(ctxHost);
+    await frame();
+    expect(ctxHost.querySelector("button.mark-button")).toBeNull();
 
     // 3. Set lineSelection to lines 2..3 and click mark button
     resetUi({
@@ -553,7 +575,10 @@ describe("DiffPane marks shading & interactions", () => {
       lineSelection: { path: "src/widget.ts", side: "RIGHT", anchor: 2, head: 3 },
     });
 
-    fireEvent.click(markBtn!);
+    fireEvent.pointerOver(host);
+    await frame();
+    const freshMarkBtn = host.querySelector<HTMLButtonElement>("button.mark-button")!;
+    fireEvent.click(freshMarkBtn);
     await vi.waitFor(() => expect(isInflight(marksWriteKey(fixtureRef))).toBe(false));
     expect(requests[0]?.changes).toEqual([
       { path: "src/widget.ts", side: "RIGHT", start: 2, end: 3, on: true },
@@ -601,8 +626,11 @@ describe("DiffPane marks shading & interactions", () => {
 
     // 1. Mouse down on line 2 mark button
     expect(document.documentElement.dataset.gutterDragging).toBeUndefined();
-    const row2 = document.querySelector<HTMLElement>('tr[data-right-key="RIGHT:2"]');
-    const markBtn2 = row2?.querySelector<HTMLButtonElement>("button.mark-button");
+    const row2 = document.querySelector<HTMLElement>('tr[data-right-key="RIGHT:2"]')!;
+    const host2 = row2.querySelector<HTMLElement>("[data-action-host]")!;
+    fireEvent.pointerOver(host2);
+    await frame();
+    const markBtn2 = host2.querySelector<HTMLButtonElement>("button.mark-button");
     expect(markBtn2).toBeTruthy();
     fireEvent.mouseDown(markBtn2!, { button: 0, buttons: 1 });
     // Still not dragging until cursor moves to another line
@@ -632,12 +660,53 @@ describe("DiffPane marks shading & interactions", () => {
     expect(useUi.getState().composer).toBeNull();
   });
 
+  it("the hover strip on a covered line shows it covered, and a drag started there unmarks", async () => {
+    const marks: MarksPayload = {
+      base: "base-sha",
+      head: "head-sha",
+      coverage: { "src/widget.ts": { newLines: [2, 3, 4], oldLines: [] } },
+      staleCount: 0,
+    };
+    const requests: any[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.includes("/marks/batch")) {
+          requests.push(typeof init?.body === "string" ? JSON.parse(init.body) : null);
+          return Promise.resolve(markBatchResponse([]));
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      }),
+    );
+    renderWithMarks(SAMPLE_DIFF, marks, "unified");
+
+    const row2 = document.querySelector<HTMLElement>('tr[data-right-key="RIGHT:2"]')!;
+    const host2 = row2.querySelector<HTMLElement>("[data-action-host]")!;
+    fireEvent.pointerOver(host2);
+    await frame();
+    const markBtn = host2.querySelector<HTMLButtonElement>("button.mark-button")!;
+    expect(markBtn.classList.contains("covered")).toBe(true);
+    expect(markBtn.getAttribute("aria-label")).toBe("Unmark line reviewed");
+
+    fireEvent.mouseDown(markBtn, { button: 0, buttons: 1 });
+    fireEvent.mouseEnter(document.querySelector('tr[data-right-key="RIGHT:3"]')!, { buttons: 1 });
+    const row4 = document.querySelector<HTMLElement>('tr[data-right-key="RIGHT:4"]')!;
+    fireEvent.mouseEnter(row4, { buttons: 1 });
+    fireEvent.mouseUp(row4, { button: 0, buttons: 0 });
+    await vi.waitFor(() => expect(isInflight(marksWriteKey(fixtureRef))).toBe(false));
+    expect(requests[0]?.changes).toEqual([
+      { path: "src/widget.ts", side: "RIGHT", start: 2, end: 4, on: false },
+    ]);
+  });
+
   it("renamed file: LEFT gutter mark button submits oldPath, and hunk toggle submits both paths", async () => {
     const renamedDiff: DiffResponse = {
       files: [
         {
           path: "src/new-widget.ts",
           oldPath: "src/old-widget.ts",
+          oldBlob: null,
+          newBlob: null,
           status: "renamed",
           binary: false,
           additions: 1,
@@ -716,8 +785,11 @@ describe("DiffPane marks shading & interactions", () => {
     render(<DiffPane />, { wrapper });
 
     // 1. Click LEFT mark button (on del line 1)
-    const delRow = document.querySelector('tr[data-left-key="LEFT:1"]');
-    const delMarkBtn = delRow?.querySelector<HTMLButtonElement>("button.mark-button");
+    const delRow = document.querySelector('tr[data-left-key="LEFT:1"]')!;
+    const delHost = delRow.querySelector<HTMLElement>("[data-action-host]")!;
+    fireEvent.pointerOver(delHost);
+    await frame();
+    const delMarkBtn = delHost.querySelector<HTMLButtonElement>("button.mark-button");
     expect(delMarkBtn).toBeTruthy();
     fireEvent.click(delMarkBtn!);
 
@@ -764,7 +836,9 @@ describe("DiffPane marks shading & interactions", () => {
       staleCount: 0,
     });
 
-    const freshDelBtn = document.querySelector('tr[data-left-key="LEFT:1"] button.mark-button');
+    fireEvent.pointerOver(delHost);
+    await frame();
+    const freshDelBtn = delHost.querySelector("button.mark-button");
     expect(freshDelBtn).toBeTruthy();
     fireEvent.click(freshDelBtn!);
     await vi.waitFor(() => expect(isInflight(marksWriteKey(fixtureRef))).toBe(false));

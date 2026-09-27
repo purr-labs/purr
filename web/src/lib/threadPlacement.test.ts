@@ -101,6 +101,8 @@ const del = (oldNumber: number, text: string): DiffLine => ({
 const file = (lines: DiffLine[], paths: Partial<DiffFile> = {}): DiffFile => ({
   oldPath: "src/widget.ts",
   path: "src/widget.ts",
+  oldBlob: null,
+  newBlob: null,
   status: "modified",
   binary: false,
   hunks: [{ header: "", oldStart: 1, newStart: 1, lines }],

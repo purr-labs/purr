@@ -10,10 +10,6 @@ import {
   collapseReason,
   diffLineCount,
   keyInRanges,
-  PLAIN_RENDER_LINES,
-  renderPlain,
-  renderWindowed,
-  WINDOWED_RENDER_LINES,
   type RowAnchors,
 } from "./largeDiff.ts";
 
@@ -61,17 +57,19 @@ describe("diffLineCount", () => {
   });
 });
 
-describe("renderPlain", () => {
-  it("keeps highlighting up to the threshold, drops it past it", () => {
-    expect(renderPlain(PLAIN_RENDER_LINES)).toBe(false);
-    expect(renderPlain(PLAIN_RENDER_LINES + 1)).toBe(true);
+describe("large-diff policy", () => {
+  it("collapses hand-written files only past 5,000 changed lines, and chunks at 50 rows", () => {
+    expect(COLLAPSE_LINES).toBe(5000);
+    expect(CHUNK_ROWS).toBe(50);
+    expect(collapseReason({ additions: 4000, deletions: 1000, generated: false })).toBeNull();
+    expect(collapseReason({ additions: 4000, deletions: 1001, generated: false })).toBe("large");
+    expect(collapseReason({ additions: 1, deletions: 0, generated: true })).toBe("generated");
   });
-});
 
-describe("renderWindowed", () => {
-  it("keeps flat rendering up to the threshold, windows past it", () => {
-    expect(renderWindowed(WINDOWED_RENDER_LINES)).toBe(false);
-    expect(renderWindowed(WINDOWED_RENDER_LINES + 1)).toBe(true);
+  it("records where each chunk starts within its hunk", () => {
+    const hunk = Array.from({ length: CHUNK_ROWS * 2 + 5 }, (_, i) => i + 1);
+    const chunks = buildChunks([hunk, [9001]], (row) => ({ left: null, right: row }));
+    expect(chunks.map((chunk) => chunk.hunkOffset)).toEqual([0, CHUNK_ROWS, CHUNK_ROWS * 2, 0]);
   });
 });
 

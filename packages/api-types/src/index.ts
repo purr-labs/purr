@@ -189,6 +189,15 @@ export interface DiffHunk {
 export interface DiffFile {
   oldPath: string | null;
   path: string | null;
+  /**
+   * The git blob oid of each side as this diff shows it; null for a side the
+   * diff has no file on (added: `oldBlob`; removed: `newBlob`). The server
+   * owns blob identity: the client keys and verifies per-blob data (the
+   * syntax highlighting its rows take by line number) on these, never on
+   * blobs it derives itself.
+   */
+  oldBlob: string | null;
+  newBlob: string | null;
   status: FileStatus;
   binary: boolean;
   hunks: DiffHunk[];
@@ -206,6 +215,50 @@ export interface DiffFile {
 export interface DiffResponse {
   files: DiffFile[];
   whitespaceOnly: boolean;
+}
+
+/** Changed-line lengths in a `DiffShapeFile` are counted in buckets this many characters wide. */
+export const SHAPE_LENGTH_BUCKET = 16;
+
+/** Buckets per file; the last one counts every longer line too. */
+export const SHAPE_LENGTH_BUCKETS = 24;
+
+/**
+ * One file's change regions and changed-line lengths (GET …/shape, from
+ * `git diff -U0`): enough to estimate how tall its diff renders at any
+ * context, view and width before the diff itself is fetched — the folder
+ * view's never-rendered sections.
+ */
+export interface DiffShapeFile {
+  /** As `DiffFile.displayPath ?? DiffFile.path`. */
+  path: string;
+  /** `[oldStart, oldCount, newStart, newCount]` per change region, in order, flattened. */
+  regions: number[];
+  /** Changed lines per length bucket (see `SHAPE_LENGTH_BUCKET`). */
+  lengths: number[];
+}
+
+export interface DiffShapePayload {
+  files: DiffShapeFile[];
+}
+
+/** Most paths one POST …/diff/bulk may ask for. */
+export const MAX_DIFF_BULK_PATHS = 40;
+
+/**
+ * The POST /api/pr/.../diff/bulk body: GET …/diff's parameters, with a list
+ * of paths in place of one. `context`, `ws` and `commit` as there.
+ */
+export interface DiffBulkBody {
+  paths: string[];
+  context: number;
+  ws?: "hide";
+  commit?: string;
+}
+
+/** Its response: for each path, in order, exactly what GET …/diff?path= answers. */
+export interface DiffBulkPayload {
+  diffs: DiffResponse[];
 }
 
 /**
@@ -250,6 +303,31 @@ export interface BlobLinesPayload {
   from: number;
   to: number;
   lines: string[];
+}
+
+/**
+ * The GET /api/pr/.../highlight response: one blob's syntax highlighting as
+ * one self-contained HTML string per line (`lines[i]` is line `i + 1`), or
+ * `lines: null` when the file is generated, binary, has no supported
+ * language, or is too large. Keyed by the blob, so it never changes.
+ */
+export interface HighlightPayload {
+  blob: string;
+  language: string | null;
+  lines: string[] | null;
+}
+
+/** Most sides one POST …/highlight/bulk may ask for. */
+export const MAX_HIGHLIGHT_BULK_SIDES = 40;
+
+/** The POST /api/pr/.../highlight/bulk body: sides as the GET names one. */
+export interface HighlightBulkBody {
+  sides: { rev: string; path: string }[];
+}
+
+/** Its response: each side's `HighlightPayload`, in order; null for a side with no file at its rev. */
+export interface HighlightBulkPayload {
+  sides: (HighlightPayload | null)[];
 }
 
 /**

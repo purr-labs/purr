@@ -62,6 +62,8 @@ const commitDiff: DiffResponse = {
     {
       path: "src/blame.ts",
       oldPath: "src/blame.ts",
+      oldBlob: null,
+      newBlob: null,
       displayPath: "src/blame.ts",
       status: "modified",
       binary: false,
@@ -187,6 +189,8 @@ describe("CommitViewer", () => {
         {
           path: "src/viewer.ts",
           oldPath: "src/viewer.ts",
+          oldBlob: null,
+          newBlob: null,
           displayPath: "src/viewer.ts",
           status: "added",
           binary: false,

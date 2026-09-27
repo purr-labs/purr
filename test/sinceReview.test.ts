@@ -473,7 +473,7 @@ void test("attachLastReview re-resolves a carried anchor the new history no long
 
 /* --------------------------------------------------------- range assembly */
 
-void test("the since scope's file list is exactly git diff <reviewedOid>..<head>", (t) => {
+void test("the since scope's file list is exactly git diff <reviewedOid>..<head>", async (t) => {
   isolateState(t);
   const { root, base, c1, c2, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
@@ -494,7 +494,7 @@ void test("the since scope's file list is exactly git diff <reviewedOid>..<head>
     ["b.ts", "c.ts"],
   );
   // The diff text agrees with the file list.
-  const diff = diffFor(session, { range, path: "b.ts" });
+  const diff = await diffFor(session, { range, path: "b.ts" });
   assert.equal(diff.files[0]?.path, "b.ts");
   assert.match(diff.files[0]?.hunks[0]?.lines.map((line) => line.text).join("\n") ?? "", /b = 3/);
 });

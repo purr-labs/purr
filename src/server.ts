@@ -63,6 +63,8 @@ import type { Deepener } from "./deepen.ts";
 import { LaneBusyError } from "./fetchQueue.ts";
 import * as sessionCache from "./sessionCache.ts";
 import { MoveService, StaleScopeError, MoveNotFoundError } from "./moveService.ts";
+import { HighlightService } from "./highlightService.ts";
+import { createHighlightSides } from "./highlightSides.ts";
 import { EventBroker, publishCheckAnnotationsUpdated, publishMoveIndexUpdated } from "./events.ts";
 export { EventBroker, publishCheckAnnotationsUpdated, publishMoveIndexUpdated };
 import {
@@ -94,6 +96,7 @@ import type {
   EnableAutoMergeResultPayload,
   FileRollupResult,
   GcResult,
+  HighlightPayload,
   HistoryPayload,
   NotesPayload,
   MarkBatchRequest,
@@ -138,8 +141,16 @@ import type {
   UiStatePrResult,
   UiStateSessionResult,
   UserProfilePayload,
+  HighlightBulkPayload,
+  DiffBulkPayload,
+  DiffShapePayload,
 } from "@purr/api-types";
-import { SINGLE_WHILE_PENDING_REFUSAL, commentModes } from "@purr/api-types";
+import {
+  MAX_DIFF_BULK_PATHS,
+  MAX_HIGHLIGHT_BULK_SIDES,
+  SINGLE_WHILE_PENDING_REFUSAL,
+  commentModes,
+} from "@purr/api-types";
 
 const WEB_ROOT = fileURLToPath(new URL("../web/dist/", import.meta.url));
 
@@ -1717,6 +1728,11 @@ export interface StartServerOptions {
    */
   moveService?: MoveService;
   /**
+   * Highlight service managing background worker threads and syntax highlighting cache.
+   * Defaults to a fresh per-server HighlightService instance, cleanly terminated on server close.
+   */
+  highlightService?: HighlightService;
+  /**
    * Event broker managing Server-Sent Events (SSE) connections for GET /api/events.
    * Cleanly closed on server close.
    */
@@ -2056,6 +2072,7 @@ export const startServer = async ({
   cloneRemoteUrl,
   sessionCache: sessionCacheOption,
   moveService: explicitMoveService,
+  highlightService: explicitHighlightService,
   eventBroker: explicitEventBroker,
   annotationsCache: explicitAnnotationsCache,
   sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
@@ -2069,6 +2086,8 @@ export const startServer = async ({
   const moveService =
     explicitMoveService ??
     new MoveService({ publish: (event) => eventBroker.publishMoveIndexUpdated(event) });
+  const highlightService = explicitHighlightService ?? new HighlightService();
+  const highlightSides = createHighlightSides(highlightService);
   const useSessionCache = sessionCacheOption ?? storage !== undefined;
   // The cap-only post-clone sweep (design §3) only exists to wire up when a
   // janitor was actually handed in — `createOpenFn()` with no argument (the
@@ -2808,11 +2827,11 @@ export const startServer = async ({
   const scopeDiffCache = new WeakMap<Session, Map<string, DiffFile[]>>();
   const scopeBlobsCache = new WeakMap<Session, Map<string, Record<string, string>>>();
 
-  const handleMarksBatch = (
+  const handleMarksBatch = async (
     entry: SessionEntry,
     ref: PrRef,
     batch: MarkBatchRequest,
-  ): MarkBatchResponse => {
+  ): Promise<MarkBatchResponse> => {
     const session = entry.session;
     const parsedScope = parseScopeCommitParam(
       session.pr.commits,
@@ -2840,8 +2859,11 @@ export const startServer = async ({
       scopeDiffCache.set(session, diffCache);
     }
     let diffFiles = diffCache.get(scopeKey);
+    // Everything awaited here comes before the state is read below: from the
+    // snapshot on, the batch runs to its end without yielding, so two batches
+    // never interleave their read-modify-write.
     if (!diffFiles) {
-      const scopeDiff = review.diffFor(session, {
+      const scopeDiff = await review.diffFor(session, {
         ...parsedScope,
         context: 0,
         ignoreWhitespace: false,
@@ -2860,7 +2882,7 @@ export const startServer = async ({
       const headPaths = diffFiles
         .filter((f) => f.path && f.status !== "removed")
         .map((f) => f.path!);
-      headBlobs = git.blobsAt(revs.head, headPaths, session.dir);
+      headBlobs = await git.blobsAtAsync(revs.head, headPaths, session.dir);
       blobsCache.set(revs.head, headBlobs);
     }
     let baseBlobs = blobsCache.get(revs.base);
@@ -2868,8 +2890,15 @@ export const startServer = async ({
       const basePaths = diffFiles
         .filter((f) => (f.oldPath || f.path) && f.status !== "added")
         .map((f) => (f.oldPath ?? f.path)!);
-      baseBlobs = git.blobsAt(revs.base, basePaths, session.dir);
+      baseBlobs = await git.blobsAtAsync(revs.base, basePaths, session.dir);
       blobsCache.set(revs.base, baseBlobs);
+    }
+    // The session may have moved on (a push) while git ran: the same staleness rule.
+    const settled = resolveScopeOids(session, parsedScope);
+    if (settled.base !== revs.base || settled.head !== revs.head) {
+      throw new BadRequest(
+        `stale revisions: expected base ${revs.base}, head ${revs.head}, got base ${settled.base}, head ${settled.head}`,
+      );
     }
 
     // Save current state for atomic rollback on any error
@@ -3072,6 +3101,47 @@ export const startServer = async ({
         ignoreWhitespace: isWhitespaceHidden(url.searchParams.get("ws")),
       }),
 
+    // Every file's change regions and line lengths for a scope: the folder
+    // view's estimate of how tall never-rendered sections render.
+    "GET shape": ({ session }, ref, url): Promise<DiffShapePayload> =>
+      review.shapeFor(session, {
+        ...parseCommitParam(
+          session.pr.commits,
+          session.head,
+          url.searchParams.get("commit"),
+          session.base,
+        ),
+        ignoreWhitespace: isWhitespaceHidden(url.searchParams.get("ws")),
+      }),
+
+    // Many files' diffs in one request (the idle prefetch's batch): for each
+    // path exactly what GET diff?path= answers, from one git diff.
+    "POST diff/bulk": async (entry, ref, url, body): Promise<DiffBulkPayload> => {
+      if (!isRecord(body)) throw new BadRequest("expected { paths, context }");
+      const paths = requireStringArray(body.paths, "paths");
+      if (paths.length > MAX_DIFF_BULK_PATHS) {
+        throw new BadRequest(`at most ${MAX_DIFF_BULK_PATHS} paths per request`);
+      }
+      for (const path of paths) requireKnownPath(entry, path);
+      if (body.context !== undefined && typeof body.context !== "number") {
+        throw new BadRequest("context must be a non-negative integer");
+      }
+      const context = requireContext(body.context === undefined ? null : String(body.context));
+      return {
+        diffs: await review.diffsFor(entry.session, {
+          ...parseCommitParam(
+            entry.session.pr.commits,
+            entry.session.head,
+            optionalString(body.commit, "commit") ?? null,
+            entry.session.base,
+          ),
+          paths,
+          context,
+          ignoreWhitespace: body.ws === "hide",
+        }),
+      };
+    },
+
     "GET moves": async ({ session }, ref, url): Promise<MovesResponse> => {
       const { base, head } = resolveScopeOids(session, url.searchParams.get("commit"));
       return await moveService.getMoves({
@@ -3173,6 +3243,37 @@ export const startServer = async ({
       return review.blobLinesFor(entry.session, { rev, path, from, to });
     },
 
+    // One blob's syntax highlighting, whole-file and per line (see
+    // src/highlightService.ts). Same validation as `lines`: a PR rev, a PR
+    // path. Generated, binary, unsupported and oversized files answer
+    // `lines: null`; the diff never waits for this.
+    "GET highlight": async (entry, ref, url): Promise<HighlightPayload> => {
+      const path = requireKnownPath(entry, url.searchParams.get("path"));
+      const rev = requireKnownRev(entry.session, url.searchParams.get("rev"));
+      const [side] = await highlightSides.highlight(entry.session.dir, [{ rev, path }]);
+      if (!side) throw new NotFound(`file not found: ${path} at ${rev}`);
+      return side;
+    },
+
+    // Many sides in one request (the idle prefetch's batch), validated as the
+    // GET validates one.
+    "POST highlight/bulk": async (entry, ref, url, body): Promise<HighlightBulkPayload> => {
+      if (!isRecord(body) || !Array.isArray(body.sides)) {
+        throw new BadRequest("expected { sides: [{ rev, path }] }");
+      }
+      if (body.sides.length > MAX_HIGHLIGHT_BULK_SIDES) {
+        throw new BadRequest(`at most ${MAX_HIGHLIGHT_BULK_SIDES} sides per request`);
+      }
+      const sides = body.sides.map((side: unknown) => {
+        if (!isRecord(side)) throw new BadRequest("each side must be { rev, path }");
+        return {
+          rev: requireKnownRev(entry.session, requireString(side.rev, "rev")),
+          path: requireKnownPath(entry, requireString(side.path, "path")),
+        };
+      });
+      return { sides: await highlightSides.highlight(entry.session.dir, sides) };
+    },
+
     "GET history": (entry, ref, url): HistoryPayload => {
       const path = requireKnownPath(entry, url.searchParams.get("path"));
       ensureHistoryOnDemand(entry.session);
@@ -3219,11 +3320,13 @@ export const startServer = async ({
       return review.commitDetailFor(entry.session.dir, resolved, ref.owner, ref.repo);
     },
 
-    "GET commit/diff": (entry, _ref, url): DiffResponse => {
+    "GET commit/diff": async (entry, _ref, url): Promise<DiffResponse> => {
       const oid = requireString(url.searchParams.get("oid"), "oid");
-      const resolved = git
-        .gitOrNull(...git.inDir(entry.session.dir, ["rev-parse", "--verify", `${oid}^{commit}`]))
-        ?.trim();
+      const resolved = (
+        await git.gitOrNullAsync(
+          ...git.inDir(entry.session.dir, ["rev-parse", "--verify", `${oid}^{commit}`]),
+        )
+      )?.trim();
       if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
       const path = url.searchParams.get("path") || undefined;
       const context = requireContext(url.searchParams.get("context"));
@@ -4101,12 +4204,12 @@ export const startServer = async ({
       };
     },
 
-    "POST marks/batch": (entry, ref, url, body): MarkBatchResponse => {
+    "POST marks/batch": (entry, ref, url, body): Promise<MarkBatchResponse> => {
       const batch = asMarkBatchBody(body);
       return handleMarksBatch(entry, ref, batch);
     },
 
-    "POST marks": (entry, ref, url, body): MarkBatchResponse => {
+    "POST marks": (entry, ref, url, body): Promise<MarkBatchResponse> => {
       const single = asMarkBody(body);
       return handleMarksBatch(entry, ref, {
         expectedBase: single.expectedBase,
@@ -4603,9 +4706,11 @@ export const startServer = async ({
         const commitDiffMatch = /^commits\/([0-9a-f]{7,64})\/diff$/.exec(tail);
         if (commitDiffMatch?.[1]) {
           const oid = commitDiffMatch[1];
-          const resolved = git
-            .gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${oid}^{commit}`]))
-            ?.trim();
+          const resolved = (
+            await git.gitOrNullAsync(
+              ...git.inDir(dir, ["rev-parse", "--verify", `${oid}^{commit}`]),
+            )
+          )?.trim();
           if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
           const path = url.searchParams.get("path") || undefined;
           const context = requireContext(url.searchParams.get("context"));
@@ -4613,7 +4718,7 @@ export const startServer = async ({
           return sendJson(
             res,
             200,
-            review.commitDiffFor(dir, resolved, { path, context, ignoreWhitespace }),
+            await review.commitDiffFor(dir, resolved, { path, context, ignoreWhitespace }),
           );
         }
 
@@ -4859,6 +4964,7 @@ export const startServer = async ({
   if (deepen) server.on("close", () => deepen.stopAll());
   server.on("close", unsubscribeReplay);
   server.on("close", () => void moveService.terminate());
+  server.on("close", () => void highlightService.stop());
   await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", () => resolve()));
   const serverAddress = server.address();
   if (serverAddress === null || typeof serverAddress === "string") {

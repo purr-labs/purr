@@ -19,6 +19,8 @@ const row = (
 
 const file = (lines: DiffLine[]): DiffFile => ({
   oldPath: "a.ts",
+  oldBlob: null,
+  newBlob: null,
   path: "a.ts",
   status: "modified",
   binary: false,

@@ -7,13 +7,16 @@
 //
 // Virtualized by SECTION: only sections near the viewport (an
 // IntersectionObserver with a lookahead margin) mount a real diff body — and
-// so fetch their diff; everything else is a placeholder sized by the file's
-// churn (lib/sectionVirtualizer), replaced by the measured height once a
-// section has rendered, keeping the scrollbar honest either way.
+// so fetch their diff; everything else is a placeholder sized by an estimate
+// of its rendered rows, wrapping included (lib/sectionEstimate: the cached
+// diff's rows, else the file's shape from GET …/shape, else its churn),
+// replaced by the measured height once a section has rendered, keeping the
+// scrollbar honest either way.
 
 import {
   memo,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -30,11 +33,19 @@ import { filesUnderDir, folderViewLabel } from "../lib/folderView.ts";
 import { reviewedKey, useInflight } from "../lib/inflight.ts";
 import { collapseReason } from "../lib/largeDiff.ts";
 import { isFetchedScope, rangeViewOf } from "../lib/scope.ts";
-import { nearIndices, OVERSCAN_PX, sectionHeightEstimate } from "../lib/sectionVirtualizer.ts";
-import { cachedDiffRowCount, useReview, useSession } from "../queries.ts";
+import {
+  MIN_SECTION_HEIGHT,
+  nearIndices,
+  OVERSCAN_PX,
+  sectionHeightEstimate,
+} from "../lib/sectionVirtualizer.ts";
+import { diffBodyHeight, shapeBodyHeight } from "../lib/sectionEstimate.ts";
+import { cachedMonoCharPx } from "../lib/wrapEstimate.ts";
+import { PrefetchContext } from "../lib/prefetchContext.ts";
+import { cachedDiffFile, useDiffShapes, useReview, useSession } from "../queries.ts";
 import { effectiveContext, openFileComposer, useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
-import { FileDiffBody } from "./DiffPane.tsx";
+import { FileDiffBody, PaneWidthContext, wrapCharsFor } from "./DiffPane.tsx";
 import { KrakenLoadingLine } from "./KrakenLoader.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { MoveStatusBanner } from "./MoveMarkers.tsx";
@@ -253,6 +264,11 @@ export const FolderDiff = ({
   const [near, setNear] = useState<ReadonlySet<string>>(() => seedNear(files, loadedLargeDiffs));
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
 
+  const prefetchFiles = useContext(PrefetchContext);
+  useEffect(() => {
+    prefetchFiles(files.filter((file) => near.has(file.path)));
+  }, [near, files, prefetchFiles]);
+
   // A different folder is a different document: reseed the near set from the
   // new files' estimates (the observer refines it as soon as it fires).
   const [seededFor, setSeededFor] = useState(dir);
@@ -276,6 +292,26 @@ export const FolderDiff = ({
   const measureKey = `${view} ${context} ${hideWhitespace} ${wrapEnabled} ${widthBucket}`;
   const measureKeyRef = useRef(measureKey);
   measureKeyRef.current = measureKey;
+
+  // A never-rendered section's estimate (lib/sectionEstimate.ts): from its
+  // cached diff's rows, else its shape, else its churn; wrapped at the
+  // pane's width once the diff font's width is known.
+  const shapes = useDiffShapes(true);
+  const paneWidth = useContext(PaneWidthContext);
+  const blameOpen = useUi((state) => state.blameGutterOpen);
+  const charPx = cachedMonoCharPx();
+  const chars =
+    wrapEnabled && charPx !== null && paneWidth.current !== null
+      ? wrapCharsFor({ tableWidthPx: paneWidth.current, blameOpen, splitRatio: 50, charPx })
+      : null;
+  const estimateBody = (file: FileView, gated: boolean): number => {
+    if (gated) return sectionHeightEstimate(file, true);
+    const cached = pr ? cachedDiffFile(pr, scope, file.path, context, hideWhitespace) : undefined;
+    if (cached) return Math.max(MIN_SECTION_HEIGHT, diffBodyHeight(cached, view, chars));
+    const shape = shapes?.get(file.path);
+    if (shape) return Math.max(MIN_SECTION_HEIGHT, shapeBodyHeight(shape, context, view, chars));
+    return sectionHeightEstimate(file, false);
+  };
 
   // With `wrap` on, a narrower pane re-wraps (and re-heights) every line, so a
   // height measured at one width says nothing about another. Bucketing rather
@@ -343,7 +379,12 @@ export const FolderDiff = ({
           if (entry.target.querySelector("[data-measurable-body]") === null) continue;
           const first = entry.target.firstElementChild;
           const header = first instanceof HTMLElement ? first.offsetHeight : SECTION_HEADER_HEIGHT;
-          const body = entry.boundingClientRect.height - header;
+          // The section's own (bottom) border stays when the body is swapped
+          // out, so it is no part of what the placeholder stands in for.
+          const section = entry.target;
+          const border =
+            section instanceof HTMLElement ? section.offsetHeight - section.clientHeight : 0;
+          const body = entry.boundingClientRect.height - header - border;
           if (body > 0) measured.current.set(`${measureKeyRef.current}|${path}`, body);
         }
         setNear((previous) => {
@@ -465,11 +506,7 @@ export const FolderDiff = ({
         // keeping a narrow-context height (see `sectionHeightEstimate`).
         const height =
           (gated ? undefined : measured.current.get(`${measureKey}|${file.path}`)) ??
-          sectionHeightEstimate(
-            file,
-            gated,
-            gated ? undefined : cachedDiffRowCount(pr, scope, file.path, context, hideWhitespace),
-          );
+          estimateBody(file, gated);
         return (
           <FileSection
             key={file.path}
@@ -557,6 +594,9 @@ const FileSection = memo(function FileSection({
           path={path}
           active={active}
           suppressMoveStatusBanner={true}
+          // The active section is a jump's target: its rows must be in the
+          // same commit, for the jump to find its line.
+          deferRows={!isActive}
           loading={<div className="file-section-loading" style={{ height: placeholderHeight }} />}
         />
       ) : (

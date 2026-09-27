@@ -1,0 +1,162 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import type { TestContext } from "node:test";
+
+import { tmpDir } from "./helpers/tmp.ts";
+
+const HOOK_SOURCE = join(import.meta.dirname, "..", ".githooks", "pre-push");
+const ZERO_SHA = "0000000000000000000000000000000000000000";
+
+const noPnpmPath = (): string =>
+  (process.env.PATH ?? "")
+    .split(":")
+    .filter((dir) => {
+      try {
+        return !existsSync(join(dir, "pnpm"));
+      } catch {
+        return false;
+      }
+    })
+    .join(":");
+
+const initRepo = (dir: string): void => {
+  execFileSync("git", ["init", "-q", "-b", "main", dir]);
+  execFileSync("git", ["-C", dir, "config", "user.name", "test"]);
+  execFileSync("git", ["-C", dir, "config", "user.email", "test@example.com"]);
+  execFileSync("git", ["-C", dir, "config", "commit.gpgsign", "false"]);
+};
+
+void test("pre-push hook fails closed on new branch touching web/ when no origin/main base exists", (t) => {
+  const dir = tmpDir(t, "purr-pre-push-web-");
+  initRepo(dir);
+
+  mkdirSync(join(dir, "web"), { recursive: true });
+  writeFileSync(join(dir, "web", "index.ts"), "export const x = 1;\n");
+  execFileSync("git", ["-C", dir, "add", "web/index.ts"]);
+  execFileSync("git", ["-C", dir, "commit", "-qm", "add web file"]);
+  const headSha = execFileSync("git", ["-C", dir, "rev-parse", "HEAD"], {
+    encoding: "utf8",
+  }).trim();
+
+  const hookTarget = join(dir, "pre-push");
+  copyFileSync(HOOK_SOURCE, hookTarget);
+
+  const stdin = `refs/heads/new ${headSha} refs/heads/new ${ZERO_SHA}\n`;
+  const result = spawnSync("sh", [hookTarget], {
+    cwd: dir,
+    input: stdin,
+    encoding: "utf8",
+    env: { ...process.env, PATH: noPnpmPath() },
+  });
+
+  assert.equal(
+    result.status,
+    1,
+    `expected hook to fail (status 1) when pnpm is missing; got status ${result.status}, stdout: ${result.stdout}, stderr: ${result.stderr}`,
+  );
+  assert.match(result.stderr, /pnpm not found/);
+});
+
+void test("pre-push hook exits 0 when PURR_SKIP_PERF=1 even when web/ is touched on a new branch", (t) => {
+  const dir = tmpDir(t, "purr-pre-push-skip-");
+  initRepo(dir);
+
+  mkdirSync(join(dir, "web"), { recursive: true });
+  writeFileSync(join(dir, "web", "index.ts"), "export const x = 1;\n");
+  execFileSync("git", ["-C", dir, "add", "web/index.ts"]);
+  execFileSync("git", ["-C", dir, "commit", "-qm", "add web file"]);
+  const headSha = execFileSync("git", ["-C", dir, "rev-parse", "HEAD"], {
+    encoding: "utf8",
+  }).trim();
+
+  const hookTarget = join(dir, "pre-push");
+  copyFileSync(HOOK_SOURCE, hookTarget);
+
+  const stdin = `refs/heads/new ${headSha} refs/heads/new ${ZERO_SHA}\n`;
+  const result = spawnSync("sh", [hookTarget], {
+    cwd: dir,
+    input: stdin,
+    encoding: "utf8",
+    env: { ...process.env, PATH: noPnpmPath(), PURR_SKIP_PERF: "1" },
+  });
+
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /performance gate skipped/);
+});
+
+void test("pre-push hook exits 0 with not needed when only docs/ is touched on a new branch", (t) => {
+  const dir = tmpDir(t, "purr-pre-push-docs-");
+  initRepo(dir);
+
+  mkdirSync(join(dir, "docs"), { recursive: true });
+  writeFileSync(join(dir, "docs", "readme.md"), "# docs\n");
+  execFileSync("git", ["-C", dir, "add", "docs/readme.md"]);
+  execFileSync("git", ["-C", dir, "commit", "-qm", "add doc"]);
+  const headSha = execFileSync("git", ["-C", dir, "rev-parse", "HEAD"], {
+    encoding: "utf8",
+  }).trim();
+
+  const hookTarget = join(dir, "pre-push");
+  copyFileSync(HOOK_SOURCE, hookTarget);
+
+  const stdin = `refs/heads/new ${headSha} refs/heads/new ${ZERO_SHA}\n`;
+  const result = spawnSync("sh", [hookTarget], {
+    cwd: dir,
+    input: stdin,
+    encoding: "utf8",
+    env: { ...process.env, PATH: noPnpmPath() },
+  });
+
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /no web, server or perf changes; performance gate not needed/);
+});
+
+/** A repo whose one commit touches web/, with the hook copied in; returns the hook's run for `remoteSha`. */
+const runWithRemote = (t: TestContext, prefix: string, remoteSha: (dir: string) => string) => {
+  const dir = tmpDir(t, prefix);
+  initRepo(dir);
+  mkdirSync(join(dir, "web"), { recursive: true });
+  writeFileSync(join(dir, "web", "index.ts"), "export const x = 1;\n");
+  execFileSync("git", ["-C", dir, "add", "web/index.ts"]);
+  execFileSync("git", ["-C", dir, "commit", "-qm", "add web file"]);
+  const headSha = execFileSync("git", ["-C", dir, "rev-parse", "HEAD"], {
+    encoding: "utf8",
+  }).trim();
+  const hookTarget = join(dir, "pre-push");
+  copyFileSync(HOOK_SOURCE, hookTarget);
+  return spawnSync("sh", [hookTarget], {
+    cwd: dir,
+    input: `refs/heads/main ${headSha} refs/heads/main ${remoteSha(dir)}\n`,
+    encoding: "utf8",
+    env: { ...process.env, PATH: noPnpmPath() },
+  });
+};
+
+void test("pre-push hook fails closed when the remote's commit is not present locally", (t) => {
+  const result = runWithRemote(t, "purr-pre-push-unknown-", () => "1".repeat(40));
+  assert.equal(
+    result.status,
+    1,
+    `expected the gate to run (and fail for want of pnpm); got status ${result.status}, stdout: ${result.stdout}, stderr: ${result.stderr}`,
+  );
+  assert.match(result.stderr, /pnpm not found/);
+});
+
+void test("pre-push hook fails closed when git cannot diff the pushed range", (t) => {
+  // An object that exists but is not a commit: `git diff` errors on the range.
+  const result = runWithRemote(t, "purr-pre-push-diff-error-", (dir) =>
+    execFileSync("git", ["-C", dir, "hash-object", "-w", "--stdin"], {
+      input: "not a commit\n",
+      encoding: "utf8",
+    }).trim(),
+  );
+  assert.equal(
+    result.status,
+    1,
+    `expected the gate to run (and fail for want of pnpm); got status ${result.status}, stdout: ${result.stdout}, stderr: ${result.stderr}`,
+  );
+  assert.match(result.stderr, /pnpm not found/);
+});

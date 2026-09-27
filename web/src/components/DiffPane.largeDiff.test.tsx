@@ -10,7 +10,7 @@ import type { SessionPayload } from "@purr/api-types";
 
 import { jumpToPendingComment, moveFile } from "../actions.ts";
 import { COLLAPSE_LINES } from "../lib/largeDiff.ts";
-import { notesKey, reviewKey, sessionKey } from "../queries.ts";
+import { highlightKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   emptyNotes,
@@ -23,29 +23,18 @@ import {
 import { useUi } from "../store.ts";
 import { DiffPane } from "./DiffPane.tsx";
 
-// The plain-render threshold is 5000 rendered lines in production — far too
-// many rows for jsdom. The classification itself is unit-tested in
-// lib/largeDiff.test.ts; here the threshold is lowered so a 4-line fixture
-// diff exercises the plain-render PATH (note + no hljs + no intraline).
-vi.mock("../lib/largeDiff.ts", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../lib/largeDiff.ts")>();
-  return {
-    ...actual,
-    renderPlain: (lines: number) => lines > 3,
-    renderWindowed: (lines: number) => lines > 3,
-  };
-});
-
 /** `queries.ts`'s `prKey` isn't exported; the diff query key mirrors it directly. */
 const prKey = "octo/purr#7";
 
-/** A 3-line diff (below the mocked plain threshold). */
+/** A 3-line diff: one small hunk, one chunk. */
 const smallDiff = (path: string) => ({
   whitespaceOnly: false,
   files: [
     {
       oldPath: path,
       path,
+      oldBlob: `old-${path}`,
+      newBlob: `new-${path}`,
       displayPath: path,
       status: "modified",
       binary: false,
@@ -67,13 +56,15 @@ const smallDiff = (path: string) => ({
   ],
 });
 
-/** A 4-line diff (above the mocked plain threshold) with an intraline pair. */
+/** A 4-line diff with an intraline pair (the "large" file's rows, once loaded). */
 const hugeDiff = (path: string) => ({
   whitespaceOnly: false,
   files: [
     {
       oldPath: path,
       path,
+      oldBlob: `old-${path}`,
+      newBlob: `new-${path}`,
       displayPath: path,
       status: "modified",
       binary: false,
@@ -201,8 +192,8 @@ class InertObserver {
   disconnect(): void {}
 }
 
-/** 260 add-lines: with CHUNK_ROWS=200 that's two chunks, the second of
- * which starts ~3.8k px down — beyond the seeded first viewport. */
+/** 260 add-lines: with CHUNK_ROWS=50 that's six chunks; the first two cover
+ * the seeded first viewport plus overscan (~2k px), the rest start beyond it. */
 const tallDiff = (path: string) => ({
   whitespaceOnly: false,
   files: [
@@ -233,7 +224,7 @@ const tallDiff = (path: string) => ({
 
 /*
  * These three are the suite's slowest synchronous renders (~380–500ms each,
- * against 7–49ms for their neighbours): 260 rows in two chunks, rendered
+ * against 7–49ms for their neighbours): 260 rows in six chunks, rendered
  * whole with no `await` anywhere and no nondeterministic input — the seed is
  * jsdom's constant `window.innerHeight`, and the describe installs its own
  * inert IntersectionObserver. So the only way they can fail is by running out
@@ -254,10 +245,10 @@ describe("windowed row chunks", () => {
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
     queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
     render(<DiffPane />, { wrapper });
-    // Chunk 1 (rows 1–200) is seeded; chunk 2 (rows 201–260) is a placeholder.
-    expect(document.querySelectorAll(".row-chunk-placeholder").length).toBe(1);
-    expect(screen.queryByText("line 1")).toBeTruthy();
-    expect(screen.queryByText("line 250")).toBeNull();
+    // Chunks 1–2 (rows 1–100) are seeded; chunks 3–6 are placeholders.
+    expect(document.querySelectorAll(".row-chunk-placeholder").length).toBe(4);
+    expect(document.querySelector('[data-right-key="RIGHT:1"]')).toBeTruthy();
+    expect(document.querySelector('[data-right-key="RIGHT:250"]')).toBeNull();
     const placeholder = document.querySelector<HTMLElement>(".row-chunk-placeholder tr");
     expect(Number.parseInt(placeholder!.style.height, 10)).toBeGreaterThan(0);
   }, 20000);
@@ -268,13 +259,13 @@ describe("windowed row chunks", () => {
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
     queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
     render(<DiffPane />, { wrapper });
-    expect(screen.queryByText("line 250")).toBeNull();
+    expect(document.querySelector('[data-right-key="RIGHT:250"]')).toBeNull();
     act(() => useUi.setState({ flashLine: "RIGHT:250" }));
-    expect(screen.queryByText("line 250")).toBeTruthy();
-    // …and it STAYS mounted once the flash clears (drafts/anchors persist).
+    expect(document.querySelector('[data-right-key="RIGHT:250"]')).toBeTruthy();
+    // …and stays mounted while nothing asks it to go (this observer never reports it leaving).
     act(() => useUi.setState({ flashLine: null }));
-    expect(screen.queryByText("line 250")).toBeTruthy();
-    expect(document.querySelectorAll(".row-chunk-placeholder").length).toBe(0);
+    expect(document.querySelector('[data-right-key="RIGHT:250"]')).toBeTruthy();
+    expect(document.querySelectorAll(".row-chunk-placeholder").length).toBe(3);
   }, 20000);
 
   it("force-mounts the chunk holding the composer target", () => {
@@ -284,27 +275,47 @@ describe("windowed row chunks", () => {
     queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
     render(<DiffPane />, { wrapper });
     act(() => useUi.setState({ composer: { path: "src/widget.ts", side: "RIGHT", line: 230 } }));
-    expect(screen.queryByText("line 230")).toBeTruthy();
+    expect(document.querySelector('[data-right-key="RIGHT:230"]')).toBeTruthy();
     expect(document.querySelector(".comment-row.composer textarea")).toBeTruthy();
   }, 20000);
 });
 
-describe("plain rendering past the huge threshold", () => {
-  beforeEach(() => resetUi({ ...baseUi, path: "big.ts", loadedLargeDiffs: new Set(["big.ts"]) }));
+describe("highlighting at any size", () => {
+  beforeEach(() => resetUi({ ...baseUi, path: "src/widget.ts" }));
 
-  it("drops hljs and intraline marks, and says so", () => {
-    renderPane();
-    expect(screen.getByText("Syntax highlighting disabled for this large diff")).toBeTruthy();
-    const table = document.querySelector(".diff-table")!;
-    // No hljs token spans, no intraline <mark>s — plain escaped text only
-    // (the del/add pair "value = 1;" → "value = 2;" would otherwise mark).
-    expect(table.querySelector('[class*="hljs-"]')).toBeNull();
-    expect(table.querySelector("mark")).toBeNull();
-    expect(table.textContent).toContain("const value = 2;");
-  });
-
-  it("keeps highlighting (and marks) below the threshold", () => {
-    resetUi({ ...baseUi, path: "src/widget.ts" });
+  it("highlights and marks a file with no size tier", () => {
+    const session = bigSession();
+    queryClient.setQueryData(
+      highlightKey(fixtureRef, "new-src/widget.ts", session.head, "src/widget.ts"),
+      {
+        blob: "new-src/widget.ts",
+        language: "typescript",
+        lines: [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          '<span class="hljs-keyword">const</span> same = 2;',
+          '<span class="hljs-keyword">const</span> fresh = 3;',
+        ],
+      },
+    );
+    queryClient.setQueryData(
+      highlightKey(fixtureRef, "old-src/widget.ts", session.base, "src/widget.ts"),
+      {
+        blob: "old-src/widget.ts",
+        language: "typescript",
+        lines: [
+          "",
+          "",
+          "",
+          '<span class="hljs-keyword">const</span> gone = 1;',
+          '<span class="hljs-keyword">const</span> same = 2;',
+        ],
+      },
+    );
     renderPane();
     expect(screen.queryByText("Syntax highlighting disabled for this large diff")).toBeNull();
     expect(document.querySelector('.diff-table [class*="hljs-"]')).toBeTruthy();

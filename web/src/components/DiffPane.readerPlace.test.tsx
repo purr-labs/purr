@@ -10,9 +10,18 @@ import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 
 import * as panels from "../lib/panels.ts";
-import { checkAnnotationsKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
+import * as chunkRecyclerModule from "../lib/chunkRecycler.ts";
+import { CHUNK_ROWS } from "../lib/largeDiff.ts";
+import { checkAnnotationsKey, highlightKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
-import { emptyNotes, fixtureRef, makeReview, makeSession, resetUi } from "../test/fixtures.tsx";
+import {
+  emptyNotes,
+  fixtureRef,
+  makeReview,
+  makeSession,
+  resetUi,
+  resizeEntryFor,
+} from "../test/fixtures.tsx";
 import { setShowCiAnnotations, setWrap, useUi } from "../store.ts";
 import { DiffPane } from "./DiffPane.tsx";
 
@@ -25,12 +34,17 @@ vi.mock("../lib/panels.ts", async (importOriginal) => {
 const prKey = "octo/purr#7";
 const ROWS = 60;
 
+const oldBlobOf = (path: string): string => `old-${path}`;
+const newBlobOf = (path: string): string => `new-${path}`;
+
 const diffFor = (path: string, text: (i: number) => string = (i) => `line ${i}`) => ({
   whitespaceOnly: false,
   files: [
     {
       oldPath: path,
       path,
+      oldBlob: oldBlobOf(path),
+      newBlob: newBlobOf(path),
       displayPath: path,
       status: "modified",
       binary: false,
@@ -56,7 +70,11 @@ const diffFor = (path: string, text: (i: number) => string = (i) => `line ${i}`)
 let scroller: HTMLElement;
 /** Row height: 20px, or 40px while `wrap` is on and the row's text is long. */
 const rowHeight = (row: HTMLTableRowElement): number =>
-  useUi.getState().wrap && (row.textContent ?? "").length > 40 ? 40 : 20;
+  row.style.height
+    ? Number.parseFloat(row.style.height)
+    : useUi.getState().wrap && (row.textContent ?? "").length > 40
+      ? 40
+      : 20;
 
 const rowDocTop = (row: HTMLTableRowElement): number => {
   let top = 0;
@@ -69,8 +87,17 @@ const rowDocTop = (row: HTMLTableRowElement): number => {
 
 const installLayoutModel = (): void => {
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
-    if (this === scroller) return new DOMRect(0, 0, 800, 500);
-    const scrollTop = scroller?.scrollTop ?? 0;
+    if (this === scroller || this.classList.contains("diff")) return new DOMRect(0, 0, 800, 500);
+    const scrollerEl =
+      this.closest<HTMLElement>(".diff") ??
+      (this instanceof HTMLElement && this.classList.contains("diff") ? this : scroller);
+    const scrollTop = scrollerEl?.scrollTop ?? 0;
+    if (this instanceof HTMLTableSectionElement) {
+      const rows = [...this.rows];
+      const top = rows[0] ? rowDocTop(rows[0]) : 0;
+      const height = rows.reduce((sum, row) => sum + rowHeight(row), 0);
+      return new DOMRect(0, top - scrollTop, 800, height);
+    }
     const row = this.closest("tr");
     if (row) return new DOMRect(0, rowDocTop(row) - scrollTop, 800, rowHeight(row));
     return new DOMRect(0, -scrollTop, 800, ROWS * 20);
@@ -91,7 +118,20 @@ const seed = (path: string, text?: (i: number) => string): void => {
 
 const renderPane = (path: string, focusLine: string | null = null): void => {
   resetUi({ scope: "head", path, hideWhitespace: true, booted: true, view: "split", focusLine });
-  queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+  const session = makeSession();
+  queryClient.setQueryData(sessionKey(fixtureRef), session);
+  // Each side's highlighting is already known (and unhighlighted), so no test
+  // depends on a /highlight fetch that nothing answers.
+  for (const [blob, rev] of [
+    [oldBlobOf(path), session.base],
+    [newBlobOf(path), session.head],
+  ] as const) {
+    queryClient.setQueryData(highlightKey(fixtureRef, blob, rev, path), {
+      blob,
+      language: null,
+      lines: null,
+    });
+  }
   queryClient.setQueryData(reviewKey(fixtureRef), makeReview());
   queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
   render(<DiffPane />, { wrapper });
@@ -185,6 +225,31 @@ describe("reader place: documents and intents", TIMEOUT, () => {
     act(() => setWrap(false));
     await settle();
     expect(Math.abs(scroller.scrollTop - before)).toBeLessThan(40);
+  });
+
+  it("the swap of server-highlighted HTML cannot move the reader", async () => {
+    const session = makeSession();
+    seed("src/a.ts");
+    renderPane("src/a.ts", "RIGHT:35");
+    await vi.waitFor(() =>
+      expect(document.querySelector('tr[data-right-key="RIGHT:35"]')).toBeTruthy(),
+    );
+    scrollTo(600);
+    const before = topOf('tr[data-right-key="RIGHT:35"]');
+    queryClient.setQueryData(
+      highlightKey(fixtureRef, newBlobOf("src/a.ts"), session.head, "src/a.ts"),
+      {
+        blob: newBlobOf("src/a.ts"),
+        language: "typescript",
+        lines: Array.from(
+          { length: ROWS },
+          (_, i) => `<span class="hljs-keyword">const</span> line ${i + 1}`,
+        ),
+      },
+    );
+    await settle(100);
+    expect(document.querySelector(".diff-table .hljs-keyword")).toBeTruthy();
+    expect(topOf('tr[data-right-key="RIGHT:35"]')).toBe(before);
   });
 });
 
@@ -290,12 +355,26 @@ describe("reader place: the split divider", TIMEOUT, () => {
     vi.stubGlobal(
       "ResizeObserver",
       class StubObserver implements ResizeObserver {
+        private readonly targets: Element[] = [];
         constructor(callback: ResizeObserverCallback) {
-          observers.push(() => callback([], this));
+          observers.push(() => {
+            const entries = this.targets.map((target) =>
+              resizeEntryFor(target, target.getBoundingClientRect().width),
+            );
+            callback(entries, this);
+          });
         }
-        observe(): void {}
+        observe(target: Element): void {
+          this.targets.push(target);
+        }
         unobserve(): void {}
         disconnect(): void {}
+      },
+    );
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
+      function (this: HTMLElement) {
+        if (this === scroller) return 800;
+        return 0;
       },
     );
     // The content's height is what the observer reports; rows sum to it.
@@ -825,4 +904,267 @@ describe("reader place: a refetched file on the same document", TIMEOUT, () => {
     await settle(200);
     expect(topOf('tr[data-right-key="RIGHT:40"]')).toBe(before);
   });
+});
+
+/** An IntersectionObserver the test drives: it reports a chunk entering or leaving on demand. */
+class DrivenObserver {
+  static all: DrivenObserver[] = [];
+  /** Where the test last put each target: in the near band or out of it. */
+  static near = new Map<Element, boolean>();
+  readonly targets: Element[] = [];
+  constructor(private readonly callback: (entries: IntersectionObserverEntry[]) => void) {
+    DrivenObserver.all.push(this);
+  }
+  /** Like a real observer, (re-)observing a target reports its current intersection, asynchronously. */
+  observe(target: Element): void {
+    this.targets.push(target);
+    if (!DrivenObserver.near.has(target)) return;
+    setTimeout(() => {
+      const near = DrivenObserver.near.get(target);
+      if (near !== undefined && this.targets.includes(target)) this.fire(target, near);
+    }, 0);
+  }
+  unobserve(target: Element): void {
+    const at = this.targets.indexOf(target);
+    if (at >= 0) this.targets.splice(at, 1);
+  }
+  disconnect(): void {
+    DrivenObserver.all = DrivenObserver.all.filter((observer) => observer !== this);
+  }
+  fire(target: Element, isIntersecting: boolean): void {
+    const rect = target.getBoundingClientRect();
+    const entry: IntersectionObserverEntry = {
+      boundingClientRect: rect,
+      intersectionRatio: isIntersecting ? 1 : 0,
+      intersectionRect: rect,
+      isIntersecting,
+      rootBounds: null,
+      target,
+      time: 0,
+    };
+    this.callback([entry]);
+  }
+}
+
+/** The chunk `<tbody>` holding the row with `key`, or its placeholder by position. */
+const chunkOf = (key: string): Element =>
+  document.querySelector(`tr[data-right-key="${key}"]`)!.closest("tbody")!;
+
+const allChunks = (): Element[] => [...document.querySelectorAll(".diff-table > tbody")];
+
+/** Reports `target` entering or leaving the near band to every observer watching it. */
+const report = (target: Element, isIntersecting: boolean): void => {
+  DrivenObserver.near.set(target, isIntersecting);
+  for (const observer of DrivenObserver.all) {
+    if (observer.targets.includes(target)) observer.fire(target, isIntersecting);
+  }
+};
+
+const drive = (target: Element, isIntersecting: boolean): void => {
+  act(() => report(target, isIntersecting));
+};
+
+/** 260 rows of mixed length: three chunks, heights 20px or 40px while wrapped. */
+const seedTall = (): void => {
+  const lines = Array.from({ length: 260 }, (_, i) => ({
+    type: "add",
+    oldNumber: null,
+    newNumber: i + 1,
+    text: alternatingLong(i + 1),
+  }));
+  const file = {
+    ...diffFor("src/a.ts").files[0]!,
+    additions: 260,
+    hunks: [{ header: "", oldStart: 0, newStart: 1, lines }],
+  };
+  for (const context of [3, 12]) {
+    queryClient.setQueryData(["diff", prKey, "head", "src/a.ts", context, true], {
+      whitespaceOnly: false,
+      files: [file],
+    });
+  }
+};
+
+describe("reader place: recycled chunks", TIMEOUT, () => {
+  beforeEach(() => {
+    installLayoutModel();
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) {
+      const pane = this.closest<HTMLElement>(".diff");
+      if (!pane) return;
+      const rect = this.getBoundingClientRect();
+      pane.scrollTop += rect.top + rect.height / 2 - 250;
+      pane.dispatchEvent(new Event("scroll"));
+    });
+    DrivenObserver.all = [];
+    DrivenObserver.near = new Map();
+    vi.stubGlobal("IntersectionObserver", DrivenObserver);
+  });
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  /** Mounts every chunk (all "near"), as a reader who scrolled through would have. */
+  const mountAll = async (): Promise<void> => {
+    for (const target of allChunks()) drive(target, true);
+    await settle(50);
+  };
+
+  it("a chunk recycled above the reader leaves the focused line where it was", async () => {
+    seedTall();
+    renderPane("src/a.ts", "RIGHT:180");
+    await mountAll();
+    await vi.waitFor(() =>
+      expect(document.querySelector('tr[data-right-key="RIGHT:180"]')).toBeTruthy(),
+    );
+    scrollTo(3020);
+    await settle(700); // past any window the mount opened
+    const before = topOf('tr[data-right-key="RIGHT:180"]');
+    const first = chunkOf("RIGHT:1");
+    drive(first, false);
+    await settle(50);
+    expect(first.classList.contains("row-chunk-placeholder")).toBe(true);
+    expect(topOf('tr[data-right-key="RIGHT:180"]')).toBe(before);
+  });
+
+  it("a jump into a recycled chunk mounts it in the same render", async () => {
+    seedTall();
+    renderPane("src/a.ts", "RIGHT:180");
+    await mountAll();
+    await settle(700);
+    const first = chunkOf("RIGHT:1");
+    drive(first, false);
+    await settle(50);
+    expect(document.querySelector('tr[data-right-key="RIGHT:5"]')).toBeNull();
+    act(() => useUi.setState({ flashLine: "RIGHT:5" }));
+    expect(document.querySelector('tr[data-right-key="RIGHT:5"]')).toBeTruthy();
+    act(() => useUi.setState({ flashLine: null }));
+    expect(document.querySelector('tr[data-right-key="RIGHT:5"]')).toBeTruthy();
+  });
+
+  it("a chunk with an open composer keeps its text and stays mounted when it scrolls away", async () => {
+    let unmounted = false;
+    const realCreate = chunkRecyclerModule.createChunkRecycler;
+    vi.spyOn(chunkRecyclerModule, "createChunkRecycler").mockImplementation((deps) => {
+      const recycler = realCreate(deps);
+      return {
+        ...recycler,
+        requestUnmount: (element, request) => {
+          const original = request.unmount;
+          recycler.requestUnmount(element, {
+            ...request,
+            unmount: () => {
+              unmounted = true;
+              original();
+            },
+          });
+        },
+      };
+    });
+    seedTall();
+    renderPane("src/a.ts", "RIGHT:180");
+    await mountAll();
+    await settle(700);
+    act(() =>
+      useUi.setState({
+        composer: { path: "src/a.ts", side: "RIGHT", line: 10 },
+        focusLine: "RIGHT:180",
+      }),
+    );
+    const box = await vi.waitFor(() => {
+      const found = document.querySelector<HTMLTextAreaElement>(".comment-row.composer textarea");
+      expect(found).toBeTruthy();
+      return found!;
+    });
+    fireEvent.change(box, { target: { value: "half a thought" } });
+    drive(chunkOf("RIGHT:1"), false);
+    await settle(50);
+    expect(unmounted).toBe(false);
+    expect(document.querySelector('tr[data-right-key="RIGHT:10"]')).toBeTruthy();
+    expect(
+      document.querySelector<HTMLTextAreaElement>(".comment-row.composer textarea")?.value,
+    ).toBe("half a thought");
+  });
+
+  it("a pinned chunk that left the band unmounts once its pin clears", async () => {
+    seedTall();
+    renderPane("src/a.ts", "RIGHT:180");
+    await mountAll();
+    await settle(700);
+    act(() => useUi.setState({ focusLine: "RIGHT:5" }));
+    await settle(700);
+    const first = chunkOf("RIGHT:1");
+    drive(first, false);
+    await settle(50);
+    expect(first.classList.contains("row-chunk-placeholder")).toBe(false);
+    act(() => useUi.setState({ focusLine: "RIGHT:180" }));
+    await settle(700);
+    expect(first.classList.contains("row-chunk-placeholder")).toBe(true);
+  });
+
+  it("a chunk whose mount lands after it left the band unmounts again", async () => {
+    seedTall();
+    renderPane("src/a.ts", "RIGHT:180");
+    await settle(50);
+    const late = allChunks()[4]!;
+    expect(late.classList.contains("row-chunk-placeholder")).toBe(true);
+    // In and out before the transition that mounts it renders.
+    act(() => {
+      report(late, true);
+      report(late, false);
+    });
+    await settle(50);
+    expect(late.classList.contains("row-chunk-placeholder")).toBe(true);
+  });
+
+  it("an unmount waits for the correction session to end", async () => {
+    seedTall();
+    renderPane("src/a.ts", "RIGHT:180");
+    await mountAll();
+    await settle(700);
+    act(() => setWrap(false)); // opens a 600ms session
+    const first = chunkOf("RIGHT:1");
+    drive(first, false);
+    await settle(50);
+    expect(first.classList.contains("row-chunk-placeholder")).toBe(false);
+    await settle(700);
+    expect(first.classList.contains("row-chunk-placeholder")).toBe(true);
+  });
+
+  // 50 chunks show the bound as well as 200 would; the browser benchmark
+  // (perf/, `single-full-scroll`) scrolls the 10,000-line file for real.
+  it(
+    "scrolling a 2,500-line file end to end keeps the mounted rows bounded",
+    { timeout: 20_000 },
+    async () => {
+      const lines = Array.from({ length: 2_500 }, (_, i) => ({
+        type: "add",
+        oldNumber: null,
+        newNumber: i + 1,
+        text: `l${i + 1}`,
+      }));
+      const file = {
+        ...diffFor("src/a.ts").files[0]!,
+        additions: 2_500,
+        hunks: [{ header: "", oldStart: 0, newStart: 1, lines }],
+      };
+      queryClient.setQueryData(["diff", prKey, "head", "src/a.ts", 3, true], {
+        whitespaceOnly: false,
+        files: [file],
+      });
+      renderPane("src/a.ts");
+      await settle(50);
+      // The near band moves down the file: each step one chunk enters, the one three back leaves.
+      for (let index = 0; index < allChunks().length; index++) {
+        drive(allChunks()[index]!, true);
+        if (index >= 3) drive(allChunks()[index - 3]!, false);
+        await settle(20);
+        expect(document.querySelectorAll("tr[data-right-key]").length).toBeLessThanOrEqual(
+          4 * CHUNK_ROWS,
+        );
+      }
+    },
+  );
 });

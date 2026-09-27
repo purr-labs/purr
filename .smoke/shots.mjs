@@ -25,10 +25,11 @@
 import cp from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { ChromeClient, getFreePort } from "./cdp.mjs";
 
 const ROOT_DIR = path.resolve(fileURLToPath(import.meta.url), "../..");
 
@@ -89,18 +90,6 @@ function checkStaleBuild(rootDir) {
     console.error("Error: web/dist is stale (older than web/src). Run 'pnpm build:web' first.");
     process.exit(1);
   }
-}
-
-/** Get a free port on localhost. */
-async function getFreePort() {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.listen(0, "127.0.0.1", () => {
-      const port = srv.address().port;
-      srv.close(() => resolve(port));
-    });
-    srv.on("error", reject);
-  });
 }
 
 /** Enforce the RFC selector rule: only role, aria-*, data-*, id, tag. No .class. */
@@ -171,132 +160,6 @@ async function bootServer(rootDir, port, fixture) {
 }
 
 // -------------------------------------------------------------- Chrome & CDP
-
-class ChromeClient {
-  static async launch(chromeProfileDir, options = {}) {
-    fs.mkdirSync(chromeProfileDir, { recursive: true });
-    const args = [
-      "--headless=new",
-      "--no-sandbox",
-      "--disable-gpu",
-      "--disable-dev-shm-usage",
-      "--remote-debugging-port=0",
-      `--user-data-dir=${chromeProfileDir}`,
-      "--window-size=1440,900",
-      "--force-color-profile=srgb",
-      "--font-render-hinting=none",
-      "--disable-lcd-text",
-      "--lang=en-US",
-      "--no-first-run",
-      "--disable-extensions",
-      "--disable-background-networking",
-      "--hide-scrollbars",
-      "--disable-skia-runtime-opts",
-      "--disable-smooth-scrolling",
-    ];
-    if (options.reducedMotion) {
-      args.push("--force-prefers-reduced-motion");
-    }
-
-    const activePortFile = path.join(chromeProfileDir, "DevToolsActivePort");
-    if (fs.existsSync(activePortFile)) {
-      try {
-        fs.rmSync(activePortFile, { force: true });
-      } catch {}
-    }
-
-    const proc = cp.spawn("google-chrome", args, {
-      stdio: ["ignore", "ignore", "ignore"],
-    });
-
-    let port = 0;
-    let versionData = null;
-    const start = Date.now();
-    while (Date.now() - start < 10000) {
-      if (fs.existsSync(activePortFile)) {
-        const text = fs.readFileSync(activePortFile, "utf8").trim();
-        if (text) {
-          const candidatePort = parseInt(text.split("\n")[0].trim(), 10);
-          if (candidatePort > 0) {
-            try {
-              const vRes = await fetch(`http://127.0.0.1:${candidatePort}/json/version`);
-              if (vRes.ok) {
-                versionData = await vRes.json();
-                port = candidatePort;
-                break;
-              }
-            } catch {
-              // waiting for port to accept connections
-            }
-          }
-        }
-      }
-      await new Promise((r) => setTimeout(r, 50));
-    }
-    if (!port || !versionData) {
-      proc.kill("SIGTERM");
-      throw new Error("Failed to connect to Chrome DevToolsActivePort within 10s");
-    }
-
-    const ws = new WebSocket(versionData.webSocketDebuggerUrl);
-    await new Promise((resolve, reject) => {
-      ws.addEventListener("open", resolve, { once: true });
-      ws.addEventListener("error", reject, { once: true });
-    });
-
-    return new ChromeClient(proc, ws, port, versionData, chromeProfileDir, args);
-  }
-
-  constructor(proc, ws, port, versionData, profileDir, args) {
-    this.proc = proc;
-    this.ws = ws;
-    this.port = port;
-    this.versionData = versionData;
-    this.profileDir = profileDir;
-    this.args = args;
-    this.nextId = 1;
-    this.pending = new Map();
-    this.eventListeners = new Set();
-
-    this.ws.addEventListener("message", (evt) => {
-      const msg = JSON.parse(evt.data);
-      if (msg.id && this.pending.has(msg.id)) {
-        const { resolve, reject } = this.pending.get(msg.id);
-        this.pending.delete(msg.id);
-        if (msg.error) reject(new Error(msg.error.message));
-        else resolve(msg.result);
-      }
-      for (const listener of this.eventListeners) {
-        listener(msg);
-      }
-    });
-  }
-
-  send(method, params = {}, sessionId) {
-    return new Promise((resolve, reject) => {
-      const id = this.nextId++;
-      this.pending.set(id, { resolve, reject });
-      const payload = { id, method, params };
-      if (sessionId) payload.sessionId = sessionId;
-      this.ws.send(JSON.stringify(payload));
-    });
-  }
-
-  async createSession(viewport = { width: 1440, height: 900 }) {
-    const { targetId } = await this.send("Target.createTarget", { url: "about:blank" });
-    const { sessionId } = await this.send("Target.attachToTarget", { targetId, flatten: true });
-    return new TargetSession(this, targetId, sessionId, viewport);
-  }
-
-  async close() {
-    this.ws.close();
-    this.proc.kill("SIGTERM");
-    await new Promise((resolve) => this.proc.on("exit", resolve));
-    try {
-      fs.rmSync(this.profileDir, { recursive: true, force: true });
-    } catch {}
-  }
-}
 
 class TargetSession {
   constructor(client, targetId, sessionId, viewport) {
@@ -851,7 +714,11 @@ async function runCapture(options) {
 
         const port = await getFreePort();
         const server = await bootServer(rootDir, port, scenario.fixture);
-        const session = await chrome.createSession();
+        const { targetId, sessionId } = await chrome.createTarget();
+        const session = new TargetSession(chrome, targetId, sessionId, {
+          width: 1440,
+          height: 900,
+        });
 
         const scenarioOutDir = path.join(outDir, scenario.name, themeName);
         fs.mkdirSync(scenarioOutDir, { recursive: true });

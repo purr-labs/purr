@@ -10,7 +10,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, QueryObserver, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 import { useState } from "react";
@@ -200,6 +200,28 @@ describe("useCachedQuery does not become an observer", () => {
     }
     expect(subscribe.mock.calls.length).toBe(afterMount);
     subscribe.mockRestore();
+  });
+
+  it("ignores observers joining and leaving the cache, which cannot change what it reads", () => {
+    // Every useQuery mount and unmount is an observer event on the shared
+    // cache: dozens per folder section as sections come and go mid-scroll.
+    // Re-deriving every reader's signature for each of them was pure churn.
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(KEY, "first");
+    client.setQueryData(["unrelated"], 1);
+    render(<CacheOnlyReader />, { wrapper: wrapperFor(client) });
+    const reads = vi.spyOn(client, "getQueryState");
+    const observer = new QueryObserver(client, {
+      queryKey: ["unrelated"],
+      queryFn: () => Promise.resolve(1),
+      staleTime: Infinity,
+    });
+    const unsubscribe = observer.subscribe(() => {});
+    unsubscribe();
+    expect(reads).not.toHaveBeenCalled();
+    reads.mockRestore();
   });
 
   it("serves a variable-length key list, which is what a tab strip needs", async () => {

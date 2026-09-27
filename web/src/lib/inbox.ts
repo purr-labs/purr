@@ -185,6 +185,8 @@ export const originalExcerpt = (thread: ReviewThreadPayload): Excerpt | null => 
   if (anchor === null) return null;
   const file: DiffFile = {
     oldPath: thread.path,
+    oldBlob: null,
+    newBlob: null,
     path: thread.path,
     status: "modified",
     binary: false,

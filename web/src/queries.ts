@@ -17,7 +17,13 @@ import type {
   CheckAnnotationsPayload,
   CommitDetailPayload,
   ConnectivityPayload,
+  DiffFile,
+  DiffBulkPayload,
   DiffResponse,
+  DiffShapeFile,
+  DiffShapePayload,
+  HighlightBulkPayload,
+  HighlightPayload,
   HistoryPayload,
   NotesPayload,
   MarksPayload,
@@ -45,6 +51,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { notifyManager } from "@tanstack/react-query";
 
+import { MAX_DIFF_BULK_PATHS, MAX_HIGHLIGHT_BULK_SIDES } from "@purr/api-types";
 import { api, post } from "./api.ts";
 import type { CommentLinkContext } from "./lib/commentLinkTarget.ts";
 import { deriveCourt, type CourtVerdict } from "./lib/court.ts";
@@ -89,6 +96,17 @@ export const fetchCheckAnnotations = (
 
 export const fetchReview = (ref: PrRefPayload): Promise<ReviewPayload> =>
   api<ReviewPayload>(`${prPath(ref)}/review`);
+
+/** One blob's highlighting: keyed by the blob oid the diff names, plus the rev and path it is fetched by. */
+export const highlightKey = (pr: PrRefPayload, blob: string, rev: string, path: string) =>
+  ["highlight", prKey(pr), blob, rev, path] as const;
+
+export const fetchHighlight = (
+  pr: PrRefPayload,
+  rev: string,
+  path: string,
+): Promise<HighlightPayload> =>
+  api<HighlightPayload>(`${prPath(pr)}/highlight?${new URLSearchParams({ rev, path })}`);
 
 /**
  * The open PR, but only once the top-level route is FINAL. Every PR-scoped query
@@ -990,6 +1008,159 @@ export const useMoveComparison = (
   });
 };
 
+/** The cache key `useDiff` reads one file's diff at one set of display prefs under. */
+export const diffKey = (
+  pr: PrRefPayload,
+  scope: string,
+  path: string,
+  context: number,
+  hideWhitespace: boolean,
+) => ["diff", prKey(pr), scope, path, context, hideWhitespace] as const;
+
+export const shapeKey = (pr: PrRefPayload, scope: string, head: string, hideWhitespace: boolean) =>
+  ["shape", prKey(pr), scope, head, hideWhitespace] as const;
+
+const shapesByPath = (data: DiffShapePayload): ReadonlyMap<string, DiffShapeFile> =>
+  new Map(data.files.map((file) => [file.path, file]));
+
+/**
+ * Every file's shape across the scope (GET …/shape), by path: what the folder
+ * view estimates never-rendered sections from. Keyed by the head too, so a
+ * push is a new shape.
+ */
+export const useDiffShapes = (enabled: boolean): ReadonlyMap<string, DiffShapeFile> | undefined => {
+  const pr = useUi((state) => state.pr);
+  const scope = useUi((state) => state.scope);
+  const hideWhitespace = useUi((state) => state.hideWhitespace);
+  const head = useSession().data?.head ?? null;
+  return useQuery({
+    queryKey: pr && head ? shapeKey(pr, scope, head, hideWhitespace) : ["shape", "none"],
+    enabled: enabled && pr !== null && head !== null,
+    staleTime: Infinity,
+    queryFn: () => {
+      const params = new URLSearchParams();
+      if (scope !== "head") params.set("commit", scope);
+      if (hideWhitespace) params.set("ws", "hide");
+      return api<DiffShapePayload>(`${prPath(pr!)}/shape?${params}`);
+    },
+    select: shapesByPath,
+  }).data;
+};
+
+/** How long a prefetched diff counts as fresh. */
+export const DIFF_PREFETCH_STALE_MS = 5 * 60_000;
+
+/** How long a prefetched entry no pane reads is kept (the app's own default is the session). */
+const PREFETCH_GC_MS = 10 * 60_000;
+
+/**
+ * Fills the exact cache entry `useDiff` reads for this context. A prefetch no
+ * pane goes on to read is collected after 10 minutes (the app's own default
+ * keeps entries for the session); a pane that reads it raises it to that.
+ */
+export const prefetchDiff = (
+  pr: PrRefPayload,
+  scope: string,
+  path: string,
+  context: number,
+  hideWhitespace: boolean,
+): Promise<void> =>
+  queryClient.prefetchQuery({
+    queryKey: diffKey(pr, scope, path, context, hideWhitespace),
+    queryFn: () => {
+      const params = new URLSearchParams({ path, context: String(context) });
+      if (scope !== "head") params.set("commit", scope);
+      if (hideWhitespace) params.set("ws", "hide");
+      return api<DiffResponse>(`${prPath(pr)}/diff?${params}`);
+    },
+    staleTime: DIFF_PREFETCH_STALE_MS,
+    gcTime: PREFETCH_GC_MS,
+  });
+
+/** Whether the cache holds `queryKey`'s data, not invalidated and younger than `staleMs`. */
+export const cachedFresh = (queryKey: readonly unknown[], staleMs: number): boolean => {
+  const state = queryClient.getQueryState(queryKey);
+  return (
+    state?.data !== undefined && !state.isInvalidated && Date.now() - state.dataUpdatedAt < staleMs
+  );
+};
+
+/** Puts `data` in `queryKey`'s entry as a prefetch would: fresh for `staleTime`, collected unread. */
+const seedPrefetched = (
+  queryKey: readonly unknown[],
+  data: unknown,
+  staleTime: number,
+): Promise<void> =>
+  // oxlint-disable-next-line @tanstack/query/exhaustive-deps -- `data` is the value being stored under `queryKey`, not an input to it
+  queryClient.prefetchQuery({
+    queryKey,
+    queryFn: () => data,
+    staleTime,
+    gcTime: PREFETCH_GC_MS,
+  });
+
+/**
+ * Many files' diffs in one request (POST …/diff/bulk), each into the exact
+ * entry `useDiff` reads for it: the server answers each path exactly as its
+ * own GET …/diff would, so nothing here is inferred.
+ */
+export const prefetchDiffs = async (
+  pr: PrRefPayload,
+  scope: string,
+  paths: readonly string[],
+  context: number,
+  hideWhitespace: boolean,
+): Promise<void> => {
+  for (let start = 0; start < paths.length; start += MAX_DIFF_BULK_PATHS) {
+    const chunk = paths.slice(start, start + MAX_DIFF_BULK_PATHS);
+    const { diffs } = await post<DiffBulkPayload>(`${prPath(pr)}/diff/bulk`, {
+      paths: chunk,
+      context,
+      ...(hideWhitespace ? { ws: "hide" } : {}),
+      ...(scope === "head" ? {} : { commit: scope }),
+    });
+    await Promise.all(
+      chunk.flatMap((path, index) => {
+        const diff = diffs[index];
+        return diff
+          ? [
+              seedPrefetched(
+                diffKey(pr, scope, path, context, hideWhitespace),
+                diff,
+                DIFF_PREFETCH_STALE_MS,
+              ),
+            ]
+          : [];
+      }),
+    );
+  }
+};
+
+/**
+ * Many sides' highlighting in one request (POST …/highlight/bulk), each into
+ * the exact entry `useBlobHighlight` reads for that side's blob (which checks
+ * the payload's blob against the diff's, as for a single fetch).
+ */
+export const prefetchHighlights = async (
+  pr: PrRefPayload,
+  sides: readonly { blob: string; rev: string; path: string }[],
+): Promise<void> => {
+  for (let start = 0; start < sides.length; start += MAX_HIGHLIGHT_BULK_SIDES) {
+    const chunk = sides.slice(start, start + MAX_HIGHLIGHT_BULK_SIDES);
+    const answer = await post<HighlightBulkPayload>(`${prPath(pr)}/highlight/bulk`, {
+      sides: chunk.map(({ rev, path }) => ({ rev, path })),
+    });
+    await Promise.all(
+      chunk.flatMap((side, index) => {
+        const payload = answer.sides[index];
+        return payload
+          ? [seedPrefetched(highlightKey(pr, side.blob, side.rev, side.path), payload, Infinity)]
+          : [];
+      }),
+    );
+  }
+};
+
 /** Prefetches full context in the background so switching context is instantaneous. */
 export const prefetchFullDiff = (
   pr: PrRefPayload | null,
@@ -998,17 +1169,7 @@ export const prefetchFullDiff = (
   hideWhitespace: boolean,
 ): void => {
   if (!pr || !path) return;
-  void queryClient.prefetchQuery({
-    queryKey: ["diff", prKey(pr), scope, path, 100000, hideWhitespace] as const,
-    queryFn: ({ queryKey }) => {
-      const [, , queryScope, queryPath, queryContext, queryWs] = queryKey;
-      const params = new URLSearchParams({ path: queryPath, context: String(queryContext) });
-      if (queryScope !== "head") params.set("commit", queryScope);
-      if (queryWs) params.set("ws", "hide");
-      return api<DiffResponse>(`${prPath(pr)}/diff?${params}`);
-    },
-    staleTime: 1000 * 60 * 5,
-  });
+  void prefetchDiff(pr, scope, path, 100000, hideWhitespace);
 };
 
 /**
@@ -1019,8 +1180,8 @@ export const prefetchFullDiff = (
  * deletions`, all `FileView` carries) describes a narrow-context diff; at full
  * context the same file renders its whole length, and a placeholder sized from
  * churn under-reserves by a factor that switches the near-set virtualizer off.
- * Anything already fetched — which, after a bulk fetch, is every file in the PR
- * — can answer exactly instead of guessing.
+ * Anything already fetched (the files the reader has seen, or the idle
+ * prefetch has fetched at Full context) can answer exactly instead of guessing.
  *
  * A plain cache read, deliberately not a subscription: it only ever widens a
  * placeholder estimate, and a section that has rendered has a real measurement
@@ -1033,18 +1194,21 @@ export const cachedDiffRowCount = (
   context: number,
   hideWhitespace: boolean,
 ): number | undefined => {
-  if (!pr) return undefined;
-  const cached = queryClient.getQueryData<DiffResponse>([
-    "diff",
-    prKey(pr),
-    scope,
-    path,
-    context,
-    hideWhitespace,
-  ]);
-  const file = cached?.files.find((entry) => (entry.displayPath ?? entry.path) === path);
+  const file = pr ? cachedDiffFile(pr, scope, path, context, hideWhitespace) : undefined;
   return file ? file.hunks.reduce((total, hunk) => total + hunk.lines.length, 0) : undefined;
 };
+
+/** One file's diff at one set of display prefs, if it is in the cache (a plain read). */
+export const cachedDiffFile = (
+  pr: PrRefPayload,
+  scope: string,
+  path: string,
+  context: number,
+  hideWhitespace: boolean,
+): DiffFile | undefined =>
+  queryClient
+    .getQueryData<DiffResponse>(diffKey(pr, scope, path, context, hideWhitespace))
+    ?.files.find((entry) => (entry.displayPath ?? entry.path) === path);
 
 /** The whole-PR diff at one set of display prefs — the folder view's warm-up
  * fetch, and its own cache entry so repeat callers dedupe. */

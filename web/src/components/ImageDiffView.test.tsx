@@ -7,6 +7,8 @@ import { fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
 const makeImageFile = (overrides?: Partial<DiffFile>): DiffFile => ({
   oldPath: "assets/logo.png",
   path: "assets/logo.png",
+  oldBlob: null,
+  newBlob: null,
   displayPath: "assets/logo.png",
   status: "modified",
   binary: true,

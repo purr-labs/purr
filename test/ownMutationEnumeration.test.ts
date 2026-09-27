@@ -68,6 +68,8 @@ const EXEMPT: readonly (readonly [route: string, why: string])[] = [
   ["POST /api/attachments", "uploads to GitHub's user-asset endpoint, not to the PR"],
   ["POST /api/pr/open", "opens a session; touches no GitHub state"],
   ["POST /api/storage/gc", "local clone cache only"],
+  ["POST highlight/bulk", "a read: many GET highlight requests in one body; mutates nothing"],
+  ["POST diff/bulk", "a read: many GET diff requests in one body; mutates nothing"],
 ];
 
 /** Every route key in `server.ts`, with the source between it and the next key. */

@@ -66,6 +66,10 @@ export interface ReaderPlace {
   gesture: () => void;
   onScroll: (scrollTop: number) => void;
   placeRef: { readonly current: CapturedContext | null };
+  /** A correction session is open and has not lapsed (recycling waits it out). */
+  inSession: () => boolean;
+  /** The pane's clientWidth, from its one ResizeObserver; null before the first callback. */
+  paneWidthRef: { readonly current: number | null };
 }
 
 export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
@@ -434,11 +438,25 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     },
     [scrollSlot],
   );
+  const inSession = useCallback((): boolean => {
+    const session = stateRef.current.session;
+    return session !== null && now() <= session.until;
+  }, []);
   // Stable identity: this object is a context value (DiffPane's
   // ReaderPlaceContext), and a fresh one per render would re-render every
   // consumer (each section's divider) on every DiffPane render.
   return useMemo(
-    () => ({ hold, extend, gesture, onScroll, awaitData, dataArrived, placeRef }),
-    [hold, extend, gesture, onScroll, awaitData, dataArrived],
+    () => ({
+      hold,
+      extend,
+      gesture,
+      onScroll,
+      awaitData,
+      dataArrived,
+      placeRef,
+      inSession,
+      paneWidthRef: widthRef,
+    }),
+    [hold, extend, gesture, onScroll, awaitData, dataArrived, inSession],
   );
 };

@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 
@@ -125,6 +125,59 @@ const gitSpawnOptions = (): { encoding: "utf8"; maxBuffer: number; env: NodeJS.P
 
 export const git = (...args: string[]): string =>
   execFileSync("git", args, gitSpawnOptions()).trim();
+
+/** One git run, without blocking the event loop: its exit status and output. */
+const runGit = (
+  args: string[],
+  input?: string,
+): Promise<{ status: number | null; stdout: string; stderr: string }> =>
+  new Promise((resolve, reject) => {
+    const child = spawn("git", args, { env: gitEnv() });
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    let size = 0;
+    child.stdout.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > MAX_BUFFER) {
+        child.kill();
+        reject(new Error(`git ${args.join(" ")}: output exceeds ${MAX_BUFFER} bytes`));
+        return;
+      }
+      out.push(chunk);
+    });
+    child.stderr.on("data", (chunk: Buffer) => err.push(chunk));
+    child.on("error", reject);
+    child.on("close", (status) =>
+      resolve({
+        status,
+        stdout: Buffer.concat(out).toString("utf8"),
+        stderr: Buffer.concat(err).toString("utf8"),
+      }),
+    );
+    child.stdin.on("error", () => {
+      /* git exited before reading all of stdin: its exit code reports why */
+    });
+    child.stdin.end(input ?? "");
+  });
+
+/**
+ * `git` without blocking the event loop, for request paths that may run many
+ * times a second (per-blob highlighting, diffs): stdout as UTF-8, `input` on
+ * stdin. Rejects on a non-zero exit or output past the buffer cap.
+ */
+export const gitAsync = async (args: string[], input?: string): Promise<string> => {
+  const { status, stdout, stderr } = await runGit(args, input);
+  if (status === 0) return stdout;
+  throw new Error(`git ${args.join(" ")} exited ${status}: ${stderr.trim()}`);
+};
+
+/** `gitOrNull`, without blocking the event loop. */
+export const gitOrNullAsync = async (...args: string[]): Promise<string | null> => {
+  const { status, stdout, stderr } = await runGit(args);
+  if (status === 0) return stdout;
+  if (REPO_MISSING_PATTERN.test(stderr)) throw new RepoMissingError(stderr.trim());
+  return null;
+};
 
 /**
  * Thrown by `gitOrNull` when git couldn't even START the operation because
@@ -655,9 +708,28 @@ export const blobsAt = (rev: string, paths: string[], dir?: string): BlobMap => 
   if (paths.length === 0) return {};
   const result = spawnSync("git", inDir(dir, ["cat-file", "--batch-check=%(objectname)"]), {
     ...gitSpawnOptions(),
-    input: `${paths.map((path) => `${rev}:${path}`).join("\n")}\n`,
+    input: blobsQuery(rev, paths),
   });
-  const lines = (result.stdout ?? "").split("\n").filter(Boolean);
+  return parseBlobs(paths, result.stdout ?? "");
+};
+
+/** `blobsAt`, without blocking the event loop. */
+export const blobsAtAsync = async (rev: string, paths: string[], dir?: string): Promise<BlobMap> =>
+  paths.length === 0
+    ? {}
+    : parseBlobs(
+        paths,
+        await gitAsync(
+          inDir(dir, ["cat-file", "--batch-check=%(objectname)"]),
+          blobsQuery(rev, paths),
+        ),
+      );
+
+const blobsQuery = (rev: string, paths: string[]): string =>
+  `${paths.map((path) => `${rev}:${path}`).join("\n")}\n`;
+
+const parseBlobs = (paths: string[], stdout: string): BlobMap => {
+  const lines = stdout.split("\n").filter(Boolean);
   return Object.fromEntries(
     paths.map((path, index) => {
       const line = lines[index] ?? "";
@@ -665,6 +737,10 @@ export const blobsAt = (rev: string, paths: string[], dir?: string): BlobMap => 
     }),
   );
 };
+
+/** A blob's content, by oid, without blocking the event loop. */
+export const blobContentAsync = (oid: string, dir?: string): Promise<string> =>
+  gitAsync(inDir(dir, ["cat-file", "blob", oid]));
 
 // Fields are joined with \x1f (a byte that never appears in commit metadata)
 // rather than newlines, since the body (%b) can itself span multiple lines —
@@ -807,15 +883,39 @@ export const checkAttrGenerated = (
   dir?: string,
 ): Record<string, boolean | undefined> => {
   if (paths.length === 0) return {};
-  const result = spawnSync(
-    "git",
-    inDir(dir, ["check-attr", "--stdin", "-z", "--source", rev, "linguist-generated"]),
-    { ...gitSpawnOptions(), input: paths.map((path) => `${path}\0`).join("") },
-  );
+  const result = spawnSync("git", inDir(dir, checkAttrArgs(rev)), {
+    ...gitSpawnOptions(),
+    input: checkAttrInput(paths),
+  });
+  return parseGeneratedAttrs(result.stdout ?? "");
+};
+
+/** `checkAttrGenerated`, without blocking the event loop. */
+export const checkAttrGeneratedAsync = async (
+  rev: string,
+  paths: string[],
+  dir?: string,
+): Promise<Record<string, boolean | undefined>> =>
+  paths.length === 0
+    ? {}
+    : parseGeneratedAttrs(await gitAsync(inDir(dir, checkAttrArgs(rev)), checkAttrInput(paths)));
+
+const checkAttrArgs = (rev: string): string[] => [
+  "check-attr",
+  "--stdin",
+  "-z",
+  "--source",
+  rev,
+  "linguist-generated",
+];
+
+const checkAttrInput = (paths: string[]): string => paths.map((path) => `${path}\0`).join("");
+
+const parseGeneratedAttrs = (stdout: string): Record<string, boolean | undefined> => {
   // Only the trailing empty token (from the final `\0`) is structural; an
   // interior empty token is a legitimate empty attribute *value* (`attr=`)
   // and must be kept, or every triplet after it shifts by one.
-  const tokens = (result.stdout ?? "").split("\0");
+  const tokens = stdout.split("\0");
   if (tokens[tokens.length - 1] === "") tokens.pop();
   const values: Record<string, boolean | undefined> = {};
   // Each path emits exactly 3 tokens (path, attribute name, value) since
@@ -833,7 +933,8 @@ export const checkAttrGenerated = (
  * `range` diffs a contiguous commit span (`from^..to`); omit both for the
  * cumulative range.
  */
-export const rawDiff = ({
+/** `git diff`'s arguments for `options`, and those of its root-commit fallback (see `rawDiff`). */
+const rawDiffArgs = ({
   base,
   head,
   commit,
@@ -842,31 +943,51 @@ export const rawDiff = ({
   paths,
   oldPath,
   context = 3,
-  dir,
   ignoreWhitespace,
-}: RawDiffOptions): string => {
+}: RawDiffOptions): { args: string[]; rootArgs: string[] | null } => {
   const span = range
     ? [range.exclusiveFrom ? range.from : `${range.from}^`, range.to]
     : commit
       ? [`${commit}^`, commit]
       : [base, head];
-  const args = ["diff", `--unified=${context}`, "-M", "--no-color"];
-  if (ignoreWhitespace) args.push("-w");
-  args.push(...span);
+  // `--full-index`: each file's `index` line names both blobs in full (see `parseDiff`).
+  const flags = ["diff", `--unified=${context}`, "-M", "--no-color", "--full-index"];
+  if (ignoreWhitespace) flags.push("-w");
   const targets = paths ?? (path ? (oldPath && oldPath !== path ? [oldPath, path] : [path]) : []);
-  if (targets.length > 0) args.push("--", ...targets);
+  const pathspec = targets.length > 0 ? ["--", ...targets] : [];
+  return {
+    args: [...flags, ...span, ...pathspec],
+    rootArgs: commit ? [...flags, EMPTY_TREE_SHA, commit, ...pathspec] : null,
+  };
+};
+
+export const rawDiff = (options: RawDiffOptions): string => {
+  const { dir, commit } = options;
+  const { args, rootArgs } = rawDiffArgs(options);
   const diffOutput = gitOrNull(...inDir(dir, args));
   if (diffOutput !== null) {
     return diffOutput;
   }
   // Lazy fallback for root commit: only if diffing against `${commit}^` failed,
   // check if `commit` is a valid root commit (has no parents).
-  if (commit && hasCommit(commit, dir) && commitParents(commit, dir).length === 0) {
-    const fallbackArgs = ["diff", `--unified=${context}`, "-M", "--no-color"];
-    if (ignoreWhitespace) fallbackArgs.push("-w");
-    fallbackArgs.push(EMPTY_TREE_SHA, commit);
-    if (targets.length > 0) fallbackArgs.push("--", ...targets);
-    return gitOrNull(...inDir(dir, fallbackArgs)) ?? "";
+  if (commit && rootArgs && hasCommit(commit, dir) && commitParents(commit, dir).length === 0) {
+    return gitOrNull(...inDir(dir, rootArgs)) ?? "";
+  }
+  return "";
+};
+
+/** `rawDiff`, without blocking the event loop (the diff routes). */
+export const rawDiffAsync = async (options: RawDiffOptions): Promise<string> => {
+  const { dir, commit } = options;
+  const { args, rootArgs } = rawDiffArgs(options);
+  const diffOutput = await gitOrNullAsync(...inDir(dir, args));
+  if (diffOutput !== null) return diffOutput;
+  if (commit && rootArgs) {
+    // The same root-commit fallback: `commit` exists and has no parents.
+    const parents = await gitOrNullAsync(...inDir(dir, ["show", "-s", "--format=%P", commit]));
+    if (parents !== null && parents.trim() === "") {
+      return (await gitOrNullAsync(...inDir(dir, rootArgs))) ?? "";
+    }
   }
   return "";
 };
@@ -1536,6 +1657,26 @@ const parseDiffGitHeader = (line: string): { oldPath: string | null; path: strin
   return { oldPath: quoted(m[1]) ?? m[2] ?? null, path: quoted(m[3]) ?? m[4] ?? null };
 };
 
+const FULL_OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const ZERO_OID = /^0+$/;
+
+/**
+ * Both blob oids from a `--full-index` `index <old>..<new>[ <mode>]` line; the
+ * all-zero oid (a side with no file) is null. An abbreviated index line (a
+ * diff produced without `--full-index`) names no blob: null. Before any hunk
+ * line, so a changed line's text can never be mistaken for one.
+ */
+const parseIndexLine = (
+  line: string,
+): { oldBlob: string | null; newBlob: string | null } | null => {
+  const match = line.match(/^index ([0-9a-f]+)\.\.([0-9a-f]+)(?: |$)/);
+  if (!match?.[1] || !match[2] || !FULL_OID.test(match[1]) || !FULL_OID.test(match[2])) return null;
+  return {
+    oldBlob: ZERO_OID.test(match[1]) ? null : match[1],
+    newBlob: ZERO_OID.test(match[2]) ? null : match[2],
+  };
+};
+
 export const parseDiff = (text: string): DiffFile[] => {
   const files: DiffFileDraft[] = [];
   let file: DiffFileDraft | null = null;
@@ -1548,6 +1689,8 @@ export const parseDiff = (text: string): DiffFile[] => {
       file = {
         oldPath: parsed.oldPath,
         path: parsed.path,
+        oldBlob: null,
+        newBlob: null,
         status: "modified",
         binary: false,
         hunks: [],
@@ -1558,6 +1701,14 @@ export const parseDiff = (text: string): DiffFile[] => {
     }
     if (!file) continue;
 
+    if (line.startsWith("index ")) {
+      const blobs = parseIndexLine(line);
+      if (blobs) {
+        file.oldBlob = blobs.oldBlob;
+        file.newBlob = blobs.newBlob;
+      }
+      continue;
+    }
     if (line.startsWith("--- ")) {
       const target = decodeDiffPath(line.slice(4));
       file.oldPath = target === "/dev/null" ? null : target.replace(/^a\//, "");

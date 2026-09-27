@@ -29,8 +29,14 @@ const CONFIG = "internal/config/config.go";
 
 // oxlint-disable-next-line no-unsafe-type-assertion -- JSON fixture typed at the boundary
 const threads = fixture.threads as ReviewThreadPayload[];
-// oxlint-disable-next-line no-unsafe-type-assertion -- JSON fixture typed at the boundary
-const diffs = fixture.diffs as Record<string, DiffFile>;
+// The fixture predates blob oids on DiffFile; placement never reads them.
+const diffs = Object.fromEntries(
+  Object.entries(fixture.diffs).map(([key, diff]) => [
+    key,
+    // oxlint-disable-next-line no-unsafe-type-assertion -- JSON fixture typed at the boundary
+    { ...diff, oldBlob: null, newBlob: null } as DiffFile,
+  ]),
+);
 // oxlint-disable-next-line no-unsafe-type-assertion -- JSON fixture typed at the boundary
 const lineMaps = fixture.lineMaps as Record<string, LineMapPayload>;
 const session: AnchorSession = {

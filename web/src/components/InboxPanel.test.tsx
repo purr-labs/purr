@@ -426,6 +426,8 @@ describe("InboxPanel excerpt", () => {
   it("renders ~7 lines around the anchor with the anchor row marked", async () => {
     const file: DiffFile = {
       oldPath: "a.ts",
+      oldBlob: null,
+      newBlob: null,
       path: "a.ts",
       status: "modified",
       binary: false,
@@ -462,6 +464,8 @@ describe("InboxPanel excerpt", () => {
       files: [
         {
           oldPath: "a.ts",
+          oldBlob: null,
+          newBlob: null,
           path: "a.ts",
           status: "modified",
           binary: false,
@@ -503,6 +507,8 @@ describe("InboxPanel suggestion blocks", () => {
     files: [
       {
         oldPath: "a.ts",
+        oldBlob: null,
+        newBlob: null,
         path: "a.ts",
         status: "modified",
         binary: false,

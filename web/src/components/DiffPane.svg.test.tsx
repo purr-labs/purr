@@ -25,6 +25,8 @@ const SVG_DIFF: DiffResponse = {
   files: [
     {
       oldPath: SVG_PATH,
+      oldBlob: null,
+      newBlob: null,
       path: SVG_PATH,
       displayPath: SVG_PATH,
       status: "modified",
@@ -197,6 +199,8 @@ describe("DiffPane SVG rendering and raw/rendered toggle", () => {
       files: [
         {
           oldPath: "assets/old.svg",
+          oldBlob: null,
+          newBlob: null,
           path: RENAMED_PATH,
           displayPath: RENAMED_PATH,
           status: "renamed",
