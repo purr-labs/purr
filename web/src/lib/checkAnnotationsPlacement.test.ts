@@ -239,4 +239,24 @@ describe("CI check annotations placement", () => {
       },
     ]);
   });
+
+  it("gives an unrendered range its start line, and a single unrendered row none", () => {
+    const lines = Array.from({ length: 10 }, (_, i) => ctx(i + 1, i + 1));
+    const diffFile = file(lines);
+    const present = presentRows(diffFile.hunks);
+    const sides = diffSides(session, "head", diffFile);
+    const range = makeAnnotation({ id: "range", startLine: 48, endLine: 50 });
+    const single = makeAnnotation({ id: "single", startLine: 60, endLine: 60 });
+    const result = placeAnnotations(
+      [range, single].map((annotation) => ({ annotation, sourceRev: HEAD, provenance: null })),
+      session,
+      sides,
+      emptyLookup,
+      present,
+    );
+    expect(result.unplaced.map(({ line, startLine }) => ({ line, startLine }))).toEqual([
+      { line: 50, startLine: 48 },
+      { line: 60, startLine: null },
+    ]);
+  });
 });

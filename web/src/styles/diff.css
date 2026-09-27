@@ -1436,3 +1436,34 @@ td.code.annotation-range-notice {
   color: var(--red);
   padding: var(--space-2) var(--space-1) 0;
 }
+
+/* Split view comment rows: each side's threads, composer and note form sit in
+   that side's half (see `SplitCommentRow`). A half with nothing in it stays
+   plain over a line, so the comment reads as belonging to the other side, and
+   keeps the placeholder cells' sunken fill over a side with no line. */
+.comment-row-split > td + td {
+  border-left: 1px solid var(--border-muted);
+}
+
+.comment-row-split > td.comment-half-empty {
+  padding: 0;
+  background: none;
+}
+
+.comment-row-split > td.comment-half-empty-bare {
+  background: var(--bg-sunken);
+}
+
+/* Both halves start at the top of the row, however tall the other one is. A
+   half can be narrow: long words, headers and button rows wrap inside it
+   rather than overflow into the other side (code blocks already scroll). */
+.comment-row-split > td {
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.comment-row-split .comment-card header,
+.comment-row-split .comment-card .row {
+  flex-wrap: wrap;
+  row-gap: var(--space-2);
+}

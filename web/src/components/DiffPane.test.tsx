@@ -1856,20 +1856,15 @@ describe("DiffPane split resize handle", () => {
     );
     act(() => openComposer("RIGHT", 1));
 
-    const threadRow = document.querySelector("tr.comment-row:not(.composer)");
-    expect(threadRow).toBeTruthy();
-    const threadCell = threadRow!.querySelector("td")!;
-    expect(threadCell.matches(".thread")).toBe(false);
-    expect(Array.from(threadCell.children).length).toBeGreaterThan(0);
-    expect(Array.from(threadCell.children).every((child) => child.matches(".thread"))).toBe(true);
-
-    const composerRow = document.querySelector("tr.comment-row.composer");
-    expect(composerRow).toBeTruthy();
-    const composerCell = composerRow!.querySelector("td")!;
-    expect(composerCell.matches(".comment-card")).toBe(false);
-    expect(Array.from(composerCell.children).some((child) => child.matches(".comment-card"))).toBe(
-      true,
-    );
+    // Split view: the composer and the thread share the right half of one row.
+    const rows = document.querySelectorAll("tr.comment-row");
+    expect(rows).toHaveLength(1);
+    const cell = rows[0]!.querySelector('td[data-comment-side="RIGHT"]')!;
+    expect(cell.matches(".thread, .comment-card")).toBe(false);
+    const children = Array.from(cell.children);
+    expect(children.every((child) => child.matches(".thread, .comment-card"))).toBe(true);
+    expect(children.some((child) => child.matches(".thread"))).toBe(true);
+    expect(children.some((child) => child.matches(".comment-card"))).toBe(true);
   });
 });
 

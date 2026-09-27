@@ -37,8 +37,7 @@ import {
   commentSnippet,
   isLocalThread,
   threadAnchorLine,
-  threadLocationLine,
-  threadLocationStart,
+  threadLocationLabel,
 } from "../lib/threads.ts";
 import { lastTouchingCommit, type Placement } from "../lib/threadPlacement.ts";
 import { useExcerptDiff, useReview, useSession } from "../queries.ts";
@@ -64,20 +63,14 @@ const FILTER_LABELS: Record<InboxFilter, string> = {
 const close = (): void => useUi.setState({ inboxOpen: false });
 
 /**
- * A thread's one-line location: `line 4` / `lines 2–4` / `(file)` / nothing.
+ * A thread's one-line location: `line R4` / `lines R2–R4` / `(file)` / `no line anchor`.
  * The head line for a live thread, the ORIGINAL line for an outdated one
  * (the number github.com labels it with) — a label only, never where
  * anything is drawn (see lib/threads.ts `threadLocationLine`).
  */
 const locationLabel = (thread: ReviewThreadPayload): string => {
   if (thread.subjectType === "FILE") return "(file)";
-  const line = threadLocationLine(thread);
-  if (line === null) return "no line anchor";
-  const start = threadLocationStart(thread);
-  const sideLetter = thread.side === "LEFT" ? "L" : "R";
-  return start !== null
-    ? `lines ${sideLetter}${start}–${sideLetter}${line}`
-    : `line ${sideLetter}${line}`;
+  return threadLocationLabel(thread) ?? "no line anchor";
 };
 
 /**

@@ -35,12 +35,31 @@ export const threadAnchorLine = (thread: ReviewThreadPayload): number | null =>
 export const threadLocationLine = (thread: ReviewThreadPayload): number | null =>
   thread.subjectType === "FILE" ? null : (thread.line ?? thread.originalLine);
 
+/**
+ * A side-qualified line label — `line L6`, `lines R4–R9` — as the composer,
+ * the thread cards and the inbox all show it. `start` is a range's first line,
+ * or null for a single line.
+ */
+export const sideLineLabel = (side: Side, line: number, start: number | null): string => {
+  const letter = side === "LEFT" ? "L" : "R";
+  return start === null ? `line ${letter}${line}` : `lines ${letter}${start}–${letter}${line}`;
+};
+
 /** `threadLocationLine`'s range start, when the thread spans one on the same side. */
 export const threadLocationStart = (thread: ReviewThreadPayload): number | null => {
   const line = threadLocationLine(thread);
   if (line === null) return null;
   const start = thread.isOutdated ? thread.originalStartLine : thread.startLine;
   return start !== null && start !== line ? start : null;
+};
+
+/**
+ * A thread's location as GitHub numbers it (`line R6`, `lines L2–L4`): its own
+ * side and `threadLocationLine`'s number. Null for a thread with no line.
+ */
+export const threadLocationLabel = (thread: ReviewThreadPayload): string | null => {
+  const line = threadLocationLine(thread);
+  return line === null ? null : sideLineLabel(thread.side, line, threadLocationStart(thread));
 };
 
 /** How many comments across all threads sit in the viewer's pending review. */

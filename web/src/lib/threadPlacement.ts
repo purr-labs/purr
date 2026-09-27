@@ -440,6 +440,15 @@ export interface Placement<T = ReviewThreadPayload> {
 }
 
 /**
+ * The first row of a placed range, for labelling it: `startLine` when the range
+ * survived whole, else the first of its mapped rows. Null for a single row.
+ */
+export const placedRangeStart = <T>(placement: Placement<T>): number | null => {
+  const start = placement.startLine ?? Math.min(...placement.rangeLines, placement.line);
+  return start !== placement.line ? start : null;
+};
+
+/**
  * Answers a line-map request: the payload, undefined while it is still
  * loading, or `"failed"` when its request errored. Only ever called for a
  * (from, to) pair `lineMapRequests` listed.
@@ -742,7 +751,7 @@ export const placeAnnotations = (
         annotation: item.annotation,
         reason: "no-row",
         line: placed.line,
-        startLine: placed.rangeLines.length > 1 ? placed.rangeLines[0]! : null,
+        startLine: placedRangeStart(placed),
         sourceRev: item.sourceRev,
         provenance: item.provenance,
       });

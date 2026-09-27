@@ -7,10 +7,28 @@ import {
   fileThreadsFor,
   pendingComments,
   pendingCommentCount,
+  sideLineLabel,
   threadAnchorLine,
+  threadLocationLabel,
   threadLocationLine,
   threadLocationStart,
 } from "./threads.ts";
+
+describe("side-qualified line labels", () => {
+  it("names the side and the line, or the range", () => {
+    expect(sideLineLabel("LEFT", 6, null)).toBe("line L6");
+    expect(sideLineLabel("RIGHT", 9, 4)).toBe("lines R4–R9");
+  });
+
+  it("labels a thread where GitHub numbers it: its own side, the original line when outdated", () => {
+    expect(threadLocationLabel(makeThread({ side: "LEFT", line: 6 }))).toBe("line L6");
+    expect(threadLocationLabel(makeThread({ line: 9, startLine: 4 }))).toBe("lines R4–R9");
+    expect(threadLocationLabel(makeThread({ isOutdated: true, line: null, originalLine: 5 }))).toBe(
+      "line R5",
+    );
+    expect(threadLocationLabel(makeFileThread())).toBeNull();
+  });
+});
 
 describe("thread anchor and location lines", () => {
   it("a live thread's anchor is GitHub's head `line` — the END of a multi-line range", () => {

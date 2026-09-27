@@ -144,7 +144,7 @@ import { useSplitSelectionIsolation } from "../lib/useSplitSelectionIsolation.ts
 import { REACTION_CONTENTS, REACTION_EMOJI } from "../lib/reactions.ts";
 import { resolveCommentLink, type CommentLinkContext } from "../lib/commentLinkTarget.ts";
 import { hasSuggestion, rangeText } from "../lib/suggestions.ts";
-import { isLocalThread, threadLocationLine, threadLocationStart } from "../lib/threads.ts";
+import { isLocalThread, sideLineLabel, threadLocationLabel } from "../lib/threads.ts";
 import {
   diffSides,
   lineMapRequests,
@@ -157,6 +157,7 @@ import {
   pathAtScope,
   pathAtScopeCached,
   placeAnnotations,
+  placedRangeStart,
   placeThreads,
   presentRows,
   settleHidden,
@@ -1061,13 +1062,19 @@ const ReplyBox = ({ threadId }: { threadId: string }): ReactNode => {
   );
 };
 
-/** A thread's location label, e.g. `lines 4–9` for a multi-line range. */
-const threadRange = (thread: ReviewThreadPayload): string => {
-  const line = threadLocationLine(thread);
-  if (line === null) return "";
-  const start = threadLocationStart(thread);
-  return start !== null ? `lines ${start}–${line}` : `line ${line}`;
-};
+/**
+ * A thread card's location label. A thread placed in this diff is labelled
+ * with the side and row it sits on here (`line L6`, `lines R4–R9`), which may
+ * differ from GitHub's side and numbering (see lib/threadPlacement.ts); one
+ * that is not placed, with GitHub's own. Null when there is no line to name.
+ */
+const cardLocationLabel = (
+  thread: ReviewThreadPayload,
+  placement: Placement | undefined,
+): string | null =>
+  placement
+    ? sideLineLabel(placement.side, placement.line, placedRangeStart(placement))
+    : threadLocationLabel(thread);
 
 /**
  * One review thread: root comment plus nested replies, resolve control, and
@@ -1087,6 +1094,7 @@ const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
   // Every comment, editor, and reply box below renders suggestion blocks
   // against — and prefills them from — this thread's own anchored range.
   const anchor = useThreadAnchor(thread);
+  const location = cardLocationLabel(thread, useContext(PlacementsContext).byId.get(thread.id));
   const body = (
     <SuggestionAnchorProvider value={anchor}>
       {root && <ThreadComment comment={root} isReply={false} />}
@@ -1147,9 +1155,7 @@ const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
           <span className="chip outdated-chip">Outdated</span>
         </Tooltip>
       )}
-      {(thread.isOutdated || threadLocationStart(thread) !== null) && (
-        <span className="chip">{threadRange(thread)}</span>
-      )}
+      {location !== null && <span className="chip thread-location">{location}</span>}
     </>
   );
   if (thread.isResolved) {
@@ -1166,9 +1172,7 @@ const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
   }
   return (
     <div className="thread">
-      {(thread.isOutdated || threadLocationStart(thread) !== null) && (
-        <div className="thread-head">{badges}</div>
-      )}
+      {(thread.isOutdated || location !== null) && <div className="thread-head">{badges}</div>}
       {body}
     </div>
   );
@@ -1190,6 +1194,73 @@ const ThreadsRow = ({
       </td>
     </tr>
   );
+
+/**
+ * Split view's comment row under one pair: each side's composer, note form and
+ * threads (in that order, as unified view stacks its rows) in that side's half,
+ * spanning the columns `splitColumnLayout` gives it. A thread's side is the one
+ * it was PLACED on in this diff, which the caller's per-side lists already are;
+ * GitHub's `thread.side` can differ (a RIGHT thread on a deleted row).
+ *
+ * Both sides share the one row. A half with nothing in it is left empty: plain
+ * over a line, and with the placeholder cells' sunken fill over a side with no
+ * line, as split move markers do. Every card is a direct child of its cell,
+ * which the resize-handle elevation in diff.css depends on.
+ */
+const SplitCommentRow = ({
+  left,
+  right,
+  composer,
+  noteForm,
+  leftThreads,
+  rightThreads,
+  leftColumns,
+  rightColumns,
+}: {
+  left: DiffLine | null;
+  right: DiffLine | null;
+  composer: ComposerTarget | null;
+  noteForm: NoteFormTarget | null;
+  leftThreads: ReviewThreadPayload[];
+  rightThreads: ReviewThreadPayload[];
+  leftColumns: number;
+  rightColumns: number;
+}): ReactNode => {
+  if (!composer && !noteForm && leftThreads.length === 0 && rightThreads.length === 0) return null;
+  const half = (
+    side: Side,
+    line: DiffLine | null,
+    threads: ReviewThreadPayload[],
+    columns: number,
+  ): ReactNode => {
+    const composerHere = composer?.side === side ? composer : null;
+    const noteFormHere = noteForm?.side === side ? noteForm : null;
+    if (!composerHere && !noteFormHere && threads.length === 0) {
+      return (
+        <td
+          colSpan={columns}
+          data-comment-side={side}
+          className={line ? "comment-half-empty" : "comment-half-empty comment-half-empty-bare"}
+        />
+      );
+    }
+    return (
+      <td colSpan={columns} data-comment-side={side}>
+        {composerHere && <Composer target={composerHere} />}
+        {noteFormHere && <NoteForm target={noteFormHere} />}
+        {threads.map((thread) => (
+          <ThreadCard key={thread.id} thread={thread} />
+        ))}
+      </td>
+    );
+  };
+  return (
+    <tr className={`comment-row comment-row-split${composer || noteForm ? " composer" : ""}`}>
+      {half("LEFT", left, leftThreads, leftColumns)}
+      {half("RIGHT", right, rightThreads, rightColumns)}
+    </tr>
+  );
+};
 
 const AnnotationRows = ({
   annotations,
@@ -1302,13 +1373,23 @@ const useCommentAnchor = (
 /** `useCommentAnchor`'s stand-in ref while no PR is routed (its query is disabled then). */
 const NO_PR: PrRefPayload = { owner: "", repo: "", number: 0 };
 
+/** The line composer's full-width row (unified view; split view uses `SplitCommentRow`). */
 const ComposerRow = ({
   target,
   columns,
 }: {
   target: ComposerTarget;
   columns: number;
-}): ReactNode => {
+}): ReactNode => (
+  <tr className="comment-row composer">
+    <td colSpan={columns}>
+      <Composer target={target} />
+    </td>
+  </tr>
+);
+
+/** The line composer's card, for a comment row's cell. */
+const Composer = ({ target }: { target: ComposerTarget }): ReactNode => {
   const mention = useMentionAutocomplete();
   const attach = useAttachmentPaste(mention.textareaRef);
   const hasPendingReview = useReview().data?.pending != null;
@@ -1371,10 +1452,7 @@ const ComposerRow = ({
       setMode(null);
     }
   };
-  const location =
-    target.startLine === undefined
-      ? `line ${target.side === "LEFT" ? "L" : "R"}${target.line}`
-      : `lines ${target.side === "LEFT" ? "L" : "R"}${target.startLine}–${target.side === "LEFT" ? "L" : "R"}${target.line}`;
+  const location = sideLineLabel(target.side, target.line, target.startLine ?? null);
   // The composer's own target range — for a multi-line selection that's every
   // line in it, which is exactly what a suggestion has to replace. A range the
   // loaded diff covers only PARTIALLY (a gutter selection may span two hunks;
@@ -1392,90 +1470,86 @@ const ComposerRow = ({
     : null;
   const rangeGap = !coverage.complete && target.startLine !== undefined;
   return (
-    <tr className="comment-row composer">
-      <td colSpan={columns}>
-        <div className="comment-card draft">
-          <header>
-            <span>New comment on {location}</span>
-          </header>
-          <MarkdownEditor
-            placeholder="Leave a comment…"
-            autoFocus
-            defaultValue={draft.initial}
-            onBlur={draft.onBlur}
-            mentionRef={mention.ref}
-            after={mention.popup}
-            {...attach.handlers}
-            attachFiles={attach.attachFiles}
-            suggestion={anchor?.lines}
-            onKeyDown={(event) => {
-              // Both keys stop here (not just the one that does something):
-              // left unstopped, ⌘↵ ALSO pops open the review drawer (its
-              // global, unscoped meaning — see `App.tsx`'s `useKeyboard`)
-              // over whatever just posted, and Escape ALSO resets unrelated
-              // panels — see `CommentEditor`'s onKeyDown for the same note.
-              if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-                event.preventDefault();
-                event.stopPropagation();
-                if (!busy && reviewRefusal === null) void save("review");
-              } else if (event.key === "Escape") {
-                event.preventDefault();
-                event.stopPropagation();
-                if (!busy) {
-                  draft.discard();
-                  closeComposer();
-                }
-              }
-            }}
-          />
-          {rangeGap && (
-            <div className="composer-note">
-              This range isn't shown as one continuous block here, so purr can't offer a suggestion
-              for it — a suggestion replaces every line of the range, including the ones off screen.
-            </div>
-          )}
-          {reviewRefusal !== null && <div className="composer-note">{reviewRefusal}</div>}
-          {failure !== null && (
-            <div className="composer-error" role="alert">
-              {failure} Your comment is still here as a draft.
-            </div>
-          )}
-          <div className="row">
-            <button className="btn" onClick={closeComposer} disabled={busy}>
-              Cancel
-            </button>
-            <Tooltip content={singleRefusal} suppressed={singleRefusal === null}>
-              <button
-                className="btn"
-                onClick={() => void save("single")}
-                disabled={busy || singleRefusal !== null}
-                aria-busy={busy || undefined}
-              >
-                <ButtonProgress
-                  busy={mode === "single"}
-                  idleLabel="Add single comment"
-                  busyLabel="Posting…"
-                />
-              </button>
-            </Tooltip>
-            <Tooltip content="⌘↵">
-              <button
-                className="btn btn-primary"
-                onClick={() => void save("review")}
-                disabled={busy || reviewRefusal !== null}
-                aria-busy={busy || undefined}
-              >
-                <ButtonProgress
-                  busy={mode === "review"}
-                  idleLabel={hasPendingReview ? "Add review comment" : "Start a review"}
-                  busyLabel="Posting…"
-                />
-              </button>
-            </Tooltip>
-          </div>
+    <div className="comment-card draft">
+      <header>
+        <span>New comment on {location}</span>
+      </header>
+      <MarkdownEditor
+        placeholder="Leave a comment…"
+        autoFocus
+        defaultValue={draft.initial}
+        onBlur={draft.onBlur}
+        mentionRef={mention.ref}
+        after={mention.popup}
+        {...attach.handlers}
+        attachFiles={attach.attachFiles}
+        suggestion={anchor?.lines}
+        onKeyDown={(event) => {
+          // Both keys stop here (not just the one that does something):
+          // left unstopped, ⌘↵ ALSO pops open the review drawer (its
+          // global, unscoped meaning — see `App.tsx`'s `useKeyboard`)
+          // over whatever just posted, and Escape ALSO resets unrelated
+          // panels — see `CommentEditor`'s onKeyDown for the same note.
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!busy && reviewRefusal === null) void save("review");
+          } else if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!busy) {
+              draft.discard();
+              closeComposer();
+            }
+          }
+        }}
+      />
+      {rangeGap && (
+        <div className="composer-note">
+          This range isn't shown as one continuous block here, so purr can't offer a suggestion for
+          it — a suggestion replaces every line of the range, including the ones off screen.
         </div>
-      </td>
-    </tr>
+      )}
+      {reviewRefusal !== null && <div className="composer-note">{reviewRefusal}</div>}
+      {failure !== null && (
+        <div className="composer-error" role="alert">
+          {failure} Your comment is still here as a draft.
+        </div>
+      )}
+      <div className="row">
+        <button className="btn" onClick={closeComposer} disabled={busy}>
+          Cancel
+        </button>
+        <Tooltip content={singleRefusal} suppressed={singleRefusal === null}>
+          <button
+            className="btn"
+            onClick={() => void save("single")}
+            disabled={busy || singleRefusal !== null}
+            aria-busy={busy || undefined}
+          >
+            <ButtonProgress
+              busy={mode === "single"}
+              idleLabel="Add single comment"
+              busyLabel="Posting…"
+            />
+          </button>
+        </Tooltip>
+        <Tooltip content="⌘↵">
+          <button
+            className="btn btn-primary"
+            onClick={() => void save("review")}
+            disabled={busy || reviewRefusal !== null}
+            aria-busy={busy || undefined}
+          >
+            <ButtonProgress
+              busy={mode === "review"}
+              idleLabel={hasPendingReview ? "Add review comment" : "Start a review"}
+              busyLabel="Posting…"
+            />
+          </button>
+        </Tooltip>
+      </div>
+    </div>
   );
 };
 
@@ -2551,14 +2625,23 @@ const NoteChips = ({ notes }: { notes: NotePayload[] }): ReactNode =>
     </span>
   );
 
-/** The inline "new note" form, opened from the gutter's note button or the `l` shortcut. */
+/** The "new note" form's full-width row (unified view; split view uses `SplitCommentRow`). */
 const NoteFormRow = ({
   target,
   columns,
 }: {
   target: NoteFormTarget;
   columns: number;
-}): ReactNode => {
+}): ReactNode => (
+  <tr className="comment-row composer">
+    <td colSpan={columns}>
+      <NoteForm target={target} />
+    </td>
+  </tr>
+);
+
+/** The inline "new note" form, opened from the gutter's note button or the `l` shortcut. */
+const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
   const name = useRef<HTMLInputElement>(null);
   const note = useRef<HTMLInputElement>(null);
   // The form stays open until the note is created (`createNote` closes it on
@@ -2575,46 +2658,42 @@ const NoteFormRow = ({
     void createNote(target.side, target.line, text, note.current?.value.trim() || undefined);
   };
   return (
-    <tr className="comment-row composer">
-      <td colSpan={columns}>
-        <div className="comment-card draft note-form">
-          <header>
-            <span>New note on line {target.line}</span>
-          </header>
-          <input
-            placeholder="Name (required)"
-            autoFocus
-            ref={name}
-            maxLength={50}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") save();
-              if (event.key === "Escape") closeNoteForm();
-            }}
-          />
-          <input
-            placeholder="Note (optional)"
-            ref={note}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") save();
-              if (event.key === "Escape") closeNoteForm();
-            }}
-          />
-          <div className="row">
-            <button className="btn" onClick={closeNoteForm}>
-              Cancel
-            </button>
-            <button
-              className="btn btn-primary"
-              disabled={busy}
-              aria-busy={busy || undefined}
-              onClick={save}
-            >
-              <ButtonProgress busy={busy} idleLabel="Add note" busyLabel="Adding…" />
-            </button>
-          </div>
-        </div>
-      </td>
-    </tr>
+    <div className="comment-card draft note-form">
+      <header>
+        <span>New note on line {target.line}</span>
+      </header>
+      <input
+        placeholder="Name (required)"
+        autoFocus
+        ref={name}
+        maxLength={50}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") save();
+          if (event.key === "Escape") closeNoteForm();
+        }}
+      />
+      <input
+        placeholder="Note (optional)"
+        ref={note}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") save();
+          if (event.key === "Escape") closeNoteForm();
+        }}
+      />
+      <div className="row">
+        <button className="btn" onClick={closeNoteForm}>
+          Cancel
+        </button>
+        <button
+          className="btn btn-primary"
+          disabled={busy}
+          aria-busy={busy || undefined}
+          onClick={save}
+        >
+          <ButtonProgress busy={busy} idleLabel="Add note" busyLabel="Adding…" />
+        </button>
+      </div>
+    </div>
   );
 };
 
@@ -3569,7 +3648,6 @@ const SplitRow = memo(function SplitRow({
   const panelId = useContext(PanelIdContext);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
   const layout = splitColumnLayout(blameGutterOpen);
-  const totalCols = layout.left.length + layout.right.length;
   // No add/del class on the ROW: `tr.add td.code` (unified's coloring)
   // would paint BOTH columns, empty placeholder included. SplitCell
   // tones each cell instead.
@@ -3592,10 +3670,9 @@ const SplitRow = memo(function SplitRow({
   const noteFormTarget = useUi((state) =>
     active ? noteFormInPair(state.noteForm, left, right) : null,
   );
-  const threads = [
-    ...(leftAnchor === null ? [] : threadsAt(placements.groups, "LEFT", leftAnchor)),
-    ...(anchor === null ? [] : threadsAt(placements.groups, "RIGHT", anchor)),
-  ];
+  // Per PLACED side, never `thread.side` (see `SplitCommentRow`).
+  const leftThreads = leftAnchor === null ? [] : threadsAt(placements.groups, "LEFT", leftAnchor);
+  const rightThreads = anchor === null ? [] : threadsAt(placements.groups, "RIGHT", anchor);
   const rowAnnotations = annotationsAt(annotationPlacements, leftAnchor, anchor);
   // Inside a placed multi-line thread's range (GitHub shades every line of it).
   const inRange =
@@ -3657,10 +3734,20 @@ const SplitRow = memo(function SplitRow({
           annotationLevel={rowAnnotations.right}
         />
       </tr>
-      {open && <ComposerRow target={open} columns={totalCols} />}
-      {noteFormTarget && <NoteFormRow target={noteFormTarget} columns={totalCols} />}
-      <ThreadsRow threads={threads} columns={totalCols} />
-      <AnnotationRows annotations={rowAnnotations.items} columns={totalCols} />
+      <SplitCommentRow
+        left={left}
+        right={right}
+        composer={open}
+        noteForm={noteFormTarget}
+        leftThreads={leftThreads}
+        rightThreads={rightThreads}
+        leftColumns={layout.left.length}
+        rightColumns={layout.right.length}
+      />
+      <AnnotationRows
+        annotations={rowAnnotations.items}
+        columns={layout.left.length + layout.right.length}
+      />
     </>
   );
 });

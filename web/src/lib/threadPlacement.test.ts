@@ -13,6 +13,7 @@ import {
   diffSides,
   lastTouchingCommit,
   lineMapRequests,
+  placedRangeStart,
   placeThreads,
   presentRows,
   settleHidden,
@@ -648,5 +649,28 @@ describe("lastTouchingCommit", () => {
   it("returns undefined when no commit up to headCommit touched the file", () => {
     const found = lastTouchingCommit(testSession, "c1", "other.ts");
     expect(found).toBeUndefined();
+  });
+});
+
+/** A RIGHT placement ending at `line`. */
+const placed = (line: number, startLine: number | null, rangeLines: number[]) => ({
+  item: makeThread(),
+  side: "RIGHT" as const,
+  line,
+  startLine,
+  rangeLines,
+});
+
+describe("placedRangeStart", () => {
+  it("is the range start when the whole range survived", () => {
+    expect(placedRangeStart(placed(9, 4, [4, 5, 6, 7, 8, 9]))).toBe(4);
+  });
+
+  it("is the first mapped row when the range lost rows or gained some here", () => {
+    expect(placedRangeStart(placed(9, null, [3, 4, 9]))).toBe(3);
+  });
+
+  it("is null for a single row, including a range mapped down to its end row", () => {
+    expect(placedRangeStart(placed(6, null, [6]))).toBeNull();
   });
 });
